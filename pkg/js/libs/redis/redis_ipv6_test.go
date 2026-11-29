@@ -23,61 +23,60 @@ func TestRedisModuleDialsAnIPv4Host(t *testing.T) {
 }
 
 func testRedisModuleDials(t *testing.T, listenAddr, host string) {
-	listener, err := net.Listen("tcp", listenAddr)
-	if err != nil {
+	if l, err := net.Listen("tcp", listenAddr); err != nil {
 		t.Skipf("%s is unavailable: %v", listenAddr, err)
+	} else {
+		_ = l.Close()
 	}
-	t.Cleanup(func() { _ = listener.Close() })
-	port := listener.Addr().(*net.TCPAddr).Port
-
-	accepted := make(chan struct{}, 8)
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			accepted <- struct{}{}
-			_ = conn.Close()
-		}
-	}()
 
 	executionID := "redis-dial-" + host
 	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: executionID}))
 	t.Cleanup(func() { protocolstate.Close(executionID) })
 
-	calls := map[string]func(ctx context.Context) error{
-		"GetServerInfo": func(ctx context.Context) error {
+	calls := map[string]func(ctx context.Context, port int) error{
+		"GetServerInfo": func(ctx context.Context, port int) error {
 			_, err := getServerInfo(ctx, executionID, host, port)
 			return err
 		},
-		"GetServerInfoAuth": func(ctx context.Context) error {
+		"GetServerInfoAuth": func(ctx context.Context, port int) error {
 			_, err := getServerInfoAuth(ctx, executionID, host, port, "x")
 			return err
 		},
-		"Connect": func(ctx context.Context) error {
+		"Connect": func(ctx context.Context, port int) error {
 			_, err := connect(ctx, executionID, host, port, "x")
 			return err
 		},
-		"IsAuthenticated": func(ctx context.Context) error {
+		"IsAuthenticated": func(ctx context.Context, port int) error {
 			_, err := isAuthenticated(ctx, executionID, host, port)
 			return err
 		},
-		"RunLuaScript": func(ctx context.Context) error {
+		"RunLuaScript": func(ctx context.Context, port int) error {
 			ctx = context.WithValue(ctx, "executionId", executionID) //nolint:staticcheck
 			_, err := RunLuaScript(ctx, host, port, "x", "return 1", nil, nil)
 			return err
 		},
 	}
 	for name, call := range calls {
-		for len(accepted) > 0 {
-			<-accepted
-		}
+		// Each call gets its own listener, so a retry from one call cannot be counted for the next.
+		listener, err := net.Listen("tcp", listenAddr)
+		require.NoError(t, err)
+		port := listener.Addr().(*net.TCPAddr).Port
+		accepted := make(chan struct{}, 8)
+		go func() {
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				accepted <- struct{}{}
+				_ = conn.Close()
+			}
+		}()
 		// The module retries a dial that gets no answer, so stop each call once the listener has
 		// seen it; reaching the listener is the result under test.
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
-		go func() { done <- call(ctx) }()
+		go func() { done <- call(ctx, port) }()
 		select {
 		case <-accepted:
 			cancel()
@@ -98,5 +97,6 @@ func testRedisModuleDials(t *testing.T, listenAddr, host string) {
 			cancel()
 			t.Fatalf("%s never reached the listener", name)
 		}
+		_ = listener.Close()
 	}
 }
