@@ -77,35 +77,35 @@ require (
 	github.com/ory/dockertest/v3 v3.12.0
 	github.com/pkg/errors v0.9.1
 	github.com/praetorian-inc/fingerprintx v1.1.15
-	github.com/projectdiscovery/clistats v0.1.10
-	github.com/projectdiscovery/dsl v0.9.4
-	github.com/projectdiscovery/fastdialer v0.6.3
+	github.com/projectdiscovery/clistats v0.1.11
+	github.com/projectdiscovery/dsl v0.9.5
+	github.com/projectdiscovery/fastdialer v0.6.5
 	github.com/projectdiscovery/fasttemplate v0.0.2
 	github.com/projectdiscovery/gcache v0.0.0-20241015120333-12546c6e3f4c
-	github.com/projectdiscovery/goflags v0.2.1
+	github.com/projectdiscovery/goflags v0.2.3
 	github.com/projectdiscovery/goimpacket v0.1.1-0.20261007205806-6042a8213eeb
 	github.com/projectdiscovery/goja v0.0.0-20261105204359-4285f3c977ed
 	github.com/projectdiscovery/goja_nodejs v0.0.0-20260618132410-8519f75f703d
-	github.com/projectdiscovery/gologger v1.1.76
+	github.com/projectdiscovery/gologger v1.1.77
 	github.com/projectdiscovery/govaluate v0.0.0-20261102102118-9294133b15a2
 	github.com/projectdiscovery/gozero v0.1.1
-	github.com/projectdiscovery/hmap v0.0.105
+	github.com/projectdiscovery/hmap v0.0.106
 	github.com/projectdiscovery/httpx v1.12.0
 	github.com/projectdiscovery/interactsh v1.4.1
 	github.com/projectdiscovery/mapcidr v1.1.97
 	github.com/projectdiscovery/n3iwf v0.0.0-20230523120440-b8cd232ff1f5
-	github.com/projectdiscovery/networkpolicy v0.1.59
-	github.com/projectdiscovery/ratelimit v0.0.95
-	github.com/projectdiscovery/rawhttp v0.3.1
-	github.com/projectdiscovery/retryabledns v1.0.119
-	github.com/projectdiscovery/retryablehttp-go v1.3.35
-	github.com/projectdiscovery/rod v0.116.3-0.20261113214723-dd0abeca2a24
+	github.com/projectdiscovery/networkpolicy v0.1.60
+	github.com/projectdiscovery/ratelimit v0.1.1
+	github.com/projectdiscovery/rawhttp v0.3.3
+	github.com/projectdiscovery/retryabledns v1.0.121
+	github.com/projectdiscovery/retryablehttp-go v1.3.37
+	github.com/projectdiscovery/rod v0.117.0
 	github.com/projectdiscovery/sarif v0.1.0
 	github.com/projectdiscovery/tlsx v1.5.0
 	github.com/projectdiscovery/uncover v1.2.1
 	github.com/projectdiscovery/useragent v0.0.110
-	github.com/projectdiscovery/utils v0.11.16
-	github.com/projectdiscovery/wappalyzergo v0.3.10
+	github.com/projectdiscovery/utils v0.11.17
+	github.com/projectdiscovery/wappalyzergo v0.3.11
 	github.com/projectdiscovery/yamldoc-go v1.0.9
 	github.com/redis/go-redis/v9 v9.19.0
 	github.com/remeh/sizedwaitgroup v1.0.0
