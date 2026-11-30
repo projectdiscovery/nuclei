@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/rand"
 	"embed"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
+	"syscall"
 	"time"
 
 	"github.com/logrusorgru/aurora/v4"
@@ -149,29 +151,52 @@ func initBuiltInFunc(runtime *goja.Runtime) {
 		Signatures: []string{
 			"isUDPPortOpen(host string, port string, [timeout int]) bool",
 		},
-		Description: "isUDPPortOpen checks if the given UDP port is open on the host. Timeout is optional and defaults to 5 seconds.",
+		Description: "isUDPPortOpen sends an empty UDP datagram and reports the port closed when the host answers with ICMP port unreachable. A reply or no answer within the timeout (seconds, default 1) reports it open, since UDP cannot tell open from filtered.",
 		FuncDecl: func(ctx context.Context, host string, port string, timeout ...int) (bool, error) {
-			if len(timeout) > 0 {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, time.Duration(timeout[0])*time.Second)
-				defer cancel()
+			wait := time.Second
+			if len(timeout) > 0 && timeout[0] > 0 {
+				wait = time.Duration(timeout[0]) * time.Second
 			}
 			if host == "" || port == "" {
-				return false, errkit.New("isPortOpen: host or port is empty")
+				return false, errkit.New("isUDPPortOpen: host or port is empty")
 			}
-
-			executionId := ctx.Value("executionId").(string)
+			executionId, _ := ctx.Value("executionId").(string)
 			dialer := protocolstate.GetDialersWithId(executionId)
 			if dialer == nil {
 				return false, errkit.New("dialers with executionId %s not found", executionId)
 			}
-
-			conn, err := dialer.Fastdialer.Dial(ctx, "udp", net.JoinHostPort(host, port))
+			dialCtx, cancel := context.WithTimeout(ctx, wait+5*time.Second)
+			defer cancel()
+			conn, err := dialer.Fastdialer.Dial(dialCtx, "udp", net.JoinHostPort(host, port))
 			if err != nil {
 				return false, err
 			}
-			_ = conn.Close()
-			return true, nil
+			defer func() { _ = conn.Close() }()
+
+			// a UDP dial always succeeds: probe with an empty datagram and
+			// wait for the ICMP port unreachable a closed port sends back,
+			// which a connected UDP socket reports as ECONNREFUSED
+			_ = conn.SetDeadline(time.Now().Add(wait))
+			if _, err := conn.Write(nil); err != nil {
+				if errors.Is(err, syscall.ECONNREFUSED) {
+					return false, nil
+				}
+				return false, err
+			}
+			buf := make([]byte, 1)
+			_, err = conn.Read(buf)
+			var netErr net.Error
+			switch {
+			case err == nil:
+				return true, nil
+			case errors.Is(err, syscall.ECONNREFUSED):
+				return false, nil
+			case errors.As(err, &netErr) && netErr.Timeout():
+				// no answer: open or filtered
+				return true, nil
+			default:
+				return false, err
+			}
 		},
 	})
 
