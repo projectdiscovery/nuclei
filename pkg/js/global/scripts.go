@@ -5,9 +5,9 @@ import (
 	"context"
 	"crypto/rand"
 	"embed"
+	"fmt"
 	"math/big"
 	"net"
-	"reflect"
 	"time"
 
 	"github.com/logrusorgru/aurora/v4"
@@ -15,6 +15,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/gojs"
 	jsnet "github.com/projectdiscovery/nuclei/v3/pkg/js/libs/net"
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -35,6 +36,9 @@ var (
 // default imported modules
 // there might be other methods to achieve this
 // but this is most straightforward
+// timeOrigin is the reference point of performance.now().
+var timeOrigin = time.Now()
+
 var (
 	defaultImports = `
 	  var structs = require("nuclei/structs");
@@ -47,14 +51,17 @@ func initBuiltInFunc(runtime *goja.Runtime) {
 
 	_ = gojs.RegisterFuncWithSignature(runtime, gojs.FuncOpts{
 		Name:        "Rand",
-		Signatures:  []string{"Rand(n int) []byte"},
-		Description: "Rand returns a random byte slice of length n",
-		FuncDecl: func(n int) []byte {
+		Signatures:  []string{"Rand(n int) Uint8Array"},
+		Description: "Rand returns a Uint8Array of n cryptographically random bytes",
+		FuncDecl: func(n int) (jsutils.Uint8Array, error) {
+			if err := jsutils.CheckAllocation(int64(n), "random byte count"); err != nil {
+				return nil, err
+			}
 			b := make([]byte, n)
 			if _, err := rand.Read(b); err != nil {
-				return nil
+				return nil, err
 			}
-			return b
+			return jsutils.NewUint8Array(runtime, b)
 		},
 	})
 
@@ -171,31 +178,26 @@ func initBuiltInFunc(runtime *goja.Runtime) {
 	_ = gojs.RegisterFuncWithSignature(runtime, gojs.FuncOpts{
 		Name: "ToBytes",
 		Signatures: []string{
-			"ToBytes(...interface{}) []byte",
+			"ToBytes(...interface{}) Uint8Array",
 		},
-		Description: "ToBytes converts given input to byte slice",
+		Description: "ToBytes concatenates its arguments into a Uint8Array: numbers are bytes (0-255), strings are UTF-8, arrays are flattened and byte values (Uint8Array, Buffer) are copied",
 		FuncDecl: func(call goja.FunctionCall) goja.Value {
-			var buff bytes.Buffer
-			allVars := []any{}
+			args := make([]any, 0, len(call.Arguments))
 			for _, v := range call.Arguments {
-				if v.Export() == nil {
+				if goja.IsUndefined(v) || goja.IsNull(v) {
 					continue
 				}
-				if v.ExportType().Kind() == reflect.Slice {
-					// convert []datatype to []interface{}
-					// since it cannot be type asserted to []interface{} directly
-					rfValue := reflect.ValueOf(v.Export())
-					for i := 0; i < rfValue.Len(); i++ {
-						allVars = append(allVars, rfValue.Index(i).Interface())
-					}
-				} else {
-					allVars = append(allVars, v.Export())
-				}
+				args = append(args, v)
 			}
-			for _, v := range allVars {
-				buff.WriteString(types.ToString(v))
+			data, err := jsutils.FlattenToBytes(args)
+			if err != nil {
+				panic(runtime.NewGoError(fmt.Errorf("ToBytes: %w", err)))
 			}
-			return runtime.ToValue(buff.Bytes())
+			out, err := jsutils.NewUint8Array(runtime, data)
+			if err != nil {
+				panic(runtime.NewGoError(err))
+			}
+			return out
 		},
 	})
 
@@ -216,6 +218,35 @@ func initBuiltInFunc(runtime *goja.Runtime) {
 			return runtime.ToValue(buff.String())
 		},
 	})
+
+	_ = gojs.RegisterFuncWithSignature(runtime, gojs.FuncOpts{
+		Name: "sleep",
+		Signatures: []string{
+			"sleep(ms int)",
+		},
+		Description: "sleep pauses the script for ms milliseconds. It ends early with an error when the script times out",
+		FuncDecl: func(ctx context.Context, ms int) error {
+			if ms < 0 {
+				return errkit.Newf("sleep: duration cannot be negative (got %d)", ms)
+			}
+			timer := time.NewTimer(time.Duration(ms) * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return errkit.Newf("sleep interrupted: %v", context.Cause(ctx))
+			case <-timer.C:
+				return nil
+			}
+		},
+	})
+
+	// performance.now() returns milliseconds on a monotonic clock, for
+	// timing-based checks
+	performance := runtime.NewObject()
+	_ = performance.Set("now", func() float64 {
+		return float64(time.Since(timeOrigin).Nanoseconds()) / 1e6
+	})
+	_ = runtime.Set("performance", performance)
 
 	// register additional helpers
 	registerAdditionalHelpers(runtime)
