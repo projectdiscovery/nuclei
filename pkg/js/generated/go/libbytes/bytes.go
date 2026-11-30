@@ -15,12 +15,26 @@ func init() {
 	module.Set(
 		gojs.Objects{
 			// Functions
-			"NewBuffer": lib_bytes.NewBuffer,
+			"Concat":      lib_bytes.Concat,
+			"Equal":       lib_bytes.Equal,
+			"FromBase64":  lib_bytes.FromBase64,
+			"FromHex":     lib_bytes.FromHex,
+			"FromString":  lib_bytes.FromString,
+			"Hexdump":     lib_bytes.Hexdump,
+			"IndexOf":     lib_bytes.IndexOf,
+			"NewBuffer":   lib_bytes.NewBuffer,
+			"NewReader":   lib_bytes.NewReader,
+			"ToBase64":    lib_bytes.ToBase64,
+			"ToBase64URL": lib_bytes.ToBase64URL,
+			"ToHex":       lib_bytes.ToHex,
+			"ToString":    lib_bytes.ToString,
+			"Xor":         lib_bytes.Xor,
 
 			// Var and consts
 
 			// Objects / Classes
 			"Buffer": lib_bytes.NewBuffer,
+			"Reader": lib_bytes.NewReader,
 		},
 	).Register()
 }
