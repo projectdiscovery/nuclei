@@ -7,6 +7,7 @@ import (
 	"github.com/antchfx/htmlquery"
 	"github.com/antchfx/xmlquery"
 	"github.com/projectdiscovery/govaluate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
@@ -54,6 +55,11 @@ func (matcher *Matcher) MatchSize(length int) bool {
 
 // MatchWords matches a word check against a corpus.
 func (matcher *Matcher) MatchWords(corpus string, data map[string]interface{}) (bool, []string) {
+	return matcher.MatchWordsWithOptions(corpus, data, nil)
+}
+
+// MatchWordsWithOptions matches words with the current scan's DSL network policy.
+func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]interface{}, options *types.Options) (bool, []string) {
 	if matcher.CaseInsensitive {
 		corpus = strings.ToLower(corpus)
 	}
@@ -65,7 +71,7 @@ func (matcher *Matcher) MatchWords(corpus string, data map[string]interface{}) (
 			data = make(map[string]interface{})
 		}
 
-		result, err := render.Render(render.Input{Text: word, Values: data})
+		result, err := render.Render(render.Input{Text: word, Values: data, Options: options})
 		if err != nil {
 			gologger.Warning().Msgf("Error while evaluating word matcher: %q", word)
 			if matcher.condition == ANDCondition {
@@ -193,6 +199,11 @@ func (matcher *Matcher) MatchBinary(corpus string) (bool, []string) {
 
 // MatchDSL matches on a generic map result
 func (matcher *Matcher) MatchDSL(data map[string]interface{}) bool {
+	return matcher.MatchDSLWithOptions(data, nil)
+}
+
+// MatchDSLWithOptions evaluates cached expressions with the current scan's policy.
+func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, options *types.Options) bool {
 	logExpressionEvaluationFailure := func(matcherName string, err error) {
 		gologger.Warning().Msgf("Could not evaluate expression: %s, error: %s", matcherName, err.Error())
 	}
@@ -200,7 +211,7 @@ func (matcher *Matcher) MatchDSL(data map[string]interface{}) bool {
 	// Iterate over all the expressions accepted as valid
 	for i, expression := range matcher.dslCompiled {
 		if varErr := expressions.ContainsUnresolvedVariables(expression.String()); varErr != nil {
-			resolvedExpression, err := resolveDSLStringMarkers(expression.String(), data)
+			resolvedExpression, err := resolveDSLStringMarkers(expression.String(), data, options)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
 				return false
@@ -212,7 +223,7 @@ func (matcher *Matcher) MatchDSL(data map[string]interface{}) bool {
 			}
 		}
 
-		result, err := expression.Evaluate(data)
+		result, err := dsl.EvalWithOptions(expression, data, options)
 		if err != nil {
 			if matcher.condition == ANDCondition {
 				return false
@@ -253,7 +264,15 @@ func (matcher *Matcher) MatchDSL(data map[string]interface{}) bool {
 // MatchXPath matches on a generic map result
 func (matcher *Matcher) MatchXPath(corpus string) bool {
 	if strings.HasPrefix(corpus, "<?xml") {
-		return matcher.MatchXML(corpus)
+		matched, err := matcher.matchXML(corpus)
+		if err == nil {
+			return matched
+		}
+		// The document claims to be XML but is not well-formed XML.
+		// XHTML pages routinely carry an XML declaration while using
+		// HTML5 void elements and named entities, which a strict XML
+		// parser rejects. Fall back to the HTML parser instead of
+		// silently reporting no match.
 	}
 	return matcher.MatchHTML(corpus)
 }
@@ -295,11 +314,20 @@ func (matcher *Matcher) MatchHTML(corpus string) bool {
 	return matches > 0
 }
 
-// MatchXML matches items from XML using XPath selectors
+// MatchXML matches items from XML using XPath selectors. Documents that
+// cannot be parsed as XML never match.
 func (matcher *Matcher) MatchXML(corpus string) bool {
+	matched, _ := matcher.matchXML(corpus)
+	return matched
+}
+
+// matchXML matches items from XML using XPath selectors and reports the
+// parse error, if any, so that callers can fall back to the HTML parser for
+// documents that only claim to be XML.
+func (matcher *Matcher) matchXML(corpus string) (bool, error) {
 	doc, err := xmlquery.Parse(strings.NewReader(corpus))
 	if err != nil {
-		return false
+		return false, err
 	}
 
 	matches := 0
@@ -316,7 +344,7 @@ func (matcher *Matcher) MatchXML(corpus string) bool {
 			// return false as the AND condition fails on any single mismatch.
 			switch matcher.condition {
 			case ANDCondition:
-				return false
+				return false, nil
 			case ORCondition:
 				continue
 			}
@@ -324,12 +352,12 @@ func (matcher *Matcher) MatchXML(corpus string) bool {
 
 		// If the condition was an OR, return on the first match.
 		if matcher.condition == ORCondition && !matcher.MatchAll {
-			return true
+			return true, nil
 		}
 		matches = matches + len(nodes)
 	}
 
-	return matches > 0
+	return matches > 0, nil
 }
 
 // ignoreErr checks if the error is to be ignored or not

@@ -6,6 +6,7 @@ import (
 
 	"github.com/antchfx/htmlquery"
 	"github.com/antchfx/xmlquery"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
@@ -80,7 +81,14 @@ func (e *Extractor) ExtractKval(data map[string]interface{}) map[string]struct{}
 // ExtractXPath extracts items from text using XPath selectors
 func (e *Extractor) ExtractXPath(corpus string) map[string]struct{} {
 	if strings.HasPrefix(corpus, "<?xml") {
-		return e.ExtractXML(corpus)
+		if results, err := e.extractXML(corpus); err == nil {
+			return results
+		}
+		// The document claims to be XML but is not well-formed XML.
+		// XHTML pages routinely carry an XML declaration while using
+		// HTML5 void elements and named entities, which a strict XML
+		// parser rejects. Fall back to the HTML parser instead of
+		// returning no results.
 	}
 	return e.ExtractHTML(corpus)
 }
@@ -114,13 +122,22 @@ func (e *Extractor) ExtractHTML(corpus string) map[string]struct{} {
 	return results
 }
 
-// ExtractXML extracts items from XML using XPath selectors
+// ExtractXML extracts items from XML using XPath selectors. Documents that
+// cannot be parsed as XML yield no results.
 func (e *Extractor) ExtractXML(corpus string) map[string]struct{} {
+	results, _ := e.extractXML(corpus)
+	return results
+}
+
+// extractXML extracts items from XML using XPath selectors and reports the
+// parse error, if any, so that callers can fall back to the HTML parser for
+// documents that only claim to be XML.
+func (e *Extractor) extractXML(corpus string) (map[string]struct{}, error) {
 	results := make(map[string]struct{})
 
 	doc, err := xmlquery.Parse(strings.NewReader(corpus))
 	if err != nil {
-		return results
+		return results, err
 	}
 
 	for _, k := range e.XPath {
@@ -141,7 +158,7 @@ func (e *Extractor) ExtractXML(corpus string) map[string]struct{} {
 			}
 		}
 	}
-	return results
+	return results, nil
 }
 
 // ExtractJSON extracts text from a corpus using JQ queries and returns it
@@ -182,10 +199,15 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 
 // ExtractDSL execute the expression and returns the results
 func (e *Extractor) ExtractDSL(data map[string]interface{}) map[string]struct{} {
+	return e.ExtractDSLWithOptions(data, nil)
+}
+
+// ExtractDSLWithOptions evaluates cached expressions with the current scan's policy.
+func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *types.Options) map[string]struct{} {
 	results := make(map[string]struct{})
 
 	for _, compiledExpression := range e.dslCompiled {
-		result, err := compiledExpression.Evaluate(data)
+		result, err := dsl.EvalWithOptions(compiledExpression, data, options)
 		// ignore errors that are related to missing parameters
 		// eg: dns dsl can have all the parameters that are not present
 		if err != nil && !strings.HasPrefix(err.Error(), "No parameter") {

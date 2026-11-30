@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alecthomas/chroma/quick"
+	"github.com/alecthomas/chroma/v2/quick"
 	"github.com/ditashi/jsbeautifier-go/jsbeautifier"
 	"github.com/projectdiscovery/goja"
 
@@ -152,6 +152,9 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 				extractor.Part = "response"
 			}
 		}
+		// llm operators only evaluate once they hold the scan's client; without
+		// it every llm path returns a negative result instead of an error.
+		protocols.BindLLMOperators(compiled, options)
 		request.CompiledOperators = compiled
 	}
 
@@ -222,6 +225,10 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		// the raw value is preserved in allvars for downstream templating.
 		metaSrc.AddVariable(gozerotypes.Variable{Name: name, Value: sanitizeEnvValue(v)})
 	}
+	// added after template variables so -proxy wins, and kept out of the
+	// result event so proxy credentials never reach the output
+	templateVarCount := len(metaSrc.Variables)
+	metaSrc.AddVariable(proxyEnvVariables(request.options.Options)...)
 
 	if request.PreCondition != "" {
 		if request.options.Options.Debug || request.options.Options.DebugRequests {
@@ -242,6 +249,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 			&compiler.ExecuteOptions{
 				ExecutionId:     request.options.Options.ExecutionId,
 				TimeoutVariants: request.options.Options.GetTimeouts(),
+				ProxyURL:        request.options.Options.AliveHttpProxy,
 				Source:          &request.PreCondition,
 				Callback:        registerPreConditionFunctions,
 				Cleanup:         cleanUpPreConditionFunctions,
@@ -320,7 +328,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 
 	data := make(output.InternalEvent)
 	// also include all request variables in result event
-	for _, value := range metaSrc.Variables {
+	for _, value := range metaSrc.Variables[:templateVarCount] {
 		data[value.Name] = value.Value
 	}
 
@@ -352,7 +360,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	event := eventcreator.CreateEvent(request, data, request.options.Options.Debug || request.options.Options.DebugResponse)
 	if request.options.Interactsh != nil {
 		event.UsesInteractsh = true
-		request.options.Interactsh.RequestEvent(interactshURLs, &interactsh.RequestData{
+		request.options.RegisterInteractshRequest(interactshURLs, &interactsh.RequestData{
 			MakeResultFunc: request.MakeResultEvent,
 			Event:          event,
 			Operators:      request.CompiledOperators,
@@ -393,12 +401,12 @@ var RequestPartDefinitions = map[string]string{
 // true and a list of matched snippets if the matcher type is supports it
 // otherwise false and an empty string slice
 func (request *Request) Match(data map[string]interface{}, matcher *matchers.Matcher) (bool, []string) {
-	return protocols.MakeDefaultMatchFunc(data, matcher)
+	return protocols.MakeDefaultMatchFuncWithExecutorOptions(data, matcher, request.options)
 }
 
 // Extract performs extracting operation for an extractor on model and returns true or false.
 func (request *Request) Extract(data map[string]interface{}, matcher *extractors.Extractor) map[string]struct{} {
-	return protocols.MakeDefaultExtractFunc(data, matcher)
+	return protocols.MakeDefaultExtractFuncWithExecutorOptions(data, matcher, request.options)
 }
 
 // MakeResultEvent creates a result event from internal wrapped event
@@ -490,11 +498,51 @@ func prettyPrint(templateId string, buff string) {
 
 // UpdateOptions replaces this request's options with a new copy
 func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
+	r.Operators = protocols.CloneOperators(r.Operators)
+	r.CompiledOperators = nil
+	if r.options == nil {
+		if opts != nil {
+			r.options = opts.Copy()
+		}
+		return
+	}
+	r.options = r.options.Copy()
 	r.options.ApplyNewEngineOptions(opts)
 }
 
 func (r *Request) useSandbox() bool {
 	return r.Sandbox != nil && r.Sandbox.Image != ""
+}
+
+// proxyEnvNames are the variables common HTTP clients (curl, python, go,
+// java via wrappers) read a proxy from.
+var proxyEnvNames = []string{
+	"HTTP_PROXY",
+	"HTTPS_PROXY",
+	"ALL_PROXY",
+	"http_proxy",
+	"https_proxy",
+	"all_proxy",
+}
+
+// proxyEnvVariables returns the proxy selected with -proxy as environment
+// variables for the code subprocess, or nil when no proxy is in use.
+func proxyEnvVariables(options *types.Options) []gozerotypes.Variable {
+	if options == nil {
+		return nil
+	}
+	proxyURL := options.AliveHttpProxy
+	if proxyURL == "" {
+		proxyURL = options.AliveSocksProxy
+	}
+	if proxyURL == "" {
+		return nil
+	}
+	vars := make([]gozerotypes.Variable, 0, len(proxyEnvNames))
+	for _, name := range proxyEnvNames {
+		vars = append(vars, gozerotypes.Variable{Name: name, Value: sanitizeEnvValue(proxyURL)})
+	}
+	return vars
 }
 
 // sanitizeEnvValue removes NUL bytes, which are invalid in a subprocess

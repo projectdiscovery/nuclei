@@ -5,6 +5,7 @@ package http
 //	-> request.executePayloadUsingRules [executes single payload on all rules (if more than 1)]
 //		-> request.executeGeneratedFuzzingRequest [execute final generated fuzzing request and get result]
 
+//nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 import (
 	"context"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
@@ -73,7 +75,8 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 				gologger.Verbose().Msgf("[%s] fuzz: %s\n", request.options.TemplateID, err)
 				return nil
 			}
-			if errors.Is(err, ErrMissingVars) {
+
+			if errors.Is(err, ErrMissingVars) || errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 				return err
 			}
 			gologger.Verbose().Msgf("[%s] fuzz: payload request execution failed: %s\n", request.options.TemplateID, err)
@@ -106,7 +109,8 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 			gologger.Verbose().Msgf("[%s] fuzz: %s\n", request.options.TemplateID, err)
 			return nil
 		}
-		if errors.Is(err, ErrMissingVars) {
+
+		if errors.Is(err, ErrMissingVars) || errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 			return err
 		}
 		gologger.Verbose().Msgf("[%s] fuzz: payload request execution failed: %s\n", request.options.TemplateID, err)
@@ -131,6 +135,7 @@ func (request *Request) executeAllFuzzingRules(input *contextargs.Context, value
 		default:
 		}
 
+		var callbackErr error
 		input := &fuzz.ExecuteRuleInput{
 			Input:             input,
 			DisplayFuzzPoints: request.options.Options.DisplayFuzzPoints,
@@ -142,7 +147,12 @@ func (request *Request) executeAllFuzzingRules(input *contextargs.Context, value
 				}
 
 				// TODO: replace this after scanContext Refactor
-				return request.executeGeneratedFuzzingRequest(gr, input, callback)
+				keepGoing, err := request.executeGeneratedFuzzingRequest(gr, input, callback)
+				if err != nil {
+					callbackErr = err
+					return false
+				}
+				return keepGoing
 			},
 			Values:      values,
 			BaseRequest: baseRequest.Clone(context.TODO()),
@@ -153,6 +163,9 @@ func (request *Request) executeAllFuzzingRules(input *contextargs.Context, value
 			input.AnalyzerParams = request.Analyzer.Parameters
 		}
 		err := rule.Execute(input)
+		if callbackErr != nil {
+			return callbackErr
+		}
 		if err == nil {
 			applicable = true
 			continue
@@ -175,25 +188,22 @@ func (request *Request) executeAllFuzzingRules(input *contextargs.Context, value
 }
 
 // executeGeneratedFuzzingRequest executes a generated fuzzing request after building it using rules and payloads
-func (request *Request) executeGeneratedFuzzingRequest(gr fuzz.GeneratedRequest, input *contextargs.Context, callback protocols.OutputEventCallback) bool {
+func (request *Request) executeGeneratedFuzzingRequest(gr fuzz.GeneratedRequest, input *contextargs.Context, callback protocols.OutputEventCallback) (bool, error) {
 	hasInteractMatchers := interactsh.HasMatchers(request.CompiledOperators)
 	hasInteractMarkers := len(gr.InteractURLs) > 0
 	if request.options.HostErrorsCache != nil && request.options.HostErrorsCache.Check(request.options.ProtocolType.String(), input) {
-		return false
+		return false, hosterrorscache.ErrUnresponsiveHost
 	}
-	// Extract hostname for per-host rate limiting: prefer the concrete fuzzed
-	// request URL (rules may change host/port), fall back to the input target
-	hostname := input.MetaInput.Input
-	if gr.Request != nil && gr.Request.Request != nil && gr.Request.Request.URL != nil {
-		hostname = gr.Request.Request.URL.String()
-	}
-	request.rateLimitTake(hostname)
 	req := &generatedRequest{
 		request:              gr.Request,
 		dynamicValues:        gr.DynamicValues,
 		interactshURLs:       gr.InteractURLs,
 		original:             request,
 		fuzzGeneratedRequest: gr,
+	}
+	// Same key executeRequest will observe, including a host or port the fuzz rule rewrote.
+	if err := request.rateLimitTake(input.Context(), hostBackoffKey(req, input)); err != nil {
+		return false, err
 	}
 	var gotMatches bool
 	requestErr := request.executeRequest(input, req, gr.DynamicValues, hasInteractMatchers, func(event *output.InternalWrappedEvent) {
@@ -216,7 +226,7 @@ func (request *Request) executeGeneratedFuzzingRequest(gr fuzz.GeneratedRequest,
 				Request:        gr.Request,
 			}
 			setInteractshCallback = true
-			request.options.Interactsh.RequestEvent(gr.InteractURLs, requestData)
+			request.options.RegisterInteractshRequest(gr.InteractURLs, requestData)
 			gotMatches = request.options.Interactsh.AlreadyMatched(requestData)
 		} else {
 			callback(event)
@@ -235,7 +245,11 @@ func (request *Request) executeGeneratedFuzzingRequest(gr fuzz.GeneratedRequest,
 	}, 0)
 	// If a variable is unresolved, skip all further requests
 	if errors.Is(requestErr, ErrMissingVars) {
-		return false
+		return false, nil
+	}
+	// executeRequest sent nothing, so there is no outcome to record or count.
+	if errors.Is(requestErr, hosterrorscache.ErrUnresponsiveHost) {
+		return false, requestErr
 	}
 	if requestErr != nil {
 		gologger.Verbose().Msgf("[%s] Error occurred in request: %s\n", request.options.TemplateID, requestErr)
@@ -243,14 +257,17 @@ func (request *Request) executeGeneratedFuzzingRequest(gr fuzz.GeneratedRequest,
 	if request.options.HostErrorsCache != nil {
 		request.options.HostErrorsCache.MarkFailedOrRemove(request.options.ProtocolType.String(), input, requestErr)
 	}
+	// Requests() cannot count fuzzing requests up front since they depend on the
+	// input's parameters, so the total grows with each request actually sent.
+	request.options.Progress.AddToTotal(1)
 	request.options.Progress.IncrementRequests()
 
 	// If this was a match, and we want to stop at first match, skip all further requests.
 	shouldStopAtFirstMatch := request.options.Options.StopAtFirstMatch || request.StopAtFirstMatch
 	if shouldStopAtFirstMatch && gotMatches {
-		return false
+		return false, nil
 	}
-	return true
+	return true, nil
 }
 
 // ShouldFuzzTarget checks if given target should be fuzzed or not using `filter` field in template

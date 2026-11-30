@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"os"
+	"strings"
 
 	"github.com/pkg/errors"
 
@@ -37,17 +38,41 @@ var RawInputMode = false
 
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
 func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
-	if RawInputMode {
-		return request.executeRawInput(input.MetaInput.Input, "", input, callback)
+	// Prefer response bodies carried on multi-format inputs (burp/jsonl/yaml).
+	if rr := input.MetaInput.ReqResp; rr != nil && rr.Response != nil && strings.TrimSpace(rr.Response.Raw) != "" {
+		err := request.executeRawInput(rr.Response.Raw, rr.URL.String(), input, callback)
+		if err == nil {
+			request.options.Progress.IncrementRequests()
+		}
+		return err
 	}
 
-	wg, err := syncutil.New(syncutil.WithSize(request.options.Options.BulkSize))
+	if RawInputMode {
+		err := request.executeRawInput(input.MetaInput.Input, "", input, callback)
+		if err == nil {
+			request.options.Progress.IncrementRequests()
+		}
+		return err
+	}
+
+	// Export inputs attach ReqResp with a URL-shaped MetaInput.Input. Without a
+	// response body there is nothing to match offline; do not treat the URL as a filepath.
+	if input.MetaInput.ReqResp != nil {
+		return nil
+	}
+
+	// syncutil.New rejects a size below 1, so a -bs below 1 reads one file at a time.
+	bulkSize := max(request.options.Options.BulkSize, 1)
+
+	wg, err := syncutil.New(syncutil.WithSize(bulkSize)) //nolint:varnamelen // wg names the group throughout
 	if err != nil {
 		return err
 	}
 
-	err = request.getInputPaths(input.MetaInput.Input, func(data string) {
-		wg.Add()
+	err = request.getInputPaths(input.Context(), input.MetaInput.Input, func(data string) error {
+		if err := wg.AddWithContext(input.Context()); err != nil {
+			return err
+		}
 
 		go func(data string) {
 			defer wg.Done()
@@ -83,8 +108,12 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 				return
 			}
 		}(data)
+		return nil
 	})
 	wg.Wait()
+	if err := input.Context().Err(); err != nil {
+		return err
+	}
 	if err != nil {
 		request.options.Output.Request(request.options.TemplatePath, input.MetaInput.Input, "file", err)
 		request.options.Progress.IncrementFailedRequestsBy(1)
@@ -142,5 +171,7 @@ func getURLFromRequest(req *http.Request) string {
 
 // UpdateOptions replaces this request's options with a new copy
 func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
-	r.options = opts
+	if opts != nil {
+		r.options = opts.Copy()
+	}
 }

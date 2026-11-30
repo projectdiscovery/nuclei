@@ -8,6 +8,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/portutil"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
@@ -87,6 +88,32 @@ func TestCompileDeduplicatesPorts(t *testing.T) {
 	require.Equal(t, []string{"21", "22"}, request.ports)
 }
 
+func TestRequestsIncludesPayloadExecutions(t *testing.T) {
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	request := &Request{
+		ID:      "testing-network-payload-count",
+		Address: []string{"{{Host}}"},
+		Port:    "ftp,2121",
+		Inputs:  []*Input{{Data: "USER {{username}}\r\nPASS {{password}}\r\n"}},
+		AttackType: generators.AttackTypeHolder{
+			Value: generators.ClusterBombAttack,
+		},
+		Payloads: map[string]interface{}{
+			"username": []string{"admin", "root"},
+			"password": []string{"password", "toor", "guest"},
+		},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   request.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+
+	require.NoError(t, request.Compile(executerOpts))
+	require.Equal(t, 12, request.Requests(), "two ports times six payload combinations")
+}
+
 func TestNetworkCompileMake(t *testing.T) {
 	options := testutils.DefaultOptions
 
@@ -109,6 +136,33 @@ func TestNetworkCompileMake(t *testing.T) {
 	t.Run("check-tls-with-port", func(t *testing.T) {
 		require.True(t, request.addresses[0].tls, "could not get correct port for host")
 	})
+}
+
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestCompileAppliesTLSPerAddress(t *testing.T) {
+	options := testutils.DefaultOptions
+
+	testutils.Init(options)
+
+	templateID := "testing-network-tls-per-address"
+	request := &Request{
+		ID:       templateID,
+		Address:  []string{"{{Host}}:80", "tls://{{Host}}:443", "{{Host}}:8080", "tls://{{Host}}:8443"},
+		ReadSize: 1024,
+		Inputs:   []*Input{{Data: "test-data"}},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	require.NoError(t, request.Compile(executerOpts))
+
+	require.Equal(t, []addressKV{
+		{address: "{{Host}}:80", tls: false},
+		{address: "{{Host}}:443", tls: true},
+		{address: "{{Host}}:8080", tls: false},
+		{address: "{{Host}}:8443", tls: true},
+	}, request.addresses)
 }
 
 func TestCompileDoesNotPersistValueIntroducedInteractshMarker(t *testing.T) {

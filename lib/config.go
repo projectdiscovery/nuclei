@@ -367,7 +367,9 @@ func UseOutputWriter(writer OutputWriter) NucleiSDKOptions {
 	}
 }
 
-// StatsWriter
+// StatsWriter receives scan statistics. A writer that also implements
+// progress.TaskTracker is told how many template executions the scan runs
+// and how many are done.
 type StatsWriter progress.Progress
 
 // UseStatsWriter allows setting a custom stats writer
@@ -543,7 +545,12 @@ func DisableUpdateCheck() NucleiSDKOptions {
 	}
 }
 
-// WithResumeFile allows setting a resume file
+// WithResumeFile sets the resume file. The engine skips the work the file marks
+// as done, and ExecuteCallbackWithCtx saves the scan's progress to it when its
+// context is cancelled. Every call resumes from the file as the engine loaded it
+// and saves only its own progress. A scan that finishes leaves the file
+// unchanged, so pass a new path for a fresh scan. ThreadSafeNucleiEngine ignores
+// the file.
 func WithResumeFile(file string) NucleiSDKOptions {
 	return func(e *NucleiEngine) error {
 		e.opts.Resume = file

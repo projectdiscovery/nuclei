@@ -3,12 +3,15 @@ package list
 import (
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/miekg/dns"
+	"github.com/projectdiscovery/hmap/filekv"
 	"github.com/projectdiscovery/hmap/store/hybrid"
+	"github.com/projectdiscovery/nuclei/v3/pkg/input/normalize"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -16,6 +19,76 @@ import (
 	"github.com/projectdiscovery/utils/auth/pdcp"
 	"github.com/stretchr/testify/require"
 )
+
+func TestSetItemDedupDoesNotConsumePatternCap(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+	input := &ListInputProvider{
+		hostMap:       hm,
+		normalizeURLs: true,
+		patterns:      normalize.NewFingerprinter(1),
+	}
+	t.Cleanup(input.Close)
+	add := func(raw string) {
+		meta := contextargs.NewMetaInput()
+		meta.Input = raw
+		input.setItem(meta, nil)
+	}
+	add("http://acme.test/user/1")
+	add("http://ACME.test/user/1")
+	add("http://acme.test/user/2")
+	add("http://acme.test/admin")
+
+	require.Equal(t, int64(1), input.dupeCount)
+	require.Equal(t, int64(1), input.patternSkippedCount)
+	require.Equal(t, int64(0), input.skippedCount)
+	require.Equal(t, int64(2), input.inputCount)
+}
+
+func TestSetItemKeepsTheSuppliedTarget(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+	input := &ListInputProvider{
+		hostMap:       hm,
+		normalizeURLs: true,
+		patterns:      normalize.NewFingerprinter(0),
+	}
+	t.Cleanup(input.Close)
+	add := func(raw string) {
+		meta := contextargs.NewMetaInput()
+		meta.Input = raw
+		input.setItem(meta, nil)
+	}
+	add("http://ACME.test/page/")
+	add("http://acme.test/page?utm_source=news")
+
+	require.Equal(t, int64(1), input.dupeCount)
+	require.Equal(t, int64(1), input.inputCount)
+	var got []string
+	input.Iterate(func(value *contextargs.MetaInput) bool {
+		got = append(got, value.Input)
+		return true
+	})
+	require.Equal(t, []string{"http://ACME.test/page/"}, got)
+}
+
+func TestSetItemWithoutNormalizationKeepsCaseVariants(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+	input := &ListInputProvider{
+		hostMap:       hm,
+		normalizeURLs: false,
+		patterns:      normalize.NewFingerprinter(0),
+	}
+	t.Cleanup(input.Close)
+	for _, raw := range []string{"http://ACME.test/page", "http://acme.test/page"} {
+		meta := contextargs.NewMetaInput()
+		meta.Input = raw
+		input.setItem(meta, nil)
+	}
+	require.Equal(t, int64(0), input.dupeCount)
+	require.Equal(t, int64(2), input.inputCount)
+}
 
 func Test_expandCIDR(t *testing.T) {
 	tests := []struct {
@@ -36,7 +109,7 @@ func Test_expandCIDR(t *testing.T) {
 		input := &ListInputProvider{hostMap: hm}
 
 		ips := expand.CIDR(tt.cidr)
-		input.addTargets("", ips)
+		input.addTargets("", ips, nil)
 		// scan
 		got := []string{}
 		input.hostMap.Scan(func(k, _ []byte) error {
@@ -171,6 +244,24 @@ func Test_scanallips_normalizeStoreInputValue(t *testing.T) {
 		require.ElementsMatchf(t, tt.expected, got, "could not get correct ips for hostname %v", tt.hostname)
 		input.Close()
 	}
+
+	// -mup 1 keeps the url on each ip, as every ip is a server of its own
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+	input := &ListInputProvider{
+		hostMap:   hm,
+		ipOptions: &ipOptions{ScanAllIPs: true, IPV4: true, IPV6: true},
+		patterns:  normalize.NewFingerprinter(1),
+	}
+	defer input.Close()
+	input.Set(defaultOpts.ExecutionId, "https://scanme.sh/user/1")
+	input.Set(defaultOpts.ExecutionId, "https://scanme.sh/user/2")
+	var got []string
+	input.Iterate(func(value *contextargs.MetaInput) bool {
+		got = append(got, value.Input+" "+value.CustomIP)
+		return true
+	})
+	require.ElementsMatch(t, []string{"https://scanme.sh/user/1 128.199.158.128", "https://scanme.sh/user/1 2400:6180:0:d0::91:1001"}, got)
 }
 
 func Test_expandASNInputValue(t *testing.T) {
@@ -200,7 +291,7 @@ func Test_expandASNInputValue(t *testing.T) {
 		input := &ListInputProvider{hostMap: hm}
 		// get the IP addresses for ASN number
 		ips := expand.ASN(tt.asn)
-		input.addTargets("", ips)
+		input.addTargets("", ips, nil)
 		// scan the hmap
 		got := []string{}
 		input.hostMap.Scan(func(k, v []byte) error {
@@ -223,4 +314,43 @@ func Test_expandASNInputValue(t *testing.T) {
 
 		require.ElementsMatch(t, items, got, "could not get correct ips")
 	}
+}
+
+func TestStreamModeAppliesExcludedHosts(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+
+	fkvOptions := filekv.DefaultOptions
+	fkvOptions.MaxItems = DefaultMaxDedupeItemsCount
+	fkvOptions.Path = filepath.Join(t.TempDir(), "input-stream")
+	stream, err := filekv.Open(fkvOptions)
+	require.NoError(t, err)
+
+	input := &ListInputProvider{
+		hostMap:       hm,
+		normalizeURLs: true,
+		patterns:      normalize.NewFingerprinter(0),
+		excludedHosts: make(map[string]struct{}),
+		hostMapStream: stream,
+	}
+	t.Cleanup(input.Close)
+
+	add := func(raw string) {
+		meta := contextargs.NewMetaInput()
+		meta.Input = raw
+		input.setItem(meta, nil)
+	}
+	add("http://192.0.2.10/")
+	add("http://192.0.2.20/")
+
+	input.Del("", "192.0.2.10")
+	require.Equal(t, int64(1), input.excludedCount)
+	require.Equal(t, int64(1), input.Count())
+
+	var got []string
+	input.Iterate(func(value *contextargs.MetaInput) bool {
+		got = append(got, value.Input)
+		return true
+	})
+	require.Equal(t, []string{"http://192.0.2.20/"}, got)
 }

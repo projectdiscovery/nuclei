@@ -6,6 +6,9 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
@@ -335,4 +339,112 @@ func TestFlowRequestConditionWithPayloads(t *testing.T) {
 		require.Nil(t, err, "could not execute template")
 		require.True(t, gotresults, "expected match with flow + payloads (issue #5095)")
 	})
+}
+
+type countingProgress struct {
+	testutils.MockProgressClient
+	total, requests atomic.Int64
+}
+
+func (p *countingProgress) AddToTotal(delta int64)                { p.total.Add(delta) }
+func (p *countingProgress) IncrementRequests()                    { p.requests.Add(1) }
+func (p *countingProgress) SetRequests(count uint64)              { p.requests.Add(int64(count)) }
+func (p *countingProgress) IncrementFailedRequestsBy(count int64) { p.requests.Add(count) }
+
+// TestFlowProgressEndsComplete checks that a flow ends with every request in
+// the total processed, counting skipped requests as processed and repeated
+// runs in the total, and that it sends exactly what the flow runs.
+func TestFlowProgressEndsComplete(t *testing.T) {
+	setup()
+	var hits atomic.Int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = fmt.Fprint(w, "ok")
+	}))
+	defer ts.Close()
+
+	tests := []struct {
+		name  string
+		flow  string
+		sent  int64
+		total int64
+	}{
+		{name: "all requests", flow: "http(1); http(2); http(3);", sent: 3, total: 3},
+		{name: "skipped requests", flow: "http(1);", sent: 1, total: 3},
+		{name: "skipped and repeated", flow: `http(1); if (template["status_code"] == 999) { http(2); } http(3); http(3);`, sent: 3, total: 4},
+		{name: "by id", flow: `http("a");`, sent: 1, total: 3},
+		{name: "no arguments", flow: "http();", sent: 3, total: 3},
+	}
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			hits.Store(0)
+			// each case is its own scan, which the engine starts this way
+			httpclientpool.ResetSharedResponses(executerOpts.Options)
+			p := &countingProgress{}
+			opts := *executerOpts
+			opts.Progress = p
+
+			path := filepath.Join(t.TempDir(), fmt.Sprintf("flow-progress-%d.yaml", i))
+			tmpl := fmt.Sprintf(`id: flow-progress-%d
+info: {name: flow-progress, author: pdteam, severity: info}
+flow: |
+  %s
+http:
+  - id: a
+    method: GET
+    path: ["{{BaseURL}}/a"]
+  - id: b
+    method: GET
+    path: ["{{BaseURL}}/b"]
+  - id: c
+    method: GET
+    path: ["{{BaseURL}}/c"]
+`, i, tc.flow)
+			require.NoError(t, os.WriteFile(path, []byte(tmpl), 0o600))
+
+			template, err := templates.Parse(path, nil, &opts)
+			require.NoError(t, err, "could not parse template")
+			require.NoError(t, template.Executer.Compile(), "could not compile template")
+			p.total.Store(int64(template.Executer.Requests()))
+
+			ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), ts.URL))
+			_, err = template.Executer.Execute(ctx)
+			require.NoError(t, err, "could not execute template")
+
+			require.Equal(t, tc.sent, hits.Load(), "unexpected requests sent")
+			require.Equal(t, tc.total, p.total.Load(), "unexpected total")
+			require.Equal(t, tc.total, p.requests.Load(), "progress should end complete")
+		})
+	}
+}
+
+// TestFlowRuntimeIsNotSharedAcrossTemplates checks that a flow which changes the
+// globals of its runtime does not change the flow of a later template.
+func TestFlowRuntimeIsNotSharedAcrossTemplates(t *testing.T) {
+	setup()
+	router := httprouter.New()
+	router.GET("/first", func(w http.ResponseWriter, r *http.Request, _ httprouter.Params) {
+		_, _ = fmt.Fprint(w, "first-ok")
+	})
+	router.GET("/second", func(w http.ResponseWriter, r *http.Request, _ httprouter.Params) {
+		_, _ = fmt.Fprint(w, "second-ok")
+	})
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+
+	execute := func(path string) bool {
+		tmpl, err := templates.Parse(path, nil, executerOpts)
+		require.Nil(t, err, "could not parse template")
+		require.Nil(t, tmpl.Executer.Compile(), "could not compile template")
+
+		input := contextargs.NewWithInput(context.Background(), ts.URL)
+		gotresults, err := tmpl.Executer.Execute(scan.NewScanContext(context.Background(), input))
+		require.Nil(t, err, "could not execute template")
+		return gotresults
+	}
+
+	for i := 0; i < 10; i++ {
+		execute("testcases/flow-runtime-first.yaml")
+		require.True(t, execute("testcases/flow-runtime-second.yaml"), "second flow ran in a runtime changed by another template (run %d)", i)
+	}
 }
