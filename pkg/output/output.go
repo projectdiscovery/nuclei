@@ -390,7 +390,12 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 	// user-supplied -redact keys. patterns are compiled once and cached to
 	// avoid recompiling regexes on every event in the write hot path.
 	patterns := w.redactionPatterns()
-	event.Request = redactWithSet(event.Request, patterns)
+	// a javascript result's request is the template's own script, not
+	// traffic: redacting it only corrupts the shown code (e.g. a variable
+	// named cookie), so it is kept as written
+	if event.Type != "javascript" {
+		event.Request = redactWithSet(event.Request, patterns)
+	}
 	event.Response = redactWithSet(event.Response, patterns)
 	event.CURLCommand = redactWithSet(event.CURLCommand, patterns)
 	event.Matched = redactWithSet(event.Matched, patterns)

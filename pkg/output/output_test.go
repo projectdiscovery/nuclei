@@ -315,3 +315,21 @@ func TestFormatJSONSanitizesNestedMetadataMaps(t *testing.T) {
 	require.NoError(t, err, "formatJSON should not fail on nested map[interface{}]interface{} (#7971)")
 	require.Contains(t, string(data), `"labels":{"en":"Hello","nested_list":[{"inner_key":"inner_val"}]}`)
 }
+
+// A javascript result's request is the template script; it is shown as
+// written while the response and other protocols are still redacted.
+func TestStandardWriterKeepsJavascriptSource(t *testing.T) {
+	w, err := NewStandardWriter(&types.Options{})
+	require.NoError(t, err)
+	w.DisableStdout = true
+
+	const script = "const COOKIE = 'monster';\nres.cookie = COOKIE;\nExport(JSON.stringify(res));"
+	js := &ResultEvent{Type: "javascript", Request: script, Response: "Cookie: session=abc"}
+	httpEvent := &ResultEvent{Type: "http", Request: "GET / HTTP/1.1\r\nCookie: session=abc\r\n\r\n"}
+	require.NoError(t, w.Write(js))
+	require.NoError(t, w.Write(httpEvent))
+
+	require.Equal(t, script, js.Request)
+	require.Equal(t, "Cookie: ***", js.Response)
+	require.Equal(t, "GET / HTTP/1.1\r\nCookie: ***\r\n\r\n", httpEvent.Request)
+}
