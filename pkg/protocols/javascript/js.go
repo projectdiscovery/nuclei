@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -977,11 +978,31 @@ func (request *Request) MakeResultEventItem(wrapped *output.InternalWrappedEvent
 	return data
 }
 
+// splitLiterals matches numeric literals the beautifier splits apart:
+// BigInt literals (1n, 0xffn) and binary or octal literals (0b101, 0o17n),
+// which it prints as "1 n" or "0 b101".
+var splitLiterals = regexp.MustCompile(`\b(0[bB][01_]+n?|0[oO][0-7_]+n?|0[xX][0-9a-fA-F_]+n|[0-9][0-9_]*n)\b`)
+
 func beautifyJavascript(code string) string {
 	opts := jsbeautifier.DefaultOptions()
 	beautified, err := jsbeautifier.Beautify(&code, opts)
 	if err != nil {
 		return code
+	}
+	// join the literals from the source the beautifier split, so the shown
+	// script still runs
+	seen := map[string]bool{}
+	for _, literal := range splitLiterals.FindAllString(code, -1) {
+		if seen[literal] {
+			continue
+		}
+		seen[literal] = true
+		parts := make([]string, 0, len(literal))
+		for _, r := range literal {
+			parts = append(parts, regexp.QuoteMeta(string(r)))
+		}
+		split := regexp.MustCompile(`(^|[^0-9A-Za-z_$.])` + strings.Join(parts, ` ?`) + `\b`)
+		beautified = split.ReplaceAllString(beautified, "${1}"+literal)
 	}
 	return beautified
 }

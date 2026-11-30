@@ -69,3 +69,14 @@ func TestGeneratorPayloadInteractshMarkerRendersBeforeArgs(t *testing.T) {
 	require.Equal(t, renderedPayload.InteractURLs[0], args["cb"])
 	require.NotContains(t, args["cb"], "{{interactsh-url}}")
 }
+
+// The beautified script shown in results must keep BigInt literals intact.
+func TestBeautifyKeepsBigIntLiterals(t *testing.T) {
+	src := "const a = 0x44154dc9d4e63bdfn; const b = 1n + 2n; const s = 'v1 n'; w.WriteU64BE(0b101n); const m = 0o17 | 0b11;"
+	got := beautifyJavascript(src)
+	for _, literal := range []string{"0x44154dc9d4e63bdfn", "1n", "2n", "0b101n", "0o17", "0b11"} {
+		require.Contains(t, got, literal)
+	}
+	require.Contains(t, got, "'v1 n'", "strings that only look like split literals are unchanged")
+	require.NotContains(t, got, "bdf n")
+}
