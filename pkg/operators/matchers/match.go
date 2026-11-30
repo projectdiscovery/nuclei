@@ -143,14 +143,9 @@ func (matcher *Matcher) matchWordsASCIIFold(corpus string, data map[string]inter
 		if matcher.CaseInsensitive {
 			word = strings.ToLower(word)
 		}
-		var found bool
-		if isLowerASCII(word) {
-			found = containsFoldASCII(corpus, word)
-		} else {
-			// strings.ToLower can map a non-ASCII rune to ASCII, so compare
-			// with a lowercase copy of the corpus.
-			found = strings.Contains(strings.ToLower(corpus), word)
-		}
+		// The lowercase form of an ASCII corpus has only lowercase ASCII, so a
+		// word with other bytes cannot match.
+		found := isLowerASCII(word) && containsFoldASCII(corpus, word)
 		// Continue if the word doesn't match
 		if !found {
 			// If we are in an AND request and a match failed,
