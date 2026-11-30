@@ -15,9 +15,11 @@ func init() {
 	module.Set(
 		gojs.Objects{
 			// Functions
+			"CalcSize":        lib_structs.CalcSize,
 			"Pack":            lib_structs.Pack,
 			"StructsCalcSize": lib_structs.StructsCalcSize,
 			"Unpack":          lib_structs.Unpack,
+			"UnpackFrom":      lib_structs.UnpackFrom,
 
 			// Var and consts
 

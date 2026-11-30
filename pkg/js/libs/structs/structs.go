@@ -1,87 +1,91 @@
 package structs
 
 import (
-	_ "embed"
+	"context"
 
-	"github.com/projectdiscovery/gostruct"
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils/structfmt"
 )
 
-// StructsUnpack the byte slice (presumably packed by Pack(format, msg)) according to the given format.
-// The result is a []interface{} slice even if it contains exactly one item.
-// The byte slice must contain not less the amount of data required by the format
-// (len(msg) must more or equal CalcSize(format)).
-// Ex: structs.Unpack(">I", buff[:nb])
+// Pack returns a Uint8Array containing values packed according to the given
+// format (see https://docs.python.org/3/library/struct.html).
+//
+// Format: a byte order marker (< little endian, the default; > or ! big
+// endian) followed by fields, each optionally prefixed with a count:
+// x pad, c char, b/B int8/uint8, ? bool, h/H int16/uint16, i/I and l/L
+// int32/uint32, q/Q int64/uint64, f float32, d float64, Ns N-byte string,
+// Np pascal string. Values may be a single value or an array of values.
+// 64-bit values beyond 2^53 must be passed as BigInt.
 // @example
 // ```javascript
 // const structs = require('nuclei/structs');
-// const result = structs.Unpack('H', [0]);
+// const packed = structs.Pack('>HI', [1, 0xdeadbeef]);
 // ```
-func Unpack(format string, msg []byte) ([]interface{}, error) {
-	return gostruct.UnPack(buildFormatSliceFromStringFormat(format), msg)
+// @example
+// ```javascript
+// const structs = require('nuclei/structs');
+// const header = structs.Pack('<4sIQ', ['SMB2', 64, 0xfffffffffffffffen]);
+// ```
+func Pack(ctx context.Context, format string, values any) (jsutils.Uint8Array, error) {
+	data, err := structfmt.PackArgs(format, values)
+	if err != nil {
+		return nil, err
+	}
+	return jsutils.BytesToValue(ctx, data)
 }
 
-// StructsPack returns a byte slice containing the values of msg slice packed according to the given format.
-// The items of msg slice must match the values required by the format exactly.
-// Ex: structs.pack("H", 0)
+// Unpack unpacks data according to the given format and returns an array of
+// values. Data may be longer than the format; extra bytes are ignored.
+// Integers outside the safe javascript range are returned as BigInt and
+// c, s and p fields are returned as Uint8Array.
 // @example
 // ```javascript
 // const structs = require('nuclei/structs');
-// const packed = structs.Pack('H', [0]);
+// const [length, type] = structs.Unpack('>IH', [0, 0, 0, 16, 0, 1]);
 // ```
-func Pack(formatStr string, msg interface{}) ([]byte, error) {
-	var args []interface{}
-	switch v := msg.(type) {
-	case []interface{}:
-		args = v
-	default:
-		args = []interface{}{v}
-	}
-	format := buildFormatSliceFromStringFormat(formatStr)
-
-	var idxMsg int
-	for _, f := range format {
-		switch f {
-		case "<", ">", "!":
-		case "h", "H", "i", "I", "l", "L", "q", "Q", "b", "B":
-			switch v := args[idxMsg].(type) {
-			case int64:
-				args[idxMsg] = int(v)
-			}
-			idxMsg++
-		}
-	}
-	return gostruct.Pack(format, args)
+func Unpack(ctx context.Context, format string, data jsutils.BytesLike) ([]any, error) {
+	return UnpackFrom(ctx, format, data, 0)
 }
 
-// StructsCalcSize returns the number of bytes needed to pack the values according to the given format.
-// Ex: structs.CalcSize("H")
+// UnpackFrom unpacks data according to the given format starting at offset.
 // @example
 // ```javascript
 // const structs = require('nuclei/structs');
-// const size = structs.CalcSize('H');
+// const [type] = structs.UnpackFrom('>H', response, 4);
+// ```
+func UnpackFrom(ctx context.Context, format string, data jsutils.BytesLike, offset int) ([]any, error) {
+	raw, err := jsutils.ToBytes(data)
+	if err != nil {
+		return nil, err
+	}
+	f, err := structfmt.Parse(format)
+	if err != nil {
+		return nil, err
+	}
+	values, err := f.UnpackFrom(raw, offset)
+	if err != nil {
+		return nil, err
+	}
+	return jsutils.ToJSValues(ctx, values)
+}
+
+// CalcSize returns the number of bytes the given format packs to.
+// @example
+// ```javascript
+// const structs = require('nuclei/structs');
+// const size = structs.CalcSize('>HI'); // 6
+// ```
+func CalcSize(format string) (int, error) {
+	return structfmt.CalcSize(format)
+}
+
+// StructsCalcSize returns the number of bytes the given format packs to.
+// It is kept for compatibility; use CalcSize.
+// @example
+// ```javascript
+// const structs = require('nuclei/structs');
+// const size = structs.StructsCalcSize('H');
 // ```
 func StructsCalcSize(format string) (int, error) {
-	return gostruct.CalcSize(buildFormatSliceFromStringFormat(format))
-}
-
-func buildFormatSliceFromStringFormat(format string) []string {
-	var formats []string
-	temp := ""
-
-	for _, c := range format {
-		if c >= '0' && c <= '9' {
-			temp += string(c)
-		} else {
-			if temp != "" {
-				formats = append(formats, temp+string(c))
-				temp = ""
-			} else {
-				formats = append(formats, string(c))
-			}
-		}
-	}
-	if temp != "" {
-		formats = append(formats, temp)
-	}
-	return formats
+	return structfmt.CalcSize(format)
 }
