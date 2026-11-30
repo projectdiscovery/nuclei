@@ -4,15 +4,32 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/goja"
+	jsbytes "github.com/projectdiscovery/nuclei/v3/pkg/js/libs/bytes"
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
@@ -431,16 +448,976 @@ func TestNetConnWithoutConnection(t *testing.T) {
 			t.Parallel()
 
 			conn := newConn(t)
+			rt := goja.New()
+			ctx := context.WithValue(context.Background(), jsutils.RuntimeContextKey, rt) //nolint:staticcheck
 			require.NoError(t, conn.Close())
-			require.ErrorContains(t, conn.Send("x"), "no connection")
+			require.ErrorContains(t, conn.Send(rt.ToValue("x")), "no connection")
 			require.ErrorContains(t, conn.SendHex("78"), "no connection")
-			require.ErrorContains(t, conn.SendArray([]any{120}), "no connection")
+			require.ErrorContains(t, conn.SendArray(rt.ToValue([]any{120})), "no connection")
 
-			_, err := conn.Recv(1)
+			_, err := conn.Recv(ctx, 1)
 			require.ErrorContains(t, err, "no connection")
 
-			_, err = conn.RecvFull(1)
+			_, err = conn.RecvFull(ctx, 1)
 			require.ErrorContains(t, err, "no connection")
 		})
 	}
+}
+
+// wireGreeting is sent by the test server on connect. It contains bytes that
+// are not valid UTF-8 (0xff, 0x80, 0xc3 0x28) to catch lossy conversions.
+var wireGreeting = []byte{0xff, 0x00, 0x80, 'A', 'B', 0xc3, 0x28}
+
+// wireServer accepts connections, sends wireGreeting and reports everything
+// the client wrote before closing the connection.
+func wireServer(t *testing.T) (string, <-chan []byte) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	received := make(chan []byte, 16)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				_, _ = c.Write(wireGreeting)
+				_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+				data, _ := io.ReadAll(c)
+				received <- data
+			}(c)
+		}
+	}()
+	return ln.Addr().String(), received
+}
+
+// newWireRuntime binds nuclei/net and the bytes Buffer the way scripts see
+// them, with the context values the javascript compiler session provides.
+func newWireRuntime(t *testing.T, addr string) *goja.Runtime {
+	t.Helper()
+	return newWireRuntimeWith(t, addr, &types.Options{})
+}
+
+func newWireRuntimeWith(t *testing.T, addr string, opts *types.Options) *goja.Runtime {
+	t.Helper()
+	if opts.ExecutionId == "" {
+		opts.ExecutionId = "net-wire-" + t.Name()
+	}
+	require.NoError(t, protocolstate.Init(opts))
+	t.Cleanup(func() { protocolstate.Close(opts.ExecutionId) })
+
+	rt := goja.New()
+	rt.SetContextValue("executionId", opts.ExecutionId)
+	rt.SetContextValue("timeoutVariants", &types.Timeouts{TcpReadTimeout: 2 * time.Second})
+	rt.SetContextValue(jsutils.RuntimeContextKey, rt)
+	require.NoError(t, rt.Set("net", map[string]any{"Open": Open, "OpenTLS": OpenTLS, "ListenUDP": ListenUDP, "Race": Race, "Listen": Listen}))
+	require.NoError(t, rt.Set("bytes", map[string]any{"Buffer": jsbytes.NewBuffer}))
+	require.NoError(t, rt.Set("ADDR", addr))
+	_, err := rt.RunString(`
+		const hex = (u) => Array.from(u).map(b => b.toString(16).padStart(2, '0')).join('');
+		const attempt = (fn) => { try { fn(); return 'no error'; } catch (e) { return String(e); } };
+	`)
+	require.NoError(t, err)
+	return rt
+}
+
+func runWire(t *testing.T, rt *goja.Runtime, received <-chan []byte, code string) (string, string) {
+	t.Helper()
+	v, err := rt.RunString(`(function(){ const conn = net.Open('tcp', ADDR); try { ` + code + ` } finally { conn.Close(); } })()`)
+	require.NoError(t, err, code)
+	select {
+	case data := <-received:
+		return v.String(), hex.EncodeToString(data)
+	case <-time.After(5 * time.Second):
+		t.Fatalf("server did not report data for %s", code)
+		return "", ""
+	}
+}
+
+func TestNetConnSendWire(t *testing.T) {
+	addr, received := wireServer(t)
+	rt := newWireRuntime(t, addr)
+
+	cases := map[string]string{
+		// strings keep their previous UTF-8 behaviour
+		`conn.Send('hi');`: "6869",
+		`conn.Send('é');`:  "c3a9",
+		// bytes are sent raw (previously Send(buffer.Bytes()) sent "65,255,1")
+		`conn.Send(new Uint8Array([0x41, 0xff, 0x01]));`:     "41ff01",
+		`conn.Send([0x41, 0xff, 0x01]);`:                     "41ff01",
+		`conn.Send(new bytes.Buffer([0xff, 0x00]));`:         "ff00",
+		`conn.Send(new bytes.Buffer([0xff, 0x00]).Bytes());`: "ff00",
+		`conn.Send(new Uint8Array([1, 2, 3]).buffer);`:       "010203",
+		// SendArray: numbers are bytes (previously "652551"), strings are text
+		`conn.SendArray([0x41, 0xff, 1]);`:                           "41ff01",
+		`conn.SendArray(['hello', 'world']);`:                        "68656c6c6f776f726c64",
+		`conn.SendArray([0x16, 'ab', new Uint8Array([1]), [2, 3]]);`: "16616201" + "0203",
+		`conn.SendArray(new Uint8Array([9]));`:                       "09",
+		// SendHex ignores whitespace and accepts a Buffer holding hex text
+		`conn.SendHex('de ad\nbe ef');`:                         "deadbeef",
+		`conn.SendHex(new bytes.Buffer().WriteString('cafe'));`: "cafe",
+	}
+	for code, want := range cases {
+		_, wire := runWire(t, rt, received, code)
+		require.Equal(t, want, wire, code)
+	}
+
+	errors := map[string]string{
+		`return attempt(() => conn.Send([256]));`:         "index 0: value 256 is out of byte range",
+		`return attempt(() => conn.Send(42));`:            "expected bytes",
+		`return attempt(() => conn.SendArray([1, 300]));`: "index 1: value 300 is out of byte range",
+		`return attempt(() => conn.SendArray([{}]));`:     "index 0",
+		`return attempt(() => conn.SendHex('zz'));`:       "invalid byte",
+	}
+	for code, msg := range errors {
+		got, wire := runWire(t, rt, received, code)
+		require.Contains(t, got, msg, code)
+		require.Empty(t, wire, "nothing must be sent when the data is invalid: %s", code)
+	}
+}
+
+func TestNetConnRecvWire(t *testing.T) {
+	addr, received := wireServer(t)
+	rt := newWireRuntime(t, addr)
+
+	cases := map[string]string{
+		// previously a Go slice wrapper; now a Uint8Array with the exact bytes
+		`const d = conn.Recv(64); return [d instanceof Uint8Array, hex(d)].join();`:    "true,ff008041" + "42c328",
+		`const d = conn.RecvFull(7); return [d instanceof Uint8Array, hex(d)].join();`: "true,ff008041" + "42c328",
+		`const d = conn.RecvFull(2); return hex(d);`:                                   "ff00",
+		// indexing and length keep working
+		`const d = conn.Recv(64); return d.length + ':' + d[0] + ':' + d[6];`: "7:255:40",
+		// previously returned hexdump output; now plain hex
+		`return conn.RecvHex(64);`:    "ff00804142c328",
+		`return conn.RecvFullHex(7);`: "ff00804142c328",
+		// the previous output is still available
+		`return conn.RecvHexdump(64);`:    "00000000  ff 00 80 41 42 c3 28                              |...AB.(|\n",
+		`return conn.RecvFullHexdump(7);`: "00000000  ff 00 80 41 42 c3 28                              |...AB.(|\n",
+		// RecvString keeps its UTF-8 decoding (invalid sequences become U+FFFD)
+		`const s = conn.RecvString(64); return Array.from(s).map(c => c.charCodeAt(0).toString(16)).join(' ');`: "fffd 0 fffd 41 42 fffd 28",
+		// received bytes can be passed straight back to Go functions
+		`return new bytes.Buffer(conn.Recv(64)).Hex();`: "ff00804142c328",
+	}
+	for code, want := range cases {
+		got, _ := runWire(t, rt, received, code)
+		require.Equal(t, want, got, code)
+	}
+
+	errors := map[string]string{
+		`return attempt(() => conn.Recv(-1));`:          "receive size cannot be negative",
+		`return attempt(() => conn.RecvFull(1 << 30));`: "exceeds",
+	}
+	for code, msg := range errors {
+		got, _ := runWire(t, rt, received, code)
+		require.Contains(t, got, msg, code)
+	}
+}
+
+// scriptedServer runs handler for every accepted connection and returns the
+// listen address.
+func scriptedServer(t *testing.T, handler func(c net.Conn)) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = c.Close() }()
+				handler(c)
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// writeChunks writes each chunk with a pause, so they arrive in separate reads.
+func writeChunks(c net.Conn, chunks ...string) {
+	for _, chunk := range chunks {
+		_, _ = c.Write([]byte(chunk))
+		time.Sleep(60 * time.Millisecond)
+	}
+	// keep the connection open so reads time out instead of ending
+	time.Sleep(2 * time.Second)
+}
+
+func runScript(t *testing.T, rt *goja.Runtime, code string) string {
+	t.Helper()
+	v, err := rt.RunString(`(function(){ const conn = net.Open('tcp', ADDR); try { ` + code + ` } finally { conn.Close(); } })()`)
+	require.NoError(t, err, code)
+	return v.String()
+}
+
+func TestNetConnBufferedReads(t *testing.T) {
+	cases := []struct {
+		name   string
+		chunks []string
+		code   string
+		want   string
+	}{
+		{
+			name:   "RecvUntil across packets, then RecvExactly",
+			chunks: []string{"HTTP/1.1 200 OK\r\nCont", "ent-Length: 5\r\n\r\nhel", "lo"},
+			code: `const head = String.fromCharCode(...conn.RecvUntil('\r\n\r\n'));
+				const body = String.fromCharCode(...conn.RecvExactly(5));
+				return [head, body, conn.Buffered()].join('|');`,
+			want: "HTTP/1.1 200 OK\r\nContent-Length: 5|hello|0",
+		},
+		{
+			name:   "multi-byte delimiter split across packets",
+			chunks: []string{"head\r\n\r", "\nbody"},
+			code: `const head = String.fromCharCode(...conn.RecvUntil('\r\n\r\n'));
+				return [head, String.fromCharCode(...conn.RecvExactly(4))].join('|');`,
+			want: "head|body",
+		},
+		{
+			name:   "binary delimiter split across packets",
+			chunks: []string{"\x05\xfe\x53", "\x4d\x42\x07"},
+			code:   `const before = conn.RecvUntil([0xfe, 0x53, 0x4d, 0x42]); return [Array.from(before).join(), conn.RecvExactly(1)[0]].join('|');`,
+			want:   "5|7",
+		},
+		{
+			name:   "delimiter split across packets",
+			chunks: []string{"abc\r", "\ndef\r\n"},
+			code:   `return [conn.RecvLine(), conn.RecvLine()].join('|');`,
+			want:   "abc|def",
+		},
+		{
+			name:   "bytes after a line are kept for every other read",
+			chunks: []string{"line1\r\nREST-OF-DATA"},
+			code: `const line = conn.RecvLine();
+				const buffered = conn.Buffered();
+				const four = String.fromCharCode(...conn.RecvFull(4));
+				const rest = conn.RecvString(64);
+				return [line, buffered, four, rest].join('|');`,
+			want: "line1|12|REST|-OF-DATA",
+		},
+		{
+			name:   "RecvLine accepts a bare newline",
+			chunks: []string{"one\ntwo\r\n"},
+			code:   `return [conn.RecvLine(), conn.RecvLine()].join('|');`,
+			want:   "one|two",
+		},
+		{
+			name:   "binary delimiter",
+			chunks: []string{"\x01\x02\x00\x00\x03"},
+			code:   `const d = conn.RecvUntil([0, 0]); return [Array.from(d).join(), conn.Buffered()].join('|');`,
+			want:   "1,2|1",
+		},
+		{
+			name:   "Peek does not consume",
+			chunks: []string{"ab", "cd"},
+			code: `const p = String.fromCharCode(...conn.Peek(3));
+				const r = String.fromCharCode(...conn.RecvExactly(4));
+				return [p, r].join('|');`,
+			want: "abc|abcd",
+		},
+		{
+			name:   "Expect returns the earliest match",
+			chunks: []string{"Welcome\r\n", "login: "},
+			code: `const r = conn.Expect('Password: ', 'login: ');
+				return [r.Index, JSON.stringify(r.Match), JSON.stringify(r.Before), conn.Buffered()].join('|');`,
+			want: `1|"login: "|"Welcome\r\n"|0`,
+		},
+		{
+			name:   "Expect capture groups",
+			chunks: []string{"220 FTP server ready\r\n331"},
+			code:   `const r = conn.Expect('^220[ -](.*)\\r\\n'); return [r.Groups[0], conn.Buffered()].join('|');`,
+			want:   "FTP server ready|3",
+		},
+		{
+			name:   "Expect matches bytes as latin1",
+			chunks: []string{"\x00\xff\x41\x80"},
+			code: `const r = conn.Expect('\\xffA');
+				return [r.Match.length, r.Match.charCodeAt(0), r.Before.charCodeAt(0), conn.RecvExactly(1)[0]].join('|');`,
+			want: "2|255|0|128",
+		},
+		{
+			name:   "Expect prefers the pattern matching earliest in the data",
+			chunks: []string{"xx b yy a"},
+			code:   `return conn.Expect('a', 'b').Index;`,
+			want:   "1",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			addr := scriptedServer(t, func(c net.Conn) { writeChunks(c, tc.chunks...) })
+			rt := newWireRuntime(t, addr)
+			require.Equal(t, tc.want, runScript(t, rt, tc.code))
+		})
+	}
+}
+
+func TestNetConnBufferedReadErrorsKeepData(t *testing.T) {
+	cases := []struct {
+		name   string
+		chunks []string
+		code   string
+		want   string
+	}{
+		{
+			name:   "RecvExactly times out and keeps what arrived",
+			chunks: []string{"abc"},
+			code: `conn.SetTimeoutMs(300);
+				const err = attempt(() => conn.RecvExactly(5));
+				return [err.includes('received 3 of 5 bytes before the timeout'), String.fromCharCode(...conn.Recv(10))].join('|');`,
+			want: "true|abc",
+		},
+		{
+			name:   "RecvUntil times out and keeps what arrived",
+			chunks: []string{"partial"},
+			code: `conn.SetTimeoutMs(300);
+				const err = attempt(() => conn.RecvUntil('\n'));
+				return [err.includes('not found before the timeout (7 bytes received are kept)'), conn.RecvString(64)].join('|');`,
+			want: "true|partial",
+		},
+		{
+			name:   "RecvUntil stops at maxBytes",
+			chunks: []string{strings.Repeat("A", 100)},
+			code:   `return attempt(() => conn.RecvUntil('\n', 10));`,
+			want:   "GoError: delimiter \"\\n\" not found in the first 10 bytes",
+		},
+		{
+			name:   "Expect times out and keeps data",
+			chunks: []string{"banner"},
+			code: `conn.SetTimeoutMs(300);
+				const err = attempt(() => conn.Expect('login: '));
+				return [err.includes('no pattern matched before the timeout (6 bytes received are kept)'), conn.Buffered()].join('|');`,
+			want: "true|6",
+		},
+		{
+			name:   "invalid input",
+			chunks: []string{"x"},
+			code: `return [
+					attempt(() => conn.Expect('(')).includes('pattern 0'),
+					attempt(() => conn.Expect()).includes('at least one pattern'),
+					attempt(() => conn.RecvUntil('')).includes('delimiter cannot be empty'),
+					attempt(() => conn.RecvExactly(-1)).includes('cannot be negative'),
+					attempt(() => conn.Peek(1 << 30)).includes('exceeds'),
+				].join('|');`,
+			want: "true|true|true|true|true",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			addr := scriptedServer(t, func(c net.Conn) { writeChunks(c, tc.chunks...) })
+			rt := newWireRuntime(t, addr)
+			require.Equal(t, tc.want, runScript(t, rt, tc.code))
+		})
+	}
+
+	t.Run("reads after the peer closes return the buffered data", func(t *testing.T) {
+		addr := scriptedServer(t, func(c net.Conn) { _, _ = c.Write([]byte("bye\r\nlast")) })
+		rt := newWireRuntime(t, addr)
+		require.Equal(t, "bye|last|true", runScript(t, rt, `
+			const line = conn.RecvLine();
+			const rest = conn.RecvFullString(0);
+			const closed = attempt(() => conn.RecvLine()).includes('the connection was closed');
+			return [line, rest, closed].join('|');`))
+	})
+}
+
+// testCertificate returns a self-signed certificate and its PEM encoding.
+func testCertificate(t *testing.T, commonName string, dnsNames ...string) (tls.Certificate, string, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		Subject:      pkix.Name{CommonName: commonName},
+		DNSNames:     dnsNames,
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
+	cert, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
+	require.NoError(t, err)
+	return cert, certPEM, keyPEM
+}
+
+// clientHello is what a TLS test server saw from the client.
+type clientHello struct {
+	mu         sync.Mutex
+	serverName string
+	alpn       []string
+	clientCN   string
+}
+
+// tlsEchoServer accepts TLS connections, echoes 4 bytes and records the
+// client hello and client certificate.
+func tlsEchoServer(t *testing.T, configure func(*tls.Config)) (string, *clientHello, tls.Certificate) {
+	t.Helper()
+	cert, _, _ := testCertificate(t, "nuclei-test", "nuclei.test")
+	seen := &clientHello{}
+	config := &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		NextProtos:   []string{"h2", "http/1.1"},
+	}
+	config.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		seen.mu.Lock()
+		seen.serverName, seen.alpn = hello.ServerName, append([]string(nil), hello.SupportedProtos...)
+		seen.mu.Unlock()
+		return nil, nil
+	}
+	if configure != nil {
+		configure(config)
+	}
+	addr := scriptedServer(t, func(c net.Conn) {
+		tc := tls.Server(c, config)
+		_ = tc.SetDeadline(time.Now().Add(5 * time.Second))
+		if err := tc.Handshake(); err != nil {
+			return
+		}
+		if peers := tc.ConnectionState().PeerCertificates; len(peers) > 0 {
+			seen.mu.Lock()
+			seen.clientCN = peers[0].Subject.CommonName
+			seen.mu.Unlock()
+		}
+		buf := make([]byte, 4)
+		if _, err := io.ReadFull(tc, buf); err == nil {
+			_, _ = tc.Write(buf)
+		}
+	})
+	return addr, seen, cert
+}
+
+func TestOpenTLSOptionsAndInfo(t *testing.T) {
+	t.Run("defaults and certificate details", func(t *testing.T) {
+		addr, _, cert := tlsEchoServer(t, nil)
+		rt := newWireRuntime(t, addr)
+		got, err := rt.RunString(`(function(){
+			const conn = net.OpenTLS('tcp', ADDR);
+			const info = conn.TLSInfo();
+			const leaf = info.PeerCertificates[0];
+			conn.Send('ping');
+			const echo = String.fromCharCode(...conn.RecvExactly(4));
+			conn.Close();
+			return [info.Version, leaf.Subject, leaf.DNSNames.join(), leaf.SHA256, leaf.PEM.startsWith('-----BEGIN CERTIFICATE-----'), echo].join('|');
+		})()`)
+		require.NoError(t, err)
+		sum := sha256.Sum256(cert.Certificate[0])
+		require.Equal(t, "TLS 1.3|CN=nuclei-test|nuclei.test|"+hex.EncodeToString(sum[:])+"|true|ping", got.String())
+	})
+
+	t.Run("ALPN and server name are sent", func(t *testing.T) {
+		addr, seen, _ := tlsEchoServer(t, nil)
+		rt := newWireRuntime(t, addr)
+		got, err := rt.RunString(`(function(){
+			const conn = net.OpenTLS('tcp', ADDR, { ServerName: 'custom.sni', ALPN: ['h2'] });
+			const info = conn.TLSInfo();
+			conn.Close();
+			return [info.ALPN, info.ServerName].join('|');
+		})()`)
+		require.NoError(t, err)
+		require.Equal(t, "h2|custom.sni", got.String())
+		seen.mu.Lock()
+		defer seen.mu.Unlock()
+		require.Equal(t, "custom.sni", seen.serverName, "the server must receive the requested SNI")
+		require.Equal(t, []string{"h2"}, seen.alpn)
+	})
+
+	t.Run("server name is kept for hostname targets", func(t *testing.T) {
+		// the dialer replaces the server name with a hostname target unless
+		// it is passed through the context
+		addr, seen, _ := tlsEchoServer(t, nil)
+		_, port, err := net.SplitHostPort(addr)
+		require.NoError(t, err)
+		rt := newWireRuntime(t, net.JoinHostPort("localhost", port))
+		_, err = rt.RunString(`net.OpenTLS('tcp', ADDR, { ServerName: 'custom.sni' }).Close()`)
+		require.NoError(t, err)
+		seen.mu.Lock()
+		require.Equal(t, "custom.sni", seen.serverName)
+		seen.mu.Unlock()
+
+		_, err = rt.RunString(`net.OpenTLS('tcp', ADDR).Close()`)
+		require.NoError(t, err)
+		seen.mu.Lock()
+		require.Equal(t, "localhost", seen.serverName, "without options the target hostname is the server name")
+		seen.mu.Unlock()
+	})
+
+	t.Run("TLS versions", func(t *testing.T) {
+		addr, _, _ := tlsEchoServer(t, func(c *tls.Config) { c.MaxVersion = tls.VersionTLS12 })
+		rt := newWireRuntime(t, addr)
+		got, err := rt.RunString(`(function(){
+			const c12 = net.OpenTLS('tcp', ADDR, { MaxVersion: '1.2' });
+			const v = c12.TLSInfo().Version;
+			c12.Close();
+			return [v, attempt(() => net.OpenTLS('tcp', ADDR, { MinVersion: '1.3' }))].join('|');
+		})()`)
+		require.NoError(t, err)
+		require.Contains(t, got.String(), "TLS 1.2|")
+		require.Contains(t, got.String(), "protocol version")
+	})
+
+	t.Run("certificate verification is opt in", func(t *testing.T) {
+		addr, _, _ := tlsEchoServer(t, nil)
+		rt := newWireRuntime(t, addr)
+		got, err := rt.RunString(`[
+			attempt(() => net.OpenTLS('tcp', ADDR).Close()),
+			attempt(() => net.OpenTLS('tcp', ADDR, { VerifyCertificate: true, ServerName: 'nuclei.test' })),
+		].join('|')`)
+		require.NoError(t, err)
+		parts := strings.SplitN(got.String(), "|", 2)
+		require.Equal(t, "no error", parts[0])
+		require.Contains(t, parts[1], "certificate", "a self-signed certificate must fail verification")
+	})
+
+	t.Run("client certificate", func(t *testing.T) {
+		addr, seen, _ := tlsEchoServer(t, func(c *tls.Config) { c.ClientAuth = tls.RequireAnyClientCert })
+		_, certPEM, keyPEM := testCertificate(t, "client-1")
+		rt := newWireRuntime(t, addr)
+		require.NoError(t, rt.Set("CERT", certPEM))
+		require.NoError(t, rt.Set("KEY", keyPEM))
+		got, err := rt.RunString(`(function(){
+			const conn = net.OpenTLS('tcp', ADDR, { ClientCertificate: CERT, ClientKey: KEY });
+			conn.Send('ping');
+			const echo = String.fromCharCode(...conn.RecvExactly(4));
+			conn.Close();
+			return echo;
+		})()`)
+		require.NoError(t, err)
+		require.Equal(t, "ping", got.String())
+		seen.mu.Lock()
+		require.Equal(t, "client-1", seen.clientCN)
+		seen.mu.Unlock()
+
+		// without a certificate the server rejects the connection
+		got, err = rt.RunString(`attempt(() => {
+			const conn = net.OpenTLS('tcp', ADDR);
+			conn.Send('ping');
+			conn.RecvExactly(4);
+		})`)
+		require.NoError(t, err)
+		require.NotEqual(t, "no error", got.String())
+	})
+
+	t.Run("invalid options", func(t *testing.T) {
+		addr, _, _ := tlsEchoServer(t, nil)
+		rt := newWireRuntime(t, addr)
+		got, err := rt.RunString(`[
+			attempt(() => net.OpenTLS('tcp', ADDR, { MinVersion: '2.0' })).includes('MinVersion "2.0" is not supported'),
+			attempt(() => net.OpenTLS('tcp', ADDR, { MinVersion: '1.3', MaxVersion: '1.2' })).includes('lower than MinVersion'),
+			attempt(() => net.OpenTLS('tcp', ADDR, { ClientCertificate: 'x', ClientKey: 'y' })).includes('invalid client certificate'),
+			attempt(() => net.OpenTLS('tcp', ADDR, {}, {})).includes('at most one TLS options object'),
+		].join('|')`)
+		require.NoError(t, err)
+		require.Equal(t, "true|true|true|true", got.String())
+	})
+}
+
+func TestUpgradeTLS(t *testing.T) {
+	cert, _, _ := testCertificate(t, "starttls", "mail.nuclei.test")
+	starttlsServer := func(t *testing.T, readyLine string) string {
+		return scriptedServer(t, func(c net.Conn) {
+			_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+			_, _ = c.Write([]byte("220 mail.nuclei.test ESMTP\r\n"))
+			line, err := bufio.NewReader(c).ReadString('\n')
+			if err != nil || line != "STARTTLS\r\n" {
+				return
+			}
+			_, _ = c.Write([]byte(readyLine))
+			tc := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{cert}})
+			if err := tc.Handshake(); err != nil {
+				return
+			}
+			buf := make([]byte, 4)
+			if _, err := io.ReadFull(tc, buf); err == nil {
+				_, _ = tc.Write(buf)
+			}
+		})
+	}
+
+	t.Run("STARTTLS flow", func(t *testing.T) {
+		rt := newWireRuntime(t, starttlsServer(t, "220 Ready to start TLS\r\n"))
+		require.Equal(t, "220 mail.nuclei.test ESMTP|220 Ready to start TLS|true|TLS 1.3|CN=starttls|ping", runScript(t, rt, `
+			const banner = conn.RecvLine();
+			conn.Send('STARTTLS\r\n');
+			const ready = conn.RecvLine();
+			const plain = attempt(() => conn.TLSInfo()).includes('does not use TLS');
+			conn.UpgradeTLS();
+			const info = conn.TLSInfo();
+			conn.Send('ping');
+			const echo = String.fromCharCode(...conn.RecvExactly(4));
+			return [banner, ready, plain, info.Version, info.PeerCertificates[0].Subject, echo].join('|');`))
+	})
+
+	t.Run("unread data blocks the upgrade", func(t *testing.T) {
+		rt := newWireRuntime(t, starttlsServer(t, "220 Ready\r\nEXTRA"))
+		got := runScript(t, rt, `
+			conn.RecvLine();
+			conn.Send('STARTTLS\r\n');
+			conn.RecvLine();
+			conn.SetTimeoutMs(300);
+			conn.Peek(5);
+			return attempt(() => conn.UpgradeTLS());`)
+		require.Contains(t, got, "5 received bytes have not been read")
+	})
+
+	t.Run("upgrading twice fails", func(t *testing.T) {
+		rt := newWireRuntime(t, starttlsServer(t, "220 Ready\r\n"))
+		got := runScript(t, rt, `
+			conn.RecvLine();
+			conn.Send('STARTTLS\r\n');
+			conn.RecvLine();
+			conn.UpgradeTLS();
+			return attempt(() => conn.UpgradeTLS());`)
+		require.Contains(t, got, "already uses TLS")
+	})
+}
+
+// udpResponder answers every packet with prefix followed by the packet.
+func udpResponder(t *testing.T, prefix string) (string, <-chan []byte) {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pc.Close() })
+	received := make(chan []byte, 16)
+	go func() {
+		buf := make([]byte, 65536)
+		for {
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			received <- append([]byte(nil), buf[:n]...)
+			_, _ = pc.WriteTo(append([]byte(prefix), buf[:n]...), from)
+		}
+	}()
+	return pc.LocalAddr().String(), received
+}
+
+func TestListenUDP(t *testing.T) {
+	t.Run("send to and receive from", func(t *testing.T) {
+		addr, received := udpResponder(t, "ECHO:")
+		rt := newWireRuntime(t, addr)
+		got, err := rt.RunString(`(function(){
+			const udp = net.ListenUDP();
+			udp.SendTo([0xde, 0xad, 0xff], ADDR);
+			const p = udp.RecvFrom(64);
+			udp.Close();
+			return [p.Data instanceof Uint8Array, String.fromCharCode(...p.Data.subarray(0, 5)), Array.from(p.Data.subarray(5)).join(), p.Address === ADDR].join('|');
+		})()`)
+		require.NoError(t, err)
+		require.Equal(t, "true|ECHO:|222,173,255|true", got.String())
+		require.Equal(t, []byte{0xde, 0xad, 0xff}, <-received)
+	})
+
+	t.Run("replies from several hosts on one socket", func(t *testing.T) {
+		one, _ := udpResponder(t, "ONE")
+		two, _ := udpResponder(t, "TWO")
+		rt := newWireRuntime(t, one)
+		require.NoError(t, rt.Set("ADDR2", two))
+		got, err := rt.RunString(`(function(){
+			const udp = net.ListenUDP();
+			udp.SendTo('x', ADDR);
+			udp.SendTo('x', ADDR2);
+			const replies = [udp.RecvFrom(64), udp.RecvFrom(64)];
+			udp.Close();
+			return replies.map(p => (p.Address === ADDR ? 'addr1:' : 'addr2:') + String.fromCharCode(...p.Data)).sort().join('|');
+		})()`)
+		require.NoError(t, err)
+		require.Equal(t, "addr1:ONEx|addr2:TWOx", got.String())
+	})
+
+	t.Run("hostname targets are resolved", func(t *testing.T) {
+		addr, received := udpResponder(t, "")
+		_, port, _ := net.SplitHostPort(addr)
+		rt := newWireRuntime(t, net.JoinHostPort("localhost", port))
+		_, err := rt.RunString(`net.ListenUDP().SendTo('hi', ADDR)`)
+		require.NoError(t, err)
+		select {
+		case data := <-received:
+			require.Equal(t, "hi", string(data))
+		case <-time.After(3 * time.Second):
+			t.Fatal("packet sent to localhost was not received")
+		}
+	})
+
+	t.Run("errors", func(t *testing.T) {
+		addr, _ := udpResponder(t, "")
+		rt := newWireRuntimeWith(t, addr, &types.Options{ExcludeTargets: []string{"127.0.0.2"}})
+		got, err := rt.RunString(`(function(){
+			const udp = net.ListenUDP();
+			udp.SetTimeoutMs(200);
+			const out = [
+				attempt(() => udp.RecvFrom(64)).includes('no packet received before the timeout'),
+				attempt(() => udp.SendTo('x', '127.0.0.2:9')).includes('not allowed by network policy'),
+				attempt(() => udp.SendTo('x', 'no-port')).includes('invalid address'),
+				attempt(() => udp.SendTo('x', '127.0.0.1:99999')).includes('invalid port'),
+				attempt(() => udp.SendTo([256], ADDR)).includes('out of byte range'),
+				attempt(() => udp.RecvFrom(1 << 30)).includes('exceeds'),
+			];
+			udp.Close();
+			out.push(attempt(() => udp.SendTo('x', ADDR)).includes('no connection'));
+			return out.join('|');
+		})()`)
+		require.NoError(t, err)
+		require.Equal(t, "true|true|true|true|true|true|true", got.String())
+	})
+
+	t.Run("refused when a proxy is configured", func(t *testing.T) {
+		rt := newWireRuntime(t, "127.0.0.1:1")
+		rt.SetContextValue("proxyURL", "http://127.0.0.1:8080")
+		got, err := rt.RunString(`attempt(() => net.ListenUDP())`)
+		require.NoError(t, err)
+		require.Contains(t, got.String(), "packets would bypass the proxy")
+
+		socks := newWireRuntimeWith(t, "127.0.0.1:1", &types.Options{ExecutionId: "net-wire-socks-" + t.Name(), AliveSocksProxy: "socks5://127.0.0.1:1080"})
+		got, err = socks.RunString(`attempt(() => net.ListenUDP())`)
+		require.NoError(t, err)
+		require.Contains(t, got.String(), "packets would bypass the proxy")
+	})
+
+	t.Run("closed when the script ends", func(t *testing.T) {
+		rt := newWireRuntime(t, "127.0.0.1:1")
+		ctx, cancel := context.WithCancel(context.Background())
+		rt.SetContext(ctx)
+		local, err := rt.RunString(`net.ListenUDP('127.0.0.1:0').LocalAddress()`)
+		require.NoError(t, err)
+		cancel()
+		require.Eventually(t, func() bool {
+			pc, err := net.ListenPacket("udp", local.String())
+			if err != nil {
+				return false
+			}
+			_ = pc.Close()
+			return true
+		}, 3*time.Second, 50*time.Millisecond, "the socket must be released after the script ends")
+	})
+}
+
+// raceServer reads newline terminated payloads and records when the first
+// and the final byte of each one arrived.
+type raceServer struct {
+	mu     sync.Mutex
+	first  []time.Time
+	last   []time.Time
+	served atomic.Int32
+}
+
+func newRaceServer(t *testing.T) (string, *raceServer) {
+	t.Helper()
+	rs := &raceServer{}
+	addr := scriptedServer(t, func(c net.Conn) {
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		buf := make([]byte, 1)
+		var first time.Time
+		for {
+			if _, err := c.Read(buf); err != nil {
+				return
+			}
+			if first.IsZero() {
+				first = time.Now()
+			}
+			if buf[0] == '\n' {
+				break
+			}
+		}
+		last := time.Now()
+		n := rs.served.Add(1)
+		rs.mu.Lock()
+		rs.first, rs.last = append(rs.first, first), append(rs.last, last)
+		rs.mu.Unlock()
+		_, _ = fmt.Fprintf(c, "OK %d\n", n)
+	})
+	return addr, rs
+}
+
+func TestRace(t *testing.T) {
+	t.Run("last byte synchronization", func(t *testing.T) {
+		var eventsMu sync.Mutex
+		var events []string
+		raceHook = func(event string, _ int) {
+			eventsMu.Lock()
+			events = append(events, event)
+			eventsMu.Unlock()
+		}
+		t.Cleanup(func() { raceHook = nil })
+		addr, rs := newRaceServer(t)
+		rt := newWireRuntime(t, addr)
+		got, err := rt.RunString(`(function(){
+			const results = net.Race('tcp', ADDR, ['redeem-coupon\n'], { Count: 20 });
+			const replies = results.map(r => String.fromCharCode(...r.Data).trim());
+			return [results.length, results.every((r, i) => r.Index === i && r.Error === ''),
+				new Set(replies).size, replies.every(r => r.startsWith('OK ')),
+				results.every(r => r.FirstByteMs >= 0 && r.SentMs >= 0)].join('|');
+		})()`)
+		require.NoError(t, err)
+		require.Equal(t, "20|true|20|true|true", got.String())
+
+		// every connection sent all but its last byte before any last byte was released
+		eventsMu.Lock()
+		require.Len(t, events, 40)
+		for i, event := range events {
+			if i < 20 {
+				require.Equal(t, "head", event, "event %d", i)
+			} else {
+				require.Equal(t, "release", event, "event %d", i)
+			}
+		}
+		eventsMu.Unlock()
+
+		// and the server received the final bytes close together
+		rs.mu.Lock()
+		defer rs.mu.Unlock()
+		require.Len(t, rs.last, 20)
+		earliestLast, latestLast := rs.last[0], rs.last[0]
+		for _, last := range rs.last {
+			if last.Before(earliestLast) {
+				earliestLast = last
+			}
+			if last.After(latestLast) {
+				latestLast = last
+			}
+		}
+		require.Less(t, latestLast.Sub(earliestLast), 100*time.Millisecond, "final bytes should arrive close together")
+	})
+
+	t.Run("servers that keep connections open", func(t *testing.T) {
+		// like Redis or HTTP keep-alive: reply, then keep the connection open
+		addr := scriptedServer(t, func(c net.Conn) {
+			buf := make([]byte, 64)
+			if _, err := c.Read(buf); err != nil {
+				return
+			}
+			_, _ = c.Write([]byte(":1\r\n"))
+			time.Sleep(4 * time.Second)
+		})
+		rt := newWireRuntime(t, addr)
+		start := time.Now()
+		got, err := rt.RunString(`net.Race('tcp', ADDR, ['INCR x\r\n'], { Count: 5, TimeoutMs: 3000 }).map(r => String.fromCharCode(...r.Data).trim() + r.Error).join('|')`)
+		require.NoError(t, err)
+		require.Equal(t, ":1|:1|:1|:1|:1", got.String())
+		require.Less(t, time.Since(start), 1500*time.Millisecond, "reading stops once the response pauses")
+
+		// IdleMs -1 reads until the timeout instead
+		start = time.Now()
+		_, err = rt.RunString(`net.Race('tcp', ADDR, ['INCR x\r\n'], { Count: 2, TimeoutMs: 800, IdleMs: -1 })`)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, time.Since(start), 700*time.Millisecond)
+	})
+
+	t.Run("one payload per connection", func(t *testing.T) {
+		addr, _ := newRaceServer(t)
+		rt := newWireRuntime(t, addr)
+		got, err := rt.RunString(`net.Race('tcp', ADDR, ['a\n', new Uint8Array([0x62, 0x0a]), [0x63, 0x0a]], { Mode: 'simultaneous' }).length`)
+		require.NoError(t, err)
+		require.Equal(t, int64(3), got.ToInteger())
+	})
+
+	t.Run("TLS", func(t *testing.T) {
+		addr, _, _ := tlsEchoServer(t, nil)
+		rt := newWireRuntime(t, addr)
+		got, err := rt.RunString(`net.Race('tcp', ADDR, ['ping'], { Count: 3, TLS: true }).map(r => String.fromCharCode(...r.Data) + r.Error).join('|')`)
+		require.NoError(t, err)
+		require.Equal(t, "ping|ping|ping", got.String())
+	})
+
+	t.Run("connection failures are reported per result", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		closedAddr := ln.Addr().String()
+		_ = ln.Close()
+		rt := newWireRuntime(t, closedAddr)
+		got, err := rt.RunString(`net.Race('tcp', ADDR, ['x'], { Count: 2, TimeoutMs: 500 }).map(r => r.Error !== '' && r.Data.length === 0).join('|')`)
+		require.NoError(t, err)
+		require.Equal(t, "true|true", got.String())
+	})
+
+	t.Run("invalid input", func(t *testing.T) {
+		rt := newWireRuntime(t, "127.0.0.1:1")
+		got, err := rt.RunString(`[
+			attempt(() => net.Race('udp', ADDR, ['x'])).includes('tcp only'),
+			attempt(() => net.Race('tcp', ADDR, [])).includes('at least one payload'),
+			attempt(() => net.Race('tcp', ADDR, ['x'], { Count: 101 })).includes('at most 100 connections'),
+			attempt(() => net.Race('tcp', ADDR, ['a', 'b'], { Count: 3 })).includes('must match the number of payloads'),
+			attempt(() => net.Race('tcp', ADDR, ['x'], { Mode: 'fast' })).includes('unknown race mode'),
+			attempt(() => net.Race('tcp', ADDR, [[256]])).includes('payload 0'),
+		].join('|')`)
+		require.NoError(t, err)
+		require.Equal(t, "true|true|true|true|true|true", got.String())
+	})
+}
+
+func TestListen(t *testing.T) {
+	t.Run("accepts a callback from the target", func(t *testing.T) {
+		rt := newWireRuntime(t, "127.0.0.1:1")
+		// the "target": connects back to the port the script announces
+		require.NoError(t, rt.Set("triggerCallback", func(port int) {
+			go func() {
+				c, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+				if err != nil {
+					return
+				}
+				defer func() { _ = c.Close() }()
+				_, _ = c.Write([]byte("uid=0(root)\n"))
+				buf := make([]byte, 3)
+				_, _ = io.ReadFull(c, buf)
+			}()
+		}))
+		got, err := rt.RunString(`(function(){
+			const listener = net.Listen('tcp', '127.0.0.1:0');
+			triggerCallback(listener.Port());
+			const conn = listener.Accept();
+			const line = conn.RecvLine();
+			conn.Send('bye');
+			const from = conn.RemoteAddress().startsWith('127.0.0.1:');
+			conn.Close();
+			listener.Close();
+			return [line, from, listener.Address() === ''].join('|');
+		})()`)
+		require.NoError(t, err)
+		require.Equal(t, "uid=0(root)|true|true", got.String())
+	})
+
+	t.Run("accept times out", func(t *testing.T) {
+		rt := newWireRuntime(t, "127.0.0.1:1")
+		got, err := rt.RunString(`(function(){
+			const listener = net.Listen('tcp', '127.0.0.1:0');
+			listener.SetTimeoutMs(200);
+			return attempt(() => listener.Accept());
+		})()`)
+		require.NoError(t, err)
+		require.Contains(t, got.String(), "no connection accepted before the timeout")
+	})
+
+	t.Run("closed when the script ends", func(t *testing.T) {
+		rt := newWireRuntime(t, "127.0.0.1:1")
+		ctx, cancel := context.WithCancel(context.Background())
+		rt.SetContext(ctx)
+		addr, err := rt.RunString(`net.Listen('tcp', '127.0.0.1:0').Address()`)
+		require.NoError(t, err)
+		cancel()
+		require.Eventually(t, func() bool {
+			_, err := net.DialTimeout("tcp", addr.String(), 200*time.Millisecond)
+			return err != nil
+		}, 3*time.Second, 50*time.Millisecond, "the listener must close after the script ends")
+	})
+
+	t.Run("refusals", func(t *testing.T) {
+		rt := newWireRuntime(t, "127.0.0.1:1")
+		got, err := rt.RunString(`attempt(() => net.Listen('udp', '127.0.0.1:0'))`)
+		require.NoError(t, err)
+		require.Contains(t, got.String(), "use ListenUDP")
+
+		rt.SetContextValue("proxyURL", "http://127.0.0.1:8080")
+		got, err = rt.RunString(`attempt(() => net.Listen('tcp', '127.0.0.1:0'))`)
+		require.NoError(t, err)
+		require.Contains(t, got.String(), "a callback would reveal the scanner's address")
+	})
 }
