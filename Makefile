@@ -150,7 +150,7 @@ jsupdate-tsgen: GOBUILD_OUTPUT = ./bin/tsgen
 jsupdate-tsgen: GOBUILD_PACKAGES = pkg/js/devtools/tsgen/cmd/tsgen/main.go
 jsupdate-tsgen: go-build
 jsupdate-tsgen:
-	./$(GOBUILD_OUTPUT) -dir pkg/js/libs -out pkg/js/generated/ts
+	./$(GOBUILD_OUTPUT) -dir pkg/js/libs -out pkg/js/generated/ts -bindings pkg/js/generated/go
 
 jsupdate-all: jsupdate-bindgen jsupdate-tsgen
 

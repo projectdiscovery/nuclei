@@ -348,7 +348,9 @@ func (p *EntityParser) extractReturnType(fn *ast.FuncDecl) (out string) {
 	if fn.Type.Results != nil && len(fn.Type.Results.List) > 0 {
 		for _, result := range fn.Type.Results.List {
 			tmp := exprToString(result.Type)
-			if strings.Contains(tmp, ".") && !strings.HasPrefix(tmp, "goja.") {
+			if mapped, ok := jsValueType(tmp); ok {
+				tmp = mapped
+			} else if strings.Contains(tmp, ".") && !strings.HasPrefix(tmp, "goja.") {
 				tmp = p.handleExternalType(tmp) + " | null" // external object interfaces can always return null
 			}
 			returns = append(returns, tmp)
@@ -393,24 +395,72 @@ func convertMaptoRecord(input string) (out string) {
 	return "Record<" + toTsTypes(key) + ", " + toTsTypes(value) + ">"
 }
 
+// jsValueType returns the TypeScript type of go types that stand for
+// javascript values (see pkg/js/utils: BytesLike and Uint8Array).
+func jsValueType(goType string) (string, bool) {
+	if elem, ok := strings.CutSuffix(goType, "[]"); ok {
+		// slices of javascript values, e.g. []jsutils.BytesLike
+		if t, ok := jsValueType(elem); ok {
+			if strings.Contains(t, "|") {
+				t = "(" + t + ")"
+			}
+			return t + "[]", true
+		}
+		return "", false
+	}
+	switch goType[strings.LastIndex(goType, ".")+1:] {
+	case "BytesLike":
+		return "Uint8Array | ArrayBuffer | number[] | string", true
+	case "Uint8Array":
+		return "Uint8Array", true
+	}
+	return "", false
+}
+
 // extractParameters extracts all parameters from the given function
 func (p *EntityParser) extractParameters(fn *ast.FuncDecl) []Parameter {
 	var parameters []Parameter
-	for _, param := range fn.Type.Params.List {
-		// get the parameter name
-		name := param.Names[0].Name
-		// get the parameter type
-		typ := exprToString(param.Type)
-		if strings.Contains(typ, ".") {
-			// replace with any
+	for i, param := range fn.Type.Params.List {
+		typeExpr := param.Type
+		ellipsis, variadic := typeExpr.(*ast.Ellipsis)
+		if variadic {
+			typeExpr = ellipsis.Elt
+		}
+		goType := exprToString(typeExpr)
+		if goType == "context.Context" {
+			// injected by the javascript runtime, never passed by scripts
+			continue
+		}
+		var typ string
+		if mapped, ok := jsValueType(goType); ok {
+			typ = mapped
+		} else if strings.Contains(goType, ".") {
 			// we do not support or encourage passing external structs as parameters
 			typ = "any"
+		} else {
+			typ = toTsTypes(goType)
 		}
-		// add the parameter to the list of parameters
-		parameters = append(parameters, Parameter{
-			Name: name,
-			Type: toTsTypes(typ),
-		})
+
+		names := make([]string, 0, len(param.Names))
+		for _, name := range param.Names {
+			names = append(names, name.Name)
+		}
+		if len(names) == 0 {
+			names = append(names, fmt.Sprintf("arg%d", i))
+		}
+		// grouped parameters (a, b string) share one field
+		for _, name := range names {
+			parameter := Parameter{Name: name, Type: typ}
+			if variadic {
+				parameter.Name = "..." + name
+				if strings.Contains(typ, "|") {
+					parameter.Type = "(" + typ + ")[]"
+				} else {
+					parameter.Type = typ + "[]"
+				}
+			}
+			parameters = append(parameters, parameter)
+		}
 	}
 	return parameters
 }
