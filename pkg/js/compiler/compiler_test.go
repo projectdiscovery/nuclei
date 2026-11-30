@@ -890,3 +890,27 @@ func TestExportFormats(t *testing.T) {
 		})
 	}
 }
+
+// Errors report what the script threw, without goja's script position.
+func TestExecuteErrorsHaveNoScriptPosition(t *testing.T) {
+	cases := map[string]string{
+		`throw new Error('boom');`:                                                      "Error: boom",
+		`throw 'plain string';`:                                                         "plain string",
+		`try { structs.Pack('Z', 1); } catch (e) { throw e; }`:                          "unknown format character",
+		`try { structs.Pack('Z', 1); } catch (e) { throw new Error('wrapped: ' + e); }`: "Error: wrapped: GoError: struct format",
+	}
+	for src, want := range cases {
+		t.Run(src, func(t *testing.T) {
+			p, err := SourceAutoMode(src, false)
+			require.NoError(t, err)
+			res, err := New().ExecuteWithOptions(t.Context(), p, NewExecuteArgs(), &ExecuteOptions{
+				Source:          &src,
+				TimeoutVariants: &types.Timeouts{JsCompilerExecutionTimeout: 5 * time.Second},
+			})
+			require.Error(t, err)
+			require.Contains(t, err.Error(), want)
+			require.NotContains(t, err.Error(), "<eval>")
+			require.Equal(t, err.Error(), res["error"])
+		})
+	}
+}

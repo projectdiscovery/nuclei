@@ -3,9 +3,11 @@ package compiler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/projectdiscovery/goja"
+	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/utils/errkit"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 
@@ -129,6 +131,11 @@ func (c *Compiler) ExecuteWithOptions(ctx context.Context, program *goja.Program
 		if val, ok := err.(*goja.Exception); ok {
 			if x := val.Unwrap(); x != nil {
 				err = x
+			} else if thrown := val.Value(); thrown != nil {
+				// report what the script threw without the position goja
+				// appends (" at <eval>:12:3(45)"); keep it for debugging
+				gologger.Debug().Msgf("javascript exception: %s", val.String())
+				err = errors.New(thrown.String())
 			}
 		}
 		e := NewExecuteResult()
