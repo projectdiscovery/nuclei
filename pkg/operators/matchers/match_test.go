@@ -642,3 +642,25 @@ func TestMatcher_MatchXPath_XMLPrologNoFallbackOnMiss(t *testing.T) {
 	isMatched = m.MatchXPath(body)
 	require.False(t, isMatched, "Well-formed XML must not be searched again with the case-folding HTML parser")
 }
+
+func TestMatchWords_CaseInsensitive_ASCIIFold(t *testing.T) {
+	m := &Matcher{
+		Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+		CaseInsensitive: true,
+		Words:           []string{"apache tomcat", "kelvin"},
+	}
+	require.NoError(t, m.CompileMatchers())
+
+	// ASCII corpus: case is folded during the search.
+	isMatched, matched := m.MatchWords("Server: APACHE Tomcat/9.0", nil)
+	require.True(t, isMatched)
+	require.Equal(t, []string{"apache tomcat"}, matched)
+
+	// Non-ASCII corpus: the Kelvin sign lowercases to an ASCII "k".
+	isMatched, matched = m.MatchWords("unit: KELVIN", nil)
+	require.True(t, isMatched)
+	require.Equal(t, []string{"kelvin"}, matched)
+
+	isMatched, _ = m.MatchWords("Server: nginx", nil)
+	require.False(t, isMatched)
+}

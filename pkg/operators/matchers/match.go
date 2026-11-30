@@ -3,6 +3,8 @@ package matchers
 import (
 	"os"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/antchfx/htmlquery"
 	"github.com/antchfx/xmlquery"
@@ -61,7 +63,12 @@ func (matcher *Matcher) MatchWords(corpus string, data map[string]interface{}) (
 // MatchWordsWithOptions matches words with the current scan's DSL network policy.
 func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]interface{}, options *types.Options) (bool, []string) {
 	if matcher.CaseInsensitive {
-		corpus = strings.ToLower(corpus)
+		// An ASCII corpus does not need a lowercase copy.
+		n := asciiPrefixLen(corpus)
+		if n == len(corpus) {
+			return matcher.matchWordsASCIIFold(corpus, data, options)
+		}
+		corpus = toLowerFrom(corpus, n)
 	}
 
 	var matchedWords []string
@@ -85,6 +92,67 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 		}
 		// Continue if the word doesn't match
 		if !strings.Contains(corpus, word) {
+			// If we are in an AND request and a match failed,
+			// return false as the AND condition fails on any single mismatch.
+			switch matcher.condition {
+			case ANDCondition:
+				return false, []string{}
+			case ORCondition:
+				continue
+			}
+		}
+
+		// If the condition was an OR, return on the first match.
+		if matcher.condition == ORCondition && !matcher.MatchAll {
+			return true, []string{word}
+		}
+		matchedWords = append(matchedWords, word)
+
+		// If we are at the end of the words, return with true
+		if len(matcher.Words)-1 == i && !matcher.MatchAll {
+			return true, matchedWords
+		}
+	}
+	if len(matchedWords) > 0 && matcher.MatchAll {
+		return true, matchedWords
+	}
+	return false, []string{}
+}
+
+// matchWordsASCIIFold is MatchWordsWithOptions for a case-insensitive matcher
+// and an ASCII corpus. It folds case during the search, so it does not make a
+// lowercase copy of the corpus.
+func (matcher *Matcher) matchWordsASCIIFold(corpus string, data map[string]interface{}, options *types.Options) (bool, []string) {
+
+	var matchedWords []string
+	// Iterate over all the words accepted as valid
+	for i, word := range matcher.Words {
+		if data == nil {
+			data = make(map[string]interface{})
+		}
+
+		result, err := render.Render(render.Input{Text: word, Values: data, Options: options})
+		if err != nil {
+			gologger.Warning().Msgf("Error while evaluating word matcher: %q", word)
+			if matcher.condition == ANDCondition {
+				return false, []string{}
+			}
+		} else {
+			word = result.Text
+		}
+		if matcher.CaseInsensitive {
+			word = strings.ToLower(word)
+		}
+		var found bool
+		if isLowerASCII(word) {
+			found = containsFoldASCII(corpus, word)
+		} else {
+			// strings.ToLower can map a non-ASCII rune to ASCII, so compare
+			// with a lowercase copy of the corpus.
+			found = strings.Contains(strings.ToLower(corpus), word)
+		}
+		// Continue if the word doesn't match
+		if !found {
 			// If we are in an AND request and a match failed,
 			// return false as the AND condition fails on any single mismatch.
 			switch matcher.condition {
@@ -377,6 +445,96 @@ func (m *Matcher) ignoreErr(err error) bool {
 	}
 	if stringsutil.ContainsAny(err.Error(), "No parameter", "error parsing argument value") {
 		return true
+	}
+	return false
+}
+
+// asciiPrefixLen returns the length of the ASCII prefix of s.
+func asciiPrefixLen(s string) int {
+	i := 0
+	for ; i+8 <= len(s); i += 8 {
+		if (s[i]|s[i+1]|s[i+2]|s[i+3]|s[i+4]|s[i+5]|s[i+6]|s[i+7])&0x80 != 0 {
+			break
+		}
+	}
+	for ; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return i
+		}
+	}
+	return i
+}
+
+// toLowerFrom returns strings.ToLower(s). The first n bytes of s must be
+// ASCII. They are converted byte by byte, and the rest rune by rune, so the
+// scan that found n is not done again.
+func toLowerFrom(s string, n int) string {
+	if n == 0 {
+		return strings.ToLower(s)
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < n; i++ {
+		c := s[i]
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	for _, r := range s[n:] {
+		b.WriteRune(unicode.ToLower(r))
+	}
+	return b.String()
+}
+
+// isLowerASCII reports whether s has only ASCII bytes and no upper case letters.
+func isLowerASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c >= utf8.RuneSelf || ('A' <= c && c <= 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
+// containsFoldASCII reports whether the ASCII string s contains word, with
+// ASCII case folding. word must be lower case ASCII.
+func containsFoldASCII(s, word string) bool {
+	if word == "" {
+		return true
+	}
+	lower := word[0]
+	upper := lower
+	if 'a' <= lower && lower <= 'z' {
+		upper -= 'a' - 'A'
+	}
+	// nextLower and nextUpper are the next positions of the first byte in
+	// each case, or -1. Each one moves only after the search passes it.
+	nextLower, nextUpper := -2, -2
+	for i := 0; i+len(word) <= len(s); {
+		if nextLower != -1 && nextLower < i {
+			if nextLower = strings.IndexByte(s[i:], lower); nextLower >= 0 {
+				nextLower += i
+			}
+		}
+		if upper == lower {
+			nextUpper = -1
+		} else if nextUpper != -1 && nextUpper < i {
+			if nextUpper = strings.IndexByte(s[i:], upper); nextUpper >= 0 {
+				nextUpper += i
+			}
+		}
+		j := nextLower
+		if j < 0 || (nextUpper >= 0 && nextUpper < j) {
+			j = nextUpper
+		}
+		if j < 0 || j+len(word) > len(s) {
+			return false
+		}
+		if strings.EqualFold(s[j:j+len(word)], word) {
+			return true
+		}
+		i = j + 1
 	}
 	return false
 }
