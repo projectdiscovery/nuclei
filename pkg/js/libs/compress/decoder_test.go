@@ -2,6 +2,7 @@ package compress
 
 import (
 	"bytes"
+	stdflate "compress/flate"
 	"context"
 	"github.com/projectdiscovery/goja"
 	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
@@ -216,4 +217,55 @@ func TestJSDecoderUsesUint8Array(t *testing.T) {
 
 	_, err = rt.RunString(`compress.NewDecoder('gzip').Write([256])`)
 	require.ErrorContains(t, err, "value 256 is out of byte range")
+}
+
+func TestDecodeOneShot(t *testing.T) {
+	data := []byte("one shot decoding of a complete message")
+	var raw bytes.Buffer
+	fw, err := stdflate.NewWriter(&raw, stdflate.BestCompression)
+	require.NoError(t, err)
+	_, _ = fw.Write(data)
+	require.NoError(t, fw.Close())
+
+	cases := map[string][]byte{
+		"gzip":          compressed(t, "gzip", data),
+		"deflate":       compressed(t, "deflate", data),
+		"zlib":          compressed(t, "deflate", data), // zlib is the explicit name for HTTP deflate
+		"deflate-raw":   raw.Bytes(),
+		"br":            compressed(t, "br", data),
+		"zstd":          compressed(t, "zstd", data),
+		"identity":      data,
+		"zlib, chunked": chunked(t, compressed(t, "deflate", data)),
+	}
+	for encoding, input := range cases {
+		out, err := decodeAll(encoding, input)
+		require.NoError(t, err, encoding)
+		require.Equal(t, data, out, encoding)
+	}
+
+	_, err = decodeAll("lzma", data)
+	require.ErrorContains(t, err, "unsupported encoding")
+	_, err = decodeAll("gzip", []byte("not gzip"))
+	require.Error(t, err)
+
+	// output is capped like every other script allocation
+	var bomb bytes.Buffer
+	zw := zlib.NewWriter(&bomb)
+	zeros := make([]byte, 1<<20)
+	for i := 0; i <= jsutils.MaxAllocation>>20; i++ {
+		_, _ = zw.Write(zeros)
+	}
+	require.NoError(t, zw.Close())
+	_, err = decodeAll("zlib", bomb.Bytes())
+	require.ErrorContains(t, err, "decoded output exceeds")
+}
+
+func TestJSDecodeReturnsUint8Array(t *testing.T) {
+	rt := goja.New()
+	rt.SetContextValue(jsutils.RuntimeContextKey, rt)
+	require.NoError(t, rt.Set("compress", map[string]any{"Decode": Decode}))
+	require.NoError(t, rt.Set("z", compressed(t, "deflate", []byte("hi"))))
+	v, err := rt.RunString(`(function(){ const out = compress.Decode('zlib', Array.from(z)); return [out instanceof Uint8Array, String.fromCharCode(...out)].join('|'); })()`)
+	require.NoError(t, err)
+	require.Equal(t, "true|hi", v.String())
 }

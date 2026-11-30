@@ -3,6 +3,7 @@ package compress
 
 import (
 	"bytes"
+	"compress/flate"
 	"context"
 	"errors"
 	"fmt"
@@ -63,16 +64,9 @@ type (
 	}
 )
 
-// NewDecoder returns a decoder for gzip, deflate, br, zstd, chunked or
-// identity. List several comma-separated, in the order they were applied.
-// @example
-// ```javascript
-// const compress = require('nuclei/compress');
-// const d = compress.NewDecoder('br');
-// // Content-Encoding: gzip sent with Transfer-Encoding: chunked
-// const c = compress.NewDecoder('gzip, chunked');
-// ```
-func NewDecoder(ctx context.Context, encoding string) (*Decoder, error) {
+// openers returns the readers that undo encoding (comma-separated, in the
+// order the encodings were applied).
+func openers(encoding string) (func(io.Reader) (io.Reader, func(), error), error) {
 	var opens []func(io.Reader) (io.Reader, func(), error)
 	for name := range strings.SplitSeq(encoding, ",") {
 		switch name = strings.ToLower(strings.TrimSpace(name)); name {
@@ -81,10 +75,17 @@ func NewDecoder(ctx context.Context, encoding string) (*Decoder, error) {
 				zr, err := gzip.NewReader(r)
 				return zr, func() {}, err
 			})
-		case "deflate":
+		case "deflate", "zlib":
+			// HTTP "deflate" is the zlib format (RFC 1950)
 			opens = append(opens, func(r io.Reader) (io.Reader, func(), error) {
 				zr, err := zlib.NewReader(r)
 				return zr, func() {}, err
+			})
+		case "deflate-raw", "raw-deflate":
+			// raw deflate stream without the zlib header (RFC 1951)
+			opens = append(opens, func(r io.Reader) (io.Reader, func(), error) {
+				fr := flate.NewReader(r)
+				return fr, func() { _ = fr.Close() }, nil
 			})
 		case "br":
 			opens = append(opens, func(r io.Reader) (io.Reader, func(), error) {
@@ -106,11 +107,11 @@ func NewDecoder(ctx context.Context, encoding string) (*Decoder, error) {
 			})
 		case "", "identity":
 		default:
-			return nil, fmt.Errorf("unsupported encoding %q, expected gzip, deflate, br, zstd, chunked or identity", name)
+			return nil, fmt.Errorf("unsupported encoding %q, expected gzip, deflate (zlib), deflate-raw, br, zstd, chunked or identity", name)
 		}
 	}
 	slices.Reverse(opens)
-	open := func(r io.Reader) (io.Reader, func(), error) {
+	return func(r io.Reader) (io.Reader, func(), error) {
 		var closers []func()
 		closeAll := func() {
 			for _, c := range slices.Backward(closers) {
@@ -127,6 +128,63 @@ func NewDecoder(ctx context.Context, encoding string) (*Decoder, error) {
 			closers = append(closers, c)
 		}
 		return r, closeAll, nil
+	}, nil
+}
+
+// Decode decodes a complete message in one call and returns the output as a
+// Uint8Array. Use it for small, fully received payloads; use NewDecoder for
+// streams. Encodings are those of NewDecoder.
+// @example
+// ```javascript
+// const compress = require('nuclei/compress');
+// const body = compress.Decode('zlib', reply.subarray(16));
+// ```
+func Decode(ctx context.Context, encoding string, data jsutils.BytesLike) (jsutils.Uint8Array, error) {
+	raw, err := jsutils.ToBytes(data)
+	if err != nil {
+		return nil, err
+	}
+	out, err := decodeAll(encoding, raw)
+	if err != nil {
+		return nil, err
+	}
+	return jsutils.BytesToValue(ctx, out)
+}
+
+func decodeAll(encoding string, data []byte) ([]byte, error) {
+	open, err := openers(encoding)
+	if err != nil {
+		return nil, err
+	}
+	r, closeAll, err := open(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	defer closeAll()
+	out, err := io.ReadAll(io.LimitReader(r, jsutils.MaxAllocation+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > jsutils.MaxAllocation {
+		return nil, fmt.Errorf("decoded output exceeds %d bytes", jsutils.MaxAllocation)
+	}
+	return out, nil
+}
+
+// NewDecoder returns a decoder for gzip, deflate (zlib), deflate-raw, br,
+// zstd, chunked or identity. List several comma-separated, in the order
+// they were applied.
+// @example
+// ```javascript
+// const compress = require('nuclei/compress');
+// const d = compress.NewDecoder('br');
+// // Content-Encoding: gzip sent with Transfer-Encoding: chunked
+// const c = compress.NewDecoder('gzip, chunked');
+// ```
+func NewDecoder(ctx context.Context, encoding string) (*Decoder, error) {
+	open, err := openers(encoding)
+	if err != nil {
+		return nil, err
 	}
 	d := &Decoder{
 		ctx:    ctx,
