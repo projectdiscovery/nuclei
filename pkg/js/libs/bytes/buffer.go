@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"strings"
 
 	"github.com/projectdiscovery/goja"
 	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
@@ -78,16 +79,94 @@ func (b *Buffer) Write(data jsutils.BytesLike) (*Buffer, error) {
 	return b.append(raw)
 }
 
-// WriteString appends the given string as UTF-8.
+// WriteString appends the given string, as UTF-8 by default or in the given
+// encoding (latin1, ascii, utf16le, utf16be, mutf8, hex, base64).
 // @example
 // ```javascript
 // const bytes = require('nuclei/bytes');
 // const buffer = new bytes.Buffer();
 // buffer.WriteString('hello');
+// buffer.WriteString('WORKGROUP', 'utf16le');
 // ```
-func (b *Buffer) WriteString(data string) *Buffer {
-	b.buf = append(b.buf, data...)
-	return b
+func (b *Buffer) WriteString(data string, encoding ...string) (*Buffer, error) {
+	raw, err := encodeString(data, encoding)
+	if err != nil {
+		return nil, err
+	}
+	return b.append(raw)
+}
+
+// WriteU24LE appends an unsigned 24-bit little endian integer.
+// @example
+// ```javascript
+// const bytes = require('nuclei/bytes');
+// const buffer = new bytes.Buffer();
+// buffer.WriteU24LE(0x010203); // 03 02 01
+// ```
+func (b *Buffer) WriteU24LE(value any) (*Buffer, error) { return b.packWide(value, "u24le") }
+
+// WriteU24BE appends an unsigned 24-bit big endian integer (e.g. TLS
+// handshake lengths).
+// @example
+// ```javascript
+// const bytes = require('nuclei/bytes');
+// const buffer = new bytes.Buffer();
+// buffer.WriteU24BE(0x010203); // 01 02 03
+// ```
+func (b *Buffer) WriteU24BE(value any) (*Buffer, error) { return b.packWide(value, "u24be") }
+
+// WriteU48LE appends an unsigned 48-bit little endian integer.
+// @example
+// ```javascript
+// const bytes = require('nuclei/bytes');
+// const buffer = new bytes.Buffer();
+// buffer.WriteU48LE(1);
+// ```
+func (b *Buffer) WriteU48LE(value any) (*Buffer, error) { return b.packWide(value, "u48le") }
+
+// WriteU48BE appends an unsigned 48-bit big endian integer.
+// @example
+// ```javascript
+// const bytes = require('nuclei/bytes');
+// const buffer = new bytes.Buffer();
+// buffer.WriteU48BE(1);
+// ```
+func (b *Buffer) WriteU48BE(value any) (*Buffer, error) { return b.packWide(value, "u48be") }
+
+// WritePrefixed appends data preceded by its length, encoded with a single
+// integer field format such as 'B', '>H', '<I' or 'u24be'. Strings are
+// written as UTF-8 unless an encoding is given.
+// @example
+// ```javascript
+// const bytes = require('nuclei/bytes');
+// const buffer = new bytes.Buffer();
+// buffer.WritePrefixed('>H', 'java.lang.String');           // Java writeUTF style
+// buffer.WritePrefixed('<I', 'admin', 'utf16le');
+// buffer.WritePrefixed('B', [0xde, 0xad]);
+// ```
+func (b *Buffer) WritePrefixed(format string, data jsutils.BytesLike, encoding ...string) (*Buffer, error) {
+	var payload []byte
+	var err error
+	if s, ok := exportedString(data); ok {
+		payload, err = encodeString(s, encoding)
+	} else {
+		payload, err = jsutils.ToBytes(data)
+	}
+	if err != nil {
+		return nil, err
+	}
+	field, err := intFieldFor(format)
+	if err != nil {
+		return nil, err
+	}
+	prefix, err := field.pack(int64(len(payload)))
+	if err != nil {
+		return nil, fmt.Errorf("length %d does not fit format %q: %w", len(payload), format, err)
+	}
+	if _, err := b.append(prefix); err != nil {
+		return nil, err
+	}
+	return b.append(payload)
 }
 
 // WriteLatin1 appends a binary string: every character becomes one byte, so
@@ -388,9 +467,9 @@ func (b *Buffer) Pack(format string, values any) (*Buffer, error) {
 	return b.append(data)
 }
 
-// Reserve appends zero bytes for a single field of the given struct format
-// (e.g. '>I') and returns its offset, to be filled later with PatchLength or
-// PatchPack.
+// Reserve appends zero bytes for a field of the given struct format (e.g.
+// '>I') or wide integer ('u24be', 'u24le', 'u48be', 'u48le') and returns its
+// offset, to be filled later with PatchLength or PatchPack.
 // @example
 // ```javascript
 // const bytes = require('nuclei/bytes');
@@ -398,12 +477,18 @@ func (b *Buffer) Pack(format string, values any) (*Buffer, error) {
 // const at = buffer.Reserve('>H');
 // ```
 func (b *Buffer) Reserve(format string) (int, error) {
-	f, err := structfmt.Parse(format)
-	if err != nil {
-		return 0, err
+	size := 0
+	if w, ok := wideFields[strings.ToLower(strings.TrimSpace(format))]; ok {
+		size = w.size
+	} else {
+		f, err := structfmt.Parse(format)
+		if err != nil {
+			return 0, err
+		}
+		size = f.Size()
 	}
 	offset := len(b.buf)
-	if _, err := b.append(make([]byte, f.Size())); err != nil {
+	if _, err := b.append(make([]byte, size)); err != nil {
 		return 0, err
 	}
 	return offset, nil
@@ -423,18 +508,19 @@ func (b *Buffer) Reserve(format string) (int, error) {
 // buffer.PatchLength(at, '>I', 4); // 11
 // ```
 func (b *Buffer) PatchLength(offset int, format string, adjust ...int) (*Buffer, error) {
-	f, err := structfmt.Parse(format)
+	field, err := intFieldFor(format)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("length %w", err)
 	}
-	if f.NumValues() != 1 {
-		return nil, fmt.Errorf("length format %q must contain exactly one field", format)
-	}
-	length := len(b.buf) - offset - f.Size()
+	length := len(b.buf) - offset - field.size
 	for _, a := range adjust {
 		length += a
 	}
-	return b.PatchPack(offset, format, int64(length))
+	data, err := field.pack(int64(length))
+	if err != nil {
+		return nil, err
+	}
+	return b.patch(offset, data)
 }
 
 // PatchPack packs values with a struct format and writes them at offset,
@@ -447,6 +533,13 @@ func (b *Buffer) PatchLength(offset int, format string, adjust ...int) (*Buffer,
 // buffer.PatchPack(0, '>H', 0xbeef);
 // ```
 func (b *Buffer) PatchPack(offset int, format string, values any) (*Buffer, error) {
+	if w, ok := wideFields[strings.ToLower(strings.TrimSpace(format))]; ok {
+		data, err := packWide(values, w.size, w.bigEndian)
+		if err != nil {
+			return nil, err
+		}
+		return b.patch(offset, data)
+	}
 	data, err := structfmt.PackArgs(format, values)
 	if err != nil {
 		return nil, err
@@ -554,6 +647,24 @@ func (b *Buffer) Truncate(n int) (*Buffer, error) {
 	}
 	b.buf = b.buf[:n]
 	return b, nil
+}
+
+func (b *Buffer) packWide(value any, name string) (*Buffer, error) {
+	w := wideFields[name]
+	data, err := packWide(value, w.size, w.bigEndian)
+	if err != nil {
+		return nil, err
+	}
+	return b.append(data)
+}
+
+// exportedString reports whether a javascript value is a string.
+func exportedString(value jsutils.BytesLike) (string, bool) {
+	if value == nil {
+		return "", false
+	}
+	s, ok := value.Export().(string)
+	return s, ok
 }
 
 func (b *Buffer) pack(format string, value any) (*Buffer, error) {

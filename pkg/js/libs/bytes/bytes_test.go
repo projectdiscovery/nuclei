@@ -423,7 +423,7 @@ func TestEncodingHelpers(t *testing.T) {
 		`bytes.FromString('€', 'latin1')`:   "does not fit in a byte",
 		`bytes.FromString('\xe9', 'ascii')`: "is not ascii",
 		`bytes.ToString([0xe9], 'ascii')`:   "is not ascii",
-		`bytes.FromString('a', 'utf16')`:    "unsupported encoding",
+		`bytes.FromString('a', 'utf32')`:    "unsupported encoding",
 		`bytes.ToString([1], 'ebcdic')`:     "unsupported encoding",
 		`bytes.Concat([1], [256])`:          "argument 1: index 0: value 256",
 		`bytes.IndexOf('abc', 'a', 9)`:      "outside data",
@@ -455,6 +455,10 @@ func TestBufferReaderRoundTrip(t *testing.T) {
 			return op{"WriteI64LE", "ReadI64LE", v}
 		},
 		func(r *rand.Rand) op { v := fmt.Sprint(r.NormFloat64()); return op{"WriteF64BE", "ReadF64BE", v} },
+		func(r *rand.Rand) op { v := fmt.Sprint(r.IntN(1 << 24)); return op{"WriteU24BE", "ReadU24BE", v} },
+		func(r *rand.Rand) op { v := fmt.Sprint(r.IntN(1 << 24)); return op{"WriteU24LE", "ReadU24LE", v} },
+		func(r *rand.Rand) op { v := fmt.Sprint(r.Int64N(1 << 48)); return op{"WriteU48BE", "ReadU48BE", v} },
+		func(r *rand.Rand) op { v := fmt.Sprint(r.Int64N(1 << 48)); return op{"WriteU48LE", "ReadU48LE", v} },
 		func(r *rand.Rand) op {
 			v := fmt.Sprintf("%dn", r.Uint64())
 			return op{"WriteUvarint", "ReadUvarint", v}
@@ -481,4 +485,190 @@ func TestBufferReaderRoundTrip(t *testing.T) {
 		_, err := rt.RunString(code)
 		require.NoError(t, err, code)
 	}
+}
+
+// UTF-16 (SMB, MSSQL, NTLM, LDAP names) and Java modified UTF-8
+// (DataOutput.writeUTF, serialized class names) are accepted wherever an
+// encoding is.
+func TestTextEncodings(t *testing.T) {
+	rt := newRuntime(t)
+	expectAll(t, rt, map[string]string{
+		`hex(bytes.FromString('AB', 'utf16le'))`:                                        "41004200",
+		`hex(bytes.FromString('AB', 'utf-16le'))`:                                       "41004200",
+		`hex(bytes.FromString('AB', 'ucs2'))`:                                           "41004200",
+		`hex(bytes.FromString('é', 'utf16le'))`:                                         "e900",
+		`hex(bytes.FromString('\u{1F600}', 'utf16le'))`:                                 "3dd800de", // surrogate pair
+		`hex(bytes.FromString('AB', 'utf16be'))`:                                        "00410042",
+		`bytes.ToString([0x41, 0, 0x42, 0], 'utf16le')`:                                 "AB",
+		`bytes.ToString([0, 0x41, 0, 0x42], 'utf16be')`:                                 "AB",
+		`bytes.ToString([0x3d, 0xd8, 0x00, 0xde], 'utf16le') === '\u{1F600}'`:           "true",
+		`hex(bytes.FromString('A\0B', 'mutf8'))`:                                        "41c08042", // NUL is two bytes
+		`hex(bytes.FromString('é', 'mutf8'))`:                                           "c3a9",
+		`hex(bytes.FromString('\u{1F600}', 'mutf8'))`:                                   "eda0bdedb880", // each surrogate as 3 bytes
+		`hex(bytes.FromString('\u{1F600}', 'java'))`:                                    "eda0bdedb880",
+		`bytes.ToString([0x41, 0xc0, 0x80, 0x42], 'mutf8') === 'A\0B'`:                  "true",
+		`bytes.ToString([0xed, 0xa0, 0xbd, 0xed, 0xb8, 0x80], 'mutf8') === '\u{1F600}'`: "true",
+		`new bytes.Buffer().WriteString('hi', 'utf16le').Hex()`:                         "68006900",
+		`new bytes.Buffer().WriteString('hi').Hex()`:                                    "6869",
+		`new bytes.Reader([0x68, 0, 0x69, 0]).ReadString(4, 'utf16le')`:                 "hi",
+		`new bytes.Reader('hi').ReadString(2)`:                                          "hi",
+		`new bytes.Reader([0xde, 0xad]).ReadString(2, 'hex')`:                           "dead",
+	})
+
+	t.Run("round trips", func(t *testing.T) {
+		for _, enc := range []string{"utf8", "utf16le", "utf16be", "mutf8"} {
+			require.Equal(t, "true", eval(t, rt, `(function(){
+				const s = 'plain ascii, é, ü, \0 nul, 中文, \u{1F600}\u{10FFFF}';
+				return String(bytes.ToString(bytes.FromString(s, '`+enc+`'), '`+enc+`') === s);
+			})()`), enc)
+		}
+	})
+
+	expectErrors(t, rt, map[string]string{
+		`bytes.ToString([0x41], 'utf16le')`:             "odd length",
+		`bytes.ToString([0xc0], 'mutf8')`:               "invalid modified UTF-8 at byte 0",
+		`bytes.ToString([0x41, 0x00], 'mutf8')`:         "invalid modified UTF-8 at byte 1", // raw NUL
+		`bytes.ToString([0x41, 0xe0, 0x80], 'mutf8')`:   "invalid modified UTF-8 at byte 1",
+		`new bytes.Buffer().WriteString('x', 'utf32')`:  "unsupported encoding",
+		`new bytes.Buffer().WriteString('€', 'latin1')`: "does not fit in a byte",
+	})
+
+	t.Run("failed decode consumes nothing", func(t *testing.T) {
+		require.Equal(t, "0 3", eval(t, rt, `(function(){
+			const r = new bytes.Reader([0x41, 0x42, 0x43]);
+			attempt(() => r.ReadString(3, 'utf16le'));
+			return r.Offset() + ' ' + r.Remaining();
+		})()`))
+	})
+}
+
+// 24-bit fields appear in TLS handshakes, MySQL packets and HTTP/2 frames;
+// 48-bit ones in MAC addresses and some sequence numbers.
+func TestWideIntegers(t *testing.T) {
+	rt := newRuntime(t)
+	expectAll(t, rt, map[string]string{
+		`new bytes.Buffer().WriteU24BE(0x010203).Hex()`:                             "010203",
+		`new bytes.Buffer().WriteU24LE(0x010203).Hex()`:                             "030201",
+		`new bytes.Buffer().WriteU24BE(0xffffff).Hex()`:                             "ffffff",
+		`new bytes.Buffer().WriteU48BE(0x010203040506).Hex()`:                       "010203040506",
+		`new bytes.Buffer().WriteU48LE(0x010203040506).Hex()`:                       "060504030201",
+		`new bytes.Buffer().WriteU48BE(0xffffffffffffn).Hex()`:                      "ffffffffffff",
+		`new bytes.Reader([1, 2, 3]).ReadU24BE()`:                                   fmt.Sprint(0x010203),
+		`new bytes.Reader([1, 2, 3]).ReadU24LE()`:                                   fmt.Sprint(0x030201),
+		`new bytes.Reader([1, 2, 3, 4, 5, 6]).ReadU48BE()`:                          fmt.Sprint(0x010203040506),
+		`new bytes.Reader([1, 2, 3, 4, 5, 6]).ReadU48LE()`:                          fmt.Sprint(0x060504030201),
+		`typeof new bytes.Reader([0xff, 0xff, 0xff, 0xff, 0xff, 0xff]).ReadU48BE()`: "number",
+		// a TLS handshake header: type, then a 24-bit length patched afterwards
+		`(function(){
+			const b = new bytes.Buffer().WriteU8(1);
+			const at = b.Reserve('u24be');
+			b.Write([0xaa, 0xbb, 0xcc, 0xdd]);
+			b.PatchLength(at, 'u24be');
+			return b.Hex();
+		})()`: "01000004aabbccdd",
+		`(function(){
+			const b = new bytes.Buffer();
+			const at = b.Reserve('u48le');
+			b.PatchPack(at, 'u48le', 0x0a0b0c);
+			return b.Hex();
+		})()`: "0c0b0a000000",
+	})
+	expectErrors(t, rt, map[string]string{
+		`new bytes.Buffer().WriteU24BE(0x1000000)`:       "out of range [0, 16777215]",
+		`new bytes.Buffer().WriteU24LE(-1)`:              "out of range",
+		`new bytes.Buffer().WriteU48BE(2 ** 48)`:         "out of range",
+		`new bytes.Buffer().WriteU24BE('x')`:             "expected an integer",
+		`new bytes.Reader([1, 2]).ReadU24BE()`:           "cannot read 3 bytes at offset 0: only 2 remaining",
+		`new bytes.Buffer([1]).PatchPack(0, 'u24be', 1)`: "cannot write 3 bytes at offset 0",
+	})
+}
+
+// Length-prefixed fields: Java writeUTF, TLV records, SSH strings, Redis
+// bulk lengths, and so on.
+func TestLengthPrefixed(t *testing.T) {
+	rt := newRuntime(t)
+	expectAll(t, rt, map[string]string{
+		`new bytes.Buffer().WritePrefixed('>H', 'hello').Hex()`:                                "000568656c6c6f",
+		`new bytes.Buffer().WritePrefixed('B', [0xde, 0xad]).Hex()`:                            "02dead",
+		`new bytes.Buffer().WritePrefixed('<I', 'hi', 'utf16le').Hex()`:                        "0400000068006900",
+		`new bytes.Buffer().WritePrefixed('>I', new Uint8Array(0)).Hex()`:                      "00000000",
+		`new bytes.Buffer().WritePrefixed('u24be', 'abc').Hex()`:                               "000003616263",
+		`new bytes.Buffer().WritePrefixed('>H', '\0', 'mutf8').Hex()`:                          "0002c080",
+		`new bytes.Buffer().WritePrefixed('>H', new bytes.Buffer('AB')).Hex()`:                 "00024142",
+		`hex(new bytes.Reader([0, 2, 0xde, 0xad, 9]).ReadPrefixedBytes('>H'))`:                 "dead",
+		`new bytes.Reader([5, 104, 101, 108, 108, 111]).ReadPrefixedString('B')`:               "hello",
+		`new bytes.Reader([4, 0, 0, 0, 0x68, 0, 0x69, 0]).ReadPrefixedString('<I', 'utf16le')`: "hi",
+		`new bytes.Reader([0, 0, 1, 0x41]).ReadPrefixedString('u24be')`:                        "A",
+		`(function(){
+			const b = new bytes.Buffer().WritePrefixed('>H', 'java.lang.String').WritePrefixed('B', [7]);
+			const r = new bytes.Reader(b.Bytes());
+			return r.ReadPrefixedString('>H') + ' ' + hex(r.ReadPrefixedBytes('B')) + ' ' + r.EOF();
+		})()`: "java.lang.String 07 true",
+	})
+	expectErrors(t, rt, map[string]string{
+		`new bytes.Buffer().WritePrefixed('B', 'x'.repeat(256))`: "length 256 does not fit format",
+		`new bytes.Buffer().WritePrefixed('>HH', 'x')`:           "exactly one field",
+		`new bytes.Buffer().WritePrefixed('>f', 'x')`:            "must be an integer field",
+		`new bytes.Reader([0, 9, 1]).ReadPrefixedBytes('>H')`:    "cannot read 9 bytes at offset 2",
+		`new bytes.Reader([0xff]).ReadPrefixedBytes('b')`:        "cannot be negative",
+	})
+
+	t.Run("short data consumes nothing", func(t *testing.T) {
+		require.Equal(t, "0 0", eval(t, rt, `(function(){
+			const r = new bytes.Reader([0, 9, 1]);
+			const a = r.Offset();
+			attempt(() => r.ReadPrefixedBytes('>H'));
+			attempt(() => r.ReadPrefixedString('>H'));
+			return a + ' ' + r.Offset();
+		})()`))
+	})
+}
+
+// Mark/Rewind/Commit let a parser try one layout and fall back to another.
+func TestReaderMarks(t *testing.T) {
+	rt := newRuntime(t)
+	expectAll(t, rt, map[string]string{
+		`new bytes.Reader([1, 2]).Has(2)`:  "true",
+		`new bytes.Reader([1, 2]).Has(3)`:  "false",
+		`new bytes.Reader([1, 2]).Has(-1)`: "false",
+		`new bytes.Reader([]).Has(0)`:      "true",
+		`(function(){
+			const r = new bytes.Reader([0, 1, 2, 3]);
+			r.Mark();
+			r.ReadU16BE();
+			r.Rewind();
+			return r.Offset();
+		})()`: "0",
+		`(function(){
+			const r = new bytes.Reader([0, 1, 2, 3]);
+			r.Mark();
+			r.ReadU16BE();
+			r.Commit();
+			return r.Offset();
+		})()`: "2",
+		// nested: inner rewind returns to the inner mark, outer to the outer
+		`(function(){
+			const r = new bytes.Reader([0, 1, 2, 3]);
+			const out = [];
+			out.push(r.Mark());
+			r.Skip(1);
+			out.push(r.Mark());
+			r.Skip(2);
+			r.Rewind(); out.push(r.Offset());
+			r.Rewind(); out.push(r.Offset());
+			return out.join(',');
+		})()`: "0,1,1,0",
+		// speculative parse: try a 4-byte header, fall back to 2 bytes
+		`(function(){
+			const r = new bytes.Reader([0xab, 0xcd]);
+			r.Mark();
+			try { r.ReadU32BE(); r.Commit(); return 'u32'; }
+			catch (e) { r.Rewind(); return 'u16 ' + r.ReadU16BE().toString(16); }
+		})()`: "u16 abcd",
+	})
+	expectErrors(t, rt, map[string]string{
+		`new bytes.Reader([1]).Rewind()`:                                    "no matching Mark",
+		`new bytes.Reader([1]).Commit()`:                                    "no matching Mark",
+		`const r = new bytes.Reader([1]); r.Mark(); r.Commit(); r.Commit()`: "no matching Mark",
+	})
 }

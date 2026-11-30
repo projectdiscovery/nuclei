@@ -24,8 +24,9 @@ type (
 	// const body = r.ReadString(len); // 'hello'
 	// ```
 	Reader struct {
-		data []byte
-		pos  int
+		data  []byte
+		pos   int
+		marks []int
 	}
 )
 
@@ -157,16 +158,162 @@ func (r *Reader) Rest(ctx context.Context) (jsutils.Uint8Array, error) {
 	return jsutils.BytesToValue(ctx, data)
 }
 
-// ReadString reads n bytes and decodes them as UTF-8.
+// ReadString reads n bytes and decodes them as UTF-8, or in the given
+// encoding (latin1, ascii, utf16le, utf16be, mutf8, hex, base64).
 // @example
 // ```javascript
 // const bytes = require('nuclei/bytes');
 // const r = new bytes.Reader('hello');
 // log(r.ReadString(5));
 // ```
-func (r *Reader) ReadString(n int) (string, error) {
+func (r *Reader) ReadString(n int, encoding ...string) (string, error) {
+	start := r.pos
 	data, err := r.take(n)
-	return string(data), err
+	if err != nil {
+		return "", err
+	}
+	s, err := decodeString(data, encoding)
+	if err != nil {
+		r.pos = start
+		return "", err
+	}
+	return s, nil
+}
+
+// ReadPrefixedBytes reads a length field with the given format ('B', '>H',
+// '<I', 'u24be', ...) and then that many bytes. On error nothing is
+// consumed.
+// @example
+// ```javascript
+// const bytes = require('nuclei/bytes');
+// const r = new bytes.Reader([0, 2, 0xde, 0xad]);
+// const body = r.ReadPrefixedBytes('>H'); // Uint8Array [0xde, 0xad]
+// ```
+func (r *Reader) ReadPrefixedBytes(ctx context.Context, format string) (jsutils.Uint8Array, error) {
+	data, err := r.readPrefixed(format)
+	if err != nil {
+		return nil, err
+	}
+	return jsutils.BytesToValue(ctx, data)
+}
+
+// ReadPrefixedString reads a length field with the given format and then a
+// string of that many bytes, as UTF-8 or in the given encoding. On error
+// nothing is consumed.
+// @example
+// ```javascript
+// const bytes = require('nuclei/bytes');
+// const r = new bytes.Reader([0, 5, 104, 101, 108, 108, 111]);
+// log(r.ReadPrefixedString('>H')); // 'hello'
+// ```
+func (r *Reader) ReadPrefixedString(format string, encoding ...string) (string, error) {
+	start := r.pos
+	data, err := r.readPrefixed(format)
+	if err != nil {
+		return "", err
+	}
+	s, err := decodeString(data, encoding)
+	if err != nil {
+		r.pos = start
+		return "", err
+	}
+	return s, nil
+}
+
+// ReadU24LE reads an unsigned 24-bit little endian integer.
+// @example
+// ```javascript
+// const bytes = require('nuclei/bytes');
+// const r = new bytes.Reader([3, 2, 1]);
+// log(r.ReadU24LE()); // 0x010203
+// ```
+func (r *Reader) ReadU24LE() (any, error) { return r.readWide("u24le") }
+
+// ReadU24BE reads an unsigned 24-bit big endian integer (e.g. TLS handshake
+// lengths).
+// @example
+// ```javascript
+// const bytes = require('nuclei/bytes');
+// const r = new bytes.Reader([1, 2, 3]);
+// log(r.ReadU24BE()); // 0x010203
+// ```
+func (r *Reader) ReadU24BE() (any, error) { return r.readWide("u24be") }
+
+// ReadU48LE reads an unsigned 48-bit little endian integer.
+// @example
+// ```javascript
+// const bytes = require('nuclei/bytes');
+// const r = new bytes.Reader([1, 0, 0, 0, 0, 0]);
+// log(r.ReadU48LE()); // 1
+// ```
+func (r *Reader) ReadU48LE() (any, error) { return r.readWide("u48le") }
+
+// ReadU48BE reads an unsigned 48-bit big endian integer.
+// @example
+// ```javascript
+// const bytes = require('nuclei/bytes');
+// const r = new bytes.Reader([0, 0, 0, 0, 0, 1]);
+// log(r.ReadU48BE()); // 1
+// ```
+func (r *Reader) ReadU48BE() (any, error) { return r.readWide("u48be") }
+
+// Has reports whether at least n more bytes can be read.
+// @example
+// ```javascript
+// const bytes = require('nuclei/bytes');
+// const r = new bytes.Reader([1, 2]);
+// log(r.Has(2), r.Has(3)); // true false
+// ```
+func (r *Reader) Has(n int) bool { return n >= 0 && n <= r.Remaining() }
+
+// Mark saves the current offset so a speculative parse can be undone with
+// Rewind or kept with Commit. Marks nest. It returns the saved offset.
+// @example
+// ```javascript
+// const bytes = require('nuclei/bytes');
+// const r = new bytes.Reader([0, 1, 2, 3]);
+// r.Mark();
+// try { r.ReadU32BE(); r.Commit(); } catch (e) { r.Rewind(); }
+// ```
+func (r *Reader) Mark() int {
+	r.marks = append(r.marks, r.pos)
+	return r.pos
+}
+
+// Rewind returns to the offset saved by the most recent Mark and drops
+// that mark.
+// @example
+// ```javascript
+// const bytes = require('nuclei/bytes');
+// const r = new bytes.Reader([0, 1]);
+// r.Mark();
+// r.ReadU16BE();
+// r.Rewind(); // back at offset 0
+// ```
+func (r *Reader) Rewind() (*Reader, error) {
+	if len(r.marks) == 0 {
+		return nil, fmt.Errorf("rewind: no matching Mark")
+	}
+	r.pos = r.marks[len(r.marks)-1]
+	r.marks = r.marks[:len(r.marks)-1]
+	return r, nil
+}
+
+// Commit drops the most recent Mark, keeping the current offset.
+// @example
+// ```javascript
+// const bytes = require('nuclei/bytes');
+// const r = new bytes.Reader([0, 1]);
+// r.Mark();
+// r.ReadU16BE();
+// r.Commit(); // stays at offset 2
+// ```
+func (r *Reader) Commit() (*Reader, error) {
+	if len(r.marks) == 0 {
+		return nil, fmt.Errorf("commit: no matching Mark")
+	}
+	r.marks = r.marks[:len(r.marks)-1]
+	return r, nil
 }
 
 // ReadLatin1 reads n bytes as a binary string (one character per byte),
@@ -470,6 +617,42 @@ func (r *Reader) take(n int) ([]byte, error) {
 	data := r.data[r.pos : r.pos+n]
 	r.pos += n
 	return data, nil
+}
+
+// readPrefixed reads a length field and that many bytes, consuming nothing
+// on error.
+func (r *Reader) readPrefixed(format string) ([]byte, error) {
+	field, err := intFieldFor(format)
+	if err != nil {
+		return nil, fmt.Errorf("length %w", err)
+	}
+	start := r.pos
+	raw, err := r.take(field.size)
+	if err != nil {
+		return nil, err
+	}
+	value, err := field.unpack(raw)
+	if err == nil {
+		var n int
+		if n, err = lengthValue(value); err == nil {
+			var data []byte
+			if data, err = r.take(n); err == nil {
+				return data, nil
+			}
+		}
+	}
+	r.pos = start
+	return nil, err
+}
+
+// readWide reads one of the wide unsigned integers (u24le, u48be, ...).
+func (r *Reader) readWide(name string) (any, error) {
+	w := wideFields[name]
+	data, err := r.take(w.size)
+	if err != nil {
+		return nil, err
+	}
+	return unpackWide(data, w.bigEndian), nil
 }
 
 // readField reads a single numeric struct field.

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
@@ -18,6 +20,9 @@ import (
 //	utf8 (default) - text, as used by WriteString and net Send
 //	latin1, binary - one byte per character ("\xff" is the byte 0xff); lossless
 //	ascii          - like latin1 but limited to 0-127
+//	utf16le        - UTF-16 little endian (SMB, Windows); also "ucs2"
+//	utf16be        - UTF-16 big endian
+//	mutf8          - Java modified UTF-8 (DataOutput.writeUTF, serialization)
 //	hex            - hex digits (whitespace ignored when decoding)
 //	base64         - standard base64 (padding optional when decoding)
 //	base64url      - url-safe base64 without padding
@@ -94,7 +99,8 @@ func ToBase64URL(data jsutils.BytesLike) (string, error) {
 }
 
 // FromString encodes a string into bytes using the given encoding
-// (utf8 by default; also latin1/binary, ascii, hex, base64 and base64url).
+// (utf8 by default; also latin1/binary, ascii, utf16le, utf16be, mutf8, hex,
+// base64 and base64url).
 // @example
 // ```javascript
 // const bytes = require('nuclei/bytes');
@@ -244,6 +250,12 @@ func normalizeEncoding(encoding []string) string {
 		return "utf8"
 	case "latin1", "binary", "iso88591":
 		return "latin1"
+	case "utf16le", "ucs2", "utf16":
+		return "utf16le"
+	case "utf16be":
+		return "utf16be"
+	case "mutf8", "modifiedutf8", "java":
+		return "mutf8"
 	}
 	return e
 }
@@ -261,12 +273,18 @@ func encodeString(data string, encoding []string) ([]byte, error) {
 			}
 		}
 		return []byte(data), nil
+	case "utf16le":
+		return encodeUTF16(data, binary.LittleEndian), nil
+	case "utf16be":
+		return encodeUTF16(data, binary.BigEndian), nil
+	case "mutf8":
+		return encodeModifiedUTF8(data), nil
 	case "hex":
 		return decodeHex(data)
 	case "base64", "base64url":
 		return decodeBase64(data)
 	default:
-		return nil, fmt.Errorf("unsupported encoding %q (expected utf8, latin1, binary, ascii, hex, base64 or base64url)", encoding[0])
+		return nil, fmt.Errorf("unsupported encoding %q (expected %s)", encoding[0], supportedEncodings)
 	}
 }
 
@@ -283,6 +301,12 @@ func decodeString(data []byte, encoding []string) (string, error) {
 			}
 		}
 		return string(data), nil
+	case "utf16le":
+		return decodeUTF16(data, binary.LittleEndian)
+	case "utf16be":
+		return decodeUTF16(data, binary.BigEndian)
+	case "mutf8":
+		return decodeModifiedUTF8(data)
 	case "hex":
 		return hex.EncodeToString(data), nil
 	case "base64":
@@ -290,8 +314,75 @@ func decodeString(data []byte, encoding []string) (string, error) {
 	case "base64url":
 		return base64.RawURLEncoding.EncodeToString(data), nil
 	default:
-		return "", fmt.Errorf("unsupported encoding %q (expected utf8, latin1, binary, ascii, hex, base64 or base64url)", encoding[0])
+		return "", fmt.Errorf("unsupported encoding %q (expected %s)", encoding[0], supportedEncodings)
 	}
+}
+
+const supportedEncodings = "utf8, latin1, binary, ascii, utf16le, utf16be, mutf8, hex, base64 or base64url"
+
+func encodeUTF16(data string, order binary.ByteOrder) []byte {
+	units := utf16.Encode([]rune(data))
+	out := make([]byte, 2*len(units))
+	for i, u := range units {
+		order.PutUint16(out[2*i:], u)
+	}
+	return out
+}
+
+func decodeUTF16(data []byte, order binary.ByteOrder) (string, error) {
+	if len(data)%2 != 0 {
+		return "", fmt.Errorf("UTF-16 data has an odd length (%d bytes)", len(data))
+	}
+	units := make([]uint16, len(data)/2)
+	for i := range units {
+		units[i] = order.Uint16(data[2*i:])
+	}
+	return string(utf16.Decode(units)), nil
+}
+
+// encodeModifiedUTF8 encodes Java modified UTF-8: NUL is two bytes
+// (0xc0 0x80) and characters outside the BMP are encoded as two 3-byte
+// surrogates instead of one 4-byte sequence.
+func encodeModifiedUTF8(data string) []byte {
+	out := make([]byte, 0, len(data))
+	for _, u := range utf16.Encode([]rune(data)) {
+		switch {
+		case u != 0 && u < 0x80:
+			out = append(out, byte(u))
+		case u < 0x800:
+			out = append(out, byte(0xc0|u>>6), byte(0x80|u&0x3f))
+		default:
+			out = append(out, byte(0xe0|u>>12), byte(0x80|(u>>6)&0x3f), byte(0x80|u&0x3f))
+		}
+	}
+	return out
+}
+
+func decodeModifiedUTF8(data []byte) (string, error) {
+	units := make([]uint16, 0, len(data))
+	for i := 0; i < len(data); {
+		b := data[i]
+		switch {
+		case b < 0x80 && b != 0:
+			units = append(units, uint16(b))
+			i++
+		case b&0xe0 == 0xc0:
+			if i+1 >= len(data) || data[i+1]&0xc0 != 0x80 {
+				return "", fmt.Errorf("invalid modified UTF-8 at byte %d", i)
+			}
+			units = append(units, uint16(b&0x1f)<<6|uint16(data[i+1]&0x3f))
+			i += 2
+		case b&0xf0 == 0xe0:
+			if i+2 >= len(data) || data[i+1]&0xc0 != 0x80 || data[i+2]&0xc0 != 0x80 {
+				return "", fmt.Errorf("invalid modified UTF-8 at byte %d", i)
+			}
+			units = append(units, uint16(b&0x0f)<<12|uint16(data[i+1]&0x3f)<<6|uint16(data[i+2]&0x3f))
+			i += 3
+		default:
+			return "", fmt.Errorf("invalid modified UTF-8 at byte %d", i)
+		}
+	}
+	return string(utf16.Decode(units)), nil
 }
 
 // latin1Encode maps every character to one byte, rejecting characters above
