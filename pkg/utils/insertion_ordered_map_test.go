@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
@@ -41,4 +42,38 @@ func TestUnmarshalInsertionOrderedMapYAMLNonStringKeys(t *testing.T) {
 		keys = append(keys, key)
 	})
 	require.Equal(t, []string{"1", "foo"}, keys)
+}
+
+func TestUnmarshalInsertionOrderedMapYAMLReplacesExistingEntries(t *testing.T) {
+	var value InsertionOrderedStringMap
+	require.NoError(t, yaml.Unmarshal([]byte("a1: one\na2: two"), &value))
+
+	require.NoError(t, yaml.Unmarshal([]byte("b1: three"), &value))
+
+	var keys []string
+	var values []interface{}
+	value.ForEach(func(key string, val interface{}) {
+		keys = append(keys, key)
+		values = append(values, val)
+	})
+	require.Equal(t, 1, value.Len())
+	require.Equal(t, []string{"b1"}, keys)
+	require.Equal(t, []interface{}{"three"}, values)
+}
+
+func TestUnmarshalInsertionOrderedMapJSONReplacesExistingEntries(t *testing.T) {
+	var value InsertionOrderedStringMap
+	require.NoError(t, json.Unmarshal([]byte(`{"a1":"one","a2":"two"}`), &value))
+
+	require.NoError(t, json.Unmarshal([]byte(`{"b1":"three"}`), &value))
+
+	var keys []string
+	var values []interface{}
+	value.ForEach(func(key string, val interface{}) {
+		keys = append(keys, key)
+		values = append(values, val)
+	})
+	require.Equal(t, 1, value.Len())
+	require.Equal(t, []string{"b1"}, keys)
+	require.Equal(t, []interface{}{"three"}, values)
 }
