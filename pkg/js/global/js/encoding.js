@@ -13,28 +13,59 @@ globalThis.TextEncoder = class TextEncoder {
   }
 };
 
-// TextDecoder decodes UTF-8 bytes into a string (WHATWG Encoding API subset).
-// Invalid sequences are replaced with U+FFFD. Only UTF-8 is supported; use
-// bytes.ToString(data, 'latin1') to turn binary data into a string losslessly.
+// TextDecoder decodes UTF-8 or UTF-16 bytes into a string (WHATWG Encoding
+// API subset). Invalid sequences are replaced with U+FFFD and a leading byte
+// order mark is skipped. Use bytes.ToString(data, 'latin1') to turn binary
+// data into a string losslessly.
+const textDecoderLabels = {
+  "utf-8": "utf-8",
+  "utf8": "utf-8",
+  "unicode-1-1-utf-8": "utf-8",
+  "utf-16le": "utf-16le",
+  "utf-16": "utf-16le",
+  "ucs-2": "utf-16le",
+  "unicode": "utf-16le",
+  "csunicode": "utf-16le",
+  "iso-10646-ucs-2": "utf-16le",
+  "unicodefeff": "utf-16le",
+  "utf-16be": "utf-16be",
+  "unicodefffe": "utf-16be",
+};
+
 globalThis.TextDecoder = class TextDecoder {
+  #encoding;
+
   constructor(label) {
     const normalized = label === undefined ? "utf-8" : String(label).trim().toLowerCase();
-    if (normalized !== "utf-8" && normalized !== "utf8" && normalized !== "unicode-1-1-utf-8") {
+    const encoding = textDecoderLabels[normalized];
+    if (encoding === undefined) {
       throw new RangeError(
-        "TextDecoder: unsupported encoding '" + label + "' (only utf-8 is supported; use bytes.ToString(data, 'latin1') for binary data)"
+        "TextDecoder: unsupported encoding '" + label + "' (supported: utf-8, utf-16le, utf-16be; use bytes.ToString(data, 'latin1') for binary data)"
       );
     }
+    this.#encoding = encoding;
   }
 
   get encoding() {
-    return "utf-8";
+    return this.#encoding;
   }
 
-  // decode returns input (Uint8Array, ArrayBuffer, DataView or number[]) decoded as UTF-8.
+  // decode returns input (Uint8Array, ArrayBuffer, DataView or number[]) decoded as text.
   decode(input) {
     if (input === undefined) {
       return "";
     }
-    return require("nuclei/bytes").ToString(input, "utf8");
+    const bytes = require("nuclei/bytes");
+    if (this.#encoding === "utf-8") {
+      let text = bytes.ToString(input, "utf8");
+      return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+    }
+    const data = bytes.Concat(input);
+    const odd = data.length % 2 === 1;
+    let text = bytes.ToString(odd ? data.subarray(0, data.length - 1) : data, this.#encoding === "utf-16le" ? "utf16le" : "utf16be");
+    if (text.charCodeAt(0) === 0xfeff) {
+      text = text.slice(1);
+    }
+    return odd ? text + "\ufffd" : text;
   }
 };

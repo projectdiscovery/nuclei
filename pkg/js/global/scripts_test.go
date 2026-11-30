@@ -118,7 +118,20 @@ func TestTextEncoderDecoder(t *testing.T) {
 		// invalid UTF-8 becomes U+FFFD, as in browsers
 		`new TextDecoder().decode(new Uint8Array([0xff])).charCodeAt(0).toString(16)`: "fffd",
 		`new TextDecoder().decode(new TextEncoder().encode('round trip ✓'))`:          "round trip ✓",
-		`attempt(() => new TextDecoder('latin1'))`:                                    "RangeError: TextDecoder: unsupported encoding 'latin1' (only utf-8 is supported; use bytes.ToString(data, 'latin1') for binary data)",
+		`attempt(() => new TextDecoder('latin1'))`:                                    "RangeError: TextDecoder: unsupported encoding 'latin1' (supported: utf-8, utf-16le, utf-16be; use bytes.ToString(data, 'latin1') for binary data)",
+		// UTF-16, as in SMB, MSSQL and NTLM fields
+		`new TextDecoder('utf-16le').encoding`:                                         "utf-16le",
+		`new TextDecoder('UTF-16').encoding`:                                           "utf-16le",
+		`new TextDecoder('utf-16be').encoding`:                                         "utf-16be",
+		`new TextDecoder('utf-16le').decode([0x68, 0, 0x69, 0])`:                       "hi",
+		`new TextDecoder('ucs-2').decode(new Uint8Array([0x68, 0, 0x69, 0]).buffer)`:   "hi",
+		`new TextDecoder('utf-16be').decode([0, 0x68, 0, 0x69])`:                       "hi",
+		`new TextDecoder('utf-16le').decode([0x3d, 0xd8, 0x00, 0xde]) === '\u{1F600}'`: "true",
+		// a byte order mark is skipped; a dangling odd byte becomes U+FFFD
+		`new TextDecoder('utf-16le').decode([0xff, 0xfe, 0x41, 0])`:         "A",
+		`new TextDecoder().decode([0xef, 0xbb, 0xbf, 0x41])`:                "A",
+		`new TextDecoder('utf-16le').decode([0x41, 0, 0x42]) === 'A\ufffd'`: "true",
+		`new TextDecoder('utf-16le').decode()`:                              "",
 	} {
 		if got := evalString(t, runtime, code); got != want {
 			t.Errorf("%s = %q, want %q", code, got, want)
@@ -236,5 +249,47 @@ func TestIsUDPPortOpen(t *testing.T) {
 	}
 	if got := evalString(t, runtime, `attempt(() => isUDPPortOpen('', '53'))`); !strings.Contains(got, "isUDPPortOpen: host or port is empty") {
 		t.Errorf("empty host = %q", got)
+	}
+}
+
+func TestRandInt(t *testing.T) {
+	runtime := newHelpersRuntime(t)
+	for code, want := range map[string]string{
+		`Number.isInteger(RandInt()) && RandInt() >= 0`: "true",
+		// bounds are [0, max) and [min, max)
+		`(function(){ for (let i = 0; i < 2000; i++) { const n = RandInt(3); if (n < 0 || n >= 3) return n; } return 'ok'; })()`:            "ok",
+		`(function(){ for (let i = 0; i < 2000; i++) { const n = RandInt(-2, 2); if (n < -2 || n >= 2) return n; } return 'ok'; })()`:       "ok",
+		`(function(){ for (let i = 0; i < 2000; i++) { const n = RandInt(1024, 1025); if (n !== 1024) return n; } return 'ok'; })()`:        "ok",
+		`(function(){ const seen = new Set(); for (let i = 0; i < 2000; i++) seen.add(RandInt(4)); return [...seen].sort().join(','); })()`: "0,1,2,3",
+	} {
+		if got := evalString(t, runtime, code); got != want {
+			t.Errorf("%s = %q, want %q", code, got, want)
+		}
+	}
+	for code, msg := range map[string]string{
+		`RandInt(0)`:       "max (0) must be greater than min (0)",
+		`RandInt(5, 5)`:    "must be greater than min",
+		`RandInt(5, 1)`:    "must be greater than min",
+		`RandInt(1, 2, 3)`: "at most 2 arguments",
+	} {
+		got := evalString(t, runtime, `attempt(() => `+code+`)`)
+		if !strings.Contains(got, msg) {
+			t.Errorf("%s: got %q, want error containing %q", code, got, msg)
+		}
+	}
+}
+
+// 64-bit reads return BigInt, which JSON.stringify rejects by default.
+func TestBigIntJSON(t *testing.T) {
+	runtime := newHelpersRuntime(t)
+	for code, want := range map[string]string{
+		`JSON.stringify({ id: 18446744073709551615n, n: 1 })`:            `{"id":"18446744073709551615","n":1}`,
+		`JSON.stringify([1n, -2n])`:                                      `["1","-2"]`,
+		`Object.keys(BigInt.prototype).length`:                           "0",
+		`(function(){ for (const k in 5n) return k; return 'none'; })()`: "none",
+	} {
+		if got := evalString(t, runtime, code); got != want {
+			t.Errorf("%s = %q, want %q", code, got, want)
+		}
 	}
 }

@@ -68,16 +68,14 @@ func initBuiltInFunc(runtime *goja.Runtime) {
 	})
 
 	_ = gojs.RegisterFuncWithSignature(runtime, gojs.FuncOpts{
-		Name:        "RandInt",
-		Signatures:  []string{"RandInt() int"},
-		Description: "RandInt returns a random int",
-		FuncDecl: func() int64 {
-			n, err := rand.Int(rand.Reader, new(big.Int).SetInt64(1<<63-1))
-			if err != nil {
-				return 0
-			}
-			return n.Int64()
+		Name: "RandInt",
+		Signatures: []string{
+			"RandInt() int",
+			"RandInt(max int) int",
+			"RandInt(min int, max int) int",
 		},
+		Description: "RandInt returns a random non-negative int, or one in [0, max) or [min, max) when bounds are given",
+		FuncDecl:    randInt,
 	})
 
 	_ = gojs.RegisterFuncWithSignature(runtime, gojs.FuncOpts{
@@ -316,4 +314,28 @@ func RegisterNativeScripts(runtime *goja.Runtime) error {
 	}
 
 	return nil
+}
+
+// randInt returns a random int64 from crypto/rand: any non-negative value
+// without arguments, otherwise one in [0, max) or [min, max).
+func randInt(bounds ...int64) (int64, error) {
+	lo, hi := int64(0), int64(1<<63-1)
+	switch len(bounds) {
+	case 0:
+	case 1:
+		hi = bounds[0]
+	case 2:
+		lo, hi = bounds[0], bounds[1]
+	default:
+		return 0, fmt.Errorf("RandInt takes at most 2 arguments (min, max), got %d", len(bounds))
+	}
+	if hi <= lo {
+		return 0, fmt.Errorf("RandInt: max (%d) must be greater than min (%d)", hi, lo)
+	}
+	span := new(big.Int).Sub(big.NewInt(hi), big.NewInt(lo))
+	n, err := rand.Int(rand.Reader, span)
+	if err != nil {
+		return 0, err
+	}
+	return n.Add(n, big.NewInt(lo)).Int64(), nil
 }
