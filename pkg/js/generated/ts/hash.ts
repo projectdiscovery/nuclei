@@ -1,6 +1,21 @@
 
 
 /**
+ * Digest hashes data in one call and returns the raw digest as a Uint8Array.
+ * algorithm is md5, sha1, sha256, sha512 or mmh3.
+ * @example
+ * ```javascript
+ * const hash = require('nuclei/hash');
+ * const digest = hash.Digest('sha256', 'hello');
+ * ```
+ */
+export function Digest(algorithm: string, data: Uint8Array | ArrayBuffer | number[] | string): Uint8Array | null {
+    return null;
+}
+
+
+
+/**
  * New returns a running hash for md5, sha1, sha256, sha512 or mmh3. Sum
  * matches the DSL function of the same name.
  * @example
@@ -70,6 +85,23 @@ export class Hash {
     * ```
     */
     public Sum(): string | null {
+        return null;
+    }
+    
+
+    /**
+    * Digest returns the hash of the data written so far as raw bytes (a
+    * Uint8Array), for protocols that send the digest itself. Sum returns it as
+    * text.
+    * @example
+    * ```javascript
+    * const hash = require('nuclei/hash');
+    * const h = hash.New('md5');
+    * h.WriteString(cookie + challenge);
+    * reply.Write(h.Digest()); // 16 raw bytes
+    * ```
+    */
+    public Digest(): Uint8Array | null {
         return null;
     }
     

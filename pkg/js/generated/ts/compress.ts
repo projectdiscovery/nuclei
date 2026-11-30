@@ -1,8 +1,25 @@
 
 
 /**
- * NewDecoder returns a decoder for gzip, deflate, br, zstd, chunked or
- * identity. List several comma-separated, in the order they were applied.
+ * Decode decodes a complete message in one call and returns the output as a
+ * Uint8Array. Use it for small, fully received payloads; use NewDecoder for
+ * streams. Encodings are those of NewDecoder.
+ * @example
+ * ```javascript
+ * const compress = require('nuclei/compress');
+ * const body = compress.Decode('zlib', reply.subarray(16));
+ * ```
+ */
+export function Decode(encoding: string, data: Uint8Array | ArrayBuffer | number[] | string): Uint8Array | null {
+    return null;
+}
+
+
+
+/**
+ * NewDecoder returns a decoder for gzip, deflate (zlib), deflate-raw, br,
+ * zstd, chunked or identity. List several comma-separated, in the order
+ * they were applied.
  * @example
  * ```javascript
  * const compress = require('nuclei/compress');

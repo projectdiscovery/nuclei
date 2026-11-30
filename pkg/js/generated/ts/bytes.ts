@@ -58,7 +58,8 @@ export function FromHex(data: string): Uint8Array | null {
 
 /**
  * FromString encodes a string into bytes using the given encoding
- * (utf8 by default; also latin1/binary, ascii, hex, base64 and base64url).
+ * (utf8 by default; also latin1/binary, ascii, utf16le, utf16be, mutf8, hex,
+ * base64 and base64url).
  * @example
  * ```javascript
  * const bytes = require('nuclei/bytes');
@@ -221,16 +222,93 @@ export class Buffer {
     
 
     /**
-    * WriteString appends the given string as UTF-8.
+    * WriteString appends the given string, as UTF-8 by default or in the given
+    * encoding (latin1, ascii, utf16le, utf16be, mutf8, hex, base64).
     * @example
     * ```javascript
     * const bytes = require('nuclei/bytes');
     * const buffer = new bytes.Buffer();
     * buffer.WriteString('hello');
+    * buffer.WriteString('WORKGROUP', 'utf16le');
     * ```
     */
-    public WriteString(data: string): Buffer {
-        return this;
+    public WriteString(data: string, ...encoding: string[]): Buffer | null {
+        return null;
+    }
+    
+
+    /**
+    * WriteU24LE appends an unsigned 24-bit little endian integer.
+    * @example
+    * ```javascript
+    * const bytes = require('nuclei/bytes');
+    * const buffer = new bytes.Buffer();
+    * buffer.WriteU24LE(0x010203); // 03 02 01
+    * ```
+    */
+    public WriteU24LE(value: any): Buffer | null {
+        return null;
+    }
+    
+
+    /**
+    * WriteU24BE appends an unsigned 24-bit big endian integer (e.g. TLS
+    * handshake lengths).
+    * @example
+    * ```javascript
+    * const bytes = require('nuclei/bytes');
+    * const buffer = new bytes.Buffer();
+    * buffer.WriteU24BE(0x010203); // 01 02 03
+    * ```
+    */
+    public WriteU24BE(value: any): Buffer | null {
+        return null;
+    }
+    
+
+    /**
+    * WriteU48LE appends an unsigned 48-bit little endian integer.
+    * @example
+    * ```javascript
+    * const bytes = require('nuclei/bytes');
+    * const buffer = new bytes.Buffer();
+    * buffer.WriteU48LE(1);
+    * ```
+    */
+    public WriteU48LE(value: any): Buffer | null {
+        return null;
+    }
+    
+
+    /**
+    * WriteU48BE appends an unsigned 48-bit big endian integer.
+    * @example
+    * ```javascript
+    * const bytes = require('nuclei/bytes');
+    * const buffer = new bytes.Buffer();
+    * buffer.WriteU48BE(1);
+    * ```
+    */
+    public WriteU48BE(value: any): Buffer | null {
+        return null;
+    }
+    
+
+    /**
+    * WritePrefixed appends data preceded by its length, encoded with a single
+    * integer field format such as 'B', '>H', '<I' or 'u24be'. Strings are
+    * written as UTF-8 unless an encoding is given.
+    * @example
+    * ```javascript
+    * const bytes = require('nuclei/bytes');
+    * const buffer = new bytes.Buffer();
+    * buffer.WritePrefixed('>H', 'java.lang.String');           // Java writeUTF style
+    * buffer.WritePrefixed('<I', 'admin', 'utf16le');
+    * buffer.WritePrefixed('B', [0xde, 0xad]);
+    * ```
+    */
+    public WritePrefixed(format: string, data: Uint8Array | ArrayBuffer | number[] | string, ...encoding: string[]): Buffer | null {
+        return null;
     }
     
 
@@ -605,9 +683,9 @@ export class Buffer {
     
 
     /**
-    * Reserve appends zero bytes for a single field of the given struct format
-    * (e.g. '>I') and returns its offset, to be filled later with PatchLength or
-    * PatchPack.
+    * Reserve appends zero bytes for a field of the given struct format (e.g.
+    * '>I') or wide integer ('u24be', 'u24le', 'u48be', 'u48le') and returns its
+    * offset, to be filled later with PatchLength or PatchPack.
     * @example
     * ```javascript
     * const bytes = require('nuclei/bytes');
@@ -924,7 +1002,8 @@ export class Reader {
     
 
     /**
-    * ReadString reads n bytes and decodes them as UTF-8.
+    * ReadString reads n bytes and decodes them as UTF-8, or in the given
+    * encoding (latin1, ascii, utf16le, utf16be, mutf8, hex, base64).
     * @example
     * ```javascript
     * const bytes = require('nuclei/bytes');
@@ -932,7 +1011,159 @@ export class Reader {
     * log(r.ReadString(5));
     * ```
     */
-    public ReadString(n: number): string | null {
+    public ReadString(n: number, ...encoding: string[]): string | null {
+        return null;
+    }
+    
+
+    /**
+    * ReadPrefixedBytes reads a length field with the given format ('B', '>H',
+    * '<I', 'u24be', ...) and then that many bytes. On error nothing is
+    * consumed.
+    * @example
+    * ```javascript
+    * const bytes = require('nuclei/bytes');
+    * const r = new bytes.Reader([0, 2, 0xde, 0xad]);
+    * const body = r.ReadPrefixedBytes('>H'); // Uint8Array [0xde, 0xad]
+    * ```
+    */
+    public ReadPrefixedBytes(format: string): Uint8Array | null {
+        return null;
+    }
+    
+
+    /**
+    * ReadPrefixedString reads a length field with the given format and then a
+    * string of that many bytes, as UTF-8 or in the given encoding. On error
+    * nothing is consumed.
+    * @example
+    * ```javascript
+    * const bytes = require('nuclei/bytes');
+    * const r = new bytes.Reader([0, 5, 104, 101, 108, 108, 111]);
+    * log(r.ReadPrefixedString('>H')); // 'hello'
+    * ```
+    */
+    public ReadPrefixedString(format: string, ...encoding: string[]): string | null {
+        return null;
+    }
+    
+
+    /**
+    * ReadU24LE reads an unsigned 24-bit little endian integer.
+    * @example
+    * ```javascript
+    * const bytes = require('nuclei/bytes');
+    * const r = new bytes.Reader([3, 2, 1]);
+    * log(r.ReadU24LE()); // 0x010203
+    * ```
+    */
+    public ReadU24LE(): any | null {
+        return null;
+    }
+    
+
+    /**
+    * ReadU24BE reads an unsigned 24-bit big endian integer (e.g. TLS handshake
+    * lengths).
+    * @example
+    * ```javascript
+    * const bytes = require('nuclei/bytes');
+    * const r = new bytes.Reader([1, 2, 3]);
+    * log(r.ReadU24BE()); // 0x010203
+    * ```
+    */
+    public ReadU24BE(): any | null {
+        return null;
+    }
+    
+
+    /**
+    * ReadU48LE reads an unsigned 48-bit little endian integer.
+    * @example
+    * ```javascript
+    * const bytes = require('nuclei/bytes');
+    * const r = new bytes.Reader([1, 0, 0, 0, 0, 0]);
+    * log(r.ReadU48LE()); // 1
+    * ```
+    */
+    public ReadU48LE(): any | null {
+        return null;
+    }
+    
+
+    /**
+    * ReadU48BE reads an unsigned 48-bit big endian integer.
+    * @example
+    * ```javascript
+    * const bytes = require('nuclei/bytes');
+    * const r = new bytes.Reader([0, 0, 0, 0, 0, 1]);
+    * log(r.ReadU48BE()); // 1
+    * ```
+    */
+    public ReadU48BE(): any | null {
+        return null;
+    }
+    
+
+    /**
+    * Has reports whether at least n more bytes can be read.
+    * @example
+    * ```javascript
+    * const bytes = require('nuclei/bytes');
+    * const r = new bytes.Reader([1, 2]);
+    * log(r.Has(2), r.Has(3)); // true false
+    * ```
+    */
+    public Has(n: number): boolean {
+        return false;
+    }
+    
+
+    /**
+    * Mark saves the current offset so a speculative parse can be undone with
+    * Rewind or kept with Commit. Marks nest. It returns the saved offset.
+    * @example
+    * ```javascript
+    * const bytes = require('nuclei/bytes');
+    * const r = new bytes.Reader([0, 1, 2, 3]);
+    * r.Mark();
+    * try { r.ReadU32BE(); r.Commit(); } catch (e) { r.Rewind(); }
+    * ```
+    */
+    public Mark(): number {
+        return 0;
+    }
+    
+
+    /**
+    * Rewind returns to the offset saved by the most recent Mark and drops
+    * that mark.
+    * @example
+    * ```javascript
+    * const bytes = require('nuclei/bytes');
+    * const r = new bytes.Reader([0, 1]);
+    * r.Mark();
+    * r.ReadU16BE();
+    * r.Rewind(); // back at offset 0
+    * ```
+    */
+    public Rewind(): Reader | null {
+        return null;
+    }
+    
+
+    /**
+    * Commit drops the most recent Mark, keeping the current offset.
+    * @example
+    * ```javascript
+    * const bytes = require('nuclei/bytes');
+    * const r = new bytes.Reader([0, 1]);
+    * r.Mark();
+    * r.ReadU16BE();
+    * r.Commit(); // stays at offset 2
+    * ```
+    */
+    public Commit(): Reader | null {
         return null;
     }
     
