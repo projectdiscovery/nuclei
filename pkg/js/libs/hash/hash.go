@@ -2,6 +2,7 @@
 package hash
 
 import (
+	"context"
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -109,6 +110,41 @@ func (h *Hash) Sum() (string, error) {
 		return fmt.Sprintf("%d", int32(h.h.(hash.Hash32).Sum32())), nil
 	}
 	return hex.EncodeToString(h.h.Sum(nil)), nil
+}
+
+// Digest returns the hash of the data written so far as raw bytes (a
+// Uint8Array), for protocols that send the digest itself. Sum returns it as
+// text.
+// @example
+// ```javascript
+// const hash = require('nuclei/hash');
+// const h = hash.New('md5');
+// h.WriteString(cookie + challenge);
+// reply.Write(h.Digest()); // 16 raw bytes
+// ```
+func (h *Hash) Digest(ctx context.Context) (jsutils.Uint8Array, error) {
+	if h.h == nil {
+		return nil, errNotCreatedByNew
+	}
+	return jsutils.BytesToValue(ctx, h.h.Sum(nil))
+}
+
+// Digest hashes data in one call and returns the raw digest as a Uint8Array.
+// algorithm is md5, sha1, sha256, sha512 or mmh3.
+// @example
+// ```javascript
+// const hash = require('nuclei/hash');
+// const digest = hash.Digest('sha256', 'hello');
+// ```
+func Digest(ctx context.Context, algorithm string, data jsutils.BytesLike) (jsutils.Uint8Array, error) {
+	h, err := New(algorithm)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.Write(data); err != nil {
+		return nil, err
+	}
+	return h.Digest(ctx)
 }
 
 var errNotCreatedByNew = errors.New("hash was not created with hash.New")
