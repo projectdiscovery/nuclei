@@ -12,24 +12,38 @@
  * ```
  */
 export class Client {
+    
 
-
+    
+    /**
+    * URL is the ws:// or wss:// endpoint.
+    */
+    
     public URL?: string;
+    
 
-
+    
+    /**
+    * Protocol is the subprotocol the server accepted, set after connecting.
+    */
+    
     public Protocol?: string;
+    
 
-
+    
     /**
     * ResponseHeaders are the handshake response headers, set after connecting.
     * Upgrade, Connection and Sec-WebSocket-* headers are validated by the
     * handshake and not included; Protocol holds the negotiated subprotocol.
     */
+    
     public ResponseHeaders?: Record<string, string>;
-
+    
 
     // Constructor of Client
-    constructor(url: string, options?: Options) {}
+    constructor(public url: string, public options?: Options ) {}
+    
+
     /**
     * Connect performs the opening handshake. It is optional; Send and Receive
     * connect on demand.
@@ -44,7 +58,7 @@ export class Client {
     public Connect(): void {
         return;
     }
-
+    
 
     /**
     * Send sends a text message.
@@ -58,7 +72,7 @@ export class Client {
     public Send(data: string): void {
         return;
     }
-
+    
 
     /**
     * SendHex sends a binary message given as hex.
@@ -72,10 +86,41 @@ export class Client {
     public SendHex(data: string): void {
         return;
     }
-
+    
 
     /**
-    * Receive returns the next text or binary message as a string. Pings are
+    * SendBinary sends a binary message (Uint8Array, number[], ArrayBuffer,
+    * Buffer or string).
+    * @example
+    * ```javascript
+    * const websocket = require('nuclei/websocket');
+    * const client = new websocket.Client('ws://acme.com/socket');
+    * client.SendBinary(new Uint8Array([0x01, 0xff]));
+    * ```
+    */
+    public SendBinary(data: Uint8Array | ArrayBuffer | number[] | string): void {
+        return;
+    }
+    
+
+    /**
+    * ReceiveBytes returns the next text or binary message as a Uint8Array,
+    * keeping every byte. Pings are answered automatically.
+    * @example
+    * ```javascript
+    * const websocket = require('nuclei/websocket');
+    * const client = new websocket.Client('ws://acme.com/socket');
+    * const message = client.ReceiveBytes();
+    * ```
+    */
+    public ReceiveBytes(): Uint8Array {
+        return new Uint8Array(8);
+    }
+    
+
+    /**
+    * Receive returns the next text or binary message as a UTF-8 string (use
+    * ReceiveBytes for binary data). Pings are
     * answered automatically.
     * @example
     * ```javascript
@@ -84,10 +129,10 @@ export class Client {
     * const message = client.Receive();
     * ```
     */
-    public Receive(): string | null {
-        return null;
+    public Receive(): string {
+        return "";
     }
-
+    
 
     /**
     * ReceiveHex returns the next text or binary message as hex.
@@ -98,10 +143,10 @@ export class Client {
     * const message = client.ReceiveHex();
     * ```
     */
-    public ReceiveHex(): string | null {
-        return null;
+    public ReceiveHex(): string {
+        return "";
     }
-
+    
 
     /**
     * Close sends a close frame and closes the connection.
@@ -115,7 +160,7 @@ export class Client {
     public Close(): void {
         return;
     }
-
+    
 
 }
 
@@ -133,13 +178,30 @@ export class Client {
  * ```
  */
 export interface Options {
-
+    
+    /**
+    * Headers are extra HTTP headers sent with the opening handshake.
+    */
+    
     Headers?: Record<string, string>,
-
+    
+    /**
+    * Protocols are the subprotocols offered in the handshake, in preference order.
+    */
+    
     Protocols?: string[],
-
+    
+    /**
+    * TimeoutSeconds bounds the handshake and each send or receive.
+    * 0 uses the scan's TCP read timeout.
+    */
+    
     TimeoutSeconds?: number,
-
+    
+    /**
+    * ServerName overrides the TLS server name for wss:// URLs.
+    */
+    
     ServerName?: string,
 }
 

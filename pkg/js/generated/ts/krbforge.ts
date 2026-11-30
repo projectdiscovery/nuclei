@@ -10,17 +10,17 @@
  * @example
  * ```javascript
  * const krb = require('nuclei/krbforge');
- * const t = krb.CreateGoldenTicket({
- *   username: 'Administrator',
- *   domain:   'acme.local',
- *   domain_sid: 'S-1-5-21-1004336348-1177238915-682003330',
- *   nthash:   '31d6cfe0d16ae931b73c59d7e0c089c0',
- * });
+ * 	const t = krb.CreateGoldenTicket({
+ * 	  username: 'Administrator',
+ * 	  domain:   'acme.local',
+ * 	  domain_sid: 'S-1-5-21-1004336348-1177238915-682003330',
+ * 	  nthash:   '31d6cfe0d16ae931b73c59d7e0c089c0',
+ * 	});
  * log(t.ticket_hex);
  * ```
  */
-export function CreateGoldenTicket(req: TicketRequest): Ticket | null {
-    return null;
+export function CreateGoldenTicket(call: any, vm: any): goja.Value {
+    return new goja.Value();
 }
 
 
@@ -34,18 +34,18 @@ export function CreateGoldenTicket(req: TicketRequest): Ticket | null {
  * @example
  * ```javascript
  * const krb = require('nuclei/krbforge');
- * const t = krb.CreateSilverTicket({
- *   username: 'Administrator',
- *   domain:   'acme.local',
- *   domain_sid: 'S-1-5-21-1004336348-1177238915-682003330',
- *   nthash:   '31d6cfe0d16ae931b73c59d7e0c089c0',
- *   spn:      'cifs/server01.acme.local',
- * });
+ * 	const t = krb.CreateSilverTicket({
+ * 	  username: 'Administrator',
+ * 	  domain:   'acme.local',
+ * 	  domain_sid: 'S-1-5-21-1004336348-1177238915-682003330',
+ * 	  nthash:   '31d6cfe0d16ae931b73c59d7e0c089c0',
+ * 	  spn:      'cifs/server01.acme.local',
+ * 	});
  * log(t.output_file);
  * ```
  */
-export function CreateSilverTicket(req: TicketRequest, outputFile?: string): Ticket | null {
-    return null;
+export function CreateSilverTicket(call: any, vm: any): goja.Value {
+    return new goja.Value();
 }
 
 
@@ -93,7 +93,11 @@ export interface TicketRequest {
     
     KVNO?: number,
     
-    /** Retained for compatibility; must be empty. */
+    /**
+    * OutputFile is retained for compatibility and must be empty.
+    * goimpacket always writes its default ccache file.
+    */
+    
     OutputFile?: string,
 }
 

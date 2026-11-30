@@ -130,7 +130,7 @@ export class SMTPMessage {
     
 
     /**
-    * Body adds the message body to the message
+    * Body adds the message body (a string or bytes) to the message
     * @example
     * ```javascript
     * const smtp = require('nuclei/smtp');
@@ -138,8 +138,8 @@ export class SMTPMessage {
     * message.Body('hello');
     * ```
     */
-    public Body(msg: Uint8Array): SMTPMessage {
-        return this;
+    public Body(msg: Uint8Array | ArrayBuffer | number[] | string): SMTPMessage | null {
+        return null;
     }
     
 
@@ -152,7 +152,7 @@ export class SMTPMessage {
     * message.Auth('username', 'password');
     * ```
     */
-    public Auth(username: string): SMTPMessage {
+    public Auth(username: string, password: string): SMTPMessage {
         return this;
     }
     

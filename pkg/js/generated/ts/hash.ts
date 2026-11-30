@@ -31,7 +31,8 @@ export class Hash {
     // Constructor of Hash
     constructor() {}
     /**
-    * Write adds data to the hash.
+    * Write adds data to the hash. It accepts a Uint8Array, an array of numbers
+    * in the range 0-255, an ArrayBuffer, a bytes Buffer or a string (UTF-8).
     * @example
     * ```javascript
     * const hash = require('nuclei/hash');
@@ -39,7 +40,7 @@ export class Hash {
     * h.Write([104, 105]);
     * ```
     */
-    public Write(data: Uint8Array): void {
+    public Write(data: Uint8Array | ArrayBuffer | number[] | string): void {
         return;
     }
     

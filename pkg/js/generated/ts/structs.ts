@@ -1,28 +1,52 @@
 
 
 /**
- * StructsPack returns a byte slice containing the values of msg slice packed according to the given format.
- * The items of msg slice must match the values required by the format exactly.
- * Ex: structs.pack("H", 0)
+ * CalcSize returns the number of bytes the given format packs to.
  * @example
  * ```javascript
  * const structs = require('nuclei/structs');
- * const packed = structs.Pack('H', [0]);
+ * const size = structs.CalcSize('>HI'); // 6
  * ```
  */
-export function Pack(formatStr: string, msg: any): Uint8Array | null {
+export function CalcSize(format: string): number | null {
     return null;
 }
 
 
 
 /**
- * StructsCalcSize returns the number of bytes needed to pack the values according to the given format.
- * Ex: structs.CalcSize("H")
+ * Pack returns a Uint8Array containing values packed according to the given
+ * format (see https://docs.python.org/3/library/struct.html).
+ * Format: a byte order marker (< little endian, the default; > or ! big
+ * endian) followed by fields, each optionally prefixed with a count:
+ * x pad, c char, b/B int8/uint8, ? bool, h/H int16/uint16, i/I and l/L
+ * int32/uint32, q/Q int64/uint64, f float32, d float64, Ns N-byte string,
+ * Np pascal string. Values may be a single value or an array of values.
+ * 64-bit values beyond 2^53 must be passed as BigInt.
  * @example
  * ```javascript
  * const structs = require('nuclei/structs');
- * const size = structs.CalcSize('H');
+ * const packed = structs.Pack('>HI', [1, 0xdeadbeef]);
+ * ```
+ * @example
+ * ```javascript
+ * const structs = require('nuclei/structs');
+ * const header = structs.Pack('<4sIQ', ['SMB2', 64, 0xfffffffffffffffen]);
+ * ```
+ */
+export function Pack(format: string, values: any): Uint8Array | null {
+    return null;
+}
+
+
+
+/**
+ * StructsCalcSize returns the number of bytes the given format packs to.
+ * It is kept for compatibility; use CalcSize.
+ * @example
+ * ```javascript
+ * const structs = require('nuclei/structs');
+ * const size = structs.StructsCalcSize('H');
  * ```
  */
 export function StructsCalcSize(format: string): number | null {
@@ -32,18 +56,31 @@ export function StructsCalcSize(format: string): number | null {
 
 
 /**
- * StructsUnpack the byte slice (presumably packed by Pack(format, msg)) according to the given format.
- * The result is a []interface{} slice even if it contains exactly one item.
- * The byte slice must contain not less the amount of data required by the format
- * (len(msg) must more or equal CalcSize(format)).
- * Ex: structs.Unpack(">I", buff[:nb])
+ * Unpack unpacks data according to the given format and returns an array of
+ * values. Data may be longer than the format; extra bytes are ignored.
+ * Integers outside the safe javascript range are returned as BigInt and
+ * c, s and p fields are returned as Uint8Array.
  * @example
  * ```javascript
  * const structs = require('nuclei/structs');
- * const result = structs.Unpack('H', [0]);
+ * const [length, type] = structs.Unpack('>IH', [0, 0, 0, 16, 0, 1]);
  * ```
  */
-export function Unpack(format: string, msg: Uint8Array): any | null {
+export function Unpack(format: string, data: Uint8Array | ArrayBuffer | number[] | string): any[] | null {
+    return null;
+}
+
+
+
+/**
+ * UnpackFrom unpacks data according to the given format starting at offset.
+ * @example
+ * ```javascript
+ * const structs = require('nuclei/structs');
+ * const [type] = structs.UnpackFrom('>H', response, 4);
+ * ```
+ */
+export function UnpackFrom(format: string, data: Uint8Array | ArrayBuffer | number[] | string, offset: number): any[] | null {
     return null;
 }
 

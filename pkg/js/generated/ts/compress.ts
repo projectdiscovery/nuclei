@@ -40,7 +40,8 @@ export class Decoder {
     // Constructor of Decoder
     constructor() {}
     /**
-    * Write decodes the next chunk and returns up to about 1 MB of output.
+    * Write decodes the next chunk (Uint8Array, number[], ArrayBuffer or
+    * Buffer) and returns up to about 1 MB of output as a Uint8Array.
     * @example
     * ```javascript
     * const compress = require('nuclei/compress');
@@ -48,13 +49,14 @@ export class Decoder {
     * const out = d.Write(chunk);
     * ```
     */
-    public Write(chunk: Uint8Array): Uint8Array | null {
+    public Write(chunk: Uint8Array | ArrayBuffer | number[] | string): Uint8Array | null {
         return null;
     }
     
 
     /**
-    * Read returns more decoded bytes, or none once the decoder needs input.
+    * Read returns more decoded bytes as a Uint8Array, or none once the
+    * decoder needs input.
     * @example
     * ```javascript
     * const compress = require('nuclei/compress');
@@ -68,7 +70,7 @@ export class Decoder {
     
 
     /**
-    * Close ends the input and returns the last decoded bytes. A truncated
+    * Close ends the input and returns the last decoded bytes as a Uint8Array. A truncated
     * stream errors once the bytes before the cut have been returned.
     * @example
     * ```javascript

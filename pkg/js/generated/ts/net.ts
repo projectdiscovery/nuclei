@@ -1,15 +1,44 @@
 
 
+
+export const MaxRaceConnections = 100;
+
 /**
- * Open opens a new connection to the address with a timeout.
- * supported protocols: tcp, udp
+ * Listen opens a TCP listener on address (e.g. "0.0.0.0:0" for any
+ * interface and a random port). Use it for targets that connect back to the
+ * scanner. It fails when a proxy is configured, since a callback would
+ * reveal the scanner's own address.
  * @example
  * ```javascript
  * const net = require('nuclei/net');
- * const conn = net.Open('tcp', 'acme.com:80');
+ * const listener = net.Listen('tcp', '0.0.0.0:0');
+ * // ... make the target connect to <scanner ip>:listener.Port() ...
+ * const callback = listener.Accept();
+ * log(callback.RemoteAddress(), callback.RecvLine());
  * ```
  */
-export function Open(protocol: string): NetConn | null {
+export function Listen(protocol: string, address: string): Listener | null {
+    return null;
+}
+
+
+
+/**
+ * ListenUDP opens a UDP socket for sending to and receiving from any
+ * address. localAddress optionally sets the local address (default: any
+ * interface, random port). Targets are checked against the network policy
+ * on every send. It fails when a proxy is configured, since UDP packets
+ * cannot go through it.
+ * @example
+ * ```javascript
+ * const net = require('nuclei/net');
+ * const udp = net.ListenUDP();
+ * udp.SetTimeoutMs(500);
+ * udp.SendTo(bytes.FromHex('000000000001000000000000'), Host + ':5353');
+ * const reply = udp.RecvFrom(1500);
+ * ```
+ */
+export function ListenUDP(...localAddress: string[]): UDPConn | null {
     return null;
 }
 
@@ -21,11 +50,159 @@ export function Open(protocol: string): NetConn | null {
  * @example
  * ```javascript
  * const net = require('nuclei/net');
- * const conn = net.OpenTLS('tcp', 'acme.com:443');
+ * const conn = net.Open('tcp', 'acme.com:80');
  * ```
  */
-export function OpenTLS(protocol: string): NetConn | null {
+export function Open(protocol: string, address: string): NetConn | null {
     return null;
+}
+
+
+
+/**
+ * OpenTLS opens a new TLS connection to the address with a timeout.
+ * Optional TLS options set the server name (SNI), ALPN protocols, TLS
+ * versions, certificate verification (off by default) and a client
+ * certificate.
+ * supported protocols: tcp, udp
+ * @example
+ * ```javascript
+ * const net = require('nuclei/net');
+ * const conn = net.OpenTLS('tcp', 'acme.com:443');
+ * ```
+ * @example
+ * ```javascript
+ * const net = require('nuclei/net');
+ * const conn = net.OpenTLS('tcp', 'acme.com:443', { ServerName: 'internal.acme.com', ALPN: ['h2'], MinVersion: '1.2' });
+ * log(conn.TLSInfo().ALPN);
+ * ```
+ */
+export function OpenTLS(protocol: string, address: string, ...options: TLSOptions[]): NetConn | null {
+    return null;
+}
+
+
+
+/**
+ * Race sends payloads over parallel connections so they reach the server at
+ * nearly the same time, for race condition checks. By default every payload
+ * except its last byte is sent first and all last bytes are released
+ * together (last-byte synchronization). Connection failures are reported in
+ * each result instead of failing the call.
+ * @example
+ * ```javascript
+ * const net = require('nuclei/net');
+ * const req = 'POST /api/redeem HTTP/1.1\r\nHost: acme.com\r\nContent-Length: 0\r\nConnection: close\r\n\r\n';
+ * const results = net.Race('tcp', 'acme.com:443', [req], { Count: 20, TLS: true });
+ * const accepted = results.filter(r => bytes.ToString(r.Data).includes('200 OK')).length;
+ * ```
+ */
+export function Race(protocol: string, address: string, payloads: (Uint8Array | ArrayBuffer | number[] | string)[], ...options: RaceOptions[]): RaceResult[] | null {
+    return null;
+}
+
+
+
+/**
+ * Listener accepts TCP connections, for example callbacks from a target.
+ * It is closed automatically when the script ends. Create it with Listen.
+ * @example
+ * ```javascript
+ * const net = require('nuclei/net');
+ * const listener = net.Listen('tcp', '0.0.0.0:0');
+ * log(listener.Port());
+ * ```
+ */
+export class Listener {
+    
+
+    // Constructor of Listener
+    constructor() {}
+    /**
+    * Accept waits up to the timeout for the next connection.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const listener = net.Listen('tcp', '0.0.0.0:0');
+    * listener.SetTimeout(30);
+    * const conn = listener.Accept();
+    * ```
+    */
+    public Accept(): NetConn | null {
+        return null;
+    }
+    
+
+    /**
+    * Address returns the listening address as host:port.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const listener = net.Listen('tcp', '127.0.0.1:0');
+    * log(listener.Address());
+    * ```
+    */
+    public Address(): string {
+        return "";
+    }
+    
+
+    /**
+    * Port returns the listening port.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const listener = net.Listen('tcp', '0.0.0.0:0');
+    * log(listener.Port());
+    * ```
+    */
+    public Port(): number {
+        return 0;
+    }
+    
+
+    /**
+    * SetTimeout sets how long Accept waits, in seconds.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const listener = net.Listen('tcp', '0.0.0.0:0');
+    * listener.SetTimeout(30);
+    * ```
+    */
+    public SetTimeout(seconds: number): void {
+        return;
+    }
+    
+
+    /**
+    * SetTimeoutMs sets how long Accept waits, in milliseconds.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const listener = net.Listen('tcp', '0.0.0.0:0');
+    * listener.SetTimeoutMs(500);
+    * ```
+    */
+    public SetTimeoutMs(ms: number): void {
+        return;
+    }
+    
+
+    /**
+    * Close stops listening.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const listener = net.Listen('tcp', '0.0.0.0:0');
+    * listener.Close();
+    * ```
+    */
+    public Close(): void {
+        return;
+    }
+    
+
 }
 
 
@@ -44,6 +221,154 @@ export class NetConn {
 
     // Constructor of NetConn
     constructor() {}
+    /**
+    * SetTimeoutMs sets the timeout for reads and writes in milliseconds.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const conn = net.Open('tcp', 'acme.com:80');
+    * conn.SetTimeoutMs(500);
+    * ```
+    */
+    public SetTimeoutMs(value: number): void {
+        return;
+    }
+    
+
+    /**
+    * Buffered returns the number of received bytes that have not been read yet.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const conn = net.Open('tcp', 'acme.com:80');
+    * conn.RecvUntil('\r\n');
+    * log(conn.Buffered());
+    * ```
+    */
+    public Buffered(): number {
+        return 0;
+    }
+    
+
+    /**
+    * RecvUntil reads until delimiter is received and returns the data before
+    * it as a Uint8Array; the delimiter is consumed. Data after the delimiter
+    * is kept for the next read. It fails after the timeout, or when maxBytes
+    * (default 8MB) are buffered without finding the delimiter; received data
+    * is kept in both cases.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const bytes = require('nuclei/bytes');
+    * const conn = net.Open('tcp', 'acme.com:80');
+    * conn.Send('GET / HTTP/1.0\r\n\r\n');
+    * const headers = bytes.ToString(conn.RecvUntil('\r\n\r\n'));
+    * ```
+    */
+    public RecvUntil(delimiter: Uint8Array | ArrayBuffer | number[] | string, ...maxBytes: number[]): Uint8Array | null {
+        return null;
+    }
+    
+
+    /**
+    * RecvLine reads a line ending in \n and returns it as a UTF-8 string
+    * without the line ending (\r\n or \n).
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const conn = net.Open('tcp', 'acme.com:21');
+    * const banner = conn.RecvLine(); // '220 FTP server ready'
+    * ```
+    */
+    public RecvLine(): string | null {
+        return null;
+    }
+    
+
+    /**
+    * RecvExactly reads exactly n bytes and returns them as a Uint8Array. Unlike
+    * RecvFull it fails when fewer bytes arrive before the timeout; the bytes
+    * that did arrive are kept for the next read.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const conn = net.Open('tcp', 'acme.com:445');
+    * const header = conn.RecvExactly(4);
+    * ```
+    */
+    public RecvExactly(n: number): Uint8Array | null {
+        return null;
+    }
+    
+
+    /**
+    * Peek returns the next n bytes as a Uint8Array without consuming them,
+    * waiting up to the timeout for them to arrive.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const conn = net.Open('tcp', 'acme.com:443');
+    * const first = conn.Peek(1);
+    * ```
+    */
+    public Peek(n: number): Uint8Array | null {
+        return null;
+    }
+    
+
+    /**
+    * Expect reads until one of the regular expression patterns matches the
+    * received data and consumes the data up to the end of the match. Data is
+    * matched as latin1 (one character per byte) so patterns such as '\xff'
+    * match single bytes. It fails after the timeout, keeping the data.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const conn = net.Open('tcp', 'acme.com:23');
+    * const r = conn.Expect('login: ', 'Password: ');
+    * if (r.Index === 0) conn.Send('admin\r\n');
+    * ```
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const conn = net.Open('tcp', 'acme.com:21');
+    * const r = conn.Expect('^220[ -](.*)\r\n');
+    * log(r.Groups[0]); // server banner
+    * ```
+    */
+    public Expect(...patterns: string[]): ExpectResult | null {
+        return null;
+    }
+    
+
+    /**
+    * RemoteAddress returns the address of the other end of the connection as host:port.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const conn = net.Open('tcp', 'acme.com:80');
+    * log(conn.RemoteAddress());
+    * ```
+    */
+    public RemoteAddress(): string {
+        return "";
+    }
+    
+
+    /**
+    * LocalAddress returns the local address of the connection as host:port.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const conn = net.Open('tcp', 'acme.com:80');
+    * log(conn.LocalAddress());
+    * ```
+    */
+    public LocalAddress(): string {
+        return "";
+    }
+    
+
     /**
     * Close closes the connection.
     * Close does nothing if no connection is open.
@@ -74,21 +399,30 @@ export class NetConn {
     
 
     /**
-    * SendArray sends array data to connection
+    * SendArray sends an array to the connection. Each element is written in
+    * order: numbers as single bytes (0-255), strings as UTF-8 and byte values
+    * (Uint8Array, Buffer, nested arrays) as raw bytes.
     * @example
     * ```javascript
     * const net = require('nuclei/net');
     * const conn = net.Open('tcp', 'acme.com:80');
     * conn.SendArray(['hello', 'world']);
     * ```
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const conn = net.Open('tcp', 'acme.com:80');
+    * conn.SendArray([0x16, 0x03, 0x01, 'payload']);
+    * ```
     */
-    public SendArray(data: any): void {
+    public SendArray(data: Uint8Array | ArrayBuffer | number[] | string): void {
         return;
     }
     
 
     /**
-    * SendHex sends hex data to connection
+    * SendHex decodes a hex string (whitespace is ignored) and sends it to the
+    * connection.
     * @example
     * ```javascript
     * const net = require('nuclei/net');
@@ -102,15 +436,24 @@ export class NetConn {
     
 
     /**
-    * Send sends data to the connection with a timeout.
+    * Send sends data to the connection with a timeout. Strings are sent as
+    * UTF-8; byte values (Uint8Array, number[], ArrayBuffer, Buffer) are sent
+    * as raw bytes.
     * @example
     * ```javascript
     * const net = require('nuclei/net');
     * const conn = net.Open('tcp', 'acme.com:80');
     * conn.Send('hello');
     * ```
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const bytes = require('nuclei/bytes');
+    * const conn = net.Open('tcp', 'acme.com:80');
+    * conn.Send(new bytes.Buffer().WriteU32BE(1).WriteString('hi'));
+    * ```
     */
-    public Send(data: string): void {
+    public Send(data: Uint8Array | ArrayBuffer | number[] | string): void {
         return;
     }
     
@@ -119,6 +462,7 @@ export class NetConn {
     * RecvFull receives data from the connection with a timeout.
     * If N is 0, it will read all data sent by the server with 8MB limit.
     * it tries to read until N bytes or timeout is reached.
+    * The data is returned as a Uint8Array.
     * @example
     * ```javascript
     * const net = require('nuclei/net');
@@ -136,6 +480,7 @@ export class NetConn {
     * it creates a buffer of N bytes and returns whatever is returned by the connection
     * for reading headers or initial bytes from the server this is usually used.
     * for reading a fixed number of already known bytes (ex: body based on content-length) use RecvFull.
+    * The data is returned as a Uint8Array.
     * @example
     * ```javascript
     * const net = require('nuclei/net');
@@ -151,7 +496,8 @@ export class NetConn {
 
     /**
     * RecvFullString receives data from the connection with a timeout
-    * output is returned as a string.
+    * output is returned as a UTF-8 decoded string. For binary data use
+    * RecvFull, or bytes.ToString(data, 'latin1') which keeps every byte.
     * If N is 0, it will read all data sent by the server with 8MB limit.
     * @example
     * ```javascript
@@ -183,8 +529,8 @@ export class NetConn {
     
 
     /**
-    * RecvFullHex receives data from the connection with a timeout
-    * in hex format.
+    * RecvFullHex receives data from the connection with a timeout and returns
+    * it as a lowercase hex string.
     * If N is 0,it will read all data sent by the server with 8MB limit.
     * until N bytes or timeout is reached.
     * @example
@@ -202,8 +548,7 @@ export class NetConn {
     /**
     * RecvHex is similar to RecvFullHex but does not guarantee full read instead
     * it creates a buffer of N bytes and returns whatever is returned by the connection
-    * for reading headers or initial bytes from the server this is usually used.
-    * for reading a fixed number of already known bytes (ex: body based on content-length) use RecvFull.
+    * as a lowercase hex string.
     * @example
     * ```javascript
     * const net = require('nuclei/net');
@@ -216,5 +561,463 @@ export class NetConn {
     }
     
 
+    /**
+    * RecvFullHexdump is like RecvFullHex but returns a hexdump (offsets, hex
+    * and printable characters), as RecvFullHex did previously.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const conn = net.Open('udp', 'acme.com:5353');
+    * log(conn.RecvFullHexdump(512));
+    * ```
+    */
+    public RecvFullHexdump(N: number): string | null {
+        return null;
+    }
+    
+
+    /**
+    * RecvHexdump is like RecvHex but returns a hexdump (offsets, hex and
+    * printable characters), as RecvHex did previously.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const conn = net.Open('tcp', 'acme.com:80');
+    * log(conn.RecvHexdump(1024));
+    * ```
+    */
+    public RecvHexdump(N: number): string | null {
+        return null;
+    }
+    
+
+    /**
+    * UpgradeTLS starts TLS on an open connection, e.g. after a STARTTLS
+    * command. All received data must have been read first.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const conn = net.Open('tcp', 'acme.com:25');
+    * conn.RecvLine();                      // 220 banner
+    * conn.Send('EHLO nuclei\r\n');
+    * conn.Expect('250 .*\r\n');
+    * conn.Send('STARTTLS\r\n');
+    * conn.RecvLine();                      // 220 ready to start TLS
+    * conn.UpgradeTLS();
+    * log(conn.TLSInfo().Version);
+    * ```
+    */
+    public UpgradeTLS(...options: TLSOptions[]): void {
+        return;
+    }
+    
+
+    /**
+    * TLSInfo returns the negotiated TLS parameters and the server certificates.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const conn = net.OpenTLS('tcp', 'acme.com:443');
+    * const info = conn.TLSInfo();
+    * log(info.Version, info.PeerCertificates[0].Subject, info.PeerCertificates[0].NotAfter);
+    * ```
+    */
+    public TLSInfo(): TLSInfo | null {
+        return null;
+    }
+    
+
+}
+
+
+
+/**
+ * UDPConn is a UDP socket that can send to any address and reports where
+ * each received packet came from. Create it with ListenUDP.
+ * @example
+ * ```javascript
+ * const net = require('nuclei/net');
+ * const udp = net.ListenUDP();
+ * udp.SendTo(query, 'acme.com:5353');
+ * const reply = udp.RecvFrom(4096);
+ * log(reply.Address, reply.Data.length);
+ * ```
+ */
+export class UDPConn {
+    
+
+    // Constructor of UDPConn
+    constructor() {}
+    /**
+    * SendTo sends one packet (Uint8Array, number[], Buffer or string) to
+    * address (host:port). The host is checked against the network policy.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const udp = net.ListenUDP();
+    * udp.SendTo([0x17, 0x00, 0x03, 0x2a], 'acme.com:123');
+    * ```
+    */
+    public SendTo(data: Uint8Array | ArrayBuffer | number[] | string, address: string): void {
+        return;
+    }
+    
+
+    /**
+    * RecvFrom waits for the next packet, up to the timeout, and returns its
+    * data (at most N bytes, default 65535) and the sender address.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const udp = net.ListenUDP();
+    * udp.SendTo(probe, 'acme.com:161');
+    * const packet = udp.RecvFrom(1500);
+    * log(packet.Address);
+    * ```
+    */
+    public RecvFrom(N: number): UDPPacket | null {
+        return null;
+    }
+    
+
+    /**
+    * LocalAddress returns the local address of the socket as host:port.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const udp = net.ListenUDP();
+    * log(udp.LocalAddress());
+    * ```
+    */
+    public LocalAddress(): string {
+        return "";
+    }
+    
+
+    /**
+    * SetTimeout sets the send and receive timeout in seconds.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const udp = net.ListenUDP();
+    * udp.SetTimeout(2);
+    * ```
+    */
+    public SetTimeout(seconds: number): void {
+        return;
+    }
+    
+
+    /**
+    * SetTimeoutMs sets the send and receive timeout in milliseconds.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const udp = net.ListenUDP();
+    * udp.SetTimeoutMs(250);
+    * ```
+    */
+    public SetTimeoutMs(ms: number): void {
+        return;
+    }
+    
+
+    /**
+    * Close closes the socket.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const udp = net.ListenUDP();
+    * udp.Close();
+    * ```
+    */
+    public Close(): void {
+        return;
+    }
+    
+
+}
+
+
+
+/**
+ * CertificateInfo describes an X.509 certificate.
+ */
+export interface CertificateInfo {
+    
+    Subject?: string,
+    
+    Issuer?: string,
+    
+    SerialNumber?: string,
+    
+    DNSNames?: string[],
+    
+    IPAddresses?: string[],
+    
+    EmailAddresses?: string[],
+    
+    NotBefore?: string,
+    
+    NotAfter?: string,
+    
+    SignatureAlgorithm?: string,
+    
+    PublicKeyAlgorithm?: string,
+    
+    IsCA?: boolean,
+    
+    /**
+    * SHA256 is the certificate fingerprint as lowercase hex.
+    */
+    
+    SHA256?: string,
+    
+    /**
+    * PEM is the PEM encoded certificate.
+    */
+    
+    PEM?: string,
+}
+
+
+
+/**
+ * ExpectResult is the result of NetConn.Expect.
+ * Strings hold one character per byte (latin1), so binary data is kept.
+ */
+export interface ExpectResult {
+    
+    /**
+    * Index of the pattern that matched.
+    */
+    
+    Index?: number,
+    
+    /**
+    * Match is the text matched by the pattern.
+    */
+    
+    Match?: string,
+    
+    /**
+    * Groups are the capture groups of the pattern (empty when a group did not match).
+    */
+    
+    Groups?: string[],
+    
+    /**
+    * Before is the data received before the match.
+    */
+    
+    Before?: string,
+}
+
+
+
+/**
+ * RaceOptions configures Race. Every field is optional.
+ */
+export interface RaceOptions {
+    
+    /**
+    * Count opens this many connections when a single payload is given.
+    */
+    
+    Count?: number,
+    
+    /**
+    * Mode is "last-byte" (default): every payload except its last byte
+    * is sent first, then all last bytes are released together. With
+    * "simultaneous" whole payloads are released together once every
+    * connection is open.
+    */
+    
+    Mode?: string,
+    
+    /**
+    * TLS wraps each connection in TLS (certificates are not verified).
+    */
+    
+    TLS?: boolean,
+    
+    /**
+    * ReadSize is the most bytes read for each response (default 65536).
+    */
+    
+    ReadSize?: number,
+    
+    /**
+    * TimeoutMs bounds connecting and reading each response (default: the scan's TCP timeout).
+    */
+    
+    TimeoutMs?: number,
+    
+    /**
+    * IdleMs stops reading a response once no more data arrived for
+    * this long after the first bytes (default 300). Servers that keep
+    * connections open (HTTP keep-alive, Redis) would otherwise be read
+    * until the timeout. Set -1 to read until the server closes.
+    */
+    
+    IdleMs?: number,
+}
+
+
+
+/**
+ * RaceResult is the outcome of one connection opened by Race.
+ */
+export interface RaceResult {
+    
+    /**
+    * Index is the position of the payload (or connection) this result belongs to.
+    */
+    
+    Index?: number,
+    
+    /**
+    * Data is the response received, empty when none.
+    */
+    
+    Data?: any,
+    
+    /**
+    * Error describes a connection, send or read failure; empty on success.
+    */
+    
+    Error?: string,
+    
+    /**
+    * SentMs is when the final bytes were written, in ms after the release.
+    */
+    
+    SentMs?: number,
+    
+    /**
+    * FirstByteMs is when the first response byte arrived, in ms after the release (-1 when none).
+    */
+    
+    FirstByteMs?: number,
+}
+
+
+
+/**
+ * TLSInfo describes a TLS connection.
+ */
+export interface TLSInfo {
+    
+    /**
+    * Version is the negotiated version, e.g. "TLS 1.3".
+    */
+    
+    Version?: string,
+    
+    /**
+    * CipherSuite is the negotiated cipher suite name.
+    */
+    
+    CipherSuite?: string,
+    
+    /**
+    * ALPN is the negotiated application protocol, empty when none.
+    */
+    
+    ALPN?: string,
+    
+    /**
+    * ServerName is the server name sent by the client.
+    */
+    
+    ServerName?: string,
+    
+    /**
+    * Resumed reports whether the session was resumed.
+    */
+    
+    Resumed?: boolean,
+    
+    /**
+    * PeerCertificates is the certificate chain sent by the server, leaf first.
+    */
+    
+    PeerCertificates?: CertificateInfo[],
+}
+
+
+
+/**
+ * TLSOptions configures OpenTLS and UpgradeTLS. Every field is optional.
+ * @example
+ * ```javascript
+ * const net = require('nuclei/net');
+ * const conn = net.OpenTLS('tcp', 'acme.com:443', { ServerName: 'acme.com', ALPN: ['h2', 'http/1.1'] });
+ * ```
+ */
+export interface TLSOptions {
+    
+    /**
+    * ServerName is the SNI server name. It defaults to the dialed host
+    * when that is a hostname.
+    */
+    
+    ServerName?: string,
+    
+    /**
+    * ALPN lists the application protocols to offer, e.g. ["h2", "http/1.1"].
+    */
+    
+    ALPN?: string[],
+    
+    /**
+    * MinVersion is the lowest TLS version to accept: "1.0", "1.1", "1.2" or "1.3".
+    */
+    
+    MinVersion?: string,
+    
+    /**
+    * MaxVersion is the highest TLS version to offer: "1.0", "1.1", "1.2" or "1.3".
+    */
+    
+    MaxVersion?: string,
+    
+    /**
+    * VerifyCertificate enables certificate verification (off by default).
+    */
+    
+    VerifyCertificate?: boolean,
+    
+    /**
+    * ClientCertificate is a PEM certificate to present to the server.
+    */
+    
+    ClientCertificate?: string,
+    
+    /**
+    * ClientKey is the PEM private key for ClientCertificate.
+    */
+    
+    ClientKey?: string,
+}
+
+
+
+/**
+ * UDPPacket is a packet received by UDPConn.RecvFrom.
+ */
+export interface UDPPacket {
+    
+    /**
+    * Data is the packet payload.
+    */
+    
+    Data?: any,
+    
+    /**
+    * Address is the sender as host:port.
+    */
+    
+    Address?: string,
 }
 

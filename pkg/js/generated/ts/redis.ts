@@ -67,7 +67,7 @@ export function IsAuthenticated(host: string, port: number): boolean | null {
  * const result = redis.RunLuaScript('acme.com', 6379, 'password', 'return redis.call("get", KEYS[1])', ['mykey'], []);
  * ```
  */
-export function RunLuaScript(host: string, port: number, password: string, script: string, keys?: string[] | any, args?: string[] | any): any | null {
+export function RunLuaScript(host: string, port: number, password: string, script: string, keys: any, args: any): any | null {
     return null;
 }
 

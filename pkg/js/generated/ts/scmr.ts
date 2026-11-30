@@ -1,49 +1,32 @@
-export interface AuthToken {}
 
-export interface AuthFactory {
-    password(username: string, password: string): AuthToken;
-    ntHash(username: string, ntHash: string, ntHashPart?: string): AuthToken;
-    kerberos(username: string, options?: Record<string, any>): AuthToken;
-    aesKey(username: string, aesKey: string, options?: Record<string, any>): AuthToken;
-    ccache(path: string): AuthToken;
-    pfx(username: string, pfxPath: string, pfxPassword: string): AuthToken;
-}
 
-export const Auth: AuthFactory = {} as AuthFactory;
 
-export interface CleanupResult {
-    attempted: boolean;
-    succeeded: boolean;
-    artifacts?: string[];
-}
+export const Auth = undefined;
 
-export interface Result {
-    ok: boolean;
-    module: string;
-    method: string;
-    target: string;
-    stdout: string;
-    stderr: string;
-    exit_code: number;
-    output_collected: boolean;
-    output_method?: string;
-    duration_ms: number;
-    error?: string;
-    cleanup: CleanupResult;
-}
-
-export interface ExecutionOptions {
-    timeout?: number;
-    output?: boolean;
-    output_method?: string;
-    output_timeout?: number;
-    no_delete_output?: boolean;
-    directory?: string;
-}
-
+/**
+ */
 export class Client {
-    constructor(target: string, auth: AuthToken) {}
-    public setOptions(opts: ExecutionOptions): void { return; }
-    public create(serviceName: string, executablePath: string, args: string, opts?: ExecutionOptions): Result | null { return null; }
-    public Create(serviceName: string, executablePath: string, args: string, opts?: ExecutionOptions): Result | null { return null; }
+    
+
+    // Constructor of Client
+    constructor(target: string, auth: any ) {}
+    
+
+    /**
+    * SetOptions updates default execution options for future client calls.
+    */
+    public SetOptions(opts: any): void {
+        return;
+    }
+    
+
+    /**
+    * Create creates, starts, and cleans up a temporary service.
+    */
+    public Create(serviceName: string, executablePath: string, args: string, opts: any): Record<string, any> {
+        return new Record<string, any>();
+    }
+    
+
 }
+
