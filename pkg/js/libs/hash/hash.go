@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/spaolacci/murmur3"
+
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 )
 
 type (
@@ -53,14 +55,26 @@ func New(algorithm string) (*Hash, error) {
 	return nil, fmt.Errorf("unsupported hash algorithm %q, expected md5, sha1, sha256, sha512 or mmh3", algorithm)
 }
 
-// Write adds data to the hash.
+// Write adds data to the hash. It accepts a Uint8Array, an array of numbers
+// in the range 0-255, an ArrayBuffer, a bytes Buffer or a string (UTF-8).
 // @example
 // ```javascript
 // const hash = require('nuclei/hash');
 // const h = hash.New('sha256');
 // h.Write([104, 105]);
 // ```
-func (h *Hash) Write(data []byte) error {
+func (h *Hash) Write(data jsutils.BytesLike) error {
+	if h.h == nil {
+		return errNotCreatedByNew
+	}
+	raw, err := jsutils.ToBytes(data)
+	if err != nil {
+		return err
+	}
+	return h.write(raw)
+}
+
+func (h *Hash) write(data []byte) error {
 	if h.h == nil {
 		return errNotCreatedByNew
 	}
@@ -76,7 +90,7 @@ func (h *Hash) Write(data []byte) error {
 // h.WriteString('hi');
 // ```
 func (h *Hash) WriteString(data string) error {
-	return h.Write([]byte(data))
+	return h.write([]byte(data))
 }
 
 // Sum returns the hash of the data written so far, formatted as the DSL does.

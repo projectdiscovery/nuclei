@@ -3,6 +3,8 @@ package compress
 import (
 	"bytes"
 	"context"
+	"github.com/projectdiscovery/goja"
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"io"
 	"math/rand"
 	"net/http/httputil"
@@ -51,19 +53,19 @@ func decodeInChunks(t *testing.T, d *Decoder, input []byte) ([]byte, error) {
 	}
 	drain := func(out []byte, err error) error {
 		for collect(out, err) {
-			out, err = d.Read()
+			out, err = d.read()
 		}
 		return err
 	}
 	for len(input) > 0 {
 		n := min(len(input), 1+rng.Intn(70000))
-		out, err := d.Write(input[:n])
+		out, err := d.write(input[:n])
 		if err := drain(out, err); err != nil {
 			return decoded, err
 		}
 		input = input[n:]
 	}
-	out, err := d.Close()
+	out, err := d.close()
 	return decoded, drain(out, err)
 }
 
@@ -115,14 +117,14 @@ func TestDecoderFinishesAtLastChunk(t *testing.T) {
 	input := chunked(t, compressed(t, "gzip", data))
 
 	half := len(input) / 2
-	_, err = d.Write(input[:half])
+	_, err = d.write(input[:half])
 	require.NoError(t, err)
 	require.False(t, d.Finished())
 
-	out, err := d.Write(input[half:])
+	out, err := d.write(input[half:])
 	require.NoError(t, err)
 	var decoded []byte
-	for ; len(out) > 0; out, err = d.Read() {
+	for ; len(out) > 0; out, err = d.read() {
 		decoded = append(decoded, out...)
 	}
 	require.NoError(t, err)
@@ -163,7 +165,7 @@ func TestDecoderStopsWhenContextEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	d, err := NewDecoder(ctx, "gzip")
 	require.NoError(t, err)
-	_, err = d.Write(compressed(t, "gzip", []byte("abandoned"))[:5])
+	_, err = d.write(compressed(t, "gzip", []byte("abandoned"))[:5])
 	require.NoError(t, err)
 
 	cancel()
@@ -183,10 +185,35 @@ func TestNewDecoderRejectsUnknownEncoding(t *testing.T) {
 
 func TestDecoderNotCreatedByNewDecoderErrors(t *testing.T) {
 	var d Decoder
-	_, err := d.Write([]byte("x"))
+	_, err := d.write([]byte("x"))
 	require.ErrorIs(t, err, errNotCreatedByNewDecoder)
-	_, err = d.Read()
+	_, err = d.read()
 	require.ErrorIs(t, err, errNotCreatedByNewDecoder)
-	_, err = d.Close()
+	_, err = d.close()
 	require.ErrorIs(t, err, errNotCreatedByNewDecoder)
+}
+
+func TestJSDecoderUsesUint8Array(t *testing.T) {
+	rt := goja.New()
+	rt.SetContextValue(jsutils.RuntimeContextKey, rt)
+	require.NoError(t, rt.Set("compress", map[string]any{"NewDecoder": NewDecoder}))
+	require.NoError(t, rt.Set("gz", compressed(t, "gzip", []byte("hello world"))))
+
+	v, err := rt.RunString(`(function(){
+		const d = compress.NewDecoder('gzip');
+		let text = '';
+		const take = (out) => {
+			if (!(out instanceof Uint8Array)) throw new Error('not a Uint8Array');
+			text += String.fromCharCode(...out);
+		};
+		// any bytes-like input: here a plain number array
+		for (let out = d.Write(Array.from(gz)); out.length > 0; out = d.Read()) take(out);
+		for (let out = d.Close(); out.length > 0; out = d.Read()) take(out);
+		return text;
+	})()`)
+	require.NoError(t, err)
+	require.Equal(t, "hello world", v.String())
+
+	_, err = rt.RunString(`compress.NewDecoder('gzip').Write([256])`)
+	require.ErrorContains(t, err, "value 256 is out of byte range")
 }
