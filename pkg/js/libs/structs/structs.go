@@ -2,6 +2,9 @@ package structs
 
 import (
 	_ "embed"
+	"fmt"
+	"reflect"
+	"strconv"
 
 	"github.com/projectdiscovery/gostruct"
 )
@@ -29,28 +32,159 @@ func Unpack(format string, msg []byte) ([]interface{}, error) {
 // const packed = structs.Pack('H', [0]);
 // ```
 func Pack(formatStr string, msg interface{}) ([]byte, error) {
-	var args []interface{}
-	switch v := msg.(type) {
-	case []interface{}:
-		args = v
-	default:
-		args = []interface{}{v}
-	}
+	args := packArguments(msg)
 	format := buildFormatSliceFromStringFormat(formatStr)
 
+	// work on a copy so the caller's values are never modified
+	values := make([]interface{}, 0, len(args))
 	var idxMsg int
 	for _, f := range format {
-		switch f {
+		code, width := formatCode(f)
+		switch code {
 		case "<", ">", "!":
-		case "h", "H", "i", "I", "l", "L", "q", "Q", "b", "B":
-			switch v := args[idxMsg].(type) {
-			case int64:
-				args[idxMsg] = int(v)
-			}
-			idxMsg++
+			continue
+		case "b", "B", "h", "H", "i", "I", "l", "L", "q", "Q", "f", "d", "?", "s":
+		default:
+			return nil, fmt.Errorf("Unexpected format token: '%s'", f)
 		}
+		if code == "s" && width < 0 {
+			return nil, fmt.Errorf("format token 's' needs a width, for example '4s'")
+		}
+		if idxMsg >= len(args) {
+			return nil, fmt.Errorf("format %q needs more values than the %d given", formatStr, len(args))
+		}
+		v, err := normalizePackValue(code, args[idxMsg])
+		if err != nil {
+			return nil, fmt.Errorf("value %d for '%s': %w", idxMsg, f, err)
+		}
+		if str, ok := v.(string); ok && width >= 0 && len(str) > width {
+			// fixed width strings are truncated, like python's struct.pack
+			v = str[:width]
+		}
+		values = append(values, v)
+		idxMsg++
 	}
-	return gostruct.Pack(format, args)
+	if idxMsg != len(args) {
+		return nil, fmt.Errorf("format %q takes %d values but %d were given", formatStr, idxMsg, len(args))
+	}
+	return gostruct.Pack(format, values)
+}
+
+// packArguments turns the msg argument into the list of values to pack. A
+// slice or array (of any element type, except a byte slice which is a single
+// string value) is expanded, anything else is a single value.
+func packArguments(msg interface{}) []interface{} {
+	switch v := msg.(type) {
+	case nil:
+		return nil
+	case []interface{}:
+		return v
+	case []byte:
+		return []interface{}{v}
+	}
+	rv := reflect.ValueOf(msg)
+	if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+		args := make([]interface{}, rv.Len())
+		for i := range args {
+			args[i] = rv.Index(i).Interface()
+		}
+		return args
+	}
+	return []interface{}{msg}
+}
+
+// formatCode splits a format token such as "4s" into its code and count. The
+// count is -1 when the token has none.
+func formatCode(token string) (string, int) {
+	i := 0
+	for i < len(token) && token[i] >= '0' && token[i] <= '9' {
+		i++
+	}
+	if i == 0 || i == len(token) {
+		return token, -1
+	}
+	n, err := strconv.Atoi(token[:i])
+	if err != nil {
+		return token, -1
+	}
+	return token[i:], n
+}
+
+// normalizePackValue converts the values a javascript runtime hands over
+// (int64, float64, ...) into the types gostruct expects.
+func normalizePackValue(code string, v interface{}) (interface{}, error) {
+	switch code {
+	case "b", "B", "h", "H", "i", "I", "l", "L", "q", "Q":
+		switch n := v.(type) {
+		case int:
+			return n, nil
+		case int8:
+			return int(n), nil
+		case int16:
+			return int(n), nil
+		case int32:
+			return int(n), nil
+		case int64:
+			return int(n), nil
+		case uint:
+			return int(n), nil
+		case uint8:
+			return int(n), nil
+		case uint16:
+			return int(n), nil
+		case uint32:
+			return int(n), nil
+		case uint64:
+			return int(n), nil
+		case float32:
+			if float32(int(n)) == n {
+				return int(n), nil
+			}
+		case float64:
+			if float64(int(n)) == n {
+				return int(n), nil
+			}
+		}
+		return nil, fmt.Errorf("expected an integer, got %T", v)
+	case "f":
+		switch n := v.(type) {
+		case float32:
+			return n, nil
+		case float64:
+			return float32(n), nil
+		case int:
+			return float32(n), nil
+		case int64:
+			return float32(n), nil
+		}
+		return nil, fmt.Errorf("expected a number, got %T", v)
+	case "d":
+		switch n := v.(type) {
+		case float32:
+			return float64(n), nil
+		case float64:
+			return n, nil
+		case int:
+			return float64(n), nil
+		case int64:
+			return float64(n), nil
+		}
+		return nil, fmt.Errorf("expected a number, got %T", v)
+	case "?":
+		if b, ok := v.(bool); ok {
+			return b, nil
+		}
+		return nil, fmt.Errorf("expected a boolean, got %T", v)
+	case "s":
+		switch str := v.(type) {
+		case string:
+			return str, nil
+		case []byte:
+			return string(str), nil
+		}
+		return nil, fmt.Errorf("expected a string, got %T", v)
+	}
+	return v, nil
 }
 
 // StructsCalcSize returns the number of bytes needed to pack the values according to the given format.
