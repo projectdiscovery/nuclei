@@ -3,7 +3,9 @@ package har
 import (
 	"encoding/base64"
 	"io"
+	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -39,7 +41,9 @@ type entry struct {
 		URL      string   `json:"url"`
 		Headers  []header `json:"headers"`
 		PostData *struct {
-			Text string `json:"text"`
+			MimeType string      `json:"mimeType"`
+			Text     string      `json:"text"`
+			Params   []postParam `json:"params"`
 		} `json:"postData"`
 	} `json:"request"`
 	Response struct {
@@ -51,6 +55,14 @@ type entry struct {
 			Encoding string `json:"encoding"`
 		} `json:"content"`
 	} `json:"response"`
+}
+
+// postParam is a form field. HAR keeps fields either as text or as params.
+type postParam struct {
+	Name        string `json:"name"`
+	Value       string `json:"value"`
+	FileName    string `json:"fileName"`
+	ContentType string `json:"contentType"`
 }
 
 type header struct {
@@ -102,9 +114,67 @@ func rawRequestOf(e entry) string {
 	b.WriteString(e.Request.Method + " " + e.Request.URL + " HTTP/1.1\r\n")
 	writeHeaders(&b, e.Request.Headers)
 	if e.Request.PostData != nil {
-		b.WriteString(e.Request.PostData.Text)
+		b.WriteString(postBody(e))
 	}
 	return b.String()
+}
+
+// postBody returns the request body. A capture that stores the form as params
+// instead of text has no text, so the body is rebuilt from the params.
+func postBody(e entry) string {
+	pd := e.Request.PostData
+	if pd.Text != "" || len(pd.Params) == 0 {
+		return pd.Text
+	}
+	mimeType := pd.MimeType
+	if mimeType == "" {
+		mimeType = headerValue(e.Request.Headers, "Content-Type")
+	}
+	mediaType, mediaParams, _ := mime.ParseMediaType(mimeType)
+	if strings.EqualFold(mediaType, "multipart/form-data") {
+		boundary := mediaParams["boundary"]
+		if boundary == "" {
+			_, headerParams, _ := mime.ParseMediaType(headerValue(e.Request.Headers, "Content-Type"))
+			boundary = headerParams["boundary"]
+		}
+		if boundary != "" {
+			return multipartBody(pd.Params, boundary)
+		}
+	}
+	values := make([]string, 0, len(pd.Params))
+	for _, p := range pd.Params {
+		values = append(values, url.QueryEscape(p.Name)+"="+url.QueryEscape(p.Value))
+	}
+	return strings.Join(values, "&")
+}
+
+func multipartBody(params []postParam, boundary string) string {
+	var b strings.Builder
+	for _, p := range params {
+		b.WriteString("--" + boundary + "\r\n")
+		disposition := `form-data; name="` + quoteEscaper.Replace(p.Name) + `"`
+		if p.FileName != "" {
+			disposition += `; filename="` + quoteEscaper.Replace(p.FileName) + `"`
+		}
+		b.WriteString("Content-Disposition: " + disposition + "\r\n")
+		if p.ContentType != "" {
+			b.WriteString("Content-Type: " + p.ContentType + "\r\n")
+		}
+		b.WriteString("\r\n" + p.Value + "\r\n")
+	}
+	b.WriteString("--" + boundary + "--\r\n")
+	return b.String()
+}
+
+var quoteEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
+func headerValue(headers []header, name string) string {
+	for _, h := range headers {
+		if strings.EqualFold(h.Name, name) {
+			return h.Value
+		}
+	}
+	return ""
 }
 
 func rawResponseOf(e entry) string {
