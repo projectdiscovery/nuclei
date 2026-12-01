@@ -196,25 +196,36 @@ func decodeTimestamps(timestamps []string) []string {
 // log(sid);
 // ```
 func DecodeSID(s string) string {
+	const (
+		headerSize  = 8
+		subAuthSize = 4
+	)
+
 	b := []byte(s)
+	if len(b) < headerSize {
+		return ""
+	}
+
 	revisionLvl := int(b[0])
 	subAuthorityCount := int(b[1]) & 0xFF
+	if len(b) < headerSize+subAuthorityCount*subAuthSize {
+		return ""
+	}
 
 	var authority int
 	for i := 2; i <= 7; i++ {
 		authority = authority | int(b[i])<<(8*(5-(i-2)))
 	}
 
-	var size = 4
-	var offset = 8
-	var subAuthorities []int
+	offset := headerSize
+	subAuthorities := make([]int, 0, subAuthorityCount)
 	for i := 0; i < subAuthorityCount; i++ {
 		var subAuthority int
-		for k := 0; k < size; k++ {
+		for k := 0; k < subAuthSize; k++ {
 			subAuthority = subAuthority | (int(b[offset+k])&0xFF)<<(8*k)
 		}
 		subAuthorities = append(subAuthorities, subAuthority)
-		offset += size
+		offset += subAuthSize
 	}
 
 	var builder strings.Builder
