@@ -386,9 +386,10 @@ func escapeInvalidPercentEscapes(s string) string {
 }
 
 // replaceRegexPreservingPercentEscapes applies a regex replacement against the
-// percent-decoded view of value while keeping untouched %XX sequences in their
-// original encoded form and escaping bare or incomplete '%' in each expanded
-// replacement so it cannot merge with adjacent hex characters.
+// percent-decoded view of value while preserving %XX sequences in both
+// untouched spans and backreference captures, and escaping bare or incomplete
+// '%' in the replacement template and expanded output so they cannot merge with
+// adjacent hex characters.
 func replaceRegexPreservingPercentEscapes(re *regexp.Regexp, value, replacement string) string {
 	if re == nil {
 		return value
@@ -417,12 +418,22 @@ func replaceRegexPreservingPercentEscapes(re *regexp.Regexp, value, replacement 
 		return value
 	}
 
+	safeReplacement := escapeInvalidPercentEscapes(replacement)
+	rawMatch := make([]int, len(matches[0]))
+
 	var b strings.Builder
 	b.Grow(len(value))
 	prevEnd := 0
 	for _, match := range matches {
 		b.WriteString(value[rawOffsets[prevEnd]:rawOffsets[match[0]]])
-		expanded := string(re.ExpandString(nil, replacement, decoded, match))
+		for i, idx := range match {
+			if idx < 0 {
+				rawMatch[i] = -1
+			} else {
+				rawMatch[i] = rawOffsets[idx]
+			}
+		}
+		expanded := string(re.ExpandString(nil, safeReplacement, value, rawMatch))
 		b.WriteString(escapeInvalidPercentEscapes(expanded))
 		prevEnd = match[1]
 	}
