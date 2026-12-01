@@ -12,9 +12,9 @@ import (
 )
 
 type uploadOutcome struct {
-	ids               []string
-	uploaded, skipped int
-	err               error
+	ids             []string
+	queued, skipped int
+	err             error
 }
 
 // runUpload fails the test instead of hanging when the loop never ends.
@@ -33,7 +33,7 @@ func runUpload(t *testing.T, input string, write func(*output.ResultEvent) error
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		out.uploaded, out.skipped, out.err = uploadJSONLResults(strings.NewReader(input), gologger.DefaultLogger, collect)
+		out.queued, out.skipped, out.err = uploadJSONLResults(strings.NewReader(input), gologger.DefaultLogger, collect)
 	}()
 	select {
 	case <-done:
@@ -48,7 +48,7 @@ func TestUploadJSONLResults(t *testing.T) {
 		out := runUpload(t, `{"template-id":"a"}`+"\nnot json\n"+`{"template-id":"b"}`+"\n", nil)
 		require.NoError(t, out.err)
 		require.Equal(t, []string{"a", "b"}, out.ids)
-		require.Equal(t, 2, out.uploaded)
+		require.Equal(t, 2, out.queued)
 		require.Equal(t, 1, out.skipped)
 	})
 	t.Run("blank lines and CRLF", func(t *testing.T) {
@@ -70,7 +70,7 @@ func TestUploadJSONLResults(t *testing.T) {
 		out := runUpload(t, big+"\n"+`{"template-id":"after"}`+"\n", nil)
 		require.Equal(t, []string{"big", "after"}, out.ids)
 	})
-	t.Run("rejected upload is skipped and counted", func(t *testing.T) {
+	t.Run("rejected event is skipped and counted", func(t *testing.T) {
 		out := runUpload(t, `{"template-id":"a"}`+"\n"+`{"template-id":"b"}`+"\n", func(e *output.ResultEvent) error {
 			if e.TemplateID == "a" {
 				return errors.New("rejected")
@@ -78,12 +78,12 @@ func TestUploadJSONLResults(t *testing.T) {
 			return nil
 		})
 		require.Equal(t, []string{"b"}, out.ids)
-		require.Equal(t, 1, out.uploaded)
+		require.Equal(t, 1, out.queued)
 		require.Equal(t, 1, out.skipped)
 	})
 	t.Run("empty input", func(t *testing.T) {
 		out := runUpload(t, "", nil)
 		require.NoError(t, out.err)
-		require.Zero(t, out.uploaded)
+		require.Zero(t, out.queued)
 	})
 }
