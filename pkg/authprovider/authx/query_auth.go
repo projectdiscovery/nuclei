@@ -2,6 +2,7 @@ package authx
 
 import (
 	"net/http"
+	"net/url"
 
 	"github.com/projectdiscovery/retryablehttp-go"
 	urlutil "github.com/projectdiscovery/utils/url"
@@ -23,20 +24,25 @@ func NewQueryAuthStrategy(data *Secret) *QueryAuthStrategy {
 
 // Apply applies the query auth strategy to the request
 func (s *QueryAuthStrategy) Apply(req *http.Request) {
-	q := urlutil.NewOrderedParams()
-	q.Decode(req.URL.RawQuery)
-	for _, p := range s.Data.Params {
-		q.Add(p.Key, p.Value)
-	}
-	req.URL.RawQuery = q.Encode()
+	applyQueryParams(req.URL, s.Data.Params)
 }
 
 // ApplyOnRR applies the query auth strategy to the retryable request
 func (s *QueryAuthStrategy) ApplyOnRR(req *retryablehttp.Request) {
+	applyQueryParams(req.Request.URL, s.Data.Params)
+}
+
+// applyQueryParams sets the auth params on the request URL. Like every
+// other strategy (headers/bearer/basic Set, cookies replace same-name
+// entries), the credential overrides what the request already carries:
+// adding a second value would leave a template placeholder or a redirect
+// target's stale value in place, and first-value-wins servers would read
+// that one instead of the configured credential.
+func applyQueryParams(u *url.URL, params []KV) {
 	q := urlutil.NewOrderedParams()
-	q.Decode(req.Request.URL.RawQuery)
-	for _, p := range s.Data.Params {
-		q.Add(p.Key, p.Value)
+	q.Decode(u.RawQuery)
+	for _, p := range params {
+		q.Set(p.Key, p.Value)
 	}
-	req.Request.URL.RawQuery = q.Encode()
+	u.RawQuery = q.Encode()
 }
