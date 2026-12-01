@@ -137,7 +137,10 @@ func (request *Request) MakeResultEventItem(wrapped *output.InternalWrappedEvent
 
 func rrToString(resourceRecords []dns.RR) string { // TODO rewrite with generics when available
 	buffer := &bytes.Buffer{}
-	for _, resourceRecord := range resourceRecords {
+	for i, resourceRecord := range resourceRecords {
+		if i > 0 {
+			buffer.WriteString("\n")
+		}
 		buffer.WriteString(resourceRecord.String())
 	}
 	return buffer.String()
@@ -145,7 +148,10 @@ func rrToString(resourceRecords []dns.RR) string { // TODO rewrite with generics
 
 func questionToString(resourceRecords []dns.Question) string {
 	buffer := &bytes.Buffer{}
-	for _, resourceRecord := range resourceRecords {
+	for i, resourceRecord := range resourceRecords {
+		if i > 0 {
+			buffer.WriteString("\n")
+		}
 		buffer.WriteString(resourceRecord.String())
 	}
 	return buffer.String()
