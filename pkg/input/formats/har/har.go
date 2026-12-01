@@ -133,10 +133,11 @@ func postBody(e entry) string {
 	}
 	mediaType, mediaParams, _ := mime.ParseMediaType(mimeType)
 	if strings.EqualFold(mediaType, "multipart/form-data") {
-		boundary := mediaParams["boundary"]
+		// The Content-Type header goes out unchanged, so its boundary wins.
+		_, headerParams, _ := mime.ParseMediaType(headerValue(e.Request.Headers, "Content-Type"))
+		boundary := headerParams["boundary"]
 		if boundary == "" {
-			_, headerParams, _ := mime.ParseMediaType(headerValue(e.Request.Headers, "Content-Type"))
-			boundary = headerParams["boundary"]
+			boundary = mediaParams["boundary"]
 		}
 		if boundary != "" {
 			return multipartBody(pd.Params, boundary)
