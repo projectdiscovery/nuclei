@@ -30,3 +30,12 @@ func TestKeyHandlerRejectsOversizedFiles(t *testing.T) {
 		t.Fatal("oversized content must not be loaded")
 	}
 }
+
+func TestShouldRegenerateKeys(t *testing.T) {
+	if shouldRegenerateKeys(boundedread.ErrTooLarge) {
+		t.Fatal("an oversized key file must not trigger key generation")
+	}
+	if !shouldRegenerateKeys(ErrNoCertificate) {
+		t.Fatal("a missing certificate should still trigger key generation")
+	}
+}

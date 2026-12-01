@@ -281,6 +281,11 @@ func NewTemplateSigner(cert, privateKey []byte) (*TemplateSigner, error) {
 		}
 	}
 
+	if err != nil && !SkipGeneratingKeys && !shouldRegenerateKeys(err) {
+		// an oversized key or cert file is not a missing one: never replace it
+		return nil, err
+	}
+
 	if err != nil && !SkipGeneratingKeys {
 		if err != ErrNoCertificate && err != ErrNoPrivateKey {
 			gologger.Info().Msgf("Invalid user cert found : %s\n", err)
@@ -344,4 +349,11 @@ func NewTemplateSigVerifier(cert []byte) (*TemplateSigner, error) {
 	return &TemplateSigner{
 		handler: handler,
 	}, nil
+}
+
+// shouldRegenerateKeys reports whether a failure to read the user key pair
+// should lead to generating new keys. An oversized file exists on disk, so
+// generating keys would overwrite it.
+func shouldRegenerateKeys(err error) bool {
+	return !errors.Is(err, boundedread.ErrTooLarge)
 }

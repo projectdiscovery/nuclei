@@ -44,16 +44,14 @@ func (j *SwaggerFormat) SetOptions(options formats.InputFormatOptions) {
 func (j *SwaggerFormat) Parse(input io.Reader, resultsCb formats.ParseReqRespCallback, filePath string) error {
 	schemav2 := &openapi2.T{}
 	ext := path.Ext(filePath)
-	var err error
+	data, err := boundedread.ReadAll(input, boundedread.MaxSpecFileSize)
+	if err != nil {
+		return errors.Wrap(err, "could not read data file")
+	}
 	if ext == ".yaml" || ext == ".yml" {
-		var data []byte
-		data, err = boundedread.ReadAll(input, boundedread.MaxSpecFileSize)
-		if err != nil {
-			return errors.Wrap(err, "could not read data file")
-		}
 		err = decodeYAML(data, schemav2)
 	} else {
-		err = json.NewDecoder(input).Decode(schemav2)
+		err = json.Unmarshal(data, schemav2)
 	}
 	if err != nil {
 		return errors.Wrap(err, "could not decode openapi 2.0 schema")
