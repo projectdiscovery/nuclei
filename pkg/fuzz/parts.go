@@ -2,6 +2,7 @@ package fuzz
 
 import (
 	"io"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -25,13 +26,25 @@ func (rule *Rule) checkRuleApplicableOnComponent(component component.Component) 
 	}
 	foundAny := false
 	_ = component.Iterate(func(key string, value interface{}) error {
-		if rule.matchKeyOrValue(key, types.ToString(value)) {
+		if rule.matchComponentKeyOrValue(component, key, types.ToString(value)) {
 			foundAny = true
 			return io.EOF
 		}
 		return nil
 	})
 	return foundAny
+}
+
+// matchComponentKeyOrValue matches key/value filters for a component.
+// For path components, percent-encoded segments are unescaped before matching
+// value regexes so filters evaluate against decoded segment text.
+func (rule *Rule) matchComponentKeyOrValue(comp component.Component, key, value string) bool {
+	if comp != nil && comp.Name() == component.RequestPathComponent && len(rule.valuesRegex) > 0 && strings.ContainsRune(value, '%') {
+		if decoded, err := url.PathUnescape(value); err == nil {
+			value = decoded
+		}
+	}
+	return rule.matchKeyOrValue(key, value)
 }
 
 // executePartComponent executes this rule on a given component and payload
@@ -51,9 +64,10 @@ func (rule *Rule) executePartComponent(input *ExecuteRuleInput, payload ValueOrK
 // i.e if component has multiple values, they can be replaced once or all depending on mode
 func (rule *Rule) executePartComponentOnValues(input *ExecuteRuleInput, payloadStr, originalPayload string, ruleComponent component.Component) error {
 	var fuzzedKeys []string
+	preservePercentEscapes := ruleComponent.Name() == component.RequestPathComponent
 	finalErr := ruleComponent.Iterate(func(key string, value interface{}) error {
 		valueStr := types.ToString(value)
-		if !rule.matchKeyOrValue(key, valueStr) {
+		if !rule.matchComponentKeyOrValue(ruleComponent, key, valueStr) {
 			// ignore non-matching keys
 			return nil
 		}
@@ -61,14 +75,14 @@ func (rule *Rule) executePartComponentOnValues(input *ExecuteRuleInput, payloadS
 		var evaluated, originalEvaluated string
 		var err error
 
-		evaluated, input.InteractURLs, err = rule.executeEvaluate(input, key, valueStr, payloadStr, input.InteractURLs)
+		evaluated, input.InteractURLs, err = rule.executeEvaluateWithOptions(input, key, valueStr, payloadStr, input.InteractURLs, preservePercentEscapes)
 		if err != nil {
 			return err
 		}
 
 		if input.ApplyPayloadInitialTransformation != nil {
 			evaluated = input.ApplyPayloadInitialTransformation(evaluated, input.AnalyzerParams)
-			originalEvaluated, _, err = rule.executeEvaluate(input, key, valueStr, originalPayload, input.InteractURLs)
+			originalEvaluated, _, err = rule.executeEvaluateWithOptions(input, key, valueStr, originalPayload, input.InteractURLs, preservePercentEscapes)
 			if err != nil {
 				return err
 			}
@@ -216,7 +230,11 @@ func (rule *Rule) execWithInput(input *ExecuteRuleInput, httpReq *retryablehttp.
 // executeEvaluate executes evaluation of payload on a key and value and
 // returns completed values to be replaced and processed
 // for fuzzing.
-func (rule *Rule) executeEvaluate(input *ExecuteRuleInput, _, value, payload string, interactshURLs []string) (string, []string, error) {
+func (rule *Rule) executeEvaluate(input *ExecuteRuleInput, key, value, payload string, interactshURLs []string) (string, []string, error) {
+	return rule.executeEvaluateWithOptions(input, key, value, payload, interactshURLs, false)
+}
+
+func (rule *Rule) executeEvaluateWithOptions(input *ExecuteRuleInput, _, value, payload string, interactshURLs []string, preservePercentEscapes bool) (string, []string, error) {
 	values := generators.MergeMaps(rule.options.Variables.GetAll(), map[string]interface{}{
 		"value": value,
 	}, rule.options.Options.Vars.AsMap(), input.Values)
@@ -232,16 +250,16 @@ func (rule *Rule) executeEvaluate(input *ExecuteRuleInput, _, value, payload str
 		return payload, result.InteractURLs, err
 	}
 
-	replaced := rule.executeRuleTypes(input, value, result.Text)
+	replaced := rule.executeRuleTypes(input, value, result.Text, preservePercentEscapes)
 
 	return replaced, result.InteractURLs, nil
 }
 
 // executeRuleTypes executes replacement for a key and value
 // ex: prefix, postfix, infix, replace , replace-regex
-func (rule *Rule) executeRuleTypes(_ *ExecuteRuleInput, value, replacement string) string {
+func (rule *Rule) executeRuleTypes(_ *ExecuteRuleInput, value, replacement string, preservePercentEscapes bool) string {
 	var builder strings.Builder
-	if rule.ruleType == prefixRuleType || rule.ruleType == postfixRuleType {
+	if rule.ruleType == prefixRuleType || rule.ruleType == postfixRuleType || rule.ruleType == infixRuleType {
 		builder.Grow(len(value) + len(replacement))
 	}
 	var returnValue string
@@ -256,21 +274,59 @@ func (rule *Rule) executeRuleTypes(_ *ExecuteRuleInput, value, replacement strin
 		builder.WriteString(replacement)
 		returnValue = builder.String()
 	case infixRuleType:
-		if len(value) <= 1 {
-			builder.WriteString(value)
-			builder.WriteString(replacement)
-			returnValue = builder.String()
+		var middleIndex int
+		if preservePercentEscapes {
+			middleIndex = infixSplitIndex(value)
+		} else if len(value) <= 1 {
+			middleIndex = len(value)
 		} else {
-			middleIndex := len(value) / 2
-			builder.WriteString(value[:middleIndex])
-			builder.WriteString(replacement)
-			builder.WriteString(value[middleIndex:])
-			returnValue = builder.String()
+			middleIndex = len(value) / 2
 		}
+		builder.WriteString(value[:middleIndex])
+		builder.WriteString(replacement)
+		builder.WriteString(value[middleIndex:])
+		returnValue = builder.String()
 	case replaceRuleType:
 		returnValue = replacement
 	case replaceRegexRuleType:
 		returnValue = rule.replaceRegex.ReplaceAllString(value, replacement)
 	}
 	return returnValue
+}
+
+// infixSplitIndex returns the byte offset at which an infix payload should be
+// inserted into value. Valid percent-encoded triplets (%XX) are treated as
+// single units so infix insertion never splits an encoded sequence. When value
+// contains at most one unit, len(value) is returned to preserve append behavior.
+func infixSplitIndex(value string) int {
+	if len(value) <= 1 {
+		return len(value)
+	}
+	if !strings.ContainsRune(value, '%') {
+		return len(value) / 2
+	}
+	units := 0
+	for i := 0; i < len(value); i += percentUnitLen(value, i) {
+		units++
+	}
+	if units <= 1 {
+		return len(value)
+	}
+	target := units / 2
+	i := 0
+	for u := 0; u < target; u++ {
+		i += percentUnitLen(value, i)
+	}
+	return i
+}
+
+func percentUnitLen(s string, i int) int {
+	if s[i] == '%' && i+2 < len(s) && isHexByte(s[i+1]) && isHexByte(s[i+2]) {
+		return 3
+	}
+	return 1
+}
+
+func isHexByte(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
