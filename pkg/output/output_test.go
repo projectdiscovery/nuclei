@@ -360,3 +360,19 @@ func TestWriteOmitRawKeepsRequestResponseOnEvent(t *testing.T) {
 		require.NotEmpty(t, event.Response)
 	})
 }
+
+// Metadata normalization is applied to the shared event with or without
+// -omit-raw, so later consumers of the event see the same map types.
+func TestFormatJSONNormalizesSharedMetadataWithOmitRaw(t *testing.T) {
+	for _, omitRaw := range []bool{false, true} {
+		w, err := NewStandardWriter(&types.Options{JSONL: true, OmitRawRequests: omitRaw, NoColor: true})
+		require.NoError(t, err)
+		event := &ResultEvent{
+			TemplateID: "meta",
+			Metadata:   map[string]interface{}{"nested": map[interface{}]interface{}{"k": "v"}},
+		}
+		_, err = w.formatJSON(event)
+		require.NoError(t, err)
+		require.Equal(t, map[string]interface{}{"k": "v"}, event.Metadata["nested"], "omitRaw=%v", omitRaw)
+	}
+}
