@@ -1,8 +1,11 @@
 package runner
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -1236,20 +1239,45 @@ func UploadResultsToCloud(options *types.Options) error {
 	}()
 
 	options.Logger.Info().Msgf("Uploading scan results to cloud dashboard from %s", options.ScanUploadFile)
-	dec := json.NewDecoder(file)
-	for dec.More() {
-		var r output.ResultEvent
-		err := dec.Decode(&r)
-		if err != nil {
-			options.Logger.Warning().Msgf("Could not decode jsonl: %s\n", err)
-			continue
-		}
-		if err = uploadWriter.Write(&r); err != nil {
-			options.Logger.Warning().Msgf("[%s] failed to upload: %s\n", r.TemplateID, err)
-		}
+	uploaded, skipped, err := uploadJSONLResults(file, options.Logger, uploadWriter.Write)
+	if err != nil {
+		options.Logger.Warning().Msgf("Could not read %s: %s\n", options.ScanUploadFile, err)
 	}
+	if skipped > 0 {
+		options.Logger.Warning().Msgf("Skipped %d line(s) of %s that could not be read or uploaded\n", skipped, options.ScanUploadFile)
+	}
+	options.Logger.Info().Msgf("Uploaded %d result(s) to the cloud dashboard", uploaded)
 	uploadWriter.Close()
 	return nil
+}
+
+// uploadJSONLResults decodes one result event per line and passes it to write.
+// A line that cannot be decoded, or that write rejects, is reported and
+// skipped so the remaining lines are still uploaded. (A json.Decoder cannot be
+// used for this: after a syntax error it returns the same error forever.)
+func uploadJSONLResults(in io.Reader, logger *gologger.Logger, write func(*output.ResultEvent) error) (uploaded, skipped int, err error) {
+	reader := bufio.NewReader(in)
+	for lineNumber := 1; ; lineNumber++ {
+		line, readErr := reader.ReadBytes('\n')
+		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+			var event output.ResultEvent
+			if decodeErr := json.Unmarshal(trimmed, &event); decodeErr != nil {
+				logger.Warning().Msgf("Could not decode jsonl line %d: %s\n", lineNumber, decodeErr)
+				skipped++
+			} else if writeErr := write(&event); writeErr != nil {
+				logger.Warning().Msgf("[%s] failed to upload: %s\n", event.TemplateID, writeErr)
+				skipped++
+			} else {
+				uploaded++
+			}
+		}
+		if readErr == io.EOF {
+			return uploaded, skipped, nil
+		}
+		if readErr != nil {
+			return uploaded, skipped, readErr
+		}
+	}
 }
 
 type WalkFunc func(reflect.Value, reflect.StructField)
