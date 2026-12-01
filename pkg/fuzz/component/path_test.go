@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/projectdiscovery/retryablehttp-go"
+	urlutil "github.com/projectdiscovery/utils/url"
 	"github.com/stretchr/testify/require"
 )
 
@@ -169,4 +170,185 @@ func TestPathComponent_SQLInjection(t *testing.T) {
 
 	// Let's also test what the actual URL looks like
 	t.Logf("Full URL: %s", newReq.String())
+}
+
+func TestURLComponent_ReservedCharactersStayInPath(t *testing.T) {
+	tests := []struct {
+		name               string
+		rawURL             string
+		targetSegment      string
+		payload            string
+		expectedRequestURI string
+	}{
+		{
+			name:               "encoded question mark in another segment",
+			rawURL:             "https://example.com/search/what%3Fx/1?q=1",
+			targetSegment:      "1",
+			payload:            "2",
+			expectedRequestURI: "/search/what%3Fx/2?q=1",
+		},
+		{
+			name:               "encoded hash in another segment",
+			rawURL:             "https://example.com/tag/c%23/1",
+			targetSegment:      "1",
+			payload:            "2",
+			expectedRequestURI: "/tag/c%23/2",
+		},
+		{
+			name:               "encoded slash stays one segment",
+			rawURL:             "https://example.com/files/a%2Fb/x",
+			targetSegment:      "x",
+			payload:            "y",
+			expectedRequestURI: "/files/a%2Fb/y",
+		},
+		{
+			name:               "payload with hash",
+			rawURL:             "https://example.com/user/1?q=1",
+			targetSegment:      "1",
+			payload:            "1' OR 1=1#",
+			expectedRequestURI: "/user/1'%20OR%201=1%23?q=1",
+		},
+		{
+			name:               "payload with question mark",
+			rawURL:             "https://example.com/user/1",
+			targetSegment:      "1",
+			payload:            "x?y=z",
+			expectedRequestURI: "/user/x%3Fy=z",
+		},
+		{
+			name:               "already-encoded payload",
+			rawURL:             "https://example.com/a/b/c",
+			targetSegment:      "b",
+			payload:            "%2e%2e%2f",
+			expectedRequestURI: "/a/%2e%2e%2f/c",
+		},
+		{
+			name:               "special chars and invalid percent keep adjacent encoded slash",
+			rawURL:             "https://example.com/files/a%2Fb/1?x=1&y=2",
+			targetSegment:      "1",
+			payload:            `val"<tag>100%%ZZ`,
+			expectedRequestURI: "/files/a%2Fb/val%22%3Ctag%3E100%25%25ZZ?x=1&y=2",
+		},
+		{
+			name:               "trailing slash and query preserved",
+			rawURL:             "https://example.com/api/v1/items/?x=1&y=2",
+			targetSegment:      "items",
+			payload:            "a%3Fb%23c",
+			expectedRequestURI: "/api/v1/a%3Fb%23c/?x=1&y=2",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := retryablehttp.NewRequest(http.MethodGet, tt.rawURL, nil)
+			require.NoError(t, err)
+
+			p := NewPath()
+			found, err := p.Parse(req)
+			require.NoError(t, err)
+			require.True(t, found)
+
+			matched := false
+			err = p.Iterate(func(key string, value interface{}) error {
+				if value.(string) == tt.targetSegment {
+					matched = true
+					return p.SetValue(key, tt.payload)
+				}
+				return nil
+			})
+			require.NoError(t, err)
+			require.True(t, matched, "expected segment %q to be found", tt.targetSegment)
+
+			rebuilt, err := p.Rebuild()
+			require.NoError(t, err)
+			require.Equal(t, tt.expectedRequestURI, rebuilt.Request.URL.RequestURI())
+
+			dump, err := rebuilt.Dump()
+			require.NoError(t, err)
+			require.Contains(t, string(dump), "GET "+tt.expectedRequestURI+" HTTP/1.1\r\n")
+		})
+	}
+}
+
+func TestURLComponent_EncodedSlashSegmentIndexingAndReset(t *testing.T) {
+	req, err := retryablehttp.NewRequest(http.MethodGet, "https://example.com/files/a%2Fb/x?x=1&y=2#frag", nil)
+	require.NoError(t, err)
+
+	p := NewPath()
+	found, err := p.Parse(req)
+	require.NoError(t, err)
+	require.True(t, found)
+
+	segments := make(map[string]string)
+	err = p.Iterate(func(key string, value interface{}) error {
+		segments[key] = value.(string)
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{
+		"1": "files",
+		"2": "a%2Fb",
+		"3": "x",
+	}, segments)
+
+	// Simulate single-mode fuzzing across all segments with reset.
+	require.NoError(t, p.SetValue("2", "probe?a#b"))
+	rebuilt1, err := p.Rebuild()
+	require.NoError(t, err)
+	require.Equal(t, "/files/probe%3Fa%23b/x?x=1&y=2", rebuilt1.Request.URL.RequestURI())
+	require.Equal(t, "frag", rebuilt1.Fragment)
+
+	// Reset segment 2 back to its iterated value, then fuzz segment 3.
+	require.NoError(t, p.SetValue("2", segments["2"]))
+	require.NoError(t, p.SetValue("3", "y"))
+	rebuilt2, err := p.Rebuild()
+	require.NoError(t, err)
+	require.Equal(t, "/files/a%2Fb/y?x=1&y=2", rebuilt2.Request.URL.RequestURI())
+	require.Equal(t, "frag", rebuilt2.Fragment)
+}
+
+func TestURLComponent_EdgeCasePaths(t *testing.T) {
+	t.Run("root path", func(t *testing.T) {
+		req, err := retryablehttp.NewRequest(http.MethodGet, "https://example.com/", nil)
+		require.NoError(t, err)
+
+		p := NewPath()
+		found, err := p.Parse(req)
+		require.NoError(t, err)
+		require.True(t, found)
+
+		rebuilt, err := p.Rebuild()
+		require.NoError(t, err)
+		require.Equal(t, "/", rebuilt.Request.URL.RequestURI())
+	})
+
+	t.Run("double slash preserved", func(t *testing.T) {
+		req, err := retryablehttp.NewRequest(http.MethodGet, "https://example.com/a//b", nil)
+		require.NoError(t, err)
+
+		p := NewPath()
+		_, err = p.Parse(req)
+		require.NoError(t, err)
+		require.NoError(t, p.SetValue("2", "c?d"))
+
+		rebuilt, err := p.Rebuild()
+		require.NoError(t, err)
+		require.Equal(t, "/a//c%3Fd", rebuilt.Request.URL.RequestURI())
+	})
+
+	t.Run("unicode payload and unsafe parsed base request", func(t *testing.T) {
+		parsed, err := urlutil.ParseAbsoluteURL("https://example.com/files/a%2Fb/item?k=v", true)
+		require.NoError(t, err)
+		req, err := retryablehttp.NewRequestFromURL(http.MethodGet, parsed, nil)
+		require.NoError(t, err)
+
+		p := NewPath()
+		_, err = p.Parse(req)
+		require.NoError(t, err)
+		require.NoError(t, p.SetValue("3", "café?x#y"))
+
+		rebuilt, err := p.Rebuild()
+		require.NoError(t, err)
+		require.Equal(t, "/files/a%2Fb/caf%C3%A9%3Fx%23y?k=v", rebuilt.Request.URL.RequestURI())
+	})
 }
