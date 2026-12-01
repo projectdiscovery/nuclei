@@ -79,9 +79,9 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 			}
 		} else {
 			word = result.Text
-			if matcher.CaseInsensitive {
-				word = strings.ToLower(word)
-			}
+		}
+		if matcher.CaseInsensitive {
+			word = strings.ToLower(word)
 		}
 		// Continue if the word doesn't match
 		if !strings.Contains(corpus, word) {
