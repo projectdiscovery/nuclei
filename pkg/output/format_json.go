@@ -9,8 +9,12 @@ import (
 // formatJSON formats the output for json based formatting
 func (w *StandardWriter) formatJSON(output *ResultEvent) ([]byte, error) {
 	if !w.jsonReqResp { // don't show request-response in json if not asked
-		output.Request = ""
-		output.Response = ""
+		// The event is shared with the issue trackers and exporters that run
+		// after the writer, so only the encoded copy may lose them.
+		trimmed := *output
+		trimmed.Request = ""
+		trimmed.Response = ""
+		output = &trimmed
 	}
 	if len(output.Info.Metadata) > 0 {
 		output.Info.Metadata = sanitizeMetadataForJSON(output.Info.Metadata)
