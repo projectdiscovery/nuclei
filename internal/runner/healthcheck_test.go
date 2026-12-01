@@ -31,7 +31,7 @@ func TestAppendPDCPHealthCheckOk(t *testing.T) {
 		require.Equal(t, config.BinaryName, tool)
 		return &pdcpauth.PDCPCredentials{Username: "alice", Email: "a@b.c", APIKey: key, Server: server}, nil
 	})
-	require.Equal(t, "PDCP API (https://api.example) => Ok (@alice)\n", b.String())
+	require.Equal(t, "PDCP API (https://api.example) => Ok\n", b.String())
 }
 
 func TestAppendPDCPHealthCheckKo(t *testing.T) {

@@ -130,15 +130,10 @@ func appendPDCPHealthCheck(
 		server = pdcpauth.DefaultApiServer
 	}
 
-	validated, err := validate(creds.APIKey, server, config.BinaryName)
-	if err != nil {
+	// the account is left out: -hc output gets pasted into public issues
+	if _, err := validate(creds.APIKey, server, config.BinaryName); err != nil {
 		fmt.Fprintf(test, "PDCP API (%s) => Ko (%s)\n", server, err)
 		return
 	}
-
-	identity := validated.Email
-	if validated.Username != "" {
-		identity = "@" + validated.Username
-	}
-	fmt.Fprintf(test, "PDCP API (%s) => Ok (%s)\n", server, identity)
+	fmt.Fprintf(test, "PDCP API (%s) => Ok\n", server)
 }
