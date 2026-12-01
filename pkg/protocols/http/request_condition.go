@@ -3,6 +3,7 @@ package http
 import (
 	"regexp"
 	"slices"
+	"strings"
 )
 
 var (
@@ -38,5 +39,33 @@ func (request *Request) NeedsRequestCondition() bool {
 }
 
 func checkRequestConditionExpressions(expressions ...string) bool {
-	return slices.ContainsFunc(expressions, reRequestCondition.MatchString)
+	return slices.ContainsFunc(expressions, func(expression string) bool {
+		return reRequestCondition.MatchString(withoutStringLiterals(expression))
+	})
+}
+
+func withoutStringLiterals(expression string) string {
+	var out strings.Builder
+	var quote byte
+	for i := 0; i < len(expression); i++ {
+		c := expression[i]
+		switch {
+		case quote == 0 && (c == '"' || c == '\'' || c == '`'):
+			quote = c
+		case quote != 0 && c == '\\' && quote != '`' && i+1 < len(expression):
+			i++
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote != 0 && c == '{' && strings.HasPrefix(expression[i:], "{{"):
+			end := strings.Index(expression[i:], "}}")
+			if end < 0 {
+				return out.String()
+			}
+			out.WriteString(expression[i : i+end+2])
+			i += end + 1
+		case quote == 0:
+			out.WriteByte(c)
+		}
+	}
+	return out.String()
 }
