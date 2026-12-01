@@ -143,7 +143,8 @@ func callInputPath(ctx context.Context, callback func(string) error, path string
 
 // validatePath validates a file path for blacklist and whitelist options
 func (request *Request) validatePath(absPath, item string, inArchive bool) bool {
-	extension := filepath.Ext(item)
+	// extensions are matched case-insensitively, so IMG.JPG is treated like img.jpg
+	extension := strings.ToLower(filepath.Ext(item))
 	// extension check
 	if len(request.extensions) > 0 {
 		if _, ok := request.extensions[extension]; ok {
@@ -187,9 +188,14 @@ func (request *Request) validatePath(absPath, item string, inArchive bool) bool 
 func (request *Request) isInDenyList(absPath, item string) (string, bool) {
 	extension := filepath.Ext(item)
 	// check for possible deny rules
-	// - extension is in deny list
+	// - extension is in deny list (case-insensitive)
 	if _, ok := request.denyList[extension]; ok {
 		return extension, true
+	}
+	if lower := strings.ToLower(extension); lower != extension {
+		if _, ok := request.denyList[lower]; ok {
+			return lower, true
+		}
 	}
 
 	// - full path is in deny list
