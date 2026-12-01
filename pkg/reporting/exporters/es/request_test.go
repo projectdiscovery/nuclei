@@ -40,6 +40,18 @@ func TestExporterURLBracketsIPv6(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "http://[::1]:9200/nuclei/_doc", e.url, "an already bracketed host must not be bracketed twice")
 
+	bracketedNoPort := base
+	bracketedNoPort.Host = "[::1]"
+	e, err = New(&bracketedNoPort)
+	require.NoError(t, err)
+	require.Equal(t, "http://[::1]/nuclei/_doc", e.url, "brackets are kept when there is no separate port")
+
+	zone := base
+	zone.Host = "[fe80::1%25eth0]"
+	e, err = New(&zone)
+	require.NoError(t, err)
+	require.Equal(t, "http://[fe80::1%25eth0]/nuclei/_doc", e.url, "a bracketed host with a zone identifier is kept as is")
+
 	mapped := base
 	mapped.IP = "::ffff:127.0.0.1"
 	e, err = New(&mapped)

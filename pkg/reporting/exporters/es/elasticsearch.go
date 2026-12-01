@@ -100,15 +100,17 @@ func New(option *Options) (*Exporter, error) {
 	} else {
 		addr = option.IP
 	}
-	// a Host may already carry brackets around an IPv6 literal
-	if len(addr) > 2 && addr[0] == '[' && addr[len(addr)-1] == ']' {
-		addr = addr[1 : len(addr)-1]
-	}
+	bracketed := len(addr) > 2 && addr[0] == '[' && addr[len(addr)-1] == ']'
 	if option.Port != 0 {
-		// brackets an IPv6 literal, which "host:port" concatenation does not
+		// a Host may already carry brackets around an IPv6 literal, and
+		// JoinHostPort adds them back
+		if bracketed {
+			addr = addr[1 : len(addr)-1]
+		}
 		addr = net.JoinHostPort(addr, strconv.Itoa(option.Port))
-	} else if ip := net.ParseIP(addr); ip != nil && strings.Contains(addr, ":") {
-		// a bare IPv6 literal, including the IPv4-mapped form, needs brackets
+	} else if ip := net.ParseIP(addr); !bracketed && ip != nil && strings.Contains(addr, ":") {
+		// a bare IPv6 literal, including the IPv4-mapped form, needs brackets;
+		// an already bracketed host (zone identifiers included) is kept as is
 		addr = "[" + addr + "]"
 	}
 	url := fmt.Sprintf("%s%s/%s/_doc", scheme, addr, option.IndexName)
