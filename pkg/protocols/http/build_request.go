@@ -645,8 +645,10 @@ func (r *requestGenerator) generateRawRequest(ctx context.Context, rawRequest st
 		}
 		if strings.EqualFold(key, "Host") {
 			// net/http sends req.Host as the Host header and would send a header
-			// named "host" on top of it, so only set req.Host
+			// named "host" on top of it, so keep one canonical Host entry. The
+			// pipeline client builds its headers from req.Header only.
 			req.Host = value
+			req.Header["Host"] = []string{value}
 			continue
 		}
 		req.Header[key] = []string{value}
