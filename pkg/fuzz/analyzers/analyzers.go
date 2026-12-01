@@ -168,7 +168,7 @@ func mergeRequestCookies(rebuilt, current *retryablehttp.Request, fuzzedKey, fuz
 	var merged []string
 	var injected bool
 	for _, pair := range rawCookiePairs(current.Header.Values("Cookie")) {
-		if name, _, _ := strings.Cut(pair, "="); name == fuzzedKey {
+		if name, _, _ := strings.Cut(pair, "="); strings.TrimSpace(name) == fuzzedKey {
 			// servers disagree on which duplicate wins, so every occurrence of
 			// the fuzzed name carries the payload to keep the probe meaningful
 			merged = append(merged, fuzzed)

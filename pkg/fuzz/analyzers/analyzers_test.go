@@ -247,3 +247,19 @@ func TestSetValueAndRebuildKeepsFuzzedCookiePayloadRaw(t *testing.T) {
 		})
 	}
 }
+
+func TestSetValueAndRebuildReplacesPaddedCookieName(t *testing.T) {
+	raw, err := retryablehttp.NewRequest(http.MethodGet, "http://example.com/", nil)
+	require.NoError(t, err)
+	raw.Header.Set("Cookie", "session =old; theme=light")
+
+	cloned := parsedCookieComponent(t, raw)
+
+	rebuilt, err := SetValueAndRebuild(fuzz.GeneratedRequest{
+		Request:   raw,
+		Component: cloned,
+		Key:       "session",
+	}, "new")
+	require.NoError(t, err)
+	require.Equal(t, "session=new; theme=light", rebuilt.Header.Get("Cookie"))
+}
