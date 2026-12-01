@@ -8,7 +8,9 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/boundedread"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -54,9 +56,13 @@ func (k *KeyHandler) ReadCert(envName, dir string) error {
 		return nil
 	}
 	// read from disk
-	if cert, err := os.ReadFile(filepath.Join(dir, CertFilename)); err == nil {
+	cert, err := boundedread.ReadFile(filepath.Join(dir, CertFilename), boundedread.MaxKeyFileSize)
+	if err == nil {
 		k.UserCert = cert
 		return nil
+	}
+	if errors.Is(err, boundedread.ErrTooLarge) {
+		return err
 	}
 	return ErrNoCertificate
 }
@@ -69,9 +75,13 @@ func (k *KeyHandler) ReadPrivateKey(envName, dir string) error {
 		return nil
 	}
 	// read from disk
-	if privateKey, err := os.ReadFile(filepath.Join(dir, PrivateKeyFilename)); err == nil {
+	privateKey, err := boundedread.ReadFile(filepath.Join(dir, PrivateKeyFilename), boundedread.MaxKeyFileSize)
+	if err == nil {
 		k.PrivateKey = privateKey
 		return nil
+	}
+	if errors.Is(err, boundedread.ErrTooLarge) {
+		return err
 	}
 	return ErrNoPrivateKey
 }
@@ -189,7 +199,7 @@ func (k *KeyHandler) getEnvContent(name string) []byte {
 		return nil
 	}
 	if fileutil.FileExists(val) {
-		data, err := os.ReadFile(val)
+		data, err := boundedread.ReadFile(val, boundedread.MaxKeyFileSize)
 		if err != nil {
 			gologger.Fatal().Msgf("failed to read file: %s", err)
 		}

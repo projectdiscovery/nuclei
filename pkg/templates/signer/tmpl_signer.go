@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/boundedread"
 	"os"
 	"strings"
 	"sync"
@@ -312,12 +313,12 @@ func NewTemplateSigner(cert, privateKey []byte) (*TemplateSigner, error) {
 
 // NewTemplateSignerFromFiles creates a new signer for signing templates
 func NewTemplateSignerFromFiles(cert, privKey string) (*TemplateSigner, error) {
-	certData, err := os.ReadFile(cert)
+	certData, err := boundedread.ReadFile(cert, boundedread.MaxKeyFileSize)
 	if err != nil {
 		return nil, err
 	}
 
-	privKeyData, err := os.ReadFile(privKey)
+	privKeyData, err := boundedread.ReadFile(privKey, boundedread.MaxKeyFileSize)
 	if err != nil {
 		return nil, err
 	}

@@ -2,6 +2,7 @@ package swagger
 
 import (
 	"fmt"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/boundedread"
 	"io"
 	"maps"
 	"path"
@@ -46,7 +47,7 @@ func (j *SwaggerFormat) Parse(input io.Reader, resultsCb formats.ParseReqRespCal
 	var err error
 	if ext == ".yaml" || ext == ".yml" {
 		var data []byte
-		data, err = io.ReadAll(input)
+		data, err = boundedread.ReadAll(input, boundedread.MaxSpecFileSize)
 		if err != nil {
 			return errors.Wrap(err, "could not read data file")
 		}
