@@ -59,7 +59,7 @@ func withoutStringLiterals(expression string) string {
 		case quote != 0 && c == '{' && strings.HasPrefix(expression[i:], "{{"):
 			end := strings.Index(expression[i:], "}}")
 			if end < 0 {
-				return out.String()
+				continue
 			}
 			out.WriteString(expression[i : i+end+2])
 			i += end + 1
