@@ -70,6 +70,16 @@ func TestNeedsRequestConditionDurationReferences(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "reference after a literal with an unmatched template opener",
+			request: &Request{
+				Operators: operatorsWithMatchers(&matcherpkg.Matcher{
+					Type: matcherpkg.MatcherTypeHolder{MatcherType: matcherpkg.DSLMatcher},
+					DSL:  []string{`contains(body, "{{") && status_code_1 == 200`},
+				}),
+			},
+			want: true,
+		},
+		{
 			name: "reference next to a string literal",
 			request: &Request{
 				Operators: operatorsWithMatchers(&matcherpkg.Matcher{
