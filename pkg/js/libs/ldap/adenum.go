@@ -248,7 +248,7 @@ func (c *Client) GetADDomainSID() string {
 	c.nj.Require(len(r.Entries) > 0, "no result from GetADDomainSID query")
 	for _, entry := range r.Entries {
 		if sid, ok := entry.Attributes.Extra["objectSid"]; ok {
-			if sid, ok := sid.([]string); ok {
+			if sid, ok := sid.([]string); ok && len(sid) > 0 {
 				return DecodeSID(sid[0])
 			} else {
 				c.nj.HandleError(fmt.Errorf("invalid objectSid type: %T", entry.Attributes.Extra["objectSid"]), "invalid objectSid type")
