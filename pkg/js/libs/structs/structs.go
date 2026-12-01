@@ -45,7 +45,7 @@ func Pack(formatStr string, msg interface{}) ([]byte, error) {
 			continue
 		case "b", "B", "h", "H", "i", "I", "l", "L", "q", "Q", "f", "d", "?", "s":
 		default:
-			return nil, fmt.Errorf("Unexpected format token: '%s'", f)
+			return nil, fmt.Errorf("unexpected format token: '%s'", f)
 		}
 		if code == "s" && width < 0 {
 			return nil, fmt.Errorf("format token 's' needs a width, for example '4s'")
