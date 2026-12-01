@@ -29,7 +29,7 @@ func ContainsUnresolvedVariables(items ...string) error {
 	for _, data := range items {
 		matches := findVariableMatches(data)
 		if len(matches) == 0 {
-			return nil
+			continue
 		}
 		var unresolvedVariables []string
 		for _, match := range matches {
@@ -60,7 +60,7 @@ func ContainsVariablesWithNames(names map[string]interface{}, items ...string) e
 	for _, data := range items {
 		matches := findVariableMatches(data)
 		if len(matches) == 0 {
-			return nil
+			continue
 		}
 		var unresolvedVariables []string
 		for _, match := range matches {
@@ -95,7 +95,7 @@ func ContainsVariablesWithIgnoreList(skipNames map[string]interface{}, items ...
 	for _, data := range items {
 		matches := findVariableMatches(data)
 		if len(matches) == 0 {
-			return nil
+			continue
 		}
 		for _, match := range matches {
 			if len(match) < 2 {
