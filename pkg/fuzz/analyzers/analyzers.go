@@ -110,7 +110,7 @@ func SetValueAndRebuild(gr fuzz.GeneratedRequest, value string) (*retryablehttp.
 			// Done outside the header loop because the live request may no
 			// longer carry a Cookie header at all, and the rebuilt request must
 			// not resurrect the cookies it had at parse time.
-			mergeRequestCookies(rebuilt, gr.Request, gr.Key)
+			mergeRequestCookies(rebuilt, gr.Request, gr.Key, value)
 		} else if !fuzzingCookieHeader(gr) {
 			// Same absence problem for query/path/body/header probes: Rebuild
 			// clones the parse-time request, so a Cookie header dropped after
@@ -155,43 +155,50 @@ func syncLiveCookieHeader(rebuilt, current *retryablehttp.Request) {
 }
 
 // mergeRequestCookies rebuilds the probe's Cookie header from the live request,
-// substituting the fuzzed value for the cookie under test. The live request is
+// substituting the fuzzed pair for the cookie under test. The live request is
 // authoritative for every other cookie, including its order and any duplicate
 // names (Go allows repeated cookie names in a request), so cookies added after
 // the component was parsed survive and cookies removed since then are not
-// resurrected.
-func mergeRequestCookies(rebuilt, current *retryablehttp.Request, fuzzedKey string) {
-	var fuzzed *http.Cookie
-	for _, cookie := range rebuilt.Cookies() {
-		if cookie.Name == fuzzedKey {
-			fuzzed = cookie
-			break
-		}
-	}
+// resurrected. Pairs are kept as raw name=value strings: serializing through
+// http.Cookie would sanitize quote, semicolon, space and comma bytes that can
+// be deliberate fuzzing payloads.
+func mergeRequestCookies(rebuilt, current *retryablehttp.Request, fuzzedKey, fuzzedValue string) {
+	fuzzed := fuzzedKey + "=" + fuzzedValue
 
-	currentCookies := current.Cookies()
-	merged := make([]*http.Cookie, 0, len(currentCookies)+1)
+	var merged []string
 	var injected bool
-	for _, cookie := range currentCookies {
-		if fuzzed != nil && cookie.Name == fuzzedKey {
+	for _, pair := range rawCookiePairs(current.Header.Values("Cookie")) {
+		if name, _, _ := strings.Cut(pair, "="); name == fuzzedKey {
 			// servers disagree on which duplicate wins, so every occurrence of
 			// the fuzzed name carries the payload to keep the probe meaningful
 			merged = append(merged, fuzzed)
 			injected = true
 			continue
 		}
-		merged = append(merged, cookie)
+		merged = append(merged, pair)
 	}
-	if fuzzed != nil && !injected {
+	if !injected {
 		// the live request dropped the fuzzed cookie; send the payload anyway,
 		// otherwise the probe would be indistinguishable from the baseline
 		merged = append(merged, fuzzed)
 	}
 
 	rebuilt.Header.Del("Cookie")
-	for _, cookie := range merged {
-		rebuilt.AddCookie(cookie)
+	if len(merged) > 0 {
+		rebuilt.Header.Set("Cookie", strings.Join(merged, "; "))
 	}
+}
+
+func rawCookiePairs(headers []string) []string {
+	var pairs []string
+	for _, header := range headers {
+		for _, pair := range strings.Split(header, ";") {
+			if pair = strings.TrimSpace(pair); pair != "" {
+				pairs = append(pairs, pair)
+			}
+		}
+	}
+	return pairs
 }
 
 // MaxResponseBodyBytes bounds how much of a response body an analyzer reads so a

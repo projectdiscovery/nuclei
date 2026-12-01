@@ -223,3 +223,27 @@ func cookieValue(t *testing.T, req *retryablehttp.Request, name string) string {
 	require.NoError(t, err)
 	return cookie.Value
 }
+
+// TestSetValueAndRebuildKeepsFuzzedCookiePayloadRaw pins that analyzer probes
+// carry the payload byte-for-byte: http.Cookie serialization sanitizes quote,
+// semicolon, space and comma bytes that can be deliberate fuzzing payloads, so
+// the merged Cookie header must be built from the raw key=value pair.
+func TestSetValueAndRebuildKeepsFuzzedCookiePayloadRaw(t *testing.T) {
+	for _, payload := range []string{`1' OR '1'='1`, `a"b`, `a;b`, `a b`, `a,b`} {
+		t.Run(payload, func(t *testing.T) {
+			raw, err := retryablehttp.NewRequest(http.MethodGet, "http://example.com/", nil)
+			require.NoError(t, err)
+			raw.Header.Set("Cookie", "session=abc123; theme=light")
+
+			cloned := parsedCookieComponent(t, raw)
+
+			rebuilt, err := SetValueAndRebuild(fuzz.GeneratedRequest{
+				Request:   raw,
+				Component: cloned,
+				Key:       "session",
+			}, payload)
+			require.NoError(t, err)
+			require.Equal(t, "session="+payload+"; theme=light", rebuilt.Header.Get("Cookie"))
+		})
+	}
+}
