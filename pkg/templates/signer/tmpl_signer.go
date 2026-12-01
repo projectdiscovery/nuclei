@@ -275,10 +275,7 @@ func NewTemplateSigner(cert, privateKey []byte) (*TemplateSigner, error) {
 		handler.UserCert = cert
 		handler.PrivateKey = privateKey
 	} else {
-		err = handler.ReadCert(CertEnvVarName, config.DefaultConfig.GetKeysDir())
-		if err == nil {
-			err = handler.ReadPrivateKey(PrivateKeyEnvName, config.DefaultConfig.GetKeysDir())
-		}
+		err = readKeyFiles(handler, config.DefaultConfig.GetKeysDir())
 	}
 
 	if err != nil && !SkipGeneratingKeys && !shouldRegenerateKeys(err) {
@@ -354,6 +351,18 @@ func NewTemplateSigVerifier(cert []byte) (*TemplateSigner, error) {
 // shouldRegenerateKeys reports whether a failure to read the user key pair
 // should lead to generating new keys. An oversized file exists on disk, so
 // generating keys would overwrite it.
+// readKeyFiles reads the certificate and the private key. Both files are
+// always checked, so an oversized private key is reported even when the
+// certificate is missing and is never overwritten by key regeneration.
+func readKeyFiles(handler *KeyHandler, dir string) error {
+	err := handler.ReadCert(CertEnvVarName, dir)
+	keyErr := handler.ReadPrivateKey(PrivateKeyEnvName, dir)
+	if err == nil || !shouldRegenerateKeys(keyErr) {
+		return keyErr
+	}
+	return err
+}
+
 func shouldRegenerateKeys(err error) bool {
 	return !errors.Is(err, boundedread.ErrTooLarge)
 }
