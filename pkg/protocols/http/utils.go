@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
@@ -108,9 +109,9 @@ func dumpRequest(req *retryablehttp.Request, maxBody int) (requestDump, error) {
 
 // dumpPipelinedRequest writes req the way the rawhttp pipeline client does.
 // That client does not go through http.Transport: it writes only the method,
-// the path and query, the headers, a Host line and the body, so req.Close,
-// req.ContentLength and the Accept-Encoding that http.Transport adds do not
-// reach the wire.
+// the path and query, the headers, a Host line, a Content-Length for a body and
+// the body, so req.Close and the Accept-Encoding that http.Transport adds do
+// not reach the wire.
 func dumpPipelinedRequest(req *retryablehttp.Request, maxBody int) (requestDump, error) {
 	body, err := httpbody.View(req)
 	if err != nil {
@@ -168,6 +169,15 @@ func newPipelinedRequest(req *retryablehttp.Request, body []byte) (*clientpipeli
 	}
 
 	piped := clientpipeline.ToRequest(req.Method, path, nil, req.Header, reader)
+	// The client frames a body the caller did not frame with Content-Length,
+	// trusting req.ContentLength when it is set.
+	if len(body) > 0 && !hasHeaderFold(req.Header, "Content-Length") && !hasHeaderFold(req.Header, "Transfer-Encoding") {
+		length := req.ContentLength
+		if length <= 0 {
+			length = int64(len(body))
+		}
+		piped.Headers = append(piped.Headers, clientpipeline.Header{Key: "Content-Length", Value: strconv.FormatInt(length, 10)})
+	}
 	// The client writes headers in map order. A fixed order keeps the dump
 	// the same between runs.
 	slices.SortStableFunc(piped.Headers, func(a, b clientpipeline.Header) int { return strings.Compare(a.Key, b.Key) })

@@ -143,9 +143,9 @@ func TestDumpPipelinedRequestWritesWhatTheClientSends(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, full.truncated)
 	require.Equal(t,
-		"POST /a?x=1&y=2 HTTP/1.1\r\nHost: example.com:8443\r\nA-First: 1\r\nA-First: 2\r\nZ-Last: 1\r\n\r\n"+body,
+		"POST /a?x=1&y=2 HTTP/1.1\r\nHost: example.com:8443\r\nA-First: 1\r\nA-First: 2\r\nContent-Length: 32\r\nZ-Last: 1\r\n\r\n"+body,
 		string(full.data),
-		"no Connection, Content-Length or Accept-Encoding line: the client writes none")
+		"no Connection or Accept-Encoding line, and the client's own Content-Length")
 
 	capped, err := dumpPipelinedRequest(req, 10)
 	require.NoError(t, err)
