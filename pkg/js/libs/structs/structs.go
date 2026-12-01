@@ -110,42 +110,77 @@ func formatCode(token string) (string, int) {
 	return token[i:], n
 }
 
+// packToInt converts the numeric values a javascript runtime hands over
+// (int64, float64, ...) into an int, rejecting non-integral floats.
+func packToInt(v interface{}) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int8:
+		return int(n), true
+	case int16:
+		return int(n), true
+	case int32:
+		return int(n), true
+	case int64:
+		return int(n), true
+	case uint:
+		return int(n), true
+	case uint8:
+		return int(n), true
+	case uint16:
+		return int(n), true
+	case uint32:
+		return int(n), true
+	case uint64:
+		return int(n), true
+	case float32:
+		if float32(int(n)) == n {
+			return int(n), true
+		}
+	case float64:
+		if float64(int(n)) == n {
+			return int(n), true
+		}
+	}
+	return 0, false
+}
+
+// fitsPackRange reports whether n fits the target type of an integer format
+// code, so gostruct never narrows a value silently (e.g. "H" wraps 65536 to
+// 0). q/Q are unbounded on 64-bit platforms and always fit.
+func fitsPackRange(code string, n int) bool {
+	switch code {
+	case "b":
+		return n >= -128 && n <= 127
+	case "B":
+		return n >= 0 && n <= 255
+	case "h":
+		return n >= -32768 && n <= 32767
+	case "H":
+		return n >= 0 && n <= 65535
+	case "i", "l":
+		return n >= -2147483648 && n <= 2147483647
+	case "I", "L":
+		return n >= 0 && n <= 4294967295
+	default:
+		return true
+	}
+}
+
 // normalizePackValue converts the values a javascript runtime hands over
 // (int64, float64, ...) into the types gostruct expects.
 func normalizePackValue(code string, v interface{}) (interface{}, error) {
 	switch code {
 	case "b", "B", "h", "H", "i", "I", "l", "L", "q", "Q":
-		switch n := v.(type) {
-		case int:
-			return n, nil
-		case int8:
-			return int(n), nil
-		case int16:
-			return int(n), nil
-		case int32:
-			return int(n), nil
-		case int64:
-			return int(n), nil
-		case uint:
-			return int(n), nil
-		case uint8:
-			return int(n), nil
-		case uint16:
-			return int(n), nil
-		case uint32:
-			return int(n), nil
-		case uint64:
-			return int(n), nil
-		case float32:
-			if float32(int(n)) == n {
-				return int(n), nil
-			}
-		case float64:
-			if float64(int(n)) == n {
-				return int(n), nil
-			}
+		n, ok := packToInt(v)
+		if !ok {
+			return nil, fmt.Errorf("expected an integer, got %T", v)
 		}
-		return nil, fmt.Errorf("expected an integer, got %T", v)
+		if !fitsPackRange(code, n) {
+			return nil, fmt.Errorf("value %d is out of range for format %q", n, code)
+		}
+		return n, nil
 	case "f":
 		switch n := v.(type) {
 		case float32:
@@ -154,7 +189,23 @@ func normalizePackValue(code string, v interface{}) (interface{}, error) {
 			return float32(n), nil
 		case int:
 			return float32(n), nil
+		case int8:
+			return float32(n), nil
+		case int16:
+			return float32(n), nil
+		case int32:
+			return float32(n), nil
 		case int64:
+			return float32(n), nil
+		case uint:
+			return float32(n), nil
+		case uint8:
+			return float32(n), nil
+		case uint16:
+			return float32(n), nil
+		case uint32:
+			return float32(n), nil
+		case uint64:
 			return float32(n), nil
 		}
 		return nil, fmt.Errorf("expected a number, got %T", v)
@@ -166,7 +217,23 @@ func normalizePackValue(code string, v interface{}) (interface{}, error) {
 			return n, nil
 		case int:
 			return float64(n), nil
+		case int8:
+			return float64(n), nil
+		case int16:
+			return float64(n), nil
+		case int32:
+			return float64(n), nil
 		case int64:
+			return float64(n), nil
+		case uint:
+			return float64(n), nil
+		case uint8:
+			return float64(n), nil
+		case uint16:
+			return float64(n), nil
+		case uint32:
+			return float64(n), nil
+		case uint64:
 			return float64(n), nil
 		}
 		return nil, fmt.Errorf("expected a number, got %T", v)
