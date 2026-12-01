@@ -153,9 +153,9 @@ func TestOpenTLSWithOptions(t *testing.T) {
 	})
 }
 
-func TestOpenTLSWithOptionsThroughProxy(t *testing.T) {
-	addr, _ := newALPNServer(t)
-
+// newConnectProxy starts an HTTP CONNECT proxy and returns its address.
+func newConnectProxy(t *testing.T) string {
+	t.Helper()
 	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = proxyLn.Close() })
@@ -182,12 +182,52 @@ func TestOpenTLSWithOptionsThroughProxy(t *testing.T) {
 			}(client)
 		}
 	}()
+	return proxyLn.Addr().String()
+}
+
+func TestOpenTLSWithOptionsThroughProxy(t *testing.T) {
+	addr, _ := newALPNServer(t)
 
 	ctx := newTLSTestContext(t)
-	ctx = context.WithValue(ctx, "proxyURL", "http://"+proxyLn.Addr().String()) // nolint: staticcheck
+	ctx = context.WithValue(ctx, "proxyURL", "http://"+newConnectProxy(t)) // nolint: staticcheck
 
 	conn, err := OpenTLSWithOptions(ctx, "tcp", addr, TLSOptions{ALPN: []string{"h2"}})
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 	require.Equal(t, "h2", conn.NegotiatedProtocol())
+}
+
+// TestOpenTLSWithOptionsServerNameOverridesGlobalSNI checks that a per-call
+// ServerName wins over the global -sni option on both the direct and the
+// proxy path.
+func TestOpenTLSWithOptionsServerNameOverridesGlobalSNI(t *testing.T) {
+	addr, lastSNI := newALPNServer(t)
+
+	opts := &types.Options{ExecutionId: "net-tls-" + t.Name(), SNI: "global.example"}
+	require.NoError(t, protocolstate.Init(opts))
+	t.Cleanup(func() { protocolstate.Close(opts.ExecutionId) })
+	ctx := context.WithValue(context.Background(), "executionId", opts.ExecutionId) // nolint: staticcheck
+
+	t.Run("direct global sni without override", func(t *testing.T) {
+		conn, err := OpenTLSWithOptions(ctx, "tcp", addr, TLSOptions{})
+		require.NoError(t, err)
+		defer func() { _ = conn.Close() }()
+		require.Equal(t, "global.example", lastSNI())
+	})
+
+	t.Run("direct", func(t *testing.T) {
+		conn, err := OpenTLSWithOptions(ctx, "tcp", addr, TLSOptions{ServerName: "call.example", ALPN: []string{"h2"}})
+		require.NoError(t, err)
+		defer func() { _ = conn.Close() }()
+		require.Equal(t, "call.example", lastSNI())
+		require.Equal(t, "h2", conn.NegotiatedProtocol())
+	})
+
+	t.Run("proxy", func(t *testing.T) {
+		proxyCtx := context.WithValue(ctx, "proxyURL", "http://"+newConnectProxy(t)) // nolint: staticcheck
+		conn, err := OpenTLSWithOptions(proxyCtx, "tcp", addr, TLSOptions{ServerName: "call.example"})
+		require.NoError(t, err)
+		defer func() { _ = conn.Close() }()
+		require.Equal(t, "call.example", lastSNI())
+	})
 }

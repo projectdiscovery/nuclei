@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/utils/errkit"
@@ -333,7 +332,11 @@ func openTLS(ctx context.Context, protocol, address string, opts TLSOptions) (*N
 		return nil, err
 	}
 
-	if proxyURLFromContext(ctx) != "" {
+	// An explicit ServerName must win over the global -sni option. Fastdialer
+	// gives the global SNI precedence over both config.ServerName and the
+	// context SNI, so dial plain TCP (still through Fastdialer and its network
+	// policy) and run the handshake here, as the proxy path does.
+	if proxyURLFromContext(ctx) != "" || opts.ServerName != "" {
 		conn, err := Dial(ctx, protocol, address)
 		if err != nil {
 			return nil, err
@@ -353,11 +356,6 @@ func openTLS(ctx context.Context, protocol, address string, opts TLSOptions) (*N
 	dialer := protocolstate.GetDialersWithId(executionId)
 	if dialer == nil {
 		return nil, fmt.Errorf("dialers not initialized for %s", executionId)
-	}
-	// Fastdialer replaces config.ServerName with the dialed hostname unless
-	// the SNI comes from the context, so pass an explicit SNI that way.
-	if opts.ServerName != "" {
-		ctx = context.WithValue(ctx, fastdialer.SniName, opts.ServerName)
 	}
 	conn, err := dialer.Fastdialer.DialTLSWithConfig(ctx, protocol, address, config)
 	if err != nil {
