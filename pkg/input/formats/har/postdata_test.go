@@ -1,6 +1,7 @@
 package har
 
 import (
+	"encoding/json"
 	"io"
 	"strings"
 	"testing"
@@ -11,7 +12,13 @@ import (
 
 func bodyOf(t *testing.T, harJSON string) string {
 	t.Helper()
-	var body string
+	body, _ := bodyAndTypeOf(t, harJSON)
+	return body
+}
+
+func bodyAndTypeOf(t *testing.T, harJSON string) (string, string) {
+	t.Helper()
+	var body, contentType string
 	require.NoError(t, New().Parse(strings.NewReader(harJSON), func(rr *types.RequestResponse) bool {
 		req, err := rr.BuildRequest()
 		require.NoError(t, err)
@@ -19,9 +26,10 @@ func bodyOf(t *testing.T, harJSON string) string {
 		data, err := io.ReadAll(req.Body)
 		require.NoError(t, err)
 		body = string(data)
+		contentType = req.Header.Get("Content-Type")
 		return false
 	}, "test.har"))
-	return body
+	return body, contentType
 }
 
 func TestHARPostDataParamsBuildTheBody(t *testing.T) {
@@ -59,5 +67,47 @@ func TestHARPostDataParamsBuildTheBody(t *testing.T) {
 			"--XYZ\r\nContent-Disposition: form-data; name=\"a%0D%0Ab\"; filename=\"x%0Ay.txt\"\r\n\r\nv\r\n"+
 			"--XYZ\r\nContent-Disposition: form-data; name=\"plain\"\r\n\r\n1\r\n"+
 			"--XYZ--", body)
+	})
+
+	t.Run("an explicitly empty text is kept even with params", func(t *testing.T) {
+		var a archive
+		require.NoError(t, json.Unmarshal([]byte(`{"log":{"entries":[{"request":{"method":"POST","url":"https://a.test/x",
+			"postData":{"mimeType":"application/json","text":"","params":[{"name":"a","value":"1"}]}}}]}}`), &a))
+		body, _ := postBody(a.Log.Entries[0])
+		require.Equal(t, "", body)
+	})
+
+	t.Run("the Content-Type header wins over postData mimeType", func(t *testing.T) {
+		body, contentType := bodyAndTypeOf(t, `{"log":{"entries":[{"request":{"method":"POST","url":"https://a.test/x",
+			"headers":[{"name":"Content-Type","value":"application/x-www-form-urlencoded"}],
+			"postData":{"mimeType":"multipart/form-data; boundary=META","params":[{"name":"a","value":"1"}]}},
+			"response":{"status":200}}]}}`)
+		require.Equal(t, "a=1", body)
+		require.Equal(t, "application/x-www-form-urlencoded", contentType)
+	})
+
+	t.Run("a boundary only in postData mimeType is added to the outgoing header", func(t *testing.T) {
+		body, contentType := bodyAndTypeOf(t, `{"log":{"entries":[{"request":{"method":"POST","url":"https://a.test/up",
+			"headers":[{"name":"Content-Type","value":"multipart/form-data"}],
+			"postData":{"mimeType":"multipart/form-data; boundary=META","params":[{"name":"a","value":"1"}]}},
+			"response":{"status":200}}]}}`)
+		require.Equal(t, "--META\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--META--", body)
+		require.Equal(t, "multipart/form-data; boundary=META", contentType)
+	})
+
+	t.Run("a multipart capture with no boundary anywhere gets one in body and header", func(t *testing.T) {
+		body, contentType := bodyAndTypeOf(t, `{"log":{"entries":[{"request":{"method":"POST","url":"https://a.test/up",
+			"postData":{"mimeType":"multipart/form-data","params":[{"name":"a","value":"1"}]}},
+			"response":{"status":200}}]}}`)
+		require.Equal(t, "--"+defaultBoundary+"\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--"+defaultBoundary+"--", body)
+		require.Equal(t, "multipart/form-data; boundary="+defaultBoundary, contentType)
+	})
+
+	t.Run("a missing Content-Type header is added from postData mimeType", func(t *testing.T) {
+		body, contentType := bodyAndTypeOf(t, `{"log":{"entries":[{"request":{"method":"POST","url":"https://a.test/x",
+			"postData":{"mimeType":"application/x-www-form-urlencoded","params":[{"name":"a","value":"1"}]}},
+			"response":{"status":200}}]}}`)
+		require.Equal(t, "a=1", body)
+		require.Equal(t, "application/x-www-form-urlencoded", contentType)
 	})
 }
