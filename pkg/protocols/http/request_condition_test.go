@@ -60,6 +60,36 @@ func TestNeedsRequestConditionDurationReferences(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "numbered text inside a string literal",
+			request: &Request{
+				Operators: operatorsWithMatchers(&matcherpkg.Matcher{
+					Type: matcherpkg.MatcherTypeHolder{MatcherType: matcherpkg.DSLMatcher},
+					DSL:  []string{`contains(body, "user_1") && contains(body, 'id_22')`},
+				}),
+			},
+			want: false,
+		},
+		{
+			name: "reference next to a string literal",
+			request: &Request{
+				Operators: operatorsWithMatchers(&matcherpkg.Matcher{
+					Type: matcherpkg.MatcherTypeHolder{MatcherType: matcherpkg.DSLMatcher},
+					DSL:  []string{`contains(body_2, "user_1")`},
+				}),
+			},
+			want: true,
+		},
+		{
+			name: "template reference inside a string literal",
+			request: &Request{
+				Operators: operatorsWithMatchers(&matcherpkg.Matcher{
+					Type:   matcherpkg.MatcherTypeHolder{MatcherType: matcherpkg.LLMMatcher},
+					Inputs: []string{"compare {{body_1}} with the live page"},
+				}),
+			},
+			want: true,
+		},
+		{
 			name: "unsuffixed duration",
 			request: &Request{
 				Operators: operatorsWithMatchers(&matcherpkg.Matcher{
