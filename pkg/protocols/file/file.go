@@ -179,7 +179,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 			if !strings.HasPrefix(extension, ".") {
 				extension = "." + extension
 			}
-			request.extensions[extension] = struct{}{}
+			request.extensions[strings.ToLower(extension)] = struct{}{}
 		}
 	}
 	request.mimeTypesChecks = extractMimeTypes(request.Extensions)
