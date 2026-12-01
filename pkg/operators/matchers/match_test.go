@@ -443,6 +443,75 @@ func TestMatcher_MatchDSL_ErrorHandling(t *testing.T) {
 	require.True(t, ok)
 }
 
+func TestMatcher_MatchDSL_ConditionSemantics(t *testing.T) {
+	t.Run("AND returns false when non-final expression returns non-bool", func(t *testing.T) {
+		m := &Matcher{
+			Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
+			Condition: "and",
+			DSL:       []string{"len(body)", "status_code == 200"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.False(t, m.MatchDSL(map[string]interface{}{
+			"body":        "",
+			"status_code": 200,
+		}))
+	})
+
+	t.Run("AND returns false when final expression returns non-bool", func(t *testing.T) {
+		m := &Matcher{
+			Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
+			Condition: "and",
+			DSL:       []string{"status_code == 200", "len(body)"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.False(t, m.MatchDSL(map[string]interface{}{
+			"body":        "hello",
+			"status_code": 200,
+		}))
+	})
+
+	t.Run("OR continues after non-bool expression", func(t *testing.T) {
+		m := &Matcher{
+			Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
+			Condition: "or",
+			DSL:       []string{"len(body)", "status_code == 200"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.True(t, m.MatchDSL(map[string]interface{}{
+			"body":        "",
+			"status_code": 200,
+		}))
+	})
+
+	t.Run("OR continues after marker resolution error", func(t *testing.T) {
+		m := &Matcher{
+			Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
+			Condition: "or",
+			DSL:       []string{"contains(body, '{{base64_decode(bad)}}')", "status_code == 200"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.True(t, m.MatchDSL(map[string]interface{}{
+			"body":        "hello",
+			"bad":         "!!!",
+			"status_code": 200,
+		}))
+	})
+
+	t.Run("AND returns false on marker resolution error", func(t *testing.T) {
+		m := &Matcher{
+			Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
+			Condition: "and",
+			DSL:       []string{"contains(body, '{{base64_decode(bad)}}')", "status_code == 200"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.False(t, m.MatchDSL(map[string]interface{}{
+			"body":        "hello",
+			"bad":         "!!!",
+			"status_code": 200,
+		}))
+	})
+}
+
 // TestMatcher_MatchXPath_XMLPrologHTMLFallback covers documents that declare
 // themselves as XML while carrying HTML5 syntax a strict XML parser rejects.
 // Before the fallback such a document was routed to the XML parser, failed to
