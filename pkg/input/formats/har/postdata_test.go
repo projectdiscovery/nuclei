@@ -49,4 +49,15 @@ func TestHARPostDataParamsBuildTheBody(t *testing.T) {
 			"response":{"status":200}}]}}`)
 		require.Equal(t, `{"a":1}`, body)
 	})
+
+	t.Run("multipart keeps an empty filename and escapes line breaks", func(t *testing.T) {
+		body := bodyOf(t, `{"log":{"entries":[{"request":{"method":"POST","url":"https://a.test/up",
+			"headers":[{"name":"Content-Type","value":"multipart/form-data; boundary=XYZ"}],
+			"postData":{"mimeType":"multipart/form-data; boundary=XYZ","params":[{"name":"upload","fileName":"","value":""},{"name":"a\r\nb","value":"v","fileName":"x\ny.txt"},{"name":"plain","value":"1"}]}},
+			"response":{"status":200}}]}}`)
+		require.Equal(t, "--XYZ\r\nContent-Disposition: form-data; name=\"upload\"; filename=\"\"\r\n\r\n\r\n"+
+			"--XYZ\r\nContent-Disposition: form-data; name=\"a%0D%0Ab\"; filename=\"x%0Ay.txt\"\r\n\r\nv\r\n"+
+			"--XYZ\r\nContent-Disposition: form-data; name=\"plain\"\r\n\r\n1\r\n"+
+			"--XYZ--", body)
+	})
 }

@@ -59,10 +59,11 @@ type entry struct {
 
 // postParam is a form field. HAR keeps fields either as text or as params.
 type postParam struct {
-	Name        string `json:"name"`
-	Value       string `json:"value"`
-	FileName    string `json:"fileName"`
-	ContentType string `json:"contentType"`
+	Name  string `json:"name"`
+	Value string `json:"value"`
+	// FileName is a pointer so an empty filename (an unselected file input) is kept
+	FileName    *string `json:"fileName"`
+	ContentType string  `json:"contentType"`
 }
 
 type header struct {
@@ -153,8 +154,8 @@ func multipartBody(params []postParam, boundary string) string {
 	for _, p := range params {
 		b.WriteString("--" + boundary + "\r\n")
 		disposition := `form-data; name="` + quoteEscaper.Replace(p.Name) + `"`
-		if p.FileName != "" {
-			disposition += `; filename="` + quoteEscaper.Replace(p.FileName) + `"`
+		if p.FileName != nil {
+			disposition += `; filename="` + quoteEscaper.Replace(*p.FileName) + `"`
 		}
 		b.WriteString("Content-Disposition: " + disposition + "\r\n")
 		if p.ContentType != "" {
@@ -166,7 +167,8 @@ func multipartBody(params []postParam, boundary string) string {
 	return b.String()
 }
 
-var quoteEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+// quoteEscaper keeps a name or filename on one header line, the way browsers do
+var quoteEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\r", "%0D", "\n", "%0A")
 
 func headerValue(headers []header, name string) string {
 	for _, h := range headers {
