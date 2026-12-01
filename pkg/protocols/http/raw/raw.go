@@ -144,7 +144,7 @@ func Parse(request string, inputURL *urlutil.URL, unsafe, disablePathAutomerge b
 	}
 
 	if !unsafe {
-		if _, ok := rawrequest.Headers["Host"]; !ok {
+		if _, ok := rawrequest.HostHeader(); !ok {
 			rawrequest.Headers["Host"] = inputURL.Host
 		}
 		cloned := inputURL.Clone()
@@ -302,6 +302,20 @@ func SplitAnnotations(request string) (annotations, rest string) {
 	}
 
 	return request[:len(request)-len(rest)], rest
+}
+
+// HostHeader returns the value of the Host header, matching its name
+// case-insensitively like HTTP does ("host: x" is the same header as "Host: x").
+func (r *Request) HostHeader() (string, bool) {
+	if v, ok := r.Headers["Host"]; ok {
+		return v, true
+	}
+	for k, v := range r.Headers {
+		if strings.EqualFold(k, "Host") {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 // TryFillCustomHeaders after the Host header

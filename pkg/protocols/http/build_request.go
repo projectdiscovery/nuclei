@@ -582,7 +582,7 @@ func (r *requestGenerator) generateRawRequest(ctx context.Context, rawRequest st
 		if annotationURL != "" {
 			annotationRequest, reqErr := retryablehttp.NewRequestWithContext(ctx, rawRequestData.Method, annotationURL, nil)
 			if reqErr == nil {
-				if hostHeader, ok := rawRequestData.Headers["Host"]; ok {
+				if hostHeader, ok := rawRequestData.HostHeader(); ok {
 					annotationRequest.Host = hostHeader
 				}
 
@@ -643,10 +643,13 @@ func (r *requestGenerator) generateRawRequest(ctx context.Context, rawRequest st
 		if key == "" {
 			continue
 		}
-		req.Header[key] = []string{value}
-		if key == "Host" {
+		if strings.EqualFold(key, "Host") {
+			// net/http sends req.Host as the Host header and would send a header
+			// named "host" on top of it, so only set req.Host
 			req.Host = value
+			continue
 		}
+		req.Header[key] = []string{value}
 	}
 
 	request, err := r.fillRequest(req, finalVars)
