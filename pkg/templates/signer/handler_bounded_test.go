@@ -57,3 +57,21 @@ func TestReadKeyFilesOversizedKeyWithMissingCert(t *testing.T) {
 		t.Fatalf("missing files should still allow regeneration, got %v", err)
 	}
 }
+
+func TestKeyHandlerEnvFileOversizedReturnsError(t *testing.T) {
+	dir := t.TempDir()
+	big := bytes.Repeat([]byte("A"), int(boundedread.MaxKeyFileSize)+1)
+	file := filepath.Join(dir, "big.pem")
+	if err := os.WriteFile(file, big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NUCLEI_TEST_BIG_CERT", file)
+	t.Setenv("NUCLEI_TEST_BIG_KEY", file)
+	k := &KeyHandler{}
+	if err := k.ReadCert("NUCLEI_TEST_BIG_CERT", dir); !errors.Is(err, boundedread.ErrTooLarge) {
+		t.Fatalf("ReadCert: expected ErrTooLarge, got %v", err)
+	}
+	if err := k.ReadPrivateKey("NUCLEI_TEST_BIG_KEY", dir); !errors.Is(err, boundedread.ErrTooLarge) {
+		t.Fatalf("ReadPrivateKey: expected ErrTooLarge, got %v", err)
+	}
+}
