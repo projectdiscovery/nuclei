@@ -484,31 +484,41 @@ func TestMatcher_MatchDSL_ConditionSemantics(t *testing.T) {
 	})
 
 	t.Run("OR continues after marker resolution error", func(t *testing.T) {
+		expr := "contains(body, '{{base64_decode(bad)}}')"
+		data := map[string]interface{}{
+			"body":        "hello",
+			"bad":         "!!!",
+			"status_code": 200,
+		}
+		_, err := resolveDSLStringMarkers(expr, data, nil)
+		require.Error(t, err)
+
 		m := &Matcher{
 			Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
 			Condition: "or",
-			DSL:       []string{"contains(body, '{{base64_decode(bad)}}')", "status_code == 200"},
+			DSL:       []string{expr, "status_code == 200"},
 		}
 		require.NoError(t, m.CompileMatchers())
-		require.True(t, m.MatchDSL(map[string]interface{}{
-			"body":        "hello",
-			"bad":         "!!!",
-			"status_code": 200,
-		}))
+		require.True(t, m.MatchDSL(data))
 	})
 
 	t.Run("AND returns false on marker resolution error", func(t *testing.T) {
-		m := &Matcher{
-			Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
-			Condition: "and",
-			DSL:       []string{"contains(body, '{{base64_decode(bad)}}')", "status_code == 200"},
-		}
-		require.NoError(t, m.CompileMatchers())
-		require.False(t, m.MatchDSL(map[string]interface{}{
+		expr := "contains(body, '{{base64_decode(bad)}}')"
+		data := map[string]interface{}{
 			"body":        "hello",
 			"bad":         "!!!",
 			"status_code": 200,
-		}))
+		}
+		_, err := resolveDSLStringMarkers(expr, data, nil)
+		require.Error(t, err)
+
+		m := &Matcher{
+			Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
+			Condition: "and",
+			DSL:       []string{expr, "status_code == 200"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.False(t, m.MatchDSL(data))
 	})
 }
 
