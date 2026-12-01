@@ -88,7 +88,7 @@ func NewFlowExecutor(requests []protocols.Request, ctx *scan.ScanContext, option
 			allprotos[templateTypes.JavascriptProtocol.String()] = append(allprotos[templateTypes.JavascriptProtocol.String()], req)
 		case templateTypes.OfflineHTTPProtocol:
 			// offlinehttp is run in passive mode but templates are same so instead of using offlinehttp() we use http() in flow
-			allprotos[templateTypes.HTTPProtocol.String()] = append(allprotos[templateTypes.OfflineHTTPProtocol.String()], req)
+			allprotos[templateTypes.HTTPProtocol.String()] = append(allprotos[templateTypes.HTTPProtocol.String()], req)
 		default:
 			return nil, fmt.Errorf("invalid request type %s", req.Type().String())
 		}
