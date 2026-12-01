@@ -23,6 +23,8 @@ import (
 
 var (
 	defaultTimeout = time.Duration(5) * time.Second
+	// defaultDialTimeout matches the default -timeout used for the dialer.
+	defaultDialTimeout = 10 * time.Second
 
 	errNoConnection = errors.New("no connection: open one with net.Open or net.OpenTLS")
 )
@@ -35,6 +37,17 @@ func getTimeoutFromContext(ctx context.Context) time.Duration {
 		}
 	}
 	return defaultTimeout
+}
+
+// getDialTimeoutFromContext returns the dial timeout of the execution dialer,
+// or defaultDialTimeout when none is configured.
+func getDialTimeoutFromContext(ctx context.Context) time.Duration {
+	if tv, ok := ctx.Value("timeoutVariants").(*types.Timeouts); ok && tv != nil {
+		if tv.DialTimeout > 0 {
+			return tv.DialTimeout
+		}
+	}
+	return defaultDialTimeout
 }
 
 func proxyURLFromContext(ctx context.Context) string {
@@ -261,7 +274,7 @@ type (
 // given ALPN protocols, TLS version range and SNI.
 // Use NegotiatedProtocol, TLSVersion and CipherSuite on the returned
 // connection to inspect what the server selected.
-// supported protocols: tcp, udp
+// supported protocols: tcp
 // @example
 // ```javascript
 // const net = require('nuclei/net');
@@ -336,17 +349,25 @@ func openTLS(ctx context.Context, protocol, address string, opts TLSOptions) (*N
 	// gives the global SNI precedence over both config.ServerName and the
 	// context SNI, so dial plain TCP (still through Fastdialer and its network
 	// policy) and run the handshake here, as the proxy path does.
-	if proxyURLFromContext(ctx) != "" || opts.ServerName != "" {
-		conn, err := Dial(ctx, protocol, address)
+	if proxyURL := proxyURLFromContext(ctx); proxyURL != "" || opts.ServerName != "" {
+		conn, handshakeFailed, err := dialTLS(ctx, protocol, address, func(c net.Conn) tlsClientConn {
+			return tls.Client(c, config)
+		})
+		if err != nil && handshakeFailed && proxyURL == "" {
+			// Fastdialer retries a failed crypto/tls handshake with zcrypto,
+			// which still speaks to legacy servers. Do the same for direct
+			// dials so they behave like DialTLSWithConfig.
+			zconfig := ztlsConfig(config)
+			if zconn, _, zerr := dialTLS(ctx, protocol, address, func(c net.Conn) tlsClientConn {
+				return ztls.Client(c, zconfig)
+			}); zerr == nil {
+				conn, err = zconn, nil
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
-		tlsConn := tls.Client(conn, config)
-		if err := tlsConn.HandshakeContext(ctx); err != nil {
-			_ = conn.Close()
-			return nil, fmt.Errorf("TLS handshake failed: %w", err)
-		}
-		return newTLSNetConn(tlsConn, timeout), nil
+		return newTLSNetConn(conn, timeout), nil
 	}
 
 	executionId, err := executionIDFromContext(ctx)
@@ -362,6 +383,54 @@ func openTLS(ctx context.Context, protocol, address string, opts TLSOptions) (*N
 		return nil, err
 	}
 	return newTLSNetConn(conn, timeout), nil
+}
+
+// tlsClientConn is a client-side TLS connection from crypto/tls or zcrypto.
+type tlsClientConn interface {
+	net.Conn
+	Handshake() error
+}
+
+// dialTLS dials address and runs the TLS handshake of the connection that
+// client wraps around it. The dial and the handshake are bounded by the dial
+// timeout and by any earlier deadline of ctx. handshakeFailed reports whether
+// the error came from the handshake itself rather than the dial, a timeout or
+// a cancelled context.
+func dialTLS(ctx context.Context, protocol, address string, client func(net.Conn) tlsClientConn) (conn net.Conn, handshakeFailed bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, getDialTimeoutFromContext(ctx))
+	defer cancel()
+
+	rawConn, err := Dial(ctx, protocol, address)
+	if err != nil {
+		return nil, false, err
+	}
+	tlsConn := client(rawConn)
+	// zcrypto has no HandshakeContext, so expire the connection when ctx ends.
+	stop := context.AfterFunc(ctx, func() {
+		_ = rawConn.SetDeadline(time.Unix(1, 0))
+	})
+	err = tlsConn.Handshake()
+	if !stop() {
+		_ = rawConn.Close()
+		return nil, false, fmt.Errorf("TLS handshake failed: %w", ctx.Err())
+	}
+	if err != nil {
+		_ = rawConn.Close()
+		return nil, true, fmt.Errorf("TLS handshake failed: %w", err)
+	}
+	return tlsConn, false, nil
+}
+
+// ztlsConfig converts config to the zcrypto config used for the fallback
+// handshake, keeping the SNI, ALPN and version bounds.
+func ztlsConfig(config *tls.Config) *ztls.Config {
+	return &ztls.Config{
+		InsecureSkipVerify: config.InsecureSkipVerify, // codeql[go/disabled-certificate-check]
+		MinVersion:         config.MinVersion,
+		MaxVersion:         config.MaxVersion,
+		NextProtos:         config.NextProtos,
+		ServerName:         config.ServerName,
+	}
 }
 
 // newTLSNetConn wraps a TLS connection and records its handshake result.
@@ -615,6 +684,9 @@ func (c *NetConn) RecvFull(N int) ([]byte, error) {
 // it creates a buffer of N bytes and returns whatever is returned by the connection
 // for reading headers or initial bytes from the server this is usually used.
 // for reading a fixed number of already known bytes (ex: body based on content-length) use RecvFull.
+// When a read returns data together with an error (e.g. the server closed
+// the connection right after its last bytes), the data is returned first
+// and the error is returned by the next call.
 // @example
 // ```javascript
 // const net = require('nuclei/net');
@@ -673,6 +745,8 @@ func (c *NetConn) RecvFullString(N int) (string, error) {
 // it creates a buffer of N bytes and returns whatever is returned by the connection
 // for reading headers or initial bytes from the server this is usually used.
 // for reading a fixed number of already known bytes (ex: body based on content-length) use RecvFullString.
+// Like Recv, data that arrives with a read error is returned first and
+// the error is returned by the next call.
 // @example
 // ```javascript
 // const net = require('nuclei/net');
@@ -709,6 +783,8 @@ func (c *NetConn) RecvFullHex(N int) (string, error) {
 // it creates a buffer of N bytes and returns whatever is returned by the connection
 // for reading headers or initial bytes from the server this is usually used.
 // for reading a fixed number of already known bytes (ex: body based on content-length) use RecvFull.
+// Like Recv, data that arrives with a read error is returned first and
+// the error is returned by the next call.
 // @example
 // ```javascript
 // const net = require('nuclei/net');

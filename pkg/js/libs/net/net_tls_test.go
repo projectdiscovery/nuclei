@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -229,5 +230,133 @@ func TestOpenTLSWithOptionsServerNameOverridesGlobalSNI(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = conn.Close() }()
 		require.Equal(t, "call.example", lastSNI())
+	})
+}
+
+// newLegacyTLSServer starts a TLS 1.2 server that only accepts an RSA key
+// exchange cipher suite, which crypto/tls no longer offers by default but
+// zcrypto does. It records the SNI of the last ClientHello.
+func newLegacyTLSServer(t *testing.T) (addr string, lastSNI func() string) {
+	t.Helper()
+	certSrv := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(certSrv.Close)
+
+	var mu sync.Mutex
+	var sni string
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: certSrv.TLS.Certificates,
+		MaxVersion:   tls.VersionTLS12,
+		CipherSuites: []uint16{tls.TLS_RSA_WITH_AES_128_CBC_SHA},
+		NextProtos:   []string{"h2", "http/1.1"},
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			mu.Lock()
+			sni = hello.ServerName
+			mu.Unlock()
+			return nil, nil
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer func() { _ = conn.Close() }()
+				if err := conn.(*tls.Conn).Handshake(); err != nil {
+					return
+				}
+				_, _ = io.Copy(io.Discard, conn)
+			}(conn)
+		}
+	}()
+	return ln.Addr().String(), func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return sni
+	}
+}
+
+// TestOpenTLSWithOptionsServerNameZTLSFallback checks that a direct dial with
+// an explicit ServerName still falls back to zcrypto when the crypto/tls
+// handshake fails, keeping the requested SNI, ALPN and version bounds.
+func TestOpenTLSWithOptionsServerNameZTLSFallback(t *testing.T) {
+	addr, lastSNI := newLegacyTLSServer(t)
+	ctx := newTLSTestContext(t)
+
+	conn, err := OpenTLSWithOptions(ctx, "tcp", addr, TLSOptions{
+		ServerName: "call.example",
+		ALPN:       []string{"h2"},
+		MaxVersion: "tls12",
+	})
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	require.Equal(t, "call.example", lastSNI())
+	require.Equal(t, "h2", conn.NegotiatedProtocol())
+	require.Equal(t, "TLS 1.2", conn.TLSVersion())
+	require.Equal(t, "TLS_RSA_WITH_AES_128_CBC_SHA", conn.CipherSuite())
+
+	t.Run("version bounds are kept", func(t *testing.T) {
+		_, err := OpenTLSWithOptions(ctx, "tcp", addr, TLSOptions{ServerName: "call.example", MinVersion: "tls13"})
+		require.Error(t, err)
+	})
+}
+
+// newSilentServer starts a TCP server that accepts connections and never
+// writes to them.
+func newSilentServer(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer func() { _ = conn.Close() }()
+				_, _ = io.Copy(io.Discard, conn)
+			}(conn)
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// TestOpenTLSWithOptionsHandshakeTimeout checks that the handshake run for an
+// explicit ServerName or a proxy is bounded by the dial timeout and by an
+// earlier caller deadline.
+func TestOpenTLSWithOptionsHandshakeTimeout(t *testing.T) {
+	addr := newSilentServer(t)
+	baseCtx := newTLSTestContext(t)
+	opts := TLSOptions{ServerName: "call.example"}
+
+	openWithin := func(t *testing.T, ctx context.Context, opts TLSOptions) {
+		t.Helper()
+		start := time.Now()
+		_, err := OpenTLSWithOptions(ctx, "tcp", addr, opts)
+		require.Error(t, err)
+		require.Less(t, time.Since(start), 3*time.Second)
+	}
+
+	shortDial := context.WithValue(baseCtx, "timeoutVariants", &types.Timeouts{DialTimeout: 300 * time.Millisecond, TcpReadTimeout: 5 * time.Second}) // nolint: staticcheck
+
+	t.Run("dial timeout direct", func(t *testing.T) {
+		openWithin(t, shortDial, opts)
+	})
+
+	t.Run("dial timeout proxy", func(t *testing.T) {
+		proxyCtx := context.WithValue(shortDial, "proxyURL", "http://"+newConnectProxy(t)) // nolint: staticcheck
+		openWithin(t, proxyCtx, TLSOptions{})
+	})
+
+	t.Run("caller deadline", func(t *testing.T) {
+		longDial := context.WithValue(baseCtx, "timeoutVariants", &types.Timeouts{DialTimeout: time.Minute, TcpReadTimeout: 5 * time.Second}) // nolint: staticcheck
+		ctx, cancel := context.WithTimeout(longDial, 300*time.Millisecond)
+		defer cancel()
+		openWithin(t, ctx, opts)
 	})
 }

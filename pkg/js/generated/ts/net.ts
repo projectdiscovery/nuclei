@@ -35,7 +35,7 @@ export function OpenTLS(protocol: string): NetConn | null {
  * given ALPN protocols, TLS version range and SNI.
  * Use NegotiatedProtocol, TLSVersion and CipherSuite on the returned
  * connection to inspect what the server selected.
- * supported protocols: tcp, udp
+ * supported protocols: tcp
  * @example
  * ```javascript
  * const net = require('nuclei/net');
@@ -77,7 +77,7 @@ export class NetConn {
     public NegotiatedProtocol(): string {
         return "";
     }
-    
+
 
     /**
     * TLSVersion returns the negotiated TLS version (e.g. "TLS 1.3"), or an
@@ -92,7 +92,7 @@ export class NetConn {
     public TLSVersion(): string {
         return "";
     }
-    
+
 
     /**
     * CipherSuite returns the negotiated cipher suite name (e.g.
@@ -108,7 +108,7 @@ export class NetConn {
     public CipherSuite(): string {
         return "";
     }
-    
+
 
     /**
     * Close closes the connection.
@@ -202,6 +202,9 @@ export class NetConn {
     * it creates a buffer of N bytes and returns whatever is returned by the connection
     * for reading headers or initial bytes from the server this is usually used.
     * for reading a fixed number of already known bytes (ex: body based on content-length) use RecvFull.
+    * When a read returns data together with an error (e.g. the server closed
+    * the connection right after its last bytes), the data is returned first
+    * and the error is returned by the next call.
     * @example
     * ```javascript
     * const net = require('nuclei/net');
@@ -236,6 +239,8 @@ export class NetConn {
     * it creates a buffer of N bytes and returns whatever is returned by the connection
     * for reading headers or initial bytes from the server this is usually used.
     * for reading a fixed number of already known bytes (ex: body based on content-length) use RecvFullString.
+    * Like Recv, data that arrives with a read error is returned first and
+    * the error is returned by the next call.
     * @example
     * ```javascript
     * const net = require('nuclei/net');
@@ -270,6 +275,8 @@ export class NetConn {
     * it creates a buffer of N bytes and returns whatever is returned by the connection
     * for reading headers or initial bytes from the server this is usually used.
     * for reading a fixed number of already known bytes (ex: body based on content-length) use RecvFull.
+    * Like Recv, data that arrives with a read error is returned first and
+    * the error is returned by the next call.
     * @example
     * ```javascript
     * const net = require('nuclei/net');
@@ -293,32 +300,38 @@ export class NetConn {
  * const net = require('nuclei/net');
  * const conn = net.OpenTLSWithOptions('tcp', 'acme.com:443', {ALPN: ['h2'], MaxVersion: 'tls12'});
  * log(conn.NegotiatedProtocol());
+ * const opts = new net.TLSOptions();
+ * opts.ALPN = ['h2'];
+ * const conn2 = net.OpenTLSWithOptions('tcp', 'acme.com:443', opts);
  * ```
  */
-export interface TLSOptions {
-    
+export class TLSOptions {
+
     /**
     * ALPN is the list of protocols offered in the ALPN extension, in
     * order of preference (e.g. ['h2', 'http/1.1']). Empty sends no ALPN.
     */
-    ALPN?: string[],
-    
+    public ALPN?: string[];
+
     /**
     * MinVersion is the lowest TLS version to accept: tls10, tls11,
     * tls12 or tls13. Empty defaults to tls10.
     */
-    MinVersion?: string,
-    
+    public MinVersion?: string;
+
     /**
     * MaxVersion is the highest TLS version to offer: tls10, tls11,
     * tls12 or tls13. Empty uses the Go default (tls13).
     */
-    MaxVersion?: string,
-    
+    public MaxVersion?: string;
+
     /**
     * ServerName overrides the SNI sent in the ClientHello. Empty uses
     * the host part of the address.
     */
-    ServerName?: string,
+    public ServerName?: string;
+
+    // Constructor of TLSOptions
+    constructor() {}
 }
 
