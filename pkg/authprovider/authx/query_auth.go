@@ -42,6 +42,22 @@ func applyQueryParams(u *url.URL, params []KV) {
 	q := urlutil.NewOrderedParams()
 	q.Decode(u.RawQuery)
 	for _, p := range params {
+		// match query-decoded key identities: a stored entry whose
+		// encoded key (e.g. api%5Fkey) decodes to the configured key is
+		// the same parameter, so drop it before setting the new value -
+		// otherwise first-value-wins servers keep reading the stale one
+		stale := []string{}
+		q.Iterate(func(k string, _ []string) bool {
+			if k != p.Key {
+				if decoded, err := url.QueryUnescape(k); err == nil && decoded == p.Key {
+					stale = append(stale, k)
+				}
+			}
+			return true
+		})
+		for _, k := range stale {
+			q.Del(k)
+		}
 		q.Set(p.Key, p.Value)
 	}
 	u.RawQuery = q.Encode()
