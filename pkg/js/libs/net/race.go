@@ -103,7 +103,7 @@ func Race(ctx context.Context, protocol, address string, payloads []jsutils.Byte
 	count := len(raw)
 	if opts.Count > 0 {
 		if len(raw) > 1 && opts.Count != len(raw) {
-			return nil, fmt.Errorf("Count (%d) must match the number of payloads (%d) or be used with a single payload", opts.Count, len(raw))
+			return nil, fmt.Errorf("count (%d) must match the number of payloads (%d) or be used with a single payload", opts.Count, len(raw))
 		}
 		count = opts.Count
 	}
@@ -159,11 +159,11 @@ func Race(ctx context.Context, protocol, address string, payloads []jsutils.Byte
 		finished.Add(1)
 		go func(i int, c *raceConn) {
 			defer finished.Done()
-			head, tail := c.payload, []byte(nil)
+			var head, tail []byte
 			if lastByte && len(c.payload) > 1 {
 				head, tail = c.payload[:len(c.payload)-1], c.payload[len(c.payload)-1:]
 			} else {
-				head, tail = nil, c.payload
+				tail = c.payload
 			}
 			c.err = c.prepare(ctx, protocol, address, opts.TLS, timeout, head)
 			if raceHook != nil && c.err == nil {
@@ -261,7 +261,7 @@ func (c *raceConn) finish(tail []byte, started time.Time, timeout, idle time.Dur
 			c.data = append(c.data, buf[:n]...)
 		}
 		if err != nil {
-			if !isClosed(err) && !(isTimeout(err) && len(c.data) > 0) {
+			if !isClosed(err) && (!isTimeout(err) || len(c.data) == 0) {
 				c.err = err
 			}
 			return
