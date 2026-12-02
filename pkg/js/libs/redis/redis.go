@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/projectdiscovery/gologger"
@@ -33,6 +34,7 @@ func getServerInfo(ctx context.Context, executionId string, host string, port in
 		// host is not valid according to network policy
 		return "", protocolstate.ErrHostDenied.Msgf(host)
 	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	// create a new client
 	client := newClient(net.JoinHostPort(host, strconv.Itoa(port)), "")
 	defer func() {
@@ -71,6 +73,7 @@ func connect(ctx context.Context, executionId string, host string, port int, pas
 		// host is not valid according to network policy
 		return false, protocolstate.ErrHostDenied.Msgf(host)
 	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	// create a new client
 	client := newClient(net.JoinHostPort(host, strconv.Itoa(port)), password)
 	defer func() {
@@ -107,6 +110,7 @@ func getServerInfoAuth(ctx context.Context, executionId string, host string, por
 		// host is not valid according to network policy
 		return "", protocolstate.ErrHostDenied.Msgf(host)
 	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	// create a new client
 	client := newClient(net.JoinHostPort(host, strconv.Itoa(port)), password)
 	defer func() {
@@ -148,6 +152,7 @@ func isAuthenticated(ctx context.Context, executionId string, host string, port 
 		return false, fmt.Errorf("dialers not initialized for %s", executionId)
 	}
 
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	conn, err := dialer.Fastdialer.Dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		return false, err
@@ -178,6 +183,7 @@ func RunLuaScript(ctx context.Context, host string, port int, password string, s
 		// host is not valid according to network policy
 		return false, protocolstate.ErrHostDenied.Msgf(host)
 	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	// create a new client
 	client := newClient(net.JoinHostPort(host, strconv.Itoa(port)), password)
 	defer func() {

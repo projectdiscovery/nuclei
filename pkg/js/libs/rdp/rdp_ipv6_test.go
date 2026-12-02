@@ -15,6 +15,7 @@ import (
 // became "::1:3389" and failed with "too many colons in address" before reaching the server.
 func TestRDPModuleDialsAnIPv6Host(t *testing.T) {
 	testRDPModuleDials(t, "[::1]:0", "::1")
+	testRDPModuleDials(t, "[::1]:0", "[::1]")
 }
 
 // The IPv4 literal must keep working unchanged.

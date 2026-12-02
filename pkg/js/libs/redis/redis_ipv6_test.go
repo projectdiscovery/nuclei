@@ -15,6 +15,7 @@ import (
 // became "::1:6379" and failed with "too many colons in address" before reaching the server.
 func TestRedisModuleDialsAnIPv6Host(t *testing.T) {
 	testRedisModuleDials(t, "[::1]:0", "::1")
+	testRedisModuleDials(t, "[::1]:0", "[::1]")
 }
 
 // The IPv4 literal must keep working unchanged.

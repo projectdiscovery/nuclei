@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/praetorian-inc/fingerprintx/pkg/plugins"
@@ -52,6 +53,7 @@ func isRDP(ctx context.Context, executionId string, host string, port int) (IsRD
 	}
 
 	timeout := 5 * time.Second
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	conn, err := dialer.Fastdialer.Dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		return resp, err
@@ -110,6 +112,7 @@ func checkRDPAuth(ctx context.Context, executionId string, host string, port int
 		return CheckRDPAuthResponse{}, fmt.Errorf("dialers not initialized for %s", executionId)
 	}
 	timeout := 5 * time.Second
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	conn, err := dialer.Fastdialer.Dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		return resp, err
@@ -199,6 +202,7 @@ func checkRDPEncryption(ctx context.Context, executionId string, host string, po
 	}
 	resp := RDPEncryptionResponse{}
 	defaultTimeout := 5 * time.Second
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 
 	// Test different security protocols
 	protocols := map[SecurityLayer]int{

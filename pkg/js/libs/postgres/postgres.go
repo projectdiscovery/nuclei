@@ -51,6 +51,7 @@ func isPostgres(ctx context.Context, executionId string, host string, port int) 
 		return false, fmt.Errorf("dialers not initialized for %s", executionId)
 	}
 
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	conn, err := dialer.Fastdialer.Dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		return false, err

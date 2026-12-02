@@ -15,6 +15,7 @@ import (
 // became "::1:5432" and failed with "too many colons in address" before reaching the server.
 func TestIsPostgresDialsAnIPv6Host(t *testing.T) {
 	testPostgresModuleDials(t, "[::1]:0", "::1")
+	testPostgresModuleDials(t, "[::1]:0", "[::1]")
 }
 
 // The IPv4 literal must keep working unchanged.
