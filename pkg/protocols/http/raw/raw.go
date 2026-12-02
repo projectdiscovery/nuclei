@@ -14,7 +14,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
 	"github.com/projectdiscovery/rawhttp/client"
 	"github.com/projectdiscovery/utils/errkit"
-	stringsutil "github.com/projectdiscovery/utils/strings"
 	urlutil "github.com/projectdiscovery/utils/url"
 )
 
@@ -145,7 +144,7 @@ func Parse(request string, inputURL *urlutil.URL, unsafe, disablePathAutomerge b
 	}
 
 	if !unsafe {
-		if _, ok := rawrequest.Headers["Host"]; !ok {
+		if _, ok := rawrequest.HostHeader(); !ok {
 			rawrequest.Headers["Host"] = inputURL.Host
 		}
 		cloned := inputURL.Clone()
@@ -178,11 +177,12 @@ func ParseRawRequest(request string, unsafe bool) (*Request, error) {
 			return nil, errkit.New("path cannot be empty in self contained request")
 		}
 		// given url is relative construct one using Host Header
-		if _, ok := req.Headers["Host"]; !ok {
+		host, ok := req.HostHeader()
+		if !ok {
 			return nil, errkit.New("host header is required for relative path")
 		}
 		// Review: Current default scheme in self contained templates if relative path is provided is http
-		req.FullURL = fmt.Sprintf("%s://%s%s", urlutil.HTTP, strings.TrimSpace(req.Headers["Host"]), req.Path)
+		req.FullURL = fmt.Sprintf("%s://%s%s", urlutil.HTTP, strings.TrimSpace(host), req.Path)
 	}
 	return req, nil
 }
@@ -193,22 +193,19 @@ func readRawRequest(request string, unsafe bool) (*Request, error) {
 		Headers: make(map[string]string),
 	}
 
+	_, request = SplitAnnotations(request)
+
 	// store body if it is unsafe request
 	if unsafe {
-		rawRequest.UnsafeRawBytes = stripLeadingAnnotations(request)
+		rawRequest.UnsafeRawBytes = []byte(request)
 	}
 
 	// parse raw request
 	source := strings.NewReader(request)
 	reader := bufio.NewReader(source)
-read_line:
 	s, err := reader.ReadString('\n')
 	if err != nil {
 		return nil, fmt.Errorf("could not read request: %w", err)
-	}
-	// ignore all annotations
-	if stringsutil.HasPrefixAny(s, "@") {
-		goto read_line
 	}
 
 	parts := strings.Fields(s)
@@ -229,7 +226,9 @@ read_line:
 		}
 
 		// relative path
-		rawRequest.Path = parts[1]
+		if len(parts) > 1 {
+			rawRequest.Path = parts[1]
+		}
 		// Note: raw request does not URL Encode if needed `+` should be used
 		// this can be also be implemented
 	}
@@ -292,34 +291,38 @@ read_line:
 
 }
 
-func stripLeadingAnnotations(request string) []byte {
-	reader := bufio.NewReader(strings.NewReader(request))
-	buffer := bufferPool.Get().(*bytes.Buffer)
-	buffer.Reset()
-	defer func() {
-		buffer.Reset()
-		bufferPool.Put(buffer)
-	}()
-
-	requestLineFound := false
-	for {
-		line, err := reader.ReadString('\n')
-		if len(line) > 0 {
-			if requestLineFound || !stringsutil.HasPrefixAny(line, "@") {
-				requestLineFound = true
-				_, _ = buffer.WriteString(line)
-			}
-		}
-
-		if err != nil {
-			if err == io.EOF {
-				break
-			}
-			return []byte(request)
-		}
+// SplitAnnotations splits a raw request into its annotations and the request
+// that follows them. Annotations are the lines starting with "@" before the
+// request line. A line starting with "@" after the request line is part of the
+// request, so text rendered into the headers or the body never becomes an
+// annotation.
+func SplitAnnotations(request string) (annotations, rest string) {
+	rest = request
+	for strings.HasPrefix(rest, "@") {
+		_, rest, _ = strings.Cut(rest, "\n")
 	}
 
-	return append([]byte(nil), buffer.Bytes()...)
+	return request[:len(request)-len(rest)], rest
+}
+
+// HostHeader returns the value of the Host header, matching its name
+// case-insensitively like HTTP does ("host: x" is the same header as "Host: x").
+// The exact "Host" spelling wins; among other spellings the lowest key in byte
+// order is used, so the choice does not depend on map iteration order.
+func (r *Request) HostHeader() (string, bool) {
+	if v, ok := r.Headers["Host"]; ok {
+		return v, true
+	}
+	var (
+		value, found string
+		ok           bool
+	)
+	for k, v := range r.Headers {
+		if strings.EqualFold(k, "Host") && (!ok || k < found) {
+			found, value, ok = k, v, true
+		}
+	}
+	return value, ok
 }
 
 // TryFillCustomHeaders after the Host header
