@@ -57,7 +57,7 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 		if serverURL == nil {
 			continue
 		}
-		pathURL := serverURL.URL
+		pathURL := serverURLWithDefaults(serverURL)
 		// Split the server URL into baseURL and serverPath
 		u, err := url.Parse(pathURL)
 		if err != nil {
@@ -116,6 +116,19 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 	}
 
 	return nil
+}
+
+// serverURLWithDefaults replaces the {variable} placeholders of a server URL
+// with the default value declared for each variable.
+func serverURLWithDefaults(server *openapi3.Server) string {
+	serverURL := server.URL
+	for name, variable := range server.Variables {
+		if variable == nil {
+			continue
+		}
+		serverURL = strings.ReplaceAll(serverURL, "{"+name+"}", variable.Default)
+	}
+	return serverURL
 }
 
 type generateReqOptions struct {
