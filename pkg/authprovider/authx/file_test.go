@@ -98,3 +98,53 @@ func encryptAuthFile(t *testing.T, source string) string {
 	require.NoError(t, os.WriteFile(path, encrypted, 0600))
 	return path
 }
+
+func TestCookieParse(t *testing.T) {
+	tests := []struct {
+		name, raw, key, value string
+		wantErr               bool
+	}{
+		{"plain", "session=abc", "session", "abc", false},
+		{"set-cookie prefix with attributes", "Set-Cookie: session=abc; Path=/; HttpOnly", "session", "abc", false},
+		{"base64 padding in value", "session=YWJjZA==; Path=/", "session", "YWJjZA==", false},
+		{"equals in value with prefix", "Set-Cookie: a=b=c; HttpOnly", "a", "b=c", false},
+		{"lower case prefix", "set-cookie: a=b", "a", "b", false},
+		{"upper case prefix", "SET-COOKIE: a=b", "a", "b", false},
+		{"no space after prefix", "Set-Cookie:a=b", "a", "b", false},
+		{"spaces around name and value", "Set-Cookie:  token = v ; Secure", "token", "v", false},
+		{"empty value", "a=; Path=/", "a", "", false},
+		{"no equals", "justaname; Path=/", "", "", true},
+		{"empty name", "=value", "", "", true},
+		{"prefix only", "Set-Cookie:", "", "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := Cookie{Raw: tt.raw}
+			err := c.Parse()
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.key, c.Key)
+			require.Equal(t, tt.value, c.Value)
+		})
+	}
+}
+
+func TestDynamicSecretKeepsBase64Cookie(t *testing.T) {
+	d := &Dynamic{
+		Secret: &Secret{
+			Type:    "Cookie",
+			Domains: []string{"example.com"},
+			Cookies: []Cookie{{Raw: "session={{token}}; Path=/"}},
+		},
+		TemplatePath: "login.yaml",
+		Variables:    []KV{{Key: "u", Value: "v"}},
+		Extracted:    map[string]interface{}{"token": "YWJjZA=="},
+	}
+	require.NoError(t, d.Secret.Validate())
+	require.NoError(t, d.applyValuesToSecret(d.Secret))
+	require.Equal(t, "session", d.Secret.Cookies[0].Key)
+	require.Equal(t, "YWJjZA==", d.Secret.Cookies[0].Value)
+}
