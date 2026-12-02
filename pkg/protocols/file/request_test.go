@@ -492,3 +492,78 @@ func TestFileDecompressorMaxSize(t *testing.T) {
 		})
 	}
 }
+
+func TestFileArchiveExtractorContinuesAfterEntryScanError(t *testing.T) {
+	origChunkSize := chunkSize
+	chunkSize = 1024
+	t.Cleanup(func() { chunkSize = origChunkSize })
+
+	// Build a two-entry ZIP where the first entry has a single line exceeding
+	// chunkSize (triggering bufio.ErrTooLong) and the second entry matches.
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	w1, err := zw.Create("oversized.txt")
+	require.NoError(t, err)
+	_, err = w1.Write(bytes.Repeat([]byte("A"), 2048))
+	require.NoError(t, err)
+	w2, err := zw.Create("match.txt")
+	require.NoError(t, err)
+	_, err = w2.Write([]byte("SECOND_ENTRY_MATCH\n"))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+
+	inputDir := t.TempDir()
+	zipPath := filepath.Join(inputDir, "two-entries.zip")
+	require.NoError(t, os.WriteFile(zipPath, zipBuf.Bytes(), permissionutil.TempFilePermission))
+
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	templateID := "testing-extractor-entry-error"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	prog := &countingProgress{Progress: executerOpts.Progress}
+	executerOpts.Progress = prog
+
+	request := &Request{
+		ID:          templateID,
+		MaxSize:     "1Mb",
+		NoRecursive: false,
+		Extensions:  []string{"all"},
+		Archive:     true,
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{
+				{
+					Name:  "second-entry-match",
+					Part:  "raw",
+					Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+					Words: []string{"SECOND_ENTRY_MATCH"},
+				},
+			},
+		},
+		options: executerOpts,
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	var (
+		mu           sync.Mutex
+		matchedNames []string
+	)
+	input := contextargs.NewWithInput(t.Context(), inputDir)
+	err = request.ExecuteWithResults(input, make(output.InternalEvent), make(output.InternalEvent), func(event *output.InternalWrappedEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, res := range event.Results {
+			if res.MatcherName != "" {
+				matchedNames = append(matchedNames, res.MatcherName)
+			}
+		}
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), prog.failed.Load(), "oversized entry should be counted as failed")
+	require.Equal(t, int64(1), prog.requests.Load(), "second entry should still be scanned")
+	require.Contains(t, matchedNames, "second-entry-match")
+}
