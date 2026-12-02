@@ -3006,6 +3006,7 @@
     "userAgent.UserAgentHolder": {
       "description": "userAgent for the headless http request",
       "enum": [
+        "random",
         "off",
         "default",
         "custom"
