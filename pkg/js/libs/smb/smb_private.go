@@ -56,8 +56,13 @@ func getSMBInfo(conn net.Conn, setupSession, v1 bool) (*zgrabsmb.SMBLog, error) 
 	return result, nil
 }
 
+// updateSMBv1Support probes the server over SMBv1 after an SMBv2 negotiation.
+// The probe sets up a session as well, because NativeOs, NTLM and GroupName are
+// only filled from the SMBv1 session-setup response and never by the SMBv2 path.
+// The probe reuses the connection that used to be a bare SMBv1 negotiate, so a
+// server is still dialed once more, not twice.
 func updateSMBv1Support(ctx context.Context, result *zgrabsmb.SMBLog, dial smbInfoDialFunc) {
-	if result == nil || result.SupportV1 {
+	if result == nil || (result.SupportV1 && hasSMBv1Session(result)) {
 		return
 	}
 
@@ -69,9 +74,22 @@ func updateSMBv1Support(ctx context.Context, result *zgrabsmb.SMBLog, dial smbIn
 		_ = conn.Close()
 	}()
 
-	v1Result, err := getSMBInfo(conn, false, true)
+	v1Result, err := getSMBInfo(conn, true, true)
 	if err != nil || v1Result == nil || !v1Result.SupportV1 {
 		return
 	}
 	result.SupportV1 = true
+	if result.NativeOs == "" {
+		result.NativeOs = v1Result.NativeOs
+	}
+	if result.NTLM == "" {
+		result.NTLM = v1Result.NTLM
+	}
+	if result.GroupName == "" {
+		result.GroupName = v1Result.GroupName
+	}
+}
+
+func hasSMBv1Session(result *zgrabsmb.SMBLog) bool {
+	return result.NativeOs != "" || result.NTLM != "" || result.GroupName != ""
 }
