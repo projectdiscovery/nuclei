@@ -36,9 +36,9 @@ func (q *Path) Parse(req *retryablehttp.Request) (bool, error) {
 	q.req = req
 	// RawPath holds the path as written when Path keeps it unescaped too,
 	// so it is read before EscapedPath, which would escape it again.
-	rawPath := req.URL.RawPath
+	rawPath := req.RawPath
 	if rawPath == "" {
-		rawPath = req.URL.EscapedPath()
+		rawPath = req.EscapedPath()
 	}
 	q.originalPath = rawPath
 	q.value = NewValue("")

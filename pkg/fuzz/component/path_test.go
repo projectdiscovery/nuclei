@@ -379,6 +379,8 @@ func TestURLComponent_RawRequestKeepsEscapes(t *testing.T) {
 			require.NoError(t, p.SetValue("3", "x"))
 			rebuilt, err := p.Rebuild()
 			require.NoError(t, err)
+			require.Equal(t, "/a%2Fb/c%2520d/x", rebuilt.Path)
+			require.Contains(t, rebuilt.String(), "/a%2Fb/c%2520d/x?k=v")
 			dump, err := rebuilt.Dump()
 			require.NoError(t, err)
 			require.Contains(t, string(dump), "GET /a%2Fb/c%2520d/x?k=v HTTP/1.1\r\n")

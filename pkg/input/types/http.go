@@ -255,6 +255,11 @@ func ParseRawRequest(raw string) (rr *RequestResponse, err error) {
 	// .http files use the absolute form, which already carries the authority
 	var urlx *urlutil.URL
 	target := parts[1]
+	// path of the request target as written, without query or fragment
+	rawPath := target
+	if i := strings.IndexAny(rawPath, "?#"); i >= 0 {
+		rawPath = rawPath[:i]
+	}
 	if stringsutil.HasPrefixAnyI(target, urlutil.HTTP+urlutil.SchemeSeparator, urlutil.HTTPS+urlutil.SchemeSeparator) {
 		// urlutil.ParseAbsoluteURL only accepts lowercase schemes; preserve the
 		// remainder of the request target unchanged.
@@ -262,6 +267,13 @@ func ParseRawRequest(raw string) (rr *RequestResponse, err error) {
 			target = strings.ToLower(scheme) + urlutil.SchemeSeparator + rest
 		}
 		urlx, err = urlutil.ParseAbsoluteURL(target, true)
+		// the path starts after the authority
+		_, authorityAndPath, _ := strings.Cut(rawPath, urlutil.SchemeSeparator)
+		if i := strings.IndexByte(authorityAndPath, '/'); i >= 0 {
+			rawPath = authorityAndPath[i:]
+		} else {
+			rawPath = ""
+		}
 	} else {
 		urlx, err = urlutil.ParseRawRelativePath(target, true)
 	}
@@ -270,7 +282,7 @@ func ParseRawRequest(raw string) (rr *RequestResponse, err error) {
 	}
 	// keep the path as written in the request target so percent-escapes such
 	// as %2F or %2520 are neither decoded nor escaped again later
-	if rawPath := requestTargetPath(target); strings.HasPrefix(rawPath, "/") {
+	if strings.HasPrefix(rawPath, "/") {
 		urlx.RawPath = rawPath
 	}
 	rr.URL = *urlx
@@ -328,22 +340,6 @@ func ParseRawRequest(raw string) (rr *RequestResponse, err error) {
 	// set raw request
 	rr.Request.Raw = raw
 	return rr, nil
-}
-
-// requestTargetPath returns the path of a request target as written,
-// without the scheme, authority, query or fragment.
-func requestTargetPath(target string) string {
-	if _, rest, ok := strings.Cut(target, urlutil.SchemeSeparator); ok {
-		i := strings.IndexByte(rest, '/')
-		if i < 0 {
-			return ""
-		}
-		target = rest[i:]
-	}
-	if i := strings.IndexAny(target, "?#"); i >= 0 {
-		target = target[:i]
-	}
-	return target
 }
 
 // ParseRawRequestWithURL parses a raw request from a string with given url
