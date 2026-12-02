@@ -247,6 +247,9 @@ func (c *MSSQLClient) ExecuteQuery(ctx context.Context, host string, port int, u
 
 	data, err := utils.UnmarshalSQLRows(rows)
 	if err != nil {
+		if errors.Is(err, utils.ErrSQLRowsIncomplete) {
+			return nil, err
+		}
 		if data != nil && len(data.Rows) > 0 {
 			return data, nil
 		}

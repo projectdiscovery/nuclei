@@ -61,6 +61,7 @@ func TestUnmarshalSQLRowsReportsIterationError(t *testing.T) {
 
 	result, err := UnmarshalSQLRows(rows)
 	require.ErrorIs(t, err, errRowsBroken)
+	require.ErrorIs(t, err, ErrSQLRowsIncomplete)
 	require.NotNil(t, result)
 	require.Len(t, result.Rows, 1, "rows read before the error are still returned")
 	require.Equal(t, map[string]interface{}{"name": "first"}, result.Rows[0])
