@@ -186,6 +186,17 @@ func (f *Filter) matchesIncludes(m *Metadata) bool {
 // If IDs or ExcludeIDs are modified after calling Matches, this must be called manually.
 // This method is not thread-safe, so make sure noone is using the filter when calling it.
 func (f *Filter) Compile() {
+	// Tags, authors and their include/exclude counterparts compare against
+	// template metadata, which stringslice.Normalize lowercases at parse time,
+	// so user-supplied values must be normalized the same way — otherwise
+	// "-tags CVE" silently matches nothing and "-etags DOS" fails to exclude
+	// at all. IDs already get this below; the legacy templates.TagFilter did it
+	// for every value via splitCommaTrim.
+	f.Tags = normalizeFilterValues(f.Tags)
+	f.Authors = normalizeFilterValues(f.Authors)
+	f.ExcludeTags = normalizeFilterValues(f.ExcludeTags)
+	f.IncludeTags = normalizeFilterValues(f.IncludeTags)
+
 	f.includeIDPatterns = nil
 	f.includeIDs = make(map[string]struct{}, len(f.IDs))
 	for _, p := range f.IDs {
@@ -207,6 +218,20 @@ func (f *Filter) Compile() {
 			f.excludeIDs[idOrPattern] = struct{}{}
 		}
 	}
+}
+
+// normalizeFilterValues returns a copy of values lowercased and trimmed, to
+// mirror the normalization template metadata goes through when it is parsed.
+// A copy keeps the caller's slice (e.g. the loader config) untouched.
+func normalizeFilterValues(values []string) []string {
+	if len(values) == 0 {
+		return values
+	}
+	normalized := make([]string, len(values))
+	for i, value := range values {
+		normalized[i] = strings.ToLower(strings.TrimSpace(value))
+	}
+	return normalized
 }
 
 // matchesIncludeID reports whether templateID matches any entry in includeIDs or includeIDPatterns.
