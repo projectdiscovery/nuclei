@@ -321,7 +321,12 @@ func (e *NucleiEngine) ExecuteCallbackWithCtx(ctx context.Context, callback ...f
 			filtered = append(filtered, cb)
 		}
 	}
-	e.resultCallbacks = append(e.resultCallbacks, filtered...)
+	// The callbacks passed here belong to this execution only. Keep the ones
+	// registered on the engine (WithResultCallback) and drop these once the scan
+	// has finished, otherwise a later call replays its results to them as well.
+	engineCallbacks := e.resultCallbacks
+	e.resultCallbacks = append(engineCallbacks[:len(engineCallbacks):len(engineCallbacks)], filtered...)
+	defer func() { e.resultCallbacks = engineCallbacks }()
 
 	templatesAndWorkflows := append(e.store.Templates(), e.store.Workflows()...)
 	if len(templatesAndWorkflows) == 0 {
