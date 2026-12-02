@@ -201,9 +201,10 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		request.denyList[excludeItem] = struct{}{}
 		// also add a cleaned version as the exclusion path can be dirty (eg. /a/b/c, /a/b/c/, a///b///c/../d)
 		request.denyList[filepath.Clean(excludeItem)] = struct{}{}
-		// extension rules match case-insensitively (see isInDenyList),
-		// so index the lowercase form of leading-dot entries as well
-		if strings.HasPrefix(excludeItem, ".") {
+		// extension rules match case-insensitively (see isInDenyList), so
+		// index the lowercase form of pure extension entries (leading dot,
+		// no path separator) as well; path rules stay case-sensitive
+		if strings.HasPrefix(excludeItem, ".") && !strings.ContainsAny(excludeItem, "/\\") {
 			request.denyList[strings.ToLower(excludeItem)] = struct{}{}
 		}
 	}
