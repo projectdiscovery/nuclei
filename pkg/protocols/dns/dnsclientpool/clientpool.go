@@ -96,17 +96,19 @@ func Get(options *types.Options, configuration *Configuration) (*Client, error) 
 	if len(options.InternalResolversList) == 0 && hasPolicyResolver(configuration.Resolvers) {
 		return getPolicyClient(options, configuration)
 	}
-	hash := configuration.Hash()
-	if client, ok := clientPool.Get(hash); ok {
-		return client, nil
-	}
-
 	resolvers := defaultResolvers
 	if len(options.InternalResolversList) > 0 {
 		resolvers = options.InternalResolversList
 	} else if len(configuration.Resolvers) > 0 {
 		resolvers = configuration.Resolvers
 	}
+	// The resolvers that apply also depend on the scan's -r list, so they
+	// are part of the key: scans with different lists must not share a client.
+	hash := configuration.Hash() + "|" + strings.Join(resolvers, ",")
+	if client, ok := clientPool.Get(hash); ok {
+		return client, nil
+	}
+
 	dnsClient, err := retryabledns.NewWithOptions(retryabledns.Options{
 		BaseResolvers: resolvers,
 		MaxRetries:    configuration.Retries,
