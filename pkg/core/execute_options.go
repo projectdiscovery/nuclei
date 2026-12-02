@@ -9,6 +9,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/scanstrategy"
@@ -35,22 +36,11 @@ func (e *Engine) ExecuteWithResults(ctx context.Context, templatesList []*templa
 func (e *Engine) ExecuteScanWithOpts(ctx context.Context, templatesList []*templates.Template, target provider.InputProvider, noCluster bool) *atomic.Bool {
 	results := &atomic.Bool{}
 	selfcontainedWg := &sync.WaitGroup{}
+	httpclientpool.ResetSharedResponses(e.options)
 
 	totalReqBeforeCluster := getRequestCount(templatesList) * int(target.Count())
 
-	// attempt to cluster templates if noCluster is false
-	var finalTemplates []*templates.Template
-	clusterCount := 0
-	if !noCluster {
-		var clusterMappings map[string][]string
-		finalTemplates, clusterCount, clusterMappings = templates.ClusterTemplates(templatesList, e.executerOpts)
-		// Store cluster mappings in executerOpts for SDK access (thread-safe)
-		if clusterMappings != nil {
-			e.executerOpts.ClusterMappings = types.NewClusterMappingsMap(clusterMappings)
-		}
-	} else {
-		finalTemplates = templatesList
-	}
+	finalTemplates, clusterCount := e.clusterTemplates(templatesList, noCluster)
 
 	totalReqAfterClustering := getRequestCount(finalTemplates) * int(target.Count())
 
@@ -162,8 +152,14 @@ func (e *Engine) executeTemplateSpray(ctx context.Context, templatesList []*temp
 // executeHostSpray executes scan using host spray strategy where templates are iterated over each target
 func (e *Engine) executeHostSpray(ctx context.Context, templatesList []*templates.Template, target provider.InputProvider) *atomic.Bool {
 	results := &atomic.Bool{}
-	wp, _ := syncutil.New(syncutil.WithSize(e.options.BulkSize + e.options.HeadlessBulkSize))
-	defer wp.Wait()
+	wp := newPool(e.options.BulkSize + e.options.HeadlessBulkSize) //nolint:varnamelen // wp names the pool throughout
+
+	// Targets are the positions here, and each target runs every template. A
+	// resumed scan skips the targets before the lowest one in flight at the
+	// interrupt, as the template-spray loop does for each template.
+	currentInfo, resumeFromInfo := e.hostSprayResumeInfo()
+
+	var index uint32
 
 	target.Iterate(func(value *contextargs.MetaInput) bool {
 		select {
@@ -172,6 +168,20 @@ func (e *Engine) executeHostSpray(ctx context.Context, templatesList []*template
 		default:
 		}
 
+		position := index
+		index++
+
+		if resumeFromInfo.IsCompleted() || position < resumeFromInfo.GetSkipUnder() {
+			e.options.Logger.Debug().Msgf("Skipping %q: Resume - Target already processed", value.Input)
+			e.tasksDone(int64(getSelectedCount(templatesList, e.selectionFor(value))))
+
+			return true
+		}
+
+		currentInfo.Lock()
+		currentInfo.InFlight[position] = struct{}{}
+		currentInfo.Unlock()
+
 		if err := wp.AddWithContext(ctx); err != nil {
 			return false
 		}
@@ -179,10 +189,46 @@ func (e *Engine) executeHostSpray(ctx context.Context, templatesList []*template
 		go func(targetval *contextargs.MetaInput) {
 			defer wp.Done()
 			e.executeTemplatesOnTarget(ctx, templatesList, targetval, results)
+
+			// A target that cancellation cut off didn't finish. It stays in flight,
+			// so the resumed scan runs it again.
+			if ctx.Err() == nil {
+				currentInfo.Lock()
+				delete(currentInfo.InFlight, position)
+				currentInfo.Unlock()
+			}
 		}(value)
 		return true
 	})
+	wp.Wait()
+
+	// A cancelled loop never took the remaining targets, so the scan isn't
+	// complete.
+	if ctx.Err() == nil {
+		currentInfo.Lock()
+		currentInfo.Completed = true
+		currentInfo.Unlock()
+	}
+
 	return results
+}
+
+// hostSprayResumeID keys the progress of a host-spray scan among the template
+// IDs of the resume file. A template ID can't hold an @, so it never collides.
+const hostSprayResumeID = "@host-spray"
+
+// clusterTemplates merges templates that send identical requests unless
+// noCluster is set, and returns the templates to run with the number merged.
+func (e *Engine) clusterTemplates(templatesList []*templates.Template, noCluster bool) ([]*templates.Template, int) {
+	if noCluster {
+		return templatesList, 0
+	}
+	finalTemplates, clusterCount, clusterMappings := templates.ClusterTemplates(templatesList, e.executerOpts)
+	// Store cluster mappings in executerOpts for SDK access (thread-safe)
+	if clusterMappings != nil {
+		e.executerOpts.ClusterMappings = types.NewClusterMappingsMap(clusterMappings)
+	}
+	return finalTemplates, clusterCount
 }
 
 // expectedWork returns the requests and the tasks the target-bound templates

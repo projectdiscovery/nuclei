@@ -16,11 +16,31 @@ import (
 type KV struct {
 	Map        mapsutil.Map[string, any]
 	OrderedMap *mapsutil.OrderedMap[string, any]
+
+	// duplicateAliases records the keys that Form.Decode generated for repeated
+	// parameters (foo_1, foo_2, ...), so they can be told apart from real
+	// parameters that only look like them.
+	duplicateAliases map[string]duplicateAlias
+}
+
+// duplicateAlias describes a generated key standing in for an earlier value of
+// a repeated parameter.
+type duplicateAlias struct {
+	key   string // generated key, only set while grouping
+	base  string // parameter name the value belongs to
+	index int    // position of the value among the repeated ones
+}
+
+func (kv *KV) setDuplicateAlias(key, base string, index int) {
+	if kv.duplicateAliases == nil {
+		kv.duplicateAliases = map[string]duplicateAlias{}
+	}
+	kv.duplicateAliases[key] = duplicateAlias{base: base, index: index}
 }
 
 // Clones the current state of the KV struct
 func (kv *KV) Clone() KV {
-	newKV := KV{}
+	newKV := KV{duplicateAliases: maps.Clone(kv.duplicateAliases)}
 	if kv.OrderedMap == nil {
 		newKV.Map = maps.Clone(kv.Map)
 		return newKV
@@ -62,6 +82,15 @@ func (kv *KV) Get(key string) interface{} {
 		return value
 	}
 	return kv.Map[key]
+}
+
+// Lookup gets a value from the KV struct and reports whether the key exists
+func (kv *KV) Lookup(key string) (any, bool) {
+	if kv.OrderedMap != nil {
+		return kv.OrderedMap.Get(key)
+	}
+	value, ok := kv.Map[key]
+	return value, ok
 }
 
 // Iterate iterates over the KV struct in insertion order
