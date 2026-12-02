@@ -2,7 +2,6 @@ package swagger
 
 import (
 	"fmt"
-	"github.com/projectdiscovery/nuclei/v3/pkg/utils/boundedread"
 	"io"
 	"maps"
 	"path"
@@ -44,14 +43,16 @@ func (j *SwaggerFormat) SetOptions(options formats.InputFormatOptions) {
 func (j *SwaggerFormat) Parse(input io.Reader, resultsCb formats.ParseReqRespCallback, filePath string) error {
 	schemav2 := &openapi2.T{}
 	ext := path.Ext(filePath)
-	data, err := boundedread.ReadAll(input, boundedread.MaxSpecFileSize)
-	if err != nil {
-		return errors.Wrap(err, "could not read data file")
-	}
+	var err error
 	if ext == ".yaml" || ext == ".yml" {
+		var data []byte
+		data, err = io.ReadAll(input)
+		if err != nil {
+			return errors.Wrap(err, "could not read data file")
+		}
 		err = decodeYAML(data, schemav2)
 	} else {
-		err = json.Unmarshal(data, schemav2)
+		err = json.NewDecoder(input).Decode(schemav2)
 	}
 	if err != nil {
 		return errors.Wrap(err, "could not decode openapi 2.0 schema")
