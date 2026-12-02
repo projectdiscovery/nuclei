@@ -9,6 +9,12 @@ import (
 // read back when the result event is built and never copied into output.
 const AuditEventKey = "__llm_audit"
 
+// MatcherNameEventKey holds the display name of the llm matcher currently
+// being evaluated, set by operators.Execute for the duration of the match call.
+// RecordLLMAudit keys the audit by it, so an unnamed matcher — whose raw Name
+// is empty — does not overwrite a sibling's audit under a shared empty key.
+const MatcherNameEventKey = "__llm_matcher_name"
+
 // LLMAudit records what the model was asked and what it answered.
 //
 // An llm verdict is not reproducible the way a regex match is: the same
