@@ -38,6 +38,7 @@ func TestRawRequestHostHeaderIsCaseInsensitive(t *testing.T) {
 					mu.Unlock()
 					_, _ = w.Write([]byte("ok"))
 				}))
+				t.Cleanup(ts.Close)
 
 				options := testutils.DefaultOptions
 				testutils.Init(options)
