@@ -19,7 +19,7 @@ import (
 // passed to that call.
 func TestExecuteCallbackWithCtxDoesNotReplayEarlierCallbacks(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, "ok")
+		_, _ = fmt.Fprint(w, "ok")
 	}))
 	defer srv.Close()
 
@@ -62,7 +62,7 @@ http:
 // the results of every execution.
 func TestExecuteCallbackWithCtxKeepsEngineCallback(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, "ok")
+		_, _ = fmt.Fprint(w, "ok")
 	}))
 	defer srv.Close()
 
