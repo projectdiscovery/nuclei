@@ -125,7 +125,7 @@ func (exporter *Exporter) WriteRows() error {
 		// Write the data to the database
 		_, err := exporter.collection.InsertOne(context.TODO(), data)
 		if err != nil {
-			gologger.Fatal().Msgf("Error inserting record into MongoDB collection: %s", err)
+			gologger.Error().Msgf("Error inserting record into MongoDB collection: %s", err)
 			return err
 		}
 
@@ -140,19 +140,18 @@ func (exporter *Exporter) Close() error {
 	exporter.mutex.Lock()
 	defer exporter.mutex.Unlock()
 
-	// Write all pending rows
-	err := exporter.WriteRows()
-	if err != nil {
-		// The error is already logged, return it to bubble up to the caller
-		return err
-	}
+	// Write all pending rows. A failed write must not leave the connection open,
+	// so the disconnect below runs either way.
+	writeErr := exporter.WriteRows()
 
 	// Close the database connection
-	err = exporter.connection.Disconnect(context.TODO())
-	if err != nil {
+	if err := exporter.connection.Disconnect(context.TODO()); err != nil {
 		gologger.Error().Msgf("Error disconnecting from MongoDB: %s", err)
-		return err
+		if writeErr == nil {
+			return err
+		}
 	}
 
-	return nil
+	// The write error is already logged, return it to bubble up to the caller
+	return writeErr
 }

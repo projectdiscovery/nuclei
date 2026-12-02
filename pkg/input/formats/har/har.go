@@ -3,7 +3,9 @@ package har
 import (
 	"encoding/base64"
 	"io"
+	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -39,7 +41,9 @@ type entry struct {
 		URL      string   `json:"url"`
 		Headers  []header `json:"headers"`
 		PostData *struct {
-			Text string `json:"text"`
+			MimeType string      `json:"mimeType"`
+			Text     *string     `json:"text"`
+			Params   []postParam `json:"params"`
 		} `json:"postData"`
 	} `json:"request"`
 	Response struct {
@@ -51,6 +55,15 @@ type entry struct {
 			Encoding string `json:"encoding"`
 		} `json:"content"`
 	} `json:"response"`
+}
+
+// postParam is a form field. HAR keeps fields either as text or as params.
+type postParam struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+	// FileName is a pointer so an empty filename (an unselected file input) is kept
+	FileName    *string `json:"fileName"`
+	ContentType string  `json:"contentType"`
 }
 
 type header struct {
@@ -100,11 +113,116 @@ func (h *HARFormat) Parse(input io.Reader, resultsCb formats.ParseReqRespCallbac
 func rawRequestOf(e entry) string {
 	var b strings.Builder
 	b.WriteString(e.Request.Method + " " + e.Request.URL + " HTTP/1.1\r\n")
-	writeHeaders(&b, e.Request.Headers)
+	headers := e.Request.Headers
+	var body string
 	if e.Request.PostData != nil {
-		b.WriteString(e.Request.PostData.Text)
+		var contentType string
+		body, contentType = postBody(e)
+		headers = withContentType(headers, contentType)
 	}
+	writeHeaders(&b, headers)
+	b.WriteString(body)
 	return b.String()
+}
+
+// defaultBoundary is used when a multipart capture names no boundary anywhere.
+const defaultBoundary = "----NucleiHARBoundary"
+
+// postBody returns the request body. A capture that stores the form as params
+// instead of text has no text, so the body is rebuilt from the params. The
+// second result is a Content-Type the outgoing request has to carry so that it
+// matches the rebuilt body, or "" when the captured headers already do.
+func postBody(e entry) (string, string) {
+	pd := e.Request.PostData
+	if pd.Text != nil {
+		return *pd.Text, ""
+	}
+	if len(pd.Params) == 0 {
+		return "", ""
+	}
+	// The outgoing Content-Type header decides the format; postData.mimeType
+	// only fills in when the header is missing.
+	headerType := headerValue(e.Request.Headers, "Content-Type")
+	contentType := headerType
+	if contentType == "" {
+		contentType = pd.MimeType
+	}
+	mediaType, mediaParams, _ := mime.ParseMediaType(contentType)
+	if strings.EqualFold(mediaType, "multipart/form-data") {
+		boundary := mediaParams["boundary"]
+		override := ""
+		if boundary == "" {
+			_, metaParams, _ := mime.ParseMediaType(pd.MimeType)
+			boundary = metaParams["boundary"]
+			if boundary == "" {
+				boundary = defaultBoundary
+			}
+			override = mime.FormatMediaType("multipart/form-data", map[string]string{"boundary": boundary})
+		} else if headerType == "" {
+			override = contentType
+		}
+		return multipartBody(pd.Params, boundary), override
+	}
+	values := make([]string, 0, len(pd.Params))
+	for _, p := range pd.Params {
+		values = append(values, url.QueryEscape(p.Name)+"="+url.QueryEscape(p.Value))
+	}
+	override := ""
+	if headerType == "" {
+		override = "application/x-www-form-urlencoded"
+	}
+	return strings.Join(values, "&"), override
+}
+
+// withContentType returns headers with Content-Type set to contentType, adding
+// it when missing. An empty contentType leaves the headers as they are.
+func withContentType(headers []header, contentType string) []header {
+	if contentType == "" {
+		return headers
+	}
+	out := make([]header, 0, len(headers)+1)
+	replaced := false
+	for _, h := range headers {
+		if !replaced && strings.EqualFold(h.Name, "Content-Type") {
+			h.Value = contentType
+			replaced = true
+		}
+		out = append(out, h)
+	}
+	if !replaced {
+		out = append(out, header{Name: "Content-Type", Value: contentType})
+	}
+	return out
+}
+
+func multipartBody(params []postParam, boundary string) string {
+	var b strings.Builder
+	for _, p := range params {
+		b.WriteString("--" + boundary + "\r\n")
+		disposition := `form-data; name="` + quoteEscaper.Replace(p.Name) + `"`
+		if p.FileName != nil {
+			disposition += `; filename="` + quoteEscaper.Replace(*p.FileName) + `"`
+		}
+		b.WriteString("Content-Disposition: " + disposition + "\r\n")
+		if p.ContentType != "" {
+			b.WriteString("Content-Type: " + p.ContentType + "\r\n")
+		}
+		b.WriteString("\r\n" + p.Value + "\r\n")
+	}
+	b.WriteString("--" + boundary + "--\r\n")
+	return b.String()
+}
+
+// quoteEscaper keeps a name or filename on one header line, the way browsers do
+var quoteEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\r", "%0D", "\n", "%0A")
+
+func headerValue(headers []header, name string) string {
+	for _, h := range headers {
+		if strings.EqualFold(h.Name, name) {
+			return h.Value
+		}
+	}
+	return ""
 }
 
 func rawResponseOf(e entry) string {
