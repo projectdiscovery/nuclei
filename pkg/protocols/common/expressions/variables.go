@@ -19,13 +19,22 @@ var (
 	unresolvedVariablesRegex = regexp.MustCompile(`(?:%7[B|b]|\{){2}([^}]+)(?:%7[D|d]|\}){2}["'\)\}]*`)
 )
 
+func findVariableMatches(data string) [][]string {
+	// An opening marker starts with two raw braces or includes a %7 escape.
+	// The latter also covers markers that mix raw and encoded braces.
+	if !strings.Contains(data, "{{") && !strings.Contains(data, "%7") {
+		return nil
+	}
+	return unresolvedVariablesRegex.FindAllStringSubmatch(data, -1)
+}
+
 // ContainsUnresolvedVariables returns an error with variable names if the passed
 // input contains unresolved {{<pattern-here>}} variables.
 func ContainsUnresolvedVariables(items ...string) error {
 	for _, data := range items {
-		matches := unresolvedVariablesRegex.FindAllStringSubmatch(data, -1)
+		matches := findVariableMatches(data)
 		if len(matches) == 0 {
-			return nil
+			continue
 		}
 		var unresolvedVariables []string
 		for _, match := range matches {
@@ -54,9 +63,9 @@ func ContainsUnresolvedVariables(items ...string) error {
 // input contains unresolved {{<pattern-here>}} variables within the provided list
 func ContainsVariablesWithNames(names map[string]interface{}, items ...string) error {
 	for _, data := range items {
-		matches := unresolvedVariablesRegex.FindAllStringSubmatch(data, -1)
+		matches := findVariableMatches(data)
 		if len(matches) == 0 {
-			return nil
+			continue
 		}
 		var unresolvedVariables []string
 		for _, match := range matches {
@@ -89,9 +98,9 @@ func ContainsVariablesWithNames(names map[string]interface{}, items ...string) e
 func ContainsVariablesWithIgnoreList(skipNames map[string]interface{}, items ...string) error {
 	var unresolvedVariables []string
 	for _, data := range items {
-		matches := unresolvedVariablesRegex.FindAllStringSubmatch(data, -1)
+		matches := findVariableMatches(data)
 		if len(matches) == 0 {
-			return nil
+			continue
 		}
 		for _, match := range matches {
 			if len(match) < 2 {
@@ -118,6 +127,26 @@ func ContainsVariablesWithIgnoreList(skipNames map[string]interface{}, items ...
 	}
 
 	return nil
+}
+
+// ReferencesVariables reports whether data contains a {{...}} marker that
+// refers to a variable in names, either alone or inside an expression. It
+// parses the marker but does not evaluate it.
+func ReferencesVariables(data string, names map[string]interface{}) bool {
+	for _, match := range findVariableMatches(data) {
+		expr, err := govaluate.NewEvaluableExpressionWithFunctions(match[1], dsl.HelperFunctions)
+		if err != nil {
+			continue
+		}
+
+		for _, name := range expr.Vars() {
+			if _, ok := names[name]; ok {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 func hasLiteralsOnly(data string) bool {
