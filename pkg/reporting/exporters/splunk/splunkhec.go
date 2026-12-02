@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/pkg/errors"
@@ -87,10 +88,14 @@ func New(option *Options) (*Exporter, error) {
 	}
 	base_url := fmt.Sprintf("%s%s", scheme, addr)
 	sourcetype := "nuclei:splunk-hec:exporter:json"
-	url := fmt.Sprintf("%s/services/collector/event?index=%s&sourcetype=%s&source=%s", base_url, option.IndexName, sourcetype, base_url)
+	query := url.Values{}
+	query.Set("index", option.IndexName)
+	query.Set("sourcetype", sourcetype)
+	query.Set("source", base_url)
+	eventURL := fmt.Sprintf("%s/services/collector/event?%s", base_url, query.Encode())
 
 	ei = &Exporter{
-		url:            url,
+		url:            eventURL,
 		authentication: authentication,
 		splunk:         client,
 	}
@@ -100,7 +105,14 @@ func New(option *Options) (*Exporter, error) {
 // Export exports a passed result event to Splunk
 func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	// creating a request
-	req, err := http.NewRequest(http.MethodPost, exporter.url, nil)
+	d := data{Event: event}
+	b, err := json.Marshal(&d)
+	if err != nil {
+		return err
+	}
+
+	// a bytes reader sets Content-Length and GetBody, so the event is not sent chunked
+	req, err := http.NewRequest(http.MethodPost, exporter.url, bytes.NewReader(b))
 	if err != nil {
 		return errors.Wrap(err, "could not make request")
 	}
@@ -110,13 +122,6 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	userAgent := useragent.PickRandom()
 	req.Header.Set("User-Agent", userAgent.Raw)
 	req.Header.Add("Content-Type", "application/json")
-
-	d := data{Event: event}
-	b, err := json.Marshal(&d)
-	if err != nil {
-		return err
-	}
-	req.Body = io.NopCloser(bytes.NewReader(b))
 
 	res, err := exporter.splunk.Do(req)
 	if err != nil {
