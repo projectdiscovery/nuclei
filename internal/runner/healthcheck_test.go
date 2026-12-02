@@ -49,12 +49,13 @@ func TestAppendPDCPHealthCheckKo(t *testing.T) {
 func TestAppendPDCPHealthCheckCredsError(t *testing.T) {
 	var b strings.Builder
 	appendPDCPHealthCheck(&b, func() (*pdcpauth.PDCPCredentials, error) {
-		return nil, errors.New("invalid creds file")
+		return nil, errors.New("yaml: unknown anchor 'sensitive-token' referenced")
 	}, func(key, server, tool string) (*pdcpauth.PDCPCredentials, error) {
 		t.Fatal("validate should not be called")
 		return nil, nil
 	})
-	require.Equal(t, "PDCP API => Ko (invalid creds file)\n", b.String())
+	require.Equal(t, "PDCP API => Ko (could not load credentials)\n", b.String())
+	require.NotContains(t, b.String(), "sensitive-token")
 }
 
 func TestAppendPDCPHealthCheckInvalidResponse(t *testing.T) {

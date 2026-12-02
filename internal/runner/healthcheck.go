@@ -118,7 +118,7 @@ func appendPDCPHealthCheck(
 	if err != nil {
 		// Only check when an API key is configured.
 		if !errors.Is(err, pdcpauth.ErrNoCreds) {
-			fmt.Fprintf(test, "PDCP API => Ko (%s)\n", err)
+			fmt.Fprintln(test, "PDCP API => Ko (could not load credentials)")
 		}
 		return
 	}
