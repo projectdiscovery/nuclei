@@ -236,6 +236,39 @@ username=admin&password=login`, parseURL(t, "https://test.com"), false, false)
 	require.Equal(t, "username=admin&password=login", request.Data, "Could not parse request data correctly")
 }
 
+// A self-contained request with a relative target takes its authority from
+// the Host header whatever its spelling.
+func TestParseRawRequestRelativeTargetHostIsCaseInsensitive(t *testing.T) {
+	for _, spelling := range []string{"Host", "host", "HOST"} {
+		t.Run(spelling, func(t *testing.T) {
+			request, err := ParseRawRequest("GET /admin HTTP/1.1\r\n"+spelling+": example.com\r\n\r\n", false)
+			require.NoError(t, err)
+			require.Equal(t, "http://example.com/admin", request.FullURL)
+		})
+	}
+}
+
+// With several spellings of Host the same one is chosen every time: the exact
+// "Host" spelling, otherwise the lowest key in byte order.
+func TestHostHeaderIsDeterministic(t *testing.T) {
+	request := &Request{Headers: map[string]string{"host": "b.test", "Host": "a.test", "HOST": "c.test"}}
+	for range 50 {
+		host, ok := request.HostHeader()
+		require.True(t, ok)
+		require.Equal(t, "a.test", host)
+	}
+
+	request = &Request{Headers: map[string]string{"host": "b.test", "HOST": "c.test", "hOST": "d.test"}}
+	for range 50 {
+		host, ok := request.HostHeader()
+		require.True(t, ok)
+		require.Equal(t, "c.test", host)
+	}
+
+	_, ok := (&Request{Headers: map[string]string{"X-Host": "a.test"}}).HostHeader()
+	require.False(t, ok)
+}
+
 func TestParseRawRequestVersionlessRequestLine(t *testing.T) {
 	// A two-field request line omits the path, so the second field is the
 	// version. Testing it with a substring match also claimed any path that
@@ -308,6 +341,51 @@ Connection: close`, parseURL(t, "http://scanme.sh"), true, false)
 	require.Nil(t, err, "could not parse unsafe request with annotation")
 	require.Contains(t, string(request.UnsafeRawBytes), "GET /foo HTTP/1.1", "unsafe request line should be preserved")
 	require.NotContains(t, string(request.UnsafeRawBytes), "@Host:", "annotation lines must not be present in unsafe raw bytes")
+}
+
+func TestSplitAnnotations(t *testing.T) {
+	tests := []struct {
+		name        string
+		request     string
+		annotations string
+	}{
+		{name: "empty"},
+		{name: "no annotations", request: "GET / HTTP/1.1\r\nHost: a\r\n\r\n"},
+		{
+			name:        "leading annotations",
+			request:     "@Host: b\r\n@timeout: 5s\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n",
+			annotations: "@Host: b\r\n@timeout: 5s\r\n",
+		},
+		{
+			name:        "annotation lines after the request line",
+			request:     "@once\nPOST / HTTP/1.1\n@Host: c\n\nhello\n@Host: d\n",
+			annotations: "@once\n",
+		},
+		{
+			name:        "annotations without a request line",
+			request:     "@Host: b\n@once",
+			annotations: "@Host: b\n@once",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			annotations, rest := SplitAnnotations(tt.request)
+			require.Equal(t, tt.annotations, annotations)
+			require.Equal(t, tt.request, annotations+rest)
+		})
+	}
+}
+
+func TestParseUnsafeRequestKeepsAnnotationLinesInBody(t *testing.T) {
+	const (
+		head = "POST /foo HTTP/1.1\nHost: {{Hostname}}\n\n"
+		body = "hello\n@Host: decoy.example\n"
+	)
+	request, err := Parse("@Host: honey.scanme.sh\n"+head+body, parseURL(t, "http://scanme.sh"), true, false)
+	require.NoError(t, err)
+	require.Equal(t, head+body, string(request.UnsafeRawBytes))
+	require.Equal(t, body, request.Data)
 }
 
 func TestTryFillCustomHeaders(t *testing.T) {
@@ -436,4 +514,21 @@ func parseURL(t *testing.T, inputurl string) *urlutil.URL {
 		t.Fatalf("failed to parse url %v", urlx)
 	}
 	return urlx
+}
+
+func TestUnsafeRequestLineWithoutPathIsKept(t *testing.T) {
+	const request = "GET\r\nHost: example.com\r\n\r\n"
+
+	var req *Request
+	require.NotPanics(t, func() {
+		var err error
+		req, err = Parse(request, parseURL(t, "https://example.com"), true, false)
+		require.NoError(t, err)
+	})
+	require.Equal(t, "GET", req.Method)
+	require.Equal(t, "", req.Path)
+	require.Equal(t, request, string(req.UnsafeRawBytes))
+
+	_, err := Parse(request, parseURL(t, "https://example.com"), false, false)
+	require.Error(t, err, "a safe request must still need a full request line")
 }

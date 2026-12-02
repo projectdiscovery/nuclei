@@ -1021,6 +1021,8 @@ Part Definitions:
 - <code>response</code> - HTTP response received from server
 - <code>status_code</code> - Status Code received from the Server
 - <code>body</code> - HTTP response body received from server (default)
+- <code>raw_body</code> - HTTP response body as received, before content decoding
+- <code>raw_response</code> - HTTP response headers followed by raw_body
 - <code>content_length</code> - HTTP Response content length
 - <code>header,all_headers</code> - HTTP response headers
 - <code>duration</code> - HTTP request time duration
@@ -2135,6 +2137,24 @@ Valid values:
   - <code>time_delay</code>
 
   - <code>xss_context</code>
+
+  - <code>ssti</code>
+
+  - <code>sqli_error</code>
+
+  - <code>lfi</code>
+
+  - <code>open_redirect</code>
+
+  - <code>crlf</code>
+
+  - <code>ssrf</code>
+
+  - <code>cors</code>
+
+  - <code>cmdi</code>
+
+  - <code>host_header_injection</code>
 </div>
 
 <hr />
@@ -3775,6 +3795,8 @@ Part Definitions:
 - <code>req</code> - Headless request made from the client
 - <code>duration</code> - Latest measured operation duration in seconds
 - <code>resp,body,data</code> - Headless response received from client (default)
+- <code>header,all_headers</code> - Headless response headers
+- <code>status_code</code> - Status code received from the server
 
 <hr />
 

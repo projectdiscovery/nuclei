@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"flag"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/boundedread"
 	"os"
 	"path/filepath"
 
@@ -52,7 +53,7 @@ func main() {
 	if err != nil {
 		gologger.Fatal().Msgf("failed to create signer: %s", err)
 	}
-	certData, err := os.ReadFile(cert)
+	certData, err := boundedread.ReadFile(cert, boundedread.MaxKeyFileSize)
 	if err != nil {
 		gologger.Fatal().Msgf("failed to read certificate file %s: %s", cert, err)
 	}

@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 
+	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/logrusorgru/aurora/v4"
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
@@ -21,6 +23,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/globalmatchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/offlinehttp"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
@@ -571,6 +574,7 @@ func (template *Template) compileProtocolRequests(options *protocols.ExecutorOpt
 	if options.Options.OfflineHTTP {
 		return template.compileOfflineHTTPRequest(options)
 	}
+	http.KeepRawResponses(template.RequestsHTTP, options.Flow)
 
 	var requests []protocols.Request
 	caps := CapabilitiesFromOptions(options.Options)
@@ -679,8 +683,17 @@ mainLoop:
 	}
 	if len(operatorsList) > 0 {
 		options.Operators = operatorsList
+		requests := []protocols.Request{&offlinehttp.Request{}}
+		if options.Flow != "" {
+			// flow calls http(1), http(2), ... so every step needs its own
+			// request evaluating only that step's operators.
+			requests = make([]protocols.Request, 0, len(operatorsList))
+			for _, ops := range operatorsList {
+				requests = append(requests, &offlinehttp.Request{Operators: ops})
+			}
+		}
 		var err error
-		template.Executer, err = tmplexec.NewTemplateExecuter([]protocols.Request{&offlinehttp.Request{}}, options)
+		template.Executer, err = tmplexec.NewTemplateExecuter(requests, options)
 		if err != nil {
 			// it seems like flow executor cannot be used for offline http matching (ex:http(1) && http(2))
 			return ErrIncompatibleWithOfflineMatching
@@ -924,40 +937,17 @@ func applyTemplateVerification(template *Template, data []byte) {
 	verificationDigest, digestErr := templateVerificationDigest(data, template)
 	template.verificationDigest = verificationDigest
 
-	// check if the template is verified
-	// only valid templates can be verified or signed
-	if digestErr == nil && options.TemplateVerificationCallback != nil && options.TemplatePath != "" {
-		if cached := options.TemplateVerificationCallback(options.TemplatePath); cached != nil {
-			if cached.ContentDigest == verificationDigest && cached.ContentDigest != ([sha256.Size]byte{}) && cachedTemplateVerificationIsTrusted(cached) {
-				template.Verified = cached.Verified
-				template.TemplateVerifier = cached.Verifier
-				template.verifierFingerprint = cached.VerifierFingerprint
-				options.TemplateVerifier = cached.Verifier
-				// Mirror verification onto options for execution-time checks.
-				options.Verified = cached.Verified
-				//nolint
-				if !(template.Verified && template.TemplateVerifier == "projectdiscovery/nuclei-templates") {
-					template.Options.RawTemplate = data
-				}
+	// index.gob is an unauthenticated local file. A forged entry can pair
+	// Verified=true with a trusted fingerprint and a digest of the
+	// unsigned payload, so never copy a cached verdict from it. Only
+	// verdicts this process computed are reused. Unsigned templates still
+	// short-circuit in ExtractSignatureAndContent with no ECDSA.
+	verifier := templateVerifier(template, data, verificationDigest, digestErr == nil)
 
-				return
-			}
-		}
-	}
-
-	var verifier *signer.TemplateSigner
-
-	for _, verifier = range signer.DefaultTemplateVerifiers {
-		template.Verified, _ = verifier.Verify(data, template)
-		if config.DefaultConfig.LogAllEvents {
-			gologger.Verbose().Msgf("template %v verified by %s : %v", template.ID, verifier.Identifier(), template.Verified)
-		}
-
-		if template.Verified {
-			template.TemplateVerifier = verifier.Identifier()
-			template.verifierFingerprint = verifier.Fingerprint()
-			break
-		}
+	template.Verified = verifier != nil
+	if template.Verified {
+		template.TemplateVerifier = verifier.Identifier()
+		template.verifierFingerprint = verifier.Fingerprint()
 	}
 
 	options.TemplateVerifier = template.TemplateVerifier
@@ -970,6 +960,48 @@ func applyTemplateVerification(template *Template, data []byte) {
 	}
 }
 
+// verifiedTemplatesCacheSize stays above the number of signed templates in
+// nuclei-templates so loading the whole set again does not evict its own
+// entries.
+const verifiedTemplatesCacheSize = 1 << 15
+
+// verifiedTemplates maps the verification digest of a template that passed
+// signature verification in this process to the verifier that accepted it.
+// It lets a process that loads the same templates several times (for example
+// one SDK engine per scan) run the ECDSA check once per content. It is
+// memory-only, so a verdict can never come from a file on disk. lru.New only
+// fails for a non-positive size.
+var verifiedTemplates, _ = lru.New[[sha256.Size]byte, *signer.TemplateSigner](verifiedTemplatesCacheSize)
+
+// templateVerifier returns the default verifier that accepts data, or nil when
+// none does. Only successful verifications are cached: a verifier added later
+// may accept a template that failed before.
+func templateVerifier(template *Template, data []byte, digest [sha256.Size]byte, cacheable bool) *signer.TemplateSigner {
+	if cacheable {
+		// The verifier list can change at runtime, so a verdict from a
+		// verifier that is no longer listed does not count.
+		if verifier, ok := verifiedTemplates.Get(digest); ok && slices.Contains(signer.DefaultTemplateVerifiers, verifier) {
+			return verifier
+		}
+	}
+
+	for _, verifier := range signer.DefaultTemplateVerifiers {
+		verified, _ := verifier.Verify(data, template)
+		if config.DefaultConfig.LogAllEvents {
+			gologger.Verbose().Msgf("template %v verified by %s : %v", template.ID, verifier.Identifier(), verified)
+		}
+
+		if verified {
+			if cacheable {
+				verifiedTemplates.Add(digest, verifier)
+			}
+			return verifier
+		}
+	}
+
+	return nil
+}
+
 // ContentDigest returns the digest used to bind cached signature
 // verification to template and imported-file contents.
 func (template *Template) ContentDigest() [sha256.Size]byte {
@@ -980,20 +1012,6 @@ func (template *Template) ContentDigest() [sha256.Size]byte {
 // authenticated this template.
 func (template *Template) VerifierFingerprint() [sha256.Size]byte {
 	return template.verifierFingerprint
-}
-
-func cachedTemplateVerificationIsTrusted(cached *protocols.TemplateVerification) bool {
-	if !cached.Verified || cached.VerifierFingerprint == ([sha256.Size]byte{}) {
-		return false
-	}
-
-	for _, verifier := range signer.DefaultTemplateVerifiers {
-		if verifier.Identifier() == cached.Verifier && verifier.Fingerprint() == cached.VerifierFingerprint {
-			return true
-		}
-	}
-
-	return false
 }
 
 func templateVerificationDigest(data []byte, template *Template) ([sha256.Size]byte, error) {
