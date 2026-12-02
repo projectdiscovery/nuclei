@@ -19,6 +19,8 @@ import (
 // in addrs when the question is for name, and counts the queries.
 func startDNSServer(t *testing.T, name string, addrs []string, hits *atomic.Int32) string {
 	t.Helper()
+	// Windows can refuse TCP on the port of a fresh UDP socket, so try
+	// another port when that happens.
 	pc, l := listenUDPAndTCP(t)
 	server := &dns.Server{PacketConn: pc, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {
 		hits.Add(1)
