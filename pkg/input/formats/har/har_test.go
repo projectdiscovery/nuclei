@@ -68,4 +68,12 @@ func TestHARParseBodyAndResponse(t *testing.T) {
 	require.Contains(t, got[0].Response.Raw, "<h1>Juice</h1>", "base64 content is decoded")
 
 	require.Nil(t, got[2].Response, "a request that never got an answer has no response")
+
+	t.Run("multipart uses the boundary of the outgoing Content-Type header", func(t *testing.T) {
+		body := bodyOf(t, `{"log":{"entries":[{"request":{"method":"POST","url":"https://a.test/up",
+			"headers":[{"name":"Content-Type","value":"multipart/form-data; boundary=HEADER"}],
+			"postData":{"mimeType":"multipart/form-data; boundary=META","params":[{"name":"a","value":"1"}]}},
+			"response":{"status":200}}]}}`)
+		require.Equal(t, "--HEADER\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--HEADER--", body)
+	})
 }

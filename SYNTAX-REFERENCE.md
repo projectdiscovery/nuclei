@@ -2137,6 +2137,24 @@ Valid values:
   - <code>time_delay</code>
 
   - <code>xss_context</code>
+
+  - <code>ssti</code>
+
+  - <code>sqli_error</code>
+
+  - <code>lfi</code>
+
+  - <code>open_redirect</code>
+
+  - <code>crlf</code>
+
+  - <code>ssrf</code>
+
+  - <code>cors</code>
+
+  - <code>cmdi</code>
+
+  - <code>host_header_injection</code>
 </div>
 
 <hr />
