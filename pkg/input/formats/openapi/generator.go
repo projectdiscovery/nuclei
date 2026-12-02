@@ -64,7 +64,8 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 			return errors.Wrap(err, "could not parse server url")
 		}
 		baseURL := fmt.Sprintf("%s://%s", u.Scheme, u.Host)
-		serverPath := u.Path
+		// A trailing slash, as in "https://host/", would double the slash in front of every path.
+		serverPath := strings.TrimSuffix(u.Path, "/")
 
 		for path, v := range schema.Paths.Map() {
 			// a path item can have parameters
