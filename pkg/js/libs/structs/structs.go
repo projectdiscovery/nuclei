@@ -156,28 +156,32 @@ func floatToInt64(f float64) (int64, bool) {
 	return 0, false
 }
 
-// fitsPackRange reports whether n fits the target type of an integer format
-// code, so gostruct never narrows a value silently (e.g. "H" wraps 65536 to
-// 0). q spans the full int64 range and always fits; Q rejects negatives.
-func fitsPackRange(code string, n int64) bool {
+// packIntBits returns the field width in bits of an integer format code.
+func packIntBits(code string) uint {
 	switch code {
-	case "b":
-		return n >= -128 && n <= 127
-	case "B":
-		return n >= 0 && n <= 255
-	case "h":
-		return n >= -32768 && n <= 32767
-	case "H":
-		return n >= 0 && n <= 65535
-	case "i", "l":
-		return n >= -2147483648 && n <= 2147483647
-	case "I", "L":
-		return n >= 0 && n <= 4294967295
-	case "Q":
-		return n >= 0
+	case "b", "B":
+		return 8
+	case "h", "H":
+		return 16
+	case "i", "I", "l", "L":
+		return 32
 	default:
+		return 64
+	}
+}
+
+// fitsPackRange reports whether n fits the field width of an integer format
+// code, so gostruct never narrows a value silently (e.g. "H" wraps 65536 to
+// 0). Both the signed and the unsigned reading of the field are accepted for
+// signed and unsigned codes alike, so values returned by Unpack (which reads
+// "H" ff ff as -1) and unsigned literals such as 0xff for "b" pack back to the
+// same bytes. q and Q span the full int64 range and always fit.
+func fitsPackRange(code string, n int64) bool {
+	bits := packIntBits(code)
+	if bits >= 64 {
 		return true
 	}
+	return n >= -(int64(1)<<(bits-1)) && n <= (int64(1)<<bits)-1
 }
 
 // normalizePackValue converts the values a javascript runtime hands over
@@ -191,6 +195,12 @@ func normalizePackValue(code string, v interface{}) (interface{}, error) {
 		}
 		if !fitsPackRange(code, n) {
 			return nil, fmt.Errorf("value %d is out of range for format %q", n, code)
+		}
+		if packIntBits(code) == 32 {
+			// gostruct writes i/I/l/L as int32, so passing the int32 bit
+			// pattern packs the same bytes and keeps high-bit I/L values
+			// such as 0xffffffff packable where int is 32 bits wide
+			return int(int32(n)), nil
 		}
 		iv := int(n)
 		if int64(iv) != n {

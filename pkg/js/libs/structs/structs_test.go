@@ -24,6 +24,15 @@ func TestPack(t *testing.T) {
 		{"bool", "?", []interface{}{true}, []byte{1}},
 		{"float32 from float64", ">f", float64(1.5), []byte{0x3f, 0xc0, 0, 0}},
 		{"no values for no codes", ">", nil, []byte{}},
+		{"unsigned literal for b", "b", int64(0xff), []byte{0xff}},
+		{"signed value for B", "B", int64(-1), []byte{0xff}},
+		{"signed value for H", ">H", int64(-1), []byte{0xff, 0xff}},
+		{"unsigned literal for h", ">h", int64(0xffff), []byte{0xff, 0xff}},
+		{"high bit I", ">I", int64(0xffffffff), []byte{0xff, 0xff, 0xff, 0xff}},
+		{"signed value for I", ">I", int64(-1), []byte{0xff, 0xff, 0xff, 0xff}},
+		{"high bit L", ">L", float64(0x80000000), []byte{0x80, 0, 0, 0}},
+		{"unsigned literal for i", ">i", int64(0xffffffff), []byte{0xff, 0xff, 0xff, 0xff}},
+		{"signed value for Q", ">Q", int64(-1), []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -52,6 +61,12 @@ func TestPackReturnsErrorsInsteadOfPanicking(t *testing.T) {
 		{"string without width", "s", "abc"},
 		{"unknown token", "z", int64(1)},
 		{"dangling count", "4", int64(1)},
+		{"b beyond width", "b", int64(256)},
+		{"B below width", "B", int64(-129)},
+		{"H beyond width", "H", int64(65536)},
+		{"h below width", "h", int64(-32769)},
+		{"I beyond width", "I", int64(1) << 32},
+		{"L below width", "L", int64(-2147483649)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -76,4 +91,19 @@ func TestPackUnpackRoundTrip(t *testing.T) {
 	got, err := Unpack(">HIq", packed)
 	require.NoError(t, err)
 	require.Equal(t, []interface{}{int(513), int(70000), int(-2)}, got)
+}
+
+func TestPackUnpackRoundTripHighBits(t *testing.T) {
+	format := ">hHiIlLqQ"
+	size, err := StructsCalcSize(format)
+	require.NoError(t, err)
+	data := make([]byte, size)
+	for i := range data {
+		data[i] = 0xff
+	}
+	values, err := Unpack(format, data)
+	require.NoError(t, err)
+	packed, err := Pack(format, values)
+	require.NoError(t, err)
+	require.Equal(t, data, packed)
 }
