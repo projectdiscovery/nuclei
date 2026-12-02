@@ -162,7 +162,17 @@ func RecordLLMAudit(data map[string]interface{}, matcher *matchers.Matcher, audi
 		audits = make(map[string]*matchers.LLMAudit)
 		data[LLMAuditKey] = audits
 	}
-	audits[matcher.Name] = audit
+	// Key by the display name the result carries (set by operators.Execute for
+	// the duration of the match), falling back to the raw name for callers
+	// that run a matcher outside Execute. Two llm matchers on one response
+	// used to share matcher.Name — empty for both when unnamed — so the second
+	// audit overwrote the first, and a result built from the response carried
+	// the other matcher's verdict as its evidence.
+	key := matcher.Name
+	if current, ok := data[matchers.MatcherNameEventKey].(string); ok && current != "" {
+		key = current
+	}
+	audits[key] = audit
 }
 
 // LLMAuditFor returns the audit belonging to the named matcher, falling back to
