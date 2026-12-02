@@ -2,6 +2,7 @@ package smb
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"time"
@@ -75,6 +76,11 @@ func updateSMBv1Support(ctx context.Context, result *zgrabsmb.SMBLog, dial smbIn
 	}()
 
 	v1Result, err := probeSMBv1(conn)
+	if errors.Is(err, errSMBv1ParsePanic) {
+		// The server speaks SMBv1 but its session reply could not be parsed.
+		// Keep the detection from a negotiate-only probe on a fresh connection.
+		v1Result, err = negotiateSMBv1(ctx, dial)
+	}
 	if err != nil || v1Result == nil || !v1Result.SupportV1 {
 		return
 	}
@@ -96,10 +102,28 @@ func updateSMBv1Support(ctx context.Context, result *zgrabsmb.SMBLog, dial smbIn
 func probeSMBv1(conn net.Conn) (result *zgrabsmb.SMBLog, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			result, err = nil, fmt.Errorf("smbv1 probe: malformed reply: %v", r)
+			result, err = nil, fmt.Errorf("%w: %v", errSMBv1ParsePanic, r)
 		}
 	}()
 	return getSMBInfo(conn, true, true)
+}
+
+var errSMBv1ParsePanic = errors.New("smbv1 probe: malformed reply")
+
+func negotiateSMBv1(ctx context.Context, dial smbInfoDialFunc) (result *zgrabsmb.SMBLog, err error) {
+	conn, err := dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = conn.Close()
+	}()
+	defer func() {
+		if r := recover(); r != nil {
+			result, err = nil, fmt.Errorf("%w: %v", errSMBv1ParsePanic, r)
+		}
+	}()
+	return getSMBInfo(conn, false, true)
 }
 
 func hasSMBv1Session(result *zgrabsmb.SMBLog) bool {
