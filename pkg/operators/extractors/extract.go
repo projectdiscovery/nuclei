@@ -120,6 +120,11 @@ func (e *Extractor) ExtractHTML(corpus string) map[string]struct{} {
 			} else {
 				value = htmlquery.InnerText(node)
 			}
+			// A node without the requested attribute, or with no text, is
+			// not an extraction.
+			if value == "" {
+				continue
+			}
 			if _, ok := results[value]; !ok {
 				results[value] = struct{}{}
 			}
@@ -158,6 +163,9 @@ func (e *Extractor) extractXML(corpus string) (map[string]struct{}, error) {
 				value = node.SelectAttr(e.Attribute)
 			} else {
 				value = node.InnerText()
+			}
+			if value == "" {
+				continue
 			}
 			if _, ok := results[value]; !ok {
 				results[value] = struct{}{}
