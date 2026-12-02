@@ -2,6 +2,7 @@ package websocket
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -51,6 +52,8 @@ func TestWebSocketSilentServerHonorsTimeout(t *testing.T) {
 	select {
 	case err := <-done:
 		require.Error(t, err)
+		var nerr net.Error
+		require.True(t, errors.As(err, &nerr) && nerr.Timeout(), "expected a read timeout, got: %v", err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("request still blocked reading from a silent server after 5x the 1s timeout")
 	}
