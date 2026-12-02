@@ -60,6 +60,86 @@ func TestNeedsRequestConditionDurationReferences(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "numbered text inside a string literal",
+			request: &Request{
+				Operators: operatorsWithMatchers(&matcherpkg.Matcher{
+					Type: matcherpkg.MatcherTypeHolder{MatcherType: matcherpkg.DSLMatcher},
+					DSL:  []string{`contains(body, "user_1") && contains(body, 'id_22')`},
+				}),
+			},
+			want: false,
+		},
+		{
+			name: "reference after a literal with an unmatched template opener",
+			request: &Request{
+				Operators: operatorsWithMatchers(&matcherpkg.Matcher{
+					Type: matcherpkg.MatcherTypeHolder{MatcherType: matcherpkg.DSLMatcher},
+					DSL:  []string{`contains(body, "{{") && status_code_1 == 200`},
+				}),
+			},
+			want: true,
+		},
+		{
+			name: "reference next to a string literal",
+			request: &Request{
+				Operators: operatorsWithMatchers(&matcherpkg.Matcher{
+					Type: matcherpkg.MatcherTypeHolder{MatcherType: matcherpkg.DSLMatcher},
+					DSL:  []string{`contains(body_2, "user_1")`},
+				}),
+			},
+			want: true,
+		},
+		{
+			name: "template reference inside a string literal",
+			request: &Request{
+				Operators: operatorsWithMatchers(&matcherpkg.Matcher{
+					Type:   matcherpkg.MatcherTypeHolder{MatcherType: matcherpkg.LLMMatcher},
+					Inputs: []string{"compare {{body_1}} with the live page"},
+				}),
+			},
+			want: true,
+		},
+		{
+			name: "section marker reference after an apostrophe in an llm input",
+			request: &Request{
+				Operators: operatorsWithMatchers(&matcherpkg.Matcher{
+					Type:   matcherpkg.MatcherTypeHolder{MatcherType: matcherpkg.LLMMatcher},
+					Inputs: []string{"baseline's response: §body_1§"},
+				}),
+			},
+			want: true,
+		},
+		{
+			name: "template reference after an apostrophe in an llm input",
+			request: &Request{
+				Operators: operatorsWithMatchers(&matcherpkg.Matcher{
+					Type:   matcherpkg.MatcherTypeHolder{MatcherType: matcherpkg.LLMMatcher},
+					Inputs: []string{"baseline's response: {{body_1}}"},
+				}),
+			},
+			want: true,
+		},
+		{
+			name: "numbered text outside placeholders in an llm input",
+			request: &Request{
+				Operators: operatorsWithMatchers(&matcherpkg.Matcher{
+					Type:   matcherpkg.MatcherTypeHolder{MatcherType: matcherpkg.LLMMatcher},
+					Inputs: []string{"is user_1 shown in {{body}}"},
+				}),
+			},
+			want: false,
+		},
+		{
+			name: "reference after template delimiters split across literals",
+			request: &Request{
+				Operators: operatorsWithMatchers(&matcherpkg.Matcher{
+					Type: matcherpkg.MatcherTypeHolder{MatcherType: matcherpkg.DSLMatcher},
+					DSL:  []string{`contains(body, "{{") && contains(body, '}}') && status_code_1 == 200`},
+				}),
+			},
+			want: true,
+		},
+		{
 			name: "unsuffixed duration",
 			request: &Request{
 				Operators: operatorsWithMatchers(&matcherpkg.Matcher{

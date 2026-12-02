@@ -65,3 +65,42 @@ func TestQueryComponentDoesNotMergePrefixParameterNames(t *testing.T) {
 	require.Equal(t, "foo=a&foobar=b&foobar=c", rebuilt.RawQuery, "unexpected query string")
 	require.Equal(t, "https://example.com?foo=a&foobar=b&foobar=c", rebuilt.String(), "unexpected url")
 }
+
+func TestQueryComponentKeepsParametersNamedLikeDuplicateAliases(t *testing.T) {
+	req, err := retryablehttp.NewRequest(http.MethodGet, "https://example.com?address=home&address_1=keep", nil)
+	require.NoError(t, err)
+
+	query := NewQuery()
+	_, err = query.Parse(req)
+	require.NoError(t, err)
+
+	var keys []string
+	_ = query.Iterate(func(key string, value interface{}) error {
+		keys = append(keys, key)
+		return nil
+	})
+	require.Equal(t, []string{"address", "address_1"}, keys, "unexpected keys")
+
+	clone := query.Clone()
+	require.NoError(t, clone.SetValue("address_1", "fuzz"))
+
+	rebuilt, err := clone.Rebuild()
+	require.NoError(t, err)
+	require.Equal(t, "address=home&address_1=fuzz", rebuilt.RawQuery, "unexpected query string")
+}
+
+func TestQueryComponentFuzzesDuplicateParameterAlias(t *testing.T) {
+	req, err := retryablehttp.NewRequest(http.MethodGet, "https://example.com?foo=a&foo=b&foo_2=c", nil)
+	require.NoError(t, err)
+
+	query := NewQuery()
+	_, err = query.Parse(req)
+	require.NoError(t, err)
+
+	clone := query.Clone()
+	require.NoError(t, clone.SetValue("foo_1", "x"))
+
+	rebuilt, err := clone.Rebuild()
+	require.NoError(t, err)
+	require.Equal(t, "foo=x&foo=b&foo_2=c", rebuilt.RawQuery, "unexpected query string")
+}

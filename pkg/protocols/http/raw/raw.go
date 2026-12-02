@@ -144,7 +144,7 @@ func Parse(request string, inputURL *urlutil.URL, unsafe, disablePathAutomerge b
 	}
 
 	if !unsafe {
-		if _, ok := rawrequest.Headers["Host"]; !ok {
+		if _, ok := rawrequest.HostHeader(); !ok {
 			rawrequest.Headers["Host"] = inputURL.Host
 		}
 		cloned := inputURL.Clone()
@@ -177,11 +177,12 @@ func ParseRawRequest(request string, unsafe bool) (*Request, error) {
 			return nil, errkit.New("path cannot be empty in self contained request")
 		}
 		// given url is relative construct one using Host Header
-		if _, ok := req.Headers["Host"]; !ok {
+		host, ok := req.HostHeader()
+		if !ok {
 			return nil, errkit.New("host header is required for relative path")
 		}
 		// Review: Current default scheme in self contained templates if relative path is provided is http
-		req.FullURL = fmt.Sprintf("%s://%s%s", urlutil.HTTP, strings.TrimSpace(req.Headers["Host"]), req.Path)
+		req.FullURL = fmt.Sprintf("%s://%s%s", urlutil.HTTP, strings.TrimSpace(host), req.Path)
 	}
 	return req, nil
 }
@@ -225,7 +226,9 @@ func readRawRequest(request string, unsafe bool) (*Request, error) {
 		}
 
 		// relative path
-		rawRequest.Path = parts[1]
+		if len(parts) > 1 {
+			rawRequest.Path = parts[1]
+		}
 		// Note: raw request does not URL Encode if needed `+` should be used
 		// this can be also be implemented
 	}
@@ -300,6 +303,26 @@ func SplitAnnotations(request string) (annotations, rest string) {
 	}
 
 	return request[:len(request)-len(rest)], rest
+}
+
+// HostHeader returns the value of the Host header, matching its name
+// case-insensitively like HTTP does ("host: x" is the same header as "Host: x").
+// The exact "Host" spelling wins; among other spellings the lowest key in byte
+// order is used, so the choice does not depend on map iteration order.
+func (r *Request) HostHeader() (string, bool) {
+	if v, ok := r.Headers["Host"]; ok {
+		return v, true
+	}
+	var (
+		value, found string
+		ok           bool
+	)
+	for k, v := range r.Headers {
+		if strings.EqualFold(k, "Host") && (!ok || k < found) {
+			found, value, ok = k, v, true
+		}
+	}
+	return value, ok
 }
 
 // TryFillCustomHeaders after the Host header

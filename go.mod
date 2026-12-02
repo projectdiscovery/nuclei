@@ -1,6 +1,6 @@
 module github.com/projectdiscovery/nuclei/v3
 
-go 1.27.3
+go 1.27.4
 
 require (
 	carvel.dev/ytt v0.52.0
@@ -46,7 +46,6 @@ require (
 	github.com/go-pdf/fpdf v0.9.0
 	github.com/go-pg/pg/v10 v10.15.0
 	github.com/go-playground/validator/v10 v10.26.0
-	github.com/go-rod/rod v0.116.2
 	github.com/go-sql-driver/mysql v1.10.0
 	github.com/gobwas/ws v1.4.0
 	github.com/goccy/go-json v0.10.5
@@ -78,35 +77,36 @@ require (
 	github.com/ory/dockertest/v3 v3.12.0
 	github.com/pkg/errors v0.9.1
 	github.com/praetorian-inc/fingerprintx v1.1.15
-	github.com/projectdiscovery/clistats v0.1.10
-	github.com/projectdiscovery/dsl v0.9.3
-	github.com/projectdiscovery/fastdialer v0.6.3
+	github.com/projectdiscovery/clistats v0.1.11
+	github.com/projectdiscovery/dsl v0.9.5
+	github.com/projectdiscovery/fastdialer v0.6.5
 	github.com/projectdiscovery/fasttemplate v0.0.2
 	github.com/projectdiscovery/gcache v0.0.0-20241015120333-12546c6e3f4c
-	github.com/projectdiscovery/goflags v0.2.1
+	github.com/projectdiscovery/goflags v0.2.3
 	github.com/projectdiscovery/goimpacket v0.1.1-0.20261007205806-6042a8213eeb
-	github.com/projectdiscovery/goja v0.0.0-20261012075649-9b78f2e05b9c
+	github.com/projectdiscovery/goja v0.0.0-20261105204359-4285f3c977ed
 	github.com/projectdiscovery/goja_nodejs v0.0.0-20260618132410-8519f75f703d
-	github.com/projectdiscovery/gologger v1.1.76
+	github.com/projectdiscovery/gologger v1.1.77
 	github.com/projectdiscovery/gostruct v0.0.2
 	github.com/projectdiscovery/govaluate v0.0.0-20261102102118-9294133b15a2
 	github.com/projectdiscovery/gozero v0.1.1
-	github.com/projectdiscovery/hmap v0.0.105
+	github.com/projectdiscovery/hmap v0.0.106
 	github.com/projectdiscovery/httpx v1.12.0
 	github.com/projectdiscovery/interactsh v1.4.1
 	github.com/projectdiscovery/mapcidr v1.1.97
 	github.com/projectdiscovery/n3iwf v0.0.0-20230523120440-b8cd232ff1f5
-	github.com/projectdiscovery/networkpolicy v0.1.59
-	github.com/projectdiscovery/ratelimit v0.0.95
-	github.com/projectdiscovery/rawhttp v0.3.1-0.20261116211212-2c703ef32e99
-	github.com/projectdiscovery/retryabledns v1.0.119
-	github.com/projectdiscovery/retryablehttp-go v1.3.35
+	github.com/projectdiscovery/networkpolicy v0.1.60
+	github.com/projectdiscovery/ratelimit v0.1.1
+	github.com/projectdiscovery/rawhttp v0.3.3
+	github.com/projectdiscovery/retryabledns v1.0.121
+	github.com/projectdiscovery/retryablehttp-go v1.3.37
+	github.com/projectdiscovery/rod v0.117.0
 	github.com/projectdiscovery/sarif v0.1.0
 	github.com/projectdiscovery/tlsx v1.5.0
 	github.com/projectdiscovery/uncover v1.2.1
 	github.com/projectdiscovery/useragent v0.0.110
-	github.com/projectdiscovery/utils v0.11.15
-	github.com/projectdiscovery/wappalyzergo v0.3.10
+	github.com/projectdiscovery/utils v0.11.17
+	github.com/projectdiscovery/wappalyzergo v0.3.11
 	github.com/projectdiscovery/yamldoc-go v1.0.9
 	github.com/redis/go-redis/v9 v9.19.0
 	github.com/remeh/sizedwaitgroup v1.0.0
@@ -122,6 +122,7 @@ require (
 	github.com/tarunKoyalwar/goleak v0.0.0-20240429141123-0efa90dbdcf9
 	github.com/trivago/tgo v1.0.7
 	github.com/yassinebenaid/godump v0.11.1
+	github.com/zmap/zcrypto v0.0.0-20261015050653-aa1de3126e87
 	github.com/zmap/zgrab2 v0.1.8
 	gitlab.com/gitlab-org/api/client-go v1.9.1
 	go.dw1.io/x/net/http/cache v0.2.0
@@ -234,7 +235,7 @@ require (
 	github.com/dimchansky/utfbom v1.1.1 // indirect
 	github.com/distribution/reference v0.6.0 // indirect
 	github.com/djherbis/times v1.6.0 // indirect
-	github.com/dlclark/regexp2/v2 v2.2.1 // indirect
+	github.com/dlclark/regexp2/v2 v2.11.0 // indirect
 	github.com/docker/cli v29.2.0+incompatible // indirect
 	github.com/docker/go-connections v0.7.0 // indirect
 	github.com/dop251/goja v0.0.0-20260311135729-065cd970411c // indirect
@@ -425,17 +426,12 @@ require (
 	github.com/xhit/go-str2duration/v2 v2.1.0 // indirect
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78 // indirect
-	github.com/ysmood/fetchup v0.2.3 // indirect
-	github.com/ysmood/goob v0.4.0 // indirect
-	github.com/ysmood/got v0.40.0 // indirect
 	github.com/ysmood/gson v0.7.3 // indirect
-	github.com/ysmood/leakless v0.9.0 // indirect
 	github.com/yuin/goldmark v1.8.6 // indirect
 	github.com/yuin/goldmark-emoji v1.0.6 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
 	github.com/zcalusic/sysinfo v1.1.3 // indirect
 	github.com/zeebo/blake3 v0.2.4 // indirect
-	github.com/zmap/zcrypto v0.0.0-20261015050653-aa1de3126e87 // indirect
 	go.dw1.io/fastcache v0.6.1 // indirect
 	go.dw1.io/rapidhash v0.3.0 // indirect
 	go.etcd.io/bbolt v1.4.3 // indirect

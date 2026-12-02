@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/logrusorgru/aurora/v4"
 	"github.com/pkg/errors"
@@ -72,6 +73,7 @@ type StandardWriter struct {
 	timestamp             bool
 	noMetadata            bool
 	matcherStatus         bool
+	responseSaveSize      int
 	honeypotDetector      *honeypotdetector.Detector
 	suppressHoneypot      bool
 	honeypotThreshold     int
@@ -314,6 +316,7 @@ func NewStandardWriter(options *types.Options) (*StandardWriter, error) {
 		jsonReqResp:       !options.OmitRawRequests,
 		noMetadata:        options.NoMeta,
 		matcherStatus:     options.MatcherStatus,
+		responseSaveSize:  options.ResponseSaveSize,
 		timestamp:         options.Timestamp,
 		suppressHoneypot:  options.SuppressHoneypotResults,
 		honeypotThreshold: options.HoneypotThreshold,
@@ -394,6 +397,9 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 	for _, field := range event.Info.FilledFields(event.TemplateInfo) {
 		*field.Value = redactWithSet(*field.Value, patterns)
 	}
+	if w.responseSaveSize > 0 && len(event.Response) > w.responseSaveSize && event.Type == "http" {
+		event.Response = truncateResponse(event.Response, w.responseSaveSize)
+	}
 
 	event.Timestamp = time.Now()
 
@@ -456,6 +462,9 @@ type compiledRedaction struct {
 	headers []*regexp.Regexp
 	cookies []*regexp.Regexp
 	queries []*regexp.Regexp
+	// keysLower is the lowercase form of each key, parallel to the three
+	// pattern slices, for the literal-presence fast path in redactWithSet.
+	keysLower []string
 }
 
 func (c compiledRedaction) empty() bool {
@@ -470,6 +479,7 @@ func compileRedactPatterns(keys []string) compiledRedaction {
 		set.headers = append(set.headers, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*:\s*["']?)([^"'&\r\n]+)(["'\r\n]|$)`, quoted)))
 		set.cookies = append(set.cookies, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*=\s*["']?)([^"'&\r\n\s]*?)(;\s*[\w.-]+(?:=|;|\r|\n|$)|["'&\r\n\s]|$)`, quoted)))
 		set.queries = append(set.queries, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*=\s*["']?)([^"'&\r\n\s]*)(["'&\r\n\s]|$)`, quoted)))
+		set.keysLower = append(set.keysLower, strings.ToLower(key))
 	}
 	return set
 }
@@ -496,17 +506,60 @@ func redactWithSet(data string, set compiledRedaction) string {
 	if data == "" || set.empty() {
 		return data
 	}
-	data = applyRedact(data, set.headers)
-	if len(set.cookies) > 0 {
+	// Fast path: every redaction match begins with the key's literal text, so
+	// a key whose lowercase form is absent from the lowercased data can never
+	// match, and its regexes do not have to scan at all. One lowercase pass
+	// plus a strings.Contains per key runs at memcpy speed, while each
+	// case-insensitive regex pass costs ~3ms per 60KB of response, so a
+	// response without credential-shaped text — nearly all of them — skips
+	// essentially all redaction work. Lowercasing is not full case folding:
+	// some non-ASCII letters share a fold class without sharing a lowercase
+	// form (final sigma ς vs σ, long s ſ vs 's', and others), so keys with
+	// non-ASCII characters always run their regexes. Among ASCII letters only
+	// 's' has such a partner (ſ), so an ASCII key containing 's' is treated as
+	// present whenever ſ appears in the data.
+	lower := strings.ToLower(data)
+	longS := strings.ContainsRune(lower, 'ſ')
+	present := make([]bool, len(set.keysLower))
+	any := false
+	for i, key := range set.keysLower {
+		present[i] = !isASCII(key) || strings.Contains(lower, key) || (longS && strings.ContainsRune(key, 's'))
+		any = any || present[i]
+	}
+	if !any {
+		return data
+	}
+	data = applyRedact(data, filterPresent(set.headers, present))
+	if cookiePatterns := filterPresent(set.cookies, present); len(cookiePatterns) > 0 {
 		data = cookieHeaderValue.ReplaceAllStringFunc(data, func(match string) string {
 			parts := cookieHeaderValue.FindStringSubmatch(match)
 			if len(parts) != 3 {
 				return match
 			}
-			return parts[1] + applyRedact(parts[2], set.cookies)
+			return parts[1] + applyRedact(parts[2], cookiePatterns)
 		})
 	}
-	return redactOutsideCookieValues(data, set.queries)
+	return redactOutsideCookieValues(data, filterPresent(set.queries, present))
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// filterPresent drops the patterns whose keys the fast path proved absent.
+func filterPresent(patterns []*regexp.Regexp, present []bool) []*regexp.Regexp {
+	var out []*regexp.Regexp
+	for i, pattern := range patterns {
+		if present[i] {
+			out = append(out, pattern)
+		}
+	}
+	return out
 }
 
 func redactOutsideCookieValues(data string, patterns []*regexp.Regexp) string {
@@ -669,6 +722,12 @@ func (w *StandardWriter) WriteFailure(wrappedEvent *InternalWrappedEvent) error 
 		templateInfo = event["template-info"].(model.Info)
 	}
 	fields := protocolUtils.GetJsonFieldsFromURL(types.ToString(event["host"]))
+	// -rss limits the saved response of an http failure, as truncateResponse
+	// does for an http match
+	response := types.ToString(event["response"])
+	if w.responseSaveSize > 0 && len(response) > w.responseSaveSize && types.ToString(event["type"]) == "http" {
+		response = truncateResponse(response, w.responseSaveSize)
+	}
 	if types.ToString(event["ip"]) != "" {
 		fields.Ip = types.ToString(event["ip"])
 	}
@@ -690,7 +749,7 @@ func (w *StandardWriter) WriteFailure(wrappedEvent *InternalWrappedEvent) error 
 		URL:           fields.URL,
 		IP:            fields.Ip,
 		Request:       types.ToString(event["request"]),
-		Response:      types.ToString(event["response"]),
+		Response:      response,
 		MatcherStatus: false,
 		Timestamp:     time.Now(),
 		//FIXME: this is workaround to encode the template when no results were found
@@ -708,6 +767,28 @@ func (w *StandardWriter) encodeTemplate(templatePath string) string {
 		return base64.StdEncoding.EncodeToString(data)
 	}
 	return ""
+}
+
+// truncateResponse slices response to limit. If limit lands inside a multi-byte
+// UTF-8 code point in a valid text response, it backs up so JSON serialization
+// does not replace incomplete bytes with U+FFFD. For binary responses, it
+// retains the byte limit.
+func truncateResponse(response string, limit int) string {
+	if limit <= 0 || len(response) <= limit {
+		return response
+	}
+	if !utf8.RuneStart(response[limit]) {
+		for start := limit - 1; start >= 0 && start >= limit-3; start-- {
+			if utf8.RuneStart(response[start]) {
+				r, size := utf8.DecodeRuneInString(response[start:])
+				if r != utf8.RuneError && start+size > limit {
+					return response[:start]
+				}
+				break
+			}
+		}
+	}
+	return response[:limit]
 }
 
 func sanitizeFileName(fileName string) string {

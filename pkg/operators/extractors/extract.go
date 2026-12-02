@@ -42,6 +42,12 @@ func (e *Extractor) ExtractRegex(corpus string) map[string]struct{} {
 				continue
 			}
 			matchString := match[e.RegexGroup]
+			// An optional group that did not take part in the match, or a pattern
+			// that matched nothing, is not an extraction. ExtractDSL skips empty
+			// results the same way.
+			if matchString == "" {
+				continue
+			}
 
 			if _, ok := results[matchString]; !ok {
 				results[matchString] = struct{}{}
