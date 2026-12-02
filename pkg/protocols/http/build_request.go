@@ -582,7 +582,7 @@ func (r *requestGenerator) generateRawRequest(ctx context.Context, rawRequest st
 		if annotationURL != "" {
 			annotationRequest, reqErr := retryablehttp.NewRequestWithContext(ctx, rawRequestData.Method, annotationURL, nil)
 			if reqErr == nil {
-				if hostHeader, ok := rawRequestData.Headers["Host"]; ok {
+				if hostHeader, ok := rawRequestData.HostHeader(); ok {
 					annotationRequest.Host = hostHeader
 				}
 
@@ -639,14 +639,19 @@ func (r *requestGenerator) generateRawRequest(ctx context.Context, rawRequest st
 		req.Body = race.NewOpenGateWithTimeout(req.Body, time.Duration(2)*time.Second)
 	}
 
+	// net/http sends req.Host as the Host header and would send a header named
+	// "host" on top of it, so keep one canonical Host entry, chosen the same way
+	// the parser chooses it. The pipeline client builds its headers from
+	// req.Header only.
+	if host, ok := rawRequestData.HostHeader(); ok {
+		req.Host = host
+		req.Header["Host"] = []string{host}
+	}
 	for key, value := range rawRequestData.Headers {
-		if key == "" {
+		if key == "" || strings.EqualFold(key, "Host") {
 			continue
 		}
 		req.Header[key] = []string{value}
-		if key == "Host" {
-			req.Host = value
-		}
 	}
 
 	request, err := r.fillRequest(req, finalVars)
