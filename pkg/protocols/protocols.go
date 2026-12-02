@@ -42,7 +42,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
-	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httprespcache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
@@ -125,9 +124,6 @@ type ExecutorOptions struct {
 	InteractshScope *interactsh.RequestScope
 	// HostErrorsCache is an optional cache for handling host errors
 	HostErrorsCache hosterrorscache.CacheInterface
-	// HTTPResponseCache reuses identical safe GET/HEAD responses inside one
-	// scan. Nil disables it.
-	HTTPResponseCache *httprespcache.Cache
 	// HostBackoff paces a host that signals it is being overloaded, so a scan
 	// slows down for it instead of being blocked outright. Nil disables it.
 	HostBackoff *hostbackoff.Governor
@@ -418,7 +414,6 @@ func (e *ExecutorOptions) Copy() *ExecutorOptions {
 		Browser:                      e.Browser,
 		Interactsh:                   e.Interactsh,
 		HostErrorsCache:              e.HostErrorsCache,
-		HTTPResponseCache:            e.HTTPResponseCache,
 		InteractshScope:              e.InteractshScope,
 		HostBackoff:                  e.HostBackoff,
 		HTTPService:                  e.HTTPService,
@@ -716,15 +711,13 @@ func (e *ExecutorOptions) EncodeTemplate() string {
 }
 
 // AttachScanFeatures gives the executor fresh per-scan state for service
-// placement, adaptive concurrency and the response cache, honouring the
-// Disable options and the opt-in response cache. Call it once per scan: the response cache in particular must
-// not outlive the scan, or a later scan could be served an earlier response.
+// placement and adaptive concurrency, honouring the Disable options.
 func (e *ExecutorOptions) AttachScanFeatures() {
 	if e == nil || e.Options == nil {
 		return
 	}
 	o := e.Options
-	e.HTTPService, e.HostLimit, e.StreamLimit, e.HTTPResponseCache = nil, nil, nil, nil
+	e.HTTPService, e.HostLimit, e.StreamLimit = nil, nil, nil
 	if !o.DisableServicePlacement {
 		e.HTTPService = httpservice.New(o.ExecutionId)
 	}
@@ -733,9 +726,6 @@ func (e *ExecutorOptions) AttachScanFeatures() {
 		// Raw connections carry no latency signal, so this limit never grows:
 		// a fixed bound per endpoint, halved when dials start failing.
 		e.StreamLimit = hostlimit.New(hostlimit.Config{Initial: 64, Min: 8, Max: 64})
-	}
-	if o.UsesResponseCache() {
-		e.HTTPResponseCache = httprespcache.New()
 	}
 }
 
@@ -746,8 +736,9 @@ func (e *ExecutorOptions) ResetScanState() {
 	if e == nil {
 		return
 	}
-	e.HTTPResponseCache.Reset()
 	e.HTTPService.Reset()
+	e.HostLimit.Reset()
+	e.StreamLimit.Reset()
 }
 
 // ApplyNewEngineOptions updates an existing ExecutorOptions with options from a new engine. This
@@ -769,7 +760,6 @@ func (e *ExecutorOptions) ApplyNewEngineOptions(n *ExecutorOptions) {
 	e.Browser = n.Browser
 	e.Interactsh = n.Interactsh
 	e.InteractshScope = n.InteractshScope
-	e.HTTPResponseCache = n.HTTPResponseCache
 	e.HostErrorsCache = n.HostErrorsCache
 	e.HostBackoff = n.HostBackoff
 	e.HTTPService = n.HTTPService

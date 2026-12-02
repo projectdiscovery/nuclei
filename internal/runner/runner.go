@@ -996,11 +996,6 @@ func (r *Runner) RunEnumeration() error {
 		}
 	}
 
-	if opts := executorOpts; opts != nil && opts.HTTPResponseCache != nil {
-		hits, misses, stores := opts.HTTPResponseCache.Stats()
-		r.Logger.Info().Msgf("http-response-cache: hits=%d misses=%d stores=%d", hits, misses, stores)
-	}
-
 	// todo: error propagation without canonical straight error check is required by cloud?
 	// use safe dereferencing to avoid potential panics in case of previous unchecked errors
 	if v := ptrutil.Safe(results); !v.Load() {

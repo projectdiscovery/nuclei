@@ -81,6 +81,16 @@ func New(cfg Config) *Limiter {
 	return &Limiter{cfg: cfg, endpoints: make(map[string]*endpoint)}
 }
 
+// Reset clears the endpoint limits for the next scan.
+func (l *Limiter) Reset() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	clear(l.endpoints)
+	l.mu.Unlock()
+}
+
 // Outcome describes how one admitted request ended.
 type Outcome struct {
 	// Overload is set when the endpoint showed strain: a timeout, a reset, a

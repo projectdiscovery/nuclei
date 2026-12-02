@@ -328,8 +328,7 @@ func (e *NucleiEngine) ExecuteCallbackWithCtx(ctx context.Context, callback ...f
 		return ErrNoTemplatesAvailable
 	}
 
-	// Per-scan state is reset in place, so a response cached by an earlier scan
-	// of this engine is never served to this one.
+	// Reset service placement and adaptive limits in place for compiled templates.
 	e.executerOpts.ResetScanState()
 	e.resetResumeProgress()
 

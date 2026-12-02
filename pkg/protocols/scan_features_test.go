@@ -1,11 +1,10 @@
 package protocols
 
 import (
-	"net/http"
-	"net/http/httptest"
+	"context"
 	"testing"
 
-	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httprespcache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
@@ -15,17 +14,6 @@ func TestAttachScanFeaturesDefaults(t *testing.T) {
 	if e.HTTPService == nil || e.HostLimit == nil || e.StreamLimit == nil {
 		t.Fatalf("defaults must attach placement and adaptive concurrency: %+v", e)
 	}
-	if e.HTTPResponseCache != nil {
-		t.Fatal("the response cache is opt-in")
-	}
-}
-
-func TestAttachScanFeaturesResponseCacheOptIn(t *testing.T) {
-	e := &ExecutorOptions{Options: &types.Options{ResponseCache: true}}
-	e.AttachScanFeatures()
-	if e.HTTPResponseCache == nil {
-		t.Fatal("-response-cache must attach the cache")
-	}
 }
 
 func TestAttachScanFeaturesHonoursDisable(t *testing.T) {
@@ -34,28 +22,44 @@ func TestAttachScanFeaturesHonoursDisable(t *testing.T) {
 		DisableAdaptiveConcurrency: true,
 	}}
 	e.AttachScanFeatures()
-	if e.HTTPService != nil || e.HostLimit != nil || e.StreamLimit != nil || e.HTTPResponseCache != nil {
+	if e.HTTPService != nil || e.HostLimit != nil || e.StreamLimit != nil {
 		t.Fatal("disabled features must stay off")
 	}
 }
 
 // A long-lived engine keeps the instances (templates may hold a copy of the
 // options) and only empties their per-scan content.
-func TestResetScanStateEmptiesSharedCache(t *testing.T) {
-	e := &ExecutorOptions{Options: &types.Options{ResponseCache: true}}
+func TestResetScanStateRestoresAdaptiveLimits(t *testing.T) {
+	e := &ExecutorOptions{Options: &types.Options{}}
 	e.AttachScanFeatures()
-	cache := e.HTTPResponseCache
-	req := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
-	cache.Set(httprespcache.KeyFromRequest(req), "", &http.Response{StatusCode: 200, Header: http.Header{}}, []byte("x"))
-	if cache.Len() != 1 {
-		t.Fatal("setup: entry not stored")
+	service, hostLimit, streamLimit := e.HTTPService, e.HostLimit, e.StreamLimit
+	const endpoint = "example.com:443"
+	limits := []struct {
+		name    string
+		limiter *hostlimit.Limiter
+		initial int
+	}{
+		{"host", hostLimit, hostLimit.Limit(endpoint)},
+		{"stream", streamLimit, streamLimit.Limit(endpoint)},
+	}
+	for _, limit := range limits {
+		ticket, err := limit.limiter.Acquire(context.Background(), endpoint)
+		if err != nil {
+			t.Fatalf("acquire %s limit ticket: %v", limit.name, err)
+		}
+		ticket.Release(hostlimit.Outcome{Overload: true})
+		if got := limit.limiter.Limit(endpoint); got >= limit.initial {
+			t.Fatalf("%s limit after overload = %d, want below %d", limit.name, got, limit.initial)
+		}
 	}
 	e.ResetScanState()
-	if e.HTTPResponseCache != cache {
-		t.Fatal("reset must keep the same instance")
+	if e.HTTPService != service || e.HostLimit != hostLimit || e.StreamLimit != streamLimit {
+		t.Fatal("reset must keep the same instances")
 	}
-	if cache.Len() != 0 {
-		t.Fatal("reset must drop cached responses")
+	for _, limit := range limits {
+		if got := limit.limiter.Limit(endpoint); got != limit.initial {
+			t.Errorf("%s limit after reset = %d, want %d", limit.name, got, limit.initial)
+		}
 	}
 }
 
