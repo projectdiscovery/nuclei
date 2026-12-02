@@ -134,11 +134,12 @@ func TestValidatePathExtensionsAreCaseInsensitive(t *testing.T) {
 	options := testutils.DefaultOptions
 	testutils.Init(options)
 
-	compile := func(extensions []string) *Request {
+	compile := func(extensions []string, denyList ...string) *Request {
 		request := &Request{
 			ID:         "testing-file",
 			MaxSize:    "1Gb",
 			Extensions: extensions,
+			DenyList:   denyList,
 			Operators:  newMockOperator(),
 		}
 		executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
@@ -160,4 +161,14 @@ func TestValidatePathExtensionsAreCaseInsensitive(t *testing.T) {
 	require.True(t, request.validatePath("/data", "/data/notes.txt", false))
 	require.True(t, request.validatePath("/data", "/data/NOTES.TXT", false))
 	require.False(t, request.validatePath("/data", "/data/notes.md", false))
+
+	// configured extension denylist entries match in any case
+	request = compile([]string{"all"}, ".BIN")
+	require.False(t, request.validatePath("/data", "/data/report.BIN", false))
+	require.False(t, request.validatePath("/data", "/data/report.bin", false))
+
+	// filename denylist entries stay case-sensitive
+	request = compile([]string{"all"}, ".env.Production")
+	require.False(t, request.validatePath("/data", "/data/.env.Production", false))
+	require.True(t, request.validatePath("/data", "/data/.env.production", false))
 }

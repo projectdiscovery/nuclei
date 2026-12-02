@@ -192,8 +192,8 @@ func (request *Request) isInDenyList(absPath, item string) (string, bool) {
 	if _, ok := request.denyList[extension]; ok {
 		return extension, true
 	}
-	if lower := strings.ToLower(extension); lower != extension {
-		if _, ok := request.denyList[lower]; ok {
+	if lower := strings.ToLower(extension); lower != "" {
+		if _, ok := request.denyExtensions[lower]; ok {
 			return lower, true
 		}
 	}
