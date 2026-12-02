@@ -19,8 +19,9 @@ import (
 // in addrs when the question is for name, and counts the queries.
 func startDNSServer(t *testing.T, name string, addrs []string, hits *atomic.Int32) string {
 	t.Helper()
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	require.NoError(t, err)
+	// Windows can refuse TCP on the port of a fresh UDP socket, so try
+	// another port when that happens.
+	pc, l := listenUDPAndTCP(t)
 	server := &dns.Server{PacketConn: pc, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {
 		hits.Add(1)
 		m := new(dns.Msg)
@@ -41,12 +42,29 @@ func startDNSServer(t *testing.T, name string, addrs []string, hits *atomic.Int3
 	})}
 	go func() { _ = server.ActivateAndServe() }()
 	t.Cleanup(func() { _ = server.Shutdown() })
-	l, err := net.Listen("tcp", pc.LocalAddr().String())
-	require.NoError(t, err)
 	tcpServer := &dns.Server{Listener: l, Handler: server.Handler}
 	go func() { _ = tcpServer.ActivateAndServe() }()
 	t.Cleanup(func() { _ = tcpServer.Shutdown() })
 	return pc.LocalAddr().String()
+}
+
+// listenUDPAndTCP binds UDP and TCP on the same port. The TCP twin of a free
+// UDP port can be taken, or reserved on Windows, so it tries a few ports.
+func listenUDPAndTCP(t *testing.T) (net.PacketConn, net.Listener) {
+	t.Helper()
+	var tcpErr error
+	for range 10 {
+		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+		require.NoError(t, err)
+		l, err := net.Listen("tcp", pc.LocalAddr().String())
+		if err == nil {
+			return pc, l
+		}
+		_ = pc.Close()
+		tcpErr = err
+	}
+	require.NoError(t, tcpErr)
+	return nil, nil
 }
 
 // useSystemResolver sends the lookups of the process to the DNS server at address.
