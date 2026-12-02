@@ -7,10 +7,10 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/go-rod/rod/lib/proto"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider"
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
+	"github.com/projectdiscovery/rod/lib/proto"
 	urlutil "github.com/projectdiscovery/utils/url"
 )
 
