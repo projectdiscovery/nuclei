@@ -435,6 +435,82 @@ func TestMatchWords_CaseInsensitive_DynamicValue(t *testing.T) {
 	require.Equal(t, []string{"example.com"}, matched)
 }
 
+func TestMatchWords_CaseInsensitive_MixedCaseVariablesAndDSL(t *testing.T) {
+	t.Run("mixed-case built-in variable", func(t *testing.T) {
+		m := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			CaseInsensitive: true,
+			Words:           []string{"Welcome {{BaseURL}}"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.Equal(t, []string{"Welcome {{BaseURL}}"}, m.Words)
+
+		isMatched, matched := m.MatchWords("welcome HTTPS://EXAMPLE.COM/app", map[string]interface{}{
+			"BaseURL": "https://Example.COM/app",
+		})
+		require.True(t, isMatched)
+		require.Equal(t, []string{"welcome https://example.com/app"}, matched)
+	})
+
+	t.Run("general marker variable", func(t *testing.T) {
+		m := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			CaseInsensitive: true,
+			Words:           []string{"§Host§"},
+		}
+		require.NoError(t, m.CompileMatchers())
+
+		isMatched, matched := m.MatchWords("host: EXAMPLE.COM", map[string]interface{}{
+			"Host": "Example.COM",
+		})
+		require.True(t, isMatched)
+		require.Equal(t, []string{"example.com"}, matched)
+	})
+
+	t.Run("case-sensitive DSL argument", func(t *testing.T) {
+		m := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			CaseInsensitive: true,
+			Words:           []string{"{{base64('Admin')}}"},
+		}
+		require.NoError(t, m.CompileMatchers())
+
+		isMatched, matched := m.MatchWords("token=QWRtaW4=", nil)
+		require.True(t, isMatched)
+		require.Equal(t, []string{"qwrtaw4="}, matched)
+	})
+
+	t.Run("static words still lowercased at compile time", func(t *testing.T) {
+		m := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			CaseInsensitive: true,
+			Words:           []string{"StaticWord", "unclosed {{Marker"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.Equal(t, []string{"staticword", "unclosed {{marker"}, m.Words)
+
+		isMatched, matched := m.MatchWords("STATICWORD", nil)
+		require.True(t, isMatched)
+		require.Equal(t, []string{"staticword"}, matched)
+	})
+
+	t.Run("render error fallback stays case-insensitive under OR", func(t *testing.T) {
+		m := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			Condition:       "or",
+			CaseInsensitive: true,
+			Words:           []string{"Prefix-{{base64_decode(bad)}}"},
+		}
+		require.NoError(t, m.CompileMatchers())
+
+		isMatched, matched := m.MatchWords("prefix-{{base64_decode(bad)}}", map[string]interface{}{
+			"bad": "!!!",
+		})
+		require.True(t, isMatched)
+		require.Equal(t, []string{"prefix-{{base64_decode(bad)}}"}, matched)
+	})
+}
+
 func TestMatcher_MatchDSL_ErrorHandling(t *testing.T) {
 	// First expression errors (division by zero), second is true
 	m := &Matcher{Type: MatcherTypeHolder{MatcherType: DSLMatcher}, Condition: "or", DSL: []string{"1 / 0", "1 == 1"}}
