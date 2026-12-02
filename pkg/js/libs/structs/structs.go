@@ -110,46 +110,56 @@ func formatCode(token string) (string, int) {
 	return token[i:], n
 }
 
-// packToInt converts the numeric values a javascript runtime hands over
-// (int64, float64, ...) into an int, rejecting non-integral floats.
-func packToInt(v interface{}) (int, bool) {
+// packToInt64 converts the numeric values a javascript runtime hands over
+// (int64, float64, ...) into an int64 without narrowing, rejecting
+// non-integral floats and values that do not fit an int64.
+func packToInt64(v interface{}) (int64, bool) {
 	switch n := v.(type) {
 	case int:
-		return n, true
+		return int64(n), true
 	case int8:
-		return int(n), true
+		return int64(n), true
 	case int16:
-		return int(n), true
+		return int64(n), true
 	case int32:
-		return int(n), true
+		return int64(n), true
 	case int64:
-		return int(n), true
+		return n, true
 	case uint:
-		return int(n), true
+		if uint64(n) <= 9223372036854775807 {
+			return int64(n), true
+		}
 	case uint8:
-		return int(n), true
+		return int64(n), true
 	case uint16:
-		return int(n), true
+		return int64(n), true
 	case uint32:
-		return int(n), true
+		return int64(n), true
 	case uint64:
-		return int(n), true
+		if n <= 9223372036854775807 {
+			return int64(n), true
+		}
 	case float32:
-		if float32(int(n)) == n {
-			return int(n), true
-		}
+		return floatToInt64(float64(n))
 	case float64:
-		if float64(int(n)) == n {
-			return int(n), true
-		}
+		return floatToInt64(n)
+	}
+	return 0, false
+}
+
+// floatToInt64 converts an integral float to int64, rejecting fractional
+// and out-of-range values instead of letting the conversion wrap.
+func floatToInt64(f float64) (int64, bool) {
+	if f >= -9223372036854775808 && f < 9223372036854775808 && f == float64(int64(f)) {
+		return int64(f), true
 	}
 	return 0, false
 }
 
 // fitsPackRange reports whether n fits the target type of an integer format
 // code, so gostruct never narrows a value silently (e.g. "H" wraps 65536 to
-// 0). q/Q are unbounded on 64-bit platforms and always fit.
-func fitsPackRange(code string, n int) bool {
+// 0). q spans the full int64 range and always fits; Q rejects negatives.
+func fitsPackRange(code string, n int64) bool {
 	switch code {
 	case "b":
 		return n >= -128 && n <= 127
@@ -162,7 +172,9 @@ func fitsPackRange(code string, n int) bool {
 	case "i", "l":
 		return n >= -2147483648 && n <= 2147483647
 	case "I", "L":
-		return n >= 0 && int64(n) <= 4294967295
+		return n >= 0 && n <= 4294967295
+	case "Q":
+		return n >= 0
 	default:
 		return true
 	}
@@ -173,14 +185,20 @@ func fitsPackRange(code string, n int) bool {
 func normalizePackValue(code string, v interface{}) (interface{}, error) {
 	switch code {
 	case "b", "B", "h", "H", "i", "I", "l", "L", "q", "Q":
-		n, ok := packToInt(v)
+		n, ok := packToInt64(v)
 		if !ok {
 			return nil, fmt.Errorf("expected an integer, got %T", v)
 		}
 		if !fitsPackRange(code, n) {
 			return nil, fmt.Errorf("value %d is out of range for format %q", n, code)
 		}
-		return n, nil
+		iv := int(n)
+		if int64(iv) != n {
+			// gostruct packs integers from int, so on 32-bit platforms
+			// a q/Q value beyond int would narrow silently - reject it
+			return nil, fmt.Errorf("value %d is out of range for format %q", n, code)
+		}
+		return iv, nil
 	case "f":
 		switch n := v.(type) {
 		case float32:
