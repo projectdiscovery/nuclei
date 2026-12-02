@@ -379,8 +379,8 @@ func TestURLComponent_RawRequestKeepsEscapes(t *testing.T) {
 			require.NoError(t, p.SetValue("3", "x"))
 			rebuilt, err := p.Rebuild()
 			require.NoError(t, err)
-			require.Equal(t, "/a%2Fb/c%2520d/x", rebuilt.Path)
-			require.Contains(t, rebuilt.String(), "/a%2Fb/c%2520d/x?k=v")
+			require.Equal(t, "/a%2Fb/c%2520d/x", rebuilt.Request.URL.EscapedPath())
+			require.Equal(t, "/a%2Fb/c%2520d/x?k=v", rebuilt.Request.URL.RequestURI())
 			dump, err := rebuilt.Dump()
 			require.NoError(t, err)
 			require.Contains(t, string(dump), "GET /a%2Fb/c%2520d/x?k=v HTTP/1.1\r\n")
@@ -395,6 +395,39 @@ func TestURLComponent_RawRequestKeepsEscapes(t *testing.T) {
 			dump, err = rebuilt2.Dump()
 			require.NoError(t, err)
 			require.Contains(t, string(dump), "GET /a%2Fb/c%2520d/x?k=v HTTP/1.1\r\n")
+		})
+	}
+}
+
+func TestURLComponent_RawRequestSiblingEscapesUnchanged(t *testing.T) {
+	for _, target := range []string{
+		"/a%20b/c%2520d/item?k=v",
+		"http://example.com/a%20b/c%2520d/item?k=v",
+	} {
+		t.Run(target, func(t *testing.T) {
+			rr, err := types.ParseRawRequest("GET " + target + " HTTP/1.1\r\nHost: example.com\r\n\r\n")
+			require.NoError(t, err)
+			req, err := rr.BuildRequest()
+			require.NoError(t, err)
+
+			p := NewPath()
+			_, err = p.Parse(req)
+			require.NoError(t, err)
+
+			segments := map[string]string{}
+			_ = p.Iterate(func(key string, value interface{}) error {
+				segments[key] = value.(string)
+				return nil
+			})
+			require.Equal(t, map[string]string{"1": "a%20b", "2": "c%2520d", "3": "item"}, segments)
+
+			require.NoError(t, p.SetValue("3", "x"))
+			rebuilt, err := p.Rebuild()
+			require.NoError(t, err)
+			require.Equal(t, "/a%20b/c%2520d/x?k=v", rebuilt.Request.URL.RequestURI())
+			dump, err := rebuilt.Dump()
+			require.NoError(t, err)
+			require.Contains(t, string(dump), "GET /a%20b/c%2520d/x?k=v HTTP/1.1\r\n")
 		})
 	}
 }
