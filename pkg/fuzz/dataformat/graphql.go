@@ -60,7 +60,7 @@ func parseGraphQLHTTPBody(data string, validateQuery bool) (graphQLHTTPBody, boo
 	}
 
 	var body graphQLHTTPBody
-	if err := json.Unmarshal([]byte(trimmed), &body); err != nil {
+	if err := json.UnmarshalUseNumber([]byte(trimmed), &body); err != nil {
 		return graphQLHTTPBody{}, false
 	}
 	if strings.TrimSpace(body.Query) == "" {
@@ -418,6 +418,12 @@ func goValueToAST(value any, original ast.Value) ast.Value {
 		return &ast.IntValue{Kind: kinds.IntValue, Value: fmt.Sprintf("%d", v)}
 	case float32:
 		return &ast.FloatValue{Kind: kinds.FloatValue, Value: fmt.Sprintf("%v", v)}
+	case json.Number:
+		s := v.String()
+		if strings.ContainsAny(s, ".eE") {
+			return &ast.FloatValue{Kind: kinds.FloatValue, Value: s}
+		}
+		return &ast.IntValue{Kind: kinds.IntValue, Value: s}
 	case float64:
 		// JSON numbers decode as float64; keep integers looking like ints when possible.
 		if v == float64(int64(v)) {

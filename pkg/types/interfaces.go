@@ -5,6 +5,7 @@ package types
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -18,6 +19,8 @@ func JSONScalarToString(input interface{}) (string, error) {
 	switch tt := input.(type) {
 	case string:
 		return ToString(tt), nil
+	case json.Number:
+		return tt.String(), nil
 	case float64:
 		return ToString(tt), nil
 	case nil:
