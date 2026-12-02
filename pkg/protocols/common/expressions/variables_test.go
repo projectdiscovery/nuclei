@@ -32,8 +32,11 @@ func TestUnresolvedVariablesCheck(t *testing.T) {
 		{"{{test}}", errors.New("unresolved variables found: test")},
 		{"{{test}}/{{another}}", errors.New("unresolved variables found: test,another")},
 		{"test", nil},
+		{`{"value":"test%20value"}`, nil},
 		{"%7b%7btest%7d%7d", errors.New("unresolved variables found: test")},
 		{"%7B%7Bfirst%2Asecond%7D%7D", errors.New("unresolved variables found: first%2Asecond")},
+		{"{%7btest}%7d", errors.New("unresolved variables found: test")},
+		{"%7B{test%7D}", errors.New("unresolved variables found: test")},
 		{"{{7*7}}", nil},
 		{"{{'a'+'b'}}", nil},
 		{"{{'a'}}", nil},
@@ -74,4 +77,31 @@ func TestUnresolvedVariablesCheckDoesNotExecuteHelpers(t *testing.T) {
 	err := ContainsUnresolvedVariables("{{test_side_effect(1)}}")
 	require.NoError(t, err)
 	require.Zero(t, calls)
+}
+
+func TestVariableChecksInspectAllInputs(t *testing.T) {
+	checks := map[string]func(...string) error{
+		"unresolved": ContainsUnresolvedVariables,
+		"names": func(items ...string) error {
+			return ContainsVariablesWithNames(map[string]interface{}{"known": "value"}, items...)
+		},
+		"ignore list": func(items ...string) error {
+			return ContainsVariablesWithIgnoreList(map[string]interface{}{"known": "value"}, items...)
+		},
+	}
+	for name, check := range checks {
+		t.Run(name, func(t *testing.T) {
+			for _, items := range [][]string{
+				{"literal", "{{missing}}"},
+				{"", "literal", "{{missing}}"},
+				{"{{missing}}", "literal"},
+				{"literal", "{{missing}}", "literal"},
+			} {
+				err := check(items...)
+				require.ErrorContains(t, err, "missing", "%v", items)
+			}
+			require.NoError(t, check("literal", "{{7*7}}", "other"))
+			require.NoError(t, check())
+		})
+	}
 }
