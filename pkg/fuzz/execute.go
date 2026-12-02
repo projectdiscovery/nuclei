@@ -93,21 +93,17 @@ type GeneratedRequest struct {
 // Input is not thread safe and should not be shared between concurrent
 // goroutines.
 func (rule *Rule) Execute(input *ExecuteRuleInput) (err error) {
-	// a rule with unresolved variables can never build a request, so it is
-	// skipped and counted like any other request with unresolved variables
-	if rule.unresolvedErr != nil {
-		var target string
-		if input.Input != nil && input.Input.MetaInput != nil {
-			target = input.Input.MetaInput.Input
-		}
-		unresolvedvars.Skip(rule.options.Progress, rule.options.Options, rule.options.TemplateID, target, rule.unresolvedErr)
-		return nil
-	}
 	if !rule.isInputURLValid(input.Input) {
 		return errkit.Newf("rule not applicable: invalid input url: %v", input.Input.MetaInput.Input)
 	}
 	if input.BaseRequest == nil && input.Input.MetaInput.ReqResp == nil {
 		return errkit.Newf("rule not applicable: both base request and reqresp are nil for %v", input.Input.MetaInput.Input)
+	}
+	// a rule with unresolved variables can never build a request, so it is
+	// skipped and counted like any other request with unresolved variables
+	if rule.unresolvedErr != nil {
+		unresolvedvars.Skip(rule.options.Progress, rule.options.Options, rule.options.TemplateID, input.Input.MetaInput.Input, rule.unresolvedErr)
+		return nil
 	}
 
 	var finalComponentList []component.Component
@@ -515,7 +511,10 @@ func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *proto
 	for _, key := range rule.Keys {
 		evaluatedKey, err := rule.evaluateVars(key)
 		if err != nil {
-			return rule.compileVarsError(err, "could not evaluate key")
+			if err := rule.compileVarsError(err, "could not evaluate key"); err != nil {
+				return err
+			}
+			continue
 		}
 
 		rule.keysMap[strings.ToLower(evaluatedKey)] = struct{}{}
@@ -525,7 +524,10 @@ func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *proto
 	for _, value := range rule.ValuesRegex {
 		evaluatedValue, err := rule.evaluateVars(value)
 		if err != nil {
-			return rule.compileVarsError(err, "could not evaluate value regex")
+			if err := rule.compileVarsError(err, "could not evaluate value regex"); err != nil {
+				return err
+			}
+			continue
 		}
 
 		compiled, err := regexp.Compile(evaluatedValue)
@@ -540,7 +542,10 @@ func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *proto
 	for _, value := range rule.KeysRegex {
 		evaluatedValue, err := rule.evaluateVars(value)
 		if err != nil {
-			return rule.compileVarsError(err, "could not evaluate key regex")
+			if err := rule.compileVarsError(err, "could not evaluate key regex"); err != nil {
+				return err
+			}
+			continue
 		}
 
 		compiled, err := regexp.Compile(evaluatedValue)
@@ -562,15 +567,17 @@ func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *proto
 
 		evalReplaceRegex, err := rule.evaluateVars(rule.ReplaceRegex)
 		if err != nil {
-			return rule.compileVarsError(err, "could not evaluate replace regex")
-		}
+			if err := rule.compileVarsError(err, "could not evaluate replace regex"); err != nil {
+				return err
+			}
+		} else {
+			compiled, err := regexp.Compile(evalReplaceRegex)
+			if err != nil {
+				return errors.Wrap(err, "could not compile replace regex")
+			}
 
-		compiled, err := regexp.Compile(evalReplaceRegex)
-		if err != nil {
-			return errors.Wrap(err, "could not compile replace regex")
+			rule.replaceRegex = compiled
 		}
-
-		rule.replaceRegex = compiled
 	}
 
 	return nil

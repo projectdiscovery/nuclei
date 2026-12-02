@@ -11,6 +11,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
+	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -21,6 +22,23 @@ type unresolvedProgress struct {
 
 func (p *unresolvedProgress) IncrementSkippedUnresolved(count int64) { p.skipped.Add(count) }
 func (p *unresolvedProgress) SkippedUnresolved() uint64              { return uint64(p.skipped.Load()) }
+
+func newBaseRequest(t *testing.T) *retryablehttp.Request {
+	t.Helper()
+	req, err := retryablehttp.NewRequest("GET", "http://127.0.0.1/?a=1", nil)
+	require.NoError(t, err)
+	return req
+}
+
+func newUnresolvedExecutorOptions(prog *unresolvedProgress) *protocols.ExecutorOptions {
+	return &protocols.ExecutorOptions{
+		TemplateID: "unresolved-fuzz",
+		Variables:  variables.Variable{InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(0)},
+		Constants:  map[string]interface{}{},
+		Options:    &types.Options{},
+		Progress:   prog,
+	}
+}
 
 func TestUnresolvedRuleVariablesAreSkipped(t *testing.T) {
 	tests := map[string]*Rule{
@@ -42,7 +60,7 @@ func TestUnresolvedRuleVariablesAreSkipped(t *testing.T) {
 			// the template still loads
 			require.NoError(t, rule.Compile(nil, executorOpts))
 
-			input := &ExecuteRuleInput{Input: contextargs.NewWithInput(context.Background(), "http://127.0.0.1/?a=1")}
+			input := &ExecuteRuleInput{Input: contextargs.NewWithInput(context.Background(), "http://127.0.0.1/?a=1"), BaseRequest: newBaseRequest(t)}
 			require.NoError(t, rule.Execute(input))
 			require.NoError(t, rule.Execute(input))
 			require.Equal(t, uint64(2), prog.SkippedUnresolved())
@@ -68,7 +86,30 @@ func TestRecompiledRuleClearsUnresolvedError(t *testing.T) {
 	require.NoError(t, rule.Compile(nil, executorOpts))
 	require.NoError(t, rule.unresolvedErr)
 
-	input := &ExecuteRuleInput{Input: contextargs.NewWithInput(context.Background(), "http://127.0.0.1/?a=1")}
+	input := &ExecuteRuleInput{Input: contextargs.NewWithInput(context.Background(), "http://127.0.0.1/?a=1"), BaseRequest: newBaseRequest(t)}
 	_ = rule.Execute(input)
 	require.Zero(t, prog.SkippedUnresolved())
+}
+
+func TestUnresolvedRuleNotApplicableIsNotCounted(t *testing.T) {
+	rule := &Rule{Part: "query", Keys: []string{`{{to_lower("{{nosuchkey}}")}}`}}
+	prog := &unresolvedProgress{}
+	require.NoError(t, rule.Compile(nil, newUnresolvedExecutorOptions(prog)))
+
+	input := &ExecuteRuleInput{Input: contextargs.NewWithInput(context.Background(), "http://127.0.0.1/?a=1")}
+	err := rule.Execute(input)
+	require.Error(t, err)
+	require.True(t, IsErrRuleNotApplicable(err))
+	require.Zero(t, prog.SkippedUnresolved())
+}
+
+func TestUnresolvedRuleStillValidatesOtherFields(t *testing.T) {
+	t.Run("missing replace-regex", func(t *testing.T) {
+		rule := &Rule{Part: "query", Type: "replace-regex", Keys: []string{`{{to_lower("{{nosuchkey}}")}}`}}
+		require.ErrorContains(t, rule.Compile(nil, newUnresolvedExecutorOptions(&unresolvedProgress{})), "replace-regex is required")
+	})
+	t.Run("invalid keys-regex", func(t *testing.T) {
+		rule := &Rule{Part: "query", Keys: []string{`{{to_lower("{{nosuchkey}}")}}`}, KeysRegex: []string{"("}}
+		require.ErrorContains(t, rule.Compile(nil, newUnresolvedExecutorOptions(&unresolvedProgress{})), "could not compile key regex")
+	})
 }
