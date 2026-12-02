@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
@@ -62,6 +63,8 @@ func TestOfflineFlowStepsEvaluateOwnOperators(t *testing.T) {
 
 			input := contextargs.NewWithInput(context.Background(), path)
 			ctx := scan.NewScanContext(context.Background(), input)
+			// results are collected on ctx, flow only needs a callback to call
+			ctx.OnResult = func(*output.InternalWrappedEvent) {}
 			got, err := template.Executer.ExecuteWithResults(ctx)
 			require.NoError(t, err)
 			require.Len(t, got, tc.want)
