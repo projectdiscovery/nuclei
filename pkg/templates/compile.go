@@ -682,8 +682,17 @@ mainLoop:
 	}
 	if len(operatorsList) > 0 {
 		options.Operators = operatorsList
+		requests := []protocols.Request{&offlinehttp.Request{}}
+		if options.Flow != "" {
+			// flow calls http(1), http(2), ... so every step needs its own
+			// request evaluating only that step's operators.
+			requests = make([]protocols.Request, 0, len(operatorsList))
+			for _, ops := range operatorsList {
+				requests = append(requests, &offlinehttp.Request{Operators: ops})
+			}
+		}
 		var err error
-		template.Executer, err = tmplexec.NewTemplateExecuter([]protocols.Request{&offlinehttp.Request{}}, options)
+		template.Executer, err = tmplexec.NewTemplateExecuter(requests, options)
 		if err != nil {
 			// it seems like flow executor cannot be used for offline http matching (ex:http(1) && http(2))
 			return ErrIncompatibleWithOfflineMatching
