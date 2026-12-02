@@ -80,6 +80,10 @@ type GeneratedRequest struct {
 	FuzzedKeys []string
 	// Value is the value for the request
 	Value string
+	// DecodedValue is Value as the target sees it once percent-escapes are
+	// decoded, for matching against reflections in responses. Value stays
+	// escaped so the request can be replayed.
+	DecodedValue string
 	// OriginalValue is the original value for the request
 	OriginalValue string
 	// OriginalPayload is the original payload for the request

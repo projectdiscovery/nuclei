@@ -1220,3 +1220,81 @@ func TestPathRuleGeneratedRequestValueStaysUnencodedForAnalyzers(t *testing.T) {
 		})
 	}
 }
+
+func TestPathRuleGeneratedRequestDecodedValueForAnalyzers(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		targetURL     string
+		ruleType      string
+		payload       string
+		expectedValue string
+		expectedDec   string
+		expectedURI   string
+	}{
+		{
+			name:          "postfix on encoded space decodes for reflection",
+			targetURL:     "https://example.com/a%20b",
+			ruleType:      "postfix",
+			payload:       "MARK",
+			expectedValue: "a%20bMARK",
+			expectedDec:   "a bMARK",
+			expectedURI:   "/a%20bMARK",
+		},
+		{
+			name:          "prefix with bare percent decodes to a literal percent",
+			targetURL:     "https://example.com/seg",
+			ruleType:      "prefix",
+			payload:       "%",
+			expectedValue: "%25seg",
+			expectedDec:   "%seg",
+			expectedURI:   "/%25seg",
+		},
+		{
+			name:          "encoded delimiter stays encoded in value and decodes for reflection",
+			targetURL:     "https://example.com/a%2Fb",
+			ruleType:      "postfix",
+			payload:       "MARK",
+			expectedValue: "a%2FbMARK",
+			expectedDec:   "a/bMARK",
+			expectedURI:   "/a%2FbMARK",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			rule := &Rule{
+				Part: component.RequestPathComponent,
+				Type: tt.ruleType,
+				Mode: "single",
+				Fuzz: SliceOrMapSlice{Value: []string{tt.payload}},
+			}
+			err := rule.Compile(nil, &protocols.ExecutorOptions{
+				Variables: newFuzzTestVariables(),
+				Options:   &types.Options{},
+			})
+			require.NoError(t, err)
+
+			req, err := retryablehttp.NewRequest(http.MethodGet, tt.targetURL, nil)
+			require.NoError(t, err)
+
+			var got []GeneratedRequest
+			err = rule.Execute(&ExecuteRuleInput{
+				Input:       contextargs.NewWithInput(context.Background(), tt.targetURL),
+				BaseRequest: req,
+				Callback: func(gr GeneratedRequest) bool {
+					got = append(got, gr)
+					return true
+				},
+			})
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			require.Equal(t, tt.expectedValue, got[0].Value)
+			require.Equal(t, tt.expectedDec, got[0].DecodedValue)
+			require.Equal(t, tt.expectedURI, got[0].Request.Request.URL.RequestURI())
+		})
+	}
+}

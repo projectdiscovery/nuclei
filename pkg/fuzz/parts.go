@@ -48,6 +48,18 @@ func (rule *Rule) matchComponentKeyOrValue(comp component.Component, key, value 
 	return rule.matchKeyOrValue(key, value)
 }
 
+// decodeComponentValue returns value as the target sees it. Path segments are
+// kept percent-encoded for replay, so they are unescaped here; values of other
+// components are returned as they are.
+func decodeComponentValue(comp component.Component, value string) string {
+	if comp != nil && comp.Name() == component.RequestPathComponent {
+		if decoded, err := url.PathUnescape(value); err == nil {
+			return decoded
+		}
+	}
+	return value
+}
+
 // executePartComponent executes this rule on a given component and payload
 func (rule *Rule) executePartComponent(input *ExecuteRuleInput, payload ValueOrKeyValue, ruleComponent component.Component) error {
 	// Note: component needs to be cloned because they contain values copied by reference
@@ -219,6 +231,7 @@ func (rule *Rule) execWithInput(input *ExecuteRuleInput, httpReq *retryablehttp.
 		Key:             key,
 		FuzzedKeys:      append([]string(nil), fuzzedKeys...),
 		Value:           value,
+		DecodedValue:    decodeComponentValue(component, value),
 		OriginalValue:   originalValue,
 		OriginalPayload: originalPayload,
 	}
