@@ -162,7 +162,7 @@ func fitsPackRange(code string, n int) bool {
 	case "i", "l":
 		return n >= -2147483648 && n <= 2147483647
 	case "I", "L":
-		return n >= 0 && n <= 4294967295
+		return n >= 0 && int64(n) <= 4294967295
 	default:
 		return true
 	}
