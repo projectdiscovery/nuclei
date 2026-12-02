@@ -50,6 +50,8 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	if request.Operators != nil {
 		operatorsList = []*operators.Operators{request.Operators}
 	}
+	// compiling again must not register the same operators twice
+	request.compiledOperators = nil
 	for _, operator := range operatorsList {
 		if err := operator.Compile(); err != nil {
 			return errors.Wrap(err, "could not compile operators")
