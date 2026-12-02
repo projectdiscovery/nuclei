@@ -1,6 +1,8 @@
 package templates
 
+//nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -15,7 +17,9 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/writer"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
 	protocolUtils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
@@ -37,7 +41,8 @@ import (
 //
 // Cases where clustering is not performed (request is considered different)
 //   - If request contains payloads,raw,body,unsafe,req-condition,name attributes
-//   - If request methods,max-redirects,disable-cookie,redirects are not equal
+//   - If an HTTP request sends race copies (race with a race_count above 0, outside a pipeline)
+//   - If request methods,max-redirects,disable-cookie,redirects,host-redirects,protocol-redirects are not equal
 //   - If request paths aren't identical.
 //   - If request headers aren't identical
 //   - Similarly for DNS, only identical DNS requests are clustered to a target.
@@ -162,13 +167,14 @@ func ClusterTemplates(templatesList []*Template, options *protocols.ExecutorOpti
 				req.Options().TemplateID = clusterID
 			}
 			executerOpts.TemplateID = clusterID
+			executer := NewClusterExecuter(cluster, executerOpts)
 			finalTemplatesList = append(finalTemplatesList, &Template{
 				ID:            clusterID,
 				RequestsDNS:   cluster[0].RequestsDNS,
 				RequestsHTTP:  cluster[0].RequestsHTTP,
 				RequestsSSL:   cluster[0].RequestsSSL,
-				Executer:      NewClusterExecuter(cluster, executerOpts),
-				TotalRequests: len(cluster[0].RequestsHTTP) + len(cluster[0].RequestsDNS),
+				Executer:      executer,
+				TotalRequests: executer.Requests(),
 			})
 			clusterCount += len(cluster)
 		} else {
@@ -288,6 +294,27 @@ func (template *Template) SelectedBy(selection protocols.TemplateSelection) bool
 	return selection.Allows(template.Path)
 }
 
+// TemplateIDs returns the IDs of the members selection selects; a nil
+// selection selects every member.
+func (e *ClusterExecuter) TemplateIDs(selection protocols.TemplateSelection) []string {
+	ids := make([]string, 0, len(e.operators))
+	for _, operator := range e.operators {
+		if selection == nil || selection.Allows(operator.templatePath) {
+			ids = append(ids, operator.templateID)
+		}
+	}
+	return ids
+}
+
+// TemplatePaths returns the paths of every member.
+func (e *ClusterExecuter) TemplatePaths() []string {
+	paths := make([]string, 0, len(e.operators))
+	for _, operator := range e.operators {
+		paths = append(paths, operator.templatePath)
+	}
+	return paths
+}
+
 // operatorsFor returns the members selected for input by per-target profiles.
 func (e *ClusterExecuter) operatorsFor(input *contextargs.MetaInput) []*clusteredOperator {
 	if e.options.TargetScope == nil {
@@ -300,6 +327,16 @@ func (e *ClusterExecuter) operatorsFor(input *contextargs.MetaInput) []*clustere
 	return slices.DeleteFunc(slices.Clone(e.operators), func(operator *clusteredOperator) bool {
 		return !selection.Allows(operator.templatePath)
 	})
+}
+
+// onCatchAllPage reports whether operator matched only because the host serves
+// this page for any missing path.
+func onCatchAllPage(event *output.InternalWrappedEvent, operator *clusteredOperator, input string) bool {
+	if event.CatchAll == nil || !catchall.Applies(operator.templateInfo, operator.operator) || !event.CatchAll() {
+		return false
+	}
+	gologger.Verbose().Msgf("[%s] Dropped match on %s: the host serves this page for any missing path", operator.templateID, input)
+	return true
 }
 
 // Execute executes the protocol group and returns true or false if results were found.
@@ -339,6 +376,9 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 			clonedEvent.InternalEvent["template-path"] = operator.templatePath
 			clonedEvent.InternalEvent["template-info"] = operator.templateInfo
 
+			if matched && result != nil && onCatchAllPage(event, operator, ctx.Input.MetaInput.Input) {
+				continue
+			}
 			if matched && result != nil {
 				clonedEvent.OperatorsResult = result
 				clonedEvent.Results = e.requests.MakeResultEvent(clonedEvent)
@@ -389,8 +429,10 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		}
 	}
 
-	if e.options.HostErrorsCache != nil && e.templateType != types.HTTPProtocol {
-		e.options.HostErrorsCache.MarkFailedOrRemove(e.templateType.String(), ctx.Input, err)
+	// A skip is reported like the engine's own skip of a target: in the
+	// failure event, without a warning.
+	if errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
+		err = nil
 	}
 	return results, err
 }
@@ -401,7 +443,6 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 	if len(clusterOperators) == 0 {
 		return nil, nil
 	}
-	scanCtx := scan.NewScanContext(ctx.Context(), ctx.Input)
 	dynamicValues := make(map[string]interface{})
 
 	inputItem := ctx.Input.Clone()
@@ -410,18 +451,25 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 			return nil, nil
 		}
 	}
+	// Events are logged on the caller's context so its OnResult callback fires,
+	// exactly as a single template's executer does. A workflow step drives its
+	// subtemplates through that callback, so logging to a private context would
+	// silently drop every subtemplate of a clustered step.
 	err := e.requests.ExecuteWithResults(inputItem, dynamicValues, nil, func(event *output.InternalWrappedEvent) {
 		for _, operator := range clusterOperators {
 			clonedEvent := event.CloneShallow()
 
 			result, matched := operator.operator.Execute(clonedEvent.InternalEvent, e.requests.Match, e.requests.Extract, e.options.Options.Debug || e.options.Options.DebugResponse)
+			if matched && result != nil && onCatchAllPage(event, operator, ctx.Input.MetaInput.Input) {
+				continue
+			}
 			if matched && result != nil {
 				clonedEvent.OperatorsResult = result
 				clonedEvent.InternalEvent["template-id"] = operator.templateID
 				clonedEvent.InternalEvent["template-path"] = operator.templatePath
 				clonedEvent.InternalEvent["template-info"] = operator.templateInfo
 				clonedEvent.Results = e.requests.MakeResultEvent(clonedEvent)
-				scanCtx.LogEvent(clonedEvent)
+				ctx.LogEvent(clonedEvent)
 			}
 		}
 	})
@@ -429,8 +477,10 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 		ctx.LogError(err)
 	}
 
-	if e.options.HostErrorsCache != nil && e.templateType != types.HTTPProtocol {
-		e.options.HostErrorsCache.MarkFailedOrRemove(e.templateType.String(), ctx.Input, err)
+	// The skip is logged on ctx above, so the caller does not warn about it as
+	// it would about a failed request.
+	if errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
+		err = nil
 	}
-	return scanCtx.GenerateResult(), err
+	return ctx.GenerateResult(), err
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/cache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 )
 
 // CompileMatchers performs the initial setup operation on a matcher
@@ -92,8 +93,12 @@ func (matcher *Matcher) CompileMatchers() error {
 	if matcher.CaseInsensitive {
 		switch matcher.GetType() {
 		case WordsMatcher:
-			for i := range matcher.Words {
-				matcher.Words[i] = strings.ToLower(matcher.Words[i])
+			for i, word := range matcher.Words {
+				// Preserve casing for words containing placeholders or DSL expressions
+				// so variable names and helper arguments resolve before lowercasing at match time.
+				if !hasTemplateMarkers(word) {
+					matcher.Words[i] = strings.ToLower(word)
+				}
 			}
 		case ErrorMatcher:
 			// Applied at MatchError time so reserved kinds (timeout/connection/any) stay intact.
@@ -102,6 +107,14 @@ func (matcher *Matcher) CompileMatchers() error {
 		}
 	}
 	return nil
+}
+
+func hasTemplateMarkers(word string) bool {
+	if open := strings.Index(word, marker.ParenthesisOpen); open >= 0 &&
+		strings.Contains(word[open+len(marker.ParenthesisOpen):], marker.ParenthesisClose) {
+		return true
+	}
+	return strings.Count(word, marker.General) >= 2
 }
 
 // NeedsPart returns true when the matcher requires a response part corpus.

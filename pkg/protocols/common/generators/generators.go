@@ -60,9 +60,13 @@ func New(payloads map[string]interface{}, attackType AttackType, templatePath st
 		}
 		generator.Type = attackTypeNew
 	}
-	// Validate the batteringram payload set
-	if attackType == BatteringRamAttack {
-		if len(payloads) != 1 {
+	// Validate the batteringram payload set against the effective attack
+	// type: the CLI -attack-type override above replaces the template's
+	// own type, so a check against the parameter would let an override to
+	// batteringram slip through with multiple payload sets and silently
+	// emit requests with unfilled payload positions.
+	if generator.Type == BatteringRamAttack {
+		if len(payloadsFinal) != 1 {
 			return nil, errors.New("batteringram must have single payload set")
 		}
 	}

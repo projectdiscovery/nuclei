@@ -21,5 +21,5 @@ func (request *Request) TmplClusterKey() uint64 {
 // Error matchers are excluded: the cluster executer only shares responses, so
 // a failed request would never reach them.
 func (request *Request) IsClusterable() bool {
-	return len(request.Resolvers) <= 0 && !request.Trace && request.ID == "" && !request.HasErrorMatchers()
+	return len(request.Resolvers) <= 0 && len(request.Payloads) == 0 && !request.Trace && request.ID == "" && !request.HasErrorMatchers()
 }
