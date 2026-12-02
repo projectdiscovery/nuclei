@@ -391,6 +391,12 @@ func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map
 		}
 		reqBuilder.WriteString(result.Text)
 
+		// bound each write/read exchange by the template timeout, so a server that
+		// accepts the upgrade and then stays silent cannot hold the request open
+		if timeout := time.Duration(requestOptions.Options.Timeout) * time.Second; timeout > 0 {
+			_ = conn.SetDeadline(time.Now().Add(timeout))
+		}
+
 		timeStart := time.Now()
 		err = wsutil.WriteClientMessage(conn, ws.OpText, []byte(result.Text))
 		if err != nil {
