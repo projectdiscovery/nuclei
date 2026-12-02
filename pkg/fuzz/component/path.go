@@ -34,7 +34,12 @@ func (q *Path) Name() string {
 // parsed component
 func (q *Path) Parse(req *retryablehttp.Request) (bool, error) {
 	q.req = req
-	rawPath := req.URL.EscapedPath()
+	// RawPath holds the path as written when Path keeps it unescaped too,
+	// so it is read before EscapedPath, which would escape it again.
+	rawPath := req.URL.RawPath
+	if rawPath == "" {
+		rawPath = req.URL.EscapedPath()
+	}
 	q.originalPath = rawPath
 	q.value = NewValue("")
 
@@ -127,7 +132,12 @@ func (q *Path) Rebuild() (*retryablehttp.Request, error) {
 	// re-parsing as a relative URL, so encoded delimiters (%3F, %23, %2F)
 	// stay in the path and existing query parameters and fragments are preserved.
 	cloned := q.req.Clone(context.Background())
-	if decoded, err := url.PathUnescape(rebuiltPath); err == nil {
+	if q.req.Path != "" && q.req.Path == q.req.RawPath {
+		// The request keeps the escaped path in Path (raw request targets),
+		// so the rebuilt path stays escaped there as written.
+		cloned.Path = rebuiltPath
+		cloned.RawPath = rebuiltPath
+	} else if decoded, err := url.PathUnescape(rebuiltPath); err == nil {
 		cloned.Path = decoded
 		cloned.RawPath = ""
 		if cloned.EscapedPath() != rebuiltPath {

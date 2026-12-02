@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/input/types"
 	"github.com/projectdiscovery/retryablehttp-go"
 	urlutil "github.com/projectdiscovery/utils/url"
 	"github.com/stretchr/testify/require"
@@ -351,4 +352,47 @@ func TestURLComponent_EdgeCasePaths(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "/files/a%2Fb/caf%C3%A9%3Fx%23y?k=v", rebuilt.Request.URL.RequestURI())
 	})
+}
+
+func TestURLComponent_RawRequestKeepsEscapes(t *testing.T) {
+	for _, target := range []string{
+		"/a%2Fb/c%2520d/item?k=v",
+		"http://example.com/a%2Fb/c%2520d/item?k=v",
+	} {
+		t.Run(target, func(t *testing.T) {
+			rr, err := types.ParseRawRequest("GET " + target + " HTTP/1.1\r\nHost: example.com\r\n\r\n")
+			require.NoError(t, err)
+			req, err := rr.BuildRequest()
+			require.NoError(t, err)
+
+			p := NewPath()
+			_, err = p.Parse(req)
+			require.NoError(t, err)
+
+			segments := map[string]string{}
+			_ = p.Iterate(func(key string, value interface{}) error {
+				segments[key] = value.(string)
+				return nil
+			})
+			require.Equal(t, map[string]string{"1": "a%2Fb", "2": "c%2520d", "3": "item"}, segments)
+
+			require.NoError(t, p.SetValue("3", "x"))
+			rebuilt, err := p.Rebuild()
+			require.NoError(t, err)
+			dump, err := rebuilt.Dump()
+			require.NoError(t, err)
+			require.Contains(t, string(dump), "GET /a%2Fb/c%2520d/x?k=v HTTP/1.1\r\n")
+
+			// Parsing the rebuilt request again keeps the same segments.
+			again := NewPath()
+			_, err = again.Parse(rebuilt)
+			require.NoError(t, err)
+			require.NoError(t, again.SetValue("1", segments["1"]))
+			rebuilt2, err := again.Rebuild()
+			require.NoError(t, err)
+			dump, err = rebuilt2.Dump()
+			require.NoError(t, err)
+			require.Contains(t, string(dump), "GET /a%2Fb/c%2520d/x?k=v HTTP/1.1\r\n")
+		})
+	}
 }
