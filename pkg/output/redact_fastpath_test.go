@@ -57,6 +57,22 @@ func TestRedactFastPathMetacharKey(t *testing.T) {
 	require.Equal(t, in, redactKeys(in, []string{"a+b"}))
 }
 
+// Letters that fold together without sharing a lowercase form must still be
+// masked, as the case-insensitive patterns match them.
+func TestRedactFastPathUnicodeFolding(t *testing.T) {
+	// Non-ASCII key: the data's capital sigma lowercases to σ, the key ends in ς.
+	require.Equal(t, "ΚΩΔΙΚΌΣ=***\r\n", redactKeys("ΚΩΔΙΚΌΣ=secret\r\n", []string{"κωδικός"}))
+	require.Equal(t, "κωδικόσ=***\r\n", redactKeys("κωδικόσ=secret\r\n", []string{"κωδικός"}))
+
+	// Long s in the data, ASCII key.
+	require.Equal(t, "paſſword=***\r\n", redactKeys("paſſword=secret\r\n", []string{"password"}))
+	// Long s in the key, ASCII data.
+	require.Equal(t, "password=***\r\n", redactKeys("password=secret\r\n", []string{"paſſword"}))
+
+	// Kelvin sign in the data lowercases to 'k' and is masked.
+	require.Equal(t, "toKen=***\r\n", redactKeys("toKen=secret\r\n", []string{"token"}))
+}
+
 // BenchmarkRedactWithSet measures the fast path on a large credential-free body.
 func BenchmarkRedactWithSet(b *testing.B) {
 	body := "HTTP/1.1 200 OK\r\nServer: nginx\r\nContent-Type: text/html\r\n\r\n" + strings.Repeat("<div>lorem ipsum dolor sit amet</div>", 1500)

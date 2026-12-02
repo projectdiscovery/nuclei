@@ -512,15 +512,18 @@ func redactWithSet(data string, set compiledRedaction) string {
 	// plus a strings.Contains per key runs at memcpy speed, while each
 	// case-insensitive regex pass costs ~3ms per 60KB of response, so a
 	// response without credential-shaped text — nearly all of them — skips
-	// essentially all redaction work. The only Unicode simple-fold pair whose
-	// lowercase forms differ is U+017F (ſ) with 's': ToLower leaves ſ as is,
-	// so a key containing 's' is treated as present whenever ſ appears.
+	// essentially all redaction work. Lowercasing is not full case folding:
+	// some non-ASCII letters share a fold class without sharing a lowercase
+	// form (final sigma ς vs σ, long s ſ vs 's', and others), so keys with
+	// non-ASCII characters always run their regexes. Among ASCII letters only
+	// 's' has such a partner (ſ), so an ASCII key containing 's' is treated as
+	// present whenever ſ appears in the data.
 	lower := strings.ToLower(data)
 	longS := strings.ContainsRune(lower, 'ſ')
 	present := make([]bool, len(set.keysLower))
 	any := false
 	for i, key := range set.keysLower {
-		present[i] = strings.Contains(lower, key) || (longS && strings.ContainsRune(key, 's'))
+		present[i] = !isASCII(key) || strings.Contains(lower, key) || (longS && strings.ContainsRune(key, 's'))
 		any = any || present[i]
 	}
 	if !any {
@@ -537,6 +540,15 @@ func redactWithSet(data string, set compiledRedaction) string {
 		})
 	}
 	return redactOutsideCookieValues(data, filterPresent(set.queries, present))
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 // filterPresent drops the patterns whose keys the fast path proved absent.
