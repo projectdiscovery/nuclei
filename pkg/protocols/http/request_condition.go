@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 )
 
 var (
@@ -22,7 +24,7 @@ func (request *Request) NeedsRequestCondition() bool {
 		}
 		// an llm matcher compares responses through inputs, which is where it
 		// references {{body_1}} and friends
-		if checkRequestConditionExpressions(matcher.Inputs...) {
+		if checkRequestConditionInputs(matcher.Inputs...) {
 			return true
 		}
 	}
@@ -44,6 +46,15 @@ func checkRequestConditionExpressions(expressions ...string) bool {
 	})
 }
 
+// checkRequestConditionInputs looks only at the placeholders of llm inputs, the
+// same ones ResolveLLMInputs substitutes. Inputs are templates rather than DSL,
+// so the text around a placeholder is never a reference.
+func checkRequestConditionInputs(inputs ...string) bool {
+	return slices.ContainsFunc(inputs, func(input string) bool {
+		return slices.ContainsFunc(protocols.LLMInputPlaceholders(input), reRequestCondition.MatchString)
+	})
+}
+
 func withoutStringLiterals(expression string) string {
 	var out strings.Builder
 	var quote byte
@@ -58,7 +69,8 @@ func withoutStringLiterals(expression string) string {
 			quote = 0
 		case quote != 0 && c == '{' && strings.HasPrefix(expression[i:], "{{"):
 			end := strings.Index(expression[i:], "}}")
-			if end < 0 {
+			closing := strings.IndexByte(expression[i:], quote)
+			if end < 0 || (closing >= 0 && closing < end) {
 				continue
 			}
 			out.WriteString(expression[i : i+end+2])
