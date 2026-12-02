@@ -123,6 +123,37 @@ func TestUpdateSMBv1SupportKeepsFieldsAlreadySet(t *testing.T) {
 	require.Equal(t, "Windows", result.NativeOs)
 }
 
+// A session reply that stops after the SMBv1 header must not panic the probe or
+// discard the SMBv2 result.
+func TestUpdateSMBv1SupportSurvivesHeaderOnlySessionReply(t *testing.T) {
+	result := &zgrabsmb.SMBLog{
+		Version: &zgrabsmb.SMBVersions{Major: 3, Minor: 1, VerString: "SMB 3.1.1"},
+	}
+	dial := func(context.Context) (net.Conn, error) {
+		clientConn, serverConn := net.Pipe()
+		go func() {
+			defer func() { _ = serverConn.Close() }()
+			if _, err := readSMBFrame(serverConn); err != nil {
+				return
+			}
+			if err := writeSMBFrame(serverConn, []byte(zgrabsmb.ProtocolSmb)); err != nil {
+				return
+			}
+			if _, err := readSMBFrame(serverConn); err != nil {
+				return
+			}
+			header := make([]byte, zgrabsmb.SmbHeaderV1Length)
+			copy(header, zgrabsmb.ProtocolSmb)
+			_ = writeSMBFrame(serverConn, header)
+		}()
+		return clientConn, nil
+	}
+
+	require.NotPanics(t, func() { updateSMBv1Support(context.Background(), result, dial) })
+	require.Equal(t, "SMB 3.1.1", result.Version.VerString)
+	require.Empty(t, result.NativeOs)
+}
+
 func readSMBFrame(conn net.Conn) ([]byte, error) {
 	var size uint32
 	if err := binary.Read(conn, binary.BigEndian, &size); err != nil {
