@@ -46,15 +46,18 @@ func applyQueryParams(u *url.URL, params []KV) {
 		// (e.g. api%5Fkey=old) or a configured key carrying escapes names
 		// the same parameter either way, so drop stale entries before
 		// setting the new value - otherwise first-value-wins servers
-		// keep reading the stale one
-		key := p.Key
-		if decoded, err := url.QueryUnescape(key); err == nil {
-			key = decoded
+		// keep reading the stale one. The key itself is stored exactly
+		// as configured so its encoding survives Encode (ParamEncode
+		// leaves %XX sequences untouched and would emit a decoded '+'
+		// verbatim, which form parsers read as a space).
+		cmp := p.Key
+		if decoded, err := url.QueryUnescape(cmp); err == nil {
+			cmp = decoded
 		}
 		stale := []string{}
 		q.Iterate(func(k string, _ []string) bool {
-			if k != key {
-				if decoded, err := url.QueryUnescape(k); err == nil && decoded == key {
+			if k != p.Key {
+				if decoded, err := url.QueryUnescape(k); err == nil && decoded == cmp {
 					stale = append(stale, k)
 				}
 			}
@@ -63,7 +66,7 @@ func applyQueryParams(u *url.URL, params []KV) {
 		for _, k := range stale {
 			q.Del(k)
 		}
-		q.Set(key, p.Value)
+		q.Set(p.Key, p.Value)
 	}
 	u.RawQuery = q.Encode()
 }
