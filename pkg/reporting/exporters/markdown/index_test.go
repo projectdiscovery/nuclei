@@ -62,3 +62,16 @@ func TestExportRejectsMissingIndexBeforeWritingReport(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, files)
 }
+
+func TestExportIndexKeepsPipeInMatcherNameInsideItsCell(t *testing.T) {
+	dir := t.TempDir()
+	exporter, err := New(&Options{Directory: dir})
+	require.NoError(t, err)
+	require.NoError(t, exporter.Export(&output.ResultEvent{TemplateID: "tpl", Host: "example.com", MatcherName: "a|b"}))
+
+	index, err := os.ReadFile(filepath.Join(dir, indexFileName))
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSpace(string(index)), "\n")
+	require.Len(t, lines, 3)
+	require.Contains(t, lines[2], `| tpl a\|b | `)
+}
