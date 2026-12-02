@@ -6,7 +6,10 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pkg/errors"
@@ -97,8 +100,18 @@ func New(option *Options) (*Exporter, error) {
 	} else {
 		addr = option.IP
 	}
+	bracketed := len(addr) > 2 && addr[0] == '[' && addr[len(addr)-1] == ']'
 	if option.Port != 0 {
-		addr += fmt.Sprintf(":%d", option.Port)
+		// a Host may already carry brackets around an IPv6 literal, and
+		// JoinHostPort adds them back
+		if bracketed {
+			addr = addr[1 : len(addr)-1]
+		}
+		addr = net.JoinHostPort(addr, strconv.Itoa(option.Port))
+	} else if ip := net.ParseIP(addr); !bracketed && ip != nil && strings.Contains(addr, ":") {
+		// a bare IPv6 literal, including the IPv4-mapped form, needs brackets;
+		// an already bracketed host (zone identifiers included) is kept as is
+		addr = "[" + addr + "]"
 	}
 	url := fmt.Sprintf("%s%s/%s/_doc", scheme, addr, option.IndexName)
 
@@ -112,8 +125,17 @@ func New(option *Options) (*Exporter, error) {
 
 // Export exports a passed result event to elasticsearch
 func (exporter *Exporter) Export(event *output.ResultEvent) error {
-	// creating a request
-	req, err := http.NewRequest(http.MethodPost, exporter.url, nil)
+	d := data{
+		Event:     event,
+		Timestamp: time.Now().Format(time.RFC3339),
+	}
+	b, err := json.Marshal(&d)
+	if err != nil {
+		return err
+	}
+
+	// a bytes reader sets Content-Length and GetBody, so the event is not sent chunked
+	req, err := http.NewRequest(http.MethodPost, exporter.url, bytes.NewReader(b))
 	if err != nil {
 		return errors.Wrap(err, "could not make request")
 	}
@@ -123,16 +145,6 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	userAgent := useragent.PickRandom()
 	req.Header.Set("User-Agent", userAgent.Raw)
 	req.Header.Add("Content-Type", "application/json")
-
-	d := data{
-		Event:     event,
-		Timestamp: time.Now().Format(time.RFC3339),
-	}
-	b, err := json.Marshal(&d)
-	if err != nil {
-		return err
-	}
-	req.Body = io.NopCloser(bytes.NewReader(b))
 
 	res, err := exporter.elasticsearch.Do(req)
 	if err != nil {
