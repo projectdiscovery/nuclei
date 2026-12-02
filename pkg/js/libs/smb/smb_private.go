@@ -74,7 +74,7 @@ func updateSMBv1Support(ctx context.Context, result *zgrabsmb.SMBLog, dial smbIn
 		_ = conn.Close()
 	}()
 
-	v1Result, err := getSMBInfo(conn, true, true)
+	v1Result, err := probeSMBv1(conn)
 	if err != nil || v1Result == nil || !v1Result.SupportV1 {
 		return
 	}
@@ -88,6 +88,18 @@ func updateSMBv1Support(ctx context.Context, result *zgrabsmb.SMBLog, dial smbIn
 	if result.GroupName == "" {
 		result.GroupName = v1Result.GroupName
 	}
+}
+
+// probeSMBv1 runs the SMBv1 probe and contains a panic from the parser, which
+// can index past the end of a truncated session reply. A malformed reply from
+// the server then only costs the probe and leaves the SMBv2 result unchanged.
+func probeSMBv1(conn net.Conn) (result *zgrabsmb.SMBLog, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			result, err = nil, fmt.Errorf("smbv1 probe: malformed reply: %v", r)
+		}
+	}()
+	return getSMBInfo(conn, true, true)
 }
 
 func hasSMBv1Session(result *zgrabsmb.SMBLog) bool {
