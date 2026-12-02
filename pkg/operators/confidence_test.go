@@ -214,7 +214,9 @@ func TestConfidenceRealWorldScenarios(t *testing.T) {
 		{
 			name: "favicon hash dsl",
 			operators: &Operators{
-				Matchers: []*matchers.Matcher{matcher(matchers.DSLMatcher, "")},
+				Matchers: []*matchers.Matcher{
+					{Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher}, DSL: []string{"mmh3(body) == 123456789"}},
+				},
 			},
 			minScore: weightStrongContent, maxScore: weightStrongContent, wantTier: ConfidenceMedium,
 		},
@@ -333,6 +335,26 @@ func TestConfidenceDSLWeakOnly(t *testing.T) {
 	require.Equal(t, weightStatusOrSize, weakComboScore, "status+size-only dsl is still metadata inference")
 	require.Equal(t, weightStrongContent, strongScore, "body-inspecting dsl keeps strong-content weight")
 	require.Equal(t, ConfidenceMedium, strongTier)
+}
+
+func TestConfidenceDSLHeaders(t *testing.T) {
+	regex := &Operators{Matchers: []*matchers.Matcher{matcher(matchers.RegexMatcher, "x_powered_by")}}
+	regexScore, _ := regex.Confidence()
+	require.Equal(t, weightStrongHeader, regexScore)
+
+	for _, expr := range []string{
+		"x_powered_by == 'PHP/7.4'",
+		"contains(x_powered_by, 'PHP')",
+		"contains(all_headers, 'x')",
+	} {
+		t.Run(expr, func(t *testing.T) {
+			ops := &Operators{Matchers: []*matchers.Matcher{
+				{Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher}, DSL: []string{expr}},
+			}}
+			score, _ := ops.Confidence()
+			require.Equal(t, regexScore, score)
+		})
+	}
 }
 
 // TestIsContentPartAcrossProtocols verifies the part classifier recognizes

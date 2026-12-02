@@ -1,6 +1,7 @@
 package operators
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
@@ -59,38 +60,6 @@ const (
 	multiPatternBonus = 8
 )
 
-// dslWeakIndicators are DSL variables that only inspect response metadata.
-// dslContentIndicators signal that a DSL expression actually inspects the
-// response body/headers, which is a far stronger detection method.
-var (
-	dslWeakIndicators    = []string{"status_code", "content_length", "duration"}
-	dslContentIndicators = []string{"body", "header", "all_headers", "contains", "regex", "len(", "tolower", "toupper", "title", "hash", "md5", "sha", "base64", "html", "response", "data"}
-)
-
-// dslWeakOnly reports whether a DSL matcher only inspects status/size metadata.
-// Such a matcher is a "strong" matcher type but carries status-level reliability
-// (an HTTP 500 can be any error), so it must not be scored as body evidence.
-func dslWeakOnly(m *matchers.Matcher) bool {
-	if len(m.DSL) == 0 {
-		return false
-	}
-	weak := false
-	for _, expr := range m.DSL {
-		e := strings.ToLower(expr)
-		for _, c := range dslContentIndicators {
-			if strings.Contains(e, c) {
-				return false
-			}
-		}
-		for _, w := range dslWeakIndicators {
-			if strings.Contains(e, w) {
-				weak = true
-			}
-		}
-	}
-	return weak
-}
-
 // requiresAllPatterns reports whether every pattern in the matcher must be
 // present (condition: and or match-all), rather than any single one.
 func requiresAllPatterns(m *matchers.Matcher) bool {
@@ -111,16 +80,17 @@ func patternCount(m *matchers.Matcher) int {
 // matching real response content. Everything not listed here (response bodies,
 // DNS answer/ns/extra sections, TLS certificate fields, command stdout/stderr,
 // websocket/whois/javascript payloads, ...) is treated as content, so non-HTTP
-// protocols are scored on the strength of what they actually inspect.
-var metadataParts = map[string]struct{}{
-	"header": {}, "all_headers": {}, "headers": {},
-	"status": {}, "status_code": {}, "size": {}, "content_length": {}, "duration": {},
-	"rcode":   {},
-	"request": {}, "host": {}, "ip": {}, "port": {}, "matched": {}, "type": {},
+// protocols are scored on the strength of what they actually inspect. A true
+// value identifies a header.
+var metadataParts = map[string]bool{
+	"header": true, "all_headers": true, "headers": true,
+	"status": false, "status_code": false, "size": false, "content_length": false, "duration": false,
+	"rcode":   false,
+	"request": false, "host": false, "ip": false, "port": false, "matched": false, "type": false,
 	// common HTTP response header fields that templates match on directly
-	"content_type": {}, "content-type": {}, "server": {}, "location": {},
-	"set_cookie": {}, "set-cookie": {}, "www_authenticate": {}, "www-authenticate": {},
-	"x_powered_by": {}, "x-powered-by": {}, "cache_control": {}, "cache-control": {},
+	"content_type": true, "content-type": true, "server": true, "location": true,
+	"set_cookie": true, "set-cookie": true, "www_authenticate": true, "www-authenticate": true,
+	"x_powered_by": true, "x-powered-by": true, "cache_control": true, "cache-control": true,
 }
 
 // stripIndexSuffix removes the _<n> suffix that flow / multi-request templates
@@ -157,6 +127,46 @@ type evidenceClass struct {
 	content bool
 }
 
+// dslTokens skips quoted strings and hex numbers and captures bracketed
+// variables, identifiers, and the opening parenthesis of a function call.
+var dslTokens = regexp.MustCompile(`'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|0[xX][[:xdigit:]]+|\[([^\]]+)\]|([\pL_][\pL\pN_]*)(\s*\()?`)
+
+func classifyDSL(m *matchers.Matcher) (evidenceClass, int) {
+	if len(m.DSL) == 0 {
+		if isContentPart(m.Part) {
+			return evidenceClass{kind: "strong", content: true}, weightStrongContent
+		}
+		return evidenceClass{kind: "strong"}, weightStrongHeader
+	}
+
+	hasHeader := false
+	for _, expr := range m.DSL {
+		for _, token := range dslTokens.FindAllStringSubmatch(expr, -1) {
+			name := strings.ToLower(token[1])
+			if name == "" {
+				if token[3] != "" {
+					continue
+				}
+				name = strings.ToLower(token[2])
+				switch name {
+				case "", "true", "false", "nil", "in":
+					continue
+				}
+			}
+			part := stripIndexSuffix(name)
+			header, metadata := metadataParts[part]
+			if !metadata {
+				return evidenceClass{kind: "strong", content: true}, weightStrongContent
+			}
+			hasHeader = hasHeader || header
+		}
+	}
+	if hasHeader {
+		return evidenceClass{kind: "strong"}, weightStrongHeader
+	}
+	return evidenceClass{kind: "status"}, weightStatusOrSize
+}
+
 // classify returns the evidence class and base reliability weight for a matcher.
 func classify(m *matchers.Matcher) (evidenceClass, int) {
 	content := isContentPart(m.Part)
@@ -176,15 +186,7 @@ func classify(m *matchers.Matcher) (evidenceClass, int) {
 		// deterministic matcher still counts as corroboration.
 		return evidenceClass{kind: "llm"}, weightLLM
 	case matchers.DSLMatcher:
-		if dslWeakOnly(m) {
-			// a dsl that only checks status_code/content_length is metadata
-			// inference, not body evidence, despite being a "strong" type.
-			return evidenceClass{kind: "status"}, weightStatusOrSize
-		}
-		if content {
-			return evidenceClass{kind: "strong", content: true}, weightStrongContent
-		}
-		return evidenceClass{kind: "strong"}, weightStrongHeader
+		return classifyDSL(m)
 	default: // regex, binary, xpath
 		if content {
 			return evidenceClass{kind: "strong", content: true}, weightStrongContent
