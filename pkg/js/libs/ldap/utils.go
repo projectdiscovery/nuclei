@@ -197,8 +197,15 @@ func decodeTimestamps(timestamps []string) []string {
 // ```
 func DecodeSID(s string) string {
 	b := []byte(s)
+	if len(b) < 8 {
+		return ""
+	}
 	revisionLvl := int(b[0])
 	subAuthorityCount := int(b[1]) & 0xFF
+
+	if len(b) < 8+subAuthorityCount*4 {
+		return ""
+	}
 
 	var authority int
 	for i := 2; i <= 7; i++ {
