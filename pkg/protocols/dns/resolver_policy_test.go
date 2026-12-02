@@ -19,7 +19,22 @@ import (
 // in addrs when the question is for name, and counts the queries.
 func startDNSServer(t *testing.T, name string, addrs []string, hits *atomic.Int32) string {
 	t.Helper()
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	// Windows can refuse TCP on the port of a fresh UDP socket, so try
+	// another port when that happens.
+	var (
+		pc  net.PacketConn
+		l   net.Listener
+		err error
+	)
+	for range 5 {
+		pc, err = net.ListenPacket("udp", "127.0.0.1:0")
+		require.NoError(t, err)
+		l, err = net.Listen("tcp", pc.LocalAddr().String())
+		if err == nil {
+			break
+		}
+		_ = pc.Close()
+	}
 	require.NoError(t, err)
 	server := &dns.Server{PacketConn: pc, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {
 		hits.Add(1)
@@ -41,8 +56,6 @@ func startDNSServer(t *testing.T, name string, addrs []string, hits *atomic.Int3
 	})}
 	go func() { _ = server.ActivateAndServe() }()
 	t.Cleanup(func() { _ = server.Shutdown() })
-	l, err := net.Listen("tcp", pc.LocalAddr().String())
-	require.NoError(t, err)
 	tcpServer := &dns.Server{Listener: l, Handler: server.Handler}
 	go func() { _ = tcpServer.ActivateAndServe() }()
 	t.Cleanup(func() { _ = tcpServer.Shutdown() })
