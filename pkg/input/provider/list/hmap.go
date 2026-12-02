@@ -389,8 +389,16 @@ func (i *ListInputProvider) initializeInputSources(opts *Options) error {
 // scanInputFromReader scans a line of input from reader and passes it for storage
 func (i *ListInputProvider) scanInputFromReader(executionId string, reader io.Reader) error {
 	scanner := bufio.NewScanner(reader)
+	first := true
 	for scanner.Scan() {
-		if err := i.addInput(executionId, scanner.Text()); err != nil {
+		line := scanner.Text()
+		if first {
+			// a UTF-8 byte order mark (written by Windows editors) would
+			// otherwise become part of the first target and make it unusable
+			line = strings.TrimPrefix(line, "\ufeff")
+			first = false
+		}
+		if err := i.addInput(executionId, line); err != nil {
 			return err
 		}
 	}
