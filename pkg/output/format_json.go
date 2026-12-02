@@ -8,15 +8,22 @@ import (
 
 // formatJSON formats the output for json based formatting
 func (w *StandardWriter) formatJSON(output *ResultEvent) ([]byte, error) {
-	if !w.jsonReqResp { // don't show request-response in json if not asked
-		output.Request = ""
-		output.Response = ""
-	}
+	// Normalize on the shared event: the exporters that run after the writer
+	// (mongo, for one) cannot encode map[interface{}]interface{} values, and
+	// this must not depend on -omit-raw.
 	if len(output.Info.Metadata) > 0 {
 		output.Info.Metadata = sanitizeMetadataForJSON(output.Info.Metadata)
 	}
 	if len(output.Metadata) > 0 {
 		output.Metadata = sanitizeMetadataForJSON(output.Metadata)
+	}
+	if !w.jsonReqResp { // don't show request-response in json if not asked
+		// The event is shared with the issue trackers and exporters that run
+		// after the writer, so only the encoded copy may lose them.
+		trimmed := *output
+		trimmed.Request = ""
+		trimmed.Response = ""
+		output = &trimmed
 	}
 	return json.Marshal(output)
 }
