@@ -130,6 +130,89 @@ func TestAuthenticateReturnsWhenTheContextIsDone(t *testing.T) {
 	}
 }
 
+func TestDecodeSID(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "Empty string",
+			input:    "",
+			expected: "",
+		},
+		{
+			name:     "1 byte",
+			input:    "\x01",
+			expected: "",
+		},
+		{
+			name:     "2 bytes",
+			input:    "\x01\x05",
+			expected: "",
+		},
+		{
+			name:     "7 bytes",
+			input:    "\x01\x05\x00\x00\x00\x00\x00",
+			expected: "",
+		},
+		{
+			name:     "8 bytes with subAuthorityCount=1",
+			input:    "\x01\x01\x00\x00\x00\x00\x00\x05",
+			expected: "",
+		},
+		{
+			name:     "11 bytes with subAuthorityCount=1 (partial sub-authority)",
+			input:    "\x01\x01\x00\x00\x00\x00\x00\x05\x15\x00\x00",
+			expected: "",
+		},
+		{
+			name:     "12 bytes with subAuthorityCount=2",
+			input:    "\x01\x02\x00\x00\x00\x00\x00\x05\x15\x00\x00\x00",
+			expected: "",
+		},
+		{
+			name:     "8 bytes with max subAuthorityCount=255",
+			input:    "\x01\xff\x00\x00\x00\x00\x00\x05",
+			expected: "",
+		},
+		{
+			name:     "ASCII SID string",
+			input:    "S-1-5-21-3623811015-3361044348-30300820-1013",
+			expected: "",
+		},
+		{
+			name:     "Valid 8-byte SID with 0 sub-authorities (S-1-5)",
+			input:    "\x01\x00\x00\x00\x00\x00\x00\x05",
+			expected: "S-1-5",
+		},
+		{
+			name:     "Valid 12-byte SID (S-1-5-21)",
+			input:    "\x01\x01\x00\x00\x00\x00\x00\x05\x15\x00\x00\x00",
+			expected: "S-1-5-21",
+		},
+		{
+			name:     "Valid multi-sub-authority SID (S-1-5-21-1000-1013)",
+			input:    "\x01\x03\x00\x00\x00\x00\x00\x05\x15\x00\x00\x00\xe8\x03\x00\x00\xf5\x03\x00\x00",
+			expected: "S-1-5-21-1000-1013",
+		},
+		{
+			name:     "Valid SID with trailing bytes (S-1-5-21)",
+			input:    "\x01\x01\x00\x00\x00\x00\x00\x05\x15\x00\x00\x00\xff",
+			expected: "S-1-5-21",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := DecodeSID(tc.input)
+			if got != tc.expected {
+				t.Errorf("DecodeSID(%x) = %q, want %q", tc.input, got, tc.expected)
+			}
+		})
+	}
+}
+
 func newLDAPClientForTest(t *testing.T, options *types.Options, ldapURL string) (*Client, error) {
 	t.Helper()
 	return newLDAPClientWithContextForTest(t, context.Background(), options, ldapURL)

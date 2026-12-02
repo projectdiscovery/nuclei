@@ -2,6 +2,7 @@ package formats
 
 import (
 	"errors"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/boundedread"
 	"io"
 	"os"
 	"strings"
@@ -81,7 +82,7 @@ func ReadOpenAPIVarDumpFile() (*OpenAPIParamsCfgFile, error) {
 	if !fileutil.FileExists(DefaultVarDumpFileName) {
 		return nil, ErrNoVarsDumpFile
 	}
-	bin, err := os.ReadFile(DefaultVarDumpFileName)
+	bin, err := boundedread.ReadFile(DefaultVarDumpFileName, boundedread.MaxSpecFileSize)
 	if err != nil {
 		return nil, err
 	}
