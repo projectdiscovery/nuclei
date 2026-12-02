@@ -2,6 +2,8 @@ package runner
 
 import (
 	"errors"
+	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -53,4 +55,30 @@ func TestAppendPDCPHealthCheckCredsError(t *testing.T) {
 		return nil, nil
 	})
 	require.Equal(t, "PDCP API => Ko (invalid creds file)\n", b.String())
+}
+
+func TestAppendPDCPHealthCheckInvalidResponse(t *testing.T) {
+	var b strings.Builder
+	appendPDCPHealthCheck(&b, func() (*pdcpauth.PDCPCredentials, error) {
+		return &pdcpauth.PDCPCredentials{APIKey: "key", Server: "https://api.example"}, nil
+	}, func(key, server, tool string) (*pdcpauth.PDCPCredentials, error) {
+		return nil, errors.New(`invalid response from server got {"username":"alice"}`)
+	})
+	require.Equal(t, "PDCP API (https://api.example) => Ko (invalid response from server)\n", b.String())
+	require.NotContains(t, b.String(), "alice")
+}
+
+func TestAppendPDCPHealthCheckNetworkError(t *testing.T) {
+	err := fmt.Errorf("request failed: %w", &url.Error{
+		Op:  "Get",
+		URL: "https://api.example",
+		Err: errors.New("connection refused"),
+	})
+	var b strings.Builder
+	appendPDCPHealthCheck(&b, func() (*pdcpauth.PDCPCredentials, error) {
+		return &pdcpauth.PDCPCredentials{APIKey: "key", Server: "https://api.example"}, nil
+	}, func(key, server, tool string) (*pdcpauth.PDCPCredentials, error) {
+		return nil, err
+	})
+	require.Equal(t, "PDCP API (https://api.example) => Ko ("+err.Error()+")\n", b.String())
 }

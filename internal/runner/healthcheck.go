@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"runtime"
 	"strings"
 
@@ -132,8 +133,17 @@ func appendPDCPHealthCheck(
 
 	// the account is left out: -hc output gets pasted into public issues
 	if _, err := validate(creds.APIKey, server, config.BinaryName); err != nil {
-		fmt.Fprintf(test, "PDCP API (%s) => Ko (%s)\n", server, err)
+		fmt.Fprintf(test, "PDCP API (%s) => Ko (%s)\n", server, pdcpFailureReason(err))
 		return
 	}
 	fmt.Fprintf(test, "PDCP API (%s) => Ok\n", server)
+}
+
+func pdcpFailureReason(err error) string {
+	message := err.Error()
+	var urlErr *url.Error
+	if strings.HasPrefix(message, "invalid status code:") || errors.As(err, &urlErr) {
+		return message
+	}
+	return "invalid response from server"
 }
