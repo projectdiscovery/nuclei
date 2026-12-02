@@ -124,7 +124,7 @@ func TestUpdateSMBv1SupportKeepsFieldsAlreadySet(t *testing.T) {
 }
 
 // A session reply that stops after the SMBv1 header must not panic the probe or
-// discard the SMBv2 result.
+// discard the SMBv2 result, and the SMBv1 support the negotiate proved is kept.
 func TestUpdateSMBv1SupportSurvivesHeaderOnlySessionReply(t *testing.T) {
 	result := &zgrabsmb.SMBLog{
 		Version: &zgrabsmb.SMBVersions{Major: 3, Minor: 1, VerString: "SMB 3.1.1"},
@@ -152,6 +152,7 @@ func TestUpdateSMBv1SupportSurvivesHeaderOnlySessionReply(t *testing.T) {
 	require.NotPanics(t, func() { updateSMBv1Support(context.Background(), result, dial) })
 	require.Equal(t, "SMB 3.1.1", result.Version.VerString)
 	require.Empty(t, result.NativeOs)
+	require.True(t, result.SupportV1)
 }
 
 func readSMBFrame(conn net.Conn) ([]byte, error) {
