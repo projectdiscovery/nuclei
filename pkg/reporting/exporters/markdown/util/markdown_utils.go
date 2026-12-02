@@ -51,8 +51,16 @@ func CreateTableHeader(headers ...string) string {
 		"|" + strings.Repeat(" --- |", headerSize) + "\n"
 }
 
+// tableCellEscaper keeps one cell's text inside its cell: a literal pipe would
+// start a new column and a line break would end the row.
+var tableCellEscaper = strings.NewReplacer("|", "\\|", "\r\n", " ", "\n", " ", "\r", " ")
+
 func CreateTableRow(elements ...string) string {
-	return fmt.Sprintf("| %s |\n", strings.Join(elements, " | "))
+	cells := make([]string, len(elements))
+	for i, element := range elements {
+		cells[i] = tableCellEscaper.Replace(element)
+	}
+	return fmt.Sprintf("| %s |\n", strings.Join(cells, " | "))
 }
 
 func CreateHeading3(text string) string {
