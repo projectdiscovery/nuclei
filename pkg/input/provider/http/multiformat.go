@@ -11,7 +11,9 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/dedupe"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats/burp"
+	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats/har"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats/json"
+	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats/katana"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats/openapi"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats/raw"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats/swagger"
@@ -96,10 +98,10 @@ func NewHttpInputProvider(opts *HttpMultiFormatOptions) (*HttpInputProvider, err
 	parseErr := format.Parse(bytes.NewReader(data), func(request *types.RequestResponse) bool {
 		if deduplicator.IsDuplicate(request) {
 			dupeCount++
-			return false
+			return true
 		}
 		count++
-		return false
+		return true
 	}, opts.InputFile)
 	if parseErr != nil {
 		return nil, errors.Wrap(parseErr, "could not parse input file")
@@ -120,7 +122,7 @@ func (i *HttpInputProvider) Iterate(callback func(value *contextargs.MetaInput) 
 	deduplicator := dedupe.NewRequestDeduplicator()
 	err := i.format.Parse(bytes.NewReader(i.inputData), func(request *types.RequestResponse) bool {
 		if deduplicator.IsDuplicate(request) {
-			return false
+			return true
 		}
 		metaInput := contextargs.NewMetaInput()
 		metaInput.ReqResp = request
@@ -160,11 +162,13 @@ func (i *HttpInputProvider) Close() {}
 // Supported Providers
 var providersList = []func() formats.Format{
 	func() formats.Format { return burp.New() },
+	func() formats.Format { return har.New() },
 	func() formats.Format { return json.New() },
 	func() formats.Format { return yaml.New() },
 	func() formats.Format { return openapi.New() },
 	func() formats.Format { return swagger.New() },
 	func() formats.Format { return raw.New() },
+	func() formats.Format { return katana.New() },
 }
 
 // SupportedFormats returns the list of supported formats in comma-separated
