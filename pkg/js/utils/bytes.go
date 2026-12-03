@@ -75,7 +75,8 @@ func arrayBufferView(obj *goja.Object) ([]byte, bool) {
 	}
 	data := buf.Bytes()
 	start, length := offsetValue.ToInteger(), lengthValue.ToInteger()
-	if start < 0 || length < 0 || start+length > int64(len(data)) {
+	// compare without start+length, which overflows for huge values
+	if start < 0 || length < 0 || start > int64(len(data)) || length > int64(len(data))-start {
 		return nil, false
 	}
 	return append([]byte(nil), data[start:start+length]...), true

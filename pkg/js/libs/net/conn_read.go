@@ -20,9 +20,12 @@ import (
 const (
 	// readChunkSize is the size of a single read from the connection.
 	readChunkSize = 32 << 10
-	// maxReadAll bounds RecvFull(0) and how much data RecvUntil and Expect
-	// buffer while waiting, unless a larger limit is given.
+	// maxReadAll bounds RecvFull(0) and how much data RecvUntil buffers
+	// while waiting, unless a larger limit is given.
 	maxReadAll = 8 << 20
+	// maxExpect bounds the data Expect searches. Every read re-runs the
+	// patterns over the data so far, so the budget is kept small.
+	maxExpect = 1 << 20
 )
 
 type (
@@ -65,9 +68,9 @@ func (c *NetConn) Buffered() int {
 
 // RecvUntil reads until delimiter is received and returns the data before
 // it as a Uint8Array; the delimiter is consumed. Data after the delimiter
-// is kept for the next read. It fails after the timeout, or when maxBytes
-// (default 8MB) are buffered without finding the delimiter; received data
-// is kept in both cases.
+// is kept for the next read. It fails after the timeout, or when the
+// delimiter does not end within the first maxBytes bytes (default 8MB);
+// received data is kept in both cases.
 // @example
 // ```javascript
 // const net = require('nuclei/net');
@@ -167,7 +170,7 @@ func (c *NetConn) Expect(patterns ...string) (*ExpectResult, error) {
 	c.setDeadLineIfOpen()
 	defer c.unsetDeadLineIfOpen()
 	for {
-		text := latin1(c.pending)
+		text := latin1(c.pending[:min(len(c.pending), maxExpect)])
 		best, bestStart, bestEnd := -1, 0, 0
 		var bestGroups []int
 		for i, re := range compiled {
@@ -193,8 +196,8 @@ func (c *NetConn) Expect(patterns ...string) (*ExpectResult, error) {
 			c.take(utf8.RuneCountInString(text[:bestEnd]))
 			return result, nil
 		}
-		if len(c.pending) >= maxReadAll {
-			return nil, fmt.Errorf("no pattern matched the first %d bytes", maxReadAll)
+		if len(c.pending) >= maxExpect {
+			return nil, fmt.Errorf("no pattern matched the first %d bytes", maxExpect)
 		}
 		if err := c.fill(); err != nil {
 			return nil, fmt.Errorf("no pattern matched before %s (%d bytes received are kept): %w", describeReadError(err), len(c.pending), err)
@@ -228,7 +231,10 @@ func (c *NetConn) recvUntil(delimiter jsutils.BytesLike, maxBytes []int) ([]byte
 	defer c.unsetDeadLineIfOpen()
 	searchFrom := 0
 	for {
-		if idx := bytes.Index(c.pending[searchFrom:], delim); idx >= 0 {
+		// only a delimiter that ends within the limit counts, so the result
+		// does not depend on how the data was split across reads
+		window := c.pending[:min(len(c.pending), limit)]
+		if idx := bytes.Index(window[searchFrom:], delim); idx >= 0 {
 			idx += searchFrom
 			data := c.take(idx)
 			c.take(len(delim))
@@ -331,6 +337,11 @@ func (c *NetConn) unsetDeadLineIfOpen() {
 func isTimeout(err error) bool {
 	var netErr net.Error
 	return errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout())
+}
+
+// isEOF reports a clean end of the stream (not a reset).
+func isEOF(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 // isClosed reports errors that mean the peer ended the stream.

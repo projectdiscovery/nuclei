@@ -212,6 +212,8 @@ func TestParseErrors(t *testing.T) {
 		"99999999999s": "too large",
 		"70000000s":    "too large",
 		"9000000Q":     "exceeds",
+		"67108864B":    "more than 1048576 values", // fits the size limit but would expand to 64M fields
+		"1048577?":     "more than 1048576 values",
 	}
 	for format, errMsg := range cases {
 		t.Run(format, func(t *testing.T) {

@@ -133,9 +133,12 @@ func (c *Compiler) ExecuteWithOptions(ctx context.Context, program *goja.Program
 				err = x
 			} else if thrown := val.Value(); thrown != nil {
 				// report what the script threw without the position goja
-				// appends (" at <eval>:12:3(45)"); keep it for debugging
-				gologger.Debug().Msgf("javascript exception: %s", val.String())
-				err = errors.New(thrown.String())
+				// appends (" at <eval>:12:3(45)"). The value is converted
+				// once: a script's toString may behave differently on a
+				// second call.
+				msg := thrown.String()
+				gologger.Debug().Msgf("javascript exception: %s", msg)
+				err = errors.New(msg)
 			}
 		}
 		e := NewExecuteResult()

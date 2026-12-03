@@ -219,6 +219,8 @@ func TestBufferWriters(t *testing.T) {
 		`new bytes.Buffer().Fill(1 << 30)`:                 "exceeds",
 		`new bytes.Buffer().Fill(1, 256)`:                  "out of byte range",
 		`new bytes.Buffer().Align(0)`:                      "must be positive",
+		`new bytes.Buffer([1, 2]).Patch(2 ** 63, [1])`:     "cannot write 1 bytes at offset",
+		`new bytes.Buffer([1, 2]).Patch(-1, [1])`:          "cannot write 1 bytes at offset",
 		`new bytes.Buffer().Pack('II', [1])`:               "expects 2 values, got 1",
 	})
 }

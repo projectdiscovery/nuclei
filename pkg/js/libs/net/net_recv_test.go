@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http/httptest"
+	"syscall"
 	"testing"
 	"time"
 
@@ -111,4 +112,25 @@ func TestRecvTLSDeliversBytesBeforeClose(t *testing.T) {
 		}
 	}
 	require.Equal(t, string(want), string(got))
+}
+
+func TestRecvFullReadAllAndResets(t *testing.T) {
+	// -1 means "read everything", like 0
+	c := &NetConn{conn: &dataWithErrConn{payload: []byte("all"), err: io.EOF}, timeout: time.Second}
+	got, err := c.recvFull(-1)
+	require.NoError(t, err)
+	require.Equal(t, "all", string(got))
+
+	// a reset is an error, not an empty successful read
+	c = &NetConn{conn: &dataWithErrConn{err: syscall.ECONNRESET}, timeout: time.Second}
+	_, err = c.recvFull(0)
+	require.ErrorIs(t, err, syscall.ECONNRESET)
+
+	// data that arrived before the reset is returned, then the reset
+	c = &NetConn{conn: &dataWithErrConn{payload: []byte("partial"), err: syscall.ECONNRESET}, timeout: time.Second}
+	got, err = c.recvFull(0)
+	require.NoError(t, err)
+	require.Equal(t, "partial", string(got))
+	_, err = c.recv(8)
+	require.ErrorIs(t, err, syscall.ECONNRESET)
 }

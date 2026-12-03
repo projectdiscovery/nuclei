@@ -273,9 +273,9 @@ export class NetConn {
     /**
     * RecvUntil reads until delimiter is received and returns the data before
     * it as a Uint8Array; the delimiter is consumed. Data after the delimiter
-    * is kept for the next read. It fails after the timeout, or when maxBytes
-    * (default 8MB) are buffered without finding the delimiter; received data
-    * is kept in both cases.
+    * is kept for the next read. It fails after the timeout, or when the
+    * delimiter does not end within the first maxBytes bytes (default 8MB);
+    * received data is kept in both cases.
     * @example
     * ```javascript
     * const net = require('nuclei/net');
@@ -702,11 +702,12 @@ export class NetConn {
     * ```javascript
     * const net = require('nuclei/net');
     * const conn = net.Open('tcp', 'acme.com:25');
-    * conn.RecvLine();                      // 220 banner
+    * conn.Expect('(?m)^220 .*\r\n');                  // greeting, through its last line
     * conn.Send('EHLO nuclei\r\n');
-    * conn.Expect('250 .*\r\n');
+    * conn.Expect('(?m)^250 .*\r\n');                  // EHLO reply, through its last line
     * conn.Send('STARTTLS\r\n');
-    * conn.RecvLine();                      // 220 ready to start TLS
+    * const reply = conn.Expect('(?m)^(\\d{3}) .*\r\n');
+    * if (reply.Groups[0] !== '220') throw 'STARTTLS refused: ' + reply.Match;
     * conn.UpgradeTLS();
     * log(conn.TLSInfo().Version);
     * ```

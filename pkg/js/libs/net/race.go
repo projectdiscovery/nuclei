@@ -227,6 +227,13 @@ func (c *raceConn) prepare(ctx context.Context, protocol, address string, useTLS
 		conn = tlsConn
 	}
 	c.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		// cancelled before the connection was published: the cancellation
+		// callback has already run and would not close it
+		c.mu.Unlock()
+		_ = conn.Close()
+		return err
+	}
 	c.conn = conn
 	c.mu.Unlock()
 	if len(head) > 0 {
@@ -261,7 +268,8 @@ func (c *raceConn) finish(tail []byte, started time.Time, timeout, idle time.Dur
 			c.data = append(c.data, buf[:n]...)
 		}
 		if err != nil {
-			if !isClosed(err) && (!isTimeout(err) || len(c.data) == 0) {
+			// a clean end of stream is not an error; a reset is
+			if !isEOF(err) && (!isTimeout(err) || len(c.data) == 0) {
 				c.err = err
 			}
 			return

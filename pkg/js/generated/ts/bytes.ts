@@ -385,8 +385,8 @@ export class Buffer {
     * buffer.WriteCString('admin');
     * ```
     */
-    public WriteCString(data: string): Buffer {
-        return this;
+    public WriteCString(data: string): Buffer | null {
+        return null;
     }
     
 

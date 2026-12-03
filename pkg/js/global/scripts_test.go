@@ -119,6 +119,8 @@ func TestTextEncoderDecoder(t *testing.T) {
 		`new TextDecoder().decode(new Uint8Array([0xff])).charCodeAt(0).toString(16)`: "fffd",
 		`new TextDecoder().decode(new TextEncoder().encode('round trip ✓'))`:          "round trip ✓",
 		`attempt(() => new TextDecoder('latin1'))`:                                    "RangeError: TextDecoder: unsupported encoding 'latin1' (supported: utf-8, utf-16le, utf-16be; use bytes.ToString(data, 'latin1') for binary data)",
+		`attempt(() => new TextDecoder('constructor')).startsWith('RangeError')`:      "true",
+		`attempt(() => new TextDecoder('__proto__')).startsWith('RangeError')`:        "true",
 		// UTF-16, as in SMB, MSSQL and NTLM fields
 		`new TextDecoder('utf-16le').encoding`:                                         "utf-16le",
 		`new TextDecoder('UTF-16').encoding`:                                           "utf-16le",
@@ -207,13 +209,13 @@ func TestIsUDPPortOpen(t *testing.T) {
 	runtime := newHelpersRuntime(t)
 	runtime.SetContextValue("executionId", executionID)
 
-	// a closed port: bind and release one
+	// a closed port: bind one and release it once the other two ports are
+	// allocated, so neither of them can reuse it
 	closed, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	closedPort := closed.LocalAddr().(*net.UDPAddr).Port
-	_ = closed.Close()
 
 	// an open port that never answers, and one that answers
 	silent, err := net.ListenPacket("udp", "127.0.0.1:0")
@@ -226,6 +228,7 @@ func TestIsUDPPortOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = answering.Close() })
+	_ = closed.Close()
 	go func() {
 		buf := make([]byte, 64)
 		for {
@@ -238,13 +241,13 @@ func TestIsUDPPortOpen(t *testing.T) {
 	}()
 
 	port := func(c net.PacketConn) string { return fmt.Sprint(c.LocalAddr().(*net.UDPAddr).Port) }
-	for code, want := range map[string]string{
-		fmt.Sprintf(`isUDPPortOpen('127.0.0.1', '%d', 1)`, closedPort):      "false",
-		fmt.Sprintf(`isUDPPortOpen('127.0.0.1', '%s', 1)`, port(silent)):    "true",
-		fmt.Sprintf(`isUDPPortOpen('127.0.0.1', '%s', 1)`, port(answering)): "true",
+	for _, tc := range []struct{ code, want string }{
+		{fmt.Sprintf(`isUDPPortOpen('127.0.0.1', '%d', 1)`, closedPort), "false"},
+		{fmt.Sprintf(`isUDPPortOpen('127.0.0.1', '%s', 1)`, port(silent)), "true"},
+		{fmt.Sprintf(`isUDPPortOpen('127.0.0.1', '%s', 1)`, port(answering)), "true"},
 	} {
-		if got := evalString(t, runtime, code); got != want {
-			t.Errorf("%s = %s, want %s", code, got, want)
+		if got := evalString(t, runtime, tc.code); got != tc.want {
+			t.Errorf("%s = %s, want %s", tc.code, got, tc.want)
 		}
 	}
 	if got := evalString(t, runtime, `attempt(() => isUDPPortOpen('', '53'))`); !strings.Contains(got, "isUDPPortOpen: host or port is empty") {

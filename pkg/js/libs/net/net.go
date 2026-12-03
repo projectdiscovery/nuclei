@@ -757,6 +757,10 @@ func (c *NetConn) recvFull(N int) ([]byte, error) {
 	if c.conn == nil {
 		return nil, errNoConnection
 	}
+	if N == -1 {
+		// -1 has always meant "read everything", like 0
+		N = 0
+	}
 	if err := jsutils.CheckAllocation(int64(N), "receive size"); err != nil {
 		return nil, err
 	}
@@ -774,8 +778,13 @@ func (c *NetConn) recvFull(N int) ([]byte, error) {
 			if isTimeout(err) && len(c.pending) == 0 {
 				return nil, errkit.Wrapf(err, "failed to read %d bytes", N)
 			}
-			if isTimeout(err) || isClosed(err) {
+			if isTimeout(err) || isEOF(err) {
 				// return what arrived before the timeout or the end of the stream
+				break
+			}
+			if len(c.pending) > 0 {
+				// a reset after some data: return the data, report the reset next
+				c.pendingErr = err
 				break
 			}
 			return nil, errkit.Wrapf(err, "failed to read %d bytes", N)

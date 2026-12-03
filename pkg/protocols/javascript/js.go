@@ -1002,6 +1002,13 @@ func beautifyJavascript(code string) string {
 			parts = append(parts, regexp.QuoteMeta(string(r)))
 		}
 		split := regexp.MustCompile(`(^|[^0-9A-Za-z_$.])` + strings.Join(parts, ` ?`) + `\b`)
+		// text that already looks split in the source (e.g. ' 1 n' in a
+		// string) would be changed too; show the source as written instead
+		for _, loc := range split.FindAllStringSubmatchIndex(code, -1) {
+			if strings.Contains(code[loc[3]:loc[1]], " ") {
+				return code
+			}
+		}
 		beautified = split.ReplaceAllString(beautified, "${1}"+literal)
 	}
 	return beautified

@@ -63,6 +63,10 @@ var fieldSizes = map[byte]int{
 	'q': 8, 'Q': 8, 'd': 8,
 }
 
+// maxValues bounds the number of values in one format; every value is kept
+// as a separate field, so a large repeat count must not expand unchecked.
+const maxValues = 1 << 20
+
 // Parse parses a format string.
 func Parse(format string) (*Format, error) {
 	f := &Format{}
@@ -119,6 +123,13 @@ func Parse(format string) (*Format, error) {
 			size, ok := fieldSizes[ch]
 			if !ok {
 				return nil, fmt.Errorf("struct format %q: unknown format character %q at position %d", format, ch, i)
+			}
+			// check before expanding: each value becomes one field entry
+			if f.size+n*size > jsutils.MaxAllocation {
+				return nil, fmt.Errorf("struct format %q: total size exceeds %d bytes", format, jsutils.MaxAllocation)
+			}
+			if f.numValues+n > maxValues {
+				return nil, fmt.Errorf("struct format %q: more than %d values", format, maxValues)
 			}
 			for j := 0; j < n; j++ {
 				f.fields = append(f.fields, field{code: ch, count: 1, order: order})

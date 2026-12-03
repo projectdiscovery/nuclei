@@ -11,6 +11,8 @@ import (
 	"net"
 	"strings"
 	"time"
+
+	ztls "github.com/zmap/zcrypto/tls"
 )
 
 type (
@@ -158,11 +160,12 @@ func buildTLSConfig(host string, options []TLSOptions) (*tls.Config, error) {
 // ```javascript
 // const net = require('nuclei/net');
 // const conn = net.Open('tcp', 'acme.com:25');
-// conn.RecvLine();                      // 220 banner
+// conn.Expect('(?m)^220 .*\r\n');                  // greeting, through its last line
 // conn.Send('EHLO nuclei\r\n');
-// conn.Expect('250 .*\r\n');
+// conn.Expect('(?m)^250 .*\r\n');                  // EHLO reply, through its last line
 // conn.Send('STARTTLS\r\n');
-// conn.RecvLine();                      // 220 ready to start TLS
+// const reply = conn.Expect('(?m)^(\\d{3}) .*\r\n');
+// if (reply.Groups[0] !== '220') throw 'STARTTLS refused: ' + reply.Match;
 // conn.UpgradeTLS();
 // log(conn.TLSInfo().Version);
 // ```
@@ -213,22 +216,41 @@ func (c *NetConn) TLSInfo() (*TLSInfo, error) {
 	if c.conn == nil {
 		return nil, errNoConnection
 	}
-	stater, ok := c.conn.(tlsStater)
-	if !ok {
-		return nil, fmt.Errorf("connection does not use TLS (or uses a TLS implementation without connection details)")
+	switch conn := c.conn.(type) {
+	case tlsStater:
+		state := conn.ConnectionState()
+		info := &TLSInfo{
+			Version:     tls.VersionName(state.Version),
+			CipherSuite: tls.CipherSuiteName(state.CipherSuite),
+			ALPN:        state.NegotiatedProtocol,
+			ServerName:  state.ServerName,
+			Resumed:     state.DidResume,
+		}
+		for _, cert := range state.PeerCertificates {
+			info.PeerCertificates = append(info.PeerCertificates, certificateInfo(cert))
+		}
+		return info, nil
+	case *ztls.Conn:
+		// the legacy (zcrypto) fallback used for servers crypto/tls rejects
+		state := conn.ConnectionState()
+		info := &TLSInfo{
+			Version:     tls.VersionName(state.Version),
+			CipherSuite: tls.CipherSuiteName(state.CipherSuite),
+			ALPN:        state.NegotiatedProtocol,
+			ServerName:  state.ServerName,
+			Resumed:     state.DidResume,
+		}
+		for _, zcert := range state.PeerCertificates {
+			if zcert == nil {
+				continue
+			}
+			if cert, err := x509.ParseCertificate(zcert.Raw); err == nil {
+				info.PeerCertificates = append(info.PeerCertificates, certificateInfo(cert))
+			}
+		}
+		return info, nil
 	}
-	state := stater.ConnectionState()
-	info := &TLSInfo{
-		Version:     tls.VersionName(state.Version),
-		CipherSuite: tls.CipherSuiteName(state.CipherSuite),
-		ALPN:        state.NegotiatedProtocol,
-		ServerName:  state.ServerName,
-		Resumed:     state.DidResume,
-	}
-	for _, cert := range state.PeerCertificates {
-		info.PeerCertificates = append(info.PeerCertificates, certificateInfo(cert))
-	}
-	return info, nil
+	return nil, fmt.Errorf("connection does not use TLS")
 }
 
 func certificateInfo(cert *x509.Certificate) CertificateInfo {

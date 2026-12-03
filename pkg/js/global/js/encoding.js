@@ -37,7 +37,8 @@ globalThis.TextDecoder = class TextDecoder {
 
   constructor(label) {
     const normalized = label === undefined ? "utf-8" : String(label).trim().toLowerCase();
-    const encoding = textDecoderLabels[normalized];
+    // own properties only: inherited names such as "constructor" are not labels
+    const encoding = Object.prototype.hasOwnProperty.call(textDecoderLabels, normalized) ? textDecoderLabels[normalized] : undefined;
     if (encoding === undefined) {
       throw new RangeError(
         "TextDecoder: unsupported encoding '" + label + "' (supported: utf-8, utf-16le, utf-16be; use bytes.ToString(data, 'latin1') for binary data)"

@@ -207,9 +207,8 @@ func (b *Buffer) WriteHex(data string) (*Buffer, error) {
 // const buffer = new bytes.Buffer();
 // buffer.WriteCString('admin');
 // ```
-func (b *Buffer) WriteCString(data string) *Buffer {
-	b.buf = append(append(b.buf, data...), 0)
-	return b
+func (b *Buffer) WriteCString(data string) (*Buffer, error) {
+	return b.append(append([]byte(data), 0))
 }
 
 // WriteU8 appends an unsigned 8-bit integer.
@@ -685,7 +684,8 @@ func (b *Buffer) append(data []byte) (*Buffer, error) {
 }
 
 func (b *Buffer) patch(offset int, data []byte) (*Buffer, error) {
-	if offset < 0 || offset+len(data) > len(b.buf) {
+	// compare without offset+len(data), which overflows for huge offsets
+	if offset < 0 || offset > len(b.buf) || len(data) > len(b.buf)-offset {
 		return nil, fmt.Errorf("cannot write %d bytes at offset %d of buffer with length %d", len(data), offset, len(b.buf))
 	}
 	copy(b.buf[offset:], data)

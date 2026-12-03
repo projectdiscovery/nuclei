@@ -96,6 +96,9 @@ type StandardWriter struct {
 	// are not recompiled on every Write call.
 	redactPatternsOnce sync.Once
 	redactSet          compiledRedaction
+	// userRedactSet holds only KeysToRedact, for javascript sources
+	userRedactOnce sync.Once
+	userRedactSet  compiledRedaction
 
 	// JSONLogRequestHook is a hook that can be used to log request/response
 	// when using custom server code with output
@@ -391,10 +394,12 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 	// avoid recompiling regexes on every event in the write hot path.
 	patterns := w.redactionPatterns()
 	// a javascript result's request is the template's own script, not
-	// traffic: redacting it only corrupts the shown code (e.g. a variable
-	// named cookie), so it is kept as written
+	// traffic: the default keys only corrupt the shown code (e.g. a variable
+	// named cookie), so only keys the user asked to redact apply to it
 	if event.Type != "javascript" {
 		event.Request = redactWithSet(event.Request, patterns)
+	} else {
+		event.Request = redactWithSet(event.Request, w.userRedactionPatterns())
 	}
 	event.Response = redactWithSet(event.Response, patterns)
 	event.CURLCommand = redactWithSet(event.CURLCommand, patterns)
@@ -501,6 +506,14 @@ func (w *StandardWriter) redactionPatterns() compiledRedaction {
 		w.redactSet = compileRedactPatterns(keys)
 	})
 	return w.redactSet
+}
+
+// userRedactionPatterns returns the compiled KeysToRedact alone.
+func (w *StandardWriter) userRedactionPatterns() compiledRedaction {
+	w.userRedactOnce.Do(func() {
+		w.userRedactSet = compileRedactPatterns(w.KeysToRedact)
+	})
+	return w.userRedactSet
 }
 
 func redactKeys(data string, keys []string) string {

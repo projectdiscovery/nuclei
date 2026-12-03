@@ -79,4 +79,9 @@ func TestBeautifyKeepsBigIntLiterals(t *testing.T) {
 	}
 	require.Contains(t, got, "'v1 n'", "strings that only look like split literals are unchanged")
 	require.NotContains(t, got, "bdf n")
+
+	// a string holding the split form of a literal used elsewhere must not
+	// be rewritten; the source is shown unbeautified instead
+	tricky := "const a = '1n'; const s = ' 1 n'; const b = 1n;"
+	require.Equal(t, tricky, beautifyJavascript(tricky))
 }

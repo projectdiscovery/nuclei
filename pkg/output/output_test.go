@@ -332,6 +332,16 @@ func TestStandardWriterKeepsJavascriptSource(t *testing.T) {
 	require.Equal(t, script, js.Request)
 	require.Equal(t, "Cookie: ***", js.Response)
 	require.Equal(t, "GET / HTTP/1.1\r\nCookie: ***\r\n\r\n", httpEvent.Request)
+
+	// keys the user asked to redact still apply to the script
+	w, err = NewStandardWriter(&types.Options{Redact: []string{"api_token"}})
+	require.NoError(t, err)
+	w.DisableStdout = true
+	const withToken = "const api_token = 'secret-value';\nconst cookie = 'x';"
+	js = &ResultEvent{Type: "javascript", Request: withToken}
+	require.NoError(t, w.Write(js))
+	require.NotContains(t, js.Request, "secret-value")
+	require.Contains(t, js.Request, "const cookie = 'x';")
 }
 
 // -omit-raw only drops the request and response from the emitted JSON line.
