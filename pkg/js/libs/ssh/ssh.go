@@ -199,10 +199,16 @@ func (c *SSHClient) ConnectSSHInfoMode(ctx context.Context, host string, port in
 // const output = client.Run('id');
 // log(output);
 // ```
-func (c *SSHClient) Run(cmd string) (string, error) {
+func (c *SSHClient) Run(ctx context.Context, cmd string) (string, error) {
 	if c.connection == nil {
 		return "", errkit.New("no connection")
 	}
+	// Closing the connection when the template context ends unblocks both
+	// session creation and a command that never returns.
+	conn := c.connection
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+
 	session, err := c.connection.NewSession()
 	if err != nil {
 		return "", err
@@ -212,6 +218,9 @@ func (c *SSHClient) Run(cmd string) (string, error) {
 	}()
 
 	data, err := session.Output(cmd)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	if err != nil {
 		return "", err
 	}
