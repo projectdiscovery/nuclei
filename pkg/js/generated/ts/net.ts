@@ -84,6 +84,26 @@ export function OpenTLS(protocol: string, address: string, ...options: TLSOption
 
 
 /**
+ * OpenTLSWithOptions opens a new TLS connection to the address using the
+ * given options (ALPN protocols, TLS version range, SNI, ...). It is the
+ * same as OpenTLS with an options object.
+ * Use NegotiatedProtocol, TLSVersion and CipherSuite (or TLSInfo) on the
+ * returned connection to inspect what the server selected.
+ * supported protocols: tcp
+ * @example
+ * ```javascript
+ * const net = require('nuclei/net');
+ * const conn = net.OpenTLSWithOptions('tcp', 'acme.com:443', {ALPN: ['h2', 'http/1.1']});
+ * if (conn.NegotiatedProtocol() === 'h2') { log('server speaks HTTP/2'); }
+ * ```
+ */
+export function OpenTLSWithOptions(protocol: string, address: string, opts: TLSOptions): NetConn | null {
+    return null;
+}
+
+
+
+/**
  * Race sends payloads over parallel connections so they reach the server at
  * nearly the same time, for race condition checks. By default every payload
  * except its last byte is sent first and all last bytes are released
@@ -365,6 +385,53 @@ export class NetConn {
     * ```
     */
     public LocalAddress(): string {
+        return "";
+    }
+    
+
+    /**
+    * NegotiatedProtocol returns the ALPN protocol the server selected (e.g.
+    * h2 or http/1.1), or an empty string when none was negotiated or the
+    * connection is not TLS.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const conn = net.OpenTLSWithOptions('tcp', 'acme.com:443', {ALPN: ['h2', 'http/1.1']});
+    * log(conn.NegotiatedProtocol());
+    * ```
+    */
+    public NegotiatedProtocol(): string {
+        return "";
+    }
+    
+
+    /**
+    * TLSVersion returns the negotiated TLS version (e.g. "TLS 1.3"), or an
+    * empty string when the connection is not TLS.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const conn = net.OpenTLS('tcp', 'acme.com:443');
+    * log(conn.TLSVersion());
+    * ```
+    */
+    public TLSVersion(): string {
+        return "";
+    }
+    
+
+    /**
+    * CipherSuite returns the negotiated cipher suite name (e.g.
+    * "TLS_AES_128_GCM_SHA256"), or an empty string when the connection is not
+    * TLS.
+    * @example
+    * ```javascript
+    * const net = require('nuclei/net');
+    * const conn = net.OpenTLS('tcp', 'acme.com:443');
+    * log(conn.CipherSuite());
+    * ```
+    */
+    public CipherSuite(): string {
         return "";
     }
     

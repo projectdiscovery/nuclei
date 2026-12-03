@@ -15,19 +15,21 @@ func init() {
 	module.Set(
 		gojs.Objects{
 			// Functions
-			"Listen":    lib_net.Listen,
-			"ListenUDP": lib_net.ListenUDP,
-			"Open":      lib_net.Open,
-			"OpenTLS":   lib_net.OpenTLS,
-			"Race":      lib_net.Race,
+			"Listen":             lib_net.Listen,
+			"ListenUDP":          lib_net.ListenUDP,
+			"Open":               lib_net.Open,
+			"OpenTLS":            lib_net.OpenTLS,
+			"OpenTLSWithOptions": lib_net.OpenTLSWithOptions,
+			"Race":               lib_net.Race,
 
 			// Var and consts
 			"MaxRaceConnections": lib_net.MaxRaceConnections,
 
 			// Objects / Classes
-			"Listener": gojs.GetClassConstructor[lib_net.Listener](&lib_net.Listener{}),
-			"NetConn":  gojs.GetClassConstructor[lib_net.NetConn](&lib_net.NetConn{}),
-			"UDPConn":  gojs.GetClassConstructor[lib_net.UDPConn](&lib_net.UDPConn{}),
+			"Listener":   gojs.GetClassConstructor[lib_net.Listener](&lib_net.Listener{}),
+			"NetConn":    gojs.GetClassConstructor[lib_net.NetConn](&lib_net.NetConn{}),
+			"TLSOptions": gojs.GetClassConstructor[lib_net.TLSOptions](&lib_net.TLSOptions{}),
+			"UDPConn":    gojs.GetClassConstructor[lib_net.UDPConn](&lib_net.UDPConn{}),
 		},
 	).Register()
 }

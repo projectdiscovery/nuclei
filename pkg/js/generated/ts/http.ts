@@ -122,6 +122,10 @@ export class Client {
     public DisableCookie?: boolean;
     
 
+    
+    public DisableHTTP2?: boolean;
+    
+
     // Constructor of Client
     constructor(public options?: Options ) {}
     
@@ -208,6 +212,7 @@ export class Client {
  * const resp = http.Get('https://example.com');
  * log(resp.StatusCode);
  * log(resp.GetHeader('Content-Type'));
+ * log(resp.Proto);
  * ```
  */
 export class Response {
@@ -215,6 +220,14 @@ export class Response {
 
     
     public StatusCode?: number;
+    
+
+    
+    /**
+    * Proto is the protocol of the response, e.g. "HTTP/1.1" or "HTTP/2.0".
+    */
+    
+    public Proto?: string;
     
 
     
@@ -327,5 +340,12 @@ export interface Options {
     */
     
     DisableCookie?: boolean,
+    
+    /**
+    * DisableHTTP2 offers only http/1.1 in ALPN so HTTPS requests use
+    * HTTP/1.1 (HTTP/2 is negotiated by default when the server supports it).
+    */
+    
+    DisableHTTP2?: boolean,
 }
 

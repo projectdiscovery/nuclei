@@ -435,12 +435,167 @@ func TestMatchWords_CaseInsensitive_DynamicValue(t *testing.T) {
 	require.Equal(t, []string{"example.com"}, matched)
 }
 
+func TestMatchWords_CaseInsensitive_MixedCaseVariablesAndDSL(t *testing.T) {
+	t.Run("mixed-case built-in variable", func(t *testing.T) {
+		m := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			CaseInsensitive: true,
+			Words:           []string{"Welcome {{BaseURL}}"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.Equal(t, []string{"Welcome {{BaseURL}}"}, m.Words)
+
+		isMatched, matched := m.MatchWords("welcome HTTPS://EXAMPLE.COM/app", map[string]interface{}{
+			"BaseURL": "https://Example.COM/app",
+		})
+		require.True(t, isMatched)
+		require.Equal(t, []string{"welcome https://example.com/app"}, matched)
+	})
+
+	t.Run("general marker variable", func(t *testing.T) {
+		m := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			CaseInsensitive: true,
+			Words:           []string{"§Host§"},
+		}
+		require.NoError(t, m.CompileMatchers())
+
+		isMatched, matched := m.MatchWords("host: EXAMPLE.COM", map[string]interface{}{
+			"Host": "Example.COM",
+		})
+		require.True(t, isMatched)
+		require.Equal(t, []string{"example.com"}, matched)
+	})
+
+	t.Run("case-sensitive DSL argument", func(t *testing.T) {
+		m := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			CaseInsensitive: true,
+			Words:           []string{"{{base64('Admin')}}"},
+		}
+		require.NoError(t, m.CompileMatchers())
+
+		isMatched, matched := m.MatchWords("token=QWRtaW4=", nil)
+		require.True(t, isMatched)
+		require.Equal(t, []string{"qwrtaw4="}, matched)
+	})
+
+	t.Run("static words still lowercased at compile time", func(t *testing.T) {
+		m := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			CaseInsensitive: true,
+			Words:           []string{"StaticWord", "unclosed {{Marker"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.Equal(t, []string{"staticword", "unclosed {{marker"}, m.Words)
+
+		isMatched, matched := m.MatchWords("STATICWORD", nil)
+		require.True(t, isMatched)
+		require.Equal(t, []string{"staticword"}, matched)
+	})
+
+	t.Run("render error fallback stays case-insensitive under OR", func(t *testing.T) {
+		m := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			Condition:       "or",
+			CaseInsensitive: true,
+			Words:           []string{"Prefix-{{base64_decode(bad)}}"},
+		}
+		require.NoError(t, m.CompileMatchers())
+
+		isMatched, matched := m.MatchWords("prefix-{{base64_decode(bad)}}", map[string]interface{}{
+			"bad": "!!!",
+		})
+		require.True(t, isMatched)
+		require.Equal(t, []string{"prefix-{{base64_decode(bad)}}"}, matched)
+	})
+}
+
 func TestMatcher_MatchDSL_ErrorHandling(t *testing.T) {
 	// First expression errors (division by zero), second is true
 	m := &Matcher{Type: MatcherTypeHolder{MatcherType: DSLMatcher}, Condition: "or", DSL: []string{"1 / 0", "1 == 1"}}
 	require.NoError(t, m.CompileMatchers())
 	ok := m.MatchDSL(map[string]interface{}{})
 	require.True(t, ok)
+}
+
+func TestMatcher_MatchDSL_ConditionSemantics(t *testing.T) {
+	t.Run("AND returns false when non-final expression returns non-bool", func(t *testing.T) {
+		m := &Matcher{
+			Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
+			Condition: "and",
+			DSL:       []string{"len(body)", "status_code == 200"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.False(t, m.MatchDSL(map[string]interface{}{
+			"body":        "",
+			"status_code": 200,
+		}))
+	})
+
+	t.Run("AND returns false when final expression returns non-bool", func(t *testing.T) {
+		m := &Matcher{
+			Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
+			Condition: "and",
+			DSL:       []string{"status_code == 200", "len(body)"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.False(t, m.MatchDSL(map[string]interface{}{
+			"body":        "hello",
+			"status_code": 200,
+		}))
+	})
+
+	t.Run("OR continues after non-bool expression", func(t *testing.T) {
+		m := &Matcher{
+			Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
+			Condition: "or",
+			DSL:       []string{"len(body)", "status_code == 200"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.True(t, m.MatchDSL(map[string]interface{}{
+			"body":        "",
+			"status_code": 200,
+		}))
+	})
+
+	t.Run("OR continues after marker resolution error", func(t *testing.T) {
+		expr := "contains(body, '{{base64_decode(bad)}}')"
+		data := map[string]interface{}{
+			"body":        "hello",
+			"bad":         "!!!",
+			"status_code": 200,
+		}
+		_, err := resolveDSLStringMarkers(expr, data, nil)
+		require.Error(t, err)
+
+		m := &Matcher{
+			Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
+			Condition: "or",
+			DSL:       []string{expr, "status_code == 200"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.True(t, m.MatchDSL(data))
+	})
+
+	t.Run("AND returns false on marker resolution error", func(t *testing.T) {
+		expr := "contains(body, '{{base64_decode(bad)}}')"
+		data := map[string]interface{}{
+			"body":        "hello",
+			"bad":         "!!!",
+			"status_code": 200,
+		}
+		_, err := resolveDSLStringMarkers(expr, data, nil)
+		require.Error(t, err)
+
+		m := &Matcher{
+			Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
+			Condition: "and",
+			DSL:       []string{expr, "status_code == 200"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.False(t, m.MatchDSL(data))
+	})
 }
 
 // TestMatcher_MatchXPath_XMLPrologHTMLFallback covers documents that declare

@@ -14,17 +14,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/goja"
 	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/utils/errkit"
+	ztls "github.com/zmap/zcrypto/tls"
 )
 
 var (
 	defaultTimeout = time.Duration(5) * time.Second
+	// defaultDialTimeout matches the default -timeout used for the dialer.
+	defaultDialTimeout = 10 * time.Second
 
 	errNoConnection = errors.New("no connection: open one with net.Open or net.OpenTLS")
 )
@@ -37,6 +39,17 @@ func getTimeoutFromContext(ctx context.Context) time.Duration {
 		}
 	}
 	return defaultTimeout
+}
+
+// getDialTimeoutFromContext returns the dial timeout of the execution dialer,
+// or defaultDialTimeout when none is configured.
+func getDialTimeoutFromContext(ctx context.Context) time.Duration {
+	if tv, ok := ctx.Value("timeoutVariants").(*types.Timeouts); ok && tv != nil {
+		if tv.DialTimeout > 0 {
+			return tv.DialTimeout
+		}
+	}
+	return defaultDialTimeout
 }
 
 func proxyURLFromContext(ctx context.Context) string {
@@ -241,24 +254,63 @@ func Open(ctx context.Context, protocol, address string) (*NetConn, error) {
 // log(conn.TLSInfo().ALPN);
 // ```
 func OpenTLS(ctx context.Context, protocol, address string, options ...TLSOptions) (*NetConn, error) {
+	if len(options) > 1 {
+		return nil, fmt.Errorf("expected at most one TLS options object, got %d", len(options))
+	}
+	var opts TLSOptions
+	if len(options) == 1 {
+		opts = options[0]
+	}
+	return openTLS(ctx, protocol, address, opts)
+}
+
+// OpenTLSWithOptions opens a new TLS connection to the address using the
+// given options (ALPN protocols, TLS version range, SNI, ...). It is the
+// same as OpenTLS with an options object.
+// Use NegotiatedProtocol, TLSVersion and CipherSuite (or TLSInfo) on the
+// returned connection to inspect what the server selected.
+// supported protocols: tcp
+// @example
+// ```javascript
+// const net = require('nuclei/net');
+// const conn = net.OpenTLSWithOptions('tcp', 'acme.com:443', {ALPN: ['h2', 'http/1.1']});
+// if (conn.NegotiatedProtocol() === 'h2') { log('server speaks HTTP/2'); }
+// ```
+func OpenTLSWithOptions(ctx context.Context, protocol, address string, opts TLSOptions) (*NetConn, error) {
+	return openTLS(ctx, protocol, address, opts)
+}
+
+func openTLS(ctx context.Context, protocol, address string, opts TLSOptions) (*NetConn, error) {
 	timeout := getTimeoutFromContext(ctx)
 	host := dialTargetHost(address)
-	config, err := buildTLSConfig(host, options)
+	config, err := buildTLSConfig(host, []TLSOptions{opts})
 	if err != nil {
 		return nil, err
 	}
 
-	if proxyURLFromContext(ctx) != "" {
-		conn, err := Dial(ctx, protocol, address)
+	// An explicit ServerName must win over the global -sni option. Fastdialer
+	// gives the global SNI precedence over both config.ServerName and the
+	// context SNI, so dial plain TCP (still through Fastdialer and its network
+	// policy) and run the handshake here, as the proxy path does.
+	if proxyURL := proxyURLFromContext(ctx); proxyURL != "" || opts.ServerName != "" {
+		conn, handshakeFailed, err := dialTLS(ctx, protocol, address, func(c net.Conn) tlsClientConn {
+			return tls.Client(c, config)
+		})
+		if err != nil && handshakeFailed && proxyURL == "" {
+			// Fastdialer retries a failed crypto/tls handshake with zcrypto,
+			// which still speaks to legacy servers. Do the same for direct
+			// dials so they behave like DialTLSWithConfig.
+			zconfig := ztlsConfig(config)
+			if zconn, _, zerr := dialTLS(ctx, protocol, address, func(c net.Conn) tlsClientConn {
+				return ztls.Client(c, zconfig)
+			}); zerr == nil {
+				conn, err = zconn, nil
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
-		tlsConn := tls.Client(conn, config)
-		if err := tlsConn.HandshakeContext(ctx); err != nil {
-			_ = conn.Close()
-			return nil, fmt.Errorf("TLS handshake failed: %w", err)
-		}
-		return &NetConn{conn: tlsConn, timeout: timeout, host: host}, nil
+		return newTLSNetConn(conn, timeout, host), nil
 	}
 
 	executionId, err := executionIDFromContext(ctx)
@@ -269,16 +321,95 @@ func OpenTLS(ctx context.Context, protocol, address string, options ...TLSOption
 	if dialer == nil {
 		return nil, fmt.Errorf("dialers not initialized for %s", executionId)
 	}
-	if config.ServerName != "" && config.ServerName != host {
-		// the dialer replaces the server name with the target host unless
-		// it is passed in the context
-		ctx = context.WithValue(ctx, fastdialer.SniName, config.ServerName)
-	}
 	conn, err := dialer.Fastdialer.DialTLSWithConfig(ctx, protocol, address, config)
 	if err != nil {
 		return nil, err
 	}
-	return &NetConn{conn: conn, timeout: timeout, host: host}, nil
+	return newTLSNetConn(conn, timeout, host), nil
+}
+
+// tlsClientConn is a client-side TLS connection from crypto/tls or zcrypto.
+type tlsClientConn interface {
+	net.Conn
+	Handshake() error
+}
+
+// dialTLS dials address and runs the TLS handshake of the connection that
+// client wraps around it. The dial and the handshake are bounded by the dial
+// timeout and by any earlier deadline of ctx. handshakeFailed reports whether
+// the error came from the handshake itself rather than the dial, a timeout or
+// a cancelled context.
+func dialTLS(ctx context.Context, protocol, address string, client func(net.Conn) tlsClientConn) (conn net.Conn, handshakeFailed bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, getDialTimeoutFromContext(ctx))
+	defer cancel()
+
+	rawConn, err := Dial(ctx, protocol, address)
+	if err != nil {
+		return nil, false, err
+	}
+	tlsConn := client(rawConn)
+	// zcrypto has no HandshakeContext, so expire the connection when ctx ends.
+	stop := context.AfterFunc(ctx, func() {
+		_ = rawConn.SetDeadline(time.Unix(1, 0))
+	})
+	err = tlsConn.Handshake()
+	if !stop() {
+		_ = rawConn.Close()
+		return nil, false, fmt.Errorf("TLS handshake failed: %w", ctx.Err())
+	}
+	if err != nil {
+		_ = rawConn.Close()
+		return nil, true, fmt.Errorf("TLS handshake failed: %w", err)
+	}
+	return tlsConn, false, nil
+}
+
+// ztlsConfig converts config to the zcrypto config used for the fallback
+// handshake, keeping the SNI, ALPN and version bounds.
+func ztlsConfig(config *tls.Config) *ztls.Config {
+	return &ztls.Config{
+		InsecureSkipVerify: config.InsecureSkipVerify, // codeql[go/disabled-certificate-check]
+		MinVersion:         config.MinVersion,
+		MaxVersion:         config.MaxVersion,
+		NextProtos:         config.NextProtos,
+		ServerName:         config.ServerName,
+	}
+}
+
+// newTLSNetConn wraps a TLS connection and records its handshake result.
+func newTLSNetConn(conn net.Conn, timeout time.Duration, host string) *NetConn {
+	c := &NetConn{conn: conn, timeout: timeout, host: host}
+	c.recordTLSState()
+	return c
+}
+
+// recordTLSState saves the handshake result of a crypto/tls or zcrypto
+// connection.
+func (c *NetConn) recordTLSState() {
+	switch tc := c.conn.(type) {
+	case *tls.Conn:
+		state := tc.ConnectionState()
+		c.tlsState = &tlsState{
+			negotiatedProtocol: state.NegotiatedProtocol,
+			version:            state.Version,
+			cipherSuite:        state.CipherSuite,
+		}
+	case *ztls.Conn:
+		// fastdialer can fall back to zcrypto when crypto/tls fails
+		state := tc.ConnectionState()
+		c.tlsState = &tlsState{
+			negotiatedProtocol: state.NegotiatedProtocol,
+			version:            state.Version,
+			cipherSuite:        state.CipherSuite,
+		}
+	}
+}
+
+// tlsState is the handshake result of a TLS NetConn.
+type tlsState struct {
+	negotiatedProtocol string
+	version            uint16
+	cipherSuite        uint16
 }
 
 type (
@@ -298,8 +429,60 @@ type (
 		// pending holds received bytes that have not been read yet, so reads
 		// that wait for a delimiter or a pattern never lose data
 		pending []byte
+		// pendingErr is a read error that arrived together with data. The
+		// data is returned first and the error by the next read.
+		pendingErr error
+		// tlsState is nil for plain connections.
+		tlsState *tlsState
 	}
 )
+
+// NegotiatedProtocol returns the ALPN protocol the server selected (e.g.
+// h2 or http/1.1), or an empty string when none was negotiated or the
+// connection is not TLS.
+// @example
+// ```javascript
+// const net = require('nuclei/net');
+// const conn = net.OpenTLSWithOptions('tcp', 'acme.com:443', {ALPN: ['h2', 'http/1.1']});
+// log(conn.NegotiatedProtocol());
+// ```
+func (c *NetConn) NegotiatedProtocol() string {
+	if c.tlsState == nil {
+		return ""
+	}
+	return c.tlsState.negotiatedProtocol
+}
+
+// TLSVersion returns the negotiated TLS version (e.g. "TLS 1.3"), or an
+// empty string when the connection is not TLS.
+// @example
+// ```javascript
+// const net = require('nuclei/net');
+// const conn = net.OpenTLS('tcp', 'acme.com:443');
+// log(conn.TLSVersion());
+// ```
+func (c *NetConn) TLSVersion() string {
+	if c.tlsState == nil {
+		return ""
+	}
+	return tls.VersionName(c.tlsState.version)
+}
+
+// CipherSuite returns the negotiated cipher suite name (e.g.
+// "TLS_AES_128_GCM_SHA256"), or an empty string when the connection is not
+// TLS.
+// @example
+// ```javascript
+// const net = require('nuclei/net');
+// const conn = net.OpenTLS('tcp', 'acme.com:443');
+// log(conn.CipherSuite());
+// ```
+func (c *NetConn) CipherSuite() string {
+	if c.tlsState == nil {
+		return ""
+	}
+	return tls.CipherSuiteName(c.tlsState.cipherSuite)
+}
 
 // Close closes the connection.
 // Close does nothing if no connection is open.
@@ -317,6 +500,7 @@ func (c *NetConn) Close() error {
 	err := c.conn.Close()
 	c.conn = nil
 	c.pending = nil
+	c.pendingErr = nil
 
 	return err
 }
@@ -614,11 +798,17 @@ func (c *NetConn) recv(N int) ([]byte, error) {
 		// data received by an earlier read is returned first
 		return c.take(min(N, len(c.pending))), nil
 	}
+	if err := c.takePendingErr(); err != nil {
+		return nil, errkit.Wrapf(err, "failed to read %d bytes", N)
+	}
 	c.setDeadLine()
 	defer c.unsetDeadLine()
 	b := make([]byte, N)
 	n, err := c.conn.Read(b)
 	if n > 0 {
+		// a read can return data and an error together, e.g. crypto/tls
+		// returns the last record with io.EOF when close_notify follows it
+		c.keepPendingErr(err)
 		return b[:n], nil
 	}
 	if err != nil {

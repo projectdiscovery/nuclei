@@ -1010,7 +1010,7 @@ func TestOpenTLSOptionsAndInfo(t *testing.T) {
 		addr, _, _ := tlsEchoServer(t, nil)
 		rt := newWireRuntime(t, addr)
 		got, err := rt.RunString(`[
-			attempt(() => net.OpenTLS('tcp', ADDR, { MinVersion: '2.0' })).includes('MinVersion "2.0" is not supported'),
+			attempt(() => net.OpenTLS('tcp', ADDR, { MinVersion: '2.0' })).includes('invalid TLS version "2.0" for MinVersion'),
 			attempt(() => net.OpenTLS('tcp', ADDR, { MinVersion: '1.3', MaxVersion: '1.2' })).includes('lower than MinVersion'),
 			attempt(() => net.OpenTLS('tcp', ADDR, { ClientCertificate: 'x', ClientKey: 'y' })).includes('invalid client certificate'),
 			attempt(() => net.OpenTLS('tcp', ADDR, {}, {})).includes('at most one TLS options object'),

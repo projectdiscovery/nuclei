@@ -141,7 +141,7 @@ func normalizeTarget(value string) string {
 				} else {
 					finalPort = "80"
 				}
-				hostname = net.JoinHostPort(parsed.Host, finalPort)
+				hostname = net.JoinHostPort(parsed.Hostname(), finalPort)
 			}
 			finalValue = hostname
 		}

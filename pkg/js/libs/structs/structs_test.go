@@ -329,3 +329,46 @@ func TestJSRoundTripRandomFormats(t *testing.T) {
 		require.NoError(t, err, "format %q values %v", format.String(), values)
 	}
 }
+
+// Cases from the dev branch fix that made Pack return errors instead of
+// panicking, run against this implementation.
+func TestJSPackCasesFromDev(t *testing.T) {
+	rt := newTestRuntime(t)
+	hex := func(code string) string {
+		return run(t, rt, `Array.from(structs.Pack(`+code+`)).map(b => b.toString(16).padStart(2, '0')).join('')`).String()
+	}
+	for code, want := range map[string]string{
+		`'H', 7`:                             "0700",
+		`'>HI', [1, 2]`:                      "000100000002",
+		`'>HH', [1, 2]`:                      "00010002",
+		`'B', 5`:                             "05",
+		`'4s', 'ab'`:                         "61620000",
+		`'2s', 'abcd'`:                       "6162",
+		`'2s', new Uint8Array([0x61, 0x62])`: "6162",
+		`'?', [true]`:                        "01",
+		`'>f', 1.5`:                          "3fc00000",
+		`'>', []`:                            "",
+		`'>I', 0xffffffff`:                   "ffffffff",
+		`'>L', 0x80000000`:                   "80000000",
+	} {
+		require.Equal(t, want, hex(code), code)
+	}
+	for _, code := range []string{
+		`'>HI', [1]`, `'H', []`, `'H', [1, 2]`, `'H', 'a'`, `'H', 1.5`, `'2s', 1`,
+		`'z', 1`, `'4', 1`, `'b', 256`, `'B', -129`, `'H', 65536`, `'h', -32769`,
+		`'I', 2 ** 32`, `'L', -2147483649`,
+		// python struct semantics: values outside the field's own range throw
+		// (the old implementation wrapped them)
+		`'b', 0xff`, `'B', -1`, `'>H', -1`, `'>h', 0xffff`, `'>i', 0xffffffff`,
+	} {
+		got := run(t, rt, `(function(){ try { structs.Pack(`+code+`); return 'no error'; } catch (e) { return String(e); } })()`).String()
+		require.NotEqual(t, "no error", got, code)
+	}
+	// round trips, including every high bit set
+	require.Equal(t, "513,70000,-2", run(t, rt, `structs.Unpack('>HIq', structs.Pack('>HIq', [513, 70000, -2])).join(',')`).String())
+	require.Equal(t, "true", run(t, rt, `(function(){
+		const f = '>hHiIlLqQ', data = new Uint8Array(structs.CalcSize(f)).fill(0xff);
+		const again = structs.Pack(f, structs.Unpack(f, data));
+		return String(again.length === data.length && again.every(b => b === 0xff));
+	})()`).String())
+}

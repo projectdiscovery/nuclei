@@ -75,20 +75,28 @@ type (
 )
 
 var tlsVersions = map[string]uint16{
-	"1.0": tls.VersionTLS10,
-	"1.1": tls.VersionTLS11,
-	"1.2": tls.VersionTLS12,
-	"1.3": tls.VersionTLS13,
+	"10": tls.VersionTLS10,
+	"11": tls.VersionTLS11,
+	"12": tls.VersionTLS12,
+	"13": tls.VersionTLS13,
 }
 
+// parseTLSVersion accepts "1.2", "tls12", "TLS1.2" and "TLS 1.2" style names.
 func parseTLSVersion(field, value string) (uint16, error) {
-	v := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(value)), "tls")
-	v = strings.TrimSpace(v)
+	v := strings.ToLower(strings.TrimSpace(value))
+	v = strings.TrimPrefix(v, "tls")
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	v = strings.ReplaceAll(v, ".", "")
 	version, ok := tlsVersions[v]
 	if !ok {
-		return 0, fmt.Errorf("%s %q is not supported (expected 1.0, 1.1, 1.2 or 1.3)", field, value)
+		return 0, fmt.Errorf("invalid TLS version %q for %s (expected 1.0, 1.1, 1.2 or 1.3, or tls10 to tls13)", value, field)
 	}
 	return version, nil
+}
+
+// tlsConfigFromOptions builds the client config for address from opts.
+func tlsConfigFromOptions(address string, opts TLSOptions) (*tls.Config, error) {
+	return buildTLSConfig(dialTargetHost(address), []TLSOptions{opts})
 }
 
 // buildTLSConfig returns the TLS configuration for a connection to host.
@@ -162,7 +170,7 @@ func (c *NetConn) UpgradeTLS(ctx context.Context, options ...TLSOptions) error {
 	if c.conn == nil {
 		return errNoConnection
 	}
-	if _, ok := c.conn.(tlsStater); ok {
+	if _, ok := c.conn.(tlsStater); ok || c.tlsState != nil {
 		return fmt.Errorf("connection already uses TLS")
 	}
 	if len(c.pending) > 0 {
@@ -185,6 +193,7 @@ func (c *NetConn) UpgradeTLS(ctx context.Context, options ...TLSOptions) error {
 		return fmt.Errorf("TLS handshake failed: %w", err)
 	}
 	c.conn = tlsConn
+	c.recordTLSState()
 	return nil
 }
 

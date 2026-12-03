@@ -274,16 +274,35 @@ func (c *NetConn) fill() error {
 	if c.conn == nil {
 		return errNoConnection
 	}
+	if err := c.takePendingErr(); err != nil {
+		return err
+	}
 	buf := make([]byte, readChunkSize)
 	n, err := c.conn.Read(buf)
 	c.pending = append(c.pending, buf[:n]...)
 	if n > 0 {
-		// a following read reports the error again
+		c.keepPendingErr(err)
 		return nil
 	}
 	if err == nil {
 		return io.ErrNoProgress
 	}
+	return err
+}
+
+// keepPendingErr saves an error that arrived together with data, so the
+// next read reports it without reading again. Timeouts are not kept: the
+// next read sets a new deadline.
+func (c *NetConn) keepPendingErr(err error) {
+	if err != nil && !isTimeout(err) {
+		c.pendingErr = err
+	}
+}
+
+// takePendingErr returns and clears a saved read error.
+func (c *NetConn) takePendingErr() error {
+	err := c.pendingErr
+	c.pendingErr = nil
 	return err
 }
 

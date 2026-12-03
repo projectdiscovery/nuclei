@@ -333,3 +333,64 @@ func TestStandardWriterKeepsJavascriptSource(t *testing.T) {
 	require.Equal(t, "Cookie: ***", js.Response)
 	require.Equal(t, "GET / HTTP/1.1\r\nCookie: ***\r\n\r\n", httpEvent.Request)
 }
+
+// -omit-raw only drops the request and response from the emitted JSON line.
+// The event is shared with the issue trackers and exporters that run after the
+// writer, so they must still see both.
+func TestWriteOmitRawKeepsRequestResponseOnEvent(t *testing.T) {
+	newEvent := func() *ResultEvent {
+		return &ResultEvent{
+			TemplateID:    "omit-raw",
+			Host:          "example.com",
+			Request:       "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n",
+			Response:      "HTTP/1.1 200 OK\r\n\r\nbody",
+			MatcherStatus: true,
+		}
+	}
+
+	t.Run("omit raw", func(t *testing.T) {
+		w, err := NewStandardWriter(&types.Options{JSONL: true, OmitRawRequests: true, NoColor: true})
+		require.NoError(t, err)
+		w.DisableStdout = true
+		event := newEvent()
+
+		line, err := w.formatJSON(event)
+		require.NoError(t, err)
+		require.NotContains(t, string(line), "GET / HTTP/1.1")
+		require.NotContains(t, string(line), "body")
+
+		require.NoError(t, w.Write(event))
+		require.NotEmpty(t, event.Request, "request must survive for issue trackers and exporters")
+		require.NotEmpty(t, event.Response, "response must survive for issue trackers and exporters")
+	})
+
+	t.Run("keep raw", func(t *testing.T) {
+		w, err := NewStandardWriter(&types.Options{JSONL: true, NoColor: true})
+		require.NoError(t, err)
+		w.DisableStdout = true
+		event := newEvent()
+
+		line, err := w.formatJSON(event)
+		require.NoError(t, err)
+		require.Contains(t, string(line), "GET / HTTP/1.1")
+		require.Contains(t, string(line), "body")
+		require.NotEmpty(t, event.Request)
+		require.NotEmpty(t, event.Response)
+	})
+}
+
+// Metadata normalization is applied to the shared event with or without
+// -omit-raw, so later consumers of the event see the same map types.
+func TestFormatJSONNormalizesSharedMetadataWithOmitRaw(t *testing.T) {
+	for _, omitRaw := range []bool{false, true} {
+		w, err := NewStandardWriter(&types.Options{JSONL: true, OmitRawRequests: omitRaw, NoColor: true})
+		require.NoError(t, err)
+		event := &ResultEvent{
+			TemplateID: "meta",
+			Metadata:   map[string]interface{}{"nested": map[interface{}]interface{}{"k": "v"}},
+		}
+		_, err = w.formatJSON(event)
+		require.NoError(t, err)
+		require.Equal(t, map[string]interface{}{"k": "v"}, event.Metadata["nested"], "omitRaw=%v", omitRaw)
+	}
+}
