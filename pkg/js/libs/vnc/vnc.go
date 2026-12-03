@@ -95,7 +95,8 @@ func connectWithOptions(ctx context.Context, executionId string, opts VNCOptions
 		_ = conn.Close()
 	}()
 
-	_ = conn.SetDeadline(time.Now().Add(timeout))
+	deadline, _ := ctx.Deadline()
+	_ = conn.SetDeadline(deadline)
 
 	// Create VNC client config with password
 	vncConfig := vnclib.NewClientConfig(opts.Password)

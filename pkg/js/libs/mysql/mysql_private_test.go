@@ -5,8 +5,6 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
-	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
-	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -43,7 +41,7 @@ func TestBuildDSNRejectsNonTCPProtocol(t *testing.T) {
 }
 
 func TestSandboxDSNForcesNucleiTCP(t *testing.T) {
-	got, err := sandboxDSN("root:x@tcp(127.0.0.1:3306)/", false)
+	got, err := sandboxDSN("", "root:x@tcp(127.0.0.1:3306)/")
 	require.NoError(t, err)
 
 	cfg, err := mysql.ParseDSN(got)
@@ -52,7 +50,7 @@ func TestSandboxDSNForcesNucleiTCP(t *testing.T) {
 }
 
 func TestSandboxDSNRejectsUnixSocket(t *testing.T) {
-	_, err := sandboxDSN("root:x@unix(/var/run/mysqld.sock)/", false)
+	_, err := sandboxDSN("", "root:x@unix(/var/run/mysqld.sock)/")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unsupported mysql protocol")
 }

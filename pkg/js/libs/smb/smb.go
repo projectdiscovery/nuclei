@@ -230,7 +230,7 @@ type (
 		Password string // Password is the password for NTLM authentication.
 		Hash     string // Hash is an optional hex-encoded NTLM hash (pass-the-hash).
 		Domain   string // Domain is the NTLM domain / workgroup.
-		Timeout  int    // Timeout is the dial timeout in seconds (default 10).
+		Timeout  int    // Timeout in seconds for connecting and share enumeration together (default 10).
 	}
 )
 

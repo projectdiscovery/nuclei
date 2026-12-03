@@ -395,7 +395,15 @@ func dialSSH(ctx context.Context, executionId, address string, config *ssh.Clien
 	if dialers == nil {
 		return nil, fmt.Errorf("dialers not initialized for %s", executionId)
 	}
-	conn, err := dialers.Fastdialer.Dial(ctx, "tcp", address)
+	// Bound only the dial with the timeout; the established connection must
+	// not be tied to the dial context.
+	dialCtx := ctx
+	cancelDial := func() {}
+	if config.Timeout > 0 {
+		dialCtx, cancelDial = context.WithTimeout(ctx, config.Timeout)
+	}
+	conn, err := dialers.Fastdialer.Dial(dialCtx, "tcp", address)
+	cancelDial()
 	if err != nil {
 		return nil, err
 	}

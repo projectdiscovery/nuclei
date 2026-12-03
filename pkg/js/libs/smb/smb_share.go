@@ -14,6 +14,9 @@ type ShareEntry = smbsession.Entry
 
 // @memo
 func listShares(ctx context.Context, executionId string, host string, port int, user string, password string) ([]string, error) {
+	if port <= 0 {
+		port = 445
+	}
 	return listSharesWithOptions(ctx, executionId, SMBOptions{
 		Host:     host,
 		Port:     port,

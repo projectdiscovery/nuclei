@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"path"
 	"strings"
@@ -128,6 +129,50 @@ func TestListSharesContextUnblocksCancelledCall(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 	case <-time.After(2 * time.Second):
 		t.Fatal("share listing stayed blocked after cancel")
+	}
+}
+
+// connBackend blocks ListShares on a read from conn, like a real SMB client
+// waiting on the server, until the connection is closed.
+type connBackend struct {
+	fakeBackend
+	conn    net.Conn
+	started chan struct{}
+}
+
+func (c *connBackend) ListShares() ([]string, error) {
+	close(c.started)
+	_, err := c.conn.Read(make([]byte, 1))
+	return nil, err
+}
+
+func TestListSharesContextAbortsDialedConn(t *testing.T) {
+	local, remote := net.Pipe()
+	t.Cleanup(func() { _ = remote.Close() })
+	started := make(chan struct{})
+	backend := &connBackend{fakeBackend: *newFakeBackend(nil), conn: local, started: started}
+	// Dial leaves closed nil, so only closing the conn can release the call.
+	sess := &Session{backend: backend, conn: local}
+	ctx, cancel := context.WithCancel(context.Background())
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := sess.ListSharesContext(ctx)
+		errCh <- err
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ListShares did not start")
+	}
+	cancel()
+
+	select {
+	case err := <-errCh:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("ListShares stayed blocked after cancel")
 	}
 }
 

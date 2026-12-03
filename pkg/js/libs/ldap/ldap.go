@@ -228,7 +228,15 @@ func (c *Client) AuthenticateWithOptions(opts AuthenticateOptions) bool {
 // client.AuthenticateWithNTLMHash('pdtm', 'hash');
 // ```
 func (c *Client) AuthenticateWithNTLMHash(username, hash string) bool {
-	return c.AuthenticateWithOptions(AuthenticateOptions{Username: username, Hash: hash})
+	c.nj.Require(c.conn != nil, "no existing connection")
+	if c.BaseDN == "" {
+		c.BaseDN = fmt.Sprintf("dc=%s", strings.Join(strings.Split(c.Realm, "."), ",dc="))
+	}
+	var err error
+	if err = c.conn.NTLMBindWithHash(c.Realm, username, hash); err != nil {
+		c.nj.ThrowError(err)
+	}
+	return err == nil
 }
 
 func authenticationUsesHash(opts AuthenticateOptions) bool {
