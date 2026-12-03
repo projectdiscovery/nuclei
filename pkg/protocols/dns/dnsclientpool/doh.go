@@ -71,7 +71,8 @@ func parseDotResolver(r string) (resolver, bool) {
 	}
 	address := strings.TrimPrefix(r, "dot:")
 	if _, _, err := net.SplitHostPort(address); err != nil {
-		address = net.JoinHostPort(address, "853")
+		// a bracketed IPv6 literal without a port: JoinHostPort adds the brackets itself
+		address = net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(address, "["), "]"), "853")
 	}
 	return resolver{dot: address}, true
 }
