@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math/big"
 	"net"
-	"syscall"
 	"time"
 
 	"github.com/logrusorgru/aurora/v4"
@@ -173,21 +172,23 @@ func initBuiltInFunc(runtime *goja.Runtime) {
 
 			// a UDP dial always succeeds: probe with an empty datagram and
 			// wait for the ICMP port unreachable a closed port sends back,
-			// which a connected UDP socket reports as ECONNREFUSED
+			// which a connected UDP socket reports as an error
 			_ = conn.SetDeadline(time.Now().Add(wait))
 			if _, err := conn.Write(nil); err != nil {
-				if errors.Is(err, syscall.ECONNREFUSED) {
+				if portUnreachable(err) {
 					return false, nil
 				}
 				return false, err
 			}
-			buf := make([]byte, 1)
+			// a full-size buffer: Windows fails reads of datagrams larger
+			// than the buffer instead of truncating them
+			buf := make([]byte, 64<<10)
 			_, err = conn.Read(buf)
 			var netErr net.Error
 			switch {
 			case err == nil:
 				return true, nil
-			case errors.Is(err, syscall.ECONNREFUSED):
+			case portUnreachable(err):
 				return false, nil
 			case errors.As(err, &netErr) && netErr.Timeout():
 				// no answer: open or filtered
