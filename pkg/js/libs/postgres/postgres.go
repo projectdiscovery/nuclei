@@ -2,14 +2,14 @@ package postgres
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"net"
-	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/go-pg/pg/v10"
 	"github.com/praetorian-inc/fingerprintx/pkg/plugins"
 	postgres "github.com/praetorian-inc/fingerprintx/pkg/plugins/services/postgresql"
 	utils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
@@ -19,7 +19,7 @@ import (
 
 type (
 	// PGClient is a client for Postgres database.
-	// Internally client uses go-pg/pg driver.
+	// Internally client uses lib/pq driver.
 	// @example
 	// ```javascript
 	// const postgres = require('nuclei/postgres');
@@ -65,7 +65,8 @@ func isPostgres(ctx context.Context, executionId string, host string, port int) 
 		return false, fmt.Errorf("dialers not initialized for %s", executionId)
 	}
 
-	conn, err := dialer.Fastdialer.Dial(ctx, "tcp", fmt.Sprintf("%s:%d", host, port))
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	conn, err := dialer.Fastdialer.Dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		return false, err
 	}
@@ -115,9 +116,11 @@ func (c *PGClient) ConnectWithOptions(ctx context.Context, opts PostgresOptions)
 	if opts.Host == "" || opts.Port <= 0 {
 		return false, fmt.Errorf("invalid host or port")
 	}
-	if _, err := postgresTLSConfig(opts.SSLMode, opts.Host); err != nil {
+	sslMode, err := postgresSSLMode(opts.SSLMode)
+	if err != nil {
 		return false, err
 	}
+	opts.SSLMode = sslMode
 	ok, err := c.IsPostgres(ctx, opts.Host, opts.Port)
 	if err != nil {
 		return false, err
@@ -160,9 +163,7 @@ func executeQuery(ctx context.Context, executionId string, host string, port int
 		return nil, protocolstate.ErrHostDenied.Msgf(host)
 	}
 
-	target := net.JoinHostPort(host, fmt.Sprintf("%d", port))
-
-	connStr := buildPostgresConnURL(username, password, target, dbName, executionId)
+	connStr := buildPostgresDSN(host, port, username, password, dbName)
 	db, err := pgwrap.OpenDB(ctx, executionId, connStr)
 	if err != nil {
 		return nil, err
@@ -182,27 +183,47 @@ func executeQuery(ctx context.Context, executionId string, host string, port int
 	return resp, nil
 }
 
-func buildPostgresConnURL(username, password, target, dbName, executionId string) string {
-	return buildPostgresConnURLWithOptions(PostgresOptions{
-		Username: username, Password: password, DbName: dbName,
-	}, target, executionId)
+// buildPostgresDSN returns a lib/pq key=value connection string. user, password, dbname, service and passfile
+// are always set, also when empty: lib/pq fills unset values from the scanner's environment (PGUSER, PGPASSWORD,
+// PGDATABASE), a service file (PGSERVICE) and ~/.pgpass (PGPASSFILE), which sends the operator's credentials to the target.
+func buildPostgresDSN(host string, port int, username, password, dbName string) string {
+	return buildPostgresDSNWithOptions(PostgresOptions{
+		Host: host, Port: port, Username: username, Password: password, DbName: dbName,
+	})
 }
 
-func buildPostgresConnURLWithOptions(opts PostgresOptions, target, executionId string) string {
-	values := url.Values{}
-	sslMode := opts.SSLMode
-	if sslMode == "" {
-		sslMode = "disable"
+func buildPostgresDSNWithOptions(opts PostgresOptions) string {
+	if opts.SSLMode == "" {
+		opts.SSLMode = "disable"
 	}
-	values.Set("sslmode", sslMode)
-	values.Set("executionId", executionId)
-
-	return fmt.Sprintf("postgres://%s@%s/%s?%s",
-		url.UserPassword(opts.Username, opts.Password).String(),
-		target,
-		url.PathEscape(opts.DbName),
-		values.Encode(),
-	)
+	quote := strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+	type parameter struct{ key, value string }
+	params := []parameter{
+		{"host", strings.TrimSuffix(strings.TrimPrefix(opts.Host, "["), "]")},
+		{"port", strconv.Itoa(opts.Port)},
+		{"user", opts.Username},
+		{"password", opts.Password},
+		{"dbname", opts.DbName},
+		{"sslmode", opts.SSLMode},
+		{"connect_timeout", strconv.Itoa(int(postgresTimeout(opts.Timeout) / time.Second))},
+		{"service", ""},
+		{"options", ""},
+		{"application_name", ""},
+		// a path below a file never exists, so no password file is read
+		{"passfile", filepath.Join(os.DevNull, "pgpass")},
+	}
+	if opts.SSLMode != "disable" {
+		params = append(params,
+			parameter{"ssl_min_protocol_version", "TLSv1.2"},
+			parameter{"sslrootcert", "system"},
+			parameter{"sslcert", filepath.Join(os.DevNull, "postgresql.crt")},
+		)
+	}
+	kvs := make([]string, 0, len(params))
+	for _, param := range params {
+		kvs = append(kvs, param.key+"='"+quote.Replace(param.value)+"'")
+	}
+	return strings.Join(kvs, " ")
 }
 
 // ConnectWithDB connects to Postgres database using given credentials and database name.
@@ -248,35 +269,15 @@ func connectWithOptions(ctx context.Context, executionId string, opts PostgresOp
 		return false, protocolstate.ErrHostDenied.Msgf(opts.Host)
 	}
 
-	target := net.JoinHostPort(opts.Host, fmt.Sprintf("%d", opts.Port))
-	tlsConfig, err := postgresTLSConfig(opts.SSLMode, opts.Host)
+	execCtx, cancel := context.WithTimeout(ctx, postgresTimeout(opts.Timeout))
+	defer cancel()
+
+	// lib/pq with every credential set, as go-pg replaces an empty user, password or database
+	// with PGUSER, PGPASSWORD or PGDATABASE from the scanner's environment
+	db, err := pgwrap.OpenDB(execCtx, executionId, buildPostgresDSNWithOptions(opts))
 	if err != nil {
 		return false, err
 	}
-
-	execCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	dialer := protocolstate.GetDialersWithId(executionId)
-	if dialer == nil {
-		return false, fmt.Errorf("dialers not initialized for %s", executionId)
-	}
-
-	db := pg.Connect(&pg.Options{
-		Addr:         target,
-		User:         opts.Username,
-		Password:     opts.Password,
-		Database:     opts.DbName,
-		TLSConfig:    tlsConfig,
-		DialTimeout:  postgresTimeout(opts.Timeout),
-		ReadTimeout:  postgresTimeout(opts.Timeout),
-		WriteTimeout: postgresTimeout(opts.Timeout),
-		Dialer: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-			return dialer.Fastdialer.Dial(dialCtx, network, addr)
-		},
-		IdleCheckFrequency: -1,
-	}).WithTimeout(postgresTimeout(opts.Timeout))
-
 	defer func() {
 		_ = db.Close()
 	}()
@@ -307,22 +308,16 @@ func postgresTimeout(timeout int) time.Duration {
 	return 10 * time.Second
 }
 
-func postgresTLSConfig(sslMode, host string) (*tls.Config, error) {
+func postgresSSLMode(sslMode string) (string, error) {
 	switch sslMode {
 	case "", "disable":
-		return nil, nil
-	case "allow", "prefer":
-		// go-pg cannot implement libpq's ordered plaintext/TLS fallback.
-		return nil, fmt.Errorf("postgres sslmode %q is unsupported: TLS fallback is unavailable", sslMode)
+		return "disable", nil
 	case "require", "verify-ca", "verify-full":
-		// Always verify both the certificate chain and hostname. This intentionally
-		// hardens require and verify-ca because the options API has no safe way to
-		// configure a custom CA-only verifier without disabling the standard check.
-		return &tls.Config{
-			ServerName: host,
-			MinVersion: tls.VersionTLS12,
-		}, nil
+		// Preserve verification of both the certificate chain and hostname.
+		return "verify-full", nil
+	case "allow", "prefer":
+		return "", fmt.Errorf("postgres sslmode %q is unsupported: TLS fallback is unavailable", sslMode)
 	default:
-		return nil, fmt.Errorf("unsupported postgres sslmode %q", sslMode)
+		return "", fmt.Errorf("unsupported postgres sslmode %q", sslMode)
 	}
 }

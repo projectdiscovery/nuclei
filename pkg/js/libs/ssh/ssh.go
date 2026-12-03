@@ -2,8 +2,11 @@ package ssh
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +26,7 @@ type (
 	// const client = new ssh.SSHClient();
 	// ```
 	SSHClient struct {
+		// connection is nil when no connection is open.
 		connection *ssh.Client
 		timeout    time.Duration
 	}
@@ -175,9 +179,7 @@ func (c *SSHClient) ConnectWithKey(ctx context.Context, host string, port int, u
 // ```
 func (c *SSHClient) ConnectSSHInfoMode(ctx context.Context, host string, port int) (*ssh.HandshakeLog, error) {
 	executionId := ctx.Value("executionId").(string)
-	// Concurrent callers share one memoized handshake, so one caller's cancel
-	// must not abort it for the others.
-	return memoizedconnectSSHInfoMode(context.WithoutCancel(ctx), &connectOptions{
+	return memoizedconnectSSHInfoMode(ctx, &connectOptions{
 		Host:        host,
 		Port:        port,
 		ExecutionId: executionId,
@@ -219,7 +221,8 @@ func (c *SSHClient) Run(cmd string) (string, error) {
 
 // Close closes the SSH connection and destroys the client
 // Returns the success state and error. If error is not nil,
-// state will be false
+// state will be false. Close does nothing and returns true
+// if no connection is open.
 // @example
 // ```javascript
 // const ssh = require('nuclei/ssh');
@@ -228,9 +231,17 @@ func (c *SSHClient) Run(cmd string) (string, error) {
 // const closed = client.Close();
 // ```
 func (c *SSHClient) Close() (bool, error) {
-	if err := c.connection.Close(); err != nil {
+	if c.connection == nil {
+		return true, nil
+	}
+
+	err := c.connection.Close()
+	c.connection = nil
+
+	if err != nil {
 		return false, err
 	}
+
 	return true, nil
 }
 
@@ -263,7 +274,41 @@ func (c *connectOptions) validate() error {
 	return nil
 }
 
-// @memo
+// errSSHInfoCacheMiss allows cache lookups without sharing an in-flight handshake.
+var errSSHInfoCacheMiss = errors.New("SSH info cache miss")
+
+// memoizedconnectSSHInfoMode reuses completed successes while keeping each
+// uncached handshake independently cancellable. Cache publication is best effort.
+func memoizedconnectSSHInfoMode(ctx context.Context, opts *connectOptions) (*ssh.HandshakeLog, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	hash := "connectSSHInfoMode:" + fmt.Sprint(opts)
+	value, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
+		return nil, errSSHInfoCacheMiss
+	})
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err == nil {
+		return value.(*ssh.HandshakeLog), nil
+	}
+	// Each cache miss owns its connection, so canceling one caller cannot close
+	// another caller's handshake. Only completed successes are shared.
+	data, err := connectSSHInfoMode(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	// A concurrent cache lookup may share this short call and return a cache
+	// miss. Caching is best effort; the completed handshake still succeeded.
+	_, _, _ = protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
+		return data, nil
+	})
+	return data, nil
+}
+
+// connectSSHInfoMode collects handshake information and closes its connection
+// when the caller cancels or the configured network timeout expires.
 func connectSSHInfoMode(ctx context.Context, opts *connectOptions) (*ssh.HandshakeLog, error) {
 	if err := opts.validate(); err != nil {
 		return nil, err
@@ -272,21 +317,20 @@ func connectSSHInfoMode(ctx context.Context, opts *connectOptions) (*ssh.Handsha
 	data := new(ssh.HandshakeLog)
 
 	sshConfig := ssh.MakeSSHConfig()
-	sshConfig.Timeout = 10 * time.Second
+	sshConfig.Timeout = opts.Timeout
 	sshConfig.ConnLog = data
 	sshConfig.DontAuthenticate = true
 	sshConfig.BannerCallback = func(banner string) error {
 		data.Banner = strings.TrimSpace(banner)
 		return nil
 	}
-	rhost := fmt.Sprintf("%s:%d", opts.Host, opts.Port)
+	host := strings.TrimSuffix(strings.TrimPrefix(opts.Host, "["), "]")
+	rhost := net.JoinHostPort(host, strconv.Itoa(opts.Port))
 	client, err := dialSSH(ctx, opts.ExecutionId, rhost, sshConfig)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		_ = client.Close()
-	}()
+	defer func() { _ = client.Close() }()
 
 	return data, nil
 }
@@ -334,7 +378,8 @@ func connect(ctx context.Context, opts *connectOptions) (*ssh.Client, error) {
 		conf.Auth = append(conf.Auth, ssh.PublicKeys(signer))
 	}
 
-	client, err := dialSSH(ctx, opts.ExecutionId, fmt.Sprintf("%s:%d", opts.Host, opts.Port), conf)
+	host := strings.TrimSuffix(strings.TrimPrefix(opts.Host, "["), "]")
+	client, err := dialSSH(ctx, opts.ExecutionId, net.JoinHostPort(host, strconv.Itoa(opts.Port)), conf)
 	if err != nil {
 		return nil, err
 	}
@@ -357,7 +402,13 @@ func dialSSH(ctx context.Context, executionId, address string, config *ssh.Clien
 	if config.Timeout != 0 {
 		_ = conn.SetDeadline(time.Now().Add(config.Timeout))
 	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	clientConn, chans, reqs, err := ssh.NewClientConn(conn, address, config)
+	stop()
+	if ctx.Err() != nil {
+		_ = conn.Close()
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
