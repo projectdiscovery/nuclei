@@ -94,6 +94,70 @@ func TestLoadTemplatesWithTagsRejectsCorruptIgnoreFileInValidationMode(t *testin
 	require.ErrorContains(t, err, strconv.Quote(ignoreFilePath))
 }
 
+func TestLoadTemplatesWithTagsDoesNotWarnAboutMissingIgnoreFile(t *testing.T) {
+	root := t.TempDir()
+	templatePath := filepath.Join(root, "missing-ignore-file.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(`id: missing-ignore-file-template
+
+info:
+  name: Missing Ignore File Template
+  author: pdteam
+  severity: info
+  tags: dos
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`), 0o600))
+
+	cfg := config.DefaultConfig
+	oldRoot := cfg.TemplatesDirectory
+	t.Cleanup(func() { cfg.SetTemplatesDir(oldRoot) })
+	cfg.SetTemplatesDir(root)
+
+	var output bytes.Buffer
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetWriter(&utils.CaptureWriter{Buffer: &output})
+	logger.SetMaxLevel(levels.LevelDebug)
+
+	options := testutils.DefaultOptions.Copy()
+	options.Logger = logger
+	options.ExecutionId = "loader-missing-ignore-file"
+	options.TemplateLoadingConcurrency = 1
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	catalog := disk.NewCatalog("")
+	executorOpts := testutils.NewMockExecuterOptions(options, nil)
+	executorOpts.Catalog = catalog
+	executorOpts.Parser = templates.NewParser()
+	executorOpts.Logger = logger
+
+	workflowLoader, err := workflow.NewLoader(executorOpts)
+	require.NoError(t, err)
+	executorOpts.WorkflowLoader = workflowLoader
+
+	metadataIndex, err := metadataindex.NewIndex(t.TempDir())
+	require.NoError(t, err)
+
+	loaderConfig := NewConfig(options, catalog, executorOpts)
+	loaderConfig.MetadataIndex = metadataIndex
+	store, err := New(loaderConfig)
+	require.NoError(t, err)
+
+	output.Reset()
+	loaded, err := store.LoadTemplatesWithTags([]string{templatePath}, nil)
+	require.NoError(t, err)
+	require.Len(t, loaded, 1)
+	require.Equal(t, "missing-ignore-file-template", loaded[0].ID)
+	require.NotContains(t, output.String(), config.NucleiIgnoreFileName)
+	require.NotContains(t, output.String(), "continuing without ignore exclusions")
+}
+
 func TestNewUsesConfiguredMetadataIndex(t *testing.T) {
 	indexDir := t.TempDir()
 	metadataIndex, err := metadataindex.NewIndex(indexDir)
