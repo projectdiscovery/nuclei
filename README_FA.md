@@ -416,7 +416,7 @@ AUTHENTICATION:
    -apf, -auth-password-field string        override the detected password form field name for auto-login
    -ah, -auth-headless                      drive auto-login through a real browser (JS/SPA/SSO login pages)
    -ar, -auth-recording string              path to a chrome devtools recorder json login flow to replay for auto-login
-   -ac, -auth-capture                       open a browser to log in manually once, then capture the session for the scan
+   -acap, -auth-capture                     open a browser to log in manually once, then capture the session for the scan
    -arsc, -auth-reauth-status-codes string  comma-separated status codes (e.g. 401,403) that trigger an auto-login re-authentication during the scan
    -ari, -auth-refresh-interval string      re-run the auto-login once the captured session is older than this duration (e.g. 15m)
    # NOTE: Headers in secrets files preserve exact casing (useful for case-sensitive APIs)
