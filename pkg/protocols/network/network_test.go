@@ -69,23 +69,34 @@ func TestCompileWithServiceName(t *testing.T) {
 
 func TestCompileDeduplicatesPorts(t *testing.T) {
 	options := testutils.DefaultOptions
-
 	testutils.Init(options)
-	templateID := "testing-network-dedup"
-	request := &Request{
-		ID:       templateID,
-		Address:  []string{"{{Host}}"},
-		Port:     "ftp, 21, ssh, 22",
-		ReadSize: 1024,
-		Inputs:   []*Input{{Data: "test-data"}},
+
+	tests := []struct {
+		name string
+		port string
+		want []string
+	}{
+		{name: "service aliases", port: "ftp, 21, ssh, 22", want: []string{"21", "22"}},
+		{name: "numeric forms", port: "80, 080, +80", want: []string{"80"}},
 	}
-	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
-		ID:   templateID,
-		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
-	})
-	err := request.Compile(executerOpts)
-	require.NoError(t, err)
-	require.Equal(t, []string{"21", "22"}, request.ports)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			templateID := "testing-network-dedup"
+			request := &Request{
+				ID:       templateID,
+				Address:  []string{"{{Host}}"},
+				Port:     tt.port,
+				ReadSize: 1024,
+				Inputs:   []*Input{{Data: "test-data"}},
+			}
+			executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+				ID:   templateID,
+				Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+			})
+			require.NoError(t, request.Compile(executerOpts))
+			require.Equal(t, tt.want, request.ports)
+		})
+	}
 }
 
 func TestRequestsIncludesPayloadExecutions(t *testing.T) {
