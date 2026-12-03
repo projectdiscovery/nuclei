@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
-	"strings"
 
 	"github.com/projectdiscovery/goja"
 	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
@@ -155,11 +154,11 @@ func (b *Buffer) WritePrefixed(format string, data jsutils.BytesLike, encoding .
 	if err != nil {
 		return nil, err
 	}
-	field, err := intFieldFor(format)
+	field, err := structfmt.ParseIntField(format)
 	if err != nil {
 		return nil, err
 	}
-	prefix, err := field.pack(int64(len(payload)))
+	prefix, err := field.Pack(int64(len(payload)))
 	if err != nil {
 		return nil, fmt.Errorf("length %d does not fit format %q: %w", len(payload), format, err)
 	}
@@ -478,8 +477,8 @@ func (b *Buffer) Pack(format string, values any) (*Buffer, error) {
 // ```
 func (b *Buffer) Reserve(format string) (int, error) {
 	size := 0
-	if w, ok := wideFields[strings.ToLower(strings.TrimSpace(format))]; ok {
-		size = w.size
+	if w, ok := structfmt.WideField(format); ok {
+		size = w.Size
 	} else {
 		f, err := structfmt.Parse(format)
 		if err != nil {
@@ -508,15 +507,15 @@ func (b *Buffer) Reserve(format string) (int, error) {
 // buffer.PatchLength(at, '>I', 4); // 11
 // ```
 func (b *Buffer) PatchLength(offset int, format string, adjust ...int) (*Buffer, error) {
-	field, err := intFieldFor(format)
+	field, err := structfmt.ParseIntField(format)
 	if err != nil {
 		return nil, fmt.Errorf("length %w", err)
 	}
-	length := len(b.buf) - offset - field.size
+	length := len(b.buf) - offset - field.Size
 	for _, a := range adjust {
 		length += a
 	}
-	data, err := field.pack(int64(length))
+	data, err := field.Pack(int64(length))
 	if err != nil {
 		return nil, err
 	}
@@ -533,8 +532,8 @@ func (b *Buffer) PatchLength(offset int, format string, adjust ...int) (*Buffer,
 // buffer.PatchPack(0, '>H', 0xbeef);
 // ```
 func (b *Buffer) PatchPack(offset int, format string, values any) (*Buffer, error) {
-	if w, ok := wideFields[strings.ToLower(strings.TrimSpace(format))]; ok {
-		data, err := packWide(values, w.size, w.bigEndian)
+	if w, ok := structfmt.WideField(format); ok {
+		data, err := structfmt.PackWide(values, w.Size, w.BigEndian)
 		if err != nil {
 			return nil, err
 		}
@@ -650,8 +649,8 @@ func (b *Buffer) Truncate(n int) (*Buffer, error) {
 }
 
 func (b *Buffer) packWide(value any, name string) (*Buffer, error) {
-	w := wideFields[name]
-	data, err := packWide(value, w.size, w.bigEndian)
+	w, _ := structfmt.WideField(name)
+	data, err := structfmt.PackWide(value, w.Size, w.BigEndian)
 	if err != nil {
 		return nil, err
 	}
@@ -667,8 +666,10 @@ func exportedString(value jsutils.BytesLike) (string, bool) {
 	return s, ok
 }
 
+// pack appends a single typed field; unsigned fields also accept negative
+// values in the signed range (see wrapUnsigned).
 func (b *Buffer) pack(format string, value any) (*Buffer, error) {
-	data, err := structfmt.Pack(format, value)
+	data, err := packInt(format, value)
 	if err != nil {
 		return nil, err
 	}

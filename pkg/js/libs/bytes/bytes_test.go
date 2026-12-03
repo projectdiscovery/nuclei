@@ -158,17 +158,24 @@ func TestBufferWriters(t *testing.T) {
 	rt := newRuntime(t)
 	w := func(call string) string { return `new bytes.Buffer().` + call + `.Hex()` }
 	expectAll(t, rt, map[string]string{
-		w(`WriteU8(255)`):                      "ff",
-		w(`WriteI8(-1)`):                       "ff",
-		w(`WriteU16LE(0x0102)`):                "0201",
-		w(`WriteU16BE(0x0102)`):                "0102",
-		w(`WriteI16LE(-2)`):                    "feff",
-		w(`WriteI16BE(-2)`):                    "fffe",
-		w(`WriteU32LE(0xdeadbeef)`):            "efbeadde",
-		w(`WriteU32BE(0xdeadbeef)`):            "deadbeef",
-		w(`WriteI32LE(-2)`):                    "feffffff",
-		w(`WriteI32BE(-2)`):                    "fffffffe",
-		w(`WriteU64LE(1)`):                     "0100000000000000",
+		w(`WriteU8(255)`):           "ff",
+		w(`WriteI8(-1)`):            "ff",
+		w(`WriteU16LE(0x0102)`):     "0201",
+		w(`WriteU16BE(0x0102)`):     "0102",
+		w(`WriteI16LE(-2)`):         "feff",
+		w(`WriteI16BE(-2)`):         "fffe",
+		w(`WriteU32LE(0xdeadbeef)`): "efbeadde",
+		w(`WriteU32BE(0xdeadbeef)`): "deadbeef",
+		w(`WriteI32LE(-2)`):         "feffffff",
+		w(`WriteI32BE(-2)`):         "fffffffe",
+		w(`WriteU64LE(1)`):          "0100000000000000",
+		// unsigned writers take negative values in the signed range as two's
+		// complement, so results of javascript bitwise operations can be written
+		w(`WriteU32BE(0x80000000 | 5)`):        "80000005",
+		w(`WriteU32LE(~0)`):                    "ffffffff",
+		w(`WriteU16BE(-1)`):                    "ffff",
+		w(`WriteU8(-128)`):                     "80",
+		w(`WriteU64LE(-1n)`):                   "ffffffffffffffff",
 		w(`WriteU64BE(0xfffffffffffffffen)`):   "fffffffffffffffe",
 		w(`WriteI64LE(-1n)`):                   "ffffffffffffffff",
 		w(`WriteI64BE(-2)`):                    "fffffffffffffffe",
@@ -196,23 +203,23 @@ func TestBufferWriters(t *testing.T) {
 		w(`WriteU8(1).WriteU16BE(2).WriteString('x').WriteHex('ff').Write([7])`): "01000278ff07",
 	})
 	expectErrors(t, rt, map[string]string{
-		`new bytes.Buffer().WriteU8(256)`:        "out of range [0, 255]",
-		`new bytes.Buffer().WriteI8(128)`:        "out of range [-128, 127]",
-		`new bytes.Buffer().WriteU16BE(-1)`:      "out of range",
-		`new bytes.Buffer().WriteU32LE(2 ** 32)`: "out of range",
-		`new bytes.Buffer().WriteU64LE(2 ** 63)`: "pass a BigInt",
-		`new bytes.Buffer().WriteU64LE(-1n)`:     "out of range for uint64",
-		`new bytes.Buffer().WriteU8('1')`:        "expected an integer",
-		`new bytes.Buffer().WriteU8(1.5)`:        "not an integer",
-		`new bytes.Buffer().WriteUvarint(-1)`:    "out of range for an unsigned varint",
-		`new bytes.Buffer().WriteLatin1('€')`:    "does not fit in a byte",
-		`new bytes.Buffer().WriteHex('abc')`:     "invalid hex",
-		`new bytes.Buffer().WriteHex('zz')`:      "invalid hex",
-		`new bytes.Buffer().Fill(-1)`:            "cannot be negative",
-		`new bytes.Buffer().Fill(1 << 30)`:       "exceeds",
-		`new bytes.Buffer().Fill(1, 256)`:        "out of byte range",
-		`new bytes.Buffer().Align(0)`:            "must be positive",
-		`new bytes.Buffer().Pack('II', [1])`:     "expects 2 values, got 1",
+		`new bytes.Buffer().WriteU8(256)`:                  "out of range [0, 255]",
+		`new bytes.Buffer().WriteI8(128)`:                  "out of range [-128, 127]",
+		`new bytes.Buffer().WriteU16BE(-32769)`:            "out of range",
+		`new bytes.Buffer().WriteU32LE(2 ** 32)`:           "out of range",
+		`new bytes.Buffer().WriteU64LE(2 ** 63)`:           "pass a BigInt",
+		`new bytes.Buffer().WriteU64LE(-(2n ** 63n) - 1n)`: "out of range for uint64",
+		`new bytes.Buffer().WriteU8('1')`:                  "expected an integer",
+		`new bytes.Buffer().WriteU8(1.5)`:                  "not an integer",
+		`new bytes.Buffer().WriteUvarint(-1)`:              "out of range for an unsigned varint",
+		`new bytes.Buffer().WriteLatin1('€')`:              "does not fit in a byte",
+		`new bytes.Buffer().WriteHex('abc')`:               "invalid hex",
+		`new bytes.Buffer().WriteHex('zz')`:                "invalid hex",
+		`new bytes.Buffer().Fill(-1)`:                      "cannot be negative",
+		`new bytes.Buffer().Fill(1 << 30)`:                 "exceeds",
+		`new bytes.Buffer().Fill(1, 256)`:                  "out of byte range",
+		`new bytes.Buffer().Align(0)`:                      "must be positive",
+		`new bytes.Buffer().Pack('II', [1])`:               "expects 2 values, got 1",
 	})
 }
 
@@ -670,5 +677,59 @@ func TestReaderMarks(t *testing.T) {
 		`new bytes.Reader([1]).Rewind()`:                                    "no matching Mark",
 		`new bytes.Reader([1]).Commit()`:                                    "no matching Mark",
 		`const r = new bytes.Reader([1]); r.Mark(); r.Commit(); r.Commit()`: "no matching Mark",
+	})
+}
+
+func TestBigIntConversion(t *testing.T) {
+	rt := newRuntime(t)
+	expectAll(t, rt, map[string]string{
+		`bytes.ToBigInt([1, 0])`:       "256",
+		`bytes.ToBigInt([1, 0], 'le')`: "1",
+		`typeof bytes.ToBigInt([])`:    "bigint",
+		`bytes.ToBigInt([])`:           "0",
+		`bytes.ToBigInt(new Uint8Array(16).fill(0xff)) === 2n ** 128n - 1n`: "true",
+		`hex(bytes.FromBigInt(65537n))`:                                     "010001",
+		`hex(bytes.FromBigInt(65537))`:                                      "010001",
+		`hex(bytes.FromBigInt(0))`:                                          "",
+		`hex(bytes.FromBigInt(65537n, 4))`:                                  "00010001",
+		`hex(bytes.FromBigInt(65537n, 4, 'le'))`:                            "01000100",
+		`hex(bytes.FromBigInt(65537n, 0, 'le'))`:                            "010001",
+		`hex(bytes.FromBigInt(0x0102n, 0, 'le'))`:                           "0201",
+		// round trips in both byte orders
+		`(function(){
+			const n = 0x0123456789abcdef0123456789abcdefn;
+			return bytes.ToBigInt(bytes.FromBigInt(n, 20, 'le'), 'le') === n && bytes.ToBigInt(bytes.FromBigInt(n)) === n;
+		})()`: "true",
+	})
+	expectErrors(t, rt, map[string]string{
+		`bytes.FromBigInt(-1n)`:         "must not be negative",
+		`bytes.FromBigInt(65537n, 2)`:   "needs 3 bytes and does not fit in 2",
+		`bytes.FromBigInt(1, -1)`:       "size cannot be negative",
+		`bytes.FromBigInt(1, 1 << 30)`:  "exceeds",
+		`bytes.FromBigInt('1')`:         "expected an integer",
+		`bytes.ToBigInt([1], 'middle')`: "unsupported endian",
+	})
+}
+
+func TestReaderAlign(t *testing.T) {
+	rt := newRuntime(t)
+	expectAll(t, rt, map[string]string{
+		`(function(){
+			const r = new bytes.Reader([1, 0, 0, 0, 2, 0, 0, 0, 3]);
+			r.ReadU8(); r.Align(4);
+			const a = r.ReadU32LE();
+			r.Align(4); // already aligned
+			return a + ' ' + r.Offset();
+		})()`: "2 8",
+		// NDR style: a 2-byte field then a 4-byte aligned one
+		`(function(){
+			const b = new bytes.Buffer().WriteU16LE(7).Align(4).WriteU32LE(9);
+			const r = new bytes.Reader(b.Bytes());
+			return r.ReadU16LE() + ' ' + r.Align(4).ReadU32LE();
+		})()`: "7 9",
+	})
+	expectErrors(t, rt, map[string]string{
+		`new bytes.Reader([1]).Align(0)`:                             "alignment must be positive",
+		`const r = new bytes.Reader([1, 2]); r.ReadU8(); r.Align(4)`: "cannot read 3 bytes at offset 1",
 	})
 }

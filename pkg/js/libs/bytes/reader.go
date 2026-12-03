@@ -257,6 +257,26 @@ func (r *Reader) ReadU48LE() (any, error) { return r.readWide("u48le") }
 // ```
 func (r *Reader) ReadU48BE() (any, error) { return r.readWide("u48be") }
 
+// Align skips to the next offset that is a multiple of n (counted from the
+// start of the data), as NDR and XDR padding need.
+// @example
+// ```javascript
+// const bytes = require('nuclei/bytes');
+// const r = new bytes.Reader([1, 0, 0, 0, 2, 0, 0, 0]);
+// r.ReadU8();
+// r.Align(4);
+// log(r.ReadU32LE()); // 2
+// ```
+func (r *Reader) Align(n int) (*Reader, error) {
+	if n < 1 {
+		return nil, fmt.Errorf("alignment must be positive (got %d)", n)
+	}
+	if rem := r.pos % n; rem != 0 {
+		return r.Skip(n - rem)
+	}
+	return r, nil
+}
+
 // Has reports whether at least n more bytes can be read.
 // @example
 // ```javascript
@@ -622,19 +642,19 @@ func (r *Reader) take(n int) ([]byte, error) {
 // readPrefixed reads a length field and that many bytes, consuming nothing
 // on error.
 func (r *Reader) readPrefixed(format string) ([]byte, error) {
-	field, err := intFieldFor(format)
+	field, err := structfmt.ParseIntField(format)
 	if err != nil {
 		return nil, fmt.Errorf("length %w", err)
 	}
 	start := r.pos
-	raw, err := r.take(field.size)
+	raw, err := r.take(field.Size)
 	if err != nil {
 		return nil, err
 	}
-	value, err := field.unpack(raw)
+	value, err := field.Unpack(raw)
 	if err == nil {
 		var n int
-		if n, err = lengthValue(value); err == nil {
+		if n, err = structfmt.Length(value); err == nil {
 			var data []byte
 			if data, err = r.take(n); err == nil {
 				return data, nil
@@ -647,12 +667,12 @@ func (r *Reader) readPrefixed(format string) ([]byte, error) {
 
 // readWide reads one of the wide unsigned integers (u24le, u48be, ...).
 func (r *Reader) readWide(name string) (any, error) {
-	w := wideFields[name]
-	data, err := r.take(w.size)
+	w, _ := structfmt.WideField(name)
+	data, err := r.take(w.Size)
 	if err != nil {
 		return nil, err
 	}
-	return unpackWide(data, w.bigEndian), nil
+	return structfmt.UnpackWide(data, w.BigEndian), nil
 }
 
 // readField reads a single numeric struct field.
