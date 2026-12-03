@@ -229,7 +229,7 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		lastMatcherEvent.Lock()
 		defer lastMatcherEvent.Unlock()
 
-		lastMatcherEvent.InternalEvent["error"] = getErrorCause(ctx.GenerateErrorMessage())
+		lastMatcherEvent.InternalEvent["error"] = getErrorCause(ctx.GenerateErrorMessage(), e.getTemplateType() == "javascript")
 
 		writeFailureCallback(lastMatcherEvent, e.options.Options.MatcherStatus)
 	}
@@ -256,7 +256,7 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 					URL:          fields.URL,
 					Path:         fields.Path,
 					Timestamp:    time.Now(),
-					Error:        getErrorCause(ctx.GenerateErrorMessage()),
+					Error:        getErrorCause(ctx.GenerateErrorMessage(), e.getTemplateType() == "javascript"),
 				},
 			},
 			OperatorsResult: &operators.Result{
@@ -272,7 +272,7 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 // getErrorCause tries to parse the cause of given error
 // this is legacy support due to use of errorutil in existing libraries
 // but this should not be required once all libraries are updated
-func getErrorCause(err error) string {
+func getErrorCause(err error, keepContext bool) string {
 	if err == nil {
 		return ""
 	}
@@ -289,7 +289,7 @@ func getErrorCause(err error) string {
 		cause = errkit.Append(errkit.New("could not get error cause"), errx)
 	}
 	// parseScanError prettifies the error message and removes everything except the cause
-	return parseScanError(cause.Error())
+	return parseScanError(cause.Error(), keepContext)
 }
 
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
