@@ -214,7 +214,7 @@ func initBuiltInFunc(runtime *goja.Runtime) {
 			}
 			data, err := jsutils.FlattenToBytes(args)
 			if err != nil {
-				panic(runtime.NewGoError(fmt.Errorf("ToBytes: %w", err)))
+				panic(runtime.NewGoError(fmt.Errorf("invalid ToBytes argument: %w", err)))
 			}
 			out, err := jsutils.NewUint8Array(runtime, data)
 			if err != nil {
@@ -327,10 +327,10 @@ func randInt(bounds ...int64) (int64, error) {
 	case 2:
 		lo, hi = bounds[0], bounds[1]
 	default:
-		return 0, fmt.Errorf("RandInt takes at most 2 arguments (min, max), got %d", len(bounds))
+		return 0, fmt.Errorf("expected at most 2 arguments (min, max) for RandInt, got %d", len(bounds))
 	}
 	if hi <= lo {
-		return 0, fmt.Errorf("RandInt: max (%d) must be greater than min (%d)", hi, lo)
+		return 0, fmt.Errorf("max (%d) must be greater than min (%d) for RandInt", hi, lo)
 	}
 	span := new(big.Int).Sub(big.NewInt(hi), big.NewInt(lo))
 	n, err := rand.Int(rand.Reader, span)

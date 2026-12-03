@@ -89,7 +89,7 @@ func (u *UDPConn) SendTo(data jsutils.BytesLike, address string) error {
 	}
 	payload, err := jsutils.ToBytes(data)
 	if err != nil {
-		return fmt.Errorf("SendTo: %w", err)
+		return fmt.Errorf("invalid SendTo data: %w", err)
 	}
 	target, err := u.resolve(address)
 	if err != nil {

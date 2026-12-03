@@ -92,8 +92,8 @@ func TestToBytesAndRand(t *testing.T) {
 		}
 	}
 	for code, msg := range map[string]string{
-		`ToBytes([256])`: "ToBytes: index 0: index 0: value 256 is out of byte range",
-		`ToBytes({})`:    "ToBytes: index 0: expected bytes",
+		`ToBytes([256])`: "invalid ToBytes argument: index 0: index 0: value 256 is out of byte range",
+		`ToBytes({})`:    "invalid ToBytes argument: index 0: expected bytes",
 		`Rand(-1)`:       "random byte count cannot be negative", // previously a Go panic
 		`Rand(1 << 30)`:  "exceeds",
 	} {

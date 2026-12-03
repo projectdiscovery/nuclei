@@ -547,11 +547,11 @@ func (c *NetConn) unsetDeadLine() {
 // ```
 func (c *NetConn) SendArray(data jsutils.BytesLike) error {
 	if data == nil || goja.IsUndefined(data) || goja.IsNull(data) {
-		return fmt.Errorf("SendArray: expected an array, got %v", data)
+		return fmt.Errorf("invalid SendArray data: expected an array, got %v", data)
 	}
 	input, err := jsutils.FlattenToBytes(data.Export())
 	if err != nil {
-		return fmt.Errorf("SendArray: %w", err)
+		return fmt.Errorf("invalid SendArray data: %w", err)
 	}
 	return c.write(input)
 }
@@ -591,7 +591,7 @@ func (c *NetConn) SendHex(data string) error {
 func (c *NetConn) Send(data jsutils.BytesLike) error {
 	bin, err := jsutils.ToBytes(data)
 	if err != nil {
-		return fmt.Errorf("Send: %w", err)
+		return fmt.Errorf("invalid Send data: %w", err)
 	}
 	return c.write(bin)
 }

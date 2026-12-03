@@ -133,7 +133,7 @@ func buildTLSConfig(host string, options []TLSOptions) (*tls.Config, error) {
 		config.MaxVersion = v
 	}
 	if config.MaxVersion != 0 && config.MaxVersion < config.MinVersion {
-		return nil, fmt.Errorf("MaxVersion is lower than MinVersion")
+		return nil, fmt.Errorf("TLS MaxVersion is lower than MinVersion")
 	}
 	if o.VerifyCertificate {
 		config.InsecureSkipVerify = false

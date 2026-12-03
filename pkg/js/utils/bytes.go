@@ -258,7 +258,7 @@ func RuntimeFromContext(ctx context.Context) (*goja.Runtime, error) {
 func NewUint8Array(runtime *goja.Runtime, data []byte) (Uint8Array, error) {
 	ctor, ok := goja.AssertConstructor(runtime.Get("Uint8Array"))
 	if !ok {
-		return nil, fmt.Errorf("Uint8Array is not available in this runtime")
+		return nil, fmt.Errorf("the Uint8Array constructor is not available in this runtime")
 	}
 	buf := runtime.NewArrayBuffer(append(make([]byte, 0, len(data)), data...))
 	obj, err := ctor(nil, runtime.ToValue(buf))
