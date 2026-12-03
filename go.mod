@@ -127,6 +127,7 @@ require (
 	go.dw1.io/x/net/http/cache v0.2.0
 	go.mongodb.org/mongo-driver v1.17.9
 	go.uber.org/multierr v1.11.0
+	golang.org/x/crypto v0.59.0
 	golang.org/x/exp v0.0.0-20260527015227-08cc5374adb3
 	golang.org/x/net v0.62.0
 	golang.org/x/oauth2 v0.36.0
@@ -452,7 +453,6 @@ require (
 	go4.org v0.0.0-20230225012048-214862532bf5 // indirect
 	goftp.io/server/v2 v2.0.1 // indirect
 	golang.org/x/arch v0.3.0 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
 	golang.org/x/mod v0.42.0 // indirect
 	google.golang.org/api v0.264.0 // indirect
 	google.golang.org/genproto v0.0.0-20260128011058-8636f8732409 // indirect
