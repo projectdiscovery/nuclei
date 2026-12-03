@@ -408,6 +408,10 @@ func jsValueType(goType string) (string, bool) {
 		}
 		return "", false
 	}
+	if goType == "big.Int" {
+		// goja converts *big.Int to and from BigInt
+		return "bigint", true
+	}
 	switch goType[strings.LastIndex(goType, ".")+1:] {
 	case "BytesLike":
 		return "Uint8Array | ArrayBuffer | number[] | string", true
