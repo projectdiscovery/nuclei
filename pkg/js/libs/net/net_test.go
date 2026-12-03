@@ -740,6 +740,41 @@ func TestNetConnBufferedReads(t *testing.T) {
 			want: "2|255|0|128",
 		},
 		{
+			name:   "RecvFrame TPKT split across packets, then the next frame",
+			chunks: []string{"\x03\x00", "\x00\x07AB", "C\x03\x00\x00\x05Z"},
+			code: `const a = String.fromCharCode(...conn.RecvFrame('>H', { Offset: 2, HeaderSize: 4, IncludesHeader: true, Magic: [3, 0] }));
+				const b = conn.RecvFrame('>H', { Offset: 2, HeaderSize: 4, IncludesHeader: true });
+				return [JSON.stringify(a), b.length, String.fromCharCode(b[4]), conn.Buffered()].join('|');`,
+			want: `"\u0003\u0000\u0000\u0007ABC"|5|Z|0`,
+		},
+		{
+			name:   "RecvFrame length that excludes the header (SSH packet)",
+			chunks: []string{"\x00\x00\x00\x03xyz\x00\x00\x00\x00"},
+			code: `const a = conn.RecvFrame('>I'); const b = conn.RecvFrame('>I');
+				return [a.length, String.fromCharCode(...a.subarray(4)), b.length].join('|');`,
+			want: "7|xyz|4",
+		},
+		{
+			name:   "RecvFrame 24-bit NetBIOS length after a type byte",
+			chunks: []string{"\x00\x00\x00\x04\xfeSMBtail"},
+			code:   `const f = conn.RecvFrame('u24be', { Offset: 1 }); return [f.length, f[4], conn.Buffered()].join('|');`,
+			want:   "8|254|4",
+		},
+		{
+			name:   "RecvFrame DCE/RPC fragment length inside a 16 byte header",
+			chunks: []string{"\x05\x00\x0c\x03\x10\x00\x00\x00\x14\x00\x00\x00\x01\x00\x00\x00", "ABCDEF"},
+			code: `const f = conn.RecvFrame('<H', { Offset: 8, HeaderSize: 16, IncludesHeader: true });
+				return [f.length, String.fromCharCode(...f.subarray(16)), conn.Buffered()].join('|');`,
+			want: "20|ABCD|2",
+		},
+		{
+			name:   "RecvFrame Adjust for lengths counted from elsewhere",
+			chunks: []string{"\x01\x00\x02hi!"},
+			// a 3 byte header whose length omits a 1 byte trailer
+			code: `const f = conn.RecvFrame('>H', { Offset: 1, Adjust: 1 }); return [f.length, String.fromCharCode(...f.subarray(3))].join('|');`,
+			want: "6|hi!",
+		},
+		{
 			name:   "Expect prefers the pattern matching earliest in the data",
 			chunks: []string{"xx b yy a"},
 			code:   `return conn.Expect('a', 'b').Index;`,
@@ -1419,5 +1454,56 @@ func TestListen(t *testing.T) {
 		got, err = rt.RunString(`attempt(() => net.Listen('tcp', '127.0.0.1:0'))`)
 		require.NoError(t, err)
 		require.Contains(t, got.String(), "a callback would reveal the scanner's address")
+	})
+}
+
+func TestNetConnFrameErrorsAndPoll(t *testing.T) {
+	t.Run("frame errors keep the received bytes", func(t *testing.T) {
+		addr := scriptedServer(t, func(c net.Conn) { writeChunks(c, "\x00\x00\x00\x09abc") })
+		rt := newWireRuntime(t, addr)
+		got := runScript(t, rt, `conn.SetTimeoutMs(300);
+			const errs = [];
+			for (const call of [
+				() => conn.RecvFrame('>I'),
+				() => conn.RecvFrame('>I', { MaxSize: 8 }),
+				() => conn.RecvFrame('>I', { IncludesHeader: true, Adjust: -9 }),
+				() => conn.RecvFrame('>f'),
+				() => conn.RecvFrame('>I', { Offset: 2, HeaderSize: 3 }),
+				() => conn.RecvFrame('>I', { HeaderSize: 16, MaxSize: 8 }),
+				() => conn.RecvFrame('>H', { Offset: 2, HeaderSize: 4, IncludesHeader: true, Magic: [3, 0] }),
+				() => conn.RecvFrame('>I', { Magic: [0, 0, 0, 9, 0x61] }),
+			]) { try { call(); errs.push('no error'); } catch (e) { errs.push(String(e)); } }
+			return errs.join('\n') + '\n' + conn.Buffered();`)
+		lines := strings.Split(got, "\n")
+		require.Len(t, lines, 9, got)
+		require.Contains(t, lines[0], "frame of 13 bytes: received 7 of 13 bytes before the timeout")
+		require.Contains(t, lines[1], "frame length 13 exceeds the maximum of 8 bytes")
+		require.Contains(t, lines[2], "frame length 0 is smaller than its 4 byte header")
+		require.Contains(t, lines[3], "must be an integer field")
+		require.Contains(t, lines[4], "frame HeaderSize 3 is smaller than the length field end (6)")
+		require.Contains(t, lines[5], "frame MaxSize 8 is smaller than the 16 byte header")
+		// a service that is not speaking the protocol fails fast
+		require.Contains(t, lines[6], "data does not start with the frame magic 03 00 (got 00 00)")
+		require.Contains(t, lines[7], "frame Magic is longer than the 4 byte header")
+		require.Equal(t, "7", lines[8])
+	})
+
+	t.Run("Poll", func(t *testing.T) {
+		addr := scriptedServer(t, func(c net.Conn) {
+			time.Sleep(400 * time.Millisecond)
+			_, _ = c.Write([]byte("late"))
+			time.Sleep(300 * time.Millisecond)
+		})
+		rt := newWireRuntime(t, addr)
+		got := runScript(t, rt, `const before = conn.Poll(100);
+			const after = conn.Poll(2000);
+			const buffered = conn.Buffered();
+			const data = String.fromCharCode(...conn.RecvExactly(4));
+			// the server closes after a pause: Poll reports it, the read fails
+			const closed = conn.Poll(2000);
+			let read = 'no error';
+			try { conn.RecvExactly(1); } catch (e) { read = 'closed'; }
+			return [before, after, buffered, data, closed, read].join('|');`)
+		require.Equal(t, "false|true|4|late|true|closed", got)
 	})
 }
