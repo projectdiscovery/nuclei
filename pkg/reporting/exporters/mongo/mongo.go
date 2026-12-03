@@ -94,13 +94,15 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	exporter.mutex.Lock()
 	defer exporter.mutex.Unlock()
 
+	// Work on a copy: every exporter is handed the same event.
+	row := *event
 	if exporter.options.OmitRaw {
-		event.Request = ""
-		event.Response = ""
+		row.Request = ""
+		row.Response = ""
 	}
 
 	// Add the row to the queue to be processed
-	exporter.rows = append(exporter.rows, *event)
+	exporter.rows = append(exporter.rows, row)
 
 	// If the batch size is greater than 0 and the number of rows has reached the batch, flush it to the database
 	if exporter.options.BatchSize > 0 && len(exporter.rows) >= exporter.options.BatchSize {
@@ -123,7 +125,7 @@ func (exporter *Exporter) WriteRows() error {
 		// Write the data to the database
 		_, err := exporter.collection.InsertOne(context.TODO(), data)
 		if err != nil {
-			gologger.Fatal().Msgf("Error inserting record into MongoDB collection: %s", err)
+			gologger.Error().Msgf("Error inserting record into MongoDB collection: %s", err)
 			return err
 		}
 
@@ -138,19 +140,18 @@ func (exporter *Exporter) Close() error {
 	exporter.mutex.Lock()
 	defer exporter.mutex.Unlock()
 
-	// Write all pending rows
-	err := exporter.WriteRows()
-	if err != nil {
-		// The error is already logged, return it to bubble up to the caller
-		return err
-	}
+	// Write all pending rows. A failed write must not leave the connection open,
+	// so the disconnect below runs either way.
+	writeErr := exporter.WriteRows()
 
 	// Close the database connection
-	err = exporter.connection.Disconnect(context.TODO())
-	if err != nil {
+	if err := exporter.connection.Disconnect(context.TODO()); err != nil {
 		gologger.Error().Msgf("Error disconnecting from MongoDB: %s", err)
-		return err
+		if writeErr == nil {
+			return err
+		}
 	}
 
-	return nil
+	// The write error is already logged, return it to bubble up to the caller
+	return writeErr
 }
