@@ -328,6 +328,16 @@ func WithProxy(proxy []string, proxyInternalRequests bool) NucleiSDKOptions {
 	}
 }
 
+// WithExecutionOrder sets the order templates run in: "tiered" (the default),
+// which runs clusters, tech and panels first and CVEs last, or "path", which
+// runs them in template path order.
+func WithExecutionOrder(order string) NucleiSDKOptions {
+	return func(e *NucleiEngine) error {
+		e.opts.ExecutionOrder = order
+		return nil
+	}
+}
+
 // WithScanStrategy allows setting scan strategy options
 func WithScanStrategy(strategy string) NucleiSDKOptions {
 	return func(e *NucleiEngine) error {
