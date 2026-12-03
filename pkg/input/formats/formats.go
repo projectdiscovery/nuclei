@@ -2,6 +2,7 @@ package formats
 
 import (
 	"errors"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/boundedread"
 	"io"
 	"os"
 	"strings"
@@ -12,7 +13,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// ParseReqRespCallback is a callback function for discovered raw requests
+// ParseReqRespCallback is a callback function for discovered raw requests.
+// It returns false to ask the format to stop parsing.
 type ParseReqRespCallback func(rr *types.RequestResponse) bool
 
 // InputFormatOptions contains options for the input
@@ -80,7 +82,7 @@ func ReadOpenAPIVarDumpFile() (*OpenAPIParamsCfgFile, error) {
 	if !fileutil.FileExists(DefaultVarDumpFileName) {
 		return nil, ErrNoVarsDumpFile
 	}
-	bin, err := os.ReadFile(DefaultVarDumpFileName)
+	bin, err := boundedread.ReadFile(DefaultVarDumpFileName, boundedread.MaxSpecFileSize)
 	if err != nil {
 		return nil, err
 	}
