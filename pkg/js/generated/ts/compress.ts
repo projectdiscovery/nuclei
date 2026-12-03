@@ -17,6 +17,25 @@ export function Decode(encoding: string, data: Uint8Array | ArrayBuffer | number
 
 
 /**
+ * Encode compresses data in one call and returns the compressed bytes.
+ * Encodings: gzip, zlib (alias deflate, the HTTP "deflate" format),
+ * deflate-raw (no zlib header), br and zstd. level is optional: -1 to 9 for
+ * gzip, zlib and deflate-raw (-1 is the default, 0 stores without
+ * compression), 0 to 11 for br, and 1 to 22 for zstd.
+ * @example
+ * ```javascript
+ * const compress = require('nuclei/compress');
+ * const body = compress.Encode('gzip', '{"a":1}');
+ * const stored = compress.Encode('zlib', payload, 0);
+ * ```
+ */
+export function Encode(encoding: string, data: Uint8Array | ArrayBuffer | number[] | string, ...level: number[]): Uint8Array | null {
+    return null;
+}
+
+
+
+/**
  * NewDecoder returns a decoder for gzip, deflate (zlib), deflate-raw, br,
  * zstd, chunked or identity. List several comma-separated, in the order
  * they were applied.

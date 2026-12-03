@@ -1,5 +1,6 @@
 export * as bytes from './bytes';
 export * as compress from './compress';
+export * as crypto from './crypto';
 export * as dcerpc from './dcerpc';
 export * as dcom from './dcom';
 export * as fs from './fs';

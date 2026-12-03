@@ -43,6 +43,24 @@ export function FromBase64(data: string): Uint8Array | null {
 
 
 /**
+ * FromBigInt writes a non-negative integer as bytes, big endian unless 'le'
+ * is given. With size the result is padded to exactly size bytes (and it
+ * throws if the value does not fit); without it (or 0) the minimal length
+ * is used.
+ * @example
+ * ```javascript
+ * const bytes = require('nuclei/bytes');
+ * const be = bytes.FromBigInt(65537n);           // 01 00 01
+ * const le = bytes.FromBigInt(secret, 64, 'le');
+ * ```
+ */
+export function FromBigInt(value: any, size: number, ...endian: string[]): Uint8Array | null {
+    return null;
+}
+
+
+
+/**
  * FromHex decodes a hex string into bytes. Whitespace is ignored.
  * @example
  * ```javascript
@@ -125,6 +143,22 @@ export function ToBase64(data: Uint8Array | ArrayBuffer | number[] | string): st
  * ```
  */
 export function ToBase64URL(data: Uint8Array | ArrayBuffer | number[] | string): string | null {
+    return null;
+}
+
+
+
+/**
+ * ToBigInt reads bytes as an unsigned integer, big endian unless 'le' is
+ * given.
+ * @example
+ * ```javascript
+ * const bytes = require('nuclei/bytes');
+ * const n = bytes.ToBigInt([0x01, 0x00]);       // 256n
+ * const m = bytes.ToBigInt(modulusLE, 'le');
+ * ```
+ */
+export function ToBigInt(data: Uint8Array | ArrayBuffer | number[] | string, ...endian: string[]): Int | null {
     return null;
 }
 
@@ -1106,6 +1140,23 @@ export class Reader {
     
 
     /**
+    * Align skips to the next offset that is a multiple of n (counted from the
+    * start of the data), as NDR and XDR padding need.
+    * @example
+    * ```javascript
+    * const bytes = require('nuclei/bytes');
+    * const r = new bytes.Reader([1, 0, 0, 0, 2, 0, 0, 0]);
+    * r.ReadU8();
+    * r.Align(4);
+    * log(r.ReadU32LE()); // 2
+    * ```
+    */
+    public Align(n: number): Reader | null {
+        return null;
+    }
+    
+
+    /**
     * Has reports whether at least n more bytes can be read.
     * @example
     * ```javascript
@@ -1523,5 +1574,13 @@ export class Reader {
     }
     
 
+}
+
+
+
+/**
+ * Int Interface
+ */
+export interface Int {
 }
 
