@@ -70,47 +70,47 @@ var tiersByDirectory = map[string]int{
 // (backup file names, user enumeration), which is as noisy as a payload.
 const maxQuietRequests = 50
 
+// protocolDirectories are the top-level directories of nuclei-templates. The
+// directories of tiersByDirectory only mean something below one of them.
+var protocolDirectories = map[string]struct{}{
+	"http": {}, "network": {}, "dns": {}, "ssl": {}, "javascript": {}, "code": {},
+	"file": {}, "headless": {}, "websocket": {}, "whois": {}, "cloud": {}, "dast": {},
+}
+
+// directoryTier returns the tier the directories of path give, or -1 when
+// none does. It reads the directories between the file and the nearest
+// protocol directory, counting that one too (dast is both), so a directory
+// above the templates, such as /tmp/fuzzing/nuclei-templates, changes
+// nothing. A path with no protocol directory has only its parent read.
+func directoryTier(path string) int {
+	dirs := strings.Split(filepath.ToSlash(filepath.Dir(path)), "/")
+	tier := -1
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if t, ok := tiersByDirectory[dirs[i]]; ok {
+			tier = max(tier, t)
+		}
+		if _, ok := protocolDirectories[dirs[i]]; ok {
+			return tier
+		}
+	}
+	if t, ok := tiersByDirectory[dirs[len(dirs)-1]]; ok {
+		return t
+	}
+	return -1
+}
+
 // infoTier returns the tier of a template from its tags and path. When they
 // disagree the noisier one wins, so a cve tagged tech still runs with the
 // cves. A template with neither runs with the unclassified checks.
 func infoTier(path string, info model.Info) int {
-	tier := -1
+	tier := directoryTier(path)
 	for _, tag := range info.Tags.ToSlice() {
 		if t, ok := tiersByTag[strings.ToLower(tag)]; ok {
 			tier = max(tier, t)
 		}
 	}
-	for _, dir := range strings.Split(filepath.ToSlash(filepath.Dir(path)), "/") {
-		if t, ok := tiersByDirectory[dir]; ok {
-			tier = max(tier, t)
-		}
-	}
 	if tier < 0 {
 		return tierVuln
-	}
-	return tier
-}
-
-// tierOf returns the tier template runs in.
-func tierOf(template *templates.Template) int {
-	if cluster, ok := template.Executer.(*templates.ClusterExecuter); ok {
-		// a cluster sends one request, as quiet as its quietest member
-		tier := tierCount
-		cluster.Members(func(path string, info model.Info) {
-			tier = min(tier, infoTier(path, info))
-		})
-		if tier <= tierRecon {
-			return tierCluster
-		}
-		return tier
-	}
-	if len(template.Workflows) > 0 {
-		// a workflow starts by fingerprinting and runs the rest only on a match
-		return tierRecon
-	}
-	tier := infoTier(template.Path, template.Info)
-	if template.TotalRequests > maxQuietRequests && tier < tierVuln {
-		tier = tierVuln
 	}
 	return tier
 }
@@ -134,20 +134,57 @@ func severityRank(s severity.Severity) int {
 	}
 }
 
-// orderKey is what orders templates of a tier and severity: the path, or for
-// a cluster, which has none, the first path among its members.
-func orderKey(template *templates.Template) string {
-	cluster, ok := template.Executer.(*templates.ClusterExecuter)
-	if !ok {
-		return template.Path
+// placement is where a template goes in tiered order: by tier, then the most
+// severe first, then by key, which is the path, so the order is the same
+// whatever order the templates came in.
+type placement struct {
+	tier     int
+	severity int
+	key      string
+}
+
+// placementOf returns where template runs in tiered order.
+func placementOf(template *templates.Template) placement {
+	if cluster, ok := template.Executer.(*templates.ClusterExecuter); ok {
+		return clusterPlacement(template, cluster)
 	}
-	key := ""
-	cluster.Members(func(path string, _ model.Info) {
-		if key == "" || path < key {
-			key = path
+	place := placement{
+		tier:     infoTier(template.Path, template.Info),
+		severity: severityRank(template.Info.SeverityHolder.Severity),
+		key:      template.Path,
+	}
+	if len(template.Workflows) > 0 {
+		// a workflow starts by fingerprinting and runs the rest only on a match
+		place.tier = tierRecon
+	} else if template.TotalRequests > maxQuietRequests && place.tier < tierVuln {
+		place.tier = tierVuln
+	}
+	return place
+}
+
+// clusterPlacement places a cluster by its members, as the cluster template
+// has no info or path of its own. It sends one request, as quiet as its
+// quietest member, ranks as severe as its most severe member, and is keyed by
+// its first member path.
+func clusterPlacement(template *templates.Template, cluster *templates.ClusterExecuter) placement {
+	place := placement{tier: tierCount, severity: severityRank(severity.Undefined)}
+	members := 0
+	cluster.Members(func(path string, info model.Info) {
+		members++
+		place.tier = min(place.tier, infoTier(path, info))
+		place.severity = min(place.severity, severityRank(info.SeverityHolder.Severity))
+		if place.key == "" || path < place.key {
+			place.key = path
 		}
 	})
-	return key
+	if members == 0 {
+		// no member has operators to report on, so nothing classifies it
+		return placement{tier: tierVuln, severity: place.severity, key: template.ID}
+	}
+	if place.tier <= tierRecon {
+		place.tier = tierCluster
+	}
+	return place
 }
 
 // orderTemplates returns list in tiered execution order and how many entries
@@ -155,17 +192,12 @@ func orderKey(template *templates.Template) string {
 func orderTemplates(list []*templates.Template) ([]*templates.Template, [tierCount]int) {
 	type entry struct {
 		template *templates.Template
-		tier     int
-		severity int
-		key      string
+		placement
 	}
 	entries := make([]entry, 0, len(list))
 	var counts [tierCount]int
 	for _, template := range list {
-		e := entry{template: template, tier: tierOf(template), key: orderKey(template)}
-		if e.tier != tierCluster {
-			e.severity = severityRank(template.Info.SeverityHolder.Severity)
-		}
+		e := entry{template: template, placement: placementOf(template)}
 		counts[e.tier]++
 		entries = append(entries, e)
 	}

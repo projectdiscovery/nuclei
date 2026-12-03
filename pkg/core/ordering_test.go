@@ -57,17 +57,22 @@ func TestTierOf(t *testing.T) {
 		{"unclassified", orderingTemplate("/custom/check.yaml", severity.High, 1), tierVuln},
 		{"many requests demote a tech template", orderingTemplate("http/technologies/graphql-detect.yaml", severity.Info, 124, "tech"), tierVuln},
 		{"many requests keep a cve a cve", orderingTemplate("http/cves/2024/CVE-2024-3.yaml", severity.High, 200, "cve"), tierCVE},
+		{"directories above the templates are ignored", orderingTemplate("/tmp/fuzzing/nuclei-templates/http/technologies/nginx.yaml", severity.Info, 1, "tech"), tierTech},
+		{"cves above the protocol directory are ignored", orderingTemplate("/home/cves/nuclei-templates/http/exposed-panels/x-panel.yaml", severity.Info, 1), tierPanel},
+		{"dast is a protocol directory and a tier", orderingTemplate("dast/cves/2021/CVE-2021-4.yaml", severity.High, 1), tierIntrusive},
+		{"without a protocol directory only the parent counts", orderingTemplate("/tmp/fuzzing/custom/cves/CVE-2021-5.yaml", severity.High, 1), tierCVE},
+		{"without a protocol directory an ancestor does not count", orderingTemplate("/tmp/cves/custom/check.yaml", severity.High, 1), tierVuln},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tierNames[tt.want], tierNames[tierOf(tt.template)])
+			require.Equal(t, tierNames[tt.want], tierNames[placementOf(tt.template).tier])
 		})
 	}
 
 	t.Run("workflow", func(t *testing.T) {
 		workflow := orderingTemplate("workflows/wordpress-workflow.yaml", severity.Info, 0)
 		workflow.Workflows = []*workflows.WorkflowTemplate{{Template: "http/technologies/wordpress-detect.yaml"}}
-		require.Equal(t, tierNames[tierRecon], tierNames[tierOf(workflow)])
+		require.Equal(t, tierNames[tierRecon], tierNames[placementOf(workflow).tier])
 	})
 
 	t.Run("cluster with a quiet member runs first", func(t *testing.T) {
@@ -75,7 +80,21 @@ func TestTierOf(t *testing.T) {
 			orderingTemplate("http/cves/2021/CVE-2021-1.yaml", severity.High, 1, "cve"),
 			orderingTemplate("http/exposed-panels/x-panel.yaml", severity.Info, 1, "panel"),
 		)
-		require.Equal(t, tierNames[tierCluster], tierNames[tierOf(cluster)])
+		require.Equal(t, tierNames[tierCluster], tierNames[placementOf(cluster).tier])
+	})
+
+	// NewClusterExecuter skips members without compiled operators, so a
+	// cluster can have none; it must still land in a tier.
+	t.Run("cluster without operators", func(t *testing.T) {
+		first := orderingTemplate("http/cves/2021/CVE-2021-1.yaml", severity.High, 1, "cve")
+		second := orderingTemplate("http/cves/2021/CVE-2021-2.yaml", severity.High, 1, "cve")
+		for _, member := range []*templates.Template{first, second} {
+			member.RequestsHTTP = []*http.Request{{}}
+		}
+		executer := templates.NewClusterExecuter([]*templates.Template{first, second}, &protocols.ExecutorOptions{})
+		cluster := &templates.Template{ID: "cluster-empty", RequestsHTTP: first.RequestsHTTP, Executer: executer, TotalRequests: 1}
+		require.Equal(t, tierNames[tierVuln], tierNames[placementOf(cluster).tier])
+		require.NotPanics(t, func() { orderTemplates([]*templates.Template{cluster}) })
 	})
 
 	t.Run("cluster of cves stays with the cves", func(t *testing.T) {
@@ -83,7 +102,7 @@ func TestTierOf(t *testing.T) {
 			orderingTemplate("http/cves/2021/CVE-2021-1.yaml", severity.High, 1, "cve"),
 			orderingTemplate("http/cves/2021/CVE-2021-2.yaml", severity.High, 1, "cve"),
 		)
-		require.Equal(t, tierNames[tierCVE], tierNames[tierOf(cluster)])
+		require.Equal(t, tierNames[tierCVE], tierNames[placementOf(cluster).tier])
 	})
 }
 
@@ -114,4 +133,20 @@ func TestOrderTemplates(t *testing.T) {
 
 	again, _ := orderTemplates([]*templates.Template{cluster, intrusive, tech, cveLow, panel, cveCritical, login, cveCriticalEarlier})
 	require.Equal(t, ordered, again, "the order does not depend on the input order")
+}
+
+// A cluster template has no info of its own, so clusters in a tier are
+// ordered by the most severe member.
+func TestOrderTemplatesClusterSeverity(t *testing.T) {
+	low := orderingCluster(
+		orderingTemplate("http/cves/2019/CVE-2019-1.yaml", severity.Low, 1, "cve"),
+		orderingTemplate("http/cves/2019/CVE-2019-2.yaml", severity.Low, 1, "cve"),
+	)
+	critical := orderingCluster(
+		orderingTemplate("http/cves/2024/CVE-2024-1.yaml", severity.Low, 1, "cve"),
+		orderingTemplate("http/cves/2024/CVE-2024-2.yaml", severity.Critical, 1, "cve"),
+	)
+	ordered, counts := orderTemplates([]*templates.Template{low, critical})
+	require.Equal(t, []*templates.Template{critical, low}, ordered, "the cluster with a critical member runs first despite its later path")
+	require.Equal(t, 2, counts[tierCVE])
 }
