@@ -35,9 +35,9 @@ type AutoLoginConfig struct {
 	// TokenRegex, when set, extracts a bearer token (first capture group) from
 	// the final response body for token-based logins that don't set a cookie.
 	TokenRegex string `json:"token-regex" yaml:"token-regex"`
-	// AllowCrossOriginAction lets the HTTP engine submit the credentials to a
-	// login form whose action is on a different origin than LoginURL (e.g. an
-	// SSO provider). Such a form is refused by default.
+	// AllowCrossOriginAction lets the HTTP and headless engines submit the
+	// credentials to a login form whose action is on a different origin than
+	// LoginURL (e.g. an SSO provider). Such a form is refused by default.
 	AllowCrossOriginAction bool `json:"allow-cross-origin-action" yaml:"allow-cross-origin-action"`
 
 	// Headless drives a real browser for the login instead of the HTTP engine,

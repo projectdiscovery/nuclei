@@ -46,8 +46,9 @@ type Config struct {
 	// ExtraFields are additional form values submitted verbatim; they override
 	// any detected field of the same name (e.g. a fixed TOTP or tenant id).
 	ExtraFields map[string]string
-	// AllowCrossOriginAction lets the HTTP engine submit the credentials to a
-	// form action on a different origin than LoginURL (e.g. an SSO provider).
+	// AllowCrossOriginAction lets the HTTP and headless engines submit the
+	// credentials to a form action on a different origin than LoginURL (e.g. an
+	// SSO provider).
 	// By default such a form is refused: the login page belongs to a scan
 	// target and could send the credentials anywhere.
 	AllowCrossOriginAction bool

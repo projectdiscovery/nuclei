@@ -445,6 +445,14 @@ func autoFillAndSubmit(ctx context.Context, page *rod.Page, cfg Config, loginURL
 	if html, herr := page.HTML(); herr == nil {
 		detected, _ = DetectLoginForm(html, loginURL)
 	}
+	if detected != nil {
+		if actionURL, perr := url.Parse(detected.Action); perr == nil && !sameOrigin(loginURL, actionURL) {
+			if !cfg.AllowCrossOriginAction {
+				return errkit.Newf("auto-login(headless): login form at %s submits to a different origin (%s); set allow-cross-origin-action to send the credentials there", loginURL.Redacted(), actionURL.Redacted())
+			}
+			gologger.Warning().Msgf("auto-login: login form at %s submits the credentials to a different origin (%s)", loginURL.Redacted(), actionURL.Redacted())
+		}
+	}
 
 	passEl := locatePasswordField(page, cfg, detected)
 	if passEl == nil {
