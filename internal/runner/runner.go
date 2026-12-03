@@ -606,7 +606,7 @@ func (r *Runner) setupPDCPUpload(writer output.Writer) output.Writer {
 func (r *Runner) logUnresolvedSummary() {
 	if counter, ok := r.progress.(progress.UnresolvedCounter); ok && counter.SkippedUnresolved() > 0 {
 		skipped := counter.SkippedUnresolved()
-		msg := fmt.Sprintf("Skipped %d request(s) due to unresolved variables", skipped)
+		msg := fmt.Sprintf("Skipped %d request(s) or fuzz rule run(s) due to unresolved variables", skipped)
 		if !r.options.LogUnresolved {
 			msg += " (use -log-unresolved to see details)"
 		}
