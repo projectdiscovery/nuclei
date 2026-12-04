@@ -1616,6 +1616,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				}
 			}
 
+			ticket, releaseDeadline, admitErr := request.admitToEndpoint(input.Context(), generatedRequest)
+			if admitErr != nil {
+				return admitErr
+			}
+			defer releaseDeadline()
 			if request.keepsRawResponse() && generatedRequest.request.Header.Get("Accept-Encoding") == "" &&
 				generatedRequest.request.Header.Get("Range") == "" && generatedRequest.request.Method != http.MethodHead {
 				// the transport decodes a response to the gzip header it adds
@@ -1672,6 +1677,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				rewindRequestBody(generatedRequest.request)
 				resp, err = executingClient.Do(generatedRequest.request)
 			}
+			request.releaseEndpoint(ticket, generatedRequest, resp, err)
 		}
 	}
 	// A project-file hit never sets sent, and a pure HTTP cache hit did not
