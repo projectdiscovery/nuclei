@@ -173,7 +173,8 @@ func WithResponseReadSize(responseReadSize int) NucleiSDKOptions {
 	}
 }
 
-// WithGlobalRateLimit sets global rate (i.e all hosts combined) limit options
+// WithGlobalRateLimit sets global rate (i.e all hosts combined) limit options.
+// With WithScanStrategy("queue") the rate applies to each host instead.
 // Deprecated: will be removed in favour of WithGlobalRateLimitCtx in next release
 func WithGlobalRateLimit(maxTokens int, duration time.Duration) NucleiSDKOptions {
 	return WithGlobalRateLimitCtx(context.Background(), maxTokens, duration)
@@ -183,6 +184,7 @@ func WithGlobalRateLimit(maxTokens int, duration time.Duration) NucleiSDKOptions
 func WithGlobalRateLimitCtx(ctx context.Context, maxTokens int, duration time.Duration) NucleiSDKOptions {
 	return func(e *NucleiEngine) error {
 		e.opts.RateLimit = maxTokens
+		e.opts.RateLimitSet = true
 		e.opts.RateLimitDuration = duration
 		e.rateLimiter = utils.GetRateLimiter(ctx, e.opts.RateLimit, e.opts.RateLimitDuration)
 		return nil
@@ -688,6 +690,7 @@ func (s *RuntimeConfig) MergeOptions(opts *pkgtypes.Options) {
 
 	if s.RateLimit != nil {
 		opts.RateLimit = *s.RateLimit
+		opts.RateLimitSet = true
 	}
 	if s.BulkSize != nil {
 		opts.BulkSize = *s.BulkSize

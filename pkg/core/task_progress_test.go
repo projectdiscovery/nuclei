@@ -142,7 +142,7 @@ func TestExecuteScanCountsTasks(t *testing.T) {
 		},
 	}
 
-	for _, strategy := range []scanstrategy.ScanStrategy{scanstrategy.TemplateSpray, scanstrategy.HostSpray} {
+	for _, strategy := range []scanstrategy.ScanStrategy{scanstrategy.TemplateSpray, scanstrategy.HostSpray, scanstrategy.Queue} {
 		for _, test := range tests {
 			t.Run(strategy.String()+"/"+test.name, func(t *testing.T) {
 				engine, recorder := newTaskEngine(strategy, test.scope, test.down, nil)
@@ -183,7 +183,7 @@ func TestExecuteScanCountsOriginScopedTasks(t *testing.T) {
 	// are done tasks too
 	inputs := []string{"http://a.test/x", "http://a.test/y", "http://a.test/z", "http://b.test/x"}
 
-	for _, strategy := range []scanstrategy.ScanStrategy{scanstrategy.TemplateSpray, scanstrategy.HostSpray} {
+	for _, strategy := range []scanstrategy.ScanStrategy{scanstrategy.TemplateSpray, scanstrategy.HostSpray, scanstrategy.Queue} {
 		t.Run(strategy.String(), func(t *testing.T) {
 			engine, recorder := newTaskEngine(strategy, nil, nil, nil)
 
@@ -292,7 +292,7 @@ func TestUnresponsiveSchemelessTargetIsSkipped(t *testing.T) {
 		},
 	}
 
-	for _, strategy := range []scanstrategy.ScanStrategy{scanstrategy.TemplateSpray, scanstrategy.HostSpray} {
+	for _, strategy := range []scanstrategy.ScanStrategy{scanstrategy.TemplateSpray, scanstrategy.HostSpray, scanstrategy.Queue} {
 		for _, test := range tests {
 			t.Run(strategy.String()+"/"+test.name, func(t *testing.T) {
 				t.Parallel()
@@ -439,6 +439,7 @@ func TestUnresponsiveTargetKeepsTemplatesSendingElsewhere(t *testing.T) {
 			wantSkips: map[scanstrategy.ScanStrategy][]string{
 				scanstrategy.TemplateSpray: {firstHTTPID, secondHTTPID},
 				scanstrategy.HostSpray:     {firstHTTPID},
+				scanstrategy.Queue:         {firstHTTPID},
 			},
 		},
 		{
@@ -450,11 +451,12 @@ func TestUnresponsiveTargetKeepsTemplatesSendingElsewhere(t *testing.T) {
 			wantSkips: map[scanstrategy.ScanStrategy][]string{
 				scanstrategy.TemplateSpray: {firstHTTPID, secondHTTPID},
 				scanstrategy.HostSpray:     {firstHTTPID, secondHTTPID},
+				scanstrategy.Queue:         {firstHTTPID, secondHTTPID},
 			},
 		},
 	}
 
-	for _, strategy := range []scanstrategy.ScanStrategy{scanstrategy.TemplateSpray, scanstrategy.HostSpray} {
+	for _, strategy := range []scanstrategy.ScanStrategy{scanstrategy.TemplateSpray, scanstrategy.HostSpray, scanstrategy.Queue} {
 		for _, test := range tests {
 			t.Run(strategy.String()+"/"+test.name, func(t *testing.T) {
 				t.Parallel()
@@ -468,7 +470,7 @@ func TestUnresponsiveTargetKeepsTemplatesSendingElsewhere(t *testing.T) {
 
 				runs, skipped, tasksLeft := scanAfterRefusal(t, strategy, test.target, templatesList)
 				require.ElementsMatch(t, test.wantRuns, runs, "templates run")
-				require.ElementsMatch(t, test.wantSkips[strategy], skipped, "templates that got a skip event")
+				requireSkips(t, strategy, test.wantSkips[strategy], skipped)
 				require.Zero(t, tasksLeft, "tasks left undone")
 			})
 		}
@@ -549,9 +551,10 @@ func TestRefusedHTTPAddressKeepsOtherProtocolsRunning(t *testing.T) {
 	wantSkips := map[scanstrategy.ScanStrategy][]string{
 		scanstrategy.TemplateSpray: {firstHTTPID, secondHTTPID},
 		scanstrategy.HostSpray:     {firstHTTPID},
+		scanstrategy.Queue:         {firstHTTPID},
 	}
 
-	for _, strategy := range []scanstrategy.ScanStrategy{scanstrategy.TemplateSpray, scanstrategy.HostSpray} {
+	for _, strategy := range []scanstrategy.ScanStrategy{scanstrategy.TemplateSpray, scanstrategy.HostSpray, scanstrategy.Queue} {
 		t.Run(strategy.String(), func(t *testing.T) {
 			t.Parallel()
 
@@ -565,10 +568,26 @@ func TestRefusedHTTPAddressKeepsOtherProtocolsRunning(t *testing.T) {
 
 			runs, skipped, tasksLeft := scanAfterRefusal(t, strategy, "https://127.0.0.1", templatesList)
 			require.ElementsMatch(t, []string{networkTemplateID, mixedTemplateID, dnsTemplateID}, runs, "templates run")
-			require.ElementsMatch(t, wantSkips[strategy], skipped, "templates that got a skip event")
+			requireSkips(t, strategy, wantSkips[strategy], skipped)
 			require.Zero(t, tasksLeft, "tasks left undone")
 		})
 	}
+}
+
+// requireSkips checks the templates that got a skip event. The queue scheduler
+// runs the templates of a target at once, so when one event stands for the
+// target, either http template may be the one that reports it.
+func requireSkips(t *testing.T, strategy scanstrategy.ScanStrategy, want, got []string) {
+	t.Helper()
+
+	if strategy == scanstrategy.Queue && len(want) == 1 {
+		require.Len(t, got, 1, "templates that got a skip event")
+		require.Contains(t, []string{firstHTTPID, secondHTTPID}, got[0], "template that got the skip event")
+
+		return
+	}
+
+	require.ElementsMatch(t, want, got, "templates that got a skip event")
 }
 
 // compiledHTTP returns an http request with path, compiled as a template run

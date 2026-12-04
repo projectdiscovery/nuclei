@@ -28,6 +28,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolinit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -131,7 +132,12 @@ func (e *NucleiEngine) applyRequiredDefaults(ctx context.Context) {
 		if e.opts.RateLimit > 0 && e.opts.RateLimitDuration == 0 {
 			e.opts.RateLimitDuration = time.Second
 		}
-		e.rateLimiter = nucleiUtils.GetRateLimiter(ctx, e.opts.RateLimit, e.opts.RateLimitDuration)
+		if e.opts.UsesGlobalRateLimit() {
+			e.rateLimiter = nucleiUtils.GetRateLimiter(ctx, e.opts.RateLimit, e.opts.RateLimitDuration)
+		} else {
+			// the queue scheduler paces each host on its own
+			e.rateLimiter = nucleiUtils.GetRateLimiter(ctx, 0, 0)
+		}
 	}
 
 	if e.opts.ExcludeTags == nil {
@@ -296,6 +302,8 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 		InputHelper:        input.NewHelper(),
 		TemporaryDirectory: e.tmpDir,
 		Logger:             e.opts.Logger,
+		// the queue scheduler keeps each host to what it copes with
+		HostLimit: hostlimit.ForOptions(e.opts),
 	}
 	if e.opts.ShouldUseHostError() && e.hostErrCache != nil {
 		e.executerOpts.HostErrorsCache = e.hostErrCache
@@ -336,7 +344,7 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 		if e.opts.RateLimit > 0 && e.opts.RateLimitDuration == 0 {
 			e.opts.RateLimitDuration = time.Second
 		}
-		if e.opts.RateLimit == 0 && e.opts.RateLimitDuration == 0 {
+		if (e.opts.RateLimit == 0 && e.opts.RateLimitDuration == 0) || !e.opts.UsesGlobalRateLimit() {
 			e.executerOpts.RateLimiter = ratelimit.NewUnlimited(ctx)
 		} else {
 			e.executerOpts.RateLimiter = ratelimit.New(ctx, uint(e.opts.RateLimit), e.opts.RateLimitDuration)

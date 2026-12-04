@@ -671,7 +671,7 @@ func (request *Request) executeRequestWithPayloads(
 	}
 
 	ctx := input.Context()
-	if request.options.HostBackoff != nil {
+	if request.options.HostBackoff != nil || request.options.HostLimit != nil {
 		// the script's own dials are the only signal: report them as they happen
 		ctx = protocolstate.WithDialObserver(ctx, request.options.HostBackoffObserveDial)
 	}

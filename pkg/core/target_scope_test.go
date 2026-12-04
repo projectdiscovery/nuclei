@@ -62,7 +62,7 @@ type progressRecorder struct {
 func (p *progressRecorder) Init(_ int64, _ int, requests int64) { p.requests = requests }
 
 func TestExecuteScanRunsOnlyScopedPairs(t *testing.T) {
-	for _, strategy := range []scanstrategy.ScanStrategy{scanstrategy.TemplateSpray, scanstrategy.HostSpray} {
+	for _, strategy := range []scanstrategy.ScanStrategy{scanstrategy.TemplateSpray, scanstrategy.HostSpray, scanstrategy.Queue} {
 		t.Run(strategy.String(), func(t *testing.T) {
 			options := &types.Options{
 				BulkSize:                2,
