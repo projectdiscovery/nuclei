@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -241,6 +242,9 @@ func (c *MySQLClient) ExecuteQueryWithOpts(ctx context.Context, opts MySQLOption
 
 	data, err := utils.UnmarshalSQLRows(rows)
 	if err != nil {
+		if errors.Is(err, utils.ErrSQLRowsIncomplete) {
+			return nil, err
+		}
 		if len(data.Rows) > 0 {
 			// allow partial results
 			return data, nil

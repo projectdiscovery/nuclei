@@ -4,14 +4,26 @@ import (
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/stretchr/testify/require"
+
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
-	"github.com/stretchr/testify/require"
 )
+
+// initExecution sets up dialers for a fresh execution id: host checks fail
+// closed without them.
+func initExecution(t *testing.T, opts *types.Options) string {
+	t.Helper()
+	opts.ExecutionId = "mysql-" + t.Name()
+	require.NoError(t, protocolstate.Init(opts))
+	t.Cleanup(func() { protocolstate.Close(opts.ExecutionId) })
+	return opts.ExecutionId
+}
 
 func TestSandboxDSN(t *testing.T) {
 	t.Run("strips allowAllFiles when lfa disabled", func(t *testing.T) {
-		got, err := protocolstate.SanitizeMySQLDSN("root:x@nucleitcp(127.0.0.1:3306)/?allowAllFiles=true", &types.Options{})
+		executionID := initExecution(t, &types.Options{})
+		got, err := sandboxDSN(executionID, "root:x@nucleitcp(127.0.0.1:3306)/?allowAllFiles=true")
 		require.NoError(t, err)
 
 		cfg, err := mysql.ParseDSN(got)
@@ -20,7 +32,8 @@ func TestSandboxDSN(t *testing.T) {
 	})
 
 	t.Run("strips allowAllFiles when lfa enabled", func(t *testing.T) {
-		got, err := protocolstate.SanitizeMySQLDSN("root:x@nucleitcp(127.0.0.1:3306)/?allowAllFiles=true", &types.Options{AllowLocalFileAccess: true})
+		executionID := initExecution(t, &types.Options{AllowLocalFileAccess: true})
+		got, err := sandboxDSN(executionID, "root:x@nucleitcp(127.0.0.1:3306)/?allowAllFiles=true")
 		require.NoError(t, err)
 
 		cfg, err := mysql.ParseDSN(got)
@@ -29,7 +42,8 @@ func TestSandboxDSN(t *testing.T) {
 	})
 
 	t.Run("leaves dsn without allowAllFiles untouched", func(t *testing.T) {
-		got, err := protocolstate.SanitizeMySQLDSN("root:x@nucleitcp(127.0.0.1:3306)/", &types.Options{})
+		executionID := initExecution(t, &types.Options{})
+		got, err := sandboxDSN(executionID, "root:x@nucleitcp(127.0.0.1:3306)/")
 		require.NoError(t, err)
 
 		cfg, err := mysql.ParseDSN(got)
@@ -37,8 +51,70 @@ func TestSandboxDSN(t *testing.T) {
 		require.False(t, cfg.AllowAllFiles)
 	})
 
-	t.Run("errors on invalid dsn", func(t *testing.T) {
-		_, err := protocolstate.SanitizeMySQLDSN("::not-a-dsn::", &types.Options{})
+	t.Run("rewrites tcp to nucleitcp", func(t *testing.T) {
+		executionID := initExecution(t, &types.Options{})
+		got, err := sandboxDSN(executionID, "root:x@tcp(acme.com:3306)/")
+		require.NoError(t, err)
+
+		cfg, err := mysql.ParseDSN(got)
+		require.NoError(t, err)
+		require.Equal(t, "nucleitcp", cfg.Net)
+		require.Equal(t, "acme.com:3306", cfg.Addr)
+	})
+
+	t.Run("rewrites tcp4 and tcp6 to nucleitcp", func(t *testing.T) {
+		executionID := initExecution(t, &types.Options{})
+		for _, netName := range []string{"tcp4", "tcp6"} {
+			got, err := sandboxDSN(executionID, "root:x@"+netName+"(acme.com:3306)/")
+			require.NoError(t, err)
+
+			cfg, err := mysql.ParseDSN(got)
+			require.NoError(t, err)
+			require.Equal(t, "nucleitcp", cfg.Net)
+			require.Equal(t, "acme.com:3306", cfg.Addr)
+		}
+	})
+
+	t.Run("rejects unsupported network", func(t *testing.T) {
+		executionID := initExecution(t, &types.Options{})
+		_, err := sandboxDSN(executionID, "root:x@udp(acme.com:3306)/")
 		require.Error(t, err)
+		require.Contains(t, err.Error(), "udp")
+	})
+
+	t.Run("errors on invalid dsn", func(t *testing.T) {
+		_, err := sandboxDSN("", "::not-a-dsn::")
+		require.Error(t, err)
+	})
+
+	t.Run("denies host without initialized dialers", func(t *testing.T) {
+		_, err := sandboxDSN("mysql-uninitialized", "root:x@tcp(acme.com:3306)/")
+		require.Error(t, err)
+	})
+
+	t.Run("denies loopback tcp when lna enabled", func(t *testing.T) {
+		executionID := initExecution(t, &types.Options{RestrictLocalNetworkAccess: true})
+		_, err := sandboxDSN(executionID, "vuser:vpass@tcp(127.0.0.1:3306)/vdb")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "127.0.0.1")
+	})
+
+	t.Run("denies loopback variants when lna enabled", func(t *testing.T) {
+		executionID := initExecution(t, &types.Options{RestrictLocalNetworkAccess: true})
+		for _, dsn := range []string{
+			"vuser:vpass@tcp4(127.0.0.1:3306)/vdb",
+			"vuser:vpass@tcp6([::1]:3306)/vdb",
+			"vuser:vpass@tcp([::ffff:127.0.0.1]:3306)/vdb",
+		} {
+			_, err := sandboxDSN(executionID, dsn)
+			require.Error(t, err, dsn)
+		}
+	})
+
+	t.Run("denies unix socket when lna enabled", func(t *testing.T) {
+		executionID := initExecution(t, &types.Options{RestrictLocalNetworkAccess: true})
+		_, err := sandboxDSN(executionID, "vuser:vpass@unix(/tmp/nuclei-mysql-lna.sock)/vdb")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "127.0.0.1")
 	})
 }
