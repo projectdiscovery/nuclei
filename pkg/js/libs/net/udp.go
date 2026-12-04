@@ -5,11 +5,15 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
+
+// maxDatagram is the largest UDP payload.
+const maxDatagram = 65535
 
 type (
 	// UDPConn is a UDP socket that can send to any address and reports where
@@ -117,13 +121,16 @@ func (u *UDPConn) RecvFrom(ctx context.Context, N int) (*UDPPacket, error) {
 		return nil, errNoConnection
 	}
 	if N == 0 {
-		N = 65535
+		N = maxDatagram
 	}
 	if err := jsutils.CheckAllocation(int64(N), "receive size"); err != nil {
 		return nil, err
 	}
 	_ = u.conn.SetReadDeadline(time.Now().Add(u.timeoutOrDefault()))
-	buf := make([]byte, N)
+	// read into a buffer that holds any datagram and cap the result at N:
+	// some systems (Windows) fail the read and drop the packet when it is
+	// larger than the buffer
+	buf := make([]byte, maxDatagram)
 	n, from, err := u.conn.ReadFrom(buf)
 	if err != nil {
 		if isTimeout(err) {
@@ -131,7 +138,7 @@ func (u *UDPConn) RecvFrom(ctx context.Context, N int) (*UDPPacket, error) {
 		}
 		return nil, err
 	}
-	data, err := jsutils.BytesToValue(ctx, buf[:n])
+	data, err := jsutils.BytesToValue(ctx, buf[:min(n, N)])
 	if err != nil {
 		return nil, err
 	}
@@ -207,6 +214,9 @@ func (u *UDPConn) resolve(address string) (*net.UDPAddr, error) {
 	if err != nil || port <= 0 || port > 65535 {
 		return nil, fmt.Errorf("invalid port in address %q", address)
 	}
+	// RecvFrom reports link-local senders with a scope zone ([fe80::1%eth0]:5353):
+	// the policy sees the bare address and the zone is kept so replies can reach them
+	host, zone := splitZone(host)
 	if !protocolstate.IsHostAllowed(u.executionID, host) {
 		return nil, fmt.Errorf("host %s is not allowed by network policy", host)
 	}
@@ -233,5 +243,15 @@ func (u *UDPConn) resolve(address string) (*net.UDPAddr, error) {
 			return nil, fmt.Errorf("host %s (%s) is not allowed by network policy", host, ip)
 		}
 	}
-	return &net.UDPAddr{IP: ip, Port: port}, nil
+	return &net.UDPAddr{IP: ip, Port: port, Zone: zone}, nil
+}
+
+// splitZone separates the scope zone from an IPv6 literal such as
+// fe80::1%eth0. Anything else is returned unchanged.
+func splitZone(host string) (string, string) {
+	bare, zone, found := strings.Cut(host, "%")
+	if !found || zone == "" || !strings.Contains(bare, ":") || net.ParseIP(bare) == nil {
+		return host, ""
+	}
+	return bare, zone
 }

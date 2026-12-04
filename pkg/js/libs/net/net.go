@@ -365,15 +365,23 @@ func dialTLS(ctx context.Context, protocol, address string, client func(net.Conn
 }
 
 // ztlsConfig converts config to the zcrypto config used for the fallback
-// handshake, keeping the SNI, ALPN and version bounds.
+// handshake, keeping the SNI, ALPN, version bounds and client certificate.
 func ztlsConfig(config *tls.Config) *ztls.Config {
-	return &ztls.Config{
+	zconfig := &ztls.Config{
 		InsecureSkipVerify: config.InsecureSkipVerify, // codeql[go/disabled-certificate-check]
 		MinVersion:         config.MinVersion,
 		MaxVersion:         config.MaxVersion,
 		NextProtos:         config.NextProtos,
 		ServerName:         config.ServerName,
 	}
+	// a legacy server that asks for a client certificate must get it too
+	for _, cert := range config.Certificates {
+		zconfig.Certificates = append(zconfig.Certificates, ztls.Certificate{
+			Certificate: cert.Certificate,
+			PrivateKey:  cert.PrivateKey,
+		})
+	}
+	return zconfig
 }
 
 // newTLSNetConn wraps a TLS connection and records its handshake result.
@@ -434,6 +442,9 @@ type (
 		pendingErr error
 		// tlsState is nil for plain connections.
 		tlsState *tlsState
+		// stopCleanup cancels the close-when-the-script-ends hook of an
+		// accepted connection once it is closed by hand.
+		stopCleanup func() bool
 	}
 )
 
@@ -501,6 +512,10 @@ func (c *NetConn) Close() error {
 	c.conn = nil
 	c.pending = nil
 	c.pendingErr = nil
+	if c.stopCleanup != nil {
+		c.stopCleanup()
+		c.stopCleanup = nil
+	}
 
 	return err
 }

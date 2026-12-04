@@ -19,6 +19,7 @@ type (
 	// log(listener.Port());
 	// ```
 	Listener struct {
+		ctx      context.Context
 		listener *net.TCPListener
 		timeout  time.Duration
 	}
@@ -51,6 +52,9 @@ func Listen(ctx context.Context, protocol, address string) (*Listener, error) {
 	if proxyURLFromContext(ctx) != "" || dialers.SocksProxy {
 		return nil, fmt.Errorf("listeners cannot be used while a proxy is configured: a callback would reveal the scanner's address")
 	}
+	if err := checkListenAddress(dialers, address); err != nil {
+		return nil, err
+	}
 	l, err := net.Listen("tcp", address)
 	if err != nil {
 		return nil, err
@@ -58,7 +62,25 @@ func Listen(ctx context.Context, protocol, address string) (*Listener, error) {
 	tcp := l.(*net.TCPListener)
 	// close the listener when the script ends, even if it forgets to
 	context.AfterFunc(ctx, func() { _ = tcp.Close() })
-	return &Listener{listener: tcp, timeout: getTimeoutFromContext(ctx)}, nil
+	return &Listener{ctx: ctx, listener: tcp, timeout: getTimeoutFromContext(ctx)}, nil
+}
+
+// checkListenAddress allows loopback listeners freely. Any other address,
+// including an empty or unspecified host that binds every interface, exposes
+// a port to the network and needs -allow-local-file-access, the opt-in for
+// templates that reach outside the scan.
+func checkListenAddress(dialers *protocolstate.Dialers, address string) error {
+	if dialers.LocalFileAccessAllowed {
+		return nil
+	}
+	addr, err := net.ResolveTCPAddr("tcp", address)
+	if err != nil {
+		return fmt.Errorf("invalid listen address %q: %w", address, err)
+	}
+	if addr.IP != nil && addr.IP.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("listening on %q exposes a port to the network: use a loopback address such as 127.0.0.1:0, or enable -allow-local-file-access", address)
 }
 
 // Accept waits up to the timeout for the next connection.
@@ -85,7 +107,9 @@ func (l *Listener) Accept() (*NetConn, error) {
 		}
 		return nil, err
 	}
-	return &NetConn{conn: conn, timeout: l.timeout, host: dialTargetHost(conn.RemoteAddr().String())}, nil
+	// close the connection when the script ends, even if it forgets to
+	stop := context.AfterFunc(l.ctx, func() { _ = conn.Close() })
+	return &NetConn{conn: conn, timeout: l.timeout, host: dialTargetHost(conn.RemoteAddr().String()), stopCleanup: stop}, nil
 }
 
 // Address returns the listening address as host:port.

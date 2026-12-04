@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/projectdiscovery/goja"
@@ -62,6 +63,11 @@ func (c *NetConn) RecvFrame(ctx context.Context, lengthFormat string, options ..
 	}
 	if opts.Offset < 0 {
 		return nil, fmt.Errorf("frame Offset cannot be negative (got %d)", opts.Offset)
+	}
+	// the sums below must not wrap: an Offset near the largest int would
+	// pass the header checks and then slice outside the received data
+	if opts.Offset > math.MaxInt-field.Size {
+		return nil, fmt.Errorf("frame Offset %d is too large", opts.Offset)
 	}
 	header := opts.HeaderSize
 	if header == 0 {
@@ -124,6 +130,7 @@ func (c *NetConn) RecvFrame(ctx context.Context, lengthFormat string, options ..
 // Poll waits up to timeoutMs for data and reports whether a read would not
 // block: true when data is buffered or arrives, or the peer closed the
 // connection (the following read then reports it). Nothing is consumed.
+// Poll(0) checks without waiting, apart from a millisecond to look at the socket.
 // @example
 // ```javascript
 // const net = require('nuclei/net');
@@ -140,7 +147,10 @@ func (c *NetConn) Poll(timeoutMs int) (bool, error) {
 	if timeoutMs < 0 {
 		return false, fmt.Errorf("timeout cannot be negative (got %d)", timeoutMs)
 	}
-	_ = c.conn.SetReadDeadline(time.Now().Add(time.Duration(timeoutMs) * time.Millisecond))
+	// a deadline that has already passed can fail the read before it looks at
+	// the socket, so even Poll(0) gets a moment to see data that is waiting
+	wait := max(time.Duration(timeoutMs)*time.Millisecond, time.Millisecond)
+	_ = c.conn.SetReadDeadline(time.Now().Add(wait))
 	defer func() { _ = c.conn.SetReadDeadline(time.Time{}) }()
 	err := c.fill()
 	switch {
@@ -151,6 +161,9 @@ func (c *NetConn) Poll(timeoutMs int) (bool, error) {
 	case isTimeout(err):
 		return false, nil
 	case isClosed(err):
+		// keep the error, so the following read reports it (a reset is not
+		// the same as the end of the stream) without reading again
+		c.pendingErr = err
 		return true, nil
 	}
 	return false, err

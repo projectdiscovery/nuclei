@@ -13,8 +13,10 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net"
 	"net/http"
@@ -25,6 +27,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1190,6 +1193,42 @@ func TestListenUDP(t *testing.T) {
 		require.Equal(t, "addr1:ONEx|addr2:TWOx", got.String())
 	})
 
+	// a packet longer than N is cut to N and still reports its sender
+	t.Run("RecvFrom caps the data at N", func(t *testing.T) {
+		addr, _ := udpResponder(t, "ECHO:")
+		rt := newWireRuntime(t, addr)
+		got, err := rt.RunString(`(function(){
+			const udp = net.ListenUDP();
+			udp.SendTo('abcdefghij', ADDR);
+			const p = udp.RecvFrom(8);
+			udp.Close();
+			return [p.Data.length, String.fromCharCode(...p.Data), p.Address === ADDR].join('|');
+		})()`)
+		require.NoError(t, err)
+		require.Equal(t, "8|ECHO:abc|true", got.String())
+	})
+
+	t.Run("scoped IPv6 addresses keep their zone", func(t *testing.T) {
+		newWireRuntime(t, "127.0.0.1:1")
+		u := &UDPConn{executionID: "net-wire-" + t.Name()}
+		addr, err := u.resolve("[fe80::1%eth0]:5353")
+		require.NoError(t, err)
+		require.Equal(t, "fe80::1", addr.IP.String())
+		require.Equal(t, "eth0", addr.Zone)
+		require.Equal(t, 5353, addr.Port)
+		require.Equal(t, "[fe80::1%eth0]:5353", addr.String())
+
+		for host, zone := range map[string]string{"fe80::1": "", "[::1]": "", "127.0.0.1": ""} {
+			bare, got := splitZone(strings.Trim(host, "[]"))
+			require.Equal(t, strings.Trim(host, "[]"), bare)
+			require.Equal(t, zone, got)
+		}
+		// a percent sign elsewhere is not a zone
+		bare, zoneOf := splitZone("a%b")
+		require.Equal(t, "a%b", bare)
+		require.Empty(t, zoneOf)
+	})
+
 	t.Run("hostname targets are resolved", func(t *testing.T) {
 		addr, received := udpResponder(t, "")
 		_, port, _ := net.SplitHostPort(addr)
@@ -1452,9 +1491,53 @@ func TestListen(t *testing.T) {
 		require.NoError(t, err)
 		cancel()
 		require.Eventually(t, func() bool {
-			_, err := net.DialTimeout("tcp", addr.String(), 200*time.Millisecond)
+			conn, err := net.DialTimeout("tcp", addr.String(), 200*time.Millisecond)
+			if err == nil {
+				// the listener was still open: do not leak the probe
+				_ = conn.Close()
+			}
 			return err != nil
 		}, 3*time.Second, 50*time.Millisecond, "the listener must close after the script ends")
+	})
+
+	t.Run("accepted connections close when the script ends", func(t *testing.T) {
+		rt := newWireRuntime(t, "127.0.0.1:1")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		rt.SetContext(ctx)
+		port, err := rt.RunString(`var accepting = net.Listen('tcp', '127.0.0.1:0'); accepting.Port()`)
+		require.NoError(t, err)
+		client, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", port.String()))
+		require.NoError(t, err)
+		defer func() { _ = client.Close() }()
+		_, err = rt.RunString(`var accepted = accepting.Accept()`)
+		require.NoError(t, err)
+		cancel()
+		// the script never closed the connection: the end of the script does
+		require.NoError(t, client.SetReadDeadline(time.Now().Add(3*time.Second)))
+		_, err = client.Read(make([]byte, 1))
+		require.Error(t, err)
+		var netErr net.Error
+		require.False(t, errors.As(err, &netErr) && netErr.Timeout(), "the connection stayed open: %v", err)
+	})
+
+	// listeners on every interface expose a port to the network
+	t.Run("wide binds need local access", func(t *testing.T) {
+		rt := newWireRuntime(t, "127.0.0.1:1")
+		got, err := rt.RunString(`['0.0.0.0:0', ':0', '[::]:0', '192.0.2.1:0'].map(a => attempt(() => net.Listen('tcp', a)).includes('-allow-local-file-access')).join('|')`)
+		require.NoError(t, err)
+		require.Equal(t, "true|true|true|true", got.String())
+		got, err = rt.RunString(`attempt(() => net.Listen('tcp', '127.0.0.1:0').Close())`)
+		require.NoError(t, err)
+		require.Equal(t, "no error", got.String())
+		got, err = rt.RunString(`attempt(() => net.Listen('tcp', '[::1]:0').Close())`)
+		require.NoError(t, err)
+		require.True(t, got.String() == "no error" || strings.Contains(got.String(), "address"), "got %q", got)
+
+		allowed := newWireRuntimeWith(t, "127.0.0.1:1", &types.Options{ExecutionId: "net-wire-listen-lfa", AllowLocalFileAccess: true})
+		got, err = allowed.RunString(`attempt(() => net.Listen('tcp', '0.0.0.0:0').Close())`)
+		require.NoError(t, err)
+		require.Equal(t, "no error", got.String())
 	})
 
 	t.Run("refusals", func(t *testing.T) {
@@ -1519,4 +1602,60 @@ func TestNetConnFrameErrorsAndPoll(t *testing.T) {
 			return [before, after, buffered, data, closed, read].join('|');`)
 		require.Equal(t, "false|true|4|late|true|closed", got)
 	})
+
+	t.Run("a huge Offset is rejected before the sums wrap", func(t *testing.T) {
+		// a Go caller can pass any int; the sum with the field size used to
+		// wrap and later slice outside the received data
+		c := &NetConn{}
+		for _, offset := range []int{math.MaxInt, math.MaxInt - 3} {
+			_, err := c.RecvFrame(context.Background(), ">I", FrameOptions{Offset: offset, HeaderSize: 4})
+			require.ErrorContains(t, err, "too large", offset)
+		}
+	})
+
+	t.Run("Poll(0) sees data that is already waiting", func(t *testing.T) {
+		addr := scriptedServer(t, func(c net.Conn) {
+			_, _ = c.Write([]byte("ready"))
+			time.Sleep(time.Second)
+		})
+		rt := newWireRuntime(t, addr)
+		require.NoError(t, rt.Set("pause", func(ms int) { time.Sleep(time.Duration(ms) * time.Millisecond) }))
+		got := runScript(t, rt, `const empty = conn.Poll(0);
+			let ready = false;
+			for (let i = 0; i < 20 && !ready; i++) { ready = conn.Poll(0); if (!ready) pause(50); }
+			return [typeof empty, ready, conn.Buffered()].join('|');`)
+		require.Equal(t, "boolean|true|5", got)
+	})
+
+	t.Run("Poll keeps a saved reset for the next read", func(t *testing.T) {
+		client, server := net.Pipe()
+		_ = server.Close() // reads on the client now return io.EOF
+		c := &NetConn{conn: client, pendingErr: syscall.ECONNRESET}
+		defer func() { _ = c.Close() }()
+		ready, err := c.Poll(10)
+		require.NoError(t, err)
+		require.True(t, ready)
+		// the reset that arrived with the last data is still reported, not
+		// swallowed by Poll and replaced by a plain end of stream
+		_, err = c.recv(1)
+		require.ErrorIs(t, err, syscall.ECONNRESET)
+	})
+}
+
+// the zcrypto retry for legacy servers must present the same client
+// certificate as the first attempt
+func TestZTLSConfigKeepsClientCertificate(t *testing.T) {
+	cert, certPEM, keyPEM := testCertificate(t, "client")
+	config, err := buildTLSConfig("acme.com", []TLSOptions{{ClientCertificate: certPEM, ClientKey: keyPEM, ALPN: []string{"h2"}, ServerName: "internal.acme.com"}})
+	require.NoError(t, err)
+	zconfig := ztlsConfig(config)
+	require.Len(t, zconfig.Certificates, 1)
+	require.Equal(t, cert.Certificate, zconfig.Certificates[0].Certificate)
+	require.NotNil(t, zconfig.Certificates[0].PrivateKey)
+	require.Equal(t, []string{"h2"}, zconfig.NextProtos)
+	require.Equal(t, "internal.acme.com", zconfig.ServerName)
+
+	plain, err := buildTLSConfig("acme.com", nil)
+	require.NoError(t, err)
+	require.Empty(t, ztlsConfig(plain).Certificates)
 }
