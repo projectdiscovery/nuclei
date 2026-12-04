@@ -441,12 +441,30 @@ func autoFillAndSubmit(ctx context.Context, page *rod.Page, cfg Config, loginURL
 
 	// Prefer field names detected from the rendered DOM; fall back to type-based
 	// selectors for SPA inputs that carry no name attribute.
+	// The browser follows redirects, so the form may be served by another
+	// origin than LoginURL: resolve it against the page actually loaded, and
+	// refuse to type the credentials into a page of another origin.
+	pageURL := loginURL
+	if info, ierr := page.Info(); ierr == nil {
+		u, perr := url.Parse(info.URL)
+		if perr != nil {
+			return errkit.Wrap(perr, "auto-login(headless): invalid login page url")
+		}
+		pageURL = u
+	}
+	if !credentialOriginAllowed(loginURL, pageURL) {
+		if !cfg.AllowCrossOriginAction {
+			return errkit.Newf("auto-login(headless): login page %s was redirected to a different origin (%s); set allow-cross-origin-action to send the credentials there", loginURL.Redacted(), pageURL.Redacted())
+		}
+		gologger.Warning().Msgf("auto-login: login page %s was redirected to a different origin (%s) that receives the credentials", loginURL.Redacted(), pageURL.Redacted())
+	}
+
 	var detected *LoginForm
 	if html, herr := page.HTML(); herr == nil {
-		detected, _ = DetectLoginForm(html, loginURL)
+		detected, _ = DetectLoginForm(html, pageURL)
 	}
 	if detected != nil {
-		if actionURL, perr := url.Parse(detected.Action); perr == nil && !sameOrigin(loginURL, actionURL) {
+		if actionURL, perr := url.Parse(detected.Action); perr == nil && !credentialOriginAllowed(loginURL, actionURL) {
 			if !cfg.AllowCrossOriginAction {
 				return errkit.Newf("auto-login(headless): login form at %s submits to a different origin (%s); set allow-cross-origin-action to send the credentials there", loginURL.Redacted(), actionURL.Redacted())
 			}

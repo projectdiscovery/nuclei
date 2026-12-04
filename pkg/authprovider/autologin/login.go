@@ -180,7 +180,7 @@ func Login(ctx context.Context, base *http.Client, cfg Config) (*Session, error)
 	if err != nil {
 		return nil, err
 	}
-	if actionURL, perr := url.Parse(form.Action); perr == nil && !sameOrigin(loginURL, actionURL) {
+	if actionURL, perr := url.Parse(form.Action); perr == nil && !credentialOriginAllowed(loginURL, actionURL) {
 		if !cfg.AllowCrossOriginAction {
 			return nil, errkit.Newf("auto-login: login form at %s submits to a different origin (%s); set allow-cross-origin-action to send the credentials there", loginURL.Redacted(), actionURL.Redacted())
 		}
@@ -399,6 +399,22 @@ func sameOrigin(a, b *url.URL) bool {
 	return strings.EqualFold(a.Scheme, b.Scheme) &&
 		strings.EqualFold(a.Hostname(), b.Hostname()) &&
 		originPort(a) == originPort(b)
+}
+
+// credentialOriginAllowed reports whether credentials for a login page at
+// loginURL may be sent to target without allow-cross-origin-action: target is
+// on the same origin, or is the https upgrade of an http login page on the
+// same host and default ports.
+func credentialOriginAllowed(loginURL, target *url.URL) bool {
+	if sameOrigin(loginURL, target) {
+		return true
+	}
+	if loginURL == nil || target == nil {
+		return false
+	}
+	return strings.EqualFold(loginURL.Scheme, "http") && strings.EqualFold(target.Scheme, "https") &&
+		strings.EqualFold(loginURL.Hostname(), target.Hostname()) &&
+		originPort(loginURL) == "80" && originPort(target) == "443"
 }
 
 func originPort(u *url.URL) string {
