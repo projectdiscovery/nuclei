@@ -229,7 +229,7 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		lastMatcherEvent.Lock()
 		defer lastMatcherEvent.Unlock()
 
-		lastMatcherEvent.InternalEvent["error"] = getErrorCause(ctx.GenerateErrorMessage(), e.getTemplateType() == "javascript")
+		lastMatcherEvent.InternalEvent["error"] = getErrorCause(ctx.GenerateErrorMessage(), e.hasJavascript())
 
 		writeFailureCallback(lastMatcherEvent, e.options.Options.MatcherStatus)
 	}
@@ -256,7 +256,7 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 					URL:          fields.URL,
 					Path:         fields.Path,
 					Timestamp:    time.Now(),
-					Error:        getErrorCause(ctx.GenerateErrorMessage(), e.getTemplateType() == "javascript"),
+					Error:        getErrorCause(ctx.GenerateErrorMessage(), e.hasJavascript()),
 				},
 			},
 			OperatorsResult: &operators.Result{
@@ -318,6 +318,18 @@ func (e *TemplateExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.
 }
 
 // getTemplateType returns the template type of the template
+// hasJavascript reports whether the template runs a javascript request, alone
+// or inside a flow or multi-protocol template. Their errors are the script's
+// own text and keep their context.
+func (e *TemplateExecuter) hasJavascript() bool {
+	for _, request := range e.requests {
+		if request.Type().String() == "javascript" {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *TemplateExecuter) getTemplateType() string {
 	if len(e.requests) == 0 {
 		return "null"

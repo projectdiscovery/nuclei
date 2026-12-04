@@ -3,6 +3,8 @@ package tmplexec
 import (
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -18,4 +20,30 @@ func TestParseScanError(t *testing.T) {
 	require.Equal(t, jsErr, parseScanError(jsErr, true))
 	require.Equal(t, "i/o timeout", parseScanError(jsErr, false))
 	require.Equal(t, "", parseScanError("", true))
+}
+
+// fakeRequest only reports its protocol type; every other method would
+// panic, so the test cannot call one by accident.
+type fakeRequest struct {
+	protocols.Request
+	kind types.ProtocolType
+}
+
+func (f fakeRequest) Type() types.ProtocolType { return f.kind }
+
+// javascript errors keep their context in flow and multi-protocol templates
+// too, where getTemplateType no longer says "javascript"
+func TestHasJavascript(t *testing.T) {
+	executer := func(kinds ...types.ProtocolType) *TemplateExecuter {
+		e := &TemplateExecuter{}
+		for _, kind := range kinds {
+			e.requests = append(e.requests, fakeRequest{kind: kind})
+		}
+		return e
+	}
+	require.False(t, executer().hasJavascript())
+	require.False(t, executer(types.HTTPProtocol).hasJavascript())
+	require.False(t, executer(types.HTTPProtocol, types.DNSProtocol).hasJavascript())
+	require.True(t, executer(types.JavascriptProtocol).hasJavascript())
+	require.True(t, executer(types.HTTPProtocol, types.JavascriptProtocol).hasJavascript())
 }
