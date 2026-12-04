@@ -143,7 +143,8 @@ func callInputPath(ctx context.Context, callback func(string) error, path string
 
 // validatePath validates a file path for blacklist and whitelist options
 func (request *Request) validatePath(absPath, item string, inArchive bool) bool {
-	extension := filepath.Ext(item)
+	// extensions are matched case-insensitively, so IMG.JPG is treated like img.jpg
+	extension := strings.ToLower(filepath.Ext(item))
 	// extension check
 	if len(request.extensions) > 0 {
 		if _, ok := request.extensions[extension]; ok {
@@ -187,9 +188,14 @@ func (request *Request) validatePath(absPath, item string, inArchive bool) bool 
 func (request *Request) isInDenyList(absPath, item string) (string, bool) {
 	extension := filepath.Ext(item)
 	// check for possible deny rules
-	// - extension is in deny list
+	// - extension is in deny list (case-insensitive)
 	if _, ok := request.denyList[extension]; ok {
 		return extension, true
+	}
+	if lower := strings.ToLower(extension); lower != "" {
+		if _, ok := request.denyExtensions[lower]; ok {
+			return lower, true
+		}
 	}
 
 	// - full path is in deny list
@@ -245,10 +251,13 @@ func readChunk(fileName string) ([]byte, error) {
 	}()
 
 	var buff [1024]byte
-	if _, err = io.ReadFull(r, buff[:]); err != nil {
+	// a file shorter than the buffer is not an error here: ReadFull has already
+	// copied its bytes, and magic-number detection only needs the first few
+	n, err := io.ReadFull(r, buff[:])
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return nil, err
 	}
-	return buff[:], nil
+	return buff[:n], nil
 }
 
 func (request *Request) isAnyChunkInDenyList(path string, splitWithUtils bool) (string, bool) {

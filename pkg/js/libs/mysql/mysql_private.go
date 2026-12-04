@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"strings"
 
-	_ "github.com/go-sql-driver/mysql"
+	"github.com/go-sql-driver/mysql"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
@@ -76,9 +76,58 @@ func BuildDSN(opts MySQLOptions) (string, error) {
 	return dsn.String(), nil
 }
 
+// sandboxDSN enforces local file and network policy on a MySQL DSN.
+// allowAllFiles is always removed (see protocolstate.SanitizeMySQLDSN);
+// allowlisted LOAD DATA LOCAL INFILE files are registered one by one instead.
+// tcp, tcp4 and tcp6 DSNs are rewritten to nucleitcp so the driver uses the
+// fastdialer registered in protocolstate. Unix sockets are treated as loopback
+// for -lna. Other networks are rejected.
+func sandboxDSN(executionId, dsn string) (string, error) {
+	dsn, err := protocolstate.SanitizeMySQLDSN(dsn, &types.Options{ExecutionId: executionId})
+	if err != nil {
+		return "", err
+	}
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		return "", err
+	}
+
+	netName := cfg.Net
+	if netName == "" {
+		netName = "tcp"
+	}
+	switch netName {
+	case "unix":
+		// IP-based policy never sees a socket path; gate on loopback like ldapi.
+		const unixPolicyHost = "127.0.0.1"
+		if !protocolstate.IsHostAllowed(executionId, unixPolicyHost) {
+			return "", protocolstate.ErrHostDenied.Msgf(unixPolicyHost)
+		}
+	case "tcp", "tcp4", "tcp6", "nucleitcp":
+		// Only nucleitcp has a registered dialer; the others would use the
+		// driver's plain net.Dialer and skip the dial-time policy check.
+		cfg.Net = "nucleitcp"
+		host := dsnPolicyHost(cfg.Addr)
+		if !protocolstate.IsHostAllowed(executionId, host) {
+			return "", protocolstate.ErrHostDenied.Msgf(host)
+		}
+	default:
+		return "", fmt.Errorf("unsupported mysql network %q", netName)
+	}
+	return cfg.FormatDSN(), nil
+}
+
+func dsnPolicyHost(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err == nil && host != "" {
+		return host
+	}
+	return addr
+}
+
+// openDB opens a sandboxed MySQL connection from dsn.
 func openDB(executionId, dsn string) (*sql.DB, error) {
-	opts := &types.Options{ExecutionId: executionId}
-	dsn, err := protocolstate.SanitizeMySQLDSN(dsn, opts)
+	dsn, err := sandboxDSN(executionId, dsn)
 	if err != nil {
 		return nil, err
 	}

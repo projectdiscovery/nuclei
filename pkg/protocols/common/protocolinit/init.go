@@ -57,5 +57,7 @@ func ProcessSandboxEnabled(options *types.Options) bool {
 }
 
 func Close(executionId string) {
+	dnsclientpool.Close(executionId)
+	rdapclientpool.Close(executionId)
 	protocolstate.Close(executionId)
 }
