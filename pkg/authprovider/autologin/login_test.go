@@ -452,3 +452,19 @@ func TestSameOrigin(t *testing.T) {
 	require.False(t, sameOrigin(parse("https://example.com/login"), parse("https://evil.example/collect")))
 	require.False(t, sameOrigin(parse("http://example.com/login"), parse("http://example.com:8080/session")))
 }
+
+func TestCredentialOriginAllowed(t *testing.T) {
+	parse := func(raw string) *url.URL {
+		u, err := url.Parse(raw)
+		require.NoError(t, err)
+		return u
+	}
+	require.True(t, credentialOriginAllowed(parse("https://example.com/login"), parse("https://example.com/session")))
+	require.True(t, credentialOriginAllowed(parse("http://example.com/login"), parse("https://example.com/session")))
+	require.True(t, credentialOriginAllowed(parse("http://example.com:80/login"), parse("https://example.com:443/session")))
+	require.False(t, credentialOriginAllowed(parse("https://example.com/login"), parse("http://example.com/session")))
+	require.False(t, credentialOriginAllowed(parse("http://example.com/login"), parse("https://evil.example/session")))
+	require.False(t, credentialOriginAllowed(parse("http://example.com:8080/login"), parse("https://example.com:8443/session")))
+	require.False(t, credentialOriginAllowed(parse("http://example.com/login"), parse("data:text/html,x")))
+	require.False(t, credentialOriginAllowed(nil, parse("https://example.com/")))
+}
