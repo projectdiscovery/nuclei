@@ -80,11 +80,11 @@ func (c *NetConn) Buffered() int {
 // const headers = bytes.ToString(conn.RecvUntil('\r\n\r\n'));
 // ```
 func (c *NetConn) RecvUntil(ctx context.Context, delimiter jsutils.BytesLike, maxBytes ...int) (jsutils.Uint8Array, error) {
-	data, err := c.recvUntil(delimiter, maxBytes)
+	data, delim, err := c.recvUntil(delimiter, maxBytes)
 	if err != nil {
 		return nil, err
 	}
-	return jsutils.BytesToValue(ctx, data)
+	return c.toValue(ctx, data, delim)
 }
 
 // RecvLine reads a line ending in \n and returns it as a UTF-8 string
@@ -96,7 +96,7 @@ func (c *NetConn) RecvUntil(ctx context.Context, delimiter jsutils.BytesLike, ma
 // const banner = conn.RecvLine(); // '220 FTP server ready'
 // ```
 func (c *NetConn) RecvLine() (string, error) {
-	data, err := c.recvUntil(nil, nil)
+	data, _, err := c.recvUntil(nil, nil)
 	if err != nil {
 		return "", err
 	}
@@ -116,7 +116,7 @@ func (c *NetConn) RecvExactly(ctx context.Context, n int) (jsutils.Uint8Array, e
 	if err := c.waitFor(n); err != nil {
 		return nil, err
 	}
-	return jsutils.BytesToValue(ctx, c.take(n))
+	return c.toValue(ctx, c.take(n))
 }
 
 // Peek returns the next n bytes as a Uint8Array without consuming them,
@@ -205,27 +205,29 @@ func (c *NetConn) Expect(patterns ...string) (*ExpectResult, error) {
 	}
 }
 
-func (c *NetConn) recvUntil(delimiter jsutils.BytesLike, maxBytes []int) ([]byte, error) {
+// recvUntil consumes the data up to delimiter and the delimiter itself, and
+// returns both.
+func (c *NetConn) recvUntil(delimiter jsutils.BytesLike, maxBytes []int) ([]byte, []byte, error) {
 	delim := []byte("\n")
 	if delimiter != nil {
 		d, err := jsutils.ToBytes(delimiter)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		delim = d
 	}
 	if len(delim) == 0 {
-		return nil, fmt.Errorf("delimiter cannot be empty")
+		return nil, nil, fmt.Errorf("delimiter cannot be empty")
 	}
 	limit := maxReadAll
 	if len(maxBytes) > 0 && maxBytes[0] > 0 {
 		if err := jsutils.CheckAllocation(int64(maxBytes[0]), "maximum size"); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		limit = maxBytes[0]
 	}
 	if c.conn == nil && len(c.pending) == 0 {
-		return nil, errNoConnection
+		return nil, nil, errNoConnection
 	}
 	c.setDeadLineIfOpen()
 	defer c.unsetDeadLineIfOpen()
@@ -238,17 +240,34 @@ func (c *NetConn) recvUntil(delimiter jsutils.BytesLike, maxBytes []int) ([]byte
 			idx += searchFrom
 			data := c.take(idx)
 			c.take(len(delim))
-			return data, nil
+			return data, delim, nil
 		}
 		if len(c.pending) >= limit {
-			return nil, fmt.Errorf("delimiter %q not found in the first %d bytes", delim, limit)
+			return nil, nil, fmt.Errorf("delimiter %q not found in the first %d bytes", delim, limit)
 		}
 		// the delimiter may span the end of the data received so far
 		searchFrom = max(0, len(c.pending)-len(delim)+1)
 		if err := c.fill(); err != nil {
-			return nil, fmt.Errorf("delimiter %q not found before %s (%d bytes received are kept): %w", delim, describeReadError(err), len(c.pending), err)
+			return nil, nil, fmt.Errorf("delimiter %q not found before %s (%d bytes received are kept): %w", delim, describeReadError(err), len(c.pending), err)
 		}
 	}
+}
+
+// toValue returns data, which the connection has already consumed, as a
+// Uint8Array. When that fails the data (and anything consumed with it, such as
+// a delimiter) is put back in front of the unread bytes, so a failed call does
+// not lose what the server sent.
+func (c *NetConn) toValue(ctx context.Context, data []byte, consumedAfter ...[]byte) (jsutils.Uint8Array, error) {
+	value, err := jsutils.BytesToValue(ctx, data)
+	if err != nil {
+		restored := append([]byte(nil), data...)
+		for _, extra := range consumedAfter {
+			restored = append(restored, extra...)
+		}
+		c.pending = append(restored, c.pending...)
+		return nil, err
+	}
+	return value, nil
 }
 
 // waitFor reads until at least n bytes are pending.

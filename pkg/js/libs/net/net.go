@@ -626,7 +626,7 @@ func (c *NetConn) RecvFull(ctx context.Context, N int) (jsutils.Uint8Array, erro
 	if err != nil {
 		return nil, err
 	}
-	return jsutils.BytesToValue(ctx, bin)
+	return c.toValue(ctx, bin)
 }
 
 // Recv is similar to RecvFull but does not guarantee full read instead
@@ -646,7 +646,7 @@ func (c *NetConn) Recv(ctx context.Context, N int) (jsutils.Uint8Array, error) {
 	if err != nil {
 		return nil, err
 	}
-	return jsutils.BytesToValue(ctx, bin)
+	return c.toValue(ctx, bin)
 }
 
 // RecvFullString receives data from the connection with a timeout

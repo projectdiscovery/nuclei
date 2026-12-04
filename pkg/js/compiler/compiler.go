@@ -191,9 +191,11 @@ func SourceAutoMode(script string, strict bool) (*goja.Program, error) {
 
 // executionTimeout also bounds admission, with a fresh budget after a slot is acquired.
 // A caller deadline remains the overall limit across both phases.
+// The returned context is always cancelled when the script is done, with or
+// without a timeout, so sockets and listeners tied to it are closed too.
 func executionTimeout(ctx context.Context, opts *ExecuteOptions) (context.Context, context.CancelFunc) {
 	if opts == nil || opts.TimeoutVariants == nil {
-		return ctx, func() {}
+		return context.WithCancel(ctx)
 	}
 	return context.WithTimeoutCause(ctx, opts.TimeoutVariants.JsCompilerExecutionTimeout, ErrJSExecDeadline)
 }

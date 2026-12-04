@@ -124,7 +124,7 @@ func (c *NetConn) RecvFrame(ctx context.Context, lengthFormat string, options ..
 	if err := c.waitFor(total); err != nil {
 		return nil, fmt.Errorf("frame of %d bytes: %w", total, err)
 	}
-	return jsutils.BytesToValue(ctx, c.take(total))
+	return c.toValue(ctx, c.take(total))
 }
 
 // Poll waits up to timeoutMs for data and reports whether a read would not

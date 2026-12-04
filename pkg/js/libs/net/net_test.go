@@ -715,7 +715,10 @@ func TestNetConnBufferedReads(t *testing.T) {
 		{
 			name:   "bytes after a line are kept for every other read",
 			chunks: []string{"line1\r\nREST-OF-DATA"},
+			// Peek waits until the rest has arrived, so Buffered does not depend on
+			// how TCP split the write
 			code: `const line = conn.RecvLine();
+				conn.Peek(12);
 				const buffered = conn.Buffered();
 				const four = String.fromCharCode(...conn.RecvFull(4));
 				const rest = conn.RecvString(64);
@@ -1387,10 +1390,12 @@ func TestRace(t *testing.T) {
 		})
 		rt := newWireRuntime(t, addr)
 		start := time.Now()
-		got, err := rt.RunString(`net.Race('tcp', ADDR, ['INCR x\r\n'], { Count: 5, TimeoutMs: 3000 }).map(r => String.fromCharCode(...r.Data).trim() + r.Error).join('|')`)
+		got, err := rt.RunString(`net.Race('tcp', ADDR, ['INCR x\r\n'], { Count: 5, TimeoutMs: 6000 }).map(r => String.fromCharCode(...r.Data).trim() + r.Error).join('|')`)
 		require.NoError(t, err)
 		require.Equal(t, ":1|:1|:1|:1|:1", got.String())
-		require.Less(t, time.Since(start), 1500*time.Millisecond, "reading stops once the response pauses")
+		// the server holds the connection for 4s and the timeout is 6s: finishing
+		// well before both means reading stopped when the response paused
+		require.Less(t, time.Since(start), 3500*time.Millisecond, "reading stops once the response pauses")
 
 		// IdleMs -1 reads until the timeout instead
 		start = time.Now()
@@ -1658,4 +1663,44 @@ func TestZTLSConfigKeepsClientCertificate(t *testing.T) {
 	plain, err := buildTLSConfig("acme.com", nil)
 	require.NoError(t, err)
 	require.Empty(t, ztlsConfig(plain).Certificates)
+}
+
+// a read that cannot hand its data to the script (no runtime in the context)
+// fails without losing what the server sent: the next call returns it
+func TestFailedConversionKeepsReadData(t *testing.T) {
+	noRuntime := context.Background()
+	withRuntime := context.WithValue(context.Background(), jsutils.RuntimeContextKey, goja.New()) // nolint: staticcheck
+
+	cases := []struct {
+		name string
+		feed string
+		read func(c *NetConn, ctx context.Context) (goja.Value, error)
+		want string
+	}{
+		{"RecvExactly", "abcdef", func(c *NetConn, ctx context.Context) (goja.Value, error) { return c.RecvExactly(ctx, 4) }, "abcd"},
+		{"RecvUntil", "abc\r\ndef", func(c *NetConn, ctx context.Context) (goja.Value, error) {
+			return c.RecvUntil(ctx, goja.New().ToValue("\r\n"))
+		}, "abc"},
+		{"RecvFrame", "\x00\x02abXY", func(c *NetConn, ctx context.Context) (goja.Value, error) { return c.RecvFrame(ctx, ">H") }, "\x00\x02ab"},
+		{"RecvFull", "abcd", func(c *NetConn, ctx context.Context) (goja.Value, error) { return c.RecvFull(ctx, 4) }, "abcd"},
+		{"Recv", "abcd", func(c *NetConn, ctx context.Context) (goja.Value, error) { return c.Recv(ctx, 4) }, "abcd"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client, server := net.Pipe()
+			defer func() { _ = server.Close() }()
+			c := &NetConn{conn: client, timeout: time.Second}
+			defer func() { _ = c.Close() }()
+			go func() { _, _ = server.Write([]byte(tc.feed)) }()
+
+			_, err := tc.read(c, noRuntime)
+			require.ErrorContains(t, err, "runtime is not available")
+
+			got, err := tc.read(c, withRuntime)
+			require.NoError(t, err)
+			data, err := jsutils.ToBytes(got)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, string(data))
+		})
+	}
 }

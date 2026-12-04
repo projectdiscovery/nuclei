@@ -193,3 +193,24 @@ func TestExecuteProgramWithoutTimeoutVariants(t *testing.T) {
 		require.True(t, value.ToBoolean())
 	}
 }
+
+// without timeouts the execution context still ends with the script, so the
+// sockets and listeners that close on it do not outlive the run
+func TestExecutionContextEndsWithoutTimeouts(t *testing.T) {
+	for _, opts := range []*ExecuteOptions{nil, {}} {
+		parent, cancelParent := context.WithCancel(context.Background())
+		ctx, cancel := executionTimeout(parent, opts)
+		require.NoError(t, ctx.Err())
+		closed := make(chan struct{})
+		context.AfterFunc(ctx, func() { close(closed) })
+
+		cancel()
+		select {
+		case <-closed:
+		case <-time.After(time.Second):
+			t.Fatal("the execution context was not cancelled by its cancel func")
+		}
+		require.NoError(t, parent.Err(), "the caller's context must stay alive")
+		cancelParent()
+	}
+}
