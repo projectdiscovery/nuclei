@@ -6,8 +6,10 @@ export const MaxRaceConnections = 100;
 /**
  * Listen opens a TCP listener on address (e.g. "0.0.0.0:0" for any
  * interface and a random port). Use it for targets that connect back to the
- * scanner. It fails when a proxy is configured, since a callback would
- * reveal the scanner's own address.
+ * scanner. Loopback addresses are always allowed; any other address exposes
+ * a port to the network and needs -allow-local-file-access. It fails when a
+ * proxy is configured, since a callback would reveal the scanner's own
+ * address.
  * @example
  * ```javascript
  * const net = require('nuclei/net');
