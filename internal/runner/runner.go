@@ -469,10 +469,15 @@ func New(options *types.Options) (*Runner, error) {
 		options.RateLimitDuration = time.Second
 	}
 
-	// If per-host rate limiting is enabled, make global rate limiter unlimited
-	if options.PerHostRateLimit {
+	// Per-host rate limiting, and the queue scheduler's per-host limits unless
+	// the user set a rate limit, replace the global one.
+	switch {
+	case options.PerHostRateLimit:
 		runner.rateLimiter = utils.GetRateLimiter(context.Background(), 0, 0)
-	} else {
+	case !options.UsesGlobalRateLimit():
+		runner.Logger.Info().Msg("Rate limit: per host (queue scheduler); use -rl to also cap all hosts together")
+		runner.rateLimiter = utils.GetRateLimiter(context.Background(), 0, 0)
+	default:
 		runner.rateLimiter = utils.GetRateLimiter(context.Background(), options.RateLimit, options.RateLimitDuration)
 	}
 

@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"runtime/pprof"
 	"runtime/trace"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -481,7 +482,7 @@ on extensive configurability, massive extensibility and ease of use.`)
 	)
 
 	flagSet.CreateGroup("rate-limit", "Rate-Limit",
-		flagSet.IntVarP(&options.RateLimit, "rate-limit", "rl", 150, "maximum number of requests to send per second"),
+		flagSet.IntVarP(&options.RateLimit, "rate-limit", "rl", defaultRateLimit, "maximum number of requests to send per second"),
 		flagSet.DurationVarP(&options.RateLimitDuration, "rate-limit-duration", "rld", time.Second, "maximum number of requests to send per second"),
 		flagSet.BoolVar(&options.HostBackoff, "host-backoff", false, "slow down a host that starts blocking (429, repeated 403s, connection failures)"),
 		flagSet.DurationVar(&options.HostBackoffMax, "host-backoff-max", 30*time.Second, "maximum delay applied to a host that is blocking"),
@@ -630,6 +631,10 @@ Additional documentation is available at: https://docs.nuclei.sh/getting-started
 		fatalf("Could not load configuration: %s\n", err)
 	}
 	pdcpAuth = cliOnlyDynamicValue(flagSet, "auth", pdcpAuth)
+	// A config file's values don't count as set flags, so a rate limit other
+	// than the default counts as chosen too.
+	options.RateLimitSet = flagWasSet(flagSet, "rate-limit", "rl", "rate-limit-minute", "rlm") ||
+		options.RateLimit != defaultRateLimit || options.RateLimitMinute > 0
 
 	if disableUpdateCheck {
 		config.DefaultConfig.DisableUpdateCheck()
@@ -885,6 +890,18 @@ func setInlineSecretsTempDir(dir string) {
 	inlineSecretsTempMu.Unlock()
 }
 
+// flagWasSet reports whether any of names was given on the command line or in
+// a config file, rather than left at its default.
+func flagWasSet(flagSet *goflags.FlagSet, names ...string) bool {
+	found := false
+	flagSet.CommandLine.Visit(func(current *flag.Flag) {
+		if slices.Contains(names, current.Name) {
+			found = true
+		}
+	})
+	return found
+}
+
 func cliOnlyDynamicValue(flagSet *goflags.FlagSet, name, value string) string {
 	found := false
 
@@ -900,6 +917,9 @@ func cliOnlyDynamicValue(flagSet *goflags.FlagSet, name, value string) string {
 
 	return value
 }
+
+// defaultRateLimit is the -rl default: requests per second across all hosts.
+const defaultRateLimit = 150
 
 func fatalf(format string, args ...any) {
 	cleanupInlineSecretsDirs()

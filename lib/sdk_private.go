@@ -132,7 +132,12 @@ func (e *NucleiEngine) applyRequiredDefaults(ctx context.Context) {
 		if e.opts.RateLimit > 0 && e.opts.RateLimitDuration == 0 {
 			e.opts.RateLimitDuration = time.Second
 		}
-		e.rateLimiter = nucleiUtils.GetRateLimiter(ctx, e.opts.RateLimit, e.opts.RateLimitDuration)
+		if e.opts.UsesGlobalRateLimit() {
+			e.rateLimiter = nucleiUtils.GetRateLimiter(ctx, e.opts.RateLimit, e.opts.RateLimitDuration)
+		} else {
+			// the queue scheduler paces each host on its own
+			e.rateLimiter = nucleiUtils.GetRateLimiter(ctx, 0, 0)
+		}
 	}
 
 	if e.opts.ExcludeTags == nil {
@@ -339,7 +344,7 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 		if e.opts.RateLimit > 0 && e.opts.RateLimitDuration == 0 {
 			e.opts.RateLimitDuration = time.Second
 		}
-		if e.opts.RateLimit == 0 && e.opts.RateLimitDuration == 0 {
+		if (e.opts.RateLimit == 0 && e.opts.RateLimitDuration == 0) || !e.opts.UsesGlobalRateLimit() {
 			e.executerOpts.RateLimiter = ratelimit.NewUnlimited(ctx)
 		} else {
 			e.executerOpts.RateLimiter = ratelimit.New(ctx, uint(e.opts.RateLimit), e.opts.RateLimitDuration)

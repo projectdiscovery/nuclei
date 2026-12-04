@@ -169,6 +169,9 @@ type Options struct {
 	// Rate-Limit is the maximum number of requests per minute for specified target
 	// Deprecated: Use RateLimitDuration - automatically set Rate Limit Duration to 60 seconds
 	RateLimitMinute int
+	// RateLimitSet is set when the user chose the rate limit (-rl, -rlm, a
+	// config file or WithGlobalRateLimit) rather than leaving the default.
+	RateLimitSet bool
 	// PageTimeout is the maximum time to wait for a page in seconds
 	PageTimeout int
 	// InteractionsCacheSize is the number of interaction-url->req to keep in cache at a time.
@@ -841,6 +844,7 @@ func (options *Options) Copy() *Options {
 		AzureServiceURL:                options.AzureServiceURL,
 		AzureTemplateDisableDownload:   options.AzureTemplateDisableDownload,
 		ScanStrategy:                   options.ScanStrategy,
+		RateLimitSet:                   options.RateLimitSet,
 		ExecutionOrder:                 options.ExecutionOrder,
 		FuzzingType:                    options.FuzzingType,
 		FuzzingMode:                    options.FuzzingMode,
@@ -1013,6 +1017,16 @@ func newDefaultLogger() *gologger.Logger {
 	logger.SetFormatter(formatter.NewCLI(false))
 	logger.SetWriter(writer.NewCLI())
 	return logger
+}
+
+// UsesGlobalRateLimit reports whether the scan paces all hosts together with
+// RateLimit. The queue scheduler paces each host on its own instead, so under
+// it the global limit applies only when the user set one.
+func (options *Options) UsesGlobalRateLimit() bool {
+	if strings.EqualFold(options.ScanStrategy, "queue") {
+		return options.RateLimitSet
+	}
+	return true
 }
 
 func (options *Options) ShouldUseHostError() bool {
