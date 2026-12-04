@@ -579,8 +579,3 @@ func (c *Cache) classify(protoType string, err error) failure {
 	}
 	return notCounted
 }
-
-// checkError reports whether err counts against the host it came from.
-func (c *Cache) checkError(protoType string, err error) bool {
-	return c.classify(protoType, err) != notCounted
-}
