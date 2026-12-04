@@ -833,10 +833,11 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 	// tags, so it must be matched against the ignore-file tags specifically:
 	// otherwise user-requested -exclude-tags drops would be mislabeled as
 	// .nuclei-ignore exclusions.
+	// The CLI runner and SDK engine already warn once when the active
+	// .nuclei-ignore file is missing, so treat os.ErrNotExist quietly as no
+	// ignore-file tags while still returning other read or parse errors.
 	ignoreFile, err := config.ReadIgnoreFile()
-	if errors.Is(err, os.ErrNotExist) {
-		store.logger.Warning().Msgf("Could not read active .nuclei-ignore file: %s; continuing without ignore exclusions", err)
-	} else if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	ignoreFileTags := ignoreFile.Tags

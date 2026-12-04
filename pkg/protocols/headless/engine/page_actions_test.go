@@ -741,6 +741,39 @@ func TestActionExtract(t *testing.T) {
 	})
 }
 
+func TestActionExtractMissingAttribute(t *testing.T) {
+	response := `
+		<html>
+			<head>
+				<title>Nuclei Test Page</title>
+			</head>
+			<body>
+				<a id="test" href="/path" data-empty="">Link</a>
+			</body>
+		</html>`
+
+	actions := []*Action{
+		{ActionType: ActionTypeHolder{ActionType: ActionNavigate}, Data: map[string]string{"url": "{{BaseURL}}"}},
+		{ActionType: ActionTypeHolder{ActionType: ActionExtract}, Data: map[string]string{"by": "x", "xpath": "//a[@id='test']", "target": "attribute", "attribute": "title"}, Name: "title"},
+		{ActionType: ActionTypeHolder{ActionType: ActionExtract}, Data: map[string]string{"by": "x", "xpath": "//a[@id='test']", "target": "attribute", "attribute": "missing-unnamed"}},
+		{ActionType: ActionTypeHolder{ActionType: ActionExtract}, Data: map[string]string{"by": "x", "xpath": "//a[@id='test']", "target": "attribute", "attribute": "data-empty"}, Name: "empty"},
+		{ActionType: ActionTypeHolder{ActionType: ActionExtract}, Data: map[string]string{"by": "x", "xpath": "//a[@id='test']", "target": "attribute", "attribute": "href"}, Name: "href"},
+	}
+
+	testHeadlessSimpleResponse(t, response, actions, 20*time.Second, func(page *Page, err error, out ActionData) {
+		require.NoError(t, err, "could not run page actions")
+		title, ok := out["title"]
+		require.True(t, ok, "missing attribute should populate output key")
+		require.Equal(t, "", title, "missing attribute should extract as empty string")
+		_, hasUnnamed := out[""]
+		require.False(t, hasUnnamed, "unnamed extract action should not populate empty key")
+		empty, ok := out["empty"]
+		require.True(t, ok, "empty attribute should populate output key")
+		require.Equal(t, "", empty, "empty attribute should extract as empty string")
+		require.Equal(t, "/path", out["href"], "subsequent extract action should still run")
+	})
+}
+
 func TestActionSetMethod(t *testing.T) {
 	response := `
 		<html>
