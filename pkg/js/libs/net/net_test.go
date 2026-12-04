@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -524,6 +525,20 @@ func newWireRuntimeWith(t *testing.T, addr string, opts *types.Options) *goja.Ru
 	return rt
 }
 
+// skipUnlessLocalhostResolves skips tests that dial a hostname target when the
+// dialer does not resolve localhost to 127.0.0.1, where the test servers
+// listen. Windows answers localhost in its DNS client rather than the hosts
+// file, so the dialer has no address for it there.
+func skipUnlessLocalhostResolves(t *testing.T) {
+	t.Helper()
+	dialers := protocolstate.GetDialersWithId("net-wire-" + t.Name())
+	require.NotNil(t, dialers)
+	dns, err := dialers.Fastdialer.GetDNSData("localhost")
+	if err != nil || !slices.Contains(dns.A, "127.0.0.1") {
+		t.Skipf("the dialer does not resolve localhost to 127.0.0.1 (err: %v)", err)
+	}
+}
+
 func runWire(t *testing.T, rt *goja.Runtime, received <-chan []byte, code string) (string, string) {
 	t.Helper()
 	v, err := rt.RunString(`(function(){ const conn = net.Open('tcp', ADDR); try { ` + code + ` } finally { conn.Close(); } })()`)
@@ -977,6 +992,7 @@ func TestOpenTLSOptionsAndInfo(t *testing.T) {
 		_, port, err := net.SplitHostPort(addr)
 		require.NoError(t, err)
 		rt := newWireRuntime(t, net.JoinHostPort("localhost", port))
+		skipUnlessLocalhostResolves(t)
 		_, err = rt.RunString(`net.OpenTLS('tcp', ADDR, { ServerName: 'custom.sni' }).Close()`)
 		require.NoError(t, err)
 		seen.mu.Lock()
@@ -1178,6 +1194,7 @@ func TestListenUDP(t *testing.T) {
 		addr, received := udpResponder(t, "")
 		_, port, _ := net.SplitHostPort(addr)
 		rt := newWireRuntime(t, net.JoinHostPort("localhost", port))
+		skipUnlessLocalhostResolves(t)
 		_, err := rt.RunString(`net.ListenUDP().SendTo('hi', ADDR)`)
 		require.NoError(t, err)
 		select {

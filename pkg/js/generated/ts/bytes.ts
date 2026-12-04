@@ -158,7 +158,7 @@ export function ToBase64URL(data: Uint8Array | ArrayBuffer | number[] | string):
  * const m = bytes.ToBigInt(modulusLE, 'le');
  * ```
  */
-export function ToBigInt(data: Uint8Array | ArrayBuffer | number[] | string, ...endian: string[]): Int | null {
+export function ToBigInt(data: Uint8Array | ArrayBuffer | number[] | string, ...endian: string[]): bigint | null {
     return null;
 }
 
@@ -1574,13 +1574,5 @@ export class Reader {
     }
     
 
-}
-
-
-
-/**
- * Int Interface
- */
-export interface Int {
 }
 

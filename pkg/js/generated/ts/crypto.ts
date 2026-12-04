@@ -170,7 +170,7 @@ export function Hash(algorithm: string, ...data: (Uint8Array | ArrayBuffer | num
  * const y = crypto.ModPow(2n, secretExponent, prime);
  * ```
  */
-export function ModPow(base: any, exponent: any, modulus: any): Int | null {
+export function ModPow(base: any, exponent: any, modulus: any): bigint | null {
     return null;
 }
 
@@ -355,13 +355,5 @@ export class Cipher {
     }
     
 
-}
-
-
-
-/**
- * Int Interface
- */
-export interface Int {
 }
 

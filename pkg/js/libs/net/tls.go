@@ -16,21 +16,26 @@ import (
 )
 
 type (
-	// TLSOptions configures OpenTLS and UpgradeTLS. Every field is optional.
+	// TLSOptions configures OpenTLS, OpenTLSWithOptions and UpgradeTLS.
+	// Every field is optional.
 	// @example
 	// ```javascript
 	// const net = require('nuclei/net');
-	// const conn = net.OpenTLS('tcp', 'acme.com:443', { ServerName: 'acme.com', ALPN: ['h2', 'http/1.1'] });
+	// const conn = net.OpenTLSWithOptions('tcp', 'acme.com:443', {ALPN: ['h2'], MaxVersion: 'tls12'});
+	// log(conn.NegotiatedProtocol());
 	// ```
 	TLSOptions struct {
-		// ServerName is the SNI server name. It defaults to the dialed host
-		// when that is a hostname.
+		// ServerName overrides the SNI sent in the ClientHello. Empty uses
+		// the host part of the address when that is a hostname.
 		ServerName string
-		// ALPN lists the application protocols to offer, e.g. ["h2", "http/1.1"].
+		// ALPN is the list of protocols offered in the ALPN extension, in
+		// order of preference (e.g. ['h2', 'http/1.1']). Empty sends no ALPN.
 		ALPN []string
-		// MinVersion is the lowest TLS version to accept: "1.0", "1.1", "1.2" or "1.3".
+		// MinVersion is the lowest TLS version to accept: "1.0", "1.1", "1.2"
+		// or "1.3" (tls10 to tls13 also work). Empty defaults to 1.0.
 		MinVersion string
-		// MaxVersion is the highest TLS version to offer: "1.0", "1.1", "1.2" or "1.3".
+		// MaxVersion is the highest TLS version to offer: "1.0", "1.1", "1.2"
+		// or "1.3" (tls10 to tls13 also work). Empty uses the Go default (1.3).
 		MaxVersion string
 		// VerifyCertificate enables certificate verification (off by default).
 		VerifyCertificate bool
