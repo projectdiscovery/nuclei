@@ -39,7 +39,7 @@ func (matcher *Matcher) CompileMatchers() error {
 	}
 
 	// By default, match on body if user hasn't provided any specific items
-	if matcher.Part == "" && matcher.GetType() != DSLMatcher {
+	if matcher.Part == "" && matcher.GetType() != DSLMatcher && matcher.GetType() != ErrorMatcher {
 		matcher.Part = "body"
 	}
 
@@ -91,15 +91,19 @@ func (matcher *Matcher) CompileMatchers() error {
 	}
 
 	if matcher.CaseInsensitive {
-		if matcher.GetType() != WordsMatcher {
-			return fmt.Errorf("case-insensitive flag is supported only for 'word' matchers (not '%s')", matcher.Type)
-		}
-		for i, word := range matcher.Words {
-			// Preserve casing for words containing placeholders or DSL expressions
-			// so variable names and helper arguments resolve before lowercasing at match time.
-			if !hasTemplateMarkers(word) {
-				matcher.Words[i] = strings.ToLower(word)
+		switch matcher.GetType() {
+		case WordsMatcher:
+			for i, word := range matcher.Words {
+				// Preserve casing for words containing placeholders or DSL expressions
+				// so variable names and helper arguments resolve before lowercasing at match time.
+				if !hasTemplateMarkers(word) {
+					matcher.Words[i] = strings.ToLower(word)
+				}
 			}
+		case ErrorMatcher:
+			// Applied at MatchError time so reserved kinds (timeout/connection/any) stay intact.
+		default:
+			return fmt.Errorf("case-insensitive flag is supported only for 'word' and 'error' matchers (not '%s')", matcher.Type)
 		}
 	}
 	return nil
@@ -113,7 +117,20 @@ func hasTemplateMarkers(word string) bool {
 	return strings.Count(word, marker.General) >= 2
 }
 
-// GetType returns the condition type of the matcher
+// NeedsPart returns true when the matcher requires a response part corpus.
+func (matcher *Matcher) NeedsPart() bool {
+	switch matcher.GetType() {
+	case DSLMatcher, ErrorMatcher:
+		return false
+	case LLMMatcher:
+		// an llm matcher with inputs compares whole responses instead of one part
+		return len(matcher.Inputs) == 0
+	default:
+		return true
+	}
+}
+
+// GetCondition returns the condition type of the matcher
 // todo: the field should be exposed natively
 func (matcher *Matcher) GetCondition() ConditionType {
 	return matcher.condition

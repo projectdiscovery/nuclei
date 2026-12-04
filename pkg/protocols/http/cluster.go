@@ -22,7 +22,9 @@ func (request *Request) TmplClusterKey() uint64 {
 // sends. A pipelined block is never clustered: the pipeline client writes its
 // request differently from a plain block's, so a cluster would send one kind
 // for the other.
+// Error matchers are excluded: the cluster executer only shares responses, so
+// a failed request would never reach them.
 func (request *Request) IsClusterable() bool {
 	//nolint
-	return !(len(request.Payloads) > 0 || len(request.Fuzzing) > 0 || len(request.Raw) > 0 || len(request.Body) > 0 || request.Unsafe || request.Pipeline || request.NeedsRequestCondition() || request.Name != "" || request.readsRawResponse || request.sendsRaceCopies())
+	return !(len(request.Payloads) > 0 || len(request.Fuzzing) > 0 || len(request.Raw) > 0 || len(request.Body) > 0 || request.Unsafe || request.Pipeline || request.NeedsRequestCondition() || request.Name != "" || request.readsRawResponse || request.sendsRaceCopies() || request.HasErrorMatchers())
 }
