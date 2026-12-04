@@ -111,7 +111,11 @@ func buildTLSConfig(host string, options []TLSOptions) (*tls.Config, error) {
 	if len(options) > 1 {
 		return nil, fmt.Errorf("expected at most one TLS options object, got %d", len(options))
 	}
-	config := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS10}
+	// scanning targets use self-signed certificates and legacy TLS versions
+	config := &tls.Config{
+		InsecureSkipVerify: true,             // codeql[go/disabled-certificate-check]
+		MinVersion:         tls.VersionTLS10, // codeql[go/insecure-tls]
+	}
 	if host != "" && net.ParseIP(host) == nil {
 		config.ServerName = host
 	}
