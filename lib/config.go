@@ -173,7 +173,8 @@ func WithResponseReadSize(responseReadSize int) NucleiSDKOptions {
 	}
 }
 
-// WithGlobalRateLimit sets global rate (i.e all hosts combined) limit options
+// WithGlobalRateLimit sets global rate (i.e all hosts combined) limit options.
+// With WithScanStrategy("queue") the rate applies to each host instead.
 // Deprecated: will be removed in favour of WithGlobalRateLimitCtx in next release
 func WithGlobalRateLimit(maxTokens int, duration time.Duration) NucleiSDKOptions {
 	return WithGlobalRateLimitCtx(context.Background(), maxTokens, duration)

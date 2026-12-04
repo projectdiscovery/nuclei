@@ -27,6 +27,12 @@ import (
 
 const DefaultTemplateLoadingConcurrency = 50
 
+// DefaultQueueHostRateLimit is the most requests per second the queue
+// scheduler sends to one host when -rl isn't set. Web application firewalls
+// often ban an address that sends a few hundred per second to one host
+// without answering 429 first, so the default stays well below that.
+const DefaultQueueHostRateLimit = 50
+
 // Values of Options.ExecutionOrder.
 const (
 	// ExecutionOrderPath runs templates in the order they were loaded, which is
@@ -1020,13 +1026,27 @@ func newDefaultLogger() *gologger.Logger {
 }
 
 // UsesGlobalRateLimit reports whether the scan paces all hosts together with
-// RateLimit. The queue scheduler paces each host on its own instead, so under
-// it the global limit applies only when the user set one.
+// RateLimit. The queue scheduler applies the rate limit to each host instead,
+// as -per-host-rate-limit does for the other strategies.
 func (options *Options) UsesGlobalRateLimit() bool {
-	if strings.EqualFold(options.ScanStrategy, "queue") {
-		return options.RateLimitSet
+	return !strings.EqualFold(options.ScanStrategy, "queue")
+}
+
+// QueueHostRateLimit returns the requests per second the queue scheduler
+// allows each host: -rl over -rld when the user set a rate limit, or
+// DefaultQueueHostRateLimit. Zero means no limit.
+func (options *Options) QueueHostRateLimit() float64 {
+	if !options.RateLimitSet {
+		return DefaultQueueHostRateLimit
 	}
-	return true
+	if options.RateLimit <= 0 {
+		return 0
+	}
+	duration := options.RateLimitDuration
+	if duration <= 0 {
+		duration = time.Second
+	}
+	return float64(options.RateLimit) / duration.Seconds()
 }
 
 func (options *Options) ShouldUseHostError() bool {

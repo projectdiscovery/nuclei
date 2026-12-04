@@ -303,7 +303,7 @@ UNCOVER:
    -ur, -uncover-ratelimit int    override ratelimit of engines with unknown ratelimit (default 60 req/min) (default 60)
 
 RATE-LIMIT:
-   -rl, -rate-limit int               maximum number of requests to send per second (default 150)
+   -rl, -rate-limit int               maximum number of requests to send per second (with -ss queue: per host, 50 unless set) (default 150)
    -rld, -rate-limit-duration value   maximum number of requests to send per second (default 1s)
    -host-backoff                      slow down a host that starts blocking (429, repeated 403s, connection failures)
    -host-backoff-max value            maximum delay applied to a host that is blocking (default 30s)

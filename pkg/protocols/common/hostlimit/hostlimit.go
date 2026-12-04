@@ -17,6 +17,9 @@
 //     once the pause ends, so a rate-limited host loses no findings.
 //   - Transport errors, 404 and other 5xx change nothing. The host errors cache
 //     already handles hosts that stop answering.
+//   - MaxRate caps the requests per second of every host, before and after it
+//     throttles. Many web application firewalls ban an address that sends too
+//     fast instead of answering 429, so the cap applies from the first request.
 //
 // A nil *Controller is valid and does nothing, so callers need no checks.
 package hostlimit
@@ -69,6 +72,10 @@ type Config struct {
 	MaxPause time.Duration
 	// MaxHosts is how many hosts are tracked before idle ones are dropped.
 	MaxHosts int
+	// MaxRate is the most requests per second one host gets. A rate set
+	// after the host throttles stays under it too. Zero means no limit until
+	// the host throttles.
+	MaxRate float64
 }
 
 // Controller holds the per-host limits of one scan. It is safe for
@@ -142,7 +149,10 @@ func ForOptions(options *types.Options) *Controller {
 	if options == nil || !strings.EqualFold(options.ScanStrategy, scanstrategy.Queue.String()) {
 		return nil
 	}
-	return New(Config{MaxLimit: max(1, options.CurrentTemplateThreads())})
+	return New(Config{
+		MaxLimit: max(1, options.CurrentTemplateThreads()),
+		MaxRate:  options.QueueHostRateLimit(),
+	})
 }
 
 // Key returns the host whose limit a target uses: the address it is pinned
@@ -226,6 +236,9 @@ func (c *Controller) get(key string, now time.Time) *host {
 		c.sweep(now)
 	}
 	h := &host{limit: float64(c.cfg.InitialLimit), wake: make(chan struct{}), windowStart: now}
+	if c.cfg.MaxRate > 0 {
+		h.limiter = rate.NewLimiter(rate.Limit(c.cfg.MaxRate), 1)
+	}
 	c.hosts[key] = h
 	return h
 }
@@ -469,7 +482,7 @@ func (c *Controller) answered(key string) {
 		}
 		h.limit = math.Min(h.limit, float64(c.cfg.MaxLimit))
 	}
-	h.raiseRate(now)
+	h.raiseRate(now, c.cfg.MaxRate)
 	changed := int(h.limit) != before
 	if changed {
 		h.signal()
@@ -485,8 +498,9 @@ func (c *Controller) answered(key string) {
 // window. Time spent paused, held, or with the rate not limiting anything
 // doesn't count, so the estimate can't drift above what the host takes while
 // nothing tests it. The caller holds c.mu.
-func (h *host) raiseRate(now time.Time) {
-	if h.limiter == nil {
+func (h *host) raiseRate(now time.Time, ceiling float64) {
+	// before a host throttles its rate is the ceiling, if any, and stays there
+	if h.limiter == nil || !h.throttled {
 		return
 	}
 	if now.Before(h.pausedUntil) || now.Before(h.holdUntil) || now.Sub(h.lastDelayed) > time.Second {
@@ -501,8 +515,11 @@ func (h *host) raiseRate(now time.Time) {
 	if !h.holdUntil.IsZero() {
 		step = 0.01
 	}
-	current := float64(h.limiter.Limit())
-	h.limiter.SetLimitAt(now, rate.Limit(current*(1+step*math.Min(elapsed.Seconds(), 1))))
+	next := float64(h.limiter.Limit()) * (1 + step*math.Min(elapsed.Seconds(), 1))
+	if ceiling > 0 {
+		next = math.Min(next, ceiling)
+	}
+	h.limiter.SetLimitAt(now, rate.Limit(next))
 	h.lastIncrease = now
 }
 
@@ -566,6 +583,9 @@ func (c *Controller) throttle(key string, retryAfter time.Duration) {
 		next = current / 2
 	}
 	next = math.Max(minRate, next)
+	if c.cfg.MaxRate > 0 {
+		next = math.Min(next, c.cfg.MaxRate)
+	}
 	if h.limiter == nil {
 		h.limiter = rate.NewLimiter(rate.Limit(next), 1)
 	} else {

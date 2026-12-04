@@ -267,3 +267,56 @@ func TestMaxHostsSweepsIdleHosts(t *testing.T) {
 	defer c.mu.Unlock()
 	assert.LessOrEqual(t, len(c.hosts), 3)
 }
+
+// MaxRate paces every host from its first request, before any throttling.
+func TestMaxRateCapsAHostFromTheStart(t *testing.T) {
+	c := New(Config{MaxLimit: 25, MaxRate: 100})
+	start := time.Now()
+	for range 21 {
+		release, err := c.Acquire(context.Background(), "h")
+		require.NoError(t, err)
+		release()
+	}
+	// 21 requests at 100 a second, the first one free, take at least 200ms
+	assert.GreaterOrEqual(t, time.Since(start), 180*time.Millisecond)
+
+	other := time.Now()
+	release, err := c.Acquire(context.Background(), "other")
+	require.NoError(t, err)
+	release()
+	assert.Less(t, time.Since(other), 50*time.Millisecond, "each host has its own rate")
+}
+
+// A rate estimated after a throttle, or raised after it, never goes past
+// MaxRate.
+func TestThrottledRateStaysUnderMaxRate(t *testing.T) {
+	c := New(Config{MaxLimit: 25, MaxRate: 10, DefaultPause: time.Millisecond})
+	c.minWindow = 50 * time.Millisecond
+	for range 200 {
+		c.Observe("h", 200, "")
+	}
+	time.Sleep(60 * time.Millisecond)
+	c.Observe("h", 429, "")
+
+	c.mu.Lock()
+	h := c.hosts["h"]
+	got := float64(h.limiter.Limit())
+	h.holdUntil = time.Time{}
+	h.lastIncrease = time.Now().Add(-time.Second)
+	h.lastDelayed = time.Now()
+	h.raiseRate(time.Now(), c.cfg.MaxRate)
+	raised := float64(h.limiter.Limit())
+	c.mu.Unlock()
+	assert.LessOrEqual(t, got, 10.0, "the served rate was about 3,000 a second")
+	assert.LessOrEqual(t, raised, 10.0)
+}
+
+func TestForOptionsHostRateLimit(t *testing.T) {
+	options := types.DefaultOptions()
+	options.ScanStrategy = "queue"
+	assert.InDelta(t, float64(types.DefaultQueueHostRateLimit), ForOptions(options).cfg.MaxRate, 0, "50 a second per host unless -rl is set")
+	options.RateLimitSet, options.RateLimit = true, 20
+	assert.InDelta(t, 20.0, ForOptions(options).cfg.MaxRate, 0, "-rl is per host")
+	options.RateLimit = 0
+	assert.Zero(t, ForOptions(options).cfg.MaxRate, "-rl 0 removes the cap")
+}

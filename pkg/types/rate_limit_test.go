@@ -2,34 +2,45 @@ package types
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
 
-// The queue scheduler paces each host on its own, so it uses the global rate
-// limit only when the user set one; the other strategies always use it.
+// The queue scheduler applies the rate limit to each host itself, so it
+// never uses the global limiter; the other strategies always do.
 func TestUsesGlobalRateLimit(t *testing.T) {
+	for strategy, want := range map[string]bool{
+		"queue": false, "QUEUE": false, "template-spray": true, "host-spray": true, "auto": true, "": true,
+	} {
+		options := DefaultOptions()
+		options.ScanStrategy = strategy
+		assert.Equal(t, want, options.UsesGlobalRateLimit(), "strategy %q", strategy)
+	}
+}
+
+// Under the queue scheduler -rl is per host, 50 a second unless set.
+func TestQueueHostRateLimit(t *testing.T) {
 	tests := []struct {
-		strategy string
+		name     string
 		set      bool
-		want     bool
+		limit    int
+		duration time.Duration
+		want     float64
 	}{
-		{"queue", false, false},
-		{"queue", true, true},
-		{"QUEUE", false, false},
-		{"template-spray", false, true},
-		{"host-spray", false, true},
-		{"auto", false, true},
-		{"", false, true},
+		{name: "-rl not set", limit: 150, duration: time.Second, want: DefaultQueueHostRateLimit},
+		{name: "-rl 20", set: true, limit: 20, duration: time.Second, want: 20},
+		{name: "-rl 0", set: true, limit: 0, duration: time.Second, want: 0},
+		{name: "-rl 120 -rld 1m", set: true, limit: 120, duration: time.Minute, want: 2},
+		{name: "no duration", set: true, limit: 30, want: 30},
 	}
 	for _, test := range tests {
 		options := DefaultOptions()
-		options.ScanStrategy = test.strategy
-		options.RateLimitSet = test.set
-		assert.Equal(t, test.want, options.UsesGlobalRateLimit(), "strategy %q, rate limit set %v", test.strategy, test.set)
+		options.ScanStrategy = "queue"
+		options.RateLimitSet, options.RateLimit, options.RateLimitDuration = test.set, test.limit, test.duration
+		assert.InDelta(t, test.want, options.QueueHostRateLimit(), 1e-9, test.name)
 	}
-	assert.True(t, DefaultOptions().Copy().UsesGlobalRateLimit())
 	options := DefaultOptions()
-	options.ScanStrategy, options.RateLimitSet = "queue", true
+	options.RateLimitSet = true
 	assert.True(t, options.Copy().RateLimitSet, "Copy keeps RateLimitSet")
 }
