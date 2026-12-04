@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	libssh "github.com/projectdiscovery/nuclei/v3/pkg/js/libs/ssh"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/zmap/zgrab2/lib/ssh"
 )
 
@@ -119,6 +121,11 @@ func closeClient(t *testing.T, client *libssh.SSHClient) {
 func executionContext(t *testing.T) context.Context {
 	t.Helper()
 
+	// dials fail closed for an execution without dialers
+	if err := protocolstate.Init(&types.Options{ExecutionId: t.Name()}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { protocolstate.Close(t.Name()) })
 	return context.WithValue(t.Context(), "executionId", t.Name()) //nolint:staticcheck // Connect reads this string key.
 }
 
