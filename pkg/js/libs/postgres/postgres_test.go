@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lib/pq"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -162,4 +163,61 @@ func TestPostgresEmptyCredentialsAreNotFilledFromEnvironment(t *testing.T) {
 	_, _ = executeQuery(ctx, executionID, "127.0.0.1", port, "admin", "secret", "db", "select 1")
 	require.Equal(t, startup{user: "admin", database: "db", password: "secret"}, <-logins)
 
+}
+
+func TestBuildPostgresDSNMapsOptions(t *testing.T) {
+	cfg, err := pq.NewConfig(buildPostgresDSNWithOptions(PostgresOptions{
+		Host: "127.0.0.1", Port: 5432, Username: "user", Password: "password",
+		DbName: "app", SSLMode: "verify-full", Timeout: 3,
+	}))
+	require.NoError(t, err)
+	require.Equal(t, "app", cfg.Database)
+	require.Equal(t, pq.SSLModeVerifyFull, cfg.SSLMode)
+	require.Equal(t, pq.SSLProtocolVersionTLS12, cfg.SSLMinProtocolVersion)
+	require.Equal(t, 3*time.Second, cfg.ConnectTimeout)
+}
+
+func TestPostgresTimeout(t *testing.T) {
+	if got := postgresTimeout(3); got.String() != "3s" {
+		t.Fatalf("timeout = %s, want 3s", got)
+	}
+	if got := postgresTimeout(0); got.String() != "10s" {
+		t.Fatalf("default timeout = %s, want 10s", got)
+	}
+}
+
+func TestPostgresSSLMode(t *testing.T) {
+	for _, mode := range []string{"require", "verify-ca", "verify-full"} {
+		got, err := postgresSSLMode(mode)
+		require.NoError(t, err)
+		require.Equal(t, "verify-full", got)
+	}
+	for _, mode := range []string{"", "disable"} {
+		got, err := postgresSSLMode(mode)
+		require.NoError(t, err)
+		require.Equal(t, "disable", got)
+	}
+	for _, mode := range []string{"allow", "prefer", "invalid"} {
+		_, err := postgresSSLMode(mode)
+		require.Error(t, err)
+	}
+}
+
+func TestConnectWithOptionsDeniesRestrictedLocalHostBeforeDial(t *testing.T) {
+	executionID := t.Name()
+	if err := protocolstate.Init(&types.Options{
+		ExecutionId:                executionID,
+		RestrictLocalNetworkAccess: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { protocolstate.Close(executionID) })
+
+	ctx := context.WithValue(context.Background(), "executionId", executionID) // nolint:staticcheck
+	connected, err := (&PGClient{}).ConnectWithOptions(ctx, PostgresOptions{
+		Host: "127.0.0.1", Port: 5432, SSLMode: "require",
+	})
+	if connected || err == nil || !strings.Contains(err.Error(), "network policy") {
+		t.Fatalf("expected network-policy denial before dialing, got connected=%t err=%v", connected, err)
+	}
 }

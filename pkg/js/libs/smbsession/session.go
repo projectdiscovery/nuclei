@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path"
 	"strings"
@@ -62,6 +63,11 @@ type Session struct {
 	backend   shareBackend // when set (tests), used instead of client
 	closed    chan struct{}
 	closeOnce sync.Once
+
+	// connMu guards conn, the raw transport captured by Dial so a cancelled
+	// call can be released by closing the socket underneath the client.
+	connMu sync.Mutex
+	conn   net.Conn
 }
 
 // Dial connects and authenticates to host:port using the execution's dialer.
@@ -93,7 +99,20 @@ func Dial(ctx context.Context, executionID, host string, port int, creds Creds) 
 		Hash:     creds.Hash,
 	}
 	target := gpsession.Target{Host: host, Port: port}
-	client := gpsmb.NewClientWithDialer(target, gpCreds, gptransport.NewExecDialer(executionID))
+	sess := &Session{}
+	dialer := gptransport.NewExecDialer(executionID)
+	if dialFn := dialer.DialFn; dialFn != nil {
+		dialer.DialFn = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dialFn(ctx, network, address)
+			if err == nil {
+				sess.connMu.Lock()
+				sess.conn = conn
+				sess.connMu.Unlock()
+			}
+			return conn, err
+		}
+	}
+	client := gpsmb.NewClientWithDialer(target, gpCreds, dialer)
 
 	if err := client.ConnectContext(ctx); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -101,7 +120,8 @@ func Dial(ctx context.Context, executionID, host string, port int, creds Creds) 
 		}
 		return nil, err
 	}
-	return &Session{client: client}, nil
+	sess.client = client
+	return sess, nil
 }
 
 // FromClient wraps an already-connected goimpacket SMB client (e.g. dcerpc's).
@@ -122,6 +142,20 @@ func (s *Session) Close() {
 			s.client.Close()
 		}
 	})
+}
+
+// abort closes the raw connection captured by Dial so a blocked SMB call
+// returns. Sessions without a captured connection are left untouched.
+func (s *Session) abort() {
+	if s == nil {
+		return
+	}
+	s.connMu.Lock()
+	conn := s.conn
+	s.connMu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
 }
 
 // Native returns the underlying goimpacket client for advanced callers.
@@ -154,6 +188,18 @@ func (s *Session) ListShares() ([]string, error) {
 	return ops.ListShares()
 }
 
+// ListSharesContext enumerates share names and stops waiting when ctx is
+// cancelled by closing the session, matching Dial.
+func (s *Session) ListSharesContext(ctx context.Context) ([]string, error) {
+	ops := s.ops()
+	if ops == nil {
+		return nil, fmt.Errorf("smb session not connected")
+	}
+	return await(ctx, s, func(context.Context) ([]string, error) {
+		return ops.ListShares()
+	})
+}
+
 // ListDir lists one directory on share (share-relative path).
 func (s *Session) ListDir(share, dir string) ([]Entry, error) {
 	return s.ListDirContext(context.Background(), share, dir)
@@ -166,7 +212,7 @@ func (s *Session) ListDirContext(ctx context.Context, share, dir string) ([]Entr
 	if ops == nil {
 		return nil, fmt.Errorf("smb session not connected")
 	}
-	return s.awaitEntries(ctx, func(ctx context.Context) ([]Entry, error) {
+	return await(ctx, s, func(ctx context.Context) ([]Entry, error) {
 		return listDir(ctx, ops, share, dir)
 	})
 }
@@ -192,34 +238,40 @@ func (s *Session) ListTreeContext(ctx context.Context, share, root string, maxDe
 	if ops == nil {
 		return nil, fmt.Errorf("smb session not connected")
 	}
-	return s.awaitEntries(ctx, func(ctx context.Context) ([]Entry, error) {
+	return await(ctx, s, func(ctx context.Context) ([]Entry, error) {
 		return listTree(ctx, ops, share, root, maxDepth, maxEntries)
 	})
 }
 
-func (s *Session) awaitEntries(ctx context.Context, fn func(context.Context) ([]Entry, error)) ([]Entry, error) {
+// await runs fn and closes the session when ctx is cancelled first, which
+// unblocks the pending SMB call.
+func await[T any](ctx context.Context, s *Session, fn func(context.Context) (T, error)) (T, error) {
+	var zero T
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return zero, err
 	}
 	type rec struct {
-		entries []Entry
-		err     error
+		value T
+		err   error
 	}
 	ch := make(chan rec, 1)
 	go func() {
-		entries, err := fn(ctx)
-		ch <- rec{entries, err}
+		value, err := fn(ctx)
+		ch <- rec{value, err}
 	}()
 	select {
 	case <-ctx.Done():
+		// Close the socket first: a blocked ListShares holds the client, and
+		// Close's Logoff would otherwise wait on it.
+		s.abort()
 		s.Close()
 		<-ch
-		return nil, ctx.Err()
+		return zero, ctx.Err()
 	case r := <-ch:
-		return r.entries, r.err
+		return r.value, r.err
 	}
 }
 

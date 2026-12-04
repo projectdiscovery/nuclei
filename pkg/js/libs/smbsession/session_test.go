@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"path"
 	"strings"
@@ -101,6 +102,87 @@ func TestListDirContextUnblocksCancelledLs(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("listing stayed blocked after cancel")
 	}
+}
+
+func TestListSharesContextUnblocksCancelledCall(t *testing.T) {
+	started := make(chan struct{})
+	closed := make(chan struct{})
+	hang := &hangBackend{fakeBackend: *newFakeBackend(nil), started: started, wait: closed}
+	sess := &Session{backend: hang, closed: closed}
+	ctx, cancel := context.WithCancel(context.Background())
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := sess.ListSharesContext(ctx)
+		errCh <- err
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ListShares did not start")
+	}
+	cancel()
+
+	select {
+	case err := <-errCh:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("share listing stayed blocked after cancel")
+	}
+}
+
+// connBackend blocks ListShares on a read from conn, like a real SMB client
+// waiting on the server, until the connection is closed.
+type connBackend struct {
+	fakeBackend
+	conn    net.Conn
+	started chan struct{}
+}
+
+func (c *connBackend) ListShares() ([]string, error) {
+	close(c.started)
+	_, err := c.conn.Read(make([]byte, 1))
+	return nil, err
+}
+
+func TestListSharesContextAbortsDialedConn(t *testing.T) {
+	local, remote := net.Pipe()
+	t.Cleanup(func() { _ = remote.Close() })
+	started := make(chan struct{})
+	backend := &connBackend{fakeBackend: *newFakeBackend(nil), conn: local, started: started}
+	// Dial leaves closed nil, so only closing the conn can release the call.
+	sess := &Session{backend: backend, conn: local}
+	ctx, cancel := context.WithCancel(context.Background())
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := sess.ListSharesContext(ctx)
+		errCh <- err
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ListShares did not start")
+	}
+	cancel()
+
+	select {
+	case err := <-errCh:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("ListShares stayed blocked after cancel")
+	}
+}
+
+func TestListSharesContextReturnsShares(t *testing.T) {
+	fake := newFakeBackend(nil)
+	fake.shares = []string{"ADMIN$", "backup"}
+	sess := &Session{backend: fake, closed: make(chan struct{})}
+	shares, err := sess.ListSharesContext(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, []string{"ADMIN$", "backup"}, shares)
 }
 
 func TestListTreeContextUnblocksCancelledLs(t *testing.T) {
@@ -280,6 +362,12 @@ type hangBackend struct {
 	started   chan struct{}
 	startOnce sync.Once
 	wait      <-chan struct{}
+}
+
+func (h *hangBackend) ListShares() ([]string, error) {
+	h.startOnce.Do(func() { close(h.started) })
+	<-h.wait
+	return nil, context.Canceled
 }
 
 func (h *hangBackend) Ls(string) ([]os.FileInfo, error) {
