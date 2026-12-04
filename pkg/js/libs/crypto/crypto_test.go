@@ -88,12 +88,14 @@ func TestHashesAndKDFs(t *testing.T) {
 		`hex(crypto.HKDF('sha256', h('0b'.repeat(22)), null, null, 42))`: "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8",
 	})
 	expectErrors(t, rt, map[string]string{
-		`crypto.Hash('crc32', 'x')`:                       "unsupported hash algorithm",
-		`crypto.HMAC('sha1', null, 'x')`:                  "key:",
-		`crypto.Hash('sha1', 'a', {})`:                    "data argument 2:",
-		`crypto.HMAC('sha1', 'k', {})`:                    "data:",
-		`crypto.PBKDF2('sha1', 'p', 's', 0, 20)`:          "iterations must be between 1",
-		`crypto.PBKDF2('sha1', 'p', 's', 1, 0)`:           "length must be positive",
+		`crypto.Hash('crc32', 'x')`:              "unsupported hash algorithm",
+		`crypto.HMAC('sha1', null, 'x')`:         "key:",
+		`crypto.Hash('sha1', 'a', {})`:           "data argument 2:",
+		`crypto.HMAC('sha1', 'k', {})`:           "data:",
+		`crypto.PBKDF2('sha1', 'p', 's', 0, 20)`: "iterations must be between 1",
+		`crypto.PBKDF2('sha1', 'p', 's', 1, 0)`:  "length must be positive",
+		// 5 output blocks of 5M iterations each is too much work
+		`crypto.PBKDF2('sha1', 'p', 's', 5000000, 100)`:   "too much work",
 		`crypto.HKDF('sha256', 'k', null, null, 1 << 30)`: "exceeds",
 	})
 }
@@ -194,6 +196,11 @@ func TestAEAD(t *testing.T) {
 		`crypto.Seal('aes-gcm', new Uint8Array(16), new Uint8Array(0), 'x')`:                                                                                                     "nonce cannot be empty",
 		`crypto.Seal('chacha20-poly1305', new Uint8Array(32), new Uint8Array(5), 'x')`:                                                                                           "nonce must be 12 bytes",
 		`crypto.Seal('aes-ccm', new Uint8Array(16), new Uint8Array(12), 'x')`:                                                                                                    "unsupported AEAD",
+		// xchacha20-poly1305 never falls back to the 12 byte nonce form
+		`crypto.Seal('xchacha20-poly1305', new Uint8Array(32), new Uint8Array(12), 'x')`: "nonce must be 24 bytes",
+		// a key size in the name is enforced
+		`crypto.Seal('aes-256-gcm', new Uint8Array(16), new Uint8Array(12), 'x')`: "key must be 32 bytes",
+		`crypto.Seal('aes-128-gcm', new Uint8Array(32), new Uint8Array(12), 'x')`: "key must be 16 bytes",
 	})
 }
 
@@ -330,6 +337,16 @@ func TestKeyAgreement(t *testing.T) {
 			const kp = crypto.DHGenerateKeyPair('modp2'), g = crypto.DHGroup('modp2');
 			return crypto.ModPow(2n, kp.PrivateKey, g.P) === bytes.ToBigInt(kp.PublicKey);
 		})()`: "true",
+		// in a tiny group g^x is 1 or p-1 for some private keys: generated
+		// pairs must always be usable (this used to fail about 1 in 10 runs)
+		`(function(){
+			const g = { P: 23n, G: 5n };
+			for (let i = 0; i < 400; i++) {
+				const a = crypto.DHGenerateKeyPair(g), b = crypto.DHGenerateKeyPair(g);
+				if (!bytes.Equal(crypto.DHComputeSecret(g, a.PrivateKey, b.PublicKey), crypto.DHComputeSecret(g, b.PrivateKey, a.PublicKey))) return 'mismatch';
+			}
+			return 'ok';
+		})()`: "ok",
 		`crypto.ModPow(4, 13, 497)`:                "445",
 		`crypto.ModPow(2n, 10n, 1000n)`:            "24",
 		`crypto.ModPow(3, -1, 11)`:                 "4",
@@ -344,11 +361,13 @@ func TestKeyAgreement(t *testing.T) {
 		`crypto.DHGroup('modp3')`:                                              "unknown dh group",
 		`crypto.DHComputeSecret('modp2', [5], [1])`:                            "outside (1, p-1)",
 		`crypto.DHComputeSecret('modp2', [5], crypto.DHGroup('modp2').P - 1n)`: "outside (1, p-1)",
-		`crypto.DHGenerateKeyPair({ P: 23n })`:                                 "needs P and G",
-		`crypto.DHGenerateKeyPair({ P: 23n, G: 23n })`:                         "generator must be in (1, p)",
-		`crypto.ModPow(2, 3, 0)`:                                               "modulus must be positive",
-		`crypto.ModPow(2, -1, 4)`:                                              "has no inverse",
-		`crypto.ModPow('2', 3, 5)`:                                             "not a string",
+		// the exponent is bounded like ModPow's
+		`crypto.DHComputeSecret('modp2', new Uint8Array(3000).fill(1), [5, 5])`: "private key must be at most",
+		`crypto.DHGenerateKeyPair({ P: 23n })`:                                  "needs P and G",
+		`crypto.DHGenerateKeyPair({ P: 23n, G: 23n })`:                          "generator must be in (1, p)",
+		`crypto.ModPow(2, 3, 0)`:                                                "modulus must be positive",
+		`crypto.ModPow(2, -1, 4)`:                                               "has no inverse",
+		`crypto.ModPow('2', 3, 5)`:                                              "not a string",
 	})
 }
 

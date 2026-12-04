@@ -173,14 +173,15 @@ func newCipher(algorithm string, key, iv []byte, encrypt bool) (*Cipher, error) 
 
 func (c *Cipher) transform(data []byte) ([]byte, error) {
 	out := make([]byte, len(data))
+	// DES, 3DES and RC4 are offered on purpose: legacy protocols still use them
 	if c.stream != nil {
-		c.stream.XORKeyStream(out, data)
+		c.stream.XORKeyStream(out, data) // codeql[go/weak-cryptographic-algorithm]
 		return out, nil
 	}
 	if len(data)%c.blockSize != 0 {
 		return nil, fmt.Errorf("data length %d is not a multiple of the %d byte block size (pad it first, e.g. crypto.Pad)", len(data), c.blockSize)
 	}
-	c.block.CryptBlocks(out, data)
+	c.block.CryptBlocks(out, data) // codeql[go/weak-cryptographic-algorithm]
 	return out, nil
 }
 
@@ -339,7 +340,7 @@ func Seal(ctx context.Context, algorithm string, key, nonce, plaintext jsutils.B
 	if err != nil {
 		return nil, err
 	}
-	return jsutils.BytesToValue(ctx, a.Seal(nil, n, raw, ad))
+	return jsutils.BytesToValue(ctx, a.Seal(nil, n, raw, ad)) // codeql[go/weak-cryptographic-algorithm]
 }
 
 // Open verifies and decrypts ciphertext||tag produced by Seal. It throws if
@@ -381,9 +382,20 @@ func aeadArgs(algorithm string, key, nonce, data jsutils.BytesLike, aad []jsutil
 		}
 	}
 	var a cipher.AEAD
-	switch strings.ToLower(strings.TrimSpace(algorithm)) {
+	name := strings.ToLower(strings.TrimSpace(algorithm))
+	switch name {
 	case "aes-gcm", "aes-128-gcm", "aes-192-gcm", "aes-256-gcm":
-		block, err := (cipherSpec{family: "aes"}).newBlock(k)
+		spec := cipherSpec{family: "aes"}
+		// a name such as aes-256-gcm fixes the key size
+		switch name {
+		case "aes-128-gcm":
+			spec.keySize = 16
+		case "aes-192-gcm":
+			spec.keySize = 24
+		case "aes-256-gcm":
+			spec.keySize = 32
+		}
+		block, err := spec.newBlock(k)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
@@ -399,7 +411,9 @@ func aeadArgs(algorithm string, key, nonce, data jsutils.BytesLike, aad []jsutil
 			return nil, nil, nil, nil, err
 		}
 	case "chacha20-poly1305", "xchacha20-poly1305":
-		if len(n) == chacha20poly1305.NonceSizeX {
+		// chacha20-poly1305 takes a 12 byte nonce, or a 24 byte one for
+		// XChaCha20; xchacha20-poly1305 always uses the 24 byte form
+		if name == "xchacha20-poly1305" || len(n) == chacha20poly1305.NonceSizeX {
 			a, err = chacha20poly1305.NewX(k)
 		} else {
 			a, err = chacha20poly1305.New(k)

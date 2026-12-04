@@ -360,14 +360,23 @@ func DHGenerateKeyPair(ctx context.Context, group goja.Value) (map[string]any, e
 	}
 	// private key in [2, p-2]
 	limit := new(big.Int).Sub(p, big.NewInt(3))
-	x, err := rand.Int(rand.Reader, limit)
-	if err != nil {
-		return nil, err
-	}
-	x.Add(x, big.NewInt(2))
-	y := new(big.Int).Exp(g, x, p)
+	one, pMinus1 := big.NewInt(1), new(big.Int).Sub(p, big.NewInt(1))
 	size := (p.BitLen() + 7) / 8
-	return keyPair(ctx, x.FillBytes(make([]byte, size)), y.FillBytes(make([]byte, size)))
+	// DHComputeSecret rejects public keys outside (1, p-1), so never hand
+	// one out: small groups can produce g^x equal to 1 or p-1
+	for range 64 {
+		x, err := rand.Int(rand.Reader, limit)
+		if err != nil {
+			return nil, err
+		}
+		x.Add(x, big.NewInt(2))
+		y := new(big.Int).Exp(g, x, p)
+		if y.Cmp(one) <= 0 || y.Cmp(pMinus1) >= 0 {
+			continue
+		}
+		return keyPair(ctx, x.FillBytes(make([]byte, size)), y.FillBytes(make([]byte, size)))
+	}
+	return nil, fmt.Errorf("could not generate a usable key pair: the generator has too small an order in this group")
 }
 
 // DHComputeSecret computes the shared secret peerPublicKey^privateKey mod p
@@ -386,6 +395,10 @@ func DHComputeSecret(ctx context.Context, group goja.Value, privateKey, peerPubl
 	x, err := bigArg("private key", privateKey)
 	if err != nil {
 		return nil, err
+	}
+	// same bound as ModPow, so a huge exponent cannot stall a scan
+	if x.BitLen() > maxModulusBits {
+		return nil, fmt.Errorf("private key must be at most %d bits", maxModulusBits)
 	}
 	y, err := bigArg("peer public key", peerPublicKey)
 	if err != nil {

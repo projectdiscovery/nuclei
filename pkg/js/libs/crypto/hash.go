@@ -25,7 +25,9 @@ import (
 
 const supportedHashes = "md4, md5, sha1, sha224, sha256, sha384, sha512, sha512-256, sha3-256 or sha3-512"
 
-// maxIterations bounds PBKDF2 so a template cannot stall a scan.
+// maxIterations bounds PBKDF2 so a template cannot stall a scan. It limits
+// both the iteration count and the total work, iterations times the number
+// of output blocks.
 const maxIterations = 10_000_000
 
 func hashFunc(algorithm string) (func() hash.Hash, error) {
@@ -115,6 +117,11 @@ func PBKDF2(ctx context.Context, algorithm string, password, salt jsutils.BytesL
 	}
 	if err := checkLength(length); err != nil {
 		return nil, err
+	}
+	// every output block repeats all iterations
+	blocks := (length + newHash().Size() - 1) / newHash().Size()
+	if int64(iterations)*int64(blocks) > maxIterations {
+		return nil, fmt.Errorf("%d iterations for %d output bytes is too much work (iterations times output blocks is at most %d)", iterations, length, maxIterations)
 	}
 	pw, err := argBytes("password", password)
 	if err != nil {
