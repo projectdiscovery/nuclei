@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"reflect"
 
 	"github.com/projectdiscovery/goja"
 	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
@@ -367,7 +368,19 @@ func PackArgs(format string, values any) ([]byte, error) {
 		return Pack(format, v...)
 	case nil:
 		return Pack(format)
+	case []byte:
+		// a Uint8Array is one byte string value
+		return Pack(format, v)
 	default:
+		// other slices and arrays (Int32Array exports as []int32) are lists
+		// of values, as they were before the codec was rewritten
+		if rv := reflect.ValueOf(values); rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+			args := make([]any, rv.Len())
+			for i := range args {
+				args[i] = rv.Index(i).Interface()
+			}
+			return Pack(format, args...)
+		}
 		return Pack(format, v)
 	}
 }
@@ -422,9 +435,19 @@ func toBigInt(value any) (*big.Int, error) {
 		return big.NewInt(int64(v)), nil
 	case int32:
 		return big.NewInt(int64(v)), nil
+	case int16:
+		return big.NewInt(int64(v)), nil
+	case int8:
+		return big.NewInt(int64(v)), nil
 	case uint64:
 		return new(big.Int).SetUint64(v), nil
+	case uint:
+		return new(big.Int).SetUint64(uint64(v)), nil
 	case uint32:
+		return new(big.Int).SetUint64(uint64(v)), nil
+	case uint16:
+		return new(big.Int).SetUint64(uint64(v)), nil
+	case uint8:
 		return new(big.Int).SetUint64(uint64(v)), nil
 	case bool:
 		if v {
@@ -464,6 +487,18 @@ func toFloat(value any) (float64, error) {
 	case int64:
 		return float64(v), nil
 	case int:
+		return float64(v), nil
+	case int32:
+		return float64(v), nil
+	case int16:
+		return float64(v), nil
+	case int8:
+		return float64(v), nil
+	case uint32:
+		return float64(v), nil
+	case uint16:
+		return float64(v), nil
+	case uint8:
 		return float64(v), nil
 	case *big.Int:
 		f, _ := new(big.Float).SetInt(v).Float64()

@@ -242,3 +242,20 @@ func mustParse(t *testing.T, format string) *Format {
 	require.NoError(t, err)
 	return f
 }
+
+func TestLengthBounds(t *testing.T) {
+	n, err := Length(int64(70000))
+	require.NoError(t, err)
+	require.Equal(t, 70000, n)
+
+	n, err = Length(uint64(1 << 20))
+	require.NoError(t, err)
+	require.Equal(t, 1<<20, n)
+
+	_, err = Length(int64(-1))
+	require.ErrorContains(t, err, "cannot be negative")
+	_, err = Length(uint64(1<<62) + 1)
+	require.ErrorContains(t, err, "too large")
+	_, err = Length("5")
+	require.ErrorContains(t, err, "must be an integer field")
+}

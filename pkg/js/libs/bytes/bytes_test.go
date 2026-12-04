@@ -597,6 +597,13 @@ func TestWideIntegers(t *testing.T) {
 func TestLengthPrefixed(t *testing.T) {
 	rt := newRuntime(t)
 	expectAll(t, rt, map[string]string{
+		// a payload that does not fit leaves no prefix behind
+		`(function(){
+			const b = new bytes.Buffer().Fill(64 * 1024 * 1024 - 3);
+			const before = b.Len();
+			try { b.WritePrefixed('B', 'abcd'); } catch (e) { return String(b.Len() === before); }
+			return 'no error';
+		})()`: "true",
 		`new bytes.Buffer().WritePrefixed('>H', 'hello').Hex()`:                                "000568656c6c6f",
 		`new bytes.Buffer().WritePrefixed('B', [0xde, 0xad]).Hex()`:                            "02dead",
 		`new bytes.Buffer().WritePrefixed('<I', 'hi', 'utf16le').Hex()`:                        "0400000068006900",

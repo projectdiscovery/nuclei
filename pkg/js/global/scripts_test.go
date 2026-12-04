@@ -259,6 +259,9 @@ func TestRandInt(t *testing.T) {
 	runtime := newHelpersRuntime(t)
 	for code, want := range map[string]string{
 		`Number.isInteger(RandInt()) && RandInt() >= 0`: "true",
+		// results stay exactly representable: the top of the range is allowed
+		`RandInt(9007199254740991, 9007199254740992) === Number.MAX_SAFE_INTEGER`:                                                     "true",
+		`(function(){ for (let i = 0; i < 500; i++) { if (RandInt() > Number.MAX_SAFE_INTEGER) return 'too big'; } return 'ok'; })()`: "ok",
 		// bounds are [0, max) and [min, max)
 		`(function(){ for (let i = 0; i < 2000; i++) { const n = RandInt(3); if (n < 0 || n >= 3) return n; } return 'ok'; })()`:            "ok",
 		`(function(){ for (let i = 0; i < 2000; i++) { const n = RandInt(-2, 2); if (n < -2 || n >= 2) return n; } return 'ok'; })()`:       "ok",
@@ -274,6 +277,9 @@ func TestRandInt(t *testing.T) {
 		`RandInt(5, 5)`:    "must be greater than min",
 		`RandInt(5, 1)`:    "must be greater than min",
 		`RandInt(1, 2, 3)`: "at most 2 arguments",
+		// beyond 2^53 a result could round to the excluded upper bound
+		`RandInt(9007199254740994, 9007199254740996)`: "within +-2^53",
+		`RandInt(-9007199254740994, 0)`:               "within +-2^53",
 	} {
 		got := evalString(t, runtime, `attempt(() => `+code+`)`)
 		if !strings.Contains(got, msg) {

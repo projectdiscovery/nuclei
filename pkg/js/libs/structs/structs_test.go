@@ -54,6 +54,10 @@ func TestJSPackReturnsUint8Array(t *testing.T) {
 		`structs.Pack('3s', [new Uint8Array([1, 2, 3])])`:          "010203",
 		`structs.Pack('3s', new Uint8Array([1, 2, 3]))`:            "010203",
 		`structs.Pack('2x?', true)`:                                "000001",
+		// non-byte typed arrays are lists of values, as they always were
+		`structs.Pack('II', new Int32Array([1, 2]))`:   "0100000002000000",
+		`structs.Pack('>HH', new Uint16Array([1, 2]))`: "00010002",
+		`structs.Pack('<bh', new Int8Array([-1, 2]))`:  "ff0200",
 	}
 	for code, want := range cases {
 		t.Run(code, func(t *testing.T) {

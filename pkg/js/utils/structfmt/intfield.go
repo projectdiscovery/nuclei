@@ -2,6 +2,7 @@ package structfmt
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 	"strings"
 )
@@ -136,6 +137,10 @@ func Length(value any) (int, error) {
 	}
 	if n < 0 {
 		return 0, fmt.Errorf("length cannot be negative (got %d)", n)
+	}
+	// int is 32 bits on some builds, where the conversion would wrap
+	if n > int64(math.MaxInt) {
+		return 0, fmt.Errorf("length %d is too large", n)
 	}
 	return int(n), nil
 }

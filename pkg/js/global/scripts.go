@@ -320,10 +320,16 @@ func RegisterNativeScripts(runtime *goja.Runtime) error {
 	return nil
 }
 
-// randInt returns a random int64 from crypto/rand: any non-negative value
-// without arguments, otherwise one in [0, max) or [min, max).
+// maxSafeInteger is 2^53, the end of the range where javascript numbers hold
+// every integer exactly.
+const maxSafeInteger = int64(1) << 53
+
+// randInt returns a random int64 from crypto/rand: a non-negative value below
+// 2^53 without arguments, otherwise one in [0, max) or [min, max). Bounds stay
+// within +-2^53 so the result reaches javascript without rounding, which could
+// otherwise turn it into the excluded upper bound.
 func randInt(bounds ...int64) (int64, error) {
-	lo, hi := int64(0), int64(1<<63-1)
+	lo, hi := int64(0), maxSafeInteger
 	switch len(bounds) {
 	case 0:
 	case 1:
@@ -335,6 +341,9 @@ func randInt(bounds ...int64) (int64, error) {
 	}
 	if hi <= lo {
 		return 0, fmt.Errorf("max (%d) must be greater than min (%d) for RandInt", hi, lo)
+	}
+	if lo < -maxSafeInteger || hi > maxSafeInteger {
+		return 0, fmt.Errorf("RandInt bounds must be within +-2^53 (%d), the range javascript numbers hold exactly", maxSafeInteger)
 	}
 	span := new(big.Int).Sub(big.NewInt(hi), big.NewInt(lo))
 	n, err := rand.Int(rand.Reader, span)

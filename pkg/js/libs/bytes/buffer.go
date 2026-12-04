@@ -162,10 +162,8 @@ func (b *Buffer) WritePrefixed(format string, data jsutils.BytesLike, encoding .
 	if err != nil {
 		return nil, fmt.Errorf("length %d does not fit format %q: %w", len(payload), format, err)
 	}
-	if _, err := b.append(prefix); err != nil {
-		return nil, err
-	}
-	return b.append(payload)
+	// one append, so a size error leaves no prefix without its payload
+	return b.append(append(prefix[:len(prefix):len(prefix)], payload...))
 }
 
 // WriteLatin1 appends a binary string: every character becomes one byte, so
