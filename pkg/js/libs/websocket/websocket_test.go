@@ -14,6 +14,7 @@ import (
 	"github.com/gobwas/ws"
 	"github.com/gobwas/ws/wsutil"
 	"github.com/projectdiscovery/goja"
+	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/stretchr/testify/require"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -257,4 +258,37 @@ func TestServerCloseReleasesConnection(t *testing.T) {
 	client.Send("close-me")
 	require.Contains(t, thrown(func() { client.Receive() }), "closed by server")
 	require.Nil(t, client.conn, "the closed connection must be released")
+}
+
+func TestBinaryMessagesAreLossless(t *testing.T) {
+	server := httptest.NewServer(echoHandler())
+	defer server.Close()
+	executionID := initExec(t, &types.Options{})
+
+	runtime := goja.New()
+	runtime.SetContextValue("executionId", executionID)
+	runtime.SetContextValue("ctx", context.Background())
+	runtime.SetContextValue(utils.RuntimeContextKey, runtime)
+	obj, err := runtime.New(runtime.ToValue(NewClient), runtime.ToValue(wsURL(server)+"/socket"), runtime.ToValue(Options{}))
+	require.NoError(t, err)
+	require.NoError(t, runtime.Set("client", obj))
+	t.Cleanup(obj.Export().(*Client).Close)
+
+	v, err := runtime.RunString(`(function(){
+		const out = [client.Receive()];
+		// bytes that are not valid UTF-8 survive the round trip
+		client.SendBinary(new Uint8Array([0x00, 0xff, 0x80, 0xc3, 0x28]));
+		const m = client.ReceiveBytes();
+		out.push(m instanceof Uint8Array, Array.from(m).join());
+		client.SendBinary([1, 2, 3]);
+		out.push(Array.from(client.ReceiveBytes()).join());
+		client.Send('text');
+		out.push(String.fromCharCode(...client.ReceiveBytes()));
+		return out.join('|');
+	})()`)
+	require.NoError(t, err)
+	require.Equal(t, "welcome|true|0,255,128,195,40|1,2,3|text", v.String())
+
+	_, err = runtime.RunString(`client.SendBinary([256])`)
+	require.ErrorContains(t, err, "value 256 is out of byte range")
 }

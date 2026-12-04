@@ -3,9 +3,11 @@ package compiler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/projectdiscovery/goja"
+	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/utils/errkit"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 
@@ -129,6 +131,14 @@ func (c *Compiler) ExecuteWithOptions(ctx context.Context, program *goja.Program
 		if val, ok := err.(*goja.Exception); ok {
 			if x := val.Unwrap(); x != nil {
 				err = x
+			} else if thrown := val.Value(); thrown != nil {
+				// report what the script threw without the position goja
+				// appends (" at <eval>:12:3(45)"). The value is converted
+				// once: a script's toString may behave differently on a
+				// second call.
+				msg := thrown.String()
+				gologger.Debug().Msgf("javascript exception: %s", msg)
+				err = errors.New(msg)
 			}
 		}
 		e := NewExecuteResult()
@@ -181,9 +191,11 @@ func SourceAutoMode(script string, strict bool) (*goja.Program, error) {
 
 // executionTimeout also bounds admission, with a fresh budget after a slot is acquired.
 // A caller deadline remains the overall limit across both phases.
+// The returned context is always cancelled when the script is done, with or
+// without a timeout, so sockets and listeners tied to it are closed too.
 func executionTimeout(ctx context.Context, opts *ExecuteOptions) (context.Context, context.CancelFunc) {
 	if opts == nil || opts.TimeoutVariants == nil {
-		return ctx, func() {}
+		return context.WithCancel(ctx)
 	}
 	return context.WithTimeoutCause(ctx, opts.TimeoutVariants.JsCompilerExecutionTimeout, ErrJSExecDeadline)
 }

@@ -1,15 +1,6 @@
 
 
 /**
- * Client wraps an authenticated session to a Domain Controller and exposes
- * DCSync helpers.
- * @example
- * ```javascript
- * const sd = require('nuclei/secretsdump');
- * const c = new sd.Client('dc01.acme.local', 'acme.local', 'admin', 'P@ss');
- * const krbtgt = c.DCSync('krbtgt');
- * ExportAs('krbtgt_nthash', krbtgt.nthash);
- * ```
  */
 export class Client {
     
@@ -68,26 +59,25 @@ export class Client {
 
 
 /**
- * Secret is the result of a DCSync against a single principal.
  */
 export interface Secret {
     
-    sam_account_name?: string,
+    SAMAccountName?: string,
     
-    distinguished_name?: string,
+    DistinguishedName?: string,
     
-    rid?: number,
+    RID?: number,
     
-    nthash?: string,
+    NTHash?: string,
     
-    lmhash?: string,
+    LMHash?: string,
     
-    nthash_history?: string[],
+    NTHashHistory?: string[],
     
-    lmhash_history?: string[],
+    LMHashHistory?: string[],
     
-    user_account_control?: number,
+    UserAccountControl?: number,
     
-    pwd_last_set?: number,
+    PwdLastSet?: number,
 }
 

@@ -25,6 +25,10 @@ type Dialers struct {
 	LocalFileAccessAllowed     bool
 	RestrictLocalNetworkAccess bool
 	ExcludeTargets             []string
+	// SocksProxy reports whether TCP connections go through a SOCKS proxy.
+	// Raw sockets that cannot use it (e.g. javascript UDP sockets) refuse
+	// to open instead of bypassing it.
+	SocksProxy bool
 
 	sync.Mutex
 }

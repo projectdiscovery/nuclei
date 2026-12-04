@@ -14,10 +14,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/projectdiscovery/goja"
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
+
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/utils/errkit"
-	"github.com/projectdiscovery/utils/reader"
 	ztls "github.com/zmap/zcrypto/tls"
 )
 
@@ -232,48 +234,41 @@ func Open(ctx context.Context, protocol, address string) (*NetConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &NetConn{conn: conn, timeout: timeout}, nil
+	return &NetConn{conn: conn, timeout: timeout, host: dialTargetHost(address)}, nil
 }
 
 // OpenTLS opens a new TLS connection to the address with a timeout.
+// Optional TLS options set the server name (SNI), ALPN protocols, TLS
+// versions, certificate verification (off by default) and a client
+// certificate.
 // supported protocols: tcp, udp
 // @example
 // ```javascript
 // const net = require('nuclei/net');
 // const conn = net.OpenTLS('tcp', 'acme.com:443');
 // ```
-func OpenTLS(ctx context.Context, protocol, address string) (*NetConn, error) {
-	return openTLS(ctx, protocol, address, TLSOptions{})
+// @example
+// ```javascript
+// const net = require('nuclei/net');
+// const conn = net.OpenTLS('tcp', 'acme.com:443', { ServerName: 'internal.acme.com', ALPN: ['h2'], MinVersion: '1.2' });
+// log(conn.TLSInfo().ALPN);
+// ```
+func OpenTLS(ctx context.Context, protocol, address string, options ...TLSOptions) (*NetConn, error) {
+	if len(options) > 1 {
+		return nil, fmt.Errorf("expected at most one TLS options object, got %d", len(options))
+	}
+	var opts TLSOptions
+	if len(options) == 1 {
+		opts = options[0]
+	}
+	return openTLS(ctx, protocol, address, opts)
 }
 
-type (
-	// TLSOptions configures OpenTLSWithOptions. All fields are optional.
-	// @example
-	// ```javascript
-	// const net = require('nuclei/net');
-	// const conn = net.OpenTLSWithOptions('tcp', 'acme.com:443', {ALPN: ['h2'], MaxVersion: 'tls12'});
-	// log(conn.NegotiatedProtocol());
-	// ```
-	TLSOptions struct {
-		// ALPN is the list of protocols offered in the ALPN extension, in
-		// order of preference (e.g. ['h2', 'http/1.1']). Empty sends no ALPN.
-		ALPN []string
-		// MinVersion is the lowest TLS version to accept: tls10, tls11,
-		// tls12 or tls13. Empty defaults to tls10.
-		MinVersion string
-		// MaxVersion is the highest TLS version to offer: tls10, tls11,
-		// tls12 or tls13. Empty uses the Go default (tls13).
-		MaxVersion string
-		// ServerName overrides the SNI sent in the ClientHello. Empty uses
-		// the host part of the address.
-		ServerName string
-	}
-)
-
 // OpenTLSWithOptions opens a new TLS connection to the address using the
-// given ALPN protocols, TLS version range and SNI.
-// Use NegotiatedProtocol, TLSVersion and CipherSuite on the returned
-// connection to inspect what the server selected.
+// given options (ALPN protocols, TLS version range, SNI, ...). It is the
+// same as OpenTLS with an options object.
+// Use NegotiatedProtocol, TLSVersion and CipherSuite (or TLSInfo) on the
+// returned connection to inspect what the server selected.
 // supported protocols: tcp
 // @example
 // ```javascript
@@ -285,62 +280,10 @@ func OpenTLSWithOptions(ctx context.Context, protocol, address string, opts TLSO
 	return openTLS(ctx, protocol, address, opts)
 }
 
-// tlsVersions maps TLSOptions version names to crypto/tls versions.
-var tlsVersions = map[string]uint16{
-	"tls10": tls.VersionTLS10,
-	"tls11": tls.VersionTLS11,
-	"tls12": tls.VersionTLS12,
-	"tls13": tls.VersionTLS13,
-}
-
-// parseTLSVersion returns the crypto/tls version for name, or 0 when name is
-// empty.
-func parseTLSVersion(name string) (uint16, error) {
-	if name == "" {
-		return 0, nil
-	}
-	v, ok := tlsVersions[strings.ToLower(strings.TrimSpace(name))]
-	if !ok {
-		return 0, fmt.Errorf("invalid TLS version %q (expected tls10, tls11, tls12 or tls13)", name)
-	}
-	return v, nil
-}
-
-// tlsConfigFromOptions builds the client config for address from opts.
-func tlsConfigFromOptions(address string, opts TLSOptions) (*tls.Config, error) {
-	minVersion, err := parseTLSVersion(opts.MinVersion)
-	if err != nil {
-		return nil, err
-	}
-	maxVersion, err := parseTLSVersion(opts.MaxVersion)
-	if err != nil {
-		return nil, err
-	}
-	if minVersion == 0 {
-		minVersion = tls.VersionTLS10
-	}
-	if maxVersion != 0 && maxVersion < minVersion {
-		return nil, fmt.Errorf("TLS MaxVersion %s is lower than MinVersion %s", opts.MaxVersion, opts.MinVersion)
-	}
-
-	config := &tls.Config{
-		InsecureSkipVerify: true, // codeql[go/disabled-certificate-check]
-		MinVersion:         minVersion,
-		MaxVersion:         maxVersion,
-	}
-	if len(opts.ALPN) > 0 {
-		config.NextProtos = append([]string(nil), opts.ALPN...)
-	}
-	config.ServerName = opts.ServerName
-	if config.ServerName == "" {
-		config.ServerName = dialTargetHost(address)
-	}
-	return config, nil
-}
-
 func openTLS(ctx context.Context, protocol, address string, opts TLSOptions) (*NetConn, error) {
 	timeout := getTimeoutFromContext(ctx)
-	config, err := tlsConfigFromOptions(address, opts)
+	host := dialTargetHost(address)
+	config, err := buildTLSConfig(host, []TLSOptions{opts})
 	if err != nil {
 		return nil, err
 	}
@@ -367,7 +310,7 @@ func openTLS(ctx context.Context, protocol, address string, opts TLSOptions) (*N
 		if err != nil {
 			return nil, err
 		}
-		return newTLSNetConn(conn, timeout), nil
+		return newTLSNetConn(conn, timeout, host), nil
 	}
 
 	executionId, err := executionIDFromContext(ctx)
@@ -382,7 +325,7 @@ func openTLS(ctx context.Context, protocol, address string, opts TLSOptions) (*N
 	if err != nil {
 		return nil, err
 	}
-	return newTLSNetConn(conn, timeout), nil
+	return newTLSNetConn(conn, timeout, host), nil
 }
 
 // tlsClientConn is a client-side TLS connection from crypto/tls or zcrypto.
@@ -422,21 +365,36 @@ func dialTLS(ctx context.Context, protocol, address string, client func(net.Conn
 }
 
 // ztlsConfig converts config to the zcrypto config used for the fallback
-// handshake, keeping the SNI, ALPN and version bounds.
+// handshake, keeping the SNI, ALPN, version bounds and client certificate.
 func ztlsConfig(config *tls.Config) *ztls.Config {
-	return &ztls.Config{
+	zconfig := &ztls.Config{
 		InsecureSkipVerify: config.InsecureSkipVerify, // codeql[go/disabled-certificate-check]
 		MinVersion:         config.MinVersion,
 		MaxVersion:         config.MaxVersion,
 		NextProtos:         config.NextProtos,
 		ServerName:         config.ServerName,
 	}
+	// a legacy server that asks for a client certificate must get it too
+	for _, cert := range config.Certificates {
+		zconfig.Certificates = append(zconfig.Certificates, ztls.Certificate{
+			Certificate: cert.Certificate,
+			PrivateKey:  cert.PrivateKey,
+		})
+	}
+	return zconfig
 }
 
 // newTLSNetConn wraps a TLS connection and records its handshake result.
-func newTLSNetConn(conn net.Conn, timeout time.Duration) *NetConn {
-	c := &NetConn{conn: conn, timeout: timeout}
-	switch tc := conn.(type) {
+func newTLSNetConn(conn net.Conn, timeout time.Duration, host string) *NetConn {
+	c := &NetConn{conn: conn, timeout: timeout, host: host}
+	c.recordTLSState()
+	return c
+}
+
+// recordTLSState saves the handshake result of a crypto/tls or zcrypto
+// connection.
+func (c *NetConn) recordTLSState() {
+	switch tc := c.conn.(type) {
 	case *tls.Conn:
 		state := tc.ConnectionState()
 		c.tlsState = &tlsState{
@@ -453,7 +411,6 @@ func newTLSNetConn(conn net.Conn, timeout time.Duration) *NetConn {
 			cipherSuite:        state.CipherSuite,
 		}
 	}
-	return c
 }
 
 // tlsState is the handshake result of a TLS NetConn.
@@ -475,11 +432,19 @@ type (
 		// conn is nil when no connection is open.
 		conn    net.Conn
 		timeout time.Duration
+		// host is the dialed host, used as the default TLS server name
+		host string
+		// pending holds received bytes that have not been read yet, so reads
+		// that wait for a delimiter or a pattern never lose data
+		pending []byte
+		// pendingErr is a read error that arrived together with data. The
+		// data is returned first and the error by the next read.
+		pendingErr error
 		// tlsState is nil for plain connections.
 		tlsState *tlsState
-		// pendingErr is a read error that arrived together with data in Recv.
-		// The data is returned first and the error on the next Recv.
-		pendingErr error
+		// stopCleanup cancels the close-when-the-script-ends hook of an
+		// accepted connection once it is closed by hand.
+		stopCleanup func() bool
 	}
 )
 
@@ -545,7 +510,12 @@ func (c *NetConn) Close() error {
 
 	err := c.conn.Close()
 	c.conn = nil
+	c.pending = nil
 	c.pendingErr = nil
+	if c.stopCleanup != nil {
+		c.stopCleanup()
+		c.stopCleanup = nil
+	}
 
 	return err
 }
@@ -575,32 +545,34 @@ func (c *NetConn) unsetDeadLine() {
 	_ = c.conn.SetDeadline(time.Time{})
 }
 
-// SendArray sends array data to connection
+// SendArray sends an array to the connection. Each element is written in
+// order: numbers as single bytes (0-255), strings as UTF-8 and byte values
+// (Uint8Array, Buffer, nested arrays) as raw bytes.
 // @example
 // ```javascript
 // const net = require('nuclei/net');
 // const conn = net.Open('tcp', 'acme.com:80');
 // conn.SendArray(['hello', 'world']);
 // ```
-func (c *NetConn) SendArray(data []interface{}) error {
-	if c.conn == nil {
-		return errNoConnection
+// @example
+// ```javascript
+// const net = require('nuclei/net');
+// const conn = net.Open('tcp', 'acme.com:80');
+// conn.SendArray([0x16, 0x03, 0x01, 'payload']);
+// ```
+func (c *NetConn) SendArray(data jsutils.BytesLike) error {
+	if data == nil || goja.IsUndefined(data) || goja.IsNull(data) {
+		return fmt.Errorf("invalid SendArray data: expected an array, got %v", data)
 	}
-
-	c.setDeadLine()
-	defer c.unsetDeadLine()
-	input := types.ToByteSlice(data)
-	length, err := c.conn.Write(input)
+	input, err := jsutils.FlattenToBytes(data.Export())
 	if err != nil {
-		return err
+		return fmt.Errorf("invalid SendArray data: %w", err)
 	}
-	if length < len(input) {
-		return fmt.Errorf("failed to write all bytes (%d bytes written, %d bytes expected)", length, len(input))
-	}
-	return nil
+	return c.write(input)
 }
 
-// SendHex sends hex data to connection
+// SendHex decodes a hex string (whitespace is ignored) and sends it to the
+// connection.
 // @example
 // ```javascript
 // const net = require('nuclei/net');
@@ -608,85 +580,60 @@ func (c *NetConn) SendArray(data []interface{}) error {
 // conn.SendHex('68656c6c6f');
 // ```
 func (c *NetConn) SendHex(data string) error {
-	if c.conn == nil {
-		return errNoConnection
-	}
-
-	c.setDeadLine()
-	defer c.unsetDeadLine()
-	bin, err := hex.DecodeString(data)
+	bin, err := hex.DecodeString(strings.Join(strings.Fields(data), ""))
 	if err != nil {
 		return err
 	}
-	length, err := c.conn.Write(bin)
-	if err != nil {
-		return err
-	}
-	if length < len(bin) {
-		return fmt.Errorf("failed to write all bytes (%d bytes written, %d bytes expected)", length, len(bin))
-	}
-	return nil
+	return c.write(bin)
 }
 
-// Send sends data to the connection with a timeout.
+// Send sends data to the connection with a timeout. Strings are sent as
+// UTF-8; byte values (Uint8Array, number[], ArrayBuffer, Buffer) are sent
+// as raw bytes.
 // @example
 // ```javascript
 // const net = require('nuclei/net');
 // const conn = net.Open('tcp', 'acme.com:80');
 // conn.Send('hello');
 // ```
-func (c *NetConn) Send(data string) error {
-	if c.conn == nil {
-		return errNoConnection
-	}
-
-	c.setDeadLine()
-	defer c.unsetDeadLine()
-	bin := []byte(data)
-	length, err := c.conn.Write(bin)
+// @example
+// ```javascript
+// const net = require('nuclei/net');
+// const bytes = require('nuclei/bytes');
+// const conn = net.Open('tcp', 'acme.com:80');
+// conn.Send(new bytes.Buffer().WriteU32BE(1).WriteString('hi'));
+// ```
+func (c *NetConn) Send(data jsutils.BytesLike) error {
+	bin, err := jsutils.ToBytes(data)
 	if err != nil {
-		return err
+		return fmt.Errorf("invalid Send data: %w", err)
 	}
-	if length < len(bin) {
-		return fmt.Errorf("failed to write all bytes (%d bytes written, %d bytes expected)", length, len(data))
-	}
-	return nil
+	return c.write(bin)
 }
 
 // RecvFull receives data from the connection with a timeout.
 // If N is 0, it will read all data sent by the server with 8MB limit.
 // it tries to read until N bytes or timeout is reached.
+// The data is returned as a Uint8Array.
 // @example
 // ```javascript
 // const net = require('nuclei/net');
 // const conn = net.Open('tcp', 'acme.com:80');
 // const data = conn.RecvFull(1024);
 // ```
-func (c *NetConn) RecvFull(N int) ([]byte, error) {
-	if c.conn == nil {
-		return []byte{}, errNoConnection
-	}
-
-	c.setDeadLine()
-	defer c.unsetDeadLine()
-	if N == 0 {
-		// in utils we use -1 to indicate read all rather than 0
-		N = -1
-	}
-	bin, err := reader.ConnReadNWithTimeout(c.conn, int64(N), c.timeout)
+func (c *NetConn) RecvFull(ctx context.Context, N int) (jsutils.Uint8Array, error) {
+	bin, err := c.recvFull(N)
 	if err != nil {
-		return []byte{}, errkit.Wrapf(err, "failed to read %d bytes", N)
+		return nil, err
 	}
-	return bin, nil
+	return c.toValue(ctx, bin)
 }
 
 // Recv is similar to RecvFull but does not guarantee full read instead
 // it creates a buffer of N bytes and returns whatever is returned by the connection
 // for reading headers or initial bytes from the server this is usually used.
 // for reading a fixed number of already known bytes (ex: body based on content-length) use RecvFull.
-// When a read returns data together with an error (e.g. the server closed
-// the connection right after its last bytes), the data is returned first
-// and the error is returned by the next call.
+// The data is returned as a Uint8Array.
 // @example
 // ```javascript
 // const net = require('nuclei/net');
@@ -694,38 +641,17 @@ func (c *NetConn) RecvFull(N int) ([]byte, error) {
 // const data = conn.Recv(1024);
 // log(`Received ${data.length} bytes from the server`)
 // ```
-func (c *NetConn) Recv(N int) ([]byte, error) {
-	if c.conn == nil {
-		return []byte{}, errNoConnection
-	}
-	if N == 0 {
-		N = 4096
-	}
-	if err := c.pendingErr; err != nil {
-		c.pendingErr = nil
-		return []byte{}, errkit.Wrapf(err, "failed to read %d bytes", N)
-	}
-
-	c.setDeadLine()
-	defer c.unsetDeadLine()
-	b := make([]byte, N)
-	n, err := c.conn.Read(b)
+func (c *NetConn) Recv(ctx context.Context, N int) (jsutils.Uint8Array, error) {
+	bin, err := c.recv(N)
 	if err != nil {
-		if n > 0 {
-			// A Read can return data and an error together, e.g. crypto/tls
-			// returns the last record's plaintext with io.EOF when the
-			// server's close_notify arrives in the same segment. Return the
-			// data now and the error on the next call so it isn't lost.
-			c.pendingErr = err
-			return b[:n], nil
-		}
-		return []byte{}, errkit.Wrapf(err, "failed to read %d bytes", N)
+		return nil, err
 	}
-	return b[:n], nil
+	return c.toValue(ctx, bin)
 }
 
 // RecvFullString receives data from the connection with a timeout
-// output is returned as a string.
+// output is returned as a UTF-8 decoded string. For binary data use
+// RecvFull, or bytes.ToString(data, 'latin1') which keeps every byte.
 // If N is 0, it will read all data sent by the server with 8MB limit.
 // @example
 // ```javascript
@@ -734,7 +660,7 @@ func (c *NetConn) Recv(N int) ([]byte, error) {
 // const data = conn.RecvFullString(1024);
 // ```
 func (c *NetConn) RecvFullString(N int) (string, error) {
-	bin, err := c.RecvFull(N)
+	bin, err := c.recvFull(N)
 	if err != nil {
 		return "", err
 	}
@@ -745,8 +671,6 @@ func (c *NetConn) RecvFullString(N int) (string, error) {
 // it creates a buffer of N bytes and returns whatever is returned by the connection
 // for reading headers or initial bytes from the server this is usually used.
 // for reading a fixed number of already known bytes (ex: body based on content-length) use RecvFullString.
-// Like Recv, data that arrives with a read error is returned first and
-// the error is returned by the next call.
 // @example
 // ```javascript
 // const net = require('nuclei/net');
@@ -754,15 +678,15 @@ func (c *NetConn) RecvFullString(N int) (string, error) {
 // const data = conn.RecvString(1024);
 // ```
 func (c *NetConn) RecvString(N int) (string, error) {
-	bin, err := c.Recv(N)
+	bin, err := c.recv(N)
 	if err != nil {
 		return "", err
 	}
 	return string(bin), nil
 }
 
-// RecvFullHex receives data from the connection with a timeout
-// in hex format.
+// RecvFullHex receives data from the connection with a timeout and returns
+// it as a lowercase hex string.
 // If N is 0,it will read all data sent by the server with 8MB limit.
 // until N bytes or timeout is reached.
 // @example
@@ -772,19 +696,16 @@ func (c *NetConn) RecvString(N int) (string, error) {
 // const data = conn.RecvFullHex(1024);
 // ```
 func (c *NetConn) RecvFullHex(N int) (string, error) {
-	bin, err := c.RecvFull(N)
+	bin, err := c.recvFull(N)
 	if err != nil {
 		return "", err
 	}
-	return hex.Dump(bin), nil
+	return hex.EncodeToString(bin), nil
 }
 
 // RecvHex is similar to RecvFullHex but does not guarantee full read instead
 // it creates a buffer of N bytes and returns whatever is returned by the connection
-// for reading headers or initial bytes from the server this is usually used.
-// for reading a fixed number of already known bytes (ex: body based on content-length) use RecvFull.
-// Like Recv, data that arrives with a read error is returned first and
-// the error is returned by the next call.
+// as a lowercase hex string.
 // @example
 // ```javascript
 // const net = require('nuclei/net');
@@ -792,9 +713,130 @@ func (c *NetConn) RecvFullHex(N int) (string, error) {
 // const data = conn.RecvHex(1024);
 // ```
 func (c *NetConn) RecvHex(N int) (string, error) {
-	bin, err := c.Recv(N)
+	bin, err := c.recv(N)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(bin), nil
+}
+
+// RecvFullHexdump is like RecvFullHex but returns a hexdump (offsets, hex
+// and printable characters), as RecvFullHex did previously.
+// @example
+// ```javascript
+// const net = require('nuclei/net');
+// const conn = net.Open('udp', 'acme.com:5353');
+// log(conn.RecvFullHexdump(512));
+// ```
+func (c *NetConn) RecvFullHexdump(N int) (string, error) {
+	bin, err := c.recvFull(N)
 	if err != nil {
 		return "", err
 	}
 	return hex.Dump(bin), nil
+}
+
+// RecvHexdump is like RecvHex but returns a hexdump (offsets, hex and
+// printable characters), as RecvHex did previously.
+// @example
+// ```javascript
+// const net = require('nuclei/net');
+// const conn = net.Open('tcp', 'acme.com:80');
+// log(conn.RecvHexdump(1024));
+// ```
+func (c *NetConn) RecvHexdump(N int) (string, error) {
+	bin, err := c.recv(N)
+	if err != nil {
+		return "", err
+	}
+	return hex.Dump(bin), nil
+}
+
+func (c *NetConn) write(data []byte) error {
+	if c.conn == nil {
+		return errNoConnection
+	}
+	c.setDeadLine()
+	defer c.unsetDeadLine()
+	length, err := c.conn.Write(data)
+	if err != nil {
+		return err
+	}
+	if length < len(data) {
+		return fmt.Errorf("failed to write all bytes (%d bytes written, %d bytes expected)", length, len(data))
+	}
+	return nil
+}
+
+func (c *NetConn) recvFull(N int) ([]byte, error) {
+	if c.conn == nil {
+		return nil, errNoConnection
+	}
+	if N == -1 {
+		// -1 has always meant "read everything", like 0
+		N = 0
+	}
+	if err := jsutils.CheckAllocation(int64(N), "receive size"); err != nil {
+		return nil, err
+	}
+	limit := N
+	if N == 0 {
+		// read everything the server sends, up to maxReadAll
+		limit = maxReadAll
+	} else if N > maxReadAll {
+		return nil, fmt.Errorf("failed to read %d bytes: at most %d bytes can be read at once", N, maxReadAll)
+	}
+	c.setDeadLine()
+	defer c.unsetDeadLine()
+	for len(c.pending) < limit {
+		if err := c.fill(); err != nil {
+			if isTimeout(err) && len(c.pending) == 0 {
+				return nil, errkit.Wrapf(err, "failed to read %d bytes", N)
+			}
+			if isTimeout(err) || isEOF(err) {
+				// return what arrived before the timeout or the end of the stream
+				break
+			}
+			if len(c.pending) > 0 {
+				// a reset after some data: return the data, report the reset next
+				c.pendingErr = err
+				break
+			}
+			return nil, errkit.Wrapf(err, "failed to read %d bytes", N)
+		}
+	}
+	return c.take(min(limit, len(c.pending))), nil
+}
+
+func (c *NetConn) recv(N int) ([]byte, error) {
+	if c.conn == nil {
+		return nil, errNoConnection
+	}
+	if err := jsutils.CheckAllocation(int64(N), "receive size"); err != nil {
+		return nil, err
+	}
+	if N == 0 {
+		N = 4096
+	}
+	if len(c.pending) > 0 {
+		// data received by an earlier read is returned first
+		return c.take(min(N, len(c.pending))), nil
+	}
+	if err := c.takePendingErr(); err != nil {
+		return nil, errkit.Wrapf(err, "failed to read %d bytes", N)
+	}
+	c.setDeadLine()
+	defer c.unsetDeadLine()
+	b := make([]byte, N)
+	n, err := c.conn.Read(b)
+	if n > 0 {
+		// a read can return data and an error together, e.g. crypto/tls
+		// returns the last record with io.EOF when close_notify follows it
+		c.keepPendingErr(err)
+		return b[:n], nil
+	}
+	if err != nil {
+		return nil, errkit.Wrapf(err, "failed to read %d bytes", N)
+	}
+	return b[:n], nil
 }

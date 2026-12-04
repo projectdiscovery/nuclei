@@ -181,7 +181,37 @@ func (c *Client) SendHex(data string) {
 	c.write(ws.OpBinary, payload)
 }
 
-// Receive returns the next text or binary message as a string. Pings are
+// SendBinary sends a binary message (Uint8Array, number[], ArrayBuffer,
+// Buffer or string).
+// @example
+// ```javascript
+// const websocket = require('nuclei/websocket');
+// const client = new websocket.Client('ws://acme.com/socket');
+// client.SendBinary(new Uint8Array([0x01, 0xff]));
+// ```
+func (c *Client) SendBinary(data utils.BytesLike) {
+	payload, err := utils.ToBytes(data)
+	c.nj.HandleError(err, "invalid binary data")
+	c.write(ws.OpBinary, payload)
+}
+
+// ReceiveBytes returns the next text or binary message as a Uint8Array,
+// keeping every byte. Pings are answered automatically.
+// @example
+// ```javascript
+// const websocket = require('nuclei/websocket');
+// const client = new websocket.Client('ws://acme.com/socket');
+// const message = client.ReceiveBytes();
+// ```
+func (c *Client) ReceiveBytes(ctx context.Context) utils.Uint8Array {
+	data := c.read()
+	value, err := utils.BytesToValue(ctx, data)
+	c.nj.HandleError(err, "websocket receive failed")
+	return value
+}
+
+// Receive returns the next text or binary message as a UTF-8 string (use
+// ReceiveBytes for binary data). Pings are
 // answered automatically.
 // @example
 // ```javascript

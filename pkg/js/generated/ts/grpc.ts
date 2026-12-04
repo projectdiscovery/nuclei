@@ -12,11 +12,18 @@
 export class Client {
     
 
+    
+    /**
+    * Target is the gRPC endpoint in host:port form.
+    */
+    
     public Target?: string;
     
 
     // Constructor of Client
-    constructor(target: string, options?: Options) {}
+    constructor(public target: string, public options?: Options ) {}
+    
+
     /**
     * Connect eagerly establishes the connection and descriptor source. It is
     * optional; other methods connect on demand.
@@ -27,8 +34,8 @@ export class Client {
     * client.Connect();
     * ```
     */
-    public Connect(): boolean | null {
-        return null;
+    public Connect(): boolean {
+        return false;
     }
     
 
@@ -42,8 +49,8 @@ export class Client {
     * const services = client.ListServices();
     * ```
     */
-    public ListServices(): string[] | null {
-        return null;
+    public ListServices(): string[] {
+        return [];
     }
     
 
@@ -56,8 +63,8 @@ export class Client {
     * const methods = client.ListMethods('grpc.health.v1.Health');
     * ```
     */
-    public ListMethods(service: string): string[] | null {
-        return null;
+    public ListMethods(service: string): string[] {
+        return [];
     }
     
 
@@ -71,8 +78,8 @@ export class Client {
     * const text = client.DescribeSymbol('grpc.health.v1.Health');
     * ```
     */
-    public DescribeSymbol(symbol: string): string | null {
-        return null;
+    public DescribeSymbol(symbol: string): string {
+        return "";
     }
     
 
@@ -87,8 +94,8 @@ export class Client {
     * const resp = client.Invoke('grpc.health.v1.Health/Check', '{"service":""}');
     * ```
     */
-    public Invoke(method: string, message: string): string | null {
-        return null;
+    public Invoke(method: string, message: string): string {
+        return "";
     }
     
 
@@ -102,8 +109,8 @@ export class Client {
     * const resp = client.InvokeWithHeaders('acme.v1.Svc/Get', '{}', ['authorization: Bearer x']);
     * ```
     */
-    public InvokeWithHeaders(method: string, message: string, headers: string[]): string | null {
-        return null;
+    public InvokeWithHeaders(method: string, message: string, headers: string[]): string {
+        return "";
     }
     
 
@@ -116,8 +123,8 @@ export class Client {
     * client.Close();
     * ```
     */
-    public Close(): boolean | null {
-        return null;
+    public Close(): boolean {
+        return false;
     }
     
 
@@ -140,15 +147,42 @@ export class Client {
  */
 export interface Options {
     
+    /**
+    * Plaintext disables TLS and uses cleartext HTTP/2 (h2c).
+    */
+    
     Plaintext?: boolean,
+    
+    /**
+    * InsecureSkipVerify disables TLS certificate verification.
+    */
     
     InsecureSkipVerify?: boolean,
     
+    /**
+    * ServerName overrides the TLS SNI / certificate server name.
+    */
+    
     ServerName?: string,
+    
+    /**
+    * TimeoutSeconds is the per-call timeout. 0 means no explicit timeout.
+    */
     
     TimeoutSeconds?: number,
     
+    /**
+    * ProtosetFile is the path to a compiled FileDescriptorSet (protoset).
+    * When set, server reflection is not used. The file is read through the
+    * local-file-access allowlist.
+    */
+    
     ProtosetFile?: string,
+    
+    /**
+    * MaxRecvMsgSize overrides the maximum received message size in bytes.
+    */
     
     MaxRecvMsgSize?: number,
 }
+

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http/httptest"
+	"syscall"
 	"testing"
 	"time"
 
@@ -37,19 +38,19 @@ func TestRecvReturnsDataReadWithError(t *testing.T) {
 	fc := &dataWithErrConn{payload: []byte("last-frame"), err: io.EOF}
 	c := &NetConn{conn: fc, timeout: time.Second}
 
-	got, err := c.Recv(64)
+	got, err := c.recv(64)
 	require.NoError(t, err)
 	require.Equal(t, "last-frame", string(got))
 
 	// The error is reported on the next call without reading again.
-	got, err = c.Recv(64)
+	got, err = c.recv(64)
 	require.Error(t, err)
 	require.ErrorIs(t, err, io.EOF)
 	require.Empty(t, got)
 	require.Equal(t, 1, fc.reads)
 
 	// After that, Recv reads from the connection again.
-	_, err = c.Recv(64)
+	_, err = c.recv(64)
 	require.Error(t, err)
 	require.Equal(t, 2, fc.reads)
 }
@@ -67,7 +68,7 @@ func TestRecvStringReturnsDataReadWithError(t *testing.T) {
 
 func TestRecvClearsPendingErrorOnClose(t *testing.T) {
 	c := &NetConn{conn: &dataWithErrConn{payload: []byte("x"), err: io.EOF}, timeout: time.Second}
-	_, err := c.Recv(8)
+	_, err := c.recv(8)
 	require.NoError(t, err)
 	require.NoError(t, c.Close())
 	require.Nil(t, c.pendingErr)
@@ -104,11 +105,32 @@ func TestRecvTLSDeliversBytesBeforeClose(t *testing.T) {
 
 	var got []byte
 	for i := 0; i < 10; i++ {
-		b, err := c.Recv(4096)
+		b, err := c.recv(4096)
 		got = append(got, b...)
 		if err != nil {
 			break
 		}
 	}
 	require.Equal(t, string(want), string(got))
+}
+
+func TestRecvFullReadAllAndResets(t *testing.T) {
+	// -1 means "read everything", like 0
+	c := &NetConn{conn: &dataWithErrConn{payload: []byte("all"), err: io.EOF}, timeout: time.Second}
+	got, err := c.recvFull(-1)
+	require.NoError(t, err)
+	require.Equal(t, "all", string(got))
+
+	// a reset is an error, not an empty successful read
+	c = &NetConn{conn: &dataWithErrConn{err: syscall.ECONNRESET}, timeout: time.Second}
+	_, err = c.recvFull(0)
+	require.ErrorIs(t, err, syscall.ECONNRESET)
+
+	// data that arrived before the reset is returned, then the reset
+	c = &NetConn{conn: &dataWithErrConn{payload: []byte("partial"), err: syscall.ECONNRESET}, timeout: time.Second}
+	got, err = c.recvFull(0)
+	require.NoError(t, err)
+	require.Equal(t, "partial", string(got))
+	_, err = c.recv(8)
+	require.ErrorIs(t, err, syscall.ECONNRESET)
 }

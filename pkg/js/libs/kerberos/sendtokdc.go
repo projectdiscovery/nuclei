@@ -5,6 +5,7 @@ package kerberos
 // it is copied here because the library does not export "SendToKDC()"
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jcmturner/gokrb5/v8/messages"
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
 
@@ -39,9 +41,9 @@ func SendToKDC(kclient *Client, msg string) (string, error) {
 	response, err = sendToKDCTcp(kclient, msg)
 	if err == nil {
 		// if it related to tcp
-		bin, err := CheckKrbError(response)
+		err := checkKrbError(response)
 		if err == nil {
-			return string(bin), nil
+			return string(response), nil
 		}
 		// if it is krb error no need to do udp
 		if e, ok := err.(messages.KRBError); ok {
@@ -53,9 +55,9 @@ func SendToKDC(kclient *Client, msg string) (string, error) {
 	response, err = sendToKDCUdp(kclient, msg)
 	if err == nil {
 		// if it related to udp
-		bin, err := CheckKrbError(response)
+		err := checkKrbError(response)
 		if err == nil {
-			return string(bin), nil
+			return string(response), nil
 		}
 	}
 	return string(response), err
@@ -204,12 +206,25 @@ func sendTCP(conn *net.TCPConn, b []byte) ([]byte, error) {
 }
 
 // CheckKrbError checks if the response bytes from the KDC are a KRBError.
-func CheckKrbError(b []byte) ([]byte, error) {
+// It throws the KRBError when they are and otherwise returns the bytes as a
+// Uint8Array.
+func CheckKrbError(ctx context.Context, b jsutils.BytesLike) (jsutils.Uint8Array, error) {
+	raw, err := jsutils.ToBytes(b)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkKrbError(raw); err != nil {
+		return nil, err
+	}
+	return jsutils.BytesToValue(ctx, raw)
+}
+
+func checkKrbError(b []byte) error {
 	var KRBErr messages.KRBError
 	if err := KRBErr.Unmarshal(b); err == nil {
-		return b, KRBErr
+		return KRBErr
 	}
-	return b, nil
+	return nil
 }
 
 // TGStoHashcat converts a TGS to a hashcat format.

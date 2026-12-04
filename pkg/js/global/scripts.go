@@ -5,9 +5,10 @@ import (
 	"context"
 	"crypto/rand"
 	"embed"
+	"errors"
+	"fmt"
 	"math/big"
 	"net"
-	"reflect"
 	"time"
 
 	"github.com/logrusorgru/aurora/v4"
@@ -15,6 +16,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/gojs"
 	jsnet "github.com/projectdiscovery/nuclei/v3/pkg/js/libs/net"
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -35,6 +37,9 @@ var (
 // default imported modules
 // there might be other methods to achieve this
 // but this is most straightforward
+// timeOrigin is the reference point of performance.now().
+var timeOrigin = time.Now()
+
 var (
 	defaultImports = `
 	  var structs = require("nuclei/structs");
@@ -47,28 +52,29 @@ func initBuiltInFunc(runtime *goja.Runtime) {
 
 	_ = gojs.RegisterFuncWithSignature(runtime, gojs.FuncOpts{
 		Name:        "Rand",
-		Signatures:  []string{"Rand(n int) []byte"},
-		Description: "Rand returns a random byte slice of length n",
-		FuncDecl: func(n int) []byte {
+		Signatures:  []string{"Rand(n int) Uint8Array"},
+		Description: "Rand returns a Uint8Array of n cryptographically random bytes",
+		FuncDecl: func(n int) (jsutils.Uint8Array, error) {
+			if err := jsutils.CheckAllocation(int64(n), "random byte count"); err != nil {
+				return nil, err
+			}
 			b := make([]byte, n)
 			if _, err := rand.Read(b); err != nil {
-				return nil
+				return nil, err
 			}
-			return b
+			return jsutils.NewUint8Array(runtime, b)
 		},
 	})
 
 	_ = gojs.RegisterFuncWithSignature(runtime, gojs.FuncOpts{
-		Name:        "RandInt",
-		Signatures:  []string{"RandInt() int"},
-		Description: "RandInt returns a random int",
-		FuncDecl: func() int64 {
-			n, err := rand.Int(rand.Reader, new(big.Int).SetInt64(1<<63-1))
-			if err != nil {
-				return 0
-			}
-			return n.Int64()
+		Name: "RandInt",
+		Signatures: []string{
+			"RandInt() int",
+			"RandInt(max int) int",
+			"RandInt(min int, max int) int",
 		},
+		Description: "RandInt returns a random non-negative int, or one in [0, max) or [min, max) when bounds are given",
+		FuncDecl:    randInt,
 	})
 
 	_ = gojs.RegisterFuncWithSignature(runtime, gojs.FuncOpts{
@@ -142,60 +148,83 @@ func initBuiltInFunc(runtime *goja.Runtime) {
 		Signatures: []string{
 			"isUDPPortOpen(host string, port string, [timeout int]) bool",
 		},
-		Description: "isUDPPortOpen checks if the given UDP port is open on the host. Timeout is optional and defaults to 5 seconds.",
+		Description: "isUDPPortOpen sends an empty UDP datagram and reports the port closed when the host answers with ICMP port unreachable. A reply or no answer within the timeout (seconds, default 1) reports it open, since UDP cannot tell open from filtered.",
 		FuncDecl: func(ctx context.Context, host string, port string, timeout ...int) (bool, error) {
-			if len(timeout) > 0 {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, time.Duration(timeout[0])*time.Second)
-				defer cancel()
+			wait := time.Second
+			if len(timeout) > 0 && timeout[0] > 0 {
+				wait = time.Duration(timeout[0]) * time.Second
 			}
 			if host == "" || port == "" {
-				return false, errkit.New("isPortOpen: host or port is empty")
+				return false, errkit.New("isUDPPortOpen: host or port is empty")
 			}
-
-			executionId := ctx.Value("executionId").(string)
+			executionId, _ := ctx.Value("executionId").(string)
 			dialer := protocolstate.GetDialersWithId(executionId)
 			if dialer == nil {
 				return false, errkit.New("dialers with executionId %s not found", executionId)
 			}
-
-			conn, err := dialer.Fastdialer.Dial(ctx, "udp", net.JoinHostPort(host, port))
+			dialCtx, cancel := context.WithTimeout(ctx, wait+5*time.Second)
+			defer cancel()
+			conn, err := dialer.Fastdialer.Dial(dialCtx, "udp", net.JoinHostPort(host, port))
 			if err != nil {
 				return false, err
 			}
-			_ = conn.Close()
-			return true, nil
+			defer func() { _ = conn.Close() }()
+			if err := reportPortUnreachable(conn); err != nil {
+				return false, err
+			}
+
+			// a UDP dial always succeeds: probe with an empty datagram and
+			// wait for the ICMP port unreachable a closed port sends back,
+			// which a connected UDP socket reports as an error
+			_ = conn.SetDeadline(time.Now().Add(wait))
+			if _, err := conn.Write(nil); err != nil {
+				if portUnreachable(err) {
+					return false, nil
+				}
+				return false, err
+			}
+			// a full-size buffer: Windows fails reads of datagrams larger
+			// than the buffer instead of truncating them
+			buf := make([]byte, 64<<10)
+			_, err = conn.Read(buf)
+			var netErr net.Error
+			switch {
+			case err == nil:
+				return true, nil
+			case portUnreachable(err):
+				return false, nil
+			case errors.As(err, &netErr) && netErr.Timeout():
+				// no answer: open or filtered
+				return true, nil
+			default:
+				return false, err
+			}
 		},
 	})
 
 	_ = gojs.RegisterFuncWithSignature(runtime, gojs.FuncOpts{
 		Name: "ToBytes",
 		Signatures: []string{
-			"ToBytes(...interface{}) []byte",
+			"ToBytes(...interface{}) Uint8Array",
 		},
-		Description: "ToBytes converts given input to byte slice",
+		Description: "ToBytes concatenates its arguments into a Uint8Array: numbers are bytes (0-255), strings are UTF-8, arrays are flattened and byte values (Uint8Array, Buffer) are copied",
 		FuncDecl: func(call goja.FunctionCall) goja.Value {
-			var buff bytes.Buffer
-			allVars := []any{}
+			args := make([]any, 0, len(call.Arguments))
 			for _, v := range call.Arguments {
-				if v.Export() == nil {
+				if goja.IsUndefined(v) || goja.IsNull(v) {
 					continue
 				}
-				if v.ExportType().Kind() == reflect.Slice {
-					// convert []datatype to []interface{}
-					// since it cannot be type asserted to []interface{} directly
-					rfValue := reflect.ValueOf(v.Export())
-					for i := 0; i < rfValue.Len(); i++ {
-						allVars = append(allVars, rfValue.Index(i).Interface())
-					}
-				} else {
-					allVars = append(allVars, v.Export())
-				}
+				args = append(args, v)
 			}
-			for _, v := range allVars {
-				buff.WriteString(types.ToString(v))
+			data, err := jsutils.FlattenToBytes(args)
+			if err != nil {
+				panic(runtime.NewGoError(fmt.Errorf("invalid ToBytes argument: %w", err)))
 			}
-			return runtime.ToValue(buff.Bytes())
+			out, err := jsutils.NewUint8Array(runtime, data)
+			if err != nil {
+				panic(runtime.NewGoError(err))
+			}
+			return out
 		},
 	})
 
@@ -216,6 +245,35 @@ func initBuiltInFunc(runtime *goja.Runtime) {
 			return runtime.ToValue(buff.String())
 		},
 	})
+
+	_ = gojs.RegisterFuncWithSignature(runtime, gojs.FuncOpts{
+		Name: "sleep",
+		Signatures: []string{
+			"sleep(ms int)",
+		},
+		Description: "sleep pauses the script for ms milliseconds. It ends early with an error when the script times out",
+		FuncDecl: func(ctx context.Context, ms int) error {
+			if ms < 0 {
+				return errkit.Newf("sleep: duration cannot be negative (got %d)", ms)
+			}
+			timer := time.NewTimer(time.Duration(ms) * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return errkit.Newf("sleep interrupted: %v", context.Cause(ctx))
+			case <-timer.C:
+				return nil
+			}
+		},
+	})
+
+	// performance.now() returns milliseconds on a monotonic clock, for
+	// timing-based checks
+	performance := runtime.NewObject()
+	_ = performance.Set("now", func() float64 {
+		return float64(time.Since(timeOrigin).Nanoseconds()) / 1e6
+	})
+	_ = runtime.Set("performance", performance)
 
 	// register additional helpers
 	registerAdditionalHelpers(runtime)
@@ -260,4 +318,37 @@ func RegisterNativeScripts(runtime *goja.Runtime) error {
 	}
 
 	return nil
+}
+
+// maxSafeInteger is 2^53, the end of the range where javascript numbers hold
+// every integer exactly.
+const maxSafeInteger = int64(1) << 53
+
+// randInt returns a random int64 from crypto/rand: a non-negative value below
+// 2^53 without arguments, otherwise one in [0, max) or [min, max). Bounds stay
+// within +-2^53 so the result reaches javascript without rounding, which could
+// otherwise turn it into the excluded upper bound.
+func randInt(bounds ...int64) (int64, error) {
+	lo, hi := int64(0), maxSafeInteger
+	switch len(bounds) {
+	case 0:
+	case 1:
+		hi = bounds[0]
+	case 2:
+		lo, hi = bounds[0], bounds[1]
+	default:
+		return 0, fmt.Errorf("expected at most 2 arguments (min, max) for RandInt, got %d", len(bounds))
+	}
+	if hi <= lo {
+		return 0, fmt.Errorf("max (%d) must be greater than min (%d) for RandInt", hi, lo)
+	}
+	if lo < -maxSafeInteger || hi > maxSafeInteger {
+		return 0, fmt.Errorf("RandInt bounds must be within +-2^53 (%d), the range javascript numbers hold exactly", maxSafeInteger)
+	}
+	span := new(big.Int).Sub(big.NewInt(hi), big.NewInt(lo))
+	n, err := rand.Int(rand.Reader, span)
+	if err != nil {
+		return 0, err
+	}
+	return n.Add(n, big.NewInt(lo)).Int64(), nil
 }
