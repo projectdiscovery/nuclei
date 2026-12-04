@@ -1761,8 +1761,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 
 	// === detect session expiry and schedule re-authentication ===
 	// If a dynamic auth secret was applied, let it inspect the response status so
-	// an expired session is re-authenticated before subsequent requests.
-	if generatedRequest.request != nil && !request.SkipSecretFile && resp != nil {
+	// an expired session is re-authenticated before subsequent requests. A
+	// response replayed from the project cache says nothing about the session.
+	if generatedRequest.request != nil && !request.SkipSecretFile && resp != nil && !fromCache {
 		generatedRequest.NotifyResponse(request.options.AuthProvider, resp)
 	}
 
