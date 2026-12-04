@@ -210,13 +210,13 @@ func Dial(ctx context.Context, protocol, address string) (net.Conn, error) {
 			if !protocolstate.IsHostAllowed(executionId, dialTargetHost(address)) {
 				return nil, fmt.Errorf("host %s is not allowed by network policy", address)
 			}
-			return dialHTTPProxy(ctx, dialer.Fastdialer.Dial, proxyURL, address, getTimeoutFromContext(ctx))
+			return dialHTTPProxy(ctx, protocolstate.DialAllowed, proxyURL, address, getTimeoutFromContext(ctx))
 		default:
 			return nil, fmt.Errorf("unsupported proxy scheme %q in %s (expected http or https)", parsed.Scheme, redactProxyURL(proxyURL))
 		}
 	}
 
-	return dialer.Fastdialer.Dial(ctx, protocol, address)
+	return protocolstate.DialAllowed(ctx, protocol, address)
 }
 
 // Open opens a new connection to the address with a timeout.
@@ -370,15 +370,7 @@ func openTLS(ctx context.Context, protocol, address string, opts TLSOptions) (*N
 		return newTLSNetConn(conn, timeout), nil
 	}
 
-	executionId, err := executionIDFromContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	dialer := protocolstate.GetDialersWithId(executionId)
-	if dialer == nil {
-		return nil, fmt.Errorf("dialers not initialized for %s", executionId)
-	}
-	conn, err := dialer.Fastdialer.DialTLSWithConfig(ctx, protocol, address, config)
+	conn, err := protocolstate.DialTLSAllowed(ctx, protocol, address, config)
 	if err != nil {
 		return nil, err
 	}
