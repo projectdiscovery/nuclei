@@ -7,8 +7,10 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/stringslice"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
+	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 	"github.com/stretchr/testify/require"
@@ -34,6 +36,33 @@ func orderingCluster(members ...*templates.Template) *templates.Template {
 	}
 	executer := templates.NewClusterExecuter(members, &protocols.ExecutorOptions{})
 	return &templates.Template{ID: "cluster-" + members[0].ID, RequestsHTTP: members[0].RequestsHTTP, Executer: executer, TotalRequests: 1}
+}
+
+// orderingExecuter is the executer of a compiled template, as a workflow
+// holds it for a root template.
+type orderingExecuter struct {
+	options  *protocols.ExecutorOptions
+	requests int
+}
+
+func (e *orderingExecuter) Compile() error                          { return nil }
+func (e *orderingExecuter) Requests() int                           { return e.requests }
+func (e *orderingExecuter) Execute(*scan.ScanContext) (bool, error) { return false, nil }
+func (e *orderingExecuter) ExecuteWithResults(*scan.ScanContext) ([]*output.ResultEvent, error) {
+	return nil, nil
+}
+func (e *orderingExecuter) TemplateOptions() *protocols.ExecutorOptions { return e.options }
+
+// orderingRoot is a workflow root step that always runs template.
+func orderingRoot(template *templates.Template) *workflows.WorkflowTemplate {
+	executer := &orderingExecuter{
+		options:  &protocols.ExecutorOptions{TemplatePath: template.Path, TemplateInfo: template.Info},
+		requests: template.TotalRequests,
+	}
+	return &workflows.WorkflowTemplate{
+		Template:  template.Path,
+		Executers: []*workflows.ProtocolExecuterPair{{Executer: executer}},
+	}
 }
 
 func TestTierOf(t *testing.T) {
@@ -73,6 +102,78 @@ func TestTierOf(t *testing.T) {
 		workflow := orderingTemplate("workflows/wordpress-workflow.yaml", severity.Info, 0)
 		workflow.Workflows = []*workflows.WorkflowTemplate{{Template: "http/technologies/wordpress-detect.yaml"}}
 		require.Equal(t, tierNames[tierRecon], tierNames[placementOf(workflow).tier])
+	})
+
+	t.Run("workflow roots", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			tags  []string
+			roots []*workflows.WorkflowTemplate
+			want  int
+		}{
+			{"unclassified tags run with recon", []string{"wordpress"}, nil, tierRecon},
+			{"own cve tag", []string{"cve"}, nil, tierCVE},
+			{"tech root", nil, []*workflows.WorkflowTemplate{
+				orderingRoot(orderingTemplate("http/technologies/wordpress-detect.yaml", severity.Info, 1, "tech")),
+			}, tierRecon},
+			{"unclassified root", nil, []*workflows.WorkflowTemplate{
+				orderingRoot(orderingTemplate("/custom/check.yaml", severity.Info, 1)),
+			}, tierRecon},
+			{"cve root", nil, []*workflows.WorkflowTemplate{
+				orderingRoot(orderingTemplate("http/technologies/wordpress-detect.yaml", severity.Info, 1, "tech")),
+				orderingRoot(orderingTemplate("http/cves/2021/CVE-2021-1.yaml", severity.Critical, 1, "cve")),
+			}, tierCVE},
+			{"noisy tech root", nil, []*workflows.WorkflowTemplate{
+				orderingRoot(orderingTemplate("http/technologies/graphql-detect.yaml", severity.Info, 124, "tech")),
+			}, tierVuln},
+			{"clustered cve root", nil, []*workflows.WorkflowTemplate{{
+				Executers: []*workflows.ProtocolExecuterPair{{Executer: orderingCluster(
+					orderingTemplate("http/cves/2021/CVE-2021-1.yaml", severity.High, 1, "cve"),
+					orderingTemplate("http/cves/2021/CVE-2021-2.yaml", severity.High, 1, "cve"),
+				).Executer}},
+			}}, tierCVE},
+			{"conditional cve subtemplate", nil, []*workflows.WorkflowTemplate{{
+				Executers: orderingRoot(orderingTemplate("http/technologies/wordpress-detect.yaml", severity.Info, 1, "tech")).Executers,
+				Subtemplates: []*workflows.WorkflowTemplate{
+					orderingRoot(orderingTemplate("http/cves/2021/CVE-2021-1.yaml", severity.Critical, 1, "cve")),
+				},
+				Matchers: []*workflows.Matcher{{Subtemplates: []*workflows.WorkflowTemplate{
+					orderingRoot(orderingTemplate("http/cves/2021/CVE-2021-2.yaml", severity.Critical, 1, "cve")),
+				}}},
+			}}, tierRecon},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				workflow := orderingTemplate("workflows/wordpress-workflow.yaml", severity.Info, 0, tt.tags...)
+				workflow.Workflows = append([]*workflows.WorkflowTemplate{{Template: "http/technologies/wordpress-detect.yaml"}}, tt.roots...)
+				require.Equal(t, tierNames[tt.want], tierNames[placementOf(workflow).tier])
+			})
+		}
+	})
+
+	t.Run("cluster with too many requests is not promoted", func(t *testing.T) {
+		cluster := orderingCluster(
+			orderingTemplate("http/technologies/a-detect.yaml", severity.Info, 51, "tech"),
+			orderingTemplate("http/technologies/b-detect.yaml", severity.Info, 51, "tech"),
+		)
+		cluster.TotalRequests = 51
+		require.Equal(t, tierNames[tierVuln], tierNames[placementOf(cluster).tier])
+
+		panel := orderingTemplate("http/exposed-panels/x-panel.yaml", severity.Info, 1, "panel")
+		ordered, _ := orderTemplates([]*templates.Template{cluster, panel})
+		require.Equal(t, []*templates.Template{panel, cluster}, ordered, "the one-request panel runs before the 51-request cluster")
+	})
+
+	t.Run("cluster skips unclassified members", func(t *testing.T) {
+		cve := func() *templates.Template {
+			return orderingTemplate("http/cves/2021/CVE-2021-1.yaml", severity.High, 1, "cve")
+		}
+		unclassified := func() *templates.Template {
+			return orderingTemplate("/custom/check.yaml", severity.High, 1)
+		}
+		require.Equal(t, tierNames[tierCVE], tierNames[placementOf(orderingCluster(cve(), unclassified())).tier])
+		require.Equal(t, tierNames[tierCVE], tierNames[placementOf(orderingCluster(unclassified(), cve())).tier])
+		require.Equal(t, tierNames[tierVuln], tierNames[placementOf(orderingCluster(unclassified(), unclassified())).tier])
 	})
 
 	t.Run("cluster with a quiet member runs first", func(t *testing.T) {

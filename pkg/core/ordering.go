@@ -9,6 +9,7 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 )
 
@@ -99,18 +100,74 @@ func directoryTier(path string) int {
 	return -1
 }
 
-// infoTier returns the tier of a template from its tags and path. When they
-// disagree the noisier one wins, so a cve tagged tech still runs with the
-// cves. A template with neither runs with the unclassified checks.
-func infoTier(path string, info model.Info) int {
+// classifiedTier returns the tier of a template from its tags and path, or -1
+// when neither gives one. When they disagree the noisier one wins, so a cve
+// tagged tech still runs with the cves.
+func classifiedTier(path string, info model.Info) int {
 	tier := directoryTier(path)
 	for _, tag := range info.Tags.ToSlice() {
 		if t, ok := tiersByTag[strings.ToLower(tag)]; ok {
 			tier = max(tier, t)
 		}
 	}
-	if tier < 0 {
+	return tier
+}
+
+// infoTier returns the tier of a template from its tags and path. A template
+// with neither runs with the unclassified checks.
+func infoTier(path string, info model.Info) int {
+	if tier := classifiedTier(path, info); tier >= 0 {
+		return tier
+	}
+	return tierVuln
+}
+
+// requestTier demotes tier to tierVuln when requests is above
+// maxQuietRequests.
+func requestTier(tier, requests int) int {
+	if requests > maxQuietRequests && tier < tierVuln {
 		return tierVuln
+	}
+	return tier
+}
+
+// executerTier returns the tier the templates behind executer give, or -1 when
+// none is classified. A cluster takes the quietest classified member.
+func executerTier(executer protocols.Executer) int {
+	switch e := executer.(type) {
+	case *templates.ClusterExecuter:
+		tier := -1
+		e.Members(func(path string, info model.Info) {
+			if t := classifiedTier(path, info); t >= 0 && (tier < 0 || t < tier) {
+				tier = t
+			}
+		})
+		return tier
+	case interface {
+		TemplateOptions() *protocols.ExecutorOptions
+	}:
+		if options := e.TemplateOptions(); options != nil {
+			return classifiedTier(options.TemplatePath, options.TemplateInfo)
+		}
+	}
+	return -1
+}
+
+// workflowTier returns the tier of a workflow. It runs with recon, as it
+// starts by fingerprinting and runs the rest only on a match, unless its own
+// tags or the root templates it always runs are noisier. Conditional
+// subtemplates are left to the workflow.
+func workflowTier(template *templates.Template) int {
+	tier := max(tierRecon, classifiedTier(template.Path, template.Info))
+	for _, root := range template.Workflows {
+		for _, pair := range root.Executers {
+			if pair == nil || pair.Executer == nil {
+				continue
+			}
+			if t := executerTier(pair.Executer); t >= 0 {
+				tier = max(tier, requestTier(t, pair.Executer.Requests()))
+			}
+		}
 	}
 	return tier
 }
@@ -154,24 +211,22 @@ func placementOf(template *templates.Template) placement {
 		key:      template.Path,
 	}
 	if len(template.Workflows) > 0 {
-		// a workflow starts by fingerprinting and runs the rest only on a match
-		place.tier = tierRecon
-	} else if template.TotalRequests > maxQuietRequests && place.tier < tierVuln {
-		place.tier = tierVuln
+		place.tier = workflowTier(template)
+	} else {
+		place.tier = requestTier(place.tier, template.TotalRequests)
 	}
 	return place
 }
 
 // clusterPlacement places a cluster by its members, as the cluster template
-// has no info or path of its own. It sends one request, as quiet as its
-// quietest member, ranks as severe as its most severe member, and is keyed by
-// its first member path.
+// has no info or path of its own. It is as quiet as its quietest classified
+// member unless it sends too many requests, ranks as severe as its most severe
+// member, and is keyed by its first member path.
 func clusterPlacement(template *templates.Template, cluster *templates.ClusterExecuter) placement {
-	place := placement{tier: tierCount, severity: severityRank(severity.Undefined)}
+	place := placement{tier: executerTier(cluster), severity: severityRank(severity.Undefined)}
 	members := 0
 	cluster.Members(func(path string, info model.Info) {
 		members++
-		place.tier = min(place.tier, infoTier(path, info))
 		place.severity = min(place.severity, severityRank(info.SeverityHolder.Severity))
 		if place.key == "" || path < place.key {
 			place.key = path
@@ -181,6 +236,10 @@ func clusterPlacement(template *templates.Template, cluster *templates.ClusterEx
 		// no member has operators to report on, so nothing classifies it
 		return placement{tier: tierVuln, severity: place.severity, key: template.ID}
 	}
+	if place.tier < 0 {
+		place.tier = tierVuln
+	}
+	place.tier = requestTier(place.tier, template.TotalRequests)
 	if place.tier <= tierRecon {
 		place.tier = tierCluster
 	}
