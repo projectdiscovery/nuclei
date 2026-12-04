@@ -15,8 +15,10 @@
 //     host served before it complained. The rate then rises slowly while the
 //     host keeps up with it. The request that was throttled can be sent again
 //     once the pause ends, so a rate-limited host loses no findings.
-//   - Transport errors, 404 and other 5xx change nothing. The host errors cache
-//     already handles hosts that stop answering.
+//   - Any other answer below 500, a 404 included, counts as the host coping:
+//     most of a scan's requests are answered 404. Server errors and transport
+//     errors change nothing; the host errors cache handles hosts that stop
+//     answering.
 //   - MaxRate caps the requests per second of every host, before and after it
 //     throttles. Many web application firewalls ban an address that sends too
 //     fast instead of answering 429, so the cap applies from the first request.
@@ -303,92 +305,62 @@ func (c *Controller) PausedUntil(key string) time.Time {
 }
 
 // Acquire waits until key may have one more request in flight: past its
-// pause, under its limit and, once it throttled, within its rate. The
-// returned release must be called once the request is done.
+// pause, under its limit and within its rate. The returned release must be
+// called once the request is done.
 func (c *Controller) Acquire(ctx context.Context, key string) (release func(), err error) {
 	if c == nil || key == "" {
 		return func() {}, nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	for {
-		if err := ctx.Err(); err != nil {
-			return func() {}, context.Cause(ctx)
-		}
-		c.mu.Lock()
-		now := time.Now()
-		h := c.get(key, now)
-		var wait time.Duration
-		switch {
-		case now.Before(h.pausedUntil):
-			wait = h.pausedUntil.Sub(now)
-		case h.inflight >= max(1, int(h.limit)):
-		default:
-			h.inflight++
-			delay := h.reserve(now)
-			c.mu.Unlock()
-			release := c.releaser(key, h)
-			if delay > 0 {
-				if err := sleep(ctx, delay); err != nil {
-					release()
-					return func() {}, err
-				}
-			}
-			return release, nil
-		}
-		h.waiters++
-		wake := h.wake
-		c.mu.Unlock()
-		err := waitFor(ctx, wake, wait)
-		c.mu.Lock()
-		h.waiters--
-		c.mu.Unlock()
-		if err != nil {
-			return func() {}, err
-		}
-	}
-}
-
-// reserve takes one request from h's rate and returns how long it must wait
-// for it. The caller holds c.mu.
-func (h *host) reserve(now time.Time) time.Duration {
-	if h.limiter == nil {
-		return 0
-	}
-	delay := h.limiter.ReserveN(now, 1).DelayFrom(now)
-	if delay > 0 {
-		h.lastDelayed = now
-	}
-	return delay
-}
-
-// releaser returns the func that gives back one in-flight request of h, once.
-func (c *Controller) releaser(key string, h *host) func() {
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			c.mu.Lock()
-			h.inflight--
-			h.signal()
-			c.mu.Unlock()
-		})
-	}
+	return c.waitTurn(ctx, key, true)
 }
 
 // WaitResend waits until key's pause is over and its rate allows one more
-// request, for resending a request that was throttled. It holds no slot: the
+// request, for resending a request that was throttled. It takes no slot: the
 // request resent still holds the one it acquired.
 func (c *Controller) WaitResend(ctx context.Context, key string) error {
 	if c == nil || key == "" {
 		return nil
 	}
+	if _, err := c.waitTurn(ctx, key, false); err != nil {
+		return err
+	}
+	c.resent.Add(1)
+	return nil
+}
+
+// WaitRate waits until key's pause is over and its rate allows one more
+// request. Protocols other than http use it: the scheduler already keeps
+// their templates on a host within its limit.
+func (c *Controller) WaitRate(ctx context.Context, key string) error {
+	if c == nil || key == "" {
+		return nil
+	}
+	_, err := c.waitTurn(ctx, key, false)
+	return err
+}
+
+// waitTurn waits until key is past its pause and, when slot is set, under its
+// limit, then takes one request from its rate. A pause that starts while the
+// request waits for its rate sends it back to waiting, so nothing goes out
+// during a pause.
+func (c *Controller) waitTurn(ctx context.Context, key string, slot bool) (release func(), err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	noop := func() {}
 	for {
+		if err := ctx.Err(); err != nil {
+			return noop, context.Cause(ctx)
+		}
 		c.mu.Lock()
 		now := time.Now()
 		h := c.get(key, now)
-		if now.Before(h.pausedUntil) {
-			wait := h.pausedUntil.Sub(now)
+		paused := now.Before(h.pausedUntil)
+		if paused || (slot && h.inflight >= max(1, int(h.limit))) {
+			var wait time.Duration
+			if paused {
+				wait = h.pausedUntil.Sub(now)
+			}
 			h.waiters++
 			wake := h.wake
 			c.mu.Unlock()
@@ -397,17 +369,61 @@ func (c *Controller) WaitResend(ctx context.Context, key string) error {
 			h.waiters--
 			c.mu.Unlock()
 			if err != nil {
-				return err
+				return noop, err
 			}
 			continue
 		}
-		delay := h.reserve(now)
-		c.mu.Unlock()
-		c.resent.Add(1)
-		if delay > 0 {
-			return sleep(ctx, delay)
+
+		release := noop
+		if slot {
+			h.inflight++
+			release = c.releaser(h)
 		}
-		return nil
+		reservation, delay := h.reserve(now)
+		c.mu.Unlock()
+		if delay <= 0 {
+			return release, nil
+		}
+		if err := sleep(ctx, delay); err != nil {
+			// the token was never used, so the next request can have it
+			reservation.Cancel()
+			release()
+			return noop, err
+		}
+		c.mu.Lock()
+		paused = time.Now().Before(h.pausedUntil)
+		c.mu.Unlock()
+		if !paused {
+			return release, nil
+		}
+		release()
+	}
+}
+
+// reserve takes one request from h's rate and returns the reservation and how
+// long it must wait for it. The caller holds c.mu.
+func (h *host) reserve(now time.Time) (*rate.Reservation, time.Duration) {
+	if h.limiter == nil {
+		return nil, 0
+	}
+	reservation := h.limiter.ReserveN(now, 1)
+	delay := reservation.DelayFrom(now)
+	if delay > 0 {
+		h.lastDelayed = now
+	}
+	return reservation, delay
+}
+
+// releaser returns the func that gives back one in-flight request of h, once.
+func (c *Controller) releaser(h *host) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			h.inflight--
+			h.signal()
+			c.mu.Unlock()
+		})
 	}
 }
 
@@ -420,11 +436,25 @@ func Throttling(statusCode int, retryAfterHeader string) (bool, time.Duration) {
 	case http.StatusTooManyRequests:
 		return true, hostbackoff.RetryAfter(retryAfterHeader)
 	case http.StatusServiceUnavailable:
-		if retryAfter := hostbackoff.RetryAfter(retryAfterHeader); retryAfter > 0 {
-			return true, retryAfter
+		if retryAfterGiven(retryAfterHeader) {
+			return true, hostbackoff.RetryAfter(retryAfterHeader)
 		}
 	}
 	return false, 0
+}
+
+// retryAfterGiven reports whether header is a valid Retry-After value,
+// including a delay of 0.
+func retryAfterGiven(header string) bool {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return false
+	}
+	if strings.Trim(header, "0123456789") == "" {
+		return true
+	}
+	_, err := http.ParseTime(header)
+	return err == nil
 }
 
 // ObserveResponse records an HTTP answer from key and reports whether it
@@ -446,6 +476,10 @@ func (c *Controller) Observe(key string, statusCode int, retryAfterHeader string
 	if throttling {
 		c.throttle(key, retryAfter)
 		return true
+	}
+	// a server error says the host is struggling, so it earns no more load
+	if statusCode >= http.StatusInternalServerError {
+		return false
 	}
 	c.answered(key)
 	return false
@@ -551,6 +585,9 @@ func (c *Controller) throttle(key string, retryAfter time.Duration) {
 		extended = true
 	}
 	if now.Before(h.noDecreaseUntil) {
+		// still the same episode: an extended pause extends the guard too, so
+		// an answer arriving after the first deadline doesn't halve again
+		h.noDecreaseUntil = h.pausedUntil
 		h.signal()
 		until := h.pausedUntil
 		c.mu.Unlock()

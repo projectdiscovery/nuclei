@@ -44,3 +44,17 @@ func TestQueueHostRateLimit(t *testing.T) {
 	options.RateLimitSet = true
 	assert.True(t, options.Copy().RateLimitSet, "Copy keeps RateLimitSet")
 }
+
+// A rate an SDK caller sets directly on Options counts as chosen, as one set
+// through the command line or WithGlobalRateLimit does.
+func TestQueueHostRateLimitFromOptions(t *testing.T) {
+	options := DefaultOptions()
+	options.ScanStrategy = "queue"
+	options.RateLimit = 20
+	assert.InDelta(t, 20.0, options.QueueHostRateLimit(), 1e-9)
+
+	options = DefaultOptions()
+	options.ScanStrategy = "queue"
+	options.RateLimitSet = true // -rl 150 given explicitly
+	assert.InDelta(t, float64(DefaultRateLimit), options.QueueHostRateLimit(), 1e-9)
+}

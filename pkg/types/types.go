@@ -27,6 +27,10 @@ import (
 
 const DefaultTemplateLoadingConcurrency = 50
 
+// DefaultRateLimit is the -rl default: requests per second across all hosts,
+// or per host under the queue scheduler when the user sets it.
+const DefaultRateLimit = 150
+
 // DefaultQueueHostRateLimit is the most requests per second the queue
 // scheduler sends to one host when -rl isn't set. Web application firewalls
 // often ban an address that sends a few hundred per second to one host
@@ -994,7 +998,7 @@ func (options *Options) HasClientCertificates() bool {
 // DefaultOptions returns default options for nuclei
 func DefaultOptions() *Options {
 	return &Options{
-		RateLimit:                  150,
+		RateLimit:                  DefaultRateLimit,
 		RateLimitDuration:          time.Second,
 		BulkSize:                   25,
 		TemplateThreads:            25,
@@ -1036,7 +1040,7 @@ func (options *Options) UsesGlobalRateLimit() bool {
 // allows each host: -rl over -rld when the user set a rate limit, or
 // DefaultQueueHostRateLimit. Zero means no limit.
 func (options *Options) QueueHostRateLimit() float64 {
-	if !options.RateLimitSet {
+	if !options.rateLimitChosen() {
 		return DefaultQueueHostRateLimit
 	}
 	if options.RateLimit <= 0 {
@@ -1047,6 +1051,13 @@ func (options *Options) QueueHostRateLimit() float64 {
 		duration = time.Second
 	}
 	return float64(options.RateLimit) / duration.Seconds()
+}
+
+// rateLimitChosen reports whether the user chose the rate limit. RateLimitSet
+// covers the command line and WithGlobalRateLimit; any value other than the
+// default covers a config file and options an SDK caller filled in directly.
+func (options *Options) rateLimitChosen() bool {
+	return options.RateLimitSet || options.RateLimit != DefaultRateLimit || options.RateLimitMinute > 0
 }
 
 func (options *Options) ShouldUseHostError() bool {

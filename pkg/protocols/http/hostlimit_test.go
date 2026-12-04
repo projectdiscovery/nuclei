@@ -184,14 +184,14 @@ func TestHostLimitWaitHonoursCancel(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	done := make(chan struct{})
+	result := make(chan error, 1)
 	go func() {
-		defer close(done)
-		_ = request.ExecuteWithResults(contextargs.NewWithInput(ctx, server.URL),
+		result <- request.ExecuteWithResults(contextargs.NewWithInput(ctx, server.URL),
 			make(output.InternalEvent), make(output.InternalEvent), func(*output.InternalWrappedEvent) {})
 	}()
 	select {
-	case <-done:
+	case err := <-result:
+		assert.ErrorIs(t, err, context.DeadlineExceeded, "the request returns the cancellation")
 	case <-time.After(5 * time.Second):
 		t.Fatal("the request stayed blocked after its context ended")
 	}

@@ -55,7 +55,10 @@ func (e *Engine) ExecuteScanWithOpts(ctx context.Context, templatesList []*templ
 	}
 
 	// Every strategy dispatches in list order, so ordering the list orders the
-	// scan. Tiered is the default; only an explicit path keeps the load order.
+	// scan. The queue scheduler keeps that order within each target and class:
+	// headless templates have their own workers, so a regular template listed
+	// after a headless one can start first. Tiered is the default; only an
+	// explicit path keeps the load order.
 	if e.options.ExecutionOrder != generalTypes.ExecutionOrderPath {
 		var counts [tierCount]int
 		finalTemplates, counts = orderTemplates(finalTemplates)

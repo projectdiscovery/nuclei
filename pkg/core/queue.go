@@ -41,7 +41,9 @@ type queueTarget struct {
 // executeQueue runs templatesList on every target with the queue scheduler
 // (see package scheduler).
 //
-// Every target runs the templates in list order. A free worker takes the next
+// Every target runs the templates of each class in list order; headless
+// templates are a class of their own, so list order doesn't hold across the
+// two classes. A free worker takes the next
 // template of the least advanced target whose host is under its cap, so a slow
 // host holds at most its cap of workers and the rest of the scan keeps going.
 // The input is read once, and a target is read only when the workers run out

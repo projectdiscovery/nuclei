@@ -114,9 +114,12 @@ func TestQueueReadsTargetsAsNeeded(t *testing.T) {
 	<-onA.held
 	<-onB.held
 
-	// both workers are held on a and b, so the input waits in the offer of c
-	time.Sleep(20 * time.Millisecond)
-	assert.Equal(t, int32(3), targets.taken.Load(), "targets read while both workers were held")
+	// both workers are held on a and b, so the input reads c and waits in its
+	// offer, reading nothing further
+	require.Eventually(t, func() bool { return targets.taken.Load() == 3 }, 5*time.Second, time.Millisecond,
+		"the input read the next target")
+	assert.Never(t, func() bool { return targets.taken.Load() > 3 }, 50*time.Millisecond, 5*time.Millisecond,
+		"targets read while both workers were held")
 
 	close(onA.release)
 	close(onB.release)

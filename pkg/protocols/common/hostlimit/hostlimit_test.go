@@ -320,3 +320,92 @@ func TestForOptionsHostRateLimit(t *testing.T) {
 	options.RateLimit = 0
 	assert.Zero(t, ForOptions(options).cfg.MaxRate, "-rl 0 removes the cap")
 }
+
+// A request waiting for its rate token doesn't go out during a pause that
+// starts while it waits; it waits for the pause to end.
+func TestNoSendDuringAPauseThatStartsWhileWaiting(t *testing.T) {
+	c := New(Config{MaxLimit: 5, MaxRate: 5, DefaultPause: 300 * time.Millisecond})
+	release, err := c.Acquire(context.Background(), "h")
+	require.NoError(t, err)
+	release()
+
+	start := time.Now()
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		c.Observe("h", 429, "")
+	}()
+	release, err = c.Acquire(context.Background(), "h")
+	require.NoError(t, err)
+	release()
+	// the token was due at about 200ms; the pause ends at about 350ms
+	assert.GreaterOrEqual(t, time.Since(start), 330*time.Millisecond, "sent before the pause ended")
+}
+
+// A request that gives up waiting for its token gives the token back.
+func TestAbandonedTokenGoesToTheNextRequest(t *testing.T) {
+	c := New(Config{MaxLimit: 5, MaxRate: 2})
+	release, err := c.Acquire(context.Background(), "h")
+	require.NoError(t, err)
+	release()
+	start := time.Now()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err = c.Acquire(ctx, "h")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	release, err = c.Acquire(context.Background(), "h")
+	require.NoError(t, err)
+	release()
+	// the next token is due at 500ms; without giving the abandoned one back
+	// this request would wait until 1s
+	assert.Less(t, time.Since(start), 800*time.Millisecond)
+}
+
+// Throttling answers that extend a pause, including one after the first
+// deadline, halve the limit only once.
+func TestExtendedPauseHalvesOnce(t *testing.T) {
+	c := New(Config{MaxLimit: 16, DefaultPause: 100 * time.Millisecond})
+	for range 14 {
+		c.Observe("h", 200, "")
+	}
+	require.Equal(t, 16, c.Limit("h"))
+	c.Observe("h", 429, "")
+	time.Sleep(60 * time.Millisecond)
+	c.Observe("h", 429, "") // extends the pause to about 160ms
+	time.Sleep(60 * time.Millisecond)
+	c.Observe("h", 429, "") // after the first deadline, inside the extended pause
+	assert.Equal(t, 8, c.Limit("h"))
+}
+
+func TestThrottlingStatuses(t *testing.T) {
+	for _, test := range []struct {
+		status int
+		header string
+		want   bool
+	}{
+		{429, "", true},
+		{429, "5", true},
+		{503, "0", true},
+		{503, "7", true},
+		{503, "Wed, 21 Oct 2015 07:28:00 GMT", true},
+		{503, "", false},
+		{503, "soon", false},
+		{500, "5", false},
+		{404, "", false},
+	} {
+		got, _ := Throttling(test.status, test.header)
+		assert.Equal(t, test.want, got, "%d with Retry-After %q", test.status, test.header)
+	}
+}
+
+// A server error is no sign the host can take more, so it doesn't open a
+// slot; any other answer does.
+func TestServerErrorsDoNotOpenSlots(t *testing.T) {
+	c := New(Config{MaxLimit: 5})
+	c.Observe("h", 500, "")
+	c.Observe("h", 502, "")
+	assert.Equal(t, DefaultInitialLimit, c.Limit("h"))
+	c.Observe("h", 404, "")
+	assert.Equal(t, DefaultInitialLimit+1, c.Limit("h"))
+}

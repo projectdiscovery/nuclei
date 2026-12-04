@@ -98,11 +98,12 @@ type Scheduler[T any] struct {
 	// of http ones, does not pull in targets far ahead of the rest.
 	driver     int
 	maxTargets int
-	// window counts the admitted targets that are not finished, at most the
-	// driving class's host cap of them per host. Further targets of a host
-	// could only wait for that host's slots, so counting them would let one
-	// host with many targets, such as a crawled list grouped by host, fill
-	// the window while the workers sit idle.
+	// window counts the admitted targets that are not finished, at most as
+	// many per host as the host may run at once in the driving class, and
+	// none while it is paused. Further targets of a host could only wait for
+	// that host's slots, so counting them would let one host with many
+	// targets, such as a crawled list grouped by host, fill the window while
+	// the workers sit idle.
 	window  int
 	targets int    // targets admitted and not finished
 	seq     uint64 // admission order of the next target
@@ -126,6 +127,7 @@ type class[T any] struct {
 // host groups the targets that share a host key.
 type host[T any] struct {
 	key     string
+	counted int // targets of the host counted in the window
 	targets int // targets of the host admitted and not finished
 	classes []hostClass[T]
 }
@@ -223,10 +225,8 @@ func (s *Scheduler[T]) Offer(value T, hostKey string) bool {
 		cursors: make([]int, len(s.classes)),
 	}
 	s.seq++
-	if h.targets < s.hostShare() {
-		s.window++
-	}
 	h.targets++
+	s.recount(h)
 	s.targets++
 
 	for i, c := range s.classes {
@@ -250,10 +250,13 @@ func (s *Scheduler[T]) wantsTarget() bool {
 	return s.window < s.maxWindow && s.targets < s.maxTargets && c.idle > 0 && c.ready.Len() == 0
 }
 
-// hostShare is the most targets of one host the window counts: as many as
-// the host may run at once in the driving class.
-func (s *Scheduler[T]) hostShare() int {
-	return s.classes[s.driver].config.HostCap
+// recount sets how many targets of host h the window counts: as many as the
+// host may run at once in the driving class, which its gate can lower or set
+// to none while it is paused. The caller holds s.mu.
+func (s *Scheduler[T]) recount(h *host[T]) {
+	counted := min(h.targets, s.hostLimit(s.classes[s.driver], h.key))
+	s.window += counted - h.counted
+	h.counted = counted
 }
 
 // CloseInput tells the scheduler no more targets will be offered. Workers
@@ -363,9 +366,7 @@ func (s *Scheduler[T]) Done(item Item[T]) (targetDone, hostDone bool) {
 	}
 	h.targets--
 	s.targets--
-	if h.targets < s.hostShare() {
-		s.window--
-	}
+	s.recount(h)
 	if h.targets == 0 {
 		delete(s.hosts, h.key)
 	}
@@ -389,6 +390,7 @@ func (s *Scheduler[T]) Refresh(key string) {
 			s.update(class, h)
 		}
 	}
+	s.recount(h)
 	if s.wantsTarget() {
 		s.feed.Signal()
 	}

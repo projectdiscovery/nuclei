@@ -136,6 +136,21 @@ func (request *Request) rateLimitTake(ctx context.Context, hostname string) erro
 	if err := request.waitHostBackoff(ctx, hostname); err != nil {
 		return err
 	}
+	// Under the queue scheduler an http request takes its host's rate when it
+	// takes its slot in executeRequest, so it isn't taken twice.
+	if request.options.HostLimit != nil {
+		return nil
+	}
+	return request.options.RateLimitTakeContext(ctx, hostname)
+}
+
+// probeRateLimitTake is rateLimitTake for a request sent outside
+// executeRequest, such as a catch-all or analyzer probe. It takes no host slot,
+// so under the queue scheduler it waits for the host's rate here.
+func (request *Request) probeRateLimitTake(ctx context.Context, hostname string) error {
+	if err := request.waitHostBackoff(ctx, hostname); err != nil {
+		return err
+	}
 	return request.options.RateLimitTakeContext(ctx, hostname)
 }
 
@@ -1352,13 +1367,6 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		}
 		defer releaseBody()
 	}
-	if generatedRequest.sendTimeout > 0 && generatedRequest.request != nil {
-		ctx, cancel := context.WithTimeoutCause(
-			generatedRequest.request.Context(), generatedRequest.sendTimeout, generatedRequest.sendTimeoutCause)
-		defer cancel()
-		generatedRequest.request = generatedRequest.request.WithContext(ctx)
-	}
-
 	// wrap one more callback for validation and fixing event
 	callback := func(event *output.InternalWrappedEvent) {
 		// validateNFixEvent performs necessary validation on generated event
@@ -1476,6 +1484,14 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			}
 			defer release()
 		}
+	}
+	// The send timeout starts once the request holds its host's slot, so a
+	// wait for the slot or for a pause doesn't use it up.
+	if generatedRequest.sendTimeout > 0 && generatedRequest.request != nil {
+		ctx, cancel := context.WithTimeoutCause(
+			generatedRequest.request.Context(), generatedRequest.sendTimeout, generatedRequest.sendTimeoutCause)
+		defer cancel()
+		generatedRequest.request = generatedRequest.request.WithContext(ctx)
 	}
 	// resend sends the request again after a throttling answer; nil where
 	// that isn't possible
@@ -1981,7 +1997,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					AnalyzerParameters: request.Analyzer.Parameters,
 					// Analyzer probes share the scan's rate limit and host backoff.
 					RateLimitTake: func() {
-						_ = request.rateLimitTake(input.Context(), hostBackoffKey(generatedRequest, input))
+						_ = request.probeRateLimitTake(input.Context(), hostBackoffKey(generatedRequest, input))
 					},
 				})
 				if err != nil {

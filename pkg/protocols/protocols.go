@@ -226,6 +226,11 @@ func (e *ExecutorOptions) RateLimitTake(host string) error {
 
 // RateLimitTakeContext waits for admission or returns when ctx is canceled.
 func (e *ExecutorOptions) RateLimitTakeContext(ctx context.Context, host string) error {
+	// Under the queue scheduler the per-host limit is the rate limit, for
+	// every protocol: -rl applies to each host, and a paused host waits.
+	if e.HostLimit != nil && host != "" {
+		return e.HostLimit.WaitRate(ctx, hostlimit.Key(host, ""))
+	}
 	if e.Options != nil && e.Options.PerHostRateLimit && host != "" {
 		limiter, err := hostratelimit.GetPerHostRateLimiter(e.Options, host)
 		if err != nil {

@@ -204,8 +204,16 @@ func TestSlowHostOnlySlowsItself(t *testing.T) {
 	fed := feed(s, targets...)
 
 	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
 	var fastDone atomic.Int32
 	var wg sync.WaitGroup
+	// on failure, free the held workers so they and the feeder can end
+	t.Cleanup(func() {
+		s.Stop()
+		releaseOnce()
+		wg.Wait()
+		<-fed
+	})
 	for range 4 {
 		wg.Add(1)
 		go func() {
@@ -227,7 +235,7 @@ func TestSlowHostOnlySlowsItself(t *testing.T) {
 
 	require.Eventually(t, func() bool { return fastDone.Load() == 6 }, 5*time.Second, time.Millisecond,
 		"the fast targets finished while the slow host held its items")
-	close(release)
+	releaseOnce()
 	wg.Wait()
 	<-fed
 }
@@ -334,6 +342,8 @@ func TestMaxTargetsBoundsTheWindow(t *testing.T) {
 		item, _ := s.Next(0)
 		ch <- item
 	}()
+	// the idle worker brings in targets until the limit of 3 holds
+	require.Eventually(t, func() bool { return s.Targets() == 3 }, 5*time.Second, time.Millisecond, "targets admitted")
 	select {
 	case item := <-ch:
 		t.Fatalf("%s started with %d targets held", label(item), s.Targets())
@@ -638,4 +648,30 @@ func TestGateChangesDoNotLoseItems(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The window counts a host by what its gate lets it run, so targets of a host
+// held to 2 don't fill a window sized for 4 and keep other hosts out. A
+// paused host counts for nothing.
+func TestWindowCountsAHostByItsGate(t *testing.T) {
+	gate := newFakeGate()
+	gate.set("a", 2, false)
+	s := newScheduler(t, Config{Classes: []ClassConfig{{Templates: 1, Workers: 4, HostCap: 4, Gate: gate}}})
+	fed := feed(s, offer{"a1", "a"}, offer{"a2", "a"}, offer{"a3", "a"}, offer{"a4", "a"}, offer{"b", "b"})
+
+	var got []string
+	for range 3 {
+		item, _ := next(t, s, 0)
+		got = append(got, label(item))
+	}
+	assert.Equal(t, []string{"a1:0:0", "a2:0:0", "b:0:0"}, got, "b runs while a is at its gate's limit")
+
+	gate.set("b", 4, true)
+	s.Refresh("b")
+	s.mu.Lock()
+	assert.Zero(t, s.hosts["b"].counted, "a paused host counts for nothing")
+	s.mu.Unlock()
+
+	s.Stop()
+	<-fed
 }
