@@ -41,7 +41,7 @@ func TestScanRunsWithConcurrencyBelowOne(t *testing.T) {
 		{"-bs with -hbs 10", false, func(v int) (int, int, int, int) { return v - 10, 10, 2, 1 }},
 	}
 
-	for _, strategy := range []scanstrategy.ScanStrategy{scanstrategy.TemplateSpray, scanstrategy.HostSpray} {
+	for _, strategy := range []scanstrategy.ScanStrategy{scanstrategy.TemplateSpray, scanstrategy.HostSpray, scanstrategy.Queue} {
 		for _, test := range tests {
 			for _, value := range []int{0, -1} {
 				t.Run(fmt.Sprintf("%s/%s=%d", strategy, test.name, value), func(t *testing.T) {

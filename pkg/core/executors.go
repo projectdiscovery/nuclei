@@ -183,22 +183,7 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templ
 			e.tasksDone(1)
 		}
 		if hostDown {
-			skipEvent := &output.ResultEvent{
-				TemplateID:    template.ID,
-				TemplatePath:  template.Path,
-				Info:          template.Info,
-				Type:          template.Type().String(),
-				Host:          scannedValue.Input,
-				MatcherStatus: false,
-				Error:         "host was skipped as it was found unresponsive",
-				Timestamp:     time.Now(),
-			}
-
-			if e.Callback != nil {
-				e.Callback(skipEvent)
-			} else if e.executerOpts.Output != nil {
-				_ = e.executerOpts.Output.Write(skipEvent)
-			}
+			e.reportUnresponsive(template, scannedValue)
 			// This target still occupies its resume index. Leaving the index in
 			// place would hand it to the next target, and a resumed scan would
 			// skip that target as already processed.
@@ -258,8 +243,15 @@ func resumeInfoLocked(cfg *generalTypes.ResumeCfg, key string) (*generalTypes.Re
 
 // hostSprayResumeInfo returns the progress of a host-spray run in this scan and
 // in the scan it resumes from.
+func (e *Engine) hostSprayResumeInfo() (*generalTypes.ResumeInfo, *generalTypes.ResumeInfo) {
+	return e.runResumeInfo(hostSprayResumeID)
+}
+
+// runResumeInfo returns the progress under key of a strategy that tracks a
+// whole run by target position, as host-spray and the queue scheduler do, in
+// this scan and in the scan it resumes from.
 //
-// The resume file has one entry for host-spray, but an engine runs host-spray
+// The resume file has one entry per such strategy, but an engine runs it
 // once per ExecuteScanWithOpts call, as -auto-tech does, and the engines of -as
 // share one resume config. The progress of one run can't stand for the others,
 // and a finished run would mark the entry as completed for a run still going.
@@ -270,13 +262,13 @@ func resumeInfoLocked(cfg *generalTypes.ResumeCfg, key string) (*generalTypes.Re
 // one in ResumeFrom is reset too, because a scan that saves what it loaded for
 // the entries it left idle would otherwise save a stale loaded one, such as a
 // completed one, in every file it writes.
-func (e *Engine) hostSprayResumeInfo() (*generalTypes.ResumeInfo, *generalTypes.ResumeInfo) {
+func (e *Engine) runResumeInfo(key string) (*generalTypes.ResumeInfo, *generalTypes.ResumeInfo) {
 	cfg := e.executerOpts.ResumeCfg
 	cfg.Lock()
 	defer cfg.Unlock()
 
-	if _, taken := cfg.Current[hostSprayResumeID]; !taken {
-		return resumeInfoLocked(cfg, hostSprayResumeID)
+	if _, taken := cfg.Current[key]; !taken {
+		return resumeInfoLocked(cfg, key)
 	}
 
 	empty := func() *generalTypes.ResumeInfo {
@@ -285,8 +277,8 @@ func (e *Engine) hostSprayResumeInfo() (*generalTypes.ResumeInfo, *generalTypes.
 
 		return info
 	}
-	cfg.Current[hostSprayResumeID] = empty()
-	cfg.ResumeFrom[hostSprayResumeID] = empty()
+	cfg.Current[key] = empty()
+	cfg.ResumeFrom[key] = empty()
 
 	return empty(), empty()
 }
@@ -329,21 +321,7 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 		if down, perTemplate := e.hostDown(ctx, tpl, target); down {
 			reported = reported || !perTemplate
 
-			skipEvent := &output.ResultEvent{
-				TemplateID:    tpl.ID,
-				TemplatePath:  tpl.Path,
-				Info:          tpl.Info,
-				Type:          tpl.Type().String(),
-				Host:          target.Input,
-				MatcherStatus: false,
-				Error:         "host was skipped as it was found unresponsive",
-				Timestamp:     time.Now(),
-			}
-			if e.Callback != nil {
-				e.Callback(skipEvent)
-			} else if e.executerOpts.Output != nil {
-				_ = e.executerOpts.Output.Write(skipEvent)
-			}
+			e.reportUnresponsive(tpl, target)
 
 			e.tasksDone(1)
 
@@ -381,6 +359,26 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 			}
 			results.CompareAndSwap(false, match)
 		}(tpl, target, sg, usesSharedTemplateBudget)
+	}
+}
+
+// reportUnresponsive writes the event of template skipped on value because its
+// host was found unresponsive.
+func (e *Engine) reportUnresponsive(template *templates.Template, value *contextargs.MetaInput) {
+	skipEvent := &output.ResultEvent{
+		TemplateID:    template.ID,
+		TemplatePath:  template.Path,
+		Info:          template.Info,
+		Type:          template.Type().String(),
+		Host:          value.Input,
+		MatcherStatus: false,
+		Error:         "host was skipped as it was found unresponsive",
+		Timestamp:     time.Now(),
+	}
+	if e.Callback != nil {
+		e.Callback(skipEvent)
+	} else if e.executerOpts.Output != nil {
+		_ = e.executerOpts.Output.Write(skipEvent)
 	}
 }
 

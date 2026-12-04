@@ -12,6 +12,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/loader/workflow"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
@@ -47,6 +48,8 @@ func createEphemeralObjects(ctx context.Context, base *NucleiEngine, opts *types
 		Parser:            base.parser,
 		Browser:           base.browserInstance,
 		DoNotCache:        opts.DoNotCacheTemplates,
+		// the queue scheduler keeps each host to what it copes with
+		HostLimit: hostlimit.ForOptions(opts),
 	}
 	if base.interactshClient != nil {
 		u.executerOpts.InteractshScope = base.interactshClient.NewRequestScope()

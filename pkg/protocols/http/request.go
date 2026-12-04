@@ -37,6 +37,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
@@ -1461,6 +1462,31 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		restoreFuzzedCookieFields(generatedRequest.request.Request, fuzzed.FuzzedKeys)
 	}
 
+	// Under the queue scheduler each host has a limit on requests in flight.
+	// Race and pipelined requests must be in flight together, so only their
+	// answers are recorded. The wait comes before timeStart so it doesn't
+	// count toward the response's duration.
+	var limitKey string
+	if limit := request.options.HostLimit; limit != nil {
+		limitKey = hostlimit.RequestKey(backoffKey, input.MetaInput)
+		if !generatedRequest.original.Race && !generatedRequest.original.Pipeline {
+			release, acquireErr := limit.Acquire(input.Context(), limitKey)
+			if acquireErr != nil {
+				return acquireErr
+			}
+			defer release()
+		}
+	}
+	// resend sends the request again after a throttling answer; nil where
+	// that isn't possible
+	var resend func() (*http.Response, error)
+	var resendCancel context.CancelFunc
+	defer func() {
+		if resendCancel != nil {
+			resendCancel()
+		}
+	}()
+
 	var formedURL string
 	var hostname string
 	var sent bool
@@ -1526,15 +1552,19 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		formedURL = fmt.Sprintf("%s%s", inputUrl, generatedRequest.rawRequest.Path)
 
 		// send rawhttp request and get response
-		resp, err = httpclientpool.SendRawRequest(generatedRequest.original.rawhttpClient, &httpclientpool.RawHttpRequestOpts{
-			Method:  generatedRequest.rawRequest.Method,
-			URL:     inputUrl,
-			Path:    generatedRequest.rawRequest.Path,
-			Headers: generators.ExpandMapValues(generatedRequest.rawRequest.Headers),
-			Body:    io.NopCloser(strings.NewReader(generatedRequest.rawRequest.Data)),
-			Options: &options,
-		})
+		sendRaw := func() (*http.Response, error) {
+			return httpclientpool.SendRawRequest(generatedRequest.original.rawhttpClient, &httpclientpool.RawHttpRequestOpts{
+				Method:  generatedRequest.rawRequest.Method,
+				URL:     inputUrl,
+				Path:    generatedRequest.rawRequest.Path,
+				Headers: generators.ExpandMapValues(generatedRequest.rawRequest.Headers),
+				Body:    io.NopCloser(strings.NewReader(generatedRequest.rawRequest.Data)),
+				Options: &options,
+			})
+		}
+		resp, err = sendRaw()
 		sent = true
+		resend = sendRaw
 	} else {
 		//** For Normal requests **//
 		// Use the dial target (URL.Host) rather than the optional Host-header
@@ -1672,6 +1702,20 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				rewindRequestBody(generatedRequest.request)
 				resp, err = executingClient.Do(generatedRequest.request)
 			}
+
+			resend = func() (*http.Response, error) {
+				// the first send's deadline may have passed during the pause,
+				// so the resend gets its own, keeping the context's values
+				if generatedRequest.sendTimeout > 0 {
+					fresh, cancel := context.WithTimeoutCause(context.WithoutCancel(generatedRequest.request.Context()),
+						generatedRequest.sendTimeout, generatedRequest.sendTimeoutCause)
+					stop := context.AfterFunc(input.Context(), cancel)
+					resendCancel = func() { stop(); cancel() }
+					generatedRequest.request.WithContext(fresh)
+				}
+				rewindRequestBody(generatedRequest.request)
+				return executingClient.Do(generatedRequest.request)
+			}
 		}
 	}
 	// A project-file hit never sets sent, and a pure HTTP cache hit did not
@@ -1679,6 +1723,23 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	// or the dialer lookup can return and drop the outcome.
 	if httpcache.ContactedOrigin(sent, resp) {
 		request.observeHostBackoff(backoffKey, resp, err)
+		// A host that throttles is paused. The request is sent once more when
+		// the pause ends, so the template still gets a real answer.
+		if err == nil && request.options.HostLimit.ObserveResponse(limitKey, resp) && resend != nil {
+			if resp.Body != nil {
+				_, _ = io.CopyN(io.Discard, resp.Body, drainReqSize)
+				_ = resp.Body.Close()
+			}
+			if waitErr := request.options.HostLimit.WaitResend(input.Context(), limitKey); waitErr != nil {
+				return waitErr
+			}
+			timeStart = time.Now()
+			resp, err = resend()
+			request.observeHostBackoff(backoffKey, resp, err)
+			if err == nil {
+				request.options.HostLimit.ObserveResponse(limitKey, resp)
+			}
+		}
 	}
 	// use request url as matched url if empty
 	if formedURL == "" {
