@@ -11,6 +11,8 @@ import (
 
 	"github.com/projectdiscovery/goflags"
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/gologger/formatter"
+	"github.com/projectdiscovery/gologger/writer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
@@ -24,6 +26,17 @@ import (
 )
 
 const DefaultTemplateLoadingConcurrency = 50
+
+// Values of Options.ExecutionOrder.
+const (
+	// ExecutionOrderPath runs templates in the order they were loaded, which is
+	// sorted by path.
+	ExecutionOrderPath = "path"
+	// ExecutionOrderTiered runs clusters and fingerprinting first and the
+	// noisiest templates (CVEs, intrusive) last, so a target that blocks the
+	// scanner does so after the cheap checks have run.
+	ExecutionOrderTiered = "tiered"
+)
 
 var (
 	// ErrNoMoreRequests is internal error to indicate that generator has no more requests to generate
@@ -455,6 +468,10 @@ type Options struct {
 	AzureTemplateDisableDownload bool
 	// Scan Strategy (auto,hosts-spray,templates-spray)
 	ScanStrategy string
+	// ExecutionOrder is the order templates are dispatched in: tiered (the
+	// default, also when empty), which runs cheap fingerprinting before noisy
+	// checks, or path, which runs them in template path order.
+	ExecutionOrder string
 	// Fuzzing Type overrides template level fuzzing-type configuration
 	FuzzingType string
 	// Fuzzing Mode overrides template level fuzzing-mode configuration
@@ -824,6 +841,7 @@ func (options *Options) Copy() *Options {
 		AzureServiceURL:                options.AzureServiceURL,
 		AzureTemplateDisableDownload:   options.AzureTemplateDisableDownload,
 		ScanStrategy:                   options.ScanStrategy,
+		ExecutionOrder:                 options.ExecutionOrder,
 		FuzzingType:                    options.FuzzingType,
 		FuzzingMode:                    options.FuzzingMode,
 		TlsImpersonate:                 options.TlsImpersonate,
@@ -982,8 +1000,19 @@ func DefaultOptions() *Options {
 		ResponseSaveSize:           unitutils.Mega,
 		RequestSaveSize:            32 * unitutils.Kilo,
 		ExecutionId:                xid.New().String(),
-		Logger:                     &gologger.Logger{},
+		Logger:                     newDefaultLogger(),
 	}
+}
+
+// newDefaultLogger returns a logger that writes like gologger's default one.
+// Its level stays at the zero value, so it prints nothing until a caller raises
+// it, as the SDK does for its verbosity options. A bare gologger.Logger has no
+// formatter or writer and panics on the first message once its level is raised.
+func newDefaultLogger() *gologger.Logger {
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetWriter(writer.NewCLI())
+	return logger
 }
 
 func (options *Options) ShouldUseHostError() bool {
