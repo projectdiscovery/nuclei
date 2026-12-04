@@ -66,7 +66,7 @@ export function StructsCalcSize(format: string): number | null {
  * const [length, type] = structs.Unpack('>IH', [0, 0, 0, 16, 0, 1]);
  * ```
  */
-export function Unpack(format: string, data: Uint8Array | ArrayBuffer | number[] | string): any[] | null {
+export function Unpack(format: string, data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): any[] | null {
     return null;
 }
 
@@ -80,7 +80,7 @@ export function Unpack(format: string, data: Uint8Array | ArrayBuffer | number[]
  * const [type] = structs.UnpackFrom('>H', response, 4);
  * ```
  */
-export function UnpackFrom(format: string, data: Uint8Array | ArrayBuffer | number[] | string, offset: number): any[] | null {
+export function UnpackFrom(format: string, data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, offset: number): any[] | null {
     return null;
 }
 

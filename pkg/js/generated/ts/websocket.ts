@@ -98,7 +98,7 @@ export class Client {
     * client.SendBinary(new Uint8Array([0x01, 0xff]));
     * ```
     */
-    public SendBinary(data: Uint8Array | ArrayBuffer | number[] | string): void {
+    public SendBinary(data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): void {
         return;
     }
     

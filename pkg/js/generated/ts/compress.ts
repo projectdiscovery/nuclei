@@ -10,7 +10,7 @@
  * const body = compress.Decode('zlib', reply.subarray(16));
  * ```
  */
-export function Decode(encoding: string, data: Uint8Array | ArrayBuffer | number[] | string): Uint8Array | null {
+export function Decode(encoding: string, data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): Uint8Array | null {
     return null;
 }
 
@@ -29,7 +29,7 @@ export function Decode(encoding: string, data: Uint8Array | ArrayBuffer | number
  * const stored = compress.Encode('zlib', payload, 0);
  * ```
  */
-export function Encode(encoding: string, data: Uint8Array | ArrayBuffer | number[] | string, ...level: number[]): Uint8Array | null {
+export function Encode(encoding: string, data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, ...level: number[]): Uint8Array | null {
     return null;
 }
 
@@ -85,7 +85,7 @@ export class Decoder {
     * const out = d.Write(chunk);
     * ```
     */
-    public Write(chunk: Uint8Array | ArrayBuffer | number[] | string): Uint8Array | null {
+    public Write(chunk: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): Uint8Array | null {
         return null;
     }
     

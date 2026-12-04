@@ -10,7 +10,7 @@
  * const secret = crypto.DHComputeSecret('modp14', kp.PrivateKey, serverPublic);
  * ```
  */
-export function DHComputeSecret(group: any, privateKey: Uint8Array | ArrayBuffer | number[] | string, peerPublicKey: Uint8Array | ArrayBuffer | number[] | string): Uint8Array | null {
+export function DHComputeSecret(group: any, privateKey: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, peerPublicKey: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): Uint8Array | null {
     return null;
 }
 
@@ -58,7 +58,7 @@ export function DHGroup(name: string): Record<string, any> | null {
  * const plain = crypto.Decrypt('aes-cbc', key, iv, ct);
  * ```
  */
-export function Decrypt(algorithm: string, key: Uint8Array | ArrayBuffer | number[] | string, iv: Uint8Array | ArrayBuffer | number[] | string, data: Uint8Array | ArrayBuffer | number[] | string, ...padding: string[]): Uint8Array | null {
+export function Decrypt(algorithm: string, key: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, iv: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, ...padding: string[]): Uint8Array | null {
     return null;
 }
 
@@ -73,7 +73,7 @@ export function Decrypt(algorithm: string, key: Uint8Array | ArrayBuffer | numbe
  * const secret = crypto.ECDH('x25519', kp.PrivateKey, serverPublic);
  * ```
  */
-export function ECDH(curve: string, privateKey: Uint8Array | ArrayBuffer | number[] | string, peerPublicKey: Uint8Array | ArrayBuffer | number[] | string): Uint8Array | null {
+export function ECDH(curve: string, privateKey: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, peerPublicKey: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): Uint8Array | null {
     return null;
 }
 
@@ -90,7 +90,7 @@ export function ECDH(curve: string, privateKey: Uint8Array | ArrayBuffer | numbe
  * const raw = crypto.Encrypt('des-ecb', key, null, block, 'none');
  * ```
  */
-export function Encrypt(algorithm: string, key: Uint8Array | ArrayBuffer | number[] | string, iv: Uint8Array | ArrayBuffer | number[] | string, data: Uint8Array | ArrayBuffer | number[] | string, ...padding: string[]): Uint8Array | null {
+export function Encrypt(algorithm: string, key: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, iv: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, ...padding: string[]): Uint8Array | null {
     return null;
 }
 
@@ -121,7 +121,7 @@ export function GenerateKeyPair(curve: string): Record<string, any> | null {
  * const key = crypto.HKDF('sha256', secret, salt, 'tls13 key', 16);
  * ```
  */
-export function HKDF(algorithm: string, secret: Uint8Array | ArrayBuffer | number[] | string, salt: Uint8Array | ArrayBuffer | number[] | string, info: Uint8Array | ArrayBuffer | number[] | string, length: number): Uint8Array | null {
+export function HKDF(algorithm: string, secret: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, salt: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, info: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, length: number): Uint8Array | null {
     return null;
 }
 
@@ -137,7 +137,7 @@ export function HKDF(algorithm: string, secret: Uint8Array | ArrayBuffer | numbe
  * const packetMac = crypto.HMAC('sha256', macKey, seq, packet);
  * ```
  */
-export function HMAC(algorithm: string, key: Uint8Array | ArrayBuffer | number[] | string, ...data: (Uint8Array | ArrayBuffer | number[] | string)[]): Uint8Array | null {
+export function HMAC(algorithm: string, key: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, ...data: (Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string)[]): Uint8Array | null {
     return null;
 }
 
@@ -154,7 +154,7 @@ export function HMAC(algorithm: string, key: Uint8Array | ArrayBuffer | number[]
  * const salted = crypto.Hash('sha1', pad1, key, clientRandom);
  * ```
  */
-export function Hash(algorithm: string, ...data: (Uint8Array | ArrayBuffer | number[] | string)[]): Uint8Array | null {
+export function Hash(algorithm: string, ...data: (Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string)[]): Uint8Array | null {
     return null;
 }
 
@@ -185,7 +185,7 @@ export function ModPow(base: any, exponent: any, modulus: any): bigint | null {
  * const plain = dec.Update(received);
  * ```
  */
-export function NewDecryptor(algorithm: string, key: Uint8Array | ArrayBuffer | number[] | string, iv: Uint8Array | ArrayBuffer | number[] | string): Cipher | null {
+export function NewDecryptor(algorithm: string, key: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, iv: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): Cipher | null {
     return null;
 }
 
@@ -203,7 +203,7 @@ export function NewDecryptor(algorithm: string, key: Uint8Array | ArrayBuffer | 
  * const out = enc.Update(packet);
  * ```
  */
-export function NewEncryptor(algorithm: string, key: Uint8Array | ArrayBuffer | number[] | string, iv: Uint8Array | ArrayBuffer | number[] | string): Cipher | null {
+export function NewEncryptor(algorithm: string, key: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, iv: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): Cipher | null {
     return null;
 }
 
@@ -218,7 +218,7 @@ export function NewEncryptor(algorithm: string, key: Uint8Array | ArrayBuffer | 
  * const plain = crypto.Open('aes-gcm', key, nonce, sealed, aad);
  * ```
  */
-export function Open(algorithm: string, key: Uint8Array | ArrayBuffer | number[] | string, nonce: Uint8Array | ArrayBuffer | number[] | string, ciphertext: Uint8Array | ArrayBuffer | number[] | string, ...aad: (Uint8Array | ArrayBuffer | number[] | string)[]): Uint8Array | null {
+export function Open(algorithm: string, key: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, nonce: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, ciphertext: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, ...aad: (Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string)[]): Uint8Array | null {
     return null;
 }
 
@@ -232,7 +232,7 @@ export function Open(algorithm: string, key: Uint8Array | ArrayBuffer | number[]
  * const key = crypto.PBKDF2('sha256', 'password', 'salt', 4096, 32);
  * ```
  */
-export function PBKDF2(algorithm: string, password: Uint8Array | ArrayBuffer | number[] | string, salt: Uint8Array | ArrayBuffer | number[] | string, iterations: number, length: number): Uint8Array | null {
+export function PBKDF2(algorithm: string, password: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, salt: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, iterations: number, length: number): Uint8Array | null {
     return null;
 }
 
@@ -248,7 +248,7 @@ export function PBKDF2(algorithm: string, password: Uint8Array | ArrayBuffer | n
  * const padded = crypto.Pad('abc', 8); // abc + 05 05 05 05 05
  * ```
  */
-export function Pad(data: Uint8Array | ArrayBuffer | number[] | string, blockSize: number, ...scheme: string[]): Uint8Array | null {
+export function Pad(data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, blockSize: number, ...scheme: string[]): Uint8Array | null {
     return null;
 }
 
@@ -269,7 +269,7 @@ export function Pad(data: Uint8Array | ArrayBuffer | number[] | string, blockSiz
  * const ct = crypto.RSAEncrypt({ N: modulus, E: 65537 }, clientRandom, 'none');
  * ```
  */
-export function RSAEncrypt(key: any, data: Uint8Array | ArrayBuffer | number[] | string, ...options: string[]): Uint8Array | null {
+export function RSAEncrypt(key: any, data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, ...options: string[]): Uint8Array | null {
     return null;
 }
 
@@ -285,7 +285,7 @@ export function RSAEncrypt(key: any, data: Uint8Array | ArrayBuffer | number[] |
  * const ok = crypto.RSAVerify(hostKeyBlob, 'sha256', exchangeHash, signature);
  * ```
  */
-export function RSAVerify(key: any, hashAlg: string, data: Uint8Array | ArrayBuffer | number[] | string, signature: Uint8Array | ArrayBuffer | number[] | string, ...padding: string[]): boolean | null {
+export function RSAVerify(key: any, hashAlg: string, data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, signature: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, ...padding: string[]): boolean | null {
     return null;
 }
 
@@ -302,7 +302,7 @@ export function RSAVerify(key: any, hashAlg: string, data: Uint8Array | ArrayBuf
  * const sealed = crypto.Seal('aes-gcm', key, nonce, 'hello', aad);
  * ```
  */
-export function Seal(algorithm: string, key: Uint8Array | ArrayBuffer | number[] | string, nonce: Uint8Array | ArrayBuffer | number[] | string, plaintext: Uint8Array | ArrayBuffer | number[] | string, ...aad: (Uint8Array | ArrayBuffer | number[] | string)[]): Uint8Array | null {
+export function Seal(algorithm: string, key: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, nonce: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, plaintext: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, ...aad: (Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string)[]): Uint8Array | null {
     return null;
 }
 
@@ -316,7 +316,7 @@ export function Seal(algorithm: string, key: Uint8Array | ArrayBuffer | number[]
  * const plain = crypto.Unpad(padded, 8);
  * ```
  */
-export function Unpad(data: Uint8Array | ArrayBuffer | number[] | string, blockSize: number, ...scheme: string[]): Uint8Array | null {
+export function Unpad(data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, blockSize: number, ...scheme: string[]): Uint8Array | null {
     return null;
 }
 
@@ -350,7 +350,7 @@ export class Cipher {
     * const plain = dec.Update(encrypted);
     * ```
     */
-    public Update(data: Uint8Array | ArrayBuffer | number[] | string): Uint8Array | null {
+    public Update(data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): Uint8Array | null {
         return null;
     }
     

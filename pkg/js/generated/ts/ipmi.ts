@@ -159,7 +159,7 @@ export class Client {
     * client.Close();
     * ```
     */
-    public Command(netFn: number, cmd: number, data: Uint8Array | ArrayBuffer | number[] | string): CommandResponse | null {
+    public Command(netFn: number, cmd: number, data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): CommandResponse | null {
         return null;
     }
     

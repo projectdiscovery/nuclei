@@ -9,7 +9,7 @@
  * const digest = hash.Digest('sha256', 'hello');
  * ```
  */
-export function Digest(algorithm: string, data: Uint8Array | ArrayBuffer | number[] | string): Uint8Array | null {
+export function Digest(algorithm: string, data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): Uint8Array | null {
     return null;
 }
 
@@ -55,7 +55,7 @@ export class Hash {
     * h.Write([104, 105]);
     * ```
     */
-    public Write(data: Uint8Array | ArrayBuffer | number[] | string): void {
+    public Write(data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): void {
         return;
     }
     

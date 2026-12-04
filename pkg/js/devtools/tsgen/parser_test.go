@@ -118,7 +118,7 @@ func Login(host string, port int, user, pass string) bool { return true }
 		functions[e.Name] = e
 	}
 	params := func(name string) []Parameter { return functions[name].Function.Parameters }
-	bytesLike := "Uint8Array | ArrayBuffer | number[] | string"
+	bytesLike := "Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string"
 
 	// context.Context is injected by the runtime and grouped names are all kept
 	require.Equal(t, []Parameter{{Name: "a", Type: bytesLike}, {Name: "b", Type: bytesLike}}, params("Join"))

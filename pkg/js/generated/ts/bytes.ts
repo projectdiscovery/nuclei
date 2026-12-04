@@ -8,7 +8,7 @@
  * const all = bytes.Concat([1, 2], new Uint8Array([3]), 'AB');
  * ```
  */
-export function Concat(...parts: (Uint8Array | ArrayBuffer | number[] | string)[]): Uint8Array | null {
+export function Concat(...parts: (Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string)[]): Uint8Array | null {
     return null;
 }
 
@@ -22,7 +22,7 @@ export function Concat(...parts: (Uint8Array | ArrayBuffer | number[] | string)[
  * log(bytes.Equal([1, 2], new Uint8Array([1, 2]))); // true
  * ```
  */
-export function Equal(a: Uint8Array | ArrayBuffer | number[] | string, b: Uint8Array | ArrayBuffer | number[] | string): boolean | null {
+export function Equal(a: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, b: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): boolean | null {
     return null;
 }
 
@@ -99,7 +99,7 @@ export function FromString(data: string, ...encoding: string[]): Uint8Array | nu
  * log(bytes.Hexdump([0x41, 0x42]));
  * ```
  */
-export function Hexdump(data: Uint8Array | ArrayBuffer | number[] | string): string | null {
+export function Hexdump(data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): string | null {
     return null;
 }
 
@@ -114,7 +114,7 @@ export function Hexdump(data: Uint8Array | ArrayBuffer | number[] | string): str
  * log(bytes.IndexOf('hello world', 'world')); // 6
  * ```
  */
-export function IndexOf(haystack: Uint8Array | ArrayBuffer | number[] | string, needle: Uint8Array | ArrayBuffer | number[] | string, ...from: number[]): number | null {
+export function IndexOf(haystack: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, needle: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, ...from: number[]): number | null {
     return null;
 }
 
@@ -128,7 +128,7 @@ export function IndexOf(haystack: Uint8Array | ArrayBuffer | number[] | string, 
  * log(bytes.ToBase64([0xde, 0xad, 0xbe, 0xef])); // '3q2+7w=='
  * ```
  */
-export function ToBase64(data: Uint8Array | ArrayBuffer | number[] | string): string | null {
+export function ToBase64(data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): string | null {
     return null;
 }
 
@@ -142,7 +142,7 @@ export function ToBase64(data: Uint8Array | ArrayBuffer | number[] | string): st
  * log(bytes.ToBase64URL([0xfb, 0xff])); // '-_8'
  * ```
  */
-export function ToBase64URL(data: Uint8Array | ArrayBuffer | number[] | string): string | null {
+export function ToBase64URL(data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): string | null {
     return null;
 }
 
@@ -158,7 +158,7 @@ export function ToBase64URL(data: Uint8Array | ArrayBuffer | number[] | string):
  * const m = bytes.ToBigInt(modulusLE, 'le');
  * ```
  */
-export function ToBigInt(data: Uint8Array | ArrayBuffer | number[] | string, ...endian: string[]): bigint | null {
+export function ToBigInt(data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, ...endian: string[]): bigint | null {
     return null;
 }
 
@@ -172,7 +172,7 @@ export function ToBigInt(data: Uint8Array | ArrayBuffer | number[] | string, ...
  * log(bytes.ToHex([0xde, 0xad])); // 'dead'
  * ```
  */
-export function ToHex(data: Uint8Array | ArrayBuffer | number[] | string): string | null {
+export function ToHex(data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): string | null {
     return null;
 }
 
@@ -190,7 +190,7 @@ export function ToHex(data: Uint8Array | ArrayBuffer | number[] | string): strin
  * log(bytes.ToString([0xde, 0xad], 'hex'));      // 'dead'
  * ```
  */
-export function ToString(data: Uint8Array | ArrayBuffer | number[] | string, ...encoding: string[]): string | null {
+export function ToString(data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, ...encoding: string[]): string | null {
     return null;
 }
 
@@ -204,7 +204,7 @@ export function ToString(data: Uint8Array | ArrayBuffer | number[] | string, ...
  * const masked = bytes.Xor([0x41, 0x42], [0xff]);
  * ```
  */
-export function Xor(data: Uint8Array | ArrayBuffer | number[] | string, key: Uint8Array | ArrayBuffer | number[] | string): Uint8Array | null {
+export function Xor(data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, key: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): Uint8Array | null {
     return null;
 }
 
@@ -250,7 +250,7 @@ export class Buffer {
     * buffer.Write([1, 2, 3]).Write(new Uint8Array([0xff]));
     * ```
     */
-    public Write(data: Uint8Array | ArrayBuffer | number[] | string): Buffer | null {
+    public Write(data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): Buffer | null {
         return null;
     }
     
@@ -341,7 +341,7 @@ export class Buffer {
     * buffer.WritePrefixed('B', [0xde, 0xad]);
     * ```
     */
-    public WritePrefixed(format: string, data: Uint8Array | ArrayBuffer | number[] | string, ...encoding: string[]): Buffer | null {
+    public WritePrefixed(format: string, data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, ...encoding: string[]): Buffer | null {
         return null;
     }
     
@@ -777,7 +777,7 @@ export class Buffer {
     * buffer.Patch(1, [0xff]);
     * ```
     */
-    public Patch(offset: number, data: Uint8Array | ArrayBuffer | number[] | string): Buffer | null {
+    public Patch(offset: number, data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): Buffer | null {
         return null;
     }
     
@@ -1272,7 +1272,7 @@ export class Reader {
     * const status = bytes.ToString(r.ReadUntil('\r\n'));
     * ```
     */
-    public ReadUntil(delimiter: Uint8Array | ArrayBuffer | number[] | string): Uint8Array | null {
+    public ReadUntil(delimiter: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): Uint8Array | null {
         return null;
     }
     

@@ -414,7 +414,7 @@ func jsValueType(goType string) (string, bool) {
 	}
 	switch goType[strings.LastIndex(goType, ".")+1:] {
 	case "BytesLike":
-		return "Uint8Array | ArrayBuffer | number[] | string", true
+		return "Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string", true
 	case "Uint8Array":
 		return "Uint8Array", true
 	}

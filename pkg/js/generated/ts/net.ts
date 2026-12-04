@@ -117,7 +117,7 @@ export function OpenTLSWithOptions(protocol: string, address: string, opts: TLSO
  * const accepted = results.filter(r => bytes.ToString(r.Data).includes('200 OK')).length;
  * ```
  */
-export function Race(protocol: string, address: string, payloads: (Uint8Array | ArrayBuffer | number[] | string)[], ...options: RaceOptions[]): RaceResult[] | null {
+export function Race(protocol: string, address: string, payloads: (Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string)[], ...options: RaceOptions[]): RaceResult[] | null {
     return null;
 }
 
@@ -285,7 +285,7 @@ export class NetConn {
     * const headers = bytes.ToString(conn.RecvUntil('\r\n\r\n'));
     * ```
     */
-    public RecvUntil(delimiter: Uint8Array | ArrayBuffer | number[] | string, ...maxBytes: number[]): Uint8Array | null {
+    public RecvUntil(delimiter: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, ...maxBytes: number[]): Uint8Array | null {
         return null;
     }
     
@@ -519,7 +519,7 @@ export class NetConn {
     * conn.SendArray([0x16, 0x03, 0x01, 'payload']);
     * ```
     */
-    public SendArray(data: Uint8Array | ArrayBuffer | number[] | string): void {
+    public SendArray(data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): void {
         return;
     }
     
@@ -557,7 +557,7 @@ export class NetConn {
     * conn.Send(new bytes.Buffer().WriteU32BE(1).WriteString('hi'));
     * ```
     */
-    public Send(data: Uint8Array | ArrayBuffer | number[] | string): void {
+    public Send(data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): void {
         return;
     }
     
@@ -763,7 +763,7 @@ export class UDPConn {
     * udp.SendTo([0x17, 0x00, 0x03, 0x2a], 'acme.com:123');
     * ```
     */
-    public SendTo(data: Uint8Array | ArrayBuffer | number[] | string, address: string): void {
+    public SendTo(data: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string, address: string): void {
         return;
     }
     

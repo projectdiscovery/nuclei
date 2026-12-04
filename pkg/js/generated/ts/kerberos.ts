@@ -14,7 +14,7 @@ export function ASRepToHashcat(asrep: any): string | null {
  * It throws the KRBError when they are and otherwise returns the bytes as a
  * Uint8Array.
  */
-export function CheckKrbError(b: Uint8Array | ArrayBuffer | number[] | string): Uint8Array | null {
+export function CheckKrbError(b: Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string): Uint8Array | null {
     return null;
 }
 
