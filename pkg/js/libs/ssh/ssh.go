@@ -405,16 +405,37 @@ func dialSSH(ctx context.Context, executionId, address string, config *ssh.Clien
 		return nil, fmt.Errorf("dialers not initialized for %s", executionId)
 	}
 	// Bound only the dial with the timeout; the established connection must
-	// not be tied to the dial context.
-	dialCtx := ctx
+	// not be tied to the dial context. The dial runs detached from ctx so a
+	// cancel returns at once, and a conn that arrives late is closed.
+	type dialResult struct {
+		conn net.Conn
+		err  error
+	}
+	dialCtx := context.WithoutCancel(ctx)
 	cancelDial := func() {}
 	if config.Timeout > 0 {
-		dialCtx, cancelDial = context.WithTimeout(ctx, config.Timeout)
+		dialCtx, cancelDial = context.WithTimeout(dialCtx, config.Timeout)
 	}
-	conn, err := dialers.Fastdialer.Dial(dialCtx, "tcp", address)
-	cancelDial()
-	if err != nil {
-		return nil, err
+	resCh := make(chan dialResult, 1)
+	go func() {
+		defer cancelDial()
+		c, err := dialers.Fastdialer.Dial(dialCtx, "tcp", address)
+		resCh <- dialResult{conn: c, err: err}
+	}()
+	var conn net.Conn
+	select {
+	case res := <-resCh:
+		if res.err != nil {
+			return nil, res.err
+		}
+		conn = res.conn
+	case <-ctx.Done():
+		go func() {
+			if res := <-resCh; res.conn != nil {
+				_ = res.conn.Close()
+			}
+		}()
+		return nil, ctx.Err()
 	}
 	if config.Timeout != 0 {
 		_ = conn.SetDeadline(time.Now().Add(config.Timeout))

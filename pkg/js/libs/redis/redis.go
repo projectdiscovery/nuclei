@@ -161,7 +161,7 @@ func redisDialer(executionId string) func(context.Context, string, string) (net.
 		}
 		dialers := protocolstate.GetDialersWithId(executionId)
 		if dialers == nil {
-			return nil, fmt.Errorf("dialers not initialized for %s", executionId)
+			return nil, fmt.Errorf("dialers not initialized for %s: dial %s %s", executionId, network, address)
 		}
 		return dialers.Fastdialer.Dial(ctx, network, address)
 	}
