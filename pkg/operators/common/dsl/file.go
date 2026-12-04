@@ -3,6 +3,7 @@ package dsl
 import (
 	"io"
 	"os"
+	"regexp"
 	"sync"
 
 	"github.com/projectdiscovery/dsl"
@@ -19,8 +20,7 @@ const (
 )
 
 // FileLoadContext carries the sandbox inputs required by the file() DSL helper.
-// It must be installed with WithFileLoadContext for the duration of template
-// evaluation on a worker goroutine.
+// It is passed explicitly through EvalContext; there is no ambient context.
 type FileLoadContext struct {
 	Options      *types.Options
 	TemplatePath string
@@ -29,61 +29,29 @@ type FileLoadContext struct {
 	cache sync.Map // abs/logical path -> string contents
 }
 
-type fileLoadFrame struct {
-	ctx  *FileLoadContext
-	prev *fileLoadFrame
+// EvalContext carries the scan authority and template sandbox used while
+// evaluating a DSL expression. A nil Files keeps file() disabled.
+type EvalContext struct {
+	Options *types.Options
+	Files   *FileLoadContext
 }
 
-var fileLoadByGoid sync.Map // uint64 -> *fileLoadFrame
+// fileHelperCall matches a file() invocation outside quoted strings.
+var fileHelperCall = regexp.MustCompile(`\bfile\s*\(`)
 
-// WithFileLoadContext installs ctx for the calling goroutine, runs fn, then
-// restores the previous context (if any). Nested calls are supported.
-func WithFileLoadContext(ctx *FileLoadContext, fn func()) {
-	if fn == nil {
-		return
-	}
-	id := goid()
-	if id == 0 {
-		// goid could not be parsed; never share one slot between goroutines,
-		// so file() fails closed with "no template sandbox context".
-		fn()
-		return
-	}
-	var prev *fileLoadFrame
-	if existing, ok := fileLoadByGoid.Load(id); ok {
-		prev = existing.(*fileLoadFrame)
-	}
-	fileLoadByGoid.Store(id, &fileLoadFrame{ctx: ctx, prev: prev})
-	defer func() {
-		if prev == nil {
-			fileLoadByGoid.Delete(id)
-		} else {
-			fileLoadByGoid.Store(id, prev)
-		}
-	}()
-	fn()
-}
-
-func currentFileLoadContext() *FileLoadContext {
-	id := goid()
-	if id == 0 {
-		return nil
-	}
-	if v, ok := fileLoadByGoid.Load(id); ok {
-		if frame := v.(*fileLoadFrame); frame != nil {
-			return frame.ctx
-		}
-	}
-	return nil
+func hasFileHelper(expression string) bool {
+	return fileHelperCall.MatchString(stripQuotedStrings(expression))
 }
 
 func registerFileHelper() {
 	_ = dsl.AddFunction(dsl.NewWithMultipleSignatures("file", []string{
 		"(path string) string",
-	}, false, fileHelper))
+	}, false, func(args ...interface{}) (interface{}, error) {
+		return fileHelper(nil, args...)
+	}))
 }
 
-func fileHelper(args ...interface{}) (interface{}, error) {
+func fileHelper(ctx *FileLoadContext, args ...interface{}) (interface{}, error) {
 	if len(args) != 1 {
 		return nil, dsl.ErrInvalidDslFunction
 	}
@@ -92,7 +60,6 @@ func fileHelper(args ...interface{}) (interface{}, error) {
 		return nil, errkit.New("file(): path must not be empty")
 	}
 
-	ctx := currentFileLoadContext()
 	if ctx == nil || ctx.Options == nil {
 		return nil, errkit.New("file(): no template sandbox context (only available during template execution)")
 	}

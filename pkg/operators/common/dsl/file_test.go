@@ -40,13 +40,7 @@ func TestFileHelperResolvesRelativeAgainstTemplateNotCwd(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	var (
-		got     string
-		evalErr error
-	)
-	WithFileLoadContext(ctx, func() {
-		got, evalErr = evalFile(t, `file("payload.txt")`, nil)
-	})
+	got, evalErr := evalFile(t, ctx, `file("payload.txt")`, nil)
 	require.NoError(t, evalErr)
 	require.Equal(t, "template-local", got, "must resolve relative to template dir, not CWD")
 }
@@ -61,10 +55,7 @@ func TestFileHelperRejectsEmptyPath(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	var got error
-	WithFileLoadContext(ctx, func() {
-		_, got = evalFile(t, `file("")`, nil)
-	})
+	_, got := evalFile(t, ctx, `file("")`, nil)
 	require.Error(t, got)
 	require.Contains(t, got.Error(), "must not be empty")
 }
@@ -82,13 +73,7 @@ func TestFileHelperReadsRelativeToTemplateDir(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	var (
-		got string
-		err error
-	)
-	WithFileLoadContext(ctx, func() {
-		got, err = evalFile(t, `file("payload.bin")`, nil)
-	})
+	got, err := evalFile(t, ctx, `file("payload.bin")`, nil)
 	require.NoError(t, err)
 	require.Equal(t, string([]byte{0x00, 0x01, 0xff, 'A'}), got)
 }
@@ -111,13 +96,7 @@ func TestFileHelperReadsFromNucleiTemplatesDirectory(t *testing.T) {
 	}
 	_ = templatePath
 
-	var (
-		got string
-		err error
-	)
-	WithFileLoadContext(ctx, func() {
-		got, err = evalFile(t, fileExpr(helperPath), nil)
-	})
+	got, err := evalFile(t, ctx, fileExpr(helperPath), nil)
 	require.NoError(t, err)
 	require.Equal(t, "from-templates-dir", got)
 }
@@ -135,10 +114,7 @@ func TestFileHelperDeniesPathOutsideSandbox(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	var got error
-	WithFileLoadContext(ctx, func() {
-		_, got = evalFile(t, fileExpr(secretPath), nil)
-	})
+	_, got := evalFile(t, ctx, fileExpr(secretPath), nil)
 	require.Error(t, got)
 	require.True(t, strings.Contains(got.Error(), "denied") || strings.Contains(got.Error(), "could not load"), got.Error())
 }
@@ -155,10 +131,7 @@ func TestFileHelperDeniesTraversalOutsideTemplateDir(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	var got error
-	WithFileLoadContext(ctx, func() {
-		_, got = evalFile(t, `file("../outside.txt")`, nil)
-	})
+	_, got := evalFile(t, ctx, `file("../outside.txt")`, nil)
 	require.Error(t, got)
 }
 
@@ -176,10 +149,7 @@ func TestFileHelperDeniesSiblingPrefixTemplatesDir(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	var got error
-	WithFileLoadContext(ctx, func() {
-		_, got = evalFile(t, fileExpr(evilFile), nil)
-	})
+	_, got := evalFile(t, ctx, fileExpr(evilFile), nil)
 	require.Error(t, got)
 }
 
@@ -204,10 +174,7 @@ func TestFileHelperDeniesSymlinkToOutside(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	var got error
-	WithFileLoadContext(ctx, func() {
-		_, got = evalFile(t, fileExpr(linkPath), nil)
-	})
+	_, got := evalFile(t, ctx, fileExpr(linkPath), nil)
 	require.Error(t, got)
 }
 
@@ -233,10 +200,7 @@ func TestFileHelperDeniesHardLink(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	var got error
-	WithFileLoadContext(ctx, func() {
-		_, got = evalFile(t, fileExpr(linkPath), nil)
-	})
+	_, got := evalFile(t, ctx, fileExpr(linkPath), nil)
 	require.Error(t, got)
 	require.Contains(t, got.Error(), "hard link")
 }
@@ -253,10 +217,7 @@ func TestFileHelperDeniesDirectory(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	var got error
-	WithFileLoadContext(ctx, func() {
-		_, got = evalFile(t, `file("subdir")`, nil)
-	})
+	_, got := evalFile(t, ctx, `file("subdir")`, nil)
 	require.Error(t, got)
 	require.Contains(t, got.Error(), "not a regular file")
 }
@@ -276,13 +237,7 @@ func TestFileHelperAllowLocalFileAccessReadsAbsolutePath(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	var (
-		got string
-		err error
-	)
-	WithFileLoadContext(ctx, func() {
-		got, err = evalFile(t, fileExpr(secretPath), nil)
-	})
+	got, err := evalFile(t, ctx, fileExpr(secretPath), nil)
 	require.NoError(t, err)
 	require.Equal(t, "allowed-with-lfa", got)
 }
@@ -300,10 +255,7 @@ func TestFileHelperRejectsOversizedContent(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	var got error
-	WithFileLoadContext(ctx, func() {
-		_, got = evalFile(t, `file("huge.bin")`, nil)
-	})
+	_, got := evalFile(t, ctx, `file("huge.bin")`, nil)
 	require.Error(t, got)
 	require.Contains(t, got.Error(), "exceeds maximum size")
 }
@@ -327,15 +279,13 @@ func TestFileHelperCachesPerContext(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	WithFileLoadContext(ctx, func() {
-		got1, err := evalFile(t, `file("cached.txt")`, nil)
-		require.NoError(t, err)
-		require.Equal(t, "v1", got1)
+	got1, err := evalFile(t, ctx, `file("cached.txt")`, nil)
+	require.NoError(t, err)
+	require.Equal(t, "v1", got1)
 
-		got2, err := evalFile(t, `file("cached.txt")`, nil)
-		require.NoError(t, err)
-		require.Equal(t, "v1", got2)
-	})
+	got2, err := evalFile(t, ctx, `file("cached.txt")`, nil)
+	require.NoError(t, err)
+	require.Equal(t, "v1", got2)
 	require.Equal(t, 1, opens, "second file() call should use cache")
 }
 
@@ -357,16 +307,14 @@ func TestFileHelperContextDoesNotLeakAcrossGoroutines(t *testing.T) {
 
 	go func() {
 		defer close(done)
-		WithFileLoadContext(allowedCtx, func() {
-			_, err := evalFile(t, `file("ok.txt")`, nil)
-			require.NoError(t, err)
-			close(started)
-			<-release
-		})
+		_, err := evalFile(t, allowedCtx, `file("ok.txt")`, nil)
+		require.NoError(t, err)
+		close(started)
+		<-release
 	}()
 
 	<-started
-	_, errNoCtx := evalFile(t, `file("ok.txt")`, nil)
+	_, errNoCtx := evalFile(t, nil, `file("ok.txt")`, nil)
 	close(release)
 	<-done
 
@@ -420,11 +368,15 @@ func setupFileHelperSandbox(t *testing.T) (home, templatesDir, templatePath stri
 	return home, templatesDir, templatePath
 }
 
-func evalFile(t *testing.T, expression string, values map[string]interface{}) (string, error) {
+func evalFile(t *testing.T, ctx *FileLoadContext, expression string, values map[string]interface{}) (string, error) {
 	t.Helper()
 	compiled, err := govaluate.NewEvaluableExpressionWithFunctions(expression, HelperFunctions)
 	require.NoError(t, err, "expression must compile")
-	result, err := compiled.Evaluate(values)
+	var evalCtx *EvalContext
+	if ctx != nil {
+		evalCtx = &EvalContext{Options: ctx.Options, Files: ctx}
+	}
+	result, err := EvalWithContext(compiled, values, evalCtx)
 	if err != nil {
 		return "", err
 	}

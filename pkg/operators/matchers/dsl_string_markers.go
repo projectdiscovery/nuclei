@@ -6,9 +6,9 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
-	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
 var dslStringMarkerRegex = regexp.MustCompile(`\{\{([^{}]+)\}\}`)
@@ -33,7 +33,7 @@ type stringLiteralSpan struct {
 	quote byte
 }
 
-func resolveDSLStringMarkers(expression string, data map[string]interface{}, options *types.Options) (string, error) {
+func resolveDSLStringMarkers(expression string, data map[string]interface{}, ctx *dsl.EvalContext) (string, error) {
 	// Resolve only marker spans already present in the compiled DSL source.
 	// Values are escaped for the surrounding string literal before recompilation.
 	stringSpans := findStringLiteralSpans(expression)
@@ -53,9 +53,9 @@ func resolveDSLStringMarkers(expression string, data map[string]interface{}, opt
 	resolved := expression
 	for _, marker := range markers {
 		result, err := render.Render(render.Input{
-			Text:    "{{" + marker.expr + "}}",
-			Values:  data,
-			Options: options,
+			Text:        "{{" + marker.expr + "}}",
+			Values:      data,
+			EvalContext: ctx,
 		})
 		if err != nil {
 			return "", err

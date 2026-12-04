@@ -191,11 +191,11 @@ func evaluateVariableValue(expression string, values, processing map[string]inte
 }
 
 // evaluateVariableValueWithMap evaluates an expression with a pre-merged map.
-func evaluateVariableValueWithMap(expression string, combinedMap map[string]interface{}, options *types.Options) string {
+func evaluateVariableValueWithMap(expression string, combinedMap map[string]interface{}, options *dsl.EvalContext) string {
 	result, err := render.Render(render.Input{
-		Text:    expression,
-		Values:  combinedMap,
-		Options: options,
+		Text:        expression,
+		Values:      combinedMap,
+		EvalContext: options,
 	})
 	if err != nil {
 		return expression
@@ -204,11 +204,11 @@ func evaluateVariableValueWithMap(expression string, combinedMap map[string]inte
 	return result.Text
 }
 
-func renderVariableValueWithInteractsh(expression string, combinedMap map[string]interface{}, interact render.URLSource, interactURLs []string, options *types.Options) (string, []string) {
+func renderVariableValueWithInteractsh(expression string, combinedMap map[string]interface{}, interact render.URLSource, interactURLs []string, options *dsl.EvalContext) (string, []string) {
 	result, err := render.Render(render.Input{
 		Text:         expression,
 		Values:       combinedMap,
-		Options:      options,
+		EvalContext:  options,
 		Interactsh:   interact,
 		InteractURLs: interactURLs,
 	})

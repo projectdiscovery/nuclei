@@ -24,13 +24,13 @@ func (request *Request) Match(data map[string]interface{}, matcher *matchers.Mat
 	case matchers.SizeMatcher:
 		return matcher.Result(matcher.MatchSize(len(itemStr))), []string{}
 	case matchers.WordsMatcher:
-		return matcher.ResultWithMatchedSnippet(matcher.MatchWordsWithOptions(itemStr, nil, request.options.GetOptions()))
+		return matcher.ResultWithMatchedSnippet(matcher.MatchWordsWithOptions(itemStr, nil, request.options.EvalContext()))
 	case matchers.RegexMatcher:
 		return matcher.ResultWithMatchedSnippet(matcher.MatchRegex(itemStr))
 	case matchers.BinaryMatcher:
 		return matcher.ResultWithMatchedSnippet(matcher.MatchBinary(itemStr))
 	case matchers.DSLMatcher:
-		return matcher.Result(matcher.MatchDSLWithOptions(data, request.options.GetOptions())), []string{}
+		return matcher.Result(matcher.MatchDSLWithOptions(data, request.options.EvalContext())), []string{}
 	case matchers.XPathMatcher:
 		return matcher.Result(matcher.MatchXPath(itemStr)), []string{}
 	case matchers.LLMMatcher:
@@ -56,7 +56,7 @@ func (request *Request) Extract(data map[string]interface{}, extractor *extracto
 	case extractors.XPathExtractor:
 		return extractor.ExtractXPath(itemStr)
 	case extractors.DSLExtractor:
-		return extractor.ExtractDSLWithOptions(data, request.options.GetOptions())
+		return extractor.ExtractDSLWithOptions(data, request.options.EvalContext())
 	case extractors.LLMExtractor:
 		return protocols.ExtractLLM(data, extractor, itemStr, request.options)
 	}

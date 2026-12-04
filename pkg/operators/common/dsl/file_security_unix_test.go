@@ -31,10 +31,7 @@ func TestFileHelperDeniesFifo(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	var got error
-	WithFileLoadContext(ctx, func() {
-		_, got = evalFile(t, `file("pipe.fifo")`, nil)
-	})
+	_, got := evalFile(t, ctx, `file("pipe.fifo")`, nil)
 	require.Error(t, got)
 	require.Contains(t, got.Error(), "not a regular file")
 }

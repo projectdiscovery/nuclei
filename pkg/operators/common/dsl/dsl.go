@@ -53,7 +53,7 @@ func init() {
 
 	// file() reads helper-file contents through Options.LoadHelperFile so the
 	// same sandbox as payloads:/includes applies (templates dir, same-dir under
-	// home, -lfa, hard-link rejection). Requires WithFileLoadContext.
+	// home, -lfa, hard-link rejection). Requires an EvalContext with Files set.
 	registerFileHelper()
 
 	dsl.PrintDebugCallback = func(args ...interface{}) error {

@@ -64,10 +64,7 @@ func TestFileHelperSandboxDeniesUntrustedPaths(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var got error
-			WithFileLoadContext(ctx, func() {
-				_, got = evalFile(t, tc.expr, nil)
-			})
+			_, got := evalFile(t, ctx, tc.expr, nil)
 			require.Error(t, got, "expression %s must fail", tc.expr)
 			require.NotContains(t, got.Error(), "outside-secret")
 			require.NotContains(t, got.Error(), "home-sibling")
@@ -82,7 +79,7 @@ func TestFileHelperRejectsMissingSandboxContext(t *testing.T) {
 	templateDir := filepath.Dir(templatePath)
 	require.NoError(t, os.WriteFile(filepath.Join(templateDir, "ok.txt"), []byte("ok"), 0o600))
 
-	_, err := evalFile(t, `file("ok.txt")`, nil)
+	_, err := evalFile(t, nil, `file("ok.txt")`, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "no template sandbox context")
 
@@ -91,10 +88,7 @@ func TestFileHelperRejectsMissingSandboxContext(t *testing.T) {
 		TemplatePath: templatePath,
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
-	var got error
-	WithFileLoadContext(ctxNilOptions, func() {
-		_, got = evalFile(t, `file("ok.txt")`, nil)
-	})
+	_, got := evalFile(t, ctxNilOptions, `file("ok.txt")`, nil)
 	require.Error(t, got)
 	require.Contains(t, got.Error(), "no template sandbox context")
 }
@@ -107,10 +101,7 @@ func TestFileHelperRejectsWrongArity(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	var got error
-	WithFileLoadContext(ctx, func() {
-		_, got = evalFile(t, `file("a","b")`, nil)
-	})
+	_, got := evalFile(t, ctx, `file("a","b")`, nil)
 	require.Error(t, got)
 }
 
@@ -134,10 +125,7 @@ func TestFileHelperRejectsTemplateAtHomeRootExpandingHome(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	var got error
-	WithFileLoadContext(ctx, func() {
-		_, got = evalFile(t, fileExpr(homeSecret), nil)
-	})
+	_, got := evalFile(t, ctx, fileExpr(homeSecret), nil)
 	require.Error(t, got)
 	require.NotContains(t, got.Error(), "id-rsa-material")
 }
@@ -169,20 +157,14 @@ func TestFileHelperAllowsNormalizedRelativeWithinTemplateDir(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var (
-				got string
-				err error
-			)
-			WithFileLoadContext(ctx, func() {
-				got, err = evalFile(t, tc.expr, nil)
-			})
+			got, err := evalFile(t, ctx, tc.expr, nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
 		})
 	}
 }
 
-func TestFileHelperNestedContextRestoresOuterSandbox(t *testing.T) {
+func TestFileHelperContextIsPerEvaluation(t *testing.T) {
 	_, templatesDir, templatePath := setupFileHelperSandbox(t)
 
 	secretDir := t.TempDir()
@@ -202,18 +184,16 @@ func TestFileHelperNestedContextRestoresOuterSandbox(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	WithFileLoadContext(restricted, func() {
-		var elevatedErr error
-		WithFileLoadContext(elevated, func() {
-			got, err := evalFile(t, fileExpr(secretPath), nil)
-			require.NoError(t, err)
-			require.Equal(t, "elevated-only", got)
-		})
+	_, err := evalFile(t, restricted, fileExpr(secretPath), nil)
+	require.Error(t, err)
 
-		_, elevatedErr = evalFile(t, fileExpr(secretPath), nil)
-		require.Error(t, elevatedErr, "outer sandbox must be restored after nested context returns")
-		require.NotContains(t, elevatedErr.Error(), "elevated-only")
-	})
+	got, err := evalFile(t, elevated, fileExpr(secretPath), nil)
+	require.NoError(t, err)
+	require.Equal(t, "elevated-only", got)
+
+	_, restrictedErr := evalFile(t, restricted, fileExpr(secretPath), nil)
+	require.Error(t, restrictedErr, "an elevated evaluation must not widen a later restricted one")
+	require.NotContains(t, restrictedErr.Error(), "elevated-only")
 }
 
 func TestFileHelperCacheDoesNotCrossContexts(t *testing.T) {
@@ -236,18 +216,13 @@ func TestFileHelperCacheDoesNotCrossContexts(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	WithFileLoadContext(elevated, func() {
-		got, err := evalFile(t, fileExpr(secretPath), nil)
-		require.NoError(t, err)
-		require.Equal(t, "must-not-leak", got)
-	})
+	got, err := evalFile(t, elevated, fileExpr(secretPath), nil)
+	require.NoError(t, err)
+	require.Equal(t, "must-not-leak", got)
 
-	var got error
-	WithFileLoadContext(restricted, func() {
-		_, got = evalFile(t, fileExpr(secretPath), nil)
-	})
-	require.Error(t, got)
-	require.NotContains(t, got.Error(), "must-not-leak")
+	_, restrictedErr := evalFile(t, restricted, fileExpr(secretPath), nil)
+	require.Error(t, restrictedErr)
+	require.NotContains(t, restrictedErr.Error(), "must-not-leak")
 }
 
 func TestFileHelperDeniesSymlinkChainOutsideSandbox(t *testing.T) {
@@ -273,10 +248,7 @@ func TestFileHelperDeniesSymlinkChainOutsideSandbox(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	var got error
-	WithFileLoadContext(ctx, func() {
-		_, got = evalFile(t, fileExpr(finalLink), nil)
-	})
+	_, got := evalFile(t, ctx, fileExpr(finalLink), nil)
 	require.Error(t, got)
 	require.NotContains(t, got.Error(), "chain-secret")
 }
@@ -297,15 +269,13 @@ func TestFileHelperEnforcesExactSizeBoundary(t *testing.T) {
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	WithFileLoadContext(ctx, func() {
-		got, err := evalFile(t, `file("at-limit.bin")`, nil)
-		require.NoError(t, err)
-		require.Len(t, got, int(maxFileHelperSize))
+	got, err := evalFile(t, ctx, `file("at-limit.bin")`, nil)
+	require.NoError(t, err)
+	require.Len(t, got, int(maxFileHelperSize))
 
-		_, err = evalFile(t, `file("over-limit.bin")`, nil)
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "exceeds maximum size")
-	})
+	_, err = evalFile(t, ctx, `file("over-limit.bin")`, nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "exceeds maximum size")
 }
 
 func TestFileHelperPathArgumentDoesNotExecuteAsExpression(t *testing.T) {
@@ -320,13 +290,7 @@ func TestFileHelperPathArgumentDoesNotExecuteAsExpression(t *testing.T) {
 	}
 
 	// Path is opaque data; embedded file(...)-looking text must not open ok.txt.
-	var (
-		got string
-		err error
-	)
-	WithFileLoadContext(ctx, func() {
-		got, err = evalFile(t, `file("prefix file(ok.txt) suffix")`, nil)
-	})
+	got, err := evalFile(t, ctx, `file("prefix file(ok.txt) suffix")`, nil)
 	require.Error(t, err)
 	require.NotEqual(t, "trusted-ok", got)
 	require.NotContains(t, err.Error(), "trusted-ok")
