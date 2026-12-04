@@ -169,6 +169,9 @@ func initBuiltInFunc(runtime *goja.Runtime) {
 				return false, err
 			}
 			defer func() { _ = conn.Close() }()
+			if err := reportPortUnreachable(conn); err != nil {
+				return false, err
+			}
 
 			// a UDP dial always succeeds: probe with an empty datagram and
 			// wait for the ICMP port unreachable a closed port sends back,

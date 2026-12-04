@@ -560,8 +560,10 @@ func TestNetConnSendWire(t *testing.T) {
 		`conn.SendHex('de ad\nbe ef');`:                         "deadbeef",
 		`conn.SendHex(new bytes.Buffer().WriteString('cafe'));`: "cafe",
 	}
+	// read the greeting first: closing a socket with unread data resets the
+	// connection, and Windows then drops what the server has not read yet
 	for code, want := range cases {
-		_, wire := runWire(t, rt, received, code)
+		_, wire := runWire(t, rt, received, `conn.RecvFull(7); `+code)
 		require.Equal(t, want, wire, code)
 	}
 
@@ -573,7 +575,7 @@ func TestNetConnSendWire(t *testing.T) {
 		`return attempt(() => conn.SendHex('zz'));`:       "invalid byte",
 	}
 	for code, msg := range errors {
-		got, wire := runWire(t, rt, received, code)
+		got, wire := runWire(t, rt, received, `conn.RecvFull(7); `+code)
 		require.Contains(t, got, msg, code)
 		require.Empty(t, wire, "nothing must be sent when the data is invalid: %s", code)
 	}
