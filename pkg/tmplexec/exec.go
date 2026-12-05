@@ -44,6 +44,9 @@ func NewTemplateExecuter(requests []protocols.Request, options *protocols.Execut
 		// we use a dummy input here because goal of flow executor at this point is to just check
 		// syntax and other things are correct before proceeding to actual execution
 		// during execution new instance of flow will be created as it is tightly coupled with lot of executor options
+		if err := checkDuplicateRequestIDs(requests); err != nil {
+			return nil, err
+		}
 		p, err := compiler.SourceAutoMode(options.Flow, false)
 		if err != nil {
 			return nil, fmt.Errorf("could not compile flow: %s", err)
@@ -329,4 +332,24 @@ func (e *TemplateExecuter) getTemplateType() string {
 		return "multiprotocol"
 	}
 	return e.requests[0].Type().String()
+}
+
+// checkDuplicateRequestIDs rejects a flow template in which two requests of the
+// same protocol share an id. The flow addresses a request by its id, so the
+// later request would silently replace the earlier one and the earlier one
+// could never be run.
+func checkDuplicateRequestIDs(requests []protocols.Request) error {
+	seen := make(map[string]struct{}, len(requests))
+	for _, request := range requests {
+		id := request.GetID()
+		if id == "" {
+			continue
+		}
+		key := request.Type().String() + ":" + id
+		if _, dup := seen[key]; dup {
+			return fmt.Errorf("duplicate %s request id %q in flow template", request.Type().String(), id)
+		}
+		seen[key] = struct{}{}
+	}
+	return nil
 }
