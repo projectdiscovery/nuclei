@@ -203,7 +203,8 @@ func (c *Cookie) Parse() error {
 		c.Value = cookie[1]
 		return nil
 	}
-	return fmt.Errorf("invalid raw cookie: %s", c.Raw)
+	// never include c.Raw: it holds the session secret
+	return fmt.Errorf("invalid raw cookie: expected name=value")
 }
 
 // GetAuthDataFromFile reads the auth data from file
