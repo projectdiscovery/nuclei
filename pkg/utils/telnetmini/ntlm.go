@@ -127,7 +127,7 @@ func ParseNTLMResponse(data []byte) (*NTLMInfoResponse, error) {
 	if targetInfoLen > 0 && int(targetInfoOffset) < len(ntlmData) {
 		end := int(targetInfoOffset) + int(targetInfoLen)
 		if end <= len(ntlmData) {
-			parseTargetInfo(ntlmData[targetInfoOffset:end], &ntlmInfo, unicode)
+			parseTargetInfo(ntlmData[targetInfoOffset:end], &ntlmInfo)
 		}
 	}
 
@@ -148,8 +148,10 @@ func CalculateTimestampSkew(ntlmTimestamp uint64) int64 {
 	return unixTimestamp
 }
 
-// parseTargetInfo parses the NTLM target info structure to extract system details
-func parseTargetInfo(data []byte, info *NTLMInfoResponse, unicode bool) {
+// parseTargetInfo parses the NTLM target info structure to extract system details.
+// AV_PAIR text values are UTF-16LE whatever the Unicode flag says (MS-NLMP 2.2.2.1);
+// only the target name in the challenge header follows the flag.
+func parseTargetInfo(data []byte, info *NTLMInfoResponse) {
 	// Target info is a series of type-length-value pairs
 	// Each entry starts with a 2-byte type and 2-byte length
 	for i := 0; i < len(data)-4; {
@@ -170,38 +172,38 @@ func parseTargetInfo(data []byte, info *NTLMInfoResponse, unicode bool) {
 		case 1: // NetBIOS Computer Name
 			// Display information returned & ignore responses with null values
 			if len(infoData) > 0 {
-				info.NetBIOSComputerName = decodeNTLMString(infoData, unicode)
+				info.NetBIOSComputerName = decodeNTLMString(infoData, true)
 			}
 		case 2: // NetBIOS Domain Name
 			if len(infoData) > 0 {
-				info.NetBIOSDomainName = decodeNTLMString(infoData, unicode)
+				info.NetBIOSDomainName = decodeNTLMString(infoData, true)
 			}
 		case 3: // DNS Computer Name (fqdn in script)
 			if len(infoData) > 0 {
-				info.DNSComputerName = decodeNTLMString(infoData, unicode)
+				info.DNSComputerName = decodeNTLMString(infoData, true)
 			}
 		case 4: // DNS Domain Name
 			if len(infoData) > 0 {
-				info.DNSDomainName = decodeNTLMString(infoData, unicode)
+				info.DNSDomainName = decodeNTLMString(infoData, true)
 			}
 		case 5: // DNS Tree Name (dns_forest_name in script)
 			if len(infoData) > 0 {
-				info.DNSTreeName = decodeNTLMString(infoData, unicode)
+				info.DNSTreeName = decodeNTLMString(infoData, true)
 			}
-		case 6: // Timestamp - 64-bit number of 100ns clicks since 1/1/1601
+		case 6: // MsvAvFlags
+			// Skip flags
+		case 7: // MsvAvTimestamp - 64-bit number of 100ns clicks since 1/1/1601
 			if len(infoData) >= 8 {
 				info.Timestamp = binary.LittleEndian.Uint64(infoData)
 			}
-		case 7: // Single Host
+		case 8: // Single Host
 			// Skip single host
-		case 8: // Target Name (target_realm in script)
+		case 9: // Target Name (target_realm in script)
 			if len(infoData) > 0 {
-				info.TargetName = decodeNTLMString(infoData, unicode)
+				info.TargetName = decodeNTLMString(infoData, true)
 			}
-		case 9: // Channel Bindings
+		case 10: // Channel Bindings
 			// Skip channel bindings
-		case 10: // Target Information
-			// Skip target information
 		case 11: // OS Version
 			if len(infoData) >= 8 {
 				major := uint8(infoData[0])

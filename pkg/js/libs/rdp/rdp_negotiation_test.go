@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -65,4 +66,37 @@ func TestTestRDPProtocolReadsTheSelectedProtocol(t *testing.T) {
 			require.Equal(t, tc.want, ok)
 		})
 	}
+}
+
+func TestTestRDPProtocolWaitsForTheWholeFrame(t *testing.T) {
+	reply := confirm(0x03, 1) // RDP_NEG_FAILURE, SSL required
+	for _, cut := range []int{5, 11, 15} {
+		cli, srv := net.Pipe()
+		go func() {
+			defer func() { _ = srv.Close() }()
+			req := make([]byte, 64)
+			_, _ = srv.Read(req)
+			_, _ = srv.Write(reply[:cut])
+			time.Sleep(50 * time.Millisecond)
+			_, _ = srv.Write(reply[cut:])
+		}()
+		ok, err := testRDPProtocol(cli, 0)
+		_ = cli.Close()
+		require.NoError(t, err)
+		require.False(t, ok, "failure split after %d bytes must not count as native RDP", cut)
+	}
+}
+
+func TestTestRDPProtocolRejectsATruncatedFrame(t *testing.T) {
+	cli, srv := net.Pipe()
+	defer func() { _ = cli.Close() }()
+	go func() {
+		req := make([]byte, 64)
+		_, _ = srv.Read(req)
+		_, _ = srv.Write(confirm(0x02, 0)[:15])
+		_ = srv.Close()
+	}()
+	ok, err := testRDPProtocol(cli, 0)
+	require.Error(t, err)
+	require.False(t, ok)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -325,6 +326,27 @@ func selectedProtocol(buf []byte) (protocol uint32, ok bool) {
 	return binary.LittleEndian.Uint32(buf[15:19]), true
 }
 
+// readTPKT reads one complete TPKT frame. A single Read can return part of a
+// reply, and parsing a prefix of RDP_NEG_FAILURE as a legacy confirm would
+// report a protocol the server refused. Anything that is not a TPKT header
+// comes back as a nil frame, which selectedProtocol rejects.
+func readTPKT(conn net.Conn) ([]byte, error) {
+	header := make([]byte, 4)
+	if _, err := io.ReadFull(conn, header); err != nil {
+		return nil, err
+	}
+	length := int(binary.BigEndian.Uint16(header[2:4]))
+	if header[0] != 0x03 || header[1] != 0x00 || length < 11 || length > 1024 {
+		return nil, nil
+	}
+	frame := make([]byte, length)
+	copy(frame, header)
+	if _, err := io.ReadFull(conn, frame[4:]); err != nil {
+		return nil, err
+	}
+	return frame, nil
+}
+
 // testRDPProtocol asks for one security protocol and reports whether the server
 // agrees to use it. The "CredSSP" probe requests SSL and CredSSP together (3),
 // so it counts only when the server picks CredSSP itself.
@@ -333,12 +355,11 @@ func testRDPProtocol(conn net.Conn, protocol int) (bool, error) {
 		return false, err
 	}
 
-	buf := make([]byte, 1024)
-	n, err := conn.Read(buf)
+	frame, err := readTPKT(conn)
 	if err != nil {
 		return false, err
 	}
-	selected, ok := selectedProtocol(buf[:n])
+	selected, ok := selectedProtocol(frame)
 	if !ok {
 		return false, nil
 	}

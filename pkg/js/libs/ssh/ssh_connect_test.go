@@ -2,10 +2,15 @@ package ssh_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"net"
 	"testing"
 	"time"
 
 	sshlib "github.com/projectdiscovery/nuclei/v3/pkg/js/libs/ssh"
+	"github.com/zmap/zgrab2/lib/ssh"
 )
 
 func TestConnectCancellation(t *testing.T) {
@@ -46,4 +51,69 @@ func TestConnectHonorsSetTimeout(t *testing.T) {
 	case <-time.After(4 * time.Second):
 		t.Fatal("Connect ignored SetTimeout(1): still running after 4s")
 	}
+}
+
+// A server that authenticates but never answers the channel open must not hold
+// Run forever once Connect has cleared the handshake deadline.
+func TestRunIsBoundedBySetTimeout(t *testing.T) {
+	host, port := startStallingChannelServer(t)
+	client := &sshlib.SSHClient{}
+	client.SetTimeout(1)
+	connect(t, client, host, port)
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.Run("id")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Run succeeded against a server that never opens the channel")
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("Run still blocked 4s after SetTimeout(1)")
+	}
+}
+
+// startStallingChannelServer authenticates clients and then never answers a
+// channel open request.
+func startStallingChannelServer(t *testing.T) (string, int) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := new(ssh.ServerConfig)
+	config.PasswordCallback = checkPassword
+	config.AddHostKey(signer)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_, _, reqs, err := ssh.NewServerConn(conn, config)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				<-release
+			}()
+		}
+	}()
+	addr := listener.Addr().(*net.TCPAddr)
+	return addr.IP.String(), addr.Port
 }

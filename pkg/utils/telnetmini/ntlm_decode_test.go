@@ -64,19 +64,26 @@ func TestParseNTLMResponseDecodesUTF16Names(t *testing.T) {
 	require.Equal(t, "example", resp.DNSTreeName)
 }
 
-func TestParseNTLMResponseReadsOEMNamesWithoutTheUnicodeFlag(t *testing.T) {
-	resp, err := ParseNTLMResponse(onTheWire(challenge(0, []byte("CORP"), avPair(1, []byte("WIN-HOST")))))
+func TestParseNTLMResponseReadsOEMTargetNameButUTF16AVPairs(t *testing.T) {
+	resp, err := ParseNTLMResponse(onTheWire(challenge(0, []byte("CORP"), avPair(1, utf16le("WIN-HOST")))))
 	require.NoError(t, err)
 	require.Equal(t, "CORP", resp.TargetName)
 	require.Equal(t, "WIN-HOST", resp.NetBIOSComputerName)
 }
 
 func TestParseNTLMResponseKeepsAnEscapedIACInsideTheChallenge(t *testing.T) {
-	// the timestamp holds 0xFF 0xF0: escaped on the wire, it must not end the message
-	ts := []byte{0x00, 0x00, 0xFF, 0xF0, 0x00, 0x00, 0x00, 0x00}
-	info := append(avPair(1, utf16le("WIN")), avPair(6, ts)...)
-	resp, err := ParseNTLMResponse(onTheWire(challenge(1, utf16le("CORP"), info)))
+	// the server challenge holds 0xFF 0xF0: escaped on the wire, it must not end the message
+	msg := challenge(1, utf16le("CORP"), avPair(1, utf16le("WIN")))
+	copy(msg[24:], []byte{0x01, 0xFF, 0xF0, 0x02, 0x03, 0x04, 0x05, 0x06})
+	resp, err := ParseNTLMResponse(onTheWire(msg))
 	require.NoError(t, err)
 	require.Equal(t, "WIN", resp.NetBIOSComputerName)
+}
+
+func TestParseNTLMResponseReadsTheTimestampFromAVID7(t *testing.T) {
+	ts := []byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}
+	info := append(avPair(6, []byte{0x02, 0x00, 0x00, 0x00}), avPair(7, ts)...) // MsvAvFlags, then MsvAvTimestamp
+	resp, err := ParseNTLMResponse(onTheWire(challenge(1, utf16le("CORP"), info)))
+	require.NoError(t, err)
 	require.Equal(t, binary.LittleEndian.Uint64(ts), resp.Timestamp)
 }

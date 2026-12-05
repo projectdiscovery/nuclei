@@ -234,6 +234,9 @@ func main() {
 	signal.Notify(c, shutdownSignals...)
 	go func() {
 		sig := <-c
+		// Give the default action back so a second signal can end a slow
+		// shutdown, such as a cloud upload that is still running.
+		signal.Stop(c)
 		interrupted.Store(true)
 		options.Logger.Info().Msgf("%s received: Exiting\n", sig)
 		if options.DASTServer {

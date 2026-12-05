@@ -29,6 +29,9 @@ type (
 		// connection is nil when no connection is open.
 		connection *ssh.Client
 		timeout    time.Duration
+		// runTimeout bounds each Run once connected; it is the timeout the
+		// connection was made with.
+		runTimeout time.Duration
 	}
 )
 
@@ -61,18 +64,20 @@ func (c *SSHClient) SetTimeout(sec int) {
 // ```
 func (c *SSHClient) Connect(ctx context.Context, host string, port int, username, password string) (bool, error) {
 	executionId := ctx.Value("executionId").(string)
-	conn, err := connect(ctx, &connectOptions{
+	opts := &connectOptions{
 		Host:        host,
 		Port:        port,
 		User:        username,
 		Password:    password,
 		Timeout:     c.timeout,
 		ExecutionId: executionId,
-	})
+	}
+	conn, err := connect(ctx, opts)
 	if err != nil {
 		return false, err
 	}
-	c.replaceConnection(conn)
+	c.connection = conn
+	c.runTimeout = opts.Timeout
 
 	return true, nil
 }
@@ -90,19 +95,20 @@ func (c *SSHClient) Connect(ctx context.Context, host string, port int, username
 // ```
 func (c *SSHClient) ConnectWithKey(ctx context.Context, host string, port int, username, key string) (bool, error) {
 	executionId := ctx.Value("executionId").(string)
-	conn, err := connect(ctx, &connectOptions{
+	opts := &connectOptions{
 		Host:        host,
 		Port:        port,
 		User:        username,
 		PrivateKey:  key,
 		Timeout:     c.timeout,
 		ExecutionId: executionId,
-	})
-
+	}
+	conn, err := connect(ctx, opts)
 	if err != nil {
 		return false, err
 	}
-	c.replaceConnection(conn)
+	c.connection = conn
+	c.runTimeout = opts.Timeout
 
 	return true, nil
 }
@@ -146,6 +152,15 @@ func (c *SSHClient) Run(cmd string) (string, error) {
 	if c.connection == nil {
 		return "", errkit.New("no connection")
 	}
+	// connect clears the handshake deadline so established sessions live on, so
+	// bound the command here: a server that never answers the channel open or
+	// never ends the command would otherwise hold this call, and the JS
+	// concurrency slot it runs in, forever.
+	if c.runTimeout > 0 {
+		conn := c.connection
+		timer := time.AfterFunc(c.runTimeout, func() { _ = conn.Close() })
+		defer timer.Stop()
+	}
 	session, err := c.connection.NewSession()
 	if err != nil {
 		return "", err
@@ -154,43 +169,12 @@ func (c *SSHClient) Run(cmd string) (string, error) {
 		_ = session.Close()
 	}()
 
-	// bound the command by the configured timeout so an unresponsive server
-	// cannot block the template until the global execution deadline
-	timeout := c.timeout
-	if timeout == 0 {
-		timeout = 10 * time.Second
+	data, err := session.Output(cmd)
+	if err != nil {
+		return "", err
 	}
-	type result struct {
-		out []byte
-		err error
-	}
-	done := make(chan result, 1)
-	go func() {
-		out, err := session.Output(cmd)
-		done <- result{out, err}
-	}()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case r := <-done:
-		if r.err != nil {
-			return "", r.err
-		}
-		return string(r.out), nil
-	case <-timer.C:
-		_ = session.Close() // unblocks the goroutine above
-		<-done
-		return "", errkit.Newf("ssh command timed out after %s", timeout)
-	}
-}
 
-// replaceConnection stores conn, closing a previously opened connection
-// so reconnecting with the same client does not leak sockets and goroutines.
-func (c *SSHClient) replaceConnection(conn *ssh.Client) {
-	if c.connection != nil {
-		_ = c.connection.Close()
-	}
-	c.connection = conn
+	return string(data), nil
 }
 
 // Close closes the SSH connection and destroys the client
