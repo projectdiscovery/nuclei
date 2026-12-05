@@ -1157,8 +1157,7 @@ func (r *Runner) displayExecutionInfo(store *loader.Store) {
 		if len(store.Workflows()) > 0 {
 			r.Logger.Info().Msgf("Workflows loaded for current scan: %d", len(store.Workflows()))
 		}
-		for k, v := range templates.SignatureStats {
-			value := v.Load()
+		for k, value := range templates.SignatureStatsSnapshot() {
 			if value > 0 {
 				if k == templates.Unsigned && !r.options.Silent && !config.DefaultConfig.HideTemplateSigWarning {
 					r.Logger.Warning().Msgf("Loading %d unsigned templates for scan. Use with caution.", value)
