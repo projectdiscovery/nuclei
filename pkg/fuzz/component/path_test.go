@@ -306,6 +306,58 @@ func TestURLComponent_EncodedSlashSegmentIndexingAndReset(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "/files/a%2Fb/y?x=1&y=2", rebuilt2.Request.URL.RequestURI())
 	require.Equal(t, "frag", rebuilt2.Fragment)
+
+	t.Run("bracketed segment preserves original encoding on reset", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			rawURL      string
+			wantSegment string
+			wantURI     string
+		}{
+			{
+				name:        "literal brackets",
+				rawURL:      "https://example.com/items[0]/view",
+				wantSegment: "items[0]",
+				wantURI:     "/items[0]/payload",
+			},
+			{
+				name:        "percent-encoded brackets",
+				rawURL:      "https://example.com/items%5B0%5D/view",
+				wantSegment: "items%5B0%5D",
+				wantURI:     "/items%5B0%5D/payload",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req, err := retryablehttp.NewRequest(http.MethodGet, tc.rawURL, nil)
+				require.NoError(t, err)
+
+				p := NewPath()
+				found, err := p.Parse(req)
+				require.NoError(t, err)
+				require.True(t, found)
+
+				segs := make(map[string]string)
+				require.NoError(t, p.Iterate(func(key string, value interface{}) error {
+					segs[key] = value.(string)
+					return nil
+				}))
+				require.Equal(t, map[string]string{"1": tc.wantSegment, "2": "view"}, segs)
+
+				// Fuzz segment 1, reset it back to its original value, then fuzz segment 2.
+				require.NoError(t, p.SetValue("1", "probe"))
+				require.NoError(t, p.SetValue("1", segs["1"]))
+				require.NoError(t, p.SetValue("2", "payload"))
+
+				rebuilt, err := p.Rebuild()
+				require.NoError(t, err)
+				require.Equal(t, tc.wantURI, rebuilt.Request.URL.RequestURI())
+
+				dump, err := rebuilt.Dump()
+				require.NoError(t, err)
+				require.Contains(t, string(dump), "GET "+tc.wantURI+" HTTP/1.1\r\n")
+			})
+		}
+	})
 }
 
 func TestURLComponent_EdgeCasePaths(t *testing.T) {
@@ -429,5 +481,28 @@ func TestURLComponent_RawRequestSiblingEscapesUnchanged(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, string(dump), "GET /a%20b/c%2520d/x?k=v HTTP/1.1\r\n")
 		})
+	}
+}
+
+func TestIsValidPercentEscape(t *testing.T) {
+	tests := []struct {
+		s    string
+		i    int
+		want bool
+	}{
+		{s: "%20", i: 0, want: true},
+		{s: "a%2Fb", i: 1, want: true},
+		{s: "a%2fb", i: 1, want: true},
+		{s: "%2", i: 0, want: false},
+		{s: "%", i: 0, want: false},
+		{s: "%ZZ", i: 0, want: false},
+		{s: "%2G", i: 0, want: false},
+		{s: "abc", i: 0, want: false},
+		{s: "%20", i: -1, want: false},
+		{s: "%20", i: 3, want: false},
+		{s: "", i: 0, want: false},
+	}
+	for _, tc := range tests {
+		require.Equal(t, tc.want, IsValidPercentEscape(tc.s, tc.i), "IsValidPercentEscape(%q, %d)", tc.s, tc.i)
 	}
 }

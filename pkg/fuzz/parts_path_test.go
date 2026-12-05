@@ -1001,7 +1001,7 @@ func TestReplaceRegexPreservingPercentEscapesDirect(t *testing.T) {
 		require.Equal(t, "a%20b", replaceRegexPreservingPercentEscapes(nil, "a%20b", "X"))
 	})
 
-	t.Run("escapeInvalidPercentEscapes idempotency", func(t *testing.T) {
+	t.Run("EscapeInvalidPercentEscapes idempotency", func(t *testing.T) {
 		t.Parallel()
 
 		inputs := []struct {
@@ -1020,9 +1020,9 @@ func TestReplaceRegexPreservingPercentEscapesDirect(t *testing.T) {
 			{raw: "%2e%2e%2f", expected: "%2e%2e%2f"},
 		}
 		for _, tc := range inputs {
-			once := escapeInvalidPercentEscapes(tc.raw)
+			once := component.EscapeInvalidPercentEscapes(tc.raw)
 			require.Equal(t, tc.expected, once)
-			require.Equal(t, once, escapeInvalidPercentEscapes(once))
+			require.Equal(t, once, component.EscapeInvalidPercentEscapes(once))
 		}
 	})
 }

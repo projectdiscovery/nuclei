@@ -149,6 +149,46 @@ func (q *Path) Rebuild() (*retryablehttp.Request, error) {
 	return cloned, nil
 }
 
+// IsValidPercentEscape reports whether s[i:] starts with a valid %XX
+// percent-encoded triplet.
+func IsValidPercentEscape(s string, i int) bool {
+	return i >= 0 && i < len(s)-2 && s[i] == '%' && isHexDigit(s[i+1]) && isHexDigit(s[i+2])
+}
+
+// EscapeInvalidPercentEscapes escapes bare or incomplete '%' bytes as "%25"
+// while leaving valid %XX triplets and all other bytes untouched so adjacent
+// characters cannot turn a bare '%' into a %XX escape before SetValue encodes
+// the segment.
+func EscapeInvalidPercentEscapes(s string) string {
+	if !strings.ContainsRune(s, '%') {
+		return s
+	}
+	var b strings.Builder
+	written := 0
+	for i := 0; i < len(s); {
+		if s[i] == '%' {
+			if IsValidPercentEscape(s, i) {
+				i += 3
+				continue
+			}
+			if b.Len() == 0 {
+				b.Grow(len(s) + 2)
+			}
+			b.WriteString(s[written:i])
+			b.WriteString("%25")
+			i++
+			written = i
+			continue
+		}
+		i++
+	}
+	if b.Len() == 0 {
+		return s
+	}
+	b.WriteString(s[written:])
+	return b.String()
+}
+
 // encodePathSegment percent-encodes bytes that cannot appear unescaped in
 // net/url.URL.RawPath while preserving valid pre-encoded %XX sequences.
 func encodePathSegment(s string) string {
@@ -157,7 +197,7 @@ func encodePathSegment(s string) string {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c == '%' {
-			if i+2 < len(s) && isHexDigit(s[i+1]) && isHexDigit(s[i+2]) {
+			if IsValidPercentEscape(s, i) {
 				b.WriteString(s[i : i+3])
 				i += 2
 				continue
@@ -188,7 +228,7 @@ func isValidPathChar(c byte) bool {
 	switch c {
 	case '-', '.', '_', '~',
 		'!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=',
-		':', '@', '/':
+		':', '@', '/', '[', ']':
 		return true
 	}
 	return false

@@ -275,7 +275,7 @@ func (rule *Rule) executeRuleTypes(_ *ExecuteRuleInput, value, replacement strin
 	var builder strings.Builder
 	if rule.ruleType == prefixRuleType || rule.ruleType == postfixRuleType || rule.ruleType == infixRuleType {
 		if preservePercentEscapes {
-			replacement = escapeInvalidPercentEscapes(replacement)
+			replacement = component.EscapeInvalidPercentEscapes(replacement)
 		}
 		builder.Grow(len(value) + len(replacement))
 	}
@@ -342,14 +342,10 @@ func infixSplitIndex(value string) int {
 }
 
 func percentUnitLen(s string, i int) int {
-	if s[i] == '%' && i+2 < len(s) && isHexByte(s[i+1]) && isHexByte(s[i+2]) {
+	if component.IsValidPercentEscape(s, i) {
 		return 3
 	}
 	return 1
-}
-
-func isHexByte(c byte) bool {
-	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
 func unhex(c byte) byte {
@@ -362,40 +358,6 @@ func unhex(c byte) byte {
 		return c - 'A' + 10
 	}
 	return 0
-}
-
-// escapeInvalidPercentEscapes escapes bare or incomplete '%' bytes as "%25"
-// while leaving valid %XX triplets and all other bytes untouched so adjacent
-// characters cannot turn a bare '%' into a %XX escape before SetValue encodes
-// the segment.
-func escapeInvalidPercentEscapes(s string) string {
-	if !strings.ContainsRune(s, '%') {
-		return s
-	}
-	var b strings.Builder
-	written := 0
-	for i := 0; i < len(s); {
-		if s[i] == '%' {
-			if percentUnitLen(s, i) == 3 {
-				i += 3
-				continue
-			}
-			if b.Len() == 0 {
-				b.Grow(len(s) + 2)
-			}
-			b.WriteString(s[written:i])
-			b.WriteString("%25")
-			i++
-			written = i
-			continue
-		}
-		i++
-	}
-	if b.Len() == 0 {
-		return s
-	}
-	b.WriteString(s[written:])
-	return b.String()
 }
 
 // replaceRegexPreservingPercentEscapes applies a regex replacement against the
@@ -431,7 +393,7 @@ func replaceRegexPreservingPercentEscapes(re *regexp.Regexp, value, replacement 
 		return value
 	}
 
-	safeReplacement := escapeInvalidPercentEscapes(replacement)
+	safeReplacement := component.EscapeInvalidPercentEscapes(replacement)
 	rawMatch := make([]int, len(matches[0]))
 
 	var b strings.Builder
@@ -447,7 +409,7 @@ func replaceRegexPreservingPercentEscapes(re *regexp.Regexp, value, replacement 
 			}
 		}
 		expanded := string(re.ExpandString(nil, safeReplacement, value, rawMatch))
-		b.WriteString(escapeInvalidPercentEscapes(expanded))
+		b.WriteString(component.EscapeInvalidPercentEscapes(expanded))
 		prevEnd = match[1]
 	}
 	b.WriteString(value[rawOffsets[prevEnd]:])
