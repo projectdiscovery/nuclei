@@ -183,15 +183,14 @@ func (f *Filter) matchesIncludes(m *Metadata) bool {
 
 // Compile pre-processes IDs and ExcludeIDs into fast lookup structures.
 // The first time Matches is called, this is called automatically.
-// If IDs or ExcludeIDs are modified after calling Matches, this must be called manually.
+// If IDs, ExcludeIDs, Tags, Authors, ExcludeTags or IncludeTags are modified
+// after calling Matches, this must be called manually.
 // This method is not thread-safe, so make sure noone is using the filter when calling it.
 func (f *Filter) Compile() {
-	// Tags, authors and their include/exclude counterparts compare against
-	// template metadata, which stringslice.Normalize lowercases at parse time,
-	// so user-supplied values must be normalized the same way — otherwise
-	// "-tags CVE" silently matches nothing and "-etags DOS" fails to exclude
-	// at all. IDs already get this below; the legacy templates.TagFilter did it
-	// for every value via splitCommaTrim.
+	// Template tags and authors are trimmed and lowercased at parse time
+	// (stringslice.Normalize). CLI flags arrive normalized from goflags, but
+	// SDK filters (lib.WithTemplateFilters) and .nuclei-ignore tags do not,
+	// so normalize them here as the legacy templates.TagFilter did.
 	f.Tags = normalizeFilterValues(f.Tags)
 	f.Authors = normalizeFilterValues(f.Authors)
 	f.ExcludeTags = normalizeFilterValues(f.ExcludeTags)

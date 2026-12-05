@@ -509,10 +509,10 @@ func TestFilterString(t *testing.T) {
 }
 
 // Template metadata tags and authors are lowercased when templates are parsed
-// (stringslice.Normalize), so user-supplied filter values must be normalized
-// too: "-tags CVE" should behave like "-tags cve", and "-etags DOS" must
-// actually exclude. The legacy templates.TagFilter normalized every value via
-// splitCommaTrim; the index filter must not diverge from it.
+// (stringslice.Normalize), so filter values must be normalized too. CLI flags
+// already arrive normalized from goflags; SDK filters (lib.WithTemplateFilters)
+// and .nuclei-ignore tags do not, and the legacy templates.TagFilter
+// normalized every value via splitCommaTrim.
 func TestFilterNormalizesUserSuppliedValues(t *testing.T) {
 	metadata := &Metadata{
 		ID:      "apache-rce",
