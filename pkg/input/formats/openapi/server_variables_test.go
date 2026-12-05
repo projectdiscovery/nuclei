@@ -54,3 +54,25 @@ paths:
 	require.NoError(t, err)
 	require.Equal(t, []string{"http://x.test/api/a"}, got)
 }
+
+func TestServerVariableWithoutDefaultKeepsPlaceholder(t *testing.T) {
+	spec := `openapi: 3.0.0
+info: {title: t, version: "1"}
+servers:
+  - url: "https://{host}/v1"
+    variables:
+      host: {enum: [a.example, b.example]}
+paths:
+  /items:
+    get:
+      responses:
+        "200": {description: ok}
+`
+	var got []string
+	err := New().Parse(strings.NewReader(spec), func(request *httpTypes.RequestResponse) bool {
+		got = append(got, request.URL.String())
+		return false
+	}, "spec.yaml")
+	require.Error(t, err)
+	require.Empty(t, got)
+}

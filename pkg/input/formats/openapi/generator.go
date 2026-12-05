@@ -119,11 +119,14 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 }
 
 // serverURLWithDefaults replaces the {variable} placeholders of a server URL
-// with the default value declared for each variable.
+// with the default value declared for each variable. Variables with no default are left as they are.
 func serverURLWithDefaults(server *openapi3.Server) string {
 	serverURL := server.URL
 	for name, variable := range server.Variables {
-		if variable == nil {
+		// A variable without a default keeps its placeholder, so the URL
+		// still fails to parse and the user gets an error, not requests to
+		// an empty host.
+		if variable == nil || variable.Default == "" {
 			continue
 		}
 		serverURL = strings.ReplaceAll(serverURL, "{"+name+"}", variable.Default)
