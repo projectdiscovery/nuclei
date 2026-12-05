@@ -116,6 +116,12 @@ func PurgeEmptyDirectories(dir string) {
 func isEmptyDir(dir string) bool {
 	hasFiles := false
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			// An unreadable entry (d is nil) means the directory is not
+			// known to be empty, so it must not be removed.
+			hasFiles = true
+			return io.EOF
+		}
 		if !d.IsDir() {
 			hasFiles = true
 			return io.EOF
