@@ -340,14 +340,6 @@ func (operators *Operators) Execute(data map[string]interface{}, match MatchFunc
 				return false
 			}
 		}
-		if matcher.GetType() == matchers.LLMMatcher {
-			// Give the matcher's audit the display name its result will carry, so
-			// several llm matchers on one response are told apart by the same key
-			// the result uses. Set per matcher: the event map is shared, and a
-			// stale name would attribute the audit to an earlier matcher.
-			data[matchers.MatcherNameEventKey] = GetMatcherName(matcher, matcherIndex)
-			defer delete(data, matchers.MatcherNameEventKey)
-		}
 		if isMatch, matched := match(data, matcher); isMatch {
 			if isDebug { // matchers without an explicit name or with AND condition should only be made visible if debug is enabled
 				matcherName := GetMatcherName(matcher, matcherIndex)
@@ -355,6 +347,16 @@ func (operators *Operators) Execute(data map[string]interface{}, match MatchFunc
 			} else { // if it's a "named" matcher with OR condition, then display it
 				if matcherCondition == matchers.ORCondition && matcher.Name != "" {
 					result.Matches[matcher.Name] = matched
+				} else if matcherCondition == matchers.ORCondition && matcher.GetType() == matchers.LLMMatcher {
+					// An unnamed OR result has no matcher name, so its audit is
+					// looked up under the empty name. Record the deciding
+					// matcher's audit there, since earlier rejected llm matchers
+					// also left audits under their own keys.
+					if audits, ok := data[matchers.AuditEventKey].(map[string]*matchers.LLMAudit); ok {
+						if audit := audits[matcher.LLMAuditKey()]; audit != nil {
+							audits[""] = audit
+						}
+					}
 				}
 			}
 			matches = true

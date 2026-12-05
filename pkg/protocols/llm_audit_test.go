@@ -1,6 +1,7 @@
 package protocols
 
 import (
+	"context"
 	"testing"
 
 	"github.com/projectdiscovery/goflags"
@@ -107,8 +108,6 @@ func TestLLMAuditKeepsUnnamedMatchersApart(t *testing.T) {
 	// No single audit describes the conjunction: with no name to go on,
 	// attaching either would attribute a verdict to the wrong matcher.
 	require.Nil(t, LLMAuditFor(data, ""))
-	require.NotContains(t, data, matchers.MatcherNameEventKey,
-		"the evaluation-time matcher name must not leak into the event")
 	// Debug results name their matcher, so each resolves its own audit.
 	require.Contains(t, result.Matches, "llm-1")
 	require.Contains(t, result.Matches, "llm-2")
@@ -131,4 +130,47 @@ func TestLLMAuditSingleUnnamedMatcherStillResolves(t *testing.T) {
 	_, matched := compiled.Execute(data, matchFunc, nil, false)
 	require.True(t, matched)
 	require.NotNil(t, LLMAuditFor(data, ""), "a lone unnamed matcher's audit still reaches its nameless result")
+}
+
+// sequenceLLM answers each call from a list, in order.
+type sequenceLLM struct {
+	answers []string
+	calls   int
+}
+
+func (s *sequenceLLM) Complete(_ context.Context, _ string, _ bool) (string, error) {
+	answer := s.answers[s.calls]
+	s.calls++
+	return answer, nil
+}
+
+// Default OR, no -debug, two unnamed llm matchers: the first rejects and the
+// second accepts. The finding has no matcher name and must carry the second
+// matcher's audit, the one that decided it.
+func TestLLMAuditNonDebugORKeepsDecidingAudit(t *testing.T) {
+	stub := &sequenceLLM{answers: []string{
+		`{"verdict":"no","confidence":0.95,"evidence":"e1"}`,
+		`{"verdict":"yes","confidence":0.95,"evidence":"e2"}`,
+	}}
+	m1 := &matchers.Matcher{Type: matchers.MatcherTypeHolder{MatcherType: matchers.LLMMatcher}, Prompt: "first check"}
+	m2 := &matchers.Matcher{Type: matchers.MatcherTypeHolder{MatcherType: matchers.LLMMatcher}, Prompt: "second check"}
+	compiled := &operators.Operators{Matchers: []*matchers.Matcher{m1, m2}, MatchersCondition: "or"}
+	require.NoError(t, compiled.Compile())
+	executerOpts := &ExecutorOptions{Options: &types.Options{Vars: goflags.RuntimeMap{}}, LLMClient: stub}
+	BindLLMOperators(compiled, executerOpts)
+	require.Equal(t, matchers.ORCondition, compiled.GetMatchersCondition())
+
+	data := map[string]interface{}{"response": "some body"}
+	matchFunc := func(d map[string]interface{}, m *matchers.Matcher) (bool, []string) {
+		return MakeDefaultMatchFuncWithExecutorOptions(d, m, executerOpts)
+	}
+	result, matched := compiled.Execute(data, matchFunc, nil, false)
+	require.True(t, matched)
+	require.Equal(t, 2, stub.calls)
+	require.Empty(t, result.Matches, "an unnamed OR result carries no matcher name")
+
+	results := AttachLLMAudits([]*output.ResultEvent{{TemplateID: "t"}}, data)
+	require.NotNil(t, results[0].LLM, "the llm field must not be dropped")
+	require.Same(t, LLMAuditFor(data, "llm-2"), results[0].LLM, "the deciding matcher is the second one")
+	require.Equal(t, "yes", results[0].LLM.Verdict)
 }
