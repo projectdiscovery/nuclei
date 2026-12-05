@@ -9,7 +9,7 @@ import (
 )
 
 func memoizedconnectWithDSN(ctx context.Context, executionId string, dsn string) (bool, error) {
-	hash := protocolstate.MemoKey("connectWithDSN", executionId, dsn)
+	hash := protocolstate.MemoKey("mysql.connectWithDSN", executionId, dsn)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return connectWithDSN(ctx, executionId, dsn)

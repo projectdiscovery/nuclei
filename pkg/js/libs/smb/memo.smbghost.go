@@ -10,7 +10,7 @@ import (
 )
 
 func memoizeddetectSMBGhost(ctx context.Context, executionId string, host string, port int) (bool, error) {
-	hash := protocolstate.MemoKey("detectSMBGhost", executionId, host, port)
+	hash := protocolstate.MemoKey("smb.detectSMBGhost", executionId, host, port)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return detectSMBGhost(ctx, executionId, host, port)

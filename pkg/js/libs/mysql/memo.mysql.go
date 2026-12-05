@@ -10,7 +10,7 @@ import (
 )
 
 func memoizedisMySQL(ctx context.Context, executionId string, host string, port int) (bool, error) {
-	hash := protocolstate.MemoKey("isMySQL", executionId, host, port)
+	hash := protocolstate.MemoKey("mysql.isMySQL", executionId, host, port)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return isMySQL(ctx, executionId, host, port)
@@ -26,7 +26,7 @@ func memoizedisMySQL(ctx context.Context, executionId string, host string, port 
 }
 
 func memoizedfingerprintMySQL(ctx context.Context, executionId string, host string, port int) (MySQLInfo, error) {
-	hash := protocolstate.MemoKey("fingerprintMySQL", executionId, host, port)
+	hash := protocolstate.MemoKey("mysql.fingerprintMySQL", executionId, host, port)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return fingerprintMySQL(ctx, executionId, host, port)

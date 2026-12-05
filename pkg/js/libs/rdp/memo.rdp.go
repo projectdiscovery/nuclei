@@ -9,7 +9,7 @@ import (
 )
 
 func memoizedisRDP(ctx context.Context, executionId string, host string, port int) (IsRDPResponse, error) {
-	hash := protocolstate.MemoKey("isRDP", executionId, host, port)
+	hash := protocolstate.MemoKey("rdp.isRDP", executionId, host, port)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return isRDP(ctx, executionId, host, port)
@@ -25,7 +25,7 @@ func memoizedisRDP(ctx context.Context, executionId string, host string, port in
 }
 
 func memoizedcheckRDPAuth(ctx context.Context, executionId string, host string, port int) (CheckRDPAuthResponse, error) {
-	hash := protocolstate.MemoKey("checkRDPAuth", executionId, host, port)
+	hash := protocolstate.MemoKey("rdp.checkRDPAuth", executionId, host, port)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return checkRDPAuth(ctx, executionId, host, port)
@@ -41,7 +41,7 @@ func memoizedcheckRDPAuth(ctx context.Context, executionId string, host string, 
 }
 
 func memoizedcheckRDPEncryption(ctx context.Context, executionId string, host string, port int) (RDPEncryptionResponse, error) {
-	hash := protocolstate.MemoKey("checkRDPEncryption", executionId, host, port)
+	hash := protocolstate.MemoKey("rdp.checkRDPEncryption", executionId, host, port)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return checkRDPEncryption(ctx, executionId, host, port)

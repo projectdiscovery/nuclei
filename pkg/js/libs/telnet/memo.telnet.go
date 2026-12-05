@@ -9,7 +9,7 @@ import (
 )
 
 func memoizedisTelnet(ctx context.Context, executionId string, host string, port int) (IsTelnetResponse, error) {
-	hash := protocolstate.MemoKey("isTelnet", executionId, host, port)
+	hash := protocolstate.MemoKey("telnet.isTelnet", executionId, host, port)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return isTelnet(ctx, executionId, host, port)

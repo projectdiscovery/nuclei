@@ -9,7 +9,7 @@ import (
 )
 
 func memoizedlistShares(ctx context.Context, executionId string, host string, port int, user string, password string) ([]string, error) {
-	hash := protocolstate.MemoKey("listShares", executionId, host, port, user, password)
+	hash := protocolstate.MemoKey("smb.listShares", executionId, host, port, user, password)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return listShares(ctx, executionId, host, port, user, password)
@@ -25,7 +25,7 @@ func memoizedlistShares(ctx context.Context, executionId string, host string, po
 }
 
 func memoizedlistDir(ctx context.Context, executionId string, host string, port int, user string, password string, share string, dir string) ([]ShareEntry, error) {
-	hash := protocolstate.MemoKey("listDir", executionId, host, port, user, password, share, dir)
+	hash := protocolstate.MemoKey("smb.listDir", executionId, host, port, user, password, share, dir)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return listDir(ctx, executionId, host, port, user, password, share, dir)
@@ -41,7 +41,7 @@ func memoizedlistDir(ctx context.Context, executionId string, host string, port 
 }
 
 func memoizedreadFile(ctx context.Context, executionId string, host string, port int, user string, password string, share string, filePath string) (string, error) {
-	hash := protocolstate.MemoKey("readFile", executionId, host, port, user, password, share, filePath)
+	hash := protocolstate.MemoKey("smb.readFile", executionId, host, port, user, password, share, filePath)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return readFile(ctx, executionId, host, port, user, password, share, filePath)
@@ -57,7 +57,7 @@ func memoizedreadFile(ctx context.Context, executionId string, host string, port
 }
 
 func memoizedlistTree(ctx context.Context, executionId string, host string, port int, user string, password string, share string, dir string) ([]ShareEntry, error) {
-	hash := protocolstate.MemoKey("listTree", executionId, host, port, user, password, share, dir)
+	hash := protocolstate.MemoKey("smb.listTree", executionId, host, port, user, password, share, dir)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return listTree(ctx, executionId, host, port, user, password, share, dir)

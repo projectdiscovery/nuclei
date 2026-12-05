@@ -13,7 +13,7 @@ import (
 )
 
 func memoizedcollectSMBv2Metadata(ctx context.Context, executionId string, host string, port int, timeout time.Duration) (*plugins.ServiceSMB, error) {
-	hash := protocolstate.MemoKey("collectSMBv2Metadata", executionId, host, port, timeout)
+	hash := protocolstate.MemoKey("smb.collectSMBv2Metadata", executionId, host, port, timeout)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return collectSMBv2Metadata(ctx, executionId, host, port, timeout)

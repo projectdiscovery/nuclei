@@ -10,7 +10,7 @@ import (
 )
 
 func memoizedconnect(ctx context.Context, executionId string, host string, port int, username string, password string, dbName string) (bool, error) {
-	hash := protocolstate.MemoKey("connect", executionId, host, port, username, password, dbName)
+	hash := protocolstate.MemoKey("mssql.connect", executionId, host, port, username, password, dbName)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return connect(ctx, executionId, host, port, username, password, dbName)
@@ -26,7 +26,7 @@ func memoizedconnect(ctx context.Context, executionId string, host string, port 
 }
 
 func memoizedisMssql(ctx context.Context, executionId string, host string, port int) (bool, error) {
-	hash := protocolstate.MemoKey("isMssql", executionId, host, port)
+	hash := protocolstate.MemoKey("mssql.isMssql", executionId, host, port)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return isMssql(ctx, executionId, host, port)

@@ -11,7 +11,7 @@ import (
 
 {{range .Functions}}
     {{ .SignatureWithPrefix "memoized" }} {
-        hash := protocolstate.MemoKey("{{ .Name }}"{{range .Params}}{{if ne .Type "context.Context"}}, {{.Name}}{{end}}{{end}})
+        hash := protocolstate.MemoKey("{{ $.SourcePackage }}.{{ .Name }}"{{range .Params}}{{if ne .Type "context.Context"}}, {{.Name}}{{end}}{{end}})
 
         v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
             return {{.Name}}({{.ParamsNames}})

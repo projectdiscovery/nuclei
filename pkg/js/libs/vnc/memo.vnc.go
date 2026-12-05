@@ -9,7 +9,7 @@ import (
 )
 
 func memoizedisVNC(ctx context.Context, executionId string, host string, port int) (IsVNCResponse, error) {
-	hash := protocolstate.MemoKey("isVNC", executionId, host, port)
+	hash := protocolstate.MemoKey("vnc.isVNC", executionId, host, port)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return isVNC(ctx, executionId, host, port)

@@ -11,7 +11,7 @@ import (
 )
 
 func memoizedconnectSMBInfoMode(ctx context.Context, executionId string, host string, port int) (*smb.SMBLog, error) {
-	hash := protocolstate.MemoKey("connectSMBInfoMode", executionId, host, port)
+	hash := protocolstate.MemoKey("smb.connectSMBInfoMode", executionId, host, port)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return connectSMBInfoMode(ctx, executionId, host, port)

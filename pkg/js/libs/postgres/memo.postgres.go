@@ -11,7 +11,7 @@ import (
 )
 
 func memoizedisPostgres(ctx context.Context, executionId string, host string, port int) (bool, error) {
-	hash := protocolstate.MemoKey("isPostgres", executionId, host, port)
+	hash := protocolstate.MemoKey("postgres.isPostgres", executionId, host, port)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return isPostgres(ctx, executionId, host, port)
@@ -27,7 +27,7 @@ func memoizedisPostgres(ctx context.Context, executionId string, host string, po
 }
 
 func memoizedexecuteQuery(ctx context.Context, executionId string, host string, port int, username string, password string, dbName string, query string) (*utils.SQLResult, error) {
-	hash := protocolstate.MemoKey("executeQuery", executionId, host, port, username, password, dbName, query)
+	hash := protocolstate.MemoKey("postgres.executeQuery", executionId, host, port, username, password, dbName, query)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return executeQuery(ctx, executionId, host, port, username, password, dbName, query)
@@ -43,7 +43,7 @@ func memoizedexecuteQuery(ctx context.Context, executionId string, host string, 
 }
 
 func memoizedconnect(ctx context.Context, executionId string, host string, port int, username string, password string, dbName string) (bool, error) {
-	hash := protocolstate.MemoKey("connect", executionId, host, port, username, password, dbName)
+	hash := protocolstate.MemoKey("postgres.connect", executionId, host, port, username, password, dbName)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return connect(ctx, executionId, host, port, username, password, dbName)
