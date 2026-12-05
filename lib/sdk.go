@@ -60,7 +60,12 @@ const (
 // runs scans using templates and returns results
 type NucleiEngine struct {
 	// user options
-	resultCallbacks             []func(event *output.ResultEvent)
+	resultCallbacks []func(event *output.ResultEvent)
+	// callCallbacks holds the callbacks of the latest ExecuteCallbackWithCtx
+	// call. They stay registered after it returns, so late OOB matches collected
+	// before Close still reach the caller, until the next call replaces them.
+	callCallbacks               []func(event *output.ResultEvent)
+	callCallbacksMu             sync.RWMutex
 	onFailureCallback           func(event *output.InternalEvent)
 	disableTemplatesAutoUpgrade bool
 	enableStats                 bool
@@ -321,12 +326,12 @@ func (e *NucleiEngine) ExecuteCallbackWithCtx(ctx context.Context, callback ...f
 			filtered = append(filtered, cb)
 		}
 	}
-	// The callbacks passed here belong to this execution only. Keep the ones
-	// registered on the engine (WithResultCallback) and drop these once the scan
-	// has finished, otherwise a later call replays its results to them as well.
-	engineCallbacks := e.resultCallbacks
-	e.resultCallbacks = append(engineCallbacks[:len(engineCallbacks):len(engineCallbacks)], filtered...)
-	defer func() { e.resultCallbacks = engineCallbacks }()
+	// Keep the engine callbacks (WithResultCallback) apart from the per-call
+	// ones. The next call replaces the per-call callbacks, so an earlier call's
+	// callbacks are not replayed, but they are not dropped on return either.
+	e.callCallbacksMu.Lock()
+	e.callCallbacks = filtered
+	e.callCallbacksMu.Unlock()
 
 	templatesAndWorkflows := append(e.store.Templates(), e.store.Workflows()...)
 	if len(templatesAndWorkflows) == 0 {
