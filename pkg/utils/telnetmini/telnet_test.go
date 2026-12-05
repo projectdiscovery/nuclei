@@ -55,3 +55,34 @@ func TestDetectEncryptionBannerExcludesNegotiation(t *testing.T) {
 	require.Equal(t, "Ubuntu 26.04 東京\r\nlogin: ", info.Banner)
 	require.Contains(t, info.Options, 0x18)
 }
+
+func TestDetectEncryptionStopsOnAServerThatNeverStops(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = l.Close() }()
+	go func() {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		chunk := make([]byte, 1024)
+		for i := range chunk {
+			chunk[i] = 'A'
+		}
+		for {
+			if _, err := conn.Write(chunk); err != nil {
+				return
+			}
+		}
+	}()
+	conn, err := net.Dial("tcp", l.Addr().String())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	start := time.Now()
+	info, err := DetectEncryption(conn, 500*time.Millisecond)
+	require.NoError(t, err)
+	require.Less(t, time.Since(start), 3*time.Second)
+	require.LessOrEqual(t, len(info.Banner), maxEncryptionBanner+64*1024)
+}

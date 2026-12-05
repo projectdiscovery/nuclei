@@ -84,6 +84,9 @@ func (c *Client) Close() error {
 	return c.Conn.Close()
 }
 
+// maxEncryptionBanner caps the banner DetectEncryption collects.
+const maxEncryptionBanner = 64 * 1024
+
 // DetectEncryption detects if a telnet server supports encryption.
 // Based on Nmap's telnet-encryption.nse script functionality.
 // WARNING: The connection becomes unusable after calling this function
@@ -109,9 +112,16 @@ func DetectEncryption(conn net.Conn, timeout time.Duration) (*EncryptionInfo, er
 	supportsEncryption := false
 	var banner []byte
 
-	// Read responses until we get encryption info or timeout
-	for {
-		_ = conn.SetReadDeadline(time.Now().Add(1 * time.Second))
+	// Read responses until the server goes quiet, the overall timeout passes or
+	// the banner cap is reached, so a server that keeps sending cannot hold the
+	// scan or grow the banner without bound.
+	deadline := time.Now().Add(timeout)
+	for len(banner) < maxEncryptionBanner && time.Now().Before(deadline) {
+		readBy := time.Now().Add(1 * time.Second)
+		if readBy.After(deadline) {
+			readBy = deadline
+		}
+		_ = conn.SetReadDeadline(readBy)
 		buffer := make([]byte, 1024)
 		n, err := conn.Read(buffer)
 		if err != nil {
