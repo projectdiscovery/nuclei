@@ -164,16 +164,16 @@ func (b *clientBackend) UseShare(name string) error {
 // Open opens file on the selected share. The returned reader unmounts the extra
 // tree connection it needed when it is closed.
 func (b *clientBackend) Open(file string) (io.ReadCloser, error) {
-	if b.share == "" || b.Client.Session == nil {
+	if b.share == "" || b.Session == nil {
 		return nil, fmt.Errorf("no share selected")
 	}
-	share, err := b.Client.Session.Mount(b.share)
+	share, err := b.Session.Mount(b.share)
 	if err != nil {
 		return nil, err
 	}
 	f, err := share.Open(file)
 	if err != nil {
-		share.Umount()
+		_ = share.Umount()
 		return nil, err
 	}
 	return &shareFile{ReadCloser: f, closeShare: share.Umount}, nil
