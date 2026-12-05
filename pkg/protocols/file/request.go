@@ -362,7 +362,9 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 		wordsCount += strings.Count(lineContent, " ")
 		bytesCount = currentBytes
 	}
-	if err := scanner.Err(); err != nil {
+	// A line longer than the scan buffer ends the scan, as max-size does;
+	// keep the matches found before it. Read and decompression errors fail.
+	if err := scanner.Err(); err != nil && !errors.Is(err, bufio.ErrTooLong) {
 		return nil, nil, err
 	}
 	return fileMatches, opResult, nil
