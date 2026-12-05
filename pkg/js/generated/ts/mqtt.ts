@@ -26,6 +26,36 @@ export function IsAnonymousAllowed(host: string, port: number): boolean | null {
 }
 
 /**
+ * IsAnonymousAllowedTLS checks whether an MQTT broker behind TLS, as on port
+ * 8883, permits unauthenticated / anonymous login. The certificate is not
+ * verified.
+ * @example
+ * ```javascript
+ * const mqtt = require('nuclei/mqtt');
+ * const allowed = mqtt.IsAnonymousAllowedTLS('acme.com', 8883);
+ * log(allowed);
+ * ```
+ */
+export function IsAnonymousAllowedTLS(host: string, port: number): boolean | null {
+    return null;
+}
+
+/**
+ * IsMQTTTLS checks whether the target host:port is running an MQTT broker
+ * behind TLS, as brokers listening on port 8883 do. The certificate is not
+ * verified.
+ * @example
+ * ```javascript
+ * const mqtt = require('nuclei/mqtt');
+ * const isMqtt = mqtt.IsMQTTTLS('acme.com', 8883);
+ * log(isMqtt);
+ * ```
+ */
+export function IsMQTTTLS(host: string, port: number): boolean | null {
+    return null;
+}
+
+/**
  * Message represents an MQTT published message.
  * @example
  * ```javascript
