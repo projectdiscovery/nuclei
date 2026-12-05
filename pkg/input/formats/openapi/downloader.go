@@ -94,6 +94,8 @@ func (d *OpenAPIDownloader) Download(urlStr, tmpDir string, httpClient *retryabl
 		spec["servers"] = []map[string]interface{}{{"url": scheme + "://" + host}}
 	} else if serverList, ok := servers.([]interface{}); ok && len(serverList) == 0 {
 		spec["servers"] = []map[string]interface{}{{"url": scheme + "://" + host}}
+	} else if ok {
+		resolveRelativeServers(serverList, parsedURL)
 	}
 
 	// Marshal back to JSON
@@ -108,15 +110,13 @@ func (d *OpenAPIDownloader) Download(urlStr, tmpDir string, httpClient *retryabl
 		return "", errors.Wrap(err, "failed to create openapi directory")
 	}
 
-	// Generate filename
-	filename := fmt.Sprintf("openapi-spec-%d.json", time.Now().Unix())
-	filePath := filepath.Join(openapiDir, filename)
-
-	// Write file
-	file, err := os.Create(filePath)
+	// A unique name per download: a name built from the clock second made two
+	// specs downloaded in the same second overwrite each other.
+	file, err := os.CreateTemp(openapiDir, "openapi-spec-*.json")
 	if err != nil {
 		return "", fmt.Errorf("failed to create file: %w", err)
 	}
+	filePath := file.Name()
 
 	defer func() {
 		_ = file.Close()
@@ -133,4 +133,28 @@ func (d *OpenAPIDownloader) Download(urlStr, tmpDir string, httpClient *retryabl
 // SupportedExtensions returns the list of supported file extensions for OpenAPI
 func (d *OpenAPIDownloader) SupportedExtensions() []string {
 	return []string{".json"}
+}
+
+// resolveRelativeServers rewrites relative server URLs, such as "/v1", against
+// the URL the spec was downloaded from, as the OpenAPI specification
+// describes. Without it the generated requests have no scheme or host and
+// every operation fails.
+func resolveRelativeServers(servers []interface{}, specURL *url.URL) {
+	for _, entry := range servers {
+		server, ok := entry.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		raw, ok := server["url"].(string)
+		if !ok || raw == "" {
+			continue
+		}
+		ref, err := url.Parse(raw)
+		if err != nil || ref.Scheme != "" || ref.Host != "" {
+			continue
+		}
+		resolved := specURL.ResolveReference(ref)
+		resolved.RawQuery, resolved.Fragment = "", ""
+		server["url"] = resolved.String()
+	}
 }
