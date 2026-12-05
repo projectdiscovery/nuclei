@@ -10,6 +10,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/gologger/levels"
+	gologger_writer "github.com/projectdiscovery/gologger/writer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/csv"
@@ -199,4 +202,37 @@ func (t *recordingTracker) CreateIssue(event *output.ResultEvent) (*filters.Crea
 	defer t.mu.Unlock()
 	t.urls = append(t.urls, event.URL)
 	return &filters.CreateIssueResponse{IssueID: "test"}, nil
+}
+
+type captureWriter struct {
+	mu   sync.Mutex
+	logs []string
+}
+
+func (w *captureWriter) Write(data []byte, _ levels.Level) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.logs = append(w.logs, string(data))
+}
+
+// A report written at Close that cannot be created used to vanish without a
+// message: the scan ended with exit code 0 and no file.
+func TestReportingCloseReportsExporterFailure(t *testing.T) {
+	dir := t.TempDir()
+	writer := &captureWriter{}
+	gologger.DefaultLogger.SetWriter(writer)
+	t.Cleanup(func() { gologger.DefaultLogger.SetWriter(gologger_writer.NewCLI()) })
+
+	missing := filepath.Join(dir, "missing", "report.json")
+	client, err := New(&Options{JSONExporter: &jsonexporter.Options{File: missing}}, "", true)
+	require.NoError(t, err)
+	require.NoError(t, client.CreateIssue(&output.ResultEvent{TemplateID: "t", Host: "example.com"}))
+	client.Close()
+
+	require.NoFileExists(t, missing)
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	require.Len(t, writer.logs, 1)
+	require.Contains(t, writer.logs[0], "failed to create JSON file")
+	require.Contains(t, writer.logs[0], missing)
 }
