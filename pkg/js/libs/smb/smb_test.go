@@ -141,6 +141,44 @@ func TestUpdateSMBv1SupportSurvivesHeaderOnlySessionReply(t *testing.T) {
 	require.True(t, result.SupportV1)
 }
 
+// The first connection answers the negotiate and then a header-only session
+// reply; the dial for any later connection fails. The negotiate already proved
+// SMBv1, so support must be kept without a second connection.
+func TestUpdateSMBv1SupportKeptWhenNoFallbackConnectionIsAvailable(t *testing.T) {
+	result := &zgrabsmb.SMBLog{
+		Version: &zgrabsmb.SMBVersions{Major: 3, Minor: 1, VerString: "SMB 3.1.1"},
+	}
+	dials := 0
+	dial := func(context.Context) (net.Conn, error) {
+		dials++
+		if dials > 1 {
+			return nil, errors.New("no second connection")
+		}
+		clientConn, serverConn := net.Pipe()
+		go func() {
+			defer func() { _ = serverConn.Close() }()
+			if _, err := readSMBFrame(serverConn); err != nil {
+				return
+			}
+			if err := writeSMBFrame(serverConn, []byte(zgrabsmb.ProtocolSmb)); err != nil {
+				return
+			}
+			if _, err := readSMBFrame(serverConn); err != nil {
+				return
+			}
+			header := make([]byte, zgrabsmb.SmbHeaderV1Length)
+			copy(header, zgrabsmb.ProtocolSmb)
+			_ = writeSMBFrame(serverConn, header)
+		}()
+		return clientConn, nil
+	}
+
+	updateSMBv1Support(context.Background(), result, dial)
+	require.True(t, result.SupportV1)
+	require.Equal(t, 1, dials)
+	require.Equal(t, "SMB 3.1.1", result.Version.VerString)
+}
+
 func readSMBFrame(conn net.Conn) ([]byte, error) {
 	var size uint32
 	if err := binary.Read(conn, binary.BigEndian, &size); err != nil {

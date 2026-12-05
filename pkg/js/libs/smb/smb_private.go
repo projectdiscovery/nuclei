@@ -73,11 +73,14 @@ func updateSMBv1Support(ctx context.Context, result *zgrabsmb.SMBLog, dial smbIn
 		_ = conn.Close()
 	}()
 
-	v1Result, err := probeSMBv1(conn)
-	if errors.Is(err, errSMBv1ParsePanic) {
-		// The server speaks SMBv1 but its session reply could not be parsed.
-		// Keep the detection from a negotiate-only probe on a fresh connection.
-		v1Result, err = negotiateSMBv1(ctx, dial)
+	seen := &negotiateWatcher{Conn: conn}
+	v1Result, err := probeSMBv1(seen)
+	if errors.Is(err, errSMBv1ParsePanic) && seen.answeredV1() {
+		// The server answered the SMBv1 negotiate, so it speaks SMBv1, but its
+		// session reply could not be parsed. Keep the detection; there are no
+		// session fields to read.
+		result.SupportV1 = true
+		return
 	}
 	if err != nil || v1Result == nil || !v1Result.SupportV1 {
 		return
@@ -86,6 +89,28 @@ func updateSMBv1Support(ctx context.Context, result *zgrabsmb.SMBLog, dial smbIn
 	result.NativeOs = v1Result.NativeOs
 	result.NTLM = v1Result.NTLM
 	result.GroupName = v1Result.GroupName
+}
+
+// negotiateWatcher remembers the start of what the server sent, so a probe that
+// fails while parsing a later reply can still tell the negotiate was answered
+// with an SMBv1 header.
+type negotiateWatcher struct {
+	net.Conn
+	head []byte
+}
+
+func (w *negotiateWatcher) Read(p []byte) (int, error) {
+	n, err := w.Conn.Read(p)
+	if room := 8 - len(w.head); room > 0 && n > 0 {
+		w.head = append(w.head, p[:min(n, room)]...)
+	}
+	return n, err
+}
+
+// answeredV1 reports whether the first frame the server sent (a 4-byte length,
+// then the protocol id) carried the SMBv1 protocol id.
+func (w *negotiateWatcher) answeredV1() bool {
+	return len(w.head) >= 8 && string(w.head[4:8]) == zgrabsmb.ProtocolSmb
 }
 
 // probeSMBv1 runs the SMBv1 probe and contains a panic from the parser, which
@@ -101,19 +126,3 @@ func probeSMBv1(conn net.Conn) (result *zgrabsmb.SMBLog, err error) {
 }
 
 var errSMBv1ParsePanic = errors.New("smbv1 probe: malformed reply")
-
-func negotiateSMBv1(ctx context.Context, dial smbInfoDialFunc) (result *zgrabsmb.SMBLog, err error) {
-	conn, err := dial(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		_ = conn.Close()
-	}()
-	defer func() {
-		if r := recover(); r != nil {
-			result, err = nil, fmt.Errorf("%w: %v", errSMBv1ParsePanic, r)
-		}
-	}()
-	return getSMBInfo(conn, false, true)
-}
