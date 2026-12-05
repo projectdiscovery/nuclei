@@ -125,7 +125,10 @@ func (s *Secret) Validate() error {
 		if len(s.Cookies) == 0 {
 			return fmt.Errorf("cookies cannot be empty in cookies auth")
 		}
-		for _, cookie := range s.Cookies {
+		for i := range s.Cookies {
+			// Work on the slice element: parsing a loop copy would drop the parsed
+			// Key and Value, leaving a static raw cookie that sends no name.
+			cookie := &s.Cookies[i]
 			if cookie.Raw != "" && !s.skipCookieParse {
 				if err := cookie.Parse(); err != nil {
 					return fmt.Errorf("invalid raw cookie in cookiesAuth: %s", err)

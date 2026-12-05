@@ -98,3 +98,16 @@ func encryptAuthFile(t *testing.T, source string) string {
 	require.NoError(t, os.WriteFile(path, encrypted, 0600))
 	return path
 }
+
+// A static secret is never passed through applyValuesToSecret, so Validate is the
+// only place a raw cookie gets its Key and Value.
+func TestStaticSecretValidateParsesRawCookie(t *testing.T) {
+	s := &Secret{
+		Type:    "Cookie",
+		Domains: []string{"example.com"},
+		Cookies: []Cookie{{Raw: "Set-Cookie: session=abc; Path=/"}},
+	}
+	require.NoError(t, s.Validate())
+	require.Equal(t, "session", s.Cookies[0].Key)
+	require.Equal(t, "abc", s.Cookies[0].Value)
+}
