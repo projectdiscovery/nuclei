@@ -2,8 +2,11 @@ package sarif
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -74,7 +77,7 @@ func (exporter *Exporter) addToolDetails() {
 	exporter.sarif.RegisterTool(driver)
 
 	reportLocation := sarif.ArtifactLocation{
-		Uri: "file:///" + exporter.options.File,
+		Uri: fileURI(exporter.options.File),
 		Description: &sarif.Message{
 			Text: "Nuclei Sarif Report",
 		},
@@ -87,6 +90,47 @@ func (exporter *Exporter) addToolDetails() {
 		ExecutionSuccessful: true,
 	}
 	exporter.sarif.RegisterToolInvocation(invocation)
+}
+
+// fileURI returns the file URI of a report path. Prefixing "file:///" to the
+// path as given gives "file:////tmp/report.sarif" for an absolute path and
+// points a relative path at the root of the file system.
+func fileURI(file string) string {
+	// Resolve the directory before anything cleans the path lexically: for
+	// a path such as "link/../report.sarif" the file is written next to the
+	// symlink target, not next to the symlink.
+	dir, name := filepath.Split(file)
+	switch {
+	case filepath.IsAbs(dir):
+	case filepath.VolumeName(dir) != "" || (dir != "" && os.IsPathSeparator(dir[0])):
+		// a Windows drive-relative ("C:report") or drive-rooted ("\report")
+		// path is not relative to the working directory
+		if absolute, err := filepath.Abs(dir); err == nil {
+			dir = absolute
+		}
+	default:
+		// joined by hand: filepath.Join would clean "link/.." away
+		if wd, err := os.Getwd(); err == nil {
+			dir = wd + string(filepath.Separator) + dir
+		}
+	}
+	if runtime.GOOS == "windows" {
+		// Windows removes "link\.." lexically before it walks the path, so
+		// clean first there to name the file Close writes
+		dir = filepath.Clean(dir)
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		file = filepath.Join(resolved, name)
+	}
+	if absolute, err := filepath.Abs(file); err == nil {
+		file = absolute
+	}
+	file = filepath.ToSlash(file)
+	if !strings.HasPrefix(file, "/") {
+		// a Windows path such as C:/report.sarif
+		file = "/" + file
+	}
+	return (&url.URL{Scheme: "file", Path: file}).String()
 }
 
 // getSeverity in terms of sarif
