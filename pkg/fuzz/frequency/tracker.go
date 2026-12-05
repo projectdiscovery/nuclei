@@ -23,6 +23,10 @@ type Tracker struct {
 	frequencies              gcache.Cache[string, *cacheItem]
 	paramOccurrenceThreshold int
 
+	// markMu makes the read-then-write in MarkParameter atomic, otherwise
+	// concurrent first marks each create an item and lose counts
+	markMu sync.Mutex
+
 	isDebug bool
 }
 
@@ -67,6 +71,9 @@ func (t *Tracker) MarkParameter(parameter, target, template string) {
 	if t.isDebug {
 		gologger.Verbose().Msgf("[%s] Marking %s as found uninteresting", template, key)
 	}
+
+	t.markMu.Lock()
+	defer t.markMu.Unlock()
 
 	existingCacheItem, err := t.frequencies.GetIFPresent(key)
 	if err != nil || existingCacheItem == nil {
@@ -114,6 +121,9 @@ func (t *Tracker) UnmarkParameter(parameter, target, template string) {
 	if t.isDebug {
 		gologger.Verbose().Msgf("[%s] Unmarking %s as frequently found uninteresting", template, key)
 	}
+
+	t.markMu.Lock()
+	defer t.markMu.Unlock()
 
 	_ = t.frequencies.Remove(key)
 }
