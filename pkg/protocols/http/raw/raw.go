@@ -266,11 +266,13 @@ func readRawRequest(request string, unsafe bool) (*Request, error) {
 		if len(p) > 1 {
 			value = p[1]
 		}
-		// Header and media type names are case-insensitive, so a template
-		// writing "content-type: multipart/form-data" (or "Multipart/...")
-		// must keep its trailing CRLF as much as the canonical spelling;
-		// trimming it breaks the closing boundary of the multipart body.
-		if strings.Contains(strings.ToLower(key), "content-type") && strings.Contains(strings.ToLower(value), "multipart/") {
+		// Header names are case-insensitive: match Content-Type exactly
+		// under EqualFold so a lowercase content-type still marks the body
+		// as multipart, and a lookalike name (X-Content-Type-Options)
+		// cannot. The media type check is folded, so "Multipart/..." keeps
+		// its trailing CRLF as much as the canonical spelling; trimming it
+		// breaks the closing boundary of the multipart body.
+		if strings.EqualFold(strings.TrimSpace(key), "Content-Type") && strings.Contains(strings.ToLower(value), "multipart/") {
 			multiPartRequest = true
 		}
 

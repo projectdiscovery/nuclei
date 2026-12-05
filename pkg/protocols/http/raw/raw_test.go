@@ -2,6 +2,7 @@ package raw
 
 import (
 	"encoding/base64"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
@@ -611,4 +612,28 @@ func TestParseRawRequestRelativePathStartingWithHTTP(t *testing.T) {
 	// mistaken for a relative path and joined onto the Host header
 	_, err = ParseRawRequest("GET HTTPS://example.com/a HTTP/1.1\r\nHost: h\r\n\r\n", false)
 	require.Error(t, err)
+}
+
+// TestParseLowercaseMultipartContentTypeKeepsBody: header names are
+// case-insensitive, so a lowercase content-type must still mark the body as
+// multipart and keep the closing boundary's CRLF.
+func TestParseLowercaseMultipartContentTypeKeepsBody(t *testing.T) {
+	req := "POST /upload HTTP/1.1\r\nHost: example.com\r\ncontent-type: multipart/form-data; boundary=abc\r\n\r\n--abc\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\nx\r\n--abc--\r\n"
+	input, err := urlutil.Parse("https://example.com")
+	require.NoError(t, err)
+	r, err := Parse(req, input, false, false)
+	require.NoError(t, err)
+	require.True(t, strings.HasSuffix(r.Data, "--abc--\r\n"), "multipart closing boundary must keep its CRLF, got %q", r.Data)
+}
+
+// TestParseLookalikeContentTypeNameIsNotMultipart: a header whose name merely
+// contains Content-Type (X-Content-Type-Options) must not mark the body as
+// multipart.
+func TestParseLookalikeContentTypeNameIsNotMultipart(t *testing.T) {
+	req := "POST /upload HTTP/1.1\r\nHost: example.com\r\nX-Content-Type-Options: multipart/nosniff\r\n\r\nbody\r\n"
+	input, err := urlutil.Parse("https://example.com")
+	require.NoError(t, err)
+	r, err := Parse(req, input, false, false)
+	require.NoError(t, err)
+	require.Equal(t, "body", r.Data)
 }
