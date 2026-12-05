@@ -22,7 +22,7 @@ import (
 func GetNewTemplatesInVersions(versions ...string) []string {
 	allTemplates := []string{}
 	for _, v := range versions {
-		if v == config.DefaultConfig.TemplateVersion {
+		if v == config.DefaultConfig.GetTemplateVersion() {
 			allTemplates = append(allTemplates, config.DefaultConfig.GetNewAdditions()...)
 			continue
 		}
