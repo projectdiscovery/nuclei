@@ -289,3 +289,28 @@ func TestMaxRedirects(t *testing.T) {
 		t.Errorf("should allow within default maxRedirects (10) with 9 via requests, got: %v", err)
 	}
 }
+
+func TestFollowSameHostSameSchemeRedirect(t *testing.T) {
+	tests := []struct {
+		name        string
+		oldURL      string
+		newURL      string
+		shouldAllow bool
+	}{
+		{"same host and scheme", "http://example.com/a", "http://example.com/b", true},
+		{"other host, same scheme", "http://example.com/a", "http://other.com/b", false},
+		{"same host, other scheme", "http://example.com/a", "https://example.com/b", false},
+		{"other host and scheme", "http://example.com/a", "https://other.com/b", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			checkFn := makeCheckRedirectFunc(FollowSameHostSameSchemeRedirect, 10)
+			oldReq, _ := http.NewRequest("GET", tt.oldURL, nil)
+			newReq, _ := http.NewRequest("GET", tt.newURL, nil)
+			allowed := checkFn(newReq, []*http.Request{oldReq}) == nil
+			if allowed != tt.shouldAllow {
+				t.Errorf("redirect from %q to %q: allowed=%v, want %v", tt.oldURL, tt.newURL, allowed, tt.shouldAllow)
+			}
+		})
+	}
+}

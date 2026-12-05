@@ -681,6 +681,9 @@ const (
 	FollowSameHostRedirect
 	FollowAllRedirect
 	FollowSameSchemeRedirect
+	// FollowSameHostSameSchemeRedirect follows a redirect only when it stays on
+	// the host and the scheme of the previous hop.
+	FollowSameHostSameSchemeRedirect
 )
 
 const defaultMaxRedirects = 10
@@ -706,6 +709,11 @@ func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRed
 			return checkMaxRedirects(req, via, maxRedirects)
 		case FollowAllRedirect:
 			return checkMaxRedirects(req, via, maxRedirects)
+		case FollowSameHostSameSchemeRedirect:
+			if err := makeCheckRedirectFunc(FollowSameHostRedirect, maxRedirects)(req, via); err != nil {
+				return err
+			}
+			return makeCheckRedirectFunc(FollowSameSchemeRedirect, maxRedirects)(req, via)
 		case FollowSameSchemeRedirect:
 			previousScheme := via[len(via)-1].URL.Scheme
 			if req.URL.Scheme != previousScheme {
