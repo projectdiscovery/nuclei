@@ -3,6 +3,7 @@ package websocket
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -585,6 +586,11 @@ func TestReadServerMessageBoundsMessageSize(t *testing.T) {
 				return
 			}
 			write(conn)
+			// Wait for the client to hang up before the handler returns. Closing with
+			// unread client data (a pong, for instance) makes Windows send a reset
+			// that discards what the client has not read yet.
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			_, _ = io.Copy(io.Discard, conn)
 		}, func(string) bool { return true })
 		defer server.Close()
 
@@ -672,6 +678,11 @@ func TestReadServerMessageBoundsMessageSize(t *testing.T) {
 	t.Run("ping before the message is answered", func(t *testing.T) {
 		msg, err := exchange(t, func(conn net.Conn) {
 			_ = ws.WriteFrame(conn, ws.NewPingFrame([]byte("p")))
+			// the client has to answer the ping before it reads on
+			pong, err := ws.ReadFrame(conn)
+			if err != nil || pong.Header.OpCode != ws.OpPong {
+				return
+			}
 			_ = wsutil.WriteServerMessage(conn, ws.OpText, []byte("pong-ok"))
 		})
 		require.NoError(t, err)
