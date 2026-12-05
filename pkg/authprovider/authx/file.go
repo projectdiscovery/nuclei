@@ -125,7 +125,9 @@ func (s *Secret) Validate() error {
 		if len(s.Cookies) == 0 {
 			return fmt.Errorf("cookies cannot be empty in cookies auth")
 		}
-		for _, cookie := range s.Cookies {
+		for i := range s.Cookies {
+			// a pointer, not a copy: Parse fills in the name and value
+			cookie := &s.Cookies[i]
 			if cookie.Raw != "" && !s.skipCookieParse {
 				if err := cookie.Parse(); err != nil {
 					return fmt.Errorf("invalid raw cookie in cookiesAuth: %s", err)
@@ -196,9 +198,11 @@ func (c *Cookie) Parse() error {
 	if len(slice) == 0 {
 		return fmt.Errorf("invalid raw cookie no ; found")
 	}
-	// first element is the cookie name and value
-	cookie := strings.Split(slice[0], "=")
-	if len(cookie) == 2 {
+	// first element is the cookie name and value. The value may itself
+	// contain "=" (base64 padding is common in session tokens), so split
+	// only on the first one, and a name is required.
+	cookie := strings.SplitN(slice[0], "=", 2)
+	if len(cookie) == 2 && cookie[0] != "" {
 		c.Key = cookie[0]
 		c.Value = cookie[1]
 		return nil

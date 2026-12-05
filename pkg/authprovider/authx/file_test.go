@@ -98,3 +98,50 @@ func encryptAuthFile(t *testing.T, source string) string {
 	require.NoError(t, os.WriteFile(path, encrypted, 0600))
 	return path
 }
+
+func TestRawCookieParse(t *testing.T) {
+	t.Run("value with base64 padding", func(t *testing.T) {
+		c := &Cookie{Raw: "session=abc==; Path=/; HttpOnly"}
+		require.NoError(t, c.Parse())
+		require.Equal(t, "session", c.Key)
+		require.Equal(t, "abc==", c.Value)
+	})
+	t.Run("set-cookie prefix and padded value", func(t *testing.T) {
+		c := &Cookie{Raw: "Set-Cookie: token=eyJhbGc=; Secure"}
+		require.NoError(t, c.Parse())
+		require.Equal(t, "token", c.Key)
+		require.Equal(t, "eyJhbGc=", c.Value)
+	})
+	t.Run("plain value", func(t *testing.T) {
+		c := &Cookie{Raw: "plain=value; Path=/"}
+		require.NoError(t, c.Parse())
+		require.Equal(t, "plain", c.Key)
+		require.Equal(t, "value", c.Value)
+	})
+	t.Run("empty value stays valid", func(t *testing.T) {
+		c := &Cookie{Raw: "empty="}
+		require.NoError(t, c.Parse())
+		require.Equal(t, "empty", c.Key)
+		require.Equal(t, "", c.Value)
+	})
+	t.Run("empty name rejected", func(t *testing.T) {
+		c := &Cookie{Raw: "=value"}
+		require.Error(t, c.Parse())
+	})
+}
+
+// Validate must keep what Parse fills in: it parsed a copy of the cookie, so the
+// stored cookie kept empty fields and the configured token never reached the
+// request. Values with "=" (base64 padding) hit the same path.
+func TestSecretValidateKeepsParsedRawCookies(t *testing.T) {
+	for raw, want := range map[string][2]string{
+		"session=abc":                   {"session", "abc"},
+		"session=abc==":                 {"session", "abc=="},
+		"session=a=b; Path=/; HttpOnly": {"session", "a=b"},
+	} {
+		s := &Secret{Type: string(CookiesAuth), Domains: []string{"example.com"}, Cookies: []Cookie{{Raw: raw}}}
+		require.NoError(t, s.Validate(), raw)
+		require.Equal(t, want[0], s.Cookies[0].Key, raw)
+		require.Equal(t, want[1], s.Cookies[0].Value, raw)
+	}
+}
