@@ -321,11 +321,10 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 		e.executerOpts.AuthProvider = e.authprovider
 	}
 
-	// prefetch secrets to ensure authentication completes before scanning starts
-	if e.executerOpts.AuthProvider != nil {
-		if err := e.executerOpts.AuthProvider.PreFetchSecrets(); err != nil {
-			return errors.Wrap(err, "could not prefetch secrets")
-		}
+	// prefetch secrets when requested to ensure authentication completes
+	// before scanning starts; otherwise they are fetched lazily on first use
+	if _, err := authprovider.PreFetchIfRequested(e.executerOpts.AuthProvider, e.opts.PreFetchSecrets); err != nil {
+		return errors.Wrap(err, "could not prefetch secrets")
 	}
 
 	if e.executerOpts.RateLimiter == nil {

@@ -98,3 +98,10 @@ func encryptAuthFile(t *testing.T, source string) string {
 	require.NoError(t, os.WriteFile(path, encrypted, 0600))
 	return path
 }
+
+func TestCookieParseErrorDoesNotLeakValue(t *testing.T) {
+	c := &Cookie{Raw: "s3cr3t-session-value"}
+	err := c.Parse()
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "s3cr3t-session-value")
+}
