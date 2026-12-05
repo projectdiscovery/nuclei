@@ -125,14 +125,15 @@ func (s *Secret) Validate() error {
 		if len(s.Cookies) == 0 {
 			return fmt.Errorf("cookies cannot be empty in cookies auth")
 		}
-		for _, cookie := range s.Cookies {
+		for i, cookie := range s.Cookies {
 			if cookie.Raw != "" && !s.skipCookieParse {
 				if err := cookie.Parse(); err != nil {
-					return fmt.Errorf("invalid raw cookie in cookiesAuth: %s", err)
+					// name the entry by position, never by value
+					return fmt.Errorf("invalid raw cookie in cookiesAuth (cookies[%d]): %s", i, err)
 				}
 			}
 			if err := cookie.Validate(); err != nil {
-				return fmt.Errorf("invalid cookie in cookiesAuth: %s", err)
+				return fmt.Errorf("invalid cookie in cookiesAuth (cookies[%d]): %s", i, err)
 			}
 		}
 	case strings.EqualFold(s.Type, string(QueryAuth)):
@@ -187,6 +188,11 @@ func (c *Cookie) Validate() error {
 // Parse parses the cookie
 // in raw the cookie is in format of
 // Set-Cookie: <cookie-name>=<cookie-value>; Expires=<date>; Path=<path>; Domain=<domain_name>; Secure; HttpOnly
+//
+// Only the first element, before the first ";", is read: it must be exactly
+// one name=value pair, so a name or value that itself contains "=" is
+// rejected. The attributes after it are ignored. The returned error never
+// contains the raw value, because it is usually a session secret.
 func (c *Cookie) Parse() error {
 	if c.Raw == "" {
 		return fmt.Errorf("raw cookie cannot be empty")
