@@ -6,6 +6,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -671,6 +673,46 @@ func TestHeadlessProxy_DoesNotForwardProxyCredentials(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "|", <-got)
 }
+
+// TestHeadlessProxy_ClientCloseDuringPendingResponseClosesUpstream checks
+// that a client going away while the origin answer is still pending (a
+// cancelled navigation, a closed page) tears the upstream request down:
+// the origin's request context must end, or its handler stays parked and
+// the connection outlives the browser until proxy.Close.
+func TestHeadlessProxy_ClientCloseDuringPendingResponseClosesUpstream(t *testing.T) {
+	requestStarted := make(chan struct{}, 1)
+	requestDone := make(chan struct{})
+	origin := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		requestStarted <- struct{}{}
+		<-r.Context().Done()
+		close(requestDone)
+	}))
+	defer origin.Close()
+
+	proxy := startHeadlessProxy(t, nil)
+	clientConn, err := net.Dial("tcp", proxy.Addr())
+	require.NoError(t, err)
+
+	host := strings.TrimPrefix(origin.URL, "http://")
+	_, err = fmt.Fprintf(clientConn, "GET %s/ HTTP/1.1\r\nHost: %s\r\n\r\n", origin.URL, host)
+	require.NoError(t, err)
+
+	select {
+	case <-requestStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the origin never saw the request")
+	}
+
+	// The browser goes away while the response is pending.
+	require.NoError(t, clientConn.Close())
+
+	select {
+	case <-requestDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the proxy kept the upstream request after the client left")
+	}
+}
+
 func TestPlainHTTPAddress(t *testing.T) {
 	for host, want := range map[string]string{
 		"example.com":       "example.com:80",
