@@ -550,3 +550,44 @@ func TestParseMultipartContentTypeCaseInsensitive(t *testing.T) {
 		})
 	}
 }
+
+func TestTryFillCustomHeadersLineAnchored(t *testing.T) {
+	t.Run("after host not x-forwarded-host", func(t *testing.T) {
+		r := &Request{
+			UnsafeRawBytes: []byte("GET / HTTP/1.1\r\nX-Forwarded-Host: a\r\nHost: example.com\r\n\r\n"),
+		}
+		require.NoError(t, r.TryFillCustomHeaders([]string{"X-Test: 1"}))
+		require.Equal(t, "GET / HTTP/1.1\r\nX-Forwarded-Host: a\r\nHost: example.com\r\nX-Test: 1\r\n\r\n", string(r.UnsafeRawBytes))
+	})
+
+	t.Run("absolute-form target with host: in it", func(t *testing.T) {
+		r := &Request{
+			UnsafeRawBytes: []byte("GET http://myhost:8080/x HTTP/1.1\r\nHost: myhost:8080\r\n\r\n"),
+		}
+		require.NoError(t, r.TryFillCustomHeaders([]string{"X-Test: 1"}))
+		require.Equal(t, "GET http://myhost:8080/x HTTP/1.1\r\nHost: myhost:8080\r\nX-Test: 1\r\n\r\n", string(r.UnsafeRawBytes))
+	})
+
+	t.Run("bare LF endings", func(t *testing.T) {
+		r := &Request{
+			UnsafeRawBytes: []byte("GET / HTTP/1.1\nHost: example.com\n\n"),
+		}
+		require.NoError(t, r.TryFillCustomHeaders([]string{"X-Test: 1"}))
+		require.Equal(t, "GET / HTTP/1.1\nHost: example.com\nX-Test: 1\n\n", string(r.UnsafeRawBytes))
+	})
+
+	t.Run("host: in the body only", func(t *testing.T) {
+		r := &Request{
+			UnsafeRawBytes: []byte("POST /x HTTP/1.1\r\nHost: example.com\r\nContent-Length: 10\r\n\r\na: 1\r\nhost: z\r\n"),
+		}
+		require.NoError(t, r.TryFillCustomHeaders([]string{"X-Test: 1"}))
+		require.Equal(t, "POST /x HTTP/1.1\r\nHost: example.com\r\nX-Test: 1\r\nContent-Length: 10\r\n\r\na: 1\r\nhost: z\r\n", string(r.UnsafeRawBytes))
+	})
+
+	t.Run("no host header", func(t *testing.T) {
+		r := &Request{
+			UnsafeRawBytes: []byte("GET / HTTP/1.1\r\nX-Test: 1\r\n\r\n"),
+		}
+		require.Error(t, r.TryFillCustomHeaders([]string{"X-Test: 2"}))
+	})
+}

@@ -332,31 +332,53 @@ func (r *Request) HostHeader() (string, bool) {
 // TryFillCustomHeaders after the Host header
 func (r *Request) TryFillCustomHeaders(headers []string) error {
 	unsafeBytes := bytes.ToLower(r.UnsafeRawBytes)
-	// locate first host header
-	hostHeaderIndex := bytes.Index(unsafeBytes, []byte("host:"))
-	if hostHeaderIndex > 0 {
-		// attempt to locate next newline
-		newLineIndex := bytes.Index(unsafeBytes[hostHeaderIndex:], []byte("\r\n"))
-		if newLineIndex > 0 {
-			newLineIndex += hostHeaderIndex + 2
-			// insert custom headers
-			buf := bufferPool.Get().(*bytes.Buffer)
-			buf.Reset()
-			buf.Write(r.UnsafeRawBytes[:newLineIndex])
-			for _, header := range headers {
-				buf.WriteString(header)
-				buf.WriteString("\r\n")
-			}
-			buf.Write(r.UnsafeRawBytes[newLineIndex:])
-			r.UnsafeRawBytes = append([]byte(nil), buf.Bytes()...)
-			buf.Reset()
-			bufferPool.Put(buf)
-			return nil
-		}
-		return errors.New("no new line found at the end of host header")
+
+	// Only the header block is searched: a bare "host:" also matches
+	// "X-Forwarded-Host", a "host:" inside an absolute-form request target
+	// or one inside the body, and spliced the custom headers into the wrong
+	// place (or, without a CRLF after it, dropped them silently).
+	headerEnd := len(unsafeBytes)
+	if i := bytes.Index(unsafeBytes, []byte("\r\n\r\n")); i >= 0 && i < headerEnd {
+		headerEnd = i
+	}
+	if i := bytes.Index(unsafeBytes, []byte("\n\n")); i >= 0 && i < headerEnd {
+		headerEnd = i
 	}
 
-	return errors.New("no host header found")
+	// The Host header line is anchored at a line start. The request line
+	// always comes first, so "host:" can never sit at offset 0.
+	hostHeaderIndex := bytes.Index(unsafeBytes[:headerEnd], []byte("\nhost:"))
+	if hostHeaderIndex < 0 {
+		return errors.New("no host header found")
+	}
+
+	// Locate the end of the Host header line. Requests written with bare LF
+	// endings are as valid here as CRLF ones.
+	lineEnd := bytes.IndexByte(unsafeBytes[hostHeaderIndex+1:], '\n')
+	if lineEnd < 0 {
+		return errors.New("no new line found at the end of host header")
+	}
+	insertAt := hostHeaderIndex + 1 + lineEnd + 1
+
+	// Match the line ending of the request so the inserted headers do not
+	// introduce a stray \r into a LF-only request.
+	eol := "\n"
+	if insertAt >= 2 && r.UnsafeRawBytes[insertAt-2] == '\r' {
+		eol = "\r\n"
+	}
+
+	buf := bufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.Write(r.UnsafeRawBytes[:insertAt])
+	for _, header := range headers {
+		buf.WriteString(header)
+		buf.WriteString(eol)
+	}
+	buf.Write(r.UnsafeRawBytes[insertAt:])
+	r.UnsafeRawBytes = append([]byte(nil), buf.Bytes()...)
+	buf.Reset()
+	bufferPool.Put(buf)
+	return nil
 }
 
 // ApplyAuthStrategy applies the auth strategy to the request
