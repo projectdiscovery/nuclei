@@ -532,3 +532,21 @@ func TestUnsafeRequestLineWithoutPathIsKept(t *testing.T) {
 	_, err := Parse(request, parseURL(t, "https://example.com"), false, false)
 	require.Error(t, err, "a safe request must still need a full request line")
 }
+
+func TestParseMultipartContentTypeCaseInsensitive(t *testing.T) {
+	body := "--abc\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\nval\r\n--abc--\r\n"
+
+	cases := map[string]string{
+		"canonical header":    "Content-Type: multipart/form-data; boundary=abc",
+		"lowercase header":    "content-type: multipart/form-data; boundary=abc",
+		"mixed case header":   "Content-type: multipart/form-data; boundary=abc",
+		"uppercase mediatype": "Content-Type: MULTIPART/FORM-DATA; boundary=abc",
+	}
+	for name, header := range cases {
+		t.Run(name, func(t *testing.T) {
+			request, err := Parse("POST /upload HTTP/1.1\r\nHost: x\r\n"+header+"\r\n\r\n"+body, parseURL(t, "http://example.com/"), false, false)
+			require.NoError(t, err)
+			require.Equal(t, body, request.Data, "multipart body must keep its trailing CRLF whatever the header case")
+		})
+	}
+}
