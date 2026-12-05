@@ -34,6 +34,8 @@ type fakeServiceNow struct {
 	bodies     []map[string]any
 	queries    []string
 	existing   []record
+	// lookups answers reference lookups, keyed by table and then by the name that is asked for
+	lookups map[string]map[string][]record
 }
 
 func newFakeServiceNow(t *testing.T, options *Options) (*Integration, *fakeServiceNow) {
@@ -67,6 +69,11 @@ func (f *fakeServiceNow) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 
 	switch {
+	case r.Method == http.MethodGet && (r.URL.Path == "/api/now/table/sys_user_group" || r.URL.Path == "/api/now/table/sys_user"):
+		table := strings.TrimPrefix(r.URL.Path, "/api/now/table/")
+		_, name, _ := strings.Cut(r.URL.Query().Get("sysparm_query"), "=")
+		data, _ := json.Marshal(f.lookups[table][name])
+		_, _ = w.Write([]byte(`{"result":` + string(data) + `}`))
 	case r.Method == http.MethodGet && r.URL.Path == "/api/now/table/incident":
 		data, _ := json.Marshal(existing)
 		_, _ = w.Write([]byte(`{"result":` + string(data) + `}`))
@@ -154,7 +161,7 @@ func TestCreateIssueErrorIncludesStatusAndMessage(t *testing.T) {
 
 func TestDuplicateIssueCheckAddsWorkNote(t *testing.T) {
 	integration, fake := newFakeServiceNow(t, &Options{Token: "token", DuplicateIssueCheck: true})
-	fake.existing = []record{{SysID: "abc123", Number: "INC0010001"}}
+	fake.existing = []record{{SysID: "abc123", Number: "INC0010001", ShortDescription: format.Summary(testEvent())}}
 
 	response, err := integration.CreateIssue(testEvent())
 	require.NoError(t, err)
@@ -220,7 +227,7 @@ func TestNewValidatesOptions(t *testing.T) {
 	_, err = New(&Options{InstanceURL: "https://example.service-now.com", Token: "token", Table: "bad table"})
 	require.Error(t, err, "a table name with a space is rejected")
 
-	for _, bad := range []string{"https://user:pw@example.service-now.com", "https://example.service-now.com?x=1", "https://example.service-now.com#frag"} {
+	for _, bad := range []string{"https://example.service-now.com?", "https://example.service-now.com#", "https://example.service-now.com/?", "https://user:pw@example.service-now.com", "https://example.service-now.com?x=1", "https://example.service-now.com#frag"} {
 		_, err = New(&Options{InstanceURL: bad, Token: "token"})
 		require.Error(t, err, "%s is rejected", bad)
 	}
@@ -241,4 +248,74 @@ func TestOversizedSuccessResponseIsBounded(t *testing.T) {
 	require.NoError(t, err)
 	_, err = integration.CreateIssue(testEvent())
 	require.Error(t, err, "a response past the limit is not accepted")
+}
+
+const (
+	groupSysID  = "0123456789abcdef0123456789abcdef"
+	callerSysID = "fedcba9876543210fedcba9876543210"
+)
+
+func TestAssignmentGroupAndCallerNamesAreResolved(t *testing.T) {
+	integration, fake := newFakeServiceNow(t, &Options{Token: "token", AssignmentGroup: "Security Ops", CallerID: "nuclei.bot"})
+	fake.lookups = map[string]map[string][]record{
+		"sys_user_group": {"Security Ops": {{SysID: groupSysID}}},
+		"sys_user":       {"nuclei.bot": {{SysID: callerSysID}}},
+	}
+
+	_, err := integration.CreateIssue(testEvent())
+	require.NoError(t, err)
+	body := fake.lastBody()
+	require.Equal(t, groupSysID, body["assignment_group"], "the name is sent as the sys_id of the group")
+	require.Equal(t, callerSysID, body["caller_id"], "the name is sent as the sys_id of the user")
+
+	_, err = integration.CreateIssue(testEvent())
+	require.NoError(t, err)
+	require.Equal(t, 2, fake.countRequests(http.MethodGet), "each name is looked up once and then cached")
+}
+
+func TestSysIDsAreUsedWithoutLookup(t *testing.T) {
+	integration, fake := newFakeServiceNow(t, &Options{Token: "token", AssignmentGroup: groupSysID, CallerID: callerSysID})
+
+	_, err := integration.CreateIssue(testEvent())
+	require.NoError(t, err)
+	require.Equal(t, 0, fake.countRequests(http.MethodGet), "a sys_id needs no lookup")
+	require.Equal(t, groupSysID, fake.lastBody()["assignment_group"])
+	require.Equal(t, callerSysID, fake.lastBody()["caller_id"])
+}
+
+func TestUnknownOrAmbiguousNamesFailWithoutCreating(t *testing.T) {
+	integration, fake := newFakeServiceNow(t, &Options{Token: "token", AssignmentGroup: "Missing Group"})
+	_, err := integration.CreateIssue(testEvent())
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "Missing Group")
+	require.Equal(t, 0, fake.countRequests(http.MethodPost), "no record is created with an unresolved group")
+
+	integration, fake = newFakeServiceNow(t, &Options{Token: "token", CallerID: "dup"})
+	fake.lookups = map[string]map[string][]record{"sys_user": {"dup": {{SysID: callerSysID}, {SysID: groupSysID}}}}
+	_, err = integration.CreateIssue(testEvent())
+	require.Error(t, err, "a name that matches two users is ambiguous")
+	require.Equal(t, 0, fake.countRequests(http.MethodPost))
+}
+
+func TestDuplicateCheckIgnoresNonExactMatches(t *testing.T) {
+	integration, fake := newFakeServiceNow(t, &Options{Token: "token", DuplicateIssueCheck: true})
+	// the instance compares loosely, so it can return a different incident
+	fake.existing = []record{{SysID: "other1", Number: "INC1", ShortDescription: strings.ToUpper(format.Summary(testEvent()))}, {SysID: "other2", Number: "INC2", ShortDescription: "unrelated"}}
+
+	_, err := integration.CreateIssue(testEvent())
+	require.NoError(t, err)
+	require.Equal(t, 0, fake.countRequests(http.MethodPatch), "an incident that is not the same finding gets no note")
+	require.Equal(t, 1, fake.countRequests(http.MethodPost), "a new record is created instead")
+}
+
+func TestDuplicateCheckStaysInAssignmentGroup(t *testing.T) {
+	integration, fake := newFakeServiceNow(t, &Options{Token: "token", DuplicateIssueCheck: true, AssignmentGroup: groupSysID})
+	fake.existing = []record{{SysID: "abc123", Number: "INC0010001", ShortDescription: format.Summary(testEvent())}}
+
+	_, err := integration.CreateIssue(testEvent())
+	require.NoError(t, err)
+	fake.mu.Lock()
+	query := fake.queries[0]
+	fake.mu.Unlock()
+	require.Contains(t, query, "assignment_group%3D"+groupSysID)
 }

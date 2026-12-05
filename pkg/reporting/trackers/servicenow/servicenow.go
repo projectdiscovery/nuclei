@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pkg/errors"
@@ -24,15 +26,24 @@ const (
 	maxErrorBody = 1024
 	// maxResponseBody is the most of a successful response that is read.
 	maxResponseBody = 4 << 20
+	// maxDuplicateCandidates is how many active records with the same short
+	// description are read to find one that matches exactly.
+	maxDuplicateCandidates = 10
 	// summaryMaxLength is the length of the short_description field.
 	summaryMaxLength = 160
 )
+
+// sysIDPattern matches a sys_id, which is 32 hexadecimal characters.
+var sysIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
 
 // Integration is a client for the ServiceNow Table API.
 type Integration struct {
 	client  *http.Client
 	options *Options
 	baseURL string
+
+	mu       sync.Mutex
+	resolved map[string]string
 }
 
 // Options contains the configuration options for the ServiceNow issue tracker.
@@ -78,7 +89,8 @@ func New(options *Options) (*Integration, error) {
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
 		return nil, errors.New("servicenow: instance-url must be an http or https url")
 	}
-	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+	// ForceQuery is a trailing "?" with nothing after it, and a trailing "#" leaves no fragment to see
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.ContainsAny(options.InstanceURL, "?#") {
 		return nil, errors.New("servicenow: instance-url must not contain credentials, a query or a fragment")
 	}
 	if options.Token == "" && (options.Username == "" || options.Password == "") {
@@ -99,13 +111,14 @@ func New(options *Options) (*Integration, error) {
 		client = options.HttpClient.HTTPClient
 	}
 	base := strings.TrimRight(parsed.String(), "/")
-	return &Integration{client: client, options: &opts, baseURL: base}, nil
+	return &Integration{client: client, options: &opts, baseURL: base, resolved: map[string]string{}}, nil
 }
 
 // record is the part of a Table API record that is read back.
 type record struct {
-	SysID  string `json:"sys_id"`
-	Number string `json:"number"`
+	SysID            string `json:"sys_id"`
+	Number           string `json:"number"`
+	ShortDescription string `json:"short_description,omitempty"`
 }
 
 type tableResponse struct {
@@ -118,8 +131,24 @@ func (i *Integration) CreateIssue(event *output.ResultEvent) (*filters.CreateIss
 	summary := truncate(format.Summary(event), summaryMaxLength)
 	description := format.CreateReportDescription(event, plainFormatter{}, i.options.OmitRaw)
 
+	var assignmentGroup, callerID string
+	if i.options.AssignmentGroup != "" {
+		id, err := i.resolveReference("sys_user_group", "name", i.options.AssignmentGroup)
+		if err != nil {
+			return nil, errors.Wrap(err, "could not resolve assignment-group")
+		}
+		assignmentGroup = id
+	}
+	if i.options.CallerID != "" {
+		id, err := i.resolveReference("sys_user", "user_name", i.options.CallerID)
+		if err != nil {
+			return nil, errors.Wrap(err, "could not resolve caller-id")
+		}
+		callerID = id
+	}
+
 	if i.options.DuplicateIssueCheck {
-		existing, err := i.findOpenRecord(summary)
+		existing, err := i.findOpenRecord(summary, assignmentGroup)
 		if err != nil {
 			return nil, err
 		}
@@ -138,11 +167,11 @@ func (i *Integration) CreateIssue(event *output.ResultEvent) (*filters.CreateIss
 	if i.options.Category != "" {
 		fields["category"] = i.options.Category
 	}
-	if i.options.AssignmentGroup != "" {
-		fields["assignment_group"] = i.options.AssignmentGroup
+	if assignmentGroup != "" {
+		fields["assignment_group"] = assignmentGroup
 	}
-	if i.options.CallerID != "" {
-		fields["caller_id"] = i.options.CallerID
+	if callerID != "" {
+		fields["caller_id"] = callerID
 	}
 	if i.options.SeverityAsPriority {
 		level := priorityLevel(event.Info.SeverityHolder.Severity)
@@ -204,22 +233,72 @@ func (i *Integration) response(r *record) *filters.CreateIssueResponse {
 	return &filters.CreateIssueResponse{IssueID: id, IssueURL: link}
 }
 
-// findOpenRecord returns the newest active record with exactly this short description.
-func (i *Integration) findOpenRecord(summary string) (*record, error) {
+// resolveReference turns the name of a group or a user into its sys_id, which is
+// what a reference field takes. A value that already is a sys_id is used as is.
+func (i *Integration) resolveReference(table, nameField, value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if sysIDPattern.MatchString(value) {
+		return value, nil
+	}
+	key := table + "/" + value
+	i.mu.Lock()
+	id, ok := i.resolved[key]
+	i.mu.Unlock()
+	if ok {
+		return id, nil
+	}
+
 	query := url.Values{}
-	// ^ separates the terms of an encoded query, and ^^ stands for a literal one
-	query.Set("sysparm_query", "active=true^short_description="+strings.ReplaceAll(summary, "^", "^^")+"^ORDERBYDESCsys_created_on")
-	query.Set("sysparm_fields", "sys_id,number")
-	query.Set("sysparm_limit", "1")
+	query.Set("sysparm_query", nameField+"="+escapeQueryValue(value))
+	query.Set("sysparm_fields", "sys_id")
+	query.Set("sysparm_limit", "2")
+
+	var found []record
+	if err := i.send(http.MethodGet, i.baseURL+"/api/now/table/"+table+"?"+query.Encode(), nil, &found); err != nil {
+		return "", err
+	}
+	switch len(found) {
+	case 0:
+		return "", fmt.Errorf("no %s named %q", table, value)
+	case 1:
+	default:
+		return "", fmt.Errorf("more than one %s named %q, use its sys_id", table, value)
+	}
+	i.mu.Lock()
+	i.resolved[key] = found[0].SysID
+	i.mu.Unlock()
+	return found[0].SysID, nil
+}
+
+// escapeQueryValue escapes a value for an encoded query. ^ separates the terms
+// of an encoded query, and ^^ stands for a literal one.
+func escapeQueryValue(v string) string {
+	return strings.ReplaceAll(v, "^", "^^")
+}
+
+// findOpenRecord returns the newest active record whose short description is
+// exactly this summary, in the assignment group when one is set. The query
+// compares without regard to case and may be loose, so the match is checked here.
+func (i *Integration) findOpenRecord(summary, assignmentGroup string) (*record, error) {
+	terms := "active=true^short_description=" + escapeQueryValue(summary)
+	if assignmentGroup != "" {
+		terms += "^assignment_group=" + assignmentGroup
+	}
+	query := url.Values{}
+	query.Set("sysparm_query", terms+"^ORDERBYDESCsys_created_on")
+	query.Set("sysparm_fields", "sys_id,number,short_description")
+	query.Set("sysparm_limit", fmt.Sprint(maxDuplicateCandidates))
 
 	var found []record
 	if err := i.send(http.MethodGet, i.tableURL()+"?"+query.Encode(), nil, &found); err != nil {
 		return nil, err
 	}
-	if len(found) == 0 {
-		return nil, nil
+	for idx := range found {
+		if found[idx].ShortDescription == summary {
+			return &found[idx], nil
+		}
 	}
-	return &found[0], nil
+	return nil, nil
 }
 
 // send sends a Table API request and decodes the result of the response into out.
