@@ -47,8 +47,7 @@ func TestOpenAPIDownloaderResolvesRelativeServers(t *testing.T) {
 	servers := downloadedServers(t, filePath)
 	require.Equal(t, server.URL+"/v1", servers[0].(map[string]interface{})["url"])
 	require.Equal(t, "https://api.example.com/v2", servers[1].(map[string]interface{})["url"])
-	require.Contains(t, servers[2].(map[string]interface{})["url"], server.URL+"/")
-	require.Contains(t, servers[2].(map[string]interface{})["url"], "api")
+	require.Equal(t, server.URL+"/{env}/api", servers[2].(map[string]interface{})["url"])
 }
 
 func TestOpenAPIDownloaderKeepsEverySpecDownloadedInTheSameSecond(t *testing.T) {

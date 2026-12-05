@@ -140,6 +140,8 @@ func (d *OpenAPIDownloader) SupportedExtensions() []string {
 	return []string{".json"}
 }
 
+var serverVariableBraces = strings.NewReplacer("%7B", "{", "%7b", "{", "%7D", "}", "%7d", "}")
+
 // resolveRelativeServers rewrites relative server URLs, such as "/v1", against
 // the URL the spec was downloaded from, as the OpenAPI specification
 // describes. Without it the generated requests have no scheme or host and
@@ -160,6 +162,8 @@ func resolveRelativeServers(servers []interface{}, specURL *url.URL) {
 		}
 		resolved := specURL.ResolveReference(ref)
 		resolved.RawQuery, resolved.Fragment = "", ""
-		server["url"] = resolved.String()
+		// url.URL.String percent-encodes the braces of {variable} placeholders,
+		// which would break the variable substitution that follows.
+		server["url"] = serverVariableBraces.Replace(resolved.String())
 	}
 }
