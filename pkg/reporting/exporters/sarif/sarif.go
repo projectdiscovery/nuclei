@@ -99,8 +99,11 @@ func fileURI(file string) string {
 	// a path such as "link/../report.sarif" the file is written next to the
 	// symlink target, not next to the symlink.
 	dir, name := filepath.Split(file)
-	if dir == "" {
-		dir = "."
+	if !filepath.IsAbs(dir) {
+		// joined by hand: filepath.Join would clean "link/.." away
+		if wd, err := os.Getwd(); err == nil {
+			dir = wd + string(filepath.Separator) + dir
+		}
 	}
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		file = filepath.Join(resolved, name)

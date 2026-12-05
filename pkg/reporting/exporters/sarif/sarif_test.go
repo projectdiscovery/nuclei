@@ -375,6 +375,13 @@ func TestFileURIResolvesSymlinkedParent(t *testing.T) {
 	uri, err := url.Parse(fileURI(filepath.Join(root, "a", "link") + "/../report.sarif"))
 	require.NoError(t, err)
 	require.Equal(t, filepath.Join(root, "b", "report.sarif"), uri.Path)
+
+	// the same for a relative path, from a working directory reached
+	// through a symlink (as /var is on macOS)
+	t.Chdir(filepath.Join(root, "a", "link"))
+	uri, err = url.Parse(fileURI("../report.sarif"))
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(root, "b", "report.sarif"), uri.Path)
 }
 
 func TestFileURI(t *testing.T) {
