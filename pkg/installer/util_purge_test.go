@@ -62,3 +62,12 @@ func TestPurgeEmptyDirectoriesNormal(t *testing.T) {
 	// root itself is kept: it is not empty while c survives
 	require.True(t, strings.HasSuffix(root, filepath.Base(root)))
 }
+
+// A path that does not exist makes WalkDir call the callback with a nil
+// fs.DirEntry and an error. This reaches that path without chmod, so it runs on
+// Windows and as root too.
+func TestPurgeEmptyDirectoriesMissingDirectory(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	require.NotPanics(t, func() { PurgeEmptyDirectories(missing) })
+	require.False(t, isEmptyDir(missing), "a directory that cannot be read is not known to be empty")
+}

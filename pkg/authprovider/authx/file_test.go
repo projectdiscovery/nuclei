@@ -162,3 +162,19 @@ func TestRawCookieParse(t *testing.T) {
 		require.Error(t, c.Parse())
 	})
 }
+
+// Validate must keep what Parse fills in: it parsed a copy of the cookie, so the
+// stored cookie kept empty fields and the configured token never reached the
+// request. Values with "=" (base64 padding) hit the same path.
+func TestSecretValidateKeepsParsedRawCookies(t *testing.T) {
+	for raw, want := range map[string][2]string{
+		"session=abc":                   {"session", "abc"},
+		"session=abc==":                 {"session", "abc=="},
+		"session=a=b; Path=/; HttpOnly": {"session", "a=b"},
+	} {
+		s := &Secret{Type: string(CookiesAuth), Domains: []string{"example.com"}, Cookies: []Cookie{{Raw: raw}}}
+		require.NoError(t, s.Validate(), raw)
+		require.Equal(t, want[0], s.Cookies[0].Key, raw)
+		require.Equal(t, want[1], s.Cookies[0].Value, raw)
+	}
+}
