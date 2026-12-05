@@ -95,6 +95,16 @@ func (exporter *Exporter) addToolDetails() {
 // path as given gives "file:////tmp/report.sarif" for an absolute path and
 // points a relative path at the root of the file system.
 func fileURI(file string) string {
+	// Resolve the directory before anything cleans the path lexically: for
+	// a path such as "link/../report.sarif" the file is written next to the
+	// symlink target, not next to the symlink.
+	dir, name := filepath.Split(file)
+	if dir == "" {
+		dir = "."
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		file = filepath.Join(resolved, name)
+	}
 	if absolute, err := filepath.Abs(file); err == nil {
 		file = absolute
 	}

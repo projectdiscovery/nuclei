@@ -2,6 +2,7 @@ package sarif
 
 import (
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -351,7 +352,29 @@ func TestClose_ReportFileURI(t *testing.T) {
 	require.Len(t, log.Runs, 1)
 	require.NotEmpty(t, log.Runs[0].Invocations)
 	require.NotEmpty(t, log.Runs[0].Invocations[0].ResponseFiles)
-	require.Equal(t, "file://"+filepath.Join(wd, "report.sarif"), log.Runs[0].Invocations[0].ResponseFiles[0].Uri)
+	uri, err := url.Parse(log.Runs[0].Invocations[0].ResponseFiles[0].Uri)
+	require.NoError(t, err)
+	require.Equal(t, "file", uri.Scheme)
+	wd, err = filepath.EvalSymlinks(wd)
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(wd, "report.sarif"), uri.Path)
+}
+
+func TestFileURIResolvesSymlinkedParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a unix symlink")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	target := filepath.Join(root, "b", "sub")
+	require.NoError(t, os.MkdirAll(target, 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "a"), 0o755))
+	require.NoError(t, os.Symlink(target, filepath.Join(root, "a", "link")))
+
+	// the file lands in b/, so the URI must name b/report.sarif
+	uri, err := url.Parse(fileURI(filepath.Join(root, "a", "link") + "/../report.sarif"))
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(root, "b", "report.sarif"), uri.Path)
 }
 
 func TestFileURI(t *testing.T) {
