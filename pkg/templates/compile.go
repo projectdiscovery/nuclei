@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"reflect"
-	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -971,12 +970,12 @@ func templateVerifier(template *Template, data []byte, digest [sha256.Size]byte,
 	if cacheable {
 		// The verifier list can change at runtime, so a verdict from a
 		// verifier that is no longer listed does not count.
-		if verifier, ok := verifiedTemplates.Get(digest); ok && slices.Contains(signer.DefaultTemplateVerifiers, verifier) {
+		if verifier, ok := verifiedTemplates.Get(digest); ok && signer.IsDefaultVerifier(verifier) {
 			return verifier
 		}
 	}
 
-	for _, verifier := range signer.DefaultTemplateVerifiers {
+	for _, verifier := range signer.DefaultVerifiers() {
 		verified, _ := verifier.Verify(data, template)
 		if config.DefaultConfig.LogAllEvents {
 			gologger.Verbose().Msgf("template %v verified by %s : %v", template.ID, verifier.Identifier(), verified)
