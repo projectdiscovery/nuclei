@@ -352,13 +352,19 @@ func (p *headlessProxy) handleConnect(clientConn net.Conn, clientReader *bufio.R
 	p.tunnel(clientConn, clientReader, destConn, destConn)
 }
 
+// plainHTTPAddress returns host with port 80 when it carries no port. A bare
+// IPv6 literal such as "[::1]" contains colons but has no port either.
+func plainHTTPAddress(host string) string {
+	if _, _, err := net.SplitHostPort(host); err == nil {
+		return host
+	}
+	return net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"), "80")
+}
+
 // handleHTTP forwards one plain HTTP request and relays its response. It
 // reports whether the client connection can carry another request.
 func (p *headlessProxy) handleHTTP(clientConn net.Conn, clientReader *bufio.Reader, req *http.Request, host string, upstream *upstreamConn) bool {
-	destHost := host
-	if !strings.Contains(destHost, ":") {
-		destHost += ":80"
-	}
+	destHost := plainHTTPAddress(host)
 
 	if upstream.conn != nil && upstream.host != destHost {
 		upstream.close()
@@ -377,8 +383,9 @@ func (p *headlessProxy) handleHTTP(clientConn net.Conn, clientReader *bufio.Read
 		upstream.host = destHost
 	}
 
-	// Proxy-Connection is meant for this proxy, not for the origin
+	// These headers are meant for this proxy, not for the origin
 	req.Header.Del("Proxy-Connection")
+	req.Header.Del("Proxy-Authorization")
 	isUpgrade := strings.EqualFold(req.Header.Get("Connection"), "upgrade") || req.Header.Get("Upgrade") != ""
 
 	if err := req.Write(upstream.conn); err != nil {
@@ -406,6 +413,15 @@ func (p *headlessProxy) handleHTTP(clientConn net.Conn, clientReader *bufio.Read
 	}
 
 	resp, err := http.ReadResponse(upstream.reader, req)
+	// interim responses such as 100 Continue come before the final one: pass them
+	// on, or the final response would be read as the answer to the next request
+	for err == nil && resp.StatusCode >= 100 && resp.StatusCode < 200 {
+		if werr := resp.Write(clientConn); werr != nil {
+			upstream.close()
+			return false
+		}
+		resp, err = http.ReadResponse(upstream.reader, req)
+	}
 	if err != nil {
 		upstream.close()
 		_, _ = clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n"))

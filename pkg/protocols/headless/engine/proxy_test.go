@@ -497,3 +497,100 @@ func TestDialThroughUpstreamProxy_HandshakeTimesOut(t *testing.T) {
 		t.Fatal("dialing through an unresponsive upstream proxy did not time out")
 	}
 }
+
+// TestHeadlessProxy_InterimResponseDoesNotShiftKeepAlive uses a server that
+// answers with 100 Continue before the final response. The final response must
+// answer the request it belongs to, and the next request on the connection
+// must get its own response.
+func TestHeadlessProxy_InterimResponseDoesNotShiftKeepAlive(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		br := bufio.NewReader(conn)
+		for i := 1; i <= 2; i++ {
+			req, readErr := http.ReadRequest(br)
+			if readErr != nil {
+				return
+			}
+			_, _ = io.Copy(io.Discard, req.Body)
+			if i == 1 {
+				_, _ = conn.Write([]byte("HTTP/1.1 100 Continue\r\n\r\n"))
+			}
+			body := fmt.Sprintf("answer-%d", i)
+			_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	proxy := startHeadlessProxy(t, nil)
+	conn, err := net.Dial("tcp", proxy.Addr())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	reader := bufio.NewReader(conn)
+
+	_, err = fmt.Fprintf(conn, "POST http://127.0.0.1:%d/ HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\nhi", port, port)
+	require.NoError(t, err)
+	resp, err := http.ReadResponse(reader, nil)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusContinue, resp.StatusCode)
+	resp, err = http.ReadResponse(reader, nil)
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, "answer-1", string(body))
+
+	_, err = fmt.Fprintf(conn, "GET http://127.0.0.1:%d/ HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nProxy-Authorization: Basic c2VjcmV0\r\n\r\n", port, port)
+	require.NoError(t, err)
+	resp, err = http.ReadResponse(reader, nil)
+	require.NoError(t, err)
+	body, err = io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, "answer-2", string(body))
+}
+
+// TestHeadlessProxy_DoesNotForwardProxyCredentials checks that the credentials
+// a client sends to the proxy do not reach the origin.
+func TestHeadlessProxy_DoesNotForwardProxyCredentials(t *testing.T) {
+	got := make(chan string, 1)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.Header.Get("Proxy-Authorization") + "|" + r.Header.Get("Proxy-Connection")
+		_, _ = w.Write([]byte("ok"))
+	})}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	proxy := startHeadlessProxy(t, nil)
+	conn, err := net.Dial("tcp", proxy.Addr())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	_, err = fmt.Fprintf(conn, "GET http://127.0.0.1:%d/ HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nProxy-Authorization: Basic c2VjcmV0\r\nProxy-Connection: keep-alive\r\n\r\n", port, port)
+	require.NoError(t, err)
+	_, err = http.ReadResponse(bufio.NewReader(conn), nil)
+	require.NoError(t, err)
+	require.Equal(t, "|", <-got)
+}
+
+func TestPlainHTTPAddress(t *testing.T) {
+	for host, want := range map[string]string{
+		"example.com":       "example.com:80",
+		"example.com:8080":  "example.com:8080",
+		"127.0.0.1":         "127.0.0.1:80",
+		"[::1]":             "[::1]:80",
+		"[::1]:8080":        "[::1]:8080",
+		"[2001:db8::1]":     "[2001:db8::1]:80",
+		"[2001:db8::1]:443": "[2001:db8::1]:443",
+	} {
+		require.Equal(t, want, plainHTTPAddress(host), host)
+	}
+}
