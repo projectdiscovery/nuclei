@@ -63,12 +63,21 @@ func (matcher *Matcher) MatchWords(corpus string, data map[string]interface{}) (
 // MatchWordsWithOptions matches words with the current scan's DSL network policy.
 func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]interface{}, options *types.Options) (bool, []string) {
 	if matcher.CaseInsensitive {
-		// An ASCII corpus does not need a lowercase copy.
-		n := asciiPrefixLen(corpus)
-		if n == len(corpus) {
-			return matcher.matchWordsASCIIFold(corpus, data, options)
+		if len(corpus) < 64 {
+			// On a short corpus, the scan below costs more than it saves.
+			corpus = strings.ToLower(corpus)
+		} else if n, upper := asciiPrefixLen(corpus); n < len(corpus) {
+			corpus = toLowerFrom(corpus, n, upper)
+		} else if upper {
+			// With many words, the cost of each word on the fold path is more
+			// than the cost of one lowercase copy.
+			if words := len(matcher.Words); words > 0 && words <= 32 && words <= len(corpus)/16 {
+				return matcher.matchWordsFold(corpus, data, options)
+			}
+			corpus = toLowerASCII(corpus)
 		}
-		corpus = toLowerFrom(corpus, n)
+		// Else the corpus is ASCII without upper case letters. It is already
+		// in lowercase.
 	}
 
 	var matchedWords []string
@@ -119,10 +128,16 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 	return false, []string{}
 }
 
-// matchWordsASCIIFold is MatchWordsWithOptions for a case-insensitive matcher
-// and an ASCII corpus. It folds case during the search, so it does not make a
-// lowercase copy of the corpus.
-func (matcher *Matcher) matchWordsASCIIFold(corpus string, data map[string]interface{}, options *types.Options) (bool, []string) {
+// matchWordsFold is MatchWordsWithOptions for a case-insensitive matcher on an
+// ASCII corpus that has upper case letters. The first word folds case during
+// the search, so that a match does not need a lowercase copy of the corpus.
+// The other words search a lowercase copy, because each fold search scans the
+// corpus again. The loop is a copy of the loop in MatchWordsWithOptions: a
+// shared loop made all matchers slower.
+func (matcher *Matcher) matchWordsFold(corpus string, data map[string]interface{}, options *types.Options) (bool, []string) {
+	// lowered is the lowercase copy of the corpus. The corpus is not empty, so
+	// an empty lowered means that no copy exists yet.
+	var lowered string
 
 	var matchedWords []string
 	// Iterate over all the words accepted as valid
@@ -140,12 +155,20 @@ func (matcher *Matcher) matchWordsASCIIFold(corpus string, data map[string]inter
 		} else {
 			word = result.Text
 		}
-		if matcher.CaseInsensitive {
-			word = strings.ToLower(word)
+		word = strings.ToLower(word)
+
+		var found bool
+		if i == 0 {
+			// An ASCII corpus cannot contain a word with other bytes.
+			if isASCII(word) {
+				found, lowered = containsFoldASCII(corpus, word)
+			}
+		} else {
+			if lowered == "" {
+				lowered = toLowerASCII(corpus)
+			}
+			found = strings.Contains(lowered, word)
 		}
-		// The lowercase form of an ASCII corpus has only lowercase ASCII, so a
-		// word with other bytes cannot match.
-		found := isLowerASCII(word) && containsFoldASCII(corpus, word)
 		// Continue if the word doesn't match
 		if !found {
 			// If we are in an AND request and a match failed,
@@ -444,33 +467,48 @@ func (m *Matcher) ignoreErr(err error) bool {
 	return false
 }
 
-// asciiPrefixLen returns the length of the ASCII prefix of s.
-func asciiPrefixLen(s string) int {
+// asciiPrefixLen returns the length of the ASCII prefix of s, and whether that
+// prefix has an upper case letter. It checks 8 bytes in each step.
+func asciiPrefixLen(s string) (n int, upper bool) {
+	const ones = 0x0101010101010101
+	var up uint64
 	i := 0
 	for ; i+8 <= len(s); i += 8 {
-		if (s[i]|s[i+1]|s[i+2]|s[i+3]|s[i+4]|s[i+5]|s[i+6]|s[i+7])&0x80 != 0 {
+		b := s[i : i+8]
+		x := uint64(b[0]) | uint64(b[1])<<8 | uint64(b[2])<<16 | uint64(b[3])<<24 |
+			uint64(b[4])<<32 | uint64(b[5])<<40 | uint64(b[6])<<48 | uint64(b[7])<<56
+		if x&(0x80*ones) != 0 {
 			break
 		}
+		// For an ASCII byte c, c+0x3f has the high bit set if c >= 'A', and
+		// c+0x25 has it set if c > 'Z'. No byte carries into the next.
+		up |= (x + (0x80-'A')*ones) &^ (x + (0x80-'Z'-1)*ones)
 	}
+	upper = up&(0x80*ones) != 0
 	for ; i < len(s); i++ {
-		if s[i] >= utf8.RuneSelf {
-			return i
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			break
+		}
+		if 'A' <= c && c <= 'Z' {
+			upper = true
 		}
 	}
-	return i
+	return i, upper
 }
 
 // toLowerFrom returns strings.ToLower(s). The first n bytes of s must be
-// ASCII. They are converted byte by byte, and the rest rune by rune, so the
-// scan that found n is not done again.
-func toLowerFrom(s string, n int) string {
+// ASCII, and upper tells if they have an upper case letter.
+// The ASCII bytes are converted byte by byte, and the rest rune by rune, so
+// the first n bytes are not checked for ASCII again.
+func toLowerFrom(s string, n int, upper bool) string {
 	if n == 0 {
 		return strings.ToLower(s)
 	}
 	// Find the first byte that lowercasing changes, as strings.ToLower would.
 	// Text that does not change is returned without a copy.
 	first := -1
-	for i := 0; i < n; i++ {
+	for i := 0; upper && i < n; i++ {
 		if c := s[i]; 'A' <= c && c <= 'Z' {
 			first = i
 			break
@@ -494,7 +532,8 @@ func toLowerFrom(s string, n int) string {
 		}
 	}
 	var b strings.Builder
-	b.Grow(len(s))
+	// A lowercase rune can be longer, as strings.Map allows for.
+	b.Grow(len(s) + utf8.UTFMax)
 	b.WriteString(s[:first])
 	for i := first; i < n; i++ {
 		c := s[i]
@@ -509,10 +548,10 @@ func toLowerFrom(s string, n int) string {
 	return b.String()
 }
 
-// isLowerASCII reports whether s has only ASCII bytes and no upper case letters.
-func isLowerASCII(s string) bool {
+// isASCII reports whether s has only ASCII bytes.
+func isASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
-		if c := s[i]; c >= utf8.RuneSelf || ('A' <= c && c <= 'Z') {
+		if s[i] >= utf8.RuneSelf {
 			return false
 		}
 	}
@@ -520,32 +559,36 @@ func isLowerASCII(s string) bool {
 }
 
 // containsFoldASCII reports whether the ASCII string s contains word, with
-// ASCII case folding. word must be lower case ASCII.
-func containsFoldASCII(s, word string) bool {
+// ASCII case folding. word must be lower case ASCII. If the search changes to
+// a lowercase copy of s, it also returns that copy.
+func containsFoldASCII(s, word string) (found bool, lowered string) {
 	if word == "" {
-		return true
+		return true, ""
 	}
 	lower := word[0]
 	upper := lower
 	if 'a' <= lower && lower <= 'z' {
 		upper -= 'a' - 'A'
 	}
-	// Candidates that share a long prefix with word can make the search
-	// quadratic. Past this many bytes compared after the first byte, search a
-	// lowercase copy, which strings.Contains does in linear time.
-	budget := len(s)/32 + len(word)
+	// Many candidates, or candidates that share a long prefix with word, make
+	// this search slower than strings.Contains. Search a lowercase copy when
+	// the failed candidates pass 4 + 1/16 of the bytes passed, or the bytes
+	// compared pass 8 + 1/8 of them.
+	fails, compared := 0, 0
 	// nextLower and nextUpper are the next positions of the first byte in
-	// each case, or -1. Each one moves only after the search passes it.
+	// each case, -1 if there is none, or -2 before the first search. Each one
+	// moves only after the search passes it.
 	nextLower, nextUpper := -2, -2
+	if upper == lower {
+		nextUpper = -1
+	}
 	for i := 0; i+len(word) <= len(s); {
 		if nextLower != -1 && nextLower < i {
 			if nextLower = strings.IndexByte(s[i:], lower); nextLower >= 0 {
 				nextLower += i
 			}
 		}
-		if upper == lower {
-			nextUpper = -1
-		} else if nextUpper != -1 && nextUpper < i {
+		if nextUpper != -1 && nextUpper < i {
 			if nextUpper = strings.IndexByte(s[i:], upper); nextUpper >= 0 {
 				nextUpper += i
 			}
@@ -555,7 +598,7 @@ func containsFoldASCII(s, word string) bool {
 			j = nextUpper
 		}
 		if j < 0 || j+len(word) > len(s) {
-			return false
+			return false, ""
 		}
 		k := 1
 		for ; k < len(word); k++ {
@@ -568,26 +611,40 @@ func containsFoldASCII(s, word string) bool {
 			}
 		}
 		if k == len(word) {
-			return true
+			return true, ""
 		}
-		if budget -= k - 1; budget < 0 {
-			return strings.Contains(toLowerASCII(s), word)
+		fails++
+		if compared += k; fails > 4+(j>>4) || compared > 8+j/8 {
+			lowered = toLowerASCII(s)
+			// The search already ruled out every start before j.
+			return strings.Contains(lowered[j:], word), lowered
 		}
 		i = j + 1
 	}
-	return false
+	return false, ""
 }
 
-// toLowerASCII returns s, which holds only ASCII, in lowercase.
+// toLowerASCII returns s, which holds only ASCII and an upper case letter, in
+// lowercase. It converts 64 bytes at a time in a local buffer, so the cost
+// does not depend on how many letters change.
 func toLowerASCII(s string) string {
+	pos := 0
+	for pos < len(s) && (s[pos] < 'A' || s[pos] > 'Z') {
+		pos++
+	}
 	var b strings.Builder
 	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if 'A' <= c && c <= 'Z' {
-			c += 'a' - 'A'
+	b.WriteString(s[:pos])
+	var buf [64]byte
+	for pos < len(s) {
+		n := copy(buf[:], s[pos:])
+		for i, c := range buf[:n] {
+			if 'A' <= c && c <= 'Z' {
+				buf[i] = c + 'a' - 'A'
+			}
 		}
-		b.WriteByte(c)
+		b.Write(buf[:n])
+		pos += n
 	}
 	return b.String()
 }
