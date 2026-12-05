@@ -140,6 +140,37 @@ type upstreamConn struct {
 	reader *bufio.Reader
 }
 
+// responseByteCounter counts the bytes read from an upstream connection
+// since resetResponseBytes, so a failed response read can tell whether any
+// part of the answer arrived. Only a failure before the first byte is a
+// stale connection; after that the origin processed the request.
+type responseByteCounter struct {
+	net.Conn
+	read int
+}
+
+func (c *responseByteCounter) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.read += n
+	return n, err
+}
+
+// resetResponseBytes starts the count for one request/response exchange.
+func resetResponseBytes(conn net.Conn) {
+	if c, ok := conn.(*responseByteCounter); ok {
+		c.read = 0
+	}
+}
+
+// responseBytesRead reports the bytes read since resetResponseBytes, or -1
+// when conn does not count, which must not be treated as replayable.
+func responseBytesRead(conn net.Conn) int {
+	if c, ok := conn.(*responseByteCounter); ok {
+		return c.read
+	}
+	return -1
+}
+
 // close tears the upstream connection down. It is safe to call more than once
 // and from the client-gone watcher while a response is still pending.
 func (u *upstreamConn) close() {
@@ -367,12 +398,16 @@ const proxyClientGonePoll = 25 * time.Millisecond
 // while its response is still pending. A cancelled navigation or a closed
 // page drops the connection to the proxy; without the propagation the origin
 // never sees the request end, and the connection, its goroutine and the
-// origin handler outlive the browser until proxy.Close. Peek leaves bytes of
-// a pipelined request buffered for the keep-alive loop. The returned stop
-// waits for the watcher to leave the shared reader.
-func watchClientGone(clientConn net.Conn, clientReader *bufio.Reader, upstream *upstreamConn) (stop func()) {
+// origin handler outlive the browser until proxy.Close. Bytes of a pipelined
+// request stay buffered for the keep-alive loop: the watch waits for one
+// byte past whatever is buffered, so a disconnect is still noticed while a
+// pipeline is pending. The returned stop waits for the watcher to leave the
+// shared reader, clears its poll deadline so a tunnel or the keep-alive loop
+// does not inherit it, and reports whether the watcher fired.
+func watchClientGone(clientConn net.Conn, clientReader *bufio.Reader, upstream *upstreamConn) (stop func() bool) {
 	stopCh := make(chan struct{})
 	done := make(chan struct{})
+	gone := false
 	go func() {
 		defer close(done)
 		for {
@@ -382,26 +417,37 @@ func watchClientGone(clientConn net.Conn, clientReader *bufio.Reader, upstream *
 			default:
 			}
 			_ = clientConn.SetReadDeadline(time.Now().Add(proxyClientGonePoll))
-			if _, err := clientReader.Peek(1); err != nil {
+			if _, err := clientReader.Peek(clientReader.Buffered() + 1); err != nil {
 				var netErr net.Error
 				if errors.As(err, &netErr) && netErr.Timeout() {
 					continue
 				}
+				if errors.Is(err, bufio.ErrBufferFull) {
+					// A buffer full of pipelined bytes hides what comes
+					// behind them; keep watching until the keep-alive
+					// loop drains it.
+					select {
+					case <-stopCh:
+						return
+					case <-time.After(proxyClientGonePoll):
+					}
+					continue
+				}
 				// The client is gone: nobody consumes the origin's answer.
+				gone = true
 				upstream.close()
 				return
 			}
-			// A pipelined request is already buffered; the keep-alive loop
-			// picks it up after this response.
-			return
+			// More pipelined bytes arrived; wait for the next one.
 		}
 	}()
-	return func() {
+	return func() bool {
 		close(stopCh)
 		<-done
 		// The watcher polled with a short read deadline; clear it so a
 		// tunnel or the keep-alive loop does not inherit it.
 		_ = clientConn.SetReadDeadline(time.Time{})
+		return gone
 	}
 }
 
@@ -420,11 +466,12 @@ func (p *headlessProxy) dialUpstream(destHost string, upstream *upstreamConn) er
 	if err != nil {
 		return err
 	}
-	if !p.track(destConn) {
+	counted := &responseByteCounter{Conn: destConn}
+	if !p.track(counted) {
 		return fmt.Errorf("proxy is closed")
 	}
-	upstream.conn = destConn
-	upstream.reader = bufio.NewReader(destConn)
+	upstream.conn = counted
+	upstream.reader = bufio.NewReader(counted)
 	upstream.host = destHost
 	return nil
 }
@@ -475,6 +522,9 @@ func (p *headlessProxy) handleHTTP(clientConn net.Conn, clientReader *bufio.Read
 		if !replayable {
 			return false
 		}
+		// The one replay is spent on this fresh connection: a read failure
+		// on it must not start a third one.
+		replayable = false
 		if derr := p.dialUpstream(destHost, upstream); derr != nil {
 			return false
 		}
@@ -484,15 +534,24 @@ func (p *headlessProxy) handleHTTP(clientConn net.Conn, clientReader *bufio.Read
 			return false
 		}
 	}
+	resetResponseBytes(upConn)
 
 	// While the origin answer is pending, the client leaving (a cancelled
 	// navigation, a closed page) must tear the upstream request down with it.
 	stopWatching := watchClientGone(clientConn, clientReader, upstream)
 
 	resp, err := http.ReadResponse(upReader, req)
-	if err != nil && replayable {
-		stopWatching()
+	if err != nil && replayable && responseBytesRead(upConn) == 0 {
+		// Nothing of the answer arrived: the stale reused connection. Once
+		// any response byte was read, a truncated or malformed answer means
+		// the origin processed the request, so it must not be sent again.
+		clientGone := stopWatching()
 		upstream.close()
+		if clientGone {
+			// The client left while the answer was pending: nobody
+			// consumes a replayed response, so do not send it again.
+			return false
+		}
 		if derr := p.dialUpstream(destHost, upstream); derr != nil {
 			return false
 		}
@@ -501,6 +560,7 @@ func (p *headlessProxy) handleHTTP(clientConn net.Conn, clientReader *bufio.Read
 			upstream.close()
 			return false
 		}
+		resetResponseBytes(upConn)
 		stopWatching = watchClientGone(clientConn, clientReader, upstream)
 		resp, err = http.ReadResponse(upReader, req)
 	}
@@ -518,26 +578,37 @@ func (p *headlessProxy) handleHTTP(clientConn net.Conn, clientReader *bufio.Read
 			}
 			resp, err = http.ReadResponse(upReader, req)
 		}
-		stopWatching()
 		if err != nil {
+			stopWatching()
 			upstream.close()
 			return false
 		}
+		if resp.StatusCode != http.StatusSwitchingProtocols {
+			// A refused upgrade is an ordinary response: relay it with the
+			// watcher still up, so a client leaving while the body stalls
+			// tears the origin connection down like any other response.
+			_ = resp.Write(clientConn)
+			_ = resp.Body.Close()
+			stopWatching()
+			upstream.close()
+			return false
+		}
+		// The tunnel takes over both directions; the watcher leaves the
+		// shared client reader first.
+		stopWatching()
 		if err := resp.Write(clientConn); err != nil {
 			upstream.close()
 			return false
 		}
-		if resp.StatusCode == http.StatusSwitchingProtocols {
-			// The watcher can have torn the upstream down when the client
-			// half-closed while the 101 was in flight.
-			upstream.mu.Lock()
-			upConn, upDestReader := upstream.conn, upstream.reader
-			upstream.mu.Unlock()
-			if upConn == nil || upDestReader == nil {
-				return false
-			}
-			p.tunnel(clientConn, clientReader, upConn, upDestReader)
+		// The watcher can have torn the upstream down when the client
+		// half-closed while the 101 was in flight.
+		upstream.mu.Lock()
+		upConn, upDestReader := upstream.conn, upstream.reader
+		upstream.mu.Unlock()
+		if upConn == nil || upDestReader == nil {
+			return false
 		}
+		p.tunnel(clientConn, clientReader, upConn, upDestReader)
 		upstream.close()
 		return false
 	}
