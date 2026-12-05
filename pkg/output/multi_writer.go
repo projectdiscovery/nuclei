@@ -72,15 +72,16 @@ func (mw *MultiWriter) ResultCount() int {
 // each runs fn on every writer. A writer that fails does not stop the writers
 // after it: a result that could not be written to the output file must still
 // reach the upload, tracker and callback writers. A suppressed result is the
-// exception, it was dropped on purpose and no writer after it may see it.
+// exception, it was dropped on purpose and no writer after it may see it. Errors
+// from the writers before it are kept, and errors.Is still finds the suppression.
 func (mw *MultiWriter) each(fn func(Writer) error) error {
 	var errs []error
 	for _, writer := range mw.writers {
 		if err := fn(writer); err != nil {
-			if errors.Is(err, ErrHoneypotSuppressed) {
-				return err
-			}
 			errs = append(errs, err)
+			if errors.Is(err, ErrHoneypotSuppressed) {
+				break
+			}
 		}
 	}
 	return multierr.Combine(errs...)

@@ -46,3 +46,20 @@ func TestMultiWriterStopsOnSuppressedResult(t *testing.T) {
 	require.ErrorIs(t, err, ErrHoneypotSuppressed)
 	require.Zero(t, next.events, "a suppressed result must not reach later writers")
 }
+
+func TestMultiWriterKeepsEarlierErrorWhenLaterWriterSuppresses(t *testing.T) {
+	failing := &recordingWriter{err: errors.New("disk full")}
+	suppressing := &recordingWriter{err: ErrHoneypotSuppressed}
+	next := &recordingWriter{}
+	mw := NewMultiWriter(failing, suppressing, next)
+
+	err := mw.Write(&ResultEvent{})
+	require.ErrorIs(t, err, ErrHoneypotSuppressed)
+	require.ErrorContains(t, err, "disk full")
+	require.Zero(t, next.events)
+}
+
+func TestMultiWriterWithoutWritersOrErrors(t *testing.T) {
+	require.NoError(t, NewMultiWriter().Write(&ResultEvent{}))
+	require.NoError(t, NewMultiWriter(&recordingWriter{}).WriteFailure(&InternalWrappedEvent{}))
+}
