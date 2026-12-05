@@ -2,6 +2,7 @@ package uncover
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -78,4 +79,48 @@ func TestGetUncoverTargetsFromMetadataCancelWithoutReader(t *testing.T) {
 	<-ch
 	cancel()
 	time.Sleep(50 * time.Millisecond)
+}
+
+func TestGetUncoverTargetsFromMetadataOneEngineFailingKeepsOthers(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	orig := getTargetsFromUncover
+	defer func() { getTargetsFromUncover = orig }()
+	getTargetsFromUncover = func(ctx context.Context, outputFormat string, opts *uncover.Options) (chan string, error) {
+		if len(opts.Agents) == 1 && opts.Agents[0] == "shodan" {
+			return nil, errors.New("invalid api key")
+		}
+		src := make(chan sources.Result, 1)
+		src <- sources.Result{Host: "ok.example.com", Port: 443}
+		close(src)
+		return streamUncoverResults(ctx, src, outputFormat), nil
+	}
+
+	tpl := &templates.Template{Info: model.Info{Metadata: map[string]interface{}{
+		"shodan-query": "title:a",
+		"fofa-query":   "title=\"a\"",
+	}}}
+	ch := GetUncoverTargetsFromMetadata(context.Background(), []*templates.Template{tpl}, "host:port", &uncover.Options{})
+
+	var got []string
+	for host := range ch {
+		got = append(got, host)
+	}
+	require.Equal(t, []string{"ok.example.com"}, got)
+}
+
+func TestStreamUncoverResultsSkipsErrorsAndFormats(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	src := make(chan sources.Result, 3)
+	src <- sources.Result{Error: errors.New("rate limited")}
+	src <- sources.Result{Host: "a.example.com", Port: 8080, IP: "10.0.0.1"}
+	src <- sources.Result{Host: "b.example.com"} // no ip/port: falls back to host
+	close(src)
+
+	var got []string
+	for v := range streamUncoverResults(context.Background(), src, "ip:port") {
+		got = append(got, v)
+	}
+	require.Equal(t, []string{"10.0.0.1:8080", "b.example.com"}, got)
 }

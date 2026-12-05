@@ -146,8 +146,10 @@ func GetUncoverTargetsFromMetadata(ctx context.Context, templates []*templates.T
 			ch, err := getTargetsFromUncover(engineCtx, outputFormat, uncoverOpts)
 			if err != nil {
 				cancelEngine()
+				// one engine failing (bad key, unsupported agent) must not drop the
+				// results of the remaining engines
 				gologger.Error().Msgf("Could not get targets using %v engine from uncover: %s", eng, err)
-				return
+				continue outerLoop
 			}
 
 		innerLoop:
