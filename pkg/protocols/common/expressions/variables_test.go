@@ -138,3 +138,20 @@ func TestRawMarkerKeepsEncodedCloserInsideItsDSL(t *testing.T) {
 	require.NoError(t, ContainsUnresolvedVariables(`{{md5("%7d%7d")}}`))
 	require.True(t, ReferencesVariables(`{{concat(BaseURL, "%7D%7D")}}`, map[string]interface{}{"BaseURL": ""}))
 }
+
+func TestMixedMarkerDoesNotCrossIntoNextRawMarker(t *testing.T) {
+	matches := findVariableMatches("{{u%7D%7D/{{v}}")
+	require.Len(t, matches, 2)
+	require.Equal(t, "u", matches[0][1])
+	require.Equal(t, "v", matches[1][1])
+	known := map[string]interface{}{"u": "1", "v": "2"}
+	require.NoError(t, ContainsVariablesWithIgnoreList(known, "{{u%7D%7D/{{v}}"))
+}
+
+func TestEncodedMarkerKeepsQuotedEncodedCloser(t *testing.T) {
+	data := `%7B%7Bmd5("%7d%7d")%7D%7D`
+	matches := findVariableMatches(data)
+	require.Len(t, matches, 1)
+	require.Equal(t, `md5("%7d%7d")`, matches[0][1])
+	require.NoError(t, ContainsUnresolvedVariables(data))
+}

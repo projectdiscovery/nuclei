@@ -9,25 +9,110 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 )
 
-var (
-	numericalExpressionRegex = regexp.MustCompile(`^[0-9+\-/\W]+$`)
-	unresolvedVariablesRegex = regexp.MustCompile(`\{\{([^}]+)\}\}["'\)\}]*|(?:%7[B|b]|\{){2}([^}]+?)(?:%7[D|d]|\}){2}["'\)\}]*`)
-)
+var numericalExpressionRegex = regexp.MustCompile(`^[0-9+\-/\W]+$`)
 
+// brace reports whether data[i:] starts an opening or closing brace unit and
+// returns its length: a raw brace or a URL-encoded one (%7B/%7b, %7D/%7d).
+func brace(data string, i int, open bool) (n int, encoded bool) {
+	if i >= len(data) {
+		return 0, false
+	}
+	raw, lo, up := byte('}'), byte('d'), byte('D')
+	if open {
+		raw, lo, up = '{', 'b', 'B'
+	}
+	if data[i] == raw {
+		return 1, false
+	}
+	if i+2 < len(data) && data[i] == '%' && data[i+1] == '7' && (data[i+2] == lo || data[i+2] == up) {
+		return 3, true
+	}
+	return 0, false
+}
+
+// closer reports the length of a closing pair (two raw or encoded braces) at
+// data[i:], whether either brace is encoded, and whether the pair mixes the two.
+func closer(data string, i int) (n int, encoded, mixed bool) {
+	a, ea := brace(data, i, false)
+	if a == 0 {
+		return 0, false, false
+	}
+	b, eb := brace(data, i+a, false)
+	if b == 0 {
+		return 0, false, false
+	}
+	return a + b, ea || eb, ea != eb
+}
+
+// scanMarker reads one marker whose name starts at data[start:]. The name ends at
+// the first closing pair. With quoteAware, an encoded closer inside a quoted
+// string belongs to the expression (md5("%7d%7d")); a raw }} always ends it. A
+// lone raw } cannot be part of a name. It returns the name and the index after
+// the closing pair.
+func scanMarker(data string, start int, quoteAware, rawOpen bool) (name string, end int, ok bool) {
+	var quote byte
+	for i := start; i < len(data); {
+		// A marker opened with two raw braces closes on }} or on two encoded
+		// braces, not on a mix of both.
+		if n, enc, mixed := closer(data, i); n > 0 && i > start && (quote == 0 || !enc) && !(rawOpen && mixed) {
+			return data[start:i], i + n, true
+		}
+		c := data[i]
+		switch {
+		case c == '}':
+			return "", 0, false
+		case quoteAware && quote == 0 && (c == '"' || c == '\''):
+			quote = c
+		case quoteAware && c == quote:
+			quote = 0
+		}
+		i++
+	}
+	return "", 0, false
+}
+
+// findVariableMatches returns, for every {{name}} marker (raw, URL-encoded or
+// mixed), the matched text and the name, like FindAllStringSubmatch did. Markers
+// are matched one at a time, so a marker never swallows the next one, and the
+// trailing quotes and brackets after a marker belong to its match.
 func findVariableMatches(data string) [][]string {
 	// An opening marker starts with two raw braces or includes a %7 escape.
 	// The latter also covers markers that mix raw and encoded braces.
 	if !strings.Contains(data, "{{") && !strings.Contains(data, "%7") {
 		return nil
 	}
-	// A raw {{...}} marker is matched first, so an encoded closer inside its DSL
-	// (md5("%7d%7d")) does not end it early. The encoded or mixed branch captures
-	// into group 2; both branches report the name in m[1].
-	matches := unresolvedVariablesRegex.FindAllStringSubmatch(data, -1)
-	for _, m := range matches {
-		if m[1] == "" {
-			m[1] = m[2]
+	var matches [][]string
+	for i := 0; i < len(data); {
+		a, ea := brace(data, i, true)
+		b, eb := 0, false
+		if a > 0 {
+			b, eb = brace(data, i+a, true)
 		}
+		rawOpen := !ea && !eb
+		if a == 0 || b == 0 {
+			i++
+			continue
+		}
+		nameStart := i + a + b
+		// Strictest reading first; a marker that does not close that way falls
+		// back to a looser one (any closing pair, quotes ignored).
+		var name string
+		var end int
+		var ok bool
+		for _, attempt := range [][2]bool{{true, rawOpen}, {false, rawOpen}, {true, false}, {false, false}} {
+			if name, end, ok = scanMarker(data, nameStart, attempt[0], attempt[1]); ok {
+				break
+			}
+		}
+		if !ok {
+			i++
+			continue
+		}
+		for end < len(data) && strings.IndexByte(`"')}`, data[end]) >= 0 {
+			end++
+		}
+		matches = append(matches, []string{data[i:end], name})
+		i = end
 	}
 	return matches
 }
