@@ -176,10 +176,16 @@ func TestParseRawRequestHeaderParsing(t *testing.T) {
 			headers: map[string]string{"cookie": "session=abc; csrf=xyz"},
 		},
 		{
-			name:    "repeated header in another case",
-			raw:     "GET / HTTP/1.1\r\nHost: example.com\r\nX-Forwarded-For: 10.0.0.1\r\nx-forwarded-for: 10.0.0.2\r\n\r\n",
+			name:    "repeated cookie lines in another case",
+			raw:     "GET / HTTP/1.1\r\nHost: example.com\r\nCookie: session=abc\r\ncookie: csrf=xyz\r\n\r\n",
 			host:    "example.com",
-			headers: map[string]string{"X-Forwarded-For": "10.0.0.1, 10.0.0.2"},
+			headers: map[string]string{"Cookie": "session=abc; csrf=xyz"},
+		},
+		{
+			name:    "repeated content-length stays one value",
+			raw:     "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello",
+			host:    "example.com",
+			headers: map[string]string{"Content-Length": "5"},
 		},
 	}
 
