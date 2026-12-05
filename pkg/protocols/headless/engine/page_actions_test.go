@@ -1282,3 +1282,20 @@ func TestBrowserCookiesOutsideInputPath(t *testing.T) {
 		require.Equal(t, "abc", out["token"], "a cookie scoped to another path must still be exposed")
 	})
 }
+
+func TestSleepContextStopsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+
+	start := time.Now()
+	err := sleepContext(ctx, 30*time.Second)
+
+	require.ErrorIs(t, err, context.Canceled)
+	require.Less(t, time.Since(start), 5*time.Second, "sleep kept running after the context ended")
+}
+
+func TestSleepContextWaitsForDuration(t *testing.T) {
+	start := time.Now()
+	require.NoError(t, sleepContext(context.Background(), 150*time.Millisecond))
+	require.GreaterOrEqual(t, time.Since(start), 150*time.Millisecond)
+}
