@@ -196,7 +196,7 @@ func TestPathRebuildPreservesShape(t *testing.T) {
 			rebuilt, err := c.Rebuild()
 			require.NoError(t, err)
 			require.Equal(t, tt.want, rebuilt.Path)
-			require.Equal(t, req.URL.RawQuery, rebuilt.RawQuery)
+			require.Equal(t, req.RawQuery, rebuilt.RawQuery)
 		})
 	}
 }
