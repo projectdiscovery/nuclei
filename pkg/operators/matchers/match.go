@@ -182,17 +182,21 @@ func (matcher *Matcher) MatchBinary(corpus string) (bool, []string) {
 			}
 		}
 
-		// If the condition was an OR, return on the first match.
-		if matcher.condition == ORCondition {
+		// If the condition was an OR, return on the first match unless
+		// match-all asks for every matched value.
+		if matcher.condition == ORCondition && !matcher.MatchAll {
 			return true, []string{binary}
 		}
 
 		matchedBinary = append(matchedBinary, binary)
 
 		// If we are at the end of the words, return with true
-		if len(matcher.Binary)-1 == i {
+		if len(matcher.Binary)-1 == i && !matcher.MatchAll {
 			return true, matchedBinary
 		}
+	}
+	if len(matchedBinary) > 0 && matcher.MatchAll {
+		return true, matchedBinary
 	}
 	return false, []string{}
 }
