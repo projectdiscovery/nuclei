@@ -574,3 +574,87 @@ func TestWebSocketSubprotocolNegotiation(t *testing.T) {
 	require.NotEmpty(t, gotEvent)
 	require.Contains(t, fmt.Sprintf("%v", gotEvent["response"]), "negotiated-ok")
 }
+
+func TestReadServerMessageBoundsMessageSize(t *testing.T) {
+	const limit = 1024
+
+	exchange := func(t *testing.T, write func(conn net.Conn)) ([]byte, error) {
+		t.Helper()
+		server := testutils.NewWebsocketServer("", func(conn net.Conn) {
+			if _, _, err := wsutil.ReadClientData(conn); err != nil {
+				return
+			}
+			write(conn)
+		}, func(string) bool { return true })
+		defer server.Close()
+
+		conn, _, _, err := ws.Dial(context.Background(), strings.ReplaceAll(server.URL, "http", "ws"))
+		require.NoError(t, err)
+		defer func() { _ = conn.Close() }()
+		require.NoError(t, wsutil.WriteClientMessage(conn, ws.OpText, []byte("go")))
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		msg, _, err := readServerMessage(conn, limit)
+		return msg, err
+	}
+
+	t.Run("message within the limit", func(t *testing.T) {
+		msg, err := exchange(t, func(conn net.Conn) {
+			_ = wsutil.WriteServerMessage(conn, ws.OpText, []byte(strings.Repeat("a", limit)))
+		})
+		require.NoError(t, err)
+		require.Len(t, msg, limit)
+	})
+	t.Run("single frame above the limit", func(t *testing.T) {
+		_, err := exchange(t, func(conn net.Conn) {
+			_ = wsutil.WriteServerMessage(conn, ws.OpBinary, []byte(strings.Repeat("a", limit+1)))
+		})
+		require.ErrorContains(t, err, "larger than")
+	})
+	t.Run("fragments above the limit", func(t *testing.T) {
+		_, err := exchange(t, func(conn net.Conn) {
+			chunk := []byte(strings.Repeat("a", limit/4))
+			_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpText, false, chunk))
+			for i := 0; i < 4; i++ {
+				_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpContinuation, i == 3, chunk))
+			}
+		})
+		require.ErrorContains(t, err, "larger than")
+	})
+	t.Run("ping before the message is answered", func(t *testing.T) {
+		msg, err := exchange(t, func(conn net.Conn) {
+			_ = ws.WriteFrame(conn, ws.NewPingFrame([]byte("p")))
+			_ = wsutil.WriteServerMessage(conn, ws.OpText, []byte("pong-ok"))
+		})
+		require.NoError(t, err)
+		require.Equal(t, "pong-ok", string(msg))
+	})
+}
+
+func TestWebSocketRejectsOversizedServerMessage(t *testing.T) {
+	previous := maxMessageSize
+	maxMessageSize = 1024
+	t.Cleanup(func() { maxMessageSize = previous })
+
+	server := testutils.NewWebsocketServer("", func(conn net.Conn) {
+		if _, op, err := wsutil.ReadClientData(conn); err == nil {
+			_ = wsutil.WriteServerMessage(conn, op, []byte(strings.Repeat("a", 4096)))
+		}
+	}, func(string) bool { return true })
+	defer server.Close()
+
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	target := strings.ReplaceAll(server.URL, "http", "ws")
+	request := &Request{ID: "oversized-ws", Address: target, Inputs: []*Input{{Data: "hello"}}}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "testing-websocket-oversized",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	require.NoError(t, request.Compile(executerOpts))
+
+	events := 0
+	err := request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), target), nil, nil, func(*output.InternalWrappedEvent) { events++ })
+	require.ErrorContains(t, err, "larger than 1024 bytes")
+	require.Zero(t, events)
+}

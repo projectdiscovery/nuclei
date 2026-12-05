@@ -399,7 +399,7 @@ func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map
 			return nil, "", nil, errors.Wrap(err, "could not write request to server")
 		}
 
-		msg, opCode, err := wsutil.ReadServerData(conn)
+		msg, opCode, err := readServerMessage(conn, maxMessageSize)
 		if err != nil {
 			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 			requestOptions.Progress.IncrementFailedRequestsBy(1)
@@ -425,6 +425,57 @@ func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map
 		}
 	}
 	return inputEvents, reqBuilder.String(), durations, nil
+}
+
+// maxMessageSize bounds one data message received from the server, whatever the
+// number of frames it comes in. The target chooses the length, and the whole
+// message is held in memory, so a hostile server could otherwise exhaust it.
+// It matches the 10MB limit on an HTTP response body.
+var maxMessageSize int64 = 10 * 1024 * 1024
+
+// readServerMessage reads the next text or binary message from conn like
+// wsutil.ReadServerData, which has no size limit, and fails on a message above
+// limit bytes without reading the rest of it. Control frames are handled as
+// wsutil.ReadServerData does.
+func readServerMessage(conn net.Conn, limit int64) ([]byte, ws.OpCode, error) {
+	controlHandler := wsutil.ControlFrameHandler(conn, ws.StateClientSide)
+	reader := wsutil.Reader{
+		Source:         conn,
+		State:          ws.StateClientSide,
+		CheckUTF8:      true,
+		OnIntermediate: controlHandler,
+	}
+	for {
+		header, err := reader.NextFrame()
+		if err != nil {
+			return nil, 0, err
+		}
+		if header.OpCode.IsControl() {
+			if err := controlHandler(header, &reader); err != nil {
+				return nil, 0, err
+			}
+			continue
+		}
+		if header.OpCode&(ws.OpText|ws.OpBinary) == 0 {
+			if err := reader.Discard(); err != nil {
+				return nil, 0, err
+			}
+			continue
+		}
+		if header.Length > limit {
+			return nil, 0, fmt.Errorf("websocket message is larger than %d bytes", limit)
+		}
+
+		message, err := io.ReadAll(io.LimitReader(&reader, limit+1))
+		if err != nil {
+			return nil, 0, err
+		}
+		if int64(len(message)) > limit {
+			return nil, 0, fmt.Errorf("websocket message is larger than %d bytes", limit)
+		}
+
+		return message, header.OpCode, nil
+	}
 }
 
 func addWebsocketDurationFields(event map[string]interface{}, durations []time.Duration) {
