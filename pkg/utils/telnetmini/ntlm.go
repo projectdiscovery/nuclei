@@ -10,6 +10,9 @@ import (
 // ntlmNegotiateUnicode is the Negotiate Flags bit for UTF-16LE strings.
 const ntlmNegotiateUnicode = 0x00000001
 
+// ntlmNegotiateVersion is the Negotiate Flags bit for the Version field.
+const ntlmNegotiateVersion = 0x02000000
+
 // unescapeUntilSE copies data up to the telnet Sub-option End (IAC SE),
 // turning each escaped IAC IAC into one 0xFF byte. It reports whether the end
 // marker was found.
@@ -131,6 +134,13 @@ func ParseNTLMResponse(data []byte) (*NTLMInfoResponse, error) {
 		}
 	}
 
+	// The OS version is not an AV_PAIR: with the Version flag the challenge
+	// header carries it in the 8 bytes after the target info fields (MS-NLMP 2.2.1.2).
+	if flags := binary.LittleEndian.Uint32(ntlmData[20:24]); flags&ntlmNegotiateVersion != 0 &&
+		len(ntlmData) >= 56 && targetNameOffset >= 56 && targetInfoOffset >= 56 {
+		ntlmInfo.ProductVersion = fmt.Sprintf("%d.%d.%d", ntlmData[48], ntlmData[49], binary.LittleEndian.Uint16(ntlmData[50:52]))
+	}
+
 	return &ntlmInfo, nil
 }
 
@@ -198,19 +208,10 @@ func parseTargetInfo(data []byte, info *NTLMInfoResponse) {
 			}
 		case 8: // Single Host
 			// Skip single host
-		case 9: // Target Name (target_realm in script)
-			if len(infoData) > 0 {
-				info.TargetName = decodeNTLMString(infoData, true)
-			}
+		case 9: // MsvAvTargetName is the service principal name, not the realm; the
+			// realm is the target name in the challenge header
 		case 10: // Channel Bindings
 			// Skip channel bindings
-		case 11: // OS Version
-			if len(infoData) >= 8 {
-				major := uint8(infoData[0])
-				minor := uint8(infoData[1])
-				build := binary.LittleEndian.Uint16(infoData[2:4])
-				info.ProductVersion = fmt.Sprintf("%d.%d.%d", major, minor, build)
-			}
 		}
 
 		i += 4 + int(infoLen)

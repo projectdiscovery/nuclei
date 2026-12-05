@@ -87,3 +87,26 @@ func TestParseNTLMResponseReadsTheTimestampFromAVID7(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, binary.LittleEndian.Uint64(ts), resp.Timestamp)
 }
+
+func TestParseNTLMResponseReadsTheOSVersionFromTheHeader(t *testing.T) {
+	msg := challenge(1|ntlmNegotiateVersion, utf16le("CORP"), avPair(1, utf16le("WIN")))
+	// make room for the 8-byte Version field after the 48-byte header
+	withVersion := append([]byte{}, msg[:48]...)
+	withVersion = append(withVersion, 10, 0, 0x63, 0x45, 0, 0, 0, 15) // 10.0 build 17763
+	withVersion = append(withVersion, msg[48:]...)
+	binary.LittleEndian.PutUint32(withVersion[16:], 56)
+	binary.LittleEndian.PutUint32(withVersion[44:], binary.LittleEndian.Uint32(msg[44:])+8)
+	resp, err := ParseNTLMResponse(onTheWire(withVersion))
+	require.NoError(t, err)
+	require.Equal(t, "10.0.17763", resp.ProductVersion)
+	require.Equal(t, "WIN", resp.NetBIOSComputerName)
+	require.Equal(t, "CORP", resp.TargetName)
+}
+
+func TestParseNTLMResponseIgnoresTheTargetNameAVPair(t *testing.T) {
+	info := append(avPair(1, utf16le("WIN")), avPair(9, utf16le("cifs/win.corp.example"))...)
+	resp, err := ParseNTLMResponse(onTheWire(challenge(1, utf16le("CORP"), info)))
+	require.NoError(t, err)
+	require.Equal(t, "CORP", resp.TargetName)
+	require.Empty(t, resp.ProductVersion)
+}
