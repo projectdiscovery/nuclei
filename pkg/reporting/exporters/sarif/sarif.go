@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -112,6 +113,11 @@ func fileURI(file string) string {
 		if wd, err := os.Getwd(); err == nil {
 			dir = wd + string(filepath.Separator) + dir
 		}
+	}
+	if runtime.GOOS == "windows" {
+		// Windows removes "link\.." lexically before it walks the path, so
+		// clean first there to name the file Close writes
+		dir = filepath.Clean(dir)
 	}
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		file = filepath.Join(resolved, name)

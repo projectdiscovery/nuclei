@@ -405,6 +405,9 @@ func TestFileURIWindowsDriveRooted(t *testing.T) {
 	t.Chdir(t.TempDir())
 	wd, err := os.Getwd()
 	require.NoError(t, err)
+	if strings.HasPrefix(filepath.VolumeName(wd), `\\`) {
+		t.Skip("temp dir is on a UNC share, not a drive")
+	}
 
 	// `\report.sarif` is written at the root of the current drive, not in
 	// the working directory
