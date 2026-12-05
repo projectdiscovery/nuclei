@@ -62,3 +62,24 @@ func TestSharedRunProgressStartsOnce(t *testing.T) {
 	require.EqualValues(t, 65, recorded.total)
 	require.EqualValues(t, 10, recorded.tasks, "task counts reach the tracker")
 }
+
+type unresolvedProgress struct {
+	recordedProgress
+	skipped uint64
+}
+
+func (p *unresolvedProgress) IncrementSkippedUnresolved(count int64) { p.skipped += uint64(count) }
+func (p *unresolvedProgress) SkippedUnresolved() uint64              { return p.skipped }
+
+func TestSharedRunProgressForwardsUnresolvedCounter(t *testing.T) {
+	inner := &unresolvedProgress{}
+	shared := &sharedRunProgress{Progress: inner}
+	var counter progress.UnresolvedCounter = shared
+	counter.IncrementSkippedUnresolved(2)
+	require.EqualValues(t, 2, inner.skipped)
+	require.EqualValues(t, 2, shared.SkippedUnresolved())
+
+	plain := &sharedRunProgress{Progress: &recordedProgress{}}
+	require.NotPanics(t, func() { plain.IncrementSkippedUnresolved(1) })
+	require.Zero(t, plain.SkippedUnresolved())
+}
