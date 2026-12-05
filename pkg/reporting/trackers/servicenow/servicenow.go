@@ -64,7 +64,7 @@ type Options struct {
 	DenyList *filters.Filter `yaml:"deny-list"`
 	// DuplicateIssueCheck (optional) adds a work note to an open record with the
 	// same short description instead of creating a new record.
-	DuplicateIssueCheck bool `yaml:"duplicate-issue-check" default:"false"`
+	DuplicateIssueCheck bool `yaml:"duplicate-issue-check"`
 
 	HttpClient *retryablehttp.Client `yaml:"-"`
 	OmitRaw    bool                  `yaml:"-"`
