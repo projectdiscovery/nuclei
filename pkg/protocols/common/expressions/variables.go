@@ -11,7 +11,7 @@ import (
 
 var (
 	numericalExpressionRegex = regexp.MustCompile(`^[0-9+\-/\W]+$`)
-	unresolvedVariablesRegex = regexp.MustCompile(`(?:%7[B|b]|\{){2}([^}]+?)(?:%7[D|d]|\}){2}["'\)\}]*`)
+	unresolvedVariablesRegex = regexp.MustCompile(`\{\{([^}]+)\}\}["'\)\}]*|(?:%7[B|b]|\{){2}([^}]+?)(?:%7[D|d]|\}){2}["'\)\}]*`)
 )
 
 func findVariableMatches(data string) [][]string {
@@ -20,7 +20,16 @@ func findVariableMatches(data string) [][]string {
 	if !strings.Contains(data, "{{") && !strings.Contains(data, "%7") {
 		return nil
 	}
-	return unresolvedVariablesRegex.FindAllStringSubmatch(data, -1)
+	// A raw {{...}} marker is matched first, so an encoded closer inside its DSL
+	// (md5("%7d%7d")) does not end it early. The encoded or mixed branch captures
+	// into group 2; both branches report the name in m[1].
+	matches := unresolvedVariablesRegex.FindAllStringSubmatch(data, -1)
+	for _, m := range matches {
+		if m[1] == "" {
+			m[1] = m[2]
+		}
+	}
+	return matches
 }
 
 // ContainsUnresolvedVariables returns an error with variable names if the passed
