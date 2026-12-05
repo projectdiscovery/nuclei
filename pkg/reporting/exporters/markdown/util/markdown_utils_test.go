@@ -140,3 +140,9 @@ func TestEscapeCodeBlockMarkdown(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateTableRowEscapesCellContent(t *testing.T) {
+	require.Equal(t, "| a\\|b | line1 line2 | c |\n", CreateTableRow("a|b", "line1\nline2", "c"))
+	require.Equal(t, "| x y | x y |\n", CreateTableRow("x\r\ny", "x\ry"))
+	require.Equal(t, "| a | b |\n", CreateTableRow("a", "b"))
+}
