@@ -63,7 +63,7 @@ func (s *Server) getSettings(w http.ResponseWriter, _ *http.Request) {
 		RateLimitDuration:     s.config.RateLimitDuration.String(),
 		PayloadConcurrency:    s.config.PayloadConcurrency,
 		ProbeConcurrency:      s.config.ProbeConcurrency,
-		JavascriptConcurrency: compiler.PoolingJsVmConcurrency,
+		JavascriptConcurrency: compiler.GetPoolingJsVmConcurrency(),
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(concurrencySettings); err != nil {
@@ -104,7 +104,7 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		s.config.ProbeConcurrency = newSettings.ProbeConcurrency
 	}
 	if newSettings.JavascriptConcurrency > 0 {
-		compiler.PoolingJsVmConcurrency = newSettings.JavascriptConcurrency
+		compiler.SetPoolingJsVmConcurrency(newSettings.JavascriptConcurrency)
 		s.config.JsConcurrency = newSettings.JavascriptConcurrency // no-op on speed change
 	}
 
