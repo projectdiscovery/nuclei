@@ -40,4 +40,16 @@ func TestExtractXPathSkipsEmptyResults(t *testing.T) {
 		e := compile(t, "//item", "id")
 		require.Equal(t, map[string]struct{}{"": {}}, e.ExtractXML(`<?xml version="1.0"?><r><item id=""/><item name="x"/></r>`))
 	})
+	t.Run("xpath attribute-node results are extractions", func(t *testing.T) {
+		e := compile(t, "//a/@href", "href")
+		require.Equal(t, map[string]struct{}{"/p": {}}, e.ExtractHTML(`<html><a href="/p">x</a></html>`))
+		e = compile(t, "//item/@id", "id")
+		require.Equal(t, map[string]struct{}{"7": {}}, e.ExtractXML(`<?xml version="1.0"?><r><item id="7"/></r>`))
+		require.Equal(t, map[string]struct{}{"": {}}, e.ExtractXML(`<?xml version="1.0"?><r><item id=""/></r>`))
+	})
+	t.Run("xml namespaced attribute does not satisfy an unprefixed name", func(t *testing.T) {
+		doc := `<?xml version="1.0"?><r xmlns:foo="urn:foo"><item foo:id="7"/></r>`
+		require.Empty(t, compile(t, "//item", "id").ExtractXML(doc))
+		require.Equal(t, map[string]struct{}{"7": {}}, compile(t, "//item", "foo:id").ExtractXML(doc))
+	})
 }
