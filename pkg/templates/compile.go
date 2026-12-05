@@ -22,6 +22,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/globalmatchers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/offlinehttp"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
@@ -823,6 +824,13 @@ func parseTemplateNoVerify(data []byte, srcOptions *protocols.ExecutorOptions) (
 }
 
 func prepareTemplate(template *Template, srcOptions *protocols.ExecutorOptions) (*Template, error) {
+	if template.InteractshEviction < 0 {
+		return nil, errors.New("interactsh-eviction cannot be negative")
+	}
+	if int64(template.InteractshEviction) > interactsh.MaxEvictionSeconds {
+		return nil, fmt.Errorf("interactsh-eviction cannot be greater than %d", interactsh.MaxEvictionSeconds)
+	}
+
 	// Create a copy of the options specifically for this template.
 	options := srcOptions.Copy()
 
@@ -855,6 +863,7 @@ func prepareTemplate(template *Template, srcOptions *protocols.ExecutorOptions) 
 	options.TemplateID = template.ID
 	options.TemplateInfo = template.Info
 	options.StopAtFirstMatch = template.StopAtFirstMatch
+	options.InteractshEviction = template.InteractshEviction
 
 	if template.Variables.Len() > 0 {
 		options.Variables = template.Variables
