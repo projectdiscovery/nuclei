@@ -593,6 +593,50 @@ func TestTryFillCustomHeadersLineAnchored(t *testing.T) {
 	})
 }
 
+func TestTryFillCustomHeadersWithNonUTF8Bytes(t *testing.T) {
+	fuzz := strings.Repeat("\xff", 40)
+	for name, eol := range map[string]string{"CRLF": "\r\n", "LF": "\n"} {
+		t.Run(name, func(t *testing.T) {
+			raw := "GET / HTTP/1.1" + eol + "X-Fuzz: " + fuzz + eol + "Host: x" + eol + "Accept: */*" + eol + eol
+			r := &Request{UnsafeRawBytes: []byte(raw)}
+			require.NotPanics(t, func() {
+				require.NoError(t, r.TryFillCustomHeaders([]string{"X-Test: 1"}))
+			})
+			want := "GET / HTTP/1.1" + eol + "X-Fuzz: " + fuzz + eol + "Host: x" + eol + "X-Test: 1" + eol + "Accept: */*" + eol + eol
+			require.Equal(t, want, string(r.UnsafeRawBytes))
+		})
+	}
+
+	t.Run("invalid bytes with no host header", func(t *testing.T) {
+		r := &Request{UnsafeRawBytes: []byte("GET / HTTP/1.1\n" + "X-Fuzz: " + fuzz + "\n\n")}
+		require.NotPanics(t, func() { require.Error(t, r.TryFillCustomHeaders([]string{"X-Test: 1"})) })
+	})
+}
+
+func TestParseMultipartDetectionUsesTheMediaTypeOnly(t *testing.T) {
+	body := "line one\r\n"
+	for name, tc := range map[string]struct {
+		header    string
+		multipart bool
+	}{
+		"parameter looks multipart":  {`Content-Type: text/plain; filename="MULTIPART/readme.txt"`, false},
+		"parameter after boundary":   {`Content-Type: application/json; note=multipart/`, false},
+		"leading space media type":   {"Content-Type:  Multipart/Mixed; boundary=abc", true},
+		"no parameters":              {"Content-Type: multipart/form-data", true},
+		"media type only has prefix": {"Content-Type: multipart", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			request, err := Parse("POST /u HTTP/1.1\r\nHost: x\r\n"+tc.header+"\r\n\r\n"+body, parseURL(t, "http://example.com/"), false, false)
+			require.NoError(t, err)
+			if tc.multipart {
+				require.Equal(t, body, request.Data)
+			} else {
+				require.Equal(t, strings.TrimSpace(body), request.Data)
+			}
+		})
+	}
+}
+
 func TestParseRawRequestRelativePathStartingWithHTTP(t *testing.T) {
 	request, err := ParseRawRequest("GET httpbin/status/200 HTTP/1.1\r\nHost: example.com\r\n\r\n", false)
 	require.NoError(t, err)

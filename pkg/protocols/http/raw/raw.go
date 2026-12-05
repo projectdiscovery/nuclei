@@ -272,7 +272,7 @@ func readRawRequest(request string, unsafe bool) (*Request, error) {
 		// cannot. The media type check is folded, so "Multipart/..." keeps
 		// its trailing CRLF as much as the canonical spelling; trimming it
 		// breaks the closing boundary of the multipart body.
-		if strings.EqualFold(strings.TrimSpace(key), "Content-Type") && strings.Contains(strings.ToLower(value), "multipart/") {
+		if strings.EqualFold(strings.TrimSpace(key), "Content-Type") && isMultipartMediaType(value) {
 			multiPartRequest = true
 		}
 
@@ -339,7 +339,10 @@ func (r *Request) HostHeader() (string, bool) {
 
 // TryFillCustomHeaders after the Host header
 func (r *Request) TryFillCustomHeaders(headers []string) error {
-	unsafeBytes := bytes.ToLower(r.UnsafeRawBytes)
+	// Offsets found in this copy are used on r.UnsafeRawBytes, so it must keep
+	// the same length: bytes.ToLower rewrites every invalid UTF-8 byte as the
+	// 3-byte U+FFFD, which shifts the offsets and can run past the original.
+	unsafeBytes := asciiLower(r.UnsafeRawBytes)
 
 	// Only the header block is searched: a bare "host:" also matches
 	// "X-Forwarded-Host", a "host:" inside an absolute-form request target
@@ -387,6 +390,29 @@ func (r *Request) TryFillCustomHeaders(headers []string) error {
 	buf.Reset()
 	bufferPool.Put(buf)
 	return nil
+}
+
+// asciiLower returns a copy of b with the ASCII letters lowered and every other
+// byte unchanged, so the copy has the length of b and the same offsets.
+func asciiLower(b []byte) []byte {
+	out := make([]byte, len(b))
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		out[i] = c
+	}
+	return out
+}
+
+// isMultipartMediaType reports whether a Content-Type header value names a
+// multipart media type. Only the media type before the first ";" counts: a
+// parameter such as filename="multipart/x" does not make a text/plain body
+// multipart.
+func isMultipartMediaType(value string) bool {
+	mediaType, _, _ := strings.Cut(value, ";")
+	mediaType = strings.TrimSpace(mediaType)
+	return len(mediaType) >= len("multipart/") && strings.EqualFold(mediaType[:len("multipart/")], "multipart/")
 }
 
 // ApplyAuthStrategy applies the auth strategy to the request
