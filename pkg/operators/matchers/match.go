@@ -467,16 +467,43 @@ func toLowerFrom(s string, n int) string {
 	if n == 0 {
 		return strings.ToLower(s)
 	}
+	// Find the first byte that lowercasing changes, as strings.ToLower would.
+	// Text that does not change is returned without a copy.
+	first := -1
+	for i := 0; i < n; i++ {
+		if c := s[i]; 'A' <= c && c <= 'Z' {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		for i, r := range s[n:] {
+			if r == utf8.RuneError {
+				if _, width := utf8.DecodeRuneInString(s[n+i:]); width == 1 {
+					// strings.ToLower replaces an invalid byte.
+					first = n + i
+					break
+				}
+			} else if unicode.ToLower(r) != r {
+				first = n + i
+				break
+			}
+		}
+		if first < 0 {
+			return s
+		}
+	}
 	var b strings.Builder
 	b.Grow(len(s))
-	for i := 0; i < n; i++ {
+	b.WriteString(s[:first])
+	for i := first; i < n; i++ {
 		c := s[i]
 		if 'A' <= c && c <= 'Z' {
 			c += 'a' - 'A'
 		}
 		b.WriteByte(c)
 	}
-	for _, r := range s[n:] {
+	for _, r := range s[max(first, n):] {
 		b.WriteRune(unicode.ToLower(r))
 	}
 	return b.String()
@@ -503,6 +530,10 @@ func containsFoldASCII(s, word string) bool {
 	if 'a' <= lower && lower <= 'z' {
 		upper -= 'a' - 'A'
 	}
+	// Candidates that share a long prefix with word can make the search
+	// quadratic. Past this many bytes compared after the first byte, search a
+	// lowercase copy, which strings.Contains does in linear time.
+	budget := len(s)/32 + len(word)
 	// nextLower and nextUpper are the next positions of the first byte in
 	// each case, or -1. Each one moves only after the search passes it.
 	nextLower, nextUpper := -2, -2
@@ -526,10 +557,37 @@ func containsFoldASCII(s, word string) bool {
 		if j < 0 || j+len(word) > len(s) {
 			return false
 		}
-		if strings.EqualFold(s[j:j+len(word)], word) {
+		k := 1
+		for ; k < len(word); k++ {
+			c := s[j+k]
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != word[k] {
+				break
+			}
+		}
+		if k == len(word) {
 			return true
+		}
+		if budget -= k - 1; budget < 0 {
+			return strings.Contains(toLowerASCII(s), word)
 		}
 		i = j + 1
 	}
 	return false
+}
+
+// toLowerASCII returns s, which holds only ASCII, in lowercase.
+func toLowerASCII(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
