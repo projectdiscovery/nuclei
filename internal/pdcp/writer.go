@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -53,6 +54,7 @@ type UploadWriter struct {
 	client    *retryablehttp.Client
 	cancel    context.CancelFunc
 	done      chan struct{}
+	scanMu    sync.Mutex
 	scanID    string
 	scanName  string
 	counter   atomic.Int32
@@ -130,7 +132,9 @@ func (u *UploadWriter) SetScanID(id string) error {
 	if !xidRegex.MatchString(id) {
 		u.Logger.Warning().Msgf("invalid asset id provided (unknown xid format): %s", id)
 	}
+	u.scanMu.Lock()
 	u.scanID = id
+	u.scanMu.Unlock()
 	return nil
 }
 
@@ -163,59 +167,60 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 				return
 			}
 			u.counter.Add(1)
-			ch <- data
+			select {
+			case ch <- data:
+			case <-ctx.Done():
+				// the uploader is gone. Keep reading so writers of the
+				// pipe never block on a reader that stopped, and drop
+				// what is left.
+				_, _ = io.Copy(io.Discard, reader)
+				return
+			}
 		}
 	}()
 
-	// wait for context to be done
+	// done is signalled once, after the final flush
 	defer func() {
 		u.done <- struct{}{}
 		close(u.done)
 		// if no scanid is generated no results were uploaded
-		if u.scanID == "" {
+		if scanID := u.getScanID(); scanID == "" {
 			u.Logger.Verbose().Msgf("Scan results upload to cloud skipped, no results found to upload")
 		} else {
-			u.Logger.Info().Msgf("%v Scan results uploaded to cloud, you can view scan results at %v", u.counter.Load(), getScanDashBoardURL(u.scanID, u.TeamID))
+			u.Logger.Info().Msgf("%v Scan results uploaded to cloud, you can view scan results at %v", u.counter.Load(), getScanDashBoardURL(scanID, u.TeamID))
 		}
 	}()
 	// temporary buffer to store the results
 	buff := &bytes.Buffer{}
+	flush := func() {
+		if buff.Len() == 0 {
+			return
+		}
+		if err := u.uploadChunk(buff); err != nil {
+			u.Logger.Error().Msgf("Failed to upload scan results on cloud: %v", err)
+		}
+	}
 	ticker := time.NewTicker(flushTimer)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			// flush before exit
-			if buff.Len() > 0 {
-				if err := u.uploadChunk(buff); err != nil {
-					u.Logger.Error().Msgf("Failed to upload scan results on cloud: %v", err)
-				}
-			}
+			flush()
 			return
 		case <-ticker.C:
 			// flush the buffer
-			if buff.Len() > 0 {
-				if err := u.uploadChunk(buff); err != nil {
-					u.Logger.Error().Msgf("Failed to upload scan results on cloud: %v", err)
-				}
-			}
+			flush()
 		case line, ok := <-ch:
 			if !ok {
-				if buff.Len() > 0 {
-					if err := u.uploadChunk(buff); err != nil {
-						u.Logger.Error().Msgf("Failed to upload scan results on cloud: %v", err)
-					}
-				}
+				flush()
 				return
 			}
-			if buff.Len()+len(line) > MaxChunkSize {
-				// flush existing buffer
-				if err := u.uploadChunk(buff); err != nil {
-					u.Logger.Error().Msgf("Failed to upload scan results on cloud: %v", err)
-				}
-			} else {
-				buff.WriteString(line)
+			if buff.Len() > 0 && buff.Len()+len(line) > MaxChunkSize {
+				// flush existing buffer, the line goes into the next chunk
+				flush()
 			}
+			buff.WriteString(line)
 		}
 	}
 }
@@ -228,7 +233,7 @@ func (u *UploadWriter) uploadChunk(buff *bytes.Buffer) error {
 	// if successful, reset the buffer
 	buff.Reset()
 	// log in verbose mode
-	u.Logger.Warning().Msgf("Uploaded results chunk, you can view scan results at %v", getScanDashBoardURL(u.scanID, u.TeamID))
+	u.Logger.Warning().Msgf("Uploaded results chunk, you can view scan results at %v", getScanDashBoardURL(u.getScanID(), u.TeamID))
 	return nil
 }
 
@@ -255,8 +260,12 @@ func (u *UploadWriter) upload(data []byte) error {
 	if err := json.Unmarshal(bin, &uploadResp); err != nil {
 		return errkit.Wrap(err, fmt.Sprintf("could not unmarshal response got %v", string(bin)))
 	}
-	if uploadResp.ID != "" && u.scanID == "" {
-		u.scanID = uploadResp.ID
+	if uploadResp.ID != "" {
+		u.scanMu.Lock()
+		if u.scanID == "" {
+			u.scanID = uploadResp.ID
+		}
+		u.scanMu.Unlock()
 	}
 	return nil
 }
@@ -264,15 +273,22 @@ func (u *UploadWriter) upload(data []byte) error {
 // getRequest returns a new request for upload
 // if scanID is not provided create new scan by uploading the data
 // if scanID is provided append the data to existing scan
+func (u *UploadWriter) getScanID() string {
+	u.scanMu.Lock()
+	defer u.scanMu.Unlock()
+	return u.scanID
+}
+
 func (u *UploadWriter) getRequest(bin []byte) (*retryablehttp.Request, error) {
 	var method, url string
 
-	if u.scanID == "" {
+	scanID := u.getScanID()
+	if scanID == "" {
 		u.uploadURL.Path = uploadEndpoint
 		method = http.MethodPost
 		url = u.uploadURL.String()
 	} else {
-		u.uploadURL.Path = fmt.Sprintf(appendEndpoint, u.scanID)
+		u.uploadURL.Path = fmt.Sprintf(appendEndpoint, scanID)
 		method = http.MethodPatch
 		url = u.uploadURL.String()
 	}
@@ -297,9 +313,11 @@ func (u *UploadWriter) getRequest(bin []byte) (*retryablehttp.Request, error) {
 	return req, nil
 }
 
-// Close closes the upload writer
+// Close closes the upload writer. It closes the output pipe first so the
+// uploader reads every result that was already written, uploads it and
+// only then returns.
 func (u *UploadWriter) Close() {
-	u.cancel()
-	<-u.done
 	u.StandardWriter.Close()
+	<-u.done
+	u.cancel()
 }
