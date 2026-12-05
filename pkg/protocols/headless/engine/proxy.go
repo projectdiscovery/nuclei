@@ -24,6 +24,9 @@ type headlessProxy struct {
 	options   *types.Options
 	closed    chan struct{}
 	closeOnce sync.Once
+
+	connsMu sync.Mutex
+	conns   map[net.Conn]struct{}
 }
 
 // newHeadlessProxy creates and starts a loopback HTTP/CONNECT proxy for headless Chrome.
@@ -37,6 +40,7 @@ func newHeadlessProxy(options *types.Options) (*headlessProxy, error) {
 		listener: ln,
 		options:  options,
 		closed:   make(chan struct{}),
+		conns:    make(map[net.Conn]struct{}),
 	}
 
 	go p.serve()
@@ -60,8 +64,36 @@ func (p *headlessProxy) Close() error {
 		if p.listener != nil {
 			err = p.listener.Close()
 		}
+		// Tear down tunnels and keep-alive connections that are still open so
+		// their goroutines and sockets do not outlive the browser.
+		p.connsMu.Lock()
+		for c := range p.conns {
+			_ = c.Close()
+		}
+		p.connsMu.Unlock()
 	})
 	return err
+}
+
+// track registers a connection so Close can tear it down. It reports false when
+// the proxy is already closed, in which case the connection is closed.
+func (p *headlessProxy) track(c net.Conn) bool {
+	p.connsMu.Lock()
+	defer p.connsMu.Unlock()
+	select {
+	case <-p.closed:
+		_ = c.Close()
+		return false
+	default:
+	}
+	p.conns[c] = struct{}{}
+	return true
+}
+
+func (p *headlessProxy) untrack(c net.Conn) {
+	p.connsMu.Lock()
+	delete(p.conns, c)
+	p.connsMu.Unlock()
 }
 
 func (p *headlessProxy) serve() {
@@ -79,61 +111,108 @@ func (p *headlessProxy) serve() {
 	}
 }
 
-func (p *headlessProxy) handleConn(clientConn net.Conn) {
-	defer func() {
-		_ = clientConn.Close()
-	}()
+// proxyIdleTimeout bounds how long a kept-alive client connection may wait for
+// its next request.
+const proxyIdleTimeout = 2 * time.Minute
 
-	reader := bufio.NewReader(clientConn)
-	req, err := http.ReadRequest(reader)
-	if err != nil {
-		return
-	}
-
-	host := req.Host
-	if host == "" {
-		host = req.URL.Host
-	}
-
-	// Validate host against network policy
+// hostAllowed applies the network policy to a request host.
+func (p *headlessProxy) hostAllowed(host string) bool {
 	executionId := ""
 	if p.options != nil {
 		executionId = p.options.ExecutionId
 	}
-
 	h := host
 	if splitH, _, err := net.SplitHostPort(host); err == nil {
 		h = splitH
 	}
 	canonH := protocolstate.CanonicalizeHost(h)
+	return protocolstate.IsHostAllowed(executionId, host) && protocolstate.IsHostAllowed(executionId, canonH)
+}
 
-	if !protocolstate.IsHostAllowed(executionId, host) || !protocolstate.IsHostAllowed(executionId, canonH) {
-		if req.Method == http.MethodConnect {
-			_, _ = clientConn.Write([]byte("HTTP/1.1 403 Forbidden\r\n\r\n"))
-		} else {
-			resp := &http.Response{
-				StatusCode: http.StatusForbidden,
-				Status:     "403 Forbidden",
-				Proto:      "HTTP/1.1",
-				ProtoMajor: 1,
-				ProtoMinor: 1,
-				Header:     make(http.Header),
-				Body:       io.NopCloser(strings.NewReader("Blocked by network policy")),
-			}
-			_ = resp.Write(clientConn)
+// upstreamConn is the connection to the origin of the plain HTTP requests of
+// one client connection. It is reused while the host stays the same.
+type upstreamConn struct {
+	owner  *headlessProxy
+	host   string
+	conn   net.Conn
+	reader *bufio.Reader
+}
+
+func (u *upstreamConn) close() {
+	if u.conn != nil {
+		if u.owner != nil {
+			u.owner.untrack(u.conn)
 		}
+		_ = u.conn.Close()
+		u.conn = nil
+		u.reader = nil
+		u.host = ""
+	}
+}
+
+func (p *headlessProxy) handleConn(clientConn net.Conn) {
+	if !p.track(clientConn) {
 		return
 	}
+	defer func() {
+		p.untrack(clientConn)
+		_ = clientConn.Close()
+	}()
 
-	// Handle CONNECT tunnel (for HTTPS and WebSocket handshakes).
-	// Keep the buffered reader: the client hello is often already in it.
-	if req.Method == http.MethodConnect {
-		p.handleConnect(clientConn, reader, host)
-		return
+	reader := bufio.NewReader(clientConn)
+	upstream := &upstreamConn{owner: p}
+	defer upstream.close()
+
+	// A browser sends many requests, often for different hosts, over one proxy
+	// connection. Every request is checked against the network policy and goes
+	// to its own host.
+	for first := true; ; first = false {
+		if !first {
+			_ = clientConn.SetReadDeadline(time.Now().Add(proxyIdleTimeout))
+		}
+		req, err := http.ReadRequest(reader)
+		if err != nil {
+			return
+		}
+		_ = clientConn.SetReadDeadline(time.Time{})
+
+		host := req.Host
+		if host == "" {
+			host = req.URL.Host
+		}
+
+		// Validate host against network policy
+		if !p.hostAllowed(host) {
+			if req.Method == http.MethodConnect {
+				_, _ = clientConn.Write([]byte("HTTP/1.1 403 Forbidden\r\n\r\n"))
+			} else {
+				resp := &http.Response{
+					StatusCode: http.StatusForbidden,
+					Status:     "403 Forbidden",
+					Proto:      "HTTP/1.1",
+					ProtoMajor: 1,
+					ProtoMinor: 1,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader("Blocked by network policy")),
+					Close:      true,
+				}
+				_ = resp.Write(clientConn)
+			}
+			return
+		}
+
+		// Handle CONNECT tunnel (for HTTPS and WebSocket handshakes).
+		// Keep the buffered reader: the client hello is often already in it.
+		if req.Method == http.MethodConnect {
+			p.handleConnect(clientConn, reader, host)
+			return
+		}
+
+		// Handle standard HTTP requests
+		if !p.handleHTTP(clientConn, reader, req, host, upstream) {
+			return
+		}
 	}
-
-	// Handle standard HTTP requests
-	p.handleHTTP(clientConn, reader, req, host)
 }
 
 func (p *headlessProxy) dialTarget(target string) (net.Conn, error) {
@@ -223,7 +302,11 @@ func (p *headlessProxy) handleConnect(clientConn net.Conn, clientReader *bufio.R
 		_, _ = clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
 		return
 	}
+	if !p.track(destConn) {
+		return
+	}
 	defer func() {
+		p.untrack(destConn)
 		_ = destConn.Close()
 	}()
 
@@ -234,45 +317,95 @@ func (p *headlessProxy) handleConnect(clientConn net.Conn, clientReader *bufio.R
 	// Tunnel traffic bidirectionally. clientReader carries bytes already
 	// read with the CONNECT request. One direction ending is enough to
 	// tear the tunnel down.
-	done := make(chan struct{}, 2)
-	go func() {
-		_, _ = io.Copy(destConn, clientReader)
-		done <- struct{}{}
-	}()
-	go func() {
-		_, _ = io.Copy(clientConn, destConn)
-		done <- struct{}{}
-	}()
-	<-done
+	p.tunnel(clientConn, clientReader, destConn, destConn)
 }
 
-func (p *headlessProxy) handleHTTP(clientConn net.Conn, clientReader *bufio.Reader, req *http.Request, host string) {
+// handleHTTP forwards one plain HTTP request and relays its response. It
+// reports whether the client connection can carry another request.
+func (p *headlessProxy) handleHTTP(clientConn net.Conn, clientReader *bufio.Reader, req *http.Request, host string, upstream *upstreamConn) bool {
 	destHost := host
 	if !strings.Contains(destHost, ":") {
 		destHost += ":80"
 	}
 
-	destConn, err := p.dialTarget(destHost)
+	if upstream.conn != nil && upstream.host != destHost {
+		upstream.close()
+	}
+	if upstream.conn == nil {
+		destConn, err := p.dialTarget(destHost)
+		if err != nil {
+			_, _ = clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n"))
+			return false
+		}
+		if !p.track(destConn) {
+			return false
+		}
+		upstream.conn = destConn
+		upstream.reader = bufio.NewReader(destConn)
+		upstream.host = destHost
+	}
+
+	// Proxy-Connection is meant for this proxy, not for the origin
+	req.Header.Del("Proxy-Connection")
+	isUpgrade := strings.EqualFold(req.Header.Get("Connection"), "upgrade") || req.Header.Get("Upgrade") != ""
+
+	if err := req.Write(upstream.conn); err != nil {
+		upstream.close()
+		return false
+	}
+
+	if isUpgrade {
+		// Not a request/response exchange anymore after the handshake: tunnel the
+		// rest, bytes already buffered on both sides included.
+		resp, err := http.ReadResponse(upstream.reader, req)
+		if err != nil {
+			upstream.close()
+			return false
+		}
+		if err := resp.Write(clientConn); err != nil {
+			upstream.close()
+			return false
+		}
+		if resp.StatusCode == http.StatusSwitchingProtocols {
+			p.tunnel(clientConn, clientReader, upstream.conn, upstream.reader)
+		}
+		upstream.close()
+		return false
+	}
+
+	resp, err := http.ReadResponse(upstream.reader, req)
 	if err != nil {
-		_, _ = clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
-		return
+		upstream.close()
+		_, _ = clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n"))
+		return false
 	}
-	defer func() {
-		_ = destConn.Close()
-	}()
-
-	if err := req.Write(destConn); err != nil {
-		return
+	keepAlive := !req.Close && !resp.Close
+	werr := resp.Write(clientConn)
+	_ = resp.Body.Close()
+	if werr != nil {
+		upstream.close()
+		return false
 	}
+	if !keepAlive {
+		upstream.close()
+	}
+	return keepAlive
+}
 
+// tunnel copies bytes both ways until one side ends, then closes both.
+func (p *headlessProxy) tunnel(clientConn net.Conn, clientReader *bufio.Reader, destConn net.Conn, destReader io.Reader) {
 	done := make(chan struct{}, 2)
 	go func() {
 		_, _ = io.Copy(destConn, clientReader)
 		done <- struct{}{}
 	}()
 	go func() {
-		_, _ = io.Copy(clientConn, destConn)
+		_, _ = io.Copy(clientConn, destReader)
 		done <- struct{}{}
 	}()
+	<-done
+	// closing both ends unblocks the other copy
+	_ = destConn.Close()
+	_ = clientConn.Close()
 	<-done
 }
