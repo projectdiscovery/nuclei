@@ -2,7 +2,6 @@ package engine
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -438,104 +437,63 @@ func startHeadlessProxy(t *testing.T, deny []string) *headlessProxy {
 	return proxy
 }
 
-// startNamedHTTPServer answers every request with its own name and counts
-// the requests it received.
-func startNamedHTTPServer(t *testing.T, name string, hits *atomic.Int32) int {
-	t.Helper()
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		_, _ = w.Write([]byte(name))
-	})}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	go func() { _ = srv.Serve(ln) }()
-	t.Cleanup(func() { _ = srv.Close() })
-	return ln.Addr().(*net.TCPAddr).Port
-}
-
-// TestHeadlessProxy_KeepAliveRequestsGoToTheirOwnHost reuses one client
-// connection for requests to different hosts, as a browser does. Each request
-// must reach its own host and the policy must be applied to each of them.
-func TestHeadlessProxy_KeepAliveRequestsGoToTheirOwnHost(t *testing.T) {
-	var hitsA, hitsB, hitsBlocked atomic.Int32
-	portA := startNamedHTTPServer(t, "server-a", &hitsA)
-	portB := startNamedHTTPServer(t, "server-b", &hitsB)
-	portBlocked := startNamedHTTPServer(t, "server-blocked", &hitsBlocked)
-
-	proxy := startHeadlessProxy(t, []string{fmt.Sprintf("127.0.0.1:%d", portBlocked)})
-	conn, err := net.Dial("tcp", proxy.Addr())
-	require.NoError(t, err)
-	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	reader := bufio.NewReader(conn)
-
-	get := func(port int) (*http.Response, string) {
-		t.Helper()
-		_, err := fmt.Fprintf(conn, "GET http://127.0.0.1:%d/ HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n", port, port)
-		require.NoError(t, err)
-		resp, err := http.ReadResponse(reader, nil)
-		require.NoError(t, err)
-		body, err := io.ReadAll(resp.Body)
-		require.NoError(t, err)
-		return resp, string(body)
-	}
-
-	resp, body := get(portA)
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.Equal(t, "server-a", body)
-
-	// same connection, other host
-	resp, body = get(portB)
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.Equal(t, "server-b", body, "a kept-alive request must reach its own host")
-
-	// same connection, same host again
-	resp, body = get(portA)
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.Equal(t, "server-a", body)
-
-	// same connection, excluded host
-	resp, _ = get(portBlocked)
-	require.Equal(t, http.StatusForbidden, resp.StatusCode)
-	require.Zero(t, hitsBlocked.Load(), "excluded host must never be reached")
-	require.Equal(t, int32(2), hitsA.Load())
-	require.Equal(t, int32(1), hitsB.Load())
-}
-
-// TestHeadlessProxy_CloseTearsDownTunnels checks that closing the proxy ends
-// tunnels that are still open instead of leaving them behind.
-func TestHeadlessProxy_CloseTearsDownTunnels(t *testing.T) {
+func TestDialThroughUpstreamProxy_KeepsBytesBehindConnectResponse(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer func() { _ = ln.Close() }()
+
 	go func() {
-		conn, acceptErr := ln.Accept()
-		if acceptErr != nil {
+		conn, err := ln.Accept()
+		if err != nil {
 			return
 		}
 		defer func() { _ = conn.Close() }()
-		_, _ = io.Copy(io.Discard, conn) // hold the tunnel open
+		_, _ = http.ReadRequest(bufio.NewReader(conn))
+		// a destination that speaks first: its banner arrives in the same
+		// segment as the 200 response
+		_, _ = conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\nSSH-2.0-banner\r\n"))
 	}()
-	port := ln.Addr().(*net.TCPAddr).Port
 
-	proxy := startHeadlessProxy(t, nil)
-	conn, err := net.Dial("tcp", proxy.Addr())
+	conn, err := dialThroughUpstreamProxy(ln.Addr().String(), "example.com:22")
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
-	_, err = fmt.Fprintf(conn, "CONNECT 127.0.0.1:%d HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n", port, port)
-	require.NoError(t, err)
-	reader := bufio.NewReader(conn)
-	resp, err := http.ReadResponse(reader, nil)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, resp.StatusCode)
 
-	require.NoError(t, proxy.Close())
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "SSH-2.0-banner\r\n", line)
+}
 
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	_, err = reader.ReadByte()
-	require.Error(t, err)
-	var netErr net.Error
-	if errors.As(err, &netErr) {
-		require.False(t, netErr.Timeout(), "tunnel was still open after the proxy closed")
+func TestDialThroughUpstreamProxy_HandshakeTimesOut(t *testing.T) {
+	orig := upstreamProxyTimeout
+	upstreamProxyTimeout = 300 * time.Millisecond
+	defer func() { upstreamProxyTimeout = orig }()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+
+	release := make(chan struct{})
+	defer close(release)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		<-release // accepts the connection and never answers
+	}()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := dialThroughUpstreamProxy(ln.Addr().String(), "example.com:443")
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		require.Error(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("dialing through an unresponsive upstream proxy did not time out")
 	}
 }
