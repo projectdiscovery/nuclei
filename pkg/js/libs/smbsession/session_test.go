@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	gpsession "github.com/projectdiscovery/goimpacket/pkg/session"
+	gpsmb "github.com/projectdiscovery/goimpacket/pkg/smb"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
@@ -375,3 +377,15 @@ func (f fakeFileInfo) Mode() os.FileMode {
 func (f fakeFileInfo) ModTime() time.Time { return f.mod }
 func (f fakeFileInfo) IsDir() bool        { return f.n.isDir }
 func (f fakeFileInfo) Sys() any           { return nil }
+
+// The real client has no streaming Open, so readFile fell back to Cat, which
+// loads the whole file before the size limit is checked. The backend of a real
+// session must offer Open so the limit is applied while reading.
+func TestClientBackendStreamsFiles(t *testing.T) {
+	sess := &Session{client: gpsmb.NewClient(gpsession.Target{Host: "127.0.0.1", Port: 445}, &gpsession.Credentials{})}
+	opener, ok := sess.ops().(shareOpener)
+	require.True(t, ok, "a real session must read files through Open")
+
+	_, err := opener.Open("a.txt")
+	require.Error(t, err, "Open without a mounted share must fail, not panic")
+}
