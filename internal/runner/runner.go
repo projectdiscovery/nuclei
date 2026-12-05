@@ -902,10 +902,11 @@ func (r *Runner) RunEnumeration() error {
 	// display execution info like version , templates used etc
 	r.displayExecutionInfo(store)
 
-	// prefetch secrets to ensure authentication completes before scanning starts
-	if executorOpts.AuthProvider != nil {
+	// prefetch secrets (-prefetch-secrets) to ensure authentication completes
+	// before scanning starts; otherwise they are fetched lazily on first use
+	if executorOpts.AuthProvider != nil && r.options.PreFetchSecrets {
 		r.Logger.Info().Msgf("Pre-fetching secrets from authprovider[s]")
-		if err := executorOpts.AuthProvider.PreFetchSecrets(); err != nil {
+		if _, err := authprovider.PreFetchIfRequested(executorOpts.AuthProvider, r.options.PreFetchSecrets); err != nil {
 			return errors.Wrap(err, "could not pre-fetch secrets")
 		}
 	}
