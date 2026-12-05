@@ -125,7 +125,9 @@ func (s *Secret) Validate() error {
 		if len(s.Cookies) == 0 {
 			return fmt.Errorf("cookies cannot be empty in cookies auth")
 		}
-		for i, cookie := range s.Cookies {
+		for i := range s.Cookies {
+			// a pointer, not a copy: Parse fills in the name and value
+			cookie := &s.Cookies[i]
 			if cookie.Raw != "" && !s.skipCookieParse {
 				if err := cookie.Parse(); err != nil {
 					// name the entry by position, never by value
@@ -189,10 +191,8 @@ func (c *Cookie) Validate() error {
 // in raw the cookie is in format of
 // Set-Cookie: <cookie-name>=<cookie-value>; Expires=<date>; Path=<path>; Domain=<domain_name>; Secure; HttpOnly
 //
-// Only the first element, before the first ";", is read: it must be exactly
-// one name=value pair, so a name or value that itself contains "=" is
-// rejected. The attributes after it are ignored. The returned error never
-// contains the raw value, because it is usually a session secret.
+// The returned error never contains the raw value, because it is usually a
+// session secret.
 func (c *Cookie) Parse() error {
 	if c.Raw == "" {
 		return fmt.Errorf("raw cookie cannot be empty")

@@ -43,10 +43,15 @@ func TestDynamicLazyFetchFailureIsLoggedOnce(t *testing.T) {
 	require.Empty(t, d.GetStrategies())
 	require.Empty(t, d.GetStrategies())
 
-	out := capture.text()
-	require.Contains(t, out, "login.yaml")
-	require.Contains(t, out, "login failed")
-	require.Equal(t, 1, strings.Count(out, "Could not fetch dynamic secret"))
+	// The logger is global: count the lines about this template, not all lines.
+	var ours []string
+	for _, line := range strings.Split(capture.text(), "\n") {
+		if strings.Contains(line, "Could not fetch dynamic secret [login.yaml]") {
+			ours = append(ours, line)
+		}
+	}
+	require.Len(t, ours, 1)
+	require.Contains(t, ours[0], "login failed")
 }
 
 func TestCookieValidateErrorNamesEntryNotValue(t *testing.T) {
@@ -58,4 +63,14 @@ func TestCookieValidateErrorNamesEntryNotValue(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "cookies[1]")
 	require.NotContains(t, err.Error(), "s3cr3t-session-value")
+}
+
+// Validate must keep what Parse fills in; parsing a copy of the cookie lost it.
+func TestSecretValidateKeepsParsedRawCookies(t *testing.T) {
+	s := &Secret{Type: string(CookiesAuth), Domains: []string{"example.com"}, Cookies: []Cookie{
+		{Raw: "session=abc123; Path=/; HttpOnly"},
+	}}
+	require.NoError(t, s.Validate())
+	require.Equal(t, "session", s.Cookies[0].Key)
+	require.Equal(t, "abc123", s.Cookies[0].Value)
 }
