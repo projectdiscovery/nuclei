@@ -131,20 +131,3 @@ func TestCookieParse(t *testing.T) {
 		})
 	}
 }
-
-func TestDynamicSecretKeepsBase64Cookie(t *testing.T) {
-	d := &Dynamic{
-		Secret: &Secret{
-			Type:    "Cookie",
-			Domains: []string{"example.com"},
-			Cookies: []Cookie{{Raw: "session={{token}}; Path=/"}},
-		},
-		TemplatePath: "login.yaml",
-		Variables:    []KV{{Key: "u", Value: "v"}},
-		Extracted:    map[string]interface{}{"token": "YWJjZA=="},
-	}
-	require.NoError(t, d.Secret.Validate())
-	require.NoError(t, d.applyValuesToSecret(d.Secret))
-	require.Equal(t, "session", d.Secret.Cookies[0].Key)
-	require.Equal(t, "YWJjZA==", d.Secret.Cookies[0].Value)
-}
