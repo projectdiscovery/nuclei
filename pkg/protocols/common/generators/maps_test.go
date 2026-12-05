@@ -15,6 +15,24 @@ func TestMergeMapsMany(t *testing.T) {
 	}, got, "could not get correct merged map")
 }
 
+// Dynamic values set from a JS flow arrive as []interface{} or scalars.
+// They must merge like their []string and string counterparts instead of
+// being silently dropped, which would remove the key from iterate-all
+// expansion.
+func TestMergeMapsManyKeepsFlowValues(t *testing.T) {
+	got := MergeMapsMany(map[string]interface{}{
+		"ids":   []interface{}{"1", "2"},
+		"port":  8080,
+		"ratio": 1.5,
+		"empty": nil,
+	})
+	require.Equal(t, map[string][]string{
+		"ids":   {"1", "2"},
+		"port":  {"8080"},
+		"ratio": {"1.5"},
+	}, got, "flow-set values must not be dropped")
+}
+
 func TestMergeMapsAndExpand(t *testing.T) {
 	m1 := map[string]interface{}{"a": "1"}
 	m2 := map[string]interface{}{"b": "2"}
