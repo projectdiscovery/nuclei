@@ -77,10 +77,15 @@ func (d *OpenAPIDownloader) Download(urlStr, tmpDir string, httpClient *retryabl
 		return "", fmt.Errorf("not an OpenAPI spec (missing 'openapi' field)")
 	}
 
-	// Extract host from URL for server configuration
-	parsedURL, err := url.Parse(urlStr)
-	if err != nil {
-		return "", errors.Wrap(err, "failed to parse URL")
+	// Resolve servers against the URL the spec was finally served from: after a
+	// redirect (a CDN, a docs host) the requested URL is not where relative
+	// server paths and the default server belong.
+	parsedURL := resp.Request.URL
+	if parsedURL == nil {
+		var parseErr error
+		if parsedURL, parseErr = url.Parse(urlStr); parseErr != nil {
+			return "", errors.Wrap(parseErr, "failed to parse URL")
+		}
 	}
 	host := parsedURL.Host
 	scheme := parsedURL.Scheme

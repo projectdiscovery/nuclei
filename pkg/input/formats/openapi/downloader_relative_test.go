@@ -66,3 +66,34 @@ func TestOpenAPIDownloaderKeepsEverySpecDownloadedInTheSameSecond(t *testing.T) 
 	}
 	require.Len(t, seen, 3)
 }
+
+func TestOpenAPIDownloaderResolvesServersAgainstTheFinalURL(t *testing.T) {
+	spec := map[string]interface{}{
+		"openapi": "3.0.0",
+		"info":    map[string]interface{}{"title": "t", "version": "1"},
+		"servers": []interface{}{map[string]interface{}{"url": "/v1"}},
+		"paths":   map[string]interface{}{},
+	}
+	final := serveSpec(t, spec)
+	noServers := serveSpec(t, map[string]interface{}{
+		"openapi": "3.0.0",
+		"info":    map[string]interface{}{"title": "t", "version": "1"},
+		"paths":   map[string]interface{}{},
+	})
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		target := final.URL
+		if r.URL.Path == "/bare.json" {
+			target = noServers.URL
+		}
+		http.Redirect(w, r, target+"/spec/openapi.json", http.StatusFound)
+	}))
+	t.Cleanup(redirect.Close)
+
+	filePath, err := (&OpenAPIDownloader{}).Download(redirect.URL+"/openapi.json", t.TempDir(), nil)
+	require.NoError(t, err)
+	require.Equal(t, final.URL+"/v1", downloadedServers(t, filePath)[0].(map[string]interface{})["url"])
+
+	filePath, err = (&OpenAPIDownloader{}).Download(redirect.URL+"/bare.json", t.TempDir(), nil)
+	require.NoError(t, err)
+	require.Equal(t, noServers.URL, downloadedServers(t, filePath)[0].(map[string]interface{})["url"])
+}
