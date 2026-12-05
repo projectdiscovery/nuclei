@@ -498,10 +498,101 @@ func TestDialThroughUpstreamProxy_HandshakeTimesOut(t *testing.T) {
 	}
 }
 
-// TestHeadlessProxy_InterimResponseDoesNotShiftKeepAlive uses a server that
-// answers with 100 Continue before the final response. The final response must
-// answer the request it belongs to, and the next request on the connection
-// must get its own response.
+func TestDialThroughUpstreamProxy_NonOKStatusIsAnError(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+
+	closed := make(chan struct{})
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		_, _ = http.ReadRequest(bufio.NewReader(conn))
+		_, _ = conn.Write([]byte("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n"))
+		// the dialer must drop its side of the connection
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, rerr := conn.Read(make([]byte, 1))
+		if rerr == io.EOF {
+			close(closed)
+		}
+	}()
+
+	conn, err := dialThroughUpstreamProxy(ln.Addr().String(), "example.com:443")
+	require.Error(t, err)
+	require.Nil(t, conn)
+	require.Contains(t, err.Error(), "407")
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("connection to the upstream proxy was left open after a refused CONNECT")
+	}
+}
+
+func TestDialThroughUpstreamProxy_FragmentedResponseThenStream(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = http.ReadRequest(bufio.NewReader(conn))
+		// header split over several writes, early data in the last one, more later
+		for _, part := range []string{"HTTP/1.1 200 Conn", "ection Established\r\n", "\r\nA", "B"} {
+			_, _ = conn.Write([]byte(part))
+			time.Sleep(20 * time.Millisecond)
+		}
+		_, _ = conn.Write([]byte("CD"))
+	}()
+
+	conn, err := dialThroughUpstreamProxy(ln.Addr().String(), "example.com:443")
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	got, err := io.ReadAll(conn)
+	require.NoError(t, err)
+	require.Equal(t, "ABCD", string(got))
+}
+
+func TestDialThroughUpstreamProxy_DeadlineClearedAfterHandshake(t *testing.T) {
+	orig := upstreamProxyTimeout
+	upstreamProxyTimeout = 200 * time.Millisecond
+	defer func() { upstreamProxyTimeout = orig }()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = http.ReadRequest(bufio.NewReader(conn))
+		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\n\r\n"))
+		// an idle tunnel longer than the handshake budget must stay usable
+		time.Sleep(500 * time.Millisecond)
+		_, _ = conn.Write([]byte("late"))
+	}()
+
+	conn, err := dialThroughUpstreamProxy(ln.Addr().String(), "example.com:443")
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 4)
+	_, err = io.ReadFull(conn, buf)
+	require.NoError(t, err)
+	require.Equal(t, "late", string(buf))
+}
+
 func TestHeadlessProxy_InterimResponseDoesNotShiftKeepAlive(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -580,7 +671,6 @@ func TestHeadlessProxy_DoesNotForwardProxyCredentials(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "|", <-got)
 }
-
 func TestPlainHTTPAddress(t *testing.T) {
 	for host, want := range map[string]string{
 		"example.com":       "example.com:80",
