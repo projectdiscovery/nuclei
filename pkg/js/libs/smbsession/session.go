@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"strings"
@@ -324,7 +325,13 @@ func readFile(ops shareBackend, share, filePath string, maxBytes int64) (string,
 			return "", err
 		}
 		defer func() { _ = f.Close() }()
-		limited := io.LimitReader(f, maxBytes+1)
+		// read one byte past the cap to tell "exactly at the cap" from "over it";
+		// at MaxInt64 the +1 would wrap negative and read nothing
+		probe := maxBytes
+		if probe < math.MaxInt64 {
+			probe++
+		}
+		limited := io.LimitReader(f, probe)
 		body, err := io.ReadAll(limited)
 		if err != nil {
 			return "", err

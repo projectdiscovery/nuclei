@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"strings"
@@ -388,4 +389,23 @@ func TestClientBackendStreamsFiles(t *testing.T) {
 
 	_, err := opener.Open("a.txt")
 	require.Error(t, err, "Open without a mounted share must fail, not panic")
+}
+
+// maxBytes+1 wrapped negative at MaxInt64, so the probe read nothing and a
+// small file came back empty without an error.
+func TestReadFileAtMaximumLimit(t *testing.T) {
+	fake := newFakeBackend(map[string][]fakeNode{
+		".": {{name: "a.txt", size: 1, content: "x"}},
+	})
+	sess := &Session{backend: fake}
+	body, err := sess.ReadFile("share", "a.txt", math.MaxInt64)
+	require.NoError(t, err)
+	require.Equal(t, "x", body)
+
+	body, err = sess.ReadFile("share", "a.txt", 1)
+	require.NoError(t, err)
+	require.Equal(t, "x", body)
+
+	_, err = sess.ReadFile("share", "a.txt", 0)
+	require.NoError(t, err)
 }
