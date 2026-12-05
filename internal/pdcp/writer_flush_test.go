@@ -251,6 +251,10 @@ func TestSettersConcurrentWithUpload(t *testing.T) {
 	u, err := NewUploadWriter(context.Background(), gologger.DefaultLogger, &pdcpauth.PDCPCredentials{APIKey: "k", Server: srv.URL})
 	require.NoError(t, err)
 
+	// Set the expected team before any upload can start, so the final check
+	// does not depend on the setter goroutine having run once.
+	u.SetTeamID("team-1")
+
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
