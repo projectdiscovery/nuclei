@@ -109,20 +109,6 @@ func TestUpdateSMBv1SupportFillsSessionFields(t *testing.T) {
 	require.Equal(t, "SMB 3.1.1", result.Version.VerString)
 }
 
-func TestUpdateSMBv1SupportKeepsFieldsAlreadySet(t *testing.T) {
-	result := &zgrabsmb.SMBLog{NativeOs: "Windows", SupportV1: true}
-	called := false
-	dial := func(context.Context) (net.Conn, error) {
-		called = true
-		return nil, errors.New("must not dial")
-	}
-
-	updateSMBv1Support(context.Background(), result, dial)
-
-	require.False(t, called)
-	require.Equal(t, "Windows", result.NativeOs)
-}
-
 // A session reply that stops after the SMBv1 header must not panic the probe or
 // discard the SMBv2 result, and the SMBv1 support the negotiate proved is kept.
 func TestUpdateSMBv1SupportSurvivesHeaderOnlySessionReply(t *testing.T) {
