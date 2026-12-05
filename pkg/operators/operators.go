@@ -49,7 +49,7 @@ func (operators *Operators) Compile() error {
 	if operators.MatchersCondition != "" {
 		condition, ok := matchers.ConditionTypes[operators.MatchersCondition]
 		// An unknown condition must not silently fall back to the zero value:
-		// it behaves as OR at match time, so a typo like "adn" would report
+		// it behaves as OR at match time, so an unsupported value like "xor" would report
 		// findings when any single matcher matches.
 		if !ok {
 			return fmt.Errorf("unknown matchers-condition specified: %s", operators.MatchersCondition)

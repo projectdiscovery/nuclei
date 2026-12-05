@@ -57,10 +57,10 @@ func TestMakeDynamicValuesCallback(t *testing.T) {
 }
 
 // An unknown matchers-condition must be a compile error. Falling back to the
-// zero value behaves as OR at match time, so a typo like "adn" would report
+// zero value behaves as OR at match time, so an unsupported value like "xor" would report
 // findings when any single matcher matches.
 func TestCompileRejectsUnknownMatchersCondition(t *testing.T) {
-	operator := &Operators{MatchersCondition: "adn"}
+	operator := &Operators{MatchersCondition: "xor"}
 	err := operator.Compile()
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unknown matchers-condition")
