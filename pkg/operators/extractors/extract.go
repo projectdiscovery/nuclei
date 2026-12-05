@@ -116,14 +116,18 @@ func (e *Extractor) ExtractHTML(corpus string) map[string]struct{} {
 			var value string
 
 			if e.Attribute != "" {
+				// A node without the attribute is not an extraction, but an
+				// attribute that is present and empty (value="") is.
+				if !htmlquery.ExistsAttr(node, e.Attribute) {
+					continue
+				}
 				value = htmlquery.SelectAttr(node, e.Attribute)
 			} else {
 				value = htmlquery.InnerText(node)
-			}
-			// A node without the requested attribute, or with no text, is
-			// not an extraction.
-			if value == "" {
-				continue
+				// A node with no text is not an extraction.
+				if value == "" {
+					continue
+				}
 			}
 			if _, ok := results[value]; !ok {
 				results[value] = struct{}{}
@@ -160,12 +164,15 @@ func (e *Extractor) extractXML(corpus string) (map[string]struct{}, error) {
 			var value string
 
 			if e.Attribute != "" {
+				if !xmlHasAttr(node, e.Attribute) {
+					continue
+				}
 				value = node.SelectAttr(e.Attribute)
 			} else {
 				value = node.InnerText()
-			}
-			if value == "" {
-				continue
+				if value == "" {
+					continue
+				}
 			}
 			if _, ok := results[value]; !ok {
 				results[value] = struct{}{}
@@ -236,4 +243,15 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 		}
 	}
 	return results
+}
+
+// xmlHasAttr reports whether the node carries the attribute, even when its
+// value is empty. xmlquery has no equivalent of htmlquery.ExistsAttr.
+func xmlHasAttr(n *xmlquery.Node, name string) bool {
+	for _, attr := range n.Attr {
+		if attr.Name.Local == name || (attr.Name.Space != "" && attr.Name.Space+":"+attr.Name.Local == name) {
+			return true
+		}
+	}
+	return false
 }

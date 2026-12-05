@@ -31,4 +31,13 @@ func TestExtractXPathSkipsEmptyResults(t *testing.T) {
 		require.Empty(t, e.ExtractXML(`<?xml version="1.0"?><r><item name="x"/></r>`))
 		require.Equal(t, map[string]struct{}{"7": {}}, e.ExtractXML(`<?xml version="1.0"?><r><item name="x"/><item id="7"/></r>`))
 	})
+	t.Run("html attribute present but empty is an extraction", func(t *testing.T) {
+		e := compile(t, "//input", "value")
+		require.Equal(t, map[string]struct{}{"": {}}, e.ExtractXPath(`<html><input name="__EVENTTARGET" value=""></html>`))
+		require.Equal(t, map[string]struct{}{"": {}}, e.ExtractHTML(`<html><input name="a" value=""><input name="b"></html>`))
+	})
+	t.Run("xml attribute present but empty is an extraction", func(t *testing.T) {
+		e := compile(t, "//item", "id")
+		require.Equal(t, map[string]struct{}{"": {}}, e.ExtractXML(`<?xml version="1.0"?><r><item id=""/><item name="x"/></r>`))
+	})
 }
