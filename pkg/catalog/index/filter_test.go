@@ -490,6 +490,33 @@ func TestIndexFilterFunc(t *testing.T) {
 	})
 }
 
+func TestFilterMatchesCaseInsensitiveTagsAndAuthors(t *testing.T) {
+	metadata := &Metadata{
+		ID:      "test-template",
+		Authors: []string{"pdteam"},
+		Tags:    []string{"cve", "dos"},
+	}
+
+	t.Run("mixed case tag matches lowercase template tag", func(t *testing.T) {
+		require.True(t, (&Filter{Tags: []string{"CVE"}}).Matches(metadata))
+	})
+
+	t.Run("mixed case author matches lowercase template author", func(t *testing.T) {
+		require.True(t, (&Filter{Authors: []string{"PDTeam"}}).Matches(metadata))
+	})
+
+	t.Run("mixed case exclude tag excludes lowercase template tag", func(t *testing.T) {
+		require.False(t, (&Filter{ExcludeTags: []string{"DOS"}}).Matches(metadata))
+	})
+
+	t.Run("mixed case include tag overrides mixed case exclude tag", func(t *testing.T) {
+		require.True(t, (&Filter{
+			ExcludeTags: []string{"CVE"},
+			IncludeTags: []string{"CVE"},
+		}).Matches(metadata))
+	})
+}
+
 func TestFilterString(t *testing.T) {
 	filter := &Filter{
 		Authors:       []string{"author1", "author2"},

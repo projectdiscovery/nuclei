@@ -186,6 +186,20 @@ func (f *Filter) matchesIncludes(m *Metadata) bool {
 // If IDs or ExcludeIDs are modified after calling Matches, this must be called manually.
 // This method is not thread-safe, so make sure noone is using the filter when calling it.
 func (f *Filter) Compile() {
+	// Lowercase tags and authors to simplify user input handling.
+	for i, tag := range f.Tags {
+		f.Tags[i] = strings.ToLower(tag)
+	}
+	for i, author := range f.Authors {
+		f.Authors[i] = strings.ToLower(author)
+	}
+	for i, tag := range f.ExcludeTags {
+		f.ExcludeTags[i] = strings.ToLower(tag)
+	}
+	for i, tag := range f.IncludeTags {
+		f.IncludeTags[i] = strings.ToLower(tag)
+	}
+
 	f.includeIDPatterns = nil
 	f.includeIDs = make(map[string]struct{}, len(f.IDs))
 	for _, p := range f.IDs {
