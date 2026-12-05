@@ -6,8 +6,11 @@ import (
 	encodingcsv "encoding/csv"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -233,10 +236,13 @@ func TestReportingCloseReportsExporterFailure(t *testing.T) {
 	client.(*ReportingClient).RegisterExporter(failingCloseExporter{})
 	client.Close()
 
+	// The logger is global, so other tests may log too: look for the line
+	// instead of counting lines.
 	writer.mu.Lock()
 	defer writer.mu.Unlock()
-	require.Len(t, writer.logs, 1)
-	require.Contains(t, writer.logs[0], "disk full")
+	require.True(t, slices.ContainsFunc(writer.logs, func(line string) bool {
+		return strings.Contains(line, "disk full")
+	}), "no log line reports the exporter failure: %q", writer.logs)
 }
 
 // An exporter that writes its file at the end of the scan has to fail when the
@@ -250,7 +256,7 @@ func TestReportingFileExportersRejectUnwritablePath(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := New(options, "", true)
-			require.ErrorContains(t, err, "no such file or directory")
+			require.ErrorIs(t, err, fs.ErrNotExist) // OS-independent; errkit drops the wrapper text from Error()
 		})
 	}
 }
