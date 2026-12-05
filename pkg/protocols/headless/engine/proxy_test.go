@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -891,15 +892,185 @@ func TestHeadlessProxy_UpgradeClientHalfCloseBefore101DoesNotPanic(t *testing.T)
 
 	reader := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(reader, nil)
-	if err == nil {
-		// The 101 was read before the clear: the proxy must close instead of
-		// tunneling through the cleared upstream.
-		require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
-		_, _ = io.Copy(io.Discard, reader)
+	if err != nil {
+		// The watcher won before the 101 was read. That must be a connection
+		// closure, never the test's own safety deadline.
+		var netErr net.Error
+		require.False(t, errors.As(err, &netErr) && netErr.Timeout(), "the proxy neither answered nor closed the connection")
+		return
 	}
-	// An early EOF is the other valid ordering: the watcher won before the 101
-	// was read. Either way the proxy survived; without the upstream guard a
-	// panic in the tunnel goroutine would take the whole test binary down.
+	// The 101 was read before the clear: the proxy must close instead of
+	// tunneling through the cleared upstream. A timeout here means the proxy
+	// never closed.
+	require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+	_, copyErr := io.Copy(io.Discard, reader)
+	var netErr net.Error
+	require.False(t, errors.As(copyErr, &netErr) && netErr.Timeout(), "the proxy never closed the connection")
+}
+
+// TestHeadlessProxy_ReplaysIdempotentRequestOnStaleReusedConnection checks
+// that a GET on a reused connection the origin already closed is sent again
+// on a fresh connection instead of answering the client with 502.
+func TestHeadlessProxy_ReplaysIdempotentRequestOnStaleReusedConnection(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+	go func() {
+		for i := 1; i <= 2; i++ {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			req, readErr := http.ReadRequest(bufio.NewReader(conn))
+			if readErr != nil {
+				_ = conn.Close()
+				return
+			}
+			_, _ = io.Copy(io.Discard, req.Body)
+			body := fmt.Sprintf("answer-%d", i)
+			_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+			// Close right after the answer: the proxy's reused connection is now
+			// stale, as after an origin idle timeout.
+			_ = conn.Close()
+		}
+	}()
+	host := ln.Addr().String()
+
+	proxy := startHeadlessProxy(t, nil)
+	conn, err := net.Dial("tcp", proxy.Addr())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	reader := bufio.NewReader(conn)
+
+	_, err = fmt.Fprintf(conn, "GET http://%s/ HTTP/1.1\r\nHost: %s\r\n\r\n", host, host)
+	require.NoError(t, err)
+	resp, err := http.ReadResponse(reader, nil)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	_, err = io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	// The origin closed its side; the next request reuses the stale connection
+	// and must be replayed on a fresh one.
+	time.Sleep(50 * time.Millisecond)
+	_, err = fmt.Fprintf(conn, "GET http://%s/ HTTP/1.1\r\nHost: %s\r\n\r\n", host, host)
+	require.NoError(t, err)
+	resp, err = http.ReadResponse(reader, nil)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, "answer-2", string(body))
+}
+
+// TestHeadlessProxy_DoesNotReplayPostWithBody checks that a non-idempotent
+// request is never sent twice: on a stale reused connection the client gets
+// a 502 and the origin never sees a second connection.
+func TestHeadlessProxy_DoesNotReplayPostWithBody(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+	secondConn := make(chan struct{}, 1)
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		req, readErr := http.ReadRequest(bufio.NewReader(conn))
+		if readErr != nil {
+			_ = conn.Close()
+			return
+		}
+		_, _ = io.Copy(io.Discard, req.Body)
+		_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+		_ = conn.Close()
+		conn, acceptErr = ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		secondConn <- struct{}{}
+		_ = conn.Close()
+	}()
+	host := ln.Addr().String()
+
+	proxy := startHeadlessProxy(t, nil)
+	conn, err := net.Dial("tcp", proxy.Addr())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	reader := bufio.NewReader(conn)
+
+	_, err = fmt.Fprintf(conn, "GET http://%s/ HTTP/1.1\r\nHost: %s\r\n\r\n", host, host)
+	require.NoError(t, err)
+	resp, err := http.ReadResponse(reader, nil)
+	require.NoError(t, err)
+	_, err = io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	time.Sleep(50 * time.Millisecond)
+	_, err = fmt.Fprintf(conn, "POST http://%s/ HTTP/1.1\r\nHost: %s\r\nContent-Length: 4\r\n\r\ndata", host, host)
+	require.NoError(t, err)
+	resp, err = http.ReadResponse(reader, nil)
+	if err == nil {
+		// Either a 502 or a closed connection is acceptable: the POST must
+		// simply never be replayed.
+		require.Equal(t, http.StatusBadGateway, resp.StatusCode)
+	}
+
+	select {
+	case <-secondConn:
+		t.Fatal("the POST was replayed on a fresh connection")
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// TestHeadlessProxy_ClientCloseDuringStalledBodyClosesUpstream checks that a
+// client leaving while the origin has sent only the headers (the body never
+// arrives) still tears the upstream request down.
+func TestHeadlessProxy_ClientCloseDuringStalledBodyClosesUpstream(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+	upstreamClosed := make(chan struct{})
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		req, readErr := http.ReadRequest(bufio.NewReader(conn))
+		if readErr != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, req.Body)
+		// Headers promise a body that never comes.
+		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n"))
+		buf := make([]byte, 1)
+		_, _ = conn.Read(buf) // ends when the proxy closes the connection
+		close(upstreamClosed)
+	}()
+	host := ln.Addr().String()
+
+	proxy := startHeadlessProxy(t, nil)
+	clientConn, err := net.Dial("tcp", proxy.Addr())
+	require.NoError(t, err)
+
+	_, err = fmt.Fprintf(clientConn, "GET http://%s/ HTTP/1.1\r\nHost: %s\r\n\r\n", host, host)
+	require.NoError(t, err)
+	_ = clientConn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(clientConn), nil)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	// The browser goes away while the body is stalled.
+	require.NoError(t, clientConn.Close())
+
+	select {
+	case <-upstreamClosed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the proxy kept the stalled upstream request after the client left")
+	}
 }
 
 func TestPlainHTTPAddress(t *testing.T) {

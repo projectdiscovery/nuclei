@@ -414,6 +414,33 @@ func plainHTTPAddress(host string) string {
 	return net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"), "80")
 }
 
+// dialUpstream connects upstream to destHost and tracks the connection.
+func (p *headlessProxy) dialUpstream(destHost string, upstream *upstreamConn) error {
+	destConn, err := p.dialTarget(destHost)
+	if err != nil {
+		return err
+	}
+	if !p.track(destConn) {
+		return fmt.Errorf("proxy is closed")
+	}
+	upstream.conn = destConn
+	upstream.reader = bufio.NewReader(destConn)
+	upstream.host = destHost
+	return nil
+}
+
+// replayableRequest reports whether a request that failed before any response
+// bytes arrived may be sent again on a fresh connection: idempotent methods
+// with no body. The origin may already have processed anything else.
+func replayableRequest(req *http.Request) bool {
+	switch req.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+	default:
+		return false
+	}
+	return req.Body == nil || req.Body == http.NoBody || req.ContentLength == 0
+}
+
 // handleHTTP forwards one plain HTTP request and relays its response. It
 // reports whether the client connection can carry another request.
 func (p *headlessProxy) handleHTTP(clientConn net.Conn, clientReader *bufio.Reader, req *http.Request, host string, upstream *upstreamConn) bool {
@@ -422,18 +449,12 @@ func (p *headlessProxy) handleHTTP(clientConn net.Conn, clientReader *bufio.Read
 	if upstream.conn != nil && upstream.host != destHost {
 		upstream.close()
 	}
-	if upstream.conn == nil {
-		destConn, err := p.dialTarget(destHost)
-		if err != nil {
+	reused := upstream.conn != nil
+	if !reused {
+		if err := p.dialUpstream(destHost, upstream); err != nil {
 			_, _ = clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n"))
 			return false
 		}
-		if !p.track(destConn) {
-			return false
-		}
-		upstream.conn = destConn
-		upstream.reader = bufio.NewReader(destConn)
-		upstream.host = destHost
 	}
 
 	// These headers are meant for this proxy, not for the origin
@@ -441,22 +462,54 @@ func (p *headlessProxy) handleHTTP(clientConn net.Conn, clientReader *bufio.Read
 	req.Header.Del("Proxy-Authorization")
 	isUpgrade := strings.EqualFold(req.Header.Get("Connection"), "upgrade") || req.Header.Get("Upgrade") != ""
 
-	if err := req.Write(upstream.conn); err != nil {
+	// A connection the origin closed while idle answers the write or the read
+	// with EOF. Replay the request on a fresh connection once, but only when
+	// it cannot have reached the origin.
+	replayable := reused && replayableRequest(req)
+
+	// Capture the endpoints before the watcher starts; once it runs, only its
+	// close may touch them.
+	upConn, upReader := upstream.conn, upstream.reader
+	if werr := req.Write(upConn); werr != nil {
 		upstream.close()
-		return false
+		if !replayable {
+			return false
+		}
+		if derr := p.dialUpstream(destHost, upstream); derr != nil {
+			return false
+		}
+		upConn, upReader = upstream.conn, upstream.reader
+		if werr := req.Write(upConn); werr != nil {
+			upstream.close()
+			return false
+		}
 	}
 
 	// While the origin answer is pending, the client leaving (a cancelled
 	// navigation, a closed page) must tear the upstream request down with it.
-	upReader := upstream.reader
 	stopWatching := watchClientGone(clientConn, clientReader, upstream)
+
+	resp, err := http.ReadResponse(upReader, req)
+	if err != nil && replayable {
+		stopWatching()
+		upstream.close()
+		if derr := p.dialUpstream(destHost, upstream); derr != nil {
+			return false
+		}
+		upConn, upReader = upstream.conn, upstream.reader
+		if werr := req.Write(upConn); werr != nil {
+			upstream.close()
+			return false
+		}
+		stopWatching = watchClientGone(clientConn, clientReader, upstream)
+		resp, err = http.ReadResponse(upReader, req)
+	}
 
 	if isUpgrade {
 		// Not a request/response exchange anymore after the handshake: tunnel the
 		// rest, bytes already buffered on both sides included. Informational
 		// responses such as 103 Early Hints can precede the 101 and go to the
 		// client first.
-		resp, err := http.ReadResponse(upReader, req)
 		for err == nil && resp.StatusCode >= 100 && resp.StatusCode < 200 && resp.StatusCode != http.StatusSwitchingProtocols {
 			if werr := resp.Write(clientConn); werr != nil {
 				stopWatching()
@@ -489,7 +542,6 @@ func (p *headlessProxy) handleHTTP(clientConn net.Conn, clientReader *bufio.Read
 		return false
 	}
 
-	resp, err := http.ReadResponse(upReader, req)
 	// interim responses such as 100 Continue come before the final one: pass them
 	// on, or the final response would be read as the answer to the next request
 	for err == nil && resp.StatusCode >= 100 && resp.StatusCode < 200 {
@@ -500,15 +552,18 @@ func (p *headlessProxy) handleHTTP(clientConn net.Conn, clientReader *bufio.Read
 		}
 		resp, err = http.ReadResponse(upReader, req)
 	}
-	stopWatching()
 	if err != nil {
+		stopWatching()
 		upstream.close()
 		_, _ = clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n"))
 		return false
 	}
 	keepAlive := !req.Close && !resp.Close
+	// The watcher stays up while the body is written: a stalled origin body
+	// must not outlive a client that already left.
 	werr := resp.Write(clientConn)
 	_ = resp.Body.Close()
+	stopWatching()
 	if werr != nil {
 		upstream.close()
 		return false
