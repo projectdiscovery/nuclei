@@ -642,3 +642,22 @@ func TestMatcher_MatchXPath_XMLPrologNoFallbackOnMiss(t *testing.T) {
 	isMatched = m.MatchXPath(body)
 	require.False(t, isMatched, "Well-formed XML must not be searched again with the case-folding HTML parser")
 }
+
+func TestMatchBinary_MatchAllCollectsEveryMatch(t *testing.T) {
+	m := &Matcher{Type: MatcherTypeHolder{MatcherType: BinaryMatcher}, Condition: "or", MatchAll: true, Binary: []string{"414141", "50494e47", "5a5a5a"}} // "AAA", "PING", "ZZZ"
+	require.NoError(t, m.CompileMatchers())
+
+	ok, got := m.MatchBinary("xxPINGyyAAAzz")
+	require.True(t, ok)
+	require.Equal(t, []string{"AAA", "PING"}, got)
+
+	ok, got = m.MatchBinary("nothing here")
+	require.False(t, ok)
+	require.Empty(t, got)
+
+	// Without match-all the first match still wins.
+	m.MatchAll = false
+	ok, got = m.MatchBinary("xxPINGyyAAAzz")
+	require.True(t, ok)
+	require.Equal(t, []string{"AAA"}, got)
+}
