@@ -235,26 +235,63 @@ func processTelnetOptions(data []byte) (bool, map[int][]int) {
 }
 
 // Auth performs a minimal Telnet username/password interaction.
-// It waits for a username/login prompt, sends username, waits for a password prompt,
-// sends password, and then looks for fail banners or shell prompts.
-// A timeout should be enforced via ctx.
+// It waits for the first login or password prompt. On a login prompt it sends
+// the username (possibly empty), then waits for a password prompt and sends the
+// password. A server that asks only for a password (no login prompt) gets just
+// the password. With an empty password it accepts a shell prompt right after
+// the username, since some accounts have none. It then looks for fail banners
+// or shell prompts. A timeout should be enforced via ctx.
 func (c *Client) Auth(ctx context.Context, username, password string) error {
-	// Wait for username/login prompt
-	if _, _, err := c.readUntil(ctx, c.UserPrompts...); err != nil {
+	first := append(append([]string{}, c.UserPrompts...), c.PasswordPrompts...)
+	match, _, err := c.readUntil(ctx, first...)
+	if err != nil {
 		return fmt.Errorf("waiting for login/username prompt: %w", err)
 	}
-	if err := c.writeLine(ctx, username); err != nil {
-		return fmt.Errorf("sending username: %w", err)
-	}
-
-	// Wait for password prompt
-	if _, _, err := c.readUntil(ctx, c.PasswordPrompts...); err != nil {
-		return fmt.Errorf("waiting for password prompt: %w", err)
+	if containsFold(c.UserPrompts, match) {
+		if err := c.writeLine(ctx, username); err != nil {
+			return fmt.Errorf("sending username: %w", err)
+		}
+		needles := c.PasswordPrompts
+		if password == "" {
+			// no password to send: a shell or a refusal may follow instead
+			needles = append(append(append([]string{}, c.PasswordPrompts...), c.FailBanners...), c.ShellPrompts...)
+		}
+		next, _, err := c.readUntil(ctx, needles...)
+		if err != nil {
+			return fmt.Errorf("waiting for password prompt: %w", err)
+		}
+		if !containsFold(c.PasswordPrompts, next) {
+			return c.authResult(next)
+		}
 	}
 	if err := c.writeLine(ctx, password); err != nil {
 		return fmt.Errorf("sending password: %w", err)
 	}
+	return c.postAuth(ctx)
+}
 
+// containsFold reports whether list holds s, ignoring case.
+func containsFold(list []string, s string) bool {
+	for _, v := range list {
+		if strings.EqualFold(v, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// authResult maps what the server printed after the credentials to an error
+// for a fail banner and to success otherwise.
+func (c *Client) authResult(match string) error {
+	if containsFold(c.FailBanners, match) {
+		return errors.New("authentication failed")
+	}
+	return nil
+}
+
+// postAuth looks quickly for an explicit failure, else accepts a shell prompt
+// or silence.
+func (c *Client) postAuth(ctx context.Context) error {
 	// Post-auth: look quickly for explicit failure, else accept shell prompt / silence.
 	match, got, err := c.readUntil(ctx,
 		append(append([]string{}, c.FailBanners...), c.ShellPrompts...)...,
@@ -308,16 +345,12 @@ func (c *Client) readUntil(ctx context.Context, needles ...string) (matched stri
 	var b strings.Builder
 	tmp := make([]byte, 1)
 
-	// Maximum iteration counter to prevent infinite loops
-	maxIterations := 20
-	iterationCount := 0
+	// Data is bounded by ReadCapBytes. Option negotiation carries no data, so it
+	// has its own bound against a server that never stops negotiating.
+	const maxNegotiations = 256
+	negotiations := 0
 
 	for {
-		iterationCount++
-		// if we have iterated more than maxIterations, return
-		if iterationCount > maxIterations {
-			return "", b.String(), nil
-		}
 		// honor context deadline on every read
 		c.setDeadlineFromCtx(ctx, false)
 		_, err := c.rd.Read(tmp)
@@ -330,6 +363,10 @@ func (c *Client) readUntil(ctx context.Context, needles ...string) (matched stri
 
 		// Telnet IAC (Interpret As Command)
 		if tmp[0] == 255 { // IAC
+			negotiations++
+			if negotiations > maxNegotiations {
+				return "", b.String(), errors.New("prompt not found (too many option negotiations)")
+			}
 			cmd, err := c.rd.ReadByte()
 			if err != nil {
 				return "", b.String(), err
