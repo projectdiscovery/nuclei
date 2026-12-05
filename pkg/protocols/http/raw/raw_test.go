@@ -591,3 +591,24 @@ func TestTryFillCustomHeadersLineAnchored(t *testing.T) {
 		require.Error(t, r.TryFillCustomHeaders([]string{"X-Test: 2"}))
 	})
 }
+
+func TestParseRawRequestRelativePathStartingWithHTTP(t *testing.T) {
+	request, err := ParseRawRequest("GET httpbin/status/200 HTTP/1.1\r\nHost: example.com\r\n\r\n", false)
+	require.NoError(t, err)
+	require.Equal(t, "/httpbin/status/200", request.Path)
+	require.Equal(t, "http://example.com/httpbin/status/200", request.FullURL)
+
+	request, err = ParseRawRequest("GET /httpdocs HTTP/1.1\r\nHost: example.com\r\n\r\n", false)
+	require.NoError(t, err)
+	require.Equal(t, "http://example.com/httpdocs", request.FullURL)
+
+	// an absolute target keeps working
+	request, err = ParseRawRequest("GET https://example.com/a HTTP/1.1\r\nHost: ignored\r\n\r\n", false)
+	require.NoError(t, err)
+	require.Equal(t, "/a", request.Path)
+
+	// an uppercase scheme is an absolute target too; it must not be
+	// mistaken for a relative path and joined onto the Host header
+	_, err = ParseRawRequest("GET HTTPS://example.com/a HTTP/1.1\r\nHost: h\r\n\r\n", false)
+	require.Error(t, err)
+}

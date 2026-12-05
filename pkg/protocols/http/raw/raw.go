@@ -164,7 +164,8 @@ func ParseRawRequest(request string, unsafe bool) (*Request, error) {
 	if err != nil {
 		return nil, err
 	}
-	if strings.HasPrefix(req.Path, "http") {
+	lowerPath := strings.ToLower(req.Path)
+	if strings.HasPrefix(lowerPath, "http://") || strings.HasPrefix(lowerPath, "https://") {
 		urlx, err := urlutil.Parse(req.Path)
 		if err != nil {
 			return nil, errkit.Wrapf(err, "failed to parse url %v", req.Path)
@@ -180,6 +181,11 @@ func ParseRawRequest(request string, unsafe bool) (*Request, error) {
 		host, ok := req.HostHeader()
 		if !ok {
 			return nil, errkit.New("host header is required for relative path")
+		}
+		// A relative path only starts with "http" by accident ("httpbin/..."),
+		// and a bare "path" without a leading slash must still join the host.
+		if !strings.HasPrefix(req.Path, "/") {
+			req.Path = "/" + req.Path
 		}
 		// Review: Current default scheme in self contained templates if relative path is provided is http
 		req.FullURL = fmt.Sprintf("%s://%s%s", urlutil.HTTP, strings.TrimSpace(host), req.Path)
