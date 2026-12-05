@@ -72,7 +72,7 @@ func (c *SSHClient) Connect(ctx context.Context, host string, port int, username
 	if err != nil {
 		return false, err
 	}
-	c.connection = conn
+	c.replaceConnection(conn)
 
 	return true, nil
 }
@@ -102,7 +102,7 @@ func (c *SSHClient) ConnectWithKey(ctx context.Context, host string, port int, u
 	if err != nil {
 		return false, err
 	}
-	c.connection = conn
+	c.replaceConnection(conn)
 
 	return true, nil
 }
@@ -154,12 +154,43 @@ func (c *SSHClient) Run(cmd string) (string, error) {
 		_ = session.Close()
 	}()
 
-	data, err := session.Output(cmd)
-	if err != nil {
-		return "", err
+	// bound the command by the configured timeout so an unresponsive server
+	// cannot block the template until the global execution deadline
+	timeout := c.timeout
+	if timeout == 0 {
+		timeout = 10 * time.Second
 	}
+	type result struct {
+		out []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := session.Output(cmd)
+		done <- result{out, err}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			return "", r.err
+		}
+		return string(r.out), nil
+	case <-timer.C:
+		_ = session.Close() // unblocks the goroutine above
+		<-done
+		return "", errkit.Newf("ssh command timed out after %s", timeout)
+	}
+}
 
-	return string(data), nil
+// replaceConnection stores conn, closing a previously opened connection
+// so reconnecting with the same client does not leak sockets and goroutines.
+func (c *SSHClient) replaceConnection(conn *ssh.Client) {
+	if c.connection != nil {
+		_ = c.connection.Close()
+	}
+	c.connection = conn
 }
 
 // Close closes the SSH connection and destroys the client
