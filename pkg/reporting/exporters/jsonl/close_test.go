@@ -41,10 +41,9 @@ func TestCloseReleasesFileAfterFlushFailure(t *testing.T) {
 	}
 }
 
-func TestCloseReportsCreateFailure(t *testing.T) {
-	exporter, err := New(&Options{File: filepath.Join(t.TempDir(), "missing", "results.jsonl")})
-	require.NoError(t, err)
-	require.ErrorContains(t, exporter.Close(), "failed to create JSONL file")
+func TestNewRejectsUnwritableFile(t *testing.T) {
+	_, err := New(&Options{File: filepath.Join(t.TempDir(), "missing", "results.jsonl")})
+	require.ErrorContains(t, err, "cannot write report file")
 }
 
 func TestCloseFlushesPendingRows(t *testing.T) {

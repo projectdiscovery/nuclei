@@ -5,6 +5,7 @@ import (
 	"bytes"
 	encodingcsv "encoding/csv"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -215,24 +216,41 @@ func (w *captureWriter) Write(data []byte, _ levels.Level) {
 	w.logs = append(w.logs, string(data))
 }
 
-// A report written at Close that cannot be created used to vanish without a
-// message: the scan ended with exit code 0 and no file.
+type failingCloseExporter struct{}
+
+func (failingCloseExporter) Export(*output.ResultEvent) error { return nil }
+func (failingCloseExporter) Close() error                     { return errors.New("disk full") }
+
+// A report written at Close that fails used to vanish without a message: the
+// scan ended with exit code 0 and no file.
 func TestReportingCloseReportsExporterFailure(t *testing.T) {
-	dir := t.TempDir()
 	writer := &captureWriter{}
 	gologger.DefaultLogger.SetWriter(writer)
 	t.Cleanup(func() { gologger.DefaultLogger.SetWriter(gologger_writer.NewCLI()) })
 
-	missing := filepath.Join(dir, "missing", "report.json")
-	client, err := New(&Options{JSONExporter: &jsonexporter.Options{File: missing}}, "", true)
+	client, err := New(&Options{}, "", true)
 	require.NoError(t, err)
-	require.NoError(t, client.CreateIssue(&output.ResultEvent{TemplateID: "t", Host: "example.com"}))
+	client.(*ReportingClient).RegisterExporter(failingCloseExporter{})
 	client.Close()
 
-	require.NoFileExists(t, missing)
 	writer.mu.Lock()
 	defer writer.mu.Unlock()
 	require.Len(t, writer.logs, 1)
-	require.Contains(t, writer.logs[0], "failed to create JSON file")
-	require.Contains(t, writer.logs[0], missing)
+	require.Contains(t, writer.logs[0], "disk full")
+}
+
+// An exporter that writes its file at the end of the scan has to fail when the
+// client is created, not after the scan has run and the results are lost.
+func TestReportingFileExportersRejectUnwritablePath(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing", "report")
+	for name, options := range map[string]*Options{
+		"json":  {JSONExporter: &jsonexporter.Options{File: missing + ".json"}},
+		"jsonl": {JSONLExporter: &jsonl.Options{File: missing + ".jsonl"}},
+		"sarif": {SarifExporter: &sarif.Options{File: missing + ".sarif"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := New(options, "", true)
+			require.ErrorContains(t, err, "no such file or directory")
+		})
+	}
 }
