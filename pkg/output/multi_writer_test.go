@@ -59,6 +59,26 @@ func TestMultiWriterKeepsEarlierErrorWhenLaterWriterSuppresses(t *testing.T) {
 	require.Zero(t, next.events)
 }
 
+func TestMultiWriterKeepsEarlierErrorWhenLaterWriterSuppressesFailure(t *testing.T) {
+	failing := &recordingWriter{err: errors.New("disk full")}
+	suppressing := &recordingWriter{err: ErrHoneypotSuppressed}
+	next := &recordingWriter{}
+	mw := NewMultiWriter(failing, suppressing, next)
+
+	err := mw.WriteFailure(&InternalWrappedEvent{})
+	require.ErrorIs(t, err, ErrHoneypotSuppressed)
+	require.ErrorContains(t, err, "disk full")
+	require.Equal(t, 1, failing.events, "the writer before the suppression still ran")
+	require.Equal(t, 1, suppressing.events)
+	require.Zero(t, next.events, "a suppressed failure event must not reach later writers")
+
+	// suppression alone, first in the chain, keeps later writers blocked too
+	err = NewMultiWriter(&recordingWriter{err: ErrHoneypotSuppressed}, next).WriteFailure(&InternalWrappedEvent{})
+	require.ErrorIs(t, err, ErrHoneypotSuppressed)
+	require.NotContains(t, err.Error(), "disk full")
+	require.Zero(t, next.events)
+}
+
 func TestMultiWriterWithoutWritersOrErrors(t *testing.T) {
 	require.NoError(t, NewMultiWriter().Write(&ResultEvent{}))
 	require.NoError(t, NewMultiWriter(&recordingWriter{}).WriteFailure(&InternalWrappedEvent{}))
