@@ -19,7 +19,7 @@ import (
 func TestWebSocketSilentUpgradeHonorsTimeoutWithContextDeadline(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 
 	release := make(chan struct{})
 	defer close(release)
@@ -30,7 +30,7 @@ func TestWebSocketSilentUpgradeHonorsTimeoutWithContextDeadline(t *testing.T) {
 				return
 			}
 			go func() {
-				defer conn.Close()
+				defer func() { _ = conn.Close() }()
 				<-release
 			}()
 		}
