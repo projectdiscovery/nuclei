@@ -15,14 +15,15 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
-	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	permissionutil "github.com/projectdiscovery/utils/permission"
 )
 
@@ -296,6 +297,390 @@ func TestFileExecuteWithResultsBulkSizeBelowOne(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.Equal(t, 1, matched)
+		})
+	}
+}
+
+type countingProgress struct {
+	progress.Progress
+	requests atomic.Int64
+	failed   atomic.Int64
+}
+
+func (c *countingProgress) IncrementRequests() {
+	c.requests.Add(1)
+	c.Progress.IncrementRequests()
+}
+
+func (c *countingProgress) IncrementFailedRequestsBy(count int64) {
+	c.failed.Add(count)
+	c.Progress.IncrementFailedRequestsBy(count)
+}
+
+func TestFileDecompressorMaxSize(t *testing.T) {
+	// Create uncompressed data: EARLY_DATA at start, 128KB of padding, then LATE_DATA.
+	var rawData bytes.Buffer
+	rawData.WriteString("EARLY_DATA\n")
+	rawData.Write(bytes.Repeat([]byte("A"), 128*1024))
+	rawData.WriteString("\nLATE_DATA\n")
+	gzData := gzipFile(t, rawData.Bytes())
+
+	// Same >64KB payload with a corrupted gzip CRC32 trailer: stops cleanly if
+	// decompression stops at max-size (64kb), proving bounded lazy streaming.
+	corruptTailGZ := append([]byte(nil), gzData...)
+	corruptTailGZ[len(corruptTailGZ)-1] ^= 0xff
+
+	// Smaller (>4KB so archives.Identify detects gzip) payload with a corrupted
+	// gzip CRC32 trailer that falls well within max-size: must fail the request.
+	var smallData bytes.Buffer
+	smallData.WriteString("EARLY_DATA\n")
+	smallData.Write(bytes.Repeat([]byte("B"), 8*1024))
+	smallData.WriteString("\n")
+	corruptWithinLimitGZ := gzipFile(t, smallData.Bytes())
+	corruptWithinLimitGZ[len(corruptWithinLimitGZ)-1] ^= 0xff
+
+	tests := []struct {
+		name           string
+		archiveBytes   []byte
+		maxSize        string
+		wantEarlyMatch bool
+		wantLateMatch  bool
+		wantCallbacks  int
+		wantRequests   int64
+		wantFailed     int64
+	}{
+		{
+			name:           "enforces max-size without temp file",
+			archiveBytes:   gzData,
+			maxSize:        "64kb",
+			wantEarlyMatch: true,
+			wantLateMatch:  false,
+			wantCallbacks:  1,
+			wantRequests:   1,
+			wantFailed:     0,
+		},
+		{
+			name:           "max-size no reads full decompressed stream without temp file",
+			archiveBytes:   gzData,
+			maxSize:        "no",
+			wantEarlyMatch: true,
+			wantLateMatch:  true,
+			wantCallbacks:  1,
+			wantRequests:   1,
+			wantFailed:     0,
+		},
+		{
+			name:           "stops decompressing at max-size before corrupt trailer",
+			archiveBytes:   corruptTailGZ,
+			maxSize:        "64kb",
+			wantEarlyMatch: true,
+			wantLateMatch:  false,
+			wantCallbacks:  1,
+			wantRequests:   1,
+			wantFailed:     0,
+		},
+		{
+			name:           "reports decompression error on corrupt stream within max-size",
+			archiveBytes:   corruptWithinLimitGZ,
+			maxSize:        "1Gb",
+			wantEarlyMatch: false,
+			wantLateMatch:  false,
+			wantCallbacks:  0,
+			wantRequests:   0,
+			wantFailed:     1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			inputDir := t.TempDir()
+			gzFilePath := filepath.Join(inputDir, "test.gz")
+			require.NoError(t, os.WriteFile(gzFilePath, tc.archiveBytes, permissionutil.TempFilePermission))
+
+			options := testutils.DefaultOptions.Copy()
+			testutils.Init(options)
+			t.Cleanup(func() { testutils.Cleanup(options) })
+
+			templateID := "testing-decompressor-max-size"
+			executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+				ID:   templateID,
+				Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+			})
+			prog := &countingProgress{Progress: executerOpts.Progress}
+			executerOpts.Progress = prog
+
+			request := &Request{
+				ID:          templateID,
+				MaxSize:     tc.maxSize,
+				NoRecursive: false,
+				Extensions:  []string{"all"},
+				Archive:     true,
+				Operators: operators.Operators{
+					Matchers: []*matchers.Matcher{
+						{
+							Name:  "early-match",
+							Part:  "raw",
+							Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+							Words: []string{"EARLY_DATA"},
+						},
+						{
+							Name:  "late-match",
+							Part:  "raw",
+							Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+							Words: []string{"LATE_DATA"},
+						},
+					},
+				},
+				options: executerOpts,
+			}
+			require.NoError(t, request.Compile(executerOpts))
+
+			// Redirect process temp dir after testutils.Init and Compile so any temp
+			// file created during decompression shows up in watchTmpDir.
+			watchTmpDir := t.TempDir()
+			t.Setenv("TMPDIR", watchTmpDir)
+			t.Setenv("TMP", watchTmpDir)
+			t.Setenv("TEMP", watchTmpDir)
+
+			var (
+				mu           sync.Mutex
+				matchedNames []string
+				callbacks    int
+				sawTempFiles int
+				firstReadErr error
+			)
+			input := contextargs.NewWithInput(t.Context(), inputDir)
+			err := request.ExecuteWithResults(input, make(output.InternalEvent), make(output.InternalEvent), func(event *output.InternalWrappedEvent) {
+				entries, readErr := os.ReadDir(watchTmpDir)
+				mu.Lock()
+				defer mu.Unlock()
+				callbacks++
+				if readErr != nil && firstReadErr == nil {
+					firstReadErr = readErr
+				}
+				if readErr == nil && len(entries) > sawTempFiles {
+					sawTempFiles = len(entries)
+				}
+				for _, res := range event.Results {
+					if res.MatcherName != "" {
+						matchedNames = append(matchedNames, res.MatcherName)
+					}
+				}
+			})
+			require.NoError(t, err)
+			require.NoError(t, firstReadErr)
+
+			entries, err := os.ReadDir(watchTmpDir)
+			require.NoError(t, err)
+			require.Empty(t, entries, "decompressor should not create temp files")
+			require.Zero(t, sawTempFiles, "decompressor should stream directly without writing temp files")
+
+			require.Equal(t, tc.wantCallbacks, callbacks)
+			require.Equal(t, tc.wantRequests, prog.requests.Load())
+			require.Equal(t, tc.wantFailed, prog.failed.Load())
+
+			if tc.wantEarlyMatch {
+				require.Contains(t, matchedNames, "early-match")
+			} else {
+				require.NotContains(t, matchedNames, "early-match")
+			}
+			if tc.wantLateMatch {
+				require.Contains(t, matchedNames, "late-match")
+			} else {
+				require.NotContains(t, matchedNames, "late-match")
+			}
+		})
+	}
+}
+
+func TestFileArchiveExtractorContinuesAfterEntryScanError(t *testing.T) {
+	// Build a two-entry ZIP where the first entry has a corrupted CRC (causing
+	// archive/zip to return zip.ErrChecksum) and the second entry matches.
+	corruptPayload := []byte("CORRUPT_ENTRY_PAYLOAD\n")
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	w1, err := zw.CreateHeader(&zip.FileHeader{
+		Name:   "corrupt.txt",
+		Method: zip.Store,
+	})
+	require.NoError(t, err)
+	_, err = w1.Write(corruptPayload)
+	require.NoError(t, err)
+	w2, err := zw.Create("match.txt")
+	require.NoError(t, err)
+	_, err = w2.Write([]byte("SECOND_ENTRY_MATCH\n"))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+
+	zipBytes := zipBuf.Bytes()
+	idx := bytes.Index(zipBytes, corruptPayload)
+	require.NotEqual(t, -1, idx, "stored payload should appear verbatim in zip archive")
+	zipBytes[idx] ^= 0xff
+
+	inputDir := t.TempDir()
+	zipPath := filepath.Join(inputDir, "two-entries.zip")
+	require.NoError(t, os.WriteFile(zipPath, zipBytes, permissionutil.TempFilePermission))
+
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	templateID := "testing-extractor-entry-error"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	prog := &countingProgress{Progress: executerOpts.Progress}
+	executerOpts.Progress = prog
+
+	request := &Request{
+		ID:          templateID,
+		MaxSize:     "1Mb",
+		NoRecursive: false,
+		Extensions:  []string{"all"},
+		Archive:     true,
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{
+				{
+					Name:  "second-entry-match",
+					Part:  "raw",
+					Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+					Words: []string{"SECOND_ENTRY_MATCH"},
+				},
+			},
+		},
+		options: executerOpts,
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	var (
+		mu           sync.Mutex
+		matchedNames []string
+	)
+	input := contextargs.NewWithInput(t.Context(), inputDir)
+	err = request.ExecuteWithResults(input, make(output.InternalEvent), make(output.InternalEvent), func(event *output.InternalWrappedEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, res := range event.Results {
+			if res.MatcherName != "" {
+				matchedNames = append(matchedNames, res.MatcherName)
+			}
+		}
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), prog.failed.Load(), "corrupt entry should be counted as failed")
+	require.Equal(t, int64(1), prog.requests.Load(), "second entry should still be scanned")
+	require.Contains(t, matchedNames, "second-entry-match")
+}
+
+func TestFileScanPreservesMatchesBeforeErrTooLong(t *testing.T) {
+	origChunkSize := chunkSize
+	chunkSize = 1024
+	t.Cleanup(func() { chunkSize = origChunkSize })
+
+	var withEarlyMatch bytes.Buffer
+	withEarlyMatch.WriteString("EARLY_MATCH\n")
+	withEarlyMatch.Write(bytes.Repeat([]byte("A"), 2048))
+
+	longLineOnly := bytes.Repeat([]byte("A"), 2048)
+
+	tests := []struct {
+		name          string
+		fileName      string
+		content       []byte
+		archive       bool
+		wantMatch     bool
+		wantCallbacks int
+	}{
+		{
+			name:          "plain file keeps match found before oversized line",
+			fileName:      "plain.txt",
+			content:       withEarlyMatch.Bytes(),
+			archive:       false,
+			wantMatch:     true,
+			wantCallbacks: 1,
+		},
+		{
+			name:          "gzip stream keeps match found before oversized line",
+			fileName:      "compressed.gz",
+			content:       gzipFile(t, withEarlyMatch.Bytes()),
+			archive:       true,
+			wantMatch:     true,
+			wantCallbacks: 1,
+		},
+		{
+			name:          "oversized line without prior match counts as completed empty result",
+			fileName:      "nomatch.txt",
+			content:       longLineOnly,
+			archive:       false,
+			wantMatch:     false,
+			wantCallbacks: 0,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			inputDir := t.TempDir()
+			filePath := filepath.Join(inputDir, tc.fileName)
+			require.NoError(t, os.WriteFile(filePath, tc.content, permissionutil.TempFilePermission))
+
+			options := testutils.DefaultOptions.Copy()
+			testutils.Init(options)
+			t.Cleanup(func() { testutils.Cleanup(options) })
+
+			templateID := "testing-err-too-long-preserves-matches"
+			executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+				ID:   templateID,
+				Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+			})
+			prog := &countingProgress{Progress: executerOpts.Progress}
+			executerOpts.Progress = prog
+
+			request := &Request{
+				ID:          templateID,
+				MaxSize:     "1Mb",
+				NoRecursive: false,
+				Extensions:  []string{"all"},
+				Archive:     tc.archive,
+				Operators: operators.Operators{
+					Matchers: []*matchers.Matcher{
+						{
+							Name:  "early-match",
+							Part:  "raw",
+							Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+							Words: []string{"EARLY_MATCH"},
+						},
+					},
+				},
+				options: executerOpts,
+			}
+			require.NoError(t, request.Compile(executerOpts))
+
+			var (
+				mu           sync.Mutex
+				matchedNames []string
+				callbacks    int
+			)
+			input := contextargs.NewWithInput(t.Context(), inputDir)
+			err := request.ExecuteWithResults(input, make(output.InternalEvent), make(output.InternalEvent), func(event *output.InternalWrappedEvent) {
+				mu.Lock()
+				defer mu.Unlock()
+				callbacks++
+				for _, res := range event.Results {
+					if res.MatcherName != "" {
+						matchedNames = append(matchedNames, res.MatcherName)
+					}
+				}
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.wantCallbacks, callbacks)
+			require.Equal(t, int64(1), prog.requests.Load())
+			require.Equal(t, int64(0), prog.failed.Load())
+			if tc.wantMatch {
+				require.Contains(t, matchedNames, "early-match")
+			} else {
+				require.Empty(t, matchedNames)
+			}
 		})
 	}
 }
