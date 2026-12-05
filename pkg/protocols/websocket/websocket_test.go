@@ -620,6 +620,55 @@ func TestReadServerMessageBoundsMessageSize(t *testing.T) {
 		})
 		require.ErrorContains(t, err, "larger than")
 	})
+	t.Run("fragments exactly at the limit", func(t *testing.T) {
+		msg, err := exchange(t, func(conn net.Conn) {
+			chunk := []byte(strings.Repeat("a", limit/4))
+			_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpText, false, chunk))
+			for i := 0; i < 3; i++ {
+				_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpContinuation, i == 2, chunk))
+			}
+		})
+		require.NoError(t, err)
+		require.Len(t, msg, limit)
+	})
+	t.Run("fragments one byte above the limit", func(t *testing.T) {
+		_, err := exchange(t, func(conn net.Conn) {
+			chunk := []byte(strings.Repeat("a", limit/4))
+			_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpText, false, chunk))
+			for i := 0; i < 2; i++ {
+				_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpContinuation, false, chunk))
+			}
+			_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpContinuation, false, chunk[:len(chunk)-1]))
+			_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpContinuation, true, []byte("ab")))
+		})
+		require.ErrorContains(t, err, "larger than")
+	})
+	t.Run("empty message", func(t *testing.T) {
+		msg, err := exchange(t, func(conn net.Conn) {
+			_ = wsutil.WriteServerMessage(conn, ws.OpText, nil)
+		})
+		require.NoError(t, err)
+		require.Empty(t, msg)
+	})
+	t.Run("stray continuation frame is a protocol error", func(t *testing.T) {
+		_, err := exchange(t, func(conn net.Conn) {
+			_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpContinuation, true, []byte("stray")))
+			_ = wsutil.WriteServerMessage(conn, ws.OpText, []byte("real"))
+		})
+		require.ErrorContains(t, err, "continuation")
+	})
+	t.Run("invalid utf-8 text is an error as before", func(t *testing.T) {
+		_, err := exchange(t, func(conn net.Conn) {
+			_ = wsutil.WriteServerMessage(conn, ws.OpText, []byte{0xff, 0xfe})
+		})
+		require.Error(t, err)
+	})
+	t.Run("close frame from the server is an error", func(t *testing.T) {
+		_, err := exchange(t, func(conn net.Conn) {
+			_ = wsutil.WriteServerMessage(conn, ws.OpClose, ws.NewCloseFrameBody(ws.StatusNormalClosure, ""))
+		})
+		require.Error(t, err)
+	})
 	t.Run("ping before the message is answered", func(t *testing.T) {
 		msg, err := exchange(t, func(conn net.Conn) {
 			_ = ws.WriteFrame(conn, ws.NewPingFrame([]byte("p")))
