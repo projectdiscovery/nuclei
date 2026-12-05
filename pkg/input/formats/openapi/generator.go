@@ -119,8 +119,8 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 }
 
 // parameterValueString renders a parameter value as text. A list becomes its
-// comma separated items rather than Go's bracketed slice form.
-func parameterValueString(value interface{}) string {
+// items joined by sep rather than Go's bracketed slice form.
+func parameterValueString(value interface{}, sep string) string {
 	items, ok := value.([]interface{})
 	if !ok {
 		return types.ToString(value)
@@ -129,7 +129,27 @@ func parameterValueString(value interface{}) string {
 	for _, item := range items {
 		parts = append(parts, types.ToString(item))
 	}
-	return strings.Join(parts, ",")
+	return strings.Join(parts, sep)
+}
+
+// explodeParameter reports whether an array is sent as repeated keys. Under
+// OAS 3.0.3 explode defaults to true only for the form style.
+func explodeParameter(value *openapi3.Parameter) bool {
+	if value.Explode != nil {
+		return *value.Explode
+	}
+	return value.Style == "" || value.Style == openapi3.SerializationForm
+}
+
+// arraySeparator picks the join separator for a non-exploded query array.
+func arraySeparator(style string) string {
+	switch style {
+	case openapi3.SerializationSpaceDelimited:
+		return " "
+	case openapi3.SerializationPipeDelimited:
+		return "|"
+	}
+	return ","
 }
 
 type generateReqOptions struct {
@@ -271,22 +291,22 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 
 		switch value.In {
 		case "query":
-			// A query array is `a=1&a=2` unless explode is false, then `a=1,2`.
-			if items, ok := paramValue.([]interface{}); ok && (value.Explode == nil || *value.Explode) {
+			// A query array is `a=1&a=2` when exploded, otherwise joined by the style separator.
+			if items, ok := paramValue.([]interface{}); ok && explodeParameter(value) {
 				for _, item := range items {
 					query.Add(value.Name, types.ToString(item))
 				}
 			} else {
-				query.Set(value.Name, parameterValueString(paramValue))
+				query.Set(value.Name, parameterValueString(paramValue, arraySeparator(value.Style)))
 			}
 		case "header":
-			req.Header.Set(value.Name, parameterValueString(paramValue))
+			req.Header.Set(value.Name, parameterValueString(paramValue, ","))
 		case "path":
 			opts.requestPath = fasttemplate.ExecuteStringStd(opts.requestPath, "{", "}", map[string]interface{}{
-				value.Name: parameterValueString(paramValue),
+				value.Name: parameterValueString(paramValue, ","),
 			})
 		case "cookie":
-			req.AddCookie(&http.Cookie{Name: value.Name, Value: parameterValueString(paramValue)})
+			req.AddCookie(&http.Cookie{Name: value.Name, Value: parameterValueString(paramValue, ",")})
 		}
 	}
 	if missingAuth {

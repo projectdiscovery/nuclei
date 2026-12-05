@@ -18,6 +18,8 @@ func TestArrayParameterValues(t *testing.T) {
 	}{
 		{name: "query exploded", in: "query", extra: "style: form", path: "/a", query: "q=z"},
 		{name: "query not exploded", in: "query", extra: "explode: false", path: "/a", query: "q=z"},
+		{name: "space delimited default", in: "query", extra: "style: spaceDelimited", path: "/a", query: "q=z"},
+		{name: "pipe delimited", in: "query", extra: "style: pipeDelimited, explode: false", path: "/a", query: "q=z"},
 		{name: "header", in: "header", extra: "style: simple", path: "/a", header: "z"},
 		{name: "path", in: "path", extra: "style: simple", path: "/a/z"},
 	} {
@@ -46,6 +48,37 @@ func TestArrayParameterValues(t *testing.T) {
 			require.Equal(t, test.path, gotPath)
 			require.Equal(t, test.query, gotQuery)
 			require.Equal(t, test.header, gotHeader)
+		})
+	}
+}
+
+func TestArrayParameterSeparators(t *testing.T) {
+	for _, test := range []struct{ name, style, explode, query string }{
+		{"form default", "form", "", "q=a&q=b"},
+		{"no style default", "", "", "q=a&q=b"},
+		{"form not exploded", "form", "explode: false", "q=a%2Cb"},
+		{"space default", "spaceDelimited", "", "q=a+b"},
+		{"space not exploded", "spaceDelimited", "explode: false", "q=a+b"},
+		{"pipe default", "pipeDelimited", "", "q=a%7Cb"},
+		{"pipe exploded", "pipeDelimited", "explode: true", "q=a&q=b"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			extra := ""
+			if test.style != "" {
+				extra += ", style: " + test.style
+			}
+			if test.explode != "" {
+				extra += ", " + test.explode
+			}
+			spec := "openapi: 3.0.0\ninfo: {title: t, version: \"1\"}\nservers: [{url: \"http://x.test\"}]\npaths:\n  /a:\n    get:\n      parameters:\n      - {name: q, in: query, required: true" + extra + ", schema: {type: array, items: {type: string}, default: [a, b]}}\n      responses: {\"200\": {description: ok}}\n"
+			parser := New()
+			parser.SetOptions(formats.InputFormatOptions{SkipFormatValidation: true})
+			var got string
+			require.NoError(t, parser.Parse(strings.NewReader(spec), func(r *httpTypes.RequestResponse) bool {
+				got = r.URL.RawQuery
+				return false
+			}, "spec.yaml"))
+			require.Equal(t, test.query, got)
 		})
 	}
 }
