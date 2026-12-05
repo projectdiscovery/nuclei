@@ -588,7 +588,10 @@ func TestDialThroughUpstreamProxy_DeadlineClearedAfterHandshake(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	// Do not set a read deadline here: it would replace the handshake deadline
+	// this test checks. A watchdog bounds the wait instead.
+	watchdog := time.AfterFunc(3*time.Second, func() { _ = conn.Close() })
+	defer watchdog.Stop()
 	buf := make([]byte, 4)
 	_, err = io.ReadFull(conn, buf)
 	require.NoError(t, err)
@@ -687,7 +690,9 @@ func TestHeadlessProxy_ClientCloseDuringPendingResponseClosesUpstream(t *testing
 		<-r.Context().Done()
 		close(requestDone)
 	}))
-	defer origin.Close()
+	// t.Cleanup, not defer: the proxy cleanup registered below runs first and
+	// closes the upstream connection, so this close never waits on the handler.
+	t.Cleanup(origin.Close)
 
 	proxy := startHeadlessProxy(t, nil)
 	clientConn, err := net.Dial("tcp", proxy.Addr())
@@ -711,6 +716,190 @@ func TestHeadlessProxy_ClientCloseDuringPendingResponseClosesUpstream(t *testing
 	case <-time.After(5 * time.Second):
 		t.Fatal("the proxy kept the upstream request after the client left")
 	}
+}
+
+// TestDialThroughUpstreamProxy_AcceptsAny2xx checks that an upstream proxy
+// answering CONNECT with any 2xx status, not only 200, opens the tunnel, as
+// RFC 9110 section 9.3.6 describes.
+func TestDialThroughUpstreamProxy_AcceptsAny2xx(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = http.ReadRequest(bufio.NewReader(conn))
+		_, _ = conn.Write([]byte("HTTP/1.1 201 Created\r\n\r\n"))
+		buf := make([]byte, 4)
+		if _, readErr := io.ReadFull(conn, buf); readErr != nil {
+			return
+		}
+		_, _ = conn.Write(buf)
+	}()
+
+	conn, err := dialThroughUpstreamProxy(ln.Addr().String(), "example.com:443")
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	_, err = conn.Write([]byte("ping"))
+	require.NoError(t, err)
+	buf := make([]byte, 4)
+	_, err = io.ReadFull(conn, buf)
+	require.NoError(t, err)
+	require.Equal(t, "ping", string(buf))
+}
+
+// upgradeOrigin starts a raw server that answers the upgrade request with the
+// given responses and then echoes the tunneled bytes back.
+func upgradeOrigin(t *testing.T, responses ...string) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		req, readErr := http.ReadRequest(bufio.NewReader(conn))
+		if readErr != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, req.Body)
+		for _, resp := range responses {
+			if _, writeErr := conn.Write([]byte(resp)); writeErr != nil {
+				return
+			}
+		}
+		_, _ = io.Copy(conn, conn)
+	}()
+	return ln
+}
+
+const switchProtocolsResponse = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+
+func upgradeRequest(host string) string {
+	return fmt.Sprintf("GET http://%s/ HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n", host, host)
+}
+
+// TestHeadlessProxy_UpgradeTunnelSurvivesIdleAfterUpgrade checks that the
+// client-gone watcher's poll deadline does not leak into the tunnel: an
+// upgraded connection that stays idle far longer than the poll interval must
+// still carry bytes.
+func TestHeadlessProxy_UpgradeTunnelSurvivesIdleAfterUpgrade(t *testing.T) {
+	ln := upgradeOrigin(t, switchProtocolsResponse)
+	host := ln.Addr().String()
+
+	proxy := startHeadlessProxy(t, nil)
+	conn, err := net.Dial("tcp", proxy.Addr())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+
+	_, err = fmt.Fprint(conn, upgradeRequest(host))
+	require.NoError(t, err)
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+
+	// Idle far longer than the watcher's poll interval, then use the tunnel.
+	time.Sleep(500 * time.Millisecond)
+	_, err = conn.Write([]byte("ping"))
+	require.NoError(t, err)
+	buf := make([]byte, 4)
+	_, err = io.ReadFull(conn, buf)
+	require.NoError(t, err)
+	require.Equal(t, "ping", string(buf))
+}
+
+// TestHeadlessProxy_UpgradePassesInformationalResponses checks that
+// informational responses before the 101, such as 103 Early Hints, reach the
+// client and do not end the upgrade.
+func TestHeadlessProxy_UpgradePassesInformationalResponses(t *testing.T) {
+	ln := upgradeOrigin(t, "HTTP/1.1 103 Early Hints\r\nLink: </style.css>\r\n\r\n", switchProtocolsResponse)
+	host := ln.Addr().String()
+
+	proxy := startHeadlessProxy(t, nil)
+	conn, err := net.Dial("tcp", proxy.Addr())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+
+	_, err = fmt.Fprint(conn, upgradeRequest(host))
+	require.NoError(t, err)
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, nil)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusEarlyHints, resp.StatusCode)
+	resp, err = http.ReadResponse(reader, nil)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+
+	_, err = conn.Write([]byte("ping"))
+	require.NoError(t, err)
+	buf := make([]byte, 4)
+	_, err = io.ReadFull(conn, buf)
+	require.NoError(t, err)
+	require.Equal(t, "ping", string(buf))
+}
+
+// TestHeadlessProxy_UpgradeClientHalfCloseBefore101DoesNotPanic checks the
+// race where the client half-closes while the 101 is in flight: the watcher
+// tears the upstream down, and the upgrade branch must not tunnel through a
+// cleared connection.
+func TestHeadlessProxy_UpgradeClientHalfCloseBefore101DoesNotPanic(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		req, readErr := http.ReadRequest(bufio.NewReader(conn))
+		if readErr != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, req.Body)
+		// The 101 answers at once, so it lands in the proxy while the client's
+		// half-close is in flight.
+		_, _ = conn.Write([]byte(switchProtocolsResponse))
+		_, _ = io.Copy(io.Discard, conn)
+	}()
+	host := ln.Addr().String()
+
+	proxy := startHeadlessProxy(t, nil)
+	conn, err := net.Dial("tcp", proxy.Addr())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+
+	_, err = fmt.Fprint(conn, upgradeRequest(host))
+	require.NoError(t, err)
+	// Half-close while the proxy is between reading the 101 and tunneling: the
+	// watcher's in-flight poll then clears the upstream after the response was
+	// already read.
+	time.Sleep(10 * time.Millisecond)
+	require.NoError(t, conn.(*net.TCPConn).CloseWrite())
+
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, nil)
+	if err == nil {
+		// The 101 was read before the clear: the proxy must close instead of
+		// tunneling through the cleared upstream.
+		require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+		_, _ = io.Copy(io.Discard, reader)
+	}
+	// An early EOF is the other valid ordering: the watcher won before the 101
+	// was read. Either way the proxy survived; without the upstream guard a
+	// panic in the tunnel goroutine would take the whole test binary down.
 }
 
 func TestPlainHTTPAddress(t *testing.T) {

@@ -321,7 +321,8 @@ func dialThroughUpstreamProxy(proxyHost, dialAddr string) (net.Conn, error) {
 		_ = proxyConn.Close()
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
+	// RFC 9110 section 9.3.6: any 2xx response means the tunnel is open.
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		_ = resp.Body.Close()
 		_ = proxyConn.Close()
 		return nil, fmt.Errorf("upstream proxy CONNECT returned %d", resp.StatusCode)
@@ -398,6 +399,9 @@ func watchClientGone(clientConn net.Conn, clientReader *bufio.Reader, upstream *
 	return func() {
 		close(stopCh)
 		<-done
+		// The watcher polled with a short read deadline; clear it so a
+		// tunnel or the keep-alive loop does not inherit it.
+		_ = clientConn.SetReadDeadline(time.Time{})
 	}
 }
 
@@ -449,8 +453,18 @@ func (p *headlessProxy) handleHTTP(clientConn net.Conn, clientReader *bufio.Read
 
 	if isUpgrade {
 		// Not a request/response exchange anymore after the handshake: tunnel the
-		// rest, bytes already buffered on both sides included.
+		// rest, bytes already buffered on both sides included. Informational
+		// responses such as 103 Early Hints can precede the 101 and go to the
+		// client first.
 		resp, err := http.ReadResponse(upReader, req)
+		for err == nil && resp.StatusCode >= 100 && resp.StatusCode < 200 && resp.StatusCode != http.StatusSwitchingProtocols {
+			if werr := resp.Write(clientConn); werr != nil {
+				stopWatching()
+				upstream.close()
+				return false
+			}
+			resp, err = http.ReadResponse(upReader, req)
+		}
 		stopWatching()
 		if err != nil {
 			upstream.close()
@@ -461,7 +475,15 @@ func (p *headlessProxy) handleHTTP(clientConn net.Conn, clientReader *bufio.Read
 			return false
 		}
 		if resp.StatusCode == http.StatusSwitchingProtocols {
-			p.tunnel(clientConn, clientReader, upstream.conn, upstream.reader)
+			// The watcher can have torn the upstream down when the client
+			// half-closed while the 101 was in flight.
+			upstream.mu.Lock()
+			upConn, upDestReader := upstream.conn, upstream.reader
+			upstream.mu.Unlock()
+			if upConn == nil || upDestReader == nil {
+				return false
+			}
+			p.tunnel(clientConn, clientReader, upConn, upDestReader)
 		}
 		upstream.close()
 		return false
