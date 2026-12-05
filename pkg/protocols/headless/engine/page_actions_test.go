@@ -1166,8 +1166,10 @@ func TestHeadlessRunHonorsParentCancellation(t *testing.T) {
 
 	parent, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	canceledAt := make(chan time.Time, 1)
 	go func() {
 		<-requestStarted
+		canceledAt <- time.Now()
 		cancel()
 	}()
 
@@ -1177,12 +1179,15 @@ func TestHeadlessRunHonorsParentCancellation(t *testing.T) {
 		Data:       map[string]string{"url": "{{BaseURL}}"},
 	}}
 
-	startedAt := time.Now()
 	_, page, err := instance.Run(input, actions, nil, &Options{Timeout: 5 * time.Second, Options: opts})
+	returnedAt := time.Now()
 
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, page)
-	require.Less(t, time.Since(startedAt), 2*time.Second)
+	// Measure from the cancel, not from the start: browser launch and the first
+	// request are slow on shared CI runners. The run must return well before the
+	// 5s action timeout, which would otherwise be what ends it.
+	require.Less(t, returnedAt.Sub(<-canceledAt), 3*time.Second)
 }
 
 func TestContainsAnyModificationActionType(t *testing.T) {
@@ -1281,4 +1286,21 @@ func TestBrowserCookiesOutsideInputPath(t *testing.T) {
 		require.Equal(t, "s1", out["session"])
 		require.Equal(t, "abc", out["token"], "a cookie scoped to another path must still be exposed")
 	})
+}
+
+func TestSleepContextStopsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+
+	start := time.Now()
+	err := sleepContext(ctx, 30*time.Second)
+
+	require.ErrorIs(t, err, context.Canceled)
+	require.Less(t, time.Since(start), 5*time.Second, "sleep kept running after the context ended")
+}
+
+func TestSleepContextWaitsForDuration(t *testing.T) {
+	start := time.Now()
+	require.NoError(t, sleepContext(context.Background(), 150*time.Millisecond))
+	require.GreaterOrEqual(t, time.Since(start), 150*time.Millisecond)
 }
