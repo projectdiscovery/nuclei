@@ -2133,9 +2133,6 @@ func hostWithoutPort(host string) string {
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		return host[1 : len(host)-1]
 	}
-	if strings.Count(host, ":") == 1 {
-		return host[:strings.Index(host, ":")]
-	}
 	return host
 }
 
