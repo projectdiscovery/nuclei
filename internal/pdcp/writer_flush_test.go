@@ -1,7 +1,9 @@
 package pdcp
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	pdcpauth "github.com/projectdiscovery/utils/auth/pdcp"
 	"github.com/stretchr/testify/require"
 )
@@ -131,4 +134,100 @@ func TestSetScanIDConcurrentWithUpload(t *testing.T) {
 	_ = w.Close()
 	wg.Wait()
 	<-u.done
+}
+
+// TestAutoCommitDoesNotGrowChunkAfterFailedUpload checks that a chunk whose
+// upload failed is not extended past MaxChunkSize with the next lines.
+func TestAutoCommitDoesNotGrowChunkAfterFailedUpload(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		sizes   []int
+		reqSeen int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		reqSeen++
+		first := reqSeen == 1
+		sizes = append(sizes, len(body))
+		mu.Unlock()
+		if first {
+			// a 4xx is not retried by the client, the upload fails at once
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"abcdefghij0123456789"}`))
+	}))
+	t.Cleanup(srv.Close)
+	parsed, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	u := &UploadWriter{
+		creds:     &pdcpauth.PDCPCredentials{APIKey: "k", Server: srv.URL},
+		uploadURL: parsed,
+		client:    newUploadClient(),
+		done:      make(chan struct{}, 1),
+		TeamID:    NoneTeamID,
+		Logger:    gologger.DefaultLogger,
+	}
+	reader, w := io.Pipe()
+	go u.autoCommit(context.Background(), reader)
+
+	line := strings.Repeat("a", 1500*1024) + "\n"
+	for i := 0; i < 6; i++ {
+		_, err := w.Write([]byte(line))
+		require.NoError(t, err)
+	}
+	require.NoError(t, w.Close())
+	<-u.done
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.NotEmpty(t, sizes)
+	for _, size := range sizes {
+		require.LessOrEqual(t, size, MaxChunkSize, "a chunk must never exceed MaxChunkSize")
+	}
+}
+
+// TestCloseUploadsResultsWrittenBeforeClose runs the real writer: results
+// written before Close must reach the server, which they did not when Close
+// cancelled the uploader before closing the output pipe.
+func TestCloseUploadsResultsWrittenBeforeClose(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		lines int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		// a slow server keeps the uploader busy, so results pile up behind it
+		time.Sleep(200 * time.Millisecond)
+		mu.Lock()
+		lines += bytes.Count(body, []byte("\n"))
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"id":"abcdefghij0123456789"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	u, err := NewUploadWriter(context.Background(), gologger.DefaultLogger, &pdcpauth.PDCPCredentials{APIKey: "k", Server: srv.URL})
+	require.NoError(t, err)
+
+	const results = 12
+	big := strings.Repeat("a", 1500*1024)
+	for i := 0; i < results; i++ {
+		require.NoError(t, u.Write(&output.ResultEvent{TemplateID: "close-test", Host: "example.com", Matched: fmt.Sprintf("https://example.com/%d/%s", i, big)}))
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		u.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Close did not return")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, results, lines, "Close must upload every result written before it")
 }

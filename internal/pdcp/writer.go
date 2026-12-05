@@ -192,13 +192,16 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 	}()
 	// temporary buffer to store the results
 	buff := &bytes.Buffer{}
-	flush := func() {
+	// flush uploads the buffer. It reports whether the buffer is empty after.
+	flush := func() bool {
 		if buff.Len() == 0 {
-			return
+			return true
 		}
 		if err := u.uploadChunk(buff); err != nil {
 			u.Logger.Error().Msgf("Failed to upload scan results on cloud: %v", err)
+			return false
 		}
+		return true
 	}
 	ticker := time.NewTicker(flushTimer)
 	defer ticker.Stop()
@@ -217,8 +220,14 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 				return
 			}
 			if buff.Len() > 0 && buff.Len()+len(line) > MaxChunkSize {
-				// flush existing buffer, the line goes into the next chunk
-				flush()
+				// flush existing buffer, the line goes into the next chunk. The
+				// upload client has already retried, so a chunk that still fails
+				// is dropped: appending to it would grow it past MaxChunkSize
+				// without bound while the server keeps refusing it.
+				if !flush() {
+					u.Logger.Error().Msgf("Dropping %d bytes of scan results that could not be uploaded", buff.Len())
+					buff.Reset()
+				}
 			}
 			buff.WriteString(line)
 		}
