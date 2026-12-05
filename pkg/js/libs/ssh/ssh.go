@@ -61,11 +61,12 @@ func (c *SSHClient) SetTimeout(sec int) {
 // ```
 func (c *SSHClient) Connect(ctx context.Context, host string, port int, username, password string) (bool, error) {
 	executionId := ctx.Value("executionId").(string)
-	conn, err := connect(&connectOptions{
+	conn, err := connect(ctx, &connectOptions{
 		Host:        host,
 		Port:        port,
 		User:        username,
 		Password:    password,
+		Timeout:     c.timeout,
 		ExecutionId: executionId,
 	})
 	if err != nil {
@@ -89,11 +90,12 @@ func (c *SSHClient) Connect(ctx context.Context, host string, port int, username
 // ```
 func (c *SSHClient) ConnectWithKey(ctx context.Context, host string, port int, username, key string) (bool, error) {
 	executionId := ctx.Value("executionId").(string)
-	conn, err := connect(&connectOptions{
+	conn, err := connect(ctx, &connectOptions{
 		Host:        host,
 		Port:        port,
 		User:        username,
 		PrivateKey:  key,
+		Timeout:     c.timeout,
 		ExecutionId: executionId,
 	})
 
@@ -291,7 +293,10 @@ func connectSSHInfoMode(ctx context.Context, opts *connectOptions) (*ssh.Handsha
 	return data, nil
 }
 
-func connect(opts *connectOptions) (*ssh.Client, error) {
+func connect(ctx context.Context, opts *connectOptions) (*ssh.Client, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := opts.validate(); err != nil {
 		return nil, err
 	}
@@ -334,9 +339,33 @@ func connect(opts *connectOptions) (*ssh.Client, error) {
 	}
 
 	host := strings.TrimSuffix(strings.TrimPrefix(opts.Host, "["), "]")
-	client, err := ssh.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(opts.Port)), conf)
+	rhost := net.JoinHostPort(host, strconv.Itoa(opts.Port))
+	conn, err := (&net.Dialer{Timeout: opts.Timeout}).DialContext(ctx, "tcp", rhost)
 	if err != nil {
 		return nil, err
 	}
-	return client, nil
+	// Bound the handshake by the timeout and by ctx, then clear the deadline so
+	// the established session does not die when the handshake budget runs out.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	if err := conn.SetDeadline(time.Now().Add(opts.Timeout)); err != nil {
+		stop()
+		_ = conn.Close()
+		return nil, err
+	}
+	sshConn, chans, reqs, err := ssh.NewClientConn(conn, rhost, conf)
+	if !stop() && ctx.Err() != nil {
+		if err == nil {
+			_ = sshConn.Close()
+		}
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		_ = sshConn.Close()
+		return nil, err
+	}
+	return ssh.NewClient(sshConn, chans, reqs), nil
 }
