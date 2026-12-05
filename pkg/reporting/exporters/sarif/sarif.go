@@ -99,7 +99,15 @@ func fileURI(file string) string {
 	// a path such as "link/../report.sarif" the file is written next to the
 	// symlink target, not next to the symlink.
 	dir, name := filepath.Split(file)
-	if !filepath.IsAbs(dir) {
+	switch {
+	case filepath.IsAbs(dir):
+	case filepath.VolumeName(dir) != "" || (dir != "" && os.IsPathSeparator(dir[0])):
+		// a Windows drive-relative ("C:report") or drive-rooted ("\report")
+		// path is not relative to the working directory
+		if absolute, err := filepath.Abs(dir); err == nil {
+			dir = absolute
+		}
+	default:
 		// joined by hand: filepath.Join would clean "link/.." away
 		if wd, err := os.Getwd(); err == nil {
 			dir = wd + string(filepath.Separator) + dir

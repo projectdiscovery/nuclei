@@ -388,7 +388,29 @@ func TestFileURI(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("checks a unix file URI")
 	}
-	require.Equal(t, "file:///tmp/nuclei%20out/report.sarif", fileURI("/tmp/nuclei out/report.sarif"))
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	dir := filepath.Join(root, "nuclei out")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+
+	got := fileURI(filepath.Join(dir, "report.sarif"))
+	require.Contains(t, got, "/nuclei%20out/report.sarif")
+	require.Equal(t, (&url.URL{Scheme: "file", Path: filepath.Join(dir, "report.sarif")}).String(), got)
+}
+
+func TestFileURIWindowsDriveRooted(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("checks a windows drive-rooted path")
+	}
+	t.Chdir(t.TempDir())
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+
+	// `\report.sarif` is written at the root of the current drive, not in
+	// the working directory
+	uri, err := url.Parse(fileURI(`\report.sarif`))
+	require.NoError(t, err)
+	require.True(t, strings.EqualFold("/"+filepath.VolumeName(wd)+"/report.sarif", uri.Path), uri.Path)
 }
 
 func TestExport_Close_RoundTrip(t *testing.T) {
