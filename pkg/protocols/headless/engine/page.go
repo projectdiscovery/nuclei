@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -57,6 +58,9 @@ type Options struct {
 	Timeout       time.Duration
 	DisableCookie bool
 	Options       *types.Options
+	// EvalContext carries the DSL scan authority and template file sandbox
+	// used when rendering action arguments.
+	EvalContext *dsl.EvalContext
 	// OnNavigationResponse receives the response to the initial URL once the
 	// actions ran, even when they failed: the browser fails a navigation on
 	// an error status with an empty body, and that status still matters.

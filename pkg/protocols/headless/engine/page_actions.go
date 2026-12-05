@@ -14,11 +14,11 @@ import (
 	"github.com/kitabisa/go-ci"
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
-	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	filepathutil "github.com/projectdiscovery/nuclei/v3/pkg/utils/filepath"
 	"github.com/projectdiscovery/rod"
 	"github.com/projectdiscovery/rod/lib/input"
@@ -1084,12 +1084,15 @@ func (p *Page) getActionArg(action *Action, arg string) (string, error) {
 		return "", errkit.Wrapf(err, "argument %q, value: %q", arg, argValue)
 	}
 
-	var scanOptions *types.Options
+	var evalCtx *dsl.EvalContext
 	if p.options != nil {
-		scanOptions = p.options.Options
+		evalCtx = p.options.EvalContext
+		if evalCtx == nil && p.options.Options != nil {
+			evalCtx = &dsl.EvalContext{Options: p.options.Options}
+		}
 	}
 	result, err := render.Render(render.Input{
-		Options:      scanOptions,
+		EvalContext:  evalCtx,
 		Text:         argValue,
 		Values:       p.variables,
 		InteractURLs: prepared.InteractURLs,

@@ -26,17 +26,42 @@ import (
 // EvalWithOptions evaluates an expression with the current scan's network policy.
 // Cached expressions remain context-free; scan authority is never stored in them.
 func EvalWithOptions(expression *govaluate.EvaluableExpression, values map[string]interface{}, options *types.Options) (interface{}, error) {
-	if options == nil || !hasNetworkHelper(expression.String()) {
+	if options == nil {
+		return expression.Evaluate(values)
+	}
+	return EvalWithContext(expression, values, &EvalContext{Options: options})
+}
+
+// EvalWithContext evaluates an expression with the scan authority and template
+// sandbox in ctx. Network helpers are bound only when ctx carries options, and
+// file() only when ctx carries a file load context; otherwise the global
+// registry denies them.
+func EvalWithContext(expression *govaluate.EvaluableExpression, values map[string]interface{}, ctx *EvalContext) (interface{}, error) {
+	if ctx == nil {
+		return expression.Evaluate(values)
+	}
+
+	source := expression.String()
+	bindNetwork := ctx.Options != nil && hasNetworkHelper(source)
+	bindFile := ctx.Files != nil && hasFileHelper(source)
+	if !bindNetwork && !bindFile {
 		return expression.Evaluate(values)
 	}
 
 	functions := maps.Clone(HelperFunctions)
-	functions["resolve"] = func(args ...interface{}) (interface{}, error) { return resolve(options, args...) }
-	functions["public_ip"] = func(args ...interface{}) (interface{}, error) { return publicIP(options, args...) }
-	functions["publicip"] = functions["public_ip"]
-	functions["jarm"] = func(args ...interface{}) (interface{}, error) { return jarm(options, args...) }
+	if bindNetwork {
+		options := ctx.Options
+		functions["resolve"] = func(args ...interface{}) (interface{}, error) { return resolve(options, args...) }
+		functions["public_ip"] = func(args ...interface{}) (interface{}, error) { return publicIP(options, args...) }
+		functions["publicip"] = functions["public_ip"]
+		functions["jarm"] = func(args ...interface{}) (interface{}, error) { return jarm(options, args...) }
+	}
+	if bindFile {
+		files := ctx.Files
+		functions["file"] = func(args ...interface{}) (interface{}, error) { return fileHelper(files, args...) }
+	}
 
-	bound, err := govaluate.NewEvaluableExpressionWithFunctions(expression.String(), functions)
+	bound, err := govaluate.NewEvaluableExpressionWithFunctions(source, functions)
 	if err != nil {
 		return nil, err
 	}

@@ -44,9 +44,10 @@ func EvaluateByte(data []byte, base map[string]interface{}) ([]byte, error) {
 	return []byte(finalData), err
 }
 
-// EvaluateWithOptions renders expressions using the current scan's network policy.
-func EvaluateWithOptions(data string, base map[string]interface{}, options *types.Options) (string, error) {
-	return evaluate(data, base, options)
+// EvaluateWithOptions renders expressions using the current scan's network
+// policy and template file sandbox carried by ctx.
+func EvaluateWithOptions(data string, base map[string]interface{}, ctx *dsl.EvalContext) (string, error) {
+	return evaluate(data, base, ctx)
 }
 
 // evaluate renders data, the template text, with base, the data values.
@@ -60,7 +61,7 @@ func EvaluateWithOptions(data string, base map[string]interface{}, options *type
 //
 // Expressions can be simple (base keys) or complex (helper functions and base
 // keys). Literals such as {{2+2}} are not expressions.
-func evaluate(data string, base map[string]interface{}, options *types.Options) (string, error) {
+func evaluate(data string, base map[string]interface{}, ctx *dsl.EvalContext) (string, error) {
 	spans := findExpressionSpans(data, marker.ParenthesisOpen, marker.ParenthesisClose, base)
 	if len(spans) == 0 {
 		return replacer.Replace(data, base), nil
@@ -74,7 +75,7 @@ func evaluate(data string, base map[string]interface{}, options *types.Options) 
 	builder.Grow(len(data))
 
 	for _, span := range spans {
-		result, err := evaluateExpression(span.expression, base, options)
+		result, err := evaluateExpression(span.expression, base, ctx)
 		if err != nil {
 			return data, err
 		}
@@ -92,7 +93,7 @@ func evaluate(data string, base map[string]interface{}, options *types.Options) 
 
 // evaluateExpression compiles and evaluates one template-authored expression,
 // the text between its markers, and returns the result as text.
-func evaluateExpression(expression string, base map[string]any, options *types.Options) (string, error) {
+func evaluateExpression(expression string, base map[string]any, ctx *dsl.EvalContext) (string, error) {
 	source := replaceStringPlaceholders(expression, base)
 
 	// A source that differs from the expression carries inlined values, which
@@ -110,7 +111,7 @@ func evaluateExpression(expression string, base map[string]any, options *types.O
 		return "", fmt.Errorf("failed to compile expression %q: %w", expression, err)
 	}
 
-	result, err := dsl.EvalWithOptions(compiled, base, options)
+	result, err := dsl.EvalWithContext(compiled, base, ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to evaluate expression %q: %w", expression, err)
 	}
