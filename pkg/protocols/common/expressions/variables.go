@@ -54,7 +54,7 @@ func scanMarker(data string, start int, quoteAware, rawOpen bool) (name string, 
 	for i := start; i < len(data); {
 		// A marker opened with two raw braces closes on }} or on two encoded
 		// braces, not on a mix of both.
-		if n, enc, mixed := closer(data, i); n > 0 && i > start && (quote == 0 || !enc) && !(rawOpen && mixed) {
+		if n, enc, mixed := closer(data, i); n > 0 && i > start && (quote == 0 || !enc) && (!rawOpen || !mixed) {
 			return data[start:i], i + n, true
 		}
 		c := data[i]
