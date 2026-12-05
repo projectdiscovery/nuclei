@@ -9,19 +9,24 @@ import (
 )
 
 func TestServerURLTrailingSlash(t *testing.T) {
-	for server, expected := range map[string]string{
-		"http://x.test/":     "http://x.test/a",
-		"http://x.test/api/": "http://x.test/api/a",
-		"http://x.test/api":  "http://x.test/api/a",
-		"http://x.test":      "http://x.test/a",
+	for _, c := range []struct{ server, key, expected string }{
+		{"http://x.test/", "/a", "http://x.test/a"},
+		{"http://x.test/api/", "/a", "http://x.test/api/a"},
+		{"http://x.test/api", "/a", "http://x.test/api/a"},
+		{"http://x.test", "/a", "http://x.test/a"},
+		{"http://x.test/", "users", "http://x.test/users"},
+		{"http://x.test/v1/", "users", "http://x.test/v1/users"},
+		{"http://x.test/", "/", "http://x.test/"},
+		{"http://x.test/api/", "/", "http://x.test/api/"},
 	} {
-		t.Run(server, func(t *testing.T) {
+		server, expected := c.server, c.expected
+		t.Run(server+"|"+c.key, func(t *testing.T) {
 			spec := `openapi: 3.0.0
 info: {title: t, version: "1"}
 servers:
   - url: ` + server + `
 paths:
-  /a:
+  "` + c.key + `":
     get:
       responses:
         "200": {description: ok}
