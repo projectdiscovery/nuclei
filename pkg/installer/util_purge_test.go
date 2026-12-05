@@ -3,6 +3,7 @@ package installer
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -13,6 +14,9 @@ import (
 // subdirectory: before the fix the WalkDir callback dereferenced a nil
 // fs.DirEntry and panicked.
 func TestPurgeEmptyDirectoriesUnreadable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows ignores POSIX permission bits on mkdir")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root can read chmod-000 directories")
 	}
@@ -28,6 +32,9 @@ func TestPurgeEmptyDirectoriesUnreadable(t *testing.T) {
 
 // TestIsEmptyDirUnreadable: an unreadable directory is not known to be empty.
 func TestIsEmptyDirUnreadable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows ignores POSIX permission bits on mkdir")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root can read chmod-000 directories")
 	}
