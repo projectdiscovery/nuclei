@@ -231,3 +231,77 @@ func TestCloseUploadsResultsWrittenBeforeClose(t *testing.T) {
 	defer mu.Unlock()
 	require.Equal(t, results, lines, "Close must upload every result written before it")
 }
+
+// TestSettersConcurrentWithUpload runs under -race: the scan name and team id
+// are set by the caller while the uploader goroutine reads them to build
+// requests, and the request carries the values that were set.
+func TestSettersConcurrentWithUpload(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		lastTeam string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		mu.Lock()
+		lastTeam = r.Header.Get(teamIDHeader)
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"id":"abcdefghij0123456789"}`))
+	}))
+	t.Cleanup(srv.Close)
+	u, err := NewUploadWriter(context.Background(), gologger.DefaultLogger, &pdcpauth.PDCPCredentials{APIKey: "k", Server: srv.URL})
+	require.NoError(t, err)
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				u.SetScanName("scan")
+				u.SetTeamID("team-1")
+			}
+		}
+	}()
+	// large results overflow the chunk, so uploads run while the setters do
+	big := strings.Repeat("a", 1500*1024)
+	for i := 0; i < 8; i++ {
+		_ = u.Write(&output.ResultEvent{TemplateID: "t", Host: "h", Matched: big})
+	}
+	u.Close()
+	close(stop)
+	<-done
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, "team-1", lastTeam)
+}
+
+// TestCloseTwiceAndAfterCancel checks that Close can be called more than once
+// and after the parent context is gone, without blocking.
+func TestCloseTwiceAndAfterCancel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"id":"abcdefghij0123456789"}`))
+	}))
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	u, err := NewUploadWriter(ctx, gologger.DefaultLogger, &pdcpauth.PDCPCredentials{APIKey: "k", Server: srv.URL})
+	require.NoError(t, err)
+	require.NoError(t, u.Write(&output.ResultEvent{TemplateID: "t", Host: "h"}))
+	cancel()
+
+	closed := make(chan struct{})
+	go func() {
+		u.Close()
+		u.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(15 * time.Second):
+		t.Fatal("Close blocked")
+	}
+}

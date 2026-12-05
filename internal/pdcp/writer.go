@@ -54,7 +54,7 @@ type UploadWriter struct {
 	client    *retryablehttp.Client
 	cancel    context.CancelFunc
 	done      chan struct{}
-	scanMu    sync.Mutex
+	mu        sync.Mutex
 	scanID    string
 	scanName  string
 	counter   atomic.Int32
@@ -132,18 +132,22 @@ func (u *UploadWriter) SetScanID(id string) error {
 	if !xidRegex.MatchString(id) {
 		u.Logger.Warning().Msgf("invalid asset id provided (unknown xid format): %s", id)
 	}
-	u.scanMu.Lock()
+	u.mu.Lock()
 	u.scanID = id
-	u.scanMu.Unlock()
+	u.mu.Unlock()
 	return nil
 }
 
 // SetScanName sets the scan name for the upload writer
 func (u *UploadWriter) SetScanName(name string) {
+	u.mu.Lock()
 	u.scanName = name
+	u.mu.Unlock()
 }
 
 func (u *UploadWriter) SetTeamID(id string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
 	if id == "" {
 		u.TeamID = NoneTeamID
 	} else {
@@ -187,7 +191,7 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 		if scanID := u.getScanID(); scanID == "" {
 			u.Logger.Verbose().Msgf("Scan results upload to cloud skipped, no results found to upload")
 		} else {
-			u.Logger.Info().Msgf("%v Scan results uploaded to cloud, you can view scan results at %v", u.counter.Load(), getScanDashBoardURL(scanID, u.TeamID))
+			u.Logger.Info().Msgf("%v Scan results uploaded to cloud, you can view scan results at %v", u.counter.Load(), getScanDashBoardURL(scanID, u.getTeamID()))
 		}
 	}()
 	// temporary buffer to store the results
@@ -242,7 +246,7 @@ func (u *UploadWriter) uploadChunk(buff *bytes.Buffer) error {
 	// if successful, reset the buffer
 	buff.Reset()
 	// log in verbose mode
-	u.Logger.Warning().Msgf("Uploaded results chunk, you can view scan results at %v", getScanDashBoardURL(u.getScanID(), u.TeamID))
+	u.Logger.Warning().Msgf("Uploaded results chunk, you can view scan results at %v", getScanDashBoardURL(u.getScanID(), u.getTeamID()))
 	return nil
 }
 
@@ -270,11 +274,11 @@ func (u *UploadWriter) upload(data []byte) error {
 		return errkit.Wrap(err, fmt.Sprintf("could not unmarshal response got %v", string(bin)))
 	}
 	if uploadResp.ID != "" {
-		u.scanMu.Lock()
+		u.mu.Lock()
 		if u.scanID == "" {
 			u.scanID = uploadResp.ID
 		}
-		u.scanMu.Unlock()
+		u.mu.Unlock()
 	}
 	return nil
 }
@@ -282,9 +286,21 @@ func (u *UploadWriter) upload(data []byte) error {
 // getRequest returns a new request for upload
 // if scanID is not provided create new scan by uploading the data
 // if scanID is provided append the data to existing scan
+func (u *UploadWriter) getTeamID() string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.TeamID
+}
+
+func (u *UploadWriter) getScanName() string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.scanName
+}
+
 func (u *UploadWriter) getScanID() string {
-	u.scanMu.Lock()
-	defer u.scanMu.Unlock()
+	u.mu.Lock()
+	defer u.mu.Unlock()
 	return u.scanID
 }
 
@@ -308,14 +324,14 @@ func (u *UploadWriter) getRequest(bin []byte) (*retryablehttp.Request, error) {
 	// add pdtm meta params
 	req.Params.Merge(updateutils.GetpdtmParams(config.Version))
 	// if it is upload endpoint also include name if it exists
-	if u.scanName != "" && req.Path == uploadEndpoint {
-		req.Params.Add("name", u.scanName)
+	if scanName := u.getScanName(); scanName != "" && req.Path == uploadEndpoint {
+		req.Params.Add("name", scanName)
 	}
 	req.Update()
 
 	req.Header.Set(pdcpauth.ApiKeyHeaderName, u.creds.APIKey)
-	if u.TeamID != NoneTeamID && u.TeamID != "" {
-		req.Header.Set(teamIDHeader, u.TeamID)
+	if teamID := u.getTeamID(); teamID != NoneTeamID && teamID != "" {
+		req.Header.Set(teamIDHeader, teamID)
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("Accept", "application/json")
