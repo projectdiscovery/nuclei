@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/projectdiscovery/gologger"
@@ -180,14 +181,24 @@ func (e *NucleiEngine) LoadTargets(targets []string, probeNonHttp bool) {
 	}
 }
 
+// maxTargetLineSize bounds one line of a target list read by
+// LoadTargetsFromReader. bufio's default 64KiB token limit ends the scan
+// silently, dropping the over-long line and every target after it.
+const maxTargetLineSize = 1024 * 1024
+
 // LoadTargetsFromReader adds targets(urls/domains/ips only) from reader to the nuclei engine
 func (e *NucleiEngine) LoadTargetsFromReader(reader io.Reader, probeNonHttp bool) {
 	buff := bufio.NewScanner(reader)
+	buff.Buffer(make([]byte, 0, 64*1024), maxTargetLineSize)
 	for buff.Scan() {
+		// A UTF-8 byte order mark (written by Windows editors, including at
+		// the start of each file of a concatenated list) would otherwise
+		// become part of the target and make it unusable.
+		line := strings.TrimPrefix(buff.Text(), "\ufeff")
 		if probeNonHttp {
-			_ = e.inputProvider.SetWithProbe(e.opts.ExecutionId, buff.Text(), e.httpxClient)
+			_ = e.inputProvider.SetWithProbe(e.opts.ExecutionId, line, e.httpxClient)
 		} else {
-			e.inputProvider.Set(e.opts.ExecutionId, buff.Text())
+			e.inputProvider.Set(e.opts.ExecutionId, line)
 		}
 	}
 }

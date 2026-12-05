@@ -62,7 +62,9 @@ func (generator *PayloadGenerator) loadPayloadsFromFile(file io.ReadCloser) ([]s
 
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
-		text := scanner.Text()
+		// A UTF-8 byte order mark (written by Windows editors) would
+		// otherwise become part of the first payload and make it unusable.
+		text := strings.TrimPrefix(scanner.Text(), "\ufeff")
 		if text == "" {
 			continue
 		}
