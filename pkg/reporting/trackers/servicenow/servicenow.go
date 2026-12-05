@@ -22,6 +22,8 @@ const (
 	defaultTable = "incident"
 	// maxErrorBody is the most of an error response that is put in an error.
 	maxErrorBody = 1024
+	// maxResponseBody is the most of a successful response that is read.
+	maxResponseBody = 4 << 20
 	// summaryMaxLength is the length of the short_description field.
 	summaryMaxLength = 160
 )
@@ -75,6 +77,9 @@ func New(options *Options) (*Integration, error) {
 	parsed, err := url.Parse(strings.TrimSpace(options.InstanceURL))
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
 		return nil, errors.New("servicenow: instance-url must be an http or https url")
+	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, errors.New("servicenow: instance-url must not contain credentials, a query or a fragment")
 	}
 	if options.Token == "" && (options.Username == "" || options.Password == "") {
 		return nil, errors.New("servicenow: set token, or username and password")
@@ -256,7 +261,7 @@ func (i *Integration) send(method, target string, body map[string]any, out any) 
 		return nil
 	}
 	var wrapped tableResponse
-	if err := json.NewDecoder(resp.Body).Decode(&wrapped); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBody)).Decode(&wrapped); err != nil {
 		return errors.Wrap(err, "could not decode servicenow response")
 	}
 	if err := json.Unmarshal(wrapped.Result, out); err != nil {

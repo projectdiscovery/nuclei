@@ -220,6 +220,25 @@ func TestNewValidatesOptions(t *testing.T) {
 	_, err = New(&Options{InstanceURL: "https://example.service-now.com", Token: "token", Table: "bad table"})
 	require.Error(t, err, "a table name with a space is rejected")
 
-	_, err = New(&Options{InstanceURL: "https://example.service-now.com", Token: "token"})
+	for _, bad := range []string{"https://user:pw@example.service-now.com", "https://example.service-now.com?x=1", "https://example.service-now.com#frag"} {
+		_, err = New(&Options{InstanceURL: bad, Token: "token"})
+		require.Error(t, err, "%s is rejected", bad)
+	}
+
+	_, err = New(&Options{InstanceURL: "https://example.service-now.com/", Token: "token"})
 	require.NoError(t, err)
+}
+
+func TestOversizedSuccessResponseIsBounded(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"result":{"sys_id":"`))
+		_, _ = w.Write([]byte(strings.Repeat("a", maxResponseBody+1024)))
+		_, _ = w.Write([]byte(`"}}`))
+	}))
+	t.Cleanup(server.Close)
+
+	integration, err := New(&Options{InstanceURL: server.URL, Token: "token"})
+	require.NoError(t, err)
+	_, err = integration.CreateIssue(testEvent())
+	require.Error(t, err, "a response past the limit is not accepted")
 }
