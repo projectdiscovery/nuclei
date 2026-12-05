@@ -443,6 +443,13 @@ func (i *Integration) CloseIssueByID(issueID string) error {
 	return fmt.Errorf("jira issue %s has no transition to %q", issueID, i.options.StatusNot)
 }
 
+// escapeJQLString escapes a value for use inside a double-quoted JQL string.
+// A quote or backslash in a template name or host would end the string early
+// and make the whole query invalid, so no duplicate would be found.
+func escapeJQLString(value string) string {
+	return strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value)
+}
+
 // FindExistingIssue checks if the issue already exists and returns its ID
 func (i *Integration) FindExistingIssue(event *output.ResultEvent, useStatus bool) (jira.Issue, error) {
 	template := format.GetMatchedTemplateName(event)
@@ -450,9 +457,9 @@ func (i *Integration) FindExistingIssue(event *output.ResultEvent, useStatus boo
 	if i.options.ProjectID != "" {
 		project = i.options.ProjectID
 	}
-	jql := fmt.Sprintf("summary ~ \"%s\" AND summary ~ \"%s\" AND project = \"%s\"", template, event.Host, project)
+	jql := fmt.Sprintf("summary ~ \"%s\" AND summary ~ \"%s\" AND project = \"%s\"", escapeJQLString(template), escapeJQLString(event.Host), escapeJQLString(project))
 	if useStatus {
-		jql = fmt.Sprintf("%s AND status != \"%s\"", jql, i.options.StatusNot)
+		jql = fmt.Sprintf("%s AND status != \"%s\"", jql, escapeJQLString(i.options.StatusNot))
 	}
 
 	// Hotfix for Jira Cloud: use Enhanced Search API (v3) to avoid deprecated v2 path
