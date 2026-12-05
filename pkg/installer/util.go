@@ -17,6 +17,11 @@ import (
 	"github.com/projectdiscovery/utils/errkit"
 )
 
+// maxNewAdditionsResponseSize limits a downloaded .new-additions file. The
+// real file lists template paths and is far below this; the version check
+// and ignore-file downloads use the same bounded-read pattern.
+const maxNewAdditionsResponseSize = 4 * 1024 * 1024
+
 // GetNewTemplatesInVersions returns templates path of all newly added templates
 // in these versions
 func GetNewTemplatesInVersions(versions ...string) []string {
@@ -47,17 +52,27 @@ func GetNewTemplatesInVersions(versions ...string) []string {
 	return allTemplates
 }
 
+// newAdditionsURLFormat is a var so tests can point the download at a local
+// server.
+var newAdditionsURLFormat = "https://raw.githubusercontent.com/projectdiscovery/nuclei-templates/%s/.new-additions"
+
 func getNewAdditionsFileFromGitHub(version string) ([]string, error) {
-	resp, err := retryableHttpClient.Get(fmt.Sprintf("https://raw.githubusercontent.com/projectdiscovery/nuclei-templates/%s/.new-additions", version))
+	resp, err := retryableHttpClient.Get(fmt.Sprintf(newAdditionsURLFormat, version))
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode != http.StatusOK {
 		return nil, errkit.New("version not found")
 	}
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxNewAdditionsResponseSize+1))
 	if err != nil {
 		return nil, err
+	}
+	if int64(len(data)) > maxNewAdditionsResponseSize {
+		return nil, fmt.Errorf("download .new-additions for %s: response exceeded maximum size limit of %d bytes", version, maxNewAdditionsResponseSize)
 	}
 	templatesList := []string{}
 	scanner := bufio.NewScanner(bytes.NewReader(data))
@@ -76,6 +91,11 @@ func getNewAdditionsFileFromGitHub(version string) ([]string, error) {
 func PurgeEmptyDirectories(dir string) {
 	alldirs := []string{}
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			// An unreadable entry (d is nil) cannot be classified; leave it
+			// and everything under it alone instead of panicking.
+			return nil
+		}
 		if d.IsDir() {
 			alldirs = append(alldirs, path)
 		}
