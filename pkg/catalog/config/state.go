@@ -88,14 +88,37 @@ func (c *Config) ReloadTemplateVersion() error {
 	return nil
 }
 
+// GetTemplateVersion returns the installed templates version, safe for
+// concurrent use with ReloadTemplateVersion and SetTemplatesVersion.
+func (c *Config) GetTemplateVersion() string {
+	c.m.Lock()
+	defer c.m.Unlock()
+
+	return c.TemplateVersion
+}
+
 // WriteTemplatesConfig atomically writes restart-persistent templates state.
 func (c *Config) WriteTemplatesConfig() error {
+	c.m.Lock()
+	version := c.TemplateVersion
+	c.m.Unlock()
+
+	return c.writeTemplatesConfig(version)
+}
+
+// writeTemplatesConfig persists the templates state with the given installed
+// version. The remaining fields are snapshotted under the config lock so the
+// written state stays consistent with concurrent ReloadTemplateVersion,
+// SetTemplatesVersion and GetTemplateVersion callers.
+func (c *Config) writeTemplatesConfig(version string) error {
+	c.m.Lock()
 	state := templatesState{
 		TemplatesDirectory:           c.TemplatesDirectory,
-		TemplateVersion:              c.TemplateVersion,
+		TemplateVersion:              version,
 		LatestNucleiVersion:          c.LatestNucleiVersion,
 		LatestNucleiTemplatesVersion: c.LatestNucleiTemplatesVersion,
 	}
+	c.m.Unlock()
 
 	data, err := json.Marshal(&state)
 	if err != nil {

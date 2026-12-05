@@ -298,14 +298,18 @@ func (c *Config) setTemplatesDir(dirPath string) {
 	c.CustomAzureTemplatesDirectory = filepath.Join(dirPath, CustomAzureTemplatesDirName)
 }
 
-// SetTemplatesVersion sets the new nuclei templates version
+// SetTemplatesVersion sets the new nuclei templates version. The state is
+// persisted before the in-memory field is updated, so a failed write leaves
+// the in-memory version untouched.
 func (c *Config) SetTemplatesVersion(version string) error {
-	c.TemplateVersion = version
-
 	// write config to disk
-	if err := c.WriteTemplatesConfig(); err != nil {
+	if err := c.writeTemplatesConfig(version); err != nil {
 		return errkit.Newf("could not write nuclei config file at %s: %v", c.getTemplatesConfigFilePath(), err)
 	}
+
+	c.m.Lock()
+	c.TemplateVersion = version
+	c.m.Unlock()
 
 	return nil
 }
