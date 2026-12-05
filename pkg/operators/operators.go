@@ -3,6 +3,7 @@ package operators
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -271,7 +272,16 @@ func (operators *Operators) Execute(data map[string]interface{}, match MatchFunc
 
 	runExtractor := func(extractor *extractors.Extractor) {
 		var extractorResults []string
-		for match := range extract(data, extractor) {
+		// Extractors return a set; iterate it in sorted order so the output,
+		// the Extracts list and the dynamic values do not depend on Go's
+		// random map iteration order from run to run.
+		extracted := extract(data, extractor)
+		sortedMatches := make([]string, 0, len(extracted))
+		for match := range extracted {
+			sortedMatches = append(sortedMatches, match)
+		}
+		slices.Sort(sortedMatches)
+		for _, match := range sortedMatches {
 			extractorResults = append(extractorResults, match)
 
 			if extractor.Internal {
