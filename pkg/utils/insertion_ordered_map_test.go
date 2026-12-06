@@ -42,3 +42,21 @@ func TestUnmarshalInsertionOrderedMapYAMLNonStringKeys(t *testing.T) {
 	})
 	require.Equal(t, []string{"1", "foo"}, keys)
 }
+
+func TestUnmarshalInsertionOrderedMapRedecode(t *testing.T) {
+	// Decoding into a map that already holds entries must replace the whole
+	// map: values are rebuilt, so keys left over from the first decode would
+	// be visited by ForEach with nil values while Len counts only the new
+	// entries (issue 8121).
+	var m InsertionOrderedStringMap
+	require.NoError(t, yaml.Unmarshal([]byte("a1: one"), &m))
+	require.NoError(t, yaml.Unmarshal([]byte("b1: two"), &m))
+
+	var visited []string
+	m.ForEach(func(key string, data interface{}) {
+		visited = append(visited, key)
+		require.NotNil(t, data, "stale key %q survived the second decode", key)
+	})
+	require.Equal(t, []string{"b1"}, visited)
+	require.Equal(t, 1, m.Len())
+}
