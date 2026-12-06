@@ -391,20 +391,23 @@ func (store *Store) buildIndexFilter() *index.Filter {
 	}
 }
 
-// normalizeFilterValues trims whitespace, splits comma-joined entries and
-// lowercases each value, matching the normalization applied to template
-// metadata at parse time (stringslice.StringSlice.Normalize). Without it,
-// padded or mixed-case filter values (e.g. from the SDK) never match the
-// normalized template tags, authors or IDs the index holds.
+// normalizeFilterValues trims whitespace and lowercases each value, matching
+// the normalization applied to template metadata at parse time
+// (stringslice.StringSlice.Normalize). Without it, padded or mixed-case
+// filter values (e.g. from the SDK) never match the normalized template
+// tags, authors or IDs the index holds.
+//
+// Entries are not split on commas: CSV expansion happens at the input
+// boundary (goflags tokenizes and lowercases the CLI flags), so any comma
+// inside a slice entry is a literal character, like the comma in a quoted
+// author name.
 func normalizeFilterValues(values []string) []string {
 	if len(values) == 0 {
 		return values
 	}
-	normalized := make([]string, 0, len(values))
-	for _, value := range values {
-		for _, part := range strings.Split(value, ",") {
-			normalized = append(normalized, strings.ToLower(strings.TrimSpace(part)))
-		}
+	normalized := make([]string, len(values))
+	for i, value := range values {
+		normalized[i] = strings.ToLower(strings.TrimSpace(value))
 	}
 	return normalized
 }
