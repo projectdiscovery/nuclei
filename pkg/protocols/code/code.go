@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/alecthomas/chroma/v2/quick"
 	"github.com/ditashi/jsbeautifier-go/jsbeautifier"
@@ -38,7 +39,10 @@ import (
 )
 
 const (
-	pythonEnvRegex = `os\.getenv\(['"]([^'"]+)['"]\)`
+	// The variable name excludes "$": a $-reference inside the call is a bash
+	// reference substituted textually by the runtime, and must fall through to
+	// the bash alternative below instead of being swallowed as a python name.
+	pythonEnvRegex = `os\.getenv\(['"]([^'"$]+)['"]\)`
 )
 
 var (
@@ -464,7 +468,10 @@ func interpretEnvVars(source string, vars map[string]interface{}) string {
 	}
 	names := make([]string, 0, len(vars))
 	for k := range vars {
-		if k != "" {
+		// Environment variable names are arbitrary bytes on Unix; a name that
+		// is not valid UTF-8 cannot appear in a regexp pattern (compilation
+		// fails), so it can never be matched either and is skipped.
+		if k != "" && utf8.ValidString(k) {
 			names = append(names, k)
 		}
 	}

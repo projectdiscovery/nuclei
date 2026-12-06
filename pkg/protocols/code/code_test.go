@@ -282,3 +282,23 @@ func TestInterpretEnvVarsPythonLiteralEscaping(t *testing.T) {
 	vars := map[string]interface{}{"KEY": "it's a \\path\nline2"}
 	require.Equal(t, `x = 'it\'s a \\path\nline2'`, interpretEnvVars("x = os.getenv('KEY')", vars))
 }
+
+func TestInterpretEnvVarsNonUTF8NameDoesNotPanic(t *testing.T) {
+	// Environment variable names are arbitrary bytes on Unix; a name that is
+	// not valid UTF-8 must not take the debug dump down with it (regexp
+	// patterns must be valid UTF-8, so such a name cannot be matched anyway).
+	vars := map[string]interface{}{"\xffWEIRD": "x", "HOME": "/home/a"}
+	require.NotPanics(t, func() {
+		require.Equal(t, "echo /home/a", interpretEnvVars("echo $HOME", vars))
+	})
+}
+
+func TestInterpretEnvVarsBashRefInsidePythonGetenv(t *testing.T) {
+	// A $-reference inside a python-shaped call is still a bash reference:
+	// the runtime substitutes it textually, so the dump must too, keeping the
+	// source's own quotes.
+	vars := map[string]interface{}{"HOME": "/home/a"}
+	require.Equal(t, "x = os.getenv('/home/a')", interpretEnvVars("x = os.getenv('$HOME')", vars))
+	// An unknown name in a python call stays as written.
+	require.Equal(t, "x = os.getenv('NO_SUCH_VAR')", interpretEnvVars("x = os.getenv('NO_SUCH_VAR')", vars))
+}
