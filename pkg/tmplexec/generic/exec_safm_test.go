@@ -3,6 +3,7 @@ package generic_test
 //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -66,4 +67,45 @@ func TestStopAtFirstMatchIsPerTarget(t *testing.T) {
 	// skipped; the second target matched nothing and must run both
 	require.Equal(t, []string{"http://one", "http://two"}, first.ran)
 	require.Equal(t, []string{"http://two"}, second.ran, "second target lost its remaining requests to a match on the first target")
+}
+
+// concurrentMatchRequest fires matching callbacks from several goroutines at
+// once, like parallel payload or race requests do.
+type concurrentMatchRequest struct {
+	protocols.Request
+}
+
+func (r *concurrentMatchRequest) Type() templateTypes.ProtocolType { return templateTypes.HTTPProtocol }
+
+func (r *concurrentMatchRequest) GetID() string { return "concurrent" }
+
+func (r *concurrentMatchRequest) ExecuteWithResults(
+	_ *contextargs.Context, _, _ output.InternalEvent, cb protocols.OutputEventCallback,
+) error {
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cb(&output.InternalWrappedEvent{OperatorsResult: &operators.Result{Matched: true}})
+		}()
+	}
+	wg.Wait()
+	return nil
+}
+
+// With stop-at-first-match disabled the matching callback is not serialized,
+// so concurrent matching events must not race on the per-execution matched
+// flag. Under -race this fails before the flag was made atomic.
+//
+//nolint:exhaustruct,exhaustruct_v5 // fixtures keep zero-value defaults
+func TestConcurrentMatchCallbacksDoNotRaceOnMatched(t *testing.T) {
+	engine := generic.NewGenericEngine(
+		[]protocols.Request{&concurrentMatchRequest{}},
+		&protocols.ExecutorOptions{TemplateID: "t", Options: &types.Options{}},
+		nil,
+	)
+
+	ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), "http://one"))
+	require.NoError(t, engine.ExecuteWithResults(ctx))
 }
