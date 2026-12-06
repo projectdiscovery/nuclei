@@ -47,3 +47,19 @@ func TestFindVariableMatchesMemoryFollowsScannedText(t *testing.T) {
 		require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20), "tail %q", tail)
 	}
 }
+
+// A long marker that never closes is read once per mode, so the memo has to
+// stay compact there too.
+func TestFindVariableMatchesMemoryOnLongUnclosedMarker(t *testing.T) {
+	for _, in := range []string{
+		"{{" + strings.Repeat("a", 4<<20),
+		"{{" + strings.Repeat("a", 4<<20) + "}",
+		`{{"` + strings.Repeat("a", 4<<20),
+	} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		require.Empty(t, findVariableMatches(in))
+		runtime.ReadMemStats(&after)
+		require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(32<<20))
+	}
+}

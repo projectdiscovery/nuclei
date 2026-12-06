@@ -49,13 +49,19 @@ func closer(data string, i int) (n int, encoded, mixed bool) {
 // such a state, so a later scan that reaches one can stop at once; this keeps a
 // run of unmatched openers linear instead of rescanning the same suffix.
 //
-// Only the states a scan actually visits are stored, so the memory a scan uses
-// follows the length of the text it reads, not the length of data.
+// A state takes three bits, and each mode stores bits only from the first
+// position it scanned up to the last one it reached, so the memory follows the
+// text that was read, not the length of data.
 type scanMemo struct {
-	failed [4]map[int]struct{}
+	failed [4]stateBits
 }
 
-func (m *scanMemo) table(quoteAware, rawOpen bool) map[int]struct{} {
+type stateBits struct {
+	base int
+	bits []uint64
+}
+
+func (m *scanMemo) table(start int, quoteAware, rawOpen bool) *stateBits {
 	k := 0
 	if quoteAware {
 		k |= 2
@@ -63,10 +69,31 @@ func (m *scanMemo) table(quoteAware, rawOpen bool) map[int]struct{} {
 	if rawOpen {
 		k |= 1
 	}
-	if m.failed[k] == nil {
-		m.failed[k] = make(map[int]struct{})
+	if m.failed[k].bits == nil {
+		m.failed[k] = stateBits{base: 3 * start, bits: make([]uint64, 1)}
 	}
-	return m.failed[k]
+	return &m.failed[k]
+}
+
+func (s *stateBits) has(k int) bool {
+	r := k - s.base
+	return r >= 0 && r>>6 < len(s.bits) && s.bits[r>>6]&(1<<(uint(r)&63)) != 0
+}
+
+func (s *stateBits) set(k int) {
+	r := k - s.base
+	if r>>6 >= len(s.bits) {
+		grown := make([]uint64, max(r>>6+1, 2*len(s.bits)))
+		copy(grown, s.bits)
+		s.bits = grown
+	}
+	s.bits[r>>6] |= 1 << (uint(r) & 63)
+}
+
+func (s *stateBits) clear(k int) {
+	if r := k - s.base; r >= 0 && r>>6 < len(s.bits) {
+		s.bits[r>>6] &^= 1 << (uint(r) & 63)
+	}
 }
 
 func quoteSlot(quote byte) int {
@@ -79,52 +106,67 @@ func quoteSlot(quote byte) int {
 	return 0
 }
 
+// advance moves a scan past data[i]. It returns the next position and quote,
+// and stop when data[i] is a lone raw } that ends the scan with no name.
+func advance(data string, i int, quote byte, quoteAware bool) (next int, nextQuote byte, stop bool) {
+	c := data[i]
+	switch {
+	case quoteAware && quote != 0 && c == '\\' && i+1 < len(data):
+		return i + 2, quote, false
+	case c == '}':
+		return i, quote, true
+	case quoteAware && quote == 0 && (c == '"' || c == '\''):
+		quote = c
+	case quoteAware && c == quote:
+		quote = 0
+	}
+	return i + 1, quote, false
+}
+
 // scanMarker reads one marker whose name starts at data[start:]. The name ends at
 // the first closing pair. With quoteAware, an encoded closer inside a quoted
 // string belongs to the expression (md5("%7d%7d")); a raw }} always ends it, and
 // a backslash inside a quoted string escapes the next character, so an escaped
 // quote does not end the string. A lone raw } cannot be part of a name. It
 // returns the name and the index after the closing pair.
+//
+// Every state the scan visits is marked as failed while it runs. When the scan
+// finds a closing pair, the marks of that walk are cleared again.
 func scanMarker(data string, start int, quoteAware, rawOpen bool, memo *scanMemo) (name string, end int, ok bool) {
 	var quote byte
-	failed := memo.table(quoteAware, rawOpen)
-	var path []int
-	fail := func() (string, int, bool) {
-		for _, k := range path {
-			failed[k] = struct{}{}
-		}
-		return "", 0, false
-	}
+	failed := memo.table(start, quoteAware, rawOpen)
 	for i := start; i < len(data); {
 		// The first position ignores a closing pair, so only later states are
 		// comparable between scans that start at different places.
 		if i > start {
 			k := 3*i + quoteSlot(quote)
-			if _, seen := failed[k]; seen {
-				return fail()
+			if failed.has(k) {
+				return "", 0, false
 			}
-			path = append(path, k)
+			failed.set(k)
 		}
 		// A marker opened with two raw braces closes on }} or on two encoded
 		// braces, not on a mix of both.
 		if n, enc, mixed := closer(data, i); n > 0 && i > start && (quote == 0 || !enc) && (!rawOpen || !mixed) {
+			var q byte
+			for j := start; ; {
+				if j > start {
+					failed.clear(3*j + quoteSlot(q))
+				}
+				if j >= i {
+					break
+				}
+				j, q, _ = advance(data, j, q, quoteAware)
+			}
 			return data[start:i], i + n, true
 		}
-		c := data[i]
-		switch {
-		case quoteAware && quote != 0 && c == '\\' && i+1 < len(data):
-			i += 2
-			continue
-		case c == '}':
-			return fail()
-		case quoteAware && quote == 0 && (c == '"' || c == '\''):
-			quote = c
-		case quoteAware && c == quote:
-			quote = 0
+		var stop bool
+		i, quote, stop = advance(data, i, quote, quoteAware)
+		if stop {
+			return "", 0, false
 		}
-		i++
 	}
-	return fail()
+	return "", 0, false
 }
 
 // findVariableMatches returns, for every {{name}} marker (raw, URL-encoded or
