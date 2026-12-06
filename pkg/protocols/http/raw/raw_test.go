@@ -532,3 +532,20 @@ func TestUnsafeRequestLineWithoutPathIsKept(t *testing.T) {
 	_, err := Parse(request, parseURL(t, "https://example.com"), false, false)
 	require.Error(t, err, "a safe request must still need a full request line")
 }
+
+func TestApplyAuthStrategyReplacesHeadersHoweverCased(t *testing.T) {
+	t.Run("headers-strategy", func(t *testing.T) {
+		req := &Request{Headers: map[string]string{"x-api-key": "old"}}
+		strategy := authx.NewHeadersAuthStrategy(&authx.Secret{Headers: []authx.KV{{Key: "X-API-Key", Value: "new"}}})
+		req.ApplyAuthStrategy(strategy)
+		require.Len(t, req.Headers, 1, "the secret header must replace the template's %q, not add a differently-cased twin", "x-api-key")
+		require.Equal(t, "new", req.Headers["x-api-key"])
+	})
+	t.Run("bearer-strategy", func(t *testing.T) {
+		req := &Request{Headers: map[string]string{"authorization": "Basic b2xk"}}
+		strategy := authx.NewBearerTokenAuthStrategy(&authx.Secret{Token: "tok"})
+		req.ApplyAuthStrategy(strategy)
+		require.Len(t, req.Headers, 1)
+		require.Equal(t, "Bearer tok", req.Headers["authorization"])
+	})
+}

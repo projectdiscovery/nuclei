@@ -355,6 +355,19 @@ func (r *Request) TryFillCustomHeaders(headers []string) error {
 	return errors.New("no host header found")
 }
 
+// setHeaderFold sets headers[key] = value, replacing the value in place when
+// the header is already present under another casing: header names are
+// case-insensitive, so a differently-spelled twin must not be added.
+func setHeaderFold(headers map[string]string, key, value string) {
+	for k := range headers {
+		if strings.EqualFold(k, key) {
+			headers[k] = value
+			return
+		}
+	}
+	headers[key] = value
+}
+
 // ApplyAuthStrategy applies the auth strategy to the request
 func (r *Request) ApplyAuthStrategy(strategy authx.AuthStrategy) {
 	if strategy == nil {
@@ -387,12 +400,12 @@ func (r *Request) ApplyAuthStrategy(strategy authx.AuthStrategy) {
 		bufferPool.Put(buff)
 	case *authx.HeadersAuthStrategy:
 		for _, header := range s.Data.Headers {
-			r.Headers[header.Key] = header.Value
+			setHeaderFold(r.Headers, header.Key, header.Value)
 		}
 	case *authx.BearerTokenAuthStrategy:
-		r.Headers["Authorization"] = "Bearer " + s.Data.Token
+		setHeaderFold(r.Headers, "Authorization", "Bearer "+s.Data.Token)
 	case *authx.BasicAuthStrategy:
-		r.Headers["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(s.Data.Username+":"+s.Data.Password))
+		setHeaderFold(r.Headers, "Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(s.Data.Username+":"+s.Data.Password)))
 	default:
 		gologger.Warning().Msgf("[raw-request] unknown auth strategy: %T", s)
 	}
