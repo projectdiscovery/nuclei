@@ -685,8 +685,26 @@ func (r *requestGenerator) generateRawRequest(ctx context.Context, rawRequest st
 
 // fillRequest fills various headers in the request with values
 func (r *requestGenerator) fillRequest(req *retryablehttp.Request, values map[string]interface{}) (*retryablehttp.Request, error) {
+	// A template may spell the Host header in several cases ("Host", "host",
+	// "HOST"); they are all the same header. Pick the winner
+	// deterministically, the same rule the raw request path uses: the exact
+	// "Host" spelling wins, otherwise the lowest key in byte order. Without
+	// this, map iteration order decides which virtual host the request
+	// targets.
+	hostHeader := ""
+	for header := range r.request.Headers {
+		if strings.EqualFold(header, "Host") &&
+			(hostHeader == "" || (hostHeader != "Host" && (header == "Host" || header < hostHeader))) {
+			hostHeader = header
+		}
+	}
+
 	// Set the header values requested
 	for header, value := range r.request.Headers {
+		if strings.EqualFold(header, "Host") && header != hostHeader {
+			// Superseded by the deterministically chosen Host spelling.
+			continue
+		}
 		value, err := r.renderText(value, values)
 		if err != nil {
 			return nil, errkit.Wrap(err, "failed to evaluate while adding headers to request")
