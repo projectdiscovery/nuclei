@@ -1,0 +1,89 @@
+package openapi
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/projectdiscovery/nuclei/v3/pkg/input/types"
+	"github.com/stretchr/testify/require"
+)
+
+func numberType() *openapi3.Types {
+	t := &openapi3.Types{}
+	_ = t.UnmarshalJSON([]byte(`"number"`))
+	return t
+}
+
+// Fractional multipleOf values (e.g. 0.5 for prices) are valid JSON Schema.
+// The example generator used to truncate them to int, producing a modulo by
+// zero and a panic. Every case here must generate an example without panicking.
+func TestGenerateExampleFromSchemaFractionalMultipleOf(t *testing.T) {
+	multipleOf := 0.5
+	minimum := 1.25
+
+	schema := &openapi3.Schema{
+		Type:       numberType(),
+		MultipleOf: &multipleOf,
+	}
+	example, err := generateExampleFromSchema(schema)
+	require.NoError(t, err)
+	require.Equal(t, float64(0), example)
+
+	schemaWithMin := &openapi3.Schema{
+		Type:       numberType(),
+		MultipleOf: &multipleOf,
+		Min:        &minimum,
+	}
+	example, err = generateExampleFromSchema(schemaWithMin)
+	require.NoError(t, err)
+	require.Equal(t, 1.5, example)
+}
+
+// Integer multiples must keep rounding up to the next multiple of the schema.
+func TestGenerateExampleFromSchemaIntegerMultipleOf(t *testing.T) {
+	multipleOf := 3.0
+	minimum := 4.0
+
+	schema := &openapi3.Schema{
+		Type:       numberType(),
+		MultipleOf: &multipleOf,
+		Min:        &minimum,
+	}
+	example, err := generateExampleFromSchema(schema)
+	require.NoError(t, err)
+	require.Equal(t, float64(6), example)
+}
+
+// End-to-end: a spec whose request body contains a fractional multipleOf
+// must produce a request instead of crashing the process (body example
+// generation runs regardless of skip-format-validation).
+func TestParseSpecWithFractionalMultipleOfParameter(t *testing.T) {
+	spec := `
+openapi: 3.0.0
+info: {title: t, version: "1"}
+servers: [{url: "http://example.com"}]
+paths:
+  /products:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                price:
+                  type: number
+                  multipleOf: 0.5
+      responses: {"200": {description: ok}}
+`
+	var got []*types.RequestResponse
+	err := New().Parse(strings.NewReader(spec), func(rr *types.RequestResponse) bool {
+		got = append(got, rr)
+		return true
+	}, "spec.yaml")
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.NotNil(t, got[0].Request)
+	require.Contains(t, got[0].Request.Body, "price")
+}

@@ -3,6 +3,7 @@ package openapi
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -198,8 +199,15 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 			}
 		}
 
-		if schema.MultipleOf != nil && int(value)%int(*schema.MultipleOf) != 0 {
-			value += float64(int(*schema.MultipleOf) - (int(value) % int(*schema.MultipleOf)))
+		// Fractional multiples (e.g. multipleOf: 0.5, common for prices)
+		// are valid JSON Schema. Casting them to int truncates to zero and
+		// panics with an integer divide by zero, so use float modulo and
+		// only apply positive multiples.
+		if schema.MultipleOf != nil && *schema.MultipleOf > 0 {
+			multipleOf := *schema.MultipleOf
+			if remainder := math.Mod(value, multipleOf); remainder != 0 {
+				value += multipleOf - remainder
+			}
 		}
 
 		if schema.Type.Is("integer") {
