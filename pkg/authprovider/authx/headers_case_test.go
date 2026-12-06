@@ -19,5 +19,8 @@ func TestHeadersAuthStrategyApplyReplacesDifferentlyCasedHeader(t *testing.T) {
 	s.Apply(req)
 
 	require.Len(t, req.Header, 1, "the secret header must replace the template's differently-cased header, not add a twin")
-	require.Equal(t, []string{"new"}, req.Header["X-API-Key"])
+	for k, v := range req.Header {
+		require.Equal(t, "X-API-Key", k, "the secret's casing must be kept")
+		require.Equal(t, []string{"new"}, v)
+	}
 }
