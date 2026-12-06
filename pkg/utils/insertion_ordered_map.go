@@ -1,10 +1,11 @@
 package utils
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"strconv"
 
-	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
 )
 
@@ -56,13 +57,37 @@ func (insertionOrderedStringMap *InsertionOrderedStringMap) UnmarshalYAML(unmars
 }
 
 func (insertionOrderedStringMap *InsertionOrderedStringMap) UnmarshalJSON(data []byte) error {
-	var dataMap map[string]interface{}
-	if err := json.Unmarshal(data, &dataMap); err != nil {
+	insertionOrderedStringMap.values = make(map[string]interface{})
+	insertionOrderedStringMap.keys = insertionOrderedStringMap.keys[:0]
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return nil
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	token, err := decoder.Token()
+	if err != nil {
 		return err
 	}
-	insertionOrderedStringMap.values = make(map[string]interface{})
-	for k, v := range dataMap {
-		insertionOrderedStringMap.Set(k, toString(v))
+	if delimiter, ok := token.(json.Delim); !ok || delimiter != '{' {
+		return fmt.Errorf("invalid map: expected JSON object")
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := token.(string)
+		if !ok {
+			return fmt.Errorf("invalid map key %v (%T): keys must be strings", token, token)
+		}
+		var value interface{}
+		if err := decoder.Decode(&value); err != nil {
+			return err
+		}
+		insertionOrderedStringMap.Set(key, toString(value))
+	}
+	if _, err := decoder.Token(); err != nil {
+		return err
 	}
 	return nil
 }
