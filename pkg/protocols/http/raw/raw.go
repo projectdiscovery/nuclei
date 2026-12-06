@@ -438,9 +438,18 @@ func (r *Request) ApplyAuthStrategy(strategy authx.AuthStrategy) {
 			fmt.Fprintf(buff, "%s=%s; ", cookie.Key, cookie.Value)
 		}
 		if buff.Len() > 0 {
-			if val, ok := r.Headers["Cookie"]; ok {
-				r.Headers["Cookie"] = strings.TrimSuffix(strings.TrimSpace(val), ";") + "; " + buff.String()
-			} else {
+			// Merge into the existing Cookie header however its name is
+			// cased, like HostHeader does: a template writing "cookie: ..."
+			// must not end up with a second Cookie header.
+			merged := false
+			for k, val := range r.Headers {
+				if strings.EqualFold(k, "Cookie") {
+					r.Headers[k] = strings.TrimSuffix(strings.TrimSpace(val), ";") + "; " + buff.String()
+					merged = true
+					break
+				}
+			}
+			if !merged {
 				r.Headers["Cookie"] = buff.String()
 			}
 		}

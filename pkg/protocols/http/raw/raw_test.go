@@ -681,3 +681,14 @@ func TestParseLookalikeContentTypeNameIsNotMultipart(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "body", r.Data)
 }
+
+func TestApplyAuthStrategyMergesCookieHeaderHoweverCased(t *testing.T) {
+	for _, key := range []string{"Cookie", "cookie", "COOKIE"} {
+		req := &Request{Headers: map[string]string{key: "session=abc"}}
+		strategy := authx.NewCookiesAuthStrategy(&authx.Secret{Cookies: []authx.Cookie{{Key: "token", Value: "xyz"}}})
+		req.ApplyAuthStrategy(strategy)
+		require.Len(t, req.Headers, 1, "the auth cookies must merge into the existing %q header, not add a second one", key)
+		require.Contains(t, req.Headers[key], "session=abc")
+		require.Contains(t, req.Headers[key], "token=xyz")
+	}
+}
