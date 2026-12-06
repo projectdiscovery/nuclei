@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -423,6 +424,10 @@ func (c *clientStream) Read(p []byte) (int, error) {
 	return c.conn.Read(p)
 }
 
+// clientBytesHeldHook is a test seam: when set, it is told the number of held
+// bytes each time a poll keeps client bytes. It is nil outside tests.
+var clientBytesHeldHook atomic.Pointer[func(held int)]
+
 type clientState int
 
 const (
@@ -451,6 +456,11 @@ func (c *clientStream) poll() clientState {
 		buf := make([]byte, min(room, 4096))
 		n, err := c.conn.Read(buf)
 		c.held = append(c.held, buf[:n]...)
+		if n > 0 {
+			if hook := clientBytesHeldHook.Load(); hook != nil {
+				(*hook)(len(c.held))
+			}
+		}
 		if err != nil {
 			var netErr net.Error
 			if errors.As(err, &netErr) && netErr.Timeout() {
