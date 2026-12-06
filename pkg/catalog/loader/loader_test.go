@@ -926,3 +926,63 @@ http:
 	require.Len(t, loaded, 1)
 	require.Equal(t, "global-matchers-template", loaded[0].ID)
 }
+
+func TestBuildIndexFilterNormalizesFilterValues(t *testing.T) {
+	catalog := disk.NewCatalog("")
+
+	store := &Store{config: &Config{
+		Catalog:     catalog,
+		Tags:        []string{" tech ", "cve, 2021"},
+		Authors:     []string{" Example Author "},
+		ExcludeTags: []string{" Deprecated "},
+		IncludeIds:  []string{" CVE-2021-1234 "},
+		ExcludeIds:  []string{" CVE-2020-9999 "},
+	}}
+	filter := store.buildIndexFilter()
+
+	require.Equal(t, []string{"tech", "cve", "2021"}, filter.Tags)
+	require.Equal(t, []string{"example author"}, filter.Authors)
+	require.Equal(t, []string{"deprecated"}, filter.ExcludeTags)
+	require.Equal(t, []string{"cve-2021-1234"}, filter.IDs)
+	require.Equal(t, []string{"cve-2020-9999"}, filter.ExcludeIDs)
+
+	metadata := &metadataindex.Metadata{
+		ID:      "cve-2021-1234",
+		Tags:    []string{"tech"},
+		Authors: []string{"example author"},
+	}
+	require.True(t, filter.Matches(metadata), "padded filter values must match normalized template metadata")
+
+	// A padded include ID alone must also select the template.
+	store = &Store{config: &Config{
+		Catalog:    catalog,
+		IncludeIds: []string{" CVE-2021-1234 "},
+	}}
+	filter = store.buildIndexFilter()
+	require.True(t, filter.Matches(metadata), "padded include ID must match the template ID")
+
+	// A padded exclude tag must exclude a template carrying the normalized tag.
+	store = &Store{config: &Config{
+		Catalog:     catalog,
+		ExcludeTags: []string{" tech "},
+	}}
+	filter = store.buildIndexFilter()
+	require.False(t, filter.Matches(metadata), "padded exclude tag must exclude the matching template")
+
+	// A padded include tag lifts the same padded exclusion.
+	store = &Store{config: &Config{
+		Catalog:     catalog,
+		ExcludeTags: []string{" tech "},
+		IncludeTags: []string{" TECH "},
+	}}
+	filter = store.buildIndexFilter()
+	require.True(t, filter.Matches(metadata), "padded include tag must lift the matching exclusion")
+
+	// A padded exclude ID must exclude the template.
+	store = &Store{config: &Config{
+		Catalog:    catalog,
+		ExcludeIds: []string{" CVE-2021-1234 "},
+	}}
+	filter = store.buildIndexFilter()
+	require.False(t, filter.Matches(metadata), "padded exclude ID must exclude the template")
+}

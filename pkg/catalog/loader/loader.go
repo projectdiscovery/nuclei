@@ -376,12 +376,12 @@ func (store *Store) buildIndexFilter() *index.Filter {
 	excludeTemplates, _ := store.config.Catalog.GetTemplatesPath(store.config.ExcludeTemplates)
 
 	return &index.Filter{
-		Authors:              store.config.Authors,
-		Tags:                 store.config.Tags,
-		ExcludeTags:          store.config.ExcludeTags,
-		IncludeTags:          store.config.IncludeTags,
-		IDs:                  store.config.IncludeIds,
-		ExcludeIDs:           store.config.ExcludeIds,
+		Authors:              normalizeFilterValues(store.config.Authors),
+		Tags:                 normalizeFilterValues(store.config.Tags),
+		ExcludeTags:          normalizeFilterValues(store.config.ExcludeTags),
+		IncludeTags:          normalizeFilterValues(store.config.IncludeTags),
+		IDs:                  normalizeFilterValues(store.config.IncludeIds),
+		ExcludeIDs:           normalizeFilterValues(store.config.ExcludeIds),
 		IncludeTemplates:     includeTemplates,
 		ExcludeTemplates:     excludeTemplates,
 		Severities:           []severity.Severity(store.config.Severities),
@@ -389,6 +389,24 @@ func (store *Store) buildIndexFilter() *index.Filter {
 		ProtocolTypes:        []templateTypes.ProtocolType(store.config.Protocols),
 		ExcludeProtocolTypes: []templateTypes.ProtocolType(store.config.ExcludeProtocols),
 	}
+}
+
+// normalizeFilterValues trims whitespace, splits comma-joined entries and
+// lowercases each value, matching the normalization applied to template
+// metadata at parse time (stringslice.StringSlice.Normalize). Without it,
+// padded or mixed-case filter values (e.g. from the SDK) never match the
+// normalized template tags, authors or IDs the index holds.
+func normalizeFilterValues(values []string) []string {
+	if len(values) == 0 {
+		return values
+	}
+	normalized := make([]string, 0, len(values))
+	for _, value := range values {
+		for _, part := range strings.Split(value, ",") {
+			normalized = append(normalized, strings.ToLower(strings.TrimSpace(part)))
+		}
+	}
+	return normalized
 }
 
 // selectedByTargets reports whether some target's profile selects the template.
