@@ -692,10 +692,16 @@ func (r *requestGenerator) fillRequest(req *retryablehttp.Request, values map[st
 			return nil, errkit.Wrap(err, "failed to evaluate while adding headers to request")
 		}
 
-		req.Header[header] = []string{value}
-		if header == "Host" {
+		if strings.EqualFold(header, "Host") {
+			// net/http sends req.Host as the Host header and only excludes a
+			// canonically spelled "Host" entry from Header. A template spelling
+			// it "host" or "HOST" would otherwise send both, one Host header
+			// each, so keep one canonical entry like the raw request path does.
 			req.Host = value
+			req.Header["Host"] = []string{value}
+			continue
 		}
+		req.Header[header] = []string{value}
 	}
 
 	// Respect the connection reuse policy from the smart analyzer.
