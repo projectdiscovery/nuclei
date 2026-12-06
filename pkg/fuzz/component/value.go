@@ -1,6 +1,7 @@
 package component
 
 import (
+	stdjson "encoding/json"
 	"reflect"
 	"strconv"
 
@@ -198,42 +199,8 @@ func isValidJSONNumber(s string) bool {
 	if s == "" {
 		return false
 	}
-	i := 0
-	if s[i] == '-' {
-		i++
-		if i == len(s) {
-			return false
-		}
-	}
-	if s[i] == '0' {
-		i++
-	} else if s[i] >= '1' && s[i] <= '9' {
-		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-			i++
-		}
-	} else {
-		return false
-	}
-	if i < len(s) && s[i] == '.' {
-		i++
-		if i == len(s) || s[i] < '0' || s[i] > '9' {
-			return false
-		}
-		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-			i++
-		}
-	}
-	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
-		i++
-		if i < len(s) && (s[i] == '+' || s[i] == '-') {
-			i++
-		}
-		if i == len(s) || s[i] < '0' || s[i] > '9' {
-			return false
-		}
-		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-			i++
-		}
-	}
-	return i == len(s)
+	first, last := s[0], s[len(s)-1]
+	startsLikeNumber := first == '-' || ('0' <= first && first <= '9')
+	endsWithDigit := '0' <= last && last <= '9'
+	return startsLikeNumber && endsWithDigit && stdjson.Valid([]byte(s))
 }

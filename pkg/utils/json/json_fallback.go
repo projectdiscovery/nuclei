@@ -26,7 +26,7 @@ var (
 // UnmarshalUseNumber parses JSON-encoded data while decoding numbers into
 // Number instead of float64, and rejects trailing tokens after the value.
 func UnmarshalUseNumber(data []byte, v interface{}) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
+	dec := stdjson.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	if err := dec.Decode(v); err != nil {
 		return err

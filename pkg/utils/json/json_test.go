@@ -82,4 +82,10 @@ func TestUnmarshalUseNumberPreservesPrecisionAndRejectsTrailingData(t *testing.T
 
 	var trailing map[string]interface{}
 	require.Error(t, UnmarshalUseNumber([]byte(`{"id":1} trailing`), &trailing))
+	require.Error(t, UnmarshalUseNumber([]byte(`{"id":1},`), &trailing))
+	require.Error(t, UnmarshalUseNumber([]byte(`{"id":1}{}`), &trailing))
+
+	var withWhitespace map[string]interface{}
+	require.NoError(t, UnmarshalUseNumber([]byte("{\"id\":1} \n\t"), &withWhitespace))
+	require.Equal(t, Number("1"), withWhitespace["id"])
 }
