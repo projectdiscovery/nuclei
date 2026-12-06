@@ -80,6 +80,23 @@ func TestGenerateExampleFromSchemaExactMultipleNotAdvanced(t *testing.T) {
 	require.Equal(t, float64(6), example)
 }
 
+// A genuine non-multiple remainder must still be adjusted even when the
+// tolerance scales with the value: minimum 1 with multipleOf 2000000000 has
+// remainder 1, which is not rounding noise, so the example must become 2e9.
+func TestGenerateExampleFromSchemaHugeMultipleOfAdjusted(t *testing.T) {
+	multipleOf := 2000000000.0
+	minimum := 1.0
+
+	schema := &openapi3.Schema{
+		Type:       numberType(),
+		MultipleOf: &multipleOf,
+		Min:        &minimum,
+	}
+	example, err := generateExampleFromSchema(schema)
+	require.NoError(t, err)
+	require.Equal(t, 2000000000.0, example)
+}
+
 // type: integer with a fractional multipleOf must return an integer that is
 // still a multiple (e.g. 3 for multipleOf: 0.3), not a truncated candidate
 // like 1 that violates the constraint.

@@ -204,13 +204,16 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 		// panics with an integer divide by zero, so use float modulo and
 		// only apply positive multiples.
 		//
-		// The remainder is compared against a small relative tolerance:
-		// math.Mod(6, 1.2) is ~2.2e-16, and nudging an already-valid value
-		// (e.g. minimum: 6, maximum: 6, multipleOf: 1.2) could break the
-		// other bounds.
+		// The remainder is compared against a rounding-error allowance that
+		// scales with the value (float noise in math.Mod is ~1e-16*value):
+		// math.Mod(6, 1.2) is ~2.2e-16 and 6 is already a valid multiple
+		// (nudging it could break minimum/maximum), while a genuine
+		// non-multiple remainder (1 with multipleOf: 2000000000) is still
+		// adjusted.
 		if schema.MultipleOf != nil && *schema.MultipleOf > 0 {
 			multipleOf := *schema.MultipleOf
-			if remainder := math.Mod(value, multipleOf); math.Abs(remainder) > multipleOf*1e-9 {
+			tolerance := math.Max(math.Abs(value), 1) * 1e-12
+			if remainder := math.Mod(value, multipleOf); math.Abs(remainder) > tolerance {
 				value += multipleOf - remainder
 			}
 		}
@@ -224,7 +227,7 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 				// multipleOf cannot loop forever.
 				multipleOf := *schema.MultipleOf
 				for n := math.Ceil(value); n < math.Ceil(value)+1000; n++ {
-					if math.Abs(math.Mod(n, multipleOf)) <= multipleOf*1e-9 {
+					if math.Abs(math.Mod(n, multipleOf)) <= math.Max(n, 1)*1e-12 {
 						return int(n), nil
 					}
 				}
