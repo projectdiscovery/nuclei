@@ -9,6 +9,8 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptrace"
 	"net/url"
+
+	"golang.org/x/net/idna"
 	"strconv"
 	"strings"
 	"sync"
@@ -724,15 +726,31 @@ func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRed
 func normalizeHost(u *url.URL) string {
 	host, port, err := net.SplitHostPort(u.Host)
 	if err != nil {
-		return strings.ToLower(u.Host)
+		return normalizeHostName(u.Host)
 	}
 	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
 		if strings.Contains(host, ":") {
-			return "[" + strings.ToLower(host) + "]"
+			return "[" + normalizeHostName(host) + "]"
 		}
-		return strings.ToLower(host)
+		return normalizeHostName(host)
 	}
-	return strings.ToLower(u.Host)
+	return net.JoinHostPort(normalizeHostName(host), port)
+}
+
+// normalizeHostName canonicalizes a host for comparison. DNS names compare
+// in their IDNA ASCII (punycode) form: Unicode lowercasing alone never
+// matches the punycode spelling of the same name and can conflate distinct
+// names. An IPv6 zone identifier (RFC 6874, after "%25") is case-sensitive -
+// "eth0" and "ETH0" are different interfaces - so its case is preserved.
+func normalizeHostName(host string) string {
+	if i := strings.Index(host, "%25"); i >= 0 {
+		return normalizeHostName(host[:i]) + host[i:]
+	}
+	lower := strings.ToLower(host)
+	if ascii, err := idna.ToASCII(lower); err == nil {
+		return ascii
+	}
+	return lower
 }
 
 func checkMaxRedirects(req *http.Request, via []*http.Request, maxRedirects int) error {

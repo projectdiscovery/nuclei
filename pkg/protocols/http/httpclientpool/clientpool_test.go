@@ -43,6 +43,15 @@ func TestNormalizeHost(t *testing.T) {
 		{"ipv6 full address default port", "http", "[2001:db8::1]:80", "[2001:db8::1]"},
 		{"ipv6 full address non-default", "http", "[2001:db8::1]:9090", "[2001:db8::1]:9090"},
 
+		// IPv6 zone identifiers are case-sensitive (RFC 6874): the address is
+		// normalized, the zone keeps its case
+		{"ipv6 zone case preserved", "http", "[fe80::1%25ETH0]:80", "[fe80::1%25ETH0]"},
+		{"ipv6 zone case preserved non-default port", "http", "[fe80::1%25ETH0]:8080", "[fe80::1%25ETH0]:8080"},
+
+		// DNS names compare in IDNA ASCII form
+		{"idna unicode host", "http", "bücher.de", "xn--bcher-kva.de"},
+		{"idna uppercase unicode host default port", "http", "BÜCHER.de:80", "xn--bcher-kva.de"},
+
 		// Empty host
 		{"empty host", "http", "", ""},
 	}
