@@ -151,8 +151,7 @@ func executeQuery(ctx context.Context, executionId string, host string, port int
 // buildPostgresDSN returns a lib/pq key=value connection string. user, password, dbname, service and passfile
 // are always set, also when empty: lib/pq fills unset values from the scanner's environment (PGUSER, PGPASSWORD,
 // PGDATABASE), a service file (PGSERVICE) and ~/.pgpass (PGPASSFILE), which sends the operator's credentials to the target.
-// An empty password stays empty, so Connect succeeds only when the server accepts that login. go-pg replaced it
-// with PGPASSWORD or the default "postgres", which authenticates to the official image.
+// An empty password stays empty, so Connect succeeds only when the server accepts that login.
 func buildPostgresDSN(host string, port int, username, password, dbName string) string {
 	quote := strings.NewReplacer(`\`, `\\`, `'`, `\'`)
 	params := []struct{ key, value string }{
