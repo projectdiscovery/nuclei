@@ -397,7 +397,7 @@ which implicitly does the normalization before any other calls starting to use i
 */
 func splitCommaTrim(value string) []string {
 	if !strings.Contains(value, ",") {
-		return []string{strings.ToLower(value)}
+		return []string{strings.ToLower(strings.TrimSpace(value))}
 	}
 	split := strings.Split(value, ",")
 	final := make([]string, len(split))
