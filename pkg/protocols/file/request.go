@@ -258,7 +258,10 @@ func (request *Request) processReader(reader io.Reader, filePath string, input *
 	if request.maxSize >= 0 { // max-size: no (-1) reads the whole file
 		fileReader = io.LimitReader(reader, request.maxSize)
 	}
-	fileMatches, opResult := request.findMatchesWithReader(fileReader, input, filePath, totalBytes, previousInternalEvent)
+	fileMatches, opResult, err := request.findMatchesWithReader(fileReader, input, filePath, totalBytes, previousInternalEvent)
+	if err != nil {
+		return nil, nil, err
+	}
 	if opResult == nil && len(fileMatches) == 0 {
 		return nil, nil, errEmptyResult
 	}
@@ -267,7 +270,7 @@ func (request *Request) processReader(reader io.Reader, filePath string, input *
 	return request.buildEvent(input.MetaInput.Input, filePath, fileMatches, opResult, previousInternalEvent), fileMatches, nil
 }
 
-func (request *Request) findMatchesWithReader(reader io.Reader, input *contextargs.Context, filePath string, totalBytes int64, previous output.InternalEvent) ([]FileMatch, *operators.Result) {
+func (request *Request) findMatchesWithReader(reader io.Reader, input *contextargs.Context, filePath string, totalBytes int64, previous output.InternalEvent) ([]FileMatch, *operators.Result, error) {
 	var bytesCount, linesCount, wordsCount int
 	isResponseDebug := request.options.Options.Debug || request.options.Options.DebugResponse
 	totalBytesString := units.BytesSize(float64(totalBytes))
@@ -285,28 +288,12 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 		}
 	}
 
-	scanner := bufio.NewScanner(reader)
-	buffer := []byte{}
-	if hasAndCondition {
-		scanner.Buffer(buffer, int(defaultMaxReadSize))
-		scanner.Split(func(data []byte, atEOF bool) (advance int, token []byte, err error) {
-			defaultMaxReadSizeInt := int(defaultMaxReadSize)
-			if len(data) > defaultMaxReadSizeInt {
-				return defaultMaxReadSizeInt, data[0:defaultMaxReadSizeInt], nil
-			}
-			if !atEOF {
-				return 0, nil, nil
-			}
-			return len(data), data, bufio.ErrFinalToken
-		})
-	} else {
-		scanner.Buffer(buffer, int(chunkSize))
-	}
-
 	var fileMatches []FileMatch
 	var opResult *operators.Result
-	for scanner.Scan() {
-		lineContent := scanner.Text()
+
+	// processChunk matches and extracts one chunk (a line, or the whole file
+	// content for AND matchers) and records the results.
+	processChunk := func(lineContent string) {
 		n := len(lineContent)
 
 		// update counters
@@ -377,7 +364,50 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 		wordsCount += strings.Count(lineContent, " ")
 		bytesCount = currentBytes
 	}
-	return fileMatches, opResult
+
+	if hasAndCondition {
+		scanner := bufio.NewScanner(reader)
+		buffer := []byte{}
+		scanner.Buffer(buffer, int(defaultMaxReadSize))
+		scanner.Split(func(data []byte, atEOF bool) (advance int, token []byte, err error) {
+			defaultMaxReadSizeInt := int(defaultMaxReadSize)
+			// >= so a chunk that exactly fills the buffer is emitted instead of
+			// being mistaken for a token too long, which would silently end the scan
+			if len(data) >= defaultMaxReadSizeInt {
+				return defaultMaxReadSizeInt, data[0:defaultMaxReadSizeInt], nil
+			}
+			if !atEOF {
+				return 0, nil, nil
+			}
+			return len(data), data, bufio.ErrFinalToken
+		})
+		for scanner.Scan() {
+			processChunk(scanner.Text())
+		}
+		if err := scanner.Err(); err != nil {
+			return fileMatches, opResult, errors.Wrap(err, "could not scan file")
+		}
+		return fileMatches, opResult, nil
+	}
+
+	// line mode uses a reader without a line length cap: bufio.Scanner stops at
+	// the first line longer than its buffer and, with its error unchecked, the
+	// rest of the file was silently never matched
+	lineReader := bufio.NewReaderSize(reader, int(chunkSize))
+	for {
+		line, readErr := lineReader.ReadString('\n')
+		if len(line) > 0 {
+			// same trimming as bufio.ScanLines: one trailing \n, then one \r
+			processChunk(strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"))
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				return fileMatches, opResult, errors.Wrap(readErr, "could not read file")
+			}
+			break
+		}
+	}
+	return fileMatches, opResult, nil
 }
 
 func (request *Request) buildEvent(input, filePath string, fileMatches []FileMatch, operatorResult *operators.Result, previous output.InternalEvent) *output.InternalWrappedEvent {
