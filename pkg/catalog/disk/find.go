@@ -322,7 +322,17 @@ func (c *DiskCatalog) findDirectoryMatches(absPath string, processed map[string]
 				if err != nil {
 					return nil
 				}
-				if !d.IsDir() && config.IsTemplateWithRoot(path, searchRoot) {
+				// Walk paths from an fs.FS are relative, and
+				// IsTemplateWithRoot applies its root only to absolute
+				// paths. Check directory exclusions against the path
+				// relative to the search root instead, so an excluded
+				// directory below the root is rejected but the search
+				// root's own name does not exclude everything below it.
+				checkPath := path
+				if rel, relErr := filepath.Rel(searchRoot, path); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					checkPath = rel
+				}
+				if !d.IsDir() && config.IsTemplateWithRoot(checkPath, "") {
 					if _, ok := processed[path]; !ok {
 						results = append(results, path)
 						processed[path] = struct{}{}

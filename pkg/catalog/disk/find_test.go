@@ -262,3 +262,36 @@ func TestGetTemplatePathFollowsSymlinkedDirectory(t *testing.T) {
 		filepath.Join(root, "linked", "a.yaml"),
 	}, got)
 }
+
+// On an fs.FS catalog, wildcard directory expansion applies directory
+// exclusions relative to the glob's search root: an excluded directory below
+// the root stays excluded, but the search root's own name (helpers, .git,
+// .github) does not exclude the templates below it.
+func TestFSCatalogWildcardPreservesDirectoryExclusions(t *testing.T) {
+	memFS := fstest.MapFS{
+		"http/cves/a.yaml":          {Data: []byte("id: a")},
+		"http/helpers/payload.yaml": {Data: []byte("id: payload")},
+		"helpers/nested/d.yaml":     {Data: []byte("id: d")},
+		"helpers/e.yaml":            {Data: []byte("id: e")},
+	}
+	cat := NewFSCatalog(memFS, "")
+
+	got, err := cat.GetTemplatePath("http/*")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"http/cves/a.yaml"}, got)
+
+	// A search root named helpers does not exclude the templates below it.
+	got, err = cat.GetTemplatePath("helpers/*")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"helpers/nested/d.yaml", "helpers/e.yaml"}, got)
+
+	// A literal directory named helpers behaves the same.
+	got, err = cat.GetTemplatePath("helpers")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"helpers/nested/d.yaml", "helpers/e.yaml"}, got)
+
+	// A whole-tree traversal still excludes helpers below the root.
+	got, err = cat.GetTemplatePath("")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"http/cves/a.yaml"}, got)
+}
