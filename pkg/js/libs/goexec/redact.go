@@ -1,6 +1,6 @@
 package goexec
 
-import "strings"
+import "unicode"
 
 const redacted = "[REDACTED]"
 
@@ -28,11 +28,49 @@ func (r *Redactor) String(value string) string {
 		if secret == "" {
 			continue
 		}
-		out = strings.ReplaceAll(out, secret, redacted)
-		out = strings.ReplaceAll(out, strings.ToLower(secret), redacted)
-		out = strings.ReplaceAll(out, strings.ToUpper(secret), redacted)
+		out = redactFold(out, secret)
 	}
 	return out
+}
+
+// redactFold replaces every occurrence of secret in value regardless of
+// case. Exact, all-lower and all-upper replacements miss a credential echoed
+// with different interior casing (a login banner writing "S3cReT" for the
+// "s3cret" password), which would leak it into template-visible output. The
+// comparison folds rune by rune with simple case mapping, so multi-rune
+// folds such as ß/SS are not treated as equal.
+func redactFold(value, secret string) string {
+	runes := []rune(value)
+	secretRunes := []rune(secret)
+	if len(secretRunes) > len(runes) {
+		return value
+	}
+	var out []rune
+	i := 0
+	for i < len(runes) {
+		if matchFoldAt(runes, secretRunes, i) {
+			out = append(out, []rune(redacted)...)
+			i += len(secretRunes)
+			continue
+		}
+		out = append(out, runes[i])
+		i++
+	}
+	return string(out)
+}
+
+func matchFoldAt(runes, secret []rune, i int) bool {
+	if i+len(secret) > len(runes) {
+		return false
+	}
+	for j, r := range secret {
+		if other := runes[i+j]; other != r &&
+			unicode.ToLower(other) != unicode.ToLower(r) &&
+			unicode.ToUpper(other) != unicode.ToUpper(r) {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *Redactor) Error(err error) string {
