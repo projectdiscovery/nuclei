@@ -192,13 +192,16 @@ func (p *headlessProxy) handleConn(clientConn net.Conn) {
 	if !p.track(clientConn) {
 		return
 	}
+	stream := &clientStream{conn: clientConn}
+	reader := bufio.NewReader(stream)
 	defer func() {
 		p.untrack(clientConn)
+		if stream.held != nil || reader.Buffered() > 0 {
+			lingerClose(clientConn)
+		}
 		_ = clientConn.Close()
 	}()
 
-	stream := &clientStream{conn: clientConn}
-	reader := bufio.NewReader(stream)
 	upstream := &upstreamConn{owner: p}
 	defer upstream.close()
 
@@ -390,6 +393,26 @@ func (p *headlessProxy) handleConnect(clientConn net.Conn, clientReader *bufio.R
 	// read with the CONNECT request. One direction ending is enough to
 	// tear the tunnel down.
 	p.tunnel(clientConn, clientReader, destConn, destConn)
+}
+
+// Bounds for lingerClose.
+const (
+	proxyLingerTimeout  = 2 * time.Second
+	proxyLingerMaxBytes = 4 << 20
+)
+
+// lingerClose ends a client connection that still has unread input. Closing a
+// socket with unread bytes makes the OS send a reset, which can destroy a
+// response the client has not read yet (Windows drops it outright). Half-close
+// first so the response and a FIN are delivered, then discard what the client
+// still sends for a bounded time and size; the caller closes the connection.
+func lingerClose(conn net.Conn) {
+	cw, ok := conn.(interface{ CloseWrite() error })
+	if !ok || cw.CloseWrite() != nil {
+		return
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(proxyLingerTimeout))
+	_, _ = io.CopyN(io.Discard, conn, proxyLingerMaxBytes)
 }
 
 // proxyClientGonePoll bounds how often the client-gone watcher wakes so a

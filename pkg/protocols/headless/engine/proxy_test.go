@@ -1603,11 +1603,17 @@ func TestHeadlessProxy_PipelineBoundKeepsLiveClientResponse(t *testing.T) {
 		junk := strings.Repeat("x", maxHeldClientBytes+(64<<10))
 		_, _ = conn.Write([]byte(junk))
 	}()
-	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, nil)
 	require.NoError(t, err)
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	require.Equal(t, "ok", string(body))
+	// The proxy ends the connection with unread client bytes behind it: the
+	// client must see a clean close after the response, not a reset (a reset
+	// can discard the response, as Windows does).
+	_, err = reader.ReadByte()
+	require.ErrorIs(t, err, io.EOF)
 }
 
 // gatedConnectProxy starts an upstream proxy that tunnels every CONNECT to
