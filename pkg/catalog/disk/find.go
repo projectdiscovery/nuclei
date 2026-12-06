@@ -116,12 +116,25 @@ func (c *DiskCatalog) GetTemplatePath(target string) ([]string, error) {
 // before doing any operations on them regardless of them being BLOB, folders, files, etc.
 func (c *DiskCatalog) convertPathToAbsolute(t string) (string, error) {
 	if strings.Contains(t, "*") {
-		file := filepath.Base(t)
-		absPath, err := c.ResolvePath(filepath.Dir(t), "")
+		// Only the part before the first wildcard can exist on disk, so that
+		// is the part to resolve. Resolving the whole parent directory would
+		// fail for a wildcard in a directory name, like http/*/exposures/*.yaml.
+		t = filepath.Clean(t) // drops a trailing separator, which would hide the last element
+		rest := filepath.Base(t)
+		dir := filepath.Dir(t)
+		for strings.Contains(dir, "*") {
+			rest = filepath.Join(filepath.Base(dir), rest)
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+		absPath, err := c.ResolvePath(dir, "")
 		if err != nil {
 			return "", err
 		}
-		return filepath.Join(absPath, file), nil
+		return filepath.Join(absPath, rest), nil
 	}
 	return c.ResolvePath(t, "")
 }
@@ -160,6 +173,15 @@ func (c *DiskCatalog) findGlobPathMatches(absPath string, processed map[string]s
 
 	results := make([]string, 0, len(matches))
 	for _, match := range matches {
+		// A wildcard that matches a directory stands for the templates in it.
+		if c.isDirectory(match) {
+			dirMatches, err := c.findDirectoryMatches(match, processed)
+			if err != nil {
+				return nil, err
+			}
+			results = append(results, dirMatches...)
+			continue
+		}
 		if _, ok := processed[match]; !ok {
 			processed[match] = struct{}{}
 			results = append(results, match)
@@ -167,6 +189,20 @@ func (c *DiskCatalog) findGlobPathMatches(absPath string, processed map[string]s
 	}
 
 	return results, nil
+}
+
+// isDirectory reports whether path is a directory of the catalog's file system.
+func (c *DiskCatalog) isDirectory(path string) bool {
+	var (
+		info fs.FileInfo
+		err  error
+	)
+	if c.templatesFS != nil {
+		info, err = fs.Stat(c.templatesFS, path)
+	} else {
+		info, err = os.Stat(path)
+	}
+	return err == nil && info.IsDir()
 }
 
 // findFileMatches finds if a path is an absolute file. If the path

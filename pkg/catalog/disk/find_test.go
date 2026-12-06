@@ -98,3 +98,110 @@ func TestGetTemplatesPathKnownConfigFiles(t *testing.T) {
 		require.Empty(t, paths)
 	})
 }
+
+func writeTemplates(t *testing.T, root string, files ...string) {
+	t.Helper()
+	for _, name := range files {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte("id: x\n"), 0o644))
+	}
+}
+
+func chdir(t *testing.T, dir string) {
+	t.Helper()
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.Chdir(dir))
+	t.Cleanup(func() { _ = os.Chdir(cwd) })
+}
+
+// A wildcard in a directory name must resolve the same way for a relative
+// path as for an absolute one.
+func TestGetTemplatePathWildcardInDirectoryName(t *testing.T) {
+	root := t.TempDir()
+	writeTemplates(t, root,
+		"http/cves/2021/a.yaml", "http/cves/2022/b.yaml", "http/misc/c.yaml", "http/misc/readme.md", "dns/d.yaml")
+	chdir(t, root)
+	cat := NewCatalog(root)
+
+	cases := []struct {
+		name    string
+		pattern string
+		want    []string
+	}{
+		{"wildcard in the middle", "http/*/c.yaml", []string{"http/misc/c.yaml"}},
+		{"wildcard in two directories", "http/*/*/*.yaml", []string{"http/cves/2021/a.yaml", "http/cves/2022/b.yaml"}},
+		{"wildcard in the first directory", "*/misc/c.yaml", []string{"http/misc/c.yaml"}},
+		{"wildcard only in the file name", "http/cves/2021/*.yaml", []string{"http/cves/2021/a.yaml"}},
+		{"wildcard in a partial directory name", "http/cve*/2022/*.yaml", []string{"http/cves/2022/b.yaml"}},
+		{"trailing separator", "http/c*/", []string{"http/cves/2021/a.yaml", "http/cves/2022/b.yaml"}},
+		{"no wildcard match", "http/*/missing.yaml", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := cat.GetTemplatePath(tc.pattern)
+			if tc.want == nil {
+				require.ErrorIs(t, err, ErrNoTemplatesFound)
+				return
+			}
+			require.NoError(t, err)
+			var want []string
+			for _, w := range tc.want {
+				want = append(want, filepath.Join(root, filepath.FromSlash(w)))
+			}
+			require.ElementsMatch(t, want, got)
+
+			// The absolute form of the same pattern gives the same templates.
+			abs, err := cat.GetTemplatePath(filepath.Join(root, filepath.FromSlash(tc.pattern)))
+			require.NoError(t, err)
+			require.ElementsMatch(t, got, abs)
+		})
+	}
+}
+
+// A wildcard that matches a directory stands for the templates inside it,
+// instead of listing the directory itself as a template.
+func TestGetTemplatePathWildcardMatchingDirectories(t *testing.T) {
+	root := t.TempDir()
+	writeTemplates(t, root, "http/cves/2021/a.yaml", "http/cves/2022/b.yaml", "http/cves/top.yaml")
+	chdir(t, root)
+	cat := NewCatalog(root)
+
+	got, err := cat.GetTemplatePath("http/cves/*")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{
+		filepath.Join(root, "http", "cves", "2021", "a.yaml"),
+		filepath.Join(root, "http", "cves", "2022", "b.yaml"),
+		filepath.Join(root, "http", "cves", "top.yaml"),
+	}, got)
+
+	got, err = cat.GetTemplatePath("http/cves/202*")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{
+		filepath.Join(root, "http", "cves", "2021", "a.yaml"),
+		filepath.Join(root, "http", "cves", "2022", "b.yaml"),
+	}, got)
+
+	// A directory reached by two patterns is listed once.
+	all, errs := cat.GetTemplatesPath([]string{"http/cves/*", "http/cves/2021"})
+	require.Empty(t, errs)
+	require.Len(t, all, 3)
+}
+
+func TestFSCatalogWildcardInDirectoryNameAndDirectories(t *testing.T) {
+	memFS := fstest.MapFS{
+		"http/cves/2021/a.yaml": {Data: []byte("id: a")},
+		"http/misc/c.yaml":      {Data: []byte("id: c")},
+		"http/misc/readme.md":   {Data: []byte("doc")},
+	}
+	cat := NewFSCatalog(memFS, "")
+
+	got, err := cat.GetTemplatePath("http/*/c.yaml")
+	require.NoError(t, err)
+	require.Equal(t, []string{"http/misc/c.yaml"}, got)
+
+	got, err = cat.GetTemplatePath("http/*")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"http/cves/2021/a.yaml", "http/misc/c.yaml"}, got)
+}
