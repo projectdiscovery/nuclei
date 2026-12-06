@@ -435,25 +435,30 @@ const (
 )
 
 // poll reads the socket for up to proxyClientGonePoll. Bytes that arrive are
-// kept in held, never discarded. A short future deadline is required: an
-// already-expired one reports a timeout even when a close is pending.
+// kept in held, never discarded, and do not end the poll early: a close can
+// sit right behind them, so the poll keeps reading until the budget is spent
+// (client present), the socket reports EOF or an error (gone), or the
+// held-byte bound is reached (unknown). A short future deadline is required:
+// an already-expired one reports a timeout even when a close is pending.
 func (c *clientStream) poll() clientState {
-	room := maxHeldClientBytes - len(c.held)
-	if room <= 0 {
-		return clientUnknown
-	}
-	buf := make([]byte, min(room, 4096))
-	_ = c.conn.SetReadDeadline(time.Now().Add(proxyClientGonePoll))
-	n, err := c.conn.Read(buf)
-	c.held = append(c.held, buf[:n]...)
-	if err != nil {
-		var netErr net.Error
-		if errors.As(err, &netErr) && netErr.Timeout() {
-			return clientPresent
+	deadline := time.Now().Add(proxyClientGonePoll)
+	_ = c.conn.SetReadDeadline(deadline)
+	for {
+		room := maxHeldClientBytes - len(c.held)
+		if room <= 0 {
+			return clientUnknown
 		}
-		return clientGone
+		buf := make([]byte, min(room, 4096))
+		n, err := c.conn.Read(buf)
+		c.held = append(c.held, buf[:n]...)
+		if err != nil {
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				return clientPresent
+			}
+			return clientGone
+		}
 	}
-	return clientPresent
 }
 
 // watchClientGone closes the upstream connection when the client goes away

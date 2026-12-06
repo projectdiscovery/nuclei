@@ -1650,7 +1650,7 @@ func gatedConnectProxy(t *testing.T, origin string, resetOnEnd bool) (proxyAddr 
 // (the next read fails). Any request that reaches a later origin connection
 // is a replay and is reported on replayed. leaveAfterConnect is called with
 // the client connection once the replacement CONNECT is held.
-func replacementDialFixture(t *testing.T, staleByReset bool, pipelineBytes string) {
+func replacementDialFixture(t *testing.T, staleByReset bool, pipelineBytes, lateBytes string) {
 	t.Helper()
 	replayed := make(chan struct{}, 1)
 	var conns atomic.Int32
@@ -1723,6 +1723,12 @@ func replacementDialFixture(t *testing.T, staleByReset bool, pipelineBytes strin
 	case <-time.After(5 * time.Second):
 		t.Fatal("the proxy never started the replacement dial")
 	}
+	if lateBytes != "" {
+		// Pipelined bytes arrive during the held dial, then the client leaves:
+		// the close sits right behind them in the socket.
+		_, err = conn.Write([]byte(lateBytes))
+		require.NoError(t, err)
+	}
 	require.NoError(t, conn.Close())
 	time.Sleep(100 * time.Millisecond)
 	close(release)
@@ -1735,18 +1741,18 @@ func replacementDialFixture(t *testing.T, staleByReset bool, pipelineBytes strin
 }
 
 func TestHeadlessProxy_DoesNotReplayWhenClientLeavesDuringReplacementDialAfterRead(t *testing.T) {
-	replacementDialFixture(t, false, "")
+	replacementDialFixture(t, false, "", "")
 }
 
 func TestHeadlessProxy_DoesNotReplayWhenClientLeavesDuringReplacementDialAfterWrite(t *testing.T) {
-	replacementDialFixture(t, true, "")
+	replacementDialFixture(t, true, "", "")
 }
 
 // TestHeadlessProxy_DoesNotReplayWithPipelinedBytesBuffered covers the guard
 // reaching past buffered bytes: part of the next request is already held
 // when the client leaves, which must not count as proof it stayed.
 func TestHeadlessProxy_DoesNotReplayWithPipelinedBytesBuffered(t *testing.T) {
-	replacementDialFixture(t, false, "GET http://x/ HT")
+	replacementDialFixture(t, false, "GET http://x/ HT", "")
 }
 
 // isConnectionClosure reports whether err is the peer closing the connection:
@@ -1754,4 +1760,16 @@ func TestHeadlessProxy_DoesNotReplayWithPipelinedBytesBuffered(t *testing.T) {
 // clean close that way) or a reset. A timeout or a malformed answer is not.
 func isConnectionClosure(err error) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET)
+}
+
+// TestHeadlessProxy_DoesNotReplayWhenBytesArriveDuringReplacementDial covers
+// pipelined bytes that reach the socket during the held dial with the
+// disconnect right behind them, on both replay paths. Seeing bytes must not
+// count as the client being present.
+func TestHeadlessProxy_DoesNotReplayWhenBytesArriveDuringReplacementDialAfterRead(t *testing.T) {
+	replacementDialFixture(t, false, "", "GET http://x/ HT")
+}
+
+func TestHeadlessProxy_DoesNotReplayWhenBytesArriveDuringReplacementDialAfterWrite(t *testing.T) {
+	replacementDialFixture(t, true, "", "GET http://x/ HT")
 }
