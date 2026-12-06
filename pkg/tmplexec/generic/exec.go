@@ -44,6 +44,12 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 	}
 	previous := mapsutil.NewSyncLockMap[string, any]()
 
+	// matched is this execution's own result, so stop-at-first-match ends the
+	// request chain of the input that matched. g.results lives for the whole
+	// executer and is shared by every target: breaking on it would skip the
+	// remaining requests of targets scanned after an unrelated match.
+	matched := false
+
 	for _, req := range g.requests {
 		select {
 		case <-ctx.Context().Done():
@@ -69,6 +75,7 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 
 			if event.HasOperatorResult() {
 				g.results.CompareAndSwap(false, true)
+				matched = true
 			}
 			// for ExecuteWithResults : this callback will execute user defined callback and some error handling
 			// for Execute : this callback will print the result to output
@@ -78,7 +85,7 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 			utils.LogRequestError(ctx, g.options.TemplateID, err)
 		}
 		// If a match was found and stop at first match is set, break out of the loop and return
-		if g.results.Load() && (g.options.StopAtFirstMatch || g.options.Options.StopAtFirstMatch) {
+		if matched && (g.options.StopAtFirstMatch || g.options.Options.StopAtFirstMatch) {
 			break
 		}
 	}
