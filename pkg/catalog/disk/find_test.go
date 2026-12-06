@@ -350,3 +350,29 @@ func TestGetTemplatePathWildcardResolvesSymlinkedAncestors(t *testing.T) {
 	require.ElementsMatch(t, rel, abs,
 		"relative and absolute globs must resolve symlinked ancestors the same way")
 }
+
+// One template reached through a symlinked ancestor has one identity:
+// excluding it by a wildcard while selecting it literally (and the reverse)
+// must match, and listing it literally and by wildcard must not duplicate it.
+func TestGetTemplatesPathSymlinkedAncestorIdentity(t *testing.T) {
+	real := canonicalTempDir(t)
+	writeTemplates(t, real, "http/a.yaml")
+	link := filepath.Join(canonicalTempDir(t), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	cat := NewCatalog(link)
+	literal := filepath.Join(link, "http", "a.yaml")
+	wildcard := filepath.Join(link, "http", "*.yaml")
+
+	got, _ := cat.GetTemplatesPath([]string{literal, wildcard})
+	require.Len(t, got, 1, "literal and wildcard spellings must not duplicate a template")
+
+	sel, _ := cat.GetTemplatesPath([]string{literal})
+	exc, _ := cat.GetTemplatesPath([]string{wildcard})
+	require.ElementsMatch(t, sel, exc, "literal selection and wildcard exclusion must agree on the path")
+
+	sel, _ = cat.GetTemplatesPath([]string{wildcard})
+	exc, _ = cat.GetTemplatesPath([]string{literal})
+	require.ElementsMatch(t, sel, exc, "wildcard selection and literal exclusion must agree on the path")
+}

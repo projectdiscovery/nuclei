@@ -40,8 +40,9 @@ func (c *DiskCatalog) GetTemplatesPath(definitions []string) ([]string, map[stri
 				erred[t] = err
 			}
 			for _, path := range paths {
-				if _, ok := processed[path]; !ok {
-					processed[path] = true
+				key := c.pathIdentity(path)
+				if _, ok := processed[key]; !ok {
+					processed[key] = true
 					allTemplates = append(allTemplates, path)
 				}
 			}
@@ -138,12 +139,38 @@ func (c *DiskCatalog) convertPathToAbsolute(t string) (string, error) {
 		// the working directory, which the OS reports already resolved
 		// (macOS tempdirs live under /var, a symlink to /private/var), so an
 		// absolute glob through the same symlink must resolve identically.
-		if canonical, cerr := filepath.EvalSymlinks(absPath); cerr == nil {
-			absPath = canonical
+		if c.templatesFS == nil {
+			absPath = canonicalDir(absPath)
 		}
 		return filepath.Join(absPath, rest), nil
 	}
-	return c.ResolvePath(t, "")
+	resolved, err := c.ResolvePath(t, "")
+	if err != nil || c.templatesFS != nil {
+		return resolved, err
+	}
+	// Literal paths get the same ancestor canonicalization as wildcard ones,
+	// so one template has one spelling whichever way it was selected or
+	// excluded. The last element keeps the name the user gave, so a symlinked
+	// template or directory is still reported under its own name.
+	return filepath.Join(canonicalDir(filepath.Dir(resolved)), filepath.Base(resolved)), nil
+}
+
+// canonicalDir resolves symlinks in dir, or returns dir unchanged when it
+// cannot be resolved.
+func canonicalDir(dir string) string {
+	if canonical, err := filepath.EvalSymlinks(dir); err == nil {
+		return canonical
+	}
+	return dir
+}
+
+// pathIdentity is the key used to tell whether two spellings name the same
+// template: the path with symlinked ancestors resolved.
+func (c *DiskCatalog) pathIdentity(path string) string {
+	if c.templatesFS != nil || !filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(canonicalDir(filepath.Dir(path)), filepath.Base(path))
 }
 
 // findGlobPathMatches returns the matched files from a glob path
