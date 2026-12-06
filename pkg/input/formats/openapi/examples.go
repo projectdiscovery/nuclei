@@ -123,6 +123,13 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 	defer func() {
 		cached.pending = false
 		cached.out = out
+		if err != nil {
+			// Do not memoise a failure: a later reference (e.g. a second
+			// anyOf branch) must re-evaluate the schema instead of receiving
+			// (nil, nil), which would end the branch search with a nil example.
+			// Recursion is re-detected through the pending flag on each visit.
+			delete(cache, schema)
+		}
 	}()
 
 	// Handle combining keywords
@@ -230,7 +237,11 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 		}
 		if schema.MultipleOf != nil && *schema.MultipleOf > 0 && !math.IsInf(*schema.MultipleOf, 0) {
 			multipleOf := *schema.MultipleOf
-			if remainder := math.Mod(value, multipleOf); math.Abs(remainder) > multipleOfNoiseTolerance(value) {
+			// Distance to the NEAREST multiple, not the remainder from zero:
+			// math.Mod(0.3, 0.1) is ~0.0999 because of representation error, so
+			// a valid value one ULP below its divisor must count as a multiple.
+			remainder := math.Mod(value, multipleOf)
+			if dist := math.Min(math.Abs(remainder), math.Abs(multipleOf-remainder)); dist > multipleOfNoiseTolerance(value) {
 				below := math.Floor(value/multipleOf) * multipleOf
 				above := below + multipleOf
 				switch {
@@ -249,14 +260,19 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 				// Truncating a fractional candidate can break multipleOf
 				// (e.g. type: integer, minimum: 1, multipleOf: 0.3 gives
 				// 1.2 -> 1, which is not a multiple of 0.3). Walk up to the
-				// next integer that is a multiple; bounded so a pathological
-				// multipleOf cannot loop forever.
+				// next integer that is a multiple and still inside the
+				// schema bounds; bounded so a pathological multipleOf cannot
+				// loop forever. If nothing fits, there is no valid example:
+				// falling back to truncation would emit a value that violates
+				// multipleOf or the bounds.
 				multipleOf := *schema.MultipleOf
-				for n := math.Ceil(value); n < math.Ceil(value)+1000; n++ {
-					if math.Abs(math.Mod(n, multipleOf)) <= multipleOfNoiseTolerance(n) {
+				start := math.Ceil(value)
+				for n := start; n < start+1000; n++ {
+					if fitsMax(n) && fitsMin(n) && math.Abs(math.Mod(n, multipleOf)) <= multipleOfNoiseTolerance(n) {
 						return int(n), nil
 					}
 				}
+				return nil, ErrNoExample
 			}
 			return int(value), nil
 		}
