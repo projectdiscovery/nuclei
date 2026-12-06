@@ -76,7 +76,7 @@ func (c *SSHClient) Connect(ctx context.Context, host string, port int, username
 	if err != nil {
 		return false, err
 	}
-	c.connection = conn
+	c.replaceConnection(conn)
 	c.runTimeout = opts.Timeout
 
 	return true, nil
@@ -107,7 +107,7 @@ func (c *SSHClient) ConnectWithKey(ctx context.Context, host string, port int, u
 	if err != nil {
 		return false, err
 	}
-	c.connection = conn
+	c.replaceConnection(conn)
 	c.runTimeout = opts.Timeout
 
 	return true, nil
@@ -175,6 +175,15 @@ func (c *SSHClient) Run(cmd string) (string, error) {
 	}
 
 	return string(data), nil
+}
+
+// replaceConnection stores conn and closes the connection it replaces, so
+// connecting again with the same client does not leak the previous socket.
+func (c *SSHClient) replaceConnection(conn *ssh.Client) {
+	if c.connection != nil {
+		_ = c.connection.Close()
+	}
+	c.connection = conn
 }
 
 // Close closes the SSH connection and destroys the client
