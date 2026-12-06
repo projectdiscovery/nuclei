@@ -27,6 +27,14 @@ func NewHeadersAuthStrategy(data *Secret) *HeadersAuthStrategy {
 // This is useful for APIs that require case-sensitive header names
 func (s *HeadersAuthStrategy) Apply(req *http.Request) {
 	for _, header := range s.Data.Headers {
+		// Header names are case-insensitive: drop the same header under any
+		// other casing first, or the request carries both spellings. The
+		// secret's own casing is kept for case-sensitive APIs.
+		for k := range req.Header {
+			if k != header.Key && strings.EqualFold(k, header.Key) {
+				delete(req.Header, k)
+			}
+		}
 		req.Header[header.Key] = []string{header.Value}
 		if strings.EqualFold(header.Key, "Cookie") {
 			var names []string
