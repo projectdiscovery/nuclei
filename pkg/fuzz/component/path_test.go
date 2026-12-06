@@ -170,3 +170,38 @@ func TestPathComponent_SQLInjection(t *testing.T) {
 	// Let's also test what the actual URL looks like
 	t.Logf("Full URL: %s", newReq.String())
 }
+
+func TestPathComponent_NamedPathParams(t *testing.T) {
+	req, err := retryablehttp.NewRequest(http.MethodGet, "https://example.com/books/v1/bookTitle77", nil)
+	require.NoError(t, err)
+
+	pathComp := NewPath()
+	pathComp.SetPathParams(map[string]string{"3": "book_title"})
+	found, err := pathComp.Parse(req)
+	require.NoError(t, err)
+	require.True(t, found)
+
+	got := make(map[string]string)
+	require.NoError(t, pathComp.Iterate(func(key string, value interface{}) error {
+		got[key] = value.(string)
+		return nil
+	}))
+	require.Equal(t, map[string]string{
+		"1":          "books",
+		"2":          "v1",
+		"book_title": "bookTitle77",
+	}, got)
+
+	cloned := pathComp.Clone()
+	require.NoError(t, cloned.SetValue("book_title", "other_book"))
+
+	rebuilt, err := cloned.Rebuild()
+	require.NoError(t, err)
+	require.Equal(t, "/books/v1/other_book", rebuilt.Path)
+
+	// Resetting restores the original path segment.
+	require.NoError(t, cloned.SetValue("book_title", "bookTitle77"))
+	restored, err := cloned.Rebuild()
+	require.NoError(t, err)
+	require.Equal(t, "/books/v1/bookTitle77", restored.Path)
+}

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"maps"
 	"net/textproto"
 	"strings"
 	"sync"
@@ -35,6 +36,9 @@ type RequestResponse struct {
 	Request *HttpRequest `json:"request"`
 	// Response is the response of the request
 	Response *HttpResponse `json:"response"`
+	// PathParams maps 1-based path segment indices (e.g. "3") to parameter
+	// names (e.g. "book_title") when sourced from structured specs such as OpenAPI.
+	PathParams map[string]string `json:"path_params,omitempty"`
 
 	// unexported / internal fields
 	// lazy build request
@@ -53,6 +57,9 @@ func (rr *RequestResponse) Clone() *RequestResponse {
 	}
 	if rr.Response != nil {
 		cloned.Response = rr.Response.Clone()
+	}
+	if len(rr.PathParams) > 0 {
+		cloned.PathParams = maps.Clone(rr.PathParams)
 	}
 	return cloned
 }
@@ -133,6 +140,13 @@ func (rr *RequestResponse) MarshalJSON() ([]byte, error) {
 		}
 		m["response"] = json.Message(respBin)
 	}
+	if len(rr.PathParams) > 0 {
+		pathParamsBin, err := json.Marshal(rr.PathParams)
+		if err != nil {
+			return nil, err
+		}
+		m["path_params"] = json.Message(pathParamsBin)
+	}
 	return json.Marshal(m)
 }
 
@@ -172,6 +186,17 @@ func (rr *RequestResponse) UnmarshalJSON(data []byte) error {
 			return err
 		}
 		rr.Response = &resp
+	}
+
+	pathParamsBin, ok := m["path_params"]
+	if ok {
+		var pathParams map[string]string
+		if err := json.Unmarshal(pathParamsBin, &pathParams); err != nil {
+			return err
+		}
+		if len(pathParams) > 0 {
+			rr.PathParams = pathParams
+		}
 	}
 	return nil
 }

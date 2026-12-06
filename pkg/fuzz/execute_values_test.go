@@ -10,6 +10,7 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/component"
+	httpTypes "github.com/projectdiscovery/nuclei/v3/pkg/input/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
@@ -221,4 +222,47 @@ func TestPrepareGeneratorValuesRendersPayloadsAgainstUnrenderedInput(t *testing.
 		// ref sees the unrendered definition of upper as data.
 		require.Equal(t, `{{to_upper("x")}}`, values["ref"])
 	}
+}
+
+func TestExecuteRulePathKeysMatching(t *testing.T) {
+	rule := &Rule{
+		Part: component.RequestPathComponent,
+		Type: "replace",
+		Mode: "single",
+		Keys: []string{"book_title", "book_name", "id"},
+		Fuzz: SliceOrMapSlice{Value: []string{"alice_book"}},
+	}
+	err := rule.Compile(nil, &protocols.ExecutorOptions{
+		Variables: newFuzzTestVariables(),
+		Options:   &types.Options{},
+	})
+	require.NoError(t, err)
+
+	rr, err := httpTypes.ParseRawRequestWithURL(
+		"GET /books/v1/bookTitle77 HTTP/1.1\r\nHost: example.com\r\n\r\n",
+		"https://example.com/books/v1/bookTitle77",
+	)
+	require.NoError(t, err)
+	rr.PathParams = map[string]string{"3": "book_title"}
+
+	baseReq, err := rr.BuildRequest()
+	require.NoError(t, err)
+
+	ctxInput := contextargs.NewWithInput(context.Background(), rr.URL.String())
+	ctxInput.MetaInput.ReqResp = rr
+
+	var generated []GeneratedRequest
+	err = rule.Execute(&ExecuteRuleInput{
+		Input:       ctxInput,
+		BaseRequest: baseReq,
+		Callback: func(gr GeneratedRequest) bool {
+			generated = append(generated, gr)
+			return true
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, generated, 1)
+	require.Equal(t, "book_title", generated[0].Key)
+	require.Equal(t, "bookTitle77", generated[0].OriginalValue)
+	require.Equal(t, "/books/v1/alice_book", generated[0].Request.Path)
 }

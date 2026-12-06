@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/clbanning/mxj/v2"
@@ -191,6 +193,8 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	}
 
 	query := url.Values{}
+	templatePath := opts.requestPath
+	substitutedPathParams := make(map[string]struct{})
 	for _, parameter := range reqParams {
 		value := parameter.Value
 
@@ -225,6 +229,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				} else {
 					// if it is in path then remove it from path
 					opts.requestPath = strings.ReplaceAll(opts.requestPath, fmt.Sprintf("{%s}", value.Name), "")
+					templatePath = strings.ReplaceAll(templatePath, fmt.Sprintf("{%s}", value.Name), "")
 					if !opts.opts.RequiredOnly {
 						gologger.Verbose().Msgf("openapi: skipping optional param (%s) in (%v) in request [%s] %s due to missing value (%v)\n", value.Name, value.In, opts.method, opts.requestPath, value.Name)
 					}
@@ -241,6 +246,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				} else {
 					// if it is in path then remove it from path
 					opts.requestPath = strings.ReplaceAll(opts.requestPath, fmt.Sprintf("{%s}", value.Name), "")
+					templatePath = strings.ReplaceAll(templatePath, fmt.Sprintf("{%s}", value.Name), "")
 					if !opts.opts.RequiredOnly {
 						gologger.Verbose().Msgf("openapi: skipping optional param (%s) in (%v) in request [%s] %s due to missing value (%v)\n", value.Name, value.In, opts.method, opts.requestPath, value.Name)
 					}
@@ -252,6 +258,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 		if opts.requiredOnly && !value.Required {
 			// remove them from path if any
 			opts.requestPath = strings.ReplaceAll(opts.requestPath, fmt.Sprintf("{%s}", value.Name), "")
+			templatePath = strings.ReplaceAll(templatePath, fmt.Sprintf("{%s}", value.Name), "")
 			continue // Skip this parameter if it is not required and we want only required ones
 		}
 
@@ -264,6 +271,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 			opts.requestPath = fasttemplate.ExecuteStringStd(opts.requestPath, "{", "}", map[string]interface{}{
 				value.Name: types.ToString(paramValue),
 			})
+			substitutedPathParams[value.Name] = struct{}{}
 		case "cookie":
 			req.AddCookie(&http.Cookie{Name: value.Name, Value: types.ToString(paramValue)})
 		}
@@ -273,6 +281,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	}
 	req.URL.RawQuery = query.Encode()
 	req.URL.Path = opts.requestPath
+	pathParams := extractPathParams(templatePath, opts.requestPath, substitutedPathParams)
 
 	if opts.op.RequestBody != nil {
 		for content, value := range opts.op.RequestBody.Value.Content {
@@ -395,6 +404,9 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 			if err != nil {
 				return errors.Wrap(err, "could not parse raw request")
 			}
+			if len(pathParams) > 0 {
+				rr.PathParams = maps.Clone(pathParams)
+			}
 			opts.callback(rr)
 			continue
 		}
@@ -412,8 +424,48 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	if err != nil {
 		return errors.Wrap(err, "could not parse raw request")
 	}
+	if len(pathParams) > 0 {
+		rr.PathParams = maps.Clone(pathParams)
+	}
 	opts.callback(rr)
 	return nil
+}
+
+// extractPathParams maps 1-based non-empty path segment indices in concretePath
+// to their OpenAPI path parameter names from templatePath.
+func extractPathParams(templatePath, concretePath string, substituted map[string]struct{}) map[string]string {
+	if len(substituted) == 0 {
+		return nil
+	}
+	templateSegs := nonEmptyPathSegments(templatePath)
+	concreteSegs := nonEmptyPathSegments(concretePath)
+	if len(templateSegs) != len(concreteSegs) {
+		return nil
+	}
+	var pathParams map[string]string
+	for i, seg := range templateSegs {
+		if len(seg) > 2 && strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
+			name := seg[1 : len(seg)-1]
+			if _, ok := substituted[name]; ok {
+				if pathParams == nil {
+					pathParams = make(map[string]string)
+				}
+				pathParams[strconv.Itoa(i+1)] = name
+			}
+		}
+	}
+	return pathParams
+}
+
+func nonEmptyPathSegments(p string) []string {
+	parts := strings.Split(p, "/")
+	segs := make([]string, 0, len(parts))
+	for _, s := range parts {
+		if s != "" {
+			segs = append(segs, s)
+		}
+	}
+	return segs
 }
 
 // GetGlobalParamsForSecurityRequirement returns parameters for the first supported
