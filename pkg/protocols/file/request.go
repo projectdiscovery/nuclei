@@ -379,6 +379,12 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 			if !atEOF {
 				return 0, nil, nil
 			}
+			if len(data) == 0 {
+				// After an exact-size chunk, the scanner calls once more at EOF
+				// with no data. Emitting that empty token would match empty
+				// content, which negative matchers treat as a finding.
+				return 0, nil, bufio.ErrFinalToken
+			}
 			return len(data), data, bufio.ErrFinalToken
 		})
 		for scanner.Scan() {
@@ -392,8 +398,12 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 
 	// line mode uses a reader without a line length cap: bufio.Scanner stops at
 	// the first line longer than its buffer and, with its error unchecked, the
-	// rest of the file was silently never matched
-	lineReader := bufio.NewReaderSize(reader, int(chunkSize))
+	// rest of the file was silently never matched.
+	// The reader starts with the small default buffer: NewReaderSize would
+	// allocate chunkSize (100Mb) up front for every file, while ReadString
+	// accumulates long lines regardless of the buffer size, so the line
+	// length behavior is unchanged.
+	lineReader := bufio.NewReader(reader)
 	for {
 		line, readErr := lineReader.ReadString('\n')
 		if len(line) > 0 {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -387,4 +388,97 @@ func TestFileExecuteWithAndConditionExactChunk(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, 1, matched, "file that exactly fills the AND chunk buffer was silently never matched")
+}
+
+// After an exact-size AND chunk, the scanner's final EOF call carries no
+// data. Emitting that empty token would match empty content, which a
+// negative matcher that failed on the real content treats as a finding.
+func TestFileExecuteWithAndConditionExactChunkNoEmptyTail(t *testing.T) {
+	old := defaultMaxReadSize
+	defaultMaxReadSize = 1024
+	t.Cleanup(func() { defaultMaxReadSize = old })
+
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+	templateID := "testing-file-and-empty-tail"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+
+	request := &Request{
+		ID:         templateID,
+		MaxSize:    "1Gb",
+		Extensions: []string{"all"},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Name:     "test",
+				Part:     "raw",
+				Type:     matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Words:    []string{"needle"},
+				Negative: true,
+			}},
+			MatchersCondition: "and",
+		},
+		options: executerOpts,
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	tempDir := t.TempDir()
+	// exactly one full chunk, containing the word the negative matcher rejects
+	data := "needle" + strings.Repeat("a", int(defaultMaxReadSize)-len("needle"))
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "chunk.txt"), []byte(data), permissionutil.TempFilePermission))
+
+	var matched int
+	input := contextargs.NewWithInput(t.Context(), filepath.Join(tempDir, "chunk.txt"))
+	err := request.ExecuteWithResults(input, nil, nil, func(event *output.InternalWrappedEvent) {
+		matched += len(event.Results)
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, matched, "empty tail chunk after an exact-size chunk produced a false match")
+}
+
+// Line mode must not allocate the 100Mb chunk buffer for a small file:
+// ReadString accumulates long lines regardless of the reader's buffer size.
+func TestFileLineModeSmallFileDoesNotAllocateChunkBuffer(t *testing.T) {
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+	templateID := "testing-file-line-alloc"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+
+	request := &Request{
+		ID:         templateID,
+		MaxSize:    "1Gb",
+		Extensions: []string{"all"},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Name:  "test",
+				Part:  "raw",
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Words: []string{"needle"},
+			}},
+		},
+		options: executerOpts,
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	tempDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "small.txt"), []byte("needle\n"), permissionutil.TempFilePermission))
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	var matched int
+	input := contextargs.NewWithInput(t.Context(), filepath.Join(tempDir, "small.txt"))
+	err := request.ExecuteWithResults(input, nil, nil, func(event *output.InternalWrappedEvent) {
+		matched += len(event.Results)
+	})
+	runtime.ReadMemStats(&after)
+	require.NoError(t, err)
+	require.Equal(t, 1, matched)
+	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(chunkSize)/2,
+		"scanning a small file allocated nearly the whole chunk buffer")
 }
