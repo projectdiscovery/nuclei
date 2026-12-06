@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
@@ -22,7 +24,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
-	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	permissionutil "github.com/projectdiscovery/utils/permission"
 )
 
@@ -298,4 +299,92 @@ func TestFileExecuteWithResultsBulkSizeBelowOne(t *testing.T) {
 			require.Equal(t, 1, matched)
 		})
 	}
+}
+
+// A line longer than the scanner buffer must not silently end the scan: the
+// rest of the file still has to be matched. The buffer is 100Mb by default,
+// and this test uses a line just above it.
+func TestFileExecuteWithLongLine(t *testing.T) {
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+	templateID := "testing-file-long-line"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+
+	request := &Request{
+		ID:         templateID,
+		MaxSize:    "1Gb",
+		Extensions: []string{"all"},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Name:  "test",
+				Part:  "raw",
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Words: []string{"needle"},
+			}},
+		},
+		options: executerOpts,
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	tempDir := t.TempDir()
+	data := strings.Repeat("a", int(chunkSize)+1) + "\nneedle\n"
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "big.txt"), []byte(data), permissionutil.TempFilePermission))
+
+	var matched int
+	input := contextargs.NewWithInput(t.Context(), filepath.Join(tempDir, "big.txt"))
+	err := request.ExecuteWithResults(input, nil, nil, func(event *output.InternalWrappedEvent) {
+		matched += len(event.Results)
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, matched, "match after a line longer than the scanner buffer was never reported")
+}
+
+// A file that exactly fills the AND-condition chunk buffer must still be
+// matched: it used to be mistaken for a token too long, silently ending the
+// scan with no matches and no error.
+func TestFileExecuteWithAndConditionExactChunk(t *testing.T) {
+	old := defaultMaxReadSize
+	defaultMaxReadSize = 1024
+	t.Cleanup(func() { defaultMaxReadSize = old })
+
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+	templateID := "testing-file-and-chunk"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+
+	request := &Request{
+		ID:         templateID,
+		MaxSize:    "1Gb",
+		Extensions: []string{"all"},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Name:  "test",
+				Part:  "raw",
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Words: []string{"needle"},
+			}},
+			MatchersCondition: "and",
+		},
+		options: executerOpts,
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	tempDir := t.TempDir()
+	// exactly one full chunk followed by more content
+	data := strings.Repeat("a", int(defaultMaxReadSize)) + "needle"
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "chunk.txt"), []byte(data), permissionutil.TempFilePermission))
+
+	var matched int
+	input := contextargs.NewWithInput(t.Context(), filepath.Join(tempDir, "chunk.txt"))
+	err := request.ExecuteWithResults(input, nil, nil, func(event *output.InternalWrappedEvent) {
+		matched += len(event.Results)
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, matched, "file that exactly fills the AND chunk buffer was silently never matched")
 }
