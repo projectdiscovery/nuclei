@@ -203,14 +203,32 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 		// are valid JSON Schema. Casting them to int truncates to zero and
 		// panics with an integer divide by zero, so use float modulo and
 		// only apply positive multiples.
+		//
+		// The remainder is compared against a small relative tolerance:
+		// math.Mod(6, 1.2) is ~2.2e-16, and nudging an already-valid value
+		// (e.g. minimum: 6, maximum: 6, multipleOf: 1.2) could break the
+		// other bounds.
 		if schema.MultipleOf != nil && *schema.MultipleOf > 0 {
 			multipleOf := *schema.MultipleOf
-			if remainder := math.Mod(value, multipleOf); remainder != 0 {
+			if remainder := math.Mod(value, multipleOf); math.Abs(remainder) > multipleOf*1e-9 {
 				value += multipleOf - remainder
 			}
 		}
 
 		if schema.Type.Is("integer") {
+			if truncated := math.Trunc(value); truncated != value && schema.MultipleOf != nil && *schema.MultipleOf > 0 {
+				// Truncating a fractional candidate can break multipleOf
+				// (e.g. type: integer, minimum: 1, multipleOf: 0.3 gives
+				// 1.2 -> 1, which is not a multiple of 0.3). Walk up to the
+				// next integer that is a multiple; bounded so a pathological
+				// multipleOf cannot loop forever.
+				multipleOf := *schema.MultipleOf
+				for n := math.Ceil(value); n < math.Ceil(value)+1000; n++ {
+					if math.Abs(math.Mod(n, multipleOf)) <= multipleOf*1e-9 {
+						return int(n), nil
+					}
+				}
+			}
 			return int(value), nil
 		}
 		return value, nil

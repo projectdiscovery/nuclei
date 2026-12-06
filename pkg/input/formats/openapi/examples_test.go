@@ -15,6 +15,12 @@ func numberType() *openapi3.Types {
 	return t
 }
 
+func integerType() *openapi3.Types {
+	t := &openapi3.Types{}
+	_ = t.UnmarshalJSON([]byte(`"integer"`))
+	return t
+}
+
 // Fractional multipleOf values (e.g. 0.5 for prices) are valid JSON Schema.
 // The example generator used to truncate them to int, producing a modulo by
 // zero and a panic. Every case here must generate an example without panicking.
@@ -53,6 +59,42 @@ func TestGenerateExampleFromSchemaIntegerMultipleOf(t *testing.T) {
 	example, err := generateExampleFromSchema(schema)
 	require.NoError(t, err)
 	require.Equal(t, float64(6), example)
+}
+
+// A value that is already a multiple of multipleOf within floating-point
+// rounding error (math.Mod(6, 1.2) is ~2.2e-16) must not be nudged, or it can
+// break other bounds (maximum: 6 here).
+func TestGenerateExampleFromSchemaExactMultipleNotAdvanced(t *testing.T) {
+	multipleOf := 1.2
+	minimum := 6.0
+	maximum := 6.0
+
+	schema := &openapi3.Schema{
+		Type:       numberType(),
+		MultipleOf: &multipleOf,
+		Min:        &minimum,
+		Max:        &maximum,
+	}
+	example, err := generateExampleFromSchema(schema)
+	require.NoError(t, err)
+	require.Equal(t, float64(6), example)
+}
+
+// type: integer with a fractional multipleOf must return an integer that is
+// still a multiple (e.g. 3 for multipleOf: 0.3), not a truncated candidate
+// like 1 that violates the constraint.
+func TestGenerateExampleFromSchemaIntegerWithFractionalMultipleOf(t *testing.T) {
+	multipleOf := 0.3
+	minimum := 1.0
+
+	schema := &openapi3.Schema{
+		Type:       integerType(),
+		MultipleOf: &multipleOf,
+		Min:        &minimum,
+	}
+	example, err := generateExampleFromSchema(schema)
+	require.NoError(t, err)
+	require.Equal(t, 3, example)
 }
 
 // End-to-end: a spec whose request body contains a fractional multipleOf
