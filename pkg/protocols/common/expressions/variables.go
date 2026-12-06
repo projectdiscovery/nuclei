@@ -48,11 +48,14 @@ func closer(data string, i int) (n int, encoded, mixed bool) {
 // to lead to no closing pair, per scanning mode. A scan is deterministic from
 // such a state, so a later scan that reaches one can stop at once; this keeps a
 // run of unmatched openers linear instead of rescanning the same suffix.
+//
+// Only the states a scan actually visits are stored, so the memory a scan uses
+// follows the length of the text it reads, not the length of data.
 type scanMemo struct {
-	failed [4][]bool
+	failed [4]map[int]struct{}
 }
 
-func (m *scanMemo) table(n int, quoteAware, rawOpen bool) *[]bool {
+func (m *scanMemo) table(quoteAware, rawOpen bool) map[int]struct{} {
 	k := 0
 	if quoteAware {
 		k |= 2
@@ -61,9 +64,9 @@ func (m *scanMemo) table(n int, quoteAware, rawOpen bool) *[]bool {
 		k |= 1
 	}
 	if m.failed[k] == nil {
-		m.failed[k] = make([]bool, 3*(n+1))
+		m.failed[k] = make(map[int]struct{})
 	}
-	return &m.failed[k]
+	return m.failed[k]
 }
 
 func quoteSlot(quote byte) int {
@@ -84,11 +87,11 @@ func quoteSlot(quote byte) int {
 // returns the name and the index after the closing pair.
 func scanMarker(data string, start int, quoteAware, rawOpen bool, memo *scanMemo) (name string, end int, ok bool) {
 	var quote byte
-	failed := *memo.table(len(data), quoteAware, rawOpen)
+	failed := memo.table(quoteAware, rawOpen)
 	var path []int
 	fail := func() (string, int, bool) {
 		for _, k := range path {
-			failed[k] = true
+			failed[k] = struct{}{}
 		}
 		return "", 0, false
 	}
@@ -97,7 +100,7 @@ func scanMarker(data string, start int, quoteAware, rawOpen bool, memo *scanMemo
 		// comparable between scans that start at different places.
 		if i > start {
 			k := 3*i + quoteSlot(quote)
-			if failed[k] {
+			if _, seen := failed[k]; seen {
 				return fail()
 			}
 			path = append(path, k)

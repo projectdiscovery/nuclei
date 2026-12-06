@@ -1,6 +1,7 @@
 package expressions
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -34,4 +35,15 @@ func TestFindVariableMatchesLinearOnUnmatchedOpeners(t *testing.T) {
 	m := findVariableMatches(strings.Repeat("{", 8*1024) + "}{{a}}")
 	require.NotEmpty(t, m)
 	require.Equal(t, "a", m[len(m)-1][1])
+}
+
+func TestFindVariableMatchesMemoryFollowsScannedText(t *testing.T) {
+	for _, tail := range []string{"{{x", "{{a}}"} {
+		in := strings.Repeat("a", 4<<20) + tail
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_ = findVariableMatches(in)
+		runtime.ReadMemStats(&after)
+		require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20), "tail %q", tail)
+	}
 }
