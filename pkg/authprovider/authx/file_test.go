@@ -2,6 +2,7 @@ package authx
 
 import (
 	"crypto/rand"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/getsops/sops/v3/config"
 	"github.com/getsops/sops/v3/stores/yaml"
 	"github.com/getsops/sops/v3/version"
+	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -45,6 +47,36 @@ func TestSecretsUnmarshal(t *testing.T) {
 	for _, d := range data.Dynamic {
 		require.NoError(t, d.Validate(), "could not validate dynamic")
 	}
+}
+
+func TestSecretValidatePersistsParsedRawCookie(t *testing.T) {
+	secret := Secret{
+		Type:    string(CookiesAuth),
+		Domains: []string{"example.com"},
+		Cookies: []Cookie{
+			{Raw: "session=abc"},
+			{Raw: "Set-Cookie: sid=xyz; Path=/; HttpOnly"},
+		},
+	}
+
+	require.NoError(t, secret.Validate())
+	require.Equal(t, "session", secret.Cookies[0].Key)
+	require.Equal(t, "abc", secret.Cookies[0].Value)
+	require.Equal(t, "sid", secret.Cookies[1].Key)
+	require.Equal(t, "xyz", secret.Cookies[1].Value)
+
+	strategy := secret.GetStrategy()
+	require.NotNil(t, strategy)
+
+	req, err := http.NewRequest(http.MethodGet, "https://example.com/", nil)
+	require.NoError(t, err)
+	strategy.Apply(req)
+	require.Equal(t, "session=abc; sid=xyz", req.Header.Get("Cookie"))
+
+	rrReq, err := retryablehttp.NewRequest(http.MethodGet, "https://example.com/", nil)
+	require.NoError(t, err)
+	strategy.ApplyOnRR(rrReq)
+	require.Equal(t, "session=abc; sid=xyz", rrReq.Header.Get("Cookie"))
 }
 
 func encryptAuthFile(t *testing.T, source string) string {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
+	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -83,4 +84,32 @@ dynamic:
 		require.NoError(t, gotErr)
 	}
 	require.Equal(t, int32(1), fetchCalls.Load(), "dynamic secret fetch should execute once")
+}
+
+func TestFileAuthProviderStaticRawCookie(t *testing.T) {
+	secretFile := filepath.Join(t.TempDir(), "secret.yaml")
+	secretData := []byte(`static:
+  - type: cookie
+    domains:
+      - 127.0.0.1:8000
+    cookies:
+      - raw: "session=abc"
+`)
+	require.NoError(t, os.WriteFile(secretFile, secretData, 0o600))
+
+	provider, err := NewFileAuthProvider(secretFile, nil)
+	require.NoError(t, err)
+
+	strategies := provider.LookupAddr("127.0.0.1:8000")
+	require.Len(t, strategies, 1)
+
+	req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:8000/", nil)
+	require.NoError(t, err)
+	strategies[0].Apply(req)
+	require.Equal(t, "session=abc", req.Header.Get("Cookie"))
+
+	rrReq, err := retryablehttp.NewRequest(http.MethodGet, "http://127.0.0.1:8000/", nil)
+	require.NoError(t, err)
+	strategies[0].ApplyOnRR(rrReq)
+	require.Equal(t, "session=abc", rrReq.Header.Get("Cookie"))
 }

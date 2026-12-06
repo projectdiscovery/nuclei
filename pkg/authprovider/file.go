@@ -32,8 +32,8 @@ func NewFileAuthProvider(path string, callback authx.LazyFetchSecret) (AuthProvi
 	if len(store.Dynamic) > 0 && callback == nil {
 		return nil, errkit.New("lazy fetch callback is required for dynamic secrets")
 	}
-	for _, secret := range store.Secrets {
-		if err := secret.Validate(); err != nil {
+	for i := range store.Secrets {
+		if err := store.Secrets[i].Validate(); err != nil {
 			errorErr := errkit.FromError(err)
 			errorErr.Msgf("invalid secret in file: %s", path)
 			return nil, errorErr
