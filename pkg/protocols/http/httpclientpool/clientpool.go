@@ -719,18 +719,20 @@ func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRed
 
 // normalizeHost strips default ports (80 for http, 443 for https) from
 // the URL host so that "example.com:80" and "example.com" compare equal.
+// Host names are case-insensitive, so the result is lowercase: a redirect
+// to "EXAMPLE.com" stays on the same host.
 func normalizeHost(u *url.URL) string {
 	host, port, err := net.SplitHostPort(u.Host)
 	if err != nil {
-		return u.Host
+		return strings.ToLower(u.Host)
 	}
 	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
 		if strings.Contains(host, ":") {
-			return "[" + host + "]"
+			return "[" + strings.ToLower(host) + "]"
 		}
-		return host
+		return strings.ToLower(host)
 	}
-	return u.Host
+	return strings.ToLower(u.Host)
 }
 
 func checkMaxRedirects(req *http.Request, via []*http.Request, maxRedirects int) error {
