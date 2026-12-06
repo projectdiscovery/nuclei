@@ -99,6 +99,16 @@ func TestGetTemplatesPathKnownConfigFiles(t *testing.T) {
 	})
 }
 
+// canonicalTempDir returns a temp dir with symlinks and short names resolved
+// (macOS /var -> /private/var, Windows 8.3 names), the spelling wildcard
+// results use.
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	return dir
+}
+
 func writeTemplates(t *testing.T, root string, files ...string) {
 	t.Helper()
 	for _, name := range files {
@@ -119,7 +129,7 @@ func chdir(t *testing.T, dir string) {
 // A wildcard in a directory name must resolve the same way for a relative
 // path as for an absolute one.
 func TestGetTemplatePathWildcardInDirectoryName(t *testing.T) {
-	root := t.TempDir()
+	root := canonicalTempDir(t)
 	writeTemplates(t, root,
 		"http/cves/2021/a.yaml", "http/cves/2022/b.yaml", "http/misc/c.yaml", "http/misc/readme.md", "dns/d.yaml")
 	chdir(t, root)
@@ -163,7 +173,7 @@ func TestGetTemplatePathWildcardInDirectoryName(t *testing.T) {
 // A wildcard that matches a directory stands for the templates inside it,
 // instead of listing the directory itself as a template.
 func TestGetTemplatePathWildcardMatchingDirectories(t *testing.T) {
-	root := t.TempDir()
+	root := canonicalTempDir(t)
 	writeTemplates(t, root, "http/cves/2021/a.yaml", "http/cves/2022/b.yaml", "http/cves/top.yaml")
 	chdir(t, root)
 	cat := NewCatalog(root)
@@ -211,7 +221,7 @@ func TestFSCatalogWildcardInDirectoryNameAndDirectories(t *testing.T) {
 // .git and .github below the search root stay excluded, while the same name
 // at or above the search root does not exclude legitimate templates.
 func TestGetTemplatePathWildcardPreservesDirectoryExclusions(t *testing.T) {
-	root := t.TempDir()
+	root := canonicalTempDir(t)
 	writeTemplates(t, root,
 		"http/cves/a.yaml",
 		"http/helpers/payload.yaml",
@@ -240,7 +250,7 @@ func TestGetTemplatePathWildcardPreservesDirectoryExclusions(t *testing.T) {
 // A symlinked directory matched by a wildcard, or named directly, yields the
 // templates below it, reported under the matched name.
 func TestGetTemplatePathFollowsSymlinkedDirectory(t *testing.T) {
-	root := t.TempDir()
+	root := canonicalTempDir(t)
 	writeTemplates(t, root, "real/a.yaml")
 	if err := os.Symlink(filepath.Join(root, "real"), filepath.Join(root, "linked")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
