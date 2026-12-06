@@ -740,10 +740,12 @@ func normalizeHost(u *url.URL) string {
 // normalizeHostName canonicalizes a host for comparison. DNS names compare
 // in their IDNA ASCII (punycode) form: Unicode lowercasing alone never
 // matches the punycode spelling of the same name and can conflate distinct
-// names. An IPv6 zone identifier (RFC 6874, after "%25") is case-sensitive -
-// "eth0" and "ETH0" are different interfaces - so its case is preserved.
+// names. An IPv6 zone identifier is case-sensitive - "eth0" and "ETH0" are
+// different interfaces - so it keeps its case. RFC 6874 writes the zone
+// separator as "%25", but url.Parse has already decoded it to a bare '%' by
+// the time u.Host is read, so the split happens on '%'.
 func normalizeHostName(host string) string {
-	if i := strings.Index(host, "%25"); i >= 0 {
+	if i := strings.IndexByte(host, '%'); i >= 0 && strings.Contains(host, ":") {
 		return normalizeHostName(host[:i]) + host[i:]
 	}
 	lower := strings.ToLower(host)
