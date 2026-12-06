@@ -2,9 +2,23 @@ package authx
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/projectdiscovery/retryablehttp-go"
 )
+
+// setAuthorizationHeader sets the Authorization header, replacing the header
+// stored under any other casing first: header names are case-insensitive, so
+// a template's "authorization: ..." and the strategy's value must not both
+// reach the wire (http.Header.Set only replaces the canonical key).
+func setAuthorizationHeader(header http.Header, value string) {
+	for k := range header {
+		if k != "Authorization" && strings.EqualFold(k, "Authorization") {
+			delete(header, k)
+		}
+	}
+	header.Set("Authorization", value)
+}
 
 // AuthStrategy is an interface for auth strategies
 // basic auth , bearer token, headers, cookies, query

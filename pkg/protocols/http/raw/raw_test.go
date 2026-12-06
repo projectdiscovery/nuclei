@@ -2,6 +2,7 @@ package raw
 
 import (
 	"encoding/base64"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
@@ -548,4 +549,27 @@ func TestApplyAuthStrategyReplacesHeadersHoweverCased(t *testing.T) {
 		require.Len(t, req.Headers, 1)
 		require.Equal(t, "Bearer tok", req.Headers["authorization"])
 	})
+}
+
+func TestApplyAuthStrategyCollapsesMultipleAuthorizationCasings(t *testing.T) {
+	// A raw template carrying the same header under two spellings must end
+	// with exactly one Authorization entry holding the strategy's value;
+	// keeping any twin sends both on the wire.
+	req := &Request{Headers: map[string]string{
+		"authorization": "Basic b2xk",
+		"Authorization": "Bearer stale",
+		"X-Other":       "keep",
+	}}
+	strategy := authx.NewBasicAuthStrategy(&authx.Secret{Username: "u", Password: "p"})
+	req.ApplyAuthStrategy(strategy)
+
+	var authValues []string
+	for k, v := range req.Headers {
+		if strings.EqualFold(k, "Authorization") {
+			authValues = append(authValues, v)
+		}
+	}
+	require.Len(t, authValues, 1, "only one Authorization entry may survive")
+	require.Equal(t, "Basic dTpw", authValues[0])
+	require.Equal(t, "keep", req.Headers["X-Other"])
 }
