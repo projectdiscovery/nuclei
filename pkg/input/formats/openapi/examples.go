@@ -204,22 +204,43 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 		// panics with an integer divide by zero, so use float modulo and
 		// only apply positive multiples.
 		//
-		// The remainder is compared against a rounding-error allowance of 16
-		// ULPs (float64 epsilon is 2.22e-16): parsing minimum/multipleOf
-		// perturbs the true remainder by at most about one ULP of the
-		// candidate value (half a ULP from value itself, plus
-		// (value/multipleOf)*half-ULP(multipleOf), which is ULP-scale
-		// relative to value), so 16 ULPs has ample margin. It stays far below
-		// any genuine non-multiple remainder: 6 with multipleOf: 1.2
-		// (remainder ~2.2e-16, an exact multiple nudged only by
-		// representation error) is kept, while minimum 1000000000001 with
-		// multipleOf: 2 (remainder 1) and minimum 1e-13 with multipleOf:
-		// 5e-13 (remainder 1e-13) are still adjusted.
-		if schema.MultipleOf != nil && *schema.MultipleOf > 0 {
+		// The remainder is compared against a rounding-error allowance (see
+		// multipleOfNoiseTolerance) so an already-valid value is not nudged.
+		// The snap then goes to whichever neighbouring multiple is still
+		// inside the schema bounds: rounding up past a maximum (minimum: -1,
+		// maximum: -0.25, multipleOf: 0.5) would emit an example the schema
+		// rejects, so round down in that case and fail when no multiple fits.
+		fitsMax := func(v float64) bool {
+			if schema.Max == nil {
+				return true
+			}
+			if schema.ExclusiveMax.IsTrue() {
+				return v < *schema.Max
+			}
+			return v <= *schema.Max
+		}
+		fitsMin := func(v float64) bool {
+			if schema.Min == nil {
+				return true
+			}
+			if schema.ExclusiveMin.IsTrue() {
+				return v > *schema.Min
+			}
+			return v >= *schema.Min
+		}
+		if schema.MultipleOf != nil && *schema.MultipleOf > 0 && !math.IsInf(*schema.MultipleOf, 0) {
 			multipleOf := *schema.MultipleOf
-			tolerance := multipleOfNoiseTolerance(value, multipleOf)
-			if remainder := math.Mod(value, multipleOf); math.Abs(remainder) > tolerance {
-				value += multipleOf - remainder
+			if remainder := math.Mod(value, multipleOf); math.Abs(remainder) > multipleOfNoiseTolerance(value) {
+				below := math.Floor(value/multipleOf) * multipleOf
+				above := below + multipleOf
+				switch {
+				case fitsMax(above) && fitsMin(above):
+					value = above
+				case fitsMax(below) && fitsMin(below):
+					value = below
+				default:
+					return nil, ErrNoExample
+				}
 			}
 		}
 
@@ -232,7 +253,7 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 				// multipleOf cannot loop forever.
 				multipleOf := *schema.MultipleOf
 				for n := math.Ceil(value); n < math.Ceil(value)+1000; n++ {
-					if math.Abs(math.Mod(n, multipleOf)) <= multipleOfNoiseTolerance(n, multipleOf) {
+					if math.Abs(math.Mod(n, multipleOf)) <= multipleOfNoiseTolerance(n) {
 						return int(n), nil
 					}
 				}
@@ -315,15 +336,22 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 // https://github.com/OAI/OpenAPI-Specification/blob/master/versions/3.0.1.md#schemaObject
 // multipleOfNoiseTolerance returns the rounding-error allowance used when
 // deciding whether a remainder of value mod multipleOf is float noise rather
-// than a genuine non-multiple: 16 ULPs of the combined magnitude. Parsing the
-// schema perturbs the true remainder by at most about one ULP of the candidate
-// value (half a ULP from value, plus (value/multipleOf)*half-ULP(multipleOf),
-// which is ULP-scale relative to value), so 16 ULPs has ample margin while
-// staying far below any genuine remainder (e.g. 1 for value 1000000000001 with
-// multipleOf 2, or 1e-13 for value 1e-13 with multipleOf 5e-13).
-func multipleOfNoiseTolerance(value, multipleOf float64) float64 {
+// than a genuine non-multiple: 16 ULPs of the candidate value.
+//
+// The error scales with value, not with multipleOf: value = q*multipleOf + r,
+// so the computed remainder carries at most half a ULP of value from value
+// itself plus q*half-ULP(multipleOf); since q = value/multipleOf, the second
+// term is (value/multipleOf)*multipleOf*eps/2 = value*eps/2, i.e. again ULP-
+// scale relative to value. Tying the allowance to |multipleOf| instead would
+// inflate it for huge divisors and hide genuine remainders (value 1 with
+// multipleOf 1e16 must still be adjusted).
+//
+// 16 ULPs has ample margin over that bound while staying far below every
+// genuine remainder (1 for value 1000000000001 with multipleOf 2, 1e-13 for
+// value 1e-13 with multipleOf 5e-13).
+func multipleOfNoiseTolerance(value float64) float64 {
 	const ulp = 2.220446049250313e-16 // float64 machine epsilon
-	return 16 * ulp * (math.Abs(value) + math.Abs(multipleOf))
+	return 16 * ulp * math.Abs(value)
 }
 
 func generateExampleFromSchema(schema *openapi3.Schema) (interface{}, error) {

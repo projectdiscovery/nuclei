@@ -80,6 +80,43 @@ func TestGenerateExampleFromSchemaExactMultipleNotAdvanced(t *testing.T) {
 	require.Equal(t, float64(6), example)
 }
 
+// A huge divisor must not mask a genuine remainder: value 1 with multipleOf
+// 1e16 has remainder 1, which is far above the float-noise allowance, so the
+// example must become the next multiple (1e16), not stay at 1.
+func TestGenerateExampleFromSchemaHugeDivisorAdjusted(t *testing.T) {
+	multipleOf := 1e16
+	minimum := 1.0
+
+	schema := &openapi3.Schema{
+		Type:       numberType(),
+		MultipleOf: &multipleOf,
+		Min:        &minimum,
+	}
+	example, err := generateExampleFromSchema(schema)
+	require.NoError(t, err)
+	require.Equal(t, 1e16, example)
+}
+
+// Snapping to the next multiple must stay inside the schema bounds: with
+// minimum -1, maximum -0.25 and multipleOf 0.5 the nearest multiple above the
+// clamped value (-0.25) is 0, which the maximum rejects, so the generator must
+// round down to -0.5 instead of emitting an out-of-range example.
+func TestGenerateExampleFromSchemaNegativeRangeRespectsMaximum(t *testing.T) {
+	multipleOf := 0.5
+	minimum := -1.0
+	maximum := -0.25
+
+	schema := &openapi3.Schema{
+		Type:       numberType(),
+		MultipleOf: &multipleOf,
+		Min:        &minimum,
+		Max:        &maximum,
+	}
+	example, err := generateExampleFromSchema(schema)
+	require.NoError(t, err)
+	require.Equal(t, -0.5, example)
+}
+
 // A genuine non-multiple remainder must be adjusted at large magnitudes too:
 // minimum 1000000000001 with multipleOf 2 has remainder 1, which is far above
 // the float-noise allowance, so the example must become the next even number.
