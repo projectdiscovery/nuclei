@@ -295,3 +295,25 @@ func TestFSCatalogWildcardPreservesDirectoryExclusions(t *testing.T) {
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"http/cves/a.yaml"}, got)
 }
+
+// An absolute glob inside the templates directory of an fs.FS catalog must
+// apply directory exclusions like a relative one: the search root's own name
+// does not exclude what it contains, and excluded directories below it stay
+// excluded.
+func TestFSCatalogAbsoluteWildcardPreservesDirectoryExclusions(t *testing.T) {
+	memFS := fstest.MapFS{
+		"http/cves/a.yaml":          {Data: []byte("id: a")},
+		"http/helpers/payload.yaml": {Data: []byte("id: payload")},
+		"helpers/nested/d.yaml":     {Data: []byte("id: d")},
+	}
+	templatesDir := filepath.Join(t.TempDir(), "templates")
+	cat := NewFSCatalog(memFS, templatesDir)
+
+	got, err := cat.GetTemplatePath(filepath.Join(templatesDir, "helpers", "*"))
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"helpers/nested/d.yaml"}, got)
+
+	got, err = cat.GetTemplatePath(filepath.Join(templatesDir, "http", "*"))
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"http/cves/a.yaml"}, got)
+}

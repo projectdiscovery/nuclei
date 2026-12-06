@@ -144,6 +144,13 @@ func (c *DiskCatalog) findGlobPathMatches(absPath string, processed map[string]s
 	var err error
 	var matches []string
 
+	// Files below a matched directory are checked for directory exclusions
+	// relative to the glob's non-wildcard search root, not relative to the
+	// matched directory itself. Otherwise a match of an excluded directory
+	// (helpers, .git, .github) would become its own root and its files would
+	// be loaded even though plain traversal of the search root excludes them.
+	var searchRoot string
+
 	if c.templatesFS != nil {
 		// Compute the path relative to the templates directory using
 		// canonical containment instead of a lexical TrimPrefix. The previous
@@ -163,20 +170,18 @@ func (c *DiskCatalog) findGlobPathMatches(absPath string, processed map[string]s
 		relPath = filepath.ToSlash(relPath)
 		relPath = strings.TrimPrefix(relPath, "/")
 		matches, err = fs.Glob(c.templatesFS, relPath)
+		// The walk paths are relative to the FS root, so the search root
+		// must come from the normalized glob: an absolute root could not be
+		// related to them and every matched directory would look excluded.
+		searchRoot = globSearchRoot(relPath)
 	} else {
 		matches, err = filepath.Glob(absPath)
+		searchRoot = globSearchRoot(absPath)
 	}
 
 	if err != nil {
 		return nil, err
 	}
-
-	// Files below a matched directory are checked for directory exclusions
-	// relative to the glob's non-wildcard search root, not relative to the
-	// matched directory itself. Otherwise a match of an excluded directory
-	// (helpers, .git, .github) would become its own root and its files would
-	// be loaded even though plain traversal of the search root excludes them.
-	searchRoot := globSearchRoot(absPath)
 
 	results := make([]string, 0, len(matches))
 	for _, match := range matches {
