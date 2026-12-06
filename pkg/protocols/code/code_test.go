@@ -250,3 +250,18 @@ func executeCodeProtocolWithCallbackOverride(t *testing.T, configure func(*types
 
 	return gotEvent
 }
+
+func TestInterpretEnvVarsLongestNameFirst(t *testing.T) {
+	vars := map[string]interface{}{"HOME": "/home/a", "HOMEDRIVE": "/drv"}
+	// map iteration order is random, so a name-prefix collision corrupts the
+	// shorter name's replacement unless longer names are substituted first
+	for i := 0; i < 20; i++ {
+		require.Equal(t, "echo /drv then /home/a", interpretEnvVars("echo $HOMEDRIVE then $HOME", vars))
+	}
+}
+
+func TestInterpretEnvVarsPythonGetenv(t *testing.T) {
+	vars := map[string]interface{}{"HOME": "/home/a"}
+	require.Equal(t, "x = '/home/a'", interpretEnvVars("x = os.getenv('HOME')", vars))
+	require.Equal(t, `x = os.Getenv("HOME")`, interpretEnvVars(`x = os.Getenv("HOME")`, vars))
+}

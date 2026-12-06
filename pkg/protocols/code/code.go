@@ -2,9 +2,11 @@ package code
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -457,20 +459,29 @@ func fmtStdout(data string) string {
 
 // interpretEnvVars replaces environment variables in the input string
 func interpretEnvVars(source string, vars map[string]interface{}) string {
-	// bash mode
+	// bash mode: longer names first, so "$HOMEDRIVE" is not corrupted by an
+	// earlier "$HOME" replacement, and in a fixed order, so repeated dumps
+	// of the same source read the same.
 	if strings.Contains(source, "$") {
-		for k, v := range vars {
-			source = strings.ReplaceAll(source, "$"+k, fmt.Sprintf("%s", v))
+		names := make([]string, 0, len(vars))
+		for k := range vars {
+			names = append(names, k)
+		}
+		slices.SortFunc(names, func(a, b string) int { return cmp.Or(cmp.Compare(len(b), len(a)), strings.Compare(a, b)) })
+		for _, k := range names {
+			source = strings.ReplaceAll(source, "$"+k, fmt.Sprintf("%s", vars[k]))
 		}
 	}
-	// python mode
+	// python mode: match[0] is the whole call, match[1] the variable name.
 	if strings.Contains(source, "os.getenv") {
 		matches := pythonEnvRegexCompiled.FindAllStringSubmatch(source, -1)
 		for _, match := range matches {
-			if len(match) == 0 {
+			if len(match) < 2 {
 				continue
 			}
-			source = strings.ReplaceAll(source, fmt.Sprintf("os.getenv('%s')", match), fmt.Sprintf("'%s'", vars[match[0]]))
+			if value, ok := vars[match[1]]; ok {
+				source = strings.ReplaceAll(source, match[0], fmt.Sprintf("'%s'", value))
+			}
 		}
 	}
 	return source
