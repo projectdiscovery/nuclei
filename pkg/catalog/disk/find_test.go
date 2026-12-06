@@ -100,8 +100,8 @@ func TestGetTemplatesPathKnownConfigFiles(t *testing.T) {
 }
 
 // canonicalTempDir returns a temp dir with symlinks and short names resolved
-// (macOS /var -> /private/var, Windows 8.3 names), the spelling wildcard
-// results use.
+// (macOS /var -> /private/var, Windows 8.3 names), the spelling the working
+// directory is reported in, which relative wildcard results use.
 func canonicalTempDir(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -329,9 +329,10 @@ func TestFSCatalogAbsoluteWildcardPreservesDirectoryExclusions(t *testing.T) {
 }
 
 // A glob reached through a symlinked ancestor (macOS tempdirs live under
-// /var, a symlink to /private/var) must resolve the same way for a relative
-// pattern, anchored at the resolved working directory, and for an absolute
-// one.
+// /var, a symlink to /private/var) keeps the spelling it was given: a
+// relative pattern anchors at the working directory, which the OS reports
+// resolved, while an absolute pattern keeps its own spelling. Both
+// spellings must name one template, not two.
 func TestGetTemplatePathWildcardResolvesSymlinkedAncestors(t *testing.T) {
 	real := t.TempDir()
 	writeTemplates(t, real, "http/misc/c.yaml")
@@ -342,13 +343,13 @@ func TestGetTemplatePathWildcardResolvesSymlinkedAncestors(t *testing.T) {
 	chdir(t, link)
 	cat := NewCatalog(link)
 
-	rel, err := cat.GetTemplatePath("http/*/c.yaml")
-	require.NoError(t, err)
-	abs, err := cat.GetTemplatePath(filepath.Join(link, "http", "*", "c.yaml"))
-	require.NoError(t, err)
-	require.NotEmpty(t, rel)
-	require.ElementsMatch(t, rel, abs,
-		"relative and absolute globs must resolve symlinked ancestors the same way")
+	got, errs := cat.GetTemplatesPath([]string{
+		"http/*/c.yaml",
+		filepath.Join(link, "http", "*", "c.yaml"),
+	})
+	require.Empty(t, errs)
+	require.Len(t, got, 1,
+		"relative and absolute globs through a symlinked ancestor must name one template")
 }
 
 // One template reached through a symlinked ancestor has one identity:

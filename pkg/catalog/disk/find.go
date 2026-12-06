@@ -135,24 +135,19 @@ func (c *DiskCatalog) convertPathToAbsolute(t string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		// Canonicalize symlinked ancestors: a relative glob is anchored at
-		// the working directory, which the OS reports already resolved
-		// (macOS tempdirs live under /var, a symlink to /private/var), so an
-		// absolute glob through the same symlink must resolve identically.
-		if c.templatesFS == nil {
-			absPath = canonicalDir(absPath)
-		}
+		// The returned glob keeps the spelling it was given: resolving
+		// symlinked ancestors here would change every path callers display
+		// (macOS /var -> /private/var, Windows 8.3 short names). A relative
+		// glob anchors at the working directory, which the OS reports
+		// resolved, so its spelling may differ from an absolute glob's;
+		// pathIdentity in GetTemplatesPath gives both one identity.
 		return filepath.Join(absPath, rest), nil
 	}
-	resolved, err := c.ResolvePath(t, "")
-	if err != nil || c.templatesFS != nil {
-		return resolved, err
-	}
-	// Literal paths get the same ancestor canonicalization as wildcard ones,
-	// so one template has one spelling whichever way it was selected or
-	// excluded. The last element keeps the name the user gave, so a symlinked
-	// template or directory is still reported under its own name.
-	return filepath.Join(canonicalDir(filepath.Dir(resolved)), filepath.Base(resolved)), nil
+	// Literal paths keep the spelling they were given: resolving symlinked
+	// ancestors here would change every path callers display (macOS
+	// /var -> /private/var, Windows 8.3 short names). Identity across
+	// spellings is handled by pathIdentity in GetTemplatesPath.
+	return c.ResolvePath(t, "")
 }
 
 // canonicalDir resolves symlinks in dir, or returns dir unchanged when it
@@ -165,7 +160,8 @@ func canonicalDir(dir string) string {
 }
 
 // pathIdentity is the key used to tell whether two spellings name the same
-// template: the path with symlinked ancestors resolved.
+// template: the path with symlinked ancestors resolved. It is only a
+// comparison key; returned paths keep the spelling they were given.
 func (c *DiskCatalog) pathIdentity(path string) string {
 	if c.templatesFS != nil || !filepath.IsAbs(path) {
 		return path
