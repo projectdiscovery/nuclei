@@ -100,7 +100,7 @@ func (c *DiskCatalog) GetTemplatePath(target string) ([]string, error) {
 
 	// Recursively walk down the Templates directory and run all
 	// the template file checks
-	matches, err := c.findDirectoryMatches(target, processed)
+	matches, err := c.findDirectoryMatches(target, processed, target)
 	if err != nil {
 		return nil, errors.Wrap(err, "could not find directory matches")
 	}
@@ -171,11 +171,18 @@ func (c *DiskCatalog) findGlobPathMatches(absPath string, processed map[string]s
 		return nil, err
 	}
 
+	// Files below a matched directory are checked for directory exclusions
+	// relative to the glob's non-wildcard search root, not relative to the
+	// matched directory itself. Otherwise a match of an excluded directory
+	// (helpers, .git, .github) would become its own root and its files would
+	// be loaded even though plain traversal of the search root excludes them.
+	searchRoot := globSearchRoot(absPath)
+
 	results := make([]string, 0, len(matches))
 	for _, match := range matches {
 		// A wildcard that matches a directory stands for the templates in it.
 		if c.isDirectory(match) {
-			dirMatches, err := c.findDirectoryMatches(match, processed)
+			dirMatches, err := c.findDirectoryMatches(match, processed, searchRoot)
 			if err != nil {
 				return nil, err
 			}
@@ -242,19 +249,56 @@ func (c *DiskCatalog) findFileMatches(absPath string, processed map[string]struc
 	return "", true, nil
 }
 
-// findDirectoryMatches finds matches for templates from a directory
-func (c *DiskCatalog) findDirectoryMatches(absPath string, processed map[string]struct{}) ([]string, error) {
+// globSearchRoot returns the directory portion of a glob pattern that
+// contains no wildcards. It is the root directory exclusions are applied
+// against when a wildcard match expands a directory.
+func globSearchRoot(pattern string) string {
+	root := pattern
+	for strings.Contains(root, "*") {
+		parent := filepath.Dir(root)
+		if parent == root {
+			break
+		}
+		root = parent
+	}
+	return root
+}
+
+// findDirectoryMatches finds matches for templates from a directory.
+// Directory exclusions are applied relative to searchRoot, which is the
+// walked directory itself for a literal path and the glob's non-wildcard
+// search root for a wildcard-matched directory.
+func (c *DiskCatalog) findDirectoryMatches(absPath string, processed map[string]struct{}, searchRoot string) ([]string, error) {
 	var results []string
 	var err error
 	if c.templatesFS == nil {
+		walkPath := absPath
+		resolvedRoot := false
+		// filepath.WalkDir does not follow a symlink at its root, so a
+		// symlinked directory would contribute no templates. Resolve the
+		// link and walk its target instead, keeping the returned paths
+		// under the matched name.
+		if info, statErr := os.Lstat(absPath); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			if resolved, resolveErr := filepath.EvalSymlinks(absPath); resolveErr == nil {
+				if resolvedInfo, err := os.Stat(resolved); err == nil && resolvedInfo.IsDir() {
+					walkPath = resolved
+					resolvedRoot = true
+				}
+			}
+		}
 		err = filepath.WalkDir(
-			absPath,
+			walkPath,
 			func(path string, d fs.DirEntry, err error) error {
 				// continue on errors
 				if err != nil {
 					return nil
 				}
-				if !d.IsDir() && config.IsTemplateWithRoot(path, absPath) {
+				if resolvedRoot {
+					if rel, relErr := filepath.Rel(walkPath, path); relErr == nil {
+						path = filepath.Join(absPath, rel)
+					}
+				}
+				if !d.IsDir() && config.IsTemplateWithRoot(path, searchRoot) {
 					if _, ok := processed[path]; !ok {
 						results = append(results, path)
 						processed[path] = struct{}{}
@@ -278,7 +322,7 @@ func (c *DiskCatalog) findDirectoryMatches(absPath string, processed map[string]
 				if err != nil {
 					return nil
 				}
-				if !d.IsDir() && config.IsTemplateWithRoot(path, absPath) {
+				if !d.IsDir() && config.IsTemplateWithRoot(path, searchRoot) {
 					if _, ok := processed[path]; !ok {
 						results = append(results, path)
 						processed[path] = struct{}{}

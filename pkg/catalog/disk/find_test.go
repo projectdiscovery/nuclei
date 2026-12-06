@@ -205,3 +205,60 @@ func TestFSCatalogWildcardInDirectoryNameAndDirectories(t *testing.T) {
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"http/cves/2021/a.yaml", "http/misc/c.yaml"}, got)
 }
+
+// A wildcard that expands a matched directory keeps the directory exclusions
+// that plain traversal of the search root applies: files inside helpers,
+// .git and .github below the search root stay excluded, while the same name
+// at or above the search root does not exclude legitimate templates.
+func TestGetTemplatePathWildcardPreservesDirectoryExclusions(t *testing.T) {
+	root := t.TempDir()
+	writeTemplates(t, root,
+		"http/cves/a.yaml",
+		"http/helpers/payload.yaml",
+		"http/.github/workflows/b.yaml",
+		"http/.git/hooks/c.yaml",
+		"helpers/nested/d.yaml",
+	)
+	chdir(t, root)
+	cat := NewCatalog(root)
+
+	got, err := cat.GetTemplatePath("http/*")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{
+		filepath.Join(root, "http", "cves", "a.yaml"),
+	}, got)
+
+	// An excluded directory name at the search root does not exclude
+	// legitimate templates below it.
+	got, err = cat.GetTemplatePath("helpers/*")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{
+		filepath.Join(root, "helpers", "nested", "d.yaml"),
+	}, got)
+}
+
+// A symlinked directory matched by a wildcard, or named directly, yields the
+// templates below it, reported under the matched name.
+func TestGetTemplatePathFollowsSymlinkedDirectory(t *testing.T) {
+	root := t.TempDir()
+	writeTemplates(t, root, "real/a.yaml")
+	if err := os.Symlink(filepath.Join(root, "real"), filepath.Join(root, "linked")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	chdir(t, root)
+	cat := NewCatalog(root)
+
+	got, err := cat.GetTemplatePath("*")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{
+		filepath.Join(root, "real", "a.yaml"),
+		filepath.Join(root, "linked", "a.yaml"),
+	}, got)
+
+	// A literal symlinked directory target finds its templates too.
+	got, err = cat.GetTemplatePath("linked")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{
+		filepath.Join(root, "linked", "a.yaml"),
+	}, got)
+}
