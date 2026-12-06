@@ -204,15 +204,20 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 		// panics with an integer divide by zero, so use float modulo and
 		// only apply positive multiples.
 		//
-		// The remainder is compared against a rounding-error allowance that
-		// scales with the value (float noise in math.Mod is ~1e-16*value):
-		// math.Mod(6, 1.2) is ~2.2e-16 and 6 is already a valid multiple
-		// (nudging it could break minimum/maximum), while a genuine
-		// non-multiple remainder (1 with multipleOf: 2000000000) is still
-		// adjusted.
+		// The remainder is compared against a rounding-error allowance of 16
+		// ULPs (float64 epsilon is 2.22e-16): parsing minimum/multipleOf
+		// perturbs the true remainder by at most about one ULP of the
+		// candidate value (half a ULP from value itself, plus
+		// (value/multipleOf)*half-ULP(multipleOf), which is ULP-scale
+		// relative to value), so 16 ULPs has ample margin. It stays far below
+		// any genuine non-multiple remainder: 6 with multipleOf: 1.2
+		// (remainder ~2.2e-16, an exact multiple nudged only by
+		// representation error) is kept, while minimum 1000000000001 with
+		// multipleOf: 2 (remainder 1) and minimum 1e-13 with multipleOf:
+		// 5e-13 (remainder 1e-13) are still adjusted.
 		if schema.MultipleOf != nil && *schema.MultipleOf > 0 {
 			multipleOf := *schema.MultipleOf
-			tolerance := math.Max(math.Abs(value), 1) * 1e-12
+			tolerance := multipleOfNoiseTolerance(value, multipleOf)
 			if remainder := math.Mod(value, multipleOf); math.Abs(remainder) > tolerance {
 				value += multipleOf - remainder
 			}
@@ -227,7 +232,7 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 				// multipleOf cannot loop forever.
 				multipleOf := *schema.MultipleOf
 				for n := math.Ceil(value); n < math.Ceil(value)+1000; n++ {
-					if math.Abs(math.Mod(n, multipleOf)) <= math.Max(n, 1)*1e-12 {
+					if math.Abs(math.Mod(n, multipleOf)) <= multipleOfNoiseTolerance(n, multipleOf) {
 						return int(n), nil
 					}
 				}
@@ -308,6 +313,19 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 // object, which is an extended subset of JSON Schema.
 //
 // https://github.com/OAI/OpenAPI-Specification/blob/master/versions/3.0.1.md#schemaObject
+// multipleOfNoiseTolerance returns the rounding-error allowance used when
+// deciding whether a remainder of value mod multipleOf is float noise rather
+// than a genuine non-multiple: 16 ULPs of the combined magnitude. Parsing the
+// schema perturbs the true remainder by at most about one ULP of the candidate
+// value (half a ULP from value, plus (value/multipleOf)*half-ULP(multipleOf),
+// which is ULP-scale relative to value), so 16 ULPs has ample margin while
+// staying far below any genuine remainder (e.g. 1 for value 1000000000001 with
+// multipleOf 2, or 1e-13 for value 1e-13 with multipleOf 5e-13).
+func multipleOfNoiseTolerance(value, multipleOf float64) float64 {
+	const ulp = 2.220446049250313e-16 // float64 machine epsilon
+	return 16 * ulp * (math.Abs(value) + math.Abs(multipleOf))
+}
+
 func generateExampleFromSchema(schema *openapi3.Schema) (interface{}, error) {
 	return openAPIExample(schema, make(map[*openapi3.Schema]*cachedSchema)) // TODO: Use caching
 }

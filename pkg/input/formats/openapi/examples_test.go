@@ -80,6 +80,40 @@ func TestGenerateExampleFromSchemaExactMultipleNotAdvanced(t *testing.T) {
 	require.Equal(t, float64(6), example)
 }
 
+// A genuine non-multiple remainder must be adjusted at large magnitudes too:
+// minimum 1000000000001 with multipleOf 2 has remainder 1, which is far above
+// the float-noise allowance, so the example must become the next even number.
+func TestGenerateExampleFromSchemaLargeValueOddMultipleOfTwoAdjusted(t *testing.T) {
+	multipleOf := 2.0
+	minimum := 1000000000001.0
+
+	schema := &openapi3.Schema{
+		Type:       numberType(),
+		MultipleOf: &multipleOf,
+		Min:        &minimum,
+	}
+	example, err := generateExampleFromSchema(schema)
+	require.NoError(t, err)
+	require.Equal(t, 1000000000002.0, example)
+}
+
+// ...and at tiny magnitudes: minimum 1e-13 with multipleOf 5e-13 has remainder
+// 1e-13, which is still far above the noise allowance, so the example must
+// become the next multiple.
+func TestGenerateExampleFromSchemaTinyValueAdjusted(t *testing.T) {
+	multipleOf := 5e-13
+	minimum := 1e-13
+
+	schema := &openapi3.Schema{
+		Type:       numberType(),
+		MultipleOf: &multipleOf,
+		Min:        &minimum,
+	}
+	example, err := generateExampleFromSchema(schema)
+	require.NoError(t, err)
+	require.Equal(t, 5e-13, example)
+}
+
 // A genuine non-multiple remainder must still be adjusted even when the
 // tolerance scales with the value: minimum 1 with multipleOf 2000000000 has
 // remainder 1, which is not rounding noise, so the example must become 2e9.
