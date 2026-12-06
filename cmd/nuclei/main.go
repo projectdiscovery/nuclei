@@ -515,6 +515,10 @@ on extensive configurability, massive extensibility and ease of use.`)
 			scanstrategy.HostSpray.String():     goflags.EnumVariable(1),
 			scanstrategy.TemplateSpray.String(): goflags.EnumVariable(2),
 		}),
+		flagSet.EnumVarP(&options.ExecutionOrder, "execution-order", "eo", goflags.EnumVariable(0), "order to run templates in (tiered/path); tiered runs clusters, tech and panels first and cves last, path runs them in template path order", goflags.AllowdTypes{
+			types.ExecutionOrderTiered: goflags.EnumVariable(0),
+			types.ExecutionOrderPath:   goflags.EnumVariable(1),
+		}),
 		flagSet.DurationVarP(&options.InputReadTimeout, "input-read-timeout", "irt", time.Duration(3*time.Minute), "timeout on input read"),
 		flagSet.BoolVarP(&options.DisableHTTPProbe, "no-httpx", "nh", false, "disable httpx probing for non-url input"),
 		flagSet.BoolVar(&options.PreflightPortScan, "preflight-portscan", false, "run preflight resolve + TCP portscan and filter targets before scanning (disabled by default)"),

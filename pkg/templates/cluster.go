@@ -55,6 +55,9 @@ func Cluster(list []*Template) [][]*Template {
 	http := make(map[uint64][]*Template)
 	dns := make(map[uint64][]*Template)
 	ssl := make(map[uint64][]*Template)
+	// keys in the order they were first seen, so the clusters come out in the
+	// same order on every run instead of Go's random map order
+	var httpKeys, dnsKeys, sslKeys []uint64
 
 	final := [][]*Template{}
 
@@ -75,6 +78,7 @@ func Cluster(list []*Template) [][]*Template {
 				hash := template.RequestsDNS[0].TmplClusterKey()
 				if dns[hash] == nil {
 					dns[hash] = []*Template{}
+					dnsKeys = append(dnsKeys, hash)
 				}
 				dns[hash] = append(dns[hash], template)
 			} else {
@@ -86,6 +90,7 @@ func Cluster(list []*Template) [][]*Template {
 				hash := template.RequestsHTTP[0].TmplClusterKey()
 				if http[hash] == nil {
 					http[hash] = []*Template{}
+					httpKeys = append(httpKeys, hash)
 				}
 				http[hash] = append(http[hash], template)
 			} else {
@@ -96,6 +101,7 @@ func Cluster(list []*Template) [][]*Template {
 				hash := template.RequestsSSL[0].TmplClusterKey()
 				if ssl[hash] == nil {
 					ssl[hash] = []*Template{}
+					sslKeys = append(sslKeys, hash)
 				}
 				ssl[hash] = append(ssl[hash], template)
 			} else {
@@ -107,14 +113,14 @@ func Cluster(list []*Template) [][]*Template {
 	}
 
 	// add all clusterd templates
-	for _, templates := range http {
-		final = append(final, templates)
+	for _, hash := range httpKeys {
+		final = append(final, http[hash])
 	}
-	for _, templates := range dns {
-		final = append(final, templates)
+	for _, hash := range dnsKeys {
+		final = append(final, dns[hash])
 	}
-	for _, templates := range ssl {
-		final = append(final, templates)
+	for _, hash := range sslKeys {
+		final = append(final, ssl[hash])
 	}
 
 	return final
@@ -313,6 +319,13 @@ func (e *ClusterExecuter) TemplatePaths() []string {
 		paths = append(paths, operator.templatePath)
 	}
 	return paths
+}
+
+// Members calls fn with the path and info of every member.
+func (e *ClusterExecuter) Members(fn func(path string, info model.Info)) {
+	for _, operator := range e.operators {
+		fn(operator.templatePath, operator.templateInfo)
+	}
 }
 
 // operatorsFor returns the members selected for input by per-target profiles.

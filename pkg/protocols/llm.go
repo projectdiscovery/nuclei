@@ -88,7 +88,7 @@ func ResolveLLMInputs(inputs []string, data map[string]interface{}) ([]string, b
 // further substitutions.
 func resolveLLMInput(input string, data map[string]interface{}) (string, bool) {
 	values := make(map[string]interface{})
-	for _, key := range llmInputPlaceholders(input) {
+	for _, key := range LLMInputPlaceholders(input) {
 		value, ok := data[key]
 		if !ok {
 			return "", false
@@ -98,7 +98,9 @@ func resolveLLMInput(input string, data map[string]interface{}) (string, bool) {
 	return replacer.Replace(input, values), true
 }
 
-func llmInputPlaceholders(input string) []string {
+// LLMInputPlaceholders returns the {{...}} and §...§ placeholder names an
+// llm input template references.
+func LLMInputPlaceholders(input string) []string {
 	keys := collectMarkers(input, marker.ParenthesisOpen, marker.ParenthesisClose)
 	return append(keys, collectMarkers(input, marker.General, marker.General)...)
 }

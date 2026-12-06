@@ -425,3 +425,22 @@ func TestBodyComponentKeepsGraphqlVariableNumbers(t *testing.T) {
 	require.Contains(t, string(newBody), `"price":1.10`)
 	require.Contains(t, string(newBody), `"name":"bob"`)
 }
+
+func TestBodyFormComponentKeepsParametersNamedLikeDuplicateAliases(t *testing.T) {
+	req, err := retryablehttp.NewRequest("POST", "https://example.com", strings.NewReader("address=home&address_1=keep"))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	body := New(RequestBodyComponent)
+	_, err = body.Parse(req)
+	require.NoError(t, err)
+
+	clone := body.Clone()
+	require.NoError(t, clone.SetValue("address_1", "fuzz"))
+
+	rebuilt, err := clone.Rebuild()
+	require.NoError(t, err)
+	newBody, err := io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Equal(t, "address=home&address_1=fuzz", string(newBody), "unexpected body")
+}

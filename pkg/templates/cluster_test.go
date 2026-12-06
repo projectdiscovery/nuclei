@@ -66,6 +66,26 @@ func TestClusterTemplates(t *testing.T) {
 		got := Cluster([]*Template{grafana, alsoGrafana, static, alsoStatic})
 		require.ElementsMatch(t, [][]*Template{{grafana}, {alsoGrafana}, {static, alsoStatic}}, got)
 	})
+	// Go ranges over maps in random order; clusters come out in the order
+	// their request was first seen, the same on every run.
+	t.Run("clusters-in-first-seen-order", func(t *testing.T) {
+		paths := []string{"/a", "/b", "/c", "/d", "/e", "/f", "/g", "/h"}
+		var tpls []*Template
+		for _, path := range paths {
+			for _, name := range []string{"first", "second"} {
+				tp := &Template{Path: name + path + ".yaml", RequestsHTTP: []*http.Request{{Path: []string{"{{BaseURL}}" + path}}}}
+				tp.Options = execOptions
+				tpls = append(tpls, tp)
+			}
+		}
+		for range 20 {
+			got := Cluster(tpls)
+			require.Len(t, got, len(paths))
+			for i, cluster := range got {
+				require.Equal(t, []*Template{tpls[2*i], tpls[2*i+1]}, cluster)
+			}
+		}
+	})
 	t.Run("dns-cluster", func(t *testing.T) {
 		tp1 := &Template{Path: "first.yaml", RequestsDNS: []*dns.Request{{Name: "{{Hostname}}"}}}
 		tp2 := &Template{Path: "second.yaml", RequestsDNS: []*dns.Request{{Name: "{{Hostname}}"}}}

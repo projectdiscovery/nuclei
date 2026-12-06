@@ -880,7 +880,11 @@ func (p *Page) ExtractElement(act *Action, out ActionData) error {
 		}
 
 		if act.Name != "" {
-			out[act.Name] = *attrValue
+			var value string
+			if attrValue != nil {
+				value = *attrValue
+			}
+			out[act.Name] = value
 		}
 	default:
 		text, err := element.Text()
