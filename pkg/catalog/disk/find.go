@@ -134,6 +134,13 @@ func (c *DiskCatalog) convertPathToAbsolute(t string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		// Canonicalize symlinked ancestors: a relative glob is anchored at
+		// the working directory, which the OS reports already resolved
+		// (macOS tempdirs live under /var, a symlink to /private/var), so an
+		// absolute glob through the same symlink must resolve identically.
+		if canonical, cerr := filepath.EvalSymlinks(absPath); cerr == nil {
+			absPath = canonical
+		}
 		return filepath.Join(absPath, rest), nil
 	}
 	return c.ResolvePath(t, "")

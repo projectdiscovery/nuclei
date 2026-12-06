@@ -317,3 +317,26 @@ func TestFSCatalogAbsoluteWildcardPreservesDirectoryExclusions(t *testing.T) {
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"http/cves/a.yaml"}, got)
 }
+
+// A glob reached through a symlinked ancestor (macOS tempdirs live under
+// /var, a symlink to /private/var) must resolve the same way for a relative
+// pattern, anchored at the resolved working directory, and for an absolute
+// one.
+func TestGetTemplatePathWildcardResolvesSymlinkedAncestors(t *testing.T) {
+	real := t.TempDir()
+	writeTemplates(t, real, "http/misc/c.yaml")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	chdir(t, link)
+	cat := NewCatalog(link)
+
+	rel, err := cat.GetTemplatePath("http/*/c.yaml")
+	require.NoError(t, err)
+	abs, err := cat.GetTemplatePath(filepath.Join(link, "http", "*", "c.yaml"))
+	require.NoError(t, err)
+	require.NotEmpty(t, rel)
+	require.ElementsMatch(t, rel, abs,
+		"relative and absolute globs must resolve symlinked ancestors the same way")
+}
