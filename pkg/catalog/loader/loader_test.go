@@ -926,3 +926,50 @@ http:
 	require.Len(t, loaded, 1)
 	require.Equal(t, "global-matchers-template", loaded[0].ID)
 }
+
+// TestLoadTemplatesCountsRuntimeRegisteredVerifier loads a template signed by
+// a signer that is registered after init. SignatureStats has no counter for
+// that signer, so counting it with a bare map index panicked on a nil
+// *atomic.Uint64.
+func TestLoadTemplatesCountsRuntimeRegisteredVerifier(t *testing.T) {
+	runtimeSigner, err := templatesigner.NewTemplateSignerFromFiles("../../templates/signer/testdata/ci.crt", "../../templates/signer/testdata/ci-private-key.pem")
+	require.NoError(t, err)
+
+	original := templatesigner.DefaultTemplateVerifiers
+	t.Cleanup(func() { templatesigner.DefaultTemplateVerifiers = original })
+	require.NoError(t, templatesigner.AddSignerToDefault(runtimeSigner))
+
+	verifier := runtimeSigner.Identifier()
+	_, preallocated := templates.SignatureStats[verifier]
+	require.False(t, preallocated, "the runtime signer must not have a counter before it is used")
+
+	source := `id: runtime-signed-template
+
+info:
+  name: Runtime Signed Template
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers:
+      - type: word
+        words:
+          - runtime-signed-template
+`
+	signature, err := runtimeSigner.Sign([]byte(source), &templates.Template{})
+	require.NoError(t, err)
+	templatePath := filepath.Join(t.TempDir(), "runtime-signed.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(source+"\n"+signature), 0o600))
+
+	var loaded []*templates.Template
+	require.NotPanics(t, func() {
+		loaded = loadSingleTemplateForTest(t, templatePath, "loader-runtime-verifier")
+	})
+	require.Len(t, loaded, 1)
+	require.True(t, loaded[0].Verified)
+	require.Equal(t, verifier, loaded[0].TemplateVerifier)
+	require.Equal(t, uint64(1), templates.SignatureStatsSnapshot()[verifier], "the runtime verifier is counted")
+}
