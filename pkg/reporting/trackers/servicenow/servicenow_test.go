@@ -210,6 +210,41 @@ func TestDuplicateIssueCheckCreatesWhenNoMatch(t *testing.T) {
 	require.Equal(t, 1, fake.countRequests(http.MethodPost))
 }
 
+func TestDuplicateCheckSeparatesMatchedURLs(t *testing.T) {
+	integration, fake := newFakeServiceNow(t, &Options{Token: "token", DuplicateIssueCheck: true})
+
+	first := testEvent()
+	first.Matched = "https://example.com/a"
+	second := testEvent()
+	second.Matched = "https://example.com/b"
+	require.NotEqual(t, correlationKey(first), correlationKey(second), "the matched url is part of the key")
+
+	_, err := integration.CreateIssue(first)
+	require.NoError(t, err)
+	_, err = integration.CreateIssue(second)
+	require.NoError(t, err)
+	require.Equal(t, 2, fake.countRequests(http.MethodPost), "different matched urls make two incidents")
+	require.Equal(t, 0, fake.countRequests(http.MethodPatch))
+
+	_, err = integration.CreateIssue(first)
+	require.NoError(t, err)
+	require.Equal(t, 2, fake.countRequests(http.MethodPost), "the same finding creates no new incident")
+	require.Equal(t, 1, fake.countRequests(http.MethodPatch), "the same finding gets a work note")
+}
+
+func TestCorrelationKeyFallsBackToHost(t *testing.T) {
+	withoutURL := testEvent()
+	withoutURL.Matched = ""
+	withURL := testEvent()
+	require.NotEmpty(t, correlationKey(withoutURL))
+	require.NotEqual(t, correlationKey(withoutURL), correlationKey(withURL))
+
+	other := testEvent()
+	other.Matched = ""
+	other.Host = "https://other.example.com"
+	require.NotEqual(t, correlationKey(withoutURL), correlationKey(other), "the host still separates findings")
+}
+
 func TestExtraFieldsDoNotOverrideNamedFields(t *testing.T) {
 	integration, fake := newFakeServiceNow(t, &Options{
 		Token:       "token",

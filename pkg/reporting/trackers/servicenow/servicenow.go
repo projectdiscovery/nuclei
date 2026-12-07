@@ -304,15 +304,16 @@ func escapeQueryValue(v string) string {
 }
 
 // correlationKey is the stable identity of a finding: the template (with its
-// matcher and extractor) and the target. It is stored in the correlation_id
+// matcher and extractor), the host and the matched URL. Without a matched URL
+// the key falls back to the host alone. It is stored in the correlation_id
 // field, so the duplicate search does not depend on the short description,
 // which is cut to summaryMaxLength and can be the same for different targets.
 func correlationKey(event *output.ResultEvent) string {
-	target := event.Host
-	if target == "" {
-		target = event.Matched
+	identity := format.GetMatchedTemplateName(event) + "\x00" + event.Host
+	if event.Matched != "" {
+		identity += "\x00" + event.Matched
 	}
-	sum := sha256.Sum256([]byte(format.GetMatchedTemplateName(event) + "\x00" + target))
+	sum := sha256.Sum256([]byte(identity))
 	return "nuclei:" + hex.EncodeToString(sum[:])
 }
 
