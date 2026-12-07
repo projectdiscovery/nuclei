@@ -36,6 +36,8 @@ ExludedDastTmplStats = "ExludedDastTmplStats"
 [default.extend-words]
 # SMTP greeting command
 HELO = "HELO"
+# triple DES Encrypt-Decrypt-Encrypt, as in the openssl name des-ede3-cbc
+ede = "ede"
 # External package API (fileutil.IsWriteable)
 Writeable = "Writeable" # TODO(dwisiswant0): Fix in upstream.
 # Variable name used for flow annotations

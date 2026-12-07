@@ -7,7 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jcmturner/gokrb5/v8/iana/nametype"
+	"github.com/jcmturner/gokrb5/v8/messages"
+	krbtypes "github.com/jcmturner/gokrb5/v8/types"
+	"github.com/projectdiscovery/goja"
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/stretchr/testify/require"
+	"strings"
 )
 
 // TestSendTCPReadsSplitLengthHeader checks that sendTCP reads the whole
@@ -67,4 +73,38 @@ func TestSendTCPReadsSplitLengthHeader(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, reply, got)
 	require.NoError(t, <-done)
+}
+
+func TestCheckKrbErrorFromJS(t *testing.T) {
+	krbErr := messages.NewKRBError(krbtypes.NewPrincipalName(nametype.KRB_NT_SRV_INST, "krbtgt/ACME.COM"), "ACME.COM", 6, "client not found")
+	encoded, err := krbErr.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rt := goja.New()
+	rt.SetContextValue(jsutils.RuntimeContextKey, rt)
+	if err := rt.Set("CheckKrbError", CheckKrbError); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Set("krbError", encoded); err != nil {
+		t.Fatal(err)
+	}
+
+	// bytes that are not a KRB-ERROR come back unchanged as a Uint8Array
+	v, err := rt.RunString(`(function(){
+		const out = CheckKrbError([1, 2, 3]);
+		return [out instanceof Uint8Array, Array.from(out).join()].join('|');
+	})()`)
+	if err != nil || v.String() != "true|1,2,3" {
+		t.Fatalf("CheckKrbError([1, 2, 3]) = %v, %v", v, err)
+	}
+
+	// a KRB-ERROR is thrown
+	if _, err := rt.RunString(`CheckKrbError(krbError)`); err == nil || !strings.Contains(err.Error(), "KDC_ERR_C_PRINCIPAL_UNKNOWN") {
+		t.Fatalf("CheckKrbError(krbError) error = %v; want KDC_ERR_C_PRINCIPAL_UNKNOWN", err)
+	}
+	if _, err := rt.RunString(`CheckKrbError([256])`); err == nil || !strings.Contains(err.Error(), "out of byte range") {
+		t.Fatalf("CheckKrbError([256]) error = %v; want out of byte range", err)
+	}
 }

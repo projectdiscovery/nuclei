@@ -137,7 +137,7 @@ export function DecodeZuluTimestamp(timestamp: string): string {
  * const filter = ldap.JoinFilters(ldap.FilterIsPerson, ldap.FilterAccountEnabled);
  * ```
  */
-export function JoinFilters(filters: any): string {
+export function JoinFilters(...filters: string[]): string {
     return "";
 }
 
@@ -399,8 +399,8 @@ export class Client {
     * client.Authenticate('user', 'password');
     * ```
     */
-    public Authenticate(username: string): void {
-        return;
+    public Authenticate(username: string, password: string): boolean {
+        return false;
     }
     
 
@@ -413,8 +413,8 @@ export class Client {
     * client.AuthenticateWithNTLMHash('pdtm', 'hash');
     * ```
     */
-    public AuthenticateWithNTLMHash(username: string): void {
-        return;
+    public AuthenticateWithNTLMHash(username: string, hash: string): boolean {
+        return false;
     }
     
 
@@ -428,7 +428,7 @@ export class Client {
     * const results = client.Search('(objectClass=*)', 'cn', 'mail');
     * ```
     */
-    public Search(filter: string, attributes: any): SearchResult | null {
+    public Search(filter: string, ...attributes: string[]): SearchResult | null {
         return null;
     }
     
@@ -443,7 +443,7 @@ export class Client {
     * const results = client.AdvancedSearch(ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, 0, false, '(objectClass=*)', ['cn', 'mail'], []);
     * ```
     */
-    public AdvancedSearch(Scope: number, TypesOnly: boolean, Filter: string, Attributes: string[], Controls: any): SearchResult | null {
+    public AdvancedSearch(Scope: number, DerefAliases: number, SizeLimit: number, TimeLimit: number, TypesOnly: boolean, Filter: string, Attributes: string[], Controls: any): SearchResult | null {
         return null;
     }
     
@@ -460,6 +460,21 @@ export class Client {
     */
     public CollectMetadata(): Metadata | null {
         return null;
+    }
+    
+
+    /**
+    * GetVersion returns the LDAP versions being used by the server
+    * @example
+    * ```javascript
+    * const ldap = require('nuclei/ldap');
+    * const client = new ldap.Client('ldap://ldap.example.com', 'acme.com');
+    * const versions = client.GetVersion();
+    * log(versions);
+    * ```
+    */
+    public GetVersion(): string[] {
+        return [];
     }
     
 
