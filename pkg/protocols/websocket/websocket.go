@@ -205,6 +205,10 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	// only set as a header, so a server that echoes the requested subprotocol
 	// (e.g. Vite's "vite-hmr") would otherwise fail the handshake.
 	var subprotocols []string
+	// A template may spell the Host header in several cases; hostHeaderKey
+	// picks the one that supplies the dialer host.
+	hostKey := hostHeaderKey(request.Headers)
+	dialerHost := ""
 	for key, value := range request.Headers {
 		result, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: value, Values: payloadValues})
 		if dataErr != nil {
@@ -222,6 +226,16 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 				if trimmed := strings.TrimSpace(proto); trimmed != "" && !strings.ContainsAny(trimmed, "\r\n") {
 					subprotocols = append(subprotocols, trimmed)
 				}
+			}
+			continue
+		}
+
+		if strings.EqualFold(key, "Host") {
+			// gobwas writes Host from the dial URL before the custom headers,
+			// so a Host left in the header map would send two Host lines, which
+			// servers reject; set it as the dialer host instead.
+			if key == hostKey {
+				dialerHost = result.Text
 			}
 			continue
 		}
@@ -245,6 +259,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	var dialed bool
 	var dialErr error
 	websocketDialer := ws.Dialer{
+		Host:      dialerHost,
 		Header:    ws.HandshakeHeaderHTTP(header),
 		Protocols: subprotocols,
 		Timeout:   time.Duration(requestOptions.Options.Timeout) * time.Second,
@@ -436,6 +451,24 @@ func addWebsocketDurationFields(event map[string]interface{}, durations []time.D
 }
 
 // getAddress returns the address of the host to make request to
+// hostHeaderKey returns the template header key that carries the Host value,
+// matching its name case-insensitively like HTTP does. The exact "Host"
+// spelling wins; among other spellings the lowest key in byte order is used,
+// so the choice does not depend on map iteration order. It returns "" when no
+// Host header is set.
+func hostHeaderKey(headers map[string]string) string {
+	if _, ok := headers["Host"]; ok {
+		return "Host"
+	}
+	found := ""
+	for k := range headers {
+		if strings.EqualFold(k, "Host") && (found == "" || k < found) {
+			found = k
+		}
+	}
+	return found
+}
+
 func getAddress(toTest string) (string, error) {
 	parsed, err := url.Parse(toTest)
 	if err != nil {
