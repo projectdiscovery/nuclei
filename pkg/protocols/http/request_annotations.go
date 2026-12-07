@@ -98,7 +98,7 @@ func (r *Request) parseAnnotations(rawRequest string, request *retryablehttp.Req
 			request.Scheme = "https"
 		}
 
-		value = stringsutil.TrimPrefixAny(value, "http://", "https://")
+		value = trimSchemePrefix(value)
 
 		if isHostPort(value) {
 			request.URL.Host = value
@@ -116,7 +116,7 @@ func (r *Request) parseAnnotations(rawRequest string, request *retryablehttp.Req
 	// @tls-sni:target
 	if hosts := reSniAnnotation.FindStringSubmatch(annotations); len(hosts) > 0 {
 		value := strings.TrimSpace(hosts[1])
-		value = stringsutil.TrimPrefixAny(value, "http://", "https://")
+		value = trimSchemePrefix(value)
 
 		var literal bool
 		switch value {
@@ -179,6 +179,19 @@ func (r *Request) parseAnnotations(rawRequest string, request *retryablehttp.Req
 	overrides.request = request
 
 	return
+}
+
+// trimSchemePrefix strips a leading http:// or https:// ignoring case, like
+// the scheme detection above: an annotation written "@Host:HTTPS://host" must
+// not leave "HTTPS://host" as the value.
+func trimSchemePrefix(value string) string {
+	switch {
+	case stringsutil.HasPrefixI(value, "http://"):
+		return value[len("http://"):]
+	case stringsutil.HasPrefixI(value, "https://"):
+		return value[len("https://"):]
+	}
+	return value
 }
 
 func isHostPort(value string) bool {
