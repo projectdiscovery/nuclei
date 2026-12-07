@@ -299,7 +299,11 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 
 	// processChunk matches and extracts one chunk (a line, or the whole file
 	// content for AND matchers) and records the results.
-	processChunk := func(lineContent string) {
+	//
+	// more is true when lineContent is a piece of a line longer than the line
+	// limit and the next chunk continues the same line, so the line count must
+	// not advance yet.
+	processChunk := func(lineContent string, more bool) {
 		n := len(lineContent)
 
 		// update counters
@@ -365,8 +369,9 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 			}
 		}
 
-		currentLinesCount := 1 + strings.Count(lineContent, "\n")
-		linesCount += currentLinesCount
+		if !more {
+			linesCount += 1 + strings.Count(lineContent, "\n")
+		}
 		wordsCount += strings.Count(lineContent, " ")
 		bytesCount = currentBytes
 	}
@@ -394,7 +399,7 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 			return len(data), data, bufio.ErrFinalToken
 		})
 		for scanner.Scan() {
-			processChunk(scanner.Text())
+			processChunk(scanner.Text(), false)
 		}
 		if err := scanner.Err(); err != nil {
 			return fileMatches, opResult, errors.Wrap(err, "could not scan file")
@@ -409,12 +414,7 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 	// maxLineSize chunks that are matched one by one.
 	lineReader := newLineReader(reader, int(maxLineSize))
 	for {
-		line, readErr := lineReader.readLine()
-		// an empty line still counts as a line; only the empty read at the end
-		// of the input is not one
-		if len(line) > 0 || readErr == nil {
-			processChunk(line)
-		}
+		line, more, readErr := lineReader.readLine()
 		if readErr != nil {
 			if !errors.Is(readErr, io.EOF) {
 				// matches already found are returned along with the error
@@ -422,6 +422,7 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 			}
 			break
 		}
+		processChunk(line, more)
 	}
 	return fileMatches, opResult, nil
 }
@@ -431,6 +432,7 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 type lineReader struct {
 	reader *bufio.Reader
 	max    int
+	err    error
 }
 
 func newLineReader(reader io.Reader, max int) *lineReader {
@@ -438,35 +440,55 @@ func newLineReader(reader io.Reader, max int) *lineReader {
 }
 
 // readLine returns the next line without its terminator. A line longer than
-// max bytes is returned max bytes at a time, without a terminator, and the
-// remainder comes with the following calls. When it returns an error, which
-// is io.EOF at the end of the input, the returned line is the data read
-// before it.
-func (l *lineReader) readLine() (string, error) {
-	var line []byte
-	for len(line) < l.max {
+// max bytes is returned max bytes at a time with more set, and the remainder
+// comes with the following calls. A line is returned with a nil error even
+// when the input ends or fails right after it; the end (io.EOF) or the
+// failure is returned by the next call, with an empty line. An empty line
+// that has a terminator is a line; the empty read at the end of the input is
+// not.
+func (l *lineReader) readLine() (line string, more bool, err error) {
+	if l.err != nil {
+		return "", false, l.err
+	}
+	var buf []byte
+	for len(buf) < l.max {
 		if _, err := l.reader.Peek(1); err != nil {
-			return trimCR(line), err
+			if len(buf) == 0 {
+				return "", false, err
+			}
+			l.err = err
+			return trimCR(buf), false, nil
 		}
 		available, _ := l.reader.Peek(l.reader.Buffered())
-		if limit := l.max - len(line); len(available) > limit {
+		if limit := l.max - len(buf); len(available) > limit {
 			available = available[:limit]
 		}
 		if i := bytes.IndexByte(available, '\n'); i >= 0 {
-			line = append(line, available[:i]...)
+			buf = append(buf, available[:i]...)
 			_, _ = l.reader.Discard(i + 1)
-			return trimCR(line), nil
+			return trimCR(buf), false, nil
 		}
-		line = append(line, available...)
+		buf = append(buf, available...)
 		_, _ = l.reader.Discard(len(available))
 	}
-	// The line filled the whole budget. A terminator right after it belongs to
-	// this chunk, not to an extra empty line.
-	if next, err := l.reader.Peek(1); err == nil && next[0] == '\n' {
-		_, _ = l.reader.Discard(1)
-		return trimCR(line), nil
+	// The line filled the whole budget. A terminator right after it (\n, \r\n
+	// or a final \r) belongs to this chunk, not to an extra empty line.
+	next, err := l.reader.Peek(2)
+	if err != nil && !errors.Is(err, io.EOF) {
+		l.err = err
+		return string(buf), false, nil
 	}
-	return string(line), nil
+	switch {
+	case len(next) == 0:
+		return string(buf), false, nil
+	case next[0] == '\n':
+		_, _ = l.reader.Discard(1)
+		return string(buf), false, nil
+	case next[0] == '\r' && (len(next) == 1 || next[1] == '\n'):
+		_, _ = l.reader.Discard(len(next))
+		return string(buf), false, nil
+	}
+	return string(buf), true, nil
 }
 
 func trimCR(line []byte) string {

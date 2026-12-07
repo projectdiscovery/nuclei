@@ -490,31 +490,81 @@ func TestFileLineModeSmallFileDoesNotAllocateChunkBuffer(t *testing.T) {
 
 // The memory held for one line is bounded: a longer line comes out in chunks
 // of at most the cap, and the lines around it are unchanged.
-func TestLineReaderBoundsLineLength(t *testing.T) {
-	input := strings.Repeat("a", 20) + "\nb\n\nc\r\nd" + strings.Repeat("e", 8) + "\nlast"
-	reader := newLineReader(strings.NewReader(input), 8)
+type readLineResult struct {
+	line string
+	more bool
+}
 
-	var got []string
+func readAllLines(t *testing.T, input string, max int) []readLineResult {
+	t.Helper()
+	reader := newLineReader(strings.NewReader(input), max)
+	var got []readLineResult
 	for {
-		line, err := reader.readLine()
-		if len(line) > 0 || err == nil {
-			got = append(got, line)
-		}
+		line, more, err := reader.readLine()
 		if err != nil {
 			require.ErrorIs(t, err, io.EOF)
-			break
+			return got
+		}
+		require.LessOrEqual(t, len(line), max)
+		got = append(got, readLineResult{line, more})
+	}
+}
+
+func TestLineReaderBoundsLineLength(t *testing.T) {
+	input := strings.Repeat("a", 20) + "\nb\n\nc\r\nd" + strings.Repeat("e", 8) + "\nlast"
+	require.Equal(t, []readLineResult{
+		{"aaaaaaaa", true}, {"aaaaaaaa", true}, {"aaaa", false}, // 20 bytes, split at the cap
+		{"b", false}, {"", false}, {"c", false}, // blank line kept, \r trimmed
+		{"deeeeeee", true}, // 8 bytes plus its newline does not add an empty line
+		{"e", false},
+		{"last", false},
+	}, readAllLines(t, input, 8))
+}
+
+func TestLineReaderTerminatorAfterExactCap(t *testing.T) {
+	// a chunk that exactly fills the cap owns its CRLF, \n or final \r
+	for name, input := range map[string]string{
+		"crlf":      "aaaaaaaa\r\nnext",
+		"lf":        "aaaaaaaa\nnext",
+		"cr at eof": "aaaaaaaa\r",
+	} {
+		got := readAllLines(t, input, 8)
+		require.Equal(t, readLineResult{"aaaaaaaa", false}, got[0], name)
+		if name == "cr at eof" {
+			require.Len(t, got, 1, name)
+		} else {
+			require.Equal(t, []readLineResult{{"aaaaaaaa", false}, {"next", false}}, got, name)
 		}
 	}
-	require.Equal(t, []string{
-		"aaaaaaaa", "aaaaaaaa", "aaaa", // 20 bytes, split at the cap
-		"b", "", "c", // blank line kept, \r trimmed
-		"deeeeeee", // 8 bytes plus its newline does not add an empty line
-		"e",
-		"last",
-	}, got)
-	for _, line := range got {
-		require.LessOrEqual(t, len(line), 8)
+}
+
+func TestLineReaderKeepsLoneCRLineAtEOF(t *testing.T) {
+	// a final line that is only \r is an empty line, not the end of input
+	require.Equal(t, []readLineResult{{"a", false}, {"", false}}, readAllLines(t, "a\n\r", 8))
+}
+
+type errAfterReader struct {
+	data string
+	err  error
+}
+
+func (r *errAfterReader) Read(p []byte) (int, error) {
+	if r.data == "" {
+		return 0, r.err
 	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, nil
+}
+
+func TestLineReaderReportsErrorAfterExactCap(t *testing.T) {
+	boom := errors.New("input/output error")
+	reader := newLineReader(&errAfterReader{data: "aaaaaaaa", err: boom}, 8)
+	line, _, err := reader.readLine()
+	require.NoError(t, err)
+	require.Equal(t, "aaaaaaaa", line)
+	_, _, err = reader.readLine()
+	require.ErrorIs(t, err, boom)
 }
 
 // failingReader serves data, then fails like a file that hits an I/O error.
@@ -572,4 +622,19 @@ func TestProcessReaderKeepsMatchesOnReadError(t *testing.T) {
 	// With nothing found, the read error is still reported.
 	_, _, err = request.processReader(&failingReader{data: []byte("nothing\n"), err: readErr}, "file.txt", input, 0, nil)
 	require.ErrorIs(t, err, readErr)
+}
+
+// A line split by the cap is still one line: matches after it report the
+// right line number.
+func TestFileLineNumbersAfterLongLine(t *testing.T) {
+	old := maxLineSize
+	maxLineSize = 16
+	t.Cleanup(func() { maxLineSize = old })
+
+	request, input := newReadErrorTestRequest(t, "testing-file-line-numbers")
+	data := strings.Repeat("a", 50) + "\nneedle\n"
+	_, matches, err := request.processReader(strings.NewReader(data), "file.txt", input, 0, nil)
+	require.NoError(t, err)
+	require.Len(t, matches, 1)
+	require.Equal(t, 2, matches[0].Line)
 }
