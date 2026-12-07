@@ -151,13 +151,24 @@ func (q *Path) Rebuild() (*retryablehttp.Request, error) {
 			continue
 		}
 
-		// Check if we have a replacement for this segment
-		key := strconv.Itoa(segmentIndex + 1)
-		if segmentIndex < len(q.segmentKeys) && q.segmentKeys[segmentIndex] != "" {
-			key = q.segmentKeys[segmentIndex]
+		// Check if we have a replacement for this segment. When segmentKeys is
+		// populated, an empty entry means the segment was left unassigned (e.g.
+		// its positional index was claimed by a named path parameter), so keep
+		// the original segment unchanged rather than reusing another key.
+		var key string
+		if len(q.segmentKeys) > 0 {
+			if segmentIndex < len(q.segmentKeys) {
+				key = q.segmentKeys[segmentIndex]
+			}
+		} else {
+			key = strconv.Itoa(segmentIndex + 1)
 		}
-		if newValue, exists := q.value.parsed.Map.GetOrDefault(key, "").(string); exists && newValue != "" {
-			rebuiltSegments = append(rebuiltSegments, newValue)
+		if key != "" {
+			if newValue, exists := q.value.parsed.Map.GetOrDefault(key, "").(string); exists && newValue != "" {
+				rebuiltSegments = append(rebuiltSegments, newValue)
+			} else {
+				rebuiltSegments = append(rebuiltSegments, originalSegment)
+			}
 		} else {
 			rebuiltSegments = append(rebuiltSegments, originalSegment)
 		}

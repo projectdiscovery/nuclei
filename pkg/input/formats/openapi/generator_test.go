@@ -431,3 +431,18 @@ func TestGenerateRequestsRecordsPathParams(t *testing.T) {
 	require.NotNil(t, multi)
 	require.Equal(t, map[string]string{"3": "user_id", "5": "book_title"}, multi.PathParams)
 }
+
+func TestExtractPathParamsTracksSubstitutionBoundaries(t *testing.T) {
+	// first expands to two segments ("a", "b") and second is empty: neither
+	// should mislabel "b" as second.
+	require.Empty(t, extractPathParams("/books/{first}/{second}", map[string]string{
+		"first":  "a/b",
+		"second": "",
+	}))
+
+	// first expands to two segments ("a", "b"), so second lands at 1-based index 4.
+	require.Equal(t, map[string]string{"4": "second"}, extractPathParams("/books/{first}/{second}", map[string]string{
+		"first":  "a/b",
+		"second": "bookTitle77",
+	}))
+}

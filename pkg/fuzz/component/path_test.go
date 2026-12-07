@@ -205,3 +205,25 @@ func TestPathComponent_NamedPathParams(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "/books/v1/bookTitle77", restored.Path)
 }
+
+func TestPathComponent_NumericNamedPathParamDoesNotClobberSegment(t *testing.T) {
+	req, err := retryablehttp.NewRequest(http.MethodGet, "https://example.com/books/42", nil)
+	require.NoError(t, err)
+
+	pathComp := NewPath()
+	// Segment 2 has an explicit parameter literally named "1", colliding with
+	// segment 1's default positional key.
+	pathComp.SetPathParams(map[string]string{"2": "1"})
+	found, err := pathComp.Parse(req)
+	require.NoError(t, err)
+	require.True(t, found)
+
+	rebuilt, err := pathComp.Rebuild()
+	require.NoError(t, err)
+	require.Equal(t, "/books/42", rebuilt.Path)
+
+	require.NoError(t, pathComp.SetValue("1", "X"))
+	rebuilt, err = pathComp.Rebuild()
+	require.NoError(t, err)
+	require.Equal(t, "/books/X", rebuilt.Path)
+}

@@ -194,7 +194,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 
 	query := url.Values{}
 	templatePath := opts.requestPath
-	substitutedPathParams := make(map[string]struct{})
+	substitutedPathParams := make(map[string]string)
 	for _, parameter := range reqParams {
 		value := parameter.Value
 
@@ -268,10 +268,11 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 		case "header":
 			req.Header.Set(value.Name, types.ToString(paramValue))
 		case "path":
+			strVal := types.ToString(paramValue)
 			opts.requestPath = fasttemplate.ExecuteStringStd(opts.requestPath, "{", "}", map[string]interface{}{
-				value.Name: types.ToString(paramValue),
+				value.Name: strVal,
 			})
-			substitutedPathParams[value.Name] = struct{}{}
+			substitutedPathParams[value.Name] = strVal
 		case "cookie":
 			req.AddCookie(&http.Cookie{Name: value.Name, Value: types.ToString(paramValue)})
 		}
@@ -281,7 +282,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	}
 	req.URL.RawQuery = query.Encode()
 	req.URL.Path = opts.requestPath
-	pathParams := extractPathParams(templatePath, opts.requestPath, substitutedPathParams)
+	pathParams := extractPathParams(templatePath, substitutedPathParams)
 
 	if opts.op.RequestBody != nil {
 		for content, value := range opts.op.RequestBody.Value.Content {
@@ -431,28 +432,38 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	return nil
 }
 
-// extractPathParams maps 1-based non-empty path segment indices in concretePath
-// to their OpenAPI path parameter names from templatePath.
-func extractPathParams(templatePath, concretePath string, substituted map[string]struct{}) map[string]string {
+// extractPathParams maps 1-based non-empty path segment indices in the
+// substituted path to their OpenAPI path parameter names from templatePath.
+// Each template segment's concrete segment count is tracked individually so
+// multi-segment or empty substitutions cannot misalign or corrupt other params.
+func extractPathParams(templatePath string, substituted map[string]string) map[string]string {
 	if len(substituted) == 0 {
 		return nil
 	}
-	templateSegs := nonEmptyPathSegments(templatePath)
-	concreteSegs := nonEmptyPathSegments(concretePath)
-	if len(templateSegs) != len(concreteSegs) {
-		return nil
+	subAny := make(map[string]interface{}, len(substituted))
+	for k, v := range substituted {
+		subAny[k] = v
 	}
+
 	var pathParams map[string]string
-	for i, seg := range templateSegs {
+	concreteIdx := 0
+	for _, seg := range nonEmptyPathSegments(templatePath) {
 		if len(seg) > 2 && strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
 			name := seg[1 : len(seg)-1]
-			if _, ok := substituted[name]; ok {
-				if pathParams == nil {
-					pathParams = make(map[string]string)
+			if val, ok := substituted[name]; ok {
+				valSegs := nonEmptyPathSegments(val)
+				if len(valSegs) == 1 {
+					if pathParams == nil {
+						pathParams = make(map[string]string)
+					}
+					pathParams[strconv.Itoa(concreteIdx+1)] = name
 				}
-				pathParams[strconv.Itoa(i+1)] = name
+				concreteIdx += len(valSegs)
+				continue
 			}
 		}
+		expanded := fasttemplate.ExecuteStringStd(seg, "{", "}", subAny)
+		concreteIdx += len(nonEmptyPathSegments(expanded))
 	}
 	return pathParams
 }
