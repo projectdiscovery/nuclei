@@ -62,6 +62,7 @@ func (j *SwaggerFormat) Parse(input io.Reader, resultsCb formats.ParseReqRespCal
 	if err != nil {
 		return errors.Wrap(err, "could not convert openapi 2.0 schema to 3.0")
 	}
+	applyCollectionFormats(schemav2, schema)
 	loader := openapi3.NewLoader()
 	err = loader.ResolveRefsIn(schema, nil)
 	if err != nil {
@@ -129,4 +130,56 @@ func normalizeYAMLValue(value interface{}) interface{} {
 		}
 	}
 	return value
+}
+
+// applyCollectionFormats carries the Swagger 2.0 collectionFormat of query
+// array parameters onto the converted v3 parameters. openapi2conv drops the
+// field, which leaves every array at the OpenAPI 3 default of repeated keys
+// while the Swagger 2.0 default is csv. The tsv format has no OpenAPI 3
+// style and is left untouched.
+func applyCollectionFormats(doc *openapi2.T, schema *openapi3.T) {
+	for pathName, pathItem := range doc.Paths {
+		converted := schema.Paths.Find(pathName)
+		if converted == nil {
+			continue
+		}
+		applyCollectionFormat(pathItem.Parameters, converted.Parameters)
+		for method, operation := range pathItem.Operations() {
+			applyCollectionFormat(operation.Parameters, converted.GetOperation(method).Parameters)
+		}
+	}
+}
+
+func applyCollectionFormat(v2params []*openapi2.Parameter, v3params openapi3.Parameters) {
+	for _, v2param := range v2params {
+		if v2param == nil || v2param.Type == nil || !v2param.Type.Is("array") || v2param.In != "query" {
+			continue
+		}
+		style, explode, ok := collectionFormatStyle(v2param.CollectionFormat)
+		if !ok {
+			continue
+		}
+		for _, ref := range v3params {
+			if ref != nil && ref.Value != nil && ref.Value.Name == v2param.Name && ref.Value.In == v2param.In {
+				ref.Value.Style = style
+				ref.Value.Explode = &explode
+			}
+		}
+	}
+}
+
+// collectionFormatStyle maps a Swagger 2.0 collectionFormat to an OpenAPI 3
+// style and explode pair.
+func collectionFormatStyle(format string) (string, bool, bool) {
+	switch format {
+	case "", "csv":
+		return openapi3.SerializationForm, false, true
+	case "ssv":
+		return openapi3.SerializationSpaceDelimited, false, true
+	case "pipes":
+		return openapi3.SerializationPipeDelimited, false, true
+	case "multi":
+		return openapi3.SerializationForm, true, true
+	}
+	return "", false, false
 }
