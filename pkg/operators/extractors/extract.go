@@ -125,8 +125,9 @@ func (e *Extractor) ExtractHTML(corpus string) map[string]struct{} {
 				value = htmlquery.SelectAttr(node, e.Attribute)
 			} else {
 				value = htmlquery.InnerText(node)
-				// A node with no text is not an extraction.
-				if value == "" {
+				// A node with no text is not an extraction. A synthetic
+				// attribute-axis result (//a/@href) keeps its value, even when empty.
+				if value == "" && !(node.Type == html.ElementNode && node.Parent == nil) {
 					continue
 				}
 			}
@@ -171,7 +172,7 @@ func (e *Extractor) extractXML(corpus string) (map[string]struct{}, error) {
 				value = node.SelectAttr(e.Attribute)
 			} else {
 				value = node.InnerText()
-				if value == "" {
+				if value == "" && node.Type != xmlquery.AttributeNode {
 					continue
 				}
 			}

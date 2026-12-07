@@ -52,4 +52,13 @@ func TestExtractXPathSkipsEmptyResults(t *testing.T) {
 		require.Empty(t, compile(t, "//item", "id").ExtractXML(doc))
 		require.Equal(t, map[string]struct{}{"7": {}}, compile(t, "//item", "foo:id").ExtractXML(doc))
 	})
+	t.Run("empty xpath attribute-node results are kept when no attribute is set", func(t *testing.T) {
+		e := compile(t, "//a/@href", "")
+		require.Equal(t, map[string]struct{}{"": {}}, e.ExtractHTML(`<html><a href="">x</a></html>`))
+		require.Equal(t, map[string]struct{}{"/p": {}}, e.ExtractHTML(`<html><a href="/p">x</a></html>`))
+		e = compile(t, "//item/@id", "")
+		require.Equal(t, map[string]struct{}{"": {}}, e.ExtractXML(`<?xml version="1.0"?><r><item id=""/></r>`))
+		// element nodes without text are still skipped
+		require.Empty(t, compile(t, "//title", "").ExtractHTML(`<html><title></title></html>`))
+	})
 }
