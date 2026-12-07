@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -302,10 +304,13 @@ func TestFileExecuteWithResultsBulkSizeBelowOne(t *testing.T) {
 	}
 }
 
-// A line longer than the scanner buffer must not silently end the scan: the
-// rest of the file still has to be matched. The buffer is 100Mb by default,
-// and this test uses a line just above it.
+// A line longer than the line cap must not silently end the scan: the rest of
+// the file still has to be matched. The cap is lowered so the test stays small.
 func TestFileExecuteWithLongLine(t *testing.T) {
+	old := maxLineSize
+	maxLineSize = 1024
+	t.Cleanup(func() { maxLineSize = old })
+
 	options := testutils.DefaultOptions
 	testutils.Init(options)
 	templateID := "testing-file-long-line"
@@ -331,7 +336,7 @@ func TestFileExecuteWithLongLine(t *testing.T) {
 	require.NoError(t, request.Compile(executerOpts))
 
 	tempDir := t.TempDir()
-	data := strings.Repeat("a", int(chunkSize)+1) + "\nneedle\n"
+	data := strings.Repeat("a", int(maxLineSize)*3+1) + "\nneedle\n"
 	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "big.txt"), []byte(data), permissionutil.TempFilePermission))
 
 	var matched int
@@ -481,4 +486,90 @@ func TestFileLineModeSmallFileDoesNotAllocateChunkBuffer(t *testing.T) {
 	require.Equal(t, 1, matched)
 	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(chunkSize)/2,
 		"scanning a small file allocated nearly the whole chunk buffer")
+}
+
+// The memory held for one line is bounded: a longer line comes out in chunks
+// of at most the cap, and the lines around it are unchanged.
+func TestLineReaderBoundsLineLength(t *testing.T) {
+	input := strings.Repeat("a", 20) + "\nb\n\nc\r\nd" + strings.Repeat("e", 8) + "\nlast"
+	reader := newLineReader(strings.NewReader(input), 8)
+
+	var got []string
+	for {
+		line, err := reader.readLine()
+		if len(line) > 0 || err == nil {
+			got = append(got, line)
+		}
+		if err != nil {
+			require.ErrorIs(t, err, io.EOF)
+			break
+		}
+	}
+	require.Equal(t, []string{
+		"aaaaaaaa", "aaaaaaaa", "aaaa", // 20 bytes, split at the cap
+		"b", "", "c", // blank line kept, \r trimmed
+		"deeeeeee", // 8 bytes plus its newline does not add an empty line
+		"e",
+		"last",
+	}, got)
+	for _, line := range got {
+		require.LessOrEqual(t, len(line), 8)
+	}
+}
+
+// failingReader serves data, then fails like a file that hits an I/O error.
+type failingReader struct {
+	data []byte
+	err  error
+}
+
+func (r *failingReader) Read(p []byte) (int, error) {
+	if len(r.data) == 0 {
+		return 0, r.err
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, nil
+}
+
+func newReadErrorTestRequest(t *testing.T, id string) (*Request, *contextargs.Context) {
+	t.Helper()
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   id,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	request := &Request{
+		ID:         id,
+		MaxSize:    "1Gb",
+		Extensions: []string{"all"},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Name:  "test",
+				Part:  "raw",
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Words: []string{"needle"},
+			}},
+		},
+		options: executerOpts,
+	}
+	require.NoError(t, request.Compile(executerOpts))
+	return request, contextargs.NewWithInput(t.Context(), "file.txt")
+}
+
+// A read error after a match must not drop the match: it is a real finding.
+func TestProcessReaderKeepsMatchesOnReadError(t *testing.T) {
+	request, input := newReadErrorTestRequest(t, "testing-file-read-error")
+	readErr := errors.New("input/output error")
+
+	event, matches, err := request.processReader(&failingReader{data: []byte("needle\nmore"), err: readErr}, "file.txt", input, 0, nil)
+	require.NoError(t, err)
+	require.NotNil(t, event)
+	require.Len(t, matches, 1)
+	require.Len(t, event.Results, 1)
+
+	// With nothing found, the read error is still reported.
+	_, _, err = request.processReader(&failingReader{data: []byte("nothing\n"), err: readErr}, "file.txt", input, 0, nil)
+	require.ErrorIs(t, err, readErr)
 }

@@ -2,6 +2,7 @@ package file
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/hex"
 	"fmt"
@@ -258,12 +259,17 @@ func (request *Request) processReader(reader io.Reader, filePath string, input *
 	if request.maxSize >= 0 { // max-size: no (-1) reads the whole file
 		fileReader = io.LimitReader(reader, request.maxSize)
 	}
-	fileMatches, opResult, err := request.findMatchesWithReader(fileReader, input, filePath, totalBytes, previousInternalEvent)
-	if err != nil {
-		return nil, nil, err
-	}
+	fileMatches, opResult, readErr := request.findMatchesWithReader(fileReader, input, filePath, totalBytes, previousInternalEvent)
 	if opResult == nil && len(fileMatches) == 0 {
+		if readErr != nil {
+			return nil, nil, readErr
+		}
 		return nil, nil, errEmptyResult
+	}
+	if readErr != nil {
+		// Matches found before the read failed are real findings: report them
+		// instead of dropping them, and surface the truncated scan as a warning.
+		gologger.Warning().Msgf("%s: scan stopped early, reporting the matches found so far: %s\n", filePath, readErr)
 	}
 
 	// build event structure to interface with internal logic
@@ -396,28 +402,75 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 		return fileMatches, opResult, nil
 	}
 
-	// line mode uses a reader without a line length cap: bufio.Scanner stops at
-	// the first line longer than its buffer and, with its error unchecked, the
-	// rest of the file was silently never matched.
-	// The reader starts with the small default buffer: NewReaderSize would
-	// allocate chunkSize (100Mb) up front for every file, while ReadString
-	// accumulates long lines regardless of the buffer size, so the line
-	// length behavior is unchanged.
-	lineReader := bufio.NewReader(reader)
+	// Line mode: bufio.Scanner stops at the first line longer than its buffer
+	// and, with its error unchecked, the rest of the file was silently never
+	// matched. The line reader keeps going past long lines, but bounds the
+	// memory held for one line to maxLineSize: a longer line is split into
+	// maxLineSize chunks that are matched one by one.
+	lineReader := newLineReader(reader, int(maxLineSize))
 	for {
-		line, readErr := lineReader.ReadString('\n')
-		if len(line) > 0 {
-			// same trimming as bufio.ScanLines: one trailing \n, then one \r
-			processChunk(strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r"))
+		line, readErr := lineReader.readLine()
+		// an empty line still counts as a line; only the empty read at the end
+		// of the input is not one
+		if len(line) > 0 || readErr == nil {
+			processChunk(line)
 		}
 		if readErr != nil {
 			if !errors.Is(readErr, io.EOF) {
+				// matches already found are returned along with the error
 				return fileMatches, opResult, errors.Wrap(readErr, "could not read file")
 			}
 			break
 		}
 	}
 	return fileMatches, opResult, nil
+}
+
+// lineReader reads lines like bufio.ScanLines (a trailing \n and then one \r
+// are trimmed) while holding at most max bytes of one line in memory.
+type lineReader struct {
+	reader *bufio.Reader
+	max    int
+}
+
+func newLineReader(reader io.Reader, max int) *lineReader {
+	return &lineReader{reader: bufio.NewReaderSize(reader, 64*1024), max: max}
+}
+
+// readLine returns the next line without its terminator. A line longer than
+// max bytes is returned max bytes at a time, without a terminator, and the
+// remainder comes with the following calls. When it returns an error, which
+// is io.EOF at the end of the input, the returned line is the data read
+// before it.
+func (l *lineReader) readLine() (string, error) {
+	var line []byte
+	for len(line) < l.max {
+		if _, err := l.reader.Peek(1); err != nil {
+			return trimCR(line), err
+		}
+		available, _ := l.reader.Peek(l.reader.Buffered())
+		if limit := l.max - len(line); len(available) > limit {
+			available = available[:limit]
+		}
+		if i := bytes.IndexByte(available, '\n'); i >= 0 {
+			line = append(line, available[:i]...)
+			_, _ = l.reader.Discard(i + 1)
+			return trimCR(line), nil
+		}
+		line = append(line, available...)
+		_, _ = l.reader.Discard(len(available))
+	}
+	// The line filled the whole budget. A terminator right after it belongs to
+	// this chunk, not to an extra empty line.
+	if next, err := l.reader.Peek(1); err == nil && next[0] == '\n' {
+		_, _ = l.reader.Discard(1)
+		return trimCR(line), nil
+	}
+	return string(line), nil
+}
+
+func trimCR(line []byte) string {
+	return string(bytes.TrimSuffix(line, []byte("\r")))
 }
 
 func (request *Request) buildEvent(input, filePath string, fileMatches []FileMatch, operatorResult *operators.Result, previous output.InternalEvent) *output.InternalWrappedEvent {
