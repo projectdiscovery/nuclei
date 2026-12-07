@@ -1,6 +1,7 @@
 package ssh
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -29,8 +30,8 @@ type (
 		// connection is nil when no connection is open.
 		connection *ssh.Client
 		timeout    time.Duration
-		// runTimeout bounds each Run once connected; it is the timeout the
-		// connection was made with.
+		// runTimeout bounds opening the session and starting the command in
+		// each Run; it is the timeout the connection was made with.
 		runTimeout time.Duration
 	}
 )
@@ -153,28 +154,40 @@ func (c *SSHClient) Run(cmd string) (string, error) {
 		return "", errkit.New("no connection")
 	}
 	// connect clears the handshake deadline so established sessions live on, so
-	// bound the command here: a server that never answers the channel open or
-	// never ends the command would otherwise hold this call, and the JS
-	// concurrency slot it runs in, forever.
+	// bound opening the session and starting the command here: a server that
+	// never answers the channel open or the exec request would otherwise hold
+	// this call, and the JS concurrency slot it runs in, forever. The command
+	// itself may run longer than the timeout.
+	var setup *time.Timer
 	if c.runTimeout > 0 {
 		conn := c.connection
-		timer := time.AfterFunc(c.runTimeout, func() { _ = conn.Close() })
-		defer timer.Stop()
+		setup = time.AfterFunc(c.runTimeout, func() { _ = conn.Close() })
 	}
 	session, err := c.connection.NewSession()
 	if err != nil {
+		if setup != nil {
+			setup.Stop()
+		}
 		return "", err
 	}
 	defer func() {
 		_ = session.Close()
 	}()
 
-	data, err := session.Output(cmd)
+	var stdout bytes.Buffer
+	session.Stdout = &stdout
+	err = session.Start(cmd)
+	if setup != nil && !setup.Stop() {
+		return "", errkit.New("timed out starting the ssh command")
+	}
 	if err != nil {
 		return "", err
 	}
+	if err := session.Wait(); err != nil {
+		return "", err
+	}
 
-	return string(data), nil
+	return stdout.String(), nil
 }
 
 // replaceConnection stores conn and closes the connection it replaces, so
