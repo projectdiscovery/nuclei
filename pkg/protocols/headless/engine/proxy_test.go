@@ -1813,3 +1813,59 @@ func TestHeadlessProxy_DoesNotReplayWhenBytesArriveDuringReplacementDialAfterRea
 func TestHeadlessProxy_DoesNotReplayWhenBytesArriveDuringReplacementDialAfterWrite(t *testing.T) {
 	replacementDialFixture(t, true, "", "GET http://x/ HT")
 }
+
+// TestHeadlessProxy_BlockedHostStaysBlockedOnKeptAliveConnection checks that a
+// request for an excluded host is refused even when it follows allowed
+// requests on a connection the proxy already holds an upstream for.
+func TestHeadlessProxy_BlockedHostStaysBlockedOnKeptAliveConnection(t *testing.T) {
+	var allowedHits, blockedHits atomic.Int32
+	newOrigin := func(hits *atomic.Int32) int {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			_, _ = w.Write([]byte("ok"))
+		}))
+		t.Cleanup(srv.Close)
+		return srv.Listener.Addr().(*net.TCPAddr).Port
+	}
+	allowedPort := newOrigin(&allowedHits)
+	blockedPort := newOrigin(&blockedHits)
+
+	proxy := startHeadlessProxy(t, []string{fmt.Sprintf("127.0.0.1:%d", blockedPort)})
+
+	for _, method := range []string{http.MethodGet, http.MethodConnect} {
+		t.Run(method, func(t *testing.T) {
+			conn, err := net.Dial("tcp", proxy.Addr())
+			require.NoError(t, err)
+			defer func() { _ = conn.Close() }()
+			_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+			reader := bufio.NewReader(conn)
+
+			// Two allowed requests: the second one reuses the upstream.
+			for i := 0; i < 2; i++ {
+				_, err = fmt.Fprintf(conn, "GET http://127.0.0.1:%d/ HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n", allowedPort, allowedPort)
+				require.NoError(t, err)
+				resp, err := http.ReadResponse(reader, nil)
+				require.NoError(t, err)
+				body, err := io.ReadAll(resp.Body)
+				require.NoError(t, err)
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+				require.Equal(t, "ok", string(body))
+			}
+			require.Equal(t, int32(2), allowedHits.Swap(0))
+
+			// The blocked host on the same connection.
+			if method == http.MethodConnect {
+				_, err = fmt.Fprintf(conn, "CONNECT 127.0.0.1:%d HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n", blockedPort, blockedPort)
+			} else {
+				_, err = fmt.Fprintf(conn, "GET http://127.0.0.1:%d/ HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n", blockedPort, blockedPort)
+			}
+			require.NoError(t, err)
+			resp, err := http.ReadResponse(reader, nil)
+			require.NoError(t, err)
+			_, _ = io.Copy(io.Discard, resp.Body)
+			require.Equal(t, http.StatusForbidden, resp.StatusCode)
+			require.Zero(t, blockedHits.Load(), "blocked host must never receive a request")
+			require.Zero(t, allowedHits.Load(), "blocked request must not reach the earlier upstream")
+		})
+	}
+}
