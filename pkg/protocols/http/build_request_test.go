@@ -720,3 +720,50 @@ func areUnique(elements []string) bool {
 	}
 	return true
 }
+
+// A template spelling the Host header in several cases must always send the
+// same one: the exact "Host" spelling wins, otherwise the lowest key in byte
+// order, matching the raw request path. The choice must not depend on map
+// iteration order.
+func TestMakeRequestHostHeaderCaseVariantsAreDeterministic(t *testing.T) {
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	hostOf := func(headers map[string]string) string {
+		request := &Request{
+			ID:      "testing-host-case",
+			Name:    "testing",
+			Path:    []string{"{{BaseURL}}"},
+			Method:  HTTPMethodTypeHolder{MethodType: HTTPGet},
+			Headers: headers,
+		}
+		executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+			ID:   "testing-host-case",
+			Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+		})
+		require.NoError(t, request.Compile(executerOpts))
+
+		generator := request.newGenerator(false)
+		inputData, payloads, _ := generator.nextValue()
+		req, err := generator.Make(context.Background(), contextargs.NewWithInput(context.Background(), "https://example.com"), inputData, payloads, map[string]interface{}{})
+		require.NoError(t, err)
+		require.Len(t, req.request.Header.Values("Host"), 1, "exactly one Host header entry must be sent")
+		return req.request.Host
+	}
+
+	// Repeat: map iteration order varies, so a single pass cannot prove
+	// determinism.
+	for i := 0; i < 64; i++ {
+		require.Equal(t, "exact.example.com", hostOf(map[string]string{
+			"Host": "exact.example.com",
+			"host": "lower.example.com",
+		}), "exact Host spelling must win")
+		require.Equal(t, "upper.example.com", hostOf(map[string]string{
+			"HOST": "upper.example.com",
+			"host": "lower.example.com",
+		}), "without an exact Host, the lowest key in byte order must win")
+		require.Equal(t, "only.example.com", hostOf(map[string]string{
+			"host": "only.example.com",
+		}), "a single case variant is used as-is")
+	}
+}
