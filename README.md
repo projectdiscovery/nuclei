@@ -698,3 +698,7 @@ Thanks to all the amazing [**`community contributors for sending PRs`**](https:/
   <sub>**`nuclei`** is distributed under [**MIT License**](https://github.com/projectdiscovery/nuclei/blob/main/LICENSE.md)</sub>
 
 </div>
+
+## Related MCP resources
+
+- [OSV Supply Chain Vulnerabilities MCP](https://mcpstamp.com/free-servers/osv-supply-chain-vulnerabilities-mcp/) offers zero-key lookups for open-source package advisories and affected versions via MCP.
