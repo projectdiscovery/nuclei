@@ -3,6 +3,7 @@ package templates
 
 import (
 	"bytes"
+	stdjson "encoding/json"
 	"io"
 	"path/filepath"
 	"strconv"
@@ -629,6 +630,40 @@ func (template *Template) unmarshalJSONStrict(data []byte) error {
 	return template.finalizeFromJSON(data)
 }
 
+// jsonObjectKeys returns the keys of a JSON object in the order they appear,
+// each one once. Decoding into a Go map would give them in random order, and
+// the order of the protocol keys is the order the requests run in.
+func jsonObjectKeys(data []byte) ([]string, error) {
+	decoder := stdjson.NewDecoder(bytes.NewReader(data))
+	if token, err := decoder.Token(); err != nil {
+		return nil, err
+	} else if delim, ok := token.(stdjson.Delim); !ok || delim != '{' {
+		return nil, errkit.Newf("expected a JSON object")
+	}
+
+	var keys []string
+	seen := map[string]struct{}{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := token.(string)
+		if !ok {
+			return nil, errkit.Newf("invalid JSON object key")
+		}
+		if _, duplicate := seen[key]; !duplicate {
+			seen[key] = struct{}{}
+			keys = append(keys, key)
+		}
+		var skip stdjson.RawMessage
+		if err := decoder.Decode(&skip); err != nil {
+			return nil, err
+		}
+	}
+	return keys, nil
+}
+
 // finalizeFromJSON runs the post-decode struct validation and multi-protocol
 // bookkeeping shared by the lax and strict JSON paths.
 func (template *Template) finalizeFromJSON(data []byte) error {
@@ -638,15 +673,11 @@ func (template *Template) finalizeFromJSON(data []byte) error {
 	// check if the template contains more than 1 protocol request
 	// if so  preserve the order of the protocols and requests
 	if template.hasMultipleRequests() {
-		var tempMap map[string]interface{}
-		if err := json.Unmarshal(data, &tempMap); err != nil {
+		keys, err := jsonObjectKeys(data)
+		if err != nil {
 			return errkit.Wrapf(err, "failed to unmarshal multi protocol template %s", template.ID)
 		}
-		arr := []string{}
-		for k := range tempMap {
-			arr = append(arr, k)
-		}
-		template.addRequestsToQueue(arr...)
+		template.addRequestsToQueue(keys...)
 	}
 	return nil
 }
