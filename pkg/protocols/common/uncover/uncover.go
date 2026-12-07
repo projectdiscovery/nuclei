@@ -21,6 +21,9 @@ func GetUncoverSupportedAgents() string {
 	return strings.Join(u.AllAgents(), ",")
 }
 
+// getTargetsFromUncover is swapped out in tests.
+var getTargetsFromUncover = GetTargetsFromUncover
+
 // GetTargetsFromUncover returns targets from uncover
 func GetTargetsFromUncover(ctx context.Context, outputFormat string, opts *uncover.Options) (chan string, error) {
 	u, err := uncover.New(opts)
@@ -31,7 +34,14 @@ func GetTargetsFromUncover(ctx context.Context, outputFormat string, opts *uncov
 	if err != nil {
 		return nil, err
 	}
-	outputChan := make(chan string) // buffered channel
+	return streamUncoverResults(ctx, resChan, outputFormat), nil
+}
+
+// streamUncoverResults formats results from resChan and forwards them on the
+// returned channel until resChan closes or ctx is done. Every send selects on
+// ctx so the goroutine exits when the consumer stops reading and cancels.
+func streamUncoverResults(ctx context.Context, resChan <-chan sources.Result, outputFormat string) chan string {
+	outputChan := make(chan string)
 	go func() {
 		defer close(outputChan)
 		for {
@@ -47,11 +57,15 @@ func GetTargetsFromUncover(ctx context.Context, outputFormat string, opts *uncov
 					gologger.Verbose().Msgf("uncover: %v", res.Error)
 					continue
 				}
-				outputChan <- processUncoverOutput(res, outputFormat)
+				select {
+				case outputChan <- processUncoverOutput(res, outputFormat):
+				case <-ctx.Done():
+					return
+				}
 			}
 		}
 	}()
-	return outputChan, nil
+	return outputChan
 }
 
 // processUncoverOutput returns output string depending on uncover field
@@ -125,28 +139,43 @@ func GetUncoverTargetsFromMetadata(ctx context.Context, templates []*templates.T
 				RateLimit:     opts.RateLimit,
 				RateLimitUnit: opts.RateLimitUnit,
 			}
-			ch, err := GetTargetsFromUncover(ctx, outputFormat, uncoverOpts)
+			// the engine gets its own context: once the limit is reached the
+			// per-engine producer and the uncover agents behind it are told to stop
+			// instead of staying blocked on a channel nobody reads
+			engineCtx, cancelEngine := context.WithCancel(ctx)
+			ch, err := getTargetsFromUncover(engineCtx, outputFormat, uncoverOpts)
 			if err != nil {
+				cancelEngine()
+				// one engine failing (bad key, unsupported agent) must not drop the
+				// results of the remaining engines
 				gologger.Error().Msgf("Could not get targets using %v engine from uncover: %s", eng, err)
-				return
+				continue outerLoop
 			}
 
 		innerLoop:
 			for {
 				select {
 				case <-ctx.Done():
+					cancelEngine()
 					return
 				case res, ok := <-ch:
 					if !ok {
+						cancelEngine()
 						continue outerLoop
 					}
-					result <- res
+					select {
+					case result <- res:
+					case <-ctx.Done():
+						cancelEngine()
+						return
+					}
 					counter++
 					if opts.Limit > 0 && counter >= opts.Limit {
 						break innerLoop
 					}
 				}
 			}
+			cancelEngine()
 		}
 	}()
 	return result

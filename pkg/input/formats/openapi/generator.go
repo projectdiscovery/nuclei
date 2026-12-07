@@ -57,22 +57,22 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 		if serverURL == nil {
 			continue
 		}
-		pathURL := serverURL.URL
+		pathURL := serverURLWithDefaults(serverURL)
 		// Split the server URL into baseURL and serverPath
 		u, err := url.Parse(pathURL)
 		if err != nil {
 			return errors.Wrap(err, "could not parse server url")
 		}
 		baseURL := fmt.Sprintf("%s://%s", u.Scheme, u.Host)
-		serverPath := u.Path
+		// A trailing slash, as in "https://host/", would double the slash in front of every path.
+		serverPath := strings.TrimSuffix(u.Path, "/")
 
 		for path, v := range schema.Paths.Map() {
 			// a path item can have parameters
 			ops := v.Operations()
-			requestPath := path
-			if serverPath != "" {
-				requestPath = serverPath + path
-			}
+			// Exactly one slash joins the server path and the operation path,
+			// whether or not the path key has a leading slash.
+			requestPath := serverPath + "/" + strings.TrimPrefix(path, "/")
 			for method, ov := range ops {
 				// An override need not use an unsupported global security scheme.
 				if ov.Security == nil && globalSecurityErr != nil {
@@ -116,6 +116,22 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 	}
 
 	return nil
+}
+
+// serverURLWithDefaults replaces the {variable} placeholders of a server URL
+// with the default value declared for each variable. Variables with no default are left as they are.
+func serverURLWithDefaults(server *openapi3.Server) string {
+	serverURL := server.URL
+	for name, variable := range server.Variables {
+		// A variable without a default keeps its placeholder, so the URL
+		// still fails to parse and the user gets an error, not requests to
+		// an empty host.
+		if variable == nil || variable.Default == "" {
+			continue
+		}
+		serverURL = strings.ReplaceAll(serverURL, "{"+name+"}", variable.Default)
+	}
+	return serverURL
 }
 
 type generateReqOptions struct {

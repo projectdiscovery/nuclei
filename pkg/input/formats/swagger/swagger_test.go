@@ -106,3 +106,23 @@ paths:
 		})
 	}
 }
+
+func TestSwaggerWithoutBasePathHasNoDoubleSlash(t *testing.T) {
+	spec := `swagger: "2.0"
+info: {title: t, version: "1"}
+host: x.test
+schemes: [https]
+paths:
+  /a:
+    get:
+      responses:
+        "200": {description: ok}
+`
+	var got []string
+	err := New().Parse(strings.NewReader(spec), func(request *types.RequestResponse) bool {
+		got = append(got, request.URL.String())
+		return false
+	}, "spec.yaml")
+	require.NoError(t, err)
+	require.Equal(t, []string{"https://x.test/a"}, got)
+}
