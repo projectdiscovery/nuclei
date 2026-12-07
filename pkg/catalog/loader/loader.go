@@ -376,12 +376,12 @@ func (store *Store) buildIndexFilter() *index.Filter {
 	excludeTemplates, _ := store.config.Catalog.GetTemplatesPath(store.config.ExcludeTemplates)
 
 	return &index.Filter{
-		Authors:              store.config.Authors,
-		Tags:                 store.config.Tags,
-		ExcludeTags:          store.config.ExcludeTags,
-		IncludeTags:          store.config.IncludeTags,
-		IDs:                  store.config.IncludeIds,
-		ExcludeIDs:           store.config.ExcludeIds,
+		Authors:              normalizeFilterValues(store.config.Authors),
+		Tags:                 normalizeFilterValues(store.config.Tags),
+		ExcludeTags:          normalizeFilterValues(store.config.ExcludeTags),
+		IncludeTags:          normalizeFilterValues(store.config.IncludeTags),
+		IDs:                  normalizeFilterValues(store.config.IncludeIds),
+		ExcludeIDs:           normalizeFilterValues(store.config.ExcludeIds),
 		IncludeTemplates:     includeTemplates,
 		ExcludeTemplates:     excludeTemplates,
 		Severities:           []severity.Severity(store.config.Severities),
@@ -389,6 +389,27 @@ func (store *Store) buildIndexFilter() *index.Filter {
 		ProtocolTypes:        []templateTypes.ProtocolType(store.config.Protocols),
 		ExcludeProtocolTypes: []templateTypes.ProtocolType(store.config.ExcludeProtocols),
 	}
+}
+
+// normalizeFilterValues trims whitespace and lowercases each value, matching
+// the normalization applied to template metadata at parse time
+// (stringslice.StringSlice.Normalize). Without it, padded or mixed-case
+// filter values (e.g. from the SDK) never match the normalized template
+// tags, authors or IDs the index holds.
+//
+// Entries are not split on commas: CSV expansion happens at the input
+// boundary (goflags tokenizes and lowercases the CLI flags), so any comma
+// inside a slice entry is a literal character, like the comma in a quoted
+// author name.
+func normalizeFilterValues(values []string) []string {
+	if len(values) == 0 {
+		return values
+	}
+	normalized := make([]string, len(values))
+	for i, value := range values {
+		normalized[i] = strings.ToLower(strings.TrimSpace(value))
+	}
+	return normalized
 }
 
 // selectedByTargets reports whether some target's profile selects the template.
