@@ -354,10 +354,12 @@ func (template *Template) mergeProtocolAliases() error {
 
 	if HasRequest(template.RequestsWithHTTP) {
 		template.RequestsHTTP = template.RequestsWithHTTP
+		template.RequestsWithHTTP = nil
 	}
 
 	if HasRequest(template.RequestsWithTCP) {
 		template.RequestsNetwork = template.RequestsWithTCP
+		template.RequestsWithTCP = nil
 	}
 	return nil
 }
@@ -539,7 +541,23 @@ func (template *Template) GetFileImportContents() ([][]byte, bool) {
 
 // addRequestsToQueue adds protocol requests to the queue and preserves order of the protocols and requests
 func (template *Template) addRequestsToQueue(keys ...string) {
+	// The deprecated spellings address the same request list as the current
+	// one, so a document carrying both (one of them empty, or the both-
+	// spellings check would have failed) must not queue the protocol twice.
+	seen := make(map[string]struct{}, len(keys))
 	for _, key := range keys {
+		canonical := key
+		switch key {
+		case "requests":
+			canonical = types.HTTPProtocol.String()
+		case "network":
+			canonical = types.NetworkProtocol.String()
+		}
+		if _, ok := seen[canonical]; ok {
+			continue
+		}
+		seen[canonical] = struct{}{}
+
 		switch key {
 		case types.DNSProtocol.String():
 			template.RequestsQueue = append(template.RequestsQueue, template.convertRequestToProtocolsRequest(template.RequestsDNS)...)
