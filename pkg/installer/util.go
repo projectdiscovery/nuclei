@@ -92,8 +92,8 @@ func PurgeEmptyDirectories(dir string) {
 	alldirs := []string{}
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			// An unreadable entry (d is nil) cannot be classified; leave it
-			// and everything under it alone instead of panicking.
+			// WalkDir reports an unreadable directory a second time with err
+			// set; skip it so it is listed once. isEmptyDir keeps it.
 			return nil
 		}
 		if d.IsDir() {
@@ -117,8 +117,8 @@ func isEmptyDir(dir string) bool {
 	hasFiles := false
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			// An unreadable entry (d is nil) means the directory is not
-			// known to be empty, so it must not be removed.
+			// An unreadable or missing directory is not known to be empty,
+			// so it must not be removed. d is nil when dir cannot be read.
 			hasFiles = true
 			return io.EOF
 		}

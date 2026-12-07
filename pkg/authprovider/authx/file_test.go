@@ -178,3 +178,19 @@ func TestSecretValidateKeepsParsedRawCookies(t *testing.T) {
 		require.Equal(t, want[1], s.Cookies[0].Value, raw)
 	}
 }
+
+// A raw cookie that cannot be parsed must not put its value, "=" padding
+// included, into the error: the value is usually a session secret.
+func TestRawCookieErrorDoesNotLeakValue(t *testing.T) {
+	for _, raw := range []string{"=s3cr3t==", "Set-Cookie: =s3cr3t==; Path=/", "s3cr3t; Path=/"} {
+		c := &Cookie{Raw: raw}
+		err := c.Parse()
+		require.Error(t, err, raw)
+		require.NotContains(t, err.Error(), "s3cr3t", raw)
+
+		s := &Secret{Type: string(CookiesAuth), Domains: []string{"example.com"}, Cookies: []Cookie{{Raw: raw}}}
+		err = s.Validate()
+		require.Error(t, err, raw)
+		require.NotContains(t, err.Error(), "s3cr3t", raw)
+	}
+}

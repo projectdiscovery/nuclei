@@ -205,7 +205,8 @@ func (c *Cookie) Parse() error {
 	name, value, found := strings.Cut(pair, "=")
 	name = strings.TrimSpace(name)
 	if !found || name == "" {
-		return fmt.Errorf("invalid raw cookie: %s", c.Raw)
+		// never include c.Raw: it holds the session secret
+		return fmt.Errorf("invalid raw cookie: expected name=value")
 	}
 	c.Key = name
 	c.Value = strings.TrimSpace(value)

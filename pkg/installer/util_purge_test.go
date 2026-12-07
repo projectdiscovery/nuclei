@@ -4,15 +4,15 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
 // TestPurgeEmptyDirectoriesUnreadable walks a tree containing an unreadable
-// subdirectory: before the fix the WalkDir callback dereferenced a nil
-// fs.DirEntry and panicked.
+// subdirectory. WalkDir reports it twice, so before the fix it was listed
+// twice, treated as empty and removed, and the second isEmptyDir walked the
+// removed path and dereferenced a nil fs.DirEntry.
 func TestPurgeEmptyDirectoriesUnreadable(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows ignores POSIX permission bits on mkdir")
@@ -60,7 +60,8 @@ func TestPurgeEmptyDirectoriesNormal(t *testing.T) {
 	_, err = os.Stat(filepath.Join(root, "c", "t.yaml"))
 	require.NoError(t, err)
 	// root itself is kept: it is not empty while c survives
-	require.True(t, strings.HasSuffix(root, filepath.Base(root)))
+	_, err = os.Stat(root)
+	require.NoError(t, err)
 }
 
 // A path that does not exist makes WalkDir call the callback with a nil
