@@ -46,3 +46,27 @@ func TestInsertionOrderedStringMapUnmarshalJSONValues(t *testing.T) {
 	require.Error(t, m.UnmarshalJSON([]byte(`[1]`)))
 	require.Error(t, m.UnmarshalJSON([]byte(`{"a":`)))
 }
+
+func TestInsertionOrderedStringMapUnmarshalJSONTrailingData(t *testing.T) {
+	var m InsertionOrderedStringMap
+
+	// Like encoding/json, data after the top-level value is an error.
+	for _, doc := range []string{
+		`{"a":"b"}extra`,
+		`{"a":"b"}{"c":1}`,
+		`null null`,
+		`null 42`,
+	} {
+		require.Error(t, m.UnmarshalJSON([]byte(doc)), doc)
+	}
+
+	// Leading and trailing whitespace is fine.
+	for _, doc := range []string{
+		"{\"a\":\"b\"} \n\t ",
+		"  {\"a\":\"b\"}  ",
+		"null",
+		" null\n",
+	} {
+		require.NoError(t, m.UnmarshalJSON([]byte(doc)), doc)
+	}
+}

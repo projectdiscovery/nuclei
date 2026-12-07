@@ -4,6 +4,7 @@ import (
 	"bytes"
 	stdjson "encoding/json"
 	"fmt"
+	"io"
 	"strconv"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
@@ -73,29 +74,39 @@ func (insertionOrderedStringMap *InsertionOrderedStringMap) UnmarshalJSON(data [
 	// decode must go too, or ForEach would visit them with nil values.
 	insertionOrderedStringMap.keys = nil
 	insertionOrderedStringMap.values = make(map[string]interface{})
-	if token == nil {
-		return nil
-	}
-	if delim, ok := token.(stdjson.Delim); !ok || delim != '{' {
-		return fmt.Errorf("cannot unmarshal %v into an ordered string map", token)
-	}
-	for decoder.More() {
-		keyToken, err := decoder.Token()
-		if err != nil {
+	if token != nil {
+		delim, ok := token.(stdjson.Delim)
+		if !ok || delim != '{' {
+			return fmt.Errorf("cannot unmarshal %v into an ordered string map", token)
+		}
+		for decoder.More() {
+			keyToken, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := keyToken.(string)
+			if !ok {
+				return fmt.Errorf("invalid map key %v", keyToken)
+			}
+			var value interface{}
+			if err := decoder.Decode(&value); err != nil {
+				return err
+			}
+			insertionOrderedStringMap.Set(key, toString(value))
+		}
+		if _, err := decoder.Token(); err != nil { // closing brace
 			return err
 		}
-		key, ok := keyToken.(string)
-		if !ok {
-			return fmt.Errorf("invalid map key %v", keyToken)
-		}
-		var value interface{}
-		if err := decoder.Decode(&value); err != nil {
-			return err
-		}
-		insertionOrderedStringMap.Set(key, toString(value))
 	}
-	_, err = decoder.Token() // closing brace
-	return err
+	// Like encoding/json, data after the top-level value is an error. Token
+	// skips trailing whitespace, so only real content trips this.
+	if _, err := decoder.Token(); err != io.EOF {
+		if err == nil {
+			return fmt.Errorf("unexpected data after top-level JSON value")
+		}
+		return err
+	}
+	return nil
 }
 
 // toString converts an interface to string in a quick way
