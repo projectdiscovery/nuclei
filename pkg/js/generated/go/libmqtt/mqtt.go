@@ -15,10 +15,8 @@ func init() {
 	module.Set(
 		gojs.Objects{
 			// Functions
-			"IsAnonymousAllowed":    lib_mqtt.IsAnonymousAllowed,
-			"IsAnonymousAllowedTLS": lib_mqtt.IsAnonymousAllowedTLS,
-			"IsMQTT":                lib_mqtt.IsMQTT,
-			"IsMQTTTLS":             lib_mqtt.IsMQTTTLS,
+			"IsMQTT":             lib_mqtt.IsMQTT,
+			"IsAnonymousAllowed": lib_mqtt.IsAnonymousAllowed,
 
 			// Var and consts
 

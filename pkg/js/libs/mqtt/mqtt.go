@@ -132,24 +132,7 @@ func dial(ctx context.Context, host string, port int, useTLS bool, insecureSkipV
 // log(isMqtt);
 // ```
 func IsMQTT(ctx context.Context, host string, port int) (bool, error) {
-	return isMQTT(ctx, host, port, false)
-}
-
-// IsMQTTTLS checks whether the target host:port is running an MQTT broker
-// behind TLS, as brokers listening on port 8883 do. The certificate is not
-// verified.
-// @example
-// ```javascript
-// const mqtt = require('nuclei/mqtt');
-// const isMqtt = mqtt.IsMQTTTLS('acme.com', 8883);
-// log(isMqtt);
-// ```
-func IsMQTTTLS(ctx context.Context, host string, port int) (bool, error) {
-	return isMQTT(ctx, host, port, true)
-}
-
-func isMQTT(ctx context.Context, host string, port int, useTLS bool) (bool, error) {
-	conn, err := dial(ctx, host, port, useTLS, true, defaultTimeout)
+	conn, err := dial(ctx, host, port, false, true, defaultTimeout)
 	if err != nil {
 		return false, err
 	}
@@ -185,24 +168,7 @@ func isMQTT(ctx context.Context, host string, port int, useTLS bool) (bool, erro
 // log(allowed);
 // ```
 func IsAnonymousAllowed(ctx context.Context, host string, port int) (bool, error) {
-	return isAnonymousAllowed(ctx, host, port, false)
-}
-
-// IsAnonymousAllowedTLS checks whether an MQTT broker behind TLS, as on port
-// 8883, permits unauthenticated / anonymous login. The certificate is not
-// verified.
-// @example
-// ```javascript
-// const mqtt = require('nuclei/mqtt');
-// const allowed = mqtt.IsAnonymousAllowedTLS('acme.com', 8883);
-// log(allowed);
-// ```
-func IsAnonymousAllowedTLS(ctx context.Context, host string, port int) (bool, error) {
-	return isAnonymousAllowed(ctx, host, port, true)
-}
-
-func isAnonymousAllowed(ctx context.Context, host string, port int, useTLS bool) (bool, error) {
-	conn, err := dial(ctx, host, port, useTLS, true, defaultTimeout)
+	conn, err := dial(ctx, host, port, false, true, defaultTimeout)
 	if err != nil {
 		return false, err
 	}

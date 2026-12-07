@@ -54,7 +54,8 @@ func startMockTLSBroker(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-func TestIsMQTTOverTLS(t *testing.T) {
+// TestConnectOverTLS pins the single TLS path: ConnectOptions.TLS.
+func TestConnectOverTLS(t *testing.T) {
 	execID := "mqtt-tls-test"
 	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: execID}))
 	t.Cleanup(func() { protocolstate.Close(execID) })
@@ -62,11 +63,15 @@ func TestIsMQTTOverTLS(t *testing.T) {
 
 	tlsPort := startMockTLSBroker(t)
 
-	ok, err := IsMQTTTLS(ctx, "127.0.0.1", tlsPort)
+	client := &Client{}
+	t.Cleanup(func() { _ = client.Close() })
+	res, err := client.Connect(ctx, "127.0.0.1", tlsPort, &ConnectOptions{TLS: true})
 	require.NoError(t, err)
-	require.True(t, ok, "a broker behind TLS must be recognised by IsMQTTTLS")
+	require.True(t, res.Success, "a broker behind TLS must accept a TLS connect")
 
-	anonymous, err := IsAnonymousAllowedTLS(ctx, "127.0.0.1", tlsPort)
-	require.NoError(t, err)
-	require.True(t, anonymous)
+	// without the option the plaintext CONNECT cannot complete the handshake
+	plain := &Client{}
+	res, err = plain.Connect(ctx, "127.0.0.1", tlsPort, &ConnectOptions{Timeout: 2})
+	require.Error(t, err)
+	require.False(t, res.Success)
 }
