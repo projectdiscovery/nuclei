@@ -55,7 +55,9 @@ func startTNSListener(t *testing.T, answer []byte, keepOpen bool) int {
 			}
 			go func() {
 				defer func() { _ = conn.Close() }()
-				_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+				// outlive the probe's 5s timeout, so a silent peer is ended by the probe's
+				// read timeout and not by this side closing the connection (EOF)
+				_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 				if _, err := readTNSPacket(conn, tnsPacketConnect); err != nil {
 					return
 				}
