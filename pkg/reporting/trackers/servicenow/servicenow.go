@@ -282,6 +282,11 @@ func (i *Integration) resolveReference(table, nameField, value string) (string, 
 	if err := i.send(http.MethodGet, i.baseURL+"/api/now/table/"+table+"?"+query.Encode(), nil, &candidates); err != nil {
 		return "", err
 	}
+	// A full page means more records may match than were read, and an exact
+	// match, or a second one, could be among those not read.
+	if len(candidates) >= maxReferenceCandidates {
+		return "", fmt.Errorf("%d or more %s records match %q, use its sys_id", maxReferenceCandidates, table, value)
+	}
 	// The instance compares names loosely, so keep only the records whose name
 	// is exactly the one asked for.
 	var found []record

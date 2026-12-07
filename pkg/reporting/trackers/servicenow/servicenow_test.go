@@ -587,3 +587,26 @@ func oldKSUID(t *testing.T) string {
 	require.NoError(t, err)
 	return id.String()
 }
+
+func TestResolvedNameFailsWhenTheResultIsCut(t *testing.T) {
+	integration, fake := newFakeServiceNow(t, &Options{Token: "token", AssignmentGroup: "Security Ops"})
+	fake.lookups = map[string]map[string][]record{"sys_user_group": {"Security Ops": {{SysID: groupSysID}}}}
+	fake.looseFirst = maxReferenceCandidates
+
+	_, err := integration.CreateIssue(testEvent())
+	require.ErrorContains(t, err, "use its sys_id", "a full page may hide an exact match or a second one")
+	require.Equal(t, 0, fake.countRequests(http.MethodPost))
+	integration.mu.Lock()
+	require.Empty(t, integration.resolved, "a cut result is not cached")
+	integration.mu.Unlock()
+}
+
+func TestResolvedNameFailsWhenASecondExactMatchMayBeCut(t *testing.T) {
+	integration, fake := newFakeServiceNow(t, &Options{Token: "token", AssignmentGroup: "Security Ops"})
+	fake.lookups = map[string]map[string][]record{"sys_user_group": {"Security Ops": {{SysID: groupSysID}, {SysID: callerSysID}}}}
+	fake.looseFirst = maxReferenceCandidates - 1
+
+	_, err := integration.CreateIssue(testEvent())
+	require.Error(t, err, "one exact match is visible, but a second one is past the page")
+	require.Equal(t, 0, fake.countRequests(http.MethodPost))
+}
