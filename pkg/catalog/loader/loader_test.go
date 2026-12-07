@@ -940,8 +940,9 @@ func TestLoadTemplatesCountsRuntimeRegisteredVerifier(t *testing.T) {
 	require.NoError(t, templatesigner.AddSignerToDefault(runtimeSigner))
 
 	verifier := runtimeSigner.Identifier()
-	_, preallocated := templates.SignatureStats[verifier]
-	require.False(t, preallocated, "the runtime signer must not have a counter before it is used")
+	// the counter survives between runs of this test in one process, so compare
+	// with the count before the load instead of expecting a fresh counter
+	before := templates.SignatureStatsSnapshot()[verifier]
 
 	source := `id: runtime-signed-template
 
@@ -971,5 +972,5 @@ http:
 	require.Len(t, loaded, 1)
 	require.True(t, loaded[0].Verified)
 	require.Equal(t, verifier, loaded[0].TemplateVerifier)
-	require.Equal(t, uint64(1), templates.SignatureStatsSnapshot()[verifier], "the runtime verifier is counted")
+	require.Equal(t, before+1, templates.SignatureStatsSnapshot()[verifier], "the runtime verifier is counted")
 }

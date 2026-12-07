@@ -42,6 +42,9 @@ func TestRecordSignatureRuntimeVerifier(t *testing.T) {
 // goroutines alongside snapshot reads; it exists to fail under -race if the
 // map guarding regresses.
 func TestRecordSignatureConcurrent(t *testing.T) {
+	// the counters survive between runs of this test in one process, so
+	// compare with the counts before it started
+	initial := templates.SignatureStatsSnapshot()
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
@@ -57,6 +60,7 @@ func TestRecordSignatureConcurrent(t *testing.T) {
 	wg.Wait()
 	snapshot := templates.SignatureStatsSnapshot()
 	for i := 0; i < 4; i++ {
-		require.Equal(t, uint64(100), snapshot[fmt.Sprintf("runtime-verifier-%d", i)])
+		verifier := fmt.Sprintf("runtime-verifier-%d", i)
+		require.Equal(t, initial[verifier]+100, snapshot[verifier])
 	}
 }
