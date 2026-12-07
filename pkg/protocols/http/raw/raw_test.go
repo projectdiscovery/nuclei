@@ -692,3 +692,20 @@ func TestApplyAuthStrategyMergesCookieHeaderHoweverCased(t *testing.T) {
 		require.Contains(t, req.Headers[key], "token=xyz")
 	}
 }
+
+func TestApplyAuthStrategyCookieTargetIsDeterministic(t *testing.T) {
+	strategy := authx.NewCookiesAuthStrategy(&authx.Secret{Cookies: []authx.Cookie{{Key: "token", Value: "xyz"}}})
+	for i := 0; i < 50; i++ {
+		// the exact key wins over a differently cased one
+		req := &Request{Headers: map[string]string{"cookie": "a=1", "Cookie": "b=2"}}
+		req.ApplyAuthStrategy(strategy)
+		require.Equal(t, "a=1", req.Headers["cookie"])
+		require.Contains(t, req.Headers["Cookie"], "token=xyz")
+
+		// with no exact key, the lowest key in byte order wins
+		req = &Request{Headers: map[string]string{"cookie": "a=1", "COOKIE": "b=2"}}
+		req.ApplyAuthStrategy(strategy)
+		require.Equal(t, "a=1", req.Headers["cookie"])
+		require.Contains(t, req.Headers["COOKIE"], "token=xyz")
+	}
+}

@@ -441,15 +441,21 @@ func (r *Request) ApplyAuthStrategy(strategy authx.AuthStrategy) {
 			// Merge into the existing Cookie header however its name is
 			// cased, like HostHeader does: a template writing "cookie: ..."
 			// must not end up with a second Cookie header.
-			merged := false
-			for k, val := range r.Headers {
-				if strings.EqualFold(k, "Cookie") {
-					r.Headers[k] = strings.TrimSuffix(strings.TrimSpace(val), ";") + "; " + buff.String()
-					merged = true
-					break
+			// Pick the target deterministically: the exact "Cookie" key,
+			// otherwise the lowest matching key in byte order.
+			target, found := "", false
+			if _, ok := r.Headers["Cookie"]; ok {
+				target, found = "Cookie", true
+			} else {
+				for k := range r.Headers {
+					if strings.EqualFold(k, "Cookie") && (!found || k < target) {
+						target, found = k, true
+					}
 				}
 			}
-			if !merged {
+			if found {
+				r.Headers[target] = strings.TrimSuffix(strings.TrimSpace(r.Headers[target]), ";") + "; " + buff.String()
+			} else {
 				r.Headers["Cookie"] = buff.String()
 			}
 		}
