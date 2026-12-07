@@ -83,3 +83,32 @@ func TestHostHeaderKey(t *testing.T) {
 	require.Equal(t, "HOST", hostHeaderKey(map[string]string{"host": "b", "HOST": "c"}))
 	require.Equal(t, "host", hostHeaderKey(map[string]string{"host": "b"}))
 }
+
+// The Host value is written into the handshake verbatim, so a CR or LF would
+// smuggle extra handshake lines. It is rejected like a smuggled subprotocol.
+func TestWebSocketHostHeaderRejectsCRLF(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer server.Close()
+
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	target := strings.ReplaceAll(server.URL, "http", "ws")
+	request := &Request{
+		ID:      "host-crlf-ws",
+		Address: target,
+		Headers: map[string]string{"Host": "vhost.example\r\nX-Injected: true"},
+		Inputs:  []*Input{{Data: "ping", Name: "first"}},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "testing-websocket-host-crlf",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	executerOpts.IsMultiProtocol = true
+	require.NoError(t, request.Compile(executerOpts))
+
+	ctxArgs := contextargs.NewWithInput(context.Background(), target)
+	err := request.ExecuteWithResults(ctxArgs, nil, nil, func(event *output.InternalWrappedEvent) {})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "CR or LF")
+}

@@ -233,8 +233,14 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		if strings.EqualFold(key, "Host") {
 			// gobwas writes Host from the dial URL before the custom headers,
 			// so a Host left in the header map would send two Host lines, which
-			// servers reject; set it as the dialer host instead.
+			// servers reject; set it as the dialer host instead. The value is
+			// written into the handshake request line verbatim, so a CR or LF
+			// would smuggle extra handshake lines; reject it like a smuggled
+			// subprotocol value.
 			if key == hostKey {
+				if strings.ContainsAny(result.Text, "\r\n") {
+					return errors.New("websocket: Host header value must not contain CR or LF")
+				}
 				dialerHost = result.Text
 			}
 			continue
