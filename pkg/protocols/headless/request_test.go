@@ -47,8 +47,8 @@ func TestMergeEventVariablesKeepsResponseFields(t *testing.T) {
 		"username":    "admin", // a normal payload survives
 		"duration_1":  9.9,     // duration_N is protocol-owned
 	}
-	mergeEventVariables(event, out)
-	mergeEventVariables(event, payloads)
+	skippedOut := mergeEventVariables(event, out)
+	skippedPayloads := mergeEventVariables(event, payloads)
 	require.Equal(t, "200", event["status_code"], "the response status wins over an action output and a payload")
 	require.Equal(t, "Server: nginx", event["header"])
 	require.Equal(t, "https://example.com", event["host"])
@@ -56,4 +56,30 @@ func TestMergeEventVariablesKeepsResponseFields(t *testing.T) {
 	require.Equal(t, "page-123.png", event["screenshot"], "non-reserved action outputs still merge")
 	require.Equal(t, "admin", event["username"], "non-reserved payloads still merge")
 	require.NotContains(t, event, "duration_1")
+
+	// a reserved name that holds another value is reported, not dropped silently
+	require.Equal(t, []string{"header", "status_code"}, skippedOut)
+	require.Equal(t, []string{"duration_1", "status_code"}, skippedPayloads)
+}
+
+// The engine puts its own header, all_headers and status_code in the action
+// output. They equal the event fields, so they are not reported.
+func TestMergeEventVariablesDoesNotReportEngineFields(t *testing.T) {
+	event := output.InternalEvent{"status_code": "200", "header": "Server: nginx", "all_headers": "Server: nginx"}
+	out := map[string]interface{}{"status_code": "200", "header": "Server: nginx", "all_headers": "Server: nginx", "token": "x"}
+
+	require.Empty(t, mergeEventVariables(event, out))
+	require.Equal(t, "x", event["token"])
+}
+
+// An action output named header or status_code is not a string when no
+// response was recorded. Reading it with a bare type assertion panicked.
+func TestStringOutputDoesNotPanicOnNonString(t *testing.T) {
+	out := map[string]interface{}{"header": true, "status_code": 200, "text": "ok"}
+	require.NotPanics(t, func() {
+		require.Equal(t, "", stringOutput(out, "header"))
+		require.Equal(t, "", stringOutput(out, "status_code"))
+		require.Equal(t, "", stringOutput(out, "missing"))
+		require.Equal(t, "ok", stringOutput(out, "text"))
+	})
 }
