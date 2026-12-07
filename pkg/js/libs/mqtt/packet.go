@@ -281,14 +281,17 @@ func readPacket(r io.Reader) (headerByte byte, payload []byte, err error) {
 	// Read what the peer actually sends instead of allocating the advertised
 	// length up front: a broker that announces a 10MB packet and then stalls
 	// would otherwise cost every probe a 10MB buffer.
-	buf, err := io.ReadAll(io.LimitReader(r, int64(length)))
-	if err != nil {
-		return 0, nil, fmt.Errorf("%w: %w", errBrokenStream, err)
+	buf, readErr := io.ReadAll(io.LimitReader(r, int64(length)))
+	if len(buf) == length {
+		// A complete body is a complete packet even when the read also
+		// returns an error: crypto/tls can deliver the final application
+		// bytes together with an alert error from its read-ahead.
+		return header[0], buf, nil
 	}
-	if len(buf) < length {
-		return 0, nil, fmt.Errorf("%w: %w", errBrokenStream, io.ErrUnexpectedEOF)
+	if readErr != nil {
+		return 0, nil, fmt.Errorf("%w: %w", errBrokenStream, readErr)
 	}
-	return header[0], buf, nil
+	return 0, nil, fmt.Errorf("%w: %w", errBrokenStream, io.ErrUnexpectedEOF)
 }
 
 // parseConnack decodes a CONNACK variable header.
