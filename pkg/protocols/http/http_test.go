@@ -73,11 +73,17 @@ func TestAnalyzeConnectionReuse(t *testing.T) {
 			want:    ReuseUnsafe,
 		},
 		{
-			// the pipeline client keeps its own connections, and a close would
-			// cut off the other requests pipelined on it
+			// Pipelined requests are sent over rawhttp's pipeline client, so a
+			// forced "Connection: close" would only make the server hang up after
+			// the first response of the pipeline.
 			name:    "pipeline is safe",
 			request: &Request{Pipeline: true},
 			want:    ReuseSafe,
+		},
+		{
+			name:    "pipeline with explicit close is unsafe",
+			request: &Request{Pipeline: true, Raw: []string{"GET / HTTP/1.1\r\nHost: {{Hostname}}\r\nConnection: close\r\n\r\n"}},
+			want:    ReuseUnsafe,
 		},
 		{
 			name:    "raw connection close is unsafe",
