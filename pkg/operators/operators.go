@@ -454,10 +454,18 @@ func (operators *Operators) ExecuteInternalExtractors(data map[string]interface{
 		if !extractor.Internal {
 			continue
 		}
-		for match := range extract(data, extractor) {
-			if _, ok := dynamicValues[extractor.Name]; !ok {
-				dynamicValues[extractor.Name] = match
-			}
+		extracted := extract(data, extractor)
+		if len(extracted) == 0 {
+			continue
+		}
+		// Sort so the first match kept is the same on every run, matching Execute.
+		sortedMatches := make([]string, 0, len(extracted))
+		for match := range extracted {
+			sortedMatches = append(sortedMatches, match)
+		}
+		slices.Sort(sortedMatches)
+		if _, ok := dynamicValues[extractor.Name]; !ok {
+			dynamicValues[extractor.Name] = sortedMatches[0]
 		}
 	}
 	return dynamicValues

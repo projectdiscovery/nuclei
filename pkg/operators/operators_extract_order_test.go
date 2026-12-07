@@ -33,3 +33,23 @@ func TestExecuteExtractorOrderIsDeterministic(t *testing.T) {
 		require.Equal(t, want, result.DynamicValues["tokens"])
 	}
 }
+
+// ExecuteInternalExtractors keeps one value per extractor name; it must be the
+// first one in sorted order, not whichever the map range yields first.
+func TestExecuteInternalExtractorsOrderIsDeterministic(t *testing.T) {
+	ops := &Operators{Extractors: []*extractors.Extractor{{
+		Name:     "token",
+		Internal: true,
+		Type:     extractors.ExtractorTypeHolder{ExtractorType: extractors.RegexExtractor},
+		Regex:    []string{`tok-[a-z]+`},
+	}}}
+	require.NoError(t, ops.Compile())
+
+	extract := func(data map[string]interface{}, e *extractors.Extractor) map[string]struct{} {
+		return e.ExtractRegex("tok-delta tok-alpha tok-charlie tok-bravo tok-echo")
+	}
+	for i := 0; i < 50; i++ {
+		values := ops.ExecuteInternalExtractors(map[string]interface{}{}, extract)
+		require.Equal(t, "tok-alpha", values["token"])
+	}
+}
