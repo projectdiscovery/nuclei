@@ -3,6 +3,7 @@ package utils
 import (
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
 	"github.com/stretchr/testify/require"
 )
@@ -59,4 +60,33 @@ func TestUnmarshalInsertionOrderedMapRedecode(t *testing.T) {
 	})
 	require.Equal(t, []string{"b1"}, visited)
 	require.Equal(t, 1, m.Len())
+}
+
+func TestUnmarshalInsertionOrderedMapRedecodeJSON(t *testing.T) {
+	var m InsertionOrderedStringMap
+	require.NoError(t, json.Unmarshal([]byte(`{"a1":"one"}`), &m))
+	require.NoError(t, json.Unmarshal([]byte(`{"b1":"two"}`), &m))
+
+	var visited []string
+	m.ForEach(func(key string, data interface{}) {
+		visited = append(visited, key)
+		require.NotNil(t, data, "stale key %q survived the second decode", key)
+	})
+	require.Equal(t, []string{"b1"}, visited)
+	require.Equal(t, 1, m.Len())
+}
+
+func TestUnmarshalInsertionOrderedMapRedecodeKeepsCopies(t *testing.T) {
+	var original InsertionOrderedStringMap
+	require.NoError(t, yaml.Unmarshal([]byte("a1: one\na2: two"), &original))
+
+	copied := original
+	require.NoError(t, yaml.Unmarshal([]byte("b1: three"), &copied))
+
+	var visited []string
+	original.ForEach(func(key string, data interface{}) {
+		visited = append(visited, key)
+		require.NotNil(t, data, "key %q of the original map lost its value", key)
+	})
+	require.Equal(t, []string{"a1", "a2"}, visited)
 }
