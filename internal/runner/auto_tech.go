@@ -184,3 +184,16 @@ func (p *sharedRunProgress) IncrementTasksBy(count int64) {
 		tracker.IncrementTasksBy(count)
 	}
 }
+
+func (p *sharedRunProgress) IncrementSkippedUnresolved(count int64) {
+	if counter, ok := p.Progress.(progress.UnresolvedCounter); ok {
+		counter.IncrementSkippedUnresolved(count)
+	}
+}
+
+func (p *sharedRunProgress) SkippedUnresolved() uint64 {
+	if counter, ok := p.Progress.(progress.UnresolvedCounter); ok {
+		return counter.SkippedUnresolved()
+	}
+	return 0
+}
