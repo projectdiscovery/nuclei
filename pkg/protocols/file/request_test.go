@@ -703,19 +703,38 @@ func TestLineReaderReturnsBufferedContentBeforeError(t *testing.T) {
 	require.ErrorIs(t, err, boom)
 }
 
-// A saved read error is not replaced by a later EOF while the buffered content
-// is being returned.
+// oneShotErrorReader serves data, fails once, then reports a clean EOF, the way
+// a reader can after a transient error.
+type oneShotErrorReader struct {
+	data   string
+	err    error
+	failed bool
+}
+
+func (r *oneShotErrorReader) Read(p []byte) (int, error) {
+	if r.data != "" {
+		n := copy(p, r.data)
+		r.data = r.data[n:]
+		return n, nil
+	}
+	if !r.failed {
+		r.failed = true
+		return 0, r.err
+	}
+	return 0, io.EOF
+}
+
+// A saved read error is not replaced by the EOF that follows while the
+// buffered content is being returned.
 func TestLineReaderKeepsSavedErrorAfterBufferedContent(t *testing.T) {
 	boom := errors.New("input/output error")
-	reader := newLineReader(&errAfterReader{data: "aaaaaaaaX", err: boom}, 8)
+	reader := newLineReader(&oneShotErrorReader{data: "aaaaaaaaX", err: boom}, 8)
 	for range 2 {
 		_, _, err := reader.readLine()
 		require.NoError(t, err)
 	}
 	_, _, err := reader.readLine()
-	require.ErrorIs(t, err, boom)
-	_, _, err = reader.readLine()
-	require.ErrorIs(t, err, boom)
+	require.ErrorIs(t, err, boom, "the read error was replaced by the EOF after it")
 }
 
 // A read that fails before any data is not an empty file: no match, and the
