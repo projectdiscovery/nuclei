@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -38,6 +39,8 @@ type fakeServiceNow struct {
 	existing   []record
 	// returnedName, when set, is the name the lookups answer with instead of the one asked for
 	returnedName string
+	// looseFirst is how many records with a similar but different name the lookups answer before the exact one
+	looseFirst int
 	// delay slows the answer of a lookup of incidents, to let concurrent findings overlap
 	delay time.Duration
 	// lookups answers reference lookups, keyed by table and then by the name that is asked for
@@ -79,12 +82,18 @@ func (f *fakeServiceNow) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		table := strings.TrimPrefix(r.URL.Path, "/api/now/table/")
 		nameField, name, _ := strings.Cut(r.URL.Query().Get("sysparm_query"), "=")
 		answered := []map[string]string{}
+		for range f.looseFirst {
+			answered = append(answered, map[string]string{"sys_id": callerSysID, nameField: name + " (old)"})
+		}
 		for _, found := range f.lookups[table][name] {
 			shown := name
 			if f.returnedName != "" {
 				shown = f.returnedName
 			}
 			answered = append(answered, map[string]string{"sys_id": found.SysID, nameField: shown})
+		}
+		if limit, err := strconv.Atoi(r.URL.Query().Get("sysparm_limit")); err == nil && limit < len(answered) {
+			answered = answered[:limit]
 		}
 		data, _ := json.Marshal(answered)
 		_, _ = w.Write([]byte(`{"result":` + string(data) + `}`))
@@ -511,4 +520,26 @@ func TestConcurrentFindingsCreateOneRecordWithDuplicateCheck(t *testing.T) {
 	require.Equal(t, 4, fake.countRequests(http.MethodGet), "each finding checks for a duplicate")
 	require.Equal(t, 1, fake.countRequests(http.MethodPost), "one record is created, the other findings add a note to it")
 	require.Equal(t, 3, fake.countRequests(http.MethodPatch))
+}
+
+func TestResolvedNameIsFoundBehindLooseMatches(t *testing.T) {
+	integration, fake := newFakeServiceNow(t, &Options{Token: "token", AssignmentGroup: "Security Ops"})
+	fake.lookups = map[string]map[string][]record{"sys_user_group": {"Security Ops": {{SysID: groupSysID}}}}
+	fake.looseFirst = 5
+
+	_, err := integration.CreateIssue(testEvent())
+	require.NoError(t, err, "records with a similar name must not hide the exact one")
+	require.Equal(t, 1, fake.countRequests(http.MethodPost))
+}
+
+func TestCorrelationKeyIgnoresQueryValues(t *testing.T) {
+	first := testEvent()
+	first.Matched = "https://example.com/vulnerable?cache=abcd1234"
+	second := testEvent()
+	second.Matched = "https://example.com/vulnerable?cache=wxyz5678#top"
+	require.Equal(t, correlationKey(first), correlationKey(second), "a generated query value must not change the key")
+
+	other := testEvent()
+	other.Matched = "https://example.com/other?cache=abcd1234"
+	require.NotEqual(t, correlationKey(first), correlationKey(other), "the path still separates findings")
 }

@@ -31,6 +31,10 @@ const (
 	// maxDuplicateCandidates is how many active records with the same
 	// correlation id are read to find one that matches exactly.
 	maxDuplicateCandidates = 10
+	// maxReferenceCandidates is how many records are read when a group or user
+	// name is resolved. The instance compares names loosely, so a name can match
+	// several records and the exact one must not be cut off by a small limit.
+	maxReferenceCandidates = 50
 	// summaryMaxLength is the length of the short_description field.
 	summaryMaxLength = 160
 )
@@ -271,7 +275,7 @@ func (i *Integration) resolveReference(table, nameField, value string) (string, 
 	query := url.Values{}
 	query.Set("sysparm_query", nameField+"="+escapeQueryValue(value))
 	query.Set("sysparm_fields", "sys_id,"+nameField)
-	query.Set("sysparm_limit", "2")
+	query.Set("sysparm_limit", fmt.Sprint(maxReferenceCandidates))
 
 	var candidates []map[string]any
 	if err := i.send(http.MethodGet, i.baseURL+"/api/now/table/"+table+"?"+query.Encode(), nil, &candidates); err != nil {
@@ -312,11 +316,24 @@ func escapeQueryValue(v string) string {
 // which is cut to summaryMaxLength and can be the same for different targets.
 func correlationKey(event *output.ResultEvent) string {
 	identity := format.GetMatchedTemplateName(event) + "\x00" + event.Host
-	if event.Matched != "" {
-		identity += "\x00" + event.Matched
+	if matched := stableMatched(event.Matched); matched != "" {
+		identity += "\x00" + matched
 	}
 	sum := sha256.Sum256([]byte(identity))
 	return "nuclei:" + hex.EncodeToString(sum[:])
+}
+
+// stableMatched drops the query string and the fragment of a matched URL. A
+// template can put a value that is generated on every load, such as {{randstr}},
+// in the query, and that would give the same finding a new key on every scan.
+// The scheme, host and path still tell different endpoints apart. A value that
+// is not a URL is used as it is.
+func stableMatched(matched string) string {
+	parsed, err := url.Parse(matched)
+	if err != nil || parsed.Host == "" {
+		return matched
+	}
+	return parsed.Scheme + "://" + parsed.Host + parsed.EscapedPath()
 }
 
 // findOpenRecord returns the newest active record that has exactly this
