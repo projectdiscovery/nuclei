@@ -209,11 +209,11 @@ func (e *Extractor) ExtractDSL(data map[string]interface{}) map[string]struct{} 
 }
 
 // ExtractDSLWithOptions evaluates cached expressions with the current scan's policy.
-func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *types.Options) map[string]struct{} {
+func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, ctx *dsl.EvalContext) map[string]struct{} {
 	results := make(map[string]struct{})
 
 	for _, compiledExpression := range e.dslCompiled {
-		result, err := dsl.EvalWithOptions(compiledExpression, data, options)
+		result, err := dsl.EvalWithContext(compiledExpression, data, ctx)
 		// ignore errors that are related to missing parameters
 		// eg: dns dsl can have all the parameters that are not present
 		if err != nil && !strings.HasPrefix(err.Error(), "No parameter") {
