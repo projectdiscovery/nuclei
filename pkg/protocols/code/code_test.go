@@ -250,3 +250,55 @@ func executeCodeProtocolWithCallbackOverride(t *testing.T, configure func(*types
 
 	return gotEvent
 }
+
+func TestInterpretEnvVarsLongestNameFirst(t *testing.T) {
+	vars := map[string]interface{}{"HOME": "/home/a", "HOMEDRIVE": "/drv"}
+	// map iteration order is random, so a name-prefix collision corrupts the
+	// shorter name's replacement unless longer names are substituted first
+	for i := 0; i < 20; i++ {
+		require.Equal(t, "echo /drv then /home/a", interpretEnvVars("echo $HOMEDRIVE then $HOME", vars))
+	}
+}
+
+func TestInterpretEnvVarsPythonGetenv(t *testing.T) {
+	vars := map[string]interface{}{"HOME": "/home/a"}
+	require.Equal(t, "x = '/home/a'", interpretEnvVars("x = os.getenv('HOME')", vars))
+	require.Equal(t, `x = os.Getenv("HOME")`, interpretEnvVars(`x = os.Getenv("HOME")`, vars))
+}
+
+func TestInterpretEnvVarsDoesNotRescanSubstitutedValues(t *testing.T) {
+	// A value that itself looks like a variable reference must stay verbatim:
+	// rescanning it would dump a different source than the one that ran.
+	vars := map[string]interface{}{"HOME": "/home/a", "PASSWORD": "$HOME"}
+	require.Equal(t, "echo $HOME", interpretEnvVars("echo $PASSWORD", vars))
+
+	// Same across the two substitution modes: a bash value holding a python
+	// getenv call is a literal, not a second substitution.
+	vars2 := map[string]interface{}{"HOME": "sekret", "PAYLOAD": "os.getenv('HOME')"}
+	require.Equal(t, "echo os.getenv('HOME')", interpretEnvVars("echo $PAYLOAD", vars2))
+}
+
+func TestInterpretEnvVarsPythonLiteralEscaping(t *testing.T) {
+	vars := map[string]interface{}{"KEY": "it's a \\path\nline2"}
+	require.Equal(t, `x = 'it\'s a \\path\nline2'`, interpretEnvVars("x = os.getenv('KEY')", vars))
+}
+
+func TestInterpretEnvVarsNonUTF8NameDoesNotPanic(t *testing.T) {
+	// Environment variable names are arbitrary bytes on Unix; a name that is
+	// not valid UTF-8 must not take the debug dump down with it (regexp
+	// patterns must be valid UTF-8, so such a name cannot be matched anyway).
+	vars := map[string]interface{}{"\xffWEIRD": "x", "HOME": "/home/a"}
+	require.NotPanics(t, func() {
+		require.Equal(t, "echo /home/a", interpretEnvVars("echo $HOME", vars))
+	})
+}
+
+func TestInterpretEnvVarsBashRefInsidePythonGetenv(t *testing.T) {
+	// A $-reference inside a python-shaped call is still a bash reference:
+	// the runtime substitutes it textually, so the dump must too, keeping the
+	// source's own quotes.
+	vars := map[string]interface{}{"HOME": "/home/a"}
+	require.Equal(t, "x = os.getenv('/home/a')", interpretEnvVars("x = os.getenv('$HOME')", vars))
+	// An unknown name in a python call stays as written.
+	require.Equal(t, "x = os.getenv('NO_SUCH_VAR')", interpretEnvVars("x = os.getenv('NO_SUCH_VAR')", vars))
+}
