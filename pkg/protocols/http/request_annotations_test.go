@@ -406,6 +406,9 @@ func TestParseAnnotationsHostIPv6AndSNIWithoutPort(t *testing.T) {
 	require.Equal(t, "[::1]:8080", overrides.request.URL.Host)
 	overrides, _ = r.parseAnnotations("@Host: [::1]\nGET / HTTP/1.1\n", newRequest("http://x.test/"))
 	require.Equal(t, "[::1]", overrides.request.URL.Host)
+	// a bare IPv6 literal gets its brackets when the target has no port
+	overrides, _ = r.parseAnnotations("@Host: ::1\nGET / HTTP/1.1\n", newRequest("http://x.test/"))
+	require.Equal(t, "[::1]", overrides.request.URL.Host)
 	overrides, _ = r.parseAnnotations("@Host: example.org\nGET / HTTP/1.1\n", newRequest("http://x.test:8080/"))
 	require.Equal(t, "example.org:8080", overrides.request.URL.Host)
 
