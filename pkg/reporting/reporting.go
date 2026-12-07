@@ -302,8 +302,12 @@ func (c *ReportingClient) Close() {
 	if c.dedupe != nil {
 		c.dedupe.Close()
 	}
+	// Several exporters (json, jsonl, sarif) write their file here, so a
+	// failure at this point is a lost report and has to reach the user.
 	for _, exporter := range c.exporters {
-		_ = exporter.Close()
+		if err := exporter.Close(); err != nil {
+			gologger.Error().Msgf("Could not finalize %T report: %s", exporter, err)
+		}
 	}
 }
 

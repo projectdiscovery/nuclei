@@ -187,24 +187,30 @@ func (c *Cookie) Validate() error {
 // Parse parses the cookie
 // in raw the cookie is in format of
 // Set-Cookie: <cookie-name>=<cookie-value>; Expires=<date>; Path=<path>; Domain=<domain_name>; Secure; HttpOnly
+//
+// The Set-Cookie prefix is optional and case-insensitive. The name ends at the
+// first "=", so the value may contain "=" (base64 padding, for example).
 func (c *Cookie) Parse() error {
 	if c.Raw == "" {
 		return fmt.Errorf("raw cookie cannot be empty")
 	}
-	tmp := strings.TrimPrefix(c.Raw, "Set-Cookie: ")
-	slice := strings.Split(tmp, ";")
-	if len(slice) == 0 {
-		return fmt.Errorf("invalid raw cookie no ; found")
+	tmp := strings.TrimSpace(c.Raw)
+	if len(tmp) >= len(setCookiePrefix) && strings.EqualFold(tmp[:len(setCookiePrefix)], setCookiePrefix) {
+		tmp = strings.TrimSpace(tmp[len(setCookiePrefix):])
 	}
 	// first element is the cookie name and value
-	cookie := strings.Split(slice[0], "=")
-	if len(cookie) == 2 {
-		c.Key = cookie[0]
-		c.Value = cookie[1]
-		return nil
+	pair, _, _ := strings.Cut(tmp, ";")
+	name, value, found := strings.Cut(pair, "=")
+	name = strings.TrimSpace(name)
+	if !found || name == "" {
+		return fmt.Errorf("invalid raw cookie: %s", c.Raw)
 	}
-	return fmt.Errorf("invalid raw cookie: %s", c.Raw)
+	c.Key = name
+	c.Value = strings.TrimSpace(value)
+	return nil
 }
+
+const setCookiePrefix = "Set-Cookie:"
 
 // GetAuthDataFromFile reads the auth data from file
 func GetAuthDataFromFile(file string) (*Authx, error) {
