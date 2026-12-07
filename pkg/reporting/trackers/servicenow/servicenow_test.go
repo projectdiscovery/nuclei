@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
@@ -35,6 +36,10 @@ type fakeServiceNow struct {
 	bodies     []map[string]any
 	queries    []string
 	existing   []record
+	// returnedName, when set, is the name the lookups answer with instead of the one asked for
+	returnedName string
+	// delay slows the answer of a lookup of incidents, to let concurrent findings overlap
+	delay time.Duration
 	// lookups answers reference lookups, keyed by table and then by the name that is asked for
 	lookups map[string]map[string][]record
 }
@@ -72,13 +77,28 @@ func (f *fakeServiceNow) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && (r.URL.Path == "/api/now/table/sys_user_group" || r.URL.Path == "/api/now/table/sys_user"):
 		table := strings.TrimPrefix(r.URL.Path, "/api/now/table/")
-		_, name, _ := strings.Cut(r.URL.Query().Get("sysparm_query"), "=")
-		data, _ := json.Marshal(f.lookups[table][name])
+		nameField, name, _ := strings.Cut(r.URL.Query().Get("sysparm_query"), "=")
+		answered := []map[string]string{}
+		for _, found := range f.lookups[table][name] {
+			shown := name
+			if f.returnedName != "" {
+				shown = f.returnedName
+			}
+			answered = append(answered, map[string]string{"sys_id": found.SysID, nameField: shown})
+		}
+		data, _ := json.Marshal(answered)
 		_, _ = w.Write([]byte(`{"result":` + string(data) + `}`))
 	case r.Method == http.MethodGet && r.URL.Path == "/api/now/table/incident":
+		time.Sleep(f.delay)
 		data, _ := json.Marshal(existing)
 		_, _ = w.Write([]byte(`{"result":` + string(data) + `}`))
 	case r.Method == http.MethodPost && r.URL.Path == "/api/now/table/incident":
+		f.mu.Lock()
+		if id, _ := f.bodies[len(f.bodies)-1]["correlation_id"].(string); id != "" {
+			// like the instance, later lookups find the record that was created
+			f.existing = append(f.existing, record{SysID: "abc123", Number: "INC0010001", CorrelationID: id})
+		}
+		f.mu.Unlock()
 		_, _ = w.Write([]byte(`{"result":{"sys_id":"abc123","number":"INC0010001"}}`))
 	case r.Method == http.MethodPatch && r.URL.Path == "/api/now/table/incident/abc123":
 		_, _ = w.Write([]byte(`{"result":{"sys_id":"abc123","number":"INC0010001"}}`))
@@ -413,4 +433,43 @@ func TestDuplicateCheckKeepsHostsApart(t *testing.T) {
 	mu.Lock()
 	require.Len(t, incidents, 3)
 	mu.Unlock()
+}
+
+func TestNamesStartingWithJavascriptAreRejected(t *testing.T) {
+	integration, fake := newFakeServiceNow(t, &Options{Token: "token", AssignmentGroup: "JavaScript:gs.getUserID()"})
+	_, err := integration.CreateIssue(testEvent())
+	require.Error(t, err)
+	require.Equal(t, 0, fake.countRequests(http.MethodGet), "the name is not sent to the instance")
+	require.Equal(t, 0, fake.countRequests(http.MethodPost))
+}
+
+func TestResolvedNameMustMatchExactly(t *testing.T) {
+	integration, fake := newFakeServiceNow(t, &Options{Token: "token", AssignmentGroup: "Security Ops"})
+	fake.lookups = map[string]map[string][]record{"sys_user_group": {"Security Ops": {{SysID: groupSysID}}}}
+	fake.returnedName = "Other Group"
+
+	_, err := integration.CreateIssue(testEvent())
+	require.Error(t, err, "a record with a different name is not the group that was asked for")
+	require.Equal(t, 0, fake.countRequests(http.MethodPost))
+	integration.mu.Lock()
+	require.Empty(t, integration.resolved, "a mismatch is not cached")
+	integration.mu.Unlock()
+}
+
+func TestConcurrentFindingsCreateOneRecordWithDuplicateCheck(t *testing.T) {
+	integration, fake := newFakeServiceNow(t, &Options{Token: "token", DuplicateIssueCheck: true})
+	fake.delay = 50 * time.Millisecond
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = integration.CreateIssue(testEvent())
+		}()
+	}
+	wg.Wait()
+	require.Equal(t, 4, fake.countRequests(http.MethodGet), "each finding checks for a duplicate")
+	require.Equal(t, 1, fake.countRequests(http.MethodPost), "one record is created, the other findings add a note to it")
+	require.Equal(t, 3, fake.countRequests(http.MethodPatch))
 }

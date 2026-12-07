@@ -46,6 +46,10 @@ type Integration struct {
 
 	mu       sync.Mutex
 	resolved map[string]string
+	// createMu serializes the duplicate check with the create that follows it,
+	// so findings reported at the same time do not each find nothing and each
+	// create a record. It is only taken when DuplicateIssueCheck is on.
+	createMu sync.Mutex
 }
 
 // Options contains the configuration options for the ServiceNow issue tracker.
@@ -151,6 +155,8 @@ func (i *Integration) CreateIssue(event *output.ResultEvent) (*filters.CreateIss
 	}
 
 	if i.options.DuplicateIssueCheck {
+		i.createMu.Lock()
+		defer i.createMu.Unlock()
 		correlationID = correlationKey(event)
 		existing, err := i.findOpenRecord(correlationID, assignmentGroup)
 		if err != nil {
@@ -247,6 +253,11 @@ func (i *Integration) resolveReference(table, nameField, value string) (string, 
 	if sysIDPattern.MatchString(value) {
 		return value, nil
 	}
+	// A value that starts with "javascript:" is run as a script by the instance
+	// when it is used in an encoded query, and can select a different record.
+	if strings.HasPrefix(strings.ToLower(value), "javascript:") {
+		return "", fmt.Errorf("the %s %q must not start with %q", table, value, "javascript:")
+	}
 	key := table + "/" + value
 	i.mu.Lock()
 	id, ok := i.resolved[key]
@@ -257,12 +268,21 @@ func (i *Integration) resolveReference(table, nameField, value string) (string, 
 
 	query := url.Values{}
 	query.Set("sysparm_query", nameField+"="+escapeQueryValue(value))
-	query.Set("sysparm_fields", "sys_id")
+	query.Set("sysparm_fields", "sys_id,"+nameField)
 	query.Set("sysparm_limit", "2")
 
-	var found []record
-	if err := i.send(http.MethodGet, i.baseURL+"/api/now/table/"+table+"?"+query.Encode(), nil, &found); err != nil {
+	var candidates []map[string]any
+	if err := i.send(http.MethodGet, i.baseURL+"/api/now/table/"+table+"?"+query.Encode(), nil, &candidates); err != nil {
 		return "", err
+	}
+	// The instance compares names loosely, so keep only the records whose name
+	// is exactly the one asked for.
+	var found []record
+	for _, candidate := range candidates {
+		if name, _ := candidate[nameField].(string); name == value {
+			sysID, _ := candidate["sys_id"].(string)
+			found = append(found, record{SysID: sysID})
+		}
 	}
 	switch len(found) {
 	case 0:
