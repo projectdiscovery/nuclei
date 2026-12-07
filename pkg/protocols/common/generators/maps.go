@@ -37,9 +37,10 @@ func MergeMapsMany(maps ...interface{}) map[string][]string {
 			case reflect.String:
 				appendToSlice(e.String(), v.String())
 			case reflect.Interface:
-				// A dynamic value set from a JS flow arrives as []interface{} or
-				// a scalar; dropping either would silently remove the key from
-				// iterate-all expansion.
+				// A dynamic value set from a JS flow arrives as []interface{};
+				// dropping it would silently remove the key from iterate-all
+				// expansion. Typed scalars and maps are not expandable, so they
+				// are skipped and keep their original type in the caller's values.
 				switch data := v.Interface().(type) {
 				case string:
 					appendToSlice(e.String(), data)
@@ -51,10 +52,6 @@ func MergeMapsMany(maps ...interface{}) map[string][]string {
 					for _, item := range data {
 						appendToSlice(e.String(), types.ToString(item))
 					}
-				case nil:
-					// no value to merge
-				default:
-					appendToSlice(e.String(), types.ToString(data))
 				}
 			}
 		}

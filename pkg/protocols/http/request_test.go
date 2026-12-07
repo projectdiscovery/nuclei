@@ -311,6 +311,28 @@ func TestExpandDynamicValueContextsIteratesFlowArrayValues(t *testing.T) {
 	require.Equal(t, "3", contexts[2].values["ids"])
 }
 
+// iterate-all must not rewrite non-slice dynamic values: scalars and maps keep
+// their original type in the branch values.
+func TestExpandDynamicValueContextsKeepsScalarAndMapTypes(t *testing.T) {
+	meta := map[string]interface{}{"k": "v"}
+	dynamicValues := map[string]interface{}{
+		"ids":  []interface{}{"1", "2"},
+		"port": 8080,
+		"meta": meta,
+	}
+	parent := dynamicValueContext{values: generators.CopyMap(dynamicValues)}
+
+	contexts := expandDynamicValueContexts(parent, generators.MergeMapsMany(dynamicValues), true)
+
+	require.Len(t, contexts, 2)
+	for _, context := range contexts {
+		require.Equal(t, 8080, context.values["port"])
+		require.Equal(t, meta, context.values["meta"])
+	}
+	require.Equal(t, "1", contexts[0].values["ids"])
+	require.Equal(t, "2", contexts[1].values["ids"])
+}
+
 func TestHTTPExtractMultipleReusePreservesOnceValuesAcrossPayloads(t *testing.T) {
 	options := testutils.DefaultOptions
 	testutils.Init(options)

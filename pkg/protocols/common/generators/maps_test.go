@@ -15,22 +15,23 @@ func TestMergeMapsMany(t *testing.T) {
 	}, got, "could not get correct merged map")
 }
 
-// Dynamic values set from a JS flow arrive as []interface{} or scalars.
-// They must merge like their []string and string counterparts instead of
-// being silently dropped, which would remove the key from iterate-all
-// expansion.
-func TestMergeMapsManyKeepsFlowValues(t *testing.T) {
+// Dynamic values set from a JS flow arrive as []interface{}. Slices must
+// expand like their []string counterparts instead of being silently dropped,
+// which would remove the key from iterate-all expansion. Typed scalars and
+// maps are not expandable, so they must be left out and keep their original
+// type in the caller's values instead of being turned into strings.
+func TestMergeMapsManyExpandsOnlySlices(t *testing.T) {
 	got := MergeMapsMany(map[string]interface{}{
-		"ids":   []interface{}{"1", "2"},
+		"ids":   []interface{}{"1", 2, 3.5},
 		"port":  8080,
 		"ratio": 1.5,
+		"flag":  true,
+		"meta":  map[string]interface{}{"k": "v"},
 		"empty": nil,
 	})
 	require.Equal(t, map[string][]string{
-		"ids":   {"1", "2"},
-		"port":  {"8080"},
-		"ratio": {"1.5"},
-	}, got, "flow-set values must not be dropped")
+		"ids": {"1", "2", "3.5"},
+	}, got, "only slices must be expanded")
 }
 
 func TestMergeMapsAndExpand(t *testing.T) {
