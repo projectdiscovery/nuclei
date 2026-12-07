@@ -190,11 +190,16 @@ const maxTargetLineSize = 1024 * 1024
 func (e *NucleiEngine) LoadTargetsFromReader(reader io.Reader, probeNonHttp bool) {
 	buff := bufio.NewScanner(reader)
 	buff.Buffer(make([]byte, 0, 64*1024), maxTargetLineSize)
+	firstLine := true
 	for buff.Scan() {
-		// A UTF-8 byte order mark (written by Windows editors, including at
-		// the start of each file of a concatenated list) would otherwise
-		// become part of the target and make it unusable.
-		line := strings.TrimPrefix(buff.Text(), "\ufeff")
+		line := buff.Text()
+		// A UTF-8 byte order mark (written by Windows editors) only appears
+		// at the start of the stream. Strip it from the first line alone: a
+		// U+FEFF on a later line is data and must be preserved.
+		if firstLine {
+			line = strings.TrimPrefix(line, "\ufeff")
+			firstLine = false
+		}
 		if probeNonHttp {
 			_ = e.inputProvider.SetWithProbe(e.opts.ExecutionId, line, e.httpxClient)
 		} else {

@@ -111,6 +111,18 @@ func TestLoadPayloadsFromFile_StripsByteOrderMark(t *testing.T) {
 	}
 }
 
+func TestLoadPayloadsFromFile_KeepsLaterByteOrderMark(t *testing.T) {
+	g := newTestGenerator()
+	rc := io.NopCloser(strings.NewReader("\ufeffone\n\ufefftwo\nthree\n"))
+	lines, err := g.loadPayloadsFromFile(rc)
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if len(lines) != 3 || lines[0] != "one" || lines[1] != "\ufefftwo" || lines[2] != "three" {
+		t.Fatalf("unexpected: %#v", lines)
+	}
+}
+
 func TestValidate_AllowsInlineMultiline(t *testing.T) {
 	g := newTestGenerator()
 	inline := "x\ny\n"
