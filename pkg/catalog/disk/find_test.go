@@ -1,6 +1,7 @@
 package disk
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -376,4 +377,43 @@ func TestGetTemplatesPathSymlinkedAncestorIdentity(t *testing.T) {
 	sel, _ = cat.GetTemplatesPath([]string{wildcard})
 	exc, _ = cat.GetTemplatesPath([]string{literal})
 	require.ElementsMatch(t, sel, exc, "wildcard selection and literal exclusion must agree on the path")
+}
+
+// The identity of every returned template needs its directory resolved. A scan
+// returns thousands of templates in few directories, so each directory must
+// reach the file system once per call, not once per template.
+func TestGetTemplatesPathResolvesEachDirectoryOnce(t *testing.T) {
+	root := canonicalTempDir(t)
+	const dirs, perDir = 3, 20
+	var files []string
+	for d := 0; d < dirs; d++ {
+		for f := 0; f < perDir; f++ {
+			files = append(files, fmt.Sprintf("dir%d/t%d.yaml", d, f))
+		}
+	}
+	writeTemplates(t, root, files...)
+	cat := NewCatalog(root)
+
+	var calls int
+	original := evalSymlinks
+	evalSymlinks = func(path string) (string, error) {
+		calls++
+		return original(path)
+	}
+	t.Cleanup(func() { evalSymlinks = original })
+
+	// The same directories are listed by two definitions of one call.
+	got, errs := cat.GetTemplatesPath([]string{
+		filepath.Join(root, "*", "*.yaml"),
+		filepath.Join(root, "dir0", "*.yaml"),
+	})
+	require.Empty(t, errs)
+	require.Len(t, got, dirs*perDir)
+	require.Equal(t, dirs, calls, "each directory must be resolved once, not once per template")
+
+	// The cache does not outlive the call: a later call sees the file system again.
+	calls = 0
+	_, errs = cat.GetTemplatesPath([]string{filepath.Join(root, "dir1", "*.yaml")})
+	require.Empty(t, errs)
+	require.Equal(t, 1, calls)
 }

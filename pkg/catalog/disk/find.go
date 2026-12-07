@@ -18,12 +18,19 @@ import (
 
 var deprecatedPathsCounter int
 
+// evalSymlinks resolves symlinks for pathIdentity. It is a variable so tests
+// can count how many times the file system is consulted.
+var evalSymlinks = filepath.EvalSymlinks
+
 // GetTemplatesPath returns a list of absolute paths for the provided template list.
 func (c *DiskCatalog) GetTemplatesPath(definitions []string) ([]string, map[string]error) {
 	// keeps track of processed dirs and files
 	processed := make(map[string]bool)
 	allTemplates := []string{}
 	erred := make(map[string]error)
+	// A scan returns thousands of templates spread over few directories, so
+	// each directory is resolved once per call instead of once per template.
+	canonicalDirs := make(map[string]string)
 
 	for _, t := range definitions {
 		if config.IsKnownConfigFile(t) {
@@ -40,7 +47,7 @@ func (c *DiskCatalog) GetTemplatesPath(definitions []string) ([]string, map[stri
 				erred[t] = err
 			}
 			for _, path := range paths {
-				key := c.pathIdentity(path)
+				key := c.pathIdentity(path, canonicalDirs)
 				if _, ok := processed[key]; !ok {
 					processed[key] = true
 					allTemplates = append(allTemplates, path)
@@ -151,22 +158,28 @@ func (c *DiskCatalog) convertPathToAbsolute(t string) (string, error) {
 }
 
 // canonicalDir resolves symlinks in dir, or returns dir unchanged when it
-// cannot be resolved.
-func canonicalDir(dir string) string {
-	if canonical, err := filepath.EvalSymlinks(dir); err == nil {
+// cannot be resolved. Results are memoized in cache, which is scoped to one
+// GetTemplatesPath call so a changed file system is never served stale.
+func canonicalDir(dir string, cache map[string]string) string {
+	if canonical, ok := cache[dir]; ok {
 		return canonical
 	}
-	return dir
+	canonical := dir
+	if resolved, err := evalSymlinks(dir); err == nil {
+		canonical = resolved
+	}
+	cache[dir] = canonical
+	return canonical
 }
 
 // pathIdentity is the key used to tell whether two spellings name the same
 // template: the path with symlinked ancestors resolved. It is only a
 // comparison key; returned paths keep the spelling they were given.
-func (c *DiskCatalog) pathIdentity(path string) string {
+func (c *DiskCatalog) pathIdentity(path string, canonicalDirs map[string]string) string {
 	if c.templatesFS != nil || !filepath.IsAbs(path) {
 		return path
 	}
-	return filepath.Join(canonicalDir(filepath.Dir(path)), filepath.Base(path))
+	return filepath.Join(canonicalDir(filepath.Dir(path), canonicalDirs), filepath.Base(path))
 }
 
 // findGlobPathMatches returns the matched files from a glob path
