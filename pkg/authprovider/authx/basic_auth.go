@@ -1,6 +1,7 @@
 package authx
 
 import (
+	"encoding/base64"
 	"net/http"
 
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -22,10 +23,15 @@ func NewBasicAuthStrategy(data *Secret) *BasicAuthStrategy {
 
 // Apply applies the basic auth strategy to the request
 func (s *BasicAuthStrategy) Apply(req *http.Request) {
-	req.SetBasicAuth(s.Data.Username, s.Data.Password)
+	setAuthorizationHeader(req.Header, "Basic "+basicAuthCredentials(s.Data.Username, s.Data.Password))
 }
 
 // ApplyOnRR applies the basic auth strategy to the retryable request
 func (s *BasicAuthStrategy) ApplyOnRR(req *retryablehttp.Request) {
-	req.SetBasicAuth(s.Data.Username, s.Data.Password)
+	setAuthorizationHeader(req.Header, "Basic "+basicAuthCredentials(s.Data.Username, s.Data.Password))
+}
+
+// basicAuthCredentials encodes username:password as req.SetBasicAuth does.
+func basicAuthCredentials(username, password string) string {
+	return base64.StdEncoding.EncodeToString([]byte(username + ":" + password))
 }

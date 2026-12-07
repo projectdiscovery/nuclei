@@ -415,6 +415,19 @@ func isMultipartMediaType(value string) bool {
 	return len(mediaType) >= len("multipart/") && strings.EqualFold(mediaType[:len("multipart/")], "multipart/")
 }
 
+// setHeaderFold sets headers[key] = value under the casing of key, the same
+// casing the non-raw auth strategies write. A header already present under
+// another casing is removed, as header names are case-insensitive and a
+// differently-spelled twin must not be sent next to it.
+func setHeaderFold(headers map[string]string, key, value string) {
+	for k := range headers {
+		if k != key && strings.EqualFold(k, key) {
+			delete(headers, k)
+		}
+	}
+	headers[key] = value
+}
+
 // ApplyAuthStrategy applies the auth strategy to the request
 func (r *Request) ApplyAuthStrategy(strategy authx.AuthStrategy) {
 	if strategy == nil {
@@ -447,12 +460,12 @@ func (r *Request) ApplyAuthStrategy(strategy authx.AuthStrategy) {
 		bufferPool.Put(buff)
 	case *authx.HeadersAuthStrategy:
 		for _, header := range s.Data.Headers {
-			r.Headers[header.Key] = header.Value
+			setHeaderFold(r.Headers, header.Key, header.Value)
 		}
 	case *authx.BearerTokenAuthStrategy:
-		r.Headers["Authorization"] = "Bearer " + s.Data.Token
+		setHeaderFold(r.Headers, "Authorization", "Bearer "+s.Data.Token)
 	case *authx.BasicAuthStrategy:
-		r.Headers["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(s.Data.Username+":"+s.Data.Password))
+		setHeaderFold(r.Headers, "Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(s.Data.Username+":"+s.Data.Password)))
 	default:
 		gologger.Warning().Msgf("[raw-request] unknown auth strategy: %T", s)
 	}
