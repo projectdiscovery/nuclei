@@ -2,6 +2,7 @@ package servicenow
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -161,7 +162,7 @@ func TestCreateIssueErrorIncludesStatusAndMessage(t *testing.T) {
 
 func TestDuplicateIssueCheckAddsWorkNote(t *testing.T) {
 	integration, fake := newFakeServiceNow(t, &Options{Token: "token", DuplicateIssueCheck: true})
-	fake.existing = []record{{SysID: "abc123", Number: "INC0010001", ShortDescription: format.Summary(testEvent())}}
+	fake.existing = []record{{SysID: "abc123", Number: "INC0010001", CorrelationID: correlationKey(testEvent())}}
 
 	response, err := integration.CreateIssue(testEvent())
 	require.NoError(t, err)
@@ -300,7 +301,7 @@ func TestUnknownOrAmbiguousNamesFailWithoutCreating(t *testing.T) {
 func TestDuplicateCheckIgnoresNonExactMatches(t *testing.T) {
 	integration, fake := newFakeServiceNow(t, &Options{Token: "token", DuplicateIssueCheck: true})
 	// the instance compares loosely, so it can return a different incident
-	fake.existing = []record{{SysID: "other1", Number: "INC1", ShortDescription: strings.ToUpper(format.Summary(testEvent()))}, {SysID: "other2", Number: "INC2", ShortDescription: "unrelated"}}
+	fake.existing = []record{{SysID: "other1", Number: "INC1", CorrelationID: strings.ToUpper(correlationKey(testEvent()))}, {SysID: "other2", Number: "INC2", CorrelationID: "unrelated"}}
 
 	_, err := integration.CreateIssue(testEvent())
 	require.NoError(t, err)
@@ -310,7 +311,7 @@ func TestDuplicateCheckIgnoresNonExactMatches(t *testing.T) {
 
 func TestDuplicateCheckStaysInAssignmentGroup(t *testing.T) {
 	integration, fake := newFakeServiceNow(t, &Options{Token: "token", DuplicateIssueCheck: true, AssignmentGroup: groupSysID})
-	fake.existing = []record{{SysID: "abc123", Number: "INC0010001", ShortDescription: format.Summary(testEvent())}}
+	fake.existing = []record{{SysID: "abc123", Number: "INC0010001", CorrelationID: correlationKey(testEvent())}}
 
 	_, err := integration.CreateIssue(testEvent())
 	require.NoError(t, err)
@@ -318,4 +319,98 @@ func TestDuplicateCheckStaysInAssignmentGroup(t *testing.T) {
 	query := fake.queries[0]
 	fake.mu.Unlock()
 	require.Contains(t, query, "assignment_group%3D"+groupSysID)
+}
+
+// TestDuplicateCheckKeepsHostsApart creates two findings whose summaries are the
+// same until past the short_description limit. They are on different hosts, so
+// they must end up as two incidents, not one incident with a work note.
+func TestDuplicateCheckKeepsHostsApart(t *testing.T) {
+	var (
+		mu        sync.Mutex
+		incidents []map[string]any
+		patches   int
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			// answer as the instance does: only the active incidents that match the query terms
+			terms := map[string]string{}
+			for _, term := range strings.Split(r.URL.Query().Get("sysparm_query"), "^") {
+				if name, value, ok := strings.Cut(term, "="); ok {
+					terms[name] = value
+				}
+			}
+			matches := []map[string]any{}
+			for _, incident := range incidents {
+				ok := true
+				for _, field := range []string{"short_description", "correlation_id"} {
+					if want, set := terms[field]; set && !strings.EqualFold(want, fmt.Sprint(incident[field])) {
+						ok = false
+					}
+				}
+				if ok {
+					matches = append(matches, incident)
+				}
+			}
+			data, _ := json.Marshal(matches)
+			_, _ = w.Write([]byte(`{"result":` + string(data) + `}`))
+		case http.MethodPost:
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			body["sys_id"] = fmt.Sprintf("sys%d", len(incidents)+1)
+			body["number"] = fmt.Sprintf("INC%07d", len(incidents)+1)
+			incidents = append(incidents, body)
+			data, _ := json.Marshal(body)
+			_, _ = w.Write([]byte(`{"result":` + string(data) + `}`))
+		case http.MethodPatch:
+			patches++
+			_, _ = w.Write([]byte(`{"result":{"sys_id":"sys1","number":"INC0000001"}}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	integration, err := New(&Options{InstanceURL: server.URL, Token: "token", DuplicateIssueCheck: true})
+	require.NoError(t, err)
+
+	newEvent := func(host string) *output.ResultEvent {
+		event := testEvent()
+		event.Info.Name = strings.Repeat("a", summaryMaxLength+50)
+		event.Host = host
+		event.Matched = host + "/"
+		return event
+	}
+	first, second := newEvent("https://one.example.com"), newEvent("https://two.example.com")
+	require.Equal(t, truncate(format.Summary(first), summaryMaxLength), truncate(format.Summary(second), summaryMaxLength),
+		"the hosts are past the summary limit, so the truncated summaries are the same")
+
+	a, err := integration.CreateIssue(first)
+	require.NoError(t, err)
+	b, err := integration.CreateIssue(second)
+	require.NoError(t, err)
+	require.NotEqual(t, a.IssueID, b.IssueID)
+
+	mu.Lock()
+	require.Len(t, incidents, 2, "a finding on another host is its own incident")
+	require.Zero(t, patches, "no work note is added to the incident of another host")
+	mu.Unlock()
+
+	// the same finding again is still a duplicate
+	_, err = integration.CreateIssue(first)
+	require.NoError(t, err)
+	mu.Lock()
+	require.Len(t, incidents, 2)
+	require.Equal(t, 1, patches)
+	mu.Unlock()
+
+	// another template on the same host is not a duplicate either
+	other := newEvent("https://one.example.com")
+	other.TemplateID = "other-template"
+	_, err = integration.CreateIssue(other)
+	require.NoError(t, err)
+	mu.Lock()
+	require.Len(t, incidents, 3)
+	mu.Unlock()
 }

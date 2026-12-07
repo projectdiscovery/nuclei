@@ -2,6 +2,8 @@ package servicenow
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -26,8 +28,8 @@ const (
 	maxErrorBody = 1024
 	// maxResponseBody is the most of a successful response that is read.
 	maxResponseBody = 4 << 20
-	// maxDuplicateCandidates is how many active records with the same short
-	// description are read to find one that matches exactly.
+	// maxDuplicateCandidates is how many active records with the same
+	// correlation id are read to find one that matches exactly.
 	maxDuplicateCandidates = 10
 	// summaryMaxLength is the length of the short_description field.
 	summaryMaxLength = 160
@@ -75,8 +77,8 @@ type Options struct {
 	AllowList *filters.Filter `yaml:"allow-list"`
 	// DenyList contains a list of denied events for this tracker
 	DenyList *filters.Filter `yaml:"deny-list"`
-	// DuplicateIssueCheck (optional) adds a work note to an open record with the
-	// same short description instead of creating a new record.
+	// DuplicateIssueCheck (optional) adds a work note to an open record of the
+	// same finding, found by its correlation id, instead of creating a new record.
 	DuplicateIssueCheck bool `yaml:"duplicate-issue-check"`
 
 	HttpClient *retryablehttp.Client `yaml:"-"`
@@ -119,6 +121,7 @@ type record struct {
 	SysID            string `json:"sys_id"`
 	Number           string `json:"number"`
 	ShortDescription string `json:"short_description,omitempty"`
+	CorrelationID    string `json:"correlation_id,omitempty"`
 }
 
 type tableResponse struct {
@@ -131,7 +134,7 @@ func (i *Integration) CreateIssue(event *output.ResultEvent) (*filters.CreateIss
 	summary := truncate(format.Summary(event), summaryMaxLength)
 	description := format.CreateReportDescription(event, plainFormatter{}, i.options.OmitRaw)
 
-	var assignmentGroup, callerID string
+	var assignmentGroup, callerID, correlationID string
 	if i.options.AssignmentGroup != "" {
 		id, err := i.resolveReference("sys_user_group", "name", i.options.AssignmentGroup)
 		if err != nil {
@@ -148,7 +151,8 @@ func (i *Integration) CreateIssue(event *output.ResultEvent) (*filters.CreateIss
 	}
 
 	if i.options.DuplicateIssueCheck {
-		existing, err := i.findOpenRecord(summary, assignmentGroup)
+		correlationID = correlationKey(event)
+		existing, err := i.findOpenRecord(correlationID, assignmentGroup)
 		if err != nil {
 			return nil, err
 		}
@@ -163,6 +167,9 @@ func (i *Integration) CreateIssue(event *output.ResultEvent) (*filters.CreateIss
 	fields := map[string]any{
 		"short_description": summary,
 		"description":       description,
+	}
+	if correlationID != "" {
+		fields["correlation_id"] = correlationID
 	}
 	if i.options.Category != "" {
 		fields["category"] = i.options.Category
@@ -276,17 +283,30 @@ func escapeQueryValue(v string) string {
 	return strings.ReplaceAll(v, "^", "^^")
 }
 
-// findOpenRecord returns the newest active record whose short description is
-// exactly this summary, in the assignment group when one is set. The query
-// compares without regard to case and may be loose, so the match is checked here.
-func (i *Integration) findOpenRecord(summary, assignmentGroup string) (*record, error) {
-	terms := "active=true^short_description=" + escapeQueryValue(summary)
+// correlationKey is the stable identity of a finding: the template (with its
+// matcher and extractor) and the target. It is stored in the correlation_id
+// field, so the duplicate search does not depend on the short description,
+// which is cut to summaryMaxLength and can be the same for different targets.
+func correlationKey(event *output.ResultEvent) string {
+	target := event.Host
+	if target == "" {
+		target = event.Matched
+	}
+	sum := sha256.Sum256([]byte(format.GetMatchedTemplateName(event) + "\x00" + target))
+	return "nuclei:" + hex.EncodeToString(sum[:])
+}
+
+// findOpenRecord returns the newest active record that has exactly this
+// correlation id, in the assignment group when one is set. The query compares
+// without regard to case and may be loose, so the match is checked here.
+func (i *Integration) findOpenRecord(correlationID, assignmentGroup string) (*record, error) {
+	terms := "active=true^correlation_id=" + escapeQueryValue(correlationID)
 	if assignmentGroup != "" {
 		terms += "^assignment_group=" + assignmentGroup
 	}
 	query := url.Values{}
 	query.Set("sysparm_query", terms+"^ORDERBYDESCsys_created_on")
-	query.Set("sysparm_fields", "sys_id,number,short_description")
+	query.Set("sysparm_fields", "sys_id,number,correlation_id")
 	query.Set("sysparm_limit", fmt.Sprint(maxDuplicateCandidates))
 
 	var found []record
@@ -294,7 +314,7 @@ func (i *Integration) findOpenRecord(summary, assignmentGroup string) (*record, 
 		return nil, err
 	}
 	for idx := range found {
-		if found[idx].ShortDescription == summary {
+		if found[idx].CorrelationID == correlationID {
 			return &found[idx], nil
 		}
 	}
