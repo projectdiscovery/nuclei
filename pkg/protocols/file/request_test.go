@@ -741,8 +741,8 @@ func TestLineReaderKeepsSavedErrorAfterBufferedContent(t *testing.T) {
 // error is reported.
 func TestFileExecuteWithAndConditionReadErrorBeforeData(t *testing.T) {
 	request, input := newReadErrorTestRequest(t, "testing-file-and-read-error")
-	request.Operators.Matchers[0].Negative = true
-	request.Operators.MatchersCondition = "and"
+	request.Matchers[0].Negative = true
+	request.MatchersCondition = "and"
 	require.NoError(t, request.Compile(request.options))
 	readErr := errors.New("input/output error")
 
