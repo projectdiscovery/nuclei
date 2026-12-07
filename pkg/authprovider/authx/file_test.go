@@ -131,3 +131,10 @@ func TestCookieParse(t *testing.T) {
 		})
 	}
 }
+
+func TestCookieParseErrorDoesNotLeakValue(t *testing.T) {
+	c := &Cookie{Raw: "s3cr3t-session-value"}
+	err := c.Parse()
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "s3cr3t-session-value")
+}
