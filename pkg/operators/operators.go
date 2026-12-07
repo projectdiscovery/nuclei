@@ -3,6 +3,7 @@ package operators
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -271,7 +272,16 @@ func (operators *Operators) Execute(data map[string]interface{}, match MatchFunc
 
 	runExtractor := func(extractor *extractors.Extractor) {
 		var extractorResults []string
-		for match := range extract(data, extractor) {
+		// Extractors return a set; iterate it in sorted order so the output,
+		// the Extracts list and the dynamic values do not depend on Go's
+		// random map iteration order from run to run.
+		extracted := extract(data, extractor)
+		sortedMatches := make([]string, 0, len(extracted))
+		for match := range extracted {
+			sortedMatches = append(sortedMatches, match)
+		}
+		slices.Sort(sortedMatches)
+		for _, match := range sortedMatches {
 			extractorResults = append(extractorResults, match)
 
 			if extractor.Internal {
@@ -454,10 +464,18 @@ func (operators *Operators) ExecuteInternalExtractors(data map[string]interface{
 		if !extractor.Internal {
 			continue
 		}
-		for match := range extract(data, extractor) {
-			if _, ok := dynamicValues[extractor.Name]; !ok {
-				dynamicValues[extractor.Name] = match
-			}
+		extracted := extract(data, extractor)
+		if len(extracted) == 0 {
+			continue
+		}
+		// Sort so the first match kept is the same on every run, matching Execute.
+		sortedMatches := make([]string, 0, len(extracted))
+		for match := range extracted {
+			sortedMatches = append(sortedMatches, match)
+		}
+		slices.Sort(sortedMatches)
+		if _, ok := dynamicValues[extractor.Name]; !ok {
+			dynamicValues[extractor.Name] = sortedMatches[0]
 		}
 	}
 	return dynamicValues
