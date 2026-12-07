@@ -1,0 +1,27 @@
+// Package exportfile holds the file checks shared by the exporters that write
+// their report when the scan ends.
+package exportfile
+
+import (
+	"os"
+
+	"github.com/pkg/errors"
+)
+
+// CheckWritable reports whether path can be created or written, so an exporter
+// that only writes at the end of a scan fails at startup and not after hours of
+// scanning. A file this call creates is removed again; an existing file is left
+// untouched.
+func CheckWritable(path string) error {
+	_, statErr := os.Stat(path)
+	created := os.IsNotExist(statErr)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o644)
+	if err != nil {
+		return errors.Wrap(err, "cannot write report file")
+	}
+	_ = file.Close()
+	if created {
+		_ = os.Remove(path)
+	}
+	return nil
+}
