@@ -340,16 +340,8 @@ func (template *Template) MarshalYAML() ([]byte, error) {
 	return out, multierr.Append(marshalErr, errValidate)
 }
 
-// UnmarshalYAML forces recursive struct validation after unmarshal operation
-func (template *Template) UnmarshalYAML(unmarshal func(interface{}) error) error {
-	type Alias Template
-	alias := &Alias{}
-	err := unmarshal(alias)
-	if err != nil {
-		return err
-	}
-	*template = Template(*alias)
-
+// validateRequiredInfo checks the id, name and author every template needs.
+func (template *Template) validateRequiredInfo() error {
 	if !ReTemplateID.MatchString(template.ID) {
 		return errkit.New("template id must match expression "+ReTemplateID.String(), "tag", "invalid_template")
 	}
@@ -361,6 +353,22 @@ func (template *Template) UnmarshalYAML(unmarshal func(interface{}) error) error
 
 	if info.Authors.IsEmpty() {
 		return errkit.New("no template author field provided", "tag", "invalid_template")
+	}
+	return nil
+}
+
+// UnmarshalYAML forces recursive struct validation after unmarshal operation
+func (template *Template) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	type Alias Template
+	alias := &Alias{}
+	err := unmarshal(alias)
+	if err != nil {
+		return err
+	}
+	*template = Template(*alias)
+
+	if err := template.validateRequiredInfo(); err != nil {
+		return err
 	}
 
 	if template.HasHTTPRequest() || template.HasNetworkRequest() {
@@ -632,6 +640,9 @@ func (template *Template) unmarshalJSONStrict(data []byte) error {
 // finalizeFromJSON runs the post-decode struct validation and multi-protocol
 // bookkeeping shared by the lax and strict JSON paths.
 func (template *Template) finalizeFromJSON(data []byte) error {
+	if err := template.validateRequiredInfo(); err != nil {
+		return err
+	}
 	if err := tplValidator.Struct(template); err != nil {
 		return err
 	}
