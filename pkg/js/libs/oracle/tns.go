@@ -3,10 +3,12 @@ package oracle
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -70,15 +72,20 @@ func buildTNSConnect(host, port string) []byte {
 	return append(packet, connectData...)
 }
 
+// errNotTNSPacket reports a header that is not a TNS packet of an expected type.
+var errNotTNSPacket = errors.New("not an expected tns packet")
+
 // readTNSPacket reads one TNS packet as announced by the length in its header.
-func readTNSPacket(r io.Reader) ([]byte, error) {
+// It returns errNotTNSPacket, without waiting for a body, when the header is not
+// a TNS packet of one of the given types.
+func readTNSPacket(r io.Reader, packetTypes ...byte) ([]byte, error) {
 	header := make([]byte, tnsHeaderLen)
 	if _, err := io.ReadFull(r, header); err != nil {
 		return nil, err
 	}
 	length := int(binary.BigEndian.Uint16(header))
-	if length < tnsHeaderLen {
-		return nil, fmt.Errorf("invalid tns packet length %d", length)
+	if length < tnsHeaderLen || !slices.Contains(packetTypes, header[4]) {
+		return nil, errNotTNSPacket
 	}
 	packet := make([]byte, length)
 	copy(packet, header)
@@ -146,9 +153,12 @@ func probeTNSListener(conn net.Conn, timeout time.Duration) (tnsListenerInfo, bo
 	if _, err := conn.Write(buildTNSConnect(host, port)); err != nil {
 		return tnsListenerInfo{}, false, err
 	}
-	packet, err := readTNSPacket(io.LimitReader(conn, tnsMaxPacketLen))
+	packet, err := readTNSPacket(io.LimitReader(conn, tnsMaxPacketLen), tnsPacketRefuse, tnsPacketAccept, tnsPacketResend)
 	if err != nil {
-		if err == io.EOF || err == io.ErrUnexpectedEOF {
+		// a peer that is not a listener may answer something else, close or stay silent
+		var netErr net.Error
+		if errors.Is(err, errNotTNSPacket) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+			(errors.As(err, &netErr) && netErr.Timeout()) {
 			return tnsListenerInfo{}, false, nil
 		}
 		return tnsListenerInfo{}, false, err

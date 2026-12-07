@@ -42,7 +42,7 @@ func tnsRefusePacketWithData(refuseData string) []byte {
 }
 
 // startTNSListener answers every TNS connect with the given packet.
-func startTNSListener(t *testing.T, answer []byte) int {
+func startTNSListener(t *testing.T, answer []byte, keepOpen bool) int {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -56,11 +56,14 @@ func startTNSListener(t *testing.T, answer []byte) int {
 			go func() {
 				defer func() { _ = conn.Close() }()
 				_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-				request, err := readTNSPacket(conn)
-				if err != nil || request[4] != tnsPacketConnect {
+				if _, err := readTNSPacket(conn, tnsPacketConnect); err != nil {
 					return
 				}
 				_, _ = conn.Write(answer)
+				if keepOpen {
+					// answer like a service that keeps the connection open after its reply
+					_, _ = conn.Read(make([]byte, 1))
+				}
 			}()
 		}
 	}()
@@ -83,7 +86,7 @@ func TestIsOracleDetectsListenersOfEveryVersion(t *testing.T) {
 		{"0", ""},
 	} {
 		t.Run("VSNNUM="+tc.vsnnum, func(t *testing.T) {
-			port := startTNSListener(t, tnsRefusePacket(tc.vsnnum))
+			port := startTNSListener(t, tnsRefusePacket(tc.vsnnum), false)
 
 			resp, err := isOracle(context.Background(), executionID, "127.0.0.1", port)
 			require.NoError(t, err)
@@ -107,15 +110,22 @@ func TestIsOracleRejectsOtherServices(t *testing.T) {
 	for name, answer := range map[string][]byte{
 		"http": []byte("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"),
 		"tns refuse without listener description": tnsRefusePacketWithData("(ERR=12514)"),
-		"closed": nil,
+		"zero length header":                      make([]byte, tnsHeaderLen),
+		"no answer":                               nil,
 	} {
-		t.Run(name, func(t *testing.T) {
-			port := startTNSListener(t, answer)
+		for _, keepOpen := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s keepOpen=%v", name, keepOpen), func(t *testing.T) {
+				port := startTNSListener(t, answer, keepOpen)
 
-			resp, err := isOracle(context.Background(), executionID, "127.0.0.1", port)
-			require.NoError(t, err)
-			require.False(t, resp.IsOracle)
-			require.Empty(t, resp.Banner)
-		})
+				start := time.Now()
+				resp, err := isOracle(context.Background(), executionID, "127.0.0.1", port)
+				require.NoError(t, err)
+				require.False(t, resp.IsOracle)
+				require.Empty(t, resp.Banner)
+				if len(answer) > 0 {
+					require.Less(t, time.Since(start), 2*time.Second, "an answer that is not a listener refuse must be rejected without waiting for the timeout")
+				}
+			})
+		}
 	}
 }
