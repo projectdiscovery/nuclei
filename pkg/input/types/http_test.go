@@ -195,11 +195,12 @@ func TestParseRawRequestHeaderParsing(t *testing.T) {
 // parser used to append to the authority as if it were a path.
 func TestParseRawRequestAbsoluteTarget(t *testing.T) {
 	tests := []struct {
-		name string
-		raw  string
-		url  string
-		host string
-		path string
+		name    string
+		raw     string
+		url     string
+		host    string
+		path    string
+		rawPath string
 	}{
 		{
 			name: "absolute target",
@@ -230,13 +231,33 @@ func TestParseRawRequestAbsoluteTarget(t *testing.T) {
 			raw:  "GET /p HTTP/1.1\r\nHost: example.com\r\n\r\n",
 			url:  "example.com/p",
 		},
+		{
+			name:    "origin form keeps encoded slash and double encoding",
+			raw:     "GET /a%2Fb/c%2520d?k=v HTTP/1.1\r\nHost: example.com\r\n\r\n",
+			rawPath: "/a%2Fb/c%2520d",
+		},
+		{
+			name:    "absolute target keeps encoded slash and double encoding",
+			raw:     "GET http://example.com/a%2Fb/c%2520d?k=v HTTP/1.1\r\nHost: example.com\r\n\r\n",
+			rawPath: "/a%2Fb/c%2520d",
+		},
+		{
+			name:    "origin form with a url in the path",
+			raw:     "GET /proxy/http://upstream.test/item HTTP/1.1\r\nHost: example.com\r\n\r\n",
+			rawPath: "/proxy/http://upstream.test/item",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rr, err := ParseRawRequest(tt.raw)
 			require.NoError(t, err)
-			require.Equal(t, tt.url, rr.URL.String())
+			if tt.url != "" {
+				require.Equal(t, tt.url, rr.URL.String())
+			}
+			if tt.rawPath != "" {
+				require.Equal(t, tt.rawPath, rr.URL.RawPath)
+			}
 			if tt.host != "" {
 				require.Equal(t, tt.host, rr.URL.Host)
 			}
@@ -245,6 +266,13 @@ func TestParseRawRequestAbsoluteTarget(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A slash in the query of an absolute target without a path is not the path.
+func TestParseRawRequestAbsoluteTargetQueryIsNotPath(t *testing.T) {
+	rr, err := ParseRawRequest("GET http://example.com?next=/login HTTP/1.1\r\nHost: example.com\r\n\r\n")
+	require.NoError(t, err)
+	require.NotContains(t, rr.URL.RawPath, "login")
 }
 
 // A header line without a colon is not a header, and must not be mistaken for
