@@ -380,3 +380,15 @@ func TestTemplateAnnotationsAfterRequestLine(t *testing.T) {
 	require.True(t, hasFlowOverride)
 	require.Equal(t, Once, mark)
 }
+
+func TestRequestParseAnnotationsHostUppercaseScheme(t *testing.T) {
+	req := &Request{connConfiguration: &httpclientpool.Configuration{}}
+	for _, annotation := range []string{"@Host:https://github.com", "@Host:HTTPS://github.com", "@Host:HttpS://github.com"} {
+		rawRequest := annotation + "\nGET / HTTP/1.1\nHost: {{Hostname}}"
+		httpReq, err := retryablehttp.NewRequest(http.MethodGet, "https://example.com", nil)
+		require.NoError(t, err)
+		_, modified := req.parseAnnotations(rawRequest, httpReq)
+		require.True(t, modified)
+		require.Equal(t, "github.com", httpReq.URL.Host, "annotation %q must strip its scheme however it is cased", annotation)
+	}
+}
