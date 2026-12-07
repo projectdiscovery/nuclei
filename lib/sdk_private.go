@@ -47,8 +47,16 @@ func (e *NucleiEngine) applyRequiredDefaults(ctx context.Context) {
 		if (event.Error != "" || !event.MatcherStatus) && !e.opts.MatcherStatus {
 			return
 		}
-		if len(e.resultCallbacks) > 0 {
+		e.callCallbacksMu.RLock()
+		callCallbacks := e.callCallbacks
+		e.callCallbacksMu.RUnlock()
+		if len(e.resultCallbacks) > 0 || len(callCallbacks) > 0 {
 			for _, callback := range e.resultCallbacks {
+				if callback != nil {
+					callback(event)
+				}
+			}
+			for _, callback := range callCallbacks {
 				if callback != nil {
 					callback(event)
 				}
