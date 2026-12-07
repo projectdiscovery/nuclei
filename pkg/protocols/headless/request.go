@@ -227,11 +227,13 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		responseBody, _ = html.HTML()
 	}
 
-	header := out.GetOrDefault("header", "").(string)
+	// An action output named header or status_code survives here when no
+	// response was recorded, and it is not necessarily a string.
+	header, _ := out.GetOrDefault("header", "").(string)
 
 	// NOTE(dwisiswant0): `status_code` key should be an integer type.
 	// Ref: https://github.com/projectdiscovery/nuclei/pull/5545#discussion_r1721291013
-	statusCode := out.GetOrDefault("status_code", "").(string)
+	statusCode, _ := out.GetOrDefault("status_code", "").(string)
 
 	outputEvent := request.responseToDSLMap(responseBody, header, statusCode, reqBuilder.String(), input.MetaInput.Input, navigatedURL, page.DumpHistory())
 	addHeadlessDurationFields(outputEvent, page.ActionDurations, runDuration)
@@ -241,8 +243,8 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		outputEvent = generators.MergeMaps(outputEvent, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 	}
 
-	maps.Copy(outputEvent, out)
-	maps.Copy(outputEvent, payloads)
+	mergeEventVariables(outputEvent, out)
+	mergeEventVariables(outputEvent, payloads)
 
 	var event *output.InternalWrappedEvent
 	if len(page.InteractshURLs) == 0 {
@@ -268,6 +270,21 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		return types.ErrNoMoreRequests
 	}
 	return nil
+}
+
+// mergeEventVariables merges action outputs and payload values into the
+// response event. Fields the protocol owns (status_code, header, duration_N,
+// ...) win over both, the same rule the engine applies to target-controlled
+// headers and the HTTP protocol applies to its own fields; otherwise a
+// payload or an action named like a response field would replace the response
+// its matchers see.
+func mergeEventVariables(event output.InternalEvent, values map[string]interface{}) {
+	for k, v := range values {
+		if engine.ReservedResponseKey(k) {
+			continue
+		}
+		event[k] = v
+	}
 }
 
 func addHeadlessDurationFields(event output.InternalEvent, actionDurations []time.Duration, runDuration time.Duration) {
