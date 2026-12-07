@@ -483,7 +483,7 @@ func (c *Client) MakePlaceholders(urls []string, data map[string]interface{}) {
 	c.initializeCaches()
 	for _, url := range urls {
 		if interactshURLMarker, err := c.interactshURLs.Get(url); interactshURLMarker != "" && err == nil {
-			interactshMarker := strings.TrimSuffix(strings.TrimPrefix(interactshURLMarker, "{{"), "}}")
+			interactshMarker := markerName(interactshURLMarker)
 
 			c.interactshURLs.Remove(url)
 
@@ -495,6 +495,21 @@ func (c *Client) MakePlaceholders(urls []string, data map[string]interface{}) {
 			data[strings.Replace(interactshMarker, "url", "id", 1)] = url[:urlIndex]
 		}
 	}
+}
+
+// markerName returns the variable name inside a raw {{name}} or URL-encoded
+// %7B%7Bname%7D%7D marker.
+func markerName(interactshURLMarker string) string {
+	name := interactshURLMarker
+	if len(name) >= 6 && strings.EqualFold(name[:6], "%7B%7B") {
+		name = name[6:]
+	} else {
+		name = strings.TrimPrefix(name, "{{")
+	}
+	if len(name) >= 6 && strings.EqualFold(name[len(name)-6:], "%7D%7D") {
+		return name[:len(name)-6]
+	}
+	return strings.TrimSuffix(name, "}}")
 }
 
 // MakeResultEventFunc is a result making function for nuclei
