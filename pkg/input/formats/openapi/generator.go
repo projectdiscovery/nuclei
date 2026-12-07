@@ -293,6 +293,10 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 		case "query":
 			// A query array is `a=1&a=2` when exploded, otherwise joined by the style separator.
 			if items, ok := paramValue.([]interface{}); ok && explodeParameter(value) {
+				// An operation parameter overrides the path-item parameter of the
+				// same name and location; adding the array items must not keep an
+				// overridden value set earlier.
+				query.Del(value.Name)
 				for _, item := range items {
 					query.Add(value.Name, types.ToString(item))
 				}

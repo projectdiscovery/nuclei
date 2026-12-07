@@ -82,3 +82,27 @@ func TestArrayParameterSeparators(t *testing.T) {
 		})
 	}
 }
+
+// An operation parameter overrides the path-item parameter of the same name
+// and location. When the override is an exploded array, the overridden
+// path-item value must not survive next to the array items.
+func TestOperationArrayParameterOverridesPathItem(t *testing.T) {
+	spec := "openapi: 3.0.0\ninfo: {title: t, version: \"1\"}\nservers: [{url: \"http://x.test\"}]\npaths:\n" +
+		"  /a:\n" +
+		"    parameters:\n" +
+		"    - {name: q, in: query, required: true, schema: {type: string, default: base}}\n" +
+		"    get:\n" +
+		"      parameters:\n" +
+		"      - {name: q, in: query, required: true, style: form, schema: {type: array, items: {type: string}, default: [a, b]}}\n" +
+		"      responses: {\"200\": {description: ok}}\n"
+
+	parser := New()
+	parser.SetOptions(formats.InputFormatOptions{SkipFormatValidation: true})
+	var gotQuery string
+	err := parser.Parse(strings.NewReader(spec), func(request *httpTypes.RequestResponse) bool {
+		gotQuery = request.URL.RawQuery
+		return false
+	}, "spec.yaml")
+	require.NoError(t, err)
+	require.Equal(t, "q=a&q=b", gotQuery)
+}
