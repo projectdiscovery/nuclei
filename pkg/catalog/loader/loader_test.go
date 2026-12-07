@@ -926,3 +926,133 @@ http:
 	require.Len(t, loaded, 1)
 	require.Equal(t, "global-matchers-template", loaded[0].ID)
 }
+
+func TestBuildIndexFilterNormalizesFilterValues(t *testing.T) {
+	catalog := disk.NewCatalog("")
+
+	store := &Store{config: &Config{
+		Catalog:     catalog,
+		Tags:        []string{" tech ", "OTHER"},
+		Authors:     []string{" Example Author ", " doe, john "},
+		ExcludeTags: []string{" Deprecated "},
+		IncludeIds:  []string{" CVE-2021-1234 "},
+		ExcludeIds:  []string{" CVE-2020-9999 "},
+	}}
+	filter := store.buildIndexFilter()
+
+	require.Equal(t, []string{"tech", "other"}, filter.Tags)
+	// CSV expansion happens at the CLI flag boundary; a comma inside a slice
+	// entry is literal and must survive normalization.
+	require.Equal(t, []string{"example author", "doe, john"}, filter.Authors)
+	require.Equal(t, []string{"deprecated"}, filter.ExcludeTags)
+	require.Equal(t, []string{"cve-2021-1234"}, filter.IDs)
+	require.Equal(t, []string{"cve-2020-9999"}, filter.ExcludeIDs)
+
+	metadata := &metadataindex.Metadata{
+		ID:      "cve-2021-1234",
+		Tags:    []string{"tech"},
+		Authors: []string{"example author"},
+	}
+	require.True(t, filter.Matches(metadata), "padded filter values must match normalized template metadata")
+
+	// A padded include ID alone must also select the template.
+	store = &Store{config: &Config{
+		Catalog:    catalog,
+		IncludeIds: []string{" CVE-2021-1234 "},
+	}}
+	filter = store.buildIndexFilter()
+	require.True(t, filter.Matches(metadata), "padded include ID must match the template ID")
+
+	// A padded exclude tag must exclude a template carrying the normalized tag.
+	store = &Store{config: &Config{
+		Catalog:     catalog,
+		ExcludeTags: []string{" tech "},
+	}}
+	filter = store.buildIndexFilter()
+	require.False(t, filter.Matches(metadata), "padded exclude tag must exclude the matching template")
+
+	// A padded include tag lifts the same padded exclusion.
+	store = &Store{config: &Config{
+		Catalog:     catalog,
+		ExcludeTags: []string{" tech "},
+		IncludeTags: []string{" TECH "},
+	}}
+	filter = store.buildIndexFilter()
+	require.True(t, filter.Matches(metadata), "padded include tag must lift the matching exclusion")
+
+	// A padded exclude ID must exclude the template.
+	store = &Store{config: &Config{
+		Catalog:    catalog,
+		ExcludeIds: []string{" CVE-2021-1234 "},
+	}}
+	filter = store.buildIndexFilter()
+	require.False(t, filter.Matches(metadata), "padded exclude ID must exclude the template")
+}
+
+// A filter value with a literal comma (an SDK slice entry or a quoted CLI
+// value) must select templates whose metadata carries that comma, on both a
+// fresh load and a load served from the cached metadata index.
+func TestLoadTemplatesPreservesLiteralCommaInFilterValues(t *testing.T) {
+	root := t.TempDir()
+	templatePath := filepath.Join(root, "comma-author.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(`id: comma-author-template
+
+info:
+  name: Comma Author Template
+  author: ["doe, john"]
+  severity: info
+  tags: tech
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`), 0o600))
+
+	cfg := config.DefaultConfig
+	oldRoot := cfg.TemplatesDirectory
+	t.Cleanup(func() { cfg.SetTemplatesDir(oldRoot) })
+	cfg.SetTemplatesDir(root)
+
+	metadataIndex, err := metadataindex.NewIndex(t.TempDir())
+	require.NoError(t, err)
+
+	newStore := func(executionID string) *Store {
+		options := testutils.DefaultOptions.Copy()
+		options.ExecutionId = executionID
+		options.TemplateLoadingConcurrency = 1
+		options.Tags = []string{" TECH "}
+		options.Authors = []string{" doe, john "}
+		testutils.Init(options)
+		t.Cleanup(func() {
+			testutils.Cleanup(options)
+		})
+
+		catalog := disk.NewCatalog("")
+		executorOpts := testutils.NewMockExecuterOptions(options, nil)
+		executorOpts.Catalog = catalog
+		executorOpts.Parser = templates.NewParser()
+
+		workflowLoader, err := workflow.NewLoader(executorOpts)
+		require.NoError(t, err)
+		executorOpts.WorkflowLoader = workflowLoader
+
+		loaderConfig := NewConfig(options, catalog, executorOpts)
+		loaderConfig.MetadataIndex = metadataIndex
+		store, err := New(loaderConfig)
+		require.NoError(t, err)
+		return store
+	}
+
+	// Fresh load: the metadata index starts empty, the template is parsed.
+	fresh, err := newStore("loader-comma-fresh").LoadTemplatesWithTags([]string{templatePath}, nil)
+	require.NoError(t, err)
+	require.Len(t, fresh, 1)
+	require.Equal(t, "comma-author-template", fresh[0].ID)
+
+	// Cached load: a second store shares the populated metadata index.
+	cached, err := newStore("loader-comma-cached").LoadTemplatesWithTags([]string{templatePath}, nil)
+	require.NoError(t, err)
+	require.Len(t, cached, 1)
+	require.Equal(t, "comma-author-template", cached[0].ID)
+}
