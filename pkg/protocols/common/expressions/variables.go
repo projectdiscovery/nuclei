@@ -60,9 +60,10 @@ func opener(data string, i int) bool {
 // such a state, so a later scan that reaches one can stop at once; this keeps a
 // run of unmatched openers linear instead of rescanning the same suffix.
 //
-// A state takes three bits, and each mode stores bits only from the first
-// position it scanned up to the last one it reached, so the memory follows the
-// text that was read, not the length of data.
+// A quote-aware state takes five bits (see stateSlot) and a quote-blind one
+// takes one. Each mode stores bits only from the first position it scanned up
+// to the last one it reached, so the memory follows the text that was read, not
+// the length of data.
 type scanMemo struct {
 	failed [4]stateBits
 }
@@ -81,7 +82,7 @@ func (m *scanMemo) table(start int, quoteAware, rawOpen bool) *stateBits {
 		k |= 1
 	}
 	if m.failed[k].bits == nil {
-		m.failed[k] = stateBits{base: 3 * start, bits: make([]uint64, 1)}
+		m.failed[k] = stateBits{base: stride(quoteAware) * start, bits: make([]uint64, 1)}
 	}
 	return &m.failed[k]
 }
@@ -107,31 +108,58 @@ func (s *stateBits) clear(k int) {
 	}
 }
 
-func quoteSlot(quote byte) int {
-	switch quote {
-	case '"':
-		return 1
-	case '\'':
-		return 2
+// stride is the number of states a scan of the given mode has per position. A
+// quote-blind scan never opens a quote, so it only has the no-quote state.
+func stride(quoteAware bool) int {
+	if quoteAware {
+		return stateSlots
 	}
-	return 0
+	return 1
 }
 
-// advance moves a scan past data[i]. It returns the next position and quote,
-// and stop when data[i] is a lone raw } that ends the scan with no name.
-func advance(data string, i int, quote byte, quoteAware bool) (next int, nextQuote byte, stop bool) {
+// stateSlots is the number of scan states per position: no quote, and each of
+// the two quotes without or with a quoted closer already skipped inside it.
+const stateSlots = 5
+
+// stateSlot numbers the quote state of a scan at one position. skipped only
+// counts while a quote is open.
+func stateSlot(quote byte, skipped bool) int {
+	var slot int
+	switch quote {
+	case '"':
+		slot = 1
+	case '\'':
+		slot = 3
+	default:
+		return 0
+	}
+	if skipped {
+		slot++
+	}
+	return slot
+}
+
+// advance moves a scan past data[i]. It returns the next position, quote and
+// skipped flag, and stop when data[i] is a lone raw } that ends the scan with
+// no name. skipped is set when the scan steps over an encoded closer inside
+// the open quote and is reset when that quote ends.
+func advance(data string, i int, quote byte, skipped, quoteAware bool) (next int, nextQuote byte, nextSkipped, stop bool) {
 	c := data[i]
 	switch {
 	case quoteAware && quote != 0 && c == '\\' && i+1 < len(data):
-		return i + 2, quote, false
+		return i + 2, quote, skipped, false
 	case c == '}':
-		return i, quote, true
+		return i, quote, skipped, true
 	case quoteAware && quote == 0 && (c == '"' || c == '\''):
 		quote = c
 	case quoteAware && c == quote:
-		quote = 0
+		quote, skipped = 0, false
+	case quoteAware && quote != 0:
+		if n, enc, _ := closer(data, i); n > 0 && enc {
+			skipped = true
+		}
 	}
-	return i + 1, quote, false
+	return i + 1, quote, skipped, false
 }
 
 // scanMarker reads one marker whose name starts at data[start:]. The name ends at
@@ -145,12 +173,14 @@ func advance(data string, i int, quote byte, quoteAware bool) (next int, nextQuo
 // finds a closing pair, the marks of that walk are cleared again.
 func scanMarker(data string, start int, quoteAware, rawOpen bool, memo *scanMemo) (name string, end int, ok bool) {
 	var quote byte
+	var skipped bool
 	failed := memo.table(start, quoteAware, rawOpen)
+	width := stride(quoteAware)
 	for i := start; i < len(data); {
 		// The first position ignores a closing pair, so only later states are
 		// comparable between scans that start at different places.
 		if i > start {
-			k := 3*i + quoteSlot(quote)
+			k := width*i + stateSlot(quote, skipped)
 			if failed.has(k) {
 				return "", 0, false
 			}
@@ -160,25 +190,28 @@ func scanMarker(data string, start int, quoteAware, rawOpen bool, memo *scanMemo
 		// braces, not on a mix of both.
 		if n, enc, mixed := closer(data, i); n > 0 && i > start && (quote == 0 || !enc) && (!rawOpen || !mixed) {
 			var q byte
+			var sk bool
 			for j := start; ; {
 				if j > start {
-					failed.clear(3*j + quoteSlot(q))
+					failed.clear(width*j + stateSlot(q, sk))
 				}
 				if j >= i {
 					break
 				}
-				j, q, _ = advance(data, j, q, quoteAware)
+				j, q, sk, _ = advance(data, j, q, sk, quoteAware)
 			}
 			return data[start:i], i + n, true
 		}
-		// An opening pair inside a quoted string means a quote left open in this
-		// marker carried the scan into the next one; the quote-blind attempt
-		// reads this marker instead.
-		if quoteAware && quote != 0 && opener(data, i) {
+		// An opening pair inside a quoted string, after the scan has already
+		// stepped over an encoded closer in that string, means a quote left open
+		// in this marker carried the scan into the next one; the quote-blind
+		// attempt reads this marker instead. Without a skipped closer the pair is
+		// just text in a string, as in md5("%7b%7b%7d%7d").
+		if quoteAware && quote != 0 && skipped && opener(data, i) {
 			return "", 0, false
 		}
 		var stop bool
-		i, quote, stop = advance(data, i, quote, quoteAware)
+		i, quote, skipped, stop = advance(data, i, quote, skipped, quoteAware)
 		if stop {
 			return "", 0, false
 		}

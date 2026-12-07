@@ -1,6 +1,7 @@
 package expressions
 
 import (
+	"math/rand"
 	"runtime"
 	"strings"
 	"testing"
@@ -61,5 +62,55 @@ func TestFindVariableMatchesMemoryOnLongUnclosedMarker(t *testing.T) {
 		require.Empty(t, findVariableMatches(in))
 		runtime.ReadMemStats(&after)
 		require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(32<<20))
+	}
+}
+
+// findVariableMatchesNoMemo is findVariableMatches with a fresh memo for every
+// scan, so no scan can stop early on the state of a previous one.
+func findVariableMatchesNoMemo(data string) [][]string {
+	var matches [][]string
+	for i := 0; i < len(data); {
+		a, ea := brace(data, i, true)
+		b, eb := 0, false
+		if a > 0 {
+			b, eb = brace(data, i+a, true)
+		}
+		rawOpen := !ea && !eb
+		if a == 0 || b == 0 {
+			i++
+			continue
+		}
+		nameStart := i + a + b
+		var name string
+		var end int
+		var ok bool
+		for _, attempt := range [][2]bool{{true, rawOpen}, {false, rawOpen}, {true, false}, {false, false}} {
+			if name, end, ok = scanMarker(data, nameStart, attempt[0], attempt[1], &scanMemo{}); ok {
+				break
+			}
+		}
+		if !ok {
+			i++
+			continue
+		}
+		for end < len(data) && strings.IndexByte(`"')}`, data[end]) >= 0 {
+			end++
+		}
+		matches = append(matches, []string{data[i:end], name})
+		i = end
+	}
+	return matches
+}
+
+func TestFindVariableMatchesMemoMatchesMemoFree(t *testing.T) {
+	pieces := []string{"{", "}", "{{", "}}", "%7b", "%7B", "%7d", "%7D", "%7b%7b", "%7d%7d", `"`, "'", `\`, "a", "b", "(", ")", "/", "&", "="}
+	rng := rand.New(rand.NewSource(1))
+	for n := 0; n < 200000; n++ {
+		var sb strings.Builder
+		for k := rng.Intn(24); k >= 0; k-- {
+			sb.WriteString(pieces[rng.Intn(len(pieces))])
+		}
+		in := sb.String()
+		require.Equal(t, findVariableMatchesNoMemo(in), findVariableMatches(in), "%q", in)
 	}
 }

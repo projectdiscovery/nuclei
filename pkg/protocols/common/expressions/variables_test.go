@@ -167,6 +167,25 @@ func TestUnbalancedQuoteDoesNotCrossIntoNextMarker(t *testing.T) {
 	}
 }
 
+func TestQuotedMarkerPairsDoNotTruncateExpression(t *testing.T) {
+	for _, tc := range []struct {
+		data  string
+		names []string
+	}{
+		{`%7B%7Bmd5("%7b%7b%7d%7d")%7D%7D`, []string{`md5("%7b%7b%7d%7d")`}},
+		{`%7B%7Bmd5('%7b%7b%7d%7d')%7D%7D`, []string{`md5('%7b%7b%7d%7d')`}},
+		{`{{md5("%7b%7b%7d%7d")}}`, []string{`md5("%7b%7b%7d%7d")`}},
+		{`{{md5("{{%7d%7d")}}/{{v}}`, []string{`md5("{{%7d%7d")`, "v"}},
+		{`/?a=%7B%7B'%7D%7D&b=%7B%7B'%7D%7D`, []string{"'", "'"}},
+	} {
+		var names []string
+		for _, m := range findVariableMatches(tc.data) {
+			names = append(names, m[1])
+		}
+		require.Equal(t, tc.names, names, tc.data)
+	}
+}
+
 func TestEncodedMarkerKeepsQuotedEncodedCloser(t *testing.T) {
 	data := `%7B%7Bmd5("%7d%7d")%7D%7D`
 	matches := findVariableMatches(data)
