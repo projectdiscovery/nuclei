@@ -355,26 +355,17 @@ func (r *Request) TryFillCustomHeaders(headers []string) error {
 	return errors.New("no host header found")
 }
 
-// setHeaderFold sets headers[key] = value, replacing the value in place when
-// the header is already present under another casing: header names are
-// case-insensitive, so a differently-spelled twin must not be added. When the
-// header is already present under several casings, only one survives.
+// setHeaderFold sets headers[key] = value under the casing of key, the same
+// casing the non-raw auth strategies write. A header already present under
+// another casing is removed, as header names are case-insensitive and a
+// differently-spelled twin must not be sent next to it.
 func setHeaderFold(headers map[string]string, key, value string) {
-	retained := false
 	for k := range headers {
-		if !strings.EqualFold(k, key) {
-			continue
-		}
-		if retained {
+		if k != key && strings.EqualFold(k, key) {
 			delete(headers, k)
-			continue
 		}
-		headers[k] = value
-		retained = true
 	}
-	if !retained {
-		headers[key] = value
-	}
+	headers[key] = value
 }
 
 // ApplyAuthStrategy applies the auth strategy to the request
