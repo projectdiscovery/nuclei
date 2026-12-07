@@ -39,7 +39,7 @@ jobs:
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_TOKEN }}
-      - uses: projectdiscovery/actions/goreleaser@47b456131d66f02fd611e362f5beccce634012bc # v1
+      - uses: projectdiscovery/actions/goreleaser@d1bc0b92f7dac97ebcd5761fbd0e85586cd4fd5e # v1
         with: 
           release: true
         env: 
