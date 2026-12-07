@@ -102,6 +102,42 @@ func TestIsOracleDetectsListenersOfEveryVersion(t *testing.T) {
 	}
 }
 
+func TestIsOracleResendsConnectWhenAsked(t *testing.T) {
+	executionID := t.Name()
+	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: executionID}))
+	t.Cleanup(func() { protocolstate.Close(executionID) })
+
+	resend := make([]byte, tnsHeaderLen)
+	binary.BigEndian.PutUint16(resend, tnsHeaderLen)
+	resend[4] = tnsPacketResend
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		// ask for the connect again, as a listener may, and refuse only the second one
+		for _, answer := range [][]byte{resend, tnsRefusePacket("318767104")} {
+			if _, err := readTNSPacket(conn, tnsPacketConnect); err != nil {
+				return
+			}
+			if _, err := conn.Write(answer); err != nil {
+				return
+			}
+		}
+	}()
+
+	resp, err := isOracle(context.Background(), executionID, "127.0.0.1", listener.Addr().(*net.TCPAddr).Port)
+	require.NoError(t, err)
+	require.True(t, resp.IsOracle)
+	require.Contains(t, resp.Banner, "Oracle TNS Listener Version:19.0.0.0.0 ")
+}
+
 func TestIsOracleRejectsOtherServices(t *testing.T) {
 	executionID := t.Name()
 	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: executionID}))

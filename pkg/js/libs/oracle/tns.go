@@ -22,6 +22,9 @@ const (
 	tnsPacketAccept  = 0x02
 	tnsPacketRefuse  = 0x04
 	tnsPacketResend  = 0x0b
+
+	// tnsMaxResends bounds how often the connect is sent again when the listener asks for it
+	tnsMaxResends = 3
 )
 
 var (
@@ -150,10 +153,18 @@ func probeTNSListener(conn net.Conn, timeout time.Duration) (tnsListenerInfo, bo
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 		return tnsListenerInfo{}, false, err
 	}
-	if _, err := conn.Write(buildTNSConnect(host, port)); err != nil {
-		return tnsListenerInfo{}, false, err
+	connect := buildTNSConnect(host, port)
+	var packet []byte
+	// a listener may answer RESEND and wait for the same connect again before refusing it
+	for resends := 0; ; resends++ {
+		if _, err := conn.Write(connect); err != nil {
+			return tnsListenerInfo{}, false, err
+		}
+		packet, err = readTNSPacket(io.LimitReader(conn, tnsMaxPacketLen), tnsPacketRefuse, tnsPacketAccept, tnsPacketResend)
+		if err != nil || packet[4] != tnsPacketResend || resends == tnsMaxResends {
+			break
+		}
 	}
-	packet, err := readTNSPacket(io.LimitReader(conn, tnsMaxPacketLen), tnsPacketRefuse, tnsPacketAccept, tnsPacketResend)
 	if err != nil {
 		// a peer that is not a listener may answer something else, close or stay silent
 		var netErr net.Error
