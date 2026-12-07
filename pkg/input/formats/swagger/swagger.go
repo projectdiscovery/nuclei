@@ -137,7 +137,18 @@ func normalizeYAMLValue(value interface{}) interface{} {
 // field, which leaves every array at the OpenAPI 3 default of repeated keys
 // while the Swagger 2.0 default is csv. The tsv format has no OpenAPI 3
 // style and is left untouched.
+//
+// A parameter that is a $ref to the top-level parameters carries no
+// collectionFormat of its own, and openapi2conv turns it into a ref to
+// components.parameters, so the format is read from its definition instead.
 func applyCollectionFormats(doc *openapi2.T, schema *openapi3.T) {
+	if schema.Components != nil {
+		for name, v2param := range doc.Parameters {
+			if v3param := schema.Components.Parameters[name]; v3param != nil && v3param.Value != nil {
+				applyCollectionFormatToParameter(v2param, v3param.Value)
+			}
+		}
+	}
 	for pathName, pathItem := range doc.Paths {
 		converted := schema.Paths.Find(pathName)
 		if converted == nil {
@@ -152,19 +163,24 @@ func applyCollectionFormats(doc *openapi2.T, schema *openapi3.T) {
 
 func applyCollectionFormat(v2params []*openapi2.Parameter, v3params openapi3.Parameters) {
 	for _, v2param := range v2params {
-		if v2param == nil || v2param.Type == nil || !v2param.Type.Is("array") || v2param.In != "query" {
-			continue
-		}
-		style, explode, ok := collectionFormatStyle(v2param.CollectionFormat)
-		if !ok {
-			continue
-		}
 		for _, ref := range v3params {
-			if ref != nil && ref.Value != nil && ref.Value.Name == v2param.Name && ref.Value.In == v2param.In {
-				ref.Value.Style = style
-				ref.Value.Explode = &explode
+			// a $ref parameter has no value yet and is handled through its definition
+			if ref != nil && ref.Value != nil && v2param != nil && ref.Value.Name == v2param.Name && ref.Value.In == v2param.In {
+				applyCollectionFormatToParameter(v2param, ref.Value)
 			}
 		}
+	}
+}
+
+// applyCollectionFormatToParameter sets the style and explode of a converted
+// query array parameter from the collectionFormat of its Swagger 2.0 original.
+func applyCollectionFormatToParameter(v2param *openapi2.Parameter, v3param *openapi3.Parameter) {
+	if v2param == nil || v2param.Type == nil || !v2param.Type.Is("array") || v2param.In != "query" {
+		return
+	}
+	if style, explode, ok := collectionFormatStyle(v2param.CollectionFormat); ok {
+		v3param.Style = style
+		v3param.Explode = &explode
 	}
 }
 
