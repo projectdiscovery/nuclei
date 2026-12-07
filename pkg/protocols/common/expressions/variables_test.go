@@ -148,6 +148,25 @@ func TestMixedMarkerDoesNotCrossIntoNextRawMarker(t *testing.T) {
 	require.NoError(t, ContainsVariablesWithIgnoreList(known, "{{u%7D%7D/{{v}}"))
 }
 
+func TestUnbalancedQuoteDoesNotCrossIntoNextMarker(t *testing.T) {
+	for _, tc := range []struct {
+		data  string
+		names []string
+	}{
+		{`/?a=%7B%7B'%7D%7D&b=%7B%7B'%7D%7D`, []string{"'", "'"}},
+		{`%7B%7Ba'%7D%7D/%7B%7Bb'%7D%7D`, []string{"a'", "b'"}},
+		{`{{u'%7D%7D/{{v'}}`, []string{"u'", "v'"}},
+		{`{{a"}}/{{b"}}`, []string{`a"`, `b"`}},
+	} {
+		matches := findVariableMatches(tc.data)
+		var names []string
+		for _, m := range matches {
+			names = append(names, m[1])
+		}
+		require.Equal(t, tc.names, names, tc.data)
+	}
+}
+
 func TestEncodedMarkerKeepsQuotedEncodedCloser(t *testing.T) {
 	data := `%7B%7Bmd5("%7d%7d")%7D%7D`
 	matches := findVariableMatches(data)

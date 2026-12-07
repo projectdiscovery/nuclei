@@ -44,6 +44,17 @@ func closer(data string, i int) (n int, encoded, mixed bool) {
 	return a + b, ea || eb, ea != eb
 }
 
+// opener reports whether data[i:] starts an opening pair (two raw or encoded
+// braces).
+func opener(data string, i int) bool {
+	a, _ := brace(data, i, true)
+	if a == 0 {
+		return false
+	}
+	b, _ := brace(data, i+a, true)
+	return b > 0
+}
+
 // scanMemo remembers the scan states (position and open quote) that are known
 // to lead to no closing pair, per scanning mode. A scan is deterministic from
 // such a state, so a later scan that reaches one can stop at once; this keeps a
@@ -159,6 +170,12 @@ func scanMarker(data string, start int, quoteAware, rawOpen bool, memo *scanMemo
 				j, q, _ = advance(data, j, q, quoteAware)
 			}
 			return data[start:i], i + n, true
+		}
+		// An opening pair inside a quoted string means a quote left open in this
+		// marker carried the scan into the next one; the quote-blind attempt
+		// reads this marker instead.
+		if quoteAware && quote != 0 && opener(data, i) {
+			return "", 0, false
 		}
 		var stop bool
 		i, quote, stop = advance(data, i, quote, quoteAware)
