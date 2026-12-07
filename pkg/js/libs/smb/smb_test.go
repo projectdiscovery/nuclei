@@ -226,3 +226,66 @@ func serveSMBv1Session(conn net.Conn, nativeOS, nativeLM, group string) error {
 	}
 	return writeSMBFrame(conn, response)
 }
+
+// An SMB2-only host never answers the SMBv1 negotiate with the SMBv1 protocol
+// id, so the probe must stop there: no SMBv1 SessionSetup request is sent and
+// the SMBv2 result is left unchanged.
+func TestUpdateSMBv1SupportSkipsSessionSetupForSMB2OnlyHost(t *testing.T) {
+	const (
+		smbv1CommandNegotiate    = 0x72
+		smbv1CommandSessionSetup = 0x73
+	)
+	replies := map[string][]byte{
+		"smb2 negotiate reply": append([]byte{0xfe}, []byte("SMB")...),
+		"connection closed":    nil,
+	}
+	for name, reply := range replies {
+		t.Run(name, func(t *testing.T) {
+			version := &zgrabsmb.SMBVersions{Major: 3, Minor: 1, VerString: "SMB 3.1.1"}
+			result := &zgrabsmb.SMBLog{Version: version}
+
+			commands := make(chan byte, 8)
+			served := make(chan struct{})
+			dial := func(context.Context) (net.Conn, error) {
+				clientConn, serverConn := net.Pipe()
+				go func() {
+					defer close(served)
+					defer func() { _ = serverConn.Close() }()
+					for {
+						frame, err := readSMBFrame(serverConn)
+						if err != nil {
+							return
+						}
+						if len(frame) > 4 && string(frame[:4]) == zgrabsmb.ProtocolSmb {
+							commands <- frame[4]
+						}
+						if reply == nil {
+							return
+						}
+						if err := writeSMBFrame(serverConn, append(append([]byte{}, reply...), make([]byte, 64)...)); err != nil {
+							return
+						}
+					}
+				}()
+				return clientConn, nil
+			}
+
+			updateSMBv1Support(context.Background(), result, dial)
+			select {
+			case <-served:
+			case <-time.After(time.Second):
+				t.Fatal("probe connection was not closed")
+			}
+			close(commands)
+
+			var seen []byte
+			for command := range commands {
+				seen = append(seen, command)
+			}
+			require.Equal(t, []byte{smbv1CommandNegotiate}, seen, "only the SMBv1 negotiate may be sent to an SMB2-only host")
+			require.False(t, result.SupportV1)
+			require.Empty(t, result.NativeOs)
+			require.Same(t, version, result.Version)
+		})
+	}
+}
