@@ -840,7 +840,14 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	ignoreFileTags := ignoreFile.Tags
+	// The index filter lowercases and trims its tags, so the exclusion notice
+	// has to compare the ignore-file tags the same way.
+	ignoreFileTags := make([]string, 0, len(ignoreFile.Tags))
+	for _, tag := range ignoreFile.Tags {
+		if tag = strings.ToLower(strings.TrimSpace(tag)); tag != "" {
+			ignoreFileTags = append(ignoreFileTags, tag)
+		}
+	}
 
 	noteExcludedByTag := func(templatePath string, metadata *index.Metadata) {
 		if len(ignoreFileTags) == 0 || !slices.ContainsFunc(ignoreFileTags, metadata.HasTag) {
