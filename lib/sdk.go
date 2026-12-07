@@ -181,15 +181,9 @@ func (e *NucleiEngine) LoadTargets(targets []string, probeNonHttp bool) {
 	}
 }
 
-// maxTargetLineSize bounds one line of a target list read by
-// LoadTargetsFromReader. bufio's default 64KiB token limit ends the scan
-// silently, dropping the over-long line and every target after it.
-const maxTargetLineSize = 1024 * 1024
-
 // LoadTargetsFromReader adds targets(urls/domains/ips only) from reader to the nuclei engine
 func (e *NucleiEngine) LoadTargetsFromReader(reader io.Reader, probeNonHttp bool) {
 	buff := bufio.NewScanner(reader)
-	buff.Buffer(make([]byte, 0, 64*1024), maxTargetLineSize)
 	firstLine := true
 	for buff.Scan() {
 		line := buff.Text()

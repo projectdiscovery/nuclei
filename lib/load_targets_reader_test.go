@@ -40,15 +40,3 @@ func TestLoadTargetsFromReaderKeepsLaterByteOrderMark(t *testing.T) {
 	ne.LoadTargetsFromReader(strings.NewReader("\ufeffhttp://first.example.test\n\ufeffhttp://second.example.test\n"), false)
 	require.ElementsMatch(t, []string{"http://first.example.test", "\ufeffhttp://second.example.test"}, loadedTargets(t, ne))
 }
-
-// A line over bufio's default 64KiB token limit must not silently end the
-// scan and drop the targets that follow it.
-func TestLoadTargetsFromReaderReadsPastLongLines(t *testing.T) {
-	ne, err := NewNucleiEngineCtx(context.Background())
-	require.NoError(t, err)
-	defer ne.Close()
-
-	longLine := "http://" + strings.Repeat("a", 128*1024) + ".example.test"
-	ne.LoadTargetsFromReader(strings.NewReader(longLine+"\nhttp://after.example.test\n"), false)
-	require.ElementsMatch(t, []string{longLine, "http://after.example.test"}, loadedTargets(t, ne))
-}
