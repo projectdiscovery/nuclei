@@ -33,3 +33,18 @@ func TestRedactorKeepsInvalidUTF8Bytes(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestRedactorDistinguishesMalformedBytesFromReplacementRune(t *testing.T) {
+	r := &Redactor{secrets: []string{"pa\ufffdss"}}
+
+	// A malformed byte is not the U+FFFD character a secret may contain.
+	bad := "pa\xffss"
+	if got := r.String(bad); got != bad {
+		t.Fatalf("malformed byte was treated as U+FFFD: got %q, want %q", got, bad)
+	}
+
+	// A real U+FFFD in the output is the secret and is redacted.
+	if got := r.String("pa\ufffdss"); got != redacted {
+		t.Fatalf("real U+FFFD secret was not redacted: got %q", got)
+	}
+}

@@ -78,6 +78,11 @@ func matchFoldAt(value string, i int, secret []rune) (int, bool) {
 			return 0, false
 		}
 		other, width := utf8.DecodeRuneInString(value[i:])
+		// A malformed byte decodes to U+FFFD with width 1. It is not the
+		// character U+FFFD, so it must not match a secret that holds one.
+		if other == utf8.RuneError && width == 1 {
+			return 0, false
+		}
 		if other != r &&
 			unicode.ToLower(other) != unicode.ToLower(r) &&
 			unicode.ToUpper(other) != unicode.ToUpper(r) {
