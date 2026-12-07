@@ -647,3 +647,58 @@ func TestFileLineNumbersAfterLongLine(t *testing.T) {
 	require.Len(t, matches, 1)
 	require.Equal(t, 2, matches[0].Line)
 }
+
+// A file that is empty from the start still has its one empty token matched,
+// so a negative matcher can report it.
+func TestFileExecuteWithAndConditionEmptyFile(t *testing.T) {
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+	templateID := "testing-file-and-empty-file"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	request := &Request{
+		ID:         templateID,
+		MaxSize:    "1Gb",
+		Extensions: []string{"all"},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Name:     "test",
+				Part:     "raw",
+				Type:     matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Words:    []string{"needle"},
+				Negative: true,
+			}},
+			MatchersCondition: "and",
+		},
+		options: executerOpts,
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	tempDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "empty.txt"), nil, permissionutil.TempFilePermission))
+
+	var matched int
+	input := contextargs.NewWithInput(t.Context(), filepath.Join(tempDir, "empty.txt"))
+	err := request.ExecuteWithResults(input, nil, nil, func(event *output.InternalWrappedEvent) {
+		matched += len(event.Results)
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, matched, "an empty file was not matched against the negative matcher")
+}
+
+// Content read together with a read error is returned before the error.
+func TestLineReaderReturnsBufferedContentBeforeError(t *testing.T) {
+	boom := errors.New("input/output error")
+	reader := newLineReader(&errAfterReader{data: "aaaaaaaaX", err: boom}, 8)
+	line, more, err := reader.readLine()
+	require.NoError(t, err)
+	require.Equal(t, "aaaaaaaa", line)
+	require.True(t, more)
+	line, _, err = reader.readLine()
+	require.NoError(t, err)
+	require.Equal(t, "X", line)
+	_, _, err = reader.readLine()
+	require.ErrorIs(t, err, boom)
+}

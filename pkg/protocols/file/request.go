@@ -380,20 +380,24 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 		scanner := bufio.NewScanner(reader)
 		buffer := []byte{}
 		scanner.Buffer(buffer, int(defaultMaxReadSize))
+		emitted := false
 		scanner.Split(func(data []byte, atEOF bool) (advance int, token []byte, err error) {
 			defaultMaxReadSizeInt := int(defaultMaxReadSize)
 			// >= so a chunk that exactly fills the buffer is emitted instead of
 			// being mistaken for a token too long, which would silently end the scan
 			if len(data) >= defaultMaxReadSizeInt {
+				emitted = true
 				return defaultMaxReadSizeInt, data[0:defaultMaxReadSizeInt], nil
 			}
 			if !atEOF {
 				return 0, nil, nil
 			}
-			if len(data) == 0 {
+			if len(data) == 0 && emitted {
 				// After an exact-size chunk, the scanner calls once more at EOF
 				// with no data. Emitting that empty token would match empty
-				// content, which negative matchers treat as a finding.
+				// content, which negative matchers treat as a finding. A file
+				// that is empty from the start still emits its one empty token,
+				// so its matchers run.
 				return 0, nil, bufio.ErrFinalToken
 			}
 			return len(data), data, bufio.ErrFinalToken
@@ -447,7 +451,8 @@ func newLineReader(reader io.Reader, max int) *lineReader {
 // that has a terminator is a line; the empty read at the end of the input is
 // not.
 func (l *lineReader) readLine() (line string, more bool, err error) {
-	if l.err != nil {
+	// Content that is already buffered is returned before a saved error.
+	if l.err != nil && l.reader.Buffered() == 0 {
 		return "", false, l.err
 	}
 	var buf []byte
@@ -475,8 +480,9 @@ func (l *lineReader) readLine() (line string, more bool, err error) {
 	// or a final \r) belongs to this chunk, not to an extra empty line.
 	next, err := l.reader.Peek(2)
 	if err != nil && !errors.Is(err, io.EOF) {
+		// Peek returns what it has read together with the error. Keep the
+		// error for after that content has been returned.
 		l.err = err
-		return trimCR(buf), false, nil
 	}
 	switch {
 	case len(next) == 0:
