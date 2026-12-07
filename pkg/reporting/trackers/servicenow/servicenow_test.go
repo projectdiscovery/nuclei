@@ -470,12 +470,16 @@ func TestDuplicateCheckKeepsHostsApart(t *testing.T) {
 	mu.Unlock()
 }
 
-func TestNamesStartingWithJavascriptAreRejected(t *testing.T) {
-	integration, fake := newFakeServiceNow(t, &Options{Token: "token", AssignmentGroup: "JavaScript:gs.getUserID()"})
-	_, err := integration.CreateIssue(testEvent())
-	require.Error(t, err)
-	require.Equal(t, 0, fake.countRequests(http.MethodGet), "the name is not sent to the instance")
-	require.Equal(t, 0, fake.countRequests(http.MethodPost))
+func TestNamesStartingWithScriptSchemeAreRejected(t *testing.T) {
+	for _, name := range []string{"JavaScript:gs.getUserID()", "data:text/html,x", "VBScript:msgbox"} {
+		t.Run(name, func(t *testing.T) {
+			integration, fake := newFakeServiceNow(t, &Options{Token: "token", AssignmentGroup: name})
+			_, err := integration.CreateIssue(testEvent())
+			require.Error(t, err)
+			require.Equal(t, 0, fake.countRequests(http.MethodGet), "the name is not sent to the instance")
+			require.Equal(t, 0, fake.countRequests(http.MethodPost))
+		})
+	}
 }
 
 func TestResolvedNameMustMatchExactly(t *testing.T) {

@@ -255,8 +255,10 @@ func (i *Integration) resolveReference(table, nameField, value string) (string, 
 	}
 	// A value that starts with "javascript:" is run as a script by the instance
 	// when it is used in an encoded query, and can select a different record.
-	if strings.HasPrefix(strings.ToLower(value), "javascript:") {
-		return "", fmt.Errorf("the %s %q must not start with %q", table, value, "javascript:")
+	// The data: and vbscript: schemes are refused alongside it.
+	lowered := strings.ToLower(value)
+	if strings.HasPrefix(lowered, "javascript:") || strings.HasPrefix(lowered, "data:") || strings.HasPrefix(lowered, "vbscript:") {
+		return "", fmt.Errorf("the %s %q must not start with a javascript:, data: or vbscript: scheme", table, value)
 	}
 	key := table + "/" + value
 	i.mu.Lock()
