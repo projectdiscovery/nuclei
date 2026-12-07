@@ -57,15 +57,3 @@ func NewAuthProvider(options *AuthProviderOptions) (AuthProvider, error) {
 	}
 	return NewMultiAuthProvider(providers...), nil
 }
-
-// PreFetchIfRequested pre-fetches the dynamic secrets of the provider when
-// prefetch is true (-prefetch-secrets). Without it the secrets are fetched
-// lazily, on the first request to a host that uses them, so a login template
-// does not run for secrets the scan never touches. It reports whether
-// prefetching ran.
-func PreFetchIfRequested(provider AuthProvider, prefetch bool) (bool, error) {
-	if provider == nil || !prefetch {
-		return false, nil
-	}
-	return true, provider.PreFetchSecrets()
-}

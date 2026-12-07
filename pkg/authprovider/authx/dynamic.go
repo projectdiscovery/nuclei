@@ -246,8 +246,8 @@ func (d *Dynamic) Fetch(isFatal bool) error {
 		if d.fetchState.err != nil {
 			// Lazy fetches have no caller to return the error to
 			// (GetStrategies drops it so one failed login does not end the
-			// scan), so say once that the secret is not applied. With
-			// -prefetch-secrets the error is also returned to the runner.
+			// scan), so say once that the secret is not applied. The
+			// prefetch before the scan also returns the error to its caller.
 			// Error level with a WRN label: warnings are hidden at the
 			// default log level and this one must be seen.
 			gologger.Error().Label("WRN").Msgf("Could not fetch dynamic secret [%s]: %s; requests to its domains are sent without it", d.TemplatePath, d.fetchState.err)
