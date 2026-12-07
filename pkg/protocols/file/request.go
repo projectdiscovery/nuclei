@@ -377,7 +377,8 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 	}
 
 	if hasAndCondition {
-		scanner := bufio.NewScanner(reader)
+		failed := &failureReader{reader: reader}
+		scanner := bufio.NewScanner(failed)
 		buffer := []byte{}
 		scanner.Buffer(buffer, int(defaultMaxReadSize))
 		emitted := false
@@ -392,12 +393,13 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 			if !atEOF {
 				return 0, nil, nil
 			}
-			if len(data) == 0 && emitted {
+			if len(data) == 0 && (emitted || failed.err != nil) {
 				// After an exact-size chunk, the scanner calls once more at EOF
 				// with no data. Emitting that empty token would match empty
 				// content, which negative matchers treat as a finding. A file
 				// that is empty from the start still emits its one empty token,
-				// so its matchers run.
+				// so its matchers run. A read that failed before any data is not
+				// an empty file and emits nothing.
 				return 0, nil, bufio.ErrFinalToken
 			}
 			return len(data), data, bufio.ErrFinalToken
@@ -431,6 +433,21 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 	return fileMatches, opResult, nil
 }
 
+// failureReader remembers a read failure other than io.EOF, so the split
+// function can tell an empty file from a read that failed before any data.
+type failureReader struct {
+	reader io.Reader
+	err    error
+}
+
+func (f *failureReader) Read(p []byte) (int, error) {
+	n, err := f.reader.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		f.err = err
+	}
+	return n, err
+}
+
 // lineReader reads lines like bufio.ScanLines (a trailing \n and then one \r
 // are trimmed) while holding at most max bytes of one line in memory.
 type lineReader struct {
@@ -458,10 +475,13 @@ func (l *lineReader) readLine() (line string, more bool, err error) {
 	var buf []byte
 	for len(buf) < l.max {
 		if _, err := l.reader.Peek(1); err != nil {
-			if len(buf) == 0 {
-				return "", false, err
+			// A saved error is kept: a later EOF must not replace it.
+			if l.err == nil {
+				l.err = err
 			}
-			l.err = err
+			if len(buf) == 0 {
+				return "", false, l.err
+			}
 			return trimCR(buf), false, nil
 		}
 		available, _ := l.reader.Peek(l.reader.Buffered())
@@ -482,7 +502,9 @@ func (l *lineReader) readLine() (line string, more bool, err error) {
 	if err != nil && !errors.Is(err, io.EOF) {
 		// Peek returns what it has read together with the error. Keep the
 		// error for after that content has been returned.
-		l.err = err
+		if l.err == nil {
+			l.err = err
+		}
 	}
 	switch {
 	case len(next) == 0:
