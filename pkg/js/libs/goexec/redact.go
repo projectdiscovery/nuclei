@@ -1,6 +1,10 @@
 package goexec
 
-import "unicode"
+import (
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
 
 const redacted = "[REDACTED]"
 
@@ -40,37 +44,48 @@ func (r *Redactor) String(value string) string {
 // comparison folds rune by rune with simple case mapping, so multi-rune
 // folds such as ß/SS are not treated as equal.
 func redactFold(value, secret string) string {
-	runes := []rune(value)
 	secretRunes := []rune(secret)
-	if len(secretRunes) > len(runes) {
-		return value
-	}
-	var out []rune
-	i := 0
-	for i < len(runes) {
-		if matchFoldAt(runes, secretRunes, i) {
-			out = append(out, []rune(redacted)...)
-			i += len(secretRunes)
+	// Only the matched spans are rewritten and every other byte is copied as
+	// is: converting the whole value to runes would turn output that is not
+	// valid UTF-8 into U+FFFD even when nothing matches. The builder is only
+	// started on the first match, so a value without a match is returned as is.
+	var out strings.Builder
+	matched := false
+	last := 0
+	for i := 0; i < len(value); {
+		if end, ok := matchFoldAt(value, i, secretRunes); ok {
+			out.WriteString(value[last:i])
+			out.WriteString(redacted)
+			matched = true
+			i, last = end, end
 			continue
 		}
-		out = append(out, runes[i])
-		i++
+		_, width := utf8.DecodeRuneInString(value[i:])
+		i += width
 	}
-	return string(out)
+	if !matched {
+		return value
+	}
+	out.WriteString(value[last:])
+	return out.String()
 }
 
-func matchFoldAt(runes, secret []rune, i int) bool {
-	if i+len(secret) > len(runes) {
-		return false
-	}
-	for j, r := range secret {
-		if other := runes[i+j]; other != r &&
+// matchFoldAt reports whether secret matches value at byte offset i and, when
+// it does, the offset right after the match.
+func matchFoldAt(value string, i int, secret []rune) (int, bool) {
+	for _, r := range secret {
+		if i >= len(value) {
+			return 0, false
+		}
+		other, width := utf8.DecodeRuneInString(value[i:])
+		if other != r &&
 			unicode.ToLower(other) != unicode.ToLower(r) &&
 			unicode.ToUpper(other) != unicode.ToUpper(r) {
-			return false
+			return 0, false
 		}
+		i += width
 	}
-	return true
+	return i, true
 }
 
 func (r *Redactor) Error(err error) string {

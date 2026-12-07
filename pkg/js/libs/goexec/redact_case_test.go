@@ -15,3 +15,21 @@ func TestRedactorRemovesMixedCaseSecret(t *testing.T) {
 		t.Fatalf("mixed-case secret was not redacted: %q", got)
 	}
 }
+
+func TestRedactorKeepsInvalidUTF8Bytes(t *testing.T) {
+	r := &Redactor{secrets: []string{"S3cret-Pass"}}
+
+	// Output that is not valid UTF-8 and holds no secret must come back
+	// byte for byte, not with the bad bytes turned into U+FFFD.
+	noMatch := "banner \xff\xfe\x80 ready \xc3"
+	if got := r.String(noMatch); got != noMatch {
+		t.Fatalf("output without a match was altered: got %q, want %q", got, noMatch)
+	}
+
+	// Bytes around a redacted secret are kept as well.
+	got := r.String("\xff pass=s3CRET-pass \x80")
+	want := "\xff pass=" + redacted + " \x80"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
