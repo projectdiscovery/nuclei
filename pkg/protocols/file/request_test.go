@@ -538,6 +538,15 @@ func TestLineReaderTerminatorAfterExactCap(t *testing.T) {
 	}
 }
 
+func TestLineReaderTrimsCRSplitByCap(t *testing.T) {
+	// the cap falls between the last byte and the \r of a CRLF line end, or
+	// right before a final \r: the \r is a terminator, not line content
+	require.Equal(t, []readLineResult{{"aaaaaaa", false}, {"next", false}}, readAllLines(t, "aaaaaaa\r\nnext", 8))
+	require.Equal(t, []readLineResult{{"aaaaaaa", false}, {"next", false}}, readAllLines(t, "aaaaaaa\nnext", 8))
+	require.Equal(t, []readLineResult{{"aaaaaaa", false}}, readAllLines(t, "aaaaaaa\r", 8))
+	require.Equal(t, []readLineResult{{"aaaaaaa", false}}, readAllLines(t, "aaaaaaa\r\n", 8))
+}
+
 func TestLineReaderKeepsLoneCRLineAtEOF(t *testing.T) {
 	// a final line that is only \r is an empty line, not the end of input
 	require.Equal(t, []readLineResult{{"a", false}, {"", false}}, readAllLines(t, "a\n\r", 8))

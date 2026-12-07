@@ -476,14 +476,14 @@ func (l *lineReader) readLine() (line string, more bool, err error) {
 	next, err := l.reader.Peek(2)
 	if err != nil && !errors.Is(err, io.EOF) {
 		l.err = err
-		return string(buf), false, nil
+		return trimCR(buf), false, nil
 	}
 	switch {
 	case len(next) == 0:
-		return string(buf), false, nil
+		return trimCR(buf), false, nil
 	case next[0] == '\n':
 		_, _ = l.reader.Discard(1)
-		return string(buf), false, nil
+		return trimCR(buf), false, nil
 	case next[0] == '\r' && (len(next) == 1 || next[1] == '\n'):
 		_, _ = l.reader.Discard(len(next))
 		return string(buf), false, nil
