@@ -19,11 +19,12 @@ func Init(opts *types.Options) error {
 	m.Lock()
 	defer m.Unlock()
 
-	if opts.JsConcurrency < 100 {
-		// 100 is reasonable default
-		opts.JsConcurrency = 100
+	// 100 is reasonable default. Size from a local copy: writing it back to
+	// the caller's options would mutate a struct shared with other engines.
+	concurrency := opts.JsConcurrency
+	if concurrency < 100 {
+		concurrency = 100
 	}
-	PoolingJsVmConcurrency = opts.JsConcurrency
-	PoolingJsVmConcurrency -= NonPoolingVMConcurrency
+	PoolingJsVmConcurrency = concurrency - NonPoolingVMConcurrency
 	return nil
 }
