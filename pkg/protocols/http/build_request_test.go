@@ -85,7 +85,7 @@ func TestMakeRequestDropsTargetFragment(t *testing.T) {
 	require.Nil(t, err, "could not make http request")
 	// the fragment is client-side state: the request goes to the merged path
 	require.Equal(t, "/app/path", req.request.Path, "fragment swallowed the template path")
-	require.Equal(t, "", req.request.URL.Fragment, "fragment reached the request URL")
+	require.Equal(t, "", req.request.Fragment, "fragment reached the request URL")
 }
 
 func TestMakeRequestFromModalTrimSuffixSlash(t *testing.T) {
