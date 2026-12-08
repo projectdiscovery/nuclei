@@ -50,10 +50,10 @@ func runSAFMFlowTemplate(t *testing.T, flow string, safm bool) (hitsOne, hitsTwo
 		switch r.URL.Path {
 		case "/one":
 			hitsOne.Add(1)
-			fmt.Fprint(w, "hello-one")
+			_, _ = fmt.Fprint(w, "hello-one")
 		case "/two":
 			hitsTwo.Add(1)
-			fmt.Fprint(w, "hello-two")
+			_, _ = fmt.Fprint(w, "hello-two")
 		}
 	}))
 	defer server.Close()

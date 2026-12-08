@@ -49,10 +49,10 @@ func TestStopAtFirstMatchMultiproto(t *testing.T) {
 		switch r.URL.Path {
 		case "/one":
 			hitsOne.Add(1)
-			fmt.Fprint(w, "hello-one")
+			_, _ = fmt.Fprint(w, "hello-one")
 		case "/two":
 			hitsTwo.Add(1)
-			fmt.Fprint(w, "hello-two")
+			_, _ = fmt.Fprint(w, "hello-two")
 		}
 	}))
 	defer server.Close()
@@ -87,10 +87,10 @@ func TestStopAtFirstMatchMultiprotoNoMatch(t *testing.T) {
 		switch r.URL.Path {
 		case "/one":
 			hitsOne.Add(1)
-			fmt.Fprint(w, "nothing-here")
+			_, _ = fmt.Fprint(w, "nothing-here")
 		case "/two":
 			hitsTwo.Add(1)
-			fmt.Fprint(w, "hello-two")
+			_, _ = fmt.Fprint(w, "hello-two")
 		}
 	}))
 	defer server.Close()
@@ -149,10 +149,10 @@ func TestStopAtFirstMatchMultiprotoExtractorFirst(t *testing.T) {
 		switch r.URL.Path {
 		case "/one":
 			hitsOne.Add(1)
-			fmt.Fprint(w, "token=abc")
+			_, _ = fmt.Fprint(w, "token=abc")
 		case "/two":
 			hitsTwo.Add(1)
-			fmt.Fprint(w, "hello-two")
+			_, _ = fmt.Fprint(w, "hello-two")
 		}
 	}))
 	defer server.Close()
@@ -187,13 +187,13 @@ func TestStopAtFirstMatchMultiprotoPerTarget(t *testing.T) {
 		switch r.URL.Path {
 		case "/one":
 			if hitsOne.Add(1) == 1 {
-				fmt.Fprint(w, "hello-one") // first target matches
+				_, _ = fmt.Fprint(w, "hello-one") // first target matches
 				return
 			}
-			fmt.Fprint(w, "nothing-here") // second target does not
+			_, _ = fmt.Fprint(w, "nothing-here") // second target does not
 		case "/two":
 			hitsTwo.Add(1)
-			fmt.Fprint(w, "hello-two")
+			_, _ = fmt.Fprint(w, "hello-two")
 		}
 	}))
 	defer server.Close()
