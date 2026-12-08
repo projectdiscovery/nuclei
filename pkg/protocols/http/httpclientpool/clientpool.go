@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptrace"
-	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -17,13 +16,9 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
-	"golang.org/x/net/idna"
-	"golang.org/x/net/proxy"
 	"golang.org/x/net/publicsuffix"
 
-	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/fastdialer/fastdialer/ja3/impersonate"
-	"github.com/projectdiscovery/networkpolicy"
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -486,54 +481,21 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 			ResponseHeaderTimeout: responseHeaderTimeout,
 		}
 
+		// SOCKS proxies (options.AliveSocksProxy) are already wired into
+		// dialers.Fastdialer in protocolstate.Init, so DialContext and
+		// DialTLSContext route through the SOCKS proxy while enforcing
+		// Fastdialer's network policy.
 		if options.AliveHttpProxy != "" {
 			if proxyURL, err := url.Parse(options.AliveHttpProxy); err == nil {
 				baseProxy := http.ProxyURL(proxyURL)
 				transport.Proxy = func(req *http.Request) (*url.URL, error) {
-					if err := checkProxiedRequestAllowed(options, req); err != nil {
-						return nil, err
+					if options.RestrictLocalNetworkAccess || len(options.ExcludeTargets) > 0 {
+						if err := checkHTTPProxyRequestAllowed(options.ExecutionId, req); err != nil {
+							return nil, err
+						}
 					}
 					return baseProxy(req)
 				}
-			}
-		} else if options.AliveSocksProxy != "" {
-			socksURL, proxyErr := url.Parse(options.AliveSocksProxy)
-			if proxyErr != nil {
-				return nil, proxyErr
-			}
-
-			dialer, err := proxy.FromURL(socksURL, proxy.Direct)
-			if err != nil {
-				return nil, err
-			}
-
-			dc := dialer.(interface {
-				DialContext(ctx context.Context, network, addr string) (net.Conn, error)
-			})
-
-			socksDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
-				if err := checkProxiedAddrAllowed(options, addr); err != nil {
-					return nil, err
-				}
-				return dc.DialContext(ctx, network, addr)
-			}
-
-			transport.DialContext = socksDial
-			transport.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				// upgrade proxy connection to tls
-				conn, err := socksDial(ctx, network, addr)
-				if err != nil {
-					return nil, err
-				}
-				if tlsConfig.ServerName == "" {
-					// addr should be in form of host:port already set from canonicalAddr
-					host, _, err := net.SplitHostPort(addr)
-					if err != nil {
-						return nil, err
-					}
-					tlsConfig.ServerName = host
-				}
-				return tls.Client(conn, tlsConfig), nil
 			}
 		}
 
@@ -848,148 +810,6 @@ func NewTLSConfig(options *types.Options) (*tls.Config, error) {
 	return tlsConfig, nil
 }
 
-func proxiedHostDeniedError(host string) error {
-	return errkit.FromError(protocolstate.ErrHostDenied.Msgf(host)).SetKind(errkit.ErrKindNetworkPermanent)
-}
-
-func loadProxyNetworkPolicy(options *types.Options) (np *networkpolicy.NetworkPolicy, fd *fastdialer.Dialer, hasIPPolicy, hasHostPolicy, failClosed bool) {
-	if options == nil {
-		return nil, nil, false, false, false
-	}
-	d := protocolstate.GetDialersWithId(options.ExecutionId)
-	if d == nil {
-		return nil, nil, false, false, options.RestrictLocalNetworkAccess || len(options.ExcludeTargets) > 0
-	}
-	d.Lock()
-	np = d.NetworkPolicy
-	fd = d.Fastdialer
-	lna := d.RestrictLocalNetworkAccess
-	hasExcluded := len(d.ExcludeTargets) > 0
-	d.Unlock()
-	if np == nil {
-		return nil, nil, false, false, lna || options.RestrictLocalNetworkAccess || hasExcluded || len(options.ExcludeTargets) > 0
-	}
-	hasIPPolicy = lna || options.RestrictLocalNetworkAccess ||
-		(np.DenyRanger != nil && np.DenyRanger.Size() > 0) ||
-		(np.AllowRanger != nil && np.AllowRanger.Size() > 0)
-	hasHostPolicy = len(np.DenyRules) > 0 || len(np.AllowRules) > 0
-	return np, fd, hasIPPolicy, hasHostPolicy, false
-}
-
-func validateProxiedHostname(np *networkpolicy.NetworkPolicy, canonHost string) bool {
-	trimmed := strings.ToLower(strings.TrimSuffix(canonHost, "."))
-	candidates := [3]string{canonHost}
-	count := 1
-	addCandidate := func(candidate string) {
-		if candidate == "" || strings.EqualFold(candidate, trimmed) {
-			return
-		}
-		for i := 0; i < count; i++ {
-			if strings.EqualFold(candidates[i], candidate) {
-				return
-			}
-		}
-		candidates[count] = candidate
-		count++
-	}
-	if asciiHost, err := idna.ToASCII(trimmed); err == nil {
-		addCandidate(asciiHost)
-	}
-	if unicodeHost, err := idna.ToUnicode(trimmed); err == nil {
-		addCandidate(unicodeHost)
-	}
-	if count == 1 {
-		return np.Validate(canonHost)
-	}
-	if len(np.AllowRules) == 0 {
-		for i := 0; i < count; i++ {
-			if !np.Validate(candidates[i]) {
-				return false
-			}
-		}
-		return true
-	}
-	// When AllowRules are present, no form may violate any deny rule or
-	// address restriction, while any form may satisfy the hostname allowlist.
-	denyOnly := *np
-	denyOnly.AllowRules = nil
-	for i := 0; i < count; i++ {
-		if !denyOnly.Validate(candidates[i]) {
-			return false
-		}
-	}
-	for i := 0; i < count; i++ {
-		if np.Validate(candidates[i]) {
-			return true
-		}
-	}
-	return false
-}
-
-// checkProxiedHostAllowed enforces active -lna / -eh network policies for HTTP
-// and SOCKS5 proxied destinations.
-//
-// When no policy is active, proxied requests skip local checks so proxy-only
-// hostnames remain reachable. When only hostname-level -eh rules are active
-// (no -lna and no IP/CIDR/ASN ranges), hostname rules are evaluated without
-// forcing local DNS resolution so proxy-side DNS targets remain usable. When
-// IP/CIDR/-lna policies are active, hostnames are resolved through the
-// execution's Fastdialer (honoring -r resolvers) and every resolved IP must
-// satisfy the policy; if Fastdialer is unavailable, the check fails closed
-// rather than falling back to the OS resolver. Client-side resolution cannot
-// prevent proxy-side DNS rebinding if the proxy resolves a hostname differently.
-func checkProxiedHostAllowed(options *types.Options, rawHost string) error {
-	host := strings.TrimSpace(rawHost)
-	if options == nil || host == "" {
-		return nil
-	}
-
-	np, fd, hasIPPolicy, hasHostPolicy, failClosed := loadProxyNetworkPolicy(options)
-	if failClosed {
-		return proxiedHostDeniedError(host)
-	}
-	if !hasIPPolicy && !hasHostPolicy {
-		return nil
-	}
-
-	canonHost := protocolstate.CanonicalizeHost(host)
-	if canonHost == "" {
-		return proxiedHostDeniedError(host)
-	}
-	if _, err := netip.ParseAddr(canonHost); err == nil {
-		if !np.Validate(canonHost) {
-			return proxiedHostDeniedError(host)
-		}
-		return nil
-	}
-	if !validateProxiedHostname(np, canonHost) {
-		return proxiedHostDeniedError(host)
-	}
-	if !hasIPPolicy {
-		return nil
-	}
-	if fd == nil {
-		return proxiedHostDeniedError(host)
-	}
-
-	dnsData, err := fd.GetDNSData(canonHost)
-	if err != nil || dnsData == nil {
-		return proxiedHostDeniedError(host)
-	}
-	ips := make([]string, 0, len(dnsData.A)+len(dnsData.AAAA))
-	ips = append(ips, dnsData.A...)
-	ips = append(ips, dnsData.AAAA...)
-	if len(ips) == 0 {
-		return proxiedHostDeniedError(host)
-	}
-	for _, ip := range ips {
-		if !np.ValidateAddress(protocolstate.CanonicalizeHost(ip)) {
-			return proxiedHostDeniedError(host)
-		}
-	}
-	return nil
-}
-
 func stripHostPortAndZone(hostport string) string {
 	h := strings.TrimSpace(hostport)
 	if h == "" {
@@ -1002,7 +822,7 @@ func stripHostPortAndZone(hostport string) string {
 	return h
 }
 
-func checkProxiedRequestAllowed(options *types.Options, req *http.Request) error {
+func checkHTTPProxyRequestAllowed(executionID string, req *http.Request) error {
 	if req == nil || req.URL == nil {
 		return nil
 	}
@@ -1013,29 +833,17 @@ func checkProxiedRequestAllowed(options *types.Options, req *http.Request) error
 		if reqHost := strings.TrimSpace(req.Host); reqHost != "" {
 			host := stripHostPortAndZone(reqHost)
 			if host == "" {
-				_, _, hasIPPolicy, hasHostPolicy, failClosed := loadProxyNetworkPolicy(options)
-				if failClosed || hasIPPolicy || hasHostPolicy {
-					return proxiedHostDeniedError(reqHost)
-				}
-				return nil
+				return errkit.FromError(protocolstate.ErrHostDenied.Msgf(reqHost)).SetKind(errkit.ErrKindNetworkPermanent)
 			}
-			return checkProxiedHostAllowed(options, host)
+			if !protocolstate.IsHostAllowed(executionID, host) {
+				return errkit.FromError(protocolstate.ErrHostDenied.Msgf(host)).SetKind(errkit.ErrKindNetworkPermanent)
+			}
+			return nil
 		}
 	}
-	return checkProxiedHostAllowed(options, stripHostPortAndZone(req.URL.Host))
-}
-
-func checkProxiedAddrAllowed(options *types.Options, addr string) error {
-	if options == nil {
-		return nil
+	host := stripHostPortAndZone(req.URL.Host)
+	if host != "" && !protocolstate.IsHostAllowed(executionID, host) {
+		return errkit.FromError(protocolstate.ErrHostDenied.Msgf(host)).SetKind(errkit.ErrKindNetworkPermanent)
 	}
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		_, _, hasIPPolicy, hasHostPolicy, failClosed := loadProxyNetworkPolicy(options)
-		if failClosed || hasIPPolicy || hasHostPolicy {
-			return proxiedHostDeniedError(addr)
-		}
-		return nil
-	}
-	return checkProxiedHostAllowed(options, host)
+	return nil
 }
