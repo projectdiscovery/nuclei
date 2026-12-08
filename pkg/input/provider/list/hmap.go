@@ -390,7 +390,10 @@ func (i *ListInputProvider) initializeInputSources(opts *Options) error {
 func (i *ListInputProvider) scanInputFromReader(executionId string, reader io.Reader) error {
 	scanner := bufio.NewScanner(reader)
 	for scanner.Scan() {
-		if err := i.addInput(executionId, scanner.Text()); err != nil {
+		// a UTF-8 byte order mark (written by Windows editors) would
+		// otherwise become part of the target and make it unusable
+		line := strings.TrimPrefix(scanner.Text(), "\ufeff")
+		if err := i.addInput(executionId, line); err != nil {
 			return err
 		}
 	}

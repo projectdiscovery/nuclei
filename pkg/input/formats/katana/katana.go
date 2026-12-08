@@ -18,6 +18,8 @@ import (
 	"strings"
 
 	"github.com/projectdiscovery/gologger"
+	"golang.org/x/net/http/httpguts"
+
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
@@ -222,6 +224,14 @@ func mergeRawHeaders(rr *types.RequestResponse, structured map[string]string) ma
 // parses it back into a RequestResponse, reusing the well-tested raw parser so
 // the resulting object is identical in shape to the other input formats.
 func (k *KatanaFormat) buildFromComponents(method, endpoint string, headers map[string]string, body string) (*types.RequestResponse, error) {
+	// The method lands in the request line as-is. A crawled form method is
+	// attacker-controlled markup, so reject anything that is not a single
+	// HTTP token: a space would append extra request-line fields and retarget
+	// the request (the raw parser keeps the second field as the path).
+	if !httpguts.ValidHeaderFieldName(method) {
+		return nil, fmt.Errorf("invalid method %q: not an HTTP token", method)
+	}
+
 	parsed, err := url.Parse(endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("invalid endpoint: %w", err)
@@ -233,6 +243,11 @@ func (k *KatanaFormat) buildFromComponents(method, endpoint string, headers map[
 	requestURI := parsed.RequestURI()
 	if requestURI == "" {
 		requestURI = "/"
+	}
+	// EscapedPath is escaped, but RawQuery is not: a space in the query would
+	// split the request target and silently drop the rest of the line.
+	if strings.ContainsAny(requestURI, " \t") {
+		return nil, fmt.Errorf("invalid endpoint %q: request target contains whitespace", endpoint)
 	}
 
 	var sb strings.Builder

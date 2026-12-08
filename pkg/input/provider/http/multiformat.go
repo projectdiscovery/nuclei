@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/pkg/errors"
-	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats/burp"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats/har"
@@ -37,10 +36,12 @@ type HttpMultiFormatOptions struct {
 // HttpInputProvider implements an input provider for nuclei that loads
 // inputs from multiple formats like burp, openapi, postman,proxify, etc.
 type HttpInputProvider struct {
-	format    formats.Format
-	inputData []byte
-	inputFile string
-	count     int64
+	format formats.Format
+	// requests are parsed once, when the provider is created. Iterate runs
+	// once per template, and re-parsing the input every time repeated the
+	// warnings of the format for each template and regenerated every request.
+	requests []*types.RequestResponse
+	count    int64
 }
 
 // NewHttpInputProvider creates a new input provider for nuclei from a file
@@ -88,14 +89,16 @@ func NewHttpInputProvider(opts *HttpMultiFormatOptions) (*HttpInputProvider, err
 		return nil, errors.New("input file is empty")
 	}
 
+	var requests []*types.RequestResponse
 	parseErr := format.Parse(bytes.NewReader(data), func(request *types.RequestResponse) bool {
 		count++
+		requests = append(requests, request)
 		return true
 	}, opts.InputFile)
 	if parseErr != nil {
 		return nil, errors.Wrap(parseErr, "could not parse input file")
 	}
-	return &HttpInputProvider{format: format, inputData: data, inputFile: opts.InputFile, count: count}, nil
+	return &HttpInputProvider{format: format, requests: requests, count: count}, nil
 }
 
 // Count returns the number of items for input provider
@@ -105,14 +108,15 @@ func (i *HttpInputProvider) Count() int64 {
 
 // Iterate over all inputs in order
 func (i *HttpInputProvider) Iterate(callback func(value *contextargs.MetaInput) bool) {
-	err := i.format.Parse(bytes.NewReader(i.inputData), func(request *types.RequestResponse) bool {
+	for _, request := range i.requests {
+		// every caller gets its own copy, as templates can change the request
+		request = request.Clone()
 		metaInput := contextargs.NewMetaInput()
 		metaInput.ReqResp = request
 		metaInput.Input = request.URL.String()
-		return callback(metaInput)
-	}, i.inputFile)
-	if err != nil {
-		gologger.Warning().Msgf("Could not parse input file while iterating: %s\n", err)
+		if !callback(metaInput) {
+			return
+		}
 	}
 }
 

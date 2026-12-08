@@ -2,6 +2,7 @@ package dns
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/dns/dnsclientpool"
 	"github.com/projectdiscovery/retryabledns"
 )
 
@@ -33,14 +35,14 @@ func TestDNSTraceObeysNetworkPolicy(t *testing.T) {
 	// test can see a trace that ignores the policy, and must skip it when the
 	// policy denies the address.
 	t.Run("allowed", func(t *testing.T) {
-		require.NotZero(t, runTraceAgainstLoopbackNameServer(t, nil), "trace did not query the allowed name server")
+		require.NotZero(t, runTraceAgainstLoopbackNameServer(t, nil, false), "trace did not query the allowed name server")
 	})
 	t.Run("denied", func(t *testing.T) {
-		require.Zero(t, runTraceAgainstLoopbackNameServer(t, []string{"127.0.0.1"}), "trace queried a denied name server")
+		require.Zero(t, runTraceAgainstLoopbackNameServer(t, []string{"127.0.0.1"}, false), "trace queried a denied name server")
 	})
 }
 
-func runTraceAgainstLoopbackNameServer(t *testing.T, excludeTargets []string) int32 {
+func runTraceAgainstLoopbackNameServer(t *testing.T, excludeTargets []string, brokenSystemResolver bool) int32 {
 	t.Helper()
 	var internalHits atomic.Int32
 	internal := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
@@ -84,6 +86,9 @@ func runTraceAgainstLoopbackNameServer(t *testing.T, excludeTargets []string) in
 	net.DefaultResolver = &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			if brokenSystemResolver {
+				return nil, errors.New("system resolver must not be used by a trace")
+			}
 			var d net.Dialer
 			return d.DialContext(ctx, "udp", public)
 		},
@@ -121,4 +126,29 @@ func runTraceAgainstLoopbackNameServer(t *testing.T, excludeTargets []string) in
 	require.NoError(t, err)
 	require.Contains(t, event["trace"], "ns.nuclei-test", "trace did not query the root servers")
 	return internalHits.Load()
+}
+
+// The name servers of a trace are looked up through the scan resolvers, so a
+// trace works when the system resolver is unusable or not the one in -r.
+func TestDNSTraceResolvesNameServersThroughScanResolvers(t *testing.T) {
+	require.NotZero(t, runTraceAgainstLoopbackNameServer(t, nil, true), "trace did not query the name server resolved by the scan resolvers")
+}
+
+func TestDNSTraceStopsWhenContextIsDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var hits atomic.Int32
+	server := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+		hits.Add(1)
+		_ = w.WriteMsg(new(dns.Msg).SetReply(q))
+	})
+	previousRoots := retryabledns.RootDNSServersIPv4
+	retryabledns.RootDNSServersIPv4 = []string{server}
+	t.Cleanup(func() { retryabledns.RootDNSServersIPv4 = previousRoots })
+	client, err := retryabledns.New([]string{server}, 1)
+	require.NoError(t, err)
+
+	_, err = trace(ctx, t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 5)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Zero(t, hits.Load(), "a canceled trace still queried name servers")
 }

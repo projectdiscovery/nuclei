@@ -1,7 +1,9 @@
 package json
 
 import (
+	"io"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/types"
@@ -77,4 +79,23 @@ func TestBuildProxifyResponseAppendsBody(t *testing.T) {
 	require.NotNil(t, resp)
 	require.Equal(t, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", resp.Raw)
 	require.Equal(t, "hello", resp.Body)
+}
+
+// A JSONL input saved as "UTF-8 with BOM" must still load: before the BOM was
+// skipped, the decoder ended the stream at the mark and every entry was
+// silently dropped without an error.
+func TestJSONFormatterParseSkipsByteOrderMark(t *testing.T) {
+	format := New()
+
+	proxifyInputFile := "../testdata/ginandjuice.proxify.json"
+	data, err := os.ReadFile(proxifyInputFile)
+	require.NoError(t, err)
+
+	var urls []string
+	err = format.Parse(io.MultiReader(strings.NewReader("\ufeff"), strings.NewReader(string(data))), func(request *types.RequestResponse) bool {
+		urls = append(urls, request.URL.String())
+		return false
+	}, proxifyInputFile)
+	require.NoError(t, err)
+	require.ElementsMatch(t, urls, expectedURLs)
 }

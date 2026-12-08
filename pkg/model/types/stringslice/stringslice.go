@@ -87,25 +87,9 @@ func (stringSlice StringSlice) MarshalJSON() ([]byte, error) {
 }
 
 func (stringSlice *StringSlice) UnmarshalJSON(data []byte) error {
-	var marshalledValueAsString string
-	var marshalledValuesAsSlice []string
-
-	sliceMarshalError := json.Unmarshal(data, &marshalledValuesAsSlice)
-	if sliceMarshalError != nil {
-		stringMarshalError := json.Unmarshal(data, &marshalledValueAsString)
-		if stringMarshalError != nil {
-			return stringMarshalError
-		}
-	}
-
-	var result []string
-	switch {
-	case len(marshalledValuesAsSlice) > 0:
-		result = marshalledValuesAsSlice
-	case !utils.IsBlank(marshalledValueAsString):
-		result = strings.Split(marshalledValueAsString, ",")
-	default:
-		result = []string{}
+	result, err := unmarshalJSONToSlice(data)
+	if err != nil {
+		return err
 	}
 
 	values := make([]string, 0, len(result))
@@ -114,6 +98,30 @@ func (stringSlice *StringSlice) UnmarshalJSON(data []byte) error {
 	}
 	stringSlice.Value = values
 	return nil
+}
+
+// unmarshalJSONToSlice reads a JSON string or array of strings into a slice,
+// splitting a single string on commas, without changing the values.
+func unmarshalJSONToSlice(data []byte) ([]string, error) {
+	var marshalledValueAsString string
+	var marshalledValuesAsSlice []string
+
+	sliceMarshalError := json.Unmarshal(data, &marshalledValuesAsSlice)
+	if sliceMarshalError != nil {
+		stringMarshalError := json.Unmarshal(data, &marshalledValueAsString)
+		if stringMarshalError != nil {
+			return nil, stringMarshalError
+		}
+	}
+
+	switch {
+	case len(marshalledValuesAsSlice) > 0:
+		return marshalledValuesAsSlice, nil
+	case !utils.IsBlank(marshalledValueAsString):
+		return strings.Split(marshalledValueAsString, ","), nil
+	default:
+		return []string{}, nil
+	}
 }
 
 func marshalStringToSlice(unmarshal func(interface{}) error) ([]string, error) {
