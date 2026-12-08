@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"strings"
@@ -11,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	gpsession "github.com/projectdiscovery/goimpacket/pkg/session"
+	gpsmb "github.com/projectdiscovery/goimpacket/pkg/smb"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
@@ -375,3 +378,34 @@ func (f fakeFileInfo) Mode() os.FileMode {
 func (f fakeFileInfo) ModTime() time.Time { return f.mod }
 func (f fakeFileInfo) IsDir() bool        { return f.n.isDir }
 func (f fakeFileInfo) Sys() any           { return nil }
+
+// The real client has no streaming Open, so readFile fell back to Cat, which
+// loads the whole file before the size limit is checked. The backend of a real
+// session must offer Open so the limit is applied while reading.
+func TestClientBackendStreamsFiles(t *testing.T) {
+	sess := &Session{client: gpsmb.NewClient(gpsession.Target{Host: "127.0.0.1", Port: 445}, &gpsession.Credentials{})}
+	opener, ok := sess.ops().(shareOpener)
+	require.True(t, ok, "a real session must read files through Open")
+
+	_, err := opener.Open("a.txt")
+	require.Error(t, err, "Open without a mounted share must fail, not panic")
+}
+
+// maxBytes+1 wrapped negative at MaxInt64, so the probe read nothing and a
+// small file came back empty without an error.
+func TestReadFileAtMaximumLimit(t *testing.T) {
+	fake := newFakeBackend(map[string][]fakeNode{
+		".": {{name: "a.txt", size: 1, content: "x"}},
+	})
+	sess := &Session{backend: fake}
+	body, err := sess.ReadFile("share", "a.txt", math.MaxInt64)
+	require.NoError(t, err)
+	require.Equal(t, "x", body)
+
+	body, err = sess.ReadFile("share", "a.txt", 1)
+	require.NoError(t, err)
+	require.Equal(t, "x", body)
+
+	_, err = sess.ReadFile("share", "a.txt", 0)
+	require.NoError(t, err)
+}

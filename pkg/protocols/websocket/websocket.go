@@ -205,6 +205,10 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	// only set as a header, so a server that echoes the requested subprotocol
 	// (e.g. Vite's "vite-hmr") would otherwise fail the handshake.
 	var subprotocols []string
+	// A template may spell the Host header in several cases; hostHeaderKey
+	// picks the one that supplies the dialer host.
+	hostKey := hostHeaderKey(request.Headers)
+	dialerHost := ""
 	for key, value := range request.Headers {
 		result, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: value, Values: payloadValues})
 		if dataErr != nil {
@@ -222,6 +226,22 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 				if trimmed := strings.TrimSpace(proto); trimmed != "" && !strings.ContainsAny(trimmed, "\r\n") {
 					subprotocols = append(subprotocols, trimmed)
 				}
+			}
+			continue
+		}
+
+		if strings.EqualFold(key, "Host") {
+			// gobwas writes Host from the dial URL before the custom headers,
+			// so a Host left in the header map would send two Host lines, which
+			// servers reject; set it as the dialer host instead. The value is
+			// written into the handshake request line verbatim, so a CR or LF
+			// would smuggle extra handshake lines; reject it like a smuggled
+			// subprotocol value.
+			if key == hostKey {
+				if strings.ContainsAny(result.Text, "\r\n") {
+					return errors.New("websocket: Host header value must not contain CR or LF")
+				}
+				dialerHost = result.Text
 			}
 			continue
 		}
@@ -245,6 +265,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	var dialed bool
 	var dialErr error
 	websocketDialer := ws.Dialer{
+		Host:      dialerHost,
 		Header:    ws.HandshakeHeaderHTTP(header),
 		Protocols: subprotocols,
 		Timeout:   time.Duration(requestOptions.Options.Timeout) * time.Second,
@@ -416,7 +437,7 @@ func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map
 			return nil, "", nil, errors.Wrap(err, "could not write request to server")
 		}
 
-		msg, opCode, err := wsutil.ReadServerData(conn)
+		msg, opCode, err := readServerMessage(conn, maxMessageSize)
 		if err != nil {
 			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 			requestOptions.Progress.IncrementFailedRequestsBy(1)
@@ -444,6 +465,57 @@ func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map
 	return inputEvents, reqBuilder.String(), durations, nil
 }
 
+// maxMessageSize bounds one data message received from the server, whatever the
+// number of frames it comes in. The target chooses the length, and the whole
+// message is held in memory, so a hostile server could otherwise exhaust it.
+// It matches the 10MB limit on an HTTP response body.
+var maxMessageSize int64 = 10 * 1024 * 1024
+
+// readServerMessage reads the next text or binary message from conn like
+// wsutil.ReadServerData, which has no size limit, and fails on a message above
+// limit bytes without reading the rest of it. Control frames are handled as
+// wsutil.ReadServerData does.
+func readServerMessage(conn net.Conn, limit int64) ([]byte, ws.OpCode, error) {
+	controlHandler := wsutil.ControlFrameHandler(conn, ws.StateClientSide)
+	reader := wsutil.Reader{
+		Source:         conn,
+		State:          ws.StateClientSide,
+		CheckUTF8:      true,
+		OnIntermediate: controlHandler,
+	}
+	for {
+		header, err := reader.NextFrame()
+		if err != nil {
+			return nil, 0, err
+		}
+		if header.OpCode.IsControl() {
+			if err := controlHandler(header, &reader); err != nil {
+				return nil, 0, err
+			}
+			continue
+		}
+		if header.OpCode&(ws.OpText|ws.OpBinary) == 0 {
+			if err := reader.Discard(); err != nil {
+				return nil, 0, err
+			}
+			continue
+		}
+		if header.Length > limit {
+			return nil, 0, fmt.Errorf("websocket message is larger than %d bytes", limit)
+		}
+
+		message, err := io.ReadAll(io.LimitReader(&reader, limit+1))
+		if err != nil {
+			return nil, 0, err
+		}
+		if int64(len(message)) > limit {
+			return nil, 0, fmt.Errorf("websocket message is larger than %d bytes", limit)
+		}
+
+		return message, header.OpCode, nil
+	}
+}
+
 func addWebsocketDurationFields(event map[string]interface{}, durations []time.Duration) {
 	for i, duration := range durations {
 		seconds := duration.Seconds()
@@ -453,6 +525,24 @@ func addWebsocketDurationFields(event map[string]interface{}, durations []time.D
 }
 
 // getAddress returns the address of the host to make request to
+// hostHeaderKey returns the template header key that carries the Host value,
+// matching its name case-insensitively like HTTP does. The exact "Host"
+// spelling wins; among other spellings the lowest key in byte order is used,
+// so the choice does not depend on map iteration order. It returns "" when no
+// Host header is set.
+func hostHeaderKey(headers map[string]string) string {
+	if _, ok := headers["Host"]; ok {
+		return "Host"
+	}
+	found := ""
+	for k := range headers {
+		if strings.EqualFold(k, "Host") && (found == "" || k < found) {
+			found = k
+		}
+	}
+	return found
+}
+
 func getAddress(toTest string) (string, error) {
 	parsed, err := url.Parse(toTest)
 	if err != nil {
@@ -464,7 +554,10 @@ func getAddress(toTest string) (string, error) {
 		return "", fmt.Errorf("invalid url scheme provided: %s", scheme)
 	}
 	if parsed != nil && parsed.Host != "" {
-		return parsed.Host, nil
+		// The bare hostname: the result feeds tls.Config.ServerName, where a
+		// "host:port" value is written into the SNI extension verbatim, and
+		// dialer.GetDialedIP, whose history is keyed without the port.
+		return parsed.Hostname(), nil
 	}
 	return "", nil
 }
