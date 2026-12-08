@@ -30,7 +30,7 @@ func normalizeTargetURL(input string) string {
 	for i := 0; i < len(scheme); i++ {
 		c := scheme[i]
 		isLetter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
-		if !isLetter && (i == 0 || !(c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.')) {
+		if !isLetter && (i == 0 || (c < '0' || c > '9') && c != '+' && c != '-' && c != '.') {
 			return input
 		}
 	}
