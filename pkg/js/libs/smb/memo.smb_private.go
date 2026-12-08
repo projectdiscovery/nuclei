@@ -6,8 +6,6 @@ import (
 
 	"errors"
 
-	"fmt"
-
 	"time"
 
 	"github.com/praetorian-inc/fingerprintx/pkg/plugins"
@@ -16,7 +14,7 @@ import (
 )
 
 func memoizedcollectSMBv2Metadata(ctx context.Context, executionId string, host string, port int, timeout time.Duration) (*plugins.ServiceSMB, error) {
-	hash := "collectSMBv2Metadata" + ":" + fmt.Sprint(executionId) + ":" + fmt.Sprint(host) + ":" + fmt.Sprint(port) + ":" + fmt.Sprint(timeout)
+	hash := protocolstate.MemoKey("smb.collectSMBv2Metadata", executionId, host, port, timeout)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return collectSMBv2Metadata(ctx, executionId, host, port, timeout)
