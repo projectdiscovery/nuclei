@@ -132,7 +132,10 @@ func getServerInfoAuth(ctx context.Context, executionId string, host string, por
 	return infoCmd.Val(), nil
 }
 
-// IsAuthenticated checks if the redis server requires authentication
+// IsAuthenticated checks if the redis server requires authentication. It
+// returns true when the server answers PING with an authentication error, false
+// when it answers PONG without a password, and an error when the port does not
+// speak redis.
 // @example
 // ```javascript
 // const redis = require('nuclei/redis');
@@ -145,6 +148,9 @@ func IsAuthenticated(ctx context.Context, host string, port int) (bool, error) {
 
 // @memo
 func isAuthenticated(ctx context.Context, executionId string, host string, port int) (bool, error) {
+	if !protocolstate.IsHostAllowed(executionId, host) {
+		return false, protocolstate.ErrHostDenied.Msgf(host)
+	}
 	plugin := pluginsredis.REDISPlugin{}
 	timeout := 5 * time.Second
 	dialer := protocolstate.GetDialersWithId(executionId)
@@ -161,11 +167,18 @@ func isAuthenticated(ctx context.Context, executionId string, host string, port 
 		_ = conn.Close()
 	}()
 
-	_, err = plugin.Run(conn, timeout, plugins.Target{Host: host})
+	service, err := plugin.Run(conn, timeout, plugins.Target{Host: host})
 	if err != nil {
 		return false, err
 	}
-	return true, nil
+	if service == nil {
+		return false, fmt.Errorf("%s is not a redis server", net.JoinHostPort(host, strconv.Itoa(port)))
+	}
+	info, ok := service.Metadata().(plugins.ServiceRedis)
+	if !ok {
+		return false, fmt.Errorf("could not read the redis service info of %s", net.JoinHostPort(host, strconv.Itoa(port)))
+	}
+	return info.AuthRequired, nil
 }
 
 // RunLuaScript runs a lua script on the redis server

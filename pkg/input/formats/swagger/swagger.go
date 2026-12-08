@@ -42,6 +42,7 @@ func (j *SwaggerFormat) SetOptions(options formats.InputFormatOptions) {
 // function for each RawRequest it discovers.
 func (j *SwaggerFormat) Parse(input io.Reader, resultsCb formats.ParseReqRespCallback, filePath string) error {
 	schemav2 := &openapi2.T{}
+	input = formats.SkipByteOrderMark(input)
 	ext := path.Ext(filePath)
 	var err error
 	if ext == ".yaml" || ext == ".yml" {
