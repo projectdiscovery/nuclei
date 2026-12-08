@@ -180,7 +180,7 @@ func New(options *types.Options) (*Runner, error) {
 			DisablePublicTemplates: options.PublicTemplateDisableDownload,
 			Channel:                options.UpdateTemplatesChannel,
 		}
-		templatesVersion := config.DefaultConfig.TemplateVersion
+		templatesVersion := config.DefaultConfig.GetTemplateVersion()
 		if err := tm.FreshInstallIfNotExists(); err != nil {
 			runner.Logger.Warning().Msgf("Failed to install nuclei templates: %s\n", err)
 		}
@@ -202,7 +202,7 @@ func New(options *types.Options) (*Runner, error) {
 			noUpdates := !config.DefaultConfig.NeedsTemplateUpdate()
 			if tm.Channel == installer.TemplatesChannelLatest {
 				// the latest channel updates without a new release
-				noUpdates = config.DefaultConfig.TemplateVersion == templatesVersion
+				noUpdates = config.DefaultConfig.GetTemplateVersion() == templatesVersion
 			}
 			if noUpdates {
 				runner.Logger.Info().Msgf("No new updates found for nuclei templates")
