@@ -340,6 +340,30 @@ func (template *Template) MarshalYAML() ([]byte, error) {
 	return out, multierr.Append(marshalErr, errValidate)
 }
 
+// mergeProtocolAliases moves the requests given under the http and tcp keys
+// into RequestsHTTP and RequestsNetwork, which is where the rest of the code
+// reads them, and rejects a template that uses both spellings of a protocol.
+func (template *Template) mergeProtocolAliases() error {
+	if HasRequest(template.RequestsHTTP) && HasRequest(template.RequestsWithHTTP) {
+		return errkit.New("use http or requests, both are not supported", "tag", "invalid_template")
+	}
+
+	if HasRequest(template.RequestsNetwork) && HasRequest(template.RequestsWithTCP) {
+		return errkit.New("use tcp or network, both are not supported", "tag", "invalid_template")
+	}
+
+	if HasRequest(template.RequestsWithHTTP) {
+		template.RequestsHTTP = template.RequestsWithHTTP
+		template.RequestsWithHTTP = nil
+	}
+
+	if HasRequest(template.RequestsWithTCP) {
+		template.RequestsNetwork = template.RequestsWithTCP
+		template.RequestsWithTCP = nil
+	}
+	return nil
+}
+
 // UnmarshalYAML forces recursive struct validation after unmarshal operation
 func (template *Template) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	type Alias Template
@@ -367,20 +391,8 @@ func (template *Template) UnmarshalYAML(unmarshal func(interface{}) error) error
 		_ = deprecatedProtocolNameTemplates.Set(template.ID, true)
 	}
 
-	if HasRequest(alias.RequestsHTTP) && HasRequest(alias.RequestsWithHTTP) {
-		return errkit.New("use http or requests, both are not supported", "tag", "invalid_template")
-	}
-
-	if HasRequest(alias.RequestsNetwork) && HasRequest(alias.RequestsWithTCP) {
-		return errkit.New("use tcp or network, both are not supported", "tag", "invalid_template")
-	}
-
-	if HasRequest(alias.RequestsWithHTTP) {
-		template.RequestsHTTP = alias.RequestsWithHTTP
-	}
-
-	if HasRequest(alias.RequestsWithTCP) {
-		template.RequestsNetwork = alias.RequestsWithTCP
+	if err := template.mergeProtocolAliases(); err != nil {
+		return err
 	}
 
 	err = tplValidator.Struct(template)
@@ -529,7 +541,23 @@ func (template *Template) GetFileImportContents() ([][]byte, bool) {
 
 // addRequestsToQueue adds protocol requests to the queue and preserves order of the protocols and requests
 func (template *Template) addRequestsToQueue(keys ...string) {
+	// The deprecated spellings address the same request list as the current
+	// one, so a document carrying both (one of them empty, or the both-
+	// spellings check would have failed) must not queue the protocol twice.
+	seen := make(map[string]struct{}, len(keys))
 	for _, key := range keys {
+		canonical := key
+		switch key {
+		case "requests":
+			canonical = types.HTTPProtocol.String()
+		case "network":
+			canonical = types.NetworkProtocol.String()
+		}
+		if _, ok := seen[canonical]; ok {
+			continue
+		}
+		seen[canonical] = struct{}{}
+
 		switch key {
 		case types.DNSProtocol.String():
 			template.RequestsQueue = append(template.RequestsQueue, template.convertRequestToProtocolsRequest(template.RequestsDNS)...)
@@ -632,6 +660,9 @@ func (template *Template) unmarshalJSONStrict(data []byte) error {
 // finalizeFromJSON runs the post-decode struct validation and multi-protocol
 // bookkeeping shared by the lax and strict JSON paths.
 func (template *Template) finalizeFromJSON(data []byte) error {
+	if err := template.mergeProtocolAliases(); err != nil {
+		return err
+	}
 	if err := tplValidator.Struct(template); err != nil {
 		return err
 	}
