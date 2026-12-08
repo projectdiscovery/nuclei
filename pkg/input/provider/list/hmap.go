@@ -614,16 +614,17 @@ func parseExcludeTarget(value string) (excludeTarget, bool) {
 					return excludeTarget{ip: ip}, true
 				case strings.HasPrefix(rest, ":") && !strings.Contains(rest, "/"):
 					return excludeTarget{ip: ip, port: rest[1:]}, true
+				case strings.Contains(rest, "/"):
+					// A bracketed ip literal carrying a path needs URL
+					// parsing: the port fast path would swallow the path
+					// into the port, and the brackets would read as regex
+					// syntax below. Non-IP bracketed values keep their
+					// regex semantics.
+					if u, err := urlutil.ParseURL(value, true); err == nil && u != nil && u.Hostname() != "" {
+						return hostExcludeTarget(u.Hostname(), u.Port()), true
+					}
+					return excludeTarget{}, false
 				}
-			}
-			// A bracketed value carrying a path needs URL parsing: the port
-			// fast path would swallow the path into the port, and the brackets
-			// would read as regex syntax below.
-			if strings.Contains(value, "/") {
-				if u, err := urlutil.ParseURL(value, true); err == nil && u != nil && u.Hostname() != "" {
-					return hostExcludeTarget(u.Hostname(), u.Port()), true
-				}
-				return excludeTarget{}, false
 			}
 		}
 	}
@@ -719,8 +720,19 @@ func (i *ListInputProvider) delItem(targets ...*contextargs.MetaInput) {
 		if host == "" {
 			host = strings.ToLower(tmpUrl.Host)
 		}
+		// A normalized target drops a default port; compare exclusions
+		// against the effective port of the stored URL instead.
+		port := tmpUrl.Port()
+		if port == "" {
+			switch strings.ToLower(tmpUrl.Scheme) {
+			case "http":
+				port = "80"
+			case "https":
+				port = "443"
+			}
+		}
 		for _, pt := range parsed {
-			if pt.matches(host, tmpUrl.Port(), tmpUrl.Host) {
+			if pt.matches(host, port, tmpUrl.Host) {
 				keysToDelete = append(keysToDelete, tmpKey)
 				break
 			}
