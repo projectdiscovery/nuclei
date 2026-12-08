@@ -236,7 +236,7 @@ func (i *ListInputProvider) Set(executionId string, value string) {
 
 // set stores value bound to selection; a nil selection runs every template.
 func (i *ListInputProvider) set(executionId string, value string, selection *targetprofile.Selection) {
-	URL := strings.TrimSpace(value)
+	URL := normalizeTargetURL(strings.TrimSpace(value))
 	if URL == "" {
 		return
 	}
@@ -283,7 +283,7 @@ func (i *ListInputProvider) SetWithProbe(executionId string, value string, probe
 
 // SetWithExclusions normalizes and stores passed input values if not excluded
 func (i *ListInputProvider) SetWithExclusions(executionId string, value string) error {
-	URL := strings.TrimSpace(value)
+	URL := normalizeTargetURL(strings.TrimSpace(value))
 	if URL == "" {
 		return nil
 	}
@@ -488,7 +488,7 @@ func (i *ListInputProvider) isExcludedInput(metaInput *contextargs.MetaInput) bo
 }
 
 func (i *ListInputProvider) Del(executionId string, value string) {
-	URL := strings.TrimSpace(value)
+	URL := normalizeTargetURL(strings.TrimSpace(value))
 	if URL == "" {
 		return
 	}
