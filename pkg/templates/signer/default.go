@@ -3,6 +3,8 @@ package signer
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
@@ -12,6 +14,12 @@ import (
 
 // DefaultTemplateVerifiers contains the default template verifiers
 var DefaultTemplateVerifiers []*TemplateSigner
+
+// defaultVerifiersMu guards DefaultTemplateVerifiers. The slice is appended
+// at init and can grow at runtime through AddSignerToDefault while the
+// engine reads it during template compilation, so every runtime mutation and
+// read outside init goes through it.
+var defaultVerifiersMu sync.RWMutex
 
 func init() {
 	h := &KeyHandler{
@@ -50,11 +58,31 @@ func readUserVerifier(dir string) (*KeyHandler, error) {
 	return usr, nil
 }
 
+// DefaultVerifiers returns a copy of the default template verifiers. The
+// list can grow at runtime through AddSignerToDefault, so callers iterating
+// it must work on a snapshot instead of the shared slice.
+func DefaultVerifiers() []*TemplateSigner {
+	defaultVerifiersMu.RLock()
+	defer defaultVerifiersMu.RUnlock()
+	return slices.Clone(DefaultTemplateVerifiers)
+}
+
+// IsDefaultVerifier reports whether s is currently a default verifier. It is
+// the allocation-free alternative to slices.Contains(DefaultVerifiers(), s)
+// for hot paths such as the verification cache lookup.
+func IsDefaultVerifier(s *TemplateSigner) bool {
+	defaultVerifiersMu.RLock()
+	defer defaultVerifiersMu.RUnlock()
+	return slices.Contains(DefaultTemplateVerifiers, s)
+}
+
 // AddSignerToDefault adds a signer to the default list of signers
 func AddSignerToDefault(s *TemplateSigner) error {
 	if s == nil {
 		return errkit.New("signer is nil")
 	}
+	defaultVerifiersMu.Lock()
 	DefaultTemplateVerifiers = append(DefaultTemplateVerifiers, s)
+	defaultVerifiersMu.Unlock()
 	return nil
 }
