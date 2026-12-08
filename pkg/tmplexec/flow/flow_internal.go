@@ -57,10 +57,10 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 			err := req.ExecuteWithResults(inputItem, output.InternalEvent(f.options.GetTemplateCtx(f.ctx.Input.MetaInput).GetAll()), output.InternalEvent{}, f.protocolResultCallback(req, matcherStatus, opts))
 			f.executions[req].Add(1)
 
-			if shouldStop() {
-				return true
-			}
 			if f.logUnresponsiveSkip(err) {
+				if shouldStop() {
+					return true
+				}
 				continue
 			}
 			if err != nil {
@@ -76,12 +76,18 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 				}
 				return matcherStatus.Load()
 			}
+			if shouldStop() {
+				return true
+			}
 		}
 		return matcherStatus.Load()
 	}
 
 	// execution logic for http("0") or http("get-aws-vpcs")
 	for _, id := range opts.reqIDS {
+		if shouldStop() {
+			return true
+		}
 		req, ok := reqMap[id]
 		if !ok {
 			f.ctx.LogError(fmt.Errorf("[%v] invalid request id '%s' provided", f.options.TemplateID, id))
@@ -143,7 +149,7 @@ func (f *FlowExecutor) protocolResultCallback(req protocols.Request, matcherStat
 			// this is a conflicting behaviour with iterate-all
 			if result.HasOperatorResult() {
 				f.results.CompareAndSwap(false, true)
-				if result.OperatorsResult.Matched {
+				if utils.IsOutputMatch(result) {
 					f.matched.CompareAndSwap(false, true)
 				}
 				// this is to handle case where there is any operator result (matcher or extractor)

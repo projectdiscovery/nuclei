@@ -224,3 +224,57 @@ func TestStopAtFirstMatchMultiprotoPerTarget(t *testing.T) {
 	require.Equal(t, int32(2), hitsOne.Load(), "both targets should run request one")
 	require.Equal(t, int32(1), hitsTwo.Load(), "target two's request two must run (target one's match must not leak across targets)")
 }
+
+const safmInternalTemplate = `id: safm-multiproto-internal
+info:
+  name: safm-multiproto-internal
+  author: test
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/check"
+    matchers:
+      - type: word
+        internal: true
+        words:
+          - "check-ok"
+  - method: GET
+    path:
+      - "{{BaseURL}}/exploit"
+    matchers:
+      - type: word
+        words:
+          - "exploit-ok"
+`
+
+// A match of an internal matcher is not a result, so with -spm it must not
+// stop the requests that follow it.
+func TestStopAtFirstMatchMultiprotoInternalPrecondition(t *testing.T) {
+	var hitsExploit atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/check":
+			_, _ = fmt.Fprint(w, "check-ok")
+		case "/exploit":
+			hitsExploit.Add(1)
+			_, _ = fmt.Fprint(w, "exploit-ok")
+		}
+	}))
+	defer server.Close()
+
+	templatePath := filepath.Join(t.TempDir(), "safm-internal.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(safmInternalTemplate), 0o644))
+	executerOpts.Options.StopAtFirstMatch = true
+	defer func() { executerOpts.Options.StopAtFirstMatch = false }()
+
+	tmpl, err := templates.Parse(templatePath, nil, executerOpts)
+	require.NoError(t, err)
+	require.NoError(t, tmpl.Executer.Compile())
+
+	ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), server.URL))
+	matched, err := tmpl.Executer.Execute(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, hitsExploit.Load(), "the request after the internal precondition must be sent")
+	require.True(t, matched)
+}

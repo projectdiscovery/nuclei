@@ -76,7 +76,7 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 				g.results.CompareAndSwap(false, true)
 				// only a real match counts for stop-at-first-match: extractor-only
 				// events (the login-flow pattern) must not stop the remaining requests
-				if event.OperatorsResult.Matched {
+				if utils.IsOutputMatch(event) {
 					matched.CompareAndSwap(false, true)
 				}
 			}

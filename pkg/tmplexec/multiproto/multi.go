@@ -114,7 +114,7 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 			// events (the login-flow pattern) must not stop the remaining requests
 			if event.HasOperatorResult() {
 				m.results.CompareAndSwap(false, true)
-				if event.OperatorsResult.Matched {
+				if utils.IsOutputMatch(event) {
 					matched.CompareAndSwap(false, true)
 				}
 			}
