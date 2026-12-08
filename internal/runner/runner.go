@@ -559,7 +559,7 @@ func (r *Runner) Close() {
 	// Drop any in-memory auto-login session so nuclei does not retain live
 	// session material after the scan (server-side sessions expire on their own).
 	if r.authProvider != nil {
-		r.authProvider.Close()
+		_ = authprovider.Close(r.authProvider)
 	}
 	if r.tmpDir != "" {
 		_ = os.RemoveAll(r.tmpDir)

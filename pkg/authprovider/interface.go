@@ -2,6 +2,7 @@ package authprovider
 
 import (
 	"fmt"
+	"io"
 	"net/url"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
@@ -14,6 +15,8 @@ var (
 
 var (
 	_ AuthProvider = &FileAuthProvider{}
+	_ io.Closer    = &FileAuthProvider{}
+	_ io.Closer    = &MultiAuthProvider{}
 )
 
 // AuthProvider is an interface for auth providers
@@ -35,11 +38,16 @@ type AuthProvider interface {
 	// PreFetchSecrets pre-fetches the secrets from the auth provider
 	// instead of lazy fetching
 	PreFetchSecrets() error
-	// Close releases any in-memory session material captured during the scan
-	// (e.g. cookies/tokens/web storage obtained by an auto-login dynamic
-	// secret). It must be safe to call once at scan teardown and a no-op for
-	// providers that hold only static secrets. It never contacts the target.
-	Close()
+}
+
+// Close releases any in-memory session material held by provider (e.g.
+// cookies/tokens/web storage captured by an auto-login dynamic secret).
+// Providers opt in by implementing io.Closer; others are left untouched.
+func Close(provider AuthProvider) error {
+	if closer, ok := provider.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
 }
 
 // AuthProviderOptions contains options for the auth provider
