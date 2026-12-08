@@ -230,3 +230,26 @@ func TestHTTPConnectDialerReportsTargetAddress(t *testing.T) {
 
 	require.Equal(t, "example.com:443", tunnelAddr("example.com:443").String())
 }
+
+// Bytes the target sends right behind the CONNECT response (an SSH banner,
+// for example) must be replayed from the read-ahead buffer, not dropped.
+func TestHTTPConnectDialerKeepsBytesBehindResponse(t *testing.T) {
+	addr := serve(t, func(conn net.Conn, _ func(net.Conn)) {
+		defer func() { _ = conn.Close() }()
+		if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+			return
+		}
+		_, _ = conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\nSSH-2.0-banner\r\n"))
+	})
+
+	d, err := newHTTPConnectDialer("http://"+addr, &net.Dialer{}, 5*time.Second)
+	require.NoError(t, err)
+	conn, err := d.DialContext(context.Background(), "tcp", "example.com:22")
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "SSH-2.0-banner\r\n", line)
+}

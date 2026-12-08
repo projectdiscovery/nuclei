@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -302,12 +301,19 @@ func (p *headlessProxy) dialTarget(target string) (net.Conn, error) {
 
 	dialAddr := net.JoinHostPort(dialHost, port)
 
-	// If upstream proxy is configured, route through it after validation
+	// If an upstream -proxy is configured, tunnel through it with the shared
+	// CONNECT dialer every other protocol uses: it carries the URL's
+	// credentials, speaks TLS to an https proxy, fills the default port, and
+	// refuses a non-http scheme when the dialer is built. Never fall back to
+	// a direct dial: that would bypass the proxy the user configured.
 	if p.options != nil && p.options.AliveHttpProxy != "" {
-		proxyURL, err := url.Parse(p.options.AliveHttpProxy)
-		if err == nil {
-			return dialThroughUpstreamProxy(proxyURL.Host, dialAddr)
+		dialer := protocolstate.GetDialersWithId(executionId)
+		if dialer == nil || dialer.HTTPProxyTunnelFastdialer == nil {
+			return nil, fmt.Errorf("http -proxy is configured but its tunnel dialer is not initialized")
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), upstreamProxyTimeout)
+		defer cancel()
+		return dialer.HTTPProxyTunnelFastdialer.Dial(ctx, "tcp", dialAddr)
 	}
 
 	// Use fastdialer if available for network policy compliance and DNS caching
@@ -322,54 +328,6 @@ func (p *headlessProxy) dialTarget(target string) (net.Conn, error) {
 
 // upstreamProxyTimeout bounds dialing the upstream proxy and its answer to CONNECT.
 var upstreamProxyTimeout = 10 * time.Second
-
-// bufferedConn serves bytes the CONNECT response parser already read ahead
-// before reading from the connection itself.
-type bufferedConn struct {
-	net.Conn
-	reader *bufio.Reader
-}
-
-func (c *bufferedConn) Read(b []byte) (int, error) {
-	return c.reader.Read(b)
-}
-
-// dialThroughUpstreamProxy opens a CONNECT tunnel to dialAddr through the
-// proxy at proxyHost. The whole handshake runs under one deadline, so a proxy
-// that accepts the connection and never answers can't hold the caller forever,
-// and bytes the destination sent right behind the 200 response are kept.
-func dialThroughUpstreamProxy(proxyHost, dialAddr string) (net.Conn, error) {
-	proxyConn, err := net.DialTimeout("tcp", proxyHost, upstreamProxyTimeout)
-	if err != nil {
-		return nil, err
-	}
-	_ = proxyConn.SetDeadline(time.Now().Add(upstreamProxyTimeout))
-
-	// CONNECT through upstream proxy with canonical address
-	connectReq := fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", dialAddr, dialAddr)
-	if _, err := proxyConn.Write([]byte(connectReq)); err != nil {
-		_ = proxyConn.Close()
-		return nil, err
-	}
-	reader := bufio.NewReader(proxyConn)
-	resp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
-	if err != nil {
-		_ = proxyConn.Close()
-		return nil, err
-	}
-	// RFC 9110 section 9.3.6: any 2xx response means the tunnel is open.
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		_ = resp.Body.Close()
-		_ = proxyConn.Close()
-		return nil, fmt.Errorf("upstream proxy CONNECT returned %d", resp.StatusCode)
-	}
-	// the tunnel is open, the deadline only covered the handshake
-	_ = proxyConn.SetDeadline(time.Time{})
-	if reader.Buffered() == 0 {
-		return proxyConn, nil
-	}
-	return &bufferedConn{Conn: proxyConn, reader: reader}, nil
-}
 
 func (p *headlessProxy) handleConnect(clientConn net.Conn, clientReader *bufio.Reader, target string) {
 	destConn, err := p.dialTarget(target)
