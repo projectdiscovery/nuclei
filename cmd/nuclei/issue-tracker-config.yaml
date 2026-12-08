@@ -176,6 +176,24 @@
 #  duplicate-issue-check: false
 #  # open-state-id is the ID of the open state in Linear
 #  open-state-id: ""
+#servicenow:
+#  # instance-url is the url of the ServiceNow instance
+#  instance-url: https://example.service-now.com
+#  # username and password are the basic auth credentials of the instance
+#  username: test-username
+#  password: test-password
+#  # token is an OAuth access token, used instead of username and password when set
+#  token: ""
+#  # table is the table records are created in (defaults to incident)
+#  table: incident
+#  # category (optional) is the category of the created record
+#  category: ""
+#  # assignment-group (optional) is the name or sys_id of the assigned group
+#  assignment-group: ""
+#  # severity-as-priority sets impact and urgency from the severity of the finding
+#  severity-as-priority: false
+#  # duplicate-issue-check adds a work note to an open record of the same finding
+#  duplicate-issue-check: false
 #mongodb:
 #  # the connection string to the MongoDB database
 #  # (e.g., mongodb://root:example@localhost:27017/nuclei?ssl=false&authSource=admin)

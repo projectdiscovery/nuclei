@@ -57,14 +57,21 @@ func BuildDSN(opts MySQLOptions) (string, error) {
 	if opts.Protocol == "tcp" {
 		opts.Protocol = "nucleitcp"
 	}
+	// the driver unescapes the database name as a path element
 	if opts.DbName == "" {
 		opts.DbName = "/"
 	} else {
-		opts.DbName = "/" + opts.DbName
+		opts.DbName = "/" + url.PathEscape(opts.DbName)
+	}
+	// the driver reads the user and password as they are, without unescaping, and
+	// ends the user at the first colon. A colon cannot be represented, so refuse
+	// it instead of logging in as a different user.
+	if strings.Contains(opts.Username, ":") {
+		return "", fmt.Errorf("mysql username cannot contain ':'")
 	}
 	target := net.JoinHostPort(opts.Host, fmt.Sprintf("%d", opts.Port))
 	var dsn strings.Builder
-	fmt.Fprintf(&dsn, "%v:%v", url.QueryEscape(opts.Username), opts.Password)
+	fmt.Fprintf(&dsn, "%v:%v", opts.Username, opts.Password)
 	dsn.WriteString("@")
 	fmt.Fprintf(&dsn, "%v(%v)", opts.Protocol, target)
 	if opts.DbName != "" {
