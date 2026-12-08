@@ -112,3 +112,21 @@ func TestRecvTLSDeliversBytesBeforeClose(t *testing.T) {
 	}
 	require.Equal(t, string(want), string(got))
 }
+
+func TestRecvRejectsNegativeAndClampsHugeCounts(t *testing.T) {
+	server, client := net.Pipe()
+	defer func() { _ = server.Close(); _ = client.Close() }()
+	conn := &NetConn{conn: client}
+
+	require.NotPanics(t, func() {
+		_, err := conn.Recv(-1)
+		require.Error(t, err)
+	})
+
+	go func() { _, _ = server.Write([]byte("hello")) }()
+	require.NotPanics(t, func() {
+		got, err := conn.Recv(1 << 62)
+		require.NoError(t, err)
+		require.Equal(t, []byte("hello"), got)
+	})
+}
