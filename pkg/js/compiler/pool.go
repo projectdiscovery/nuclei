@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
+	"sync/atomic"
 
 	"github.com/projectdiscovery/goja"
 	"github.com/projectdiscovery/goja_nodejs/console"
@@ -80,15 +81,31 @@ var (
 	})
 	pooljsc    *syncutil.AdaptiveWaitGroup
 	lazySgInit = sync.OnceFunc(func() {
-		pooljsc, _ = syncutil.New(syncutil.WithSize(PoolingJsVmConcurrency))
+		size := GetPoolingJsVmConcurrency()
+		pooljsc, _ = syncutil.New(syncutil.WithSize(size))
+		pooljscSize.Store(int64(size))
 	})
+	// pooljscSize is the size the pool was last given. It is read on every
+	// admission, while the wait group's own Size field is only safe to read
+	// under its lock.
+	pooljscSize   atomic.Int64
+	resizeMu      sync.Mutex
 	sgResizeCheck = func(ctx context.Context) {
 		// resize check point
-		if pooljsc.Size != PoolingJsVmConcurrency {
-			if err := pooljsc.Resize(ctx, PoolingJsVmConcurrency); err != nil {
-				gologger.Warning().Msgf("Could not resize workpool: %s\n", err)
-			}
+		target := GetPoolingJsVmConcurrency()
+		if pooljscSize.Load() == int64(target) {
+			return
 		}
+		resizeMu.Lock()
+		defer resizeMu.Unlock()
+		if pooljscSize.Load() == int64(target) {
+			return
+		}
+		if err := pooljsc.Resize(ctx, target); err != nil {
+			gologger.Warning().Msgf("Could not resize workpool: %s\n", err)
+			return
+		}
+		pooljscSize.Store(int64(target))
 	}
 )
 

@@ -437,11 +437,7 @@ func (p *Page) NavigateURL(action *Action, out ActionData) error {
 		return errkit.Newf("failed to parse url %v while creating http request", url)
 	}
 
-	// ===== parameter automerge =====
-	// while merging parameters first preference is given to target params
-	finalparams := parsedURL.Params.Clone()
-	finalparams.Merge(p.inputURL.Params.Encode())
-	parsedURL.Params = finalparams
+	mergeNavigateParams(parsedURL, p.inputURL)
 
 	if err := p.page.Navigate(parsedURL.String()); err != nil {
 		return errkit.Wrapf(err, "could not navigate to url %s", parsedURL.String())
@@ -450,6 +446,18 @@ func (p *Page) NavigateURL(action *Action, out ActionData) error {
 	p.updateLastNavigatedURL()
 
 	return nil
+}
+
+// mergeNavigateParams merges the target's query parameters ahead of the
+// template action's, so on a duplicate name the target's value comes first,
+// matching the HTTP protocol's request builder (build_request.go), which also
+// gives first preference to target params. The input URL's parameters are
+// cloned, never mutated, since the input URL is shared across the page's
+// actions.
+func mergeNavigateParams(actionURL, inputURL *urlutil.URL) {
+	finalparams := inputURL.Params.Clone()
+	finalparams.Merge(actionURL.Params.Encode())
+	actionURL.Params = finalparams
 }
 
 // RunScript runs a script on the loaded page

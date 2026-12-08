@@ -1,6 +1,7 @@
 package component
 
 import (
+	stdjson "encoding/json"
 	"reflect"
 	"strconv"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/logrusorgru/aurora/v4"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/dataformat"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
 
 // Value is a value component containing a single
@@ -102,6 +104,11 @@ func (v *Value) SetParsedValue(key, value string) bool {
 		origValue = v
 	case string:
 		origValue = value
+	case json.Number:
+		if !isValidJSONNumber(value) {
+			return false
+		}
+		origValue = json.Number(value)
 	case int, int32, int64, float32, float64:
 		parsed, err := strconv.ParseInt(value, 10, 64)
 		if err != nil {
@@ -185,4 +192,15 @@ func IsTypedSlice(v interface{}) ([]interface{}, bool) {
 		return interfaceSlice, true
 	}
 	return nil, false
+}
+
+// isValidJSONNumber reports whether s matches the RFC 8259 JSON number grammar.
+func isValidJSONNumber(s string) bool {
+	if s == "" {
+		return false
+	}
+	first, last := s[0], s[len(s)-1]
+	startsLikeNumber := first == '-' || ('0' <= first && first <= '9')
+	endsWithDigit := '0' <= last && last <= '9'
+	return startsLikeNumber && endsWithDigit && stdjson.Valid([]byte(s))
 }

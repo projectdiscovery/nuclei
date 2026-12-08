@@ -1959,7 +1959,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		maps.Copy(finalEvent, outputEvent)
 
 		// Add to history the current request number metadata if asked by the user.
-		if request.NeedsRequestCondition() {
+		// Only the final response is recorded: the chain is walked back through
+		// the redirects after it, and without the guard each hop overwrites the
+		// numbered parts, leaving the earliest redirect where later requests
+		// expect the answer the request got.
+		if finalResponse && request.NeedsRequestCondition() {
 			for k, v := range outputEvent {
 				key := fmt.Sprintf("%s_%d", k, requestCount)
 				if previousEvent != nil {
