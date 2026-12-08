@@ -110,3 +110,25 @@ func TestCreateTemplateInfoTableMetadataListsAndMaps(t *testing.T) {
 	require.NotContains(t, table, "[https")
 	require.NotContains(t, table, "map[")
 }
+
+func TestCreateTemplateInfoTableMetadataKeyCollisionKeepsEveryEntry(t *testing.T) {
+	meta := map[string]interface{}{
+		"legacy": map[interface{}]interface{}{1: "int", "1": "string", 1.0: "float", "z": "other"},
+	}
+	var first string
+	for i := 0; i < 20; i++ {
+		table := CreateTemplateInfoTable(&model.Info{Name: "n", Metadata: meta}, &util.MarkdownFormatter{})
+		if i == 0 {
+			first = table
+		}
+		require.Equal(t, first, table, "output is deterministic")
+	}
+	for _, v := range []string{"int", "string", "float", "other"} {
+		require.Contains(t, first, v, "no entry is lost")
+	}
+	// keys that do not collide keep the plain object form
+	plain := CreateTemplateInfoTable(&model.Info{Name: "n", Metadata: map[string]interface{}{
+		"legacy": map[interface{}]interface{}{1: "a", "b": "c"},
+	}}, &util.MarkdownFormatter{})
+	require.Contains(t, plain, `{"1":"a","b":"c"}`)
+}

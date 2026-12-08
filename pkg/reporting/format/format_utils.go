@@ -263,7 +263,25 @@ func normalizeMetadataMap(value interface{}) interface{} {
 		for key, item := range v {
 			out[fmt.Sprint(key)] = normalizeMetadataMap(item)
 		}
-		return out
+		if len(out) == len(v) {
+			return out
+		}
+		// Two keys print the same (1, 1.0 and "1"): an object would drop one at
+		// random. Write [key, value] pairs ordered by type and value instead.
+		type pair struct {
+			sortKey string
+			entry   []interface{}
+		}
+		pairs := make([]pair, 0, len(v))
+		for key, item := range v {
+			pairs = append(pairs, pair{fmt.Sprintf("%T:%v", key, key), []interface{}{key, normalizeMetadataMap(item)}})
+		}
+		sort.Slice(pairs, func(i, j int) bool { return pairs[i].sortKey < pairs[j].sortKey })
+		entries := make([]interface{}, len(pairs))
+		for i, p := range pairs {
+			entries[i] = p.entry
+		}
+		return entries
 	case map[string]interface{}:
 		out := make(map[string]interface{}, len(v))
 		for key, item := range v {
