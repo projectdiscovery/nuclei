@@ -86,7 +86,9 @@ func (e *Extractor) ExtractKval(data map[string]interface{}) map[string]struct{}
 
 // ExtractXPath extracts items from text using XPath selectors
 func (e *Extractor) ExtractXPath(corpus string) map[string]struct{} {
-	if strings.HasPrefix(corpus, "<?xml") {
+	// A byte order mark or blank lines before the declaration are common in
+	// real responses and do not make the document any less XML.
+	if strings.HasPrefix(strings.TrimLeft(corpus, "\ufeff \t\r\n"), "<?xml") {
 		if results, err := e.extractXML(corpus); err == nil {
 			return results
 		}
