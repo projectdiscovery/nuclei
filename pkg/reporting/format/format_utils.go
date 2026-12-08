@@ -278,7 +278,22 @@ func normalizeMetadataMap(value interface{}) interface{} {
 		}
 		// Two keys print the same (1, 1.0 and "1"): an object would drop one at
 		// random. Write [key, value] pairs ordered by key type and value instead.
-		sort.Slice(entries, func(i, j int) bool { return entries[i].sortKey < entries[j].sortKey })
+		// Keys of one type that print alike, such as several NaN keys, tie on
+		// the sort key, so the encoded pair breaks the tie and the order never
+		// depends on map iteration.
+		pairText := func(e entry) string {
+			encoded, err := json.Marshal([]interface{}{e.key, e.value})
+			if err != nil {
+				return fmt.Sprint(e.key, e.value)
+			}
+			return string(encoded)
+		}
+		sort.SliceStable(entries, func(i, j int) bool {
+			if entries[i].sortKey != entries[j].sortKey {
+				return entries[i].sortKey < entries[j].sortKey
+			}
+			return pairText(entries[i]) < pairText(entries[j])
+		})
 		pairs := make([]interface{}, len(entries))
 		for i, e := range entries {
 			pairs[i] = []interface{}{e.key, e.value}
