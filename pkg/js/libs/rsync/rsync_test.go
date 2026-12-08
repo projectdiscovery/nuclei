@@ -186,6 +186,52 @@ func TestIsRsyncCancellationEarlyExitAndIPv6(t *testing.T) {
 	})
 }
 
+// resetConn aborts c with a TCP RST instead of a FIN.
+func resetConn(c net.Conn) {
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetLinger(0)
+	}
+	_ = c.Close()
+}
+
+func TestIsRsyncConnectionResetIsNegative(t *testing.T) {
+	// A peer that resets an established connection is not an rsync server;
+	// it must not surface as an error that fails the template request for
+	// that host. Each handler resets only after the client's greeting has
+	// arrived, so the reset hits the probe and not the dial.
+	tests := []struct {
+		name   string
+		handle func(net.Conn)
+	}{
+		{name: "reset with greeting unread", handle: func(c net.Conn) {
+			buf := make([]byte, 1)
+			_, _ = c.Read(buf)
+			resetConn(c)
+		}},
+		{name: "reset without reply", handle: func(c net.Conn) {
+			_, _ = readClientGreeting(c)
+			resetConn(c)
+		}},
+		{name: "reset after 3-byte non-rsync reply", handle: func(c net.Conn) {
+			_, _ = readClientGreeting(c)
+			_, _ = c.Write([]byte("abc"))
+			resetConn(c)
+		}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := initTestExec(t, "exec-rsync-"+t.Name())
+			host, port := startMockRsyncServer(t, "tcp", "127.0.0.1:0", tc.handle)
+
+			resp, err := rsync.IsRsync(ctx, host, port)
+			require.NoError(t, err)
+			require.False(t, resp.IsRsync)
+			require.Empty(t, resp.Banner)
+		})
+	}
+}
+
 func TestIsRsyncJSExecution(t *testing.T) {
 	// Matches production template javascript/enumeration/rsync/rsync-version.yaml.
 	script := `

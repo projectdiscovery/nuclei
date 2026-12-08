@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
+	"syscall"
 	"testing"
 	"time"
 
@@ -14,10 +16,11 @@ import (
 
 type stubConn struct {
 	net.Conn
-	readData []byte
-	readErr  error
-	writeErr error
-	writes   int
+	readData    []byte
+	readErr     error
+	writeErr    error
+	deadlineErr error
+	writes      int
 }
 
 func (c *stubConn) Read(p []byte) (int, error) {
@@ -32,8 +35,45 @@ func (c *stubConn) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
-func (c *stubConn) SetDeadline(_ time.Time) error { return nil }
+func (c *stubConn) SetDeadline(_ time.Time) error { return c.deadlineErr }
 func (c *stubConn) Close() error                  { return nil }
+
+// cancelOnWriteConn cancels the probe context and fails the write, as if the
+// caller's deadline expired mid-write.
+type cancelOnWriteConn struct {
+	stubConn
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnWriteConn) Write(_ []byte) (int, error) {
+	c.cancel()
+	return 0, syscall.EPIPE
+}
+
+type stubRead struct {
+	data string
+	err  error
+}
+
+// seqReadConn returns one scripted result per Read call. onLastRead, if set,
+// runs before the final scripted read is returned.
+type seqReadConn struct {
+	stubConn
+	reads      []stubRead
+	onLastRead func()
+}
+
+func (c *seqReadConn) Read(p []byte) (int, error) {
+	if len(c.reads) == 0 {
+		return 0, io.EOF
+	}
+	r := c.reads[0]
+	c.reads = c.reads[1:]
+	if len(c.reads) == 0 && c.onLastRead != nil {
+		c.onLastRead()
+	}
+	return copy(p, r.data), r.err
+}
 
 func TestProbeRsyncEdgeCases(t *testing.T) {
 	t.Run("already canceled context skips network IO", func(t *testing.T) {
@@ -46,10 +86,27 @@ func TestProbeRsyncEdgeCases(t *testing.T) {
 		require.Zero(t, conn.writes)
 	})
 
-	t.Run("write failure propagates original error", func(t *testing.T) {
-		sentinel := errors.New("simulated write failure")
-		resp, err := probeRsync(t.Context(), &stubConn{writeErr: sentinel}, time.Second)
-		require.ErrorIs(t, err, sentinel)
+	t.Run("set deadline failure returns negative without error and skips write", func(t *testing.T) {
+		conn := &stubConn{deadlineErr: errors.New("simulated deadline failure")}
+		resp, err := probeRsync(t.Context(), conn, time.Second)
+		require.NoError(t, err)
+		require.False(t, resp.IsRsync)
+		require.Zero(t, conn.writes)
+	})
+
+	t.Run("write failure returns negative without error", func(t *testing.T) {
+		for _, writeErr := range []error{syscall.EPIPE, syscall.ECONNRESET, os.ErrDeadlineExceeded} {
+			resp, err := probeRsync(t.Context(), &stubConn{writeErr: writeErr}, time.Second)
+			require.NoError(t, err, "write error %v", writeErr)
+			require.False(t, resp.IsRsync, "write error %v", writeErr)
+		}
+	})
+
+	t.Run("write failure after cancel returns context error", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		conn := &cancelOnWriteConn{cancel: cancel}
+		resp, err := probeRsync(ctx, conn, time.Second)
+		require.ErrorIs(t, err, context.Canceled)
 		require.False(t, resp.IsRsync)
 	})
 
@@ -76,16 +133,43 @@ func TestProbeRsyncEdgeCases(t *testing.T) {
 		require.False(t, resp.IsRsync)
 	})
 
-	t.Run("non-rsync bytes with read error propagates sentinel", func(t *testing.T) {
-		sentinel := errors.New("simulated read failure")
-		resp, err := probeRsync(t.Context(), &stubConn{readData: []byte("OK"), readErr: sentinel}, time.Second)
-		require.ErrorIs(t, err, sentinel)
+	t.Run("read errors return negative without error", func(t *testing.T) {
+		for _, readErr := range []error{syscall.ECONNRESET, os.ErrDeadlineExceeded, errors.New("simulated read failure")} {
+			for _, data := range []string{"", "OK", "@RSY", "@RSYNCD: 31.0"} {
+				resp, err := probeRsync(t.Context(), &stubConn{readData: []byte(data), readErr: readErr}, time.Second)
+				require.NoError(t, err, "data %q, read error %v", data, readErr)
+				require.False(t, resp.IsRsync, "data %q, read error %v", data, readErr)
+			}
+		}
+	})
+
+	t.Run("complete greeting wins over read error in the same read", func(t *testing.T) {
+		resp, err := probeRsync(t.Context(), &stubConn{readData: []byte("@RSYNCD: 31.0\n"), readErr: syscall.ECONNRESET}, time.Second)
+		require.NoError(t, err)
+		require.True(t, resp.IsRsync)
+		require.Equal(t, "31.0", resp.Banner)
+	})
+
+	t.Run("unterminated magic then reset on the next read is negative", func(t *testing.T) {
+		for _, prefix := range []string{"@RSY", "@RSYNCD: 31.0"} {
+			conn := &seqReadConn{reads: []stubRead{{data: prefix}, {err: syscall.ECONNRESET}}}
+			resp, err := probeRsync(t.Context(), conn, time.Second)
+			require.NoError(t, err, "prefix %q", prefix)
+			require.False(t, resp.IsRsync, "prefix %q", prefix)
+		}
+	})
+
+	t.Run("read failure after cancel returns context error", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		conn := &seqReadConn{reads: []stubRead{{data: "@RSY"}, {err: syscall.ECONNRESET}}, onLastRead: cancel}
+		resp, err := probeRsync(ctx, conn, time.Second)
+		require.ErrorIs(t, err, context.Canceled)
 		require.False(t, resp.IsRsync)
 	})
 
-	t.Run("zero-byte nil-error read returns ErrNoProgress", func(t *testing.T) {
+	t.Run("zero-byte nil-error read returns negative without error", func(t *testing.T) {
 		resp, err := probeRsync(t.Context(), &stubConn{}, time.Second)
-		require.ErrorIs(t, err, io.ErrNoProgress)
+		require.NoError(t, err)
 		require.False(t, resp.IsRsync)
 	})
 

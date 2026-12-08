@@ -100,8 +100,14 @@ func probeRsync(ctx context.Context, conn net.Conn, timeout time.Duration) (IsRs
 	if err := ctx.Err(); err != nil {
 		return IsRsyncResponse{}, err
 	}
+	// Only a cancelled ctx is reported as an error. Any other probe failure
+	// (deadline setup, reset, broken pipe, timeout) means the peer did not
+	// complete an rsync greeting, so it is a negative result, as on dev.
 	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
-		return IsRsyncResponse{}, err
+		if ctx.Err() != nil {
+			return IsRsyncResponse{}, ctx.Err()
+		}
+		return IsRsyncResponse{}, nil
 	}
 	stop := context.AfterFunc(ctx, func() {
 		_ = conn.SetDeadline(time.Now())
@@ -112,7 +118,7 @@ func probeRsync(ctx context.Context, conn net.Conn, timeout time.Duration) (IsRs
 		if ctx.Err() != nil {
 			return IsRsyncResponse{}, ctx.Err()
 		}
-		return IsRsyncResponse{}, err
+		return IsRsyncResponse{}, nil
 	}
 
 	line, err := readRsyncGreetingLine(ctx, conn)
@@ -130,6 +136,8 @@ func readRsyncGreetingLine(ctx context.Context, conn net.Conn) (string, error) {
 		n, err := conn.Read(buf[:maxRsyncBannerBytes-len(resp)])
 		if n > 0 {
 			chunk := buf[:n]
+			// A complete greeting line takes precedence over any error
+			// returned by the same read.
 			if idx := bytes.IndexByte(chunk, '\n'); idx >= 0 {
 				resp = append(resp, chunk[:idx]...)
 				return string(resp), nil
@@ -143,19 +151,16 @@ func readRsyncGreetingLine(ctx context.Context, conn net.Conn) (string, error) {
 			if errors.Is(err, io.EOF) {
 				return string(resp), nil
 			}
-			var netErr net.Error
-			if errors.As(err, &netErr) && netErr.Timeout() {
-				// Preserve upstream timeout semantics without promoting an
-				// incomplete/unterminated prefix to a positive match.
-				return "", nil
-			}
-			return "", err
+			// Timeouts, resets and other read failures are a negative
+			// result. An unterminated prefix is not promoted to a match.
+			return "", nil
 		}
 		if len(resp) > 0 && !hasRsyncMagicPrefix(resp) {
 			return string(resp), nil
 		}
 		if n == 0 {
-			return "", io.ErrNoProgress
+			// A misbehaving conn that makes no progress is a negative result.
+			return "", nil
 		}
 	}
 	return string(resp), nil
