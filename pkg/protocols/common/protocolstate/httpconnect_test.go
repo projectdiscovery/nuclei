@@ -230,3 +230,81 @@ func TestHTTPConnectDialerReportsTargetAddress(t *testing.T) {
 
 	require.Equal(t, "example.com:443", tunnelAddr("example.com:443").String())
 }
+
+// Bytes the target sends right behind the CONNECT response (an SSH banner,
+// for example) must be replayed from the read-ahead buffer, not dropped.
+func TestHTTPConnectDialerKeepsBytesBehindResponse(t *testing.T) {
+	addr := serve(t, func(conn net.Conn, _ func(net.Conn)) {
+		defer func() { _ = conn.Close() }()
+		if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+			return
+		}
+		_, _ = conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\nSSH-2.0-banner\r\n"))
+	})
+
+	d, err := newHTTPConnectDialer("http://"+addr, &net.Dialer{}, 5*time.Second)
+	require.NoError(t, err)
+	conn, err := d.DialContext(context.Background(), "tcp", "example.com:22")
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "SSH-2.0-banner\r\n", line)
+}
+
+// RFC 9110 section 9.3.6: any 2xx response opens the tunnel, not only 200.
+func TestHTTPConnectDialerAcceptsAny2xx(t *testing.T) {
+	// The CONNECT target is a local echo server: the test must not depend on
+	// public DNS or TCP.
+	target := startEchoServer(t)
+	for _, status := range []int{http.StatusOK, http.StatusCreated, http.StatusAccepted} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			proxyAddr, _ := startConnectProxy(t, status)
+			d, err := newHTTPConnectDialer("http://"+proxyAddr, &net.Dialer{}, 5*time.Second)
+			require.NoError(t, err)
+			conn, err := d.DialContext(context.Background(), "tcp", target)
+			require.NoError(t, err, "a %d CONNECT response opens the tunnel", status)
+			_ = conn.Close()
+		})
+	}
+}
+
+// A non-compliant proxy that frames its successful response with a
+// Content-Length must not lose tunnel bytes: nothing of the successful
+// response's body is consumed.
+func TestHTTPConnectDialerKeepsTunnelBytesWithContentLength(t *testing.T) {
+	addr := serve(t, func(conn net.Conn, _ func(net.Conn)) {
+		defer func() { _ = conn.Close() }()
+		if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+			return
+		}
+		_, _ = conn.Write([]byte("HTTP/1.1 200 Connection Established\r\nContent-Length: 5\r\n\r\nSSH-2.0-banner\r\n"))
+	})
+
+	d, err := newHTTPConnectDialer("http://"+addr, &net.Dialer{}, 5*time.Second)
+	require.NoError(t, err)
+	conn, err := d.DialContext(context.Background(), "tcp", "example.com:22")
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "SSH-2.0-banner\r\n", line)
+}
+
+// Non-2xx statuses keep being refused exactly as before the 2xx widening:
+// the dialer serves every protocol, so their rejection must not change.
+func TestHTTPConnectDialerRejectsNon2xx(t *testing.T) {
+	for _, status := range []int{http.StatusMultipleChoices, http.StatusBadRequest, http.StatusProxyAuthRequired, http.StatusInternalServerError} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			proxyAddr, _ := startConnectProxy(t, status)
+			d, err := newHTTPConnectDialer("http://"+proxyAddr, &net.Dialer{}, 5*time.Second)
+			require.NoError(t, err)
+			_, err = d.DialContext(context.Background(), "tcp", "example.com:443")
+			require.ErrorContains(t, err, fmt.Sprint(status))
+		})
+	}
+}

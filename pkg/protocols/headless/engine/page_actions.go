@@ -230,7 +230,9 @@ func (p *Page) WaitVisible(act *Action, out ActionData) error {
 }
 
 func (p *Page) Sleeper(pollTimeout, timeout time.Duration) *Page {
+	p.mutex.RLock()
 	page := *p
+	p.mutex.RUnlock()
 	page.page = page.Page().Sleeper(func() utils.Sleeper {
 		return createBackOffSleeper(pollTimeout, timeout)
 	})
@@ -238,7 +240,9 @@ func (p *Page) Sleeper(pollTimeout, timeout time.Duration) *Page {
 }
 
 func (p *Page) Timeout(timeout time.Duration) *Page {
+	p.mutex.RLock()
 	page := *p
+	p.mutex.RUnlock()
 	page.page = page.Page().Timeout(timeout)
 	return &page
 }
@@ -437,11 +441,7 @@ func (p *Page) NavigateURL(action *Action, out ActionData) error {
 		return errkit.Newf("failed to parse url %v while creating http request", url)
 	}
 
-	// ===== parameter automerge =====
-	// while merging parameters first preference is given to target params
-	finalparams := parsedURL.Params.Clone()
-	finalparams.Merge(p.inputURL.Params.Encode())
-	parsedURL.Params = finalparams
+	mergeNavigateParams(parsedURL, p.inputURL)
 
 	if err := p.page.Navigate(parsedURL.String()); err != nil {
 		return errkit.Wrapf(err, "could not navigate to url %s", parsedURL.String())
@@ -450,6 +450,18 @@ func (p *Page) NavigateURL(action *Action, out ActionData) error {
 	p.updateLastNavigatedURL()
 
 	return nil
+}
+
+// mergeNavigateParams merges the target's query parameters ahead of the
+// template action's, so on a duplicate name the target's value comes first,
+// matching the HTTP protocol's request builder (build_request.go), which also
+// gives first preference to target params. The input URL's parameters are
+// cloned, never mutated, since the input URL is shared across the page's
+// actions.
+func mergeNavigateParams(actionURL, inputURL *urlutil.URL) {
+	finalparams := inputURL.Params.Clone()
+	finalparams.Merge(actionURL.Params.Encode())
+	actionURL.Params = finalparams
 }
 
 // RunScript runs a script on the loaded page
@@ -767,6 +779,18 @@ func (p *Page) SelectInputElement(act *Action, out ActionData) error {
 
 // WaitPageLifecycleEvent waits for specified page lifecycle event name
 func (p *Page) WaitPageLifecycleEvent(act *Action, out ActionData, event proto.PageLifecycleEventName) error {
+	if event == proto.PageLifecycleEventNameLoad {
+		dur, err := getTimeout(p, act)
+		if err != nil {
+			return err
+		}
+		if err := p.page.Timeout(dur).WaitLoad(); err != nil {
+			return err
+		}
+		p.updateLastNavigatedURL()
+		return nil
+	}
+
 	fn, err := getNavigationFunc(p, act, event)
 	if err != nil {
 		return err
@@ -880,7 +904,11 @@ func (p *Page) ExtractElement(act *Action, out ActionData) error {
 		}
 
 		if act.Name != "" {
-			out[act.Name] = *attrValue
+			var value string
+			if attrValue != nil {
+				value = *attrValue
+			}
+			out[act.Name] = value
 		}
 	default:
 		text, err := element.Text()

@@ -37,9 +37,7 @@ type (
 	// const oracle = require('nuclei/oracle');
 	// const client = new oracle.OracleClient();
 	// ```
-	OracleClient struct {
-		connector *goora.OracleConnector
-	}
+	OracleClient struct{}
 )
 
 // IsOracle checks if a host is running an Oracle server
@@ -92,20 +90,20 @@ func (c *OracleClient) oracleDbInstance(ctx context.Context, connStr string, exe
 		return nil, err
 	}
 
-	if c.connector == nil {
-		connector := goora.NewConnector(connStr)
-		oraConnector, ok := connector.(*goora.OracleConnector)
-		if !ok {
-			return nil, fmt.Errorf("failed to cast connector to OracleConnector")
-		}
-		c.connector = oraConnector
+	// Build the connector from this call's DSN. A connector keeps the DSN it
+	// was created with, so reusing the one cached on the client sent every
+	// later Connect or ExecuteQuery to the first host with the first
+	// credentials.
+	connector := goora.NewConnector(connStr)
+	oraConnector, ok := connector.(*goora.OracleConnector)
+	if !ok {
+		return nil, fmt.Errorf("failed to cast connector to OracleConnector")
 	}
+	// The dialer carries the current execution context, not a stale or
+	// already-canceled one.
+	oraConnector.Dialer(&oracleCustomDialer{executionId: executionId, ctx: ctx})
 
-	// Refresh the dialer on every call so the connector uses the current
-	// execution context instead of a stale or already-canceled one.
-	c.connector.Dialer(&oracleCustomDialer{executionId: executionId, ctx: ctx})
-
-	return c.connector, nil
+	return oraConnector, nil
 }
 
 func sandboxDSN(executionId string, dsn string) (string, error) {

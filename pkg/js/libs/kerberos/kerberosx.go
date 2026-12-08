@@ -214,7 +214,11 @@ func (c *Client) EnumerateUser(username string) (EnumerateUserResponse, error) {
 			resp.Error = err.Error()
 			return resp, nil
 		}
-		hashcatString, _ := ASRepToHashcat(ASRep)
+		hashcatString, err := ASRepToHashcat(ASRep)
+		if err != nil {
+			resp.Error = err.Error()
+			return resp, nil
+		}
 		resp.ASREPHash = hashcatString
 		return resp, nil
 	}

@@ -3,6 +3,8 @@ package generators
 import (
 	maps0 "maps"
 	"reflect"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
 // MergeMapsMany merges many maps into a new map
@@ -25,17 +27,30 @@ func MergeMapsMany(maps ...interface{}) map[string][]string {
 			switch v.Kind() {
 			case reflect.Slice, reflect.Array:
 				for i := 0; i < v.Len(); i++ {
-					appendToSlice(e.String(), v.Index(i).String())
+					item := v.Index(i)
+					if item.Kind() == reflect.String {
+						appendToSlice(e.String(), item.String())
+					} else {
+						appendToSlice(e.String(), types.ToString(item.Interface()))
+					}
 				}
 			case reflect.String:
 				appendToSlice(e.String(), v.String())
 			case reflect.Interface:
+				// A dynamic value set from a JS flow arrives as []interface{};
+				// dropping it would silently remove the key from iterate-all
+				// expansion. Typed scalars and maps are not expandable, so they
+				// are skipped and keep their original type in the caller's values.
 				switch data := v.Interface().(type) {
 				case string:
 					appendToSlice(e.String(), data)
 				case []string:
 					for _, value := range data {
 						appendToSlice(e.String(), value)
+					}
+				case []interface{}:
+					for _, item := range data {
+						appendToSlice(e.String(), types.ToString(item))
 					}
 				}
 			}
