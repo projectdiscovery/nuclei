@@ -42,6 +42,15 @@ type Browser struct {
 
 // New creates a new nuclei headless browser module
 func New(options *types.Options) (*Browser, error) {
+	return NewWithContext(context.Background(), options)
+}
+
+// NewWithContext creates a new nuclei headless browser module bound to ctx for
+// browser preparation.
+func NewWithContext(ctx context.Context, options *types.Options) (*Browser, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var launcherURL, dataStore string
 	var proxyServer *headlessProxy
 	var err error
@@ -54,8 +63,9 @@ func New(options *types.Options) (*Browser, error) {
 			return nil, errors.Wrap(err, "could not create temporary directory")
 		}
 
-		browserPath, isChromeShell, err := browserPath(options)
+		browserPath, isChromeShell, err := browserPath(ctx, options)
 		if err != nil {
+			_ = os.RemoveAll(dataStore)
 			return nil, err
 		}
 		proxyServer, err = newHeadlessProxy(options)
@@ -150,7 +160,10 @@ func New(options *types.Options) (*Browser, error) {
 
 // browserPath returns the browser binary to launch, empty for the rod default,
 // and whether that binary is chrome-headless-shell.
-func browserPath(options *types.Options) (string, bool, error) {
+func browserPath(ctx context.Context, options *types.Options) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
 	executablePath, err := os.Executable()
 	if err != nil {
 		return "", false, err
@@ -170,10 +183,13 @@ func browserPath(options *types.Options) (string, bool, error) {
 
 	// Prefer chrome-headless-shell for local headless templates; skip it when
 	// headed since the shell binary cannot show a UI.
-	ctx, cancel := context.WithTimeout(context.Background(), chromeshell.DefaultDownloadTimeout)
+	downloadCtx, cancel := context.WithTimeout(ctx, chromeshell.DefaultDownloadTimeout)
 	defer cancel()
-	shellPath, err := chromeshell.EnsureWithOptions(ctx, chromeshell.Options{Proxy: downloadProxy(options)})
+	shellPath, err := chromeshell.EnsureWithOptions(downloadCtx, chromeshell.Options{Proxy: downloadProxy(options)})
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", false, ctx.Err()
+		}
 		gologger.Warning().Msgf("Could not prepare chrome-headless-shell, using the default browser: %s\n", err)
 		return "", false, nil
 	}

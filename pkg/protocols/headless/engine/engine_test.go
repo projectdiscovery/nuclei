@@ -1,12 +1,21 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 )
+
+func TestBrowserPathRespectsContextCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, _, err := browserPath(ctx, &types.Options{})
+	require.ErrorIs(t, err, context.Canceled)
+}
 
 func TestLaunchBrowserFallsBackFromChromeShell(t *testing.T) {
 	var paths []string

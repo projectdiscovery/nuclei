@@ -117,13 +117,60 @@ func TestRunReportsNavigationResponseWhenActionsFail(t *testing.T) {
 
 	var got *http.Response
 	actions := []*Action{{ActionType: ActionTypeHolder{ActionType: ActionNavigate}, Data: map[string]string{"url": "{{BaseURL}}"}}, {ActionType: ActionTypeHolder{ActionType: ActionWaitLoad}}}
-	// Full Chromium fails a navigation to an empty error page, while
-	// chrome-headless-shell renders it, so only the reported response is
-	// checked: it must arrive whether or not the actions fail.
-	_, _, _ = instance.Run(input, actions, nil, &Options{Timeout: 20 * time.Second, Options: opts, OnNavigationResponse: func(resp *http.Response) { got = resp }})
+	_, _, err = instance.Run(input, actions, nil, &Options{Timeout: 20 * time.Second, Options: opts, OnNavigationResponse: func(resp *http.Response) { got = resp }})
+	require.Error(t, err, "the browser fails a navigation to an empty error page")
 	require.NotNil(t, got)
 	require.Equal(t, http.StatusTooManyRequests, got.StatusCode)
 	require.Equal(t, "7", got.Header.Get("Retry-After"))
+}
+
+func TestEmptyErrorNavigation(t *testing.T) {
+	tests := []struct {
+		name    string
+		history []HistoryData
+		wantErr bool
+	}{
+		{
+			name: "empty 429 fails",
+			history: []HistoryData{
+				{RawRequest: "GET https://example.com/ HTTP/1.1\n", RawResponse: "HTTP/1.1 429 Too Many Requests\nRetry-After: 7\n\n"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "redirect to empty 503 fails",
+			history: []HistoryData{
+				{RawRequest: "GET https://example.com/ HTTP/1.1\n", RawResponse: "HTTP/1.1 302 Found\nLocation: /down\n\n"},
+				{RawRequest: "GET https://example.com/down HTTP/1.1\n", RawResponse: "HTTP/1.1 503 Service Unavailable\n\n"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "404 with body succeeds",
+			history: []HistoryData{
+				{RawRequest: "GET https://example.com/ HTTP/1.1\n", RawResponse: "HTTP/1.1 404 Not Found\n\nnot found"},
+			},
+			wantErr: false,
+		},
+		{
+			name: "empty 200 succeeds",
+			history: []HistoryData{
+				{RawRequest: "GET https://example.com/ HTTP/1.1\n", RawResponse: "HTTP/1.1 200 OK\n\n"},
+			},
+			wantErr: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			page := &Page{mutex: &sync.RWMutex{}, History: tt.history}
+			err := page.emptyErrorNavigation(0)
+			if tt.wantErr {
+				require.ErrorIs(t, err, errHTTPResponseCodeFailure)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }
 
 func TestNavigationResponseIsNilWithoutHistory(t *testing.T) {
