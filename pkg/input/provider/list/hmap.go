@@ -612,9 +612,18 @@ func parseExcludeTarget(value string) (excludeTarget, bool) {
 				switch rest := value[end+1:]; {
 				case rest == "":
 					return excludeTarget{ip: ip}, true
-				case strings.HasPrefix(rest, ":"):
+				case strings.HasPrefix(rest, ":") && !strings.Contains(rest, "/"):
 					return excludeTarget{ip: ip, port: rest[1:]}, true
 				}
+			}
+			// A bracketed value carrying a path needs URL parsing: the port
+			// fast path would swallow the path into the port, and the brackets
+			// would read as regex syntax below.
+			if strings.Contains(value, "/") {
+				if u, err := urlutil.ParseURL(value, true); err == nil && u != nil && u.Hostname() != "" {
+					return hostExcludeTarget(u.Hostname(), u.Port()), true
+				}
+				return excludeTarget{}, false
 			}
 		}
 	}
