@@ -234,9 +234,19 @@ func (i *ListInputProvider) Set(executionId string, value string) {
 	i.set(executionId, value, nil)
 }
 
+// normalizeTargetValue trims a target and normalizes its URL form unless the
+// user asked to keep URLs exactly as given (-dnm / DisableURLNormalization).
+func (i *ListInputProvider) normalizeTargetValue(value string) string {
+	URL := strings.TrimSpace(value)
+	if !i.normalizeURLs {
+		return URL
+	}
+	return normalizeTargetURL(URL)
+}
+
 // set stores value bound to selection; a nil selection runs every template.
 func (i *ListInputProvider) set(executionId string, value string, selection *targetprofile.Selection) {
-	URL := normalizeTargetURL(strings.TrimSpace(value))
+	URL := i.normalizeTargetValue(value)
 	if URL == "" {
 		return
 	}
@@ -283,7 +293,7 @@ func (i *ListInputProvider) SetWithProbe(executionId string, value string, probe
 
 // SetWithExclusions normalizes and stores passed input values if not excluded
 func (i *ListInputProvider) SetWithExclusions(executionId string, value string) error {
-	URL := normalizeTargetURL(strings.TrimSpace(value))
+	URL := i.normalizeTargetValue(value)
 	if URL == "" {
 		return nil
 	}
@@ -488,7 +498,7 @@ func (i *ListInputProvider) isExcludedInput(metaInput *contextargs.MetaInput) bo
 }
 
 func (i *ListInputProvider) Del(executionId string, value string) {
-	URL := normalizeTargetURL(strings.TrimSpace(value))
+	URL := i.normalizeTargetValue(value)
 	if URL == "" {
 		return
 	}

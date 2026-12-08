@@ -15,13 +15,13 @@ func TestNormalizeTargetURL(t *testing.T) {
 		{"http://example.test", "http://example.test"},
 		{"HTTP://example.test", "http://example.test"},
 		{"HtTpS://example.test:8443/a", "https://example.test:8443/a"},
-		{"https://example.test#frag", "https://example.test"},
-		{"https://example.test/app#/login", "https://example.test/app"},
-		{"https://example.test/a?b=c#frag", "https://example.test/a?b=c"},
-		{"WSS://example.test/socket#x", "wss://example.test/socket"},
+		// fragments stay on the stored input (headless SPA routes need them)
+		{"https://example.test#frag", "https://example.test#frag"},
+		{"https://example.test/app#/login", "https://example.test/app#/login"},
+		{"https://example.test/a?b=c#frag", "https://example.test/a?b=c#frag"},
+		{"WSS://example.test/socket#x", "wss://example.test/socket#x"},
 		// the path and query keep their case
 		{"HTTP://Example.Test/Path?Q=V", "http://Example.Test/Path?Q=V"},
-		// only http(s) and ws(s) lose a fragment
 		{"FILE:///tmp/a#b", "file:///tmp/a#b"},
 		{"ssh://example.test#x", "ssh://example.test#x"},
 		// not scheme://... inputs are untouched
@@ -40,12 +40,14 @@ func TestNormalizeTargetURL(t *testing.T) {
 	}
 }
 
-// A target with an upper-case scheme or a fragment must reach the protocols in
-// a form they can use, and must not be a second copy of the same target.
+// A target with an upper-case scheme must reach the protocols in a form they
+// can use. A fragment stays on the stored input; the pre-existing dedup key
+// still treats "…/#frag" and "…/" as one target, so the first text wins and
+// keeps its fragment.
 func TestSetNormalizesTargetURL(t *testing.T) {
 	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
 	require.NoError(t, err)
-	input := &ListInputProvider{hostMap: hm, ipOptions: &ipOptions{IPV4: true}, profiles: targetprofile.NewRegistry(t.TempDir())}
+	input := &ListInputProvider{hostMap: hm, normalizeURLs: true, ipOptions: &ipOptions{IPV4: true}, profiles: targetprofile.NewRegistry(t.TempDir())}
 	defer input.Close()
 
 	lines := strings.Join([]string{
@@ -63,7 +65,24 @@ func TestSetNormalizesTargetURL(t *testing.T) {
 	})
 	require.ElementsMatch(t, []string{
 		"http://127.0.0.1:8080",
-		"http://127.0.0.1:8081/",
-		"https://127.0.0.1:8082/app",
+		"http://127.0.0.1:8081/#frag",
+		"https://127.0.0.1:8082/app#/login",
 	}, got)
+}
+
+// With -dnm the stored input is the given text, case and all.
+func TestSetSkipsNormalizationWhenDisabled(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+	input := &ListInputProvider{hostMap: hm, ipOptions: &ipOptions{IPV4: true}, profiles: targetprofile.NewRegistry(t.TempDir())}
+	defer input.Close()
+
+	require.NoError(t, input.scanInputFromReader("", strings.NewReader("HTTP://127.0.0.1:8080/A#frag")))
+
+	var got []string
+	input.Iterate(func(m *contextargs.MetaInput) bool {
+		got = append(got, m.Input)
+		return true
+	})
+	require.Equal(t, []string{"HTTP://127.0.0.1:8080/A#frag"}, got)
 }

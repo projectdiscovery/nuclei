@@ -14,10 +14,9 @@ type ipOptions struct {
 // The scheme of a URL is case-insensitive, but urlutil rejects "HTTP://host",
 // so every request to it failed with "invalid scheme". The scheme is lowercased.
 //
-// The fragment of an http(s) or ws(s) URL is never sent to a server. It stayed
-// in {{BaseURL}} though, so "https://host/app#/login" built
-// "https://host/app#/login/path" and the request went to "/app". It is dropped,
-// which also lets "https://host/" and "https://host/#a" be one target.
+// The fragment is kept: headless templates navigate to it to render SPA
+// routes, and distinct fragments are distinct targets. The http and websocket
+// protocols strip it when they build a request URL from {{BaseURL}}.
 //
 // Inputs that are not a scheme://... URL (hosts, IPs, file paths, plain
 // strings) are returned unchanged.
@@ -34,13 +33,5 @@ func normalizeTargetURL(input string) string {
 			return input
 		}
 	}
-	scheme = strings.ToLower(scheme)
-	rest := input[idx:]
-	switch scheme {
-	case "http", "https", "ws", "wss":
-		if hash := strings.IndexByte(rest, '#'); hash >= 0 {
-			rest = rest[:hash]
-		}
-	}
-	return scheme + rest
+	return strings.ToLower(scheme) + input[idx:]
 }

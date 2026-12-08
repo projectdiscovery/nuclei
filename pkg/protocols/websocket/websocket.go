@@ -182,6 +182,10 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	if err != nil {
 		return errors.Wrap(err, parseUrlErrorMessage)
 	}
+	// A fragment addresses client-side state, never a server path. It stays on
+	// the stored input, but is stripped before it reaches the dial address.
+	parsed.Fragment = ""
+	parsed.RawFragment = ""
 
 	defaultVars := protocolutils.GenerateVariables(parsed, false, nil)
 	optionVars := generators.BuildPayloadFromOptions(request.options.Options)
@@ -303,6 +307,8 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	if parsedAddress.Path == "" || parsedAddress.Path == "/" {
 		parsedAddress.Path = parsed.Path
 	}
+	parsedAddress.Fragment = ""
+	parsedAddress.RawFragment = ""
 
 	addressToDial = parsedAddress.String()
 

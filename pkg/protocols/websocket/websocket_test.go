@@ -45,6 +45,8 @@ func resolveAddress(templateAddress, inputURL string) (string, error) {
 	if parsedAddress.Path == "" || parsedAddress.Path == "/" {
 		parsedAddress.Path = parsed.Path
 	}
+	parsedAddress.Fragment = ""
+	parsedAddress.RawFragment = ""
 	return parsedAddress.String(), nil
 }
 
@@ -87,6 +89,14 @@ func TestAddressResolution(t *testing.T) {
 			templateAddress: "wss://example.com",
 			inputURL:        "https://example.com/api/ws",
 			expected:        "wss://example.com/api/ws",
+		},
+
+		// a fragment is client-side state and is never dialed
+		{
+			name:            "fragment from the rendered address is dropped",
+			templateAddress: "wss://example.com/api#/admin",
+			inputURL:        "https://example.com/api#/admin",
+			expected:        "wss://example.com/api",
 		},
 		{
 			name:            "root template path - input path used",
