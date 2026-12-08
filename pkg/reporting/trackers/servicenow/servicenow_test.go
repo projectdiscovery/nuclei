@@ -575,3 +575,27 @@ func TestResolvedNameFailsWhenASecondExactMatchMayBeCut(t *testing.T) {
 	require.Error(t, err, "one exact match is visible, but a second one is past the page")
 	require.Equal(t, 0, fake.countRequests(http.MethodPost))
 }
+
+func TestCorrelationKeySeparatesFuzzedParameters(t *testing.T) {
+	a := testEvent()
+	a.Matched = "https://example.com/search?a=1x&b=2"
+	a.FuzzingPosition = "query"
+	a.FuzzingParameter = "a"
+	b := testEvent()
+	b.Matched = "https://example.com/search?a=1&b=2x"
+	b.FuzzingPosition = "query"
+	b.FuzzingParameter = "b"
+	require.NotEqual(t, correlationKey(a), correlationKey(b), "two fuzzed parameters of one endpoint are two findings")
+
+	again := testEvent()
+	again.Matched = "https://example.com/search?a=9y&b=2"
+	again.FuzzingPosition = "query"
+	again.FuzzingParameter = "a"
+	require.Equal(t, correlationKey(a), correlationKey(again), "the same parameter keeps one key whatever value was injected")
+
+	plain := testEvent()
+	plain.Matched = "https://example.com/search?a=1x&b=2"
+	plainAgain := testEvent()
+	plainAgain.Matched = "https://example.com/search?a=1&b=2x"
+	require.Equal(t, correlationKey(plain), correlationKey(plainAgain), "an event that was not fuzzed keeps the earlier key")
+}

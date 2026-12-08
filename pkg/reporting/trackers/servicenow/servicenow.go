@@ -324,6 +324,12 @@ func correlationKey(event *output.ResultEvent) string {
 	if matched := stableMatched(event.Matched); matched != "" {
 		identity += "\x00" + matched
 	}
+	// A fuzzing template that finds several parameters of one endpoint gives
+	// matched URLs that differ only in the query, which the key leaves out. The
+	// fuzzed parameter and its position tell those findings apart.
+	if event.FuzzingParameter != "" || event.FuzzingPosition != "" {
+		identity += "\x00" + event.FuzzingPosition + "\x00" + event.FuzzingParameter
+	}
 	sum := sha256.Sum256([]byte(identity))
 	return "nuclei:" + hex.EncodeToString(sum[:])
 }
