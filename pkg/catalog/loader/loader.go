@@ -834,15 +834,17 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 		_ = loadedTemplateIDs.Set(tmpl.ID, struct{}{})
 
 		loadedTemplates.Append(tmpl)
-		// increment signed/unsigned counters
+		// increment signed/unsigned counters. RecordSignature creates the
+		// counter for verifiers registered at runtime, which SignatureStats
+		// does not preallocate.
 		if tmpl.Verified {
-			if tmpl.TemplateVerifier == "" {
-				templates.SignatureStats[keys.PDVerifier].Add(1)
-			} else {
-				templates.SignatureStats[tmpl.TemplateVerifier].Add(1)
+			verifier := tmpl.TemplateVerifier
+			if verifier == "" {
+				verifier = keys.PDVerifier
 			}
+			templates.RecordSignature(verifier)
 		} else {
-			templates.SignatureStats[templates.Unsigned].Add(1)
+			templates.RecordSignature(templates.Unsigned)
 		}
 	}
 

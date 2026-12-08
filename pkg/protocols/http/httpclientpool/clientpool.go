@@ -9,6 +9,8 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptrace"
 	"net/url"
+
+	"golang.org/x/net/idna"
 	"strconv"
 	"strings"
 	"sync"
@@ -681,6 +683,9 @@ const (
 	FollowSameHostRedirect
 	FollowAllRedirect
 	FollowSameSchemeRedirect
+	// FollowSameHostSameSchemeRedirect follows a redirect only when it stays on
+	// the host and the scheme of the previous hop.
+	FollowSameHostSameSchemeRedirect
 )
 
 const defaultMaxRedirects = 10
@@ -706,6 +711,11 @@ func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRed
 			return checkMaxRedirects(req, via, maxRedirects)
 		case FollowAllRedirect:
 			return checkMaxRedirects(req, via, maxRedirects)
+		case FollowSameHostSameSchemeRedirect:
+			if err := makeCheckRedirectFunc(FollowSameHostRedirect, maxRedirects)(req, via); err != nil {
+				return err
+			}
+			return makeCheckRedirectFunc(FollowSameSchemeRedirect, maxRedirects)(req, via)
 		case FollowSameSchemeRedirect:
 			previousScheme := via[len(via)-1].URL.Scheme
 			if req.URL.Scheme != previousScheme {
@@ -719,18 +729,38 @@ func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRed
 
 // normalizeHost strips default ports (80 for http, 443 for https) from
 // the URL host so that "example.com:80" and "example.com" compare equal.
+// Host names are case-insensitive, so the result is lowercase: a redirect
+// to "EXAMPLE.com" stays on the same host.
 func normalizeHost(u *url.URL) string {
 	host, port, err := net.SplitHostPort(u.Host)
 	if err != nil {
-		return u.Host
+		return normalizeHostName(u.Host)
 	}
 	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
 		if strings.Contains(host, ":") {
-			return "[" + host + "]"
+			return "[" + normalizeHostName(host) + "]"
 		}
-		return host
+		return normalizeHostName(host)
 	}
-	return u.Host
+	return net.JoinHostPort(normalizeHostName(host), port)
+}
+
+// normalizeHostName canonicalizes a host for comparison. DNS names compare
+// in their IDNA ASCII (punycode) form: Unicode lowercasing alone never
+// matches the punycode spelling of the same name and can conflate distinct
+// names. An IPv6 zone identifier is case-sensitive - "eth0" and "ETH0" are
+// different interfaces - so it keeps its case. RFC 6874 writes the zone
+// separator as "%25", but url.Parse has already decoded it to a bare '%' by
+// the time u.Host is read, so the split happens on '%'.
+func normalizeHostName(host string) string {
+	if i := strings.IndexByte(host, '%'); i >= 0 && strings.Contains(host, ":") {
+		return normalizeHostName(host[:i]) + host[i:]
+	}
+	lower := strings.ToLower(host)
+	if ascii, err := idna.ToASCII(lower); err == nil {
+		return ascii
+	}
+	return lower
 }
 
 func checkMaxRedirects(req *http.Request, via []*http.Request, maxRedirects int) error {
