@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -259,29 +260,30 @@ func metadataValueText(value interface{}) string {
 func normalizeMetadataMap(value interface{}) interface{} {
 	switch v := value.(type) {
 	case map[interface{}]interface{}:
+		type entry struct {
+			sortKey string
+			key     interface{}
+			value   interface{}
+		}
+		entries := make([]entry, 0, len(v))
 		out := make(map[string]interface{}, len(v))
 		for key, item := range v {
-			out[fmt.Sprint(key)] = normalizeMetadataMap(item)
+			// each value is normalized exactly once, for either output form
+			normalized := normalizeMetadataMap(item)
+			out[fmt.Sprint(key)] = normalized
+			entries = append(entries, entry{fmt.Sprintf("%T:%v", key, key), normalizeMetadataMap(key), normalized})
 		}
 		if len(out) == len(v) {
 			return out
 		}
 		// Two keys print the same (1, 1.0 and "1"): an object would drop one at
-		// random. Write [key, value] pairs ordered by type and value instead.
-		type pair struct {
-			sortKey string
-			entry   []interface{}
+		// random. Write [key, value] pairs ordered by key type and value instead.
+		sort.Slice(entries, func(i, j int) bool { return entries[i].sortKey < entries[j].sortKey })
+		pairs := make([]interface{}, len(entries))
+		for i, e := range entries {
+			pairs[i] = []interface{}{e.key, e.value}
 		}
-		pairs := make([]pair, 0, len(v))
-		for key, item := range v {
-			pairs = append(pairs, pair{fmt.Sprintf("%T:%v", key, key), []interface{}{key, normalizeMetadataMap(item)}})
-		}
-		sort.Slice(pairs, func(i, j int) bool { return pairs[i].sortKey < pairs[j].sortKey })
-		entries := make([]interface{}, len(pairs))
-		for i, p := range pairs {
-			entries[i] = p.entry
-		}
-		return entries
+		return pairs
 	case map[string]interface{}:
 		out := make(map[string]interface{}, len(v))
 		for key, item := range v {
@@ -294,8 +296,21 @@ func normalizeMetadataMap(value interface{}) interface{} {
 			out[i] = normalizeMetadataMap(item)
 		}
 		return out
+	case float64:
+		return jsonSafeFloat(v)
+	case float32:
+		return jsonSafeFloat(float64(v))
 	}
 	return value
+}
+
+// jsonSafeFloat keeps NaN and infinities, which encoding/json rejects, as text
+// so one such value cannot drop the whole metadata row.
+func jsonSafeFloat(f float64) interface{} {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return strconv.FormatFloat(f, 'g', -1, 64)
+	}
+	return f
 }
 
 func generateCVSSMetricsFromClassification(classification *model.Classification) string {

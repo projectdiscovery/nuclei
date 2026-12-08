@@ -1,6 +1,7 @@
 package format
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -131,4 +132,35 @@ func TestCreateTemplateInfoTableMetadataKeyCollisionKeepsEveryEntry(t *testing.T
 		"legacy": map[interface{}]interface{}{1: "a", "b": "c"},
 	}}, &util.MarkdownFormatter{})
 	require.Contains(t, plain, `{"1":"a","b":"c"}`)
+}
+
+func TestMetadataMapCollisionFallbackIsLinear(t *testing.T) {
+	// every level collides (1 and "1"), so a fallback that re-walks its children
+	// doubles the work per level
+	var nested interface{} = "leaf"
+	for i := 0; i < 26; i++ {
+		nested = map[interface{}]interface{}{1: nested, "1": "x"}
+	}
+	done := make(chan string, 1)
+	go func() {
+		done <- CreateTemplateInfoTable(&model.Info{Name: "n", Metadata: map[string]interface{}{"deep": nested}}, &util.MarkdownFormatter{})
+	}()
+	select {
+	case table := <-done:
+		require.Contains(t, table, "| deep |")
+		require.Contains(t, table, "leaf")
+	case <-time.After(5 * time.Second):
+		t.Fatal("collision fallback is not linear in the size of the metadata")
+	}
+}
+
+func TestMetadataMapUnsupportedFloatsKeepTheRow(t *testing.T) {
+	table := CreateTemplateInfoTable(&model.Info{Name: "n", Metadata: map[string]interface{}{
+		"inf":   map[interface{}]interface{}{math.Inf(1): "a", "+Inf": "b"},
+		"value": map[string]interface{}{"x": math.NaN(), "y": math.Inf(-1)},
+	}}, &util.MarkdownFormatter{})
+	require.Contains(t, table, "| inf |")
+	require.Contains(t, table, "a")
+	require.Contains(t, table, "b")
+	require.Contains(t, table, `{"x":"NaN","y":"-Inf"}`)
 }
