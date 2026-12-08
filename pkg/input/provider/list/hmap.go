@@ -632,8 +632,12 @@ func parseExcludeTarget(value string) (excludeTarget, bool) {
 		}
 		return excludeTarget{}, false
 	}
-	if host, port, err := net.SplitHostPort(value); err == nil {
-		return hostExcludeTarget(host, port), true
+	// A value carrying a path (example.com:8443/path) is parsed as a URL:
+	// SplitHostPort would swallow the path into the port.
+	if !strings.Contains(value, "/") {
+		if host, port, err := net.SplitHostPort(value); err == nil {
+			return hostExcludeTarget(host, port), true
+		}
 	}
 	targetURL, err := urlutil.ParseURL(value, true)
 	if err != nil || targetURL == nil {
