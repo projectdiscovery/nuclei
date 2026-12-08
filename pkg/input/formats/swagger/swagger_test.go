@@ -41,6 +41,22 @@ func TestSwaggerAPIParser(t *testing.T) {
 	require.ElementsMatch(t, gotMethodsToURLs, expectedURLs, "could not get swagger urls")
 }
 
+func TestSwaggerParseSkipsByteOrderMark(t *testing.T) {
+	// A swagger JSON document saved as UTF-8 with BOM failed to decode at
+	// all ("could not decode openapi 2.0 schema: EOF"); the YAML decoder
+	// already tolerates the mark.
+	format := New()
+
+	spec := `{"swagger":"2.0","info":{"title":"t","version":"1"},"host":"localhost","schemes":["https"],"basePath":"/v1","paths":{"/x":{"get":{"responses":{"200":{"description":"ok"}}}}}}`
+
+	var gotURLs []string
+	err := format.Parse(strings.NewReader("\ufeff"+spec), func(request *types.RequestResponse) bool {
+		gotURLs = append(gotURLs, request.URL.String())
+		return false
+	}, "spec.json")
+	require.Nil(t, err, "could not parse swagger JSON with BOM")
+	require.Equal(t, []string{"https://localhost/v1/x"}, gotURLs, "could not get swagger urls from BOM-prefixed input")
+}
 func TestSwaggerParseNullEntries(t *testing.T) {
 	// Each spec has a null map value or list item that decodes to a nil
 	// pointer and used to panic inside openapi2conv.ToV3.
