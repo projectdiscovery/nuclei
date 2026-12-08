@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/projectdiscovery/gologger"
@@ -60,7 +61,12 @@ const (
 // runs scans using templates and returns results
 type NucleiEngine struct {
 	// user options
-	resultCallbacks             []func(event *output.ResultEvent)
+	resultCallbacks []func(event *output.ResultEvent)
+	// callCallbacks holds the callbacks of the latest ExecuteCallbackWithCtx
+	// call. They stay registered after it returns, so late OOB matches collected
+	// before Close still reach the caller, until the next call replaces them.
+	callCallbacks               []func(event *output.ResultEvent)
+	callCallbacksMu             sync.RWMutex
 	onFailureCallback           func(event *output.InternalEvent)
 	disableTemplatesAutoUpgrade bool
 	enableStats                 bool
@@ -188,11 +194,20 @@ const maxTargetLineSize = 16 * 1024 * 1024
 func (e *NucleiEngine) LoadTargetsFromReader(reader io.Reader, probeNonHttp bool) {
 	buff := bufio.NewScanner(reader)
 	buff.Buffer(make([]byte, 0, bufio.MaxScanTokenSize), maxTargetLineSize)
+	firstLine := true
 	for buff.Scan() {
+		line := buff.Text()
+		// A UTF-8 byte order mark (written by Windows editors) only appears
+		// at the start of the stream. Strip it from the first line alone: a
+		// U+FEFF on a later line is data and must be preserved.
+		if firstLine {
+			line = strings.TrimPrefix(line, "\ufeff")
+			firstLine = false
+		}
 		if probeNonHttp {
-			_ = e.inputProvider.SetWithProbe(e.opts.ExecutionId, buff.Text(), e.httpxClient)
+			_ = e.inputProvider.SetWithProbe(e.opts.ExecutionId, line, e.httpxClient)
 		} else {
-			e.inputProvider.Set(e.opts.ExecutionId, buff.Text())
+			e.inputProvider.Set(e.opts.ExecutionId, line)
 		}
 	}
 	// the signature has no error to return, so at least say that the rest
@@ -331,7 +346,12 @@ func (e *NucleiEngine) ExecuteCallbackWithCtx(ctx context.Context, callback ...f
 			filtered = append(filtered, cb)
 		}
 	}
-	e.resultCallbacks = append(e.resultCallbacks, filtered...)
+	// Keep the engine callbacks (WithResultCallback) apart from the per-call
+	// ones. The next call replaces the per-call callbacks, so an earlier call's
+	// callbacks are not replayed, but they are not dropped on return either.
+	e.callCallbacksMu.Lock()
+	e.callCallbacks = filtered
+	e.callCallbacksMu.Unlock()
 
 	templatesAndWorkflows := append(e.store.Templates(), e.store.Workflows()...)
 	if len(templatesAndWorkflows) == 0 {
