@@ -685,7 +685,7 @@ func (c *NetConn) RecvFull(N int) ([]byte, error) {
 const maxRecvBuffer = 8 << 20
 
 // Recv is similar to RecvFull but does not guarantee full read instead
-// it creates a buffer of N bytes and returns whatever is returned by the connection
+// it creates a buffer of N bytes (capped at 8MB, the RecvFull limit) and returns whatever is returned by the connection
 // for reading headers or initial bytes from the server this is usually used.
 // for reading a fixed number of already known bytes (ex: body based on content-length) use RecvFull.
 // When a read returns data together with an error (e.g. the server closed
@@ -752,7 +752,7 @@ func (c *NetConn) RecvFullString(N int) (string, error) {
 }
 
 // RecvString is similar to RecvFullString but does not guarantee full read, instead
-// it creates a buffer of N bytes and returns whatever is returned by the connection
+// it creates a buffer of N bytes (capped at 8MB, the RecvFull limit) and returns whatever is returned by the connection
 // for reading headers or initial bytes from the server this is usually used.
 // for reading a fixed number of already known bytes (ex: body based on content-length) use RecvFullString.
 // Like Recv, data that arrives with a read error is returned first and
@@ -790,7 +790,7 @@ func (c *NetConn) RecvFullHex(N int) (string, error) {
 }
 
 // RecvHex is similar to RecvFullHex but does not guarantee full read instead
-// it creates a buffer of N bytes and returns whatever is returned by the connection
+// it creates a buffer of N bytes (capped at 8MB, the RecvFull limit) and returns whatever is returned by the connection
 // for reading headers or initial bytes from the server this is usually used.
 // for reading a fixed number of already known bytes (ex: body based on content-length) use RecvFull.
 // Like Recv, data that arrives with a read error is returned first and
