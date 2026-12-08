@@ -1,4 +1,4 @@
-package http
+package http_test
 
 import (
 	"bufio"
@@ -20,6 +20,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	httpprotocol "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 )
 
 // servePipelined answers every request on a kept-alive connection with the
@@ -93,14 +94,14 @@ func runPipelined(t *testing.T, target string, raw []string) []pipelinedResult {
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 
-	request := &Request{
+	request := &httpprotocol.Request{
 		ID:       "pipeline-bodyless",
 		Raw:      raw,
 		Pipeline: true,
 		Operators: operators.Operators{
 			Matchers: []*matchers.Matcher{{
 				Type:   matchers.MatcherTypeHolder{MatcherType: matchers.StatusMatcher},
-				Status: []int{200, 204, 304},
+				Status: []int{103, 200, 204, 304},
 			}},
 		},
 	}
@@ -197,4 +198,35 @@ func TestPipelinedBodylessWithContentLength(t *testing.T) {
 			require.Less(t, time.Since(start), 3*time.Second, "reading the responses must not wait for the read timeout")
 		})
 	}
+}
+
+// TestPipelinedInterimResponseSkipped checks that an interim 1xx response is
+// skipped rather than matched or misattributed to the next pipelined request.
+func TestPipelinedInterimResponseSkipped(t *testing.T) {
+	target := servePipelined(t, func(_, path string) string {
+		if path == "/a" {
+			return "HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfirst"
+		}
+		return "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
+	})
+	start := time.Now()
+	results := runPipelined(t, target, []string{
+		"GET /a HTTP/1.1\nHost: {{Hostname}}\n\n",
+		"GET /b HTTP/1.1\nHost: {{Hostname}}\n\n",
+	})
+	require.Len(t, results, 2, "only the final responses must match")
+	var first, second int
+	for _, result := range results {
+		switch {
+		case result.status == 200 && result.body == "first":
+			first++
+		case result.status == 200 && result.body == "hello":
+			second++
+		default:
+			t.Fatalf("unexpected response: status %d body %q", result.status, result.body)
+		}
+	}
+	require.Equal(t, 1, first, "the first request must receive its final 200 body")
+	require.Equal(t, 1, second, "the second request must receive its own 200 body")
+	require.Less(t, time.Since(start), 3*time.Second, "reading the responses must not wait for the read timeout")
 }
