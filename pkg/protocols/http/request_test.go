@@ -28,6 +28,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/ratelimit"
@@ -291,6 +292,45 @@ func TestExpandDynamicValueContextsReplacesReextractedValueWithoutIteration(t *t
 
 	require.Len(t, contexts, 1)
 	require.Equal(t, "new", contexts[0].values["token"])
+}
+
+// A flow template's set() exports a JS array as []interface{}. With
+// iterate-all, the request must branch on each element, so the merge into
+// the expansion map must not drop the key.
+func TestExpandDynamicValueContextsIteratesFlowArrayValues(t *testing.T) {
+	dynamicValues := map[string]interface{}{"ids": []interface{}{"1", "2", "3"}}
+	parent := dynamicValueContext{
+		values: map[string]interface{}{"ids": []interface{}{"1", "2", "3"}},
+	}
+
+	contexts := expandDynamicValueContexts(parent, generators.MergeMapsMany(dynamicValues), true)
+
+	require.Len(t, contexts, 3)
+	require.Equal(t, "1", contexts[0].values["ids"])
+	require.Equal(t, "2", contexts[1].values["ids"])
+	require.Equal(t, "3", contexts[2].values["ids"])
+}
+
+// iterate-all must not rewrite non-slice dynamic values: scalars and maps keep
+// their original type in the branch values.
+func TestExpandDynamicValueContextsKeepsScalarAndMapTypes(t *testing.T) {
+	meta := map[string]interface{}{"k": "v"}
+	dynamicValues := map[string]interface{}{
+		"ids":  []interface{}{"1", "2"},
+		"port": 8080,
+		"meta": meta,
+	}
+	parent := dynamicValueContext{values: generators.CopyMap(dynamicValues)}
+
+	contexts := expandDynamicValueContexts(parent, generators.MergeMapsMany(dynamicValues), true)
+
+	require.Len(t, contexts, 2)
+	for _, context := range contexts {
+		require.Equal(t, 8080, context.values["port"])
+		require.Equal(t, meta, context.values["meta"])
+	}
+	require.Equal(t, "1", contexts[0].values["ids"])
+	require.Equal(t, "2", contexts[1].values["ids"])
 }
 
 func TestHTTPExtractMultipleReusePreservesOnceValuesAcrossPayloads(t *testing.T) {

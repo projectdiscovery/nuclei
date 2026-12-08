@@ -2,6 +2,7 @@ package raw
 
 import (
 	"encoding/base64"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -534,6 +535,82 @@ func TestUnsafeRequestLineWithoutPathIsKept(t *testing.T) {
 	require.Error(t, err, "a safe request must still need a full request line")
 }
 
+func TestApplyAuthStrategyReplacesHeadersHoweverCased(t *testing.T) {
+	t.Run("headers-strategy", func(t *testing.T) {
+		req := &Request{Headers: map[string]string{"x-api-key": "old"}}
+		strategy := authx.NewHeadersAuthStrategy(&authx.Secret{Headers: []authx.KV{{Key: "X-API-Key", Value: "new"}}})
+		req.ApplyAuthStrategy(strategy)
+		require.Len(t, req.Headers, 1, "the secret header must replace the template's %q, not add a differently-cased twin", "x-api-key")
+		require.Equal(t, map[string]string{"X-API-Key": "new"}, req.Headers, "the secret's casing is kept")
+	})
+	t.Run("bearer-strategy", func(t *testing.T) {
+		req := &Request{Headers: map[string]string{"authorization": "Basic b2xk"}}
+		strategy := authx.NewBearerTokenAuthStrategy(&authx.Secret{Token: "tok"})
+		req.ApplyAuthStrategy(strategy)
+		require.Equal(t, map[string]string{"Authorization": "Bearer tok"}, req.Headers)
+	})
+}
+
+func TestApplyAuthStrategyCollapsesMultipleAuthorizationCasings(t *testing.T) {
+	// A raw template carrying the same header under two spellings must end
+	// with exactly one Authorization entry holding the strategy's value;
+	// keeping any twin sends both on the wire.
+	req := &Request{Headers: map[string]string{
+		"authorization": "Basic b2xk",
+		"Authorization": "Bearer stale",
+		"X-Other":       "keep",
+	}}
+	strategy := authx.NewBasicAuthStrategy(&authx.Secret{Username: "u", Password: "p"})
+	req.ApplyAuthStrategy(strategy)
+
+	var authValues []string
+	for k, v := range req.Headers {
+		if strings.EqualFold(k, "Authorization") {
+			authValues = append(authValues, v)
+		}
+	}
+	require.Len(t, authValues, 1, "only one Authorization entry may survive")
+	require.Equal(t, "Basic dTpw", authValues[0])
+	require.Equal(t, "keep", req.Headers["X-Other"])
+}
+
+// The raw and the non-raw path must leave the same header key behind: the
+// casing of the secret, with the casing of the template's header gone.
+func TestApplyAuthStrategyKeyCasingMatchesNonRawPath(t *testing.T) {
+	tests := []struct {
+		name     string
+		strategy authx.AuthStrategy
+		stale    string
+		wantKey  string
+	}{
+		{"headers", authx.NewHeadersAuthStrategy(&authx.Secret{Headers: []authx.KV{{Key: "X-API-Key", Value: "new"}}}), "x-api-key", "X-API-Key"},
+		{"headers-lower-secret", authx.NewHeadersAuthStrategy(&authx.Secret{Headers: []authx.KV{{Key: "x-api-key", Value: "new"}}}), "X-API-KEY", "x-api-key"},
+		{"bearer", authx.NewBearerTokenAuthStrategy(&authx.Secret{Token: "tok"}), "authorization", "Authorization"},
+		{"basic", authx.NewBasicAuthStrategy(&authx.Secret{Username: "u", Password: "p"}), "AUTHORIZATION", "Authorization"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rawReq := &Request{Headers: map[string]string{tc.stale: "stale"}}
+			rawReq.ApplyAuthStrategy(tc.strategy)
+
+			httpReq, err := http.NewRequest(http.MethodGet, "https://example.com", nil)
+			require.NoError(t, err)
+			httpReq.Header[tc.stale] = []string{"stale"}
+			tc.strategy.Apply(httpReq)
+
+			var rawKeys, httpKeys []string
+			for k := range rawReq.Headers {
+				rawKeys = append(rawKeys, k)
+			}
+			for k := range httpReq.Header {
+				httpKeys = append(httpKeys, k)
+			}
+			require.Equal(t, []string{tc.wantKey}, httpKeys, "the non-raw path keeps the casing of the secret")
+			require.Equal(t, httpKeys, rawKeys, "the raw path keeps the same casing as the non-raw path")
+		})
+	}
+}
+
 func TestParseMultipartContentTypeCaseInsensitive(t *testing.T) {
 	body := "--abc\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\nval\r\n--abc--\r\n"
 
@@ -680,4 +757,32 @@ func TestParseLookalikeContentTypeNameIsNotMultipart(t *testing.T) {
 	r, err := Parse(req, input, false, false)
 	require.NoError(t, err)
 	require.Equal(t, "body", r.Data)
+}
+
+func TestApplyAuthStrategyMergesCookieHeaderHoweverCased(t *testing.T) {
+	for _, key := range []string{"Cookie", "cookie", "COOKIE"} {
+		req := &Request{Headers: map[string]string{key: "session=abc"}}
+		strategy := authx.NewCookiesAuthStrategy(&authx.Secret{Cookies: []authx.Cookie{{Key: "token", Value: "xyz"}}})
+		req.ApplyAuthStrategy(strategy)
+		require.Len(t, req.Headers, 1, "the auth cookies must merge into the existing %q header, not add a second one", key)
+		require.Contains(t, req.Headers[key], "session=abc")
+		require.Contains(t, req.Headers[key], "token=xyz")
+	}
+}
+
+func TestApplyAuthStrategyCookieTargetIsDeterministic(t *testing.T) {
+	strategy := authx.NewCookiesAuthStrategy(&authx.Secret{Cookies: []authx.Cookie{{Key: "token", Value: "xyz"}}})
+	for i := 0; i < 50; i++ {
+		// the exact key wins over a differently cased one
+		req := &Request{Headers: map[string]string{"cookie": "a=1", "Cookie": "b=2"}}
+		req.ApplyAuthStrategy(strategy)
+		require.Equal(t, "a=1", req.Headers["cookie"])
+		require.Contains(t, req.Headers["Cookie"], "token=xyz")
+
+		// with no exact key, the lowest key in byte order wins
+		req = &Request{Headers: map[string]string{"cookie": "a=1", "COOKIE": "b=2"}}
+		req.ApplyAuthStrategy(strategy)
+		require.Equal(t, "a=1", req.Headers["cookie"])
+		require.Contains(t, req.Headers["COOKIE"], "token=xyz")
+	}
 }

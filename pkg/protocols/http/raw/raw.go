@@ -415,6 +415,19 @@ func isMultipartMediaType(value string) bool {
 	return len(mediaType) >= len("multipart/") && strings.EqualFold(mediaType[:len("multipart/")], "multipart/")
 }
 
+// setHeaderFold sets headers[key] = value under the casing of key, the same
+// casing the non-raw auth strategies write. A header already present under
+// another casing is removed, as header names are case-insensitive and a
+// differently-spelled twin must not be sent next to it.
+func setHeaderFold(headers map[string]string, key, value string) {
+	for k := range headers {
+		if k != key && strings.EqualFold(k, key) {
+			delete(headers, k)
+		}
+	}
+	headers[key] = value
+}
+
 // ApplyAuthStrategy applies the auth strategy to the request
 func (r *Request) ApplyAuthStrategy(strategy authx.AuthStrategy) {
 	if strategy == nil {
@@ -438,8 +451,23 @@ func (r *Request) ApplyAuthStrategy(strategy authx.AuthStrategy) {
 			fmt.Fprintf(buff, "%s=%s; ", cookie.Key, cookie.Value)
 		}
 		if buff.Len() > 0 {
-			if val, ok := r.Headers["Cookie"]; ok {
-				r.Headers["Cookie"] = strings.TrimSuffix(strings.TrimSpace(val), ";") + "; " + buff.String()
+			// Merge into the existing Cookie header however its name is
+			// cased, like HostHeader does: a template writing "cookie: ..."
+			// must not end up with a second Cookie header.
+			// Pick the target deterministically: the exact "Cookie" key,
+			// otherwise the lowest matching key in byte order.
+			target, found := "", false
+			if _, ok := r.Headers["Cookie"]; ok {
+				target, found = "Cookie", true
+			} else {
+				for k := range r.Headers {
+					if strings.EqualFold(k, "Cookie") && (!found || k < target) {
+						target, found = k, true
+					}
+				}
+			}
+			if found {
+				r.Headers[target] = strings.TrimSuffix(strings.TrimSpace(r.Headers[target]), ";") + "; " + buff.String()
 			} else {
 				r.Headers["Cookie"] = buff.String()
 			}
@@ -447,12 +475,12 @@ func (r *Request) ApplyAuthStrategy(strategy authx.AuthStrategy) {
 		bufferPool.Put(buff)
 	case *authx.HeadersAuthStrategy:
 		for _, header := range s.Data.Headers {
-			r.Headers[header.Key] = header.Value
+			setHeaderFold(r.Headers, header.Key, header.Value)
 		}
 	case *authx.BearerTokenAuthStrategy:
-		r.Headers["Authorization"] = "Bearer " + s.Data.Token
+		setHeaderFold(r.Headers, "Authorization", "Bearer "+s.Data.Token)
 	case *authx.BasicAuthStrategy:
-		r.Headers["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(s.Data.Username+":"+s.Data.Password))
+		setHeaderFold(r.Headers, "Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(s.Data.Username+":"+s.Data.Password)))
 	default:
 		gologger.Warning().Msgf("[raw-request] unknown auth strategy: %T", s)
 	}

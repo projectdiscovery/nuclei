@@ -166,7 +166,7 @@ func TestRawCookieParse(t *testing.T) {
 // Validate must keep what Parse fills in: it parsed a copy of the cookie, so the
 // stored cookie kept empty fields and the configured token never reached the
 // request. Values with "=" (base64 padding) hit the same path.
-func TestSecretValidateKeepsParsedRawCookies(t *testing.T) {
+func TestSecretValidateKeepsParsedRawCookiesWithEquals(t *testing.T) {
 	for raw, want := range map[string][2]string{
 		"session=abc":                   {"session", "abc"},
 		"session=abc==":                 {"session", "abc=="},
@@ -193,4 +193,11 @@ func TestRawCookieErrorDoesNotLeakValue(t *testing.T) {
 		require.Error(t, err, raw)
 		require.NotContains(t, err.Error(), "s3cr3t", raw)
 	}
+}
+
+func TestCookieParseErrorDoesNotLeakValue(t *testing.T) {
+	c := &Cookie{Raw: "s3cr3t-session-value"}
+	err := c.Parse()
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "s3cr3t-session-value")
 }
