@@ -524,3 +524,23 @@ func TestEvaluateWithInteractshOverrideOrder(t *testing.T) {
 		require.NotEmpty(t, result["callback"], "callback should have a value")
 	})
 }
+
+// A variable may reference the ones declared before it. JSON templates lost
+// the declared order in a map decode, so a cross-reference decoded before its
+// dependency kept the literal unresolved marker as its value. Decode many
+// times: the order and the resolved values must be identical every time.
+func TestUnmarshalJSONKeepsDeclaredOrderForCrossReferences(t *testing.T) {
+	const data = `{"zz": "base", "aa": "{{zz}}-suffix", "mm": "middle", "bb": "{{zz}}/{{mm}}/{{aa}}"}`
+	for i := 0; i < 50; i++ {
+		var v Variable
+		require.NoError(t, v.UnmarshalJSON([]byte(data)))
+
+		var order []string
+		v.ForEach(func(key string, _ interface{}) { order = append(order, key) })
+		require.Equal(t, []string{"zz", "aa", "mm", "bb"}, order)
+
+		values := v.GetAll()
+		require.Equal(t, "base-suffix", values["aa"])
+		require.Equal(t, "base/middle/base-suffix", values["bb"])
+	}
+}
