@@ -1905,9 +1905,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		// a callback event so in case we receive an interaction, correlation is possible.
 		// Also, to log failed use-cases.
 		outputEvent := request.responseToDSLMap(&http.Response{}, input.MetaInput.Input, formedURL, convUtil.String(dumpedRequest.data), "", "", "", 0, generatedRequest.meta)
-		if i := strings.LastIndex(hostname, ":"); i != -1 {
-			hostname = hostname[:i]
-		}
+		hostname = hostWithoutPort(hostname)
 
 		outputEvent["ip"] = outputIP(input.MetaInput.CustomIP, targetHost, hostname, getDialedIP)
 		if input.MetaInput.CustomIP == "" {
@@ -2111,9 +2109,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		if request.options.HasTemplateCtx(input.MetaInput) {
 			outputEvent = generators.MergeMaps(outputEvent, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 		}
-		if i := strings.LastIndex(hostname, ":"); i != -1 {
-			hostname = hostname[:i]
-		}
+		hostname = hostWithoutPort(hostname)
 		outputEvent["curl-command"] = curlCommand
 		outputEvent["ip"] = outputIP(input.MetaInput.CustomIP, targetHost, hostname, getDialedIP)
 		if input.MetaInput.CustomIP == "" {
@@ -2297,6 +2293,19 @@ func outputIP(customIP, host, hostname string, getDialedIP func(string) string) 
 		return host
 	}
 	return ""
+}
+
+// hostWithoutPort returns host with its port removed. An IPv6 literal is
+// returned without its brackets, as the dialer keys it, so a literal that has
+// no port ("[2001:db8::1]") is not cut at its last colon.
+func hostWithoutPort(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return h
+	}
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		return host[1 : len(host)-1]
+	}
+	return host
 }
 
 // addCNameIfAvailable adds the cname to the event if available
