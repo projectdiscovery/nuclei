@@ -1,6 +1,8 @@
 package protocolstate
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,9 +11,15 @@ import (
 	"github.com/projectdiscovery/utils/memoize"
 )
 
-var Memoizer *memoize.Memoizer
+var (
+	Memoizer      *memoize.Memoizer
+	memoKeySecret [32]byte
+)
 
 func init() {
+	if _, err := rand.Read(memoKeySecret[:]); err != nil {
+		panic(err)
+	}
 	var err error
 	Memoizer, err = memoize.New(memoize.WithMaxSize(1500))
 	if err != nil {
@@ -22,8 +30,9 @@ func init() {
 // MemoKey builds the memoizer key of a function call from its name and
 // arguments. The arguments are encoded as a JSON array, so values that hold the
 // separator of a plain join (a password with ":" next to a user name) cannot
-// make two different calls share a key, and the key is hashed so credentials
-// are not kept in clear text in the key space.
+// make two different calls share a key, and the key is MACed with a
+// process-local random key so credentials are not kept in clear text in the
+// key space.
 func MemoKey(function string, args ...any) string {
 	parts := make([]string, 0, len(args)+1)
 	parts = append(parts, function)
@@ -31,6 +40,7 @@ func MemoKey(function string, args ...any) string {
 		parts = append(parts, fmt.Sprint(arg))
 	}
 	payload, _ := json.Marshal(parts) // a []string always marshals
-	sum := sha256.Sum256(payload)
-	return function + ":" + hex.EncodeToString(sum[:])
+	mac := hmac.New(sha256.New, memoKeySecret[:])
+	_, _ = mac.Write(payload)
+	return function + ":" + hex.EncodeToString(mac.Sum(nil))
 }
