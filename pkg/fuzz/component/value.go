@@ -3,6 +3,7 @@ package component
 import (
 	stdjson "encoding/json"
 	"reflect"
+	"slices"
 	"strconv"
 
 	"github.com/leslie-qiwa/flat"
@@ -97,7 +98,9 @@ func (v *Value) SetParsedValue(key, value string) bool {
 	// otherwise replace it
 	switch v := origValue.(type) {
 	case []interface{}:
-		// update last value
+		// update last value on a copy, the slice is shared with every
+		// clone of this value and with the request it was parsed from
+		v = slices.Clone(v)
 		if len(v) > 0 {
 			v[len(v)-1] = value
 		}
