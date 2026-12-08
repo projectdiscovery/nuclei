@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
 	"github.com/projectdiscovery/retryablehttp-go"
 	urlutil "github.com/projectdiscovery/utils/url"
@@ -350,6 +351,79 @@ func TestBodyRegularJSONNotForcedToGraphql(t *testing.T) {
 	newBody, err := io.ReadAll(rebuilt.Body)
 	require.NoError(t, err)
 	require.Equal(t, `{"foo":"baz"}`, string(newBody))
+}
+
+func TestBodyComponentKeepsLargeJSONIntegers(t *testing.T) {
+	raw := `{"id":9007199254740993,"price":1.10,"snowflake":1795243533176012345,"name":"alice"}`
+	req, err := retryablehttp.NewRequest("POST", "https://example.com", strings.NewReader(raw))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+
+	body := New(RequestBodyComponent)
+	parsed, err := body.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	seen := map[string]string{}
+	_ = body.Iterate(func(key string, value interface{}) error {
+		seen[key] = types.ToString(value)
+		return nil
+	})
+	require.Equal(t, "9007199254740993", seen["id"])
+	require.Equal(t, "1.10", seen["price"])
+	require.Equal(t, "1795243533176012345", seen["snowflake"])
+	require.Equal(t, "alice", seen["name"])
+
+	// Fuzzing an unrelated field leaves untouched numbers exact.
+	require.NoError(t, body.SetValue("name", "bob"))
+	rebuilt, err := body.Rebuild()
+	require.NoError(t, err)
+	newBody, err := io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Equal(t, `{"id":9007199254740993,"name":"bob","price":1.10,"snowflake":1795243533176012345}`, string(newBody))
+
+	// Non-numeric fuzz payloads on numeric fields are still rejected, while valid
+	// numbers (including large integers and decimals) can be set and restored.
+	require.ErrorIs(t, body.SetValue("id", "9007199254740993'"), ErrSetValue)
+	require.ErrorIs(t, body.SetValue("price", "01"), ErrSetValue)
+	require.NoError(t, body.SetValue("id", "9007199254740994"))
+	require.NoError(t, body.SetValue("price", "2.50"))
+	rebuilt, err = body.Rebuild()
+	require.NoError(t, err)
+	newBody, err = io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Equal(t, `{"id":9007199254740994,"name":"bob","price":2.50,"snowflake":1795243533176012345}`, string(newBody))
+
+	require.NoError(t, body.SetValue("price", seen["price"]))
+}
+
+func TestBodyComponentKeepsGraphqlVariableNumbers(t *testing.T) {
+	raw := `{"query":"mutation ($id: ID!, $price: Float!, $name: String!) { update(id: $id, price: $price, name: $name) { ok } }","variables":{"id":9007199254740993,"price":1.10,"name":"alice"}}`
+	req, err := retryablehttp.NewRequest("POST", "https://example.com/graphql", strings.NewReader(raw))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+
+	body := New(RequestBodyComponent)
+	parsed, err := body.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	seen := map[string]string{}
+	_ = body.Iterate(func(key string, value interface{}) error {
+		seen[key] = types.ToString(value)
+		return nil
+	})
+	require.Equal(t, "9007199254740993", seen["id"])
+	require.Equal(t, "1.10", seen["price"])
+
+	require.NoError(t, body.SetValue("name", "bob"))
+	rebuilt, err := body.Rebuild()
+	require.NoError(t, err)
+	newBody, err := io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Contains(t, string(newBody), `"id":9007199254740993`)
+	require.Contains(t, string(newBody), `"price":1.10`)
+	require.Contains(t, string(newBody), `"name":"bob"`)
 }
 
 func TestBodyFormComponentKeepsParametersNamedLikeDuplicateAliases(t *testing.T) {

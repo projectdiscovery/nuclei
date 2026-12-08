@@ -296,7 +296,18 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	}
 
 	timeStart := time.Now()
-	conn, readBuffer, _, err := websocketDialer.Dial(target.Context(), addressToDial)
+	// ws.Dialer.Timeout only bounds the TCP connect when the context is not
+	// context.Background: the upgrade exchange then runs under the context
+	// alone, so a server that accepts the connection and never answers the
+	// upgrade held the request until the scan context ended (-sa, SDK
+	// contexts). Bound the whole handshake by -timeout.
+	dialCtx := target.Context()
+	if timeout := time.Duration(requestOptions.Options.Timeout) * time.Second; timeout > 0 {
+		var cancel context.CancelFunc
+		dialCtx, cancel = context.WithTimeout(dialCtx, timeout)
+		defer cancel()
+	}
+	conn, readBuffer, _, err := websocketDialer.Dial(dialCtx, addressToDial)
 	handshakeDuration := time.Since(timeStart)
 	if dialed {
 		requestOptions.HostBackoffObserveDial(addressToDial, dialErr)
@@ -390,6 +401,12 @@ func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map
 			return nil, "", nil, errors.Wrap(dataErr, evaluateTemplateExpressionErrorMessage)
 		}
 		reqBuilder.WriteString(result.Text)
+
+		// bound each write/read exchange by -timeout, so a server that
+		// accepts the upgrade and then stays silent cannot hold the request open
+		if timeout := time.Duration(requestOptions.Options.Timeout) * time.Second; timeout > 0 {
+			_ = conn.SetDeadline(time.Now().Add(timeout))
+		}
 
 		timeStart := time.Now()
 		err = wsutil.WriteClientMessage(conn, ws.OpText, []byte(result.Text))

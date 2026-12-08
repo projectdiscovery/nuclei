@@ -38,6 +38,9 @@ func (insertionOrderedStringMap *InsertionOrderedStringMap) UnmarshalYAML(unmars
 	if err := unmarshal(&data); err != nil {
 		return err
 	}
+	// Replace the whole map: values is rebuilt, so the keys of any previous
+	// decode must go too, or ForEach would visit them with nil values.
+	insertionOrderedStringMap.keys = nil
 	insertionOrderedStringMap.values = make(map[string]interface{})
 	for _, v := range data {
 		if v.Key == nil {
@@ -60,6 +63,9 @@ func (insertionOrderedStringMap *InsertionOrderedStringMap) UnmarshalJSON(data [
 	if err := json.Unmarshal(data, &dataMap); err != nil {
 		return err
 	}
+	// Replace the whole map: values is rebuilt, so the keys of any previous
+	// decode must go too, or ForEach would visit them with nil values.
+	insertionOrderedStringMap.keys = nil
 	insertionOrderedStringMap.values = make(map[string]interface{})
 	for k, v := range dataMap {
 		insertionOrderedStringMap.Set(k, toString(v))

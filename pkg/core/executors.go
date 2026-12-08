@@ -50,13 +50,16 @@ func (e *Engine) executeAllSelfContained(ctx context.Context, alltemplates []*te
 			var match bool
 			ctx := scan.NewScanContext(ctx, contextargs.New(ctx))
 			if e.Callback != nil {
-				if results, err := template.Executer.ExecuteWithResults(ctx); err == nil {
+				// a failed run is an error and a run without results is not a
+				// match, as for a template that runs on targets
+				var results []*output.ResultEvent
+				results, err = template.Executer.ExecuteWithResults(ctx)
+				if err == nil {
 					for _, result := range results {
 						e.Callback(result)
 					}
+					match = len(results) > 0
 				}
-
-				match = true
 			} else {
 				match, err = template.Executer.Execute(ctx)
 			}

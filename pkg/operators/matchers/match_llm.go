@@ -21,6 +21,21 @@ func (matcher *Matcher) SetLLMClient(client LLMClient) {
 	matcher.llmClient = client
 }
 
+// SetLLMAuditKey stores the key this matcher's audit is recorded under. It is
+// the display name its result carries, fixed when the matcher is bound.
+func (matcher *Matcher) SetLLMAuditKey(key string) {
+	matcher.llmAuditKey = key
+}
+
+// LLMAuditKey returns the key set at bind time, or the raw name when the
+// matcher was never bound.
+func (matcher *Matcher) LLMAuditKey() string {
+	if matcher.llmAuditKey != "" {
+		return matcher.llmAuditKey
+	}
+	return matcher.Name
+}
+
 // defaultVerdicts is the verdict set when a matcher declares none.
 var defaultVerdicts = []string{"yes", "no"}
 
