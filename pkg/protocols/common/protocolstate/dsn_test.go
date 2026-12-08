@@ -14,10 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSanitizeMySQLDSNStripsAllowAllFilesWithoutLFA(t *testing.T) {
+func TestSanitizeMySQLDSNStripsAllowAllFiles(t *testing.T) {
 	got, err := protocolstate.SanitizeMySQLDSN(
 		"root:secret@nucleitcp(127.0.0.1:3306)/?allowAllFiles=true",
-		&types.Options{ExecutionId: t.Name(), AllowLocalFileAccess: false},
 	)
 	require.NoError(t, err)
 
@@ -26,20 +25,8 @@ func TestSanitizeMySQLDSNStripsAllowAllFilesWithoutLFA(t *testing.T) {
 	require.False(t, cfg.AllowAllFiles)
 }
 
-func TestSanitizeMySQLDSNStripsAllowAllFilesWithLFA(t *testing.T) {
-	got, err := protocolstate.SanitizeMySQLDSN(
-		"root:secret@nucleitcp(127.0.0.1:3306)/?allowAllFiles=true",
-		&types.Options{ExecutionId: t.Name(), AllowLocalFileAccess: true},
-	)
-	require.NoError(t, err)
-
-	cfg, err := mysql.ParseDSN(got)
-	require.NoError(t, err)
-	require.False(t, cfg.AllowAllFiles, "-lfa must never disable the allowlist")
-}
-
 func TestSanitizeMySQLDSNRejectsInvalidDSN(t *testing.T) {
-	_, err := protocolstate.SanitizeMySQLDSN("::not-a-dsn::", &types.Options{})
+	_, err := protocolstate.SanitizeMySQLDSN("::not-a-dsn::")
 	require.Error(t, err)
 }
 
@@ -189,5 +176,27 @@ func TestRegisterMySQLLocalInfilesRefcountsSharedFiles(t *testing.T) {
 	first()
 	require.True(t, registered[inside], "a concurrent query still needs the file")
 	second()
+	require.Empty(t, registered)
+}
+
+func TestRegisterMySQLLocalInfilesRejectsSymlinkDotDotTraversal(t *testing.T) {
+	templatesDir := t.TempDir()
+	restoreTemplatesDir(t, templatesDir)
+	outsideDir := t.TempDir()
+	outsideSub := filepath.Join(outsideDir, "sub")
+	require.NoError(t, os.MkdirAll(outsideSub, 0o700))
+	secret := filepath.Join(outsideDir, "secret.txt")
+	require.NoError(t, os.WriteFile(secret, []byte("secret"), 0o600))
+
+	link := filepath.Join(templatesDir, "link")
+	if err := os.Symlink(outsideSub, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+
+	registered := recordMySQLRegistry(t)
+	opts := &types.Options{ExecutionId: t.Name(), AllowLocalFileAccess: true}
+	traversal := link + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "secret.txt"
+	_, err := protocolstate.RegisterMySQLLocalInfiles(opts, mysqlLocalFilesDSN, "LOAD DATA LOCAL INFILE '"+sqlPath(traversal)+"' INTO TABLE t")
+	require.ErrorIs(t, err, protocolstate.ErrPathDenied)
 	require.Empty(t, registered)
 }

@@ -132,11 +132,12 @@ func TestBuildDSNRoundTrip(t *testing.T) {
 		{"awkward password", "root", `p:@/?#%&=+ `, "app"},
 		{"database needing escape", "root", "pw", "my db?x/y%"},
 	}
+	executionID := initExecution(t, &types.Options{})
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dsn, err := BuildDSN(MySQLOptions{Host: "127.0.0.1", Port: 3306, Username: tt.user, Password: tt.pass, DbName: tt.db})
 			require.NoError(t, err)
-			sandboxed, err := sandboxDSN("", dsn)
+			sandboxed, err := sandboxDSN(executionID, dsn)
 			require.NoError(t, err)
 			cfg, err := mysql.ParseDSN(sandboxed)
 			require.NoError(t, err)

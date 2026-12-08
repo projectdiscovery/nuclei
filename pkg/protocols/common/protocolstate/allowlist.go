@@ -80,9 +80,15 @@ func SandboxFileRoots(options *types.Options) []string {
 	}
 	// Inputs only: these must already exist. Creating a missing one would
 	// fabricate an empty directory that shadows real template resolution.
-	inputs := []string{options.TargetsFilePath, options.Resume}
+	inputs := []string{
+		options.TargetsFilePath,
+		options.Resume,
+		options.ReportingConfig,
+		options.ScanUploadFile,
+	}
 	inputs = append(inputs, options.Templates...)
 	inputs = append(inputs, options.Workflows...)
+	inputs = append(inputs, options.SecretsFile...)
 	for _, path := range inputs {
 		if path == "" {
 			continue
@@ -121,6 +127,11 @@ func SandboxOwnedFileRoots(options *types.Options) []string {
 		options.JSONLExport,
 		options.MarkdownExportDirectory,
 		options.SarifExport,
+		options.CSVExport,
+		options.PDFExport,
+		options.TraceLogFile,
+		options.ErrorLogFile,
+		options.ProjectPath,
 	}
 	if options.StoreResponse {
 		outputs = append(outputs, options.StoreResponseDir)
@@ -134,18 +145,19 @@ func SandboxOwnedFileRoots(options *types.Options) []string {
 	return uniqueRoots(roots)
 }
 
-// browserProfileRoots returns the profile directories chrome falls back to when
-// it is started without -user-data-dir. go-rod does exactly that when it checks
-// whether a cached browser still works, so denying these makes chrome's crash
-// handler abort, go-rod conclude the browser is broken, and re-download it on
-// every run. Only the landlock sandbox consumes these paths.
+// browserProfileRoots returns the profile directories chrome uses for its
+// crash-report database and fallback profile, even when nuclei passes
+// -user-data-dir (and when go-rod probes a cached browser without it). Denying
+// these makes chrome_crashpad_handler abort, go-rod conclude the browser is
+// broken, and re-download it on every run. Only the landlock sandbox consumes
+// these paths.
 func browserProfileRoots() []string {
 	configDir, err := os.UserConfigDir()
 	if err != nil || configDir == "" {
 		return nil
 	}
-	roots := make([]string, 0, 2)
-	for _, name := range []string{"chromium", "google-chrome"} {
+	roots := make([]string, 0, 4)
+	for _, name := range []string{"chromium", "google-chrome", "google-chrome-for-testing", "google-chrome-for-testing-headless"} {
 		roots = append(roots, canonicalRoot(filepath.Join(configDir, name)))
 	}
 	return roots

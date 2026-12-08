@@ -368,7 +368,8 @@ type Options struct {
 	AllowLocalFileAccess bool
 	// AllowedPaths grants additional filesystem roots when -lfa is enabled
 	AllowedPaths goflags.StringSlice
-	// DisableSandbox disables the OS-level filesystem sandbox
+	// DisableSandbox disables the OS-level filesystem sandbox and the code
+	// template sandbox; code templates then run unconfined on the host.
 	DisableSandbox bool
 	// EnableProcessSandbox applies the OS-level filesystem sandbox (landlock on
 	// Linux) to the whole nuclei process at protocol init. The nuclei CLI sets it;

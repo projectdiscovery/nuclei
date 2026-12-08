@@ -16,7 +16,7 @@ import (
 // removes allowAllFiles: that option lets the server read any client file
 // through LOAD DATA LOCAL INFILE, and -lfa must never disable the allowlist.
 // RegisterMySQLLocalInfiles allows single allowlisted files instead.
-func SanitizeMySQLDSN(dsn string, options *types.Options) (string, error) {
+func SanitizeMySQLDSN(dsn string) (string, error) {
 	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil {
 		return "", err
@@ -62,8 +62,12 @@ func RegisterMySQLLocalInfiles(options *types.Options, dsn, query string) (func(
 		if !filepath.IsAbs(path) {
 			return noop, fmt.Errorf("%w: LOAD DATA LOCAL INFILE path %q must be absolute", ErrPathDenied, path)
 		}
-		if _, err := NormalizePath(options, path); err != nil {
+		normalized, err := NormalizePath(options, path)
+		if err != nil {
 			return noop, err
+		}
+		if normalized != path {
+			return noop, fmt.Errorf("%w: LOAD DATA LOCAL INFILE path %q must be a clean absolute path", ErrPathDenied, path)
 		}
 		files = append(files, path)
 	}

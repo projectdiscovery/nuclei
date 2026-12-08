@@ -382,7 +382,9 @@ func connect(ctx context.Context, opts *connectOptions) (*ssh.Client, error) {
 
 	host := strings.TrimSuffix(strings.TrimPrefix(opts.Host, "["), "]")
 	rhost := net.JoinHostPort(host, strconv.Itoa(opts.Port))
-	conn, err := (&net.Dialer{Timeout: opts.Timeout}).DialContext(ctx, "tcp", rhost)
+	dialCtx, cancelDial := context.WithTimeout(ctx, opts.Timeout)
+	conn, err := protocolstate.DialAllowedWithExecutionID(dialCtx, opts.ExecutionId, "tcp", rhost)
+	cancelDial()
 	if err != nil {
 		return nil, err
 	}

@@ -10,7 +10,6 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
-	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
 type (
@@ -90,7 +89,7 @@ func BuildDSN(opts MySQLOptions) (string, error) {
 // fastdialer registered in protocolstate. Unix sockets are treated as loopback
 // for -lna. Other networks are rejected.
 func sandboxDSN(executionId, dsn string) (string, error) {
-	dsn, err := protocolstate.SanitizeMySQLDSN(dsn, &types.Options{ExecutionId: executionId})
+	dsn, err := protocolstate.SanitizeMySQLDSN(dsn)
 	if err != nil {
 		return "", err
 	}

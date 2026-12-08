@@ -166,16 +166,60 @@ func TestSandboxOwnedRootsCoverBrowserProfileOnlyForHeadless(t *testing.T) {
 
 	configDir, err := os.UserConfigDir()
 	require.NoError(t, err)
-	profile := filepath.Join(configDir, "chromium")
+	profiles := []string{
+		filepath.Join(configDir, "chromium"),
+		filepath.Join(configDir, "google-chrome"),
+		filepath.Join(configDir, "google-chrome-for-testing"),
+		filepath.Join(configDir, "google-chrome-for-testing-headless"),
+	}
 
-	// go-rod starts a cached browser without -user-data-dir to check it still
-	// works, so chrome falls back here. Denying it makes go-rod re-download the
-	// browser on every run.
+	// Chrome uses these profile dirs for its crash-report database and fallback
+	// profile even when -user-data-dir is set.
 	headless := protocolstate.SandboxOwnedFileRoots(&types.Options{ExecutionId: t.Name(), Headless: true})
-	require.Contains(t, headless, profile, "headless runs must own the browser profile dir: %v", headless)
+	for _, profile := range profiles {
+		require.Contains(t, headless, profile, "headless runs must own the browser profile dir: %v", headless)
+	}
 
 	plain := protocolstate.SandboxOwnedFileRoots(&types.Options{ExecutionId: t.Name()})
-	require.NotContains(t, plain, profile, "non-headless runs must not create a browser profile dir: %v", plain)
+	for _, profile := range profiles {
+		require.NotContains(t, plain, profile, "non-headless runs must not create a browser profile dir: %v", plain)
+	}
+}
+
+func TestSandboxRootsCoverCLIInputsAndOutputs(t *testing.T) {
+	templatesDir := t.TempDir()
+	restoreTemplatesDir(t, templatesDir)
+
+	rcDir := t.TempDir()
+	sfDir := t.TempDir()
+	uploadDir := t.TempDir()
+	tlogDir := t.TempDir()
+	elogDir := t.TempDir()
+	csvDir := t.TempDir()
+	pdfDir := t.TempDir()
+	projDir := t.TempDir()
+
+	opts := &types.Options{
+		ExecutionId:     t.Name(),
+		ReportingConfig: filepath.Join(rcDir, "report.yaml"),
+		SecretsFile:     goflags.StringSlice{filepath.Join(sfDir, "secrets.yaml")},
+		ScanUploadFile:  filepath.Join(uploadDir, "scan.jsonl"),
+		TraceLogFile:    filepath.Join(tlogDir, "trace.log"),
+		ErrorLogFile:    filepath.Join(elogDir, "error.log"),
+		CSVExport:       filepath.Join(csvDir, "results.csv"),
+		PDFExport:       filepath.Join(pdfDir, "results.pdf"),
+		ProjectPath:     projDir,
+	}
+
+	sandboxRoots := protocolstate.SandboxFileRoots(opts)
+	for _, dir := range []string{rcDir, sfDir, uploadDir} {
+		require.True(t, rootListContains(sandboxRoots, dir), "input dir %s must be sandbox-reachable: %v", dir, sandboxRoots)
+	}
+
+	ownedRoots := protocolstate.SandboxOwnedFileRoots(opts)
+	for _, dir := range []string{tlogDir, elogDir, csvDir, pdfDir, projDir} {
+		require.True(t, rootListContains(ownedRoots, dir), "output dir %s must be sandbox-owned: %v", dir, ownedRoots)
+	}
 }
 
 func TestSandboxFileRootsIncludesWorkingDirectory(t *testing.T) {
