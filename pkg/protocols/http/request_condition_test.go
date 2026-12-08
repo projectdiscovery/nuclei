@@ -271,7 +271,10 @@ func TestDependentPayloadRateLimitedLastMatchAccounting(t *testing.T) {
 	options.PerHostRateLimit = true
 	options.RateLimit = 1
 	options.RateLimitDuration = 20 * time.Millisecond
-	options.SetTimeouts(&types.Timeouts{HttpTimeout: 15 * time.Millisecond})
+	// Shorter than the queued rate-limit wait (up to ~200ms for 10 workers) but
+	// well above the ~15ms Windows timer tick, where a loopback request can time
+	// out before it reaches the server.
+	options.SetTimeouts(&types.Timeouts{HttpTimeout: 100 * time.Millisecond})
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 
