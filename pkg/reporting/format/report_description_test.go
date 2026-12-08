@@ -76,3 +76,15 @@ func TestCreateTemplateInfoTableMetadata(t *testing.T) {
 		last = idx
 	}
 }
+
+func TestCreateTemplateInfoTableEscapesListMetadata(t *testing.T) {
+	table := CreateTemplateInfoTable(&model.Info{
+		Name:     "n",
+		Metadata: map[string]interface{}{"refs": []interface{}{"a|b", "x\ny"}},
+	}, &util.MarkdownFormatter{})
+	require.Contains(t, table, `a\|b`)
+	require.NotContains(t, table, "x\ny")
+	for _, line := range strings.Split(strings.TrimSpace(table), "\n") {
+		require.Equal(t, 3, strings.Count(strings.ReplaceAll(line, `\|`, ""), "|"), line)
+	}
+}

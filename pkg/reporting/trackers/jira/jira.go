@@ -151,8 +151,18 @@ func (jiraFormatter *Formatter) CreateCodeBlock(title string, content string, _ 
 	return fmt.Sprintf("\n%s\n{code}\n%s\n{code}\n", jiraFormatter.MakeBold(title), escapedContent)
 }
 
+// escapeJiraTableCell keeps a value inside one Jira table cell: a pipe would end
+// the cell, and a line break is written as Jira's "\\\\" line break so the row
+// stays on one line.
+func escapeJiraTableCell(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	text = strings.ReplaceAll(text, "|", "\\|")
+	return strings.ReplaceAll(text, "\n", "\\\\")
+}
+
 func (jiraFormatter *Formatter) CreateTable(headers []string, rows [][]string) (string, error) {
-	table, err := jiraFormatter.MarkdownFormatter.CreateTable(headers, rows)
+	table, err := util.CreateTableEscaped(headers, rows, escapeJiraTableCell)
 	if err != nil {
 		return "", err
 	}
