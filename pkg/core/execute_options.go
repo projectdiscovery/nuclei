@@ -54,8 +54,11 @@ func (e *Engine) ExecuteScanWithOpts(ctx context.Context, templatesList []*templ
 		return &atomic.Bool{}
 	}
 
-	// Both strategies dispatch in list order, so ordering the list orders the
-	// scan. Tiered is the default; only an explicit path keeps the load order.
+	// Every strategy dispatches in list order, so ordering the list orders the
+	// scan. The queue scheduler keeps that order within each target and class:
+	// headless templates have their own workers, so a regular template listed
+	// after a headless one can start first. Tiered is the default; only an
+	// explicit path keeps the load order.
 	if e.options.ExecutionOrder != generalTypes.ExecutionOrderPath {
 		var counts [tierCount]int
 		finalTemplates, counts = orderTemplates(finalTemplates)
@@ -101,6 +104,8 @@ func (e *Engine) ExecuteScanWithOpts(ctx context.Context, templatesList []*templ
 		strategyResult = e.executeTemplateSpray(ctx, filtered, target)
 	case scanstrategy.HostSpray.String():
 		strategyResult = e.executeHostSpray(ctx, filtered, target)
+	case scanstrategy.Queue.String():
+		strategyResult = e.executeQueue(ctx, filtered, target)
 	}
 
 	results.CompareAndSwap(false, strategyResult.Load())

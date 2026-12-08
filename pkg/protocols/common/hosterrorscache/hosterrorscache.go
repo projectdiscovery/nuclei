@@ -1,13 +1,16 @@
 package hosterrorscache
 
 import (
+	"context"
 	"errors"
+	"io"
 	"net"
 	"net/url"
 	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/projectdiscovery/gcache"
 	"github.com/projectdiscovery/gologger"
@@ -15,7 +18,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/nucleierr"
 	"github.com/projectdiscovery/utils/errkit"
-	stringsutil "github.com/projectdiscovery/utils/strings"
 	"golang.org/x/net/idna"
 )
 
@@ -219,7 +221,8 @@ func (c *Cache) MarkFailedOrRemove(protoType string, ctx *contextargs.Context, e
 		return
 	}
 
-	if err != nil && !c.checkError(protoType, err) {
+	failure := c.classify(protoType, err)
+	if err != nil && failure == notCounted {
 		return
 	}
 
@@ -274,7 +277,7 @@ func (c *Cache) MarkFailedOrRemove(protoType string, ctx *contextargs.Context, e
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 
-	if errkit.IsKind(err, errkit.ErrKindNetworkPermanent) {
+	if failure == permanent {
 		cache.isPermanentErr = true
 	}
 
@@ -290,7 +293,7 @@ func (c *Cache) IsPermanentErr(ctx *contextargs.Context, err error) bool {
 		return false
 	}
 
-	if errkit.IsKind(err, errkit.ErrKindNetworkPermanent) {
+	if c.classify("http", err) == permanent {
 		return true
 	}
 
@@ -465,62 +468,114 @@ func asciiHost(host string) string {
 
 var reCheckError = regexp.MustCompile(`(no address found for host|could not resolve host|connection refused|connection reset by peer|could not connect to any address found for host|timeout awaiting response headers|i/o timeout)`)
 
-// checkError checks if an error represents a type that should be
-// added to the host skipping table.
-// it first parses error and extracts the cause and checks for blacklisted
-// or common errors that should be skipped
-func (c *Cache) checkError(protoType string, err error) bool {
-	if err == nil {
-		return false
+// failure is what one error says about a host.
+type failure uint8
+
+const (
+	// notCounted errors say nothing about the host: the scan was stopped, a
+	// template's own logic failed, or the scanning machine ran out of a
+	// resource.
+	notCounted failure = iota
+	// counted errors are the host failing to answer this time: a timeout, a
+	// reset or a dropped connection. MaxHostError of them in a row, with no
+	// answer in between, skip the host.
+	counted
+	// permanent errors mean the host can't be reached at all, such as a
+	// refused connection or a name that doesn't resolve. One skips the host.
+	permanent
+)
+
+// reLocalResource matches failures of the scanning machine rather than the
+// target: no file descriptors, no local ports, no socket buffers. They happen
+// when a scan opens more connections than the machine allows, and say
+// nothing about the host they were meant for.
+var reLocalResource = regexp.MustCompile(`too many open files|(can't|cannot) assign requested address|no buffer space available`)
+
+// reUnreachable matches the dial failures that really mean the address can't
+// be reached: the port refused the connection, or there is no route to it.
+var reUnreachable = regexp.MustCompile(`connection refused|no route to host|network is unreachable|host is unreachable`)
+
+// reDropped matches a connection the host accepted and closed without
+// answering. net/http reports it as a bare EOF (over TLS too, where the close
+// arrives as a clean close_notify), a broken pipe, or a closed or broken
+// transport.
+var reDropped = regexp.MustCompile(`(^|: )(unexpected )?EOF$|broken pipe|server closed connection|transport connection broken`)
+
+// localResourceErrnos are the local resource failures as errno values, for
+// errors that keep their type.
+var localResourceErrnos = []error{syscall.EMFILE, syscall.ENFILE, syscall.EADDRNOTAVAIL, syscall.ENOBUFS}
+
+// isLocalResource reports whether err is the scanning machine running out of
+// a resource.
+func isLocalResource(err error) bool {
+	for _, errno := range localResourceErrnos {
+		if errors.Is(err, errno) {
+			return true
+		}
 	}
-	if protoType != "http" {
-		return false
+	return reLocalResource.MatchString(err.Error())
+}
+
+// classify returns what err says about the host it came from.
+func (c *Cache) classify(protoType string, err error) failure {
+	if err == nil || protoType != "http" {
+		return notCounted
 	}
-	kind := errkit.GetErrorKind(err, nucleierr.ErrTemplateLogic)
-	switch kind {
-	case nucleierr.ErrTemplateLogic:
-		// these are errors that are not related to the target
-		// and are due to template logic
-		return false
+	// Checked first: fastdialer wraps any failure of the first dial to an
+	// address as a permanent "port closed or filtered" error, including one
+	// that only means this machine was out of file descriptors.
+	if isLocalResource(err) || errors.Is(err, context.Canceled) {
+		return notCounted
+	}
+	msg := err.Error()
+	switch errkit.GetErrorKind(err, nucleierr.ErrTemplateLogic) {
+	case nucleierr.ErrTemplateLogic, errkit.ErrKindDeadline:
+		// a template's own failure, or a deadline nuclei set, not the host
+		return notCounted
+	case errkit.ErrKindNetworkPermanent:
+		// fastdialer's "port closed or filtered" covers every first-dial
+		// failure, a timeout included. Only a refusal or a missing route
+		// says the port is closed; anything else is the host not answering
+		// this time.
+		if strings.Contains(msg, "port closed or filtered") && !reUnreachable.MatchString(msg) {
+			return counted
+		}
+		return permanent
 	case errkit.ErrKindNetworkTemporary:
 		// a single temporary error (timeout, i/o reset) is transient, but a host
 		// that produces them on every request with no success in between is
 		// unresponsive. Count it; MarkFailedOrRemove resets the host on the next
 		// successful response, so only consecutive failures reach MaxHostError.
-		return true
-	case errkit.ErrKindNetworkPermanent:
-		// these should be counted as host errors
-		return true
-	case errkit.ErrKindDeadline:
-		// these should not be counted as host errors
-		return false
-	default:
-		// parse error for further processing
-		errX := errkit.FromError(err)
-		tmp := errX.Cause()
-		cause := tmp.Error()
-		if stringsutil.ContainsAll(cause, "ReadStatusLine:", "read: connection reset by peer") {
-			// this is a FP and should not be counted as a host error
-			// because server closes connection when it reads corrupted bytes which we send via rawhttp
-			return false
-		}
-		if strings.HasPrefix(cause, "ReadStatusLine:") {
-			// error is present in last part when using rawhttp
-			// this will be fixed once errkit is used everywhere
-			lastIndex := strings.LastIndex(cause, ":")
-			if lastIndex == -1 {
-				lastIndex = 0
-			}
-			if lastIndex >= len(cause)-1 {
-				lastIndex = 0
-			}
-			cause = cause[lastIndex+1:]
-		}
-		for _, msg := range c.TrackError {
-			if strings.Contains(cause, msg) {
-				return true
-			}
-		}
-		return reCheckError.MatchString(cause)
+		return counted
 	}
+
+	cause := errkit.FromError(err).Cause().Error()
+	if rawhttpCause, ok := strings.CutPrefix(cause, "ReadStatusLine:"); ok {
+		// An unsafe request can be malformed on purpose, and a server closes
+		// the connection on bytes it can't parse. That says nothing about
+		// the host, so a reset or a close after a raw request isn't counted.
+		if strings.Contains(rawhttpCause, "connection reset by peer") || reDropped.MatchString(strings.TrimSpace(rawhttpCause)) {
+			return notCounted
+		}
+		// the rest of a rawhttp cause is the error itself
+		if i := strings.LastIndex(cause, ":"); i >= 0 && i < len(cause)-1 {
+			cause = cause[i+1:]
+		}
+	}
+	for _, track := range c.TrackError {
+		if strings.Contains(cause, track) {
+			return counted
+		}
+	}
+	if strings.Contains(msg, "server closed idle connection") {
+		// a keep-alive race on a connection the host already answered on
+		return notCounted
+	}
+	if reDropped.MatchString(cause) || reDropped.MatchString(msg) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return counted
+	}
+	if reCheckError.MatchString(cause) {
+		return counted
+	}
+	return notCounted
 }

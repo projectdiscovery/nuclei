@@ -34,6 +34,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/globalmatchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/excludematchers"
@@ -125,6 +126,10 @@ type ExecutorOptions struct {
 	// HostBackoff paces a host that signals it is being overloaded, so a scan
 	// slows down for it instead of being blocked outright. Nil disables it.
 	HostBackoff *hostbackoff.Governor
+	// HostLimit keeps each host to the requests in flight it copes with, and
+	// pauses a host that throttles. Only the queue scheduler sets it; nil
+	// disables it.
+	HostLimit *hostlimit.Controller
 	// CatchAll discounts HTTP matches on a host's catch-all page. Nil disables it.
 	CatchAll *catchall.Detector
 	// Stop execution once first match is found (Assigned while parsing templates)
@@ -221,6 +226,11 @@ func (e *ExecutorOptions) RateLimitTake(host string) error {
 
 // RateLimitTakeContext waits for admission or returns when ctx is canceled.
 func (e *ExecutorOptions) RateLimitTakeContext(ctx context.Context, host string) error {
+	// Under the queue scheduler the per-host limit is the rate limit, for
+	// every protocol: -rl applies to each host, and a paused host waits.
+	if e.HostLimit != nil && host != "" {
+		return e.HostLimit.WaitRate(ctx, hostlimit.Key(host, ""))
+	}
 	if e.Options != nil && e.Options.PerHostRateLimit && host != "" {
 		limiter, err := hostratelimit.GetPerHostRateLimiter(e.Options, host)
 		if err != nil {
@@ -253,13 +263,15 @@ func (e *ExecutorOptions) HostBackoffWait(ctx context.Context, address string) e
 	return e.HostBackoff.Wait(ctx, hostratelimit.NormalizeHostPort(address))
 }
 
-// HostBackoffObserveDial reports a connection attempt to address to HostBackoff.
+// HostBackoffObserveDial reports a connection attempt to address to HostBackoff
+// and HostLimit.
 func (e *ExecutorOptions) HostBackoffObserveDial(address string, err error) {
 	// a canceled dial is the scan stopping, not the host asking for less traffic
 	if errors.Is(err, context.Canceled) {
 		return
 	}
 	e.HostBackoff.ObserveDial(hostratelimit.NormalizeHostPort(address), err)
+	e.HostLimit.ObserveDial(address, err)
 }
 
 // GetThreadsForNPayloadRequests returns the number of threads to use as default for
@@ -406,6 +418,7 @@ func (e *ExecutorOptions) Copy() *ExecutorOptions {
 		HostErrorsCache:              e.HostErrorsCache,
 		InteractshScope:              e.InteractshScope,
 		HostBackoff:                  e.HostBackoff,
+		HostLimit:                    e.HostLimit,
 		CatchAll:                     e.CatchAll,
 		StopAtFirstMatch:             e.StopAtFirstMatch,
 		Variables:                    e.Variables,
@@ -718,6 +731,7 @@ func (e *ExecutorOptions) ApplyNewEngineOptions(n *ExecutorOptions) {
 	e.InteractshScope = n.InteractshScope
 	e.HostErrorsCache = n.HostErrorsCache
 	e.HostBackoff = n.HostBackoff
+	e.HostLimit = n.HostLimit
 	e.CatchAll = n.CatchAll
 	e.InputHelper = n.InputHelper
 	e.FuzzParamsFrequency = n.FuzzParamsFrequency

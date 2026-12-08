@@ -64,6 +64,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/honeypotdetector"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolinit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -468,10 +469,20 @@ func New(options *types.Options) (*Runner, error) {
 		options.RateLimitDuration = time.Second
 	}
 
-	// If per-host rate limiting is enabled, make global rate limiter unlimited
-	if options.PerHostRateLimit {
+	// The queue scheduler applies the rate limit to each host itself, and
+	// -per-host-rate-limit does for the other strategies, so neither uses the
+	// global limiter.
+	switch {
+	case !options.UsesGlobalRateLimit():
+		if perHost := options.QueueHostRateLimit(); perHost > 0 {
+			runner.Logger.Info().Msgf("Rate limit: %g requests/second per host (queue scheduler, -rl)", perHost)
+		} else {
+			runner.Logger.Info().Msg("Rate limit: none (queue scheduler, -rl 0)")
+		}
 		runner.rateLimiter = utils.GetRateLimiter(context.Background(), 0, 0)
-	} else {
+	case options.PerHostRateLimit:
+		runner.rateLimiter = utils.GetRateLimiter(context.Background(), 0, 0)
+	default:
 		runner.rateLimiter = utils.GetRateLimiter(context.Background(), options.RateLimit, options.RateLimitDuration)
 	}
 
@@ -760,6 +771,8 @@ func (r *Runner) RunEnumeration() error {
 	if r.options.HostBackoff {
 		executorOpts.HostBackoff = hostbackoff.New(hostbackoff.Config{Max: r.options.HostBackoffMax})
 	}
+	// the queue scheduler keeps each host to what it copes with
+	executorOpts.HostLimit = hostlimit.ForOptions(r.options)
 	if r.options.AutoCalibrate {
 		executorOpts.CatchAll = catchall.New(0)
 	}
