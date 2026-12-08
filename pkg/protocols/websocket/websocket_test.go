@@ -223,19 +223,19 @@ func TestGetAddress(t *testing.T) {
 			want:  "example.com",
 		},
 		{
-			name:  "wss scheme returns host with port",
+			name:  "wss scheme returns bare host",
 			input: "wss://example.com:8443/path",
-			want:  "example.com:8443",
+			want:  "example.com",
 		},
 		{
 			name:  "ws with non-standard port",
 			input: "ws://example.com:9090",
-			want:  "example.com:9090",
+			want:  "example.com",
 		},
 		{
 			name:  "wss with standard port",
 			input: "wss://example.com:443/ws",
-			want:  "example.com:443",
+			want:  "example.com",
 		},
 		{
 			name:  "ws IPv4",
@@ -245,7 +245,17 @@ func TestGetAddress(t *testing.T) {
 		{
 			name:  "ws IPv4 with port",
 			input: "ws://192.168.1.1:8080/ws",
-			want:  "192.168.1.1:8080",
+			want:  "192.168.1.1",
+		},
+		{
+			name:  "ws host with port",
+			input: "ws://example.com:8080/ws",
+			want:  "example.com",
+		},
+		{
+			name:  "wss host with port",
+			input: "wss://example.com:8443/ws",
+			want:  "example.com",
 		},
 		{
 			name:    "http scheme rejected",

@@ -503,7 +503,10 @@ func getAddress(toTest string) (string, error) {
 		return "", fmt.Errorf("invalid url scheme provided: %s", scheme)
 	}
 	if parsed != nil && parsed.Host != "" {
-		return parsed.Host, nil
+		// The bare hostname: the result feeds tls.Config.ServerName, where a
+		// "host:port" value is written into the SNI extension verbatim, and
+		// dialer.GetDialedIP, whose history is keyed without the port.
+		return parsed.Hostname(), nil
 	}
 	return "", nil
 }
