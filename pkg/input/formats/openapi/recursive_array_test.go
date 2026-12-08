@@ -141,8 +141,52 @@ func TestOpenAPINumericExclusiveBounds(t *testing.T) {
 	require.Less(t, body["both"], float64(1))
 }
 
-// With allOf, a later schema does not overwrite a value an earlier one gave.
+// With allOf, a later schema does not replace a value that fits both.
 func TestOpenAPIAllOfKeepsTheFirstValueOfOverlappingFields(t *testing.T) {
 	body := bodyOfTop(t, "3.0.0", `"Cat":{"type":"object","properties":{"petType":{"type":"string","enum":["cat"]}}},"Pet":{"type":"object","properties":{"petType":{"type":"string"}}},"Top":{"allOf":[{"$ref":"#/components/schemas/Cat"},{"$ref":"#/components/schemas/Pet"}]}`)
 	require.Equal(t, "cat", body["petType"])
+}
+
+func specWithSchemas(schemas string) string {
+	return `{"openapi":"3.0.0","info":{"title":"t","version":"1"},"servers":[{"url":"http://x.test"}],
+"paths":{"/a":{"post":{"requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Top"}}}},"responses":{"200":{"description":"ok"}}}}},
+"components":{"schemas":{` + schemas + `}}}`
+}
+
+// The required list is built whichever property is visited first: a recursion
+// seen while Node was being built must not be remembered for later lookups.
+func TestOpenAPIRecursionIsNotRememberedPastItsAncestor(t *testing.T) {
+	got := parseRecursive(t, specWithSchemas(`
+"Node":{"type":"object","properties":{"name":{"type":"string"},"children":{"$ref":"#/components/schemas/NodeList"}}},
+"NodeList":{"type":"array","items":{"$ref":"#/components/schemas/Node"}},
+"Top":{"type":"object","required":["list"],"properties":{"node":{"$ref":"#/components/schemas/Node"},"list":{"$ref":"#/components/schemas/NodeList"}}}`))
+	require.Len(t, got, 1, "the request with the required list must be generated")
+	require.Contains(t, got[0], `"list":[`)
+}
+
+// An optional recursive array is omitted when the item has a required
+// back-reference, instead of failing the whole request.
+func TestOpenAPIOptionalRecursiveArrayWithRequiredBackReference(t *testing.T) {
+	got := parseRecursive(t, specWithSchemas(`
+"Top":{"type":"object","properties":{"name":{"type":"string"},"children":{"type":"array","items":{"$ref":"#/components/schemas/Edge"}}}},
+"Edge":{"type":"object","required":["parent"],"properties":{"parent":{"$ref":"#/components/schemas/Top"}}}`))
+	require.Len(t, got, 1, "the request must be generated without the optional children")
+	require.Contains(t, got[0], `"name"`)
+}
+
+// Overlapping fields get a value that fits every schema that declares them,
+// whichever one lists the enum.
+func TestOpenAPIOverlappingFieldsFitEverySchema(t *testing.T) {
+	cat := `"Cat":{"type":"object","properties":{"petType":{"type":"string","enum":["cat"]}}},`
+	pet := `"Pet":{"type":"object","properties":{"petType":{"type":"string"}}},`
+	for name, top := range map[string]string{
+		"allOf free string first": `"Top":{"allOf":[{"$ref":"#/components/schemas/Pet"},{"$ref":"#/components/schemas/Cat"}]}`,
+		"allOf enum first":        `"Top":{"allOf":[{"$ref":"#/components/schemas/Cat"},{"$ref":"#/components/schemas/Pet"}]}`,
+		"own string, enum oneOf":  `"Top":{"oneOf":[{"$ref":"#/components/schemas/Cat"}],"properties":{"petType":{"type":"string"}}}`,
+		"own enum, free oneOf":    `"Top":{"oneOf":[{"$ref":"#/components/schemas/Pet"}],"properties":{"petType":{"type":"string","enum":["cat"]}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, "cat", bodyOfTop(t, "3.0.0", cat+pet+top)["petType"])
+		})
+	}
 }

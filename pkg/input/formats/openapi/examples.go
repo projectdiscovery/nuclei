@@ -1,6 +1,7 @@
 package openapi
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -197,6 +198,11 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 		cached.pending = false
 		cached.out = out
 		cached.err = err
+		if err == ErrRecursive {
+			// the recursion belongs to the schemas being built right now, so a
+			// later lookup, once they are done, must try again
+			delete(cache, schema)
+		}
 	}()
 
 	// Handle combining keywords
@@ -228,11 +234,11 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 				return nil, ErrNoExample
 			}
 
-			// the first schema to give a field keeps it
 			for k, v := range value {
-				if _, exists := example[k]; !exists {
-					example[k] = v
+				if current, exists := example[k]; exists {
+					v = compatibleValue(k, current, v, schema)
 				}
+				example[k] = v
 			}
 		}
 		return withOwnProperties(schema, example, cache)
@@ -300,7 +306,7 @@ func objectExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedSc
 		ex, err := openAPIExample(v.Value, cache)
 		if err == ErrRecursive {
 			if isRequired(schema, k) {
-				return nil, fmt.Errorf("can't get example for '%s': %+v", k, err)
+				return nil, err
 			}
 		} else if err != nil {
 			return nil, fmt.Errorf("can't get example for '%s': %+v", k, err)
@@ -353,6 +359,55 @@ func firstCandidateExample(schema *openapi3.Schema, candidates openapi3.SchemaRe
 	return nil, lastErr
 }
 
+// compatibleValue picks, of two examples for the same field, the one that fits
+// every schema declaring that field in the combined schema, so an enum value is
+// not replaced by a free string. The first one wins when both or neither fit.
+func compatibleValue(key string, first, second interface{}, combined *openapi3.Schema) interface{} {
+	var declared []*openapi3.Schema
+	add := func(s *openapi3.Schema) {
+		if s == nil {
+			return
+		}
+		if prop := s.Properties[key]; prop != nil && prop.Value != nil {
+			declared = append(declared, prop.Value)
+		}
+	}
+	add(combined)
+	for _, group := range []openapi3.SchemaRefs{combined.AllOf, combined.OneOf, combined.AnyOf} {
+		for _, member := range group {
+			if member != nil {
+				add(member.Value)
+			}
+		}
+	}
+	fits := func(value interface{}) bool {
+		generic := toGenericJSON(value)
+		for _, prop := range declared {
+			if prop.VisitJSON(generic) != nil {
+				return false
+			}
+		}
+		return true
+	}
+	if fits(first) || !fits(second) {
+		return first
+	}
+	return second
+}
+
+// toGenericJSON converts an example to the types a decoded JSON document has.
+func toGenericJSON(value interface{}) interface{} {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return value
+	}
+	var generic interface{}
+	if err := json.Unmarshal(data, &generic); err != nil {
+		return value
+	}
+	return generic
+}
+
 // isObjectExample reports whether an example is a JSON object.
 func isObjectExample(example interface{}) bool {
 	_, ok := example.(map[string]interface{})
@@ -377,9 +432,10 @@ func withOwnProperties(schema *openapi3.Schema, combined interface{}, cache map[
 	result := maps.Clone(merged)
 	if ownMap, ok := own.(map[string]interface{}); ok {
 		for k, v := range ownMap {
-			if _, exists := result[k]; !exists {
-				result[k] = v
+			if current, exists := result[k]; exists {
+				v = compatibleValue(k, current, v, schema)
 			}
+			result[k] = v
 		}
 	}
 	return result, nil
