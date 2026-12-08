@@ -256,12 +256,15 @@ func TestHTTPConnectDialerKeepsBytesBehindResponse(t *testing.T) {
 
 // RFC 9110 section 9.3.6: any 2xx response opens the tunnel, not only 200.
 func TestHTTPConnectDialerAcceptsAny2xx(t *testing.T) {
+	// The CONNECT target is a local echo server: the test must not depend on
+	// public DNS or TCP.
+	target := startEchoServer(t)
 	for _, status := range []int{http.StatusOK, http.StatusCreated, http.StatusAccepted} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			proxyAddr, _ := startConnectProxy(t, status)
 			d, err := newHTTPConnectDialer("http://"+proxyAddr, &net.Dialer{}, 5*time.Second)
 			require.NoError(t, err)
-			conn, err := d.DialContext(context.Background(), "tcp", "example.com:443")
+			conn, err := d.DialContext(context.Background(), "tcp", target)
 			require.NoError(t, err, "a %d CONNECT response opens the tunnel", status)
 			_ = conn.Close()
 		})
