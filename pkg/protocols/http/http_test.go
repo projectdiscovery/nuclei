@@ -14,6 +14,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 )
 
 func TestHTTPCompile(t *testing.T) {
@@ -278,4 +279,27 @@ func portOf(u *url.URL) string {
 	}
 
 	return "443"
+}
+
+func TestCompileProtocolRedirectsKeepsHostRestriction(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	tests := []struct {
+		name    string
+		request *Request
+		want    httpclientpool.RedirectFlow
+	}{
+		{"host and protocol redirects", &Request{Path: []string{"{{BaseURL}}"}, HostRedirects: true, ProtocolRedirects: true}, httpclientpool.FollowSameHostSameSchemeRedirect},
+		{"redirects and protocol redirects", &Request{Path: []string{"{{BaseURL}}"}, Redirects: true, ProtocolRedirects: true}, httpclientpool.FollowSameSchemeRedirect},
+		{"host redirects", &Request{Path: []string{"{{BaseURL}}"}, HostRedirects: true}, httpclientpool.FollowSameHostRedirect},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.request.Compile(testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "redirects", Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"}}))
+			require.NoError(t, err)
+			require.Equal(t, tt.want, tt.request.connConfiguration.RedirectFlow)
+		})
+	}
 }
