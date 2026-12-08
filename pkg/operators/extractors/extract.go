@@ -214,10 +214,11 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 
 	for _, compiledExpression := range e.dslCompiled {
 		result, err := dsl.EvalWithOptions(compiledExpression, data, options)
-		// ignore errors that are related to missing parameters
-		// eg: dns dsl can have all the parameters that are not present
-		if err != nil && !strings.HasPrefix(err.Error(), "No parameter") {
-			return results
+		// An expression that cannot be evaluated (missing parameters, which
+		// dns dsl hits routinely, or any other error) only affects itself;
+		// the remaining expressions still get to extract.
+		if err != nil {
+			continue
 		}
 
 		if result != nil {

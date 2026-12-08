@@ -12,6 +12,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
+	generalTypes "github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/scanstrategy"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	syncutil "github.com/projectdiscovery/utils/sync"
@@ -51,6 +52,16 @@ func (e *Engine) ExecuteScanWithOpts(ctx context.Context, templatesList []*templ
 	// 0 matches means no templates were found in the directory
 	if len(finalTemplates) == 0 {
 		return &atomic.Bool{}
+	}
+
+	// Both strategies dispatch in list order, so ordering the list orders the
+	// scan. Tiered is the default; only an explicit path keeps the load order.
+	if e.options.ExecutionOrder != generalTypes.ExecutionOrderPath {
+		var counts [tierCount]int
+		finalTemplates, counts = orderTemplates(finalTemplates)
+		if e.Logger != nil {
+			e.Logger.Info().Msgf("Execution order: tiered (%s)", tierSummary(counts))
+		}
 	}
 
 	filtered := []*templates.Template{}

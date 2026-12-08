@@ -10,6 +10,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/exportfile"
 	"github.com/projectdiscovery/sarif"
 )
 
@@ -42,6 +43,11 @@ type Options struct {
 
 // New creates a new sarif exporter integration client based on options.
 func New(options *Options) (*Exporter, error) {
+	if options.File != "" {
+		if err := exportfile.CheckWritable(options.File); err != nil {
+			return nil, err
+		}
+	}
 	report := sarif.NewReport()
 	exporter := &Exporter{
 		sarif:   report,

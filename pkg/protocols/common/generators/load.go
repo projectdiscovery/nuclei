@@ -61,8 +61,16 @@ func (generator *PayloadGenerator) loadPayloadsFromFile(file io.ReadCloser) ([]s
 	}()
 
 	scanner := bufio.NewScanner(file)
+	firstLine := true
 	for scanner.Scan() {
 		text := scanner.Text()
+		// A UTF-8 byte order mark (written by Windows editors) only appears
+		// at the start of the file. Strip it from the first line alone: a
+		// U+FEFF on a later line is payload data and must be preserved.
+		if firstLine {
+			text = strings.TrimPrefix(text, "\ufeff")
+			firstLine = false
+		}
 		if text == "" {
 			continue
 		}

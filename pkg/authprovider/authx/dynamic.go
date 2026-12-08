@@ -360,7 +360,7 @@ func (d *Dynamic) applyValuesToSecret(secret *Secret) error {
 	for i, cookie := range secret.Cookies {
 		if cookie.Raw != "" {
 			if err := cookie.Parse(); err != nil {
-				return fmt.Errorf("[%s] invalid raw cookie in cookiesAuth: %s", d.TemplatePath, err)
+				return fmt.Errorf("[%s] invalid raw cookie in cookiesAuth (cookies[%d]): %s", d.TemplatePath, i, err)
 			}
 			secret.Cookies[i] = cookie
 		}
@@ -638,6 +638,13 @@ func (d *Dynamic) runFetchLocked() {
 	d.fetchState.fetchedAt = time.Now()
 	d.fetchState.err = d.fetchCallback(d)
 	if d.fetchState.err != nil {
+		// Lazy fetches have no caller to return the error to
+		// (GetStrategies drops it so one failed login does not end the
+		// scan), so say once that the secret is not applied. The
+		// prefetch before the scan also returns the error to its caller.
+		// Error level with a WRN label: warnings are hidden at the
+		// default log level and this one must be seen.
+		gologger.Error().Label("WRN").Msgf("Could not fetch dynamic secret [%s]: %s; requests to its domains are sent without it", d.TemplatePath, d.fetchState.err)
 		// A failed (re-)login drops the session: requests go out without it
 		// and the login is retried only as needsFetchLocked allows.
 		d.fetchState.fetched = false
