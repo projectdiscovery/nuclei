@@ -74,3 +74,46 @@ func TestExcludeHostRemovesOnlyThatHost(t *testing.T) {
 		})
 	}
 }
+
+// An -eh value may carry a port or be an ip literal. A port in the value
+// scopes the exclusion to that port, so excluding example.com:8443 keeps
+// example.com on 443 and 8080. A bare ip matches that ip on every port, and
+// brackets around an ipv6 literal are punctuation, not a regex character
+// class.
+func TestExcludeHostPortAndIPLiteral(t *testing.T) {
+	cases := []struct {
+		name    string
+		exclude string
+		targets []string
+		want    []string
+	}{
+		{"port scopes the exclusion", "example.com:8443",
+			[]string{"http://example.com:8443", "https://example.com", "http://example.com:8080"},
+			[]string{"http://example.com:8080", "https://example.com"}},
+		{"ip with port", "192.0.2.1:8443",
+			[]string{"http://192.0.2.1:8443", "http://192.0.2.1:8080", "https://192.0.2.1"},
+			[]string{"http://192.0.2.1:8080", "https://192.0.2.1"}},
+		{"bare ipv6 excludes every port", "2001:db8::1",
+			[]string{"http://[2001:db8::1]", "http://[2001:db8::1]:8443", "http://[2001:db8::10]"},
+			[]string{"http://[2001:db8::10]"}},
+		{"bracketed ipv6 is not a character class", "[2001:db8::1]",
+			[]string{"http://[2001:db8::1]", "http://[2001:db8::10]"},
+			[]string{"http://[2001:db8::10]"}},
+		{"literal url with ipv6 and port", "http://[2001:db8::1]:8080",
+			[]string{"http://[2001:db8::1]:8080", "http://[2001:db8::1]:9090", "http://[2001:db8::10]:8080"},
+			[]string{"http://[2001:db8::10]:8080", "http://[2001:db8::1]:9090"}},
+		{"literal url with query string", "http://example.com/?a=1",
+			[]string{"http://example.com/", "http://example.com.evil.org/"},
+			[]string{"http://example.com.evil.org/"}},
+		{"bracketed ipv6 with port", "[2001:db8::1]:8443",
+			[]string{"http://[2001:db8::1]:8443", "http://[2001:db8::1]", "http://[2001:db8::10]"},
+			[]string{"http://[2001:db8::10]", "http://[2001:db8::1]"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			input := newExcludeTestProvider(t, c.targets...)
+			input.Del("", c.exclude)
+			require.Equal(t, c.want, remainingInputs(input))
+		})
+	}
+}

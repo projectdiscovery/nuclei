@@ -587,34 +587,102 @@ func (i *ListInputProvider) normalizedKey(metaInput *contextargs.MetaInput) stri
 
 const removeTargetsChunkSize = 5000
 
+// excludeTarget is one parsed -eh value: a hostname or ip literal, optionally
+// scoped to a port, or a regular expression.
+type excludeTarget struct {
+	host  string
+	port  string
+	ip    net.IP
+	regex *regexp.Regexp
+}
+
+// parseExcludeTarget reads one -eh value. An ip literal, bracketed or not, is
+// matched as an ip, never as a regex: the brackets of [2001:db8::1] would
+// otherwise read as a character class and remove [2001:db8::10] too. A
+// literal url excludes by its host. A port in any form scopes the exclusion
+// to that port, so excluding example.com:8443 keeps example.com on 443 and
+// 8080. Only a value that is none of these and carries regex syntax keeps
+// regex semantics, as the dial-time exclusion rules in protocolstate do; a
+// plain hostname or ip is not a pattern, so excluding 192.0.2.1 must keep
+// 192.0.2.10 and excluding example.com must keep myexample.com.
+func parseExcludeTarget(value string) (excludeTarget, bool) {
+	if strings.HasPrefix(value, "[") {
+		if end := strings.Index(value, "]"); end > 0 {
+			if ip := net.ParseIP(value[1:end]); ip != nil {
+				switch rest := value[end+1:]; {
+				case rest == "":
+					return excludeTarget{ip: ip}, true
+				case strings.HasPrefix(rest, ":"):
+					return excludeTarget{ip: ip, port: rest[1:]}, true
+				}
+			}
+		}
+	}
+	if ip := net.ParseIP(value); ip != nil {
+		return excludeTarget{ip: ip}, true
+	}
+	if strings.Contains(value, "://") {
+		if u, err := urlutil.ParseURL(value, true); err == nil && u != nil && u.Hostname() != "" {
+			return hostExcludeTarget(u.Hostname(), u.Port()), true
+		}
+	}
+	if strings.ContainsAny(value, `\^$*+?()[]{}|`) {
+		if re, err := regexp.Compile(value); err == nil {
+			return excludeTarget{regex: re}, true
+		}
+		return excludeTarget{}, false
+	}
+	if host, port, err := net.SplitHostPort(value); err == nil {
+		return hostExcludeTarget(host, port), true
+	}
+	targetURL, err := urlutil.ParseURL(value, true)
+	if err != nil || targetURL == nil {
+		return excludeTarget{}, false
+	}
+	host := targetURL.Hostname()
+	if host == "" {
+		host = targetURL.Host
+	}
+	if host == "" {
+		return excludeTarget{}, false
+	}
+	return hostExcludeTarget(host, targetURL.Port()), true
+}
+
+// hostExcludeTarget builds a literal exclude target, treating an ip host as
+// an ip so forms like 2001:db8::01 and 2001:db8::1 compare equal.
+func hostExcludeTarget(host, port string) excludeTarget {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if ip := net.ParseIP(host); ip != nil {
+		return excludeTarget{ip: ip, port: port}
+	}
+	return excludeTarget{host: host, port: port}
+}
+
+// matches reports whether a stored target falls under the exclusion. host is
+// the target's hostname, port its explicit port, hostWithPort its Host as
+// written, which regex entries match against as before.
+func (e excludeTarget) matches(host, port, hostWithPort string) bool {
+	if e.regex != nil {
+		return e.regex.MatchString(hostWithPort)
+	}
+	if e.port != "" && e.port != port {
+		return false
+	}
+	if e.ip != nil {
+		tip := net.ParseIP(host)
+		return tip != nil && tip.Equal(e.ip)
+	}
+	return host == e.host || strings.HasSuffix(host, "."+e.host)
+}
+
 // delItem removes all hostMap entries matching any of the given targets in a single scan.
 func (i *ListInputProvider) delItem(targets ...*contextargs.MetaInput) {
-	type parsedTarget struct {
-		host  string
-		regex *regexp.Regexp
-	}
-
-	var parsed []parsedTarget
+	var parsed []excludeTarget
 	for _, mi := range targets {
-		// entries with regex syntax keep regex semantics, as the dial-time
-		// exclusion rules in protocolstate do; a plain hostname or ip is not
-		// a pattern, so excluding 192.0.2.1 must keep 192.0.2.10 and
-		// excluding example.com must keep myexample.com
-		if strings.ContainsAny(mi.Input, `\^$*+?()[]{}|`) {
-			if re, err := regexp.Compile(mi.Input); err == nil {
-				parsed = append(parsed, parsedTarget{regex: re})
-			}
-			continue
+		if et, ok := parseExcludeTarget(mi.Input); ok {
+			parsed = append(parsed, et)
 		}
-		targetUrl, err := urlutil.ParseURL(mi.Input, true)
-		if err != nil {
-			continue
-		}
-		host := targetUrl.Hostname()
-		if host == "" {
-			host = targetUrl.Host
-		}
-		parsed = append(parsed, parsedTarget{host: strings.ToLower(strings.TrimSuffix(host, "."))})
 	}
 	if len(parsed) == 0 {
 		return
@@ -639,14 +707,7 @@ func (i *ListInputProvider) delItem(targets ...*contextargs.MetaInput) {
 			host = strings.ToLower(tmpUrl.Host)
 		}
 		for _, pt := range parsed {
-			if pt.regex != nil {
-				if pt.regex.MatchString(tmpUrl.Host) {
-					keysToDelete = append(keysToDelete, tmpKey)
-					break
-				}
-				continue
-			}
-			if host == pt.host || strings.HasSuffix(host, "."+pt.host) {
+			if pt.matches(host, tmpUrl.Port(), tmpUrl.Host) {
 				keysToDelete = append(keysToDelete, tmpKey)
 				break
 			}
