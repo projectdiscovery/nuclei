@@ -2,6 +2,7 @@ package format
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -205,8 +206,8 @@ func CreateTemplateInfoTable(templateInfo *model.Info, formatter ResultFormatter
 				rows = append(rows, []string{key, value})
 			}
 		default:
-			// numbers, booleans and lists are metadata too
-			if text := types.ToString(value); !utils.IsBlank(text) {
+			// numbers, booleans, lists and maps are metadata too
+			if text := metadataValueText(value); !utils.IsBlank(text) {
 				rows = append(rows, []string{key, text})
 			}
 		}
@@ -215,6 +216,68 @@ func CreateTemplateInfoTable(templateInfo *model.Info, formatter ResultFormatter
 	table, _ := formatter.CreateTable([]string{"Key", "Value"}, rows)
 
 	return table
+}
+
+// metadataValueText renders a non-string metadata value for the info table:
+// lists join their items with ", " (nested values rendered the same way, blank
+// and nil items skipped), maps become compact JSON with sorted keys, and
+// scalars use the usual string conversion. A Go "[a b]" never reaches the report.
+func metadataValueText(value interface{}) string {
+	switch v := value.(type) {
+	case nil:
+		return ""
+	case string:
+		return v
+	case []string:
+		items := make([]string, 0, len(v))
+		for _, item := range v {
+			if !utils.IsBlank(item) {
+				items = append(items, item)
+			}
+		}
+		return strings.Join(items, ", ")
+	case []interface{}:
+		items := make([]string, 0, len(v))
+		for _, item := range v {
+			if text := metadataValueText(item); !utils.IsBlank(text) {
+				items = append(items, text)
+			}
+		}
+		return strings.Join(items, ", ")
+	case map[string]interface{}, map[interface{}]interface{}:
+		if encoded, err := json.Marshal(normalizeMetadataMap(v)); err == nil {
+			return string(encoded)
+		}
+		return ""
+	default:
+		return types.ToString(value)
+	}
+}
+
+// normalizeMetadataMap turns the map[interface{}]interface{} that YAML decoders
+// can produce into a map JSON can encode.
+func normalizeMetadataMap(value interface{}) interface{} {
+	switch v := value.(type) {
+	case map[interface{}]interface{}:
+		out := make(map[string]interface{}, len(v))
+		for key, item := range v {
+			out[fmt.Sprint(key)] = normalizeMetadataMap(item)
+		}
+		return out
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(v))
+		for key, item := range v {
+			out[key] = normalizeMetadataMap(item)
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, len(v))
+		for i, item := range v {
+			out[i] = normalizeMetadataMap(item)
+		}
+		return out
+	}
+	return value
 }
 
 func generateCVSSMetricsFromClassification(classification *model.Classification) string {

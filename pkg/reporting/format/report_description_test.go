@@ -88,3 +88,25 @@ func TestCreateTemplateInfoTableEscapesListMetadata(t *testing.T) {
 		require.Equal(t, 3, strings.Count(strings.ReplaceAll(line, `\|`, ""), "|"), line)
 	}
 }
+
+func TestCreateTemplateInfoTableMetadataListsAndMaps(t *testing.T) {
+	table := CreateTemplateInfoTable(&model.Info{
+		Name: "n",
+		Metadata: map[string]interface{}{
+			"refs":   []interface{}{"https://a.example", "https://b.example", nil, "  "},
+			"ports":  []interface{}{80, 443},
+			"nested": []interface{}{[]interface{}{"x", "y"}, "z"},
+			"tags":   []string{"one", "two"},
+			"extra":  map[string]interface{}{"b": 2, "a": "q|r"},
+			"legacy": map[interface{}]interface{}{"k": []interface{}{1, 2}},
+		},
+	}, &util.MarkdownFormatter{})
+	require.Contains(t, table, "| refs | https://a.example, https://b.example |")
+	require.Contains(t, table, "| ports | 80, 443 |")
+	require.Contains(t, table, "| nested | x, y, z |")
+	require.Contains(t, table, "| tags | one, two |")
+	require.Contains(t, table, `| extra | {"a":"q\|r","b":2} |`)
+	require.Contains(t, table, `| legacy | {"k":[1,2]} |`)
+	require.NotContains(t, table, "[https")
+	require.NotContains(t, table, "map[")
+}
