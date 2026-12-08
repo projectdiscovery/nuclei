@@ -441,165 +441,6 @@ func startHeadlessProxy(t *testing.T, deny []string) *headlessProxy {
 	return proxy
 }
 
-func TestDialThroughUpstreamProxy_KeepsBytesBehindConnectResponse(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer func() { _ = ln.Close() }()
-
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		defer func() { _ = conn.Close() }()
-		_, _ = http.ReadRequest(bufio.NewReader(conn))
-		// a destination that speaks first: its banner arrives in the same
-		// segment as the 200 response
-		_, _ = conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\nSSH-2.0-banner\r\n"))
-	}()
-
-	conn, err := dialThroughUpstreamProxy(ln.Addr().String(), "example.com:22")
-	require.NoError(t, err)
-	defer func() { _ = conn.Close() }()
-
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	line, err := bufio.NewReader(conn).ReadString('\n')
-	require.NoError(t, err)
-	require.Equal(t, "SSH-2.0-banner\r\n", line)
-}
-
-func TestDialThroughUpstreamProxy_HandshakeTimesOut(t *testing.T) {
-	orig := upstreamProxyTimeout
-	upstreamProxyTimeout = 300 * time.Millisecond
-	defer func() { upstreamProxyTimeout = orig }()
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer func() { _ = ln.Close() }()
-
-	release := make(chan struct{})
-	defer close(release)
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		defer func() { _ = conn.Close() }()
-		<-release // accepts the connection and never answers
-	}()
-
-	done := make(chan error, 1)
-	go func() {
-		_, err := dialThroughUpstreamProxy(ln.Addr().String(), "example.com:443")
-		done <- err
-	}()
-
-	select {
-	case err := <-done:
-		require.Error(t, err)
-	case <-time.After(3 * time.Second):
-		t.Fatal("dialing through an unresponsive upstream proxy did not time out")
-	}
-}
-
-func TestDialThroughUpstreamProxy_NonOKStatusIsAnError(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer func() { _ = ln.Close() }()
-
-	closed := make(chan struct{})
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		_, _ = http.ReadRequest(bufio.NewReader(conn))
-		_, _ = conn.Write([]byte("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n"))
-		// the dialer must drop its side of the connection
-		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-		_, rerr := conn.Read(make([]byte, 1))
-		if rerr == io.EOF {
-			close(closed)
-		}
-	}()
-
-	conn, err := dialThroughUpstreamProxy(ln.Addr().String(), "example.com:443")
-	require.Error(t, err)
-	require.Nil(t, conn)
-	require.Contains(t, err.Error(), "407")
-	select {
-	case <-closed:
-	case <-time.After(3 * time.Second):
-		t.Fatal("connection to the upstream proxy was left open after a refused CONNECT")
-	}
-}
-
-func TestDialThroughUpstreamProxy_FragmentedResponseThenStream(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer func() { _ = ln.Close() }()
-
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		defer func() { _ = conn.Close() }()
-		_, _ = http.ReadRequest(bufio.NewReader(conn))
-		// header split over several writes, early data in the last one, more later
-		for _, part := range []string{"HTTP/1.1 200 Conn", "ection Established\r\n", "\r\nA", "B"} {
-			_, _ = conn.Write([]byte(part))
-			time.Sleep(20 * time.Millisecond)
-		}
-		_, _ = conn.Write([]byte("CD"))
-	}()
-
-	conn, err := dialThroughUpstreamProxy(ln.Addr().String(), "example.com:443")
-	require.NoError(t, err)
-	defer func() { _ = conn.Close() }()
-
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	got, err := io.ReadAll(conn)
-	require.NoError(t, err)
-	require.Equal(t, "ABCD", string(got))
-}
-
-func TestDialThroughUpstreamProxy_DeadlineClearedAfterHandshake(t *testing.T) {
-	orig := upstreamProxyTimeout
-	upstreamProxyTimeout = 200 * time.Millisecond
-	defer func() { upstreamProxyTimeout = orig }()
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer func() { _ = ln.Close() }()
-
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		defer func() { _ = conn.Close() }()
-		_, _ = http.ReadRequest(bufio.NewReader(conn))
-		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\n\r\n"))
-		// an idle tunnel longer than the handshake budget must stay usable
-		time.Sleep(500 * time.Millisecond)
-		_, _ = conn.Write([]byte("late"))
-	}()
-
-	conn, err := dialThroughUpstreamProxy(ln.Addr().String(), "example.com:443")
-	require.NoError(t, err)
-	defer func() { _ = conn.Close() }()
-
-	// Do not set a read deadline here: it would replace the handshake deadline
-	// this test checks. A watchdog bounds the wait instead.
-	watchdog := time.AfterFunc(3*time.Second, func() { _ = conn.Close() })
-	defer watchdog.Stop()
-	buf := make([]byte, 4)
-	_, err = io.ReadFull(conn, buf)
-	require.NoError(t, err)
-	require.Equal(t, "late", string(buf))
-}
-
 func TestHeadlessProxy_InterimResponseDoesNotShiftKeepAlive(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -723,41 +564,6 @@ func TestHeadlessProxy_ClientCloseDuringPendingResponseClosesUpstream(t *testing
 // TestDialThroughUpstreamProxy_AcceptsAny2xx checks that an upstream proxy
 // answering CONNECT with any 2xx status, not only 200, opens the tunnel, as
 // RFC 9110 section 9.3.6 describes.
-func TestDialThroughUpstreamProxy_AcceptsAny2xx(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer func() { _ = ln.Close() }()
-
-	go func() {
-		conn, acceptErr := ln.Accept()
-		if acceptErr != nil {
-			return
-		}
-		defer func() { _ = conn.Close() }()
-		_, _ = http.ReadRequest(bufio.NewReader(conn))
-		_, _ = conn.Write([]byte("HTTP/1.1 201 Created\r\n\r\n"))
-		buf := make([]byte, 4)
-		if _, readErr := io.ReadFull(conn, buf); readErr != nil {
-			return
-		}
-		_, _ = conn.Write(buf)
-	}()
-
-	conn, err := dialThroughUpstreamProxy(ln.Addr().String(), "example.com:443")
-	require.NoError(t, err)
-	defer func() { _ = conn.Close() }()
-
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-	_, err = conn.Write([]byte("ping"))
-	require.NoError(t, err)
-	buf := make([]byte, 4)
-	_, err = io.ReadFull(conn, buf)
-	require.NoError(t, err)
-	require.Equal(t, "ping", string(buf))
-}
-
-// upgradeOrigin starts a raw server that answers the upgrade request with the
-// given responses and then echoes the tunneled bytes back.
 func upgradeOrigin(t *testing.T, responses ...string) net.Listener {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -1868,4 +1674,68 @@ func TestHeadlessProxy_BlockedHostStaysBlockedOnKeptAliveConnection(t *testing.T
 			require.Zero(t, allowedHits.Load(), "blocked request must not reach the earlier upstream")
 		})
 	}
+}
+
+// The headless proxy forwards through the shared CONNECT tunnel dialer, which
+// sends the -proxy URL's credentials to the upstream proxy. At base the raw
+// CONNECT carried no Proxy-Authorization at all.
+func TestDialTarget_UpstreamProxyReceivesCredentials(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+
+	gotAuth := make(chan string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		req, err := http.ReadRequest(bufio.NewReader(conn))
+		if err != nil {
+			return
+		}
+		gotAuth <- req.Header.Get("Proxy-Authorization")
+		_, _ = conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+	}()
+
+	execID := fmt.Sprintf("test-dialtarget-creds-%d", time.Now().UnixNano())
+	opts := &types.Options{ExecutionId: execID, AliveHttpProxy: "http://alice:secret@" + ln.Addr().String()}
+	require.NoError(t, protocolstate.Init(opts))
+	t.Cleanup(func() { protocolstate.Close(execID) })
+
+	p := &headlessProxy{options: opts}
+	conn, err := p.dialTarget("127.0.0.1:443")
+	require.NoError(t, err)
+	_ = conn.Close()
+
+	want := "Basic " + "YWxpY2U6c2VjcmV0" // base64("alice:secret")
+	select {
+	case got := <-gotAuth:
+		require.Equal(t, want, got, "credentials from the -proxy URL must reach the upstream proxy")
+	case <-time.After(3 * time.Second):
+		t.Fatal("upstream proxy never saw a CONNECT")
+	}
+}
+
+// A socks5 -proxy is rejected when the shared tunnel dialer is built: a clear
+// scheme error, instead of HTTP spoken to a socks5 listener.
+func TestDialTarget_RejectsNonHTTPProxyScheme(t *testing.T) {
+	opts := &types.Options{
+		ExecutionId:    fmt.Sprintf("test-dialtarget-scheme-%d", time.Now().UnixNano()),
+		AliveHttpProxy: "socks5://127.0.0.1:1080",
+	}
+	err := protocolstate.Init(opts)
+	require.ErrorContains(t, err, "unsupported proxy scheme")
+}
+
+// With a -proxy configured but no initialized tunnel dialer, dialTarget must
+// refuse the dial: silently dialing direct would bypass the configured proxy.
+func TestDialTarget_ProxyConfiguredWithoutTunnelDialer(t *testing.T) {
+	p := &headlessProxy{options: &types.Options{
+		ExecutionId:    fmt.Sprintf("test-dialtarget-nodialer-%d", time.Now().UnixNano()),
+		AliveHttpProxy: "http://127.0.0.1:8080",
+	}}
+	_, err := p.dialTarget("127.0.0.1:443")
+	require.ErrorContains(t, err, "tunnel dialer")
 }
