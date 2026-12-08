@@ -419,7 +419,12 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		connectionConfiguration.RedirectFlow = httpclientpool.FollowSameHostRedirect
 	}
 	if request.ProtocolRedirects {
-		connectionConfiguration.RedirectFlow = httpclientpool.FollowSameSchemeRedirect
+		if connectionConfiguration.RedirectFlow == httpclientpool.FollowSameHostRedirect {
+			// keep the host restriction: protocol-redirects narrows host-redirects
+			connectionConfiguration.RedirectFlow = httpclientpool.FollowSameHostSameSchemeRedirect
+		} else {
+			connectionConfiguration.RedirectFlow = httpclientpool.FollowSameSchemeRedirect
+		}
 	}
 
 	// If we have request level timeout, ignore http client timeouts
