@@ -18,6 +18,7 @@ import (
 type silentSSHPeer struct {
 	listener net.Listener
 	accepted chan net.Conn
+	banner   chan struct{}
 	closed   chan struct{}
 	stop     chan struct{}
 	done     chan struct{}
@@ -34,6 +35,7 @@ func newSilentSSHPeer(t *testing.T) *silentSSHPeer {
 	peer := &silentSSHPeer{
 		listener: listener,
 		accepted: make(chan net.Conn, 1),
+		banner:   make(chan struct{}),
 		closed:   make(chan struct{}),
 		stop:     make(chan struct{}),
 		done:     make(chan struct{}),
@@ -50,7 +52,11 @@ func newSilentSSHPeer(t *testing.T) *silentSSHPeer {
 		// Read the client banner without replying; EOF proves the client closed TCP.
 		readDone := make(chan struct{})
 		go func() {
-			_, _ = io.Copy(io.Discard, conn)
+			buf := make([]byte, 256)
+			if n, _ := conn.Read(buf); n > 0 {
+				close(peer.banner)
+				_, _ = io.Copy(io.Discard, conn)
+			}
 			close(readDone)
 		}()
 		select {
@@ -93,6 +99,15 @@ func (p *silentSSHPeer) waitAccepted(t *testing.T) net.Conn {
 	return nil
 }
 
+func (p *silentSSHPeer) waitBanner(t *testing.T) {
+	t.Helper()
+	select {
+	case <-p.banner:
+	case <-time.After(5 * time.Second):
+		t.Fatal("SSH client banner never reached the local peer")
+	}
+}
+
 func TestSSHInfoCancellation(t *testing.T) {
 	for _, cancelCall := range []bool{false, true} {
 		name := "peer-close-control"
@@ -110,6 +125,7 @@ func TestSSHInfoCancellation(t *testing.T) {
 				done <- err
 			}()
 			peer.waitAccepted(t)
+			peer.waitBanner(t)
 			begin := time.Now()
 			if cancelCall {
 				cancel()
