@@ -596,12 +596,25 @@ func (i *ListInputProvider) delItem(targets ...*contextargs.MetaInput) {
 
 	var parsed []parsedTarget
 	for _, mi := range targets {
+		// entries with regex syntax keep regex semantics, as the dial-time
+		// exclusion rules in protocolstate do; a plain hostname or ip is not
+		// a pattern, so excluding 192.0.2.1 must keep 192.0.2.10 and
+		// excluding example.com must keep myexample.com
+		if strings.ContainsAny(mi.Input, `\^$*+?()[]{}|`) {
+			if re, err := regexp.Compile(mi.Input); err == nil {
+				parsed = append(parsed, parsedTarget{regex: re})
+			}
+			continue
+		}
 		targetUrl, err := urlutil.ParseURL(mi.Input, true)
 		if err != nil {
 			continue
 		}
-		re, _ := regexp.Compile(mi.Input)
-		parsed = append(parsed, parsedTarget{host: targetUrl.Host, regex: re})
+		host := targetUrl.Hostname()
+		if host == "" {
+			host = targetUrl.Host
+		}
+		parsed = append(parsed, parsedTarget{host: strings.ToLower(strings.TrimSuffix(host, "."))})
 	}
 	if len(parsed) == 0 {
 		return
@@ -621,8 +634,19 @@ func (i *ListInputProvider) delItem(targets ...*contextargs.MetaInput) {
 		if err != nil {
 			return nil
 		}
+		host := strings.ToLower(strings.TrimSuffix(tmpUrl.Hostname(), "."))
+		if host == "" {
+			host = strings.ToLower(tmpUrl.Host)
+		}
 		for _, pt := range parsed {
-			if tmpUrl.Host == pt.host || (pt.regex != nil && pt.regex.MatchString(tmpUrl.Host)) {
+			if pt.regex != nil {
+				if pt.regex.MatchString(tmpUrl.Host) {
+					keysToDelete = append(keysToDelete, tmpKey)
+					break
+				}
+				continue
+			}
+			if host == pt.host || strings.HasSuffix(host, "."+pt.host) {
 				keysToDelete = append(keysToDelete, tmpKey)
 				break
 			}
