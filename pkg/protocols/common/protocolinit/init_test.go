@@ -33,3 +33,19 @@ func TestProcessSandboxEnabledSurvivesCopy(t *testing.T) {
 		t.Fatal("Options.Copy dropped EnableProcessSandbox")
 	}
 }
+
+func TestProcessSandboxEnabledCodeTemplatesLinux(t *testing.T) {
+	yes := func() bool { return true }
+	no := func() bool { return false }
+
+	opts := &types.Options{EnableProcessSandbox: true, EnableCodeTemplates: true}
+	if processSandboxEnabled(opts, "linux", no) {
+		t.Fatal("expected landlock to be skipped on linux when -code runs without Docker")
+	}
+	if !processSandboxEnabled(opts, "linux", yes) {
+		t.Fatal("expected landlock to stay enabled on linux when Docker is available")
+	}
+	if !processSandboxEnabled(opts, "darwin", no) {
+		t.Fatal("expected non-linux platforms to ignore the linux landlock/bwrap exception")
+	}
+}

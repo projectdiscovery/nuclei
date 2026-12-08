@@ -1,8 +1,10 @@
 package protocolinit
 
 import (
+	"runtime"
 	"testing"
 
+	"github.com/projectdiscovery/gozero/confine"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/compiler"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/sandbox"
@@ -51,9 +53,26 @@ func Init(options *types.Options) error {
 // filesystem sandbox. It is opt-in through EnableProcessSandbox, which the
 // nuclei CLI sets and SDK callers must request explicitly, because the sandbox
 // confines the whole host process and cannot be undone. -no-sandbox
-// (DisableSandbox) always turns it off.
+// (DisableSandbox) always turns it off. On Linux, when code templates are
+// enabled without a reachable Docker sandbox, Landlock is skipped so bubblewrap
+// can still mount and confine code template execution.
 func ProcessSandboxEnabled(options *types.Options) bool {
-	return options != nil && options.EnableProcessSandbox && !options.DisableSandbox
+	return processSandboxEnabled(options, runtime.GOOS, dockerSandboxAvailable)
+}
+
+func processSandboxEnabled(options *types.Options, goos string, dockerAvailable func() bool) bool {
+	if options == nil || !options.EnableProcessSandbox || options.DisableSandbox {
+		return false
+	}
+	if goos == "linux" && options.EnableCodeTemplates && !dockerAvailable() {
+		return false
+	}
+	return true
+}
+
+func dockerSandboxAvailable() bool {
+	_, err := confine.New(&confine.Policy{Backend: confine.BackendDocker})
+	return err == nil
 }
 
 func Close(executionId string) {
