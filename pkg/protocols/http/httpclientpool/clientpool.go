@@ -877,23 +877,53 @@ func loadProxyNetworkPolicy(options *types.Options) (np *networkpolicy.NetworkPo
 }
 
 func validateProxiedHostname(np *networkpolicy.NetworkPolicy, canonHost string) bool {
-	trimmed := strings.TrimSuffix(canonHost, ".")
-	asciiHost, err := idna.ToASCII(strings.ToLower(trimmed))
-	hasDistinctASCII := err == nil && asciiHost != "" && !strings.EqualFold(asciiHost, trimmed)
-	if !hasDistinctASCII {
+	trimmed := strings.ToLower(strings.TrimSuffix(canonHost, "."))
+	candidates := [3]string{canonHost}
+	count := 1
+	addCandidate := func(candidate string) {
+		if candidate == "" || strings.EqualFold(candidate, trimmed) {
+			return
+		}
+		for i := 0; i < count; i++ {
+			if strings.EqualFold(candidates[i], candidate) {
+				return
+			}
+		}
+		candidates[count] = candidate
+		count++
+	}
+	if asciiHost, err := idna.ToASCII(trimmed); err == nil {
+		addCandidate(asciiHost)
+	}
+	if unicodeHost, err := idna.ToUnicode(trimmed); err == nil {
+		addCandidate(unicodeHost)
+	}
+	if count == 1 {
 		return np.Validate(canonHost)
 	}
 	if len(np.AllowRules) == 0 {
-		return np.Validate(canonHost) && np.Validate(asciiHost)
+		for i := 0; i < count; i++ {
+			if !np.Validate(candidates[i]) {
+				return false
+			}
+		}
+		return true
 	}
-	// When AllowRules are present, neither form may violate any deny rule or
-	// address restriction, while either form may satisfy the hostname allowlist.
+	// When AllowRules are present, no form may violate any deny rule or
+	// address restriction, while any form may satisfy the hostname allowlist.
 	denyOnly := *np
 	denyOnly.AllowRules = nil
-	if !denyOnly.Validate(canonHost) || !denyOnly.Validate(asciiHost) {
-		return false
+	for i := 0; i < count; i++ {
+		if !denyOnly.Validate(candidates[i]) {
+			return false
+		}
 	}
-	return np.Validate(canonHost) || np.Validate(asciiHost)
+	for i := 0; i < count; i++ {
+		if np.Validate(candidates[i]) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkProxiedHostAllowed enforces active -lna / -eh network policies for HTTP
@@ -960,11 +990,39 @@ func checkProxiedHostAllowed(options *types.Options, rawHost string) error {
 	return nil
 }
 
+func stripHostPortAndZone(hostport string) string {
+	h := strings.TrimSpace(hostport)
+	if h == "" {
+		return ""
+	}
+	h = (&url.URL{Host: h}).Hostname()
+	if i := strings.IndexByte(h, '%'); i != -1 {
+		h = h[:i]
+	}
+	return h
+}
+
 func checkProxiedRequestAllowed(options *types.Options, req *http.Request) error {
 	if req == nil || req.URL == nil {
 		return nil
 	}
-	return checkProxiedHostAllowed(options, req.URL.Hostname())
+	// For plain HTTP proxy requests, net/http serializes req.Host (when set)
+	// into the absolute-form request target sent to the proxy; HTTPS CONNECT
+	// always targets req.URL.Host.
+	if strings.EqualFold(req.URL.Scheme, "http") && req.URL.Opaque == "" {
+		if reqHost := strings.TrimSpace(req.Host); reqHost != "" {
+			host := stripHostPortAndZone(reqHost)
+			if host == "" {
+				_, _, hasIPPolicy, hasHostPolicy, failClosed := loadProxyNetworkPolicy(options)
+				if failClosed || hasIPPolicy || hasHostPolicy {
+					return proxiedHostDeniedError(reqHost)
+				}
+				return nil
+			}
+			return checkProxiedHostAllowed(options, host)
+		}
+	}
+	return checkProxiedHostAllowed(options, stripHostPortAndZone(req.URL.Host))
 }
 
 func checkProxiedAddrAllowed(options *types.Options, addr string) error {

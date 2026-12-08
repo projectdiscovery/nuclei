@@ -763,3 +763,95 @@ func TestProxyNetworkPolicy_FailClosedIDNAAllowListAndIPv6Resolution(t *testing.
 		require.Equal(t, int32(2), forwarded.Load())
 	})
 }
+
+func TestProxyNetworkPolicy_HTTPProxyValidatesEffectiveHostOverride(t *testing.T) {
+	var excludedHits, allowedHits, allowedTLSHits atomic.Int32
+	excludedSrv := startLoopbackServer(t, false, "EXCLUDED-SECRET", &excludedHits)
+	allowedSrv := startLoopbackServer(t, false, "ALLOWED-OK", &allowedHits)
+	allowedTLS := startLoopbackServer(t, true, "ALLOWED-TLS", &allowedTLSHits)
+	proxySrv, forwarded := startLocalHTTPProxy(t, map[string]string{
+		"127.0.0.2": excludedSrv.Listener.Addr().String(),
+	})
+
+	opts := types.DefaultOptions()
+	opts.Timeout, opts.Retries = 3, 0
+	opts.AliveHttpProxy = proxySrv.URL
+	opts.ExcludeTargets = []string{"127.0.0.2"}
+	client := newPolicyTestClient(t, t.Name(), opts, DontFollowRedirect)
+
+	// Plain HTTP proxy requests serialize req.Host into the absolute-form target;
+	// overriding req.Host to an excluded host (bare or host:port) must be denied.
+	for _, hostHeader := range []string{"127.0.0.2", "127.0.0.2:8080"} {
+		req, err := retryablehttp.NewRequestWithContext(t.Context(), http.MethodGet, allowedSrv.URL+"/ok", nil)
+		require.NoError(t, err)
+		req.Host = hostHeader
+		resp, err := client.Do(req)
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		require.Error(t, err, "expected plain HTTP req.Host=%q to be denied", hostHeader)
+		require.True(t, errkit.IsKind(err, errkit.ErrKindNetworkPermanent), "policy denial must be permanent: %v", err)
+		require.ErrorContains(t, err, protocolstate.ErrHostDenied.Msgf("127.0.0.2").Error())
+	}
+	require.Zero(t, excludedHits.Load(), "excluded req.Host target must not be contacted via HTTP proxy")
+	require.Zero(t, forwarded.Load(), "denied req.Host override must not reach HTTP proxy")
+
+	// HTTPS CONNECT targets req.URL.Host rather than req.Host, so a Host header
+	// override toward an allowed HTTPS target must still be permitted.
+	tlsReq, err := retryablehttp.NewRequestWithContext(t.Context(), http.MethodGet, allowedTLS.URL+"/ok", nil)
+	require.NoError(t, err)
+	tlsReq.Host = "127.0.0.2"
+	tlsResp, err := client.Do(tlsReq)
+	require.NoError(t, err, "HTTPS CONNECT should validate req.URL.Host, not req.Host")
+	body, err := io.ReadAll(tlsResp.Body)
+	_ = tlsResp.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, "ALLOWED-TLS", string(body))
+	require.Equal(t, int32(1), allowedTLSHits.Load())
+}
+
+func TestProxyNetworkPolicy_SOCKS5BlocksPunycodeRedirectMatchingUnicodeRegex(t *testing.T) {
+	var secretHits atomic.Int32
+	secretSrv := startLoopbackServer(t, false, "EXCLUDED-IDNA-SECRET", &secretHits)
+	redirSrv := startLoopbackHandler(t, false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://bücher.invalid/secret", http.StatusFound)
+	}))
+	socksURL, forwarded := startLocalSOCKS5Proxy(t, map[string]string{
+		"xn--bcher-kva.invalid": secretSrv.Listener.Addr().String(),
+		"bücher.invalid":        secretSrv.Listener.Addr().String(),
+	})
+
+	opts := types.DefaultOptions()
+	opts.Timeout, opts.Retries = 3, 0
+	opts.AliveSocksProxy = socksURL
+	opts.ExcludeTargets = []string{`^bücher\.invalid$`}
+	client := newPolicyTestClient(t, t.Name(), opts, FollowAllRedirect)
+
+	doExpectDenied(t, client, redirSrv.URL+"/start", "xn--bcher-kva.invalid")
+	require.Zero(t, secretHits.Load(), "punycode SOCKS5 redirect matching Unicode -eh regex must not be contacted")
+	require.Equal(t, int32(1), forwarded.Load(), "only the initial redirector hop should reach SOCKS5")
+
+	// Punycode input under AllowList + Unicode DenyList must still deny, while
+	// Unicode AllowList alone permits the punycode form.
+	d := protocolstate.GetDialersWithId(opts.ExecutionId)
+	denyOverAllow, err := networkpolicy.New(networkpolicy.Options{
+		AllowList: []string{`^xn--bcher-kva\.invalid$`},
+		DenyList:  []string{`^bücher\.invalid$`},
+	})
+	require.NoError(t, err)
+	d.Lock()
+	d.NetworkPolicy = denyOverAllow
+	d.Unlock()
+	doExpectDenied(t, client, "http://xn--bcher-kva.invalid/secret", "xn--bcher-kva.invalid")
+	require.Zero(t, secretHits.Load())
+
+	allowUnicode, err := networkpolicy.New(networkpolicy.Options{
+		AllowList: []string{`^bücher\.invalid$`},
+	})
+	require.NoError(t, err)
+	d.Lock()
+	d.NetworkPolicy = allowUnicode
+	d.Unlock()
+	require.Equal(t, "EXCLUDED-IDNA-SECRET", doExpectBody(t, client, "http://xn--bcher-kva.invalid/ok"))
+	require.Equal(t, int32(1), secretHits.Load())
+}
