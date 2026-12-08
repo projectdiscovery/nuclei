@@ -190,3 +190,22 @@ func TestOpenAPIOverlappingFieldsFitEverySchema(t *testing.T) {
 		})
 	}
 }
+
+// A type list that allows both number and integer keeps fractional bounds.
+func TestOpenAPINumberOrIntegerTypeKeepsFractionalBounds(t *testing.T) {
+	body := bodyOfTop(t, "3.1.0", `"Top":{"type":"object","properties":{"n":{"type":["number","integer"],"minimum":0.25,"maximum":0.75},"i":{"type":"integer","minimum":0.25,"maximum":2.5}}}`)
+	require.GreaterOrEqual(t, body["n"], 0.25)
+	require.LessOrEqual(t, body["n"], 0.75)
+	require.EqualValues(t, 1, body["i"], "integer-only stays whole")
+}
+
+// An alternative of oneOf that was not selected must not veto the value that
+// fits the parent and the selected one.
+func TestOpenAPIUnselectedAlternativeDoesNotVetoOwnValue(t *testing.T) {
+	body := bodyOfTop(t, "3.0.0", `
+"Cat":{"type":"object","required":["kind"],"properties":{"petType":{"type":"string"},"kind":{"type":"string","enum":["cat"]}}},
+"Dog":{"type":"object","required":["kind"],"properties":{"petType":{"type":"string","enum":["dog"]},"kind":{"type":"string","enum":["dog"]}}},
+"Top":{"oneOf":[{"$ref":"#/components/schemas/Cat"},{"$ref":"#/components/schemas/Dog"}],"properties":{"petType":{"type":"string","enum":["cat"]}}}`)
+	require.Equal(t, "cat", body["kind"])
+	require.Equal(t, "cat", body["petType"])
+}

@@ -207,18 +207,18 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 
 	// Handle combining keywords
 	if len(schema.OneOf) > 0 {
-		ex, err := firstCandidateExample(schema, schema.OneOf, cache)
+		ex, selected, err := firstCandidateExample(schema, schema.OneOf, cache)
 		if err != nil {
 			return ex, err
 		}
-		return withOwnProperties(schema, ex, cache)
+		return withOwnProperties(schema, ex, selected, cache)
 	}
 	if len(schema.AnyOf) > 0 {
-		ex, err := firstCandidateExample(schema, schema.AnyOf, cache)
+		ex, selected, err := firstCandidateExample(schema, schema.AnyOf, cache)
 		if err != nil {
 			return ex, err
 		}
-		return withOwnProperties(schema, ex, cache)
+		return withOwnProperties(schema, ex, selected, cache)
 	}
 	if len(schema.AllOf) > 0 {
 		example := map[string]interface{}{}
@@ -236,21 +236,22 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 
 			for k, v := range value {
 				if current, exists := example[k]; exists {
-					v = compatibleValue(k, current, v, schema)
+					v = compatibleValue(k, current, v, schema, nil)
 				}
 				example[k] = v
 			}
 		}
-		return withOwnProperties(schema, example, cache)
+		return withOwnProperties(schema, example, nil, cache)
 	}
 
 	switch {
 	case hasType(schema, "boolean"):
 		return true, nil
 	case hasType(schema, "number"), hasType(schema, "integer"):
-		value := numberExample(schema, hasType(schema, "integer"))
+		integerOnly := hasType(schema, "integer") && !hasType(schema, "number")
+		value := numberExample(schema, integerOnly)
 
-		if hasType(schema, "integer") {
+		if integerOnly {
 			return int(value), nil
 		}
 		return value, nil
@@ -336,8 +337,9 @@ func objectExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedSc
 // candidate that has one. When the schema also declares properties of its own,
 // the first candidate that is an object is preferred, so they have an object to
 // join; otherwise the first candidate with an example is used.
-func firstCandidateExample(schema *openapi3.Schema, candidates openapi3.SchemaRefs, cache map[*openapi3.Schema]*cachedSchema) (interface{}, error) {
+func firstCandidateExample(schema *openapi3.Schema, candidates openapi3.SchemaRefs, cache map[*openapi3.Schema]*cachedSchema) (interface{}, *openapi3.Schema, error) {
 	var first interface{}
+	var firstSchema *openapi3.Schema
 	var firstFound bool
 	var lastErr error
 	for _, candidate := range candidates {
@@ -347,22 +349,24 @@ func firstCandidateExample(schema *openapi3.Schema, candidates openapi3.SchemaRe
 			continue
 		}
 		if len(schema.Properties) == 0 || isObjectExample(ex) {
-			return ex, nil
+			return ex, candidate.Value, nil
 		}
 		if !firstFound {
-			first, firstFound = ex, true
+			first, firstSchema, firstFound = ex, candidate.Value, true
 		}
 	}
 	if firstFound {
-		return first, nil
+		return first, firstSchema, nil
 	}
-	return nil, lastErr
+	return nil, nil, lastErr
 }
 
 // compatibleValue picks, of two examples for the same field, the one that fits
 // every schema declaring that field in the combined schema, so an enum value is
-// not replaced by a free string. The first one wins when both or neither fit.
-func compatibleValue(key string, first, second interface{}, combined *openapi3.Schema) interface{} {
+// not replaced by a free string. The allOf members all apply; of the oneOf and
+// anyOf alternatives only the selected one does. The first value wins when both
+// or neither fit.
+func compatibleValue(key string, first, second interface{}, combined, selected *openapi3.Schema) interface{} {
 	var declared []*openapi3.Schema
 	add := func(s *openapi3.Schema) {
 		if s == nil {
@@ -373,13 +377,12 @@ func compatibleValue(key string, first, second interface{}, combined *openapi3.S
 		}
 	}
 	add(combined)
-	for _, group := range []openapi3.SchemaRefs{combined.AllOf, combined.OneOf, combined.AnyOf} {
-		for _, member := range group {
-			if member != nil {
-				add(member.Value)
-			}
+	for _, member := range combined.AllOf {
+		if member != nil {
+			add(member.Value)
 		}
 	}
+	add(selected)
 	fits := func(value interface{}) bool {
 		generic := toGenericJSON(value)
 		for _, prop := range declared {
@@ -416,7 +419,7 @@ func isObjectExample(example interface{}) bool {
 
 // withOwnProperties adds the properties declared next to allOf, oneOf or anyOf
 // to the example of the combined schemas, which would otherwise drop them.
-func withOwnProperties(schema *openapi3.Schema, combined interface{}, cache map[*openapi3.Schema]*cachedSchema) (interface{}, error) {
+func withOwnProperties(schema *openapi3.Schema, combined interface{}, selected *openapi3.Schema, cache map[*openapi3.Schema]*cachedSchema) (interface{}, error) {
 	if len(schema.Properties) == 0 {
 		return combined, nil
 	}
@@ -433,7 +436,7 @@ func withOwnProperties(schema *openapi3.Schema, combined interface{}, cache map[
 	if ownMap, ok := own.(map[string]interface{}); ok {
 		for k, v := range ownMap {
 			if current, exists := result[k]; exists {
-				v = compatibleValue(k, current, v, schema)
+				v = compatibleValue(k, current, v, schema, selected)
 			}
 			result[k] = v
 		}
