@@ -215,8 +215,8 @@ func TestDependentPayloadRateLimitWaitDoesNotExpireHTTPTimeout(t *testing.T) {
 	options.RestrictLocalNetworkAccess = false
 	options.PerHostRateLimit = true
 	options.RateLimit = 1
-	options.RateLimitDuration = 80 * time.Millisecond
-	options.SetTimeouts(&types.Timeouts{HttpTimeout: 50 * time.Millisecond})
+	options.RateLimitDuration = 300 * time.Millisecond
+	options.SetTimeouts(&types.Timeouts{HttpTimeout: 200 * time.Millisecond})
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 
