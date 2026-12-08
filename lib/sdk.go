@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/projectdiscovery/gologger"
@@ -188,11 +189,20 @@ func (e *NucleiEngine) LoadTargets(targets []string, probeNonHttp bool) {
 // LoadTargetsFromReader adds targets(urls/domains/ips only) from reader to the nuclei engine
 func (e *NucleiEngine) LoadTargetsFromReader(reader io.Reader, probeNonHttp bool) {
 	buff := bufio.NewScanner(reader)
+	firstLine := true
 	for buff.Scan() {
+		line := buff.Text()
+		// A UTF-8 byte order mark (written by Windows editors) only appears
+		// at the start of the stream. Strip it from the first line alone: a
+		// U+FEFF on a later line is data and must be preserved.
+		if firstLine {
+			line = strings.TrimPrefix(line, "\ufeff")
+			firstLine = false
+		}
 		if probeNonHttp {
-			_ = e.inputProvider.SetWithProbe(e.opts.ExecutionId, buff.Text(), e.httpxClient)
+			_ = e.inputProvider.SetWithProbe(e.opts.ExecutionId, line, e.httpxClient)
 		} else {
-			e.inputProvider.Set(e.opts.ExecutionId, buff.Text())
+			e.inputProvider.Set(e.opts.ExecutionId, line)
 		}
 	}
 }
