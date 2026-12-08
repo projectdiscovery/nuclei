@@ -32,6 +32,15 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 		_ = runtime.Set("template", m)
 	}()
 	matcherStatus := &atomic.Bool{} // due to interactsh matcher polling logic this needs to be atomic bool
+	// stop-at-first-match: once any request of this flow matched, remaining
+	// protocol calls for this target become no-ops (matched is per-executor
+	// and one executor serves exactly one target)
+	shouldStop := func() bool {
+		return f.matched.Load() && (f.options.StopAtFirstMatch || f.options.Options.StopAtFirstMatch)
+	}
+	if shouldStop() {
+		return true
+	}
 	// if no id is passed execute all requests in sequence
 	if len(opts.reqIDS) == 0 {
 		// execution logic for http()/dns() etc
@@ -48,6 +57,9 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 			err := req.ExecuteWithResults(inputItem, output.InternalEvent(f.options.GetTemplateCtx(f.ctx.Input.MetaInput).GetAll()), output.InternalEvent{}, f.protocolResultCallback(req, matcherStatus, opts))
 			f.executions[req].Add(1)
 
+			if shouldStop() {
+				return true
+			}
 			if f.logUnresponsiveSkip(err) {
 				continue
 			}
@@ -131,6 +143,9 @@ func (f *FlowExecutor) protocolResultCallback(req protocols.Request, matcherStat
 			// this is a conflicting behaviour with iterate-all
 			if result.HasOperatorResult() {
 				f.results.CompareAndSwap(false, true)
+				if result.OperatorsResult.Matched {
+					f.matched.CompareAndSwap(false, true)
+				}
 				// this is to handle case where there is any operator result (matcher or extractor)
 				matcherStatus.CompareAndSwap(false, result.OperatorsResult.Matched)
 				if !result.OperatorsResult.Matched && !hasMatchers(req.GetCompiledOperators()) {
