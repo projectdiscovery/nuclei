@@ -855,6 +855,11 @@
           "title": "threads for sending requests",
           "description": "Threads specifies number of threads to use sending requests. This enables Connection Pooling"
         },
+        "payload-threads": {
+          "type": "integer",
+          "title": "dependent payload concurrency",
+          "description": "Opt-in concurrency across independent payload groups while preserving request order inside each group"
+        },
         "max-size": {
           "type": "integer",
           "title": "maximum http response body size",

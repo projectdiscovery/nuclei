@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"reflect"
-	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -39,6 +38,10 @@ var (
 	ErrIncompatibleWithOfflineMatching = errors.New("template can't be used for offline matching")
 	// track how many templates are verified and by which signer
 	SignatureStats = map[string]*atomic.Uint64{}
+	// signatureStatsMu guards SignatureStats. Verifiers can be registered at
+	// runtime through signer.AddSignerToDefault, so RecordSignature lazily
+	// creates their counters instead of assuming init populated them.
+	signatureStatsMu sync.RWMutex
 )
 
 const (
@@ -46,10 +49,42 @@ const (
 )
 
 func init() {
-	for _, verifier := range signer.DefaultTemplateVerifiers {
+	for _, verifier := range signer.DefaultVerifiers() {
 		SignatureStats[verifier.Identifier()] = &atomic.Uint64{}
 	}
 	SignatureStats[Unsigned] = &atomic.Uint64{}
+}
+
+// RecordSignature increments the SignatureStats counter for verifier,
+// creating it on first use. A verifier registered at runtime through
+// signer.AddSignerToDefault has no preallocated counter, and a bare
+// SignatureStats[verifier].Add(1) on it panics on a nil *atomic.Uint64.
+func RecordSignature(verifier string) {
+	signatureStatsMu.RLock()
+	counter, ok := SignatureStats[verifier]
+	signatureStatsMu.RUnlock()
+	if !ok {
+		signatureStatsMu.Lock()
+		counter, ok = SignatureStats[verifier]
+		if !ok {
+			counter = &atomic.Uint64{}
+			SignatureStats[verifier] = counter
+		}
+		signatureStatsMu.Unlock()
+	}
+	counter.Add(1)
+}
+
+// SignatureStatsSnapshot returns the current counter values, safe to iterate
+// while RecordSignature adds counters for runtime-registered verifiers.
+func SignatureStatsSnapshot() map[string]uint64 {
+	signatureStatsMu.RLock()
+	defer signatureStatsMu.RUnlock()
+	snapshot := make(map[string]uint64, len(SignatureStats))
+	for verifier, counter := range SignatureStats {
+		snapshot[verifier] = counter.Load()
+	}
+	return snapshot
 }
 
 // updateRequestOptions updates options for all request types in a template
@@ -971,12 +1006,12 @@ func templateVerifier(template *Template, data []byte, digest [sha256.Size]byte,
 	if cacheable {
 		// The verifier list can change at runtime, so a verdict from a
 		// verifier that is no longer listed does not count.
-		if verifier, ok := verifiedTemplates.Get(digest); ok && slices.Contains(signer.DefaultTemplateVerifiers, verifier) {
+		if verifier, ok := verifiedTemplates.Get(digest); ok && signer.IsDefaultVerifier(verifier) {
 			return verifier
 		}
 	}
 
-	for _, verifier := range signer.DefaultTemplateVerifiers {
+	for _, verifier := range signer.DefaultVerifiers() {
 		verified, _ := verifier.Verify(data, template)
 		if config.DefaultConfig.LogAllEvents {
 			gologger.Verbose().Msgf("template %v verified by %s : %v", template.ID, verifier.Identifier(), verified)

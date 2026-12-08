@@ -299,3 +299,25 @@ func testAdvancedFiltering(t *testing.T, includeConditions []string, template *T
 	matched, _ := advancedFilter.Match(template, nil)
 	require.Equal(t, shouldMatch, matched, "could not get correct match")
 }
+
+// A filter value without a comma must be trimmed like each element of a
+// comma-separated one: " tech" from a config file or flag used to stay
+// " tech" and silently matched nothing.
+func TestSplitCommaTrimTrimsSingleValue(t *testing.T) {
+	require.Equal(t, []string{"tech"}, splitCommaTrim(" tech "))
+	require.Equal(t, []string{"tech"}, splitCommaTrim("Tech"))
+	require.Equal(t, []string{"cve", "2021"}, splitCommaTrim("cve, 2021"))
+	require.Equal(t, []string{"cve", "2021"}, splitCommaTrim(" cve , 2021 "))
+}
+
+// The same value reaches the filter through splitCommaTrimSet, so a padded
+// single tag must still match a template carrying it.
+func TestTagFilterMatchesPaddedSingleTag(t *testing.T) {
+	filter, err := NewTagFilter(&TagFilterConfig{Tags: []string{" tech "}})
+	require.NoError(t, err)
+
+	template := &Template{Info: model.Info{Tags: stringslice.StringSlice{Value: []string{"tech"}}}}
+	matched, err := filter.Match(template, nil)
+	require.NoError(t, err)
+	require.True(t, matched, "tag filter with a padded single value must match")
+}
