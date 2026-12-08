@@ -79,10 +79,11 @@ func URL(raw string) string {
 
 	stripTrackingParams(parsed)
 
-	// A trailing slash addresses the same resource as its absence for every
-	// path but the root, where "/" is the path.
+	// One trailing slash addresses the same resource as its absence for every
+	// path but the root, where "/" is the path. Only one slash goes: a
+	// doubled trailing slash can route to a different handler.
 	if path := parsed.Path; len(path) > 1 && strings.HasSuffix(path, "/") {
-		parsed.Path = strings.TrimRight(path, "/")
+		parsed.Path = strings.TrimSuffix(path, "/")
 	}
 
 	return parsed.String()
