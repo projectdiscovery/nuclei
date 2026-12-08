@@ -32,6 +32,12 @@ import (
 var (
 	defaultMaxReadSize, _ = units.FromHumanSize("1Gb")
 	chunkSize, _          = units.FromHumanSize("100Mb")
+	// maxLineSize bounds the memory held for a single line in line mode. A
+	// minified bundle or a data blob can be one multi-megabyte line, but an
+	// unbounded line would let a single hostile file take memory proportional to
+	// its size. A longer line is split into maxLineSize chunks that are matched
+	// independently, so a match that straddles a chunk boundary is not found.
+	maxLineSize int64 = 16 * 1024 * 1024
 )
 
 // Request contains a File matching mechanism for local disk operations.
@@ -81,6 +87,7 @@ type Request struct {
 	mimeTypesChecks     []string
 	extensions          map[string]struct{}
 	denyList            map[string]struct{}
+	denyExtensions      map[string]struct{}
 	denyMimeTypesChecks []string
 
 	// description: |
@@ -168,6 +175,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 
 	request.extensions = make(map[string]struct{})
 	request.denyList = make(map[string]struct{})
+	request.denyExtensions = make(map[string]struct{})
 
 	for _, extension := range request.Extensions {
 		switch {
@@ -179,7 +187,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 			if !strings.HasPrefix(extension, ".") {
 				extension = "." + extension
 			}
-			request.extensions[extension] = struct{}{}
+			request.extensions[strings.ToLower(extension)] = struct{}{}
 		}
 	}
 	request.mimeTypesChecks = extractMimeTypes(request.Extensions)
@@ -196,11 +204,17 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 			excludeItem = "." + excludeItem
 		}
 		request.denyList[excludeItem] = struct{}{}
+		request.denyExtensions[strings.ToLower(excludeItem)] = struct{}{}
 	}
 	for _, excludeItem := range request.DenyList {
 		request.denyList[excludeItem] = struct{}{}
 		// also add a cleaned version as the exclusion path can be dirty (eg. /a/b/c, /a/b/c/, a///b///c/../d)
 		request.denyList[filepath.Clean(excludeItem)] = struct{}{}
+		// extension rules match case-insensitively (see isInDenyList); they are
+		// kept apart from denyList so file and directory rules stay case-sensitive
+		if strings.HasPrefix(excludeItem, ".") && !strings.ContainsAny(excludeItem, "/\\") {
+			request.denyExtensions[strings.ToLower(excludeItem)] = struct{}{}
+		}
 	}
 	request.denyMimeTypesChecks = extractMimeTypes(request.DenyList)
 	return nil

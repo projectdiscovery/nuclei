@@ -3,15 +3,14 @@ package oracle
 
 import (
 	"context"
-	"errors"
 
-	"fmt"
+	"errors"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
 
 func memoizedisOracle(ctx context.Context, executionId string, host string, port int) (IsOracleResponse, error) {
-	hash := "isOracle" + ":" + fmt.Sprint(executionId) + ":" + fmt.Sprint(host) + ":" + fmt.Sprint(port)
+	hash := protocolstate.MemoKey("oracle.isOracle", executionId, host, port)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return isOracle(ctx, executionId, host, port)

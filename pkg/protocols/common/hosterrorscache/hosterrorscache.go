@@ -132,9 +132,9 @@ func (c *Cache) NormalizeCacheValue(value string) string {
 		if port == "" {
 			switch u.Scheme {
 			case "https":
-				normalizedValue = net.JoinHostPort(u.Host, "443")
+				normalizedValue = net.JoinHostPort(u.Hostname(), "443")
 			case "http":
-				normalizedValue = net.JoinHostPort(u.Host, "80")
+				normalizedValue = net.JoinHostPort(u.Hostname(), "80")
 			}
 		} else {
 			normalizedValue = u.Host

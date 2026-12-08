@@ -90,6 +90,9 @@ type generatedRequest struct {
 	// requestURLPattern tracks unmodified request url pattern without values ( it is used for constant vuln_hash)
 	// ex: {{BaseURL}}/api/exp?param={{randstr}}
 	requestURLPattern string
+	// historyKeys are the numbered parts (status_code_1, ...) this request added
+	// to the history when request conditions are used.
+	historyKeys []string
 
 	fuzzGeneratedRequest fuzz.GeneratedRequest
 }
@@ -582,7 +585,7 @@ func (r *requestGenerator) generateRawRequest(ctx context.Context, rawRequest st
 		if annotationURL != "" {
 			annotationRequest, reqErr := retryablehttp.NewRequestWithContext(ctx, rawRequestData.Method, annotationURL, nil)
 			if reqErr == nil {
-				if hostHeader, ok := rawRequestData.Headers["Host"]; ok {
+				if hostHeader, ok := rawRequestData.HostHeader(); ok {
 					annotationRequest.Host = hostHeader
 				}
 
@@ -639,14 +642,19 @@ func (r *requestGenerator) generateRawRequest(ctx context.Context, rawRequest st
 		req.Body = race.NewOpenGateWithTimeout(req.Body, time.Duration(2)*time.Second)
 	}
 
+	// net/http sends req.Host as the Host header and would send a header named
+	// "host" on top of it, so keep one canonical Host entry, chosen the same way
+	// the parser chooses it. The pipeline client builds its headers from
+	// req.Header only.
+	if host, ok := rawRequestData.HostHeader(); ok {
+		req.Host = host
+		req.Header["Host"] = []string{host}
+	}
 	for key, value := range rawRequestData.Headers {
-		if key == "" {
+		if key == "" || strings.EqualFold(key, "Host") {
 			continue
 		}
 		req.Header[key] = []string{value}
-		if key == "Host" {
-			req.Host = value
-		}
 	}
 
 	request, err := r.fillRequest(req, finalVars)
@@ -677,17 +685,41 @@ func (r *requestGenerator) generateRawRequest(ctx context.Context, rawRequest st
 
 // fillRequest fills various headers in the request with values
 func (r *requestGenerator) fillRequest(req *retryablehttp.Request, values map[string]interface{}) (*retryablehttp.Request, error) {
+	// A template may spell the Host header in several cases ("Host", "host",
+	// "HOST"); they are all the same header. Pick the winner
+	// deterministically, the same rule the raw request path uses: the exact
+	// "Host" spelling wins, otherwise the lowest key in byte order. Without
+	// this, map iteration order decides which virtual host the request
+	// targets.
+	hostHeader := ""
+	for header := range r.request.Headers {
+		if strings.EqualFold(header, "Host") &&
+			(hostHeader == "" || (hostHeader != "Host" && (header == "Host" || header < hostHeader))) {
+			hostHeader = header
+		}
+	}
+
 	// Set the header values requested
 	for header, value := range r.request.Headers {
+		if strings.EqualFold(header, "Host") && header != hostHeader {
+			// Superseded by the deterministically chosen Host spelling.
+			continue
+		}
 		value, err := r.renderText(value, values)
 		if err != nil {
 			return nil, errkit.Wrap(err, "failed to evaluate while adding headers to request")
 		}
 
-		req.Header[header] = []string{value}
-		if header == "Host" {
+		if strings.EqualFold(header, "Host") {
+			// net/http sends req.Host as the Host header and only excludes a
+			// canonically spelled "Host" entry from Header. A template spelling
+			// it "host" or "HOST" would otherwise send both, one Host header
+			// each, so keep one canonical entry like the raw request path does.
 			req.Host = value
+			req.Header["Host"] = []string{value}
+			continue
 		}
+		req.Header[header] = []string{value}
 	}
 
 	// Respect the connection reuse policy from the smart analyzer.

@@ -48,6 +48,10 @@ type FlowExecutor struct {
 
 	// logic related variables
 	results *atomic.Bool
+	// matched is per-executor, and one executor serves exactly one
+	// target x template pair, so this is per-target state; it drives
+	// stop-at-first-match across the whole flow execution
+	matched *atomic.Bool
 	allErrs mapsutil.SyncLockMap[string, error]
 	// these are keys whose values are meant to be flatten before executing
 	// a request ex: if dynamic extractor returns ["value"] it will be converted to "value"
@@ -88,13 +92,14 @@ func NewFlowExecutor(requests []protocols.Request, ctx *scan.ScanContext, option
 			allprotos[templateTypes.JavascriptProtocol.String()] = append(allprotos[templateTypes.JavascriptProtocol.String()], req)
 		case templateTypes.OfflineHTTPProtocol:
 			// offlinehttp is run in passive mode but templates are same so instead of using offlinehttp() we use http() in flow
-			allprotos[templateTypes.HTTPProtocol.String()] = append(allprotos[templateTypes.OfflineHTTPProtocol.String()], req)
+			allprotos[templateTypes.HTTPProtocol.String()] = append(allprotos[templateTypes.HTTPProtocol.String()], req)
 		default:
 			return nil, fmt.Errorf("invalid request type %s", req.Type().String())
 		}
 	}
 	f := &FlowExecutor{
 		allProtocols: allprotos,
+		matched:      &atomic.Bool{},
 		options:      options,
 		allErrs: mapsutil.SyncLockMap[string, error]{
 			ReadOnly: atomic.Bool{},
@@ -113,6 +118,9 @@ func NewFlowExecutor(requests []protocols.Request, ctx *scan.ScanContext, option
 func (f *FlowExecutor) Compile() error {
 	if f.results == nil {
 		f.results = new(atomic.Bool)
+	}
+	if f.matched == nil {
+		f.matched = new(atomic.Bool)
 	}
 
 	// load all variables and evaluate with existing data

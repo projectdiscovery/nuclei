@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/projectdiscovery/gologger"
@@ -33,8 +34,9 @@ func getServerInfo(ctx context.Context, executionId string, host string, port in
 		// host is not valid according to network policy
 		return "", protocolstate.ErrHostDenied.Msgf(host)
 	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	// create a new client
-	client := newClient(fmt.Sprintf("%s:%d", host, port), "")
+	client := newClient(net.JoinHostPort(host, strconv.Itoa(port)), "")
 	defer func() {
 		_ = client.Close()
 	}()
@@ -71,8 +73,9 @@ func connect(ctx context.Context, executionId string, host string, port int, pas
 		// host is not valid according to network policy
 		return false, protocolstate.ErrHostDenied.Msgf(host)
 	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	// create a new client
-	client := newClient(fmt.Sprintf("%s:%d", host, port), password)
+	client := newClient(net.JoinHostPort(host, strconv.Itoa(port)), password)
 	defer func() {
 		_ = client.Close()
 	}()
@@ -107,8 +110,9 @@ func getServerInfoAuth(ctx context.Context, executionId string, host string, por
 		// host is not valid according to network policy
 		return "", protocolstate.ErrHostDenied.Msgf(host)
 	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	// create a new client
-	client := newClient(fmt.Sprintf("%s:%d", host, port), password)
+	client := newClient(net.JoinHostPort(host, strconv.Itoa(port)), password)
 	defer func() {
 		_ = client.Close()
 	}()
@@ -128,7 +132,10 @@ func getServerInfoAuth(ctx context.Context, executionId string, host string, por
 	return infoCmd.Val(), nil
 }
 
-// IsAuthenticated checks if the redis server requires authentication
+// IsAuthenticated checks if the redis server requires authentication. It
+// returns true when the server answers PING with an authentication error, false
+// when it answers PONG without a password, and an error when the port does not
+// speak redis.
 // @example
 // ```javascript
 // const redis = require('nuclei/redis');
@@ -141,6 +148,9 @@ func IsAuthenticated(ctx context.Context, host string, port int) (bool, error) {
 
 // @memo
 func isAuthenticated(ctx context.Context, executionId string, host string, port int) (bool, error) {
+	if !protocolstate.IsHostAllowed(executionId, host) {
+		return false, protocolstate.ErrHostDenied.Msgf(host)
+	}
 	plugin := pluginsredis.REDISPlugin{}
 	timeout := 5 * time.Second
 	dialer := protocolstate.GetDialersWithId(executionId)
@@ -148,7 +158,8 @@ func isAuthenticated(ctx context.Context, executionId string, host string, port 
 		return false, fmt.Errorf("dialers not initialized for %s", executionId)
 	}
 
-	conn, err := dialer.Fastdialer.Dial(ctx, "tcp", fmt.Sprintf("%s:%d", host, port))
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	conn, err := dialer.Fastdialer.Dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		return false, err
 	}
@@ -156,11 +167,18 @@ func isAuthenticated(ctx context.Context, executionId string, host string, port 
 		_ = conn.Close()
 	}()
 
-	_, err = plugin.Run(conn, timeout, plugins.Target{Host: host})
+	service, err := plugin.Run(conn, timeout, plugins.Target{Host: host})
 	if err != nil {
 		return false, err
 	}
-	return true, nil
+	if service == nil {
+		return false, fmt.Errorf("%s is not a redis server", net.JoinHostPort(host, strconv.Itoa(port)))
+	}
+	info, ok := service.Metadata().(plugins.ServiceRedis)
+	if !ok {
+		return false, fmt.Errorf("could not read the redis service info of %s", net.JoinHostPort(host, strconv.Itoa(port)))
+	}
+	return info.AuthRequired, nil
 }
 
 // RunLuaScript runs a lua script on the redis server
@@ -178,8 +196,9 @@ func RunLuaScript(ctx context.Context, host string, port int, password string, s
 		// host is not valid according to network policy
 		return false, protocolstate.ErrHostDenied.Msgf(host)
 	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	// create a new client
-	client := newClient(fmt.Sprintf("%s:%d", host, port), password)
+	client := newClient(net.JoinHostPort(host, strconv.Itoa(port)), password)
 	defer func() {
 		_ = client.Close()
 	}()

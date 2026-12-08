@@ -187,6 +187,15 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	}
 	// Also merge in constants
 	generators.MergeMapsInto(preCompileVars, request.options.Constants)
+	// Drop values that still hold template markers: they are only resolved
+	// per request, so baking a render that uses them would freeze the
+	// unresolved text into the input. Rendering an input that references a
+	// dropped key fails and the input is left for request-time evaluation.
+	for key, value := range preCompileVars {
+		if text, ok := value.(string); ok && strings.Contains(text, "{{") {
+			delete(preCompileVars, key)
+		}
+	}
 
 	for _, input := range request.Inputs {
 		if input.Type.String() != "" {

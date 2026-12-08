@@ -79,9 +79,9 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 			}
 		} else {
 			word = result.Text
-			if matcher.CaseInsensitive {
-				word = strings.ToLower(word)
-			}
+		}
+		if matcher.CaseInsensitive {
+			word = strings.ToLower(word)
 		}
 		// Continue if the word doesn't match
 		if !strings.Contains(corpus, word) {
@@ -214,12 +214,18 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, options
 			resolvedExpression, err := resolveDSLStringMarkers(expression.String(), data, options)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
-				return false
+				if matcher.condition == ANDCondition {
+					return false
+				}
+				continue
 			}
 			expression, err = govaluate.NewEvaluableExpressionWithFunctions(resolvedExpression, dsl.HelperFunctions)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
-				return false
+				if matcher.condition == ANDCondition {
+					return false
+				}
+				continue
 			}
 		}
 
@@ -236,6 +242,9 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, options
 
 		if boolResult, ok := result.(bool); !ok {
 			gologger.Error().Label("WRN").Msgf("[%s] The return value of a DSL statement must return a boolean value.", data["template-id"])
+			if matcher.condition == ANDCondition {
+				return false
+			}
 			continue
 		} else if !boolResult {
 			// If we are in an AND request and a match failed,
