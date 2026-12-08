@@ -144,7 +144,7 @@ func (c *TelnetClient) Connect(ctx context.Context, host string, port int, usern
 	}()
 
 	// Handle authentication if credentials provided
-	if username != "" && password != "" {
+	if username != "" || password != "" {
 		// Set a timeout context for authentication
 		authCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()

@@ -84,7 +84,7 @@ func (h *HARFormat) SetOptions(options formats.InputFormatOptions) {
 // function for each RawRequest it discovers.
 func (h *HARFormat) Parse(input io.Reader, resultsCb formats.ParseReqRespCallback, filePath string) error {
 	var har archive
-	if err := json.NewDecoder(input).Decode(&har); err != nil {
+	if err := json.NewDecoder(formats.SkipByteOrderMark(input)).Decode(&har); err != nil {
 		return errors.Wrap(err, "could not decode har file")
 	}
 

@@ -68,6 +68,11 @@ func (variables *Variable) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &variables.InsertionOrderedStringMap); err != nil {
 		return err
 	}
+
+	if variables.LazyEval || variables.checkForLazyEval() {
+		return nil
+	}
+
 	evaluated := variables.Evaluate(map[string]interface{}{})
 
 	for k, v := range evaluated {

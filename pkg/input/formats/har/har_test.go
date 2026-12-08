@@ -1,6 +1,7 @@
 package har
 
 import (
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -76,4 +77,20 @@ func TestHARParseBodyAndResponse(t *testing.T) {
 			"response":{"status":200}}]}}`)
 		require.Equal(t, "--HEADER\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--HEADER--", body)
 	})
+}
+
+// A HAR exported and saved as "UTF-8 with BOM" must still load: the BOM is a
+// file-level artifact, not JSON content.
+func TestHARParseSkipsByteOrderMark(t *testing.T) {
+	data, err := os.ReadFile(chromeHAR)
+	require.NoError(t, err)
+
+	var got []*types.RequestResponse
+	require.NoError(t, New().Parse(
+		io.MultiReader(strings.NewReader("\ufeff"), strings.NewReader(string(data))),
+		func(rr *types.RequestResponse) bool {
+			got = append(got, rr)
+			return false
+		}, chromeHAR))
+	require.Len(t, got, 3)
 }
