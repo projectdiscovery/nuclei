@@ -44,6 +44,11 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 	}
 	previous := mapsutil.NewSyncLockMap[string, any]()
 
+	// matched tracks a match of this execution (one target) only; the
+	// executer-wide g.results is shared across targets and stays set after
+	// any earlier target matched, so it must not gate the request loop
+	matched := &atomic.Bool{}
+
 	for _, req := range g.requests {
 		select {
 		case <-ctx.Context().Done():
@@ -69,6 +74,11 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 
 			if event.HasOperatorResult() {
 				g.results.CompareAndSwap(false, true)
+				// only a real match counts for stop-at-first-match: extractor-only
+				// events (the login-flow pattern) must not stop the remaining requests
+				if utils.IsOutputMatch(event) {
+					matched.CompareAndSwap(false, true)
+				}
 			}
 			// for ExecuteWithResults : this callback will execute user defined callback and some error handling
 			// for Execute : this callback will print the result to output
@@ -78,7 +88,7 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 			utils.LogRequestError(ctx, g.options.TemplateID, err)
 		}
 		// If a match was found and stop at first match is set, break out of the loop and return
-		if g.results.Load() && (g.options.StopAtFirstMatch || g.options.Options.StopAtFirstMatch) {
+		if matched.Load() && (g.options.StopAtFirstMatch || g.options.Options.StopAtFirstMatch) {
 			break
 		}
 	}
