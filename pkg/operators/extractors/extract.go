@@ -10,6 +10,7 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/xmldecl"
 )
 
 // ExtractRegex extracts text from a corpus and returns it
@@ -86,7 +87,7 @@ func (e *Extractor) ExtractKval(data map[string]interface{}) map[string]struct{}
 
 // ExtractXPath extracts items from text using XPath selectors
 func (e *Extractor) ExtractXPath(corpus string) map[string]struct{} {
-	if strings.HasPrefix(corpus, "<?xml") {
+	if xmldecl.Has(corpus) {
 		if results, err := e.extractXML(corpus); err == nil {
 			return results
 		}
