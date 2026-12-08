@@ -127,7 +127,7 @@ func (e *Extractor) ExtractHTML(corpus string) map[string]struct{} {
 				value = htmlquery.InnerText(node)
 				// A node with no text is not an extraction. A synthetic
 				// attribute-axis result (//a/@href) keeps its value, even when empty.
-				if value == "" && !(node.Type == html.ElementNode && node.Parent == nil) {
+				if value == "" && (node.Type != html.ElementNode || node.Parent != nil) {
 					continue
 				}
 			}
