@@ -392,3 +392,27 @@ func TestRequestParseAnnotationsHostUppercaseScheme(t *testing.T) {
 		require.Equal(t, "github.com", httpReq.URL.Host, "annotation %q must strip its scheme however it is cased", annotation)
 	}
 }
+
+func TestParseAnnotationsHostIPv6AndSNIWithoutPort(t *testing.T) {
+	r := &Request{connConfiguration: &httpclientpool.Configuration{}}
+	newRequest := func(url string) *retryablehttp.Request {
+		req, err := retryablehttp.NewRequestWithContext(context.Background(), "GET", url, nil)
+		require.NoError(t, err)
+		return req
+	}
+
+	// a bracketed IPv6 literal keeps a single pair of brackets
+	overrides, _ := r.parseAnnotations("@Host: [::1]\nGET / HTTP/1.1\n", newRequest("http://x.test:8080/"))
+	require.Equal(t, "[::1]:8080", overrides.request.URL.Host)
+	overrides, _ = r.parseAnnotations("@Host: [::1]\nGET / HTTP/1.1\n", newRequest("http://x.test/"))
+	require.Equal(t, "[::1]", overrides.request.URL.Host)
+	// a bare IPv6 literal gets its brackets when the target has no port
+	overrides, _ = r.parseAnnotations("@Host: ::1\nGET / HTTP/1.1\n", newRequest("http://x.test/"))
+	require.Equal(t, "[::1]", overrides.request.URL.Host)
+	overrides, _ = r.parseAnnotations("@Host: example.org\nGET / HTTP/1.1\n", newRequest("http://x.test:8080/"))
+	require.Equal(t, "example.org:8080", overrides.request.URL.Host)
+
+	// the server name taken from the host header does not include the port
+	overrides, _ = r.parseAnnotations("@tls-sni: request.host\nGET / HTTP/1.1\n", newRequest("https://x.test:8443/"))
+	require.Equal(t, "x.test", overrides.request.Context().Value(fastdialer.SniName))
+}
