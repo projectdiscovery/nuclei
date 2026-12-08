@@ -316,10 +316,13 @@ func mssqlConnString(target string, opts MSSQLOptions) string {
 	if timeout <= 0 {
 		timeout = 30
 	}
-	return fmt.Sprintf("sqlserver://%s:%s@%s?database=%s&connection+timeout=%d",
-		url.PathEscape(opts.Username),
-		url.PathEscape(opts.Password),
-		target,
-		url.QueryEscape(opts.DbName),
-		timeout)
+	// PathEscape leaves ':' alone, so "a:b" as a user name was read as user "a"
+	// with password "b:...". UserPassword escapes the user info properly.
+	u := url.URL{
+		Scheme:   "sqlserver",
+		User:     url.UserPassword(opts.Username, opts.Password),
+		Host:     target,
+		RawQuery: fmt.Sprintf("database=%s&connection+timeout=%d", url.QueryEscape(opts.DbName), timeout),
+	}
+	return u.String()
 }

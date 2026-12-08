@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/pkg/errors"
@@ -83,8 +84,17 @@ func New(option *Options) (*Exporter, error) {
 
 	// add HEC endpoint, index, source, sourcetype
 	addr := option.Host
+	bracketed := len(addr) > 2 && addr[0] == '[' && addr[len(addr)-1] == ']'
 	if option.Port > 0 {
+		// a Host may already carry brackets around an IPv6 literal, and
+		// JoinHostPort adds them back
+		if bracketed {
+			addr = addr[1 : len(addr)-1]
+		}
 		addr = net.JoinHostPort(addr, fmt.Sprint(option.Port))
+	} else if ip := net.ParseIP(addr); !bracketed && ip != nil && strings.Contains(addr, ":") {
+		// a bare IPv6 literal needs brackets in a URL
+		addr = "[" + addr + "]"
 	}
 	base_url := fmt.Sprintf("%s%s", scheme, addr)
 	sourcetype := "nuclei:splunk-hec:exporter:json"

@@ -328,6 +328,21 @@ func WithProxy(proxy []string, proxyInternalRequests bool) NucleiSDKOptions {
 	}
 }
 
+// WithExecutionOrder sets the order templates run in: "tiered" (the default),
+// which runs clusters, tech and panels first and CVEs last, or "path", which
+// runs them in template path order. An empty order selects the default.
+func WithExecutionOrder(order string) NucleiSDKOptions {
+	return func(e *NucleiEngine) error {
+		switch order {
+		case "", pkgtypes.ExecutionOrderTiered, pkgtypes.ExecutionOrderPath:
+		default:
+			return errkit.Newf("invalid execution order %q: must be %q or %q", order, pkgtypes.ExecutionOrderTiered, pkgtypes.ExecutionOrderPath)
+		}
+		e.opts.ExecutionOrder = order
+		return nil
+	}
+}
+
 // WithScanStrategy allows setting scan strategy options
 func WithScanStrategy(strategy string) NucleiSDKOptions {
 	return func(e *NucleiEngine) error {
@@ -504,7 +519,8 @@ func WithAuthProvider(provider authprovider.AuthProvider) NucleiSDKOptions {
 	}
 }
 
-// LoadSecretsFromFile allows loading secrets from file
+// LoadSecretsFromFile allows loading secrets from file.
+// The prefetch argument is ignored: secrets are always prefetched before the scan starts.
 func LoadSecretsFromFile(files []string, prefetch bool) NucleiSDKOptions {
 	return func(e *NucleiEngine) error {
 		e.opts.SecretsFile = goflags.StringSlice(files)

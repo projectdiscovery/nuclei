@@ -124,15 +124,16 @@ func vncTimeout(timeout int) time.Duration {
 	return 10 * time.Second
 }
 
-// isAuthError checks if the error is an authentication failure
+// isAuthError checks if the error is an authentication failure. The server
+// rejecting the password is reported by the client library as a failed
+// SecurityResult handshake. Other handshake failures, such as an unsupported
+// protocol version or a security type nothing can authenticate with, are not
+// authentication failures: the caller needs them as errors.
 func isAuthError(err error) bool {
 	if err == nil {
 		return false
 	}
-
-	// Check for common VNC authentication error messages
-	errStr := err.Error()
-	return stringsutil.ContainsAnyI(errStr, "authentication", "auth", "password", "invalid", "failed")
+	return stringsutil.ContainsAnyI(err.Error(), "SecurityResult handshake failed")
 }
 
 // IsVNC checks if a host is running a VNC server.

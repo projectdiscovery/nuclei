@@ -1,0 +1,19 @@
+id: flow-numeric-id-own-position
+
+info:
+  name: flow template with a numeric request id matching its own position
+  author: pdteam
+  severity: info
+
+flow: |
+  http("1")
+
+http:
+  - id: "1"
+    method: GET
+    path:
+      - "{{BaseURL}}/first"
+    matchers:
+      - type: word
+        words:
+          - "first"

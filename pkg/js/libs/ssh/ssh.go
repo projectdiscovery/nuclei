@@ -1,6 +1,7 @@
 package ssh
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +30,9 @@ type (
 		// connection is nil when no connection is open.
 		connection *ssh.Client
 		timeout    time.Duration
+		// runTimeout bounds opening the session and starting the command in
+		// each Run; it is the timeout the connection was made with.
+		runTimeout time.Duration
 	}
 )
 
@@ -101,7 +105,8 @@ func (c *SSHClient) ConnectWithOptions(ctx context.Context, opts SSHOptions) (bo
 	if err != nil {
 		return false, err
 	}
-	c.connection = conn
+	c.replaceConnection(conn)
+	c.runTimeout = copts.Timeout
 	return true, nil
 }
 
@@ -209,23 +214,61 @@ func (c *SSHClient) Run(ctx context.Context, cmd string) (string, error) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 
+	// connect clears the handshake deadline so established sessions live on, so
+	// bound opening the session and starting the command here: a server that
+	// never answers the channel open or the exec request would otherwise hold
+	// this call, and the JS concurrency slot it runs in, forever. The command
+	// itself may run longer than the timeout.
+	var setup *time.Timer
+	if c.runTimeout > 0 {
+		setup = time.AfterFunc(c.runTimeout, func() { _ = conn.Close() })
+	}
 	session, err := c.connection.NewSession()
 	if err != nil {
+		if setup != nil {
+			setup.Stop()
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", err
 	}
 	defer func() {
 		_ = session.Close()
 	}()
 
-	data, err := session.Output(cmd)
-	if ctx.Err() != nil {
-		return "", ctx.Err()
+	var stdout bytes.Buffer
+	session.Stdout = &stdout
+	err = session.Start(cmd)
+	if setup != nil && !setup.Stop() {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", errkit.New("timed out starting the ssh command")
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", err
+	}
+	if err := session.Wait(); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", err
 	}
 
-	return string(data), nil
+	return stdout.String(), nil
+}
+
+// replaceConnection stores conn and closes the connection it replaces, so
+// connecting again with the same client does not leak the previous socket.
+func (c *SSHClient) replaceConnection(conn *ssh.Client) {
+	if c.connection != nil {
+		_ = c.connection.Close()
+	}
+	c.connection = conn
 }
 
 // Close closes the SSH connection and destroys the client
@@ -345,6 +388,9 @@ func connectSSHInfoMode(ctx context.Context, opts *connectOptions) (*ssh.Handsha
 }
 
 func connect(ctx context.Context, opts *connectOptions) (*ssh.Client, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := opts.validate(); err != nil {
 		return nil, err
 	}

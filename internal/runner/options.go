@@ -97,7 +97,7 @@ func ParseOptions(options *types.Options) {
 	if options.ListTemplateProfiles {
 		options.Logger.Print().Msgf(
 			"Listing available %v nuclei template profiles for %v",
-			config.DefaultConfig.TemplateVersion,
+			config.DefaultConfig.GetTemplateVersion(),
 			config.DefaultConfig.TemplatesDirectory,
 		)
 		templatesRootDir := config.DefaultConfig.GetTemplateDir()

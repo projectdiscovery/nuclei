@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/projectdiscovery/gologger"
@@ -69,6 +70,11 @@ func normalizeHeaderValue(s string) string {
 	}
 	return s
 }
+
+// shutdownSignals are the signals that stop a scan gracefully. SIGTERM is what
+// docker stop, kubernetes and systemd send, and it must save the resume file
+// like CTRL+C does.
+var shutdownSignals = []os.Signal{os.Interrupt, syscall.SIGTERM}
 
 func main() {
 	options.Logger = gologger.DefaultLogger
@@ -225,11 +231,14 @@ func main() {
 	// handler below saves, to leave the exit to the handler.
 	var interrupted atomic.Bool
 	c := make(chan os.Signal, 1)
-	signal.Notify(c, os.Interrupt)
+	signal.Notify(c, shutdownSignals...)
 	go func() {
-		<-c
+		sig := <-c
+		// Give the default action back so a second signal can end a slow
+		// shutdown, such as a cloud upload that is still running.
+		signal.Stop(c)
 		interrupted.Store(true)
-		options.Logger.Info().Msgf("CTRL+C pressed: Exiting\n")
+		options.Logger.Info().Msgf("%s received: Exiting\n", sig)
 		if options.DASTServer {
 			nucleiRunner.Close()
 			cleanupInlineSecretsDirs()
@@ -515,6 +524,10 @@ on extensive configurability, massive extensibility and ease of use.`)
 			scanstrategy.HostSpray.String():     goflags.EnumVariable(1),
 			scanstrategy.TemplateSpray.String(): goflags.EnumVariable(2),
 		}),
+		flagSet.EnumVarP(&options.ExecutionOrder, "execution-order", "eo", goflags.EnumVariable(0), "order to run templates in (tiered/path); tiered runs clusters, tech and panels first and cves last, path runs them in template path order", goflags.AllowdTypes{
+			types.ExecutionOrderTiered: goflags.EnumVariable(0),
+			types.ExecutionOrderPath:   goflags.EnumVariable(1),
+		}),
 		flagSet.DurationVarP(&options.InputReadTimeout, "input-read-timeout", "irt", time.Duration(3*time.Minute), "timeout on input read"),
 		flagSet.BoolVarP(&options.DisableHTTPProbe, "no-httpx", "nh", false, "disable httpx probing for non-url input"),
 		flagSet.BoolVar(&options.PreflightPortScan, "preflight-portscan", false, "run preflight resolve + TCP portscan and filter targets before scanning (disabled by default)"),
@@ -589,7 +602,7 @@ on extensive configurability, massive extensibility and ease of use.`)
 
 	flagSet.CreateGroup("Authentication", "Authentication",
 		flagSet.StringSliceVarP(&options.SecretsFile, "secret-file", "sf", nil, "path to config file containing secrets for nuclei authenticated scan", goflags.CommaSeparatedStringSliceOptions),
-		flagSet.BoolVarP(&options.PreFetchSecrets, "prefetch-secrets", "ps", false, "prefetch secrets from the secrets file"),
+		flagSet.BoolVarP(&options.PreFetchSecrets, "prefetch-secrets", "ps", false, "no-op, secrets are always prefetched before the scan starts"),
 	)
 
 	flagSet.SetCustomHelpText(`EXAMPLES:
