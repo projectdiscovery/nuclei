@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
+	"sync/atomic"
 
 	"github.com/projectdiscovery/goja"
 	"github.com/projectdiscovery/goja_nodejs/console"
@@ -16,16 +17,20 @@ import (
 	syncutil "github.com/projectdiscovery/utils/sync"
 
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libbytes"
+	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libcompress"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libdcerpc"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libdcom"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libfs"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libgrpc"
+	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libhash"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libhttp"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libikev2"
+	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libipmi"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libkerberos"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libkrbforge"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libkrbroast"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libldap"
+	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libmqtt"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libmssql"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libmysql"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libnet"
@@ -76,15 +81,31 @@ var (
 	})
 	pooljsc    *syncutil.AdaptiveWaitGroup
 	lazySgInit = sync.OnceFunc(func() {
-		pooljsc, _ = syncutil.New(syncutil.WithSize(PoolingJsVmConcurrency))
+		size := GetPoolingJsVmConcurrency()
+		pooljsc, _ = syncutil.New(syncutil.WithSize(size))
+		pooljscSize.Store(int64(size))
 	})
+	// pooljscSize is the size the pool was last given. It is read on every
+	// admission, while the wait group's own Size field is only safe to read
+	// under its lock.
+	pooljscSize   atomic.Int64
+	resizeMu      sync.Mutex
 	sgResizeCheck = func(ctx context.Context) {
 		// resize check point
-		if pooljsc.Size != PoolingJsVmConcurrency {
-			if err := pooljsc.Resize(ctx, PoolingJsVmConcurrency); err != nil {
-				gologger.Warning().Msgf("Could not resize workpool: %s\n", err)
-			}
+		target := GetPoolingJsVmConcurrency()
+		if pooljscSize.Load() == int64(target) {
+			return
 		}
+		resizeMu.Lock()
+		defer resizeMu.Unlock()
+		if pooljscSize.Load() == int64(target) {
+			return
+		}
+		if err := pooljsc.Resize(ctx, target); err != nil {
+			gologger.Warning().Msgf("Could not resize workpool: %s\n", err)
+			return
+		}
+		pooljscSize.Store(int64(target))
 	}
 )
 
@@ -119,13 +140,17 @@ func executeWithPoolingProgram(ctx context.Context, p *goja.Program, args *Execu
 	// its unknown (most likely cannot be done) to limit max js runtimes at a moment without making it static
 	// unlike sync.Pool which reacts to GC and its purposes is to reuse objects rather than creating new ones
 	lazySgInit()
-	sgResizeCheck(ctx)
-
-	// Acquire a pool slot, respecting the execution deadline. Returns
-	// immediately if the context has already expired.
-	if err := pooljsc.AddWithContext(ctx); err != nil {
+	// Bound admission separately so queue time does not consume execution time.
+	queueCtx, cancelQueue := executionTimeout(ctx, opts)
+	defer cancelQueue()
+	sgResizeCheck(queueCtx)
+	if err := pooljsc.AddWithContext(queueCtx); err != nil {
 		return nil, err
 	}
+
+	cancelQueue()
+	ctx, cancel := executionTimeout(ctx, opts)
+	defer cancel()
 
 	runtime := gojapool.Get().(*goja.Runtime)
 

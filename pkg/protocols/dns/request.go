@@ -69,6 +69,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 		var multiErr error
 		m := &sync.Mutex{}
 
+	payloadLoop:
 		for {
 			value, ok := iterator.Value()
 			if !ok {
@@ -77,7 +78,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 
 			select {
 			case <-input.Context().Done():
-				return input.Context().Err()
+				break payloadLoop
 			default:
 			}
 
@@ -89,7 +90,9 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 			}
 
 			value = generators.MergeMaps(vars, value)
-			swg.Add()
+			if err := swg.AddWithContext(input.Context()); err != nil {
+				break payloadLoop
+			}
 			go func(newVars map[string]interface{}) {
 				defer swg.Done()
 				if err := request.execute(input, domain, metadata, previous, newVars, callback); err != nil {
@@ -100,6 +103,9 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 			}(value)
 		}
 		swg.Wait()
+		if err := input.Context().Err(); err != nil {
+			return err
+		}
 		if multiErr != nil {
 			return multiErr
 		}
@@ -189,7 +195,7 @@ func (request *Request) execute(input *contextargs.Context, domain string, metad
 	// perform trace if necessary (excluded from duration — only the query RTT is measured)
 	var traceData *retryabledns.TraceData
 	if request.Trace {
-		traceData, err = request.dnsClient.Trace(domain, request.question, request.TraceMaxRecursion)
+		traceData, err = trace(request.options.Options.ExecutionId, request.dnsClient, domain, request.question, request.TraceMaxRecursion)
 		if err != nil {
 			request.options.Output.Request(request.options.TemplatePath, domain, "dns", err)
 		}

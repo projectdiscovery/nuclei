@@ -530,6 +530,16 @@ Description of the template.
 
 You can go in-depth here on what the template actually does.
 
+Description, impact and remediation may hold {{placeholders}} filled for
+each finding: named extractors, payloads, variables and DSL helpers
+(network helpers excluded), and the result fields host, port, ip, url,
+scheme, path, matched-at, matcher-name and extractor-name, which win over
+values of the same name. Use join(", ", name) for an extractor with
+several values, and brackets for a hyphenated name inside a helper:
+to_upper([matcher-name]). Unknown placeholders stay as written, and so
+does a field whose expression fails. Global matcher templates match on
+other templates' responses, so only the result fields fill their text.
+
 
 
 Examples:
@@ -541,6 +551,10 @@ description: Bower is a package manager which stores package information in the 
 
 ```yaml
 description: Subversion ALM for the enterprise before 8.8.2 allows reflected XSS at multiple locations
+```
+
+```yaml
+description: Redis {{version}} on {{host}}:{{port}} accepts the default password
 ```
 
 
@@ -558,6 +572,8 @@ description: Subversion ALM for the enterprise before 8.8.2 allows reflected XSS
 Impact of the template.
 
 You can go in-depth here on impact of the template.
+
+Supports the same placeholders as description.
 
 
 
@@ -664,6 +680,8 @@ Classification contains classification information about the template.
 Remediation steps for the template.
 
 You can go in-depth here on how to mitigate the problem found by this template.
+
+Supports the same placeholders as description.
 
 
 
@@ -1003,6 +1021,8 @@ Part Definitions:
 - <code>response</code> - HTTP response received from server
 - <code>status_code</code> - Status Code received from the Server
 - <code>body</code> - HTTP response body received from server (default)
+- <code>raw_body</code> - HTTP response body as received, before content decoding
+- <code>raw_response</code> - HTTP response headers followed by raw_body
 - <code>content_length</code> - HTTP Response content length
 - <code>header,all_headers</code> - HTTP response headers
 - <code>duration</code> - HTTP request time duration
@@ -1011,6 +1031,7 @@ Part Definitions:
 - <code>headers_from_response</code> - HTTP response headers in name:value format
 - <code>tls_version</code> - TLS version negotiated for the HTTP connection
 - <code>cipher</code> - TLS cipher suite negotiated for the HTTP connection
+- <code>key_exchange</code> - TLS key exchange group negotiated for the HTTP connection
 - <code>sni</code> - SNI value used in the TLS handshake
 - <code>subject_cn</code> - Leaf certificate subject common name
 - <code>subject_dn</code> - Leaf certificate subject distinguished name
@@ -2116,6 +2137,24 @@ Valid values:
   - <code>time_delay</code>
 
   - <code>xss_context</code>
+
+  - <code>ssti</code>
+
+  - <code>sqli_error</code>
+
+  - <code>lfi</code>
+
+  - <code>open_redirect</code>
+
+  - <code>crlf</code>
+
+  - <code>ssrf</code>
+
+  - <code>cors</code>
+
+  - <code>cmdi</code>
+
+  - <code>host_header_injection</code>
 </div>
 
 <hr />
@@ -3756,6 +3795,8 @@ Part Definitions:
 - <code>req</code> - Headless request made from the client
 - <code>duration</code> - Latest measured operation duration in seconds
 - <code>resp,body,data</code> - Headless response received from client (default)
+- <code>header,all_headers</code> - Headless response headers
+- <code>status_code</code> - Status code received from the server
 
 <hr />
 
@@ -4144,6 +4185,7 @@ Part Definitions:
 - <code>issuer_cn</code> - Issuer CN is the common name of the certificate issuer
 - <code>issuer_dn</code> - Issuer DN is the distinguished name of the certificate issuer
 - <code>issuer_org</code> - Issuer organization is the organization of the certificate issuer
+- <code>key_exchange</code> - Key exchange is the TLS key exchange group negotiated in the handshake
 - <code>not_after</code> - Timestamp after which the remote cert expires
 - <code>not_before</code> - Timestamp before which the certificate is not valid
 - <code>probe_status</code> - Probe status indicates if the probe was successful

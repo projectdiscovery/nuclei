@@ -111,7 +111,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.dialer = client
 
 	if len(request.Payloads) > 0 {
-		request.generator, err = generators.New(request.Payloads, request.AttackType.Value, request.options.TemplatePath, options.Catalog, options.Options.AttackType, types.DefaultOptions())
+		request.generator, err = generators.New(request.Payloads, request.AttackType.Value, request.options.TemplatePath, options.Catalog, options.Options.AttackType, options.Options)
 		if err != nil {
 			return errors.Wrap(err, "could not parse payloads")
 		}
@@ -199,6 +199,12 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	payloadValues = generators.MergeMaps(payloadValues, request.options.Constants)
 
 	requestOptions := request.options
+	// subprotocols requested via a Sec-WebSocket-Protocol header are negotiated
+	// through the dialer rather than sent as a raw header: gobwas/ws validates the
+	// server-selected protocol against Dialer.Protocols and rejects one that was
+	// only set as a header, so a server that echoes the requested subprotocol
+	// (e.g. Vite's "vite-hmr") would otherwise fail the handshake.
+	var subprotocols []string
 	for key, value := range request.Headers {
 		result, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: value, Values: payloadValues})
 		if dataErr != nil {
@@ -206,6 +212,18 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 			requestOptions.Progress.IncrementFailedRequestsBy(1)
 
 			return errors.Wrap(dataErr, evaluateTemplateExpressionErrorMessage)
+		}
+
+		if http.CanonicalHeaderKey(key) == "Sec-Websocket-Protocol" {
+			for _, proto := range strings.Split(result.Text, ",") {
+				// Subprotocol values are written into the handshake request line by
+				// gobwas/ws, so a CR or LF would smuggle extra handshake headers;
+				// reject any such value instead of negotiating it.
+				if trimmed := strings.TrimSpace(proto); trimmed != "" && !strings.ContainsAny(trimmed, "\r\n") {
+					subprotocols = append(subprotocols, trimmed)
+				}
+			}
+			continue
 		}
 
 		header.Set(key, result.Text)
@@ -227,8 +245,9 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	var dialed bool
 	var dialErr error
 	websocketDialer := ws.Dialer{
-		Header:  ws.HandshakeHeaderHTTP(header),
-		Timeout: time.Duration(requestOptions.Options.Timeout) * time.Second,
+		Header:    ws.HandshakeHeaderHTTP(header),
+		Protocols: subprotocols,
+		Timeout:   time.Duration(requestOptions.Options.Timeout) * time.Second,
 		NetDial: func(ctx context.Context, network, address string) (net.Conn, error) {
 			dialed = true
 			conn, err := request.dialer.Dial(ctx, network, address)
@@ -277,7 +296,18 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	}
 
 	timeStart := time.Now()
-	conn, readBuffer, _, err := websocketDialer.Dial(target.Context(), addressToDial)
+	// ws.Dialer.Timeout only bounds the TCP connect when the context is not
+	// context.Background: the upgrade exchange then runs under the context
+	// alone, so a server that accepts the connection and never answers the
+	// upgrade held the request until the scan context ended (-sa, SDK
+	// contexts). Bound the whole handshake by -timeout.
+	dialCtx := target.Context()
+	if timeout := time.Duration(requestOptions.Options.Timeout) * time.Second; timeout > 0 {
+		var cancel context.CancelFunc
+		dialCtx, cancel = context.WithTimeout(dialCtx, timeout)
+		defer cancel()
+	}
+	conn, readBuffer, _, err := websocketDialer.Dial(dialCtx, addressToDial)
 	handshakeDuration := time.Since(timeStart)
 	if dialed {
 		requestOptions.HostBackoffObserveDial(addressToDial, dialErr)
@@ -324,7 +354,11 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	data["response"] = responseBuilder.String()
 	data["host"] = input
 	data["matched"] = addressToDial
-	data["ip"] = request.dialer.GetDialedIP(hostname)
+	if target.MetaInput.CustomIP != "" {
+		data["ip"] = target.MetaInput.CustomIP
+	} else {
+		data["ip"] = request.dialer.GetDialedIP(hostname)
+	}
 	if len(stepDurations) > 0 {
 		addWebsocketDurationFields(data, stepDurations)
 	} else {
@@ -367,6 +401,12 @@ func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map
 			return nil, "", nil, errors.Wrap(dataErr, evaluateTemplateExpressionErrorMessage)
 		}
 		reqBuilder.WriteString(result.Text)
+
+		// bound each write/read exchange by -timeout, so a server that
+		// accepts the upgrade and then stays silent cannot hold the request open
+		if timeout := time.Duration(requestOptions.Options.Timeout) * time.Second; timeout > 0 {
+			_ = conn.SetDeadline(time.Now().Add(timeout))
+		}
 
 		timeStart := time.Now()
 		err = wsutil.WriteClientMessage(conn, ws.OpText, []byte(result.Text))
@@ -498,5 +538,14 @@ func (request *Request) Type() templateTypes.ProtocolType {
 
 // UpdateOptions replaces this request's options with a new copy
 func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
+	r.Operators = protocols.CloneOperators(r.Operators)
+	r.CompiledOperators = nil
+	if r.options == nil {
+		if opts != nil {
+			r.options = opts.Copy()
+		}
+		return
+	}
+	r.options = r.options.Copy()
 	r.options.ApplyNewEngineOptions(opts)
 }

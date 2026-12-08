@@ -2,13 +2,16 @@ package code
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
-	"github.com/alecthomas/chroma/quick"
+	"github.com/alecthomas/chroma/v2/quick"
 	"github.com/ditashi/jsbeautifier-go/jsbeautifier"
 	"github.com/projectdiscovery/goja"
 
@@ -36,7 +39,10 @@ import (
 )
 
 const (
-	pythonEnvRegex = `os\.getenv\(['"]([^'"]+)['"]\)`
+	// The variable name excludes "$": a $-reference inside the call is a bash
+	// reference substituted textually by the runtime, and must fall through to
+	// the bash alternative below instead of being swallowed as a python name.
+	pythonEnvRegex = `os\.getenv\(['"]([^'"$]+)['"]\)`
 )
 
 var (
@@ -225,6 +231,10 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		// the raw value is preserved in allvars for downstream templating.
 		metaSrc.AddVariable(gozerotypes.Variable{Name: name, Value: sanitizeEnvValue(v)})
 	}
+	// added after template variables so -proxy wins, and kept out of the
+	// result event so proxy credentials never reach the output
+	templateVarCount := len(metaSrc.Variables)
+	metaSrc.AddVariable(proxyEnvVariables(request.options.Options)...)
 
 	if request.PreCondition != "" {
 		if request.options.Options.Debug || request.options.Options.DebugRequests {
@@ -245,6 +255,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 			&compiler.ExecuteOptions{
 				ExecutionId:     request.options.Options.ExecutionId,
 				TimeoutVariants: request.options.Options.GetTimeouts(),
+				ProxyURL:        request.options.Options.AliveHttpProxy,
 				Source:          &request.PreCondition,
 				Callback:        registerPreConditionFunctions,
 				Cleanup:         cleanUpPreConditionFunctions,
@@ -323,7 +334,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 
 	data := make(output.InternalEvent)
 	// also include all request variables in result event
-	for _, value := range metaSrc.Variables {
+	for _, value := range metaSrc.Variables[:templateVarCount] {
 		data[value.Name] = value.Value
 	}
 
@@ -452,23 +463,69 @@ func fmtStdout(data string) string {
 
 // interpretEnvVars replaces environment variables in the input string
 func interpretEnvVars(source string, vars map[string]interface{}) string {
-	// bash mode
-	if strings.Contains(source, "$") {
-		for k, v := range vars {
-			source = strings.ReplaceAll(source, "$"+k, fmt.Sprintf("%s", v))
+	if !strings.Contains(source, "$") && !strings.Contains(source, "os.getenv") {
+		return source
+	}
+	names := make([]string, 0, len(vars))
+	for k := range vars {
+		// Environment variable names are arbitrary bytes on Unix; a name that
+		// is not valid UTF-8 cannot appear in a regexp pattern (compilation
+		// fails), so it can never be matched either and is skipped.
+		if k != "" && utf8.ValidString(k) {
+			names = append(names, k)
 		}
 	}
-	// python mode
-	if strings.Contains(source, "os.getenv") {
-		matches := pythonEnvRegexCompiled.FindAllStringSubmatch(source, -1)
-		for _, match := range matches {
-			if len(match) == 0 {
-				continue
+	if len(names) == 0 {
+		return source
+	}
+	// Longer names first in the alternation, so "$HOMEDRIVE" is not corrupted
+	// by an earlier "$HOME" replacement, and in a fixed order, so repeated
+	// dumps of the same source read the same.
+	slices.SortFunc(names, func(a, b string) int { return cmp.Or(cmp.Compare(len(b), len(a)), strings.Compare(a, b)) })
+	quoted := make([]string, 0, len(names))
+	for _, k := range names {
+		quoted = append(quoted, regexp.QuoteMeta(k))
+	}
+	// Both modes substitute in a single pass over the original source: a match
+	// is replaced once and its replacement is never rescanned, so an env value
+	// that itself looks like a variable reference stays verbatim in the dump
+	// ("$HOME" as a password does not expand to the home directory).
+	combinedEnvRegex := regexp.MustCompile(pythonEnvRegex + `|\$(` + strings.Join(quoted, "|") + `)`)
+	return combinedEnvRegex.ReplaceAllStringFunc(source, func(match string) string {
+		if sub := pythonEnvRegexCompiled.FindStringSubmatch(match); sub != nil {
+			if value, ok := vars[sub[1]]; ok {
+				return pythonStringLiteral(fmt.Sprintf("%s", value))
 			}
-			source = strings.ReplaceAll(source, fmt.Sprintf("os.getenv('%s')", match), fmt.Sprintf("'%s'", vars[match[0]]))
+			return match
+		}
+		return fmt.Sprintf("%s", vars[match[1:]])
+	})
+}
+
+// pythonStringLiteral renders value as a single-quoted python string literal,
+// so the dumped source stays valid python for values containing quotes,
+// backslashes or line breaks.
+func pythonStringLiteral(value string) string {
+	var sb strings.Builder
+	sb.WriteByte('\'')
+	for _, r := range value {
+		switch r {
+		case '\\':
+			sb.WriteString(`\\`)
+		case '\'':
+			sb.WriteString(`\'`)
+		case '\n':
+			sb.WriteString(`\n`)
+		case '\r':
+			sb.WriteString(`\r`)
+		case '\t':
+			sb.WriteString(`\t`)
+		default:
+			sb.WriteRune(r)
 		}
 	}
-	return source
+	sb.WriteByte('\'')
+	return sb.String()
 }
 
 func beautifyJavascript(code string) string {
@@ -493,11 +550,51 @@ func prettyPrint(templateId string, buff string) {
 
 // UpdateOptions replaces this request's options with a new copy
 func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
+	r.Operators = protocols.CloneOperators(r.Operators)
+	r.CompiledOperators = nil
+	if r.options == nil {
+		if opts != nil {
+			r.options = opts.Copy()
+		}
+		return
+	}
+	r.options = r.options.Copy()
 	r.options.ApplyNewEngineOptions(opts)
 }
 
 func (r *Request) useSandbox() bool {
 	return r.Sandbox != nil && r.Sandbox.Image != ""
+}
+
+// proxyEnvNames are the variables common HTTP clients (curl, python, go,
+// java via wrappers) read a proxy from.
+var proxyEnvNames = []string{
+	"HTTP_PROXY",
+	"HTTPS_PROXY",
+	"ALL_PROXY",
+	"http_proxy",
+	"https_proxy",
+	"all_proxy",
+}
+
+// proxyEnvVariables returns the proxy selected with -proxy as environment
+// variables for the code subprocess, or nil when no proxy is in use.
+func proxyEnvVariables(options *types.Options) []gozerotypes.Variable {
+	if options == nil {
+		return nil
+	}
+	proxyURL := options.AliveHttpProxy
+	if proxyURL == "" {
+		proxyURL = options.AliveSocksProxy
+	}
+	if proxyURL == "" {
+		return nil
+	}
+	vars := make([]gozerotypes.Variable, 0, len(proxyEnvNames))
+	for _, name := range proxyEnvNames {
+		vars = append(vars, gozerotypes.Variable{Name: name, Value: sanitizeEnvValue(proxyURL)})
+	}
+	return vars
 }
 
 // sanitizeEnvValue removes NUL bytes, which are invalid in a subprocess

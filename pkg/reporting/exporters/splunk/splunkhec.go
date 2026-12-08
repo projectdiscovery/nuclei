@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/pkg/errors"
@@ -63,9 +65,10 @@ func New(option *Options) (*Exporter, error) {
 			Transport: &http.Transport{
 				MaxIdleConns:        10,
 				MaxIdleConnsPerHost: 10,
-				DialContext:         dialers.Fastdialer.Dial,
-				DialTLSContext:      dialers.Fastdialer.DialTLS,
-				TLSClientConfig:     &tls.Config{InsecureSkipVerify: option.SSLVerification},
+				// No DialTLSContext: fastdialer DialTLS ignores TLSClientConfig and
+				// skips verification; net/http does the handshake with TLSClientConfig.
+				DialContext:     dialers.Fastdialer.Dial,
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: option.SSLVerification},
 			},
 		}
 	}
@@ -81,15 +84,28 @@ func New(option *Options) (*Exporter, error) {
 
 	// add HEC endpoint, index, source, sourcetype
 	addr := option.Host
+	bracketed := len(addr) > 2 && addr[0] == '[' && addr[len(addr)-1] == ']'
 	if option.Port > 0 {
+		// a Host may already carry brackets around an IPv6 literal, and
+		// JoinHostPort adds them back
+		if bracketed {
+			addr = addr[1 : len(addr)-1]
+		}
 		addr = net.JoinHostPort(addr, fmt.Sprint(option.Port))
+	} else if ip := net.ParseIP(addr); !bracketed && ip != nil && strings.Contains(addr, ":") {
+		// a bare IPv6 literal needs brackets in a URL
+		addr = "[" + addr + "]"
 	}
 	base_url := fmt.Sprintf("%s%s", scheme, addr)
 	sourcetype := "nuclei:splunk-hec:exporter:json"
-	url := fmt.Sprintf("%s/services/collector/event?index=%s&sourcetype=%s&source=%s", base_url, option.IndexName, sourcetype, base_url)
+	query := url.Values{}
+	query.Set("index", option.IndexName)
+	query.Set("sourcetype", sourcetype)
+	query.Set("source", base_url)
+	eventURL := fmt.Sprintf("%s/services/collector/event?%s", base_url, query.Encode())
 
 	ei = &Exporter{
-		url:            url,
+		url:            eventURL,
 		authentication: authentication,
 		splunk:         client,
 	}
@@ -99,7 +115,14 @@ func New(option *Options) (*Exporter, error) {
 // Export exports a passed result event to Splunk
 func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	// creating a request
-	req, err := http.NewRequest(http.MethodPost, exporter.url, nil)
+	d := data{Event: event}
+	b, err := json.Marshal(&d)
+	if err != nil {
+		return err
+	}
+
+	// a bytes reader sets Content-Length and GetBody, so the event is not sent chunked
+	req, err := http.NewRequest(http.MethodPost, exporter.url, bytes.NewReader(b))
 	if err != nil {
 		return errors.Wrap(err, "could not make request")
 	}
@@ -110,17 +133,13 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	req.Header.Set("User-Agent", userAgent.Raw)
 	req.Header.Add("Content-Type", "application/json")
 
-	d := data{Event: event}
-	b, err := json.Marshal(&d)
-	if err != nil {
-		return err
-	}
-	req.Body = io.NopCloser(bytes.NewReader(b))
-
 	res, err := exporter.splunk.Do(req)
 	if err != nil {
 		return err
 	}
+	defer func() {
+		_ = res.Body.Close()
+	}()
 
 	b, err = io.ReadAll(res.Body)
 	if err != nil {

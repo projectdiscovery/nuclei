@@ -6,6 +6,7 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/exportfile"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
 
@@ -24,6 +25,11 @@ type Options struct {
 
 // New creates a new JSON exporter integration client based on options.
 func New(options *Options) (*Exporter, error) {
+	if options.File != "" {
+		if err := exportfile.CheckWritable(options.File); err != nil {
+			return nil, err
+		}
+	}
 	exporter := &Exporter{
 		mutex:   &sync.Mutex{},
 		options: options,
@@ -38,13 +44,15 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	exporter.mutex.Lock()
 	defer exporter.mutex.Unlock()
 
+	// Work on a copy: every exporter is handed the same event.
+	row := *event
 	if exporter.options.OmitRaw {
-		event.Request = ""
-		event.Response = ""
+		row.Request = ""
+		row.Response = ""
 	}
 
 	// Add the event to the rows
-	exporter.rows = append(exporter.rows, *event)
+	exporter.rows = append(exporter.rows, row)
 
 	return nil
 }

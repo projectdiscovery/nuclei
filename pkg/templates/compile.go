@@ -1,7 +1,6 @@
 package templates
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -9,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/logrusorgru/aurora/v4"
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
@@ -21,12 +21,14 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/globalmatchers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/offlinehttp"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
+	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 	"github.com/projectdiscovery/utils/errkit"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 )
@@ -36,6 +38,10 @@ var (
 	ErrIncompatibleWithOfflineMatching = errors.New("template can't be used for offline matching")
 	// track how many templates are verified and by which signer
 	SignatureStats = map[string]*atomic.Uint64{}
+	// signatureStatsMu guards SignatureStats. Verifiers can be registered at
+	// runtime through signer.AddSignerToDefault, so RecordSignature lazily
+	// creates their counters instead of assuming init populated them.
+	signatureStatsMu sync.RWMutex
 )
 
 const (
@@ -43,64 +49,153 @@ const (
 )
 
 func init() {
-	for _, verifier := range signer.DefaultTemplateVerifiers {
+	for _, verifier := range signer.DefaultVerifiers() {
 		SignatureStats[verifier.Identifier()] = &atomic.Uint64{}
 	}
 	SignatureStats[Unsigned] = &atomic.Uint64{}
 }
 
+// RecordSignature increments the SignatureStats counter for verifier,
+// creating it on first use. A verifier registered at runtime through
+// signer.AddSignerToDefault has no preallocated counter, and a bare
+// SignatureStats[verifier].Add(1) on it panics on a nil *atomic.Uint64.
+func RecordSignature(verifier string) {
+	signatureStatsMu.RLock()
+	counter, ok := SignatureStats[verifier]
+	signatureStatsMu.RUnlock()
+	if !ok {
+		signatureStatsMu.Lock()
+		counter, ok = SignatureStats[verifier]
+		if !ok {
+			counter = &atomic.Uint64{}
+			SignatureStats[verifier] = counter
+		}
+		signatureStatsMu.Unlock()
+	}
+	counter.Add(1)
+}
+
+// SignatureStatsSnapshot returns the current counter values, safe to iterate
+// while RecordSignature adds counters for runtime-registered verifiers.
+func SignatureStatsSnapshot() map[string]uint64 {
+	signatureStatsMu.RLock()
+	defer signatureStatsMu.RUnlock()
+	snapshot := make(map[string]uint64, len(SignatureStats))
+	for verifier, counter := range SignatureStats {
+		snapshot[verifier] = counter.Load()
+	}
+	return snapshot
+}
+
 // updateRequestOptions updates options for all request types in a template
 func updateRequestOptions(template *Template) {
+	requests := make(map[protocols.Request]protocols.Request, template.Requests())
+
 	for i, r := range template.RequestsDNS {
-		rCopy := *r
+		if i == 0 {
+			template.RequestsDNS = append(template.RequestsDNS[:0:0], template.RequestsDNS...)
+		}
+		rCopy := cloneProtocolRequest(r)
 		rCopy.UpdateOptions(template.Options)
-		template.RequestsDNS[i] = &rCopy
+		template.RequestsDNS[i] = rCopy
+		requests[r] = rCopy
 	}
 	for i, r := range template.RequestsHTTP {
-		rCopy := *r
+		if i == 0 {
+			template.RequestsHTTP = append(template.RequestsHTTP[:0:0], template.RequestsHTTP...)
+		}
+		rCopy := cloneProtocolRequest(r)
 		rCopy.UpdateOptions(template.Options)
-		template.RequestsHTTP[i] = &rCopy
+		template.RequestsHTTP[i] = rCopy
+		requests[r] = rCopy
 	}
 	for i, r := range template.RequestsCode {
-		rCopy := *r
+		if i == 0 {
+			template.RequestsCode = append(template.RequestsCode[:0:0], template.RequestsCode...)
+		}
+		rCopy := cloneProtocolRequest(r)
 		rCopy.UpdateOptions(template.Options)
-		template.RequestsCode[i] = &rCopy
+		template.RequestsCode[i] = rCopy
+		requests[r] = rCopy
 	}
 	for i, r := range template.RequestsFile {
-		rCopy := *r
+		if i == 0 {
+			template.RequestsFile = append(template.RequestsFile[:0:0], template.RequestsFile...)
+		}
+		rCopy := cloneProtocolRequest(r)
 		rCopy.UpdateOptions(template.Options)
-		template.RequestsFile[i] = &rCopy
+		template.RequestsFile[i] = rCopy
+		requests[r] = rCopy
 	}
 	for i, r := range template.RequestsHeadless {
-		rCopy := *r
+		if i == 0 {
+			template.RequestsHeadless = append(template.RequestsHeadless[:0:0], template.RequestsHeadless...)
+		}
+		rCopy := cloneProtocolRequest(r)
 		rCopy.UpdateOptions(template.Options)
-		template.RequestsHeadless[i] = &rCopy
+		template.RequestsHeadless[i] = rCopy
+		requests[r] = rCopy
 	}
 	for i, r := range template.RequestsNetwork {
-		rCopy := *r
+		if i == 0 {
+			template.RequestsNetwork = append(template.RequestsNetwork[:0:0], template.RequestsNetwork...)
+		}
+		rCopy := cloneProtocolRequest(r)
 		rCopy.UpdateOptions(template.Options)
-		template.RequestsNetwork[i] = &rCopy
+		template.RequestsNetwork[i] = rCopy
+		requests[r] = rCopy
 	}
 	for i, r := range template.RequestsJavascript {
-		rCopy := *r
+		if i == 0 {
+			template.RequestsJavascript = append(template.RequestsJavascript[:0:0], template.RequestsJavascript...)
+		}
+		rCopy := cloneProtocolRequest(r)
 		rCopy.UpdateOptions(template.Options)
-		template.RequestsJavascript[i] = &rCopy
+		template.RequestsJavascript[i] = rCopy
+		requests[r] = rCopy
 	}
 	for i, r := range template.RequestsSSL {
-		rCopy := *r
+		if i == 0 {
+			template.RequestsSSL = append(template.RequestsSSL[:0:0], template.RequestsSSL...)
+		}
+		rCopy := cloneProtocolRequest(r)
 		rCopy.UpdateOptions(template.Options)
-		template.RequestsSSL[i] = &rCopy
+		template.RequestsSSL[i] = rCopy
+		requests[r] = rCopy
 	}
 	for i, r := range template.RequestsWHOIS {
-		rCopy := *r
+		if i == 0 {
+			template.RequestsWHOIS = append(template.RequestsWHOIS[:0:0], template.RequestsWHOIS...)
+		}
+		rCopy := cloneProtocolRequest(r)
 		rCopy.UpdateOptions(template.Options)
-		template.RequestsWHOIS[i] = &rCopy
+		template.RequestsWHOIS[i] = rCopy
+		requests[r] = rCopy
 	}
 	for i, r := range template.RequestsWebsocket {
-		rCopy := *r
+		if i == 0 {
+			template.RequestsWebsocket = append(template.RequestsWebsocket[:0:0], template.RequestsWebsocket...)
+		}
+		rCopy := cloneProtocolRequest(r)
 		rCopy.UpdateOptions(template.Options)
-		template.RequestsWebsocket[i] = &rCopy
+		template.RequestsWebsocket[i] = rCopy
+		requests[r] = rCopy
 	}
+
+	if len(template.RequestsQueue) > 0 {
+		queue := append(template.RequestsQueue[:0:0], template.RequestsQueue...)
+		for i, request := range queue {
+			if mapped, ok := requests[request]; ok {
+				queue[i] = mapped
+			}
+		}
+		template.RequestsQueue = queue
+	}
+}
+
+func cloneProtocolRequest[T any](request *T) *T {
+	cloned := cloneTemplateValue(reflect.ValueOf(request), make(map[cloneVisit]reflect.Value))
+	return cloned.Interface().(*T)
 }
 
 // parseFromSource parses a template from source with caching support
@@ -109,6 +204,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 	options.TemplatePath = filePath
 
 	var template *Template
+	var cacheableTemplate *Template
 	var err error
 
 	if !options.DoNotCache {
@@ -118,7 +214,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 		}
 
 		if parsed != nil && len(raw) > 0 {
-			template, err = parseCachedTemplate(parsed, raw, preprocessor, options)
+			template, cacheableTemplate, err = parseCachedTemplate(parsed, raw, preprocessor, options)
 		}
 	}
 
@@ -132,11 +228,19 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 			_ = reader.Close()
 		}()
 
-		template, err = ParseTemplateFromReader(reader, preprocessor, options)
+		data, readErr := io.ReadAll(reader)
+		if readErr != nil {
+			return nil, readErr
+		}
+
+		template, cacheableTemplate, err = parseTemplateFromData(data, preprocessor, options)
 	}
 
 	if err != nil {
 		return nil, err
+	}
+	if cacheableTemplate != nil {
+		copyTemplateVerification(cacheableTemplate, template)
 	}
 
 	if template.isGlobalMatchersEnabled() {
@@ -165,30 +269,139 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 	}
 
 	template.Path = filePath
-	if !options.DoNotCache {
-		parser.compiledTemplatesCache.StoreWithoutRaw(filePath, template, err)
+	if !options.DoNotCache && cacheableTemplate != nil {
+		parser.compiledTemplatesCache.StoreWithoutRaw(filePath, cacheSafeCompiledTemplate(cacheableTemplate), err)
 	}
 
 	return template, nil
 }
 
-func parseCachedTemplate(cached *Template, data []byte, preprocessor Preprocessor, options *protocols.ExecutorOptions) (*Template, error) {
+// cacheSafeCompiledTemplate removes execution-scoped state from the
+// pre-compilation snapshot before storing it in the shared cache. Its requests
+// are uncompiled clones that every cache hit clones and compiles again, so they
+// carry no options of their own.
+func cacheSafeCompiledTemplate(template *Template) *Template {
+	tplCopy := *template
+	tplCopy.Executer = nil
+	tplCopy.CompiledWorkflow = nil
+	tplCopy.Workflows = cloneWorkflowDefinitions(template.Workflows)
+	tplCopy.Options = cacheSafeExecutorOptions(template.Options)
+
+	return &tplCopy
+}
+
+// copyTemplateVerification mirrors verification metadata onto the cacheable
+// pre-compilation template copy.
+func copyTemplateVerification(dst, src *Template) {
+	if dst == nil || src == nil {
+		return
+	}
+
+	dst.Verified = src.Verified
+	dst.TemplateVerifier = src.TemplateVerifier
+	dst.verificationDigest = src.verificationDigest
+	dst.verifierFingerprint = src.verifierFingerprint
+	if dst.Options != nil && src.Options != nil {
+		dst.Options.TemplateVerifier = src.Options.TemplateVerifier
+		dst.Options.Verified = src.Options.Verified
+		dst.Options.RawTemplate = src.Options.RawTemplate
+	}
+}
+
+// cacheSafeExecutorOptions copies immutable template metadata and drops
+// per-execution objects such as writers, rate limiters, and callbacks.
+func cacheSafeExecutorOptions(options *protocols.ExecutorOptions) *protocols.ExecutorOptions {
+	if options == nil {
+		return nil
+	}
+
+	safeOptions := options.Copy()
+	optionsVisited := newCloneVisited()
+	safeOptions.Variables = cloneTemplateVariables(options.Variables, optionsVisited)
+	safeOptions.Constants = cloneTemplateConstants(options.Constants, optionsVisited)
+	safeOptions.ResumeCfg = nil
+	safeOptions.TemplateVerificationCallback = nil
+	safeOptions.Output = nil
+	safeOptions.IssuesClient = nil
+	safeOptions.Progress = nil
+	safeOptions.RateLimiter = nil
+	safeOptions.Catalog = nil
+	safeOptions.ProjectFile = nil
+	safeOptions.Browser = nil
+	safeOptions.Interactsh = nil
+	safeOptions.HostErrorsCache = nil
+	safeOptions.InputHelper = nil
+	safeOptions.FuzzStatsDB = nil
+	safeOptions.WorkflowLoader = nil
+	safeOptions.Parser = nil
+	safeOptions.GlobalMatchers = nil
+	safeOptions.Logger = nil
+	safeOptions.AuthProvider = nil
+	safeOptions.TemporaryDirectory = ""
+
+	return safeOptions
+}
+
+// cloneWorkflowDefinitions copies workflow definitions without compiled
+// executers so cache hits can rebuild workflow execution state per call.
+func cloneWorkflowDefinitions(items []*workflows.WorkflowTemplate) []*workflows.WorkflowTemplate {
+	if len(items) == 0 {
+		return nil
+	}
+
+	cloned := make([]*workflows.WorkflowTemplate, len(items))
+	for i, item := range items {
+		if item == nil {
+			continue
+		}
+		itemCopy := *item
+		itemCopy.Executers = nil
+		itemCopy.Subtemplates = cloneWorkflowDefinitions(item.Subtemplates)
+		itemCopy.Matchers = cloneWorkflowMatchers(item.Matchers)
+		cloned[i] = &itemCopy
+	}
+	return cloned
+}
+
+// cloneWorkflowMatchers copies workflow matchers and their subtemplate
+// definitions while leaving matcher compile state to the per-call compile path.
+func cloneWorkflowMatchers(items []*workflows.Matcher) []*workflows.Matcher {
+	if len(items) == 0 {
+		return nil
+	}
+
+	cloned := make([]*workflows.Matcher, len(items))
+	for i, item := range items {
+		if item == nil {
+			continue
+		}
+		itemCopy := *item
+		itemCopy.Subtemplates = cloneWorkflowDefinitions(item.Subtemplates)
+		cloned[i] = &itemCopy
+	}
+	return cloned
+}
+
+func parseCachedTemplate(cached *Template, data []byte, preprocessor Preprocessor, options *protocols.ExecutorOptions) (*Template, *Template, error) {
 	if hasTemplatePreprocessor(data, preprocessor) {
-		return ParseTemplateFromReader(bytes.NewReader(data), preprocessor, options)
+		return parseTemplateFromData(data, preprocessor, options)
 	}
 
 	template, err := prepareTemplate(cloneTemplate(cached), options)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	// Metadata-cache entries have no executor options. Snapshot the prepared
+	// definition before compilation applies execution-specific request state.
+	cacheableTemplate := cloneTemplate(template)
 	if err := verifyAndCompileTemplate(template, data); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if !template.Verified && len(template.Workflows) == 0 && config.DefaultConfig.LogAllEvents {
 		gologger.DefaultLogger.Print().Msgf("[%v] Template %s is not signed or tampered\n", aurora.Yellow("WRN").String(), template.ID)
 	}
-	return template, nil
+	return template, cacheableTemplate, nil
 }
 
 // getParser returns a cached parser instance
@@ -206,75 +419,126 @@ func Parse(filePath string, preprocessor Preprocessor, options *protocols.Execut
 	parser := getParser(options)
 
 	if !options.DoNotCache {
-		if value, _, _ := parser.compiledTemplatesCache.Has(filePath); value != nil {
-			// Copy the template, apply new options, and recompile requests
-			tplCopy := *value
-			newBase := options.Copy()
-			newBase.TemplateID = tplCopy.Options.TemplateID
-			newBase.TemplatePath = tplCopy.Options.TemplatePath
-			newBase.TemplateInfo = tplCopy.Options.TemplateInfo
-			newBase.TemplateVerifier = tplCopy.Options.TemplateVerifier
-			newBase.Verified = tplCopy.Options.Verified
-			newBase.RawTemplate = tplCopy.Options.RawTemplate
+		if template, ok, err := parseCompiledTemplateFromCache(filePath, preprocessor, options, parser); ok || err != nil {
+			return template, err
+		}
 
-			if tplCopy.Options.Variables.Len() > 0 {
-				newBase.Variables = tplCopy.Options.Variables
-			}
-
-			if len(tplCopy.Options.Constants) > 0 {
-				newBase.Constants = tplCopy.Options.Constants
-			}
-
-			tplCopy.Options = newBase
-			tplCopy.Options.ApplyNewEngineOptions(options)
-
-			if tplCopy.CompiledWorkflow != nil {
-				tplCopy.CompiledWorkflow.Options.ApplyNewEngineOptions(options)
-				for _, w := range tplCopy.CompiledWorkflow.Workflows {
-					for _, ex := range w.Executers {
-						ex.Options.ApplyNewEngineOptions(options)
-					}
+		result, err, shared := parser.compiledTemplatesLoadGroup.Do(filePath, func() (interface{}, error) {
+			if value, _, cacheErr := parser.compiledTemplatesCache.Has(filePath); value != nil || cacheErr != nil {
+				if value != nil && value.Options == nil {
+					return parseFromSource(filePath, preprocessor, options, parser)
 				}
+				return nil, cacheErr
 			}
+			return parseFromSource(filePath, preprocessor, options, parser)
+		})
+		if err != nil {
+			return nil, err
+		}
 
-			// Update options for all request types
-			updateRequestOptions(&tplCopy)
-			template := &tplCopy
-
-			if template.isGlobalMatchersEnabled() {
-				item := &globalmatchers.Item{
-					TemplateID:   template.ID,
-					TemplatePath: filePath,
-					TemplateInfo: template.Info,
-				}
-
-				for _, request := range template.RequestsHTTP {
-					item.Operators = append(item.Operators, request.CompiledOperators)
-				}
-
-				options.GlobalMatchers.AddOperator(item)
-
-				return nil, nil
-			}
-
-			// Compile the workflow request
-			if len(template.Workflows) > 0 {
-				compiled := &template.Workflow
-				compileWorkflow(filePath, preprocessor, tplCopy.Options, compiled, tplCopy.Options.WorkflowLoader)
-				template.CompiledWorkflow = compiled
-				template.CompiledWorkflow.Options = tplCopy.Options
-			}
-
-			if isCachedTemplateValid(template) {
-				// options.Logger.Error().Msgf("returning cached template %s after recompiling %d requests", tplCopy.Options.TemplateID, tplCopy.Requests())
-				return template, nil
-			}
-
-			// else: fallthrough to re-parse template from scratch
+		// A nil result means the closure found the template already cached, which
+		// happens when another goroutine populated it after the check above. Only a
+		// typed result belongs to this caller; anything else re-reads the cache so
+		// the template is rebuilt against these options.
+		if template, ok := result.(*Template); ok && !shared {
+			return template, nil
+		}
+		if template, ok, err := parseCompiledTemplateFromCache(filePath, preprocessor, options, parser); ok || err != nil {
+			return template, err
 		}
 	}
 
 	return parseFromSource(filePath, preprocessor, options, parser)
+}
+
+func parseCompiledTemplateFromCache(filePath string, preprocessor Preprocessor, options *protocols.ExecutorOptions, parser *Parser) (*Template, bool, error) {
+	value, _, err := parser.compiledTemplatesCache.Has(filePath)
+	if value == nil || err != nil {
+		return nil, value != nil || err != nil, err
+	}
+	if value.Options == nil {
+		return nil, false, nil
+	}
+
+	// Copy the template, apply new options, and recompile requests
+	tplCopy := *value
+	tplCopy.Workflows = cloneWorkflowDefinitions(value.Workflows)
+	newBase := options.Copy()
+	newBase.TemplateID = tplCopy.Options.TemplateID
+	newBase.TemplatePath = tplCopy.Options.TemplatePath
+	newBase.TemplateInfo = tplCopy.Options.TemplateInfo
+	newBase.TemplateVerifier = tplCopy.Options.TemplateVerifier
+	newBase.Verified = tplCopy.Options.Verified
+	newBase.RawTemplate = tplCopy.Options.RawTemplate
+	newBase.Flow = tplCopy.Options.Flow
+	newBase.StopAtFirstMatch = tplCopy.Options.StopAtFirstMatch
+	newBase.ProtocolType = tplCopy.Options.ProtocolType
+	newBase.IsMultiProtocol = tplCopy.Options.IsMultiProtocol
+	newBase.Operators = tplCopy.Options.Operators
+
+	cachedVisited := newCloneVisited()
+	if tplCopy.Options.Variables.Len() > 0 {
+		newBase.Variables = cloneTemplateVariables(tplCopy.Options.Variables, cachedVisited)
+	}
+
+	if len(tplCopy.Options.Constants) > 0 {
+		newBase.Constants = cloneTemplateConstants(tplCopy.Options.Constants, cachedVisited)
+	}
+
+	tplCopy.Options = newBase
+	tplCopy.Options.ApplyNewEngineOptions(options)
+
+	// Update options for all request types
+	updateRequestOptions(&tplCopy)
+	template := &tplCopy
+
+	if template.isGlobalMatchersEnabled() {
+		if err := template.compileProtocolRequests(template.Options); err != nil {
+			return nil, true, err
+		}
+		if template.Executer != nil {
+			if err := template.Executer.Compile(); err != nil {
+				return nil, true, errors.Wrap(err, "could not compile request")
+			}
+			template.TotalRequests = template.Executer.Requests()
+		}
+
+		item := &globalmatchers.Item{
+			TemplateID:   template.ID,
+			TemplatePath: filePath,
+			TemplateInfo: template.Info,
+		}
+
+		for _, request := range template.RequestsHTTP {
+			item.Operators = append(item.Operators, request.CompiledOperators)
+		}
+
+		options.GlobalMatchers.AddOperator(item)
+
+		return nil, true, nil
+	}
+
+	// Compile the workflow request
+	if len(template.Workflows) > 0 {
+		compiled := &template.Workflow
+		compileWorkflow(filePath, preprocessor, tplCopy.Options, compiled, tplCopy.Options.WorkflowLoader)
+		template.CompiledWorkflow = compiled
+		template.CompiledWorkflow.Options = tplCopy.Options
+	} else if err := template.compileProtocolRequests(template.Options); err != nil {
+		return nil, true, err
+	} else if template.Executer != nil {
+		if err := template.Executer.Compile(); err != nil {
+			return nil, true, errors.Wrap(err, "could not compile request")
+		}
+		template.TotalRequests = template.Executer.Requests()
+	}
+
+	if isCachedTemplateValid(template) {
+		// options.Logger.Error().Msgf("returning cached template %s after recompiling %d requests", tplCopy.Options.TemplateID, tplCopy.Requests())
+		return template, true, nil
+	}
+
+	return nil, false, nil
 }
 
 // isGlobalMatchersEnabled checks if any of requests in the template
@@ -344,6 +608,7 @@ func (template *Template) compileProtocolRequests(options *protocols.ExecutorOpt
 	if options.Options.OfflineHTTP {
 		return template.compileOfflineHTTPRequest(options)
 	}
+	http.KeepRawResponses(template.RequestsHTTP, options.Flow)
 
 	var requests []protocols.Request
 	caps := CapabilitiesFromOptions(options.Options)
@@ -452,8 +717,17 @@ mainLoop:
 	}
 	if len(operatorsList) > 0 {
 		options.Operators = operatorsList
+		requests := []protocols.Request{&offlinehttp.Request{}}
+		if options.Flow != "" {
+			// flow calls http(1), http(2), ... so every step needs its own
+			// request evaluating only that step's operators.
+			requests = make([]protocols.Request, 0, len(operatorsList))
+			for _, ops := range operatorsList {
+				requests = append(requests, &offlinehttp.Request{Operators: ops})
+			}
+		}
 		var err error
-		template.Executer, err = tmplexec.NewTemplateExecuter([]protocols.Request{&offlinehttp.Request{}}, options)
+		template.Executer, err = tmplexec.NewTemplateExecuter(requests, options)
 		if err != nil {
 			// it seems like flow executor cannot be used for offline http matching (ex:http(1) && http(2))
 			return ErrIncompatibleWithOfflineMatching
@@ -472,6 +746,13 @@ func ParseTemplateFromReader(reader io.Reader, preprocessor Preprocessor, option
 		return nil, err
 	}
 
+	template, _, err := parseTemplateFromData(data, preprocessor, options)
+	return template, err
+}
+
+// parseTemplateFromData parses and compiles template data while also returning
+// the prepared pre-compilation template definition that is safe to cache.
+func parseTemplateFromData(data []byte, preprocessor Preprocessor, options *protocols.ExecutorOptions) (*Template, *Template, error) {
 	// a preprocessor is a variable like
 	// {{randstr}} which is replaced before unmarshalling
 	// as it is known to be a random static value per template
@@ -480,16 +761,20 @@ func ParseTemplateFromReader(reader io.Reader, preprocessor Preprocessor, option
 
 	if !hasPreprocessor {
 		// if no preprocessors exists parse template and exit
-		template, err := parseTemplate(data, options)
+		template, err := parseTemplateNoVerify(data, options)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		cacheableTemplate := cloneTemplate(template)
+		if err := verifyAndCompileTemplate(template, data); err != nil {
+			return nil, nil, err
 		}
 		if !template.Verified && len(template.Workflows) == 0 {
 			if config.DefaultConfig.LogAllEvents {
 				gologger.DefaultLogger.Print().Msgf("[%v] Template %s is not signed or tampered\n", aurora.Yellow("WRN").String(), template.ID)
 			}
 		}
-		return template, nil
+		return template, cacheableTemplate, nil
 	}
 
 	// if preprocessor is required / exists in this template
@@ -508,14 +793,15 @@ func ParseTemplateFromReader(reader io.Reader, preprocessor Preprocessor, option
 
 	template, err := parseTemplateNoVerify(processedData, options)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// add generated constants to constants map and executer options
 	template.Constants = generators.MergeMaps(template.Constants, generatedConstants)
 	template.Options.Constants = template.Constants
+	cacheableTemplate := cloneTemplate(template)
 	if err := verifyAndCompileTemplate(template, data); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if !template.Verified && len(template.Workflows) == 0 {
@@ -525,7 +811,7 @@ func ParseTemplateFromReader(reader io.Reader, preprocessor Preprocessor, option
 		}
 	}
 
-	return template, nil
+	return template, cacheableTemplate, nil
 }
 
 func hasTemplatePreprocessor(data []byte, preprocessor Preprocessor) bool {
@@ -536,20 +822,6 @@ func hasTemplatePreprocessor(data []byte, preprocessor Preprocessor) bool {
 	}
 
 	return false
-}
-
-// parseTemplate parses the template and applies verification.
-func parseTemplate(data []byte, srcOptions *protocols.ExecutorOptions) (*Template, error) {
-	template, err := parseTemplateNoVerify(data, srcOptions)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := verifyAndCompileTemplate(template, data); err != nil {
-		return nil, err
-	}
-
-	return template, nil
 }
 
 // verifyAndCompileTemplate keeps signature verification before protocol
@@ -691,40 +963,17 @@ func applyTemplateVerification(template *Template, data []byte) {
 	verificationDigest, digestErr := templateVerificationDigest(data, template)
 	template.verificationDigest = verificationDigest
 
-	// check if the template is verified
-	// only valid templates can be verified or signed
-	if digestErr == nil && options.TemplateVerificationCallback != nil && options.TemplatePath != "" {
-		if cached := options.TemplateVerificationCallback(options.TemplatePath); cached != nil {
-			if cached.ContentDigest == verificationDigest && cached.ContentDigest != ([sha256.Size]byte{}) && cachedTemplateVerificationIsTrusted(cached) {
-				template.Verified = cached.Verified
-				template.TemplateVerifier = cached.Verifier
-				template.verifierFingerprint = cached.VerifierFingerprint
-				options.TemplateVerifier = cached.Verifier
-				// Mirror verification onto options for execution-time checks.
-				options.Verified = cached.Verified
-				//nolint
-				if !(template.Verified && template.TemplateVerifier == "projectdiscovery/nuclei-templates") {
-					template.Options.RawTemplate = data
-				}
+	// index.gob is an unauthenticated local file. A forged entry can pair
+	// Verified=true with a trusted fingerprint and a digest of the
+	// unsigned payload, so never copy a cached verdict from it. Only
+	// verdicts this process computed are reused. Unsigned templates still
+	// short-circuit in ExtractSignatureAndContent with no ECDSA.
+	verifier := templateVerifier(template, data, verificationDigest, digestErr == nil)
 
-				return
-			}
-		}
-	}
-
-	var verifier *signer.TemplateSigner
-
-	for _, verifier = range signer.DefaultTemplateVerifiers {
-		template.Verified, _ = verifier.Verify(data, template)
-		if config.DefaultConfig.LogAllEvents {
-			gologger.Verbose().Msgf("template %v verified by %s : %v", template.ID, verifier.Identifier(), template.Verified)
-		}
-
-		if template.Verified {
-			template.TemplateVerifier = verifier.Identifier()
-			template.verifierFingerprint = verifier.Fingerprint()
-			break
-		}
+	template.Verified = verifier != nil
+	if template.Verified {
+		template.TemplateVerifier = verifier.Identifier()
+		template.verifierFingerprint = verifier.Fingerprint()
 	}
 
 	options.TemplateVerifier = template.TemplateVerifier
@@ -737,6 +986,48 @@ func applyTemplateVerification(template *Template, data []byte) {
 	}
 }
 
+// verifiedTemplatesCacheSize stays above the number of signed templates in
+// nuclei-templates so loading the whole set again does not evict its own
+// entries.
+const verifiedTemplatesCacheSize = 1 << 15
+
+// verifiedTemplates maps the verification digest of a template that passed
+// signature verification in this process to the verifier that accepted it.
+// It lets a process that loads the same templates several times (for example
+// one SDK engine per scan) run the ECDSA check once per content. It is
+// memory-only, so a verdict can never come from a file on disk. lru.New only
+// fails for a non-positive size.
+var verifiedTemplates, _ = lru.New[[sha256.Size]byte, *signer.TemplateSigner](verifiedTemplatesCacheSize)
+
+// templateVerifier returns the default verifier that accepts data, or nil when
+// none does. Only successful verifications are cached: a verifier added later
+// may accept a template that failed before.
+func templateVerifier(template *Template, data []byte, digest [sha256.Size]byte, cacheable bool) *signer.TemplateSigner {
+	if cacheable {
+		// The verifier list can change at runtime, so a verdict from a
+		// verifier that is no longer listed does not count.
+		if verifier, ok := verifiedTemplates.Get(digest); ok && signer.IsDefaultVerifier(verifier) {
+			return verifier
+		}
+	}
+
+	for _, verifier := range signer.DefaultVerifiers() {
+		verified, _ := verifier.Verify(data, template)
+		if config.DefaultConfig.LogAllEvents {
+			gologger.Verbose().Msgf("template %v verified by %s : %v", template.ID, verifier.Identifier(), verified)
+		}
+
+		if verified {
+			if cacheable {
+				verifiedTemplates.Add(digest, verifier)
+			}
+			return verifier
+		}
+	}
+
+	return nil
+}
+
 // ContentDigest returns the digest used to bind cached signature
 // verification to template and imported-file contents.
 func (template *Template) ContentDigest() [sha256.Size]byte {
@@ -747,20 +1038,6 @@ func (template *Template) ContentDigest() [sha256.Size]byte {
 // authenticated this template.
 func (template *Template) VerifierFingerprint() [sha256.Size]byte {
 	return template.verifierFingerprint
-}
-
-func cachedTemplateVerificationIsTrusted(cached *protocols.TemplateVerification) bool {
-	if !cached.Verified || cached.VerifierFingerprint == ([sha256.Size]byte{}) {
-		return false
-	}
-
-	for _, verifier := range signer.DefaultTemplateVerifiers {
-		if verifier.Identifier() == cached.Verifier && verifier.Fingerprint() == cached.VerifierFingerprint {
-			return true
-		}
-	}
-
-	return false
 }
 
 func templateVerificationDigest(data []byte, template *Template) ([sha256.Size]byte, error) {

@@ -98,3 +98,43 @@ func encryptAuthFile(t *testing.T, source string) string {
 	require.NoError(t, os.WriteFile(path, encrypted, 0600))
 	return path
 }
+
+func TestCookieParse(t *testing.T) {
+	tests := []struct {
+		name, raw, key, value string
+		wantErr               bool
+	}{
+		{"plain", "session=abc", "session", "abc", false},
+		{"set-cookie prefix with attributes", "Set-Cookie: session=abc; Path=/; HttpOnly", "session", "abc", false},
+		{"base64 padding in value", "session=YWJjZA==; Path=/", "session", "YWJjZA==", false},
+		{"equals in value with prefix", "Set-Cookie: a=b=c; HttpOnly", "a", "b=c", false},
+		{"lower case prefix", "set-cookie: a=b", "a", "b", false},
+		{"upper case prefix", "SET-COOKIE: a=b", "a", "b", false},
+		{"no space after prefix", "Set-Cookie:a=b", "a", "b", false},
+		{"spaces around name and value", "Set-Cookie:  token = v ; Secure", "token", "v", false},
+		{"empty value", "a=; Path=/", "a", "", false},
+		{"no equals", "justaname; Path=/", "", "", true},
+		{"empty name", "=value", "", "", true},
+		{"prefix only", "Set-Cookie:", "", "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := Cookie{Raw: tt.raw}
+			err := c.Parse()
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.key, c.Key)
+			require.Equal(t, tt.value, c.Value)
+		})
+	}
+}
+
+func TestCookieParseErrorDoesNotLeakValue(t *testing.T) {
+	c := &Cookie{Raw: "s3cr3t-session-value"}
+	err := c.Parse()
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "s3cr3t-session-value")
+}

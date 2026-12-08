@@ -1,10 +1,16 @@
 package http
 
 import (
+	"cmp"
 	"context"
+	"crypto/tls"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,13 +30,14 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/ratelimit"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/memguardian"
-	"io"
 )
 
 func executeDynamicHTTPTestRequest(t *testing.T, request *Request, target string) {
@@ -290,6 +297,45 @@ func TestExpandDynamicValueContextsReplacesReextractedValueWithoutIteration(t *t
 
 	require.Len(t, contexts, 1)
 	require.Equal(t, "new", contexts[0].values["token"])
+}
+
+// A flow template's set() exports a JS array as []interface{}. With
+// iterate-all, the request must branch on each element, so the merge into
+// the expansion map must not drop the key.
+func TestExpandDynamicValueContextsIteratesFlowArrayValues(t *testing.T) {
+	dynamicValues := map[string]interface{}{"ids": []interface{}{"1", "2", "3"}}
+	parent := dynamicValueContext{
+		values: map[string]interface{}{"ids": []interface{}{"1", "2", "3"}},
+	}
+
+	contexts := expandDynamicValueContexts(parent, generators.MergeMapsMany(dynamicValues), true)
+
+	require.Len(t, contexts, 3)
+	require.Equal(t, "1", contexts[0].values["ids"])
+	require.Equal(t, "2", contexts[1].values["ids"])
+	require.Equal(t, "3", contexts[2].values["ids"])
+}
+
+// iterate-all must not rewrite non-slice dynamic values: scalars and maps keep
+// their original type in the branch values.
+func TestExpandDynamicValueContextsKeepsScalarAndMapTypes(t *testing.T) {
+	meta := map[string]interface{}{"k": "v"}
+	dynamicValues := map[string]interface{}{
+		"ids":  []interface{}{"1", "2"},
+		"port": 8080,
+		"meta": meta,
+	}
+	parent := dynamicValueContext{values: generators.CopyMap(dynamicValues)}
+
+	contexts := expandDynamicValueContexts(parent, generators.MergeMapsMany(dynamicValues), true)
+
+	require.Len(t, contexts, 2)
+	for _, context := range contexts {
+		require.Equal(t, 8080, context.values["port"])
+		require.Equal(t, meta, context.values["meta"])
+	}
+	require.Equal(t, "1", contexts[0].values["ids"])
+	require.Equal(t, "2", contexts[1].values["ids"])
 }
 
 func TestHTTPExtractMultipleReusePreservesOnceValuesAcrossPayloads(t *testing.T) {
@@ -838,6 +884,320 @@ func TestHTTPExtractMultipleReuseStopsOnceBranchesAfterCancellation(t *testing.T
 	require.Less(t, time.Since(startedAt), 750*time.Millisecond)
 }
 
+// A request's timeout bounds its exchange with the host. The wait for a
+// rate-limit token comes before that, so a paced request must still be sent
+// (#8162, #8176).
+//
+//nolint:paralleltest // the cases share the protocol state testutils.Init sets up
+func TestRequestTimeoutStartsAfterRateLimitWait(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  []string
+	}{
+		{
+			name: "default timeout",
+			raw: []string{
+				"GET /first HTTP/1.1\nHost: {{Hostname}}",
+				"GET /second HTTP/1.1\nHost: {{Hostname}}",
+			},
+		},
+		{
+			name: "timeout annotation",
+			raw: []string{
+				"@timeout: 500ms\nGET /first HTTP/1.1\nHost: {{Hostname}}",
+				"@timeout: 500ms\nGET /second HTTP/1.1\nHost: {{Hostname}}",
+			},
+		},
+		{
+			// An annotation on one request turns off the client timeout for
+			// all of them, so the other request takes the default timeout.
+			name: "request beside a timeout annotation",
+			raw: []string{
+				"@timeout: 500ms\nGET /first HTTP/1.1\nHost: {{Hostname}}",
+				"GET /second HTTP/1.1\nHost: {{Hostname}}",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request := &Request{Raw: tt.raw} //nolint:exhaustruct,exhaustruct_v5 // zero values are the template defaults
+			require.Equal(t, []string{"/first", "/second"}, executePacedRequests(t, request))
+		})
+	}
+}
+
+// The parallel path builds each request before a worker takes its rate-limit
+// token, so the timeout has to start after that wait as well (#8176).
+//
+//nolint:paralleltest // shares the protocol state testutils.Init sets up
+func TestParallelRequestTimeoutStartsAfterRateLimitWait(t *testing.T) {
+	//nolint:exhaustruct,exhaustruct_v5 // zero values are the template defaults
+	request := &Request{
+		Raw:      []string{"@timeout: 500ms\nGET /{{path}} HTTP/1.1\nHost: {{Hostname}}"},
+		Threads:  1,
+		Payloads: map[string]any{"path": []string{"first", "second"}},
+	}
+	require.Equal(t, []string{"/first", "/second"}, executePacedRequests(t, request))
+}
+
+// With @timeout the client has no overall timeout of its own, so the request's
+// deadline bounds reading the response. A valid annotation sets it on every
+// path; one that does not parse or is not positive keeps the default (#8176).
+//
+//nolint:paralleltest // the cases share the protocol state testutils.Init sets up
+func TestTimeoutAnnotationBoundsResponse(t *testing.T) {
+	const stall = 2 * time.Second
+
+	tests := []struct {
+		name        string
+		annotation  string
+		httpTimeout time.Duration
+		parallel    bool
+	}{
+		{name: "annotation, sequential", annotation: "300ms", httpTimeout: time.Minute, parallel: false},
+		{name: "annotation, parallel", annotation: "300ms", httpTimeout: time.Minute, parallel: true},
+		{name: "unparsable annotation, parallel", annotation: "soon", httpTimeout: 300 * time.Millisecond, parallel: true},
+		{name: "zero annotation, parallel", annotation: "0s", httpTimeout: 300 * time.Millisecond, parallel: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			options := testutils.DefaultOptions.Copy()
+			timeouts := *options.GetTimeouts()
+			timeouts.HttpTimeout = test.httpTimeout
+			options.SetTimeouts(&timeouts)
+			testutils.Init(options)
+			t.Cleanup(func() { testutils.Cleanup(options) })
+
+			// The headers arrive at once and the body stalls, so only the
+			// request's deadline can end the read before the stall does.
+			server := httptest.NewServer(http.HandlerFunc(func(resp http.ResponseWriter, req *http.Request) {
+				resp.Header().Set("Content-Length", "2")
+				resp.WriteHeader(http.StatusOK)
+				_ = http.NewResponseController(resp).Flush()
+
+				select {
+				case <-req.Context().Done():
+				case <-time.After(stall):
+					_, _ = resp.Write([]byte("ok"))
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			//nolint:exhaustruct,exhaustruct_v5 // zero values are the template defaults
+			request := &Request{Raw: []string{"@timeout: " + test.annotation + "\nGET / HTTP/1.1\nHost: {{Hostname}}"}}
+			if test.parallel {
+				request.Raw = []string{"@timeout: " + test.annotation + "\nGET /?p={{p}} HTTP/1.1\nHost: {{Hostname}}"}
+				request.Threads = 1
+				request.Payloads = map[string]any{"p": []string{"a"}}
+			}
+
+			require.NoError(t, request.Compile(testutils.NewMockExecuterOptions(options, nil)))
+
+			start := time.Now()
+			err := request.ExecuteWithResults(contextargs.NewWithInput(t.Context(), server.URL),
+				make(output.InternalEvent), make(output.InternalEvent), func(*output.InternalWrappedEvent) {})
+			require.Error(t, err)
+			require.Less(t, time.Since(start), stall, "the response was read past the request's timeout")
+		})
+	}
+}
+
+// A template with a raw @timeout turns off the client timeout for all of its
+// requests. A parallel request without an annotation must still get the HTTP
+// timeout once it is sent, as the sequential path gives it.
+//
+//nolint:paralleltest // shares the protocol state testutils.Init sets up
+func TestParallelRequestGetsDefaultTimeoutWithoutClientTimeout(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	timeouts := *options.GetTimeouts()
+	timeouts.HttpTimeout = 300 * time.Millisecond
+	options.SetTimeouts(&timeouts)
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(2 * time.Second)
+		_, _ = w.Write([]byte("late"))
+	}))
+	t.Cleanup(server.Close)
+
+	//nolint:exhaustruct,exhaustruct_v5 // zero values are the template defaults
+	request := &Request{
+		Path:     []string{"{{BaseURL}}/{{p}}"},
+		Threads:  2,
+		Payloads: map[string]any{"p": []string{"a", "b"}},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	require.NoError(t, request.Compile(executerOpts))
+	request.connConfiguration.NoTimeout = true
+
+	start := time.Now()
+	_ = request.ExecuteWithResults(
+		contextargs.NewWithInput(t.Context(), server.URL),
+		make(output.InternalEvent),
+		make(output.InternalEvent),
+		func(*output.InternalWrappedEvent) {},
+	)
+	require.Less(t, time.Since(start), 1500*time.Millisecond, "requests waited out the server's 2s reply")
+}
+
+// Canceling the scan must stop a request of a template that uses @timeout,
+// whether the request has the annotation or takes the default timeout because
+// another request of the template does (#8178).
+//
+//nolint:paralleltest // the cases share the protocol state testutils.Init sets up
+func TestTimeoutAnnotationKeepsScanCancellation(t *testing.T) {
+	const answerAfter = 5 * time.Second
+
+	tests := []struct {
+		name string
+		raw  []string
+	}{
+		{name: "annotated", raw: []string{"@timeout: 30s\nGET / HTTP/1.1\nHost: {{Hostname}}"}},
+		{name: "default timeout", raw: []string{
+			"GET / HTTP/1.1\nHost: {{Hostname}}",
+			"@timeout: 30s\nGET /next HTTP/1.1\nHost: {{Hostname}}",
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			options := testutils.DefaultOptions.Copy()
+			timeouts := *options.GetTimeouts()
+			timeouts.HttpTimeout = time.Minute
+			options.SetTimeouts(&timeouts)
+			testutils.Init(options)
+			t.Cleanup(func() { testutils.Cleanup(options) })
+
+			server := httptest.NewServer(http.HandlerFunc(func(resp http.ResponseWriter, req *http.Request) {
+				select {
+				case <-req.Context().Done():
+				case <-time.After(answerAfter):
+					_, _ = resp.Write([]byte("done"))
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			//nolint:exhaustruct,exhaustruct_v5 // zero values are the template defaults
+			request := &Request{
+				Raw: test.raw,
+				Matchers: []*matchers.Matcher{{
+					Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+					Words: []string{"done"},
+				}},
+			}
+			require.NoError(t, request.Compile(testutils.NewMockExecuterOptions(options, nil)))
+
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+
+			var matched atomic.Bool
+
+			start := time.Now()
+			_ = request.ExecuteWithResults(contextargs.NewWithInput(ctx, server.URL),
+				make(output.InternalEvent), make(output.InternalEvent), func(event *output.InternalWrappedEvent) {
+					if event.OperatorsResult != nil && event.OperatorsResult.Matched {
+						matched.Store(true)
+					}
+				})
+
+			require.Less(t, time.Since(start), answerAfter/2, "the request outlived the canceled scan")
+			require.False(t, matched.Load(), "a canceled scan reported a match")
+		})
+	}
+}
+
+// executePacedRequests runs request with a 500ms HTTP timeout and a rate limit
+// of one token every 800ms, so the second request waits past its timeout. It
+// returns the paths the server received.
+func executePacedRequests(t *testing.T, request *Request) []string {
+	t.Helper()
+
+	options := testutils.DefaultOptions.Copy()
+	timeouts := *options.GetTimeouts()
+	timeouts.HttpTimeout = 500 * time.Millisecond
+	options.SetTimeouts(&timeouts)
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	var (
+		pathsMu sync.Mutex
+		paths   []string
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		pathsMu.Lock()
+		defer pathsMu.Unlock()
+
+		paths = append(paths, r.URL.Path)
+	}))
+	t.Cleanup(server.Close)
+
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	require.NoError(t, request.Compile(executerOpts))
+
+	executerOpts.RateLimiter.Stop()
+	executerOpts.RateLimiter = ratelimit.New(t.Context(), 1, 800*time.Millisecond)
+	t.Cleanup(executerOpts.RateLimiter.Stop)
+
+	err := request.ExecuteWithResults(
+		contextargs.NewWithInput(t.Context(), server.URL),
+		make(output.InternalEvent),
+		make(output.InternalEvent),
+		func(*output.InternalWrappedEvent) {},
+	)
+	require.NoError(t, err)
+
+	pathsMu.Lock()
+	defer pathsMu.Unlock()
+
+	return slices.Clone(paths)
+}
+
+func TestRequestMatcherSeesBodyPastSaveSize(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.RequestSaveSize = 32
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	marker := "TAILMARKER"
+	request := &Request{
+		ID:     "request-save-size",
+		Method: HTTPMethodTypeHolder{MethodType: HTTPPost},
+		Path:   []string{"{{BaseURL}}"},
+		Body:   strings.Repeat("A", 200) + marker,
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Part:  "request",
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Words: []string{marker},
+			}},
+		},
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   request.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	require.NoError(t, request.Compile(executerOpts))
+
+	var event *output.InternalWrappedEvent
+	err := request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), ts.URL), make(output.InternalEvent), make(output.InternalEvent), func(got *output.InternalWrappedEvent) {
+		if got.OperatorsResult != nil && got.OperatorsResult.Matched {
+			event = got
+		}
+	})
+	require.NoError(t, err)
+	require.NotNil(t, event)
+	require.Contains(t, event.InternalEvent["request"], marker)
+	require.NotEmpty(t, event.Results)
+	require.NotContains(t, event.Results[0].Request, marker)
+	require.Contains(t, event.Results[0].Request, "truncated")
+}
+
 func TestDisableTE(t *testing.T) {
 	options := testutils.DefaultOptions
 
@@ -965,7 +1325,9 @@ func TestReqURLPattern(t *testing.T) {
 		ID:   templateID,
 		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
 	})
-	client, _ := interactsh.New(interactsh.DefaultOptions(executerOpts.Output, nil, executerOpts.Progress))
+	interactshOpts := interactsh.DefaultOptions(executerOpts.Output, nil, executerOpts.Progress)
+	interactshOpts.ServerURL, interactshOpts.HTTPClient = testutils.NewInteractshServer(t)
+	client, _ := interactsh.New(interactshOpts)
 	executerOpts.Interactsh = client
 	defer client.Close()
 	executerOpts.ExportReqURLPattern = true
@@ -1044,6 +1406,9 @@ type addressSpyHostErrorsCache struct {
 	mu     sync.Mutex
 	checks []string
 	resets []string
+	marks  []string
+	// unresponsive is the address Check reports as unresponsive.
+	unresponsive string
 }
 
 func (s *addressSpyHostErrorsCache) SetVerbose(bool) {}
@@ -1058,14 +1423,23 @@ func (s *addressSpyHostErrorsCache) MarkFailed(string, *contextargs.Context, err
 func (s *addressSpyHostErrorsCache) MarkFailedOrRemove(_ string, ctx *contextargs.Context, err error) {
 	if err == nil {
 		s.Remove(ctx)
+
+		return
 	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.marks = append(s.marks, ctx.MetaInput.Address())
 }
 func (s *addressSpyHostErrorsCache) Check(_ string, ctx *contextargs.Context) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.checks = append(s.checks, ctx.MetaInput.Address())
-	return false
+	address := ctx.MetaInput.Address()
+	s.checks = append(s.checks, address)
+
+	return address == s.unresponsive
 }
 func (s *addressSpyHostErrorsCache) IsPermanentErr(*contextargs.Context, error) bool {
 	return false
@@ -1201,6 +1575,191 @@ func TestParallelHTTPResetsUpdatedHostCacheKeyOnSuccess(t *testing.T) {
 	expectedAddress := contextargs.NewWithInput(context.Background(), ts.URL).MetaInput.Address()
 	require.Contains(t, spy.checks, expectedAddress, "generated request host must be checked")
 	require.Contains(t, spy.resets, expectedAddress, "success must reset the generated request host")
+}
+
+// A target without a scheme is sent to https, so the transport records its
+// failures at port 443, and the host errors cache must be checked there too
+// (#8175). The spy reports 443 as unresponsive, so nothing is sent.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; testutils.Init state is shared
+func TestSchemelessTargetChecksHostErrorsAtRequestPort(t *testing.T) {
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	tests := []struct {
+		name string
+		req  *Request
+	}{
+		{
+			name: "sequential",
+			req: &Request{
+				ID:     "schemeless-sequential",
+				Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
+				Path:   []string{"{{BaseURL}}/n"},
+			},
+		},
+		{
+			name: "parallel",
+			req: &Request{
+				ID:       "schemeless-parallel",
+				Method:   HTTPMethodTypeHolder{MethodType: HTTPGet},
+				Path:     []string{"{{BaseURL}}/n?x={{v}}"},
+				Threads:  2,
+				Payloads: map[string]any{"v": []string{"1", "2"}},
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+				ID:   test.req.ID,
+				Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+			})
+			spy := &addressSpyHostErrorsCache{unresponsive: "127.0.0.1:443"}
+			executerOpts.HostErrorsCache = spy
+			require.NoError(t, test.req.Compile(executerOpts))
+
+			ctxArgs := contextargs.NewWithInput(context.Background(), "127.0.0.1")
+			err := test.req.ExecuteWithResults(ctxArgs, make(output.InternalEvent), make(output.InternalEvent),
+				func(*output.InternalWrappedEvent) {})
+
+			require.Contains(t, spy.checks, "127.0.0.1:443", "the request port must be checked")
+			// A sent request records a mark if it fails and a reset if it succeeds.
+			require.Empty(t, slices.Concat(spy.marks, spy.resets), "no request may be sent to an unresponsive port")
+			require.ErrorIs(t, err, hosterrorscache.ErrUnresponsiveHost)
+		})
+	}
+}
+
+// A literal URL of the target is classified as possibly leaving it, so the
+// engine runs the template. The request path must still report the skip when
+// that URL's address is unresponsive.
+func TestLiteralTargetURLReportsUnresponsiveSkip(t *testing.T) {
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	req := &Request{
+		ID:     "literal-same-address",
+		Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
+		Path:   []string{"https://127.0.0.1/"},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   req.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	spy := &addressSpyHostErrorsCache{unresponsive: "127.0.0.1:443"}
+	executerOpts.HostErrorsCache = spy
+	require.NoError(t, req.Compile(executerOpts))
+
+	err := req.ExecuteWithResults(contextargs.NewWithInput(context.Background(), "https://127.0.0.1"),
+		make(output.InternalEvent), make(output.InternalEvent), func(*output.InternalWrappedEvent) {})
+
+	require.ErrorIs(t, err, hosterrorscache.ErrUnresponsiveHost)
+	require.Empty(t, slices.Concat(spy.marks, spy.resets), "no request may be sent to an unresponsive port")
+}
+
+// Each request outcome is recorded at the port the request went to, so a
+// success resets the same entry its failures count against (#8175). The
+// requests reach 127.0.0.1:443: a closed port records marks, an open one
+// resets, and both must use 443.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; testutils.Init state is shared
+func TestSchemelessTargetRecordsHostErrorsAtRequestPort(t *testing.T) {
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	tests := []struct {
+		name string
+		req  *Request
+	}{
+		{
+			name: "sequential",
+			req: &Request{
+				ID:     "schemeless-record-sequential",
+				Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
+				Path:   []string{"{{BaseURL}}/n"},
+			},
+		},
+		{
+			name: "parallel",
+			req: &Request{
+				ID:       "schemeless-record-parallel",
+				Method:   HTTPMethodTypeHolder{MethodType: HTTPGet},
+				Path:     []string{"{{BaseURL}}/n?x={{v}}"},
+				Threads:  2,
+				Payloads: map[string]any{"v": []string{"1", "2"}},
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+				ID:   test.req.ID,
+				Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+			})
+			spy := &addressSpyHostErrorsCache{}
+			executerOpts.HostErrorsCache = spy
+			require.NoError(t, test.req.Compile(executerOpts))
+
+			ctxArgs := contextargs.NewWithInput(context.Background(), "127.0.0.1")
+			// The outcome depends on what listens on 443, so only the recorded keys are checked.
+			_ = test.req.ExecuteWithResults(ctxArgs, make(output.InternalEvent), make(output.InternalEvent),
+				func(*output.InternalWrappedEvent) {})
+
+			recorded := slices.Concat(spy.marks, spy.resets)
+			require.NotEmpty(t, recorded, "each request outcome must be recorded")
+
+			for _, address := range recorded {
+				require.Equal(t, "127.0.0.1:443", address)
+			}
+		})
+	}
+}
+
+// Parallel requests run with the target as given, so a target without a
+// scheme keeps it out of the event host, as in the sequential path. Result
+// fields and issue deduplication are built from that host.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; testutils.Init state is shared
+func TestParallelSchemelessTargetKeepsEventHost(t *testing.T) {
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, "ok")
+	}))
+	defer server.Close()
+
+	req := &Request{
+		ID:       "schemeless-event-host",
+		Method:   HTTPMethodTypeHolder{MethodType: HTTPGet},
+		Path:     []string{"{{BaseURL}}/p?x={{v}}"},
+		Threads:  2,
+		Payloads: map[string]any{"v": []string{"1", "2"}},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   req.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	require.NoError(t, req.Compile(executerOpts))
+
+	target := server.Listener.Addr().String()
+
+	var (
+		hostsMu sync.Mutex
+		hosts   []any
+	)
+
+	ctxArgs := contextargs.NewWithInput(context.Background(), target)
+	err := req.ExecuteWithResults(ctxArgs, make(output.InternalEvent), make(output.InternalEvent),
+		func(event *output.InternalWrappedEvent) {
+			hostsMu.Lock()
+			defer hostsMu.Unlock()
+
+			hosts = append(hosts, event.InternalEvent["host"])
+		})
+	require.NoError(t, err)
+	require.Equal(t, []any{target, target}, hosts)
 }
 
 func TestExecuteParallelHTTP_StopAtFirstMatch(t *testing.T) {
@@ -1578,7 +2137,7 @@ func TestSerialHTTPUnresponsiveHostSkipsBeforeRateLimit(t *testing.T) {
 	defer cancel()
 	started := time.Now()
 	err := request.ExecuteWithResults(contextargs.NewWithInput(ctx, server.URL), make(output.InternalEvent), make(output.InternalEvent), func(*output.InternalWrappedEvent) {})
-	require.NoError(t, err)
+	require.ErrorIs(t, err, hosterrorscache.ErrUnresponsiveHost)
 	require.Less(t, time.Since(started), 250*time.Millisecond)
 	require.Zero(t, requests.Load())
 	observer.mu.Lock()
@@ -1633,7 +2192,7 @@ func TestExecuteParallelHTTP_SkipOnUnresponsiveFromCache(t *testing.T) {
 			atomic.AddInt32(&matches, 1)
 		}
 	})
-	require.NoError(t, err)
+	require.ErrorIs(t, err, hosterrorscache.ErrUnresponsiveHost)
 	require.Equal(t, int32(0), atomic.LoadInt32(&matches), "expected no matches when host is marked unresponsive")
 }
 
@@ -1642,7 +2201,7 @@ func TestExecuteParallelHTTP_GoroutineLeaks(t *testing.T) {
 	defer goleak.VerifyNone(t,
 		goleak.IgnoreAnyContainingPkg("go.opencensus.io/stats/view"),
 		goleak.IgnoreAnyContainingPkg("github.com/syndtr/goleveldb"),
-		goleak.IgnoreAnyContainingPkg("github.com/go-rod/rod"),
+		goleak.IgnoreAnyContainingPkg("github.com/projectdiscovery/rod"),
 		goleak.IgnoreAnyContainingPkg("github.com/projectdiscovery/interactsh/pkg/server"),
 		goleak.IgnoreAnyContainingPkg("github.com/projectdiscovery/interactsh/pkg/client"),
 		goleak.IgnoreAnyContainingPkg("github.com/projectdiscovery/ratelimit"),
@@ -1746,7 +2305,7 @@ func TestExecuteParallelHTTP_GoroutineLeaks(t *testing.T) {
 		ctxArgs := contextargs.NewWithInput(context.Background(), ts.URL)
 
 		err = req.ExecuteWithResults(ctxArgs, metadata, previous, func(event *output.InternalWrappedEvent) {})
-		require.NoError(t, err)
+		require.ErrorIs(t, err, hosterrorscache.ErrUnresponsiveHost)
 	})
 
 	// Test Case 3: Context cancellation scenario
@@ -1796,6 +2355,237 @@ func TestExecuteParallelHTTP_GoroutineLeaks(t *testing.T) {
 		err = req.ExecuteWithResults(ctxArgs, metadata, previous, func(event *output.InternalWrappedEvent) {})
 		require.Error(t, err)
 		require.Equal(t, context.Canceled, err)
+	})
+
+	// Test Case 4: the context is canceled while payloads still wait for a
+	// worker, so the scan returns before its stop-at-first-match handler is
+	// waited on (#8181).
+	//
+	//nolint:exhaustruct,exhaustruct_v5,paralleltest // zero-value fixtures; goleak and testutils.Init state are shared
+	t.Run("ContextCancellationWhileQueueing", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(200 * time.Millisecond):
+			}
+
+			_, _ = fmt.Fprintf(writer, "response")
+		}))
+		defer server.Close()
+
+		req := &Request{
+			ID:      "parallel-context-cancel-queueing",
+			Method:  HTTPMethodTypeHolder{MethodType: HTTPGet},
+			Path:    []string{"{{BaseURL}}/test?param={{payload}}"},
+			Threads: 2,
+			Payloads: map[string]any{
+				"payload": []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"},
+			},
+			Matchers: []*matchers.Matcher{{
+				Part:  "body",
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Words: []string{"response"},
+			}},
+		}
+
+		executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+			ID:   "parallel-context-cancel-queueing",
+			Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+		})
+
+		err := req.Compile(executerOpts)
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer cancel()
+
+		ctxArgs := contextargs.NewWithInput(ctx, server.URL)
+		err = req.ExecuteWithResults(ctxArgs, make(output.InternalEvent), make(output.InternalEvent),
+			func(*output.InternalWrappedEvent) {})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+
+	// Test Case 5: only the port the requests go to is unresponsive, not the
+	// target's own, so the scan returns from inside the payload loop.
+	//
+	//nolint:exhaustruct,exhaustruct_v5,paralleltest // zero-value fixtures; goleak and testutils.Init state are shared
+	t.Run("UnresponsiveRequestPort", func(t *testing.T) {
+		req := &Request{
+			ID:       "parallel-unresponsive-request-port",
+			Method:   HTTPMethodTypeHolder{MethodType: HTTPGet},
+			Path:     []string{"{{BaseURL}}/n?x={{v}}"},
+			Threads:  2,
+			Payloads: map[string]any{"v": []string{"1", "2"}},
+		}
+
+		executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+			ID:   "parallel-unresponsive-request-port",
+			Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+		})
+		executerOpts.HostErrorsCache = &addressSpyHostErrorsCache{unresponsive: "127.0.0.1:443"}
+
+		err := req.Compile(executerOpts)
+		require.NoError(t, err)
+
+		// A target without a scheme is sent to https, so its own address is
+		// 127.0.0.1:80 while its requests go to 127.0.0.1:443.
+		ctxArgs := contextargs.NewWithInput(t.Context(), "127.0.0.1")
+		err = req.ExecuteWithResults(ctxArgs, make(output.InternalEvent), make(output.InternalEvent),
+			func(*output.InternalWrappedEvent) {})
+		require.ErrorIs(t, err, hosterrorscache.ErrUnresponsiveHost)
+	})
+
+	// Test Case 5b: the target's own port is unresponsive, but the requests to
+	// another port are sent. Skipping a request to the target's port continues
+	// with the next one, and nothing it skips is recorded (#8201).
+	//
+	//nolint:exhaustruct,exhaustruct_v5,paralleltest // zero-value fixtures; goleak and testutils.Init state are shared
+	t.Run("UnresponsiveTargetPortSkipsAndContinues", func(t *testing.T) {
+		var received atomic.Int32
+
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+			received.Add(1)
+
+			_, _ = fmt.Fprintf(writer, "response")
+		}))
+		defer server.Close()
+
+		req := &Request{
+			ID:       "parallel-unresponsive-target-port",
+			Method:   HTTPMethodTypeHolder{MethodType: HTTPGet},
+			Path:     []string{"{{BaseURL}}/n?x={{v}}", server.URL + "/n?x={{v}}"},
+			Threads:  2,
+			Payloads: map[string]any{"v": []string{"1", "2"}},
+		}
+
+		executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+			ID:   "parallel-unresponsive-target-port",
+			Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+		})
+		spy := &addressSpyHostErrorsCache{unresponsive: "127.0.0.1:443"}
+		executerOpts.HostErrorsCache = spy
+
+		err := req.Compile(executerOpts)
+		require.NoError(t, err)
+
+		ctxArgs := contextargs.NewWithInput(t.Context(), "https://127.0.0.1")
+		err = req.ExecuteWithResults(ctxArgs, make(output.InternalEvent), make(output.InternalEvent),
+			func(*output.InternalWrappedEvent) {})
+		require.ErrorIs(t, err, hosterrorscache.ErrUnresponsiveHost)
+		require.EqualValues(t, 2, received.Load(), "the requests to the open port are sent")
+		require.NotContains(t, spy.marks, "127.0.0.1:443")
+		require.NotContains(t, spy.resets, "127.0.0.1:443")
+	})
+
+	// Test Case 6: a first match cancels the workers while payloads are still
+	// being queued, and the scan can return before its stop-at-first-match
+	// handler is waited on. Only some scans take that return, so it runs 30
+	// (#8181).
+	//
+	//nolint:exhaustruct,exhaustruct_v5,paralleltest // zero-value fixtures; goleak and testutils.Init state are shared
+	t.Run("StopAtFirstMatchWhileQueueing", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(writer, "response")
+		}))
+		defer server.Close()
+
+		payloads := make([]string, 2000)
+		for i := range payloads {
+			payloads[i] = strconv.Itoa(i)
+		}
+
+		req := &Request{
+			ID:               "parallel-stop-first-match-queueing",
+			Method:           HTTPMethodTypeHolder{MethodType: HTTPGet},
+			Path:             []string{"{{BaseURL}}/test?param={{payload}}"},
+			Threads:          50,
+			Payloads:         map[string]any{"payload": payloads},
+			StopAtFirstMatch: true,
+			Matchers: []*matchers.Matcher{{
+				Part:  "body",
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Words: []string{"response"},
+			}},
+		}
+
+		executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+			ID:   "parallel-stop-first-match-queueing",
+			Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+		})
+
+		err := req.Compile(executerOpts)
+		require.NoError(t, err)
+
+		for range 30 {
+			ctxArgs := contextargs.NewWithInput(t.Context(), server.URL)
+			err = req.ExecuteWithResults(ctxArgs, make(output.InternalEvent), make(output.InternalEvent),
+				func(*output.InternalWrappedEvent) {})
+			require.NoError(t, err)
+		}
+	})
+}
+
+func TestOutputIP(t *testing.T) {
+	history := func(entries map[string]string) func(string) string {
+		return func(hostname string) string { return entries[hostname] }
+	}
+	noHistory := history(nil)
+
+	tests := []struct {
+		name        string
+		customIP    string
+		host        string
+		hostname    string
+		getDialedIP func(string) string
+		want        string
+	}{
+		{name: "ipv4 literal without dial history", host: "192.0.2.1:8080", hostname: "192.0.2.1", getDialedIP: noHistory, want: "192.0.2.1"},
+		{name: "ipv4 literal with nil dialer", host: "192.0.2.1", hostname: "192.0.2.1", want: "192.0.2.1"},
+		{name: "bracketed ipv6 without dial history", host: "[2001:db8::1]", hostname: "[2001:db8:", getDialedIP: noHistory, want: "2001:db8::1"},
+		{name: "bracketed ipv6 with port without dial history", host: "[2001:db8::1]:443", hostname: "[2001:db8::1]", getDialedIP: noHistory, want: "2001:db8::1"},
+		{name: "bare ipv6 without dial history", host: "2001:db8::1", hostname: "2001:db8:", getDialedIP: noHistory, want: "2001:db8::1"},
+		{name: "hostname without dial history", host: "example.com:443", hostname: "example.com", getDialedIP: noHistory, want: ""},
+		{name: "dial history wins over ip literal", host: "192.0.2.1:80", hostname: "192.0.2.1", getDialedIP: history(map[string]string{"192.0.2.1": "198.51.100.7"}), want: "198.51.100.7"},
+		{name: "dial history for hostname", host: "example.com", hostname: "example.com", getDialedIP: history(map[string]string{"example.com": "198.51.100.7"}), want: "198.51.100.7"},
+		{name: "custom ip wins", customIP: "203.0.113.5", host: "192.0.2.1", hostname: "192.0.2.1", getDialedIP: history(map[string]string{"192.0.2.1": "198.51.100.7"}), want: "203.0.113.5"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, outputIP(tt.customIP, tt.host, tt.hostname, tt.getDialedIP))
+		})
+	}
+}
+
+func TestLooksLikeHTTPToHTTPSMismatch(t *testing.T) {
+	t.Run("matches genuine nginx/openresty mismatch page", func(t *testing.T) {
+		body := `<html>
+<head><title>400 The plain HTTP request was sent to HTTPS port</title></head>
+<body>
+<center><h1>400 Bad Request</h1></center>
+<center>The plain HTTP request was sent to HTTPS port</center>
+<hr><center>nginx/1.31.6</center>
+</body>
+</html>`
+		resp := &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(body))}
+		require.True(t, looksLikeHTTPToHTTPSMismatch(resp))
+	})
+
+	t.Run("does not match an unrelated 400 and leaves the body intact", func(t *testing.T) {
+		body := "<html><body>400 Bad Request - unrelated app error</body></html>"
+		resp := &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(body))}
+		require.False(t, looksLikeHTTPToHTTPSMismatch(resp))
+
+		// downstream readers (matchers, dumps, project cache) must still see
+		// the full, untouched body after a non-matching peek
+		remaining, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.Equal(t, body, string(remaining))
+	})
+
+	t.Run("ignores non-400 status codes even if the text is present", func(t *testing.T) {
+		body := "The plain HTTP request was sent to HTTPS port"
+		resp := &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}
+		require.False(t, looksLikeHTTPToHTTPSMismatch(resp))
 	})
 }
 
@@ -1948,4 +2738,432 @@ func TestReuseRequestBodyKeepsExcludedEncoding(t *testing.T) {
 			require.Equal(t, body, got)
 		})
 	}
+}
+
+func TestHTTPResponseReadSizeHonoursTemplateMaxSize(t *testing.T) {
+	previous := testutils.DefaultOptions.ResponseReadSize
+	t.Cleanup(func() {
+		testutils.DefaultOptions.ResponseReadSize = previous
+	})
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte(strings.Repeat("A", 2000)))
+	}))
+	defer ts.Close()
+
+	tests := []struct {
+		name                   string
+		templateMaxSize        int
+		globalResponseReadSize int
+		expectedLen            int
+	}{
+		{
+			name:                   "template max-size smaller than global response-size-read",
+			templateMaxSize:        500,
+			globalResponseReadSize: 1000,
+			expectedLen:            500,
+		},
+		{
+			name:                   "global response-size-read acts as ceiling when smaller than template max-size",
+			templateMaxSize:        1500,
+			globalResponseReadSize: 800,
+			expectedLen:            800,
+		},
+		{
+			name:                   "only template max-size specified",
+			templateMaxSize:        500,
+			globalResponseReadSize: 0,
+			expectedLen:            500,
+		},
+		{
+			name:                   "only global response-size-read specified",
+			templateMaxSize:        0,
+			globalResponseReadSize: 600,
+			expectedLen:            600,
+		},
+		{
+			name:                   "negative response-size-read keeps template max-size",
+			templateMaxSize:        500,
+			globalResponseReadSize: -1,
+			expectedLen:            500,
+		},
+		{
+			name:                   "negative response-size-read keeps the default limit",
+			templateMaxSize:        0,
+			globalResponseReadSize: -1,
+			expectedLen:            2000,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := testutils.DefaultOptions
+			opts.ResponseReadSize = tc.globalResponseReadSize
+			testutils.Init(opts)
+
+			request := &Request{
+				ID:      "test-max-size",
+				MaxSize: tc.templateMaxSize,
+				Raw: []string{
+					"GET / HTTP/1.1\nHost: {{Hostname}}\n\n",
+				},
+			}
+			executerOptions := testutils.NewMockExecuterOptions(opts, &testutils.TemplateInfo{
+				ID:   request.ID,
+				Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+			})
+			require.NoError(t, request.Compile(executerOptions))
+
+			var receivedBodyLen int
+			err := request.ExecuteWithResults(
+				contextargs.NewWithInput(context.Background(), ts.URL),
+				make(output.InternalEvent),
+				make(output.InternalEvent),
+				func(event *output.InternalWrappedEvent) {
+					if event != nil && event.InternalEvent != nil {
+						if body, ok := event.InternalEvent["body"].(string); ok {
+							receivedBodyLen = len(body)
+						}
+					}
+				},
+			)
+			require.NoError(t, err)
+			require.Equal(t, tc.expectedLen, receivedBodyLen)
+		})
+	}
+}
+
+// storedResponseWriter keeps the stored response dumps.
+type storedResponseWriter struct {
+	*testutils.MockOutputWriter
+
+	responses []string
+}
+
+func (w *storedResponseWriter) WriteStoreDebugData(_, _, _, data string) {
+	if strings.Contains(data, "Dumped HTTP response") {
+		w.responses = append(w.responses, data)
+	}
+}
+
+// TestHTTPResponseTruncatedUsesEffectiveReadLimit checks that a stored response
+// is marked truncated exactly when its body reached the limit it was read with.
+func TestHTTPResponseTruncatedUsesEffectiveReadLimit(t *testing.T) {
+	previous := MaxBodyRead
+
+	t.Cleanup(func() { MaxBodyRead = previous })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte(strings.Repeat("A", 2000)))
+	}))
+	defer server.Close()
+
+	tests := []struct {
+		name             string
+		defaultLimit     int // replaces MaxBodyRead when set
+		templateMaxSize  int
+		responseReadSize int
+		wantTruncated    bool
+	}{
+		{name: "default limit", defaultLimit: 1000, wantTruncated: true},
+		{name: "default limit, negative response-size-read", defaultLimit: 1000, responseReadSize: -1, wantTruncated: true},
+		{name: "body under default limit", wantTruncated: false},
+		{name: "template max-size", templateMaxSize: 500, wantTruncated: true},
+		{name: "response-size-read", responseReadSize: 800, wantTruncated: true},
+		{name: "max-size below response-size-read", templateMaxSize: 500, responseReadSize: 3000, wantTruncated: true},
+		{name: "limits above body length", templateMaxSize: 4000, responseReadSize: 3000, wantTruncated: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			MaxBodyRead = cmp.Or(tc.defaultLimit, previous)
+
+			opts := testutils.DefaultOptions.Copy()
+			opts.StoreResponse = true
+			opts.ResponseReadSize = tc.responseReadSize
+			testutils.Init(opts)
+			t.Cleanup(func() { testutils.Cleanup(opts) })
+
+			request := &Request{
+				ID:      "test-truncated",
+				MaxSize: tc.templateMaxSize,
+				Raw:     []string{"GET / HTTP/1.1\nHost: {{Hostname}}\n\n"},
+			}
+			executerOptions := testutils.NewMockExecuterOptions(opts, &testutils.TemplateInfo{
+				ID:   request.ID,
+				Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+			})
+			writer := &storedResponseWriter{MockOutputWriter: testutils.NewMockOutputWriter(opts.OmitTemplate)}
+			executerOptions.Output = writer
+			require.NoError(t, request.Compile(executerOptions))
+
+			err := request.ExecuteWithResults(
+				contextargs.NewWithInput(context.Background(), server.URL),
+				make(output.InternalEvent),
+				make(output.InternalEvent),
+				func(*output.InternalWrappedEvent) {},
+			)
+			require.NoError(t, err)
+			require.Len(t, writer.responses, 1)
+			require.Equal(t, tc.wantTruncated, strings.Contains(writer.responses[0], "(Truncated)"))
+		})
+	}
+}
+
+const httpToHTTPSPage = "<html><title>400 The plain HTTP request was sent to HTTPS port</title><center>The plain HTTP request was sent to HTTPS port</center></html>"
+
+// servePlainOrTLS accepts HTTP and TLS on one port. A plaintext request is
+// answered by plain, and a TLS handshake by secure. Nuclei's client skips
+// certificate verification, so the httptest certificate is enough.
+func servePlainOrTLS(t *testing.T, plain, secure http.Handler) (string, *atomic.Int32) {
+	t.Helper()
+	certServer := httptest.NewTLSServer(http.NewServeMux())
+	t.Cleanup(certServer.Close)
+	require.NotEmpty(t, certServer.TLS.Certificates)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	var opened []net.Conn
+	var openedMu sync.Mutex
+	t.Cleanup(func() {
+		_ = ln.Close()
+		openedMu.Lock()
+		defer openedMu.Unlock()
+		for _, conn := range opened {
+			_ = conn.Close()
+		}
+	})
+
+	tlsHits := &atomic.Int32{}
+	tlsConfig := &tls.Config{Certificates: []tls.Certificate{certServer.TLS.Certificates[0]}}
+	go func() {
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			openedMu.Lock()
+			opened = append(opened, conn)
+			openedMu.Unlock()
+			go func(conn net.Conn) {
+				_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+				var first [1]byte
+				if _, readErr := io.ReadFull(conn, first[:]); readErr != nil {
+					return
+				}
+				peeked := &prefixConn{Conn: conn, prefix: append([]byte(nil), first[:]...)}
+				_ = peeked.SetReadDeadline(time.Time{})
+				if first[0] == 0x16 {
+					tlsHits.Add(1)
+					tlsConn := tls.Server(peeked, tlsConfig)
+					if handshakeErr := tlsConn.Handshake(); handshakeErr != nil {
+						return
+					}
+					serveOne(tlsConn, secure)
+					return
+				}
+				serveOne(peeked, plain)
+			}(conn)
+		}
+	}()
+	return "http://" + ln.Addr().String(), tlsHits
+}
+
+func mismatchPage() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "close")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, httpToHTTPSPage)
+	})
+}
+
+type prefixConn struct {
+	net.Conn
+	prefix []byte
+}
+
+func (c *prefixConn) Read(p []byte) (int, error) {
+	if len(c.prefix) > 0 {
+		n := copy(p, c.prefix)
+		c.prefix = c.prefix[n:]
+		return n, nil
+	}
+	return c.Conn.Read(p)
+}
+
+type oneShotListener struct {
+	conn net.Conn
+	ch   chan net.Conn
+}
+
+func serveOne(conn net.Conn, handler http.Handler) {
+	ch := make(chan net.Conn, 1)
+	ch <- conn
+	close(ch)
+	_ = (&http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       50 * time.Millisecond,
+	}).Serve(&oneShotListener{conn: conn, ch: ch})
+}
+
+func (l *oneShotListener) Accept() (net.Conn, error) {
+	conn, ok := <-l.ch
+	if !ok {
+		return nil, io.EOF
+	}
+	return conn, nil
+}
+
+func (l *oneShotListener) Close() error { return nil }
+
+func (l *oneShotListener) Addr() net.Addr { return l.conn.LocalAddr() }
+
+func TestHTTPToHTTPSMismatchRetriesOverTLS(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.ExecutionId = t.Name()
+	testutils.Init(options)
+
+	const page = "cpanel-login-ok"
+	target, tlsHits := servePlainOrTLS(t, mismatchPage(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "close")
+		_, _ = io.WriteString(w, page)
+	}))
+	request := &Request{
+		ID:     "http-to-https-self-heal",
+		Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
+		Path:   []string{"{{BaseURL}}/"},
+		Operators: operators.Operators{Matchers: []*matchers.Matcher{{
+			Part:  "body",
+			Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+			Words: []string{page},
+		}}},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   request.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	require.NoError(t, request.Compile(executerOpts))
+
+	var matched bool
+	err := request.ExecuteWithResults(
+		contextargs.NewWithInput(context.Background(), target),
+		make(output.InternalEvent),
+		make(output.InternalEvent),
+		func(event *output.InternalWrappedEvent) {
+			if event.OperatorsResult != nil && event.OperatorsResult.Matched {
+				matched = true
+			}
+		},
+	)
+	require.NoError(t, err)
+	require.True(t, matched, "the discovering request must be retried over TLS and matched")
+	require.Equal(t, int32(1), tlsHits.Load())
+}
+
+func TestHTTPToHTTPSMismatchReplaysPostBody(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.ExecutionId = t.Name()
+	testutils.Init(options)
+
+	const payload = "user=root&pass=secret"
+	const page = "cpanel-login-ok"
+	var gotMu sync.Mutex
+	var gotBody string
+	var gotLength int64
+	target, tlsHits := servePlainOrTLS(t, mismatchPage(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, readErr := io.ReadAll(r.Body)
+		gotMu.Lock()
+		if readErr == nil {
+			gotBody = string(body)
+			gotLength = r.ContentLength
+		}
+		gotMu.Unlock()
+		w.Header().Set("Connection", "close")
+		_, _ = io.WriteString(w, page)
+	}))
+
+	request := &Request{
+		ID:     "http-to-https-post-body",
+		Method: HTTPMethodTypeHolder{MethodType: HTTPPost},
+		Path:   []string{"{{BaseURL}}/login"},
+		Body:   payload,
+		Operators: operators.Operators{Matchers: []*matchers.Matcher{{
+			Part:  "body",
+			Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+			Words: []string{page},
+		}}},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   request.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	require.NoError(t, request.Compile(executerOpts))
+
+	var matched bool
+	err := request.ExecuteWithResults(
+		contextargs.NewWithInput(context.Background(), target),
+		make(output.InternalEvent),
+		make(output.InternalEvent),
+		func(event *output.InternalWrappedEvent) {
+			if event.OperatorsResult != nil && event.OperatorsResult.Matched {
+				matched = true
+			}
+		},
+	)
+	require.NoError(t, err)
+	require.True(t, matched)
+	require.Equal(t, int32(1), tlsHits.Load())
+	gotMu.Lock()
+	defer gotMu.Unlock()
+	require.Equal(t, payload, gotBody)
+	require.Equal(t, int64(len(payload)), gotLength)
+}
+
+func TestHTTPToHTTPSUnrelated400IsNotRetried(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.ExecutionId = t.Name()
+	testutils.Init(options)
+
+	target, tlsHits := servePlainOrTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "close")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, "unrelated application error")
+	}), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "close")
+		_, _ = io.WriteString(w, "should-not-run")
+	}))
+
+	request := &Request{
+		ID:     "http-to-https-unrelated-400",
+		Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
+		Path:   []string{"{{BaseURL}}/"},
+		Operators: operators.Operators{Matchers: []*matchers.Matcher{{
+			Part:  "body",
+			Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+			Words: []string{"unrelated application error"},
+		}}},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   request.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	require.NoError(t, request.Compile(executerOpts))
+
+	var matched bool
+	err := request.ExecuteWithResults(
+		contextargs.NewWithInput(context.Background(), target),
+		make(output.InternalEvent),
+		make(output.InternalEvent),
+		func(event *output.InternalWrappedEvent) {
+			if event.OperatorsResult != nil && event.OperatorsResult.Matched {
+				matched = true
+			}
+		},
+	)
+	require.NoError(t, err)
+	require.True(t, matched, "an ordinary 400 is still a response the matcher can see")
+	require.Equal(t, int32(0), tlsHits.Load())
 }
