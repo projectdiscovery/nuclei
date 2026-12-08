@@ -33,6 +33,9 @@ type EncryptionInfo struct {
 	Options            map[int][]int
 }
 
+// errReadCap is returned when the prompt was not found within ReadCapBytes.
+var errReadCap = errors.New("prompt not found (read cap reached)")
+
 // Client wraps a Telnet connection with tiny helpers.
 type Client struct {
 	Conn            net.Conn
@@ -84,6 +87,9 @@ func (c *Client) Close() error {
 	return c.Conn.Close()
 }
 
+// maxEncryptionBanner caps the banner DetectEncryption collects.
+const maxEncryptionBanner = 64 * 1024
+
 // DetectEncryption detects if a telnet server supports encryption.
 // Based on Nmap's telnet-encryption.nse script functionality.
 // WARNING: The connection becomes unusable after calling this function
@@ -109,9 +115,16 @@ func DetectEncryption(conn net.Conn, timeout time.Duration) (*EncryptionInfo, er
 	supportsEncryption := false
 	var banner []byte
 
-	// Read responses until we get encryption info or timeout
-	for {
-		_ = conn.SetReadDeadline(time.Now().Add(1 * time.Second))
+	// Read responses until the server goes quiet, the overall timeout passes or
+	// the banner cap is reached, so a server that keeps sending cannot hold the
+	// scan or grow the banner without bound.
+	deadline := time.Now().Add(timeout)
+	for len(banner) < maxEncryptionBanner && time.Now().Before(deadline) {
+		readBy := time.Now().Add(1 * time.Second)
+		if readBy.After(deadline) {
+			readBy = deadline
+		}
+		_ = conn.SetReadDeadline(readBy)
 		buffer := make([]byte, 1024)
 		n, err := conn.Read(buffer)
 		if err != nil {
@@ -259,7 +272,7 @@ func (c *Client) Auth(ctx context.Context, username, password string) error {
 	match, got, err := c.readUntil(ctx,
 		append(append([]string{}, c.FailBanners...), c.ShellPrompts...)...,
 	)
-	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+	if err != nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, errReadCap) {
 		return fmt.Errorf("post-auth read: %s (got: %s)", preview(got, 200), err)
 	}
 	low := strings.ToLower(match)
@@ -308,35 +321,51 @@ func (c *Client) readUntil(ctx context.Context, needles ...string) (matched stri
 	var b strings.Builder
 	tmp := make([]byte, 1)
 
-	// Maximum iteration counter to prevent infinite loops
-	maxIterations := 20
-	iterationCount := 0
+	longest := 0
+	for _, n := range lowNeedles {
+		longest = max(longest, len(n))
+	}
+
+	// consumed counts every byte taken off the wire, negotiation included, so a
+	// server that never prompts cannot keep us reading until the deadline.
+	// Counting loop iterations instead would stop after a few bytes of banner.
+	limit := c.ReadCapBytes
+	if limit <= 0 {
+		limit = 64 * 1024
+	}
+	consumed := 0
+	readByte := func() (byte, error) {
+		if consumed >= limit {
+			return 0, errReadCap
+		}
+		bb, err := c.rd.ReadByte()
+		if err == nil {
+			consumed++
+		}
+		return bb, err
+	}
 
 	for {
-		iterationCount++
-		// if we have iterated more than maxIterations, return
-		if iterationCount > maxIterations {
-			return "", b.String(), nil
-		}
 		// honor context deadline on every read
 		c.setDeadlineFromCtx(ctx, false)
-		_, err := c.rd.Read(tmp)
+		first, err := readByte()
 		if err != nil {
 			if ne, ok := err.(net.Error); ok && ne.Timeout() {
 				return "", b.String(), context.DeadlineExceeded
 			}
 			return "", b.String(), err
 		}
+		tmp[0] = first
 
 		// Telnet IAC (Interpret As Command)
 		if tmp[0] == 255 { // IAC
-			cmd, err := c.rd.ReadByte()
+			cmd, err := readByte()
 			if err != nil {
 				return "", b.String(), err
 			}
 			switch cmd {
 			case 251, 252, 253, 254: // WILL, WONT, DO, DONT
-				opt, err := c.rd.ReadByte()
+				opt, err := readByte()
 				if err != nil {
 					return "", b.String(), err
 				}
@@ -355,12 +384,12 @@ func (c *Client) readUntil(ctx context.Context, needles ...string) (matched stri
 				}
 			case 250: // SB (subnegotiation): skip until SE
 				for {
-					bb, err := c.rd.ReadByte()
+					bb, err := readByte()
 					if err != nil {
 						return "", b.String(), err
 					}
 					if bb == 255 {
-						if se, err := c.rd.ReadByte(); err == nil && se == 240 { // SE
+						if se, err := readByte(); err == nil && se == 240 { // SE
 							break
 						}
 					}
@@ -373,14 +402,17 @@ func (c *Client) readUntil(ctx context.Context, needles ...string) (matched stri
 
 		// regular data byte
 		b.WriteByte(tmp[0])
-		lower := strings.ToLower(b.String())
-		for i, n := range lowNeedles {
-			if strings.Contains(lower, n) {
-				return needles[i], b.String(), nil
-			}
+		// Only the tail can hold a new match: earlier bytes were already checked.
+		all := b.String()
+		tail := all
+		if len(tail) > longest {
+			tail = tail[len(tail)-longest:]
 		}
-		if b.Len() > c.ReadCapBytes {
-			return "", b.String(), errors.New("prompt not found (read cap reached)")
+		tail = strings.ToLower(tail)
+		for i, n := range lowNeedles {
+			if strings.Contains(tail, n) {
+				return needles[i], all, nil
+			}
 		}
 	}
 }
