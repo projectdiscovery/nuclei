@@ -98,6 +98,7 @@ func isRequired(schema *openapi3.Schema, key string) bool {
 type cachedSchema struct {
 	pending bool
 	out     interface{}
+	err     error
 }
 
 var (
@@ -122,40 +123,26 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 	} else if cached.pending {
 		return nil, ErrRecursive
 	} else {
-		return cached.out, nil
+		// a schema that failed fails the same way each time it is looked up
+		return cached.out, cached.err
 	}
 
 	defer func() {
 		cached.pending = false
 		cached.out = out
+		cached.err = err
 	}()
 
 	// Handle combining keywords
 	if len(schema.OneOf) > 0 {
-		var ex interface{}
-		var err error
-
-		for _, candidate := range schema.OneOf {
-			ex, err = openAPIExample(candidate.Value, cache)
-			if err == nil {
-				break
-			}
-		}
+		ex, err := firstCandidateExample(schema, schema.OneOf, cache)
 		if err != nil {
 			return ex, err
 		}
 		return withOwnProperties(schema, ex, cache)
 	}
 	if len(schema.AnyOf) > 0 {
-		var ex interface{}
-		var err error
-
-		for _, candidate := range schema.AnyOf {
-			ex, err = openAPIExample(candidate.Value, cache)
-			if err == nil {
-				break
-			}
-		}
+		ex, err := firstCandidateExample(schema, schema.AnyOf, cache)
 		if err != nil {
 			return ex, err
 		}
@@ -296,6 +283,39 @@ func objectExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedSc
 	return example, nil
 }
 
+// firstCandidateExample returns the example of the first oneOf or anyOf
+// candidate that has one. When the schema also declares properties of its own,
+// the first candidate that is an object is preferred, so they have an object to
+// join; otherwise the first candidate with an example is used.
+func firstCandidateExample(schema *openapi3.Schema, candidates openapi3.SchemaRefs, cache map[*openapi3.Schema]*cachedSchema) (interface{}, error) {
+	var first interface{}
+	var firstFound bool
+	var lastErr error
+	for _, candidate := range candidates {
+		ex, err := openAPIExample(candidate.Value, cache)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if len(schema.Properties) == 0 || isObjectExample(ex) {
+			return ex, nil
+		}
+		if !firstFound {
+			first, firstFound = ex, true
+		}
+	}
+	if firstFound {
+		return first, nil
+	}
+	return nil, lastErr
+}
+
+// isObjectExample reports whether an example is a JSON object.
+func isObjectExample(example interface{}) bool {
+	_, ok := example.(map[string]interface{})
+	return ok
+}
+
 // withOwnProperties adds the properties declared next to allOf, oneOf or anyOf
 // to the example of the combined schemas, which would otherwise drop them.
 func withOwnProperties(schema *openapi3.Schema, combined interface{}, cache map[*openapi3.Schema]*cachedSchema) (interface{}, error) {
@@ -313,7 +333,11 @@ func withOwnProperties(schema *openapi3.Schema, combined interface{}, cache map[
 	// copy: the combined example may be a cached example of another schema
 	result := maps.Clone(merged)
 	if ownMap, ok := own.(map[string]interface{}); ok {
-		maps.Copy(result, ownMap)
+		for k, v := range ownMap {
+			if _, exists := result[k]; !exists {
+				result[k] = v
+			}
+		}
 	}
 	return result, nil
 }

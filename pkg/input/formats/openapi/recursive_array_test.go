@@ -85,3 +85,31 @@ func TestOpenAPIExclusiveBoundAtZero(t *testing.T) {
 	require.Greater(t, body["lo"], float64(0))
 	require.Less(t, body["hi"], float64(0))
 }
+
+// A required recursive array shared by two properties must not turn into null
+// the second time the schema is looked up: the request cannot be built.
+func TestOpenAPISharedRecursiveRequiredArrayIsNotNull(t *testing.T) {
+	spec := `{"openapi":"3.0.0","info":{"title":"t","version":"1"},"servers":[{"url":"http://x.test"}],
+"paths":{"/a":{"post":{"requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Top"}}}},"responses":{"200":{"description":"ok"}}}}},
+"components":{"schemas":{
+"Node":{"type":"object","properties":{"name":{"type":"string"},"children":{"$ref":"#/components/schemas/NodeList"}}},
+"NodeList":{"type":"array","items":{"$ref":"#/components/schemas/Node"}},
+"Top":{"type":"object","required":["list"],"properties":{"node":{"$ref":"#/components/schemas/Node"},"list":{"$ref":"#/components/schemas/NodeList"}}}}}}`
+	for _, body := range parseRecursive(t, spec) {
+		require.NotContains(t, body, `"list":null`)
+	}
+}
+
+// The example of the combined schemas wins over an own property of the same name.
+func TestOpenAPICombinedExampleWinsOverOwnProperty(t *testing.T) {
+	body := bodyOfTop(t, "3.0.0", `"Cat":{"type":"object","properties":{"petType":{"type":"string","enum":["cat"]}}},"Top":{"oneOf":[{"$ref":"#/components/schemas/Cat"}],"properties":{"petType":{"type":"string"},"extra":{"type":"integer"}}}`)
+	require.Equal(t, "cat", body["petType"])
+	require.Contains(t, body, "extra")
+}
+
+// Own properties are kept when the first oneOf candidate is not an object.
+func TestOpenAPIOwnPropertiesWithScalarFirstCandidate(t *testing.T) {
+	body := bodyOfTop(t, "3.0.0", `"Obj":{"type":"object","properties":{"a":{"type":"string"}}},"Top":{"oneOf":[{"type":"string"},{"$ref":"#/components/schemas/Obj"}],"properties":{"extra":{"type":"integer"}}}`)
+	require.Contains(t, body, "a")
+	require.Contains(t, body, "extra")
+}
