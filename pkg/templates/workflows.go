@@ -141,15 +141,17 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 			continue
 		}
 
-		// increment signed/unsigned counters
+		// increment signed/unsigned counters. RecordSignature creates the
+		// counter for verifiers registered at runtime, which SignatureStats
+		// does not preallocate.
 		if template.Verified {
-			if template.TemplateVerifier == "" {
-				SignatureStats[keys.PDVerifier].Add(1)
-			} else {
-				SignatureStats[template.TemplateVerifier].Add(1)
+			verifier := template.TemplateVerifier
+			if verifier == "" {
+				verifier = keys.PDVerifier
 			}
+			RecordSignature(verifier)
 		} else {
-			SignatureStats[Unsigned].Add(1)
+			RecordSignature(Unsigned)
 		}
 		workflowTemplates = append(workflowTemplates, template)
 	}
