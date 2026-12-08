@@ -28,6 +28,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/trackers/gitlab"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/trackers/jira"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/trackers/linear"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/trackers/servicenow"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/errkit"
@@ -130,6 +131,15 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		options.Linear.HttpClient = options.HttpClient
 		options.Linear.OmitRaw = options.OmitRaw
 		tracker, err := linear.New(options.Linear)
+		if err != nil {
+			return nil, errkit.Wrapf(err, "could not create reporting client: %v", ErrReportingClientCreation)
+		}
+		client.trackers = append(client.trackers, tracker)
+	}
+	if options.ServiceNow != nil {
+		options.ServiceNow.HttpClient = options.HttpClient
+		options.ServiceNow.OmitRaw = options.OmitRaw
+		tracker, err := servicenow.New(options.ServiceNow)
 		if err != nil {
 			return nil, errkit.Wrapf(err, "could not create reporting client: %v", ErrReportingClientCreation)
 		}
@@ -244,6 +254,7 @@ func CreateConfigIfNotExists() error {
 		Gitea:                 &gitea.Options{},
 		Jira:                  &jira.Options{},
 		Linear:                &linear.Options{},
+		ServiceNow:            &servicenow.Options{},
 		MarkdownExporter:      &markdown.Options{},
 		SarifExporter:         &sarif.Options{},
 		ElasticsearchExporter: &es.Options{},
