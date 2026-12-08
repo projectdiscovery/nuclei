@@ -41,10 +41,20 @@ func TestCloseReleasesFileAfterFlushFailure(t *testing.T) {
 	}
 }
 
+// New checks the path, but the directory can disappear before Close writes the
+// file, and Close must still say so.
 func TestCloseReportsCreateFailure(t *testing.T) {
-	exporter, err := New(&Options{File: filepath.Join(t.TempDir(), "missing", "results.jsonl")})
+	dir := filepath.Join(t.TempDir(), "reports")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	exporter, err := New(&Options{File: filepath.Join(dir, "results.jsonl")})
 	require.NoError(t, err)
+	require.NoError(t, os.Remove(dir))
 	require.ErrorContains(t, exporter.Close(), "failed to create JSONL file")
+}
+
+func TestNewRejectsUnwritableFile(t *testing.T) {
+	_, err := New(&Options{File: filepath.Join(t.TempDir(), "missing", "results.jsonl")})
+	require.ErrorContains(t, err, "cannot write report file")
 }
 
 func TestCloseFlushesPendingRows(t *testing.T) {

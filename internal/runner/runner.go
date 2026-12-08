@@ -180,7 +180,7 @@ func New(options *types.Options) (*Runner, error) {
 			DisablePublicTemplates: options.PublicTemplateDisableDownload,
 			Channel:                options.UpdateTemplatesChannel,
 		}
-		templatesVersion := config.DefaultConfig.TemplateVersion
+		templatesVersion := config.DefaultConfig.GetTemplateVersion()
 		if err := tm.FreshInstallIfNotExists(); err != nil {
 			runner.Logger.Warning().Msgf("Failed to install nuclei templates: %s\n", err)
 		}
@@ -202,7 +202,7 @@ func New(options *types.Options) (*Runner, error) {
 			noUpdates := !config.DefaultConfig.NeedsTemplateUpdate()
 			if tm.Channel == installer.TemplatesChannelLatest {
 				// the latest channel updates without a new release
-				noUpdates = config.DefaultConfig.TemplateVersion == templatesVersion
+				noUpdates = config.DefaultConfig.GetTemplateVersion() == templatesVersion
 			}
 			if noUpdates {
 				runner.Logger.Info().Msgf("No new updates found for nuclei templates")
@@ -1157,8 +1157,7 @@ func (r *Runner) displayExecutionInfo(store *loader.Store) {
 		if len(store.Workflows()) > 0 {
 			r.Logger.Info().Msgf("Workflows loaded for current scan: %d", len(store.Workflows()))
 		}
-		for k, v := range templates.SignatureStats {
-			value := v.Load()
+		for k, value := range templates.SignatureStatsSnapshot() {
 			if value > 0 {
 				if k == templates.Unsigned && !r.options.Silent && !config.DefaultConfig.HideTemplateSigWarning {
 					r.Logger.Warning().Msgf("Loading %d unsigned templates for scan. Use with caution.", value)

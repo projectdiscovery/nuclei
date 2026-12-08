@@ -98,15 +98,19 @@ func (r *Request) parseAnnotations(rawRequest string, request *retryablehttp.Req
 			request.Scheme = "https"
 		}
 
-		value = stringsutil.TrimPrefixAny(value, "http://", "https://")
+		value = trimSchemePrefix(value)
 
 		if isHostPort(value) {
 			request.URL.Host = value
 		} else {
+			// JoinHostPort adds the brackets of an IPv6 literal itself, so take
+			// them off a bracketed value first
+			host := strings.TrimSuffix(strings.TrimPrefix(value, "["), "]")
 			hostPort := value
-			port := request.Port()
-			if port != "" {
-				hostPort = net.JoinHostPort(hostPort, port)
+			if port := request.Port(); port != "" {
+				hostPort = net.JoinHostPort(host, port)
+			} else if strings.Contains(host, ":") {
+				hostPort = "[" + host + "]"
 			}
 			request.URL.Host = hostPort
 		}
@@ -116,12 +120,16 @@ func (r *Request) parseAnnotations(rawRequest string, request *retryablehttp.Req
 	// @tls-sni:target
 	if hosts := reSniAnnotation.FindStringSubmatch(annotations); len(hosts) > 0 {
 		value := strings.TrimSpace(hosts[1])
-		value = stringsutil.TrimPrefixAny(value, "http://", "https://")
+		value = trimSchemePrefix(value)
 
 		var literal bool
 		switch value {
 		case "request.host":
+			// the Host header may carry a port, which is not part of a server name
 			value = request.Host
+			if host, _, err := net.SplitHostPort(value); err == nil {
+				value = host
+			}
 		case "interactsh-url":
 			if r.options == nil || r.options.Interactsh == nil {
 				overrides.err = commoninteractsh.ErrInteractshClientNotInitialized
@@ -179,6 +187,19 @@ func (r *Request) parseAnnotations(rawRequest string, request *retryablehttp.Req
 	overrides.request = request
 
 	return
+}
+
+// trimSchemePrefix strips a leading http:// or https:// ignoring case, like
+// the scheme detection above: an annotation written "@Host:HTTPS://host" must
+// not leave "HTTPS://host" as the value.
+func trimSchemePrefix(value string) string {
+	switch {
+	case stringsutil.HasPrefixI(value, "http://"):
+		return value[len("http://"):]
+	case stringsutil.HasPrefixI(value, "https://"):
+		return value[len("https://"):]
+	}
+	return value
 }
 
 func isHostPort(value string) bool {
