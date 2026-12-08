@@ -3,6 +3,7 @@ package openapi
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -84,6 +85,71 @@ func excludeFromMode(schema *openapi3.Schema) bool {
 	return false
 }
 
+// numberExample picks a number inside the bounds of the schema: zero when it
+// fits, else the nearest bound, or a value between two exclusive bounds. It
+// honours OpenAPI 3.0 boolean and 3.1 numeric exclusive bounds, whole numbers
+// for integers and multipleOf, which may be fractional.
+func numberExample(schema *openapi3.Schema, integer bool) float64 {
+	lo, hi := math.Inf(-1), math.Inf(1)
+	loExclusive, hiExclusive := false, false
+	if schema.Min != nil {
+		lo, loExclusive = *schema.Min, schema.ExclusiveMin.IsTrue()
+	}
+	if v := schema.ExclusiveMin.Value; v != nil && *v >= lo {
+		lo, loExclusive = *v, true
+	}
+	if schema.Max != nil {
+		hi, hiExclusive = *schema.Max, schema.ExclusiveMax.IsTrue()
+	}
+	if v := schema.ExclusiveMax.Value; v != nil && *v <= hi {
+		hi, hiExclusive = *v, true
+	}
+	valid := func(x float64) bool {
+		return (x > lo || (!loExclusive && x == lo)) && (x < hi || (!hiExclusive && x == hi))
+	}
+
+	value := 0.0
+	if !valid(value) {
+		below := value < lo || (value == lo && loExclusive)
+		switch {
+		case below && !loExclusive:
+			value = lo
+		case below && !math.IsInf(hi, 1):
+			// both bounds exclusive: half way
+			value = (lo + hi) / 2.0
+		case below:
+			value = lo + 1
+		case !hiExclusive:
+			value = hi
+		case !math.IsInf(lo, -1):
+			value = (lo + hi) / 2.0
+		default:
+			value = hi - 1
+		}
+	}
+	if integer && value != math.Trunc(value) {
+		for _, candidate := range []float64{math.Ceil(value), math.Floor(value)} {
+			if valid(candidate) {
+				value = candidate
+				break
+			}
+		}
+	}
+	if schema.MultipleOf != nil && *schema.MultipleOf > 0 {
+		step := *schema.MultipleOf
+		base := math.Ceil(value / step)
+		for i := 0.0; i <= 1000; i++ {
+			for _, k := range []float64{base + i, base - 1 - i} {
+				candidate := k * step
+				if valid(candidate) && (!integer || candidate == math.Trunc(candidate)) {
+					return candidate
+				}
+			}
+		}
+	}
+	return value
+}
+
 // hasType reports whether the schema declares typ. OpenAPI 3.1 allows a list
 // such as ["string", "null"], which a single-type check does not match.
 func hasType(schema *openapi3.Schema, typ string) bool {
@@ -162,7 +228,12 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 				return nil, ErrNoExample
 			}
 
-			maps.Copy(example, value)
+			// the first schema to give a field keeps it
+			for k, v := range value {
+				if _, exists := example[k]; !exists {
+					example[k] = v
+				}
+			}
 		}
 		return withOwnProperties(schema, example, cache)
 	}
@@ -171,35 +242,7 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 	case hasType(schema, "boolean"):
 		return true, nil
 	case hasType(schema, "number"), hasType(schema, "integer"):
-		value := 0.0
-
-		if schema.Min != nil && (*schema.Min > value || (schema.ExclusiveMin.IsTrue() && *schema.Min == value)) {
-			value = *schema.Min
-			if schema.ExclusiveMin.IsTrue() {
-				if schema.Max != nil {
-					// Make the value half way.
-					value = (*schema.Min + *schema.Max) / 2.0
-				} else {
-					value++
-				}
-			}
-		}
-
-		if schema.Max != nil && (*schema.Max < value || (schema.ExclusiveMax.IsTrue() && *schema.Max == value)) {
-			value = *schema.Max
-			if schema.ExclusiveMax.IsTrue() {
-				if schema.Min != nil {
-					// Make the value half way.
-					value = (*schema.Min + *schema.Max) / 2.0
-				} else {
-					value--
-				}
-			}
-		}
-
-		if schema.MultipleOf != nil && int(value)%int(*schema.MultipleOf) != 0 {
-			value += float64(int(*schema.MultipleOf) - (int(value) % int(*schema.MultipleOf)))
-		}
+		value := numberExample(schema, hasType(schema, "integer"))
 
 		if hasType(schema, "integer") {
 			return int(value), nil

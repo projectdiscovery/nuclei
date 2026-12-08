@@ -113,3 +113,36 @@ func TestOpenAPIOwnPropertiesWithScalarFirstCandidate(t *testing.T) {
 	require.Contains(t, body, "a")
 	require.Contains(t, body, "extra")
 }
+
+// A fractional multipleOf used to divide by zero.
+func TestOpenAPIFractionalMultipleOf(t *testing.T) {
+	body := bodyOfTop(t, "3.0.0", `"Top":{"type":"object","properties":{"n":{"type":"number","multipleOf":0.5,"minimum":0.2},"i":{"type":"integer","multipleOf":2.5,"minimum":1}}}`)
+	n := body["n"].(float64)
+	require.GreaterOrEqual(t, n, 0.2)
+	require.InDelta(t, 0, n/0.5-float64(int(n/0.5+0.5)), 1e-9, "a multiple of 0.5")
+	i := body["i"].(float64)
+	require.GreaterOrEqual(t, i, float64(1))
+	require.Equal(t, float64(int(i)), i)
+	require.InDelta(t, 0, i/2.5-float64(int(i/2.5+0.5)), 1e-9, "a whole multiple of 2.5")
+}
+
+// Integers stay inside exclusive bounds such as (0, 1], where half way is 0.5.
+func TestOpenAPIIntegerInsideExclusiveBounds(t *testing.T) {
+	body := bodyOfTop(t, "3.0.0", `"Top":{"type":"object","properties":{"a":{"type":"integer","minimum":0,"exclusiveMinimum":true,"maximum":1}}}`)
+	require.EqualValues(t, 1, body["a"])
+}
+
+// OpenAPI 3.1 gives the exclusive bounds as numbers.
+func TestOpenAPINumericExclusiveBounds(t *testing.T) {
+	body := bodyOfTop(t, "3.1.0", `"Top":{"type":"object","properties":{"lo":{"type":"integer","exclusiveMinimum":5},"hi":{"type":"integer","exclusiveMaximum":-5},"both":{"type":"number","exclusiveMinimum":0,"exclusiveMaximum":1}}}`)
+	require.Greater(t, body["lo"], float64(5))
+	require.Less(t, body["hi"], float64(-5))
+	require.Greater(t, body["both"], float64(0))
+	require.Less(t, body["both"], float64(1))
+}
+
+// With allOf, a later schema does not overwrite a value an earlier one gave.
+func TestOpenAPIAllOfKeepsTheFirstValueOfOverlappingFields(t *testing.T) {
+	body := bodyOfTop(t, "3.0.0", `"Cat":{"type":"object","properties":{"petType":{"type":"string","enum":["cat"]}}},"Pet":{"type":"object","properties":{"petType":{"type":"string"}}},"Top":{"allOf":[{"$ref":"#/components/schemas/Cat"},{"$ref":"#/components/schemas/Pet"}]}`)
+	require.Equal(t, "cat", body["petType"])
+}
