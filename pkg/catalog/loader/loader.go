@@ -449,6 +449,7 @@ func (store *Store) cacheValidatedMetadata(templatePath string, template *templa
 		return metadata
 	}
 	metadata.ModTime = info.ModTime()
+	metadata.Size = info.Size()
 
 	store.metadataIndex.Set(templatePath, metadata)
 	return metadata
