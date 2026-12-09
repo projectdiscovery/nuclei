@@ -55,7 +55,26 @@ func NormalizeHostPort(rawURL string) string {
 
 	// Return just hostname:port (no scheme prefix), with the brackets an IPv6
 	// host needs so the key is unambiguous.
-	return net.JoinHostPort(strings.ToLower(hostname), port)
+	return net.JoinHostPort(lowerHost(trimHostBrackets(hostname)), port)
+}
+
+// lowerHost lowercases a host name. The zone of an IPv6 link local address,
+// after the "%", is an interface name and is case sensitive, so it is kept as
+// it was written.
+func lowerHost(host string) string {
+	if i := strings.LastIndexByte(host, '%'); i >= 0 {
+		return strings.ToLower(host[:i]) + host[i:]
+	}
+	return strings.ToLower(host)
+}
+
+// trimHostBrackets removes the brackets an IPv6 literal carries in a URL, so
+// that net.JoinHostPort can add them back once instead of bracketing twice.
+func trimHostBrackets(host string) string {
+	if len(host) > 1 && host[0] == '[' && host[len(host)-1] == ']' {
+		return host[1 : len(host)-1]
+	}
+	return host
 }
 
 // extractHostPort attempts to extract host:port from a string when URL parsing fails
@@ -78,6 +97,12 @@ func extractHostPort(s string) string {
 		s = s[:idx]
 	}
 
+	// Credentials are not part of the host: the key is the bucket for the host,
+	// and a password must never end up in it.
+	if idx := strings.LastIndexByte(s, '@'); idx != -1 {
+		s = s[idx+1:]
+	}
+
 	if s == "" {
 		return original // Return original if we can't extract anything
 	}
@@ -90,10 +115,10 @@ func extractHostPort(s string) string {
 			port = defaultPort(scheme)
 		}
 		// Return just host:port (no scheme prefix)
-		return net.JoinHostPort(strings.ToLower(host), port)
+		return net.JoinHostPort(lowerHost(trimHostBrackets(host)), port)
 	}
 
-	return net.JoinHostPort(strings.ToLower(s), defaultPort(scheme))
+	return net.JoinHostPort(lowerHost(trimHostBrackets(s)), defaultPort(scheme))
 }
 
 func defaultPort(scheme string) string {

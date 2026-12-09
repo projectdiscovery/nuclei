@@ -37,3 +37,25 @@ func TestNormalizeHostPortCanonicalHost(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeHostPortEdgeCases(t *testing.T) {
+	// the zone identifier of an IPv6 link local address is case sensitive
+	if got, want := NormalizeHostPort("http://[fe80::1%25Eth0]/x"), "[fe80::1%Eth0]:80"; got != want {
+		t.Errorf("zone identifier: NormalizeHostPort = [%s], want [%s]", got, want)
+	}
+	// an upper case scheme with an IPv6 literal and no port must not end up
+	// bracketed twice
+	if got, want := NormalizeHostPort("HTTP://[::1]/x"), "[::1]:80"; got != want {
+		t.Errorf("upper case scheme with an IPv6 host: NormalizeHostPort = [%s], want [%s]", got, want)
+	}
+	if a, b := NormalizeHostPort("HTTP://[::1]/x"), NormalizeHostPort("http://[::1]:80/x"); a != b {
+		t.Errorf("the two spellings split the key: [%s] and [%s]", a, b)
+	}
+	// credentials are not part of the host
+	if got, want := NormalizeHostPort("HTTP://user:pass@Example.com:443/a"), "example.com:443"; got != want {
+		t.Errorf("userinfo in the fallback: NormalizeHostPort = [%s], want [%s]", got, want)
+	}
+	if got, want := NormalizeHostPort("http://user:pass@example.com/a"), "example.com:80"; got != want {
+		t.Errorf("userinfo in the parsed form: NormalizeHostPort = [%s], want [%s]", got, want)
+	}
+}
