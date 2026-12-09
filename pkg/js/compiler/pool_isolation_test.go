@@ -72,7 +72,6 @@ func TestPooledExecutionIsolatesGlobalsPrototypesAndBuiltins(t *testing.T) {
 
 	assertClean := func(rt *goja.Runtime, res ExecuteResult) {
 		require.NotNil(t, rt)
-		require.NotSame(t, poisonRT, rt, "executed runtime must not be reused")
 		for key, want := range map[string]string{
 			"leaked": "undefined", "proto": "undefined", "sym": "undefined", "mod": "undefined",
 			"bytes": "object", "structs": "object", "log": "function",
@@ -116,7 +115,62 @@ func TestPooledExecutionIsolatesGlobalsPrototypesAndBuiltins(t *testing.T) {
 		require.NoError(t, out.err)
 		assertClean(out.rt, out.res)
 	}
-	require.Equal(t, int64(2+concurrency), created.Load(), "each pooled execution must create a fresh runtime")
+	require.Less(t, created.Load(), int64(2+concurrency), "clean pooled runtimes should be reused")
+}
+
+func TestPooledExecutionDiscardsIrreversiblyMutatedRuntime(t *testing.T) {
+	previousPool := gojapool
+	gojapool = &sync.Pool{
+		New: func() any {
+			return createNewRuntime()
+		},
+	}
+	t.Cleanup(func() { gojapool = previousPool })
+
+	c := New()
+	execOpts := func(src string, cb func(*goja.Runtime) error) *ExecuteOptions {
+		s := src
+		return &ExecuteOptions{
+			Source:          &s,
+			Callback:        cb,
+			TimeoutVariants: &types.Timeouts{JsCompilerExecutionTimeout: 5 * time.Second},
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "non-configurable global",
+			src:  `Object.defineProperty(globalThis, "stuck", { value: "secret", configurable: false }); ExportAs("ok", "1"); true;`,
+		},
+		{
+			name: "non-extensible globalThis",
+			src:  `Object.preventExtensions(globalThis); ExportAs("ok", "1"); true;`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var badRT *goja.Runtime
+			_, err := c.ExecuteWithOptions(t.Context(), mustCompileAuto(t, tc.src), NewExecuteArgs(), execOpts(tc.src, func(rt *goja.Runtime) error {
+				badRT = rt
+				return nil
+			}))
+			require.NoError(t, err)
+			require.NotNil(t, badRT)
+
+			checkSrc := `ExportAs("stuck", typeof stuck); ExportAs("ext", String(Object.isExtensible(globalThis))); true;`
+			var nextRT *goja.Runtime
+			res, err := c.ExecuteWithOptions(t.Context(), mustCompileAuto(t, checkSrc), NewExecuteArgs(), execOpts(checkSrc, func(rt *goja.Runtime) error {
+				nextRT = rt
+				return nil
+			}))
+			require.NoError(t, err)
+			require.NotSame(t, badRT, nextRT, "irreversibly mutated runtime must be discarded")
+			require.Equal(t, "undefined", res["stuck"])
+			require.Equal(t, "true", res["ext"])
+		})
+	}
 }
 
 // TestPooledExecutionReleasesSlotsAcrossRuns verifies that discarding executed
