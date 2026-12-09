@@ -963,3 +963,83 @@ func TestFileDecompressorMaxSize(t *testing.T) {
 		})
 	}
 }
+
+func TestFileArchiveExtractorContinuesAfterEntryScanError(t *testing.T) {
+	// Build a two-entry ZIP where the first entry has a corrupted CRC (causing
+	// archive/zip to return zip.ErrChecksum) and the second entry matches.
+	corruptPayload := []byte("CORRUPT_ENTRY_PAYLOAD\n")
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	w1, err := zw.CreateHeader(&zip.FileHeader{
+		Name:   "corrupt.txt",
+		Method: zip.Store,
+	})
+	require.NoError(t, err)
+	_, err = w1.Write(corruptPayload)
+	require.NoError(t, err)
+	w2, err := zw.Create("match.txt")
+	require.NoError(t, err)
+	_, err = w2.Write([]byte("SECOND_ENTRY_MATCH\n"))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+
+	zipBytes := zipBuf.Bytes()
+	idx := bytes.Index(zipBytes, corruptPayload)
+	require.NotEqual(t, -1, idx, "stored payload should appear verbatim in zip archive")
+	zipBytes[idx] ^= 0xff
+
+	inputDir := t.TempDir()
+	zipPath := filepath.Join(inputDir, "two-entries.zip")
+	require.NoError(t, os.WriteFile(zipPath, zipBytes, permissionutil.TempFilePermission))
+
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	templateID := "testing-extractor-entry-error"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	prog := &countingProgress{Progress: executerOpts.Progress}
+	executerOpts.Progress = prog
+
+	request := &Request{
+		ID:          templateID,
+		MaxSize:     "1Mb",
+		NoRecursive: false,
+		Extensions:  []string{"all"},
+		Archive:     true,
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{
+				{
+					Name:  "second-entry-match",
+					Part:  "raw",
+					Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+					Words: []string{"SECOND_ENTRY_MATCH"},
+				},
+			},
+		},
+		options: executerOpts,
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	var (
+		mu           sync.Mutex
+		matchedNames []string
+	)
+	input := contextargs.NewWithInput(t.Context(), inputDir)
+	err = request.ExecuteWithResults(input, make(output.InternalEvent), make(output.InternalEvent), func(event *output.InternalWrappedEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, res := range event.Results {
+			if res.MatcherName != "" {
+				matchedNames = append(matchedNames, res.MatcherName)
+			}
+		}
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), prog.failed.Load(), "corrupt entry should be counted as failed")
+	require.Equal(t, int64(1), prog.requests.Load(), "second entry should still be scanned")
+	require.Contains(t, matchedNames, "second-entry-match")
+}

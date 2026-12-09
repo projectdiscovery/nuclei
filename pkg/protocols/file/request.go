@@ -130,7 +130,10 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 							gologger.Error().Msgf("%s\n", err)
 							// error while elaborating the file
 							request.options.Progress.IncrementFailedRequestsBy(1)
-							return err
+							if ctx.Err() != nil {
+								return ctx.Err()
+							}
+							return nil
 						}
 						dumpResponse(event, request.options, fileMatches, filePath)
 						callback(event)
