@@ -28,13 +28,25 @@ type Options struct {
 	BatchSize int `yaml:"batch-size"`
 }
 
+// defaultFile is used when no file is configured.
+const defaultFile = "nuclei-results.jsonl"
+
 // New creates a new JSONL exporter integration client based on options.
 func New(options *Options) (*Exporter, error) {
-	if options.File != "" {
-		if err := exportfile.CheckWritable(options.File); err != nil {
-			return nil, err
-		}
+	// An empty block in the generated reporting config must not end in a failed
+	// write after the scan: fall back to a default file, as the CSV and PDF
+	// exporters do, and check it can be written now.
+	opts := &Options{}
+	if options != nil {
+		*opts = *options
 	}
+	if opts.File == "" {
+		opts.File = defaultFile
+	}
+	if err := exportfile.CheckWritable(opts.File); err != nil {
+		return nil, err
+	}
+	options = opts
 	exporter := &Exporter{
 		mutex:   &sync.Mutex{},
 		options: options,
