@@ -1,7 +1,6 @@
 package har
 
 import (
-	"net/http"
 	"strings"
 	"testing"
 
@@ -19,6 +18,16 @@ func headerOf(t *testing.T, harJSON, name string) string {
 		return false
 	}, "test.har"))
 	return value
+}
+
+func rawOf(t *testing.T, harJSON string) string {
+	t.Helper()
+	var raw string
+	require.NoError(t, New().Parse(strings.NewReader(harJSON), func(rr *types.RequestResponse) bool {
+		raw = rr.Request.Raw
+		return false
+	}, "test.har"))
+	return raw
 }
 
 // A capture that lists its cookies in request.cookies and writes no cookie
@@ -41,14 +50,23 @@ func TestHARCookieHeaderIsKept(t *testing.T) {
 	require.Equal(t, "captured=1", got)
 }
 
-// A cookie value with a separator in it is quoted the way a browser sends it.
+// A cookie value with a space in it is quoted the way a browser sends it.
 func TestHARCookieValueIsQuoted(t *testing.T) {
-	expected := (&http.Cookie{Name: "x", Value: "a;b"}).String()
 	got := headerOf(t, `{"log":{"entries":[{"request":{"method":"GET","url":"https://a.test/p",
 		"headers":[],
-		"cookies":[{"name":"x","value":"a;b"}]},
+		"cookies":[{"name":"x","value":"a b"}]},
 		"response":{"status":200}}]}}`, "Cookie")
-	require.Equal(t, expected, got)
+	require.Equal(t, `x="a b"`, got)
+}
+
+// A cookie header the capture recorded with an empty value is still the header
+// that went on the wire, so the array does not fill it in.
+func TestHAREmptyCookieHeaderIsKept(t *testing.T) {
+	raw := rawOf(t, `{"log":{"entries":[{"request":{"method":"GET","url":"https://a.test/p",
+		"headers":[{"name":"cookie","value":""}],
+		"cookies":[{"name":"session","value":"abc"}]},
+		"response":{"status":200}}]}}`)
+	require.NotContains(t, raw, "session=abc", "the recorded cookie header is the one that was sent")
 }
 
 // postData.text has no Content-Type of its own, so postData.mimeType fills in

@@ -212,9 +212,9 @@ func withContentType(headers []header, contentType string) []header {
 // withCookieHeader adds the cookies the capture listed in request.cookies when
 // it wrote no cookie header of its own, so a replayed request sends the
 // session it was captured with. A recorded cookie header is what went on the
-// wire and is kept as it is.
+// wire and is kept as it is, even when its value is empty.
 func withCookieHeader(headers []header, cookies []cookie) []header {
-	if len(cookies) == 0 || headerValue(headers, "Cookie") != "" {
+	if len(cookies) == 0 || hasHeader(headers, "Cookie") {
 		return headers
 	}
 	pairs := make([]string, 0, len(cookies))
@@ -258,6 +258,17 @@ func headerValue(headers []header, name string) string {
 		}
 	}
 	return ""
+}
+
+// hasHeader reports whether the capture recorded a header with this name,
+// whatever its value. An empty value is still a header the capture wrote.
+func hasHeader(headers []header, name string) bool {
+	for _, h := range headers {
+		if strings.EqualFold(h.Name, name) {
+			return true
+		}
+	}
+	return false
 }
 
 func rawResponseOf(e entry) string {
