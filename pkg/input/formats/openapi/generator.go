@@ -187,16 +187,28 @@ func objectParameterValue(value *openapi3.Parameter, object map[string]interface
 // every property in its own cookie. A plain object stays in one cookie.
 func objectCookies(value *openapi3.Parameter, object map[string]interface{}) []*http.Cookie {
 	if !explodeObjectParameter(value) {
-		return []*http.Cookie{{Name: value.Name, Value: objectParameterValue(value, object)}}
+		return []*http.Cookie{{Name: value.Name, Value: objectCookieValue(object)}}
 	}
 	keys := objectPropertyKeys(object)
 	cookies := make([]*http.Cookie, 0, len(keys))
 	for _, key := range keys {
-		// A property name carrying a separator would be read back as a
-		// different cookie, so it is form-encoded the way the style asks.
-		cookies = append(cookies, &http.Cookie{Name: url.QueryEscape(key), Value: types.ToString(object[key])})
+		// net/http sanitizes a cookie, dropping a name separator or a value byte
+		// it cannot send, so the form style is applied here: both the name and
+		// the value are form-encoded and come back unchanged on the wire.
+		cookies = append(cookies, &http.Cookie{Name: url.QueryEscape(key), Value: url.QueryEscape(types.ToString(object[key]))})
 	}
 	return cookies
+}
+
+// objectCookieValue renders a plain object as the value of its single cookie,
+// form-encoding the properties so a separator or a non-ASCII byte survives the
+// sanitizing net/http applies to a cookie value.
+func objectCookieValue(object map[string]interface{}) string {
+	parts := make([]string, 0, len(object)*2)
+	for _, key := range objectPropertyKeys(object) {
+		parts = append(parts, url.QueryEscape(key), url.QueryEscape(types.ToString(object[key])))
+	}
+	return strings.Join(parts, ",")
 }
 
 // explodeParameter reports whether an array is sent as repeated keys. Under

@@ -98,3 +98,25 @@ func TestExplodedCookieObjectEncodesPropertyNames(t *testing.T) {
 	require.Equal(t, "x%3Dy", cookies[0].Name)
 	require.Equal(t, "z", cookies[0].Value)
 }
+
+// net/http sanitizes a cookie value, dropping the bytes it cannot send, so the
+// form style is applied to the values as well as the names and a captured
+// separator or non-ASCII byte reaches the wire.
+func TestCookieObjectValuesAreFormEncoded(t *testing.T) {
+	req := requestOf(t, "/a", "{name: cf, in: cookie, explode: true, schema: {type: object, properties: {a: {type: string, default: \"x;y\"}, b: {type: string, default: \"café\"}}}}")
+	cookies := cookiesOf(t, req)
+	require.Len(t, cookies, 2)
+	require.Equal(t, "a", cookies[0].Name)
+	require.Equal(t, "x%3By", cookies[0].Value)
+	require.Equal(t, "b", cookies[1].Name)
+	require.Equal(t, "caf%C3%A9", cookies[1].Value)
+}
+
+// The plain object's single cookie keeps every value byte for the same reason.
+func TestPlainCookieObjectValuesAreFormEncoded(t *testing.T) {
+	req := requestOf(t, "/a", "{name: cf, in: cookie, explode: false, schema: {type: object, properties: {a: {type: string, default: \"x;y\"}}}}")
+	cookies := cookiesOf(t, req)
+	require.Len(t, cookies, 1)
+	require.Equal(t, "cf", cookies[0].Name)
+	require.Equal(t, "a,x%3By", cookies[0].Value)
+}
