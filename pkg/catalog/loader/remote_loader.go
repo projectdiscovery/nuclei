@@ -3,6 +3,7 @@ package loader
 import (
 	"bufio"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 	"sync"
@@ -138,13 +139,7 @@ func isTemplateFileURL(rawURL string) bool {
 	default:
 		return false
 	}
-	path := strings.ToLower(parsed.Path)
-	for _, extension := range config.GetSupportTemplateFileExtensions() {
-		if strings.HasSuffix(path, extension) {
-			return true
-		}
-	}
-	return false
+	return config.IsTemplateURL(rawURL)
 }
 
 func validateRemoteTemplateURL(inputURL string, remoteTemplateDomainList []string) error {
@@ -159,20 +154,51 @@ func validateRemoteTemplateURL(inputURL string, remoteTemplateDomainList []strin
 }
 
 // isAllowedRemoteTemplateHost reports whether the host of the URL is in the
-// allowlist. Host names are case-insensitive and an explicit port does not
-// make a different host, so an entry matches the full host or the bare
-// hostname.
+// allowlist. Host names are case-insensitive. An entry without a port admits
+// only the scheme's default port, so another service on the same host needs
+// its own entry; an entry with a port admits exactly that port.
 func isAllowedRemoteTemplateHost(parsedURL *url.URL, remoteTemplateDomainList []string) bool {
-	host := parsedURL.Host
 	hostname := parsedURL.Hostname()
+	port := parsedURL.Port()
+	if port == "" {
+		port = defaultRemoteTemplatePort(parsedURL.Scheme)
+	}
 	for _, entry := range remoteTemplateDomainList {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			continue
 		}
-		if strings.EqualFold(entry, host) || strings.EqualFold(entry, hostname) {
+		entryHost, entryPort := splitAllowlistEntry(entry)
+		if !strings.EqualFold(entryHost, hostname) {
+			continue
+		}
+		if entryPort == "" {
+			if port == defaultRemoteTemplatePort(parsedURL.Scheme) {
+				return true
+			}
+			continue
+		}
+		if entryPort == port {
 			return true
 		}
 	}
 	return false
+}
+
+// defaultRemoteTemplatePort is the port a URL of this scheme uses when it
+// carries none.
+func defaultRemoteTemplatePort(scheme string) string {
+	if strings.EqualFold(scheme, "http") {
+		return "80"
+	}
+	return "443"
+}
+
+// splitAllowlistEntry splits an allowlist entry into its host and port. An
+// entry without a port keeps an empty port.
+func splitAllowlistEntry(entry string) (string, string) {
+	if host, port, err := net.SplitHostPort(entry); err == nil {
+		return host, port
+	}
+	return strings.Trim(entry, "[]"), ""
 }

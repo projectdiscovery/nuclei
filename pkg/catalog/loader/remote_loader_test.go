@@ -59,6 +59,28 @@ func TestValidateRemoteTemplateURLHostMatching(t *testing.T) {
 	}
 }
 
+// An entry without a port admits only the scheme's default port, so another
+// service on the same host needs its own entry.
+func TestValidateRemoteTemplateURLRejectsOtherPorts(t *testing.T) {
+	cases := []struct {
+		name    string
+		target  string
+		allowed []string
+	}{
+		{"non-default port", "https://example.com:8443/templates/a.yaml", []string{"example.com"}},
+		{"non-default port over http", "http://example.com:8080/templates/a.yaml", []string{"example.com"}},
+		{"port differs from the listed one", "https://example.com:9443/templates/a.yaml", []string{"example.com:8443"}},
+		{"default port against a listed port", "https://example.com/templates/a.yaml", []string{"example.com:8443"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateRemoteTemplateURL(tc.target, tc.allowed); err == nil {
+				t.Fatalf("%s accepted for allowlist %v", tc.target, tc.allowed)
+			}
+		})
+	}
+}
+
 // A URL that points at a template is loaded as that template whatever its
 // query string or extension case, instead of being fetched and read as a
 // list of URLs.

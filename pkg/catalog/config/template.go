@@ -57,15 +57,10 @@ func GetKnownMiscDirectories() []string {
 
 // templateExtension returns the lowercased extension of a template path or
 // URL. A query string and a fragment are not part of a URL's path, so
-// https://host/t.json?raw=1 is a JSON template, not an unknown format. The
-// backslashes filepath.FromSlash leaves in a URL on Windows are turned back
-// into slashes before the URL is parsed.
+// https://host/t.json?raw=1 is a JSON template, not an unknown format: the
+// extension comes from the URL path, so a query string does not hide it.
 func templateExtension(pathOrURL string) string {
-	candidate := pathOrURL
-	if strings.Contains(candidate, `:\`) {
-		candidate = strings.ReplaceAll(candidate, `\`, "/")
-	}
-	if parsed, err := url.Parse(candidate); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+	if parsed, err := url.Parse(pathOrURL); err == nil && parsed.Scheme != "" && parsed.Host != "" {
 		return strings.ToLower(filepath.Ext(parsed.Path))
 	}
 	return strings.ToLower(filepath.Ext(pathOrURL))
@@ -94,12 +89,13 @@ func GetSupportTemplateFileExtensions() []string {
 // the path itself is case-sensitive on the server and must be left untouched.
 func IsTemplateURL(rawURL string) bool {
 	ext := templateExtension(rawURL)
-	for _, supported := range GetSupportTemplateFileExtensions() {
-		if ext == supported {
-			return true
-		}
+	if ext == "" {
+		// A URL that names the file in its query, such as
+		// https://host/download?file=t.yaml, has no extension in its path, so
+		// the URL's own suffix decides, as it did before the path rule.
+		ext = strings.ToLower(filepath.Ext(rawURL))
 	}
-	return false
+	return slices.Contains(GetSupportTemplateFileExtensions(), ext)
 }
 
 // IsTemplate returns true if the file is a template based on its path.
