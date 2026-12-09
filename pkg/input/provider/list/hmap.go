@@ -442,6 +442,9 @@ func (i *ListInputProvider) addInput(executionId string, item string) error {
 // header, SNI and template variables, and connections go to the ip, so the ip
 // is checked against the network policy (-eh, -lna) here.
 func (i *ListInputProvider) setPinned(executionId string, line targetprofile.Line) {
+	// the line is normalized like any other input, so a pinned target and a
+	// plain one for the same host end up as the same value
+	line.Target = i.normalizeTargetValue(line.Target)
 	if dialers := protocolstate.GetDialersWithId(executionId); dialers != nil && dialers.NetworkPolicy != nil {
 		if !dialers.NetworkPolicy.Validate(line.IP) {
 			gologger.Warning().Msgf("Skipping %s: ip %s is not allowed by the network policy", line.Target, line.IP)

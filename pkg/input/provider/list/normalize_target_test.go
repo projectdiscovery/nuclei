@@ -88,3 +88,43 @@ func TestSetSkipsNormalizationWhenDisabled(t *testing.T) {
 	})
 	require.Equal(t, []string{"HTTP://127.0.0.1:8080/A#frag"}, got)
 }
+
+// A pinned target gets the same normalization as any other: an upper-case
+// scheme must not make the ip selection reject the line, and the stored target
+// is the normalized form. With -dnm the target is stored as given and still
+// loads.
+func TestPinnedTargetNormalizesScheme(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+	input := &ListInputProvider{hostMap: hm, normalizeURLs: true, ipOptions: &ipOptions{IPV4: true}, profiles: targetprofile.NewRegistry(t.TempDir())}
+	defer input.Close()
+
+	line := `{"target":"HTTP://example.test/app#/login","ip":"192.0.2.10"}`
+	require.NoError(t, input.scanInputFromReader("", strings.NewReader(line)))
+
+	var got []string
+	input.Iterate(func(m *contextargs.MetaInput) bool {
+		got = append(got, m.Input)
+		require.Equal(t, "192.0.2.10", m.CustomIP)
+		return true
+	})
+	require.Equal(t, []string{"http://example.test/app#/login"}, got)
+	require.True(t, input.PinnedTargets())
+}
+
+func TestPinnedTargetKeepsSchemeWhenNormalizationDisabled(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+	input := &ListInputProvider{hostMap: hm, ipOptions: &ipOptions{IPV4: true}, profiles: targetprofile.NewRegistry(t.TempDir())}
+	defer input.Close()
+
+	line := `{"target":"HTTP://example.test/app#/login","ip":"192.0.2.10"}`
+	require.NoError(t, input.scanInputFromReader("", strings.NewReader(line)))
+
+	var got []string
+	input.Iterate(func(m *contextargs.MetaInput) bool {
+		got = append(got, m.Input)
+		return true
+	})
+	require.Equal(t, []string{"HTTP://example.test/app#/login"}, got)
+}
