@@ -109,7 +109,8 @@ func NewDefaultIndex() (*Index, error) {
 	return NewIndex("")
 }
 
-// Get retrieves metadata for a template path, validating freshness via mtime.
+// Get retrieves metadata for a template path, validating freshness against the
+// file's size and modification time.
 func (i *Index) Get(path string) (*Metadata, bool) {
 	i.mu.RLock()
 	metadata, found := i.cache.GetIfPresent(path)
@@ -159,7 +160,7 @@ func (i *Index) Set(path string, metadata *Metadata) (*Metadata, bool) {
 	i.cache.Set(path, stored)
 	i.dirty = true
 
-	_, found := i.cache.GetIfPresent(path)
+	_, found := i.cache.GetEntryQuietly(path)
 
 	return stored.clone(), found
 }
