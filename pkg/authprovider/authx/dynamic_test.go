@@ -461,6 +461,22 @@ func TestApplyValuesToSecret(t *testing.T) {
 		require.Equal(t, "abc-xyz", secret.Cookies[0].Value)
 	})
 
+	t.Run("keeps a base64 value ending in = in a raw cookie", func(t *testing.T) {
+		d := &Dynamic{
+			TemplatePath: "test.yaml",
+			Extracted:    map[string]interface{}{"token": "YWJjZA=="},
+		}
+		secret := &Secret{
+			Cookies: []Cookie{
+				{Raw: "session={{token}}; Path=/"},
+			},
+		}
+		err := d.applyValuesToSecret(secret)
+		require.NoError(t, err)
+		require.Equal(t, "session", secret.Cookies[0].Key)
+		require.Equal(t, "YWJjZA==", secret.Cookies[0].Value)
+	})
+
 	t.Run("replaces query params", func(t *testing.T) {
 		d := &Dynamic{
 			Extracted: map[string]interface{}{"apikey": "key-42"},
