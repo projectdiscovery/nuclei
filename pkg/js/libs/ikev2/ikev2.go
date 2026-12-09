@@ -2,15 +2,9 @@ package ikev2
 
 import (
 	"fmt"
-	"io"
 
-	"github.com/projectdiscovery/n3iwf/pkg/ike/message"
-	"github.com/projectdiscovery/n3iwf/pkg/logger"
+	"github.com/free5gc/ike/message"
 )
-
-func init() {
-	logger.Log.SetOutput(io.Discard)
-}
 
 type (
 	// IKEMessage is the IKEv2 message
@@ -65,11 +59,14 @@ func (m *IKEMessage) Encode() ([]byte, error) {
 	}
 
 	msg := &message.IKEMessage{
-		InitiatorSPI: m.InitiatorSPI,
-		Version:      m.Version,
-		ExchangeType: m.ExchangeType,
-		Flags:        m.Flags,
-		Payloads:     payloads,
+		IKEHeader: &message.IKEHeader{
+			InitiatorSPI: m.InitiatorSPI,
+			MajorVersion: m.Version >> 4,
+			MinorVersion: m.Version & 0x0f,
+			ExchangeType: m.ExchangeType,
+			Flags:        m.Flags,
+		},
+		Payloads: payloads,
 	}
 	encoded, err := msg.Encode()
 	return encoded, err
