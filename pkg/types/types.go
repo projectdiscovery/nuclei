@@ -586,6 +586,11 @@ type Options struct {
 	// LoadHelperFileFunction is a function that will be used to execute LoadHelperFile.
 	// If none is provided, then the default implementation will be used.
 	LoadHelperFileFunction LoadHelperFileFunction
+	// LocalFileAllowed reports whether -allow-local-file-access lets a helper
+	// or payload file at the given absolute path be read. It is installed by
+	// the protocol state layer, which owns the allowed roots. When nil, -lfa
+	// grants no extra helper access beyond the template rules.
+	LocalFileAllowed func(absPath string) bool
 	// Logger is the gologger instance for this optionset
 	Logger *gologger.Logger
 	// NoCacheTemplates disables caching of templates
@@ -896,6 +901,7 @@ func (options *Options) Copy() *Options {
 		InlineTargetsList:              options.InlineTargetsList,
 		ListTemplateProfiles:           options.ListTemplateProfiles,
 		LoadHelperFileFunction:         options.LoadHelperFileFunction,
+		LocalFileAllowed:               options.LocalFileAllowed,
 		Logger:                         options.Logger,
 		DoNotCacheTemplates:            options.DoNotCacheTemplates,
 		ExecutionId:                    options.ExecutionId,
@@ -1074,6 +1080,26 @@ func (options *Options) defaultLoadHelperFile(helperFile, templatePath string, c
 			return nil, errkit.Newf("access to helper file %v denied (hard link)", helperFile)
 		}
 		helperFile = absPath
+	} else {
+		// -lfa does not allow any file on the system. A helper must sit under
+		// one of the roots the flag documents (cwd, --allowed-paths and the
+		// nuclei-owned roots), or pass the template rules otherwise.
+		abs, absErr := filepath.Abs(helperFile)
+		if absErr == nil && options.LocalFileAllowed != nil && options.LocalFileAllowed(abs) {
+			if filepathutil.IsHardLinkedRegularFile(abs) {
+				return nil, errkit.Newf("access to helper file %v denied (hard link)", helperFile)
+			}
+			helperFile = abs
+		} else {
+			absPath, err := options.GetValidAbsPath(helperFile, templatePath)
+			if err != nil {
+				return nil, err
+			}
+			if filepathutil.IsHardLinkedRegularFile(absPath) {
+				return nil, errkit.Newf("access to helper file %v denied (hard link)", helperFile)
+			}
+			helperFile = absPath
+		}
 	}
 	f, err := os.Open(helperFile)
 	if err != nil {

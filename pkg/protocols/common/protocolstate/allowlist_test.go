@@ -335,3 +335,30 @@ func rootListContains(roots []string, target string) bool {
 	}
 	return false
 }
+
+// -lfa helper reads go through the same roots as javascript file APIs: a file
+// under cwd is readable, a file outside every root is not.
+func TestLFAHelperLoadUsesAllowedRoots(t *testing.T) {
+	templatesDir := t.TempDir()
+	restoreTemplatesDir(t, templatesDir)
+
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	inside := filepath.Join(cwd, "payloads.txt")
+	require.NoError(t, os.WriteFile(inside, []byte("ok"), 0o600))
+
+	outsideDir := t.TempDir()
+	outside := filepath.Join(outsideDir, "secret.txt")
+	require.NoError(t, os.WriteFile(outside, []byte("secret"), 0o600))
+
+	opts := &types.Options{ExecutionId: t.Name(), AllowLocalFileAccess: true}
+	require.NoError(t, protocolstate.Init(opts))
+	t.Cleanup(func() { protocolstate.Close(opts.ExecutionId) })
+
+	rc, err := opts.LoadHelperFile("payloads.txt", filepath.Join(templatesDir, "t.yaml"), nil)
+	require.NoError(t, err, "a helper under cwd must load with -lfa")
+	_ = rc.Close()
+
+	_, err = opts.LoadHelperFile(outside, filepath.Join(templatesDir, "t.yaml"), nil)
+	require.Error(t, err, "a helper outside the allowed roots must be denied even with -lfa")
+}

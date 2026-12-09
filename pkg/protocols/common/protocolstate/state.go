@@ -60,6 +60,11 @@ func ShouldInit(id string) bool {
 
 // Init creates the Dialers instance based on user configuration
 func Init(options *types.Options) error {
+	// -lfa helper and payload reads are checked against the same roots as the
+	// javascript file APIs, so the hook must see the current options.
+	options.LocalFileAllowed = func(absPath string) bool {
+		return isPathAllowed(options, canonicalRoot(absPath))
+	}
 	if existingDialers := GetDialersWithId(options.ExecutionId); existingDialers != nil {
 		// the network policy is baked into the fastdialer when it is created,
 		// so rebuild the dialers when any input to that policy changed for this

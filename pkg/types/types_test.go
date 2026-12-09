@@ -278,3 +278,31 @@ func restoreTemplatesDir(t *testing.T, templatesDir string) {
 		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
 	})
 }
+
+// -lfa must not read arbitrary files: without a LocalFileAllowed hook, a
+// helper outside the template rules is denied; with the hook allowing it, the
+// file loads.
+func TestLFAHelperLoadNeedsAllowedRoot(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "payloads.txt")
+	if err := os.WriteFile(file, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tmpl := filepath.Join(t.TempDir(), "template.yaml")
+
+	denied := &Options{AllowLocalFileAccess: true}
+	if rc, err := denied.LoadHelperFile(file, tmpl, nil); err == nil {
+		_ = rc.Close()
+		t.Fatal("-lfa without an allowed root must not load an arbitrary helper")
+	}
+
+	allowed := &Options{
+		AllowLocalFileAccess: true,
+		LocalFileAllowed:     func(p string) bool { return p == file },
+	}
+	rc, err := allowed.LoadHelperFile(file, tmpl, nil)
+	if err != nil {
+		t.Fatalf("an allowed root must load the helper: %v", err)
+	}
+	_ = rc.Close()
+}
