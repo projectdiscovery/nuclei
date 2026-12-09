@@ -38,7 +38,7 @@ func platformSupported() bool {
 	return err == nil && v > 0
 }
 
-func applyPlatform(roots, owned []string, includeRuntime bool) error {
+func applyPlatform(roots, owned, readOnly []string, includeRuntime bool) error {
 	var opts []landlock.Rule
 	if includeRuntime {
 		if dirs := existingDirs(hostRuntimeRODirs); len(dirs) > 0 {
@@ -64,6 +64,12 @@ func applyPlatform(roots, owned []string, includeRuntime bool) error {
 	}
 	if dirs := ensureDirs(owned); len(dirs) > 0 {
 		opts = append(opts, writableDirs(dirs))
+	}
+	if dirs := existingDirs(readOnly); len(dirs) > 0 {
+		opts = append(opts, landlock.RODirs(dirs...))
+	}
+	if files := existingFiles(readOnly); len(files) > 0 {
+		opts = append(opts, landlock.ROFiles(files...))
 	}
 	if len(opts) == 0 {
 		return ErrNoAllowedRoots
@@ -122,6 +128,26 @@ func existingDirs(paths []string) []string {
 		}
 		info, err := os.Stat(path)
 		if err != nil || !info.IsDir() {
+			continue
+		}
+		if _, ok := seen[path]; ok {
+			continue
+		}
+		seen[path] = struct{}{}
+		out = append(out, path)
+	}
+	return out
+}
+
+func existingFiles(paths []string) []string {
+	out := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		info, err := os.Stat(path)
+		if err != nil || info.IsDir() {
 			continue
 		}
 		if _, ok := seen[path]; ok {

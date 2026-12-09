@@ -103,8 +103,9 @@ func TestSandboxFileRootsCoversCLIPathsButAllowlistDoesNot(t *testing.T) {
 		Output:          filepath.Join(outputDir, "results.txt"),
 	}
 
-	sandboxRoots := protocolstate.SandboxFileRoots(opts)
-	require.True(t, rootListContains(sandboxRoots, workDir), "targets file dir must be sandbox-reachable: %v", sandboxRoots)
+	roPaths := protocolstate.SandboxReadOnlyPaths(opts)
+	require.True(t, rootListContains(roPaths, targets), "targets file must be sandbox-readable: %v", roPaths)
+	require.False(t, rootListContains(protocolstate.SandboxFileRoots(opts), workDir), "targets parent dir must not be writable: %v", protocolstate.SandboxFileRoots(opts))
 
 	ownedRoots := protocolstate.SandboxOwnedFileRoots(opts)
 	require.True(t, rootListContains(ownedRoots, outputDir), "output dir must be sandbox-reachable even before the file exists: %v", ownedRoots)
@@ -132,13 +133,22 @@ func TestSandboxFileRootsCoversStateAndCacheDirs(t *testing.T) {
 }
 
 // The config dir holds the template signing private key, so a template must
-// not read it even when nothing else denies the path.
+// not read it even when -lfa is enabled and a parent directory is allowed.
 func TestNormalizePathDeniesSigningKeysDir(t *testing.T) {
 	templatesDir := t.TempDir()
 	restoreTemplatesDir(t, templatesDir)
 
 	keyPath := filepath.Join(config.DefaultConfig.GetKeysDir(), "nuclei-user-private-key.pem")
 	_, err := protocolstate.NormalizePath(&types.Options{ExecutionId: t.Name()}, keyPath)
+	require.ErrorIs(t, err, protocolstate.ErrPathDenied)
+
+	configDir := config.DefaultConfig.GetConfigDir()
+	require.NotEmpty(t, configDir)
+	_, err = protocolstate.NormalizePath(&types.Options{
+		ExecutionId:          t.Name(),
+		AllowLocalFileAccess: true,
+		AllowedPaths:         goflags.StringSlice{filepath.Dir(configDir)},
+	}, keyPath)
 	require.ErrorIs(t, err, protocolstate.ErrPathDenied)
 }
 
@@ -193,17 +203,22 @@ func TestSandboxRootsCoverCLIInputsAndOutputs(t *testing.T) {
 	rcDir := t.TempDir()
 	sfDir := t.TempDir()
 	uploadDir := t.TempDir()
+	resumeDir := t.TempDir()
 	tlogDir := t.TempDir()
 	elogDir := t.TempDir()
 	csvDir := t.TempDir()
 	pdfDir := t.TempDir()
 	projDir := t.TempDir()
 
+	rcFile := filepath.Join(rcDir, "report.yaml")
+	sfFile := filepath.Join(sfDir, "secrets.yaml")
+	uploadFile := filepath.Join(uploadDir, "scan.jsonl")
 	opts := &types.Options{
 		ExecutionId:     t.Name(),
-		ReportingConfig: filepath.Join(rcDir, "report.yaml"),
-		SecretsFile:     goflags.StringSlice{filepath.Join(sfDir, "secrets.yaml")},
-		ScanUploadFile:  filepath.Join(uploadDir, "scan.jsonl"),
+		ReportingConfig: rcFile,
+		SecretsFile:     goflags.StringSlice{sfFile},
+		ScanUploadFile:  uploadFile,
+		Resume:          filepath.Join(resumeDir, "resume.cfg"),
 		TraceLogFile:    filepath.Join(tlogDir, "trace.log"),
 		ErrorLogFile:    filepath.Join(elogDir, "error.log"),
 		CSVExport:       filepath.Join(csvDir, "results.csv"),
@@ -211,13 +226,13 @@ func TestSandboxRootsCoverCLIInputsAndOutputs(t *testing.T) {
 		ProjectPath:     projDir,
 	}
 
-	sandboxRoots := protocolstate.SandboxFileRoots(opts)
-	for _, dir := range []string{rcDir, sfDir, uploadDir} {
-		require.True(t, rootListContains(sandboxRoots, dir), "input dir %s must be sandbox-reachable: %v", dir, sandboxRoots)
+	roPaths := protocolstate.SandboxReadOnlyPaths(opts)
+	for _, p := range []string{rcFile, sfFile, uploadFile} {
+		require.True(t, rootListContains(roPaths, p), "input path %s must be sandbox read-only: %v", p, roPaths)
 	}
 
 	ownedRoots := protocolstate.SandboxOwnedFileRoots(opts)
-	for _, dir := range []string{tlogDir, elogDir, csvDir, pdfDir, projDir} {
+	for _, dir := range []string{resumeDir, tlogDir, elogDir, csvDir, pdfDir, projDir} {
 		require.True(t, rootListContains(ownedRoots, dir), "output dir %s must be sandbox-owned: %v", dir, ownedRoots)
 	}
 }
@@ -234,15 +249,19 @@ func TestSandboxRootsCoverPlanReplayAndClientCertPaths(t *testing.T) {
 	replayDir := t.TempDir()
 	certDir := t.TempDir()
 
+	replayFile := filepath.Join(replayDir, "replay.jsonl")
+	certFile := filepath.Join(certDir, "cert.pem")
+	keyFile := filepath.Join(certDir, "key.pem")
+	caFile := filepath.Join(certDir, "ca.pem")
 	opts := &types.Options{
 		ExecutionId:    t.Name(),
 		PlanFile:       filepath.Join(planDir, "plan.jsonl"),
 		RunPlanFile:    filepath.Join(runPlanDir, "run.jsonl"),
 		StoreEvents:    filepath.Join(eventsDir, "events.jsonl"),
-		ReplayFile:     filepath.Join(replayDir, "replay.jsonl"),
-		ClientCertFile: filepath.Join(certDir, "cert.pem"),
-		ClientKeyFile:  filepath.Join(certDir, "key.pem"),
-		ClientCAFile:   filepath.Join(certDir, "ca.pem"),
+		ReplayFile:     replayFile,
+		ClientCertFile: certFile,
+		ClientKeyFile:  keyFile,
+		ClientCAFile:   caFile,
 	}
 
 	ownedRoots := protocolstate.SandboxOwnedFileRoots(opts)
@@ -250,9 +269,9 @@ func TestSandboxRootsCoverPlanReplayAndClientCertPaths(t *testing.T) {
 		require.True(t, rootListContains(ownedRoots, dir), "write dir %s must be sandbox-owned: %v", dir, ownedRoots)
 	}
 
-	sandboxRoots := protocolstate.SandboxFileRoots(opts)
-	for _, dir := range []string{replayDir, certDir} {
-		require.True(t, rootListContains(sandboxRoots, dir), "read dir %s must be sandbox-reachable: %v", dir, sandboxRoots)
+	roPaths := protocolstate.SandboxReadOnlyPaths(opts)
+	for _, p := range []string{replayFile, certFile, keyFile, caFile} {
+		require.True(t, rootListContains(roPaths, p), "read path %s must be sandbox read-only: %v", p, roPaths)
 	}
 }
 

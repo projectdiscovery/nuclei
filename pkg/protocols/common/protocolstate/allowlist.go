@@ -78,28 +78,36 @@ func SandboxFileRoots(options *types.Options) []string {
 	if cwd, err := os.Getwd(); err == nil && cwd != "" {
 		roots = append(roots, canonicalRoot(cwd))
 	}
-	// Inputs only: these must already exist. Creating a missing one would
-	// fabricate an empty directory that shadows real template resolution.
+	return uniqueRoots(roots)
+}
+
+// SandboxReadOnlyPaths returns existing input files or directories that nuclei
+// itself reads (target lists, templates, workflows, secrets, replay files,
+// client certs). Granting these read-only instead of making their parent
+// directories writable prevents flags like -l ~/targets.txt from exposing
+// $HOME for writes.
+func SandboxReadOnlyPaths(options *types.Options) []string {
+	if options == nil {
+		return nil
+	}
 	inputs := []string{
 		options.TargetsFilePath,
-		options.Resume,
 		options.ReportingConfig,
 		options.ScanUploadFile,
-	}
-	inputs = append(inputs, options.Templates...)
-	inputs = append(inputs, options.Workflows...)
-	inputs = append(inputs, options.SecretsFile...)
-	inputs = append(inputs,
 		options.ReplayFile,
 		options.ClientCertFile,
 		options.ClientKeyFile,
 		options.ClientCAFile,
-	)
+	}
+	inputs = append(inputs, options.Templates...)
+	inputs = append(inputs, options.Workflows...)
+	inputs = append(inputs, options.SecretsFile...)
+	roots := make([]string, 0, len(inputs))
 	for _, path := range inputs {
 		if path == "" {
 			continue
 		}
-		roots = append(roots, canonicalRoot(containingDir(path)))
+		roots = append(roots, canonicalRoot(path))
 	}
 	return uniqueRoots(roots)
 }
@@ -129,6 +137,7 @@ func SandboxOwnedFileRoots(options *types.Options) []string {
 	}
 	outputs := []string{
 		options.Output,
+		options.Resume,
 		options.JSONExport,
 		options.JSONLExport,
 		options.MarkdownExportDirectory,
@@ -209,6 +218,10 @@ func uniqueRoots(roots []string) []string {
 }
 
 func isPathAllowed(options *types.Options, cleanedPath string) bool {
+	if configDir := config.DefaultConfig.GetConfigDir(); configDir != "" &&
+		filepathutil.IsPathWithinAnyDirectory(cleanedPath, canonicalRoot(configDir)) {
+		return false
+	}
 	return filepathutil.IsPathWithinAnyDirectory(cleanedPath, AllowedFileRoots(options)...)
 }
 

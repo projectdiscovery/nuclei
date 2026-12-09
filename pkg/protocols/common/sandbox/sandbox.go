@@ -28,7 +28,12 @@ type Config struct {
 	// landlock can only reference existing paths and dropping the root would
 	// leave the process unable to create it afterwards.
 	OwnedRoots []string
-	Disabled   bool
+	// ReadOnlyRoots are existing files or directories granted read-only access
+	// (CLI target lists, templates, workflows, secrets, certs). Keeping them
+	// read-only prevents a flag like -l ~/targets.txt from making $HOME
+	// writable.
+	ReadOnlyRoots []string
+	Disabled      bool
 	// IncludeRuntime grants read-only access to host paths the nuclei process
 	// itself needs (libc, CA certs, /dev, /proc). It must not be folded into
 	// AllowedRoots: those roots also feed the JS/code filesystem allowlist.
@@ -56,7 +61,7 @@ func Apply(cfg Config) error {
 	if applied {
 		return nil
 	}
-	if len(cfg.AllowedRoots) == 0 && len(cfg.OwnedRoots) == 0 {
+	if len(cfg.AllowedRoots) == 0 && len(cfg.OwnedRoots) == 0 && len(cfg.ReadOnlyRoots) == 0 {
 		gologger.Verbose().Msgf("filesystem sandbox skipped: %v", ErrNoAllowedRoots)
 		return ErrNoAllowedRoots
 	}
@@ -65,7 +70,7 @@ func Apply(cfg Config) error {
 		applied = true
 		return nil
 	}
-	if err := applyPlatform(cfg.AllowedRoots, cfg.OwnedRoots, cfg.IncludeRuntime); err != nil {
+	if err := applyPlatform(cfg.AllowedRoots, cfg.OwnedRoots, cfg.ReadOnlyRoots, cfg.IncludeRuntime); err != nil {
 		gologger.Warning().Msgf("filesystem sandbox not applied: %v", err)
 		return err
 	}

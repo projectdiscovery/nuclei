@@ -39,13 +39,16 @@ func TestProcessSandboxEnabledCodeTemplatesLinux(t *testing.T) {
 	no := func() bool { return false }
 
 	opts := &types.Options{EnableProcessSandbox: true, EnableCodeTemplates: true}
-	if processSandboxEnabled(opts, "linux", no) {
-		t.Fatal("expected landlock to be skipped on linux when -code runs without Docker")
+	if processSandboxEnabled(opts, "linux", no, yes) {
+		t.Fatal("expected landlock to be skipped on linux when -code runs without Docker but bubblewrap is available")
 	}
-	if !processSandboxEnabled(opts, "linux", yes) {
+	if !processSandboxEnabled(opts, "linux", no, no) {
+		t.Fatal("expected landlock to stay enabled on linux when neither Docker nor bubblewrap is available")
+	}
+	if !processSandboxEnabled(opts, "linux", yes, yes) {
 		t.Fatal("expected landlock to stay enabled on linux when Docker is available")
 	}
-	if !processSandboxEnabled(opts, "darwin", no) {
+	if !processSandboxEnabled(opts, "darwin", no, yes) {
 		t.Fatal("expected non-linux platforms to ignore the linux landlock/bwrap exception")
 	}
 }

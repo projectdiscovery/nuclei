@@ -99,6 +99,13 @@ func runLandlockRuntimeWorker(t *testing.T) {
 	targets := filepath.Join(workDir, "targets.txt")
 	require.NoError(t, os.WriteFile(targets, []byte("scanme.sh\n"), 0o600))
 
+	roDir, err := os.MkdirTemp("", "nuclei-landlock-ro-*")
+	require.NoError(t, err)
+	roFile := filepath.Join(roDir, "targets.txt")
+	require.NoError(t, os.WriteFile(roFile, []byte("scanme.sh\n"), 0o600))
+	roSibling := filepath.Join(roDir, "sibling.txt")
+	require.NoError(t, os.WriteFile(roSibling, []byte("private"), 0o600))
+
 	denied := filepath.Join(workDir, "..", "nuclei-landlock-denied")
 	require.NoError(t, os.MkdirAll(denied, 0o700))
 	secret := filepath.Join(denied, "secret.txt")
@@ -106,12 +113,25 @@ func runLandlockRuntimeWorker(t *testing.T) {
 
 	require.NoError(t, sandbox.Apply(sandbox.Config{
 		AllowedRoots:   []string{workDir},
+		ReadOnlyRoots:  []string{roFile},
 		IncludeRuntime: true,
 	}))
 
 	got, err := os.ReadFile(targets)
 	require.NoError(t, err, "CLI target list must stay readable under the sandbox")
 	require.Equal(t, []byte("scanme.sh\n"), got)
+
+	gotRO, err := os.ReadFile(roFile)
+	require.NoError(t, err, "read-only input file must stay readable")
+	require.Equal(t, []byte("scanme.sh\n"), gotRO)
+
+	err = os.WriteFile(roFile, []byte("tampered"), 0o600)
+	require.Error(t, err, "read-only input file must not be writable")
+	require.True(t, isPermissionError(err), "expected permission error, got: %v", err)
+
+	_, err = os.ReadFile(roSibling)
+	require.Error(t, err, "sibling of read-only input file must stay denied")
+	require.True(t, isPermissionError(err), "expected permission error, got: %v", err)
 
 	require.NoError(t, os.WriteFile("/dev/null", []byte("x"), 0o600), "/dev/null must stay writable")
 
