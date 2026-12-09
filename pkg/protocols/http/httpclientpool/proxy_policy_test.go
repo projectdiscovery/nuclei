@@ -1,9 +1,12 @@
 package httpclientpool
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/binary"
+	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -24,65 +27,59 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func pipeConns(a, b net.Conn) {
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(a, b); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(b, a); done <- struct{}{} }()
+	<-done
+	_, _ = a.Close(), b.Close()
+}
+
 func startLocalHTTPProxy(t *testing.T, routes map[string]string) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	var forwarded atomic.Int32
+	outbound := &http.Transport{}
+	t.Cleanup(outbound.CloseIdleConnections)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		forwarded.Add(1)
 		if r.Method == http.MethodConnect {
-			targetAddr := r.Host
-			if host, _, err := net.SplitHostPort(r.Host); err == nil {
-				if mapped, ok := routes[strings.ToLower(host)]; ok {
-					targetAddr = mapped
-				}
+			addr := r.Host
+			if h, _, err := net.SplitHostPort(r.Host); err == nil && routes[strings.ToLower(h)] != "" {
+				addr = routes[strings.ToLower(h)]
 			}
-			dst, err := net.Dial("tcp", targetAddr)
+			dst, err := net.Dial("tcp", addr)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadGateway)
 				return
 			}
-			hj, ok := w.(http.Hijacker)
-			if !ok {
-				_ = dst.Close()
-				http.Error(w, "hijack unsupported", http.StatusInternalServerError)
-				return
+			if hj, ok := w.(http.Hijacker); ok {
+				if cc, _, err := hj.Hijack(); err == nil {
+					_, _ = cc.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+					go pipeConns(dst, cc)
+					return
+				}
 			}
-			clientConn, _, err := hj.Hijack()
-			if err != nil {
-				_ = dst.Close()
-				return
-			}
-			_, _ = clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
-			go func() { defer func() { _ = dst.Close(); _ = clientConn.Close() }(); _, _ = io.Copy(dst, clientConn) }()
-			go func() { defer func() { _ = dst.Close(); _ = clientConn.Close() }(); _, _ = io.Copy(clientConn, dst) }()
+			_ = dst.Close()
 			return
 		}
-		reqHost := strings.ToLower(r.URL.Hostname())
+		u := *r.URL
+		reqHost := strings.ToLower(u.Hostname())
 		if reqHost == "proxy-only.invalid" {
-			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("PROXY-SIDE-DNS-OK:" + reqHost))
 			return
 		}
-		targetURL := *r.URL
-		if mapped, ok := routes[reqHost]; ok {
-			targetURL.Host = mapped
+		if mapped := routes[reqHost]; mapped != "" {
+			u.Host = mapped
 		}
-		outReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL.String(), nil)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		resp, err := (&http.Transport{}).RoundTrip(outReq)
+		outReq := r.Clone(r.Context())
+		outReq.URL, outReq.Host, outReq.RequestURI, outReq.Body = &u, u.Host, "", nil
+		resp, err := outbound.RoundTrip(outReq)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
 		defer func() { _ = resp.Body.Close() }()
-		for k, vv := range resp.Header {
-			for _, v := range vv {
-				w.Header().Add(k, v)
-			}
-		}
+		maps.Copy(w.Header(), resp.Header)
 		w.WriteHeader(resp.StatusCode)
 		_, _ = io.Copy(w, resp.Body)
 	}))
@@ -96,119 +93,63 @@ func startLocalSOCKS5Proxy(t *testing.T, routes map[string]string) (string, *ato
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
-
 	go func() {
 		for {
-			c, err := ln.Accept()
+			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			go func(conn net.Conn) {
+			go func() {
 				defer func() { _ = conn.Close() }()
-				hdr := make([]byte, 2)
-				if _, err := io.ReadFull(conn, hdr); err != nil || hdr[0] != 5 {
-					return
-				}
-				methods := make([]byte, hdr[1])
-				if _, err := io.ReadFull(conn, methods); err != nil {
+				var b [260]byte
+				read := func(n int) bool { _, err := io.ReadFull(conn, b[:n]); return err == nil }
+				if !read(2) || b[0] != 5 || !read(int(b[1])) {
 					return
 				}
 				_, _ = conn.Write([]byte{5, 0})
-
-				req := make([]byte, 4)
-				if _, err := io.ReadFull(conn, req); err != nil || req[0] != 5 || req[1] != 1 {
+				if !read(4) || b[0] != 5 || b[1] != 1 {
 					return
 				}
-				var host string
-				switch req[3] {
-				case 1, 4:
-					n := 4
-					if req[3] == 4 {
-						n = 16
-					}
-					ip := make([]byte, n)
-					if _, err := io.ReadFull(conn, ip); err != nil {
-						return
-					}
-					host = net.IP(ip).String()
-				case 3:
-					l := make([]byte, 1)
-					if _, err := io.ReadFull(conn, l); err != nil {
-						return
-					}
-					dom := make([]byte, l[0])
-					if _, err := io.ReadFull(conn, dom); err != nil {
-						return
-					}
-					host = string(dom)
-				default:
+				n := map[byte]int{1: 4, 4: 16}[b[3]]
+				if n == 0 || !read(n+2) {
 					return
 				}
-				portBuf := make([]byte, 2)
-				if _, err := io.ReadFull(conn, portBuf); err != nil {
-					return
-				}
-				port := binary.BigEndian.Uint16(portBuf)
+				host := net.IP(b[:n]).String()
 				forwarded.Add(1)
-
-				dialAddr := net.JoinHostPort(host, strconv.Itoa(int(port)))
-				if mapped, ok := routes[strings.ToLower(host)]; ok {
-					dialAddr = mapped
+				addr := net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(b[n:n+2]))))
+				if mapped := routes[host]; mapped != "" {
+					addr = mapped
 				}
-				dst, err := net.Dial("tcp", dialAddr)
+				dst, err := net.Dial("tcp", addr)
 				if err != nil {
 					_, _ = conn.Write([]byte{5, 4, 0, 1, 0, 0, 0, 0, 0, 0})
 					return
 				}
-				defer func() { _ = dst.Close() }()
 				_, _ = conn.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
-				done := make(chan struct{}, 2)
-				go func() { _, _ = io.Copy(dst, conn); done <- struct{}{} }()
-				go func() { _, _ = io.Copy(conn, dst); done <- struct{}{} }()
-				<-done
-			}(c)
+				pipeConns(dst, conn)
+			}()
 		}
 	}()
 	return "socks5://" + ln.Addr().String(), &forwarded
 }
 
-func startLocalTestDNS(t *testing.T, records map[string][]string) (string, func(name string) int) {
+func startLocalTestDNS(t *testing.T, records map[string]string) (string, *atomic.Int32) {
 	t.Helper()
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	require.NoError(t, err)
-
-	var mu sync.Mutex
-	queries := make(map[string]int)
+	var queries atomic.Int32
 	started := make(chan struct{})
 	srv := &dns.Server{
-		PacketConn:        pc,
-		NotifyStartedFunc: func() { close(started) },
+		PacketConn: pc, NotifyStartedFunc: func() { close(started) },
 		Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
-			m := new(dns.Msg)
-			m.SetReply(r)
+			m := new(dns.Msg).SetReply(r)
 			if len(r.Question) > 0 {
 				q := r.Question[0]
-				qname := strings.ToLower(q.Name)
-				mu.Lock()
-				queries[qname]++
-				mu.Unlock()
-				ips, ok := records[qname]
-				if !ok {
+				queries.Add(1)
+				if ip, ok := records[strings.ToLower(q.Name)]; !ok {
 					m.SetRcode(r, dns.RcodeNameError)
-				} else if q.Qtype == dns.TypeA || q.Qtype == dns.TypeAAAA {
-					wantV6 := q.Qtype == dns.TypeAAAA
-					for _, ip := range ips {
-						if strings.Contains(ip, ":") != wantV6 {
-							continue
-						}
-						rrType := "A"
-						if wantV6 {
-							rrType = "AAAA"
-						}
-						if rr, rrErr := dns.NewRR(q.Name + " 60 IN " + rrType + " " + ip); rrErr == nil {
-							m.Answer = append(m.Answer, rr)
-						}
-					}
+				} else if q.Qtype == dns.TypeA {
+					m.Answer = append(m.Answer, &dns.A{Hdr: dns.RR_Header{Name: q.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: net.ParseIP(ip)})
 				}
 			}
 			_ = w.WriteMsg(m)
@@ -217,308 +158,238 @@ func startLocalTestDNS(t *testing.T, records map[string][]string) (string, func(
 	go func() { _ = srv.ActivateAndServe() }()
 	<-started
 	t.Cleanup(func() { _ = srv.Shutdown() })
-
-	return pc.LocalAddr().String(), func(name string) int {
-		mu.Lock()
-		defer mu.Unlock()
-		return queries[strings.ToLower(dns.Fqdn(name))]
-	}
+	return pc.LocalAddr().String(), &queries
 }
 
-func startLoopbackServer(t *testing.T, useTLS bool, body string, hits *atomic.Int32) *httptest.Server {
-	t.Helper()
-	return startLoopbackHandler(t, useTLS, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if hits != nil {
-			hits.Add(1)
-		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(body))
-	}))
+type proxyTestCfg struct {
+	httpProxy, socksProxy string
+	lna                   bool
+	exclude, resolvers    []string
+	retries               int
+	redirects             RedirectFlow
 }
 
-func startLoopbackHandler(t *testing.T, useTLS bool, handler http.Handler) *httptest.Server {
+func startLoopbackServer(t *testing.T, useTLS bool, body string) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	srv := httptest.NewUnstartedServer(handler)
-	srv.Listener = ln
+	var hits atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1); _, _ = w.Write([]byte(body)) }))
 	if useTLS {
 		srv.StartTLS()
 	} else {
 		srv.Start()
 	}
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, &hits
 }
 
-func newPolicyTestClient(t *testing.T, execID string, opts *types.Options, redirects RedirectFlow) *retryablehttp.Client {
+func newPolicyTestClient(t *testing.T, execID string, cfg proxyTestCfg) *retryablehttp.Client {
 	t.Helper()
+	opts := types.DefaultOptions()
+	opts.Timeout, opts.Retries = 3, cfg.retries
+	opts.AliveHttpProxy, opts.AliveSocksProxy, opts.RestrictLocalNetworkAccess = cfg.httpProxy, cfg.socksProxy, cfg.lna
+	opts.ExcludeTargets, opts.InternalResolversList = cfg.exclude, cfg.resolvers
 	opts.SetExecutionID(execID)
 	require.NoError(t, protocolstate.Init(opts))
 	t.Cleanup(func() { protocolstate.Close(opts.ExecutionId) })
-	client, err := Get(opts, &Configuration{
-		Threads:       1,
-		MaxRedirects:  5,
-		RedirectFlow:  redirects,
-		DisableCookie: true,
-	}, "test-host-"+execID)
+	client, err := Get(opts, &Configuration{Threads: 1, MaxRedirects: 5, RedirectFlow: cfg.redirects, DisableCookie: true}, "test-host-"+execID)
 	require.NoError(t, err)
 	return client
 }
 
-func doExpectPolicyDenied(t *testing.T, client *retryablehttp.Client, rawURL, wantSubstr string) {
-	t.Helper()
-	req, err := retryablehttp.NewRequestWithContext(t.Context(), http.MethodGet, rawURL, nil)
-	require.NoError(t, err)
+func doPolicyReq(ctx context.Context, client *retryablehttp.Client, rawURL, hostHeader string) (string, error) {
+	req, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Host = hostHeader
 	resp, err := client.Do(req)
 	if resp != nil && resp.Body != nil {
+		body, readErr := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
-	}
-	require.Error(t, err, "expected %s to be denied", rawURL)
-	require.True(t, errkit.IsKind(err, errkit.ErrKindNetworkPermanent), "policy denial must be permanent: %v", err)
-	if wantSubstr != "" {
-		require.ErrorContains(t, err, wantSubstr)
-	}
-}
-
-func doExpectBody(t *testing.T, client *retryablehttp.Client, rawURL string) string {
-	t.Helper()
-	req, err := retryablehttp.NewRequestWithContext(t.Context(), http.MethodGet, rawURL, nil)
-	require.NoError(t, err)
-	resp, err := client.Do(req)
-	require.NoError(t, err, "expected %s to succeed", rawURL)
-	body, err := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	require.NoError(t, err)
-	return string(body)
-}
-
-func TestProxyNetworkPolicy_HTTPProxyBlocksExcludedDirectRedirectAndAllowsPermitted(t *testing.T) {
-	var excludedHits, allowedHits atomic.Int32
-	excludedSrv := startLoopbackServer(t, false, "EXCLUDED-SECRET", &excludedHits)
-	allowedSrv := startLoopbackServer(t, false, "ALLOWED-OK", &allowedHits)
-	redirSrv := startLoopbackHandler(t, false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "http://127.0.0.2/secret", http.StatusFound)
-	}))
-	proxySrv, _ := startLocalHTTPProxy(t, map[string]string{"127.0.0.2": excludedSrv.Listener.Addr().String()})
-
-	opts := types.DefaultOptions()
-	opts.Timeout, opts.Retries = 3, 0
-	opts.AliveHttpProxy = proxySrv.URL
-	opts.ExcludeTargets = []string{"127.0.0.2"}
-	client := newPolicyTestClient(t, t.Name(), opts, FollowAllRedirect)
-
-	require.Equal(t, "ALLOWED-OK", doExpectBody(t, client, allowedSrv.URL+"/ok"))
-	require.Equal(t, int32(1), allowedHits.Load())
-
-	doExpectPolicyDenied(t, client, redirSrv.URL+"/start", protocolstate.ErrHostDenied.Msgf("127.0.0.2").Error())
-	doExpectPolicyDenied(t, client, "http://127.0.0.2/direct", protocolstate.ErrHostDenied.Msgf("127.0.0.2").Error())
-	require.Zero(t, excludedHits.Load(), "excluded target must not be contacted via HTTP proxy")
-}
-
-func TestProxyNetworkPolicy_HTTPProxyBlocksHTTPSConnectEndToEnd(t *testing.T) {
-	var excludedHits, allowedHits atomic.Int32
-	excludedTLS := startLoopbackServer(t, true, "EXCLUDED-TLS", &excludedHits)
-	allowedTLS := startLoopbackServer(t, true, "ALLOWED-TLS", &allowedHits)
-	proxySrv, forwarded := startLocalHTTPProxy(t, map[string]string{"127.0.0.2": excludedTLS.Listener.Addr().String()})
-
-	ehOpts := types.DefaultOptions()
-	ehOpts.Timeout, ehOpts.Retries = 3, 0
-	ehOpts.AliveHttpProxy = proxySrv.URL
-	ehOpts.ExcludeTargets = []string{"127.0.0.2"}
-	ehClient := newPolicyTestClient(t, t.Name()+"-eh", ehOpts, DontFollowRedirect)
-
-	doExpectPolicyDenied(t, ehClient, "https://127.0.0.2/secret", protocolstate.ErrHostDenied.Msgf("127.0.0.2").Error())
-	require.Zero(t, forwarded.Load(), "CONNECT must not be sent for excluded host")
-	require.Zero(t, excludedHits.Load())
-
-	require.Equal(t, "ALLOWED-TLS", doExpectBody(t, ehClient, allowedTLS.URL+"/ok"))
-	require.Equal(t, int32(1), allowedHits.Load())
-
-	lnaProxy, lnaForwarded := startLocalHTTPProxy(t, nil)
-	lnaOpts := types.DefaultOptions()
-	lnaOpts.Timeout, lnaOpts.Retries = 3, 0
-	lnaOpts.AliveHttpProxy = lnaProxy.URL
-	lnaOpts.RestrictLocalNetworkAccess = true
-	lnaClient := newPolicyTestClient(t, t.Name()+"-lna", lnaOpts, DontFollowRedirect)
-
-	doExpectPolicyDenied(t, lnaClient, allowedTLS.URL+"/lna", protocolstate.ErrHostDenied.Msgf("127.0.0.1").Error())
-	doExpectPolicyDenied(t, lnaClient, "https://[::1]:443/lna", protocolstate.ErrHostDenied.Msgf("::1").Error())
-	require.Zero(t, lnaForwarded.Load(), "HTTP proxy must not receive CONNECT for -lna blocked hosts")
-}
-
-func TestProxyNetworkPolicy_HTTPProxyValidatesEffectiveHostOverride(t *testing.T) {
-	var excludedHits, allowedHits, allowedTLSHits atomic.Int32
-	excludedSrv := startLoopbackServer(t, false, "EXCLUDED-SECRET", &excludedHits)
-	allowedSrv := startLoopbackServer(t, false, "ALLOWED-OK", &allowedHits)
-	allowedTLS := startLoopbackServer(t, true, "ALLOWED-TLS", &allowedTLSHits)
-	proxySrv, forwarded := startLocalHTTPProxy(t, map[string]string{
-		"127.0.0.2": excludedSrv.Listener.Addr().String(),
-	})
-
-	opts := types.DefaultOptions()
-	opts.Timeout, opts.Retries = 3, 0
-	opts.AliveHttpProxy = proxySrv.URL
-	opts.ExcludeTargets = []string{"127.0.0.2"}
-	client := newPolicyTestClient(t, t.Name(), opts, DontFollowRedirect)
-
-	for _, hostHeader := range []string{"127.0.0.2", "127.0.0.2:8080"} {
-		req, err := retryablehttp.NewRequestWithContext(t.Context(), http.MethodGet, allowedSrv.URL+"/ok", nil)
-		require.NoError(t, err)
-		req.Host = hostHeader
-		resp, err := client.Do(req)
-		if resp != nil && resp.Body != nil {
-			_ = resp.Body.Close()
+		if err == nil {
+			return string(body), readErr
 		}
-		require.Error(t, err, "expected plain HTTP req.Host=%q to be denied", hostHeader)
-		require.True(t, errkit.IsKind(err, errkit.ErrKindNetworkPermanent), "policy denial must be permanent: %v", err)
-		require.ErrorContains(t, err, protocolstate.ErrHostDenied.Msgf("127.0.0.2").Error())
 	}
-	require.Zero(t, excludedHits.Load(), "excluded req.Host target must not be contacted via HTTP proxy")
-	require.Zero(t, forwarded.Load(), "denied req.Host override must not reach HTTP proxy")
-
-	// HTTPS CONNECT targets req.URL.Host rather than req.Host.
-	tlsReq, err := retryablehttp.NewRequestWithContext(t.Context(), http.MethodGet, allowedTLS.URL+"/ok", nil)
-	require.NoError(t, err)
-	tlsReq.Host = "127.0.0.2"
-	tlsResp, err := client.Do(tlsReq)
-	require.NoError(t, err, "HTTPS CONNECT should validate req.URL.Host, not req.Host")
-	body, err := io.ReadAll(tlsResp.Body)
-	_ = tlsResp.Body.Close()
-	require.NoError(t, err)
-	require.Equal(t, "ALLOWED-TLS", string(body))
-	require.Equal(t, int32(1), allowedTLSHits.Load())
+	return "", err
 }
 
-func TestProxyNetworkPolicy_HTTPProxyAllowsRemoteDNSWithoutPolicy(t *testing.T) {
-	proxySrv, forwarded := startLocalHTTPProxy(t, nil)
-	opts := types.DefaultOptions()
-	opts.Timeout, opts.Retries = 3, 0
-	opts.AliveHttpProxy = proxySrv.URL
-	client := newPolicyTestClient(t, t.Name(), opts, DontFollowRedirect)
-
-	require.Equal(t, "PROXY-SIDE-DNS-OK:proxy-only.invalid", doExpectBody(t, client, "http://proxy-only.invalid/ok"))
-	require.Equal(t, int32(1), forwarded.Load())
+func expectPolicyDenied(t *testing.T, client *retryablehttp.Client, rawURL, hostHeader, wantSubstr string) {
+	t.Helper()
+	_, err := doPolicyReq(t.Context(), client, rawURL, hostHeader)
+	require.Error(t, err, "expected %s (Host=%q) to be denied", rawURL, hostHeader)
+	require.True(t, errkit.IsKind(err, errkit.ErrKindNetworkPermanent), "policy denial must be permanent: %v", err)
+	require.ErrorContains(t, err, wantSubstr)
 }
 
-func TestProxyNetworkPolicy_SOCKS5ProxyUsesFastdialerPolicy(t *testing.T) {
-	var localHits, excludedTLSHits, allowedDNSHits atomic.Int32
-	localSrv := startLoopbackServer(t, false, "LOCAL-OK", &localHits)
-	excludedTLS := startLoopbackServer(t, true, "EXCLUDED-TLS", &excludedTLSHits)
-	allowedDNSSrv := startLoopbackServer(t, false, "SOCKS5-ALLOWED-OK", &allowedDNSHits)
-	redirSrv := startLoopbackHandler(t, false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "https://127.0.0.2/secret", http.StatusFound)
+func expectBody(t *testing.T, client *retryablehttp.Client, rawURL, hostHeader string) string {
+	t.Helper()
+	body, err := doPolicyReq(t.Context(), client, rawURL, hostHeader)
+	require.NoError(t, err, "expected %s to succeed", rawURL)
+	return body
+}
+
+func TestProxyNetworkPolicy(t *testing.T) {
+	excludedSrv, excludedHits := startLoopbackServer(t, false, "EXCLUDED-SECRET")
+	allowedSrv, allowedHits := startLoopbackServer(t, false, "ALLOWED-OK")
+	excludedTLS, excludedTLSHits := startLoopbackServer(t, true, "EXCLUDED-TLS")
+	allowedTLS, allowedTLSHits := startLoopbackServer(t, true, "ALLOWED-TLS")
+	allowedPort, allowedTLSPort := strconv.Itoa(allowedSrv.Listener.Addr().(*net.TCPAddr).Port), strconv.Itoa(allowedTLS.Listener.Addr().(*net.TCPAddr).Port)
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targets := map[string]string{"/http": "http://127.0.0.2/secret", "/https": "https://127.0.0.2/secret", "/empty": "http://:" + allowedPort + "/secret"}
+		http.Redirect(w, r, targets[r.URL.Path], http.StatusFound)
 	}))
-	socksURL, forwarded := startLocalSOCKS5Proxy(t, map[string]string{
-		"127.0.0.2":      excludedTLS.Listener.Addr().String(),
-		"93.184.216.34":  allowedDNSSrv.Listener.Addr().String(),
+	t.Cleanup(redirSrv.Close)
+
+	eh127002 := []string{"127.0.0.2"}
+	wantHTTPDenied := protocolstate.ErrHostDenied.Msgf("127.0.0.2").Error()
+	wantSOCKSDenied := fastdialer.NoAddressAllowedError.Error()
+
+	httpProxy, httpFwd := startLocalHTTPProxy(t, map[string]string{"127.0.0.2": excludedSrv.Listener.Addr().String()})
+	tlsProxy, tlsFwd := startLocalHTTPProxy(t, map[string]string{"127.0.0.2": excludedTLS.Listener.Addr().String()})
+	plainProxy, plainFwd := startLocalHTTPProxy(t, nil)
+	socksURL, socksFwd := startLocalSOCKS5Proxy(t, map[string]string{
+		"127.0.0.2": excludedTLS.Listener.Addr().String(), "93.184.216.34": allowedSrv.Listener.Addr().String(), "93.184.216.35": allowedTLS.Listener.Addr().String(),
 	})
 
-	// -lna blocks IPv4 and IPv6 loopback via Fastdialer before dialing SOCKS5.
-	lnaOpts := types.DefaultOptions()
-	lnaOpts.Timeout, lnaOpts.Retries = 3, 0
-	lnaOpts.AliveSocksProxy = socksURL
-	lnaOpts.RestrictLocalNetworkAccess = true
-	lnaClient := newPolicyTestClient(t, t.Name()+"-lna", lnaOpts, FollowAllRedirect)
+	t.Run("HTTP proxy direct redirect CONNECT and remote DNS", func(t *testing.T) {
+		client := newPolicyTestClient(t, t.Name(), proxyTestCfg{httpProxy: httpProxy.URL, exclude: eh127002, redirects: FollowAllRedirect})
+		require.Equal(t, "ALLOWED-OK", expectBody(t, client, allowedSrv.URL+"/ok", ""))
+		require.Equal(t, int32(1), allowedHits.Load())
+		expectPolicyDenied(t, client, redirSrv.URL+"/http", "", wantHTTPDenied)
+		expectPolicyDenied(t, client, "http://127.0.0.2/direct", "", wantHTTPDenied)
+		require.Zero(t, excludedHits.Load())
 
-	doExpectPolicyDenied(t, lnaClient, localSrv.URL+"/lna", fastdialer.NoAddressAllowedError.Error())
-	doExpectPolicyDenied(t, lnaClient, "http://[::1]:80/lna", fastdialer.NoAddressAllowedError.Error())
-	require.Zero(t, localHits.Load())
-	require.Zero(t, forwarded.Load())
+		tlsClient := newPolicyTestClient(t, t.Name()+"-tls", proxyTestCfg{httpProxy: tlsProxy.URL, exclude: eh127002})
+		expectPolicyDenied(t, tlsClient, "https://127.0.0.2/secret", "", wantHTTPDenied)
+		require.Zero(t, tlsFwd.Load())
+		require.Zero(t, excludedTLSHits.Load())
+		require.Equal(t, "ALLOWED-TLS", expectBody(t, tlsClient, allowedTLS.URL+"/ok", ""))
+		require.Equal(t, int32(1), allowedTLSHits.Load())
 
-	// CIDR exclusion (-eh 127.0.0.0/8) blocks 127.0.0.1 before dialing SOCKS5.
-	cidrOpts := types.DefaultOptions()
-	cidrOpts.Timeout, cidrOpts.Retries = 3, 0
-	cidrOpts.AliveSocksProxy = socksURL
-	cidrOpts.ExcludeTargets = []string{"127.0.0.0/8"}
-	cidrClient := newPolicyTestClient(t, t.Name()+"-cidr", cidrOpts, DontFollowRedirect)
+		lnaClient := newPolicyTestClient(t, t.Name()+"-lna", proxyTestCfg{httpProxy: plainProxy.URL, lna: true})
+		expectPolicyDenied(t, lnaClient, allowedTLS.URL+"/lna", "", protocolstate.ErrHostDenied.Msgf("127.0.0.1").Error())
+		expectPolicyDenied(t, lnaClient, "https://[::1]:443/lna", "", protocolstate.ErrHostDenied.Msgf("::1").Error())
+		require.Zero(t, plainFwd.Load())
 
-	doExpectPolicyDenied(t, cidrClient, localSrv.URL+"/cidr", fastdialer.NoAddressAllowedError.Error())
-	require.Zero(t, forwarded.Load())
-
-	// -eh 127.0.0.2 allows 127.0.0.1 through SOCKS5 and blocks HTTPS redirect to 127.0.0.2.
-	ehOpts := types.DefaultOptions()
-	ehOpts.Timeout, ehOpts.Retries = 3, 0
-	ehOpts.AliveSocksProxy = socksURL
-	ehOpts.ExcludeTargets = []string{"127.0.0.2"}
-	ehClient := newPolicyTestClient(t, t.Name()+"-eh", ehOpts, FollowAllRedirect)
-
-	require.Equal(t, "LOCAL-OK", doExpectBody(t, ehClient, localSrv.URL+"/ok"))
-	doExpectPolicyDenied(t, ehClient, redirSrv.URL+"/start", fastdialer.NoAddressAllowedError.Error())
-	require.Zero(t, excludedTLSHits.Load())
-
-	// Custom -r resolver + -lna + hostname -eh are all enforced by Fastdialer over SOCKS5.
-	dnsAddr, dnsQueries := startLocalTestDNS(t, map[string][]string{
-		"allowed.test.":      {"93.184.216.34"},
-		"sub.excluded.test.": {"93.184.216.34"},
-		"internal.test.":     {"127.0.0.1"},
+		openClient := newPolicyTestClient(t, t.Name()+"-open", proxyTestCfg{httpProxy: plainProxy.URL})
+		require.Equal(t, "PROXY-SIDE-DNS-OK:proxy-only.invalid", expectBody(t, openClient, "http://proxy-only.invalid/ok", ""))
+		require.Equal(t, int32(1), plainFwd.Load())
 	})
-	beforeForwards := forwarded.Load()
-	dnsOpts := types.DefaultOptions()
-	dnsOpts.Timeout, dnsOpts.Retries = 3, 0
-	dnsOpts.AliveSocksProxy = socksURL
-	dnsOpts.RestrictLocalNetworkAccess = true
-	dnsOpts.ExcludeTargets = []string{"excluded.test"}
-	dnsOpts.InternalResolversList = []string{dnsAddr}
-	dnsClient := newPolicyTestClient(t, t.Name()+"-dns", dnsOpts, DontFollowRedirect)
 
-	require.Equal(t, "SOCKS5-ALLOWED-OK", doExpectBody(t, dnsClient, "http://allowed.test/ok"))
-	require.Equal(t, int32(1), allowedDNSHits.Load())
-	require.Equal(t, beforeForwards+1, forwarded.Load())
+	t.Run("HTTP proxy Host override empty-host and percent authority", func(t *testing.T) {
+		client := newPolicyTestClient(t, t.Name(), proxyTestCfg{httpProxy: httpProxy.URL, exclude: eh127002, redirects: FollowAllRedirect})
+		beforeHTTP, beforeTLS, beforeFwd := allowedHits.Load(), allowedTLSHits.Load(), httpFwd.Load()
+		expectPolicyDenied(t, client, allowedSrv.URL+"/ok", "127.0.0.2", wantHTTPDenied)
+		expectPolicyDenied(t, client, allowedSrv.URL+"/ok", "127.0.0.2:8080", wantHTTPDenied)
+		expectPolicyDenied(t, client, "http://127.0.0.2/secret", allowedSrv.Listener.Addr().String(), wantHTTPDenied)
+		expectPolicyDenied(t, client, allowedSrv.URL+"/ok", "127.0.0.1%2f127.0.0.2", "dropped by network policy")
+		require.Zero(t, excludedHits.Load())
+		require.Equal(t, beforeHTTP, allowedHits.Load())
+		require.Equal(t, beforeFwd, httpFwd.Load())
+		expectPolicyDenied(t, client, redirSrv.URL+"/empty", "", "dropped by network policy")
+		require.Equal(t, beforeHTTP, allowedHits.Load())
+		// HTTPS CONNECT targets req.URL.Host rather than req.Host.
+		require.Equal(t, "ALLOWED-TLS", expectBody(t, client, allowedTLS.URL+"/ok", "127.0.0.2"))
+		require.Equal(t, beforeTLS+1, allowedTLSHits.Load())
 
-	beforeSub := dnsQueries("sub.excluded.test")
-	doExpectPolicyDenied(t, dnsClient, "http://sub.excluded.test/secret", fastdialer.NoAddressAllowedError.Error())
-	require.Equal(t, beforeSub, dnsQueries("sub.excluded.test"), "excluded subdomain must be denied before DNS lookup")
-	doExpectPolicyDenied(t, dnsClient, "http://internal.test/secret", fastdialer.NoAddressAllowedError.Error())
-	require.Equal(t, beforeForwards+1, forwarded.Load(), "denied hostnames must not be dialed via SOCKS5")
-}
+		beforePlain := plainFwd.Load()
+		lnaClient := newPolicyTestClient(t, t.Name()+"-lna", proxyTestCfg{httpProxy: plainProxy.URL, lna: true})
+		expectPolicyDenied(t, lnaClient, "http://:"+allowedPort+"/secret", "", "dropped by network policy")
+		expectPolicyDenied(t, lnaClient, "https://:"+allowedTLSPort+"/secret", "", "dropped by network policy")
+		require.Equal(t, beforePlain, plainFwd.Load())
+		for in, want := range map[string]string{
+			"::1": "::1", "fe80::1": "fe80::1", "[::1%25lo]:8080": "::1", "[fe80::1%eth0]:443": "fe80::1",
+			"[::ffff:127.0.0.1%25lo]:8080": "::ffff:127.0.0.1", "127.0.0.1%2f127.0.0.2": "127.0.0.1%2f127.0.0.2", "127.0.0.1%2f:foo:8080": "127.0.0.1%2f:foo",
+		} {
+			require.Equal(t, want, stripHostPortAndZone(in), in)
+		}
+	})
 
-func TestProxyNetworkPolicy_DeniedRequestIsNotRetried(t *testing.T) {
-	httpProxy, httpForwarded := startLocalHTTPProxy(t, nil)
-	socksURL, socksForwarded := startLocalSOCKS5Proxy(t, nil)
+	t.Run("SOCKS5 proxy uses Fastdialer policy", func(t *testing.T) {
+		beforeAllowed := allowedHits.Load()
+		lnaClient := newPolicyTestClient(t, t.Name()+"-lna", proxyTestCfg{socksProxy: socksURL, lna: true, redirects: FollowAllRedirect})
+		expectPolicyDenied(t, lnaClient, allowedSrv.URL+"/lna", "", wantSOCKSDenied)
+		expectPolicyDenied(t, lnaClient, "http://[::1]:80/lna", "", wantSOCKSDenied)
+		expectPolicyDenied(t, lnaClient, "http://:"+allowedPort+"/secret", "", "")
+		require.Equal(t, beforeAllowed, allowedHits.Load())
+		require.Zero(t, socksFwd.Load())
 
-	for _, tc := range []struct {
-		name      string
-		configure func(*types.Options)
-		forwarded *atomic.Int32
-	}{
-		{"HTTP proxy", func(o *types.Options) { o.AliveHttpProxy = httpProxy.URL }, httpForwarded},
-		{"SOCKS5 proxy", func(o *types.Options) { o.AliveSocksProxy = socksURL }, socksForwarded},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			opts := types.DefaultOptions()
-			opts.Timeout, opts.Retries = 3, 2
-			opts.ExcludeTargets = []string{"127.0.0.2"}
-			tc.configure(opts)
+		cidrClient := newPolicyTestClient(t, t.Name()+"-cidr", proxyTestCfg{socksProxy: socksURL, exclude: []string{"127.0.0.0/8"}})
+		expectPolicyDenied(t, cidrClient, allowedSrv.URL+"/cidr", "", wantSOCKSDenied)
+		require.Zero(t, socksFwd.Load())
 
-			client := newPolicyTestClient(t, t.Name(), opts, DontFollowRedirect)
-			var attempts atomic.Int32
-			client.RequestLogHook = func(_ *http.Request, _ int) { attempts.Add(1) }
+		ehClient := newPolicyTestClient(t, t.Name()+"-eh", proxyTestCfg{socksProxy: socksURL, exclude: eh127002, redirects: FollowAllRedirect})
+		require.Equal(t, "ALLOWED-OK", expectBody(t, ehClient, allowedSrv.URL+"/ok", ""))
+		expectPolicyDenied(t, ehClient, redirSrv.URL+"/https", "", wantSOCKSDenied)
+		require.Zero(t, excludedTLSHits.Load())
 
-			doExpectPolicyDenied(t, client, "http://127.0.0.2/denied", "")
-			require.Equal(t, int32(1), attempts.Load(), "policy-denied proxied request must not be retried")
-			require.Zero(t, tc.forwarded.Load())
+		dnsAddr, dnsQueries := startLocalTestDNS(t, map[string]string{
+			"allowed.test.": "93.184.216.34", "allowed-tls.test.": "93.184.216.35",
+			"sub.excluded.test.": "93.184.216.34", "internal.test.": "127.0.0.1",
 		})
-	}
-}
+		beforeHTTP, beforeTLS, beforeFwd := allowedHits.Load(), allowedTLSHits.Load(), socksFwd.Load()
+		dnsClient := newPolicyTestClient(t, t.Name()+"-dns", proxyTestCfg{socksProxy: socksURL, lna: true, exclude: []string{"excluded.test"}, resolvers: []string{dnsAddr}})
+		require.Equal(t, "ALLOWED-OK", expectBody(t, dnsClient, "http://allowed.test/ok", ""))
+		require.Equal(t, beforeHTTP+1, allowedHits.Load())
+		require.Equal(t, "ALLOWED-TLS", expectBody(t, dnsClient, "https://allowed-tls.test/ok", ""))
+		require.Equal(t, beforeTLS+1, allowedTLSHits.Load())
+		require.Equal(t, beforeFwd+2, socksFwd.Load())
+		beforeDNS := dnsQueries.Load()
+		expectPolicyDenied(t, dnsClient, "http://sub.excluded.test/secret", "", wantSOCKSDenied)
+		require.Equal(t, beforeDNS, dnsQueries.Load())
+		expectPolicyDenied(t, dnsClient, "http://internal.test/secret", "", wantSOCKSDenied)
+		require.Equal(t, beforeFwd+2, socksFwd.Load())
+	})
 
-func TestProxyNetworkPolicy_TLSVerifyPreservesProxyPolicy(t *testing.T) {
-	proxySrv, _ := startLocalHTTPProxy(t, nil)
-	opts := types.DefaultOptions()
-	opts.Timeout, opts.Retries = 3, 0
-	opts.AliveHttpProxy = proxySrv.URL
-	opts.ExcludeTargets = []string{"127.0.0.2"}
+	t.Run("non-retry tlsverify and concurrency", func(t *testing.T) {
+		verifyClient := newPolicyTestClient(t, t.Name()+"-tlsverify", proxyTestCfg{httpProxy: plainProxy.URL, exclude: eh127002})
+		tr, ok := tlsverify.Client(verifyClient.HTTPClient).Transport.(*http.Transport)
+		require.True(t, ok, "tlsverify must unwrap to *http.Transport")
+		require.False(t, tr.TLSClientConfig != nil && tr.TLSClientConfig.InsecureSkipVerify)
+		require.NotNil(t, tr.Proxy)
+		_, err := tr.Proxy(&http.Request{URL: &url.URL{Scheme: "https", Host: "127.0.0.2:443", Path: "/"}, TLS: &tls.ConnectionState{}})
+		require.ErrorContains(t, err, wantHTTPDenied)
 
-	client := newPolicyTestClient(t, t.Name(), opts, DontFollowRedirect)
-	verifying := tlsverify.Client(client.HTTPClient)
-	tr, ok := verifying.Transport.(*http.Transport)
-	require.True(t, ok, "tlsverify must still unwrap to *http.Transport")
-	require.False(t, tr.TLSClientConfig != nil && tr.TLSClientConfig.InsecureSkipVerify)
-	require.NotNil(t, tr.Proxy)
-
-	u, err := url.Parse("https://127.0.0.2:443/")
-	require.NoError(t, err)
-	_, err = tr.Proxy(&http.Request{URL: u, TLS: &tls.ConnectionState{}})
-	require.Error(t, err)
-	require.ErrorContains(t, err, protocolstate.ErrHostDenied.Msgf("127.0.0.2").Error())
+		for _, mode := range []struct {
+			name string
+			cfg  proxyTestCfg
+			fwd  *atomic.Int32
+		}{
+			{"HTTP", proxyTestCfg{httpProxy: plainProxy.URL, exclude: eh127002, retries: 2}, plainFwd},
+			{"SOCKS5", proxyTestCfg{socksProxy: socksURL, exclude: eh127002, retries: 2}, socksFwd},
+		} {
+			t.Run(mode.name, func(t *testing.T) {
+				client := newPolicyTestClient(t, t.Name(), mode.cfg)
+				var attempts atomic.Int32
+				client.RequestLogHook = func(_ *http.Request, _ int) { attempts.Add(1) }
+				for _, rawURL := range []string{"http://127.0.0.2/denied", "https://127.0.0.2/denied"} {
+					attempts.Store(0)
+					before := mode.fwd.Load()
+					expectPolicyDenied(t, client, rawURL, "", "")
+					require.Equal(t, int32(1), attempts.Load())
+					require.Equal(t, before, mode.fwd.Load())
+				}
+				client.RequestLogHook = nil
+				var wg sync.WaitGroup
+				errCh := make(chan error, 16)
+				for range 8 {
+					wg.Go(func() {
+						if body, err := doPolicyReq(t.Context(), client, allowedSrv.URL+"/ok", ""); err != nil || body != "ALLOWED-OK" {
+							errCh <- fmt.Errorf("allowed req failed: body=%q err=%v", body, err)
+						}
+					})
+					wg.Go(func() {
+						if _, err := doPolicyReq(t.Context(), client, "http://127.0.0.2/denied", ""); err == nil || !errkit.IsKind(err, errkit.ErrKindNetworkPermanent) {
+							errCh <- fmt.Errorf("expected permanent denial, got: %v", err)
+						}
+					})
+				}
+				wg.Wait()
+				close(errCh)
+				for err := range errCh {
+					require.NoError(t, err)
+				}
+			})
+		}
+	})
 }

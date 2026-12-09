@@ -488,13 +488,16 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 		if options.AliveHttpProxy != "" {
 			if proxyURL, err := url.Parse(options.AliveHttpProxy); err == nil {
 				baseProxy := http.ProxyURL(proxyURL)
-				transport.Proxy = func(req *http.Request) (*url.URL, error) {
-					if options.RestrictLocalNetworkAccess || len(options.ExcludeTargets) > 0 {
-						if err := checkHTTPProxyRequestAllowed(options.ExecutionId, req); err != nil {
+				if options.RestrictLocalNetworkAccess || len(options.ExcludeTargets) > 0 {
+					executionID := options.ExecutionId
+					transport.Proxy = func(req *http.Request) (*url.URL, error) {
+						if err := checkHTTPProxyRequestAllowed(executionID, req); err != nil {
 							return nil, err
 						}
+						return baseProxy(req)
 					}
-					return baseProxy(req)
+				} else {
+					transport.Proxy = baseProxy
 				}
 			}
 		}
@@ -815,16 +818,36 @@ func stripHostPortAndZone(hostport string) string {
 	if h == "" {
 		return ""
 	}
+	if net.ParseIP(h) != nil {
+		return h
+	}
 	h = (&url.URL{Host: h}).Hostname()
 	if i := strings.IndexByte(h, '%'); i != -1 {
-		h = h[:i]
+		prefix := h[:i]
+		if strings.Contains(prefix, ":") && net.ParseIP(prefix) != nil {
+			h = prefix
+		}
 	}
 	return h
+}
+
+func checkHTTPProxyHostAllowed(executionID, rawAuthority, host string) error {
+	if host == "" {
+		return errkit.FromError(protocolstate.ErrHostDenied.Msgf(rawAuthority)).SetKind(errkit.ErrKindNetworkPermanent)
+	}
+	if !protocolstate.IsHostAllowed(executionID, host) {
+		return errkit.FromError(protocolstate.ErrHostDenied.Msgf(host)).SetKind(errkit.ErrKindNetworkPermanent)
+	}
+	return nil
 }
 
 func checkHTTPProxyRequestAllowed(executionID string, req *http.Request) error {
 	if req == nil || req.URL == nil {
 		return nil
+	}
+	urlHost := stripHostPortAndZone(req.URL.Host)
+	if err := checkHTTPProxyHostAllowed(executionID, req.URL.Host, urlHost); err != nil {
+		return err
 	}
 	// For plain HTTP proxy requests, net/http serializes req.Host (when set)
 	// into the absolute-form request target sent to the proxy; HTTPS CONNECT
@@ -832,18 +855,10 @@ func checkHTTPProxyRequestAllowed(executionID string, req *http.Request) error {
 	if strings.EqualFold(req.URL.Scheme, "http") && req.URL.Opaque == "" {
 		if reqHost := strings.TrimSpace(req.Host); reqHost != "" {
 			host := stripHostPortAndZone(reqHost)
-			if host == "" {
-				return errkit.FromError(protocolstate.ErrHostDenied.Msgf(reqHost)).SetKind(errkit.ErrKindNetworkPermanent)
+			if !strings.EqualFold(host, urlHost) {
+				return checkHTTPProxyHostAllowed(executionID, reqHost, host)
 			}
-			if !protocolstate.IsHostAllowed(executionID, host) {
-				return errkit.FromError(protocolstate.ErrHostDenied.Msgf(host)).SetKind(errkit.ErrKindNetworkPermanent)
-			}
-			return nil
 		}
-	}
-	host := stripHostPortAndZone(req.URL.Host)
-	if host != "" && !protocolstate.IsHostAllowed(executionID, host) {
-		return errkit.FromError(protocolstate.ErrHostDenied.Msgf(host)).SetKind(errkit.ErrKindNetworkPermanent)
 	}
 	return nil
 }
