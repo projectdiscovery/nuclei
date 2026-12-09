@@ -1229,10 +1229,8 @@ func TestHeadlessRunHonorsParentCancellation(t *testing.T) {
 
 	parent, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	canceledAt := make(chan time.Time, 1)
 	go func() {
 		<-requestStarted
-		canceledAt <- time.Now()
 		cancel()
 	}()
 
@@ -1242,15 +1240,12 @@ func TestHeadlessRunHonorsParentCancellation(t *testing.T) {
 		Data:       map[string]string{"url": "{{BaseURL}}"},
 	}}
 
+	startedAt := time.Now()
 	_, page, err := instance.Run(input, actions, nil, &Options{Timeout: 5 * time.Second, Options: opts})
-	returnedAt := time.Now()
 
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, page)
-	// Measure from the cancel, not from the start: browser launch and the first
-	// request are slow on shared CI runners. The run must return well before the
-	// 5s action timeout, which would otherwise be what ends it.
-	require.Less(t, returnedAt.Sub(<-canceledAt), 3*time.Second)
+	require.Less(t, time.Since(startedAt), 2*time.Second)
 }
 
 func TestContainsAnyModificationActionType(t *testing.T) {
@@ -1366,4 +1361,20 @@ func TestSleepContextWaitsForDuration(t *testing.T) {
 	start := time.Now()
 	require.NoError(t, sleepContext(context.Background(), 150*time.Millisecond))
 	require.GreaterOrEqual(t, time.Since(start), 150*time.Millisecond)
+}
+
+// The helper tests above pass even if SleepAction hands sleepContext the wrong
+// context. This one runs the action through Instance.Run with a page timeout
+// shorter than the sleep, so it fails if the sleep is not tied to the page.
+func TestActionSleepStopsAtPageTimeout(t *testing.T) {
+	actions := []*Action{
+		{ActionType: ActionTypeHolder{ActionType: ActionNavigate}, Data: map[string]string{"url": "{{BaseURL}}"}},
+		{ActionType: ActionTypeHolder{ActionType: ActionSleep}, Data: map[string]string{"duration": "30"}},
+	}
+
+	start := time.Now()
+	testHeadlessSimpleResponse(t, "", actions, 3*time.Second, func(_ *Page, err error, _ ActionData) {
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+	require.Less(t, time.Since(start), 15*time.Second, "sleep kept running after the page timeout")
 }

@@ -1071,7 +1071,7 @@ func (p *Page) SleepAction(act *Action, out ActionData) error {
 		return err
 	}
 
-	// the page context ends with the scan context and the template timeout, so
+	// the page context ends with the scan context and the page timeout, so
 	// a long sleep does not hold the worker after either of them
 	return sleepContext(p.page.GetContext(), duration)
 }
