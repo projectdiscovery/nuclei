@@ -103,13 +103,13 @@ func TestExplodedCookieObjectEncodesPropertyNames(t *testing.T) {
 // form style is applied to the values as well as the names and a captured
 // separator or non-ASCII byte reaches the wire.
 func TestCookieObjectValuesAreFormEncoded(t *testing.T) {
-	req := requestOf(t, "/a", "{name: cf, in: cookie, explode: true, schema: {type: object, properties: {a: {type: string, default: \"x;y\"}, b: {type: string, default: \"café\"}}}}")
+	req := requestOf(t, "/a", "{name: cf, in: cookie, explode: true, schema: {type: object, properties: {a: {type: string, default: \"x;y\"}, b: {type: string, default: \"α\"}}}}")
 	cookies := cookiesOf(t, req)
 	require.Len(t, cookies, 2)
 	require.Equal(t, "a", cookies[0].Name)
 	require.Equal(t, "x%3By", cookies[0].Value)
 	require.Equal(t, "b", cookies[1].Name)
-	require.Equal(t, "caf%C3%A9", cookies[1].Value)
+	require.Equal(t, "%CE%B1", cookies[1].Value)
 }
 
 // The plain object's single cookie keeps every value byte for the same reason.
