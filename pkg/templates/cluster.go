@@ -67,7 +67,14 @@ func Cluster(list []*Template) [][]*Template {
 		// Info placeholders are filled from the event a finding came from, and a
 		// cluster shares one event that already holds the first template's variables
 		// and extracted values, so a template with them runs on its own.
-		if template.Flow != "" || template.Options.IsMultiProtocol || template.Info.HasPlaceholders() {
+		// Templates with variables, constants, self-contained requests, or request
+		// signatures also run on their own because a cluster executes only its first
+		// member's request and template-level options.
+		hasVars := template.Variables.Len() > 0 || (template.Options != nil && template.Options.Variables.Len() > 0)
+		hasConstants := len(template.Constants) > 0 || (template.Options != nil && len(template.Options.Constants) > 0)
+		if template.Flow != "" || template.SelfContained || template.UsesRequestSignature() ||
+			(template.Options != nil && template.Options.IsMultiProtocol) ||
+			template.Info.HasPlaceholders() || hasVars || hasConstants {
 			final = append(final, []*Template{template})
 			continue
 		}
