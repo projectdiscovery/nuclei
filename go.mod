@@ -90,7 +90,7 @@ require (
 	github.com/projectdiscovery/gologger v1.1.77
 	github.com/projectdiscovery/gostruct v0.0.2
 	github.com/projectdiscovery/govaluate v0.0.0-20261102102118-9294133b15a2
-	github.com/projectdiscovery/gozero v0.1.2-0.20261204145643-f657ce1a9bea
+	github.com/projectdiscovery/gozero v0.1.2-0.20261209195312-a635d876e0d3
 	github.com/projectdiscovery/hmap v0.0.107
 	github.com/projectdiscovery/httpx v1.13.0
 	github.com/projectdiscovery/interactsh v1.4.1

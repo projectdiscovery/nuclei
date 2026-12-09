@@ -89,6 +89,12 @@ func SandboxFileRoots(options *types.Options) []string {
 	inputs = append(inputs, options.Templates...)
 	inputs = append(inputs, options.Workflows...)
 	inputs = append(inputs, options.SecretsFile...)
+	inputs = append(inputs,
+		options.ReplayFile,
+		options.ClientCertFile,
+		options.ClientKeyFile,
+		options.ClientCAFile,
+	)
 	for _, path := range inputs {
 		if path == "" {
 			continue
@@ -132,6 +138,9 @@ func SandboxOwnedFileRoots(options *types.Options) []string {
 		options.TraceLogFile,
 		options.ErrorLogFile,
 		options.ProjectPath,
+		options.PlanFile,
+		options.RunPlanFile,
+		options.StoreEvents,
 	}
 	if options.StoreResponse {
 		outputs = append(outputs, options.StoreResponseDir)

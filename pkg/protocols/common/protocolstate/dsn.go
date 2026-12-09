@@ -166,8 +166,3 @@ func isOracleTracePathOption(key string) bool {
 func SanitizeMSSQLDatabaseName(dbName string) string {
 	return url.QueryEscape(dbName)
 }
-
-// SanitizePostgresDatabaseName escapes database names used in postgres URLs.
-func SanitizePostgresDatabaseName(dbName string) string {
-	return url.PathEscape(dbName)
-}

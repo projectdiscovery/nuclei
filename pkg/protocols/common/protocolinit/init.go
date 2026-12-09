@@ -71,8 +71,12 @@ func processSandboxEnabled(options *types.Options, goos string, dockerAvailable 
 }
 
 func dockerSandboxAvailable() bool {
-	_, err := confine.New(&confine.Policy{Backend: confine.BackendDocker})
-	return err == nil
+	c, err := confine.New(&confine.Policy{Backend: confine.BackendDocker})
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
 }
 
 func Close(executionId string) {

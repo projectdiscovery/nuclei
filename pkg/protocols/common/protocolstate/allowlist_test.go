@@ -222,6 +222,40 @@ func TestSandboxRootsCoverCLIInputsAndOutputs(t *testing.T) {
 	}
 }
 
+// -plan, -run-plan and -store-events write files, so their directories must be
+// writable under landlock; -replay and the client cert/key/CA files are read.
+func TestSandboxRootsCoverPlanReplayAndClientCertPaths(t *testing.T) {
+	templatesDir := t.TempDir()
+	restoreTemplatesDir(t, templatesDir)
+
+	planDir := t.TempDir()
+	runPlanDir := t.TempDir()
+	eventsDir := t.TempDir()
+	replayDir := t.TempDir()
+	certDir := t.TempDir()
+
+	opts := &types.Options{
+		ExecutionId:    t.Name(),
+		PlanFile:       filepath.Join(planDir, "plan.jsonl"),
+		RunPlanFile:    filepath.Join(runPlanDir, "run.jsonl"),
+		StoreEvents:    filepath.Join(eventsDir, "events.jsonl"),
+		ReplayFile:     filepath.Join(replayDir, "replay.jsonl"),
+		ClientCertFile: filepath.Join(certDir, "cert.pem"),
+		ClientKeyFile:  filepath.Join(certDir, "key.pem"),
+		ClientCAFile:   filepath.Join(certDir, "ca.pem"),
+	}
+
+	ownedRoots := protocolstate.SandboxOwnedFileRoots(opts)
+	for _, dir := range []string{planDir, runPlanDir, eventsDir} {
+		require.True(t, rootListContains(ownedRoots, dir), "write dir %s must be sandbox-owned: %v", dir, ownedRoots)
+	}
+
+	sandboxRoots := protocolstate.SandboxFileRoots(opts)
+	for _, dir := range []string{replayDir, certDir} {
+		require.True(t, rootListContains(sandboxRoots, dir), "read dir %s must be sandbox-reachable: %v", dir, sandboxRoots)
+	}
+}
+
 func TestSandboxFileRootsIncludesWorkingDirectory(t *testing.T) {
 	templatesDir := t.TempDir()
 	restoreTemplatesDir(t, templatesDir)

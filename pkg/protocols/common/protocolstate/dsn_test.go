@@ -89,13 +89,6 @@ func TestSanitizeMSSQLDatabaseNameEscapesInjection(t *testing.T) {
 	require.Equal(t, url.QueryEscape(malicious), got)
 }
 
-func TestSanitizePostgresDatabaseNameEscapesInjection(t *testing.T) {
-	malicious := "../../etc/passwd"
-	got := protocolstate.SanitizePostgresDatabaseName(malicious)
-	require.NotEqual(t, malicious, got)
-	require.Equal(t, url.PathEscape(malicious), got)
-}
-
 // recordMySQLRegistry swaps the mysql driver file registry for a recorder.
 func recordMySQLRegistry(t *testing.T) map[string]bool {
 	t.Helper()
