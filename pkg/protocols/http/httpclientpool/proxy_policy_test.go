@@ -431,9 +431,17 @@ func TestProxyNetworkPolicy(t *testing.T) {
 			"bücher.test",
 			"例え.test:443",
 		} {
-			req := &http.Request{URL: &url.URL{Scheme: "http", Host: goodHost}}
-			require.NoError(t, checkHTTPProxyRequestAllowed("unregistered-exec-id", req), "expected valid host %q to reach policy lookup", goodHost)
+			host, ok := parsePolicyHost(goodHost)
+			require.True(t, ok, "expected parsePolicyHost(%q) to accept", goodHost)
+			require.NotEmpty(t, host, "expected parsePolicyHost(%q) to return non-empty host", goodHost)
 		}
+	})
+
+	t.Run("missing execution state fails closed", func(t *testing.T) {
+		_, err := checkHTTPProxyHostAllowed("unregistered-exec-id", "example.com:443")
+		require.Error(t, err)
+		require.True(t, errkit.IsKind(err, errkit.ErrKindNetworkPermanent), "missing state denial must be permanent: %v", err)
+		require.ErrorContains(t, err, "dropped by network policy")
 	})
 
 	t.Run("SOCKS5 proxy uses Fastdialer policy", func(t *testing.T) {

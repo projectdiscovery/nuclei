@@ -1066,7 +1066,7 @@ func checkHTTPProxyHostAllowed(executionID, rawAuthority string) (string, error)
 	if !ok {
 		return "", errkit.FromError(protocolstate.ErrHostDenied.Msgf(rawAuthority)).SetKind(errkit.ErrKindNetworkPermanent)
 	}
-	if !protocolstate.IsHostAllowed(executionID, host) {
+	if protocolstate.GetDialersWithId(executionID) == nil || !protocolstate.IsHostAllowed(executionID, host) {
 		return "", errkit.FromError(protocolstate.ErrHostDenied.Msgf(host)).SetKind(errkit.ErrKindNetworkPermanent)
 	}
 	return host, nil
