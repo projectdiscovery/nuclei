@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 	"github.com/projectdiscovery/fastdialer/fastdialer"
@@ -25,6 +26,7 @@ import (
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/errkit"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/proxy"
 )
 
 func pipeConns(a, b net.Conn) {
@@ -110,14 +112,40 @@ func startLocalSOCKS5Proxy(t *testing.T, routes map[string]string) (string, *ato
 				if !read(4) || b[0] != 5 || b[1] != 1 {
 					return
 				}
-				n := map[byte]int{1: 4, 4: 16}[b[3]]
-				if n == 0 || !read(n+2) {
+				atyp := b[3]
+				var (
+					host string
+					port uint16
+				)
+				switch atyp {
+				case 1:
+					if !read(6) {
+						return
+					}
+					host = net.IP(b[:4]).String()
+					port = binary.BigEndian.Uint16(b[4:6])
+				case 4:
+					if !read(18) {
+						return
+					}
+					host = net.IP(b[:16]).String()
+					port = binary.BigEndian.Uint16(b[16:18])
+				case 3:
+					if !read(1) {
+						return
+					}
+					n := int(b[0])
+					if n == 0 || !read(n+2) {
+						return
+					}
+					host = string(b[:n])
+					port = binary.BigEndian.Uint16(b[n : n+2])
+				default:
 					return
 				}
-				host := net.IP(b[:n]).String()
 				forwarded.Add(1)
-				addr := net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(b[n:n+2]))))
-				if mapped := routes[host]; mapped != "" {
+				addr := net.JoinHostPort(host, strconv.Itoa(int(port)))
+				if mapped := routes[strings.ToLower(host)]; mapped != "" {
 					addr = mapped
 				}
 				dst, err := net.Dial("tcp", addr)
@@ -191,6 +219,32 @@ func newPolicyTestClient(t *testing.T, execID string, cfg proxyTestCfg) *retryab
 	opts.SetExecutionID(execID)
 	require.NoError(t, protocolstate.Init(opts))
 	t.Cleanup(func() { protocolstate.Close(opts.ExecutionId) })
+	if len(cfg.resolvers) > 0 {
+		// Isolate test DNS from the host's /etc/resolv.conf and /etc/hosts so
+		// wildcard local resolvers or search domains cannot answer .test names.
+		state := protocolstate.GetDialersWithId(opts.ExecutionId)
+		require.NotNil(t, state)
+		dialerOpts := fastdialer.DefaultOptions
+		dialerOpts.HostsFile = false
+		dialerOpts.ResolversFile = false
+		dialerOpts.BaseResolvers = cfg.resolvers
+		dialerOpts.DialerTimeout = 3 * time.Second
+		dialerOpts.NetworkPolicy = state.NetworkPolicy
+		if cfg.socksProxy != "" {
+			socksURL, err := url.Parse(cfg.socksProxy)
+			require.NoError(t, err)
+			socksDialer, err := proxy.FromURL(socksURL, &net.Dialer{Timeout: 3 * time.Second})
+			require.NoError(t, err)
+			dialerOpts.ProxyDialer = &socksDialer
+		}
+		isolatedDialer, err := fastdialer.NewDialer(dialerOpts)
+		require.NoError(t, err)
+		oldDialer := state.Fastdialer
+		state.Fastdialer = isolatedDialer
+		if oldDialer != nil {
+			oldDialer.Close()
+		}
+	}
 	client, err := Get(opts, &Configuration{Threads: 1, MaxRedirects: 5, RedirectFlow: cfg.redirects, DisableCookie: true}, "test-host-"+execID)
 	require.NoError(t, err)
 	return client
@@ -248,7 +302,11 @@ func TestProxyNetworkPolicy(t *testing.T) {
 	tlsProxy, tlsFwd := startLocalHTTPProxy(t, map[string]string{"127.0.0.2": excludedTLS.Listener.Addr().String()})
 	plainProxy, plainFwd := startLocalHTTPProxy(t, nil)
 	socksURL, socksFwd := startLocalSOCKS5Proxy(t, map[string]string{
-		"127.0.0.2": excludedTLS.Listener.Addr().String(), "93.184.216.34": allowedSrv.Listener.Addr().String(), "93.184.216.35": allowedTLS.Listener.Addr().String(),
+		"127.0.0.2":           excludedTLS.Listener.Addr().String(),
+		"93.184.216.34":       allowedSrv.Listener.Addr().String(),
+		"93.184.216.35":       allowedTLS.Listener.Addr().String(),
+		"proxy-only.test":     allowedSrv.Listener.Addr().String(),
+		"proxy-only-tls.test": allowedTLS.Listener.Addr().String(),
 	})
 
 	t.Run("HTTP proxy direct redirect CONNECT and remote DNS", func(t *testing.T) {
@@ -306,17 +364,26 @@ func TestProxyNetworkPolicy(t *testing.T) {
 	})
 
 	t.Run("SOCKS5 proxy uses Fastdialer policy", func(t *testing.T) {
-		beforeAllowed := allowedHits.Load()
+		beforeAllowed, beforeTLS := allowedHits.Load(), allowedTLSHits.Load()
 		lnaClient := newPolicyTestClient(t, t.Name()+"-lna", proxyTestCfg{socksProxy: socksURL, lna: true, redirects: FollowAllRedirect})
 		expectPolicyDenied(t, lnaClient, allowedSrv.URL+"/lna", "", wantSOCKSDenied)
 		expectPolicyDenied(t, lnaClient, "http://[::1]:80/lna", "", wantSOCKSDenied)
-		expectPolicyDenied(t, lnaClient, "http://:"+allowedPort+"/secret", "", "")
+		expectPolicyDenied(t, lnaClient, "http://:"+allowedPort+"/secret", "", "dropped by network policy")
+		expectPolicyDenied(t, lnaClient, "https://:"+allowedTLSPort+"/secret", "", "dropped by network policy")
 		require.Equal(t, beforeAllowed, allowedHits.Load())
+		require.Equal(t, beforeTLS, allowedTLSHits.Load())
 		require.Zero(t, socksFwd.Load())
+
+		openClient := newPolicyTestClient(t, t.Name()+"-open", proxyTestCfg{socksProxy: socksURL})
+		require.Equal(t, "ALLOWED-OK", expectBody(t, openClient, "http://proxy-only.test/ok", ""))
+		require.Equal(t, "ALLOWED-TLS", expectBody(t, openClient, "https://proxy-only-tls.test/ok", ""))
+		require.Equal(t, beforeAllowed+1, allowedHits.Load())
+		require.Equal(t, beforeTLS+1, allowedTLSHits.Load())
+		require.Equal(t, int32(2), socksFwd.Load())
 
 		cidrClient := newPolicyTestClient(t, t.Name()+"-cidr", proxyTestCfg{socksProxy: socksURL, exclude: []string{"127.0.0.0/8"}})
 		expectPolicyDenied(t, cidrClient, allowedSrv.URL+"/cidr", "", wantSOCKSDenied)
-		require.Zero(t, socksFwd.Load())
+		require.Equal(t, int32(2), socksFwd.Load())
 
 		ehClient := newPolicyTestClient(t, t.Name()+"-eh", proxyTestCfg{socksProxy: socksURL, exclude: eh127002, redirects: FollowAllRedirect})
 		require.Equal(t, "ALLOWED-OK", expectBody(t, ehClient, allowedSrv.URL+"/ok", ""))

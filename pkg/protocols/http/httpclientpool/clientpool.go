@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
+	"golang.org/x/net/proxy"
 	"golang.org/x/net/publicsuffix"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer/ja3/impersonate"
@@ -460,10 +461,23 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 			}
 		}
 
+		hasNetworkPolicy := options.RestrictLocalNetworkAccess || len(options.ExcludeTargets) > 0
+		guardEmptyHost := func(dial func(context.Context, string, string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
+			if !hasNetworkPolicy {
+				return dial
+			}
+			return func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if h, _, err := net.SplitHostPort(addr); err == nil && h == "" {
+					return nil, errkit.FromError(protocolstate.ErrHostDenied.Msgf(addr)).SetKind(errkit.ErrKindNetworkPermanent)
+				}
+				return dial(ctx, network, addr)
+			}
+		}
+
 		transport := &http.Transport{
 			ForceAttemptHTTP2: options.ForceAttemptHTTP2,
-			DialContext:       trackDesync(dialers.Fastdialer.Dial),
-			DialTLSContext: trackDesync(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			DialContext:       guardEmptyHost(trackDesync(dialers.Fastdialer.Dial)),
+			DialTLSContext: guardEmptyHost(trackDesync(func(ctx context.Context, network, addr string) (net.Conn, error) {
 				if options.TlsImpersonate {
 					return dialers.Fastdialer.DialTLSWithConfigImpersonate(ctx, network, addr, tlsConfig, impersonate.Random, nil)
 				}
@@ -471,7 +485,7 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 					return dialers.Fastdialer.DialTLSWithConfig(ctx, network, addr, tlsConfig)
 				}
 				return dialers.Fastdialer.DialTLS(ctx, network, addr)
-			}),
+			})),
 			MaxIdleConns:          maxIdleConns,
 			MaxIdleConnsPerHost:   maxIdleConnsPerHost,
 			MaxConnsPerHost:       maxConnsPerHost,
@@ -481,14 +495,14 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 			ResponseHeaderTimeout: responseHeaderTimeout,
 		}
 
-		// SOCKS proxies (options.AliveSocksProxy) are already wired into
-		// dialers.Fastdialer in protocolstate.Init, so DialContext and
-		// DialTLSContext route through the SOCKS proxy while enforcing
-		// Fastdialer's network policy.
+		// When a network policy is active, SOCKS proxies route through
+		// dialers.Fastdialer (wired with options.AliveSocksProxy in
+		// protocolstate.Init). Without policy flags, keep the legacy SOCKS
+		// dialer so hostnames resolve on the proxy rather than locally.
 		if options.AliveHttpProxy != "" {
 			if proxyURL, err := url.Parse(options.AliveHttpProxy); err == nil {
 				baseProxy := http.ProxyURL(proxyURL)
-				if options.RestrictLocalNetworkAccess || len(options.ExcludeTargets) > 0 {
+				if hasNetworkPolicy {
 					executionID := options.ExecutionId
 					transport.Proxy = func(req *http.Request) (*url.URL, error) {
 						if err := checkHTTPProxyRequestAllowed(executionID, req); err != nil {
@@ -499,6 +513,40 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 				} else {
 					transport.Proxy = baseProxy
 				}
+			}
+		} else if options.AliveSocksProxy != "" && !hasNetworkPolicy {
+			socksURL, proxyErr := url.Parse(options.AliveSocksProxy)
+			if proxyErr != nil {
+				return nil, proxyErr
+			}
+
+			dialer, err := proxy.FromURL(socksURL, proxy.Direct)
+			if err != nil {
+				return nil, err
+			}
+
+			dc := dialer.(interface {
+				DialContext(ctx context.Context, network, addr string) (net.Conn, error)
+			})
+
+			transport.DialContext = dc.DialContext
+			transport.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				// upgrade proxy connection to tls
+				conn, err := dc.DialContext(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				cfg := tlsConfig.Clone()
+				if cfg.ServerName == "" {
+					// addr should be in form of host:port already set from canonicalAddr
+					host, _, err := net.SplitHostPort(addr)
+					if err != nil {
+						_ = conn.Close()
+						return nil, err
+					}
+					cfg.ServerName = host
+				}
+				return tls.Client(conn, cfg), nil
 			}
 		}
 
