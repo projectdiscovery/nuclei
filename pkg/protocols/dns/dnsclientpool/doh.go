@@ -99,7 +99,8 @@ func parseDohResolver(r string) (resolver, bool) {
 
 func getPolicyClient(options *types.Options, configuration *Configuration) (*Client, error) {
 	executionID := options.ExecutionId
-	hash := configuration.Hash()
+	proxy := proxyFor(options, configuration)
+	hash := appendProxyKey(configuration.Hash(), proxy)
 
 	policyMu.Lock()
 	defer policyMu.Unlock()
@@ -128,7 +129,7 @@ func getPolicyClient(options *types.Options, configuration *Configuration) (*Cli
 	dnsClient, err := retryabledns.NewWithOptions(retryabledns.Options{
 		BaseResolvers: networkResolvers,
 		MaxRetries:    1,
-		Proxy:         options.AliveSocksProxy,
+		Proxy:         proxy,
 	})
 	if err != nil {
 		return nil, errors.Wrap(err, "could not create dns client")
