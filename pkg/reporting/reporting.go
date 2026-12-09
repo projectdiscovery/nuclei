@@ -381,15 +381,17 @@ func (c *ReportingClient) CreateIssue(event *output.ResultEvent) error {
 
 // CloseIssue closes an issue in the tracker
 func (c *ReportingClient) CloseIssue(event *output.ResultEvent) error {
+	var err error
+	// a failing tracker must not leave the issue open on the trackers after it
 	for _, tracker := range c.trackers {
 		if !tracker.ShouldFilter(event) {
 			continue
 		}
-		if err := tracker.CloseIssue(event); err != nil {
-			return err
+		if closeErr := tracker.CloseIssue(event); closeErr != nil {
+			err = multierr.Append(err, closeErr)
 		}
 	}
-	return nil
+	return err
 }
 
 func (c *ReportingClient) GetReportingOptions() *Options {
