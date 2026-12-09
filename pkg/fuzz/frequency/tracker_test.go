@@ -17,16 +17,14 @@ func TestNormalizeTargetIPv6WithoutPort(t *testing.T) {
 func TestMarkParameterConcurrentCountsEveryMark(t *testing.T) {
 	const marks = 100
 
-	for round := 0; round < 300; round++ {
+	for round := range 300 {
 		tracker := New(DefaultMaxTrackCount, marks)
 
 		var wg sync.WaitGroup
-		for i := 0; i < marks; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+		for range marks {
+			wg.Go(func() {
 				tracker.MarkParameter("id", "https://example.com/", "tpl")
-			}()
+			})
 		}
 		wg.Wait()
 

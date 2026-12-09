@@ -23,8 +23,10 @@ type Tracker struct {
 	frequencies              gcache.Cache[string, *cacheItem]
 	paramOccurrenceThreshold int
 
-	// markMu makes the read-then-write in MarkParameter atomic, otherwise
-	// concurrent first marks each create an item and lose counts
+	// markMu serializes MarkParameter and UnmarkParameter. Without it,
+	// concurrent first marks each create an item and lose counts, and an
+	// UnmarkParameter that runs between MarkParameter's read and write is
+	// undone when MarkParameter stores the old item back.
 	markMu sync.Mutex
 
 	isDebug bool
