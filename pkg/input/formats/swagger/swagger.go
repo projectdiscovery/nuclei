@@ -165,7 +165,8 @@ func applyCollectionFormats(doc *openapi2.T, schema *openapi3.T) {
 func applyCollectionFormat(v2params []*openapi2.Parameter, v3params openapi3.Parameters) {
 	for _, v2param := range v2params {
 		for _, ref := range v3params {
-			// a $ref parameter has no value yet and is handled through its definition
+			// a $ref entry has no name on the v2 side (ResolveRefsIn already pointed
+			// Value at the component), so the name check below never matches it
 			if ref != nil && ref.Value != nil && v2param != nil && ref.Value.Name == v2param.Name && ref.Value.In == v2param.In {
 				applyCollectionFormatToParameter(v2param, ref.Value)
 			}

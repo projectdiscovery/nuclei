@@ -118,9 +118,8 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 	return nil
 }
 
-// parameterValueString renders a query parameter value as text. A list becomes
-// its items joined by sep rather than Go's bracketed slice form. Header, path
-// and cookie parameters keep their previous rendering.
+// parameterValueString renders a parameter value as text. A list becomes its
+// items joined by sep rather than Go's bracketed slice form.
 func parameterValueString(value interface{}, sep string) string {
 	items, ok := value.([]interface{})
 	if !ok {
@@ -321,13 +320,13 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				query.Set(value.Name, parameterValueString(paramValue, arraySeparator(value.Style)))
 			}
 		case "header":
-			req.Header.Set(value.Name, types.ToString(paramValue))
+			req.Header.Set(value.Name, parameterValueString(paramValue, ","))
 		case "path":
 			opts.requestPath = fasttemplate.ExecuteStringStd(opts.requestPath, "{", "}", map[string]interface{}{
-				value.Name: types.ToString(paramValue),
+				value.Name: parameterValueString(paramValue, ","),
 			})
 		case "cookie":
-			req.AddCookie(&http.Cookie{Name: value.Name, Value: types.ToString(paramValue)})
+			req.AddCookie(&http.Cookie{Name: value.Name, Value: parameterValueString(paramValue, ",")})
 		}
 	}
 	if missingAuth {

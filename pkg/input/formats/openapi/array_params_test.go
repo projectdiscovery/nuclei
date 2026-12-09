@@ -7,7 +7,6 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats"
 	httpTypes "github.com/projectdiscovery/nuclei/v3/pkg/input/types"
-	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -107,10 +106,9 @@ func TestOperationArrayParameterOverridesPathItem(t *testing.T) {
 	require.Equal(t, "q=a&q=b", gotQuery)
 }
 
-// Only query parameters get the array rendering. Header, path and cookie
-// parameters keep the rendering they had before, whatever it looks like.
-func TestArrayParameterRenderingUnchangedOutsideQuery(t *testing.T) {
-	want := types.ToString([]interface{}{"a", "b"})
+// A header, path or cookie array is rendered the same way a query array is:
+// the items joined by a comma, never Go's bracketed slice form.
+func TestArrayParameterRenderingOutsideQuery(t *testing.T) {
 	spec := "openapi: 3.0.0\ninfo: {title: t, version: \"1\"}\nservers: [{url: \"http://x.test\"}]\npaths:\n  /a/{p}:\n    get:\n      parameters:\n" +
 		"      - {name: p, in: path, required: true, schema: {type: array, items: {type: string}, default: [a, b]}}\n" +
 		"      - {name: X-Items, in: header, required: true, schema: {type: array, items: {type: string}, default: [a, b]}}\n" +
@@ -126,7 +124,7 @@ func TestArrayParameterRenderingUnchangedOutsideQuery(t *testing.T) {
 		gotCookie, _ = r.Request.Headers.Get("Cookie")
 		return false
 	}, "spec.yaml"))
-	require.Equal(t, "/a/"+want, gotPath)
-	require.Equal(t, want, gotHeader)
-	require.Contains(t, gotCookie, (&http.Cookie{Name: "c", Value: want}).String())
+	require.Equal(t, "/a/a,b", gotPath)
+	require.Equal(t, "a,b", gotHeader)
+	require.Contains(t, gotCookie, (&http.Cookie{Name: "c", Value: "a,b"}).String())
 }
