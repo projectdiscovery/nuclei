@@ -271,7 +271,10 @@ func TestDependentPayloadRateLimitedLastMatchAccounting(t *testing.T) {
 	options.PerHostRateLimit = true
 	options.RateLimit = 1
 	options.RateLimitDuration = 20 * time.Millisecond
-	options.SetTimeouts(&types.Timeouts{HttpTimeout: 15 * time.Millisecond})
+	// Shorter than the queued rate-limit wait (up to ~200ms for 10 workers) but
+	// well above the ~15ms Windows timer tick, where a loopback request can time
+	// out before it reaches the server.
+	options.SetTimeouts(&types.Timeouts{HttpTimeout: 100 * time.Millisecond})
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 
@@ -346,14 +349,25 @@ func TestIndexedResponsePayloadThreadsStopAfterFirstMatch(t *testing.T) {
 	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(false)
 	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
 
+	// Miss payloads are held until the match is reported, otherwise a slow
+	// match worker lets the other worker drain every miss before the stop.
+	matched := make(chan struct{})
+	var matchedOnce sync.Once
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		requests.Add(1)
+		probe := request.URL.Query().Get("probe")
+		if probe != "match" {
+			select {
+			case <-matched:
+			case <-time.After(5 * time.Second):
+			}
+		}
 		if request.URL.Path == "/first" {
 			writer.WriteHeader(http.StatusCreated)
 			return
 		}
-		if request.URL.Query().Get("probe") == "match" {
+		if probe == "match" {
 			writer.WriteHeader(http.StatusOK)
 			return
 		}
@@ -394,6 +408,7 @@ func TestIndexedResponsePayloadThreadsStopAfterFirstMatch(t *testing.T) {
 		func(event *output.InternalWrappedEvent) {
 			if event.OperatorsResult != nil && event.OperatorsResult.Matched {
 				matches.Add(1)
+				matchedOnce.Do(func() { close(matched) })
 			}
 		},
 	))

@@ -444,7 +444,11 @@ func (p *Page) NavigateURL(action *Action, out ActionData) error {
 	mergeNavigateParams(parsedURL, p.inputURL)
 
 	p.prepareAuthForNavigation(parsedURL)
+	historyStart := p.historyLen()
 	if err := p.page.Navigate(parsedURL.String()); err != nil {
+		return errkit.Wrapf(err, "could not navigate to url %s", parsedURL.String())
+	}
+	if err := p.emptyErrorNavigation(historyStart); err != nil {
 		return errkit.Wrapf(err, "could not navigate to url %s", parsedURL.String())
 	}
 
@@ -508,8 +512,55 @@ func (p *Page) ClickElement(act *Action, out ActionData) error {
 	if err = element.ScrollIntoView(); err != nil {
 		return errors.Wrap(err, errCouldNotScroll)
 	}
+
+	// If the click triggers a main-frame navigation (such as a form submit or
+	// link), wait for the new document to finish loading so subsequent actions
+	// and matchers see the post-navigation DOM consistently across browsers.
+	navStarted := make(chan struct{})
+	navStopped := make(chan struct{})
+	var startOnce, stopOnce sync.Once
+	watchPage, cancelWatch := p.page.WithCancel()
+	wait := watchPage.EachEvent(func(e *proto.PageFrameStartedLoading) {
+		if e.FrameID == p.page.FrameID {
+			startOnce.Do(func() { close(navStarted) })
+		}
+	}, func(e *proto.PageFrameStoppedLoading) bool {
+		if e.FrameID != p.page.FrameID {
+			return false
+		}
+		select {
+		case <-navStarted:
+			stopOnce.Do(func() { close(navStopped) })
+			return true
+		default:
+			return false
+		}
+	})
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		wait()
+	}()
+	defer func() {
+		cancelWatch()
+		<-watchDone
+	}()
+
 	if err = element.Click(proto.InputMouseButtonLeft, 1); err != nil {
 		return errors.Wrap(err, "could not click element")
+	}
+
+	pageCtx := p.page.GetContext()
+	timer := time.NewTimer(150 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-navStarted:
+		select {
+		case <-navStopped:
+		case <-pageCtx.Done():
+		}
+	case <-timer.C:
+	case <-pageCtx.Done():
 	}
 	return nil
 }
