@@ -293,6 +293,7 @@ func WithNetworkConfig(opts NetworkConfig) NucleiSDKOptions {
 		}
 		e.opts.NoHostErrors = opts.DisableMaxHostErr
 		e.opts.MaxHostError = opts.MaxHostError
+		e.opts.TrackError = opts.TrackError
 		if e.opts.ShouldUseHostError() {
 			maxHostError := opts.MaxHostError
 			if e.opts.TemplateThreads > maxHostError {

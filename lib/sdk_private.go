@@ -119,7 +119,16 @@ func (e *NucleiEngine) applyRequiredDefaults(ctx context.Context) {
 	}
 
 	if e.hostErrCache == nil && e.opts.ShouldUseHostError() {
-		e.hostErrCache = hosterrorscache.New(30, hosterrorscache.DefaultMaxHostsCount, nil)
+		// Built from the options like the CLI runner does: max-host-error is
+		// raised to the template concurrency, and TrackError is watched.
+		maxHostError := e.opts.MaxHostError
+		if e.opts.TemplateThreads > maxHostError {
+			e.Logger.Warning().Msg("The concurrency value is higher than max-host-error")
+			e.Logger.Info().Msgf("Adjusting max-host-error to the concurrency value: %d", e.opts.TemplateThreads)
+			maxHostError = e.opts.TemplateThreads
+		}
+		e.hostErrCache = hosterrorscache.New(maxHostError, hosterrorscache.DefaultMaxHostsCount, e.opts.TrackError)
+		e.hostErrCache.SetVerbose(e.opts.Verbose)
 	}
 
 	// setup interactsh
