@@ -1733,15 +1733,19 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			// @tls-sni overrides the TLS handshake SNI, so force a fresh non-pooled
 			// connection instead of reusing an idle TLS socket (or keying poolKey by
 			// SNI, which would retain a transport per unique interactsh-url).
-			if _, hasSNI := generatedRequest.request.Context().Value(fastdialer.SniName).(string); hasSNI &&
-				(connConfig.Connection == nil || !connConfig.Connection.DisableKeepAlive) {
-				if connConfig == request.connConfiguration {
-					connConfig = connConfig.Clone()
+			// Setting Request.Close also ensures Go's HTTP/2 clientConnPool dials a
+			// single-use connection instead of coalescing concurrent streams under -fh2.
+			if _, hasSNI := generatedRequest.request.Context().Value(fastdialer.SniName).(string); hasSNI {
+				generatedRequest.request.Close = true
+				if connConfig.Connection == nil || !connConfig.Connection.DisableKeepAlive {
+					if connConfig == request.connConfiguration {
+						connConfig = connConfig.Clone()
+					}
+					if connConfig.Connection == nil {
+						connConfig.Connection = &httpclientpool.ConnectionConfiguration{}
+					}
+					connConfig.Connection.DisableKeepAlive = true
 				}
-				if connConfig.Connection == nil {
-					connConfig.Connection = &httpclientpool.ConnectionConfiguration{}
-				}
-				connConfig.Connection.DisableKeepAlive = true
 			}
 
 			// a pinned target gets its own client, so a keep-alive connection

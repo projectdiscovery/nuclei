@@ -482,3 +482,108 @@ func TestTLSSNIAnnotationBypassesSharedCacheAndKeepAlive(t *testing.T) {
 	require.Equal(t, "step4-vhost.test", seenSNIs[6])
 	require.NotEqual(t, "step4-vhost.test", seenSNIs[7])
 }
+
+func TestTLSSNIAnnotationHTTP2ConcurrentIsolation(t *testing.T) {
+	firstArrived := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var releaseOnce sync.Once
+
+	type observedReq struct {
+		sni        string
+		protoMajor int
+		remoteAddr string
+	}
+	var mu sync.Mutex
+	observed := make(map[string]observedReq)
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var sni string
+		if r.TLS != nil {
+			sni = r.TLS.ServerName
+		}
+		mu.Lock()
+		observed[r.URL.Path] = observedReq{
+			sni:        sni,
+			protoMajor: r.ProtoMajor,
+			remoteAddr: r.RemoteAddr,
+		}
+		mu.Unlock()
+
+		switch r.URL.Path {
+		case "/alpha":
+			close(firstArrived)
+			select {
+			case <-releaseFirst:
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+		case "/beta":
+			releaseOnce.Do(func() { close(releaseFirst) })
+		}
+		_, _ = io.WriteString(w, "ok")
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer func() {
+		releaseOnce.Do(func() { close(releaseFirst) })
+		srv.Close()
+	}()
+
+	options := testutils.DefaultOptions.Copy()
+	options.ExecutionId = fmt.Sprintf("test-sni-h2-%d", time.Now().UnixNano())
+	options.ForceAttemptHTTP2 = true
+	options.Logger = &gologger.Logger{}
+	testutils.Init(options)
+	t.Cleanup(func() { protocolstate.Close(options.ExecutionId) })
+
+	runReq := func(tplID, rawReq string) error {
+		execOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+			ID:   tplID,
+			Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Info}, Name: tplID},
+		})
+		req := &Request{ID: tplID, Raw: []string{rawReq}}
+		if err := req.Compile(execOpts); err != nil {
+			return err
+		}
+		return req.ExecuteWithResults(
+			contextargs.NewWithInput(context.Background(), srv.URL),
+			make(output.InternalEvent),
+			make(output.InternalEvent),
+			func(*output.InternalWrappedEvent) {},
+		)
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runReq("tpl-h2-alpha", "@tls-sni: alpha.test\nGET /alpha HTTP/1.1\nHost: {{Hostname}}\n\n")
+	}()
+
+	select {
+	case <-firstArrived:
+	case err := <-errCh:
+		require.NoError(t, err, "first request exited before reaching server")
+		t.Fatal("first request finished without signaling arrival")
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for first HTTP/2 request")
+	}
+
+	// Send the second @tls-sni request while the first HTTP/2 stream is still in flight.
+	errBeta := runReq("tpl-h2-beta", "@tls-sni: beta.test\nGET /beta HTTP/1.1\nHost: {{Hostname}}\n\n")
+	releaseOnce.Do(func() { close(releaseFirst) })
+	errAlpha := <-errCh
+
+	require.NoError(t, errAlpha)
+	require.NoError(t, errBeta)
+
+	mu.Lock()
+	defer mu.Unlock()
+	alpha, okAlpha := observed["/alpha"]
+	beta, okBeta := observed["/beta"]
+	require.True(t, okAlpha, "expected /alpha request to reach server")
+	require.True(t, okBeta, "expected /beta request to reach server")
+	require.Equal(t, 2, alpha.protoMajor, "expected HTTP/2 for /alpha")
+	require.Equal(t, 2, beta.protoMajor, "expected HTTP/2 for /beta")
+	require.Equal(t, "alpha.test", alpha.sni)
+	require.Equal(t, "beta.test", beta.sni, "overlapping @tls-sni HTTP/2 requests must not share a TLS session")
+	require.NotEqual(t, alpha.remoteAddr, beta.remoteAddr, "overlapping @tls-sni HTTP/2 requests must use distinct connections")
+}
