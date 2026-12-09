@@ -170,3 +170,33 @@ func TestPathComponent_SQLInjection(t *testing.T) {
 	// Let's also test what the actual URL looks like
 	t.Logf("Full URL: %s", newReq.String())
 }
+
+func TestPathRebuildPreservesShape(t *testing.T) {
+	tests := []struct {
+		name, in, key, payload, want string
+	}{
+		{"trailing slash", "http://example.com/api/users/?q=1", "2", "zzz", "/api/zzz/"},
+		{"trailing slash first segment", "http://example.com/api/users/", "1", "zzz", "/zzz/users/"},
+		{"double slash", "http://example.com/a//b", "2", "zzz", "/a//zzz"},
+		{"no trailing slash", "http://example.com/a/b", "2", "zzz", "/a/zzz"},
+		{"root", "http://example.com/", "", "", "/"},
+		{"encoded payload keeps trailing slash", "http://example.com/a/b/", "2", "x y", "/a/x y/"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := retryablehttp.NewRequest(http.MethodGet, tt.in, nil)
+			require.NoError(t, err)
+
+			c := NewPath()
+			_, err = c.Parse(req)
+			require.NoError(t, err)
+			if tt.key != "" {
+				require.NoError(t, c.SetValue(tt.key, tt.payload))
+			}
+			rebuilt, err := c.Rebuild()
+			require.NoError(t, err)
+			require.Equal(t, tt.want, rebuilt.Path)
+			require.Equal(t, req.RawQuery, rebuilt.RawQuery)
+		})
+	}
+}

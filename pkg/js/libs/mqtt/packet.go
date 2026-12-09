@@ -278,13 +278,20 @@ func readPacket(r io.Reader) (headerByte byte, payload []byte, err error) {
 	if length > MaxPacketSize {
 		return 0, nil, fmt.Errorf("%w: MQTT packet length %d exceeds maximum allowed %d", errBrokenStream, length, MaxPacketSize)
 	}
-	buf := make([]byte, length)
-	if length > 0 {
-		if _, err := io.ReadFull(r, buf); err != nil {
-			return 0, nil, fmt.Errorf("%w: %w", errBrokenStream, err)
-		}
+	// Read what the peer actually sends instead of allocating the advertised
+	// length up front: a broker that announces a 10MB packet and then stalls
+	// would otherwise cost every probe a 10MB buffer.
+	buf, readErr := io.ReadAll(io.LimitReader(r, int64(length)))
+	if len(buf) == length {
+		// A complete body is a complete packet even when the read also
+		// returns an error: crypto/tls can deliver the final application
+		// bytes together with an alert error from its read-ahead.
+		return header[0], buf, nil
 	}
-	return header[0], buf, nil
+	if readErr != nil {
+		return 0, nil, fmt.Errorf("%w: %w", errBrokenStream, readErr)
+	}
+	return 0, nil, fmt.Errorf("%w: %w", errBrokenStream, io.ErrUnexpectedEOF)
 }
 
 // parseConnack decodes a CONNACK variable header.
