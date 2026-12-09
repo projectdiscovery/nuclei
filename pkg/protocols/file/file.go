@@ -32,6 +32,12 @@ import (
 var (
 	defaultMaxReadSize, _ = units.FromHumanSize("1Gb")
 	chunkSize, _          = units.FromHumanSize("100Mb")
+	// maxLineSize bounds the memory held for a single line in line mode. A
+	// minified bundle or a data blob can be one multi-megabyte line, but an
+	// unbounded line would let a single hostile file take memory proportional to
+	// its size. A longer line is split into maxLineSize chunks that are matched
+	// independently, so a match that straddles a chunk boundary is not found.
+	maxLineSize int64 = 16 * 1024 * 1024
 )
 
 // Request contains a File matching mechanism for local disk operations.

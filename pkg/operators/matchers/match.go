@@ -8,6 +8,7 @@ import (
 	"github.com/antchfx/xmlquery"
 	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/xmldecl"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
@@ -359,7 +360,7 @@ func (matcher *Matcher) matchErrorItem(item, errStr, corpus, errType string, isT
 
 // MatchXPath matches on a generic map result
 func (matcher *Matcher) MatchXPath(corpus string) bool {
-	if strings.HasPrefix(corpus, "<?xml") {
+	if xmldecl.Has(corpus) {
 		matched, err := matcher.matchXML(corpus)
 		if err == nil {
 			return matched

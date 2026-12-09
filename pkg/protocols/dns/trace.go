@@ -20,13 +20,16 @@ var traceNameServerPort = "53"
 // as retryabledns.Client.Trace, but it skips name server addresses that the
 // network policy denies. The name servers come from the answers, so the owner
 // of a zone could otherwise send the queries of a trace to internal addresses.
-func trace(executionID string, client *dnsclientpool.Client, host string, requestType uint16, maxRecursion int) (*retryabledns.TraceData, error) {
+func trace(ctx context.Context, executionID string, client *dnsclientpool.Client, host string, requestType uint16, maxRecursion int) (*retryabledns.TraceData, error) {
 	var traceData retryabledns.TraceData
 	host = dns.CanonicalName(host)
 	servers := retryabledns.RootDNSServersIPv4
 	seenNS := make(map[string]struct{})
 	seenCName := make(map[string]int)
 	for i := 1; i < maxRecursion; i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		responses, err := client.QueryParallel(host, requestType, servers)
 		if err != nil {
 			return nil, err
@@ -50,15 +53,19 @@ func trace(executionID string, client *dnsclientpool.Client, host string, reques
 				continue
 			}
 			for _, ns := range dnsData.NS {
-				ips, err := net.DefaultResolver.LookupIP(context.Background(), "ip4", ns)
-				if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				// resolve through the scan resolvers (-r), not the system resolver
+				nsData, err := client.A(ns)
+				if err != nil || nsData == nil {
 					continue
 				}
-				for _, ip := range ips {
-					if !protocolstate.IsHostAllowed(executionID, ip.String()) {
+				for _, ip := range nsData.A {
+					if !protocolstate.IsHostAllowed(executionID, ip) {
 						continue
 					}
-					nameServers = append(nameServers, net.JoinHostPort(ip.String(), traceNameServerPort))
+					nameServers = append(nameServers, net.JoinHostPort(ip, traceNameServerPort))
 				}
 			}
 			if nextCname == "" && len(dnsData.CNAME) > 0 {

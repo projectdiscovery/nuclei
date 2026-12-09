@@ -63,3 +63,29 @@ func TestMapRoundTripPreservesDecodedValues(t *testing.T) {
 	require.Equal(t, float64(2), decoded["number"])
 	require.Equal(t, map[string]interface{}{"ok": true}, decoded["nested"])
 }
+
+func TestUnmarshalUseNumberPreservesPrecisionAndRejectsTrailingData(t *testing.T) {
+	input := []byte(`{"id":9007199254740993,"price":1.10,"snowflake":1795243533176012345}`)
+
+	var decoded map[string]interface{}
+	require.NoError(t, UnmarshalUseNumber(input, &decoded))
+	require.Equal(t, Number("9007199254740993"), decoded["id"])
+	require.Equal(t, Number("1.10"), decoded["price"])
+	require.Equal(t, Number("1795243533176012345"), decoded["snowflake"])
+
+	encoded, err := Marshal(decoded)
+	require.NoError(t, err)
+	require.JSONEq(t, string(input), string(encoded))
+	require.Contains(t, string(encoded), `"price":1.10`)
+	require.Contains(t, string(encoded), `"id":9007199254740993`)
+	require.Contains(t, string(encoded), `"snowflake":1795243533176012345`)
+
+	var trailing map[string]interface{}
+	require.Error(t, UnmarshalUseNumber([]byte(`{"id":1} trailing`), &trailing))
+	require.Error(t, UnmarshalUseNumber([]byte(`{"id":1},`), &trailing))
+	require.Error(t, UnmarshalUseNumber([]byte(`{"id":1}{}`), &trailing))
+
+	var withWhitespace map[string]interface{}
+	require.NoError(t, UnmarshalUseNumber([]byte("{\"id\":1} \n\t"), &withWhitespace))
+	require.Equal(t, Number("1"), withWhitespace["id"])
+}

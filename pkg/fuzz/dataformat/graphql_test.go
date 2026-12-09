@@ -66,7 +66,7 @@ func TestGraphqlDecodeEncodeVariables(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"host":   "example.com",
-		"port":   float64(80),
+		"port":   json.Number("80"),
 		"path":   "/robots.txt",
 		"scheme": "http",
 	}, fuzzableKV(t, decoded))
@@ -289,4 +289,24 @@ func TestGraphqlEncodeRoundTripPreservesQueryWhenFuzzingVariables(t *testing.T) 
 	require.NoError(t, err)
 	require.Equal(t, originalQuery, again.Get(graphqlMetaQuery))
 	require.Equal(t, "evil.example", again.Get("host"))
+}
+
+func TestGraphqlDecodeEncode_KeepsVariableNumbers(t *testing.T) {
+	g := NewGraphql()
+	body := `{"query":"mutation ($id: ID!, $price: Float!, $note: String!) { update(id: $id, price: $price, note: $note) { ok } }","variables":{"id":9007199254740993,"price":1.10,"snowflake":1795243533176012345,"nested":{"count":9007199254740995},"note":"hello"}}`
+
+	decoded, err := g.Decode(body)
+	require.NoError(t, err)
+	require.Equal(t, json.Number("9007199254740993"), decoded.Get("id"))
+	require.Equal(t, json.Number("1.10"), decoded.Get("price"))
+	require.Equal(t, json.Number("1795243533176012345"), decoded.Get("snowflake"))
+
+	decoded.Set("note", "fuzzed")
+	encoded, err := g.Encode(decoded)
+	require.NoError(t, err)
+	require.Contains(t, encoded, `"id":9007199254740993`)
+	require.Contains(t, encoded, `"price":1.10`)
+	require.Contains(t, encoded, `"snowflake":1795243533176012345`)
+	require.Contains(t, encoded, `"count":9007199254740995`)
+	require.Contains(t, encoded, `"note":"fuzzed"`)
 }

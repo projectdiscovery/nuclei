@@ -330,6 +330,7 @@ OPTIMIZATIONS:
    -spm, -stop-at-first-match       stop processing HTTP requests after the first match (may break template/workflow logic)
    -stream                          stream mode - start elaborating without sorting the input
    -ss, -scan-strategy value        strategy to use while scanning(auto/host-spray/template-spray) (default auto)
+   -eo, -execution-order value      order to run templates in (tiered/path); tiered runs clusters, tech and panels first and cves last, path runs them in template path order (default tiered)
    -irt, -input-read-timeout value  timeout on input read (default 3m0s)
    -nh, -no-httpx                   disable httpx probing for non-url input
    -preflight-portscan              run preflight resolve + TCP portscan and filter targets before scanning (disabled by default)
