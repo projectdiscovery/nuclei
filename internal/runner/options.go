@@ -464,6 +464,11 @@ func loadResolvers(options *types.Options) {
 // default port 53 when none is given. It trims surrounding whitespace (a CRLF
 // file leaves a trailing \r), skips blank and # comment lines (returning ""),
 // and brackets a bare IPv6 address, which holds colons but no port.
+//
+// A line with a protocol prefix (udp:, tcp:, dot:, doh:) is passed through
+// unchanged: retryabledns strips the prefix and applies its own default port,
+// 53 or 853 for dot:, so adding one here would only duplicate that rule. A
+// prefixed line therefore stays without a port if the file gave none.
 func normalizeResolver(line string) string {
 	line = strings.TrimSpace(line)
 	if line == "" || strings.HasPrefix(line, "#") {
