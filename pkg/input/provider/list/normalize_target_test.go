@@ -41,9 +41,8 @@ func TestNormalizeTargetURL(t *testing.T) {
 }
 
 // A target with an upper-case scheme must reach the protocols in a form they
-// can use. A fragment stays on the stored input; the pre-existing dedup key
-// still treats "…/#frag" and "…/" as one target, so the first text wins and
-// keeps its fragment.
+// can use. Non-empty fragments stay distinct so SPA hash routes are not
+// collapsed into one target.
 func TestSetNormalizesTargetURL(t *testing.T) {
 	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
 	require.NoError(t, err)
@@ -55,6 +54,7 @@ func TestSetNormalizesTargetURL(t *testing.T) {
 		"http://127.0.0.1:8081/#frag",
 		"http://127.0.0.1:8081/",
 		"https://127.0.0.1:8082/app#/login",
+		"https://127.0.0.1:8082/app#/admin",
 	}, "\n")
 	require.NoError(t, input.scanInputFromReader("", strings.NewReader(lines)))
 
@@ -66,7 +66,9 @@ func TestSetNormalizesTargetURL(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"http://127.0.0.1:8080",
 		"http://127.0.0.1:8081/#frag",
+		"http://127.0.0.1:8081/",
 		"https://127.0.0.1:8082/app#/login",
+		"https://127.0.0.1:8082/app#/admin",
 	}, got)
 }
 

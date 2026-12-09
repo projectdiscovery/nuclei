@@ -583,6 +583,11 @@ func (i *ListInputProvider) setItem(metaInput *contextargs.MetaInput, selection 
 // value is not a URL and has no collapsed form.
 func (i *ListInputProvider) normalizedKey(metaInput *contextargs.MetaInput) string {
 	collapsed := normalize.URL(metaInput.Input)
+	// Preserve non-empty fragments so distinct SPA hash routes
+	// (e.g. https://example.com/#/a and https://example.com/#/b) are not collapsed.
+	if idx := strings.IndexByte(metaInput.Input, '#'); idx >= 0 && idx+1 < len(metaInput.Input) {
+		collapsed += metaInput.Input[idx:]
+	}
 	if collapsed == metaInput.Input {
 		return ""
 	}
