@@ -356,10 +356,83 @@ func TestProxyNetworkPolicy(t *testing.T) {
 		expectPolicyDenied(t, lnaClient, "https://:"+allowedTLSPort+"/secret", "", "dropped by network policy")
 		require.Equal(t, beforePlain, plainFwd.Load())
 		for in, want := range map[string]string{
-			"::1": "::1", "fe80::1": "fe80::1", "[::1%25lo]:8080": "::1", "[fe80::1%eth0]:443": "fe80::1",
-			"[::ffff:127.0.0.1%25lo]:8080": "::ffff:127.0.0.1", "127.0.0.1%2f127.0.0.2": "127.0.0.1%2f127.0.0.2", "127.0.0.1%2f:foo:8080": "127.0.0.1%2f:foo",
+			"::1": "::1", "fe80::1": "fe80::1", "fe80::1%eth0": "fe80::1",
+			"[::1]": "::1", "[::1%25lo]:8080": "::1", "[fe80::1%eth0]:443": "fe80::1",
+			"[fe80::1%en~0]:443": "fe80::1", "[::ffff:127.0.0.1%25lo]:8080": "::ffff:127.0.0.1",
+			"example.com:": "example.com", "example.com:8080": "example.com", "EXAMPLE.COM:8080": "example.com",
+			"bücher.test": "xn--bcher-kva.test", "例え.test:443": "xn--r8jz45g.test",
 		} {
-			require.Equal(t, want, stripHostPortAndZone(in), in)
+			got, ok := parsePolicyHost(in)
+			require.True(t, ok, in)
+			require.Equal(t, want, got, in)
+		}
+
+		// Invalid hosts must be rejected BEFORE protocolstate.IsHostAllowed (so
+		// behavior does not depend on OS DNS resolvers such as macOS turning
+		// "127.0.0.1%2f127.0.0.2" into 127.0.0.1). Using an unregistered execID
+		// makes IsHostAllowed return true, proving rejection happens beforehand.
+		for _, badHost := range []string{
+			"127.0.0.1%2f127.0.0.2",
+			"127.0.0.1/127.0.0.2",
+			"127.0.0.1:80/127.0.0.2",
+			"127.0.0.1:80@127.0.0.2",
+			"127.0.0.1:80%2f127.0.0.2",
+			"127.0.0.1%2f:foo:8080",
+			"127.0.0.1:65536",
+			"127.0.0.1:+80",
+			"user@127.0.0.2",
+			"127.0.0.1\\127.0.0.2",
+			"evil host.test",
+			"127.1",
+			"2130706433",
+			"0177.0.0.1",
+			"0x7f000001",
+			"0x7f.1",
+			"127.0x1",
+			"0X7F.0.0.1",
+			"0x7f000001.",
+			"xn--a",
+			"XN--a.test",
+			".",
+			"-bad.test",
+			"bad-.test",
+			"a..b.test",
+			"[::1",
+			"[127.0.0.1]:8080",
+			"[fe80::1%eth0/evil]:443",
+			"127.0.0.1\uff0f127.0.0.2",
+			"127\u30020\u30020\u30021",
+			strings.Repeat("a", 64) + ".test",
+			strings.Repeat("a.", 128) + "test",
+		} {
+			_, ok := parsePolicyHost(badHost)
+			require.False(t, ok, "expected parsePolicyHost(%q) to reject", badHost)
+			for _, req := range []*http.Request{
+				{URL: &url.URL{Scheme: "http", Host: "127.0.0.1:80"}, Host: badHost},
+				{URL: &url.URL{Scheme: "http", Host: badHost}},
+			} {
+				err := checkHTTPProxyRequestAllowed("unregistered-exec-id", req)
+				require.Error(t, err, "expected invalid host %q to be rejected before policy lookup", badHost)
+				require.True(t, errkit.IsKind(err, errkit.ErrKindNetworkPermanent), "host %q denial must be permanent: %v", badHost, err)
+				require.ErrorContains(t, err, "dropped by network policy", "host %q", badHost)
+			}
+		}
+		for _, goodHost := range []string{
+			"127.0.0.1",
+			"127.0.0.1:8080",
+			"::1",
+			"[::1]:443",
+			"[fe80::1%eth0]:443",
+			"[::ffff:127.0.0.1%25lo]:8080",
+			"localhost",
+			"example.com",
+			"example.com.",
+			"sub-1.my_service.internal:8443",
+			"bücher.test",
+			"例え.test:443",
+		} {
+			req := &http.Request{URL: &url.URL{Scheme: "http", Host: goodHost}}
+			require.NoError(t, checkHTTPProxyRequestAllowed("unregistered-exec-id", req), "expected valid host %q to reach policy lookup", goodHost)
 		}
 	})
 
