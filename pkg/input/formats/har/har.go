@@ -219,8 +219,7 @@ func withCookieHeader(headers []header, cookies []cookie) []header {
 	}
 	pairs := make([]string, 0, len(cookies))
 	for _, c := range cookies {
-		// Cookie.String quotes a value that needs it and drops an invalid name.
-		if pair := (&http.Cookie{Name: c.Name, Value: c.Value}).String(); pair != "" {
+		if pair := cookiePair(c); pair != "" {
 			pairs = append(pairs, pair)
 		}
 	}
@@ -228,6 +227,79 @@ func withCookieHeader(headers []header, cookies []cookie) []header {
 		return headers
 	}
 	return append(headers, header{Name: "Cookie", Value: strings.Join(pairs, "; ")})
+}
+
+// cookiePair renders one recorded cookie as a Cookie header pair. A value that
+// already satisfies RFC 6265 cookie-value syntax is kept as recorded, surrounding
+// quotes included, so the replayed request sends the bytes that were captured.
+// A value that only needs quoting is quoted; anything else falls back to the
+// sanitizing form net/http produces, which drops the bytes it cannot send.
+func cookiePair(c cookie) string {
+	if !isCookieName(c.Name) {
+		return (&http.Cookie{Name: c.Name, Value: c.Value}).String()
+	}
+	if isCookieOctets(c.Value) || isQuotedCookieValue(c.Value) {
+		return c.Name + "=" + c.Value
+	}
+	if isQuotableCookieValue(c.Value) {
+		return c.Name + `="` + c.Value + `"`
+	}
+	return (&http.Cookie{Name: c.Name, Value: c.Value}).String()
+}
+
+// isCookieName reports whether name is a token, the only shape a cookie name
+// may take in a Cookie header.
+func isCookieName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		b := name[i]
+		if b <= 0x20 || b >= 0x7f || strings.ContainsRune("()<>@,;:\\\"/[]?={}", rune(b)) {
+			return false
+		}
+	}
+	return true
+}
+
+// isCookieOctets reports whether every byte of value is a cookie-octet, which is
+// the unquoted form RFC 6265 allows.
+func isCookieOctets(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if !isCookieOctet(value[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// isQuotedCookieValue reports whether value is a DQUOTE-wrapped run of
+// cookie-octets, the other form RFC 6265 allows.
+func isQuotedCookieValue(value string) bool {
+	return len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' &&
+		isCookieOctets(value[1:len(value)-1])
+}
+
+// isQuotableCookieValue reports whether value can be sent inside DQUOTEs without
+// changing what a parser reads. A separator or an escape stays out of it: those
+// are dropped the way net/http drops them rather than quoted into the header.
+func isQuotableCookieValue(value string) bool {
+	for i := 0; i < len(value); i++ {
+		b := value[i]
+		if b < 0x20 || b > 0x7e || b == '"' || b == '\\' || b == ';' {
+			return false
+		}
+	}
+	return true
+}
+
+// isCookieOctet reports whether b may appear in a cookie value unquoted.
+func isCookieOctet(b byte) bool {
+	switch {
+	case b == 0x21, b >= 0x23 && b <= 0x2b, b >= 0x2d && b <= 0x3a, b >= 0x3c && b <= 0x5b, b >= 0x5d && b <= 0x7e:
+		return true
+	}
+	return false
 }
 
 func multipartBody(params []postParam, boundary string) string {

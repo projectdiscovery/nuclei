@@ -78,3 +78,13 @@ func TestHARPostDataTextUsesMimeTypeWhenHeaderIsMissing(t *testing.T) {
 		"response":{"status":200}}]}}`, "Content-Type")
 	require.Equal(t, "application/json", got)
 }
+
+// RFC 6265 lets a cookie value carry surrounding double quotes, so a recorded
+// value in that form is sent as captured instead of being sanitized.
+func TestHARQuotedCookieValueIsKept(t *testing.T) {
+	got := headerOf(t, `{"log":{"entries":[{"request":{"method":"GET","url":"https://a.test/p",
+		"headers":[],
+		"cookies":[{"name":"session","value":"\"abc\""}]},
+		"response":{"status":200}}]}}`, "Cookie")
+	require.Equal(t, `session="abc"`, got)
+}
