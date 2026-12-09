@@ -40,6 +40,7 @@ type entry struct {
 		Method   string   `json:"method"`
 		URL      string   `json:"url"`
 		Headers  []header `json:"headers"`
+		Cookies  []cookie `json:"cookies"`
 		PostData *struct {
 			MimeType string      `json:"mimeType"`
 			Text     *string     `json:"text"`
@@ -67,6 +68,13 @@ type postParam struct {
 }
 
 type header struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// cookie is one entry of request.cookies. HAR records the cookies sent with a
+// request both as a cookie header and as this list.
+type cookie struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
 }
@@ -120,6 +128,7 @@ func rawRequestOf(e entry) string {
 		body, contentType = postBody(e)
 		headers = withContentType(headers, contentType)
 	}
+	headers = withCookieHeader(headers, e.Request.Cookies)
 	writeHeaders(&b, headers)
 	b.WriteString(body)
 	return b.String()
@@ -135,7 +144,12 @@ const defaultBoundary = "----NucleiHARBoundary"
 func postBody(e entry) (string, string) {
 	pd := e.Request.PostData
 	if pd.Text != nil {
-		return *pd.Text, ""
+		// The text carries the body and postData.mimeType its type, so a
+		// capture that recorded no Content-Type header still gets one.
+		if headerValue(e.Request.Headers, "Content-Type") != "" {
+			return *pd.Text, ""
+		}
+		return *pd.Text, pd.MimeType
 	}
 	if len(pd.Params) == 0 {
 		return "", ""
@@ -193,6 +207,27 @@ func withContentType(headers []header, contentType string) []header {
 		out = append(out, header{Name: "Content-Type", Value: contentType})
 	}
 	return out
+}
+
+// withCookieHeader adds the cookies the capture listed in request.cookies when
+// it wrote no cookie header of its own, so a replayed request sends the
+// session it was captured with. A recorded cookie header is what went on the
+// wire and is kept as it is.
+func withCookieHeader(headers []header, cookies []cookie) []header {
+	if len(cookies) == 0 || headerValue(headers, "Cookie") != "" {
+		return headers
+	}
+	pairs := make([]string, 0, len(cookies))
+	for _, c := range cookies {
+		// Cookie.String quotes a value that needs it and drops an invalid name.
+		if pair := (&http.Cookie{Name: c.Name, Value: c.Value}).String(); pair != "" {
+			pairs = append(pairs, pair)
+		}
+	}
+	if len(pairs) == 0 {
+		return headers
+	}
+	return append(headers, header{Name: "Cookie", Value: strings.Join(pairs, "; ")})
 }
 
 func multipartBody(params []postParam, boundary string) string {
