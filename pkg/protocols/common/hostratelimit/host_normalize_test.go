@@ -76,3 +76,25 @@ func TestNormalizeHostPortZoneEscapes(t *testing.T) {
 		t.Errorf("escaped zone in the fallback: NormalizeHostPort = [%s], want [%s]", got, want)
 	}
 }
+
+func TestNormalizeHostPortZoneDecodedOnce(t *testing.T) {
+	// the zone of "fe80::1%2525Eth0" is "25Eth0": the parser already decoded the
+	// %25 separator, so a second decode would turn it into "Eth0" and merge it
+	// with the address whose zone really is "Eth0"
+	twentyFive := NormalizeHostPort("http://[fe80::1%2525Eth0]/x")
+	eth := NormalizeHostPort("http://[fe80::1%25Eth0]/x")
+	if twentyFive == eth {
+		t.Errorf("two different zones collapsed into one key: [%s]", twentyFive)
+	}
+	if got, want := twentyFive, "[fe80::1%25Eth0]:80"; got != want {
+		t.Errorf("zone 25Eth0: NormalizeHostPort = [%s], want [%s]", got, want)
+	}
+	if got, want := eth, "[fe80::1%Eth0]:80"; got != want {
+		t.Errorf("zone Eth0: NormalizeHostPort = [%s], want [%s]", got, want)
+	}
+	// the fallback for an upper case scheme reads the raw text, so it decodes the
+	// escape once and has to land on the same key
+	if upper := NormalizeHostPort("HTTP://[fe80::1%2525Eth0]/x"); upper != twentyFive {
+		t.Errorf("scheme case split the key: [%s] and [%s]", upper, twentyFive)
+	}
+}

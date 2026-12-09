@@ -54,12 +54,15 @@ func NormalizeHostPort(rawURL string) string {
 	}
 
 	// Return just hostname:port (no scheme prefix), with the brackets an IPv6
-	// host needs so the key is unambiguous.
-	return net.JoinHostPort(canonicalHost(hostname), port)
+	// host needs so the key is unambiguous. The parser has already decoded the
+	// zone separator, so only the brackets and the case are left to normalize.
+	return net.JoinHostPort(lowerHost(trimHostBrackets(hostname)), port)
 }
 
-// canonicalHost turns a host as it was written into the one form the key uses:
-// no brackets, an unescaped zone and a lower case address.
+// canonicalHost turns a host read from raw URL text into the form the key uses:
+// no brackets, the zone separator decoded and a lower case address. It is not
+// for a host the URL parser returned: that one is already decoded, and decoding
+// it again would turn the zone "25Eth0" into "Eth0".
 func canonicalHost(host string) string {
 	return lowerHost(unescapeZone(trimHostBrackets(host)))
 }
