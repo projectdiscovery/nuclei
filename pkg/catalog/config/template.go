@@ -89,6 +89,19 @@ func GetSupportTemplateFileExtensions() []string {
 	return []string{extensions.YAML, extensions.JSON}
 }
 
+// IsTemplateURL reports whether rawURL points at a template file. The
+// extension is read from the URL path and compared case-insensitively, because
+// the path itself is case-sensitive on the server and must be left untouched.
+func IsTemplateURL(rawURL string) bool {
+	ext := templateExtension(rawURL)
+	for _, supported := range GetSupportTemplateFileExtensions() {
+		if ext == supported {
+			return true
+		}
+	}
+	return false
+}
+
 // IsTemplate returns true if the file is a template based on its path.
 // It used by goflags and other places to filter out non-template files.
 func IsTemplate(fpath string) bool {
