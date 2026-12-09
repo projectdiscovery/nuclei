@@ -1,6 +1,7 @@
 package authprovider
 
 import (
+	"errors"
 	"net/url"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
@@ -64,4 +65,16 @@ func (m *MultiAuthProvider) PreFetchSecrets() error {
 		}
 	}
 	return nil
+}
+
+// Close releases any in-memory session held by the wrapped providers (e.g.
+// auto-login dynamic secrets).
+func (m *MultiAuthProvider) Close() error {
+	var errs []error
+	for _, provider := range m.Providers {
+		if err := Close(provider); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
