@@ -26,6 +26,9 @@ func TestRemoteTemplateURLKeepsItsFormat(t *testing.T) {
 		"/t.json?raw=1":     config.JSON,
 		"/t.JSON?v=2":       config.JSON,
 		"/t.json?raw=1#top": config.JSON,
+		// The file is named only in the query, so the URL path carries no
+		// extension of its own.
+		"/download?file=t.yaml": config.YAML,
 	}
 	for suffix, want := range cases {
 		t.Run(suffix, func(t *testing.T) {

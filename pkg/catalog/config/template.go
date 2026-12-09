@@ -59,9 +59,19 @@ func GetKnownMiscDirectories() []string {
 // URL. A query string and a fragment are not part of a URL's path, so
 // https://host/t.json?raw=1 is a JSON template, not an unknown format: the
 // extension comes from the URL path, so a query string does not hide it.
+//
+// A URL that names the file only in its query, such as
+// https://host/download?file=t.yaml, has no extension in its path, so the
+// URL's own suffix decides. The path keeps precedence whenever it has an
+// extension, and the URL is never rewritten here because it is fetched as
+// written. Classification and decoding both read the extension through this
+// function, so a URL cannot be accepted as a template and then fail to decode
+// for want of a format.
 func templateExtension(pathOrURL string) string {
 	if parsed, err := url.Parse(pathOrURL); err == nil && parsed.Scheme != "" && parsed.Host != "" {
-		return strings.ToLower(filepath.Ext(parsed.Path))
+		if ext := strings.ToLower(filepath.Ext(parsed.Path)); ext != "" {
+			return ext
+		}
 	}
 	return strings.ToLower(filepath.Ext(pathOrURL))
 }
@@ -87,15 +97,10 @@ func GetSupportTemplateFileExtensions() []string {
 // IsTemplateURL reports whether rawURL points at a template file. The
 // extension is read from the URL path and compared case-insensitively, because
 // the path itself is case-sensitive on the server and must be left untouched.
+// templateExtension is the same rule the parser uses to pick a decoder, so a
+// URL accepted here always has a format to decode with.
 func IsTemplateURL(rawURL string) bool {
-	ext := templateExtension(rawURL)
-	if ext == "" {
-		// A URL that names the file in its query, such as
-		// https://host/download?file=t.yaml, has no extension in its path, so
-		// the URL's own suffix decides, as it did before the path rule.
-		ext = strings.ToLower(filepath.Ext(rawURL))
-	}
-	return slices.Contains(GetSupportTemplateFileExtensions(), ext)
+	return slices.Contains(GetSupportTemplateFileExtensions(), templateExtension(rawURL))
 }
 
 // IsTemplate returns true if the file is a template based on its path.
