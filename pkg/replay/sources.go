@@ -39,8 +39,7 @@ func sources(templatesList []*templates.Template) []source {
 	}
 	addTemplate := func(template *templates.Template) {
 		if lister, ok := template.Executer.(requestLister); ok {
-			clustered := template.Flow == "" && (template.Options == nil || !template.Options.IsMultiProtocol) && !template.Info.HasPlaceholders()
-			add(source{id: template.ID, path: template.Path, info: template.Info, requests: lister.ProtocolRequests(), clustered: clustered})
+			add(source{id: template.ID, path: template.Path, info: template.Info, requests: lister.ProtocolRequests(), clustered: template.CanCluster()})
 		}
 	}
 	var walk func(steps []*workflows.WorkflowTemplate)
