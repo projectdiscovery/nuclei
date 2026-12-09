@@ -1180,42 +1180,137 @@ func (request *Request) canRunDependentPayloadsConcurrently() bool {
 	return true
 }
 
-// copyJarCookies copies any cookies for rawURL (and scheme fallbacks when rawURL
-// has no scheme) from src into dst.
-func copyJarCookies(src, dst *cookiejar.Jar, rawURL string) {
-	if src == nil || dst == nil || rawURL == "" {
-		return
-	}
-	candidates := []string{rawURL}
-	if u, err := url.Parse(rawURL); err != nil || u.Scheme == "" {
-		candidates = []string{"http://" + rawURL, "https://" + rawURL}
-	}
-	for _, candidate := range candidates {
-		u, err := url.Parse(candidate)
-		if err != nil || u.Scheme == "" || u.Host == "" {
-			continue
-		}
-		if cookies := src.Cookies(u); len(cookies) > 0 {
-			dst.SetCookies(u, cookies)
-		}
-	}
-}
-
 // cloneInputWithIsolatedCookieJar clones src with ctx and gives the clone a
-// dedicated CookieJar seeded with any initial cookies from src so concurrent
-// payload groups do not share or overwrite session cookies across requests.
+// copy-on-write CookieJar backed by src's active jar so concurrent payload
+// groups retain all initial cookies (including narrower paths, other hosts, and
+// Secure/Path/Domain restrictions) without sharing writes across groups.
 func (request *Request) cloneInputWithIsolatedCookieJar(ctx context.Context, src *contextargs.Context) (*contextargs.Context, error) {
 	cloned := src.CloneWithContext(ctx)
 	if request.DisableCookie {
 		return cloned, nil
 	}
-	jar, err := cookiejar.New(nil)
+	jar, err := newIsolatedCookieJar(src.ActiveCookieJar())
 	if err != nil {
 		return nil, err
 	}
-	copyJarCookies(src.CookieJar, jar, src.MetaInput.Input)
-	cloned.CookieJar = jar
+	cloned.SetActiveCookieJar(jar)
 	return cloned, nil
+}
+
+// cloneRequestWithIsolatedTemplateCtx returns a shallow copy of request whose
+// ExecutorOptions has an isolated templateCtxStore seeded with the initial
+// templateCtx snapshot so active payload groups cannot read each other's
+// flow-exported extractions.
+func (request *Request) cloneRequestWithIsolatedTemplateCtx(metaInput *contextargs.MetaInput, initialArgs, initialTemplateVars map[string]interface{}) *Request {
+	if !request.options.HasTemplateCtx(metaInput) && !request.options.IsMultiProtocol && request.options.Flow == "" {
+		return request
+	}
+	groupReq := *request
+	groupOpts := request.options.Copy()
+	if initialArgs != nil || initialTemplateVars != nil {
+		dstCtx := groupOpts.GetTemplateCtx(metaInput)
+		if initialArgs != nil {
+			dstCtx.Merge(generators.CopyMap(initialArgs))
+		}
+		if initialTemplateVars != nil {
+			dstCtx.MergeTemplateVariables(generators.CopyMap(initialTemplateVars))
+		}
+	}
+	groupReq.options = groupOpts
+	return &groupReq
+}
+
+type isolatedCookieJar struct {
+	base       http.CookieJar
+	local      *cookiejar.Jar
+	suppressed *cookiejar.Jar
+	mu         sync.Mutex
+}
+
+func newIsolatedCookieJar(base http.CookieJar) (*isolatedCookieJar, error) {
+	local, err := cookiejar.New(nil)
+	if err != nil {
+		return nil, err
+	}
+	var suppressed *cookiejar.Jar
+	if base != nil {
+		suppressed, err = cookiejar.New(nil)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &isolatedCookieJar{
+		base:       base,
+		local:      local,
+		suppressed: suppressed,
+	}, nil
+}
+
+func (j *isolatedCookieJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
+	if len(cookies) == 0 {
+		return
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	j.local.SetCookies(u, cookies)
+	if j.suppressed == nil {
+		return
+	}
+	sentinels := make([]*http.Cookie, 0, len(cookies))
+	for _, c := range cookies {
+		if c == nil || c.Name == "" {
+			continue
+		}
+		sentinels = append(sentinels, &http.Cookie{
+			Name:    c.Name,
+			Value:   "1",
+			Path:    c.Path,
+			Domain:  c.Domain,
+			Secure:  c.Secure,
+			Expires: time.Now().Add(24 * time.Hour),
+			MaxAge:  86400,
+		})
+	}
+	if len(sentinels) > 0 {
+		j.suppressed.SetCookies(u, sentinels)
+	}
+}
+
+func (j *isolatedCookieJar) Cookies(u *url.URL) []*http.Cookie {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	localCookies := j.local.Cookies(u)
+	if j.base == nil {
+		return localCookies
+	}
+	baseCookies := j.base.Cookies(u)
+	if len(baseCookies) == 0 {
+		return localCookies
+	}
+
+	var suppressedNames map[string]struct{}
+	if j.suppressed != nil {
+		for _, c := range j.suppressed.Cookies(u) {
+			if suppressedNames == nil {
+				suppressedNames = make(map[string]struct{}, 4)
+			}
+			suppressedNames[c.Name] = struct{}{}
+		}
+	}
+	if len(suppressedNames) == 0 && len(localCookies) == 0 {
+		return baseCookies
+	}
+
+	merged := make([]*http.Cookie, 0, len(baseCookies)+len(localCookies))
+	for _, c := range baseCookies {
+		if _, hidden := suppressedNames[c.Name]; !hidden {
+			merged = append(merged, c)
+		}
+	}
+	merged = append(merged, localCookies...)
+	return merged
 }
 
 func (request *Request) executeDependentPayloads(input *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
@@ -1226,6 +1321,13 @@ func (request *Request) executeDependentPayloads(input *contextargs.Context, dyn
 	workerCtx, cancel := context.WithCancel(input.Context())
 	defer cancel()
 	permits := semaphore.NewWeighted(int64(workers))
+
+	var initialTemplateArgs, initialTemplateVars map[string]interface{}
+	if request.options.HasTemplateCtx(input.MetaInput) {
+		srcCtx := request.options.GetTemplateCtx(input.MetaInput)
+		initialTemplateArgs = srcCtx.GetAll()
+		initialTemplateVars = srcCtx.GetTemplateVariables()
+	}
 
 	shouldStop := request.options.Options.StopAtFirstMatch || request.StopAtFirstMatch || request.options.StopAtFirstMatch
 	var found atomic.Bool
@@ -1264,13 +1366,14 @@ func (request *Request) executeDependentPayloads(input *contextargs.Context, dyn
 				if err := permits.Acquire(workerCtx, weight); err != nil {
 					return
 				}
+				groupReq := request.cloneRequestWithIsolatedTemplateCtx(input.MetaInput, initialTemplateArgs, initialTemplateVars)
 				generator := &requestGenerator{
-					request:         request,
-					options:         request.options,
+					request:         groupReq,
+					options:         groupReq.options,
 					currentPayloads: payloads,
 					onceFlow:        make(map[string]struct{}),
 				}
-				groupInput, err := request.cloneInputWithIsolatedCookieJar(workerCtx, input)
+				groupInput, err := groupReq.cloneInputWithIsolatedCookieJar(workerCtx, input)
 				if err != nil {
 					permits.Release(weight)
 					errorsMu.Lock()
@@ -1278,7 +1381,7 @@ func (request *Request) executeDependentPayloads(input *contextargs.Context, dyn
 					errorsMu.Unlock()
 					continue
 				}
-				err = request.executeSequentialHTTP(groupInput, dynamicValues, previous, wrappedCallback, generator, &accounted, &found)
+				err = groupReq.executeSequentialHTTP(groupInput, dynamicValues, previous, wrappedCallback, generator, &accounted, &found)
 				permits.Release(weight)
 				if err != nil {
 					if found.Load() && errors.Is(err, context.Canceled) {
@@ -1779,9 +1882,13 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		}
 		if resp == nil || (request.Analyzer != nil && cookieFuzzing) {
 			connConfig := request.connConfiguration
-			if input.CookieJar != nil && !request.DisableCookie {
+			if activeJar := input.ActiveCookieJar(); activeJar != nil && !request.DisableCookie {
 				connConfig = connConfig.Clone()
-				connConfig.Connection.SetCookieJar(input.CookieJar)
+				if jar, ok := activeJar.(*cookiejar.Jar); ok {
+					connConfig.Connection.SetCookieJar(jar)
+				} else {
+					connConfig.Connection.SetIsolatedCookieJar(activeJar)
+				}
 			}
 			if updatedTimeout, ok := generatedRequest.request.Context().Value(httpclientpool.WithCustomTimeout{}).(httpclientpool.WithCustomTimeout); ok {
 				if connConfig == request.connConfiguration {

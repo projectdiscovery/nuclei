@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,9 @@ import (
 
 	"github.com/projectdiscovery/utils/memguardian"
 
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
@@ -364,4 +368,205 @@ func disableLowMemoryWarning(t *testing.T) {
 		previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(false)
 		t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
 	}
+}
+
+// TestPayloadThreadsRetainNarrowPathParentCookies verifies that a cookie
+// scoped to a narrower path (e.g. Path=/app) in the shared workflow jar
+// reaches concurrent payload groups even when input URL is bare (/), while
+// per-group Set-Cookie writes remain isolated.
+//
+//nolint:paralleltest // testutils.Init state is shared
+func TestPayloadThreadsRetainNarrowPathParentCookies(t *testing.T) {
+	var groupCookieMismatch atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sess, err := r.Cookie("sess")
+		if err != nil || sess.Value != "s1" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		probe := r.URL.Query().Get("p")
+		switch r.URL.Path {
+		case "/app/a":
+			http.SetCookie(w, &http.Cookie{Name: "grp", Value: probe, Path: "/app"})
+			time.Sleep(15 * time.Millisecond)
+			w.WriteHeader(http.StatusOK)
+		case "/app/b":
+			grp, err := r.Cookie("grp")
+			if err != nil || grp.Value != probe {
+				groupCookieMismatch.Add(1)
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprint(w, "authed")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	//nolint:exhaustruct,exhaustruct_v5 // fixtures keep zero-value defaults
+	request := &httpprotocol.Request{
+		ID: "payload-threads-narrow-path-parent-cookie",
+		Raw: []string{
+			"GET /app/a?p={{p}} HTTP/1.1\r\nHost: {{Hostname}}\r\n\r\n",
+			"GET /app/b?p={{p}} HTTP/1.1\r\nHost: {{Hostname}}\r\n\r\n",
+		},
+		AttackType:     generators.AttackTypeHolder{Value: generators.PitchForkAttack},
+		Payloads:       map[string]any{"p": []string{"g1", "g2", "g3"}},
+		PayloadThreads: 3,
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher},
+				DSL:  []string{`contains(body_2, "authed")`},
+			}},
+		},
+	}
+	compileWithCache(t, request, newDownHostErrorsCache(false))
+	disableLowMemoryWarning(t)
+
+	ctxArgs := contextargs.NewWithInput(context.Background(), server.URL+"/")
+	appURL, err := url.Parse(server.URL + "/app/login")
+	require.NoError(t, err)
+	ctxArgs.CookieJar.SetCookies(appURL, []*http.Cookie{{Name: "sess", Value: "s1", Path: "/app"}})
+
+	var matched atomic.Int32
+	err = request.ExecuteWithResults(
+		ctxArgs,
+		make(output.InternalEvent),
+		make(output.InternalEvent),
+		func(event *output.InternalWrappedEvent) {
+			if event.OperatorsResult != nil && event.OperatorsResult.Matched {
+				matched.Add(1)
+			}
+		},
+	)
+	require.NoError(t, err)
+	require.Zero(t, groupCookieMismatch.Load())
+	require.Equal(t, int32(3), matched.Load())
+	// Parent jar must not receive per-group cookies.
+	parentAppURL, err := url.Parse(server.URL + "/app/b")
+	require.NoError(t, err)
+	require.Len(t, ctxArgs.CookieJar.Cookies(parentAppURL), 1)
+}
+
+// TestPayloadThreadsIsolateTemplateContext verifies that in a flow template,
+// dynamic values written to the shared flow template context by one payload
+// group do not leak into another active payload group's next request.
+//
+//nolint:paralleltest // testutils.Init state is shared
+func TestPayloadThreadsIsolateTemplateContext(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	options.RestrictLocalNetworkAccess = false
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	execOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "payload-threads-flow-templatectx",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	execOpts.Flow = "http(1)"
+	t.Cleanup(execOpts.RateLimiter.Stop)
+
+	u2Exported := make(chan struct{})
+	var u2Once sync.Once
+	var leaked atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u := r.URL.Query().Get("u")
+		switch r.URL.Path {
+		case "/step1":
+			if u == "u2" {
+				_, _ = fmt.Fprint(w, "csrf=tok_u2")
+				return
+			}
+			// u1 extracts no csrf and waits until u2's callback exports csrf=tok_u2
+			// into the shared flow template context.
+			select {
+			case <-u2Exported:
+			case <-time.After(2 * time.Second):
+			}
+			_, _ = fmt.Fprint(w, "no_token")
+		case "/step2":
+			if r.URL.Query().Get("init") != "seed" {
+				leaked.Add(1)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if u == "u1" && r.URL.Query().Get("csrf") == "tok_u2" {
+				leaked.Add(1)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if u == "u2" && r.URL.Query().Get("csrf") == "tok_u2" {
+				w.WriteHeader(http.StatusOK)
+				_, _ = fmt.Fprint(w, "OK_U2")
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	//nolint:exhaustruct,exhaustruct_v5 // fixtures keep zero-value defaults
+	request := &httpprotocol.Request{
+		ID: "payload-threads-flow-templatectx",
+		Raw: []string{
+			"GET /step1?u={{u}} HTTP/1.1\r\nHost: {{Hostname}}\r\n\r\n",
+			"GET /step2?u={{u}}&init={{init_var}}&csrf={{csrf}} HTTP/1.1\r\nHost: {{Hostname}}\r\n\r\n",
+		},
+		SkipVariablesCheck: true,
+		AttackType:         generators.AttackTypeHolder{Value: generators.PitchForkAttack},
+		Payloads:           map[string]any{"u": []string{"u1", "u2"}},
+		PayloadThreads:     2,
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Part:  "body",
+				Words: []string{"OK_U2"},
+			}},
+			Extractors: []*extractors.Extractor{{
+				Name:       "csrf",
+				Internal:   true,
+				Part:       "body",
+				Type:       extractors.ExtractorTypeHolder{ExtractorType: extractors.RegexExtractor},
+				Regex:      []string{"csrf=([a-z0-9_]+)"},
+				RegexGroup: 1,
+			}},
+		},
+	}
+	require.NoError(t, request.Compile(execOpts))
+	disableLowMemoryWarning(t)
+
+	ctxArgs := contextargs.NewWithInput(context.Background(), server.URL)
+	execOpts.GetTemplateCtx(ctxArgs.MetaInput).Set("init_var", "seed")
+
+	var matched atomic.Int32
+	err := request.ExecuteWithResults(
+		ctxArgs,
+		make(output.InternalEvent),
+		make(output.InternalEvent),
+		func(event *output.InternalWrappedEvent) {
+			if event.OperatorsResult != nil {
+				// Simulate FlowExecutor.protocolResultCallback exporting DynamicValues
+				// into the shared templateCtx mid-scan.
+				for k, v := range event.OperatorsResult.DynamicValues {
+					if len(v) == 1 {
+						execOpts.GetTemplateCtx(ctxArgs.MetaInput).Set(k, v[0])
+					}
+				}
+				if _, ok := event.OperatorsResult.DynamicValues["csrf"]; ok {
+					u2Once.Do(func() { close(u2Exported) })
+				}
+				if event.OperatorsResult.Matched {
+					matched.Add(1)
+				}
+			}
+		},
+	)
+	require.NoError(t, err)
+	require.Zero(t, leaked.Load(), "templateCtx value leaked across active payload groups or lost initial flow var")
+	require.Equal(t, int32(1), matched.Load())
 }

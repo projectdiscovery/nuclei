@@ -188,6 +188,7 @@ type ConnectionConfiguration struct {
 	// This overrides all other timeouts and is used for accurate time based fuzzing.
 	CustomMaxTimeout time.Duration
 	cookiejar        *cookiejar.Jar
+	jarOverride      http.CookieJar
 	mu               sync.RWMutex
 }
 
@@ -198,6 +199,15 @@ func (cc *ConnectionConfiguration) SetCookieJar(cookiejar *cookiejar.Jar) {
 	cc.cookiejar = cookiejar
 }
 
+// SetIsolatedCookieJar sets a custom http.CookieJar implementation that takes
+// precedence over cookiejar for this connection configuration.
+func (cc *ConnectionConfiguration) SetIsolatedCookieJar(jar http.CookieJar) {
+	cc.mu.Lock()
+	defer cc.mu.Unlock()
+
+	cc.jarOverride = jar
+}
+
 func (cc *ConnectionConfiguration) GetCookieJar() *cookiejar.Jar {
 	cc.mu.RLock()
 	defer cc.mu.RUnlock()
@@ -205,11 +215,26 @@ func (cc *ConnectionConfiguration) GetCookieJar() *cookiejar.Jar {
 	return cc.cookiejar
 }
 
+// GetActiveCookieJar returns the explicit http.CookieJar configured on this
+// connection configuration, preferring jarOverride over cookiejar.
+func (cc *ConnectionConfiguration) GetActiveCookieJar() http.CookieJar {
+	cc.mu.RLock()
+	defer cc.mu.RUnlock()
+
+	if cc.jarOverride != nil {
+		return cc.jarOverride
+	}
+	if cc.cookiejar != nil {
+		return cc.cookiejar
+	}
+	return nil
+}
+
 func (cc *ConnectionConfiguration) HasCookieJar() bool {
 	cc.mu.RLock()
 	defer cc.mu.RUnlock()
 
-	return cc.cookiejar != nil
+	return cc.cookiejar != nil || cc.jarOverride != nil
 }
 
 // Configuration contains the custom configuration options for a client
@@ -239,9 +264,12 @@ func (c *Configuration) Clone() *Configuration {
 			DisableKeepAlive: c.Connection.DisableKeepAlive,
 			CustomMaxTimeout: c.Connection.CustomMaxTimeout,
 		}
-		if c.Connection.HasCookieJar() {
+		if c.Connection.GetCookieJar() != nil {
 			cookiejar := *c.Connection.GetCookieJar()
 			cloneConnection.SetCookieJar(&cookiejar)
+		}
+		if c.Connection.jarOverride != nil {
+			cloneConnection.SetIsolatedCookieJar(c.Connection.jarOverride)
 		}
 		clone.Connection = cloneConnection
 	}
@@ -554,9 +582,9 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 		// (workflows, multi-step templates) hit the same cached client so cookies
 		// are retained across requests. Explicit jars from input.CookieJar bypass
 		// the client cache for full isolation.
-		var jar *cookiejar.Jar
+		var jar http.CookieJar
 		if hasExplicitJar {
-			jar = configuration.Connection.GetCookieJar()
+			jar = configuration.Connection.GetActiveCookieJar()
 		} else if !configuration.DisableCookie {
 			var err error
 			if jar, err = cookiejar.New(&cookiejar.Options{PublicSuffixList: publicsuffix.List}); err != nil {

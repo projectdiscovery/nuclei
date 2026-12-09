@@ -2,6 +2,7 @@ package contextargs
 
 import (
 	"context"
+	"net/http"
 	"net/http/cookiejar"
 	"strings"
 	"sync/atomic"
@@ -29,6 +30,9 @@ type Context struct {
 
 	// CookieJar shared within workflow's http templates
 	CookieJar *cookiejar.Jar
+	// activeJar overrides CookieJar when an execution needs a custom http.CookieJar
+	// (e.g. an isolated copy-on-write jar over CookieJar).
+	activeJar http.CookieJar
 
 	// Args is a workflow shared key-value store
 	args              *mapsutil.SyncLockMap[string, interface{}]
@@ -287,8 +291,26 @@ func (ctx *Context) Clone() *Context {
 		args:              ctx.args.Clone(),
 		templateVariables: ctx.templateVariables.Clone(),
 		CookieJar:         ctx.CookieJar,
+		activeJar:         ctx.activeJar,
 	}
 	return newCtx
+}
+
+// SetActiveCookieJar sets a custom http.CookieJar to use for HTTP requests
+// without replacing CookieJar.
+func (ctx *Context) SetActiveCookieJar(jar http.CookieJar) {
+	ctx.activeJar = jar
+}
+
+// ActiveCookieJar returns the custom active jar if set, or CookieJar otherwise.
+func (ctx *Context) ActiveCookieJar() http.CookieJar {
+	if ctx.activeJar != nil {
+		return ctx.activeJar
+	}
+	if ctx.CookieJar != nil {
+		return ctx.CookieJar
+	}
+	return nil
 }
 
 func (ctx *Context) CloneWithContext(parent context.Context) *Context {
