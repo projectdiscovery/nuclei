@@ -132,6 +132,30 @@ func parameterValueString(value interface{}, sep string) string {
 	return strings.Join(parts, sep)
 }
 
+// overrideParameters returns the path-item parameters with the operation's
+// parameters applied over them. OAS 3.0.3 lets an operation define a parameter
+// that a path item already defines, and the operation's definition replaces it
+// by name and location; both would otherwise be serialized into the request.
+func overrideParameters(pathParams, opParams openapi3.Parameters) openapi3.Parameters {
+	overridden := make(map[string]struct{}, len(opParams))
+	for _, parameter := range opParams {
+		if parameter != nil && parameter.Value != nil {
+			overridden[parameter.Value.In+"\x00"+parameter.Value.Name] = struct{}{}
+		}
+	}
+
+	out := make(openapi3.Parameters, 0, len(pathParams)+len(opParams))
+	for _, parameter := range pathParams {
+		if parameter != nil && parameter.Value != nil {
+			if _, replaced := overridden[parameter.Value.In+"\x00"+parameter.Value.Name]; replaced {
+				continue
+			}
+		}
+		out = append(out, parameter)
+	}
+	return append(out, opParams...)
+}
+
 // explodeParameter reports whether an array is sent as repeated keys. Under
 // OAS 3.0.3 explode defaults to true only for the form style.
 func explodeParameter(value *openapi3.Parameter) bool {
@@ -238,8 +262,9 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	if reqParams == nil {
 		reqParams = openapi3.NewParameters()
 	}
-	// add existing req params
-	reqParams = append(reqParams, opts.op.Parameters...)
+	// An operation parameter replaces a path-item parameter with the same name
+	// and location, so each pair is serialized once, from the operation's side.
+	reqParams = overrideParameters(reqParams, opts.op.Parameters)
 	// Select one complete requirement for this operation before adding its
 	// authentication parameters. Operation security overrides global security.
 	authParams := opts.globalParams
@@ -340,15 +365,13 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 			// name[key]=value, form repeats key=value when exploded and joins
 			// them into name=key,value when not.
 			if object, ok := paramValue.(map[string]interface{}); ok {
-				query.Del(value.Name)
+				// Each parameter is serialized once, so an emitted key is left
+				// alone: it can belong to another parameter that happens to use
+				// the same name as one of this object's properties.
 				for _, pair := range objectQueryValues(value, object) {
 					query.Add(pair[0], pair[1])
 				}
 			} else if items, ok := paramValue.([]interface{}); ok && explodeParameter(value) {
-				// An operation parameter overrides the path-item parameter of the
-				// same name and location; adding the array items must not keep an
-				// overridden value set earlier.
-				query.Del(value.Name)
 				for _, item := range items {
 					query.Add(value.Name, types.ToString(item))
 				}
