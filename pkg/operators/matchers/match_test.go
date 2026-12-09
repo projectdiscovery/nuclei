@@ -696,3 +696,38 @@ func TestMatchWords_CaseInsensitive_ASCIIFold(t *testing.T) {
 		})
 	}
 }
+
+// AND with match-all: every value has to be present, and the collected list
+// comes back from the post-loop return rather than the end-of-loop one.
+func TestMatchBinary_MatchAllWithAnd(t *testing.T) {
+	m := &Matcher{Type: MatcherTypeHolder{MatcherType: BinaryMatcher}, Condition: "and", MatchAll: true, Binary: []string{"414141", "50494e47"}} // "AAA", "PING"
+	require.NoError(t, m.CompileMatchers())
+
+	ok, got := m.MatchBinary("xxPINGyyAAAzz")
+	require.True(t, ok)
+	require.Equal(t, []string{"AAA", "PING"}, got)
+
+	// a missing value fails the AND even with match-all
+	ok, got = m.MatchBinary("xxAAAzz")
+	require.False(t, ok)
+	require.Empty(t, got)
+}
+
+func TestMatchBinary_MatchAllCollectsEveryMatch(t *testing.T) {
+	m := &Matcher{Type: MatcherTypeHolder{MatcherType: BinaryMatcher}, Condition: "or", MatchAll: true, Binary: []string{"414141", "50494e47", "5a5a5a"}} // "AAA", "PING", "ZZZ"
+	require.NoError(t, m.CompileMatchers())
+
+	ok, got := m.MatchBinary("xxPINGyyAAAzz")
+	require.True(t, ok)
+	require.Equal(t, []string{"AAA", "PING"}, got)
+
+	ok, got = m.MatchBinary("nothing here")
+	require.False(t, ok)
+	require.Empty(t, got)
+
+	// Without match-all the first match still wins.
+	m.MatchAll = false
+	ok, got = m.MatchBinary("xxPINGyyAAAzz")
+	require.True(t, ok)
+	require.Equal(t, []string{"AAA"}, got)
+}
