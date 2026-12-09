@@ -204,19 +204,16 @@ func initDialers(options *types.Options) error {
 	// dial history is required to get dialed ip of a host
 	opts.WithDialerHistory = true
 
+	networkPolicy, err := networkpolicy.New(*npOptions)
+	if err != nil {
+		return errors.Wrap(err, "could not create network policy")
+	}
+	opts.NetworkPolicy = networkPolicy
+
 	// fastdialer now by default fallbacks to ztls when there are tls related errors
 	dialer, err := fastdialer.NewDialer(opts)
 	if err != nil {
 		return errors.Wrap(err, "could not create dialer")
-	}
-
-	// fail initialization if the network policy cannot be created rather than
-	// continuing with no denylist.
-	networkPolicy, err := networkpolicy.New(*npOptions)
-	if err != nil {
-		// close the already-created dialer to avoid leaking its resources.
-		dialer.Close()
-		return errors.Wrap(err, "could not create network policy")
 	}
 
 	// a separate dialer tunnels raw TCP/TLS protocols through an http proxy,
@@ -264,11 +261,7 @@ func initDialers(options *types.Options) error {
 		if val := ctx.Value("executionId"); val != nil {
 			executionId = val.(string)
 		}
-		dialer := GetDialersWithId(executionId)
-		if dialer == nil {
-			return nil, fmt.Errorf("dialers not initialized for %s", executionId)
-		}
-		return dialer.Fastdialer.Dial(ctx, "tcp", addr)
+		return DialAllowedWithExecutionID(ctx, executionId, "tcp", addr)
 	})
 
 	StartActiveMemGuardian(context.Background())

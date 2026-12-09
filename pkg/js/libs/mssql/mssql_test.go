@@ -79,7 +79,7 @@ func TestMssqlDialerEnforcesNetworkPolicy(t *testing.T) {
 	}
 	_, err = uninitDialer.DialContext(context.Background(), "tcp", "example.com:1433")
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "dialers not initialized")
+	require.Contains(t, err.Error(), "network policy", "an execution without dialers fails closed")
 }
 
 func TestConnectFailsFastOnClosedPort(t *testing.T) {

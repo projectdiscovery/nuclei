@@ -52,7 +52,7 @@ func isPostgres(ctx context.Context, executionId string, host string, port int) 
 	}
 
 	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
-	conn, err := dialer.Fastdialer.Dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	conn, err := protocolstate.DialAllowedWithExecutionID(ctx, executionId, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		return false, err
 	}

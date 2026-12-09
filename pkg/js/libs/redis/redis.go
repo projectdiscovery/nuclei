@@ -153,13 +153,8 @@ func isAuthenticated(ctx context.Context, executionId string, host string, port 
 	}
 	plugin := pluginsredis.REDISPlugin{}
 	timeout := 5 * time.Second
-	dialer := protocolstate.GetDialersWithId(executionId)
-	if dialer == nil {
-		return false, fmt.Errorf("dialers not initialized for %s", executionId)
-	}
-
 	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
-	conn, err := dialer.Fastdialer.Dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	conn, err := protocolstate.DialAllowedWithExecutionID(ctx, executionId, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		return false, err
 	}

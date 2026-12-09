@@ -18,6 +18,7 @@ import (
 type silentSSHPeer struct {
 	listener net.Listener
 	accepted chan net.Conn
+	banner   chan struct{}
 	closed   chan struct{}
 	stop     chan struct{}
 	done     chan struct{}
@@ -34,6 +35,7 @@ func newSilentSSHPeer(t *testing.T) *silentSSHPeer {
 	peer := &silentSSHPeer{
 		listener: listener,
 		accepted: make(chan net.Conn, 1),
+		banner:   make(chan struct{}),
 		closed:   make(chan struct{}),
 		stop:     make(chan struct{}),
 		done:     make(chan struct{}),
@@ -50,7 +52,11 @@ func newSilentSSHPeer(t *testing.T) *silentSSHPeer {
 		// Read the client banner without replying; EOF proves the client closed TCP.
 		readDone := make(chan struct{})
 		go func() {
-			_, _ = io.Copy(io.Discard, conn)
+			buf := make([]byte, 256)
+			if n, _ := conn.Read(buf); n > 0 {
+				close(peer.banner)
+				_, _ = io.Copy(io.Discard, conn)
+			}
 			close(readDone)
 		}()
 		select {
@@ -93,6 +99,15 @@ func (p *silentSSHPeer) waitAccepted(t *testing.T) net.Conn {
 	return nil
 }
 
+func (p *silentSSHPeer) waitBanner(t *testing.T) {
+	t.Helper()
+	select {
+	case <-p.banner:
+	case <-time.After(5 * time.Second):
+		t.Fatal("SSH client banner never reached the local peer")
+	}
+}
+
 func TestSSHInfoCancellation(t *testing.T) {
 	for _, cancelCall := range []bool{false, true} {
 		name := "peer-close-control"
@@ -110,6 +125,7 @@ func TestSSHInfoCancellation(t *testing.T) {
 				done <- err
 			}()
 			peer.waitAccepted(t)
+			peer.waitBanner(t)
 			begin := time.Now()
 			if cancelCall {
 				cancel()
@@ -161,8 +177,9 @@ func TestJSDeadlineClosesSSHConnection(t *testing.T) {
 	done := make(chan error, 1)
 	source := fmt.Sprintf(`const ssh = require('nuclei/ssh'); const c = new ssh.SSHClient(); Export(c.ConnectSSHInfoMode('127.0.0.1', %d));`, peer.port())
 	begin := time.Now()
+	ctx := executionContext(t)
 	go func() {
-		_, err := executeSSHScript(t.Context(), source, 250*time.Millisecond)
+		_, err := executeSSHScript(ctx, source, 250*time.Millisecond)
 		done <- err
 	}()
 	peer.waitAccepted(t)
@@ -199,7 +216,7 @@ func TestJSDeadlineClosesSSHConnection(t *testing.T) {
 	}
 
 	// A subsequent execution must be able to acquire the single pool slot.
-	if _, err := executeSSHScript(t.Context(), `Export(true);`, 3*time.Second); err != nil {
+	if _, err := executeSSHScript(ctx, `Export(true);`, 3*time.Second); err != nil {
 		t.Errorf("JS pool did not recover after peer cleanup: %v", err)
 	}
 }
@@ -209,7 +226,8 @@ func executeSSHScript(ctx context.Context, source string, budget time.Duration) 
 	if err != nil {
 		return nil, err
 	}
-	return compiler.New().ExecuteWithOptions(ctx, program, nil, &compiler.ExecuteOptions{Source: &source, TimeoutVariants: &types.Timeouts{JsCompilerExecutionTimeout: budget}})
+	executionID, _ := ctx.Value("executionId").(string)
+	return compiler.New().ExecuteWithOptions(ctx, program, nil, &compiler.ExecuteOptions{ExecutionId: executionID, Source: &source, TimeoutVariants: &types.Timeouts{JsCompilerExecutionTimeout: budget}})
 }
 
 func TestSSHInfoAlreadyCanceled(t *testing.T) {
@@ -260,8 +278,9 @@ func TestSSHInfoConcurrentCancellation(t *testing.T) {
 	peer.waitAccepted(t)
 	// The second connection is accepted directly, so both calls are certainly in flight.
 	second := make(chan error, 1)
+	secondCtx := executionContext(t)
 	go func() {
-		_, err := new(sshlib.SSHClient).ConnectSSHInfoMode(executionContext(t), "127.0.0.1", peer.port())
+		_, err := new(sshlib.SSHClient).ConnectSSHInfoMode(secondCtx, "127.0.0.1", peer.port())
 		second <- err
 	}()
 	if err := peer.listener.(*net.TCPListener).SetDeadline(time.Now().Add(time.Second)); err != nil {

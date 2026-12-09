@@ -103,7 +103,7 @@ func isValidHost(options *types.Options, targetUrl string) bool {
 		return true
 	}
 	if options == nil {
-		return true
+		return false
 	}
 	return IsHostAllowed(options.ExecutionId, targetUrl)
 }
@@ -135,11 +135,12 @@ func CanonicalizeHost(host string) string {
 	return h
 }
 
-// IsHostAllowed checks if the host is allowed by network policy
+// IsHostAllowed checks if the host is allowed by network policy.
+// When dialers or policy are unavailable the check fails closed.
 func IsHostAllowed(executionId string, targetUrl string) bool {
 	dialers, ok := dialers.Get(executionId)
 	if !ok || dialers == nil {
-		return true
+		return false
 	}
 
 	dialers.Lock()
@@ -147,7 +148,6 @@ func IsHostAllowed(executionId string, targetUrl string) bool {
 	excludedTargets := append([]string(nil), dialers.ExcludeTargets...)
 	dialers.Unlock()
 	if np == nil {
-		// no policy present: deny rather than allow.
 		return false
 	}
 

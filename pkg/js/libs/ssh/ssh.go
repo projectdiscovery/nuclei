@@ -305,8 +305,13 @@ func connectSSHInfoMode(ctx context.Context, opts *connectOptions) (*ssh.Handsha
 	}
 	host := strings.TrimSuffix(strings.TrimPrefix(opts.Host, "["), "]")
 	rhost := net.JoinHostPort(host, strconv.Itoa(opts.Port))
-	conn, err := (&net.Dialer{Timeout: sshConfig.Timeout}).DialContext(ctx, "tcp", rhost)
+	dialCtx, cancelDial := context.WithTimeout(ctx, sshConfig.Timeout)
+	conn, err := protocolstate.DialAllowedWithExecutionID(dialCtx, opts.ExecutionId, "tcp", rhost)
+	cancelDial()
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	defer func() { _ = conn.Close() }()
@@ -377,7 +382,9 @@ func connect(ctx context.Context, opts *connectOptions) (*ssh.Client, error) {
 
 	host := strings.TrimSuffix(strings.TrimPrefix(opts.Host, "["), "]")
 	rhost := net.JoinHostPort(host, strconv.Itoa(opts.Port))
-	conn, err := (&net.Dialer{Timeout: opts.Timeout}).DialContext(ctx, "tcp", rhost)
+	dialCtx, cancelDial := context.WithTimeout(ctx, opts.Timeout)
+	conn, err := protocolstate.DialAllowedWithExecutionID(dialCtx, opts.ExecutionId, "tcp", rhost)
+	cancelDial()
 	if err != nil {
 		return nil, err
 	}

@@ -10,7 +10,6 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
-	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
 type (
@@ -84,18 +83,19 @@ func BuildDSN(opts MySQLOptions) (string, error) {
 }
 
 // sandboxDSN enforces local file and network policy on a MySQL DSN.
-// allowAllFiles is only honored when -lfa is enabled. tcp, tcp4 and tcp6
-// DSNs are rewritten to nucleitcp so the driver uses the fastdialer
-// registered in protocolstate. Unix sockets are treated as loopback for -lna.
-// Other networks are rejected.
+// allowAllFiles is always removed (see protocolstate.SanitizeMySQLDSN);
+// allowlisted LOAD DATA LOCAL INFILE files are registered one by one instead.
+// tcp, tcp4 and tcp6 DSNs are rewritten to nucleitcp so the driver uses the
+// fastdialer registered in protocolstate. Unix sockets are treated as loopback
+// for -lna. Other networks are rejected.
 func sandboxDSN(executionId, dsn string) (string, error) {
-	cfg, err := mysql.ParseDSN(dsn)
+	dsn, err := protocolstate.SanitizeMySQLDSN(dsn)
 	if err != nil {
 		return "", err
 	}
-	opts := &types.Options{ExecutionId: executionId}
-	if cfg.AllowAllFiles && !protocolstate.IsLfaAllowed(opts) {
-		cfg.AllowAllFiles = false
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		return "", err
 	}
 
 	netName := cfg.Net
