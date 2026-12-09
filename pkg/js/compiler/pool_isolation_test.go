@@ -132,7 +132,9 @@ func TestPooledExecutionReleasesSlotsAcrossRuns(t *testing.T) {
 	SetPoolingJsVmConcurrency(2)
 	sgResizeCheck(t.Context())
 
-	initialCurrent := pooljsc.Current()
+	require.Eventually(t, func() bool {
+		return pooljsc.Current() == 0
+	}, 2*time.Second, 10*time.Millisecond, "pooljsc slots should drain before test runs")
 	src := `ExportAs("ok", "yes"); true;`
 	prog := mustCompileAuto(t, src)
 
@@ -146,5 +148,5 @@ func TestPooledExecutionReleasesSlotsAcrossRuns(t *testing.T) {
 		require.NoError(t, runErr)
 		require.Equal(t, "yes", res["ok"])
 	}
-	require.Equal(t, initialCurrent, pooljsc.Current())
+	require.Zero(t, pooljsc.Current())
 }
