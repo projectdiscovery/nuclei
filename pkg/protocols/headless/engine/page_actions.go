@@ -1122,9 +1122,21 @@ func (p *Page) SleepAction(act *Action, out ActionData) error {
 		return err
 	}
 
-	time.Sleep(duration)
+	// the page context ends with the scan context and the page timeout, so
+	// a long sleep does not hold the worker after either of them
+	return sleepContext(p.page.GetContext(), duration)
+}
 
-	return nil
+// sleepContext waits for duration, or returns the error of ctx when it ends first.
+func sleepContext(ctx context.Context, duration time.Duration) error {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // selectorBy returns a selector from a representation.
