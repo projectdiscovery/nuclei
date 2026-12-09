@@ -1,13 +1,16 @@
 package runner
 
 import (
+	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"runtime"
 	"strings"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	pdcpauth "github.com/projectdiscovery/utils/auth/pdcp"
 	fileutil "github.com/projectdiscovery/utils/file"
 )
 
@@ -99,5 +102,48 @@ func DoHealthCheck(options *types.Options) string {
 
 	fmt.Fprintf(&test, "IPv4 UDP connectivity to scanme.sh:53 => %s\n", testResult)
 
+	pdcpHandler := &pdcpauth.PDCPCredHandler{}
+	appendPDCPHealthCheck(&test, pdcpHandler.GetCreds, pdcpHandler.ValidateAPIKey)
+
 	return test.String()
+}
+
+// appendPDCPHealthCheck validates PDCP API connectivity when credentials are configured.
+func appendPDCPHealthCheck(
+	test *strings.Builder,
+	getCreds func() (*pdcpauth.PDCPCredentials, error),
+	validate func(key, server, tool string) (*pdcpauth.PDCPCredentials, error),
+) {
+	creds, err := getCreds()
+	if err != nil {
+		// Only check when an API key is configured.
+		if !errors.Is(err, pdcpauth.ErrNoCreds) {
+			fmt.Fprintln(test, "PDCP API => Ko (could not load credentials)")
+		}
+		return
+	}
+	if creds == nil || creds.APIKey == "" {
+		return
+	}
+
+	server := creds.Server
+	if server == "" {
+		server = pdcpauth.DefaultApiServer
+	}
+
+	// the account is left out: -hc output gets pasted into public issues
+	if _, err := validate(creds.APIKey, server, config.BinaryName); err != nil {
+		fmt.Fprintf(test, "PDCP API (%s) => Ko (%s)\n", server, pdcpFailureReason(err))
+		return
+	}
+	fmt.Fprintf(test, "PDCP API (%s) => Ok\n", server)
+}
+
+func pdcpFailureReason(err error) string {
+	message := err.Error()
+	var urlErr *url.Error
+	if strings.HasPrefix(message, "invalid status code:") || errors.As(err, &urlErr) {
+		return message
+	}
+	return "invalid response from server"
 }
