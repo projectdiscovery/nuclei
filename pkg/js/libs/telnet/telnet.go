@@ -172,8 +172,12 @@ func (c *TelnetClient) ConnectWithOptions(ctx context.Context, opts TelnetOption
 	}()
 
 	// Handle authentication if credentials provided
-	if opts.Username != "" && opts.Password != "" {
-		if err := client.Auth(ctx, opts.Username, opts.Password); err != nil {
+	if opts.Username != "" || opts.Password != "" {
+		// Set a timeout context for authentication
+		authCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+
+		if err := client.Auth(authCtx, opts.Username, opts.Password); err != nil {
 			return false, err
 		}
 	}
