@@ -57,9 +57,15 @@ func GetKnownMiscDirectories() []string {
 
 // templateExtension returns the lowercased extension of a template path or
 // URL. A query string and a fragment are not part of a URL's path, so
-// https://host/t.json?raw=1 is a JSON template, not an unknown format.
+// https://host/t.json?raw=1 is a JSON template, not an unknown format. The
+// backslashes filepath.FromSlash leaves in a URL on Windows are turned back
+// into slashes before the URL is parsed.
 func templateExtension(pathOrURL string) string {
-	if parsed, err := url.Parse(pathOrURL); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+	candidate := pathOrURL
+	if strings.Contains(candidate, `:\`) {
+		candidate = strings.ReplaceAll(candidate, `\`, "/")
+	}
+	if parsed, err := url.Parse(candidate); err == nil && parsed.Scheme != "" && parsed.Host != "" {
 		return strings.ToLower(filepath.Ext(parsed.Path))
 	}
 	return strings.ToLower(filepath.Ext(pathOrURL))
@@ -93,9 +99,12 @@ func IsTemplate(fpath string) bool {
 // and root directory. If rootDir is provided, it checks for excluded
 // directories relative to the root.
 func IsTemplateWithRoot(fpath, rootDir string) bool {
+	// the extension is read from the path as given: FromSlash rewrites a
+	// remote URL's slashes on Windows, which would hide the extension behind
+	// the query string
+	fext := templateExtension(fpath)
 	fpath = filepath.FromSlash(fpath)
 	fname := filepath.Base(fpath)
-	fext := templateExtension(fpath)
 
 	if IsKnownConfigFile(fname) {
 		return false
