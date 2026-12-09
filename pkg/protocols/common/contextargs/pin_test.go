@@ -60,4 +60,19 @@ func TestWithCustomIP(t *testing.T) {
 
 	ctx := context.Background()
 	require.Equal(t, ctx, WithCustomIP(ctx, &MetaInput{Input: "https://pinned.test"}), "an input without ip leaves ctx as is")
+
+	pinned := WithCustomIP(ctx, &MetaInput{Input: "https://PINNED.TEST.:8443", CustomIP: "198.51.100.1"})
+	require.Equal(t, "198.51.100.1", ResolveOverride(pinned, "pinned.test"))
+	require.Equal(t, "198.51.100.1", ResolveOverride(pinned, "pinned.test."))
+	require.Empty(t, ResolveOverride(pinned, "other.test"))
+	require.Empty(t, ResolveOverride(context.TODO(), ""))
+	replaced := WithCustomIP(pinned, &MetaInput{Input: "https://pinned.test", CustomIP: "198.51.100.9"})
+	require.Equal(t, "198.51.100.9", ResolveOverride(replaced, "PINNED.TEST"))
+	idnaPinned := WithCustomIP(pinned, &MetaInput{Input: "https://bücher.test", CustomIP: "198.51.100.2"})
+	require.Equal(t, "198.51.100.2", ResolveOverride(idnaPinned, "xn--bcher-kva.test"))
+	require.Equal(t, "198.51.100.1", ResolveOverride(idnaPinned, "pinned.test"))
+	punyPinned := WithCustomIP(ctx, &MetaInput{Input: "https://xn--bcher-kva.test", CustomIP: "198.51.100.3"})
+	require.Equal(t, "198.51.100.3", ResolveOverride(punyPinned, "bücher.test"))
+	ipv6Pinned := WithCustomIP(ctx, &MetaInput{Input: "https://[2001:db8::1]:8443", CustomIP: "198.51.100.4"})
+	require.Equal(t, "198.51.100.4", ResolveOverride(ipv6Pinned, "2001:db8::1"))
 }
