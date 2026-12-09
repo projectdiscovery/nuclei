@@ -59,3 +59,20 @@ func TestNormalizeHostPortEdgeCases(t *testing.T) {
 		t.Errorf("userinfo in the parsed form: NormalizeHostPort = [%s], want [%s]", got, want)
 	}
 }
+
+func TestNormalizeHostPortZoneEscapes(t *testing.T) {
+	// a zone identifier can itself contain a percent sign, and only the address
+	// in front of the first one is case insensitive
+	if got, want := lowerHost("fe80::1%Eth%2"), "fe80::1%Eth%2"; got != want {
+		t.Errorf("lowerHost = [%s], want [%s]", got, want)
+	}
+
+	// the same host with an upper case scheme reaches the fallback, which has to
+	// read the escaped zone the way the URL parser does
+	if a, b := NormalizeHostPort("HTTP://[fe80::1%25Eth0]/x"), NormalizeHostPort("http://[fe80::1%25Eth0]/x"); a != b {
+		t.Errorf("scheme case split the key: [%s] and [%s]", a, b)
+	}
+	if got, want := NormalizeHostPort("HTTP://[fe80::1%25Eth0]/x"), "[fe80::1%Eth0]:80"; got != want {
+		t.Errorf("escaped zone in the fallback: NormalizeHostPort = [%s], want [%s]", got, want)
+	}
+}

@@ -55,17 +55,30 @@ func NormalizeHostPort(rawURL string) string {
 
 	// Return just hostname:port (no scheme prefix), with the brackets an IPv6
 	// host needs so the key is unambiguous.
-	return net.JoinHostPort(lowerHost(trimHostBrackets(hostname)), port)
+	return net.JoinHostPort(canonicalHost(hostname), port)
 }
 
-// lowerHost lowercases a host name. The zone of an IPv6 link local address,
-// after the "%", is an interface name and is case sensitive, so it is kept as
-// it was written.
+// canonicalHost turns a host as it was written into the one form the key uses:
+// no brackets, an unescaped zone and a lower case address.
+func canonicalHost(host string) string {
+	return lowerHost(unescapeZone(trimHostBrackets(host)))
+}
+
+// lowerHost lowercases a host name. The zone of an IPv6 link local address
+// starts at the first "%" and is an interface name, which is case sensitive
+// and may itself contain a percent sign, so it is kept as it was written.
 func lowerHost(host string) string {
-	if i := strings.LastIndexByte(host, '%'); i >= 0 {
+	if i := strings.IndexByte(host, '%'); i >= 0 {
 		return strings.ToLower(host[:i]) + host[i:]
 	}
 	return strings.ToLower(host)
+}
+
+// unescapeZone turns the "%25" that a URL uses for the zone separator back into
+// the percent sign the URL parser decodes, so that an escaped and an unescaped
+// spelling of one address do not become two keys.
+func unescapeZone(host string) string {
+	return strings.ReplaceAll(host, "%25", "%")
 }
 
 // trimHostBrackets removes the brackets an IPv6 literal carries in a URL, so
@@ -115,10 +128,10 @@ func extractHostPort(s string) string {
 			port = defaultPort(scheme)
 		}
 		// Return just host:port (no scheme prefix)
-		return net.JoinHostPort(lowerHost(trimHostBrackets(host)), port)
+		return net.JoinHostPort(canonicalHost(host), port)
 	}
 
-	return net.JoinHostPort(lowerHost(trimHostBrackets(s)), defaultPort(scheme))
+	return net.JoinHostPort(canonicalHost(s), defaultPort(scheme))
 }
 
 func defaultPort(scheme string) string {
