@@ -600,7 +600,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		// combination on its own as request 0, so the numbered parts never exist.
 		needsRequestHistory := request.NeedsRequestCondition()
 		if hasMultipleRequests && (hasNamedInternalExtractor || needsRequestHistory) {
-			if !hasNamedInternalExtractor && needsRequestHistory && request.PayloadThreads > 0 && request.canRunDependentPayloadsConcurrently() {
+			if request.PayloadThreads > 0 && request.canRunDependentPayloadsConcurrently() {
 				request.dependentPayloadThreads = request.PayloadThreads
 			}
 			if request.dependentPayloadThreads == 0 {
@@ -612,7 +612,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		}
 	}
 	if request.PayloadThreads > 0 && request.dependentPayloadThreads == 0 {
-		return errors.New("payload-threads requires multiple raw requests, indexed response conditions, and independent payload groups without iterate-all, interactsh, or @once")
+		return errors.New("payload-threads requires multiple requests, dynamic extractors or indexed response conditions, and independent payload groups without iterate-all, interactsh, or @once")
 	}
 
 	// Avoid reusing client-side HTTP proxy connections for the legacy non-threaded spray path.

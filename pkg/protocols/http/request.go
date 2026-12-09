@@ -11,6 +11,8 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -1151,7 +1153,7 @@ executionLoop:
 }
 
 func (request *Request) canRunDependentPayloadsConcurrently() bool {
-	if request.IterateAll || request.Race || request.Pipeline || len(request.Fuzzing) > 0 || len(request.Raw) < 2 || interactsh.HasMatchers(request.CompiledOperators) {
+	if request.IterateAll || request.Race || request.Pipeline || len(request.Fuzzing) > 0 || len(request.Raw)+len(request.Path) < 2 || interactsh.HasMatchers(request.CompiledOperators) {
 		return false
 	}
 	for _, raw := range request.Raw {
@@ -1162,7 +1164,58 @@ func (request *Request) canRunDependentPayloadsConcurrently() bool {
 			return false
 		}
 	}
+	for _, path := range request.Path {
+		if interactsh.HasMarkers(path) {
+			return false
+		}
+	}
+	if interactsh.HasMarkers(request.Body) {
+		return false
+	}
+	for _, value := range request.Headers {
+		if interactsh.HasMarkers(value) {
+			return false
+		}
+	}
 	return true
+}
+
+// copyJarCookies copies any cookies for rawURL (and scheme fallbacks when rawURL
+// has no scheme) from src into dst.
+func copyJarCookies(src, dst *cookiejar.Jar, rawURL string) {
+	if src == nil || dst == nil || rawURL == "" {
+		return
+	}
+	candidates := []string{rawURL}
+	if u, err := url.Parse(rawURL); err != nil || u.Scheme == "" {
+		candidates = []string{"http://" + rawURL, "https://" + rawURL}
+	}
+	for _, candidate := range candidates {
+		u, err := url.Parse(candidate)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			continue
+		}
+		if cookies := src.Cookies(u); len(cookies) > 0 {
+			dst.SetCookies(u, cookies)
+		}
+	}
+}
+
+// cloneInputWithIsolatedCookieJar clones src with ctx and gives the clone a
+// dedicated CookieJar seeded with any initial cookies from src so concurrent
+// payload groups do not share or overwrite session cookies across requests.
+func (request *Request) cloneInputWithIsolatedCookieJar(ctx context.Context, src *contextargs.Context) (*contextargs.Context, error) {
+	cloned := src.CloneWithContext(ctx)
+	if request.DisableCookie {
+		return cloned, nil
+	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return nil, err
+	}
+	copyJarCookies(src.CookieJar, jar, src.MetaInput.Input)
+	cloned.CookieJar = jar
+	return cloned, nil
 }
 
 func (request *Request) executeDependentPayloads(input *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
@@ -1217,8 +1270,15 @@ func (request *Request) executeDependentPayloads(input *contextargs.Context, dyn
 					currentPayloads: payloads,
 					onceFlow:        make(map[string]struct{}),
 				}
-				groupInput := input.CloneWithContext(workerCtx)
-				err := request.executeSequentialHTTP(groupInput, dynamicValues, previous, wrappedCallback, generator, &accounted, &found)
+				groupInput, err := request.cloneInputWithIsolatedCookieJar(workerCtx, input)
+				if err != nil {
+					permits.Release(weight)
+					errorsMu.Lock()
+					executionErrors = append(executionErrors, err)
+					errorsMu.Unlock()
+					continue
+				}
+				err = request.executeSequentialHTTP(groupInput, dynamicValues, previous, wrappedCallback, generator, &accounted, &found)
 				permits.Release(weight)
 				if err != nil {
 					if found.Load() && errors.Is(err, context.Canceled) {
