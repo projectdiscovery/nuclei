@@ -1298,11 +1298,6 @@
           "title": "maximum number of redirects to follow",
           "type": "integer"
         },
-        "payload-threads": {
-          "type": "integer",
-          "title": "dependent payload concurrency",
-          "description": "Opt-in concurrency across independent payload groups while preserving request order inside each group"
-        },
         "max-size": {
           "description": "MaxSize is the maximum size of the response body to be read\nExample: \n```yaml\n- max-size: 1024\n```",
           "examples": [
@@ -1360,6 +1355,12 @@
           "markdownDescription": "Path contains HTTP URL[s] to be sent. Here only Path portion is generally specified and host is templatetized\nExample: \n```yaml\n- path:\n\t{{BaseURL}}/admin\n```",
           "title": "path(s) for the http request",
           "type": "array"
+        },
+        "payload-threads": {
+          "description": "Opt-in concurrency across independent payload groups while preserving request order inside each group",
+          "markdownDescription": "Opt-in concurrency across independent payload groups while preserving request order inside each group",
+          "title": "dependent payload concurrency",
+          "type": "integer"
         },
         "payloads": {
           "$ref": "#/$defs/map[string]interface {}",
