@@ -88,3 +88,13 @@ func TestObjectParameterStylesOutsideQuery(t *testing.T) {
 		require.Equal(t, "2", cookies[1].Value)
 	})
 }
+
+// An exploded object sends every property as its own cookie, so a property name
+// holding a separator must not be read back as a different cookie.
+func TestExplodedCookieObjectEncodesPropertyNames(t *testing.T) {
+	req := requestOf(t, "/a", "{name: cf, in: cookie, explode: true, schema: {type: object, properties: {\"x=y\": {type: string, default: \"z\"}}}}")
+	cookies := cookiesOf(t, req)
+	require.Len(t, cookies, 1)
+	require.Equal(t, "x%3Dy", cookies[0].Name)
+	require.Equal(t, "z", cookies[0].Value)
+}

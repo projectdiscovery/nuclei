@@ -192,7 +192,9 @@ func objectCookies(value *openapi3.Parameter, object map[string]interface{}) []*
 	keys := objectPropertyKeys(object)
 	cookies := make([]*http.Cookie, 0, len(keys))
 	for _, key := range keys {
-		cookies = append(cookies, &http.Cookie{Name: key, Value: types.ToString(object[key])})
+		// A property name carrying a separator would be read back as a
+		// different cookie, so it is form-encoded the way the style asks.
+		cookies = append(cookies, &http.Cookie{Name: url.QueryEscape(key), Value: types.ToString(object[key])})
 	}
 	return cookies
 }
