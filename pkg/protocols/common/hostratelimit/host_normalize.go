@@ -1,7 +1,6 @@
 package hostratelimit
 
 import (
-	"fmt"
 	"net"
 	"strings"
 
@@ -23,7 +22,9 @@ func NormalizeHostPort(rawURL string) string {
 		return extractHostPort(rawURL)
 	}
 
-	scheme := parsed.Scheme
+	// A scheme is case insensitive, and so is the host: the same target written
+	// in two ways has to land in one bucket, or each spelling gets its own rate.
+	scheme := strings.ToLower(parsed.Scheme)
 	if scheme == "" {
 		scheme = "http"
 	}
@@ -52,8 +53,9 @@ func NormalizeHostPort(rawURL string) string {
 		port = defaultPort(scheme)
 	}
 
-	// Return just hostname:port (no scheme prefix)
-	return fmt.Sprintf("%s:%s", hostname, port)
+	// Return just hostname:port (no scheme prefix), with the brackets an IPv6
+	// host needs so the key is unambiguous.
+	return net.JoinHostPort(strings.ToLower(hostname), port)
 }
 
 // extractHostPort attempts to extract host:port from a string when URL parsing fails
@@ -61,20 +63,14 @@ func extractHostPort(s string) string {
 	original := s
 	scheme := "http"
 
-	// Remove scheme prefix if present
-	switch {
-	case strings.HasPrefix(s, "wss://"):
-		s = strings.TrimPrefix(s, "wss://")
-		scheme = "wss"
-	case strings.HasPrefix(s, "ws://"):
-		s = strings.TrimPrefix(s, "ws://")
-		scheme = "ws"
-	case strings.HasPrefix(s, "https://"):
-		s = strings.TrimPrefix(s, "https://")
-		scheme = "https"
-	case strings.HasPrefix(s, "http://"):
-		s = strings.TrimPrefix(s, "http://")
-		scheme = "http"
+	// Remove scheme prefix if present, in any case
+	lower := strings.ToLower(s)
+	for _, candidate := range []string{"wss://", "ws://", "https://", "http://"} {
+		if strings.HasPrefix(lower, candidate) {
+			s = s[len(candidate):]
+			scheme = strings.TrimSuffix(candidate, "://")
+			break
+		}
 	}
 
 	// Extract up to first /, ?, #, space, or newline (path/query/fragment separator)
@@ -94,10 +90,10 @@ func extractHostPort(s string) string {
 			port = defaultPort(scheme)
 		}
 		// Return just host:port (no scheme prefix)
-		return fmt.Sprintf("%s:%s", host, port)
+		return net.JoinHostPort(strings.ToLower(host), port)
 	}
 
-	return fmt.Sprintf("%s:%s", s, defaultPort(scheme))
+	return net.JoinHostPort(strings.ToLower(s), defaultPort(scheme))
 }
 
 func defaultPort(scheme string) string {
