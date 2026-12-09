@@ -519,7 +519,8 @@ func WithAuthProvider(provider authprovider.AuthProvider) NucleiSDKOptions {
 	}
 }
 
-// LoadSecretsFromFile allows loading secrets from file
+// LoadSecretsFromFile allows loading secrets from file.
+// The prefetch argument is ignored: secrets are always prefetched before the scan starts.
 func LoadSecretsFromFile(files []string, prefetch bool) NucleiSDKOptions {
 	return func(e *NucleiEngine) error {
 		e.opts.SecretsFile = goflags.StringSlice(files)

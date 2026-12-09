@@ -3,6 +3,7 @@ package operators
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -47,7 +48,14 @@ type Operators struct {
 // Compile compiles the operators as well as their corresponding matchers and extractors
 func (operators *Operators) Compile() error {
 	if operators.MatchersCondition != "" {
-		operators.matchersCondition = matchers.ConditionTypes[operators.MatchersCondition]
+		condition, ok := matchers.ConditionTypes[operators.MatchersCondition]
+		// An unknown condition must not silently fall back to the zero value:
+		// it behaves as OR at match time, so an unsupported value like "xor" would report
+		// findings when any single matcher matches.
+		if !ok {
+			return fmt.Errorf("unknown matchers-condition specified: %s", operators.MatchersCondition)
+		}
+		operators.matchersCondition = condition
 	} else {
 		operators.matchersCondition = matchers.ORCondition
 	}
@@ -271,7 +279,16 @@ func (operators *Operators) Execute(data map[string]interface{}, match MatchFunc
 
 	runExtractor := func(extractor *extractors.Extractor) {
 		var extractorResults []string
-		for match := range extract(data, extractor) {
+		// Extractors return a set; iterate it in sorted order so the output,
+		// the Extracts list and the dynamic values do not depend on Go's
+		// random map iteration order from run to run.
+		extracted := extract(data, extractor)
+		sortedMatches := make([]string, 0, len(extracted))
+		for match := range extracted {
+			sortedMatches = append(sortedMatches, match)
+		}
+		slices.Sort(sortedMatches)
+		for _, match := range sortedMatches {
 			extractorResults = append(extractorResults, match)
 
 			if extractor.Internal {
@@ -347,6 +364,16 @@ func (operators *Operators) Execute(data map[string]interface{}, match MatchFunc
 			} else { // if it's a "named" matcher with OR condition, then display it
 				if matcherCondition == matchers.ORCondition && matcher.Name != "" {
 					result.Matches[matcher.Name] = matched
+				} else if matcherCondition == matchers.ORCondition && matcher.GetType() == matchers.LLMMatcher {
+					// An unnamed OR result has no matcher name, so its audit is
+					// looked up under the empty name. Record the deciding
+					// matcher's audit there, since earlier rejected llm matchers
+					// also left audits under their own keys.
+					if audits, ok := data[matchers.AuditEventKey].(map[string]*matchers.LLMAudit); ok {
+						if audit := audits[matcher.LLMAuditKey()]; audit != nil {
+							audits[""] = audit
+						}
+					}
 				}
 			}
 			matches = true
@@ -444,10 +471,18 @@ func (operators *Operators) ExecuteInternalExtractors(data map[string]interface{
 		if !extractor.Internal {
 			continue
 		}
-		for match := range extract(data, extractor) {
-			if _, ok := dynamicValues[extractor.Name]; !ok {
-				dynamicValues[extractor.Name] = match
-			}
+		extracted := extract(data, extractor)
+		if len(extracted) == 0 {
+			continue
+		}
+		// Sort so the first match kept is the same on every run, matching Execute.
+		sortedMatches := make([]string, 0, len(extracted))
+		for match := range extracted {
+			sortedMatches = append(sortedMatches, match)
+		}
+		slices.Sort(sortedMatches)
+		if _, ok := dynamicValues[extractor.Name]; !ok {
+			dynamicValues[extractor.Name] = sortedMatches[0]
 		}
 	}
 	return dynamicValues

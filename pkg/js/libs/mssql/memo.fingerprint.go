@@ -6,13 +6,11 @@ import (
 
 	"errors"
 
-	"fmt"
-
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
 
 func memoizedfingerprintMssql(ctx context.Context, executionId string, host string, port int) (MSSQLInfo, error) {
-	hash := "fingerprintMssql" + ":" + fmt.Sprint(executionId) + ":" + fmt.Sprint(host) + ":" + fmt.Sprint(port)
+	hash := protocolstate.MemoKey("mssql.fingerprintMssql", executionId, host, port)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return fingerprintMssql(ctx, executionId, host, port)

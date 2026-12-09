@@ -224,15 +224,11 @@ func (t *TemplateManager) installTemplatesAt(dir string) error {
 
 type templateArchiveFetcher func(version string) (*bytes.Reader, error)
 
+// commitTemplateVersion persists the new templates version. SetTemplatesVersion
+// leaves the in-memory version untouched when the persist fails, so no
+// rollback is needed here.
 func commitTemplateVersion(cfg *config.Config, version string) error {
-	previousVersion := cfg.TemplateVersion
-	if err := cfg.SetTemplatesVersion(version); err != nil {
-		cfg.TemplateVersion = previousVersion
-
-		return err
-	}
-
-	return nil
+	return cfg.SetTemplatesVersion(version)
 }
 
 func (t *TemplateManager) finalizeTemplateRelease(cfg *config.Config, writtenOutputs map[string]string, version string) (map[string]string, error) {
