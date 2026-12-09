@@ -293,7 +293,9 @@ func handleTemplatesEditorURLs(input string) string {
 		return input
 	}
 
-	if strings.HasSuffix(parsed.Path, ".yaml") {
+	// the URL already names a template file, whatever the case of its
+	// extension, so it is not given a second one
+	if config.GetTemplateFormatFromExt(parsed.Path) != config.Unknown {
 		return input
 	}
 

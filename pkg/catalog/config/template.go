@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/csv"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,9 +55,19 @@ func GetKnownMiscDirectories() []string {
 	return trailedSlashDirs
 }
 
+// templateExtension returns the lowercased extension of a template path or
+// URL. A query string and a fragment are not part of a URL's path, so
+// https://host/t.json?raw=1 is a JSON template, not an unknown format.
+func templateExtension(pathOrURL string) string {
+	if parsed, err := url.Parse(pathOrURL); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+		return strings.ToLower(filepath.Ext(parsed.Path))
+	}
+	return strings.ToLower(filepath.Ext(pathOrURL))
+}
+
 // GetTemplateFormatFromExt returns template format
 func GetTemplateFormatFromExt(filePath string) TemplateFormat {
-	fileExt := strings.ToLower(filepath.Ext(filePath))
+	fileExt := templateExtension(filePath)
 	switch fileExt {
 	case extensions.JSON:
 		return JSON
@@ -84,7 +95,7 @@ func IsTemplate(fpath string) bool {
 func IsTemplateWithRoot(fpath, rootDir string) bool {
 	fpath = filepath.FromSlash(fpath)
 	fname := filepath.Base(fpath)
-	fext := strings.ToLower(filepath.Ext(fpath))
+	fext := templateExtension(fpath)
 
 	if IsKnownConfigFile(fname) {
 		return false
