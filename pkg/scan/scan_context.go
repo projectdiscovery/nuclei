@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -54,6 +55,9 @@ func (s *ScanContext) Context() context.Context {
 }
 
 func (s *ScanContext) GenerateErrorMessage() error {
+	s.m.Lock()
+	defer s.m.Unlock()
+
 	return s.error
 }
 
@@ -62,7 +66,7 @@ func (s *ScanContext) GenerateResult() []*output.ResultEvent {
 	s.m.Lock()
 	defer s.m.Unlock()
 
-	return s.results
+	return slices.Clone(s.results)
 }
 
 // LogEvent logs events to all events and triggers any callbacks
@@ -104,14 +108,16 @@ func (s *ScanContext) LogError(err error) {
 		s.error = errkit.Append(s.error, err)
 	}
 
-	errorMessage := s.GenerateErrorMessage().Error()
+	errorMessage := s.error.Error()
 
 	for _, result := range s.results {
 		result.Error = errorMessage
 	}
 
 	for _, e := range s.events {
-		e.InternalEvent["error"] = errorMessage
+		if e.InternalEvent != nil {
+			e.InternalEvent["error"] = errorMessage
+		}
 	}
 }
 

@@ -268,7 +268,7 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 		if engine.MustDisableSandbox() {
 			e.Logger.Warning().Msgf("The current platform and privileged user will run the browser without sandbox")
 		}
-		browser, err := engine.New(e.opts)
+		browser, err := engine.NewWithContext(ctx, e.opts)
 		if err != nil {
 			return err
 		}

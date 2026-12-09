@@ -132,6 +132,69 @@ func TestCookieParse(t *testing.T) {
 	}
 }
 
+func TestRawCookieParse(t *testing.T) {
+	t.Run("value with base64 padding", func(t *testing.T) {
+		c := &Cookie{Raw: "session=abc==; Path=/; HttpOnly"}
+		require.NoError(t, c.Parse())
+		require.Equal(t, "session", c.Key)
+		require.Equal(t, "abc==", c.Value)
+	})
+	t.Run("set-cookie prefix and padded value", func(t *testing.T) {
+		c := &Cookie{Raw: "Set-Cookie: token=eyJhbGc=; Secure"}
+		require.NoError(t, c.Parse())
+		require.Equal(t, "token", c.Key)
+		require.Equal(t, "eyJhbGc=", c.Value)
+	})
+	t.Run("plain value", func(t *testing.T) {
+		c := &Cookie{Raw: "plain=value; Path=/"}
+		require.NoError(t, c.Parse())
+		require.Equal(t, "plain", c.Key)
+		require.Equal(t, "value", c.Value)
+	})
+	t.Run("empty value stays valid", func(t *testing.T) {
+		c := &Cookie{Raw: "empty="}
+		require.NoError(t, c.Parse())
+		require.Equal(t, "empty", c.Key)
+		require.Equal(t, "", c.Value)
+	})
+	t.Run("empty name rejected", func(t *testing.T) {
+		c := &Cookie{Raw: "=value"}
+		require.Error(t, c.Parse())
+	})
+}
+
+// Validate must keep what Parse fills in: it parsed a copy of the cookie, so the
+// stored cookie kept empty fields and the configured token never reached the
+// request. Values with "=" (base64 padding) hit the same path.
+func TestSecretValidateKeepsParsedRawCookiesWithEquals(t *testing.T) {
+	for raw, want := range map[string][2]string{
+		"session=abc":                   {"session", "abc"},
+		"session=abc==":                 {"session", "abc=="},
+		"session=a=b; Path=/; HttpOnly": {"session", "a=b"},
+	} {
+		s := &Secret{Type: string(CookiesAuth), Domains: []string{"example.com"}, Cookies: []Cookie{{Raw: raw}}}
+		require.NoError(t, s.Validate(), raw)
+		require.Equal(t, want[0], s.Cookies[0].Key, raw)
+		require.Equal(t, want[1], s.Cookies[0].Value, raw)
+	}
+}
+
+// A raw cookie that cannot be parsed must not put its value, "=" padding
+// included, into the error: the value is usually a session secret.
+func TestRawCookieErrorDoesNotLeakValue(t *testing.T) {
+	for _, raw := range []string{"=s3cr3t==", "Set-Cookie: =s3cr3t==; Path=/", "s3cr3t; Path=/"} {
+		c := &Cookie{Raw: raw}
+		err := c.Parse()
+		require.Error(t, err, raw)
+		require.NotContains(t, err.Error(), "s3cr3t", raw)
+
+		s := &Secret{Type: string(CookiesAuth), Domains: []string{"example.com"}, Cookies: []Cookie{{Raw: raw}}}
+		err = s.Validate()
+		require.Error(t, err, raw)
+		require.NotContains(t, err.Error(), "s3cr3t", raw)
+	}
+}
+
 func TestCookieParseErrorDoesNotLeakValue(t *testing.T) {
 	c := &Cookie{Raw: "s3cr3t-session-value"}
 	err := c.Parse()

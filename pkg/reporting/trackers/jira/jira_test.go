@@ -452,3 +452,28 @@ func TestJiraLive_SearchV2UsesJqlEndpoint(t *testing.T) {
 	}
 	require.True(t, hitSearchV2, "expected client to call /rest/api/3/search/jql, got paths: %v", rec.paths)
 }
+
+func TestFindExistingIssueEscapesJQLValues(t *testing.T) {
+	var jql string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		jql = r.URL.Query().Get("jql")
+		_, _ = w.Write([]byte(`{"issues":[]}`))
+	}))
+	defer server.Close()
+
+	integration, err := New(&Options{URL: server.URL, AccountID: "test", Token: "test", ProjectName: `TE"ST`, StatusNot: `Do"ne`})
+	require.NoError(t, err)
+	event := &output.ResultEvent{TemplateID: `say "hi"`, Host: `a"b\c`}
+	_, err = integration.FindExistingIssue(event, true)
+	require.NoError(t, err)
+	require.Contains(t, jql, `summary ~ "a\"b\\c"`)
+	require.Contains(t, jql, `project = "TE\"ST"`)
+	require.Contains(t, jql, `status != "Do\"ne"`)
+	require.Contains(t, jql, `say \"hi\"`)
+}
+
+func TestEscapeJQLString(t *testing.T) {
+	require.Equal(t, `plain`, escapeJQLString("plain"))
+	require.Equal(t, `a\\\"b`, escapeJQLString(`a\"b`))
+	require.Equal(t, ``, escapeJQLString(""))
+}

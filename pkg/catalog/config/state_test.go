@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestReadTemplatesConfigMigratesLegacyState(t *testing.T) {
@@ -229,4 +231,80 @@ func TestReloadTemplateVersion(t *testing.T) {
 			t.Fatalf("template version = %q, want v3.0.0", cfg.TemplateVersion)
 		}
 	})
+}
+
+// TestTemplateVersionConcurrentReloadAndRead is a regression test for a data
+// race between runner.New reading the installed templates version
+// (internal/runner/runner.go) and ReloadTemplateVersion rewriting it after
+// waiting on the templates update lock. Run with -race.
+func TestTemplateVersionConcurrentReloadAndRead(t *testing.T) {
+	dir := t.TempDir()
+	templatesDir := filepath.Join(dir, "templates")
+	if err := os.MkdirAll(templatesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state, err := json.Marshal(map[string]string{
+		"nuclei-templates-directory": templatesDir,
+		"nuclei-templates-version":   "v9.9.9",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{}
+	cfg.SetConfigDir(filepath.Join(dir, "config"))
+	cfg.SetStateDir(filepath.Join(dir, "state"))
+	// SetTemplatesDir-style side effects of SetConfigDir/SetStateDir reset the
+	// templates directory, so assign it afterwards.
+	cfg.TemplatesDirectory = templatesDir
+	if err := os.MkdirAll(cfg.GetStateDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg.GetStateDir(), TemplatesStateFileName), state, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	// writers: one reloads from disk (the update-lock path), one persists a new
+	// version (the install/update path)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(reload bool) {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					if reload {
+						_ = cfg.ReloadTemplateVersion()
+					} else if err := cfg.SetTemplatesVersion("v9.9.9"); err != nil {
+						t.Errorf("set templates version: %v", err)
+						return
+					}
+				}
+			}
+		}(i == 0)
+	}
+	// readers: what runner.New does after the fix
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					if v := cfg.GetTemplateVersion(); v != "" && v != "v9.9.9" {
+						t.Errorf("unexpected version %q", v)
+						return
+					}
+				}
+			}
+		}()
+	}
+	time.Sleep(300 * time.Millisecond)
+	close(stop)
+	wg.Wait()
 }

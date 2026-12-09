@@ -293,7 +293,9 @@ func handleTemplatesEditorURLs(input string) string {
 		return input
 	}
 
-	if strings.HasSuffix(parsed.Path, ".yaml") {
+	// the URL already names a template file, whatever the case of its
+	// extension, so it is not given a second one
+	if config.GetTemplateFormatFromExt(parsed.Path) != config.Unknown {
 		return input
 	}
 
@@ -447,6 +449,7 @@ func (store *Store) cacheValidatedMetadata(templatePath string, template *templa
 		return metadata
 	}
 	metadata.ModTime = info.ModTime()
+	metadata.Size = info.Size()
 
 	store.metadataIndex.Set(templatePath, metadata)
 	return metadata
@@ -834,15 +837,17 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 		_ = loadedTemplateIDs.Set(tmpl.ID, struct{}{})
 
 		loadedTemplates.Append(tmpl)
-		// increment signed/unsigned counters
+		// increment signed/unsigned counters. RecordSignature creates the
+		// counter for verifiers registered at runtime, which SignatureStats
+		// does not preallocate.
 		if tmpl.Verified {
-			if tmpl.TemplateVerifier == "" {
-				templates.SignatureStats[keys.PDVerifier].Add(1)
-			} else {
-				templates.SignatureStats[tmpl.TemplateVerifier].Add(1)
+			verifier := tmpl.TemplateVerifier
+			if verifier == "" {
+				verifier = keys.PDVerifier
 			}
+			templates.RecordSignature(verifier)
 		} else {
-			templates.SignatureStats[templates.Unsigned].Add(1)
+			templates.RecordSignature(templates.Unsigned)
 		}
 	}
 
