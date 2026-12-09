@@ -85,6 +85,9 @@ func getNewAdditionsFileFromGitHub(version string) ([]string, error) {
 			templatesList = append(templatesList, text)
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read .new-additions for %s: %w", version, err)
+	}
 	return templatesList, nil
 }
 

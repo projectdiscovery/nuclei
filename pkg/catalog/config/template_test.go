@@ -178,3 +178,29 @@ info:
 	require.NotContains(t, index, "custom-template", "custom template directory should be excluded")
 	require.Contains(t, index, "sibling-template", "custom directory sibling prefix should be indexed")
 }
+
+// TestURLClassificationAndFormatAgree keeps the two URL rules in step: a URL
+// the catalog accepts as a template must also have a format the parser can
+// decode, because the parser picks its decoder from the same extension. A URL
+// that names the file only in its query is the case that drifted: the
+// classification rule read the URL suffix while the format rule read the path.
+func TestURLClassificationAndFormatAgree(t *testing.T) {
+	urls := []string{
+		"https://example.com/t.yaml",
+		"https://example.com/t.json?raw=1",
+		"https://example.com/t.YAML",
+		"https://example.com/download?file=t.yaml",
+		"https://example.com/download?file=t.json&v=2",
+		"https://example.com/download?file=t.txt",
+		"https://example.com/download",
+	}
+	for _, u := range urls {
+		t.Run(u, func(t *testing.T) {
+			accepted := IsTemplateURL(u)
+			format := GetTemplateFormatFromExt(u)
+			if accepted != (format != Unknown) {
+				t.Fatalf("%s: IsTemplateURL=%v but GetTemplateFormatFromExt=%v", u, accepted, format)
+			}
+		})
+	}
+}

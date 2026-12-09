@@ -134,6 +134,35 @@ func TestPreProcessRejectsHardLinkedInclude(t *testing.T) {
 	require.Contains(t, err.Error(), "hard link")
 }
 
+func TestPreProcessRejectsSymlinkToHardLinkedInclude(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	outsideFile := filepath.Join(t.TempDir(), "secret.yaml")
+	require.NoError(t, os.WriteFile(outsideFile, []byte("secret: leaked"), 0o600))
+
+	linkedPath := filepath.Join(dir, "linked.yaml")
+	if err := os.Link(outsideFile, linkedPath); err != nil {
+		t.Skipf("hard links not supported on this platform/filesystem: %v", err)
+	}
+	symlinkPath := filepath.Join(dir, "sym-linked.yaml")
+	if err := os.Symlink(linkedPath, symlinkPath); err != nil {
+		t.Skipf("symlinks not supported in this environment: %v", err)
+	}
+
+	_, err := PreProcess([]byte(fmt.Sprintf("# !include:%s\nid: root\n", symlinkPath)), filepath.Join(dir, "root.yaml"))
+	require.ErrorContains(t, err, "hard link")
+
+	normalFile := filepath.Join(dir, "normal.yaml")
+	require.NoError(t, os.WriteFile(normalFile, []byte("ok: true"), 0o600))
+	symNormal := filepath.Join(dir, "sym-normal.yaml")
+	require.NoError(t, os.Symlink(normalFile, symNormal))
+
+	out, err := PreProcess([]byte(fmt.Sprintf("# !include:%s\nid: root\n", symNormal)), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.Contains(t, string(out), "ok: true")
+}
+
 func restoreStrictSyntax(t *testing.T) {
 	t.Helper()
 

@@ -61,6 +61,33 @@ func TestMakeRequestFromModal(t *testing.T) {
 	require.Equal(t, "username=test&password=pass", string(bodyBytes), "could not get correct request body")
 }
 
+func TestMakeRequestDropsTargetFragment(t *testing.T) {
+	options := testutils.DefaultOptions
+
+	testutils.Init(options)
+	templateID := "testing-http-fragment"
+	request := &Request{
+		ID:     templateID,
+		Name:   "testing",
+		Path:   []string{"{{BaseURL}}/path"},
+		Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	err := request.Compile(executerOpts)
+	require.Nil(t, err, "could not compile http request")
+
+	generator := request.newGenerator(false)
+	inputData, payloads, _ := generator.nextValue()
+	req, err := generator.Make(context.Background(), contextargs.NewWithInput(context.Background(), "https://example.com/app#/login"), inputData, payloads, map[string]interface{}{})
+	require.Nil(t, err, "could not make http request")
+	// the fragment is client-side state: the request goes to the merged path
+	require.Equal(t, "/app/path", req.request.Path, "fragment swallowed the template path")
+	require.Equal(t, "", req.request.Fragment, "fragment reached the request URL")
+}
+
 func TestMakeRequestFromModalTrimSuffixSlash(t *testing.T) {
 	options := testutils.DefaultOptions
 

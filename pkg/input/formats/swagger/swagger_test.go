@@ -123,6 +123,116 @@ paths:
 	}
 }
 
+func TestSwaggerCollectionFormat(t *testing.T) {
+	// Swagger 2.0 serializes a query array by its collectionFormat, which
+	// defaults to csv. openapi2conv drops the field, so without carrying it
+	// over every array goes out as repeated keys.
+	specs := map[string]struct {
+		collectionFormat string
+		wantQuery        string
+	}{
+		"default-csv": {"", "tags=a%2Cb"},
+		"csv":         {"csv", "tags=a%2Cb"},
+		"ssv":         {"ssv", "tags=a+b"},
+		"pipes":       {"pipes", "tags=a%7Cb"},
+		"multi":       {"multi", "tags=a&tags=b"},
+	}
+	for name, tc := range specs {
+		t.Run(name, func(t *testing.T) {
+			formatLine := ""
+			if tc.collectionFormat != "" {
+				formatLine = "\n          collectionFormat: " + tc.collectionFormat
+			}
+			spec := `
+swagger: "2.0"
+info: {title: t, version: "1"}
+host: localhost
+basePath: /v1
+paths:
+  /items:
+    get:
+      parameters:
+        - name: tags
+          in: query
+          type: array
+          items: {type: string}
+          default: [a, b]` + formatLine + `
+      responses:
+        "200": {description: ok}
+`
+			var got []string
+			format := New()
+			err := format.Parse(strings.NewReader(spec), func(request *types.RequestResponse) bool {
+				got = append(got, request.URL.String())
+				return false
+			}, "spec.yaml")
+			require.NoError(t, err)
+			require.Equal(t, []string{"https://localhost/v1/items?" + tc.wantQuery}, got)
+		})
+	}
+}
+
+func TestSwaggerCollectionFormatRefParameter(t *testing.T) {
+	// A query array declared once under the top-level parameters and used by
+	// $ref converts to a ref into components. Its collectionFormat has to be
+	// read from the definition, not from the operation that points at it.
+	specs := map[string]struct {
+		collectionFormat string
+		wantQuery        string
+	}{
+		"default-csv": {"", "tags=a%2Cb"},
+		"csv":         {"csv", "tags=a%2Cb"},
+		"ssv":         {"ssv", "tags=a+b"},
+		"pipes":       {"pipes", "tags=a%7Cb"},
+		"multi":       {"multi", "tags=a&tags=b"},
+	}
+	for name, tc := range specs {
+		t.Run(name, func(t *testing.T) {
+			formatLine := ""
+			if tc.collectionFormat != "" {
+				formatLine = "\n    collectionFormat: " + tc.collectionFormat
+			}
+			spec := `
+swagger: "2.0"
+info: {title: t, version: "1"}
+host: localhost
+basePath: /v1
+parameters:
+  tagsParam:
+    name: tags
+    in: query
+    type: array
+    items: {type: string}
+    default: [a, b]` + formatLine + `
+paths:
+  /items:
+    get:
+      parameters:
+        - $ref: "#/parameters/tagsParam"
+      responses:
+        "200": {description: ok}
+  /shared:
+    parameters:
+      - $ref: "#/parameters/tagsParam"
+    get:
+      responses:
+        "200": {description: ok}
+`
+			var got []string
+			format := New()
+			err := format.Parse(strings.NewReader(spec), func(request *types.RequestResponse) bool {
+				got = append(got, request.URL.String())
+				return false
+			}, "spec.yaml")
+			require.NoError(t, err)
+			require.ElementsMatch(t, []string{
+				"https://localhost/v1/items?" + tc.wantQuery,
+				"https://localhost/v1/shared?" + tc.wantQuery,
+			}, got)
+		})
+	}
+}
+
 func TestSwaggerWithoutBasePathHasNoDoubleSlash(t *testing.T) {
 	spec := `swagger: "2.0"
 info: {title: t, version: "1"}

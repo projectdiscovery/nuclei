@@ -1,15 +1,26 @@
 package templates
 
 import (
+	"io"
+	nethttp "net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/dns"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
+	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
+	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
-	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/stretchr/testify/require"
 )
 
@@ -65,6 +76,32 @@ func TestClusterTemplates(t *testing.T) {
 
 		got := Cluster([]*Template{grafana, alsoGrafana, static, alsoStatic})
 		require.ElementsMatch(t, [][]*Template{{grafana}, {alsoGrafana}, {static, alsoStatic}}, got)
+	})
+	t.Run("no-cluster-with-vars-constants-self-contained-or-signature", func(t *testing.T) {
+		mkVar := func(val string) variables.Variable {
+			v := variables.Variable{InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1)}
+			v.Set("p", val)
+			return v
+		}
+		var1 := &Template{Path: "v1.yaml", RequestsHTTP: []*http.Request{{Path: []string{"{{BaseURL}}/{{p}}"}}}, Variables: mkVar("one"), Options: execOptions}
+		optVarOpts := execOptions.Copy()
+		optVarOpts.Variables = mkVar("two")
+		var2 := &Template{Path: "v2.yaml", RequestsHTTP: []*http.Request{{Path: []string{"{{BaseURL}}/{{p}}"}}}, Options: optVarOpts}
+
+		const1 := &Template{Path: "c1.yaml", RequestsHTTP: []*http.Request{{Path: []string{"{{BaseURL}}/{{c}}"}}}, Constants: map[string]interface{}{"c": "one"}, Options: execOptions}
+		optConstOpts := execOptions.Copy()
+		optConstOpts.Constants = map[string]interface{}{"c": "two"}
+		const2 := &Template{Path: "c2.yaml", RequestsHTTP: []*http.Request{{Path: []string{"{{BaseURL}}/{{c}}"}}}, Options: optConstOpts}
+
+		sc1 := &Template{Path: "sc1.yaml", SelfContained: true, RequestsHTTP: []*http.Request{{Path: []string{"https://example.com"}}}, Options: execOptions}
+		sc2 := &Template{Path: "sc2.yaml", SelfContained: true, RequestsHTTP: []*http.Request{{Path: []string{"https://example.com"}}}, Options: execOptions}
+		sig1 := &Template{Path: "sig1.yaml", Signature: http.SignatureTypeHolder{Value: http.AWSSignature}, RequestsHTTP: []*http.Request{{Path: []string{"{{BaseURL}}"}}}, Options: execOptions}
+		reqSig := &Template{Path: "sig2.yaml", RequestsHTTP: []*http.Request{{Path: []string{"{{BaseURL}}"}, Signature: http.SignatureTypeHolder{Value: http.AWSSignature}}}, Options: execOptions}
+		plain1 := &Template{Path: "plain1.yaml", RequestsHTTP: []*http.Request{{Path: []string{"{{BaseURL}}/{{p}}"}}}, Options: execOptions}
+		plain2 := &Template{Path: "plain2.yaml", RequestsHTTP: []*http.Request{{Path: []string{"{{BaseURL}}/{{p}}"}}}, Options: execOptions}
+
+		got := Cluster([]*Template{var1, var2, const1, const2, sc1, sc2, sig1, reqSig, plain1, plain2})
+		require.ElementsMatch(t, [][]*Template{{var1}, {var2}, {const1}, {const2}, {sc1}, {sc2}, {sig1}, {reqSig}, {plain1, plain2}}, got)
 	})
 	// Go ranges over maps in random order; clusters come out in the order
 	// their request was first seen, the same on every run.
@@ -144,4 +181,87 @@ func TestClusterTemplatesRaceBlocksRunOnTheirOwn(t *testing.T) {
 	require.ElementsMatch(t, [][]string{{race.Path}, {otherRace.Path}}, clusters(race, otherRace), "two race")
 	require.ElementsMatch(t, [][]string{{plain.Path, otherPlain.Path}}, clusters(plain, otherPlain), "two plain")
 	require.ElementsMatch(t, [][]string{{plain.Path, raceOnly.Path}}, clusters(plain, raceOnly), "no race_count")
+}
+
+func TestClusterTemplatesVariablesRunIndependently(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+
+	var (
+		mu   sync.Mutex
+		hits []string
+	)
+	ts := httptest.NewServer(nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
+		mu.Lock()
+		hits = append(hits, r.URL.Path)
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/one":
+			_, _ = io.WriteString(w, "BODY-ONE")
+		case "/two":
+			_, _ = io.WriteString(w, "BODY-TWO")
+		}
+	}))
+	t.Cleanup(ts.Close)
+
+	matched := make(map[string]bool)
+	writer := testutils.NewMockOutputWriter(options.OmitTemplate)
+	writer.WriteCallback = func(event *output.ResultEvent) {
+		mu.Lock()
+		matched[event.TemplateID] = true
+		mu.Unlock()
+	}
+
+	info := model.Info{SeverityHolder: severity.Holder{Severity: severity.Info}, Name: "cluster-vars"}
+	newTemplate := func(id, varPath, word string) *Template {
+		vars := variables.Variable{InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1)}
+		vars.Set("p", varPath)
+
+		execOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: id, Info: info})
+		execOpts.Output = writer
+		execOpts.Variables = vars
+
+		req := &http.Request{
+			Method: http.HTTPMethodTypeHolder{MethodType: http.HTTPGet},
+			Path:   []string{"{{BaseURL}}/{{p}}"},
+			Operators: operators.Operators{Matchers: []*matchers.Matcher{{
+				Part:  "body",
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Words: []string{word},
+			}}},
+		}
+		require.NoError(t, req.Compile(execOpts))
+
+		executer, err := tmplexec.NewTemplateExecuter([]protocols.Request{req}, execOpts)
+		require.NoError(t, err)
+		require.NoError(t, executer.Compile())
+
+		return &Template{
+			ID:           id,
+			Info:         info,
+			Variables:    vars,
+			RequestsHTTP: []*http.Request{req},
+			Executer:     executer,
+			Options:      execOpts,
+		}
+	}
+
+	t1 := newTemplate("var-one", "one", "BODY-ONE")
+	t2 := newTemplate("var-two", "two", "BODY-TWO")
+
+	callerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "caller", Info: info})
+	final, count, _ := ClusterTemplates([]*Template{t1, t2}, callerOpts)
+	require.Zero(t, count, "templates with variables must not be clustered")
+	require.Len(t, final, 2)
+
+	for _, tmpl := range final {
+		in := contextargs.NewWithInput(t.Context(), ts.URL)
+		_, err := tmpl.Executer.Execute(scan.NewScanContext(t.Context(), in))
+		require.NoError(t, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	require.ElementsMatch(t, []string{"/one", "/two"}, hits)
+	require.True(t, matched["var-one"])
+	require.True(t, matched["var-two"])
 }
