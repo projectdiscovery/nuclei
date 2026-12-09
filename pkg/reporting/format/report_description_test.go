@@ -164,3 +164,15 @@ func TestMetadataMapUnsupportedFloatsKeepTheRow(t *testing.T) {
 	require.Contains(t, table, "b")
 	require.Contains(t, table, `{"x":"NaN","y":"-Inf"}`)
 }
+
+func TestCreateReportDescriptionOmitRawDropsTheCurlCommand(t *testing.T) {
+	event := &output.ResultEvent{
+		TemplateID: "t", Host: "h", Type: "http", Timestamp: time.Now(),
+		Request:     "GET / HTTP/1.1\r\nAuthorization: Bearer SECRET",
+		CURLCommand: "curl -H 'Authorization: Bearer SECRET' http://h/",
+	}
+	require.Contains(t, CreateReportDescription(event, &util.MarkdownFormatter{}, false), "CURL command")
+	omitted := CreateReportDescription(event, &util.MarkdownFormatter{}, true)
+	require.NotContains(t, omitted, "SECRET")
+	require.NotContains(t, omitted, "CURL command")
+}

@@ -49,6 +49,7 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	if exporter.options.OmitRaw {
 		row.Request = ""
 		row.Response = ""
+		row.CURLCommand = ""
 	}
 
 	// Add the event to the rows
