@@ -137,8 +137,8 @@ func executeWithPoolingProgram(ctx context.Context, p *goja.Program, args *Execu
 	if opts == nil {
 		opts = &ExecuteOptions{}
 	}
-	// its unknown (most likely cannot be done) to limit max js runtimes at a moment without making it static
-	// unlike sync.Pool which reacts to GC and its purposes is to reuse objects rather than creating new ones
+	// Bound concurrent JS executions via pooljsc; executed runtimes are not
+	// returned to gojapool so state cannot leak across templates.
 	lazySgInit()
 	// Bound admission separately so queue time does not consume execution time.
 	queueCtx, cancelQueue := executionTimeout(ctx, opts)
@@ -180,7 +180,9 @@ func executeWithPoolingProgram(ctx context.Context, p *goja.Program, args *Execu
 			return runtime.ToValue(buff.String()), nil
 		},
 		returnRuntime: func(runtime *goja.Runtime) {
-			gojapool.Put(runtime)
+			if resetPooledRuntime(runtime) {
+				gojapool.Put(runtime)
+			}
 		},
 		releaseSlot:          pooljsc.Done,
 		releaseAbandonedSlot: pooljsc.Done,
@@ -257,6 +259,102 @@ func newSourceLoader(runtime *goja.Runtime) require.SourceLoader {
 	}
 }
 
+const pooledBaselineKey = "__nuclei_pooled_baseline"
+
+var freezeSharedIntrinsicsProgram = goja.MustCompile("freeze_intrinsics.js", `(function() {
+	var seen = new Set();
+	function freezeObj(o) {
+		if (!o || (typeof o !== 'object' && typeof o !== 'function') || seen.has(o)) return;
+		seen.add(o);
+		try { Object.freeze(o); } catch (e) {}
+	}
+	var skip = { globalThis: true, exports: true, require: true };
+	var names = Object.getOwnPropertyNames(globalThis);
+	for (var i = 0; i < names.length; i++) {
+		var name = names[i];
+		if (skip[name]) continue;
+		var desc = Object.getOwnPropertyDescriptor(globalThis, name);
+		if (!desc || !('value' in desc)) continue;
+		var v = desc.value;
+		if (v && (typeof v === 'function' || typeof v === 'object')) {
+			if (v.prototype) freezeObj(v.prototype);
+			if (typeof v === 'object') freezeObj(v);
+		}
+	}
+	freezeObj(Object.prototype);
+	freezeObj(Function.prototype);
+})();`, false)
+
+func initPooledRuntime(runtime *goja.Runtime) {
+	if _, err := runtime.RunProgram(freezeSharedIntrinsicsProgram); err != nil {
+		return
+	}
+	g := runtime.GlobalObject()
+	names := g.GetOwnPropertyNames()
+	baseline := make(map[string]goja.Value, len(names))
+	for _, k := range names {
+		if k == "require" {
+			continue
+		}
+		baseline[k] = g.Get(k)
+	}
+	runtime.SetContextValue(pooledBaselineKey, baseline)
+}
+
+// resetPooledRuntime strips per-run mutations from globalThis and restores any
+// overwritten baseline globals. It returns false if the runtime was mutated in
+// a way that cannot be cleanly undone (e.g. non-configurable properties or
+// Object.preventExtensions(globalThis)), signalling the caller to discard it.
+func resetPooledRuntime(runtime *goja.Runtime) bool {
+	raw, ok := runtime.GetContextValue(pooledBaselineKey)
+	if !ok {
+		return false
+	}
+	baseline, ok := raw.(map[string]goja.Value)
+	if !ok {
+		return false
+	}
+	g := runtime.GlobalObject()
+	for _, k := range g.GetOwnPropertyNames() {
+		if k == "require" {
+			continue
+		}
+		if _, inBase := baseline[k]; !inBase {
+			if err := g.Delete(k); err != nil {
+				return false
+			}
+			if g.Get(k) != nil {
+				return false
+			}
+		}
+	}
+	for _, sym := range g.Symbols() {
+		if err := g.DeleteSymbol(sym); err != nil {
+			return false
+		}
+	}
+	if len(g.Symbols()) != 0 {
+		return false
+	}
+	for k, bv := range baseline {
+		cur := g.Get(k)
+		if cur == nil || (bv != nil && !cur.SameAs(bv)) {
+			if err := g.Set(k, bv); err != nil {
+				return false
+			}
+		}
+	}
+	// Verify globalThis is still extensible so the next run can bind args.
+	const extProbe = "__nuclei_ext_probe"
+	if err := g.Set(extProbe, true); err != nil {
+		return false
+	}
+	if err := g.Delete(extProbe); err != nil {
+		return false
+	}
+	return g.Get(extProbe) == nil
+}
+
 func createNewRuntime() *goja.Runtime {
 	runtime := protocolstate.NewJSRuntime()
 	enableRequire(runtime)
@@ -267,6 +365,7 @@ func createNewRuntime() *goja.Runtime {
 	if err := global.RegisterNativeScripts(runtime); err != nil {
 		gologger.Error().Msgf("Could not register scripts: %s\n", err)
 	}
+	initPooledRuntime(runtime)
 	return runtime
 }
 
