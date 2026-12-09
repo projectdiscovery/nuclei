@@ -152,6 +152,35 @@ func arraySeparator(style string) string {
 	return ","
 }
 
+// objectQueryValues returns the query pairs an object parameter sends, ordered
+// by property name so the generated request is stable.
+func objectQueryValues(value *openapi3.Parameter, object map[string]interface{}) [][2]string {
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+
+	pairs := make([][2]string, 0, len(keys))
+	switch {
+	case value.Style == openapi3.SerializationDeepObject:
+		for _, key := range keys {
+			pairs = append(pairs, [2]string{value.Name + "[" + key + "]", types.ToString(object[key])})
+		}
+		return pairs
+	case explodeParameter(value):
+		for _, key := range keys {
+			pairs = append(pairs, [2]string{key, types.ToString(object[key])})
+		}
+		return pairs
+	}
+	parts := make([]string, 0, len(keys)*2)
+	for _, key := range keys {
+		parts = append(parts, key, types.ToString(object[key]))
+	}
+	return [][2]string{{value.Name, strings.Join(parts, ",")}}
+}
+
 // serverURLWithDefaults replaces the {variable} placeholders of a server URL
 // with the default value declared for each variable. Variables with no default are left as they are.
 func serverURLWithDefaults(server *openapi3.Server) string {
@@ -307,8 +336,15 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 
 		switch value.In {
 		case "query":
-			// A query array is `a=1&a=2` when exploded, otherwise joined by the style separator.
-			if items, ok := paramValue.([]interface{}); ok && explodeParameter(value) {
+			// An object is sent as its own keys, by style: deepObject uses
+			// name[key]=value, form repeats key=value when exploded and joins
+			// them into name=key,value when not.
+			if object, ok := paramValue.(map[string]interface{}); ok {
+				query.Del(value.Name)
+				for _, pair := range objectQueryValues(value, object) {
+					query.Add(pair[0], pair[1])
+				}
+			} else if items, ok := paramValue.([]interface{}); ok && explodeParameter(value) {
 				// An operation parameter overrides the path-item parameter of the
 				// same name and location; adding the array items must not keep an
 				// overridden value set earlier.
