@@ -78,8 +78,29 @@ func connectWithFastDialer(ctx context.Context, executionId string, host string,
 // log(toJSON(isRsync));
 // ```
 func IsRsync(ctx context.Context, host string, port int) (IsRsyncResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return IsRsyncResponse{}, err
+	}
 	executionId, _ := ctx.Value("executionId").(string)
-	return memoizedisRsync(ctx, executionId, host, port)
+
+	type probeResult struct {
+		resp IsRsyncResponse
+		err  error
+	}
+	done := make(chan probeResult, 1)
+	go func() {
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		resp, err := memoizedisRsync(probeCtx, executionId, host, port)
+		done <- probeResult{resp: resp, err: err}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return IsRsyncResponse{}, ctx.Err()
+	case res := <-done:
+		return res.resp, res.err
+	}
 }
 
 // @memo
