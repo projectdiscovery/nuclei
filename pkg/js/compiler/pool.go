@@ -137,8 +137,8 @@ func executeWithPoolingProgram(ctx context.Context, p *goja.Program, args *Execu
 	if opts == nil {
 		opts = &ExecuteOptions{}
 	}
-	// its unknown (most likely cannot be done) to limit max js runtimes at a moment without making it static
-	// unlike sync.Pool which reacts to GC and its purposes is to reuse objects rather than creating new ones
+	// Bound concurrent JS executions via pooljsc; executed runtimes are not
+	// returned to gojapool so state cannot leak across templates.
 	lazySgInit()
 	// Bound admission separately so queue time does not consume execution time.
 	queueCtx, cancelQueue := executionTimeout(ctx, opts)
@@ -179,9 +179,10 @@ func executeWithPoolingProgram(ctx context.Context, p *goja.Program, args *Execu
 			// and return it as result
 			return runtime.ToValue(buff.String()), nil
 		},
-		returnRuntime: func(runtime *goja.Runtime) {
-			gojapool.Put(runtime)
-		},
+		// Do not return executed runtimes to gojapool: template JS runs in
+		// non-strict mode and can mutate undeclared globals, prototypes, or
+		// require modules (see pkg/tmplexec/flow/flow_executor.go, #7986 / #8012).
+		// pooljsc still bounds concurrency while gojapool.Get yields a fresh VM.
 		releaseSlot:          pooljsc.Done,
 		releaseAbandonedSlot: pooljsc.Done,
 		onAbandon: func(err error) {
