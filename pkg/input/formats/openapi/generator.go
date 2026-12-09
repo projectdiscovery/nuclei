@@ -376,7 +376,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 					query.Add(value.Name, types.ToString(item))
 				}
 			} else {
-				query.Set(value.Name, parameterValueString(paramValue, arraySeparator(value.Style)))
+				query.Add(value.Name, parameterValueString(paramValue, arraySeparator(value.Style)))
 			}
 		case "header":
 			req.Header.Set(value.Name, parameterValueString(paramValue, ","))
