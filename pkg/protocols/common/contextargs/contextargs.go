@@ -13,6 +13,7 @@ import (
 	sliceutil "github.com/projectdiscovery/utils/slice"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	urlutil "github.com/projectdiscovery/utils/url"
+	"golang.org/x/net/idna"
 )
 
 var (
@@ -75,6 +76,16 @@ func (ctx *Context) Context() context.Context {
 	return ctx.ctx
 }
 
+type resolveOverrideKey string
+
+func normalizeOverrideHost(host string) string {
+	host = strings.TrimSpace(host)
+	if ascii, err := idna.ToASCII(host); err == nil && ascii != "" {
+		host = ascii
+	}
+	return strings.TrimSuffix(strings.ToLower(host), ".")
+}
+
 // WithCustomIP returns ctx with dials to the hostname of input pinned to its
 // CustomIP. Dials made with ctx to other hosts, such as redirect targets or a
 // proxy, are resolved as usual.
@@ -86,7 +97,17 @@ func WithCustomIP(ctx context.Context, input *MetaInput) context.Context {
 	if hostname == "" {
 		return ctx
 	}
-	return fastdialer.WithResolveOverride(ctx, hostname, input.CustomIP)
+	ctx = fastdialer.WithResolveOverride(ctx, hostname, input.CustomIP)
+	return context.WithValue(ctx, resolveOverrideKey(normalizeOverrideHost(hostname)), input.CustomIP)
+}
+
+// ResolveOverride returns the CustomIP pinned for hostname in ctx, if any.
+func ResolveOverride(ctx context.Context, hostname string) string {
+	if ctx == nil || hostname == "" {
+		return ""
+	}
+	ip, _ := ctx.Value(resolveOverrideKey(normalizeOverrideHost(hostname))).(string)
+	return ip
 }
 
 // Set the specific key-value pair
