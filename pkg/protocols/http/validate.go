@@ -19,5 +19,9 @@ func (request *Request) validate() error {
 		return errors.New("'protocol-redirects' requires 'redirects' or 'host-redirects' to be enabled")
 	}
 
+	if err := request.validateRawRequests(); err != nil {
+		return err
+	}
+
 	return nil
 }
