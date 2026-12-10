@@ -34,26 +34,47 @@ func TestReadProxyFileTrimsLinesAndSkipsComments(t *testing.T) {
 	require.Equal(t, []string{"http://127.0.0.1:8080", "socks5://127.0.0.1:1080"}, proxies)
 }
 
-// A list that is already in the expected shape has to come back unchanged.
-func TestCollectProxiesKeepsAValidList(t *testing.T) {
-	proxies, err := collectProxies([]string{"http://127.0.0.1:8080", "socks5://127.0.0.1:1080"})
+// -proxy expands a list file before collectProxies sees it, so the trim and the
+// comment skip have to apply to every value, not only inside readProxyFile.
+func TestCollectProxiesHandlesFlagExpandedValues(t *testing.T) {
+	proxies, dropped, err := collectProxies([]string{"# my proxies", "  http://127.0.0.1:8080  ", "", "socks5://127.0.0.1:1080"})
 	require.NoError(t, err)
+	require.Empty(t, dropped)
 	require.Equal(t, []string{"http://127.0.0.1:8080", "socks5://127.0.0.1:1080"}, proxies)
 }
 
-// A malformed entry is reported by value, with the same rule the replay proxy
-// is held to, instead of failing later inside the connectivity probe.
-func TestCollectProxiesRejectsMalformedEntries(t *testing.T) {
+// A list that is already in the expected shape has to come back unchanged.
+func TestCollectProxiesKeepsAValidList(t *testing.T) {
+	proxies, dropped, err := collectProxies([]string{"http://127.0.0.1:8080", "socks5://127.0.0.1:1080"})
+	require.NoError(t, err)
+	require.Empty(t, dropped)
+	require.Equal(t, []string{"http://127.0.0.1:8080", "socks5://127.0.0.1:1080"}, proxies)
+}
+
+// An entry that cannot be dialed is dropped and named, and the run keeps the
+// entries that can be dialed instead of stopping on the bad one.
+func TestCollectProxiesSkipsAnEntryItCannotDial(t *testing.T) {
 	for _, invalid := range []string{"http://", "127.0.0.1:8080", "ftp://127.0.0.1:21"} {
-		_, err := collectProxies([]string{invalid})
-		require.Error(t, err, invalid)
-		require.Contains(t, err.Error(), invalid, "the message names the value")
+		proxies, dropped, err := collectProxies([]string{invalid, "http://127.0.0.1:8080"})
+		require.NoError(t, err, invalid)
+		require.Equal(t, []string{"http://127.0.0.1:8080"}, proxies, invalid)
+		require.Equal(t, []string{invalid}, dropped, invalid)
 	}
-	// a value that parses but cannot be dialed gets the scheme message
-	for _, invalid := range []string{"http://", "ftp://127.0.0.1:21"} {
-		_, err := collectProxies([]string{invalid})
-		require.Contains(t, err.Error(), "want an http, https or socks5 URL", invalid)
-	}
+}
+
+// With nothing usable left the run stops, and the message carries no password.
+func TestCollectProxiesRedactsCredentialsWhenNothingIsUsable(t *testing.T) {
+	_, _, err := collectProxies([]string{"socks4://user:secret@127.0.0.1:1080"})
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "secret")
+	require.Contains(t, err.Error(), "socks4://user:xxxxx@127.0.0.1:1080")
+}
+
+// The same rule for the message the replay proxy gets.
+func TestValidateProxyURLRedactsCredentials(t *testing.T) {
+	err := validateProxyURL("socks4://user:secret@127.0.0.1:1080", "proxy")
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "secret")
 }
 
 // A file with nothing usable in it says so, instead of reporting a probe
@@ -61,7 +82,7 @@ func TestCollectProxiesRejectsMalformedEntries(t *testing.T) {
 func TestCollectProxiesReportsAFileWithNoEntries(t *testing.T) {
 	path := writeProxyFile(t, "# only comments\r\n\r\n")
 
-	_, err := collectProxies([]string{path})
+	_, _, err := collectProxies([]string{path})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "no proxies found in "+path)
 }
@@ -85,9 +106,27 @@ func TestLoadProxyServersReadsAPaddedProxyList(t *testing.T) {
 	require.Equal(t, server.URL, options.AliveHttpProxy)
 }
 
-// A proxy with no host cannot be dialed, and the message has to match the one
-// the replay proxy gives for the same value.
-func TestLoadProxyServersRejectsAProxyWithoutHost(t *testing.T) {
+// One bad entry next to a live one: the run goes on with the live proxy, and
+// its password never reaches the log.
+func TestLoadProxyServersUsesTheLiveProxyNextToABadEntry(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	options := &types.Options{
+		Proxy:   goflags.StringSlice{"socks4://user:secret@127.0.0.1:1080", server.URL},
+		Timeout: 5,
+		Logger:  &gologger.Logger{},
+	}
+
+	require.NoError(t, loadProxyServers(options))
+	require.Equal(t, server.URL, options.AliveHttpProxy)
+}
+
+// With nothing usable the run stops, and the message names the value with the
+// password removed.
+func TestLoadProxyServersStopsWhenNoProxyIsUsable(t *testing.T) {
 	options := &types.Options{
 		Proxy:   goflags.StringSlice{"http://"},
 		Timeout: 5,
@@ -96,5 +135,6 @@ func TestLoadProxyServersRejectsAProxyWithoutHost(t *testing.T) {
 
 	err := loadProxyServers(options)
 	require.Error(t, err)
-	require.Contains(t, err.Error(), `invalid proxy "http://": want an http, https or socks5 URL`)
+	require.Contains(t, err.Error(), "no usable proxy: http://")
+	require.NotContains(t, err.Error(), "secret")
 }
