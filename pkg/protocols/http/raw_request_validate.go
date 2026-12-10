@@ -50,25 +50,39 @@ func validateRawRequestHeaders(raw string) error {
 	}
 
 	// A marker the renderer cannot close is left as written. In a header value
-	// that is literal text the sender carries, so it is not a defect; the line is
-	// scanned again with that marker read as text, which keeps the headers after
-	// it checked. A marker in a header name is the defect.
-	literalLine, literalAt, literalMarker := -1, -1, ""
-	for attempt := 0; attempt <= len(lines); attempt++ {
-		unclosedLine, unclosedAt, unclosedMarker, err := scanHeaderBlock(lines, requestLineIndex, literalLine, literalAt, literalMarker)
+	// that is literal text the sender carries, so it is not a defect. Such a
+	// marker can keep the scan inside a span until the end of the block, so each
+	// one found this way is recorded as literal and the block is scanned again.
+	// Every pass adds a marker to the set, so the loop ends once no unclosed
+	// value marker is left. A marker in a header name is the defect.
+	literals := map[literalKey]string{}
+	for {
+		unclosedLine, unclosedAt, unclosedMarker, err := scanHeaderBlock(lines, requestLineIndex, literals)
 		if unclosedLine < 0 {
 			return err
 		}
-		literalLine, literalAt, literalMarker = unclosedLine, unclosedAt, unclosedMarker
+		key := literalKey{line: unclosedLine, at: unclosedAt}
+		if _, seen := literals[key]; seen {
+			// Unreachable: a recorded marker is dropped on the next pass, so it
+			// cannot be reported again. Failing here keeps the loop finite anyway.
+			return fmt.Errorf("header line %q has a placeholder that is never closed", strings.TrimLeft(lines[unclosedLine], " \t"))
+		}
+		literals[key] = unclosedMarker
 	}
-	return nil
+}
+
+// literalKey locates an opening marker in a header value: the line index and
+// the offset of the marker in that line, after leading whitespace is trimmed.
+type literalKey struct {
+	line, at int
 }
 
 // scanHeaderBlock checks the header lines that follow the request line and
 // returns the defect it found. When the only defect is a marker in a value that
 // never closes, it returns that marker's line, offset and kind instead, so the
-// caller can read it as literal text and scan the block again.
-func scanHeaderBlock(lines []string, requestLineIndex, literalLine, literalAt int, literalMarker string) (int, int, string, error) {
+// caller can record it as literal text and scan the block again. Markers already
+// in literals are read as text and open no span.
+func scanHeaderBlock(lines []string, requestLineIndex int, literals map[literalKey]string) (int, int, string, error) {
 	// A placeholder expression may span source lines: the renderer searches the
 	// whole request text for spans and the expression parser accepts newline
 	// whitespace inside one, so a span that opens on a header line and closes on
@@ -148,18 +162,7 @@ func scanHeaderBlock(lines []string, requestLineIndex, literalLine, literalAt in
 				return -1, -1, "", fmt.Errorf("header name %q contains a character that cannot appear in a header name", name)
 			}
 		}
-		value := line[len(name)+1:]
-		if i == literalLine && literalMarker != "" {
-			// This marker is literal text, so it opens no span: drop the opener at
-			// the recorded offset and scan the rest of the line.
-			opener := marker.ParenthesisOpen
-			if literalMarker == marker.General {
-				opener = marker.General
-			}
-			if rel := literalAt - (len(name) + 1); rel >= 0 && rel < len(value) && strings.HasPrefix(value[rel:], opener) {
-				value = value[:rel] + value[rel+len(opener):]
-			}
-		}
+		value := dropLiteralOpeners(line[len(name)+1:], len(name)+1, i, literals)
 		if closeMarker, q, at := advancePlaceholderSpan(value, "", 0); closeMarker != "" {
 			openMarker, inQuote, openLine, openAt, openInValue = closeMarker, q, i, len(name)+1+at, true
 		}
@@ -175,6 +178,35 @@ func scanHeaderBlock(lines []string, requestLineIndex, literalLine, literalAt in
 		return -1, -1, "", fmt.Errorf("header line %q has a placeholder that is never closed", strings.TrimLeft(lines[openLine], " \t"))
 	}
 	return -1, -1, "", nil
+}
+
+// dropLiteralOpeners blanks out the openers of the markers recorded in literals
+// for one header value, so they open no span. base is the offset of value in its
+// line. Each opener is replaced with spaces of the same length, which keeps every
+// offset in line coordinates, so the offsets reported for the remaining markers
+// still locate them in the line.
+func dropLiteralOpeners(value string, base, line int, literals map[literalKey]string) string {
+	if len(literals) == 0 {
+		return value
+	}
+	buf := []byte(value)
+	for key, kind := range literals {
+		rel := key.at - base
+		if key.line != line || rel < 0 || rel >= len(value) {
+			continue
+		}
+		opener := marker.ParenthesisOpen
+		if kind == marker.General {
+			opener = marker.General
+		}
+		if !strings.HasPrefix(value[rel:], opener) {
+			continue
+		}
+		for j := rel; j < rel+len(opener); j++ {
+			buf[j] = ' '
+		}
+	}
+	return string(buf)
 }
 
 // headerName returns the header name of one raw header line: the text before
