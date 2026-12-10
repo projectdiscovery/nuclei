@@ -99,6 +99,25 @@ func TestValidateRawRequestLeavesPlaceholdersToTheRenderer(t *testing.T) {
 	err := literal.validate()
 	require.Error(t, err)
 	require.Contains(t, err.Error(), `header name "X Probe" contains`)
+
+	// A whole-line placeholder is a header once rendered, so the literal header
+	// lines after it are still checked.
+	afterPlaceholder := &Request{ID: "raw-validate", Raw: []string{"GET / HTTP/1.1\nHost: {{Hostname}}\n{{HeaderLine}}\nX Probe: v\n"}}
+	err = afterPlaceholder.validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), `header name "X Probe" contains`)
+
+	// A colon inside a complete placeholder belongs to the expression, not to
+	// the header name.
+	colonInPlaceholder := &Request{ID: "raw-validate", Raw: []string{"GET / HTTP/1.1\nHost: {{Hostname}}\n{{concat(\"a:b\", \"c\")}}: v\n"}}
+	require.NoError(t, colonInPlaceholder.validate())
+
+	// A marker that never closes cannot be rendered, so the sender would drop the
+	// request; that is reported instead of being taken for a placeholder.
+	unclosed := &Request{ID: "raw-validate", Raw: []string{"GET / HTTP/1.1\nHost: {{Hostname}}\nX-{{oops: v\n"}}
+	err = unclosed.validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "is never closed")
 }
 
 // An unsafe request is sent by the rawhttp engine exactly as written, so a
