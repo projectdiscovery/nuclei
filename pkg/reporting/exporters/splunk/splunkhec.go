@@ -30,6 +30,8 @@ type Options struct {
 	// Token for HEC instance
 	Token     string `yaml:"token"  validate:"required"`
 	IndexName string `yaml:"index-name"  validate:"required"`
+	// OmitRaw excludes the Request and Response from the results (helps with filesize)
+	OmitRaw bool `yaml:"omit-raw"`
 
 	HttpClient  *retryablehttp.Client `yaml:"-"`
 	ExecutionId string                `yaml:"-"`
@@ -44,6 +46,7 @@ type Exporter struct {
 	url            string
 	authentication string
 	splunk         *http.Client
+	omitRaw        bool
 }
 
 // New creates and returns a new exporter for splunk
@@ -99,13 +102,22 @@ func New(option *Options) (*Exporter, error) {
 		authentication: authentication,
 		splunk:         client,
 	}
+	ei.omitRaw = option.OmitRaw
+
 	return ei, nil
 }
 
 // Export exports a passed result event to Splunk
 func (exporter *Exporter) Export(event *output.ResultEvent) error {
+	// Work on a copy: every exporter is handed the same event.
+	sent := *event
+	if exporter.omitRaw {
+		sent.Request = ""
+		sent.Response = ""
+	}
+
 	// creating a request
-	d := data{Event: event}
+	d := data{Event: &sent}
 	b, err := json.Marshal(&d)
 	if err != nil {
 		return err
