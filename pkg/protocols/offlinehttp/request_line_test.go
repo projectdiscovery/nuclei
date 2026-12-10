@@ -76,3 +76,59 @@ func TestOfflineHTTPBareResponseKeepsFileIdentity(t *testing.T) {
 	require.Equal(t, path, fmt.Sprint(event["matched"]), "a bare response lost the file path identity")
 	require.Equal(t, bare, fmt.Sprint(event["path"]), "a bare response no longer carries its content as the path")
 }
+
+// rawAsteriskRequestPair is a saved request whose target is the server itself.
+const rawAsteriskRequestPair = "OPTIONS * HTTP/1.1\r\nHost: example.com\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok"
+
+// TestOfflineHTTPAsteriskFormTarget covers an asterisk-form request target. The
+// event path stays "*", but the url of that request is its origin: appending
+// the asterisk to the host builds https://example.com*, which is not a url.
+func TestOfflineHTTPAsteriskFormTarget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "asterisk.txt")
+	require.NoError(t, os.WriteFile(path, []byte(rawAsteriskRequestPair), 0o600))
+
+	event := runRequestLinePair(t, path)
+
+	require.Equal(t, "*", fmt.Sprint(event["path"]), "an asterisk-form target is not the event path")
+	require.Equal(t, "https://example.com/", fmt.Sprint(event["matched"]), "an asterisk-form target must not be appended to the host")
+	require.Equal(t, "example.com", fmt.Sprint(event["host"]), "the host is not the request host")
+}
+
+// TestOfflineHTTPHostReachesTemplateContext covers a flow template: the host
+// comes from the request line, so it has to be exported with the rest of the
+// response variables. It was assigned after the export, so a later step of the
+// flow read an empty variable.
+func TestOfflineHTTPHostReachesTemplateContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pair.txt")
+	require.NoError(t, os.WriteFile(path, []byte(rawRequestResponsePair), 0o600))
+
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	request := &Request{}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "offline-request-line-flow",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Info}, Name: "test"},
+	})
+	// template context is only kept for flow and multi-protocol templates
+	executerOpts.Flow = "http(1)"
+	ops := &operators.Operators{Matchers: []*matchers.Matcher{{
+		Part:  "body",
+		Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+		Words: []string{"hello world"},
+	}}}
+	require.NoError(t, ops.Compile())
+	executerOpts.Operators = []*operators.Operators{ops}
+	require.NoError(t, request.Compile(executerOpts))
+
+	input := contextargs.NewWithInput(t.Context(), path)
+	var got *output.InternalWrappedEvent
+	require.NoError(t, request.ExecuteWithResults(input, nil, nil, func(event *output.InternalWrappedEvent) {
+		got = event
+	}))
+	require.NotNil(t, got, "the pair did not produce an event")
+
+	hostValue, found := executerOpts.GetTemplateCtx(input.MetaInput).Get("_host")
+	require.True(t, found, "the request-derived host is not in the template context: %v", executerOpts.GetTemplateCtx(input.MetaInput).GetAll())
+	require.Equal(t, "example.com", fmt.Sprint(hostValue), "the request-derived host is not the request host")
+}

@@ -155,15 +155,18 @@ func (request *Request) executeRawInput(data, inputString string, input *context
 	}
 
 	outputEvent := request.responseToDSLMap(resp, path, reqURL, data, conversion.String(dumpedResponse), conversion.String(body), utils.HeadersToString(resp.Header), 0, nil)
+	// the host comes from the request line, so it has to be part of the map that
+	// is exported: a later step of a flow template reads it from the template
+	// context, and the export skips keys that are not in the map yet
+	if host != "" {
+		outputEvent["host"] = host
+	}
 	// add response fields to template context and merge templatectx variables to output event
 	request.options.AddTemplateVars(input.MetaInput, request.Type(), request.GetID(), outputEvent)
 	if request.options.HasTemplateCtx(input.MetaInput) {
 		outputEvent = generators.MergeMaps(outputEvent, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 	}
 	outputEvent["ip"] = ""
-	if host != "" {
-		outputEvent["host"] = host
-	}
 
 	event := eventcreator.CreateEvent(request, outputEvent, request.options.Options.Debug || request.options.Options.DebugResponse)
 	callback(event)
@@ -174,8 +177,15 @@ func getURLFromRequest(req *http.Request) string {
 	if req.URL.Scheme == "" {
 		req.URL.Scheme = "https"
 	}
+	target := req.URL.RequestURI()
+	// an asterisk-form target (OPTIONS * HTTP/1.1) names the server itself, not
+	// a path below it, so the url of that request is its origin. Appending the
+	// asterisk would build https://example.com*, which is not a url at all.
+	if target == "*" {
+		target = "/"
+	}
 	// the query string is part of the url the request asks for
-	return fmt.Sprintf("%s://%s%s", req.URL.Scheme, requestHost(req), req.URL.RequestURI())
+	return fmt.Sprintf("%s://%s%s", req.URL.Scheme, requestHost(req), target)
 }
 
 // requestHost returns the host the request line names.
