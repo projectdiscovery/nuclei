@@ -2,6 +2,7 @@ package hostratelimit
 
 import (
 	"net"
+	"net/netip"
 	"strings"
 
 	urlutil "github.com/projectdiscovery/utils/url"
@@ -22,9 +23,10 @@ func NormalizeHostPort(rawURL string) string {
 		return extractHostPort(rawURL)
 	}
 
-	// A scheme is case insensitive, and so is the host: the same target written
-	// in two ways has to land in one bucket, or each spelling gets its own rate.
-	scheme := strings.ToLower(parsed.Scheme)
+	// The host is case insensitive: the same target written in two ways has to
+	// land in one bucket, or each spelling gets its own rate. The scheme needs
+	// no lowering here, net/url has already done it.
+	scheme := parsed.Scheme
 	if scheme == "" {
 		scheme = "http"
 	}
@@ -67,14 +69,21 @@ func canonicalHost(host string) string {
 	return lowerHost(unescapeZone(trimHostBrackets(host)))
 }
 
-// lowerHost lowercases a host name. The zone of an IPv6 link local address
-// starts at the first "%" and is an interface name, which is case sensitive
-// and may itself contain a percent sign, so it is kept as it was written.
+// lowerHost puts a host into the form the key uses. The zone of an IPv6 link
+// local address starts at the first "%" and is an interface name, which is case
+// sensitive and may itself contain a percent sign, so it is kept as written.
+// An IPv6 address is printed in the RFC 5952 form, lower case, compressed and
+// without leading zeros, so that two spellings of one address do not become
+// two buckets. A host name is only lowercased.
 func lowerHost(host string) string {
+	addr, zone := host, ""
 	if i := strings.IndexByte(host, '%'); i >= 0 {
-		return strings.ToLower(host[:i]) + host[i:]
+		addr, zone = host[:i], host[i:]
 	}
-	return strings.ToLower(host)
+	if parsed, err := netip.ParseAddr(addr); err == nil {
+		return parsed.String() + zone
+	}
+	return strings.ToLower(addr) + zone
 }
 
 // unescapeZone turns the "%25" that a URL uses for the zone separator back into
@@ -115,8 +124,8 @@ func extractHostPort(s string) string {
 
 	// Credentials are not part of the host: the key is the bucket for the host,
 	// and a password must never end up in it.
-	if idx := strings.LastIndexByte(s, '@'); idx != -1 {
-		s = s[idx+1:]
+	if _, host, ok := strings.CutLast(s, "@"); ok {
+		s = host
 	}
 
 	if s == "" {

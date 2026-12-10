@@ -98,3 +98,21 @@ func TestNormalizeHostPortZoneDecodedOnce(t *testing.T) {
 		t.Errorf("scheme case split the key: [%s] and [%s]", upper, twentyFive)
 	}
 }
+
+func TestNormalizeHostPortIPv6Spellings(t *testing.T) {
+	// zero compression, leading zeros and case are spelling, not identity: one
+	// address written four ways must produce one key, or each spelling gets its
+	// own rate limit bucket.
+	spellings := []string{
+		"http://[2001:db8:0:0::1]/x",
+		"http://[2001:DB8::1]/x",
+		"http://[2001:0db8:0000:0000:0000:0000:0000:0001]/x",
+		"http://[2001:db8::0:1]/x",
+	}
+	const want = "[2001:db8::1]:80"
+	for _, in := range spellings {
+		if got := NormalizeHostPort(in); got != want {
+			t.Errorf("NormalizeHostPort(%s) = [%s], want [%s]", in, got, want)
+		}
+	}
+}
