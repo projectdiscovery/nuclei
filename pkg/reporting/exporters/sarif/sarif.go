@@ -6,6 +6,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
@@ -41,13 +42,25 @@ type Options struct {
 	File string `yaml:"file"`
 }
 
+// defaultFile is used when no file is configured.
+const defaultFile = "nuclei-results.sarif"
+
 // New creates a new sarif exporter integration client based on options.
 func New(options *Options) (*Exporter, error) {
-	if options.File != "" {
-		if err := exportfile.CheckWritable(options.File); err != nil {
-			return nil, err
-		}
+	// An empty block in the generated reporting config must not end in a failed
+	// write after the scan: fall back to a default file, as the CSV and PDF
+	// exporters do, and check it can be written now.
+	opts := &Options{}
+	if options != nil {
+		*opts = *options
 	}
+	if opts.File == "" {
+		opts.File = defaultFile
+	}
+	if err := exportfile.CheckWritable(opts.File); err != nil {
+		return nil, err
+	}
+	options = opts
 	report := sarif.NewReport()
 	exporter := &Exporter{
 		sarif:   report,
@@ -559,7 +572,12 @@ func normalizeAndTruncate(value string, limit int) string {
 		return ""
 	}
 	if limit > 0 && len(normalized) > limit {
-		return normalized[:limit-3] + "..."
+		// cut on a rune boundary: a split rune is written as U+FFFD
+		cut := limit - 3
+		for cut > 0 && !utf8.RuneStart(normalized[cut]) {
+			cut--
+		}
+		return normalized[:cut] + "..."
 	}
 	return normalized
 }
