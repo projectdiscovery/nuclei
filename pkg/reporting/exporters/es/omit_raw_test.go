@@ -48,15 +48,17 @@ func TestExportOmitRawDropsRequestAndResponse(t *testing.T) {
 	}
 
 	event := &output.ResultEvent{
-		TemplateID: "t",
-		Request:    "GET /admin HTTP/1.1",
-		Response:   "HTTP/1.1 200 OK",
+		TemplateID:  "t",
+		Request:     "GET /admin HTTP/1.1",
+		Response:    "HTTP/1.1 200 OK",
+		CURLCommand: "curl -H 'Cookie: session=secret' https://example.com/admin",
 	}
 
 	body = nil
 	require.NoError(t, newExporter(t, "omit-raw: true\n").Export(event))
 	require.NotContains(t, string(body), "GET /admin HTTP/1.1", "the raw request is sent although omit-raw is set")
 	require.NotContains(t, string(body), "HTTP/1.1 200 OK", "the raw response is sent although omit-raw is set")
+	require.NotContains(t, string(body), "session=secret", "the curl command is sent although omit-raw is set")
 
 	// the same event is still sent in full when the switch is off, and the
 	// exporter is handed the same event as every other exporter, so the copy

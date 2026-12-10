@@ -147,6 +147,7 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		client.exporters = append(client.exporters, exporter)
 	}
 	if options.SarifExporter != nil {
+		options.SarifExporter.OmitRaw = options.SarifExporter.OmitRaw || options.OmitRaw
 		exporter, err := sarif.New(options.SarifExporter)
 		if err != nil {
 			return nil, errkit.Wrapf(err, "could not create export client: %v", ErrExportClientCreation)

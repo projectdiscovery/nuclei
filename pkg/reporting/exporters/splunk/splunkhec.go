@@ -114,6 +114,7 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	if exporter.omitRaw {
 		sent.Request = ""
 		sent.Response = ""
+		sent.CURLCommand = ""
 	}
 
 	// creating a request
