@@ -23,3 +23,19 @@ func TestURLDropsWebsocketDefaultPorts(t *testing.T) {
 	// 443 is not the default for ws, so it stays part of the target
 	require.NotEqual(t, URL("ws://acme.test/socket"), URL("ws://acme.test:443/socket"))
 }
+
+// A path made only of slashes must not collapse onto the root: "//" and "/"
+// are different keys, and dropping one slash would make them collide.
+func TestURLKeepsSlashOnlyPathsDistinctFromRoot(t *testing.T) {
+	require.Equal(t, "http://acme.test//", URL("http://acme.test//"))
+	require.Equal(t, "http://acme.test/", URL("http://acme.test/"))
+	require.NotEqual(t, URL("http://acme.test//"), URL("http://acme.test/"))
+}
+
+// {{RootURL}} keeps an explicit ws:80 or wss:443, so the origin key must too.
+func TestOriginKeepsWebsocketPortsExplicit(t *testing.T) {
+	require.Equal(t, "ws://acme.test:80", Origin("ws://acme.test:80/a"))
+	require.Equal(t, "wss://acme.test:443", Origin("wss://acme.test:443/a"))
+	require.Equal(t, "http://acme.test", Origin("http://acme.test:80/a"))
+	require.Equal(t, "https://acme.test", Origin("https://acme.test:443/a"))
+}

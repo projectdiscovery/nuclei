@@ -82,8 +82,9 @@ func URL(raw string) string {
 	// A trailing slash addresses the same resource as its absence for every
 	// path but the root, where "/" is the path. Only one is dropped: a server
 	// can tell "/a//" from "/a/", so trimming every trailing slash would merge
-	// two targets that are not the same.
-	if path := parsed.Path; len(path) > 1 && strings.HasSuffix(path, "/") {
+	// two targets that are not the same. A path made only of slashes ("//") is
+	// left alone, since dropping one slash would collide with the root "/".
+	if path := parsed.Path; len(path) > 1 && strings.HasSuffix(path, "/") && strings.Trim(path, "/") != "" {
 		parsed.Path = strings.TrimSuffix(path, "/")
 	}
 
@@ -143,6 +144,19 @@ func isDefaultPort(scheme, port string) bool {
 	return false
 }
 
+// isOriginDefaultPort is isDefaultPort for origin keys. Only http and https drop
+// their default port there: {{RootURL}} keeps an explicit ws:80 or wss:443, so
+// an origin key that dropped it would not match the value the template sees.
+func isOriginDefaultPort(scheme, port string) bool {
+	switch scheme {
+	case "http":
+		return port == "80"
+	case "https":
+		return port == "443"
+	}
+	return false
+}
+
 // Origin returns the scheme and host a URL addresses, which is what a template
 // built only from {{RootURL}} resolves against. It returns "" when the value
 // carries no host, so callers can fall back to treating the target as unique.
@@ -160,7 +174,7 @@ func Origin(raw string) string {
 	}
 	scheme := strings.ToLower(parsed.Scheme)
 	host := strings.ToLower(parsed.Host)
-	if h, port, ok := splitHostPort(host); ok && isDefaultPort(scheme, port) {
+	if h, port, ok := splitHostPort(host); ok && isOriginDefaultPort(scheme, port) {
 		host = h
 	}
 	if scheme == "" {
