@@ -1,11 +1,15 @@
 package headless
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
+	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
@@ -23,4 +27,101 @@ func TestRequestsIncludesPayloadExecutions(t *testing.T) {
 		generator:  generator,
 	}
 	require.Equal(t, 6, request.Requests())
+}
+
+// DynamicValues carries URL variables generated from the original input, and
+// the engine merges payloads over the variables generated from the fuzzed
+// input. Without regeneration, {{BaseURL}} in a navigate step renders as the
+// original URL and a part: path payload never reaches the page (#8690).
+func TestValuesForFuzzedRequestUsesFuzzedURL(t *testing.T) {
+	original := contextargs.NewWithInput(context.Background(), "http://127.0.0.1:18765/one/two/three?q=1")
+	dynamicValues := protocolutils.GenerateVariablesWithContextArgs(original, false)
+	dynamicValues["marker"] = "FUZZED"
+
+	fuzzed := original.Clone()
+	fuzzed.MetaInput.Input = "http://127.0.0.1:18765/one/twoFUZZED/three?q=1"
+
+	values := valuesForFuzzedRequest(dynamicValues, fuzzed)
+	require.Equal(t, "http://127.0.0.1:18765/one/twoFUZZED/three", values["BaseURL"])
+	require.Equal(t, "/one/twoFUZZED", values["Path"])
+	require.Equal(t, "FUZZED", values["marker"], "non-URL values are preserved")
+	require.Equal(t, "http://127.0.0.1:18765/one/two/three", dynamicValues["BaseURL"], "input map is not mutated")
+}
+
+// Query fuzzing updates Query; header/cookie fuzzing leaves the URL (and so
+// the regenerated URL variables) unchanged.
+func TestValuesForFuzzedRequestQueryAndUnchangedURL(t *testing.T) {
+	original := contextargs.NewWithInput(context.Background(), "http://127.0.0.1:18765/one/two/three?q=1")
+	dynamicValues := protocolutils.GenerateVariablesWithContextArgs(original, false)
+	dynamicValues["marker"] = "FUZZED"
+
+	queryFuzzed := original.Clone()
+	queryFuzzed.MetaInput.Input = "http://127.0.0.1:18765/one/two/three?q=1FUZZED"
+	values := valuesForFuzzedRequest(dynamicValues, queryFuzzed)
+	require.Equal(t, "?q=1FUZZED", values["Query"])
+	require.Equal(t, "http://127.0.0.1:18765/one/two/three", values["BaseURL"])
+
+	headerFuzzed := original.Clone() // header/cookie fuzzing does not change the URL
+	values = valuesForFuzzedRequest(dynamicValues, headerFuzzed)
+	require.Equal(t, dynamicValues["BaseURL"], values["BaseURL"])
+	require.Equal(t, dynamicValues["Path"], values["Path"])
+	require.Equal(t, "FUZZED", values["marker"])
+}
+
+// Action outputs and payload values must not replace the response fields a
+// matcher sees. The response owns status_code, header, duration_N and the
+// other reserved keys, the same rule the engine applies to target-controlled
+// headers and the HTTP protocol applies to its own fields.
+func TestMergeEventVariablesKeepsResponseFields(t *testing.T) {
+	event := output.InternalEvent{
+		"status_code": "200",
+		"header":      "Server: nginx",
+		"host":        "https://example.com",
+		"duration":    1.5,
+	}
+	out := map[string]interface{}{
+		"status_code": "500",          // an action output spoofing the status
+		"header":      true,           // a dialog action named "header" stores a bool
+		"screenshot":  "page-123.png", // a normal action output survives
+	}
+	payloads := map[string]interface{}{
+		"status_code": "404",   // a payload named like a response field
+		"username":    "admin", // a normal payload survives
+		"duration_1":  9.9,     // duration_N is protocol-owned
+	}
+	skippedOut := mergeEventVariables(event, out)
+	skippedPayloads := mergeEventVariables(event, payloads)
+	require.Equal(t, "200", event["status_code"], "the response status wins over an action output and a payload")
+	require.Equal(t, "Server: nginx", event["header"])
+	require.Equal(t, "https://example.com", event["host"])
+	require.Equal(t, 1.5, event["duration"])
+	require.Equal(t, "page-123.png", event["screenshot"], "non-reserved action outputs still merge")
+	require.Equal(t, "admin", event["username"], "non-reserved payloads still merge")
+	require.NotContains(t, event, "duration_1")
+
+	// a reserved name that holds another value is reported, not dropped silently
+	require.Equal(t, []string{"header", "status_code"}, skippedOut)
+	require.Equal(t, []string{"duration_1", "status_code"}, skippedPayloads)
+}
+
+// The engine puts its own header, all_headers and status_code in the action
+// output. They equal the event fields, so they are not reported.
+func TestMergeEventVariablesDoesNotReportEngineFields(t *testing.T) {
+	event := output.InternalEvent{"status_code": "200", "header": "Server: nginx", "all_headers": "Server: nginx"}
+	out := map[string]interface{}{"status_code": "200", "header": "Server: nginx", "all_headers": "Server: nginx", "token": "x"}
+
+	require.Empty(t, mergeEventVariables(event, out))
+	require.Equal(t, "x", event["token"])
+}
+
+// An action output named header or status_code is not a string when no
+// response was recorded. Reading it with a bare type assertion panicked.
+func TestStringOutputDoesNotPanicOnNonString(t *testing.T) {
+	out := map[string]interface{}{"header": true, "status_code": 200, "text": "ok"}
+	require.NotPanics(t, func() {
+		require.Equal(t, "", stringOutput(out, "header"))
+		require.Equal(t, "", stringOutput(out, "status_code"))
+		require.Equal(t, "", stringOutput(out, "missing"))
+		require.Equal(t, "ok", stringOutput(out, "text"))
+	})
 }

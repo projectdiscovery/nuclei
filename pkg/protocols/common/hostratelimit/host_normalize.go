@@ -1,8 +1,8 @@
 package hostratelimit
 
 import (
-	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 
 	urlutil "github.com/projectdiscovery/utils/url"
@@ -23,6 +23,9 @@ func NormalizeHostPort(rawURL string) string {
 		return extractHostPort(rawURL)
 	}
 
+	// The host is case insensitive: the same target written in two ways has to
+	// land in one bucket, or each spelling gets its own rate. The scheme needs
+	// no lowering here, net/url has already done it.
 	scheme := parsed.Scheme
 	if scheme == "" {
 		scheme = "http"
@@ -52,8 +55,51 @@ func NormalizeHostPort(rawURL string) string {
 		port = defaultPort(scheme)
 	}
 
-	// Return just hostname:port (no scheme prefix)
-	return fmt.Sprintf("%s:%s", hostname, port)
+	// Return just hostname:port (no scheme prefix), with the brackets an IPv6
+	// host needs so the key is unambiguous. The parser has already decoded the
+	// zone separator, so only the brackets and the case are left to normalize.
+	return net.JoinHostPort(lowerHost(trimHostBrackets(hostname)), port)
+}
+
+// canonicalHost turns a host read from raw URL text into the form the key uses:
+// no brackets, the zone separator decoded and a lower case address. It is not
+// for a host the URL parser returned: that one is already decoded, and decoding
+// it again would turn the zone "25Eth0" into "Eth0".
+func canonicalHost(host string) string {
+	return lowerHost(unescapeZone(trimHostBrackets(host)))
+}
+
+// lowerHost puts a host into the form the key uses. The zone of an IPv6 link
+// local address starts at the first "%" and is an interface name, which is case
+// sensitive and may itself contain a percent sign, so it is kept as written.
+// An IPv6 address is printed in the RFC 5952 form, lower case, compressed and
+// without leading zeros, so that two spellings of one address do not become
+// two buckets. A host name is only lowercased.
+func lowerHost(host string) string {
+	addr, zone := host, ""
+	if i := strings.IndexByte(host, '%'); i >= 0 {
+		addr, zone = host[:i], host[i:]
+	}
+	if parsed, err := netip.ParseAddr(addr); err == nil {
+		return parsed.String() + zone
+	}
+	return strings.ToLower(addr) + zone
+}
+
+// unescapeZone turns the "%25" that a URL uses for the zone separator back into
+// the percent sign the URL parser decodes, so that an escaped and an unescaped
+// spelling of one address do not become two keys.
+func unescapeZone(host string) string {
+	return strings.ReplaceAll(host, "%25", "%")
+}
+
+// trimHostBrackets removes the brackets an IPv6 literal carries in a URL, so
+// that net.JoinHostPort can add them back once instead of bracketing twice.
+func trimHostBrackets(host string) string {
+	if len(host) > 1 && host[0] == '[' && host[len(host)-1] == ']' {
+		return host[1 : len(host)-1]
+	}
+	return host
 }
 
 // extractHostPort attempts to extract host:port from a string when URL parsing fails
@@ -61,25 +107,25 @@ func extractHostPort(s string) string {
 	original := s
 	scheme := "http"
 
-	// Remove scheme prefix if present
-	switch {
-	case strings.HasPrefix(s, "wss://"):
-		s = strings.TrimPrefix(s, "wss://")
-		scheme = "wss"
-	case strings.HasPrefix(s, "ws://"):
-		s = strings.TrimPrefix(s, "ws://")
-		scheme = "ws"
-	case strings.HasPrefix(s, "https://"):
-		s = strings.TrimPrefix(s, "https://")
-		scheme = "https"
-	case strings.HasPrefix(s, "http://"):
-		s = strings.TrimPrefix(s, "http://")
-		scheme = "http"
+	// Remove scheme prefix if present, in any case
+	lower := strings.ToLower(s)
+	for _, candidate := range []string{"wss://", "ws://", "https://", "http://"} {
+		if strings.HasPrefix(lower, candidate) {
+			s = s[len(candidate):]
+			scheme = strings.TrimSuffix(candidate, "://")
+			break
+		}
 	}
 
 	// Extract up to first /, ?, #, space, or newline (path/query/fragment separator)
 	if idx := strings.IndexAny(s, "/?# \n\r\t"); idx != -1 {
 		s = s[:idx]
+	}
+
+	// Credentials are not part of the host: the key is the bucket for the host,
+	// and a password must never end up in it.
+	if _, host, ok := strings.CutLast(s, "@"); ok {
+		s = host
 	}
 
 	if s == "" {
@@ -94,10 +140,10 @@ func extractHostPort(s string) string {
 			port = defaultPort(scheme)
 		}
 		// Return just host:port (no scheme prefix)
-		return fmt.Sprintf("%s:%s", host, port)
+		return net.JoinHostPort(canonicalHost(host), port)
 	}
 
-	return fmt.Sprintf("%s:%s", s, defaultPort(scheme))
+	return net.JoinHostPort(canonicalHost(s), defaultPort(scheme))
 }
 
 func defaultPort(scheme string) string {
