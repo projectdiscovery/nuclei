@@ -161,7 +161,7 @@ func CreateReportDescription(event *output.ResultEvent, formatter ResultFormatte
 	}
 	builder.WriteString("\n")
 
-	if event.CURLCommand != "" {
+	if event.CURLCommand != "" && !omitRaw {
 		builder.WriteString(
 			formatter.CreateCodeBlock("CURL command", types.ToHexOrString(event.CURLCommand), "sh"),
 		)
