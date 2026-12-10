@@ -182,3 +182,25 @@ func TestValidateRawRequestUnmatchedValueMarkerIsLiteral(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "is never closed")
 }
+
+// Each unmatched value marker is literal, and every one of them can swallow the
+// lines after it while it is still open. Each marker must be resolved before the
+// headers after it are checked, so a bad header name behind two of them is still
+// reported.
+func TestValidateRawRequestUnmatchedValueMarkersChain(t *testing.T) {
+	chained := []string{
+		"GET / HTTP/1.1\nX-A: {{a}\nX-B: {{b}\nX C: 1\n\n",
+		"GET / HTTP/1.1\nHost: {{Hostname}}\nX-A: {{a}\nX-B: {{b}\nX C: 1\n",
+		"GET / HTTP/1.1\nHost: {{Hostname}}\nX-A: {{a}\nX-B: {{b}\nX-C: {{c}\nX D: 1\n\n",
+	}
+	for _, raw := range chained {
+		request := &Request{ID: "raw-validate", Raw: []string{raw}}
+		err := request.validate()
+		require.Error(t, err, "raw request should be rejected: %q", raw)
+		require.Contains(t, err.Error(), `contains a character that cannot appear in a header name`, "raw request: %q", raw)
+	}
+
+	// The same chain with valid headers after the markers still validates.
+	clean := &Request{ID: "raw-validate", Raw: []string{"GET / HTTP/1.1\nHost: {{Hostname}}\nX-A: {{a}\nX-B: {{b}\nX-C: v\n\n"}}
+	require.NoError(t, clean.validate())
+}
