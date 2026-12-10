@@ -74,9 +74,10 @@ func (request *Request) findFileMatches(ctx context.Context, absPath string, pro
 	if !info.Mode().IsRegular() {
 		return false, nil
 	}
-	if filepath.Ext(absPath) != ".txt" {
-		return false, nil // only process .txt files
-	}
+	// an explicitly named file is the input whatever its extension: a saved
+	// response is often pair.http, pair.raw, or has no extension at all. the
+	// .txt filter stays for directory walks and globs, where it keeps unrelated
+	// files out.
 	if _, ok := processed[absPath]; !ok {
 		processed[absPath] = struct{}{}
 		if err := callInputPath(ctx, callback, absPath); err != nil {
