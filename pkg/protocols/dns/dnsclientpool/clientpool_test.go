@@ -4,8 +4,10 @@ import (
 	"net"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 )
@@ -193,4 +195,72 @@ func TestClientsRespectSocksProxy(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	require.GreaterOrEqual(t, directHits.Load(), int32(1))
+
+	// DoT/DoH with Configuration.Proxy (and empty AliveSocksProxy) must dial the
+	// proxy while still enforcing the execution network policy.
+	dotExecOpts := types.DefaultOptions()
+	dotExecOpts.SetExecutionID("dns-policy-dot-cfg-proxy")
+	dotExecOpts.ExcludeTargets = []string{"127.0.0.2"}
+	require.NoError(t, protocolstate.Init(dotExecOpts))
+	t.Cleanup(func() {
+		Close(dotExecOpts.ExecutionId)
+		protocolstate.Close(dotExecOpts.ExecutionId)
+	})
+	dotAllowed, err := Get(dotExecOpts, &Configuration{Retries: 1, Resolvers: []string{"dot:127.0.0.1:853"}, Proxy: proxyURL})
+	require.NoError(t, err)
+	beforeDot := proxyHits.Load()
+	q := new(dns.Msg)
+	q.SetQuestion("example.com.", dns.TypeA)
+	_, _ = dotAllowed.Do(q)
+	require.Greater(t, proxyHits.Load(), beforeDot, "DoT query with Configuration.Proxy must dial configured proxy")
+
+	dotDenied, err := Get(dotExecOpts, &Configuration{Retries: 1, Resolvers: []string{"dot:127.0.0.2:853"}, Proxy: proxyURL})
+	require.NoError(t, err)
+	beforeDeniedDot := proxyHits.Load()
+	_, _ = dotDenied.Do(q)
+	require.Equal(t, beforeDeniedDot, proxyHits.Load(), "DoT query to excluded resolver must be blocked before dialing proxy")
+}
+
+func TestProxiedClientBoundsSilentSocksHandshake(t *testing.T) {
+	previousClient := normalClient
+	previousPool := clientPool
+	t.Cleanup(func() {
+		normalClient = previousClient
+		clientPool = previousPool
+	})
+	normalClient = nil
+	clientPool = nil
+
+	silentLn, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		close(done)
+		_ = silentLn.Close()
+	})
+	go func() {
+		for {
+			conn, acceptErr := silentLn.Accept()
+			if acceptErr != nil {
+				return
+			}
+			// Hold open without answering the SOCKS5 greeting to verify Timeout bounds the dial.
+			go func(c net.Conn) {
+				<-done
+				_ = c.Close()
+			}(conn)
+		}
+	}()
+
+	opts := &types.Options{
+		InternalResolversList: []string{"192.0.2.1:53"},
+		AliveSocksProxy:       "socks5://" + silentLn.Addr().String(),
+	}
+	client, err := Get(opts, &Configuration{Retries: 1})
+	require.NoError(t, err)
+
+	start := time.Now()
+	_, queryErr := client.Query("example.com", dns.TypeA)
+	require.Error(t, queryErr)
+	require.Less(t, time.Since(start), 8*time.Second, "proxied DNS query must not hang indefinitely on silent SOCKS5 proxy")
 }

@@ -80,6 +80,7 @@ func cachedClient(resolvers []string, proxy string) (*Client, error) {
 	dnsClient, err := retryabledns.NewWithOptions(retryabledns.Options{
 		BaseResolvers: resolvers,
 		MaxRetries:    1,
+		Timeout:       retryabledns.DefaultOptions.Timeout,
 		Proxy:         proxy,
 	})
 	if err != nil {
@@ -138,6 +139,7 @@ func Get(options *types.Options, configuration *Configuration) (*Client, error) 
 	dnsClient, err := retryabledns.NewWithOptions(retryabledns.Options{
 		BaseResolvers: resolvers,
 		MaxRetries:    configuration.Retries,
+		Timeout:       retryabledns.DefaultOptions.Timeout,
 		Proxy:         proxy,
 	})
 	if err != nil {
