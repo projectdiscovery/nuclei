@@ -2,7 +2,9 @@ package projectfile
 
 import (
 	"net/http"
+	"net/url"
 	"regexp"
+	"strings"
 
 	"github.com/pkg/errors"
 
@@ -12,20 +14,66 @@ import (
 var (
 	ErrNotFound    = errors.New("not found")
 	regexUserAgent = regexp.MustCompile(`(?mi)\r\nUser-Agent: .+\r\n`)
-	// The correlation id is random, so the whole host is removed whatever it
-	// carries: an id can hold any letter or digit, and the dot before the
-	// suffix is literal, so a host that only looks like one is kept.
-	regexDefaultInteract = regexp.MustCompile(`(?i)[a-z0-9._%-]*interact\.sh`)
+	// defaultInteractDomains covers the default interactsh servers plus the
+	// legacy interact.sh domain.
+	defaultInteractDomains = []string{
+		"interact.sh",
+		"oast.pro",
+		"oast.live",
+		"oast.site",
+		"oast.online",
+		"oast.fun",
+		"oast.me",
+	}
+	regexDefaultInteract = buildInteractRegex("")
 )
 
+// buildInteractRegex builds a pattern that strips any host under the active
+// interactsh server domains (from -iserver when set, plus the default servers).
+func buildInteractRegex(serverURLs string) *regexp.Regexp {
+	seen := make(map[string]struct{}, len(defaultInteractDomains))
+	var quoted []string
+	add := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		if strings.Contains(raw, "://") {
+			if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+				raw = u.Hostname()
+			}
+		} else if host, _, ok := strings.Cut(raw, ":"); ok && host != "" {
+			raw = host
+		}
+		raw = strings.ToLower(strings.TrimSuffix(raw, "."))
+		if raw == "" {
+			return
+		}
+		if _, dup := seen[raw]; dup {
+			return
+		}
+		seen[raw] = struct{}{}
+		quoted = append(quoted, regexp.QuoteMeta(raw))
+	}
+	for _, d := range defaultInteractDomains {
+		add(d)
+	}
+	for _, s := range strings.Split(serverURLs, ",") {
+		add(s)
+	}
+	return regexp.MustCompile(`(?i)[a-z0-9._%-]*(?:` + strings.Join(quoted, "|") + `)`)
+}
+
 type Options struct {
-	Path    string
-	Cleanup bool
+	Path          string
+	Cleanup       bool
+	InteractshURL string
 }
 
 type ProjectFile struct {
-	Path string
-	hm   *hybrid.HybridMap
+	Path          string
+	hm            *hybrid.HybridMap
+	regexInteract *regexp.Regexp
 }
 
 func New(options *Options) (*ProjectFile, error) {
@@ -38,6 +86,11 @@ func New(options *Options) (*ProjectFile, error) {
 	if err != nil {
 		return nil, err
 	}
+	if options.InteractshURL != "" {
+		p.regexInteract = buildInteractRegex(options.InteractshURL)
+	} else {
+		p.regexInteract = regexDefaultInteract
+	}
 
 	return &p, nil
 }
@@ -46,7 +99,11 @@ func (pf *ProjectFile) cleanupData(data []byte) []byte {
 	// ignore all user agents
 	data = regexUserAgent.ReplaceAll(data, []byte("\r\n"))
 	// ignore interact markers
-	return regexDefaultInteract.ReplaceAll(data, []byte(""))
+	re := pf.regexInteract
+	if re == nil {
+		re = regexDefaultInteract
+	}
+	return re.ReplaceAll(data, []byte(""))
 }
 
 func (pf *ProjectFile) Get(req []byte) (*http.Response, error) {
