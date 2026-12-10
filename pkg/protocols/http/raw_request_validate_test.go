@@ -204,3 +204,21 @@ func TestValidateRawRequestUnmatchedValueMarkersChain(t *testing.T) {
 	clean := &Request{ID: "raw-validate", Raw: []string{"GET / HTTP/1.1\nHost: {{Hostname}}\nX-A: {{a}\nX-B: {{b}\nX-C: v\n\n"}}
 	require.NoError(t, clean.validate())
 }
+
+// A multiline expression that closes on a continuation line can be followed on
+// that same line by a new marker that never closes. That marker is literal and
+// is reported on its own line, not on the line where the expression opened.
+func TestValidateRawRequestMarkerAfterMultilineClose(t *testing.T) {
+	literal := &Request{ID: "raw-validate", Raw: []string{"GET / HTTP/1.1\nHost: {{Hostname}}\nX-A: {{concat(\n\"v\", \"\")}} {{b}\n\n"}}
+	require.NoError(t, literal.validate())
+
+	// The literal marker does not stop the headers after it from being checked.
+	badAfter := &Request{ID: "raw-validate", Raw: []string{"GET / HTTP/1.1\nHost: {{Hostname}}\nX-A: {{concat(\n\"v\", \"\")}} {{b}\nX C: 1\n\n"}}
+	err := badAfter.validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), `header name "X C" contains`)
+
+	// A second literal marker on a later continuation-opened line is also literal.
+	chained := &Request{ID: "raw-validate", Raw: []string{"GET / HTTP/1.1\nHost: {{Hostname}}\nX-A: {{concat(\n\"v\", \"\")}} {{b}\nX-C: {{c}\n\n"}}
+	require.NoError(t, chained.validate())
+}
