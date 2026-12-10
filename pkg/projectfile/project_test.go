@@ -65,3 +65,45 @@ func TestProjectFileHitsAcrossRegeneratedInteractshIDs(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 200, cached.StatusCode)
 }
+
+// The server domain has to end the host. A name that merely ends in one of the
+// domains is not an interactsh host, so it keeps its own request, and two such
+// names must not collapse onto the same key.
+func TestCleanupDataKeepsHostsThatOnlyEndInAServerDomain(t *testing.T) {
+	pf := &ProjectFile{}
+
+	for _, host := range []string{
+		"shop.toast.me",
+		"admin.toast.me",
+		"www.boast.pro",
+		"api.oast.media",
+	} {
+		request := []byte("GET / HTTP/1.1\r\nHost: " + host + "\r\n\r\n")
+		require.Contains(t, string(pf.cleanupData(request)), "Host: "+host+"\r\n", host)
+	}
+
+	first := string(pf.cleanupData([]byte("GET / HTTP/1.1\r\nHost: shop.toast.me\r\n\r\n")))
+	second := string(pf.cleanupData([]byte("GET / HTTP/1.1\r\nHost: admin.toast.me\r\n\r\n")))
+	require.NotEqual(t, first, second)
+}
+
+// Every server domain in use is stripped whole, including one given with -iserver.
+func TestCleanupDataStripsEveryServerDomain(t *testing.T) {
+	pf := &ProjectFile{}
+	for _, domain := range defaultInteractDomains {
+		for _, host := range []string{
+			domain,
+			"c58bduhe008dovpvhvugaaaaaaaaaaaaa." + domain,
+		} {
+			request := []byte("GET / HTTP/1.1\r\nHost: " + host + "\r\n\r\n")
+			require.Equal(t, "GET / HTTP/1.1\r\nHost: \r\n\r\n", string(pf.cleanupData(request)), host)
+		}
+	}
+
+	custom, err := New(&Options{Path: t.TempDir(), Cleanup: true, InteractshURL: "https://my-oob.example.net"})
+	require.NoError(t, err)
+	defer custom.Close()
+
+	request := []byte("GET / HTTP/1.1\r\nHost: c58bduhe008dovpvhvugaaaaaaaaaaaaa.my-oob.example.net\r\n\r\n")
+	require.Equal(t, "GET / HTTP/1.1\r\nHost: \r\n\r\n", string(custom.cleanupData(request)))
+}

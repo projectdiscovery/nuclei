@@ -61,7 +61,13 @@ func buildInteractRegex(serverURLs string) *regexp.Regexp {
 	for _, s := range strings.Split(serverURLs, ",") {
 		add(s)
 	}
-	return regexp.MustCompile(`(?i)[a-z0-9._%-]*(?:` + strings.Join(quoted, "|") + `)`)
+	// A host is either one of the server domains or ends in dot plus one of them,
+	// so the labels in front are the correlation id and the match covers the whole
+	// host. A hostname character on either side means the text is not one of our
+	// hosts: "shop.toast.me" contains "oast.me" but is a different name, and it has
+	// to keep its own request. The two boundary characters are captured so the
+	// replacement can put them back.
+	return regexp.MustCompile(`(?i)(^|[^a-z0-9._-])(?:[a-z0-9_-]+\.)*(?:` + strings.Join(quoted, "|") + `)($|[^a-z0-9_-])`)
 }
 
 type Options struct {
@@ -103,7 +109,7 @@ func (pf *ProjectFile) cleanupData(data []byte) []byte {
 	if re == nil {
 		re = regexDefaultInteract
 	}
-	return re.ReplaceAll(data, []byte(""))
+	return re.ReplaceAll(data, []byte("${1}${2}"))
 }
 
 func (pf *ProjectFile) Get(req []byte) (*http.Response, error) {
