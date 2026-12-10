@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"errors"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -534,4 +536,53 @@ func (m *mockExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.Resu
 		ctx.LogEvent(output)
 	}
 	return ctx.GenerateResult(), nil
+}
+
+// A workflow step whose template runs its requests in parallel logs each result
+// on the step's context from a different goroutine, so the step's OnResult
+// callback runs on all of them at once. That callback writes the step's
+// firstMatched flag and the extracts on the shared input, which is only safe
+// while the context calls its hooks one at a time.
+func TestWorkflowStepCallbacksAreSerialized(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+
+	stepExecuter := &mockExecuter{result: true}
+	stepExecuter.executeScanHook = func(ctx *scan.ScanContext) {
+		var wg sync.WaitGroup
+		for i := 0; i < 20; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				ctx.LogEvent(&output.InternalWrappedEvent{
+					OperatorsResult: &operators.Result{
+						Matches:  map[string][]string{"tomcat": {}},
+						Extracts: map[string][]string{"whoami": {strconv.Itoa(i)}},
+					},
+					Results: []*output.ResultEvent{{}},
+				})
+			}(i)
+		}
+		wg.Wait()
+	}
+
+	workflow := &workflows.Workflow{
+		Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 10}},
+		Workflows: []*workflows.WorkflowTemplate{{
+			Executers: []*workflows.ProtocolExecuterPair{{
+				Executer: stepExecuter,
+				Options:  &protocols.ExecutorOptions{TemplateID: "step-template", Progress: progressBar},
+			}},
+			Subtemplates: []*workflows.WorkflowTemplate{{
+				Executers: []*workflows.ProtocolExecuterPair{{
+					Executer: &mockExecuter{result: true},
+					Options:  &protocols.ExecutorOptions{TemplateID: "sub-template", Progress: progressBar},
+				}},
+			}},
+		}},
+	}
+
+	engine := &Engine{}
+	input := contextargs.NewWithInput(context.Background(), "https://test.com")
+	ctx := scan.NewScanContext(context.Background(), input)
+	require.True(t, engine.executeWorkflow(ctx, workflow))
 }

@@ -3,11 +3,13 @@ package scan
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/stretchr/testify/require"
 )
@@ -178,4 +180,51 @@ func TestEventWarningIsNotStaleUnderConcurrentLogWarning(t *testing.T) {
 		event.RUnlock()
 		require.Equal(t, want, got, "iteration %d", i)
 	}
+}
+
+// Concurrent requests of one template log on the same context, and the context
+// mutex used to be held around the hooks, so a callback never ran twice at
+// once. The callbacks in the tree rely on that and write shared state without a
+// lock of their own: the workflow's firstMatched and lazy's extracts map. A
+// second callback running at the same time is a data race there and a
+// concurrent map write, so the hooks have to stay serialized per kind.
+func TestOnResultCallbacksRunOneAtATime(t *testing.T) {
+	sc := NewScanContext(context.Background(), nil)
+
+	var firstMatched bool
+	extracts := map[string]string{}
+
+	sc.OnResult = func(e *output.InternalWrappedEvent) {
+		if len(e.Results) > 0 {
+			firstMatched = true
+		}
+		if e.OperatorsResult != nil {
+			for k, values := range e.OperatorsResult.Extracts {
+				if len(values) > 0 {
+					extracts[k] = values[0]
+				}
+			}
+		}
+		// keep the callback in flight long enough for a second one to overlap it
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			sc.LogEvent(&output.InternalWrappedEvent{
+				Results: []*output.ResultEvent{{TemplateID: "a"}},
+				OperatorsResult: &operators.Result{
+					Extracts: map[string][]string{"extract": {strconv.Itoa(i)}},
+				},
+			})
+		}(i)
+	}
+	wg.Wait()
+
+	require.True(t, firstMatched)
+	require.Len(t, extracts, 1)
+	require.Contains(t, extracts, "extract")
 }

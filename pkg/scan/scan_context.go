@@ -49,6 +49,18 @@ type ScanContext struct {
 	// older message could write it after a newer one and leave the event
 	// reporting less than the context knows.
 	eventWrites sync.Mutex
+
+	// The hooks are called outside m, so a hook that logs on this context cannot
+	// wait for a lock its own goroutine holds. m used to serialize the hooks
+	// themselves, though, and the callbacks in the tree rely on it: two requests
+	// of one template can log at the same time, and the workflow callback writes
+	// its firstMatched flag and lazy.go its extracts map without a lock of their
+	// own. One mutex per kind keeps each kind serialized the way m did, while
+	// leaving a hook free to log on its own context: that takes a different
+	// mutex from the one its goroutine is holding.
+	resultCallbacks  sync.Mutex
+	errorCallbacks   sync.Mutex
+	warningCallbacks sync.Mutex
 }
 
 // NewScanContext creates a new scan context using input
@@ -106,11 +118,14 @@ func (s *ScanContext) LogEvent(e *output.InternalWrappedEvent) {
 	onResult := s.OnResult
 	s.m.Unlock()
 
-	// The callback runs after the lock is released. A callback that logs a
-	// warning or an error on this context would otherwise wait for a lock its
-	// own goroutine is already holding, and hang.
+	// The callback runs after the lock is released, so a callback that logs a
+	// warning or an error on this context cannot wait for a lock its own
+	// goroutine is holding. Callbacks of one kind still run one at a time, as
+	// they did under m: the ones in the tree share state between calls.
 	if onResult != nil {
+		s.resultCallbacks.Lock()
 		onResult(e)
+		s.resultCallbacks.Unlock()
 	}
 }
 
@@ -155,7 +170,9 @@ func (s *ScanContext) LogError(err error) {
 	// the callback runs outside eventWrites as well as outside s.m, so a hook
 	// that logs on this context cannot wait for a lock its own goroutine holds
 	if onError != nil {
+		s.errorCallbacks.Lock()
 		onError(err)
+		s.errorCallbacks.Unlock()
 	}
 }
 
@@ -182,6 +199,8 @@ func (s *ScanContext) LogWarning(format string, args ...any) {
 	s.eventWrites.Unlock()
 
 	if onWarning != nil {
+		s.warningCallbacks.Lock()
 		onWarning(val)
+		s.warningCallbacks.Unlock()
 	}
 }
