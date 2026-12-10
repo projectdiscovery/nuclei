@@ -396,9 +396,15 @@ func (i *ListInputProvider) initializeInputSources(opts *Options) error {
 	return nil
 }
 
+// maxInputLineSize is the longest target line read from a list or stdin.
+// bufio.Scanner stops at 64 KiB by default, which a long URL or target line
+// can exceed.
+const maxInputLineSize = 16 * 1024 * 1024
+
 // scanInputFromReader scans a line of input from reader and passes it for storage
 func (i *ListInputProvider) scanInputFromReader(executionId string, reader io.Reader) error {
 	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 0, bufio.MaxScanTokenSize), maxInputLineSize)
 	for scanner.Scan() {
 		// a UTF-8 byte order mark (written by Windows editors) would
 		// otherwise become part of the target and make it unusable
@@ -406,6 +412,12 @@ func (i *ListInputProvider) scanInputFromReader(executionId string, reader io.Re
 		if err := i.addInput(executionId, line); err != nil {
 			return err
 		}
+	}
+	// Scan also stops on a read error or a line over the limit; returning
+	// nil then would silently drop the rest of the targets. The stdin read
+	// timeout still just ends the input.
+	if err := scanner.Err(); err != nil && !errors.Is(err, readerutil.ErrTimeout) {
+		return errors.Wrap(err, "could not read input")
 	}
 	return nil
 }
