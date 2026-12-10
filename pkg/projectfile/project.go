@@ -1,6 +1,7 @@
 package projectfile
 
 import (
+	"bytes"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -109,7 +110,19 @@ func (pf *ProjectFile) cleanupData(data []byte) []byte {
 	if re == nil {
 		re = regexDefaultInteract
 	}
-	return re.ReplaceAll(data, []byte("${1}${2}"))
+	// A match takes the character that ends it, so a value holding two hosts one
+	// character apart ("a.oast.pro,b.oast.pro") leaves the second one for the next
+	// pass. Go's regexp is RE2, which has neither lookahead nor lookbehind to match a
+	// boundary without taking it, so the replacement is repeated until the value
+	// stops changing. A pass that changes anything removes at least the server
+	// domain itself, so the loop ends.
+	for {
+		next := re.ReplaceAll(data, []byte("${1}${2}"))
+		if bytes.Equal(next, data) {
+			return data
+		}
+		data = next
+	}
 }
 
 func (pf *ProjectFile) Get(req []byte) (*http.Response, error) {

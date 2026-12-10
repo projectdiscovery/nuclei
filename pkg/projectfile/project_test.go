@@ -107,3 +107,30 @@ func TestCleanupDataStripsEveryServerDomain(t *testing.T) {
 	request := []byte("GET / HTTP/1.1\r\nHost: c58bduhe008dovpvhvugaaaaaaaaaaaaa.my-oob.example.net\r\n\r\n")
 	require.Equal(t, "GET / HTTP/1.1\r\nHost: \r\n\r\n", string(custom.cleanupData(request)))
 }
+
+// A match takes the character after the host with it, so two hosts one character
+// apart ("a.oast.pro,b.oast.pro") left the second one in place. One call to the
+// cleanup has to remove every server host in the value.
+func TestCleanupDataStripsEveryServerHostInOneCall(t *testing.T) {
+	pf := &ProjectFile{}
+
+	pair := []byte("GET / HTTP/1.1\r\nHost: a.oast.pro,b.oast.pro\r\n\r\n")
+	require.Equal(t, "GET / HTTP/1.1\r\nHost: ,\r\n\r\n", string(pf.cleanupData(pair)))
+
+	chain := []byte("GET / HTTP/1.1\r\nHost: a.oast.pro,b.oast.pro,c.oast.pro,d.oast.pro\r\n\r\n")
+	require.NotContains(t, string(pf.cleanupData(chain)), "oast")
+}
+
+// The repeat ends when the value stops changing: a value with no server host
+// comes back exactly as it went in.
+func TestCleanupDataLeavesAValueWithoutAServerHostUntouched(t *testing.T) {
+	pf := &ProjectFile{}
+
+	for _, value := range []string{
+		"GET / HTTP/1.1\r\nHost: shop.toast.me\r\n\r\n",
+		"GET / HTTP/1.1\r\nHost: ,\r\n\r\n",
+		"",
+	} {
+		require.Equal(t, value, string(pf.cleanupData([]byte(value))), value)
+	}
+}
