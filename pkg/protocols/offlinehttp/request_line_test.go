@@ -132,3 +132,53 @@ func TestOfflineHTTPHostReachesTemplateContext(t *testing.T) {
 	require.True(t, found, "the request-derived host is not in the template context: %v", executerOpts.GetTemplateCtx(input.MetaInput).GetAll())
 	require.Equal(t, "example.com", fmt.Sprint(hostValue), "the request-derived host is not the request host")
 }
+
+// runDSLPair runs a pair or bare response through a DSL matcher and reports
+// whether it matched.
+func runDSLPair(t *testing.T, content, dsl string) bool {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "input.txt")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	request := &Request{}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "offline-request-line-dsl",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Info}, Name: "test"},
+	})
+	ops := &operators.Operators{Matchers: []*matchers.Matcher{{
+		Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher},
+		DSL:  []string{dsl},
+	}}}
+	require.NoError(t, ops.Compile())
+	executerOpts.Operators = []*operators.Operators{ops}
+	require.NoError(t, request.Compile(executerOpts))
+
+	matched := false
+	require.NoError(t, request.ExecuteWithResults(contextargs.NewWithInput(t.Context(), path), nil, nil, func(event *output.InternalWrappedEvent) {
+		matched = event.OperatorsResult != nil && event.OperatorsResult.Matched
+	}))
+	return matched
+}
+
+// TestOfflineHTTPPairHasRequestTemplateVariables covers a saved pair: a DSL
+// matcher can read Hostname, BaseURL and Path, with the values the http
+// protocol builds for the same url.
+func TestOfflineHTTPPairHasRequestTemplateVariables(t *testing.T) {
+	require.True(t, runDSLPair(t, rawRequestResponsePair, "Hostname == 'example.com'"), "Hostname is not the request host")
+	require.True(t, runDSLPair(t, rawRequestResponsePair, "Host == 'example.com'"), "Host is not the request hostname")
+	require.True(t, runDSLPair(t, rawRequestResponsePair, "Scheme == 'https'"), "Scheme is not the request scheme")
+	require.True(t, runDSLPair(t, rawRequestResponsePair, "RootURL == 'https://example.com'"), "RootURL is not the request origin")
+	require.True(t, runDSLPair(t, rawRequestResponsePair, "Path == '/admin'"), "Path is not the request directory")
+}
+
+// TestOfflineHTTPBareResponseHasNoRequestTemplateVariables is the control: a
+// bare response names no request, so it gets no request variables.
+func TestOfflineHTTPBareResponseHasNoRequestTemplateVariables(t *testing.T) {
+	bare := "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 11\r\n\r\nhello world"
+	require.False(t, runDSLPair(t, bare, "Hostname == 'example.com'"), "a bare response must not match a request host")
+	require.True(t, runDSLPair(t, bare, "contains(body, 'hello')"), "a bare response still matches on its body")
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
+	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/utils/conversion"
 	syncutil "github.com/projectdiscovery/utils/sync"
@@ -160,6 +161,17 @@ func (request *Request) executeRawInput(data, inputString string, input *context
 	// context, and the export skips keys that are not in the map yet
 	if host != "" {
 		outputEvent["host"] = host
+	}
+	// a saved request names its own url, so the template variables a live http
+	// request has (Hostname, BaseURL, Path, ...) come from the same builder the
+	// http protocol uses, applied to that url. A bare response names nothing,
+	// so it gets none, as before. Keys already in the map are never replaced.
+	if resp.Request != nil {
+		for k, v := range protocolutils.GenerateVariables(reqURL, false, nil) {
+			if _, exists := outputEvent[k]; !exists {
+				outputEvent[k] = v
+			}
+		}
 	}
 	// add response fields to template context and merge templatectx variables to output event
 	request.options.AddTemplateVars(input.MetaInput, request.Type(), request.GetID(), outputEvent)
