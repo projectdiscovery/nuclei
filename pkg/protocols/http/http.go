@@ -36,6 +36,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network/networkclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/scanstrategy"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/schema"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/stats"
 	"github.com/projectdiscovery/rawhttp"
 	fileutil "github.com/projectdiscovery/utils/file"
@@ -163,6 +164,9 @@ type Request struct {
 	// sharesResponse lets other templates reuse a response this request gets,
 	// and this request reuse theirs (see httpclientpool.WithSharedResponse)
 	sharesResponse bool
+	// readsDuration reports whether the request's operators or flow read
+	// request duration, preventing response sharing and clustering
+	readsDuration bool
 	// readsRawResponse keeps the response bytes as received, before content
 	// decoding, for the raw_body and raw_response parts
 	readsRawResponse bool
@@ -276,23 +280,21 @@ type Request struct {
 	GlobalMatchers bool `yaml:"global-matchers,omitempty" json:"global-matchers,omitempty" jsonschema:"title=global matchers,description=marks matchers as static and applies globally to all result events from other templates"`
 }
 
-func (e Request) JSONSchemaExtend(schema *jsonschema.Schema) {
-	headersSchema, ok := schema.Properties.Get("headers")
+func (e Request) JSONSchemaExtend(base *jsonschema.Schema) {
+	schema.ExtendSchema(httpRequestMetadata, base)
+	schema.ApplyAnyOfRequired(httpRequestAnyOfRequired, base)
+
+	// Headers accept string/int/bool values in templates.
+	headersSchema, ok := base.Properties.Get("headers")
 	if !ok {
 		return
 	}
 	headersSchema.PatternProperties = map[string]*jsonschema.Schema{
 		".*": {
 			OneOf: []*jsonschema.Schema{
-				{
-					Type: "string",
-				},
-				{
-					Type: "integer",
-				},
-				{
-					Type: "boolean",
-				},
+				{Type: "string"},
+				{Type: "integer"},
+				{Type: "boolean"},
 			},
 		},
 	}
@@ -601,7 +603,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		// combination on its own as request 0, so the numbered parts never exist.
 		needsRequestHistory := request.NeedsRequestCondition()
 		if hasMultipleRequests && (hasNamedInternalExtractor || needsRequestHistory) {
-			if !hasNamedInternalExtractor && needsRequestHistory && request.PayloadThreads > 0 && request.canRunDependentPayloadsConcurrently() {
+			if request.PayloadThreads > 0 && request.canRunDependentPayloadsConcurrently() {
 				request.dependentPayloadThreads = request.PayloadThreads
 			}
 			if request.dependentPayloadThreads == 0 {
@@ -613,7 +615,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		}
 	}
 	if request.PayloadThreads > 0 && request.dependentPayloadThreads == 0 {
-		return errors.New("payload-threads requires multiple raw requests, indexed response conditions, and independent payload groups without iterate-all, interactsh, or @once")
+		return errors.New("payload-threads requires multiple requests, dynamic extractors or indexed response conditions, and independent payload groups without iterate-all, interactsh, or @once")
 	}
 
 	// Avoid reusing client-side HTTP proxy connections for the legacy non-threaded spray path.
@@ -621,6 +623,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		request.connConfiguration.Connection.DisableKeepAlive = true
 	}
 	request.sharesResponse = canShareResponse(request, options.Flow)
+	request.readsDuration = !request.sharesResponse && reads(request, options.Flow, "duration")
 	request.readsRawResponse = request.readsRawResponse || reads(request, options.Flow, rawParts...)
 	request.maySendElsewhere = sendsElsewhere(request)
 	return nil

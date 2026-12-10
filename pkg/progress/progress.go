@@ -117,12 +117,14 @@ func NewStatsTicker(duration int, active, outputJSON, cloud bool, port int) (Pro
 
 	progress := &StatsTicker{}
 
-	statsOpts := &clistats.DefaultOptions
+	// DefaultOptions is a package level value shared with every other user of
+	// clistats, so the port is set on a copy.
+	statsOpts := clistats.DefaultOptions
 	statsOpts.ListenPort = port
 	// metrics port is enabled by default and is not configurable with new version of clistats
 	// by default 63636 is used and than can be modified with -mp flag
 
-	stats, err := clistats.NewWithOptions(context.TODO(), statsOpts)
+	stats, err := clistats.NewWithOptions(context.TODO(), &statsOpts)
 	if err != nil {
 		return nil, err
 	}
@@ -389,7 +391,13 @@ func metricsMap(stats clistats.StatisticsClient) map[string]interface{} {
 	results["requests"] = clistats.String(requests)
 	total, _ := stats.GetCounter("total")
 	results["total"] = clistats.String(total)
-	results["rps"] = clistats.String(uint64(float64(requests) / scanElapsed(stats, duration).Seconds()))
+	// the elapsed time is zero before the ticker registers its statics, and
+	// dividing by it would report Inf as a request rate
+	if elapsed := scanElapsed(stats, duration); elapsed > 0 {
+		results["rps"] = clistats.String(uint64(float64(requests) / elapsed.Seconds()))
+	} else {
+		results["rps"] = clistats.String(uint64(0))
+	}
 	errors, _ := stats.GetCounter("errors")
 	results["errors"] = clistats.String(errors)
 	tasks, _ := stats.GetCounter("tasks")

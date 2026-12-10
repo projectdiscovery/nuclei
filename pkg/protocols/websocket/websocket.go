@@ -173,6 +173,22 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	return nil
 }
 
+// resolveDialAddress turns the rendered template address into the address that
+// is dialed. A template address without a path takes the input's path, and a
+// fragment is dropped: it addresses client-side state, never a server path.
+func resolveDialAddress(rendered, inputPath string) (string, error) {
+	parsedAddress, err := url.Parse(rendered)
+	if err != nil {
+		return "", err
+	}
+	if parsedAddress.Path == "" || parsedAddress.Path == "/" {
+		parsedAddress.Path = inputPath
+	}
+	parsedAddress.Fragment = ""
+	parsedAddress.RawFragment = ""
+	return parsedAddress.String(), nil
+}
+
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
 func (request *Request) executeRequestWithPayloads(target *contextargs.Context, hostname string, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
 	header := http.Header{}
@@ -182,6 +198,10 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	if err != nil {
 		return errors.Wrap(err, parseUrlErrorMessage)
 	}
+	// A fragment addresses client-side state, never a server path. It stays on
+	// the stored input, but is stripped before it reaches the dial address.
+	parsed.Fragment = ""
+	parsed.RawFragment = ""
 
 	defaultVars := protocolutils.GenerateVariables(parsed, false, nil)
 	optionVars := generators.BuildPayloadFromOptions(request.options.Options)
@@ -290,21 +310,13 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		return errors.Wrap(dataErr, evaluateTemplateExpressionErrorMessage)
 	}
 
-	addressToDial := addressResult.Text
-
-	parsedAddress, err := url.Parse(addressToDial)
+	addressToDial, err := resolveDialAddress(addressResult.Text, parsed.Path)
 	if err != nil {
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 
 		return errors.Wrap(err, parseUrlErrorMessage)
 	}
-
-	if parsedAddress.Path == "" || parsedAddress.Path == "/" {
-		parsedAddress.Path = parsed.Path
-	}
-
-	addressToDial = parsedAddress.String()
 
 	if err := requestOptions.HostBackoffWait(target.Context(), addressToDial); err != nil {
 		return err

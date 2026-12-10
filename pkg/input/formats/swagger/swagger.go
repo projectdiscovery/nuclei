@@ -63,6 +63,7 @@ func (j *SwaggerFormat) Parse(input io.Reader, resultsCb formats.ParseReqRespCal
 	if err != nil {
 		return errors.Wrap(err, "could not convert openapi 2.0 schema to 3.0")
 	}
+	applyCollectionFormats(schemav2, schema)
 	loader := openapi3.NewLoader()
 	err = loader.ResolveRefsIn(schema, nil)
 	if err != nil {
@@ -130,4 +131,73 @@ func normalizeYAMLValue(value interface{}) interface{} {
 		}
 	}
 	return value
+}
+
+// applyCollectionFormats carries the Swagger 2.0 collectionFormat of query
+// array parameters onto the converted v3 parameters. openapi2conv drops the
+// field, which leaves every array at the OpenAPI 3 default of repeated keys
+// while the Swagger 2.0 default is csv. The tsv format has no OpenAPI 3
+// style and is left untouched.
+//
+// A parameter that is a $ref to the top-level parameters carries no
+// collectionFormat of its own, and openapi2conv turns it into a ref to
+// components.parameters, so the format is read from its definition instead.
+func applyCollectionFormats(doc *openapi2.T, schema *openapi3.T) {
+	if schema.Components != nil {
+		for name, v2param := range doc.Parameters {
+			if v3param := schema.Components.Parameters[name]; v3param != nil && v3param.Value != nil {
+				applyCollectionFormatToParameter(v2param, v3param.Value)
+			}
+		}
+	}
+	for pathName, pathItem := range doc.Paths {
+		converted := schema.Paths.Find(pathName)
+		if converted == nil {
+			continue
+		}
+		applyCollectionFormat(pathItem.Parameters, converted.Parameters)
+		for method, operation := range pathItem.Operations() {
+			applyCollectionFormat(operation.Parameters, converted.GetOperation(method).Parameters)
+		}
+	}
+}
+
+func applyCollectionFormat(v2params []*openapi2.Parameter, v3params openapi3.Parameters) {
+	for _, v2param := range v2params {
+		for _, ref := range v3params {
+			// a $ref entry has no name on the v2 side (ResolveRefsIn already pointed
+			// Value at the component), so the name check below never matches it
+			if ref != nil && ref.Value != nil && v2param != nil && ref.Value.Name == v2param.Name && ref.Value.In == v2param.In {
+				applyCollectionFormatToParameter(v2param, ref.Value)
+			}
+		}
+	}
+}
+
+// applyCollectionFormatToParameter sets the style and explode of a converted
+// query array parameter from the collectionFormat of its Swagger 2.0 original.
+func applyCollectionFormatToParameter(v2param *openapi2.Parameter, v3param *openapi3.Parameter) {
+	if v2param == nil || v2param.Type == nil || !v2param.Type.Is("array") || v2param.In != "query" {
+		return
+	}
+	if style, explode, ok := collectionFormatStyle(v2param.CollectionFormat); ok {
+		v3param.Style = style
+		v3param.Explode = &explode
+	}
+}
+
+// collectionFormatStyle maps a Swagger 2.0 collectionFormat to an OpenAPI 3
+// style and explode pair.
+func collectionFormatStyle(format string) (string, bool, bool) {
+	switch format {
+	case "", "csv":
+		return openapi3.SerializationForm, false, true
+	case "ssv":
+		return openapi3.SerializationSpaceDelimited, false, true
+	case "pipes":
+		return openapi3.SerializationPipeDelimited, false, true
+	case "multi":
+		return openapi3.SerializationForm, true, true
+	}
+	return "", false, false
 }

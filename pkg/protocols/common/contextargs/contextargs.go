@@ -2,6 +2,7 @@ package contextargs
 
 import (
 	"context"
+	"net/http"
 	"net/http/cookiejar"
 	"strings"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	sliceutil "github.com/projectdiscovery/utils/slice"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	urlutil "github.com/projectdiscovery/utils/url"
+	"golang.org/x/net/idna"
 )
 
 var (
@@ -29,6 +31,9 @@ type Context struct {
 
 	// CookieJar shared within workflow's http templates
 	CookieJar *cookiejar.Jar
+	// activeJar overrides CookieJar when an execution needs a custom http.CookieJar
+	// (e.g. an isolated copy-on-write jar over CookieJar).
+	activeJar http.CookieJar
 
 	// Args is a workflow shared key-value store
 	args              *mapsutil.SyncLockMap[string, interface{}]
@@ -75,6 +80,16 @@ func (ctx *Context) Context() context.Context {
 	return ctx.ctx
 }
 
+type resolveOverrideKey string
+
+func normalizeOverrideHost(host string) string {
+	host = strings.TrimSpace(host)
+	if ascii, err := idna.ToASCII(host); err == nil && ascii != "" {
+		host = ascii
+	}
+	return strings.TrimSuffix(strings.ToLower(host), ".")
+}
+
 // WithCustomIP returns ctx with dials to the hostname of input pinned to its
 // CustomIP. Dials made with ctx to other hosts, such as redirect targets or a
 // proxy, are resolved as usual.
@@ -86,7 +101,17 @@ func WithCustomIP(ctx context.Context, input *MetaInput) context.Context {
 	if hostname == "" {
 		return ctx
 	}
-	return fastdialer.WithResolveOverride(ctx, hostname, input.CustomIP)
+	ctx = fastdialer.WithResolveOverride(ctx, hostname, input.CustomIP)
+	return context.WithValue(ctx, resolveOverrideKey(normalizeOverrideHost(hostname)), input.CustomIP)
+}
+
+// ResolveOverride returns the CustomIP pinned for hostname in ctx, if any.
+func ResolveOverride(ctx context.Context, hostname string) string {
+	if ctx == nil || hostname == "" {
+		return ""
+	}
+	ip, _ := ctx.Value(resolveOverrideKey(normalizeOverrideHost(hostname))).(string)
+	return ip
 }
 
 // Set the specific key-value pair
@@ -287,8 +312,26 @@ func (ctx *Context) Clone() *Context {
 		args:              ctx.args.Clone(),
 		templateVariables: ctx.templateVariables.Clone(),
 		CookieJar:         ctx.CookieJar,
+		activeJar:         ctx.activeJar,
 	}
 	return newCtx
+}
+
+// SetActiveCookieJar sets a custom http.CookieJar to use for HTTP requests
+// without replacing CookieJar.
+func (ctx *Context) SetActiveCookieJar(jar http.CookieJar) {
+	ctx.activeJar = jar
+}
+
+// ActiveCookieJar returns the custom active jar if set, or CookieJar otherwise.
+func (ctx *Context) ActiveCookieJar() http.CookieJar {
+	if ctx.activeJar != nil {
+		return ctx.activeJar
+	}
+	if ctx.CookieJar != nil {
+		return ctx.CookieJar
+	}
+	return nil
 }
 
 func (ctx *Context) CloneWithContext(parent context.Context) *Context {

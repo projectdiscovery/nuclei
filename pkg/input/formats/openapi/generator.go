@@ -118,6 +118,172 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 	return nil
 }
 
+// parameterValueString renders a parameter value as text. A list becomes its
+// items joined by sep rather than Go's bracketed slice form.
+func parameterValueString(value interface{}, sep string) string {
+	items, ok := value.([]interface{})
+	if !ok {
+		return types.ToString(value)
+	}
+	parts := make([]string, 0, len(items))
+	for _, item := range items {
+		parts = append(parts, types.ToString(item))
+	}
+	return strings.Join(parts, sep)
+}
+
+// parameterStyle returns the style a parameter is serialized with. OAS 3.0.3
+// defaults a header or path parameter to simple and everything else to form.
+func parameterStyle(value *openapi3.Parameter) string {
+	if value.Style != "" {
+		return value.Style
+	}
+	switch value.In {
+	case "header", "path":
+		return openapi3.SerializationSimple
+	}
+	return openapi3.SerializationForm
+}
+
+// explodeObjectParameter reports whether an object parameter sends its
+// properties as key=value pairs. OAS 3.0.3 defaults explode to true for the
+// form style and false for simple.
+func explodeObjectParameter(value *openapi3.Parameter) bool {
+	if value.Explode != nil {
+		return *value.Explode
+	}
+	return parameterStyle(value) == openapi3.SerializationForm
+}
+
+// objectPropertyKeys returns the object's property names in sorted order so the
+// generated request is stable.
+func objectPropertyKeys(object map[string]interface{}) []string {
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// objectParameterValue renders an object parameter as text for the header and
+// path locations, where the only styles are simple and form: exploded it is
+// key=value,key=value, and plain it is key,value,key,value.
+func objectParameterValue(value *openapi3.Parameter, object map[string]interface{}) string {
+	exploded := explodeObjectParameter(value)
+	parts := make([]string, 0, len(object)*2)
+	for _, key := range objectPropertyKeys(object) {
+		if exploded {
+			parts = append(parts, key+"="+types.ToString(object[key]))
+			continue
+		}
+		parts = append(parts, key, types.ToString(object[key]))
+	}
+	return strings.Join(parts, ",")
+}
+
+// objectCookies returns the cookies an object parameter sends. Form is the only
+// style a cookie parameter can use, and it is exploded by default, which puts
+// every property in its own cookie. A plain object stays in one cookie.
+func objectCookies(value *openapi3.Parameter, object map[string]interface{}) []*http.Cookie {
+	if !explodeObjectParameter(value) {
+		return []*http.Cookie{{Name: value.Name, Value: objectCookieValue(object)}}
+	}
+	keys := objectPropertyKeys(object)
+	cookies := make([]*http.Cookie, 0, len(keys))
+	for _, key := range keys {
+		// net/http sanitizes a cookie, dropping a name separator or a value byte
+		// it cannot send, so the form style is applied here: both the name and
+		// the value are form-encoded and come back unchanged on the wire.
+		cookies = append(cookies, &http.Cookie{Name: url.QueryEscape(key), Value: url.QueryEscape(types.ToString(object[key]))})
+	}
+	return cookies
+}
+
+// objectCookieValue renders a plain object as the value of its single cookie,
+// form-encoding the properties so a separator or a non-ASCII byte survives the
+// sanitizing net/http applies to a cookie value.
+func objectCookieValue(object map[string]interface{}) string {
+	parts := make([]string, 0, len(object)*2)
+	for _, key := range objectPropertyKeys(object) {
+		parts = append(parts, url.QueryEscape(key), url.QueryEscape(types.ToString(object[key])))
+	}
+	return strings.Join(parts, ",")
+}
+
+// overrideParameters returns the path-item parameters with the operation's
+// parameters applied over them. OAS 3.0.3 lets an operation define a parameter
+// that a path item already defines, and the operation's definition replaces it
+// by name and location; both would otherwise be serialized into the request.
+func overrideParameters(pathParams, opParams openapi3.Parameters) openapi3.Parameters {
+	overridden := make(map[string]struct{}, len(opParams))
+	for _, parameter := range opParams {
+		if parameter != nil && parameter.Value != nil {
+			overridden[parameter.Value.In+"\x00"+parameter.Value.Name] = struct{}{}
+		}
+	}
+
+	out := make(openapi3.Parameters, 0, len(pathParams)+len(opParams))
+	for _, parameter := range pathParams {
+		if parameter != nil && parameter.Value != nil {
+			if _, replaced := overridden[parameter.Value.In+"\x00"+parameter.Value.Name]; replaced {
+				continue
+			}
+		}
+		out = append(out, parameter)
+	}
+	return append(out, opParams...)
+}
+
+// explodeParameter reports whether an array is sent as repeated keys. Under
+// OAS 3.0.3 explode defaults to true only for the form style.
+func explodeParameter(value *openapi3.Parameter) bool {
+	if value.Explode != nil {
+		return *value.Explode
+	}
+	return value.Style == "" || value.Style == openapi3.SerializationForm
+}
+
+// arraySeparator picks the join separator for a non-exploded query array.
+func arraySeparator(style string) string {
+	switch style {
+	case openapi3.SerializationSpaceDelimited:
+		return " "
+	case openapi3.SerializationPipeDelimited:
+		return "|"
+	}
+	return ","
+}
+
+// objectQueryValues returns the query pairs an object parameter sends, ordered
+// by property name so the generated request is stable.
+func objectQueryValues(value *openapi3.Parameter, object map[string]interface{}) [][2]string {
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+
+	pairs := make([][2]string, 0, len(keys))
+	switch {
+	case value.Style == openapi3.SerializationDeepObject:
+		for _, key := range keys {
+			pairs = append(pairs, [2]string{value.Name + "[" + key + "]", types.ToString(object[key])})
+		}
+		return pairs
+	case explodeParameter(value):
+		for _, key := range keys {
+			pairs = append(pairs, [2]string{key, types.ToString(object[key])})
+		}
+		return pairs
+	}
+	parts := make([]string, 0, len(keys)*2)
+	for _, key := range keys {
+		parts = append(parts, key, types.ToString(object[key]))
+	}
+	return [][2]string{{value.Name, strings.Join(parts, ",")}}
+}
+
 // serverURLWithDefaults replaces the {variable} placeholders of a server URL
 // with the default value declared for each variable. Variables with no default are left as they are.
 func serverURLWithDefaults(server *openapi3.Server) string {
@@ -175,8 +341,9 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	if reqParams == nil {
 		reqParams = openapi3.NewParameters()
 	}
-	// add existing req params
-	reqParams = append(reqParams, opts.op.Parameters...)
+	// An operation parameter replaces a path-item parameter with the same name
+	// and location, so each pair is serialized once, from the operation's side.
+	reqParams = overrideParameters(reqParams, opts.op.Parameters)
 	// Select one complete requirement for this operation before adding its
 	// authentication parameters. Operation security overrides global security.
 	authParams := opts.globalParams
@@ -273,15 +440,47 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 
 		switch value.In {
 		case "query":
-			query.Set(value.Name, types.ToString(paramValue))
+			// An object is sent as its own keys, by style: deepObject uses
+			// name[key]=value, form repeats key=value when exploded and joins
+			// them into name=key,value when not.
+			if object, ok := paramValue.(map[string]interface{}); ok {
+				// Each parameter is serialized once, so an emitted key is left
+				// alone: it can belong to another parameter that happens to use
+				// the same name as one of this object's properties.
+				for _, pair := range objectQueryValues(value, object) {
+					query.Add(pair[0], pair[1])
+				}
+			} else if items, ok := paramValue.([]interface{}); ok && explodeParameter(value) {
+				for _, item := range items {
+					query.Add(value.Name, types.ToString(item))
+				}
+			} else {
+				query.Add(value.Name, parameterValueString(paramValue, arraySeparator(value.Style)))
+			}
 		case "header":
-			req.Header.Set(value.Name, types.ToString(paramValue))
+			// An object is sent by style: key=value pairs when exploded and
+			// key,value pairs otherwise.
+			if object, ok := paramValue.(map[string]interface{}); ok {
+				req.Header.Set(value.Name, objectParameterValue(value, object))
+			} else {
+				req.Header.Set(value.Name, parameterValueString(paramValue, ","))
+			}
 		case "path":
+			pathValue := parameterValueString(paramValue, ",")
+			if object, ok := paramValue.(map[string]interface{}); ok {
+				pathValue = objectParameterValue(value, object)
+			}
 			opts.requestPath = fasttemplate.ExecuteStringStd(opts.requestPath, "{", "}", map[string]interface{}{
-				value.Name: types.ToString(paramValue),
+				value.Name: pathValue,
 			})
 		case "cookie":
-			req.AddCookie(&http.Cookie{Name: value.Name, Value: types.ToString(paramValue)})
+			if object, ok := paramValue.(map[string]interface{}); ok {
+				for _, cookie := range objectCookies(value, object) {
+					req.AddCookie(cookie)
+				}
+			} else {
+				req.AddCookie(&http.Cookie{Name: value.Name, Value: parameterValueString(paramValue, ",")})
+			}
 		}
 	}
 	if missingAuth {

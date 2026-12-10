@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -30,23 +29,6 @@ import (
 
 // Keep duration assertions above the timer granularity of fast local sockets on Windows.
 const durationObservationDelay = 10 * time.Millisecond
-
-// resolveAddress mirrors the path resolution logic in executeRequestWithPayloads.
-// it parses the template address and the input URL then applies the path rule.
-func resolveAddress(templateAddress, inputURL string) (string, error) {
-	parsedAddress, err := url.Parse(templateAddress)
-	if err != nil {
-		return "", err
-	}
-	parsed, err := urlutil.Parse(inputURL)
-	if err != nil {
-		return "", err
-	}
-	if parsedAddress.Path == "" || parsedAddress.Path == "/" {
-		parsedAddress.Path = parsed.Path
-	}
-	return parsedAddress.String(), nil
-}
 
 func TestAddressResolution(t *testing.T) {
 	tests := []struct {
@@ -87,6 +69,14 @@ func TestAddressResolution(t *testing.T) {
 			templateAddress: "wss://example.com",
 			inputURL:        "https://example.com/api/ws",
 			expected:        "wss://example.com/api/ws",
+		},
+
+		// a fragment is client-side state and is never dialed
+		{
+			name:            "fragment from the rendered address is dropped",
+			templateAddress: "wss://example.com/api#/admin",
+			inputURL:        "https://example.com/api#/admin",
+			expected:        "wss://example.com/api",
 		},
 		{
 			name:            "root template path - input path used",
@@ -204,7 +194,9 @@ func TestAddressResolution(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := resolveAddress(tt.templateAddress, tt.inputURL)
+			parsed, err := urlutil.Parse(tt.inputURL)
+			require.NoError(t, err)
+			result, err := resolveDialAddress(tt.templateAddress, parsed.Path)
 			require.NoError(t, err)
 			require.Equal(t, tt.expected, result)
 		})
@@ -727,4 +719,36 @@ func TestWebSocketRejectsOversizedServerMessage(t *testing.T) {
 	err := request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), target), nil, nil, func(*output.InternalWrappedEvent) { events++ })
 	require.ErrorContains(t, err, "larger than 1024 bytes")
 	require.Zero(t, events)
+}
+
+// The dialed address is reported as "matched". A fragment on the input or on
+// the rendered template address must not reach it.
+func TestWebSocketFragmentIsNotDialed(t *testing.T) {
+	server := testutils.NewWebsocketServer("", func(conn net.Conn) { _ = conn.Close() }, func(string) bool { return true })
+	t.Cleanup(server.Close)
+	base := strings.ReplaceAll(server.URL, "http", "ws")
+
+	cases := []struct {
+		name, address, input, want string
+	}{
+		{"fragment on the input through BaseURL", "{{BaseURL}}", base + "/api#/admin", base + "/api"},
+		{"fragment on the template address", base + "/api#/admin", base + "/api", base + "/api"},
+		{"fragment on both", base + "#top", base + "/api#/admin", base + "/api"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			options := testutils.DefaultOptions.Copy()
+			options.SetExecutionID(t.Name())
+			testutils.Init(options)
+			t.Cleanup(func() { testutils.Cleanup(options) })
+			executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "websocket-fragment"})
+			request := &Request{ID: "websocket-fragment", Address: tc.address}
+			require.NoError(t, request.Compile(executerOpts))
+
+			var got output.InternalEvent
+			input := contextargs.NewWithInput(context.Background(), tc.input)
+			require.NoError(t, request.ExecuteWithResults(input, nil, nil, func(e *output.InternalWrappedEvent) { got = e.InternalEvent }))
+			require.Equal(t, tc.want, got["matched"])
+		})
+	}
 }
