@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 
@@ -15,6 +16,7 @@ import (
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	urlutil "github.com/projectdiscovery/utils/url"
 	"go.uber.org/multierr"
+	"golang.org/x/net/idna"
 )
 
 // initialize state of headless protocol
@@ -175,23 +177,65 @@ func IsHostAllowed(executionId string, targetUrl string) bool {
 	}
 
 	canonHost := CanonicalizeHost(host)
+	if canonHost == "" || isExcludedTarget(excludedTargets, rawTarget, host, canonHost) {
+		return false
+	}
+	if addr, err := netip.ParseAddr(canonHost); err == nil {
+		unmapped := addr.WithZone("").Unmap().String()
+		return !isExcludedTarget(excludedTargets, unmapped) && np.Validate(unmapped)
+	}
 
-	// Check explicit ExcludeTargets against raw, host, and canonical host
+	// np.ValidateHost skips hostname DenyRules/AllowRules and always runs DNS.
+	// Enforce hostname rules first (matching fastdialer), and only run DNS
+	// validation when an IP-range policy is active.
+	lookupHost, ok := validatePolicyHost(np, canonHost)
+	if !ok || isExcludedTarget(excludedTargets, lookupHost) {
+		return false
+	}
+	if (np.DenyRanger == nil || np.DenyRanger.Size() == 0) && (np.AllowRanger == nil || np.AllowRanger.Size() == 0) {
+		return true
+	}
+	_, ok = np.ValidateHost(lookupHost)
+	return ok
+}
+
+func isExcludedTarget(excludedTargets []string, vals ...string) bool {
 	for _, excluded := range excludedTargets {
-		ex := CanonicalizeHost(strings.TrimSpace(excluded))
-		if ex != "" {
-			if strings.EqualFold(canonHost, ex) || strings.EqualFold(host, ex) || strings.EqualFold(rawTarget, ex) {
-				return false
+		if ex := CanonicalizeHost(strings.TrimSpace(excluded)); ex != "" {
+			exTrimmed := strings.TrimSuffix(ex, ".")
+			for _, v := range vals {
+				if strings.EqualFold(v, ex) || (exTrimmed != "" && strings.EqualFold(strings.TrimSuffix(v, "."), exTrimmed)) {
+					return true
+				}
 			}
 		}
 	}
+	return false
+}
 
-	// The policy stores IPv4 prefixes. A mapped form such as ::ffff:203.0.113.10
-	// has to be judged as 203.0.113.10, or an allow-listed address is rejected.
-	if _, ok := np.ValidateHost(canonHost); !ok {
-		return false
+func validatePolicyHost(np *networkpolicy.NetworkPolicy, canonHost string) (string, bool) {
+	trimmed := strings.TrimSuffix(canonHost, ".")
+	if trimmed == "" || strings.HasSuffix(trimmed, ".") || strings.Contains(trimmed, "..") {
+		return "", false
 	}
-	return true
+	lower := strings.ToLower(trimmed)
+	lookup, forms := trimmed, []string{canonHost, trimmed, lower}
+	if ascii, err := idna.ToASCII(lower); err == nil && ascii != "" {
+		lookup, forms = ascii, append(forms, ascii)
+	}
+	if uni, err := idna.ToUnicode(lower); err == nil && uni != "" {
+		forms = append(forms, uni)
+	}
+	denyOnly := *np
+	denyOnly.AllowRules = nil
+	allowed := len(np.AllowRules) == 0
+	for _, f := range forms {
+		if !denyOnly.Validate(f) {
+			return "", false
+		}
+		allowed = allowed || np.Validate(f)
+	}
+	return lookup, allowed
 }
 
 // SetupHeadlessNetworkPolicy configures CDP Network blocking and WebSocket interception
