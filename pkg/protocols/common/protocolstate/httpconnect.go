@@ -117,11 +117,17 @@ func (d *httpConnectDialer) DialContext(ctx context.Context, network, address st
 		_ = conn.Close()
 		return nil, fmt.Errorf("could not read CONNECT response from proxy %s: %w", proxyAddr, err)
 	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	// RFC 9110 section 9.3.6: any 2xx response means the tunnel is open.
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		_ = resp.Body.Close()
 		_ = conn.Close()
 		return nil, fmt.Errorf("proxy %s refused CONNECT to %s: %s", proxyAddr, address, resp.Status)
 	}
+	// A successful response's body is deliberately not closed: a compliant
+	// 2xx CONNECT response carries no Content-Length (same RFC section), so
+	// the body is the unbounded tunnel reader, and closing a body that a
+	// non-compliant proxy still framed with a Content-Length would eat
+	// tunnel bytes.
 
 	_ = conn.SetDeadline(time.Time{})
 	tunnel := &tunnelConn{Conn: conn, remote: tunnelAddr(address)}

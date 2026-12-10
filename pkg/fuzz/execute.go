@@ -133,11 +133,11 @@ func (rule *Rule) Execute(input *ExecuteRuleInput) (err error) {
 		}
 
 		if rule.options.FuzzStatsDB != nil {
-			_ = comp.Iterate(func(key string, value interface{}) error {
+			_ = comp.Iterate(func(key string, _ interface{}) error {
 				rule.options.FuzzStatsDB.RecordComponentEvent(fuzzStats.ComponentEvent{
 					URL:           input.Input.MetaInput.Target(),
 					ComponentType: componentName,
-					ComponentName: fmt.Sprintf("%v", value),
+					ComponentName: key,
 				})
 				return nil
 			})

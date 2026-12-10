@@ -446,3 +446,97 @@ func TestExtractPathParamsTracksSubstitutionBoundaries(t *testing.T) {
 		"second": "bookTitle77",
 	}))
 }
+
+func TestGenerateRequestsOperationParamOverridesPathItemParam(t *testing.T) {
+	doc := `{
+		"openapi": "3.0.3",
+		"info": {"title": "Override test", "version": "1.0"},
+		"servers": [{"url": "https://example.com"}],
+		"paths": {
+			"/items/{first}/{second}": {
+				"parameters": [
+					{
+						"name": "first",
+						"in": "path",
+						"required": true,
+						"schema": {"type": "string", "example": "a/b"}
+					},
+					{
+						"name": "second",
+						"in": "path",
+						"required": true,
+						"schema": {"type": "string", "example": "s1"}
+					}
+				],
+				"get": {
+					"parameters": [
+						{
+							"name": "first",
+							"in": "path",
+							"required": true,
+							"schema": {"type": "string", "example": "single"}
+						}
+					],
+					"responses": {"200": {"description": "OK"}}
+				}
+			}
+		}
+	}`
+
+	schema, err := openapi3.NewLoader().LoadFromData([]byte(doc))
+	require.NoError(t, err)
+
+	var got *httpTypes.RequestResponse
+	err = GenerateRequestsFromSchema(schema, formats.InputFormatOptions{SkipFormatValidation: true}, func(rr *httpTypes.RequestResponse) bool {
+		got = rr
+		return false
+	})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "/items/single/s1", got.URL.Path)
+	require.Equal(t, map[string]string{"2": "first", "3": "second"}, got.PathParams)
+}
+
+func TestGenerateRequestsScalarAfterExplodedObjectQuery(t *testing.T) {
+	doc := `{
+		"openapi":"3.0.3",
+		"info":{"title":"Query order test","version":"1.0"},
+		"servers":[{"url":"https://example.com"}],
+		"paths":{
+			"/items":{
+				"get":{
+					"parameters":[
+						{
+							"name":"filter",
+							"in":"query",
+							"style":"form",
+							"explode":true,
+							"schema":{
+								"type":"object",
+								"example":{"page":"1"},
+								"properties":{"page":{"type":"string","example":"1"}}
+							}
+						},
+						{
+							"name":"page",
+							"in":"query",
+							"schema":{"type":"string","example":"2"}
+						}
+					],
+					"responses":{"200":{"description":"OK"}}
+				}
+			}
+		}
+	}`
+
+	schema, err := openapi3.NewLoader().LoadFromData([]byte(doc))
+	require.NoError(t, err)
+
+	var rawQuery string
+	err = GenerateRequestsFromSchema(schema, formats.InputFormatOptions{}, func(rr *httpTypes.RequestResponse) bool {
+		rawQuery = rr.URL.RawQuery
+		return false
+	})
+	require.NoError(t, err)
+	require.Equal(t, "page=1&page=2", rawQuery)
+}

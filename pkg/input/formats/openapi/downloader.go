@@ -77,10 +77,15 @@ func (d *OpenAPIDownloader) Download(urlStr, tmpDir string, httpClient *retryabl
 		return "", fmt.Errorf("not an OpenAPI spec (missing 'openapi' field)")
 	}
 
-	// Extract host from URL for server configuration
-	parsedURL, err := url.Parse(urlStr)
-	if err != nil {
-		return "", errors.Wrap(err, "failed to parse URL")
+	// Resolve servers against the URL the spec was finally served from: after a
+	// redirect (a CDN, a docs host) the requested URL is not where relative
+	// server paths and the default server belong.
+	parsedURL := resp.Request.URL
+	if parsedURL == nil {
+		var parseErr error
+		if parsedURL, parseErr = url.Parse(urlStr); parseErr != nil {
+			return "", errors.Wrap(parseErr, "failed to parse URL")
+		}
 	}
 	host := parsedURL.Host
 	scheme := parsedURL.Scheme
@@ -94,6 +99,8 @@ func (d *OpenAPIDownloader) Download(urlStr, tmpDir string, httpClient *retryabl
 		spec["servers"] = []map[string]interface{}{{"url": scheme + "://" + host}}
 	} else if serverList, ok := servers.([]interface{}); ok && len(serverList) == 0 {
 		spec["servers"] = []map[string]interface{}{{"url": scheme + "://" + host}}
+	} else if ok {
+		resolveRelativeServers(serverList, parsedURL)
 	}
 
 	// Marshal back to JSON
@@ -108,15 +115,13 @@ func (d *OpenAPIDownloader) Download(urlStr, tmpDir string, httpClient *retryabl
 		return "", errors.Wrap(err, "failed to create openapi directory")
 	}
 
-	// Generate filename
-	filename := fmt.Sprintf("openapi-spec-%d.json", time.Now().Unix())
-	filePath := filepath.Join(openapiDir, filename)
-
-	// Write file
-	file, err := os.Create(filePath)
+	// A unique name per download: a name built from the clock second made two
+	// specs downloaded in the same second overwrite each other.
+	file, err := os.CreateTemp(openapiDir, "openapi-spec-*.json")
 	if err != nil {
 		return "", fmt.Errorf("failed to create file: %w", err)
 	}
+	filePath := file.Name()
 
 	defer func() {
 		_ = file.Close()
@@ -133,4 +138,32 @@ func (d *OpenAPIDownloader) Download(urlStr, tmpDir string, httpClient *retryabl
 // SupportedExtensions returns the list of supported file extensions for OpenAPI
 func (d *OpenAPIDownloader) SupportedExtensions() []string {
 	return []string{".json"}
+}
+
+var serverVariableBraces = strings.NewReplacer("%7B", "{", "%7b", "{", "%7D", "}", "%7d", "}")
+
+// resolveRelativeServers rewrites relative server URLs, such as "/v1", against
+// the URL the spec was downloaded from, as the OpenAPI specification
+// describes. Without it the generated requests have no scheme or host and
+// every operation fails.
+func resolveRelativeServers(servers []interface{}, specURL *url.URL) {
+	for _, entry := range servers {
+		server, ok := entry.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		raw, ok := server["url"].(string)
+		if !ok || raw == "" {
+			continue
+		}
+		ref, err := url.Parse(raw)
+		if err != nil || ref.Scheme != "" || ref.Host != "" {
+			continue
+		}
+		resolved := specURL.ResolveReference(ref)
+		resolved.RawQuery, resolved.Fragment = "", ""
+		// url.URL.String percent-encodes the braces of {variable} placeholders,
+		// which would break the variable substitution that follows.
+		server["url"] = serverVariableBraces.Replace(resolved.String())
+	}
 }

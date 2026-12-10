@@ -230,7 +230,9 @@ func (p *Page) WaitVisible(act *Action, out ActionData) error {
 }
 
 func (p *Page) Sleeper(pollTimeout, timeout time.Duration) *Page {
+	p.mutex.RLock()
 	page := *p
+	p.mutex.RUnlock()
 	page.page = page.Page().Sleeper(func() utils.Sleeper {
 		return createBackOffSleeper(pollTimeout, timeout)
 	})
@@ -238,7 +240,9 @@ func (p *Page) Sleeper(pollTimeout, timeout time.Duration) *Page {
 }
 
 func (p *Page) Timeout(timeout time.Duration) *Page {
+	p.mutex.RLock()
 	page := *p
+	p.mutex.RUnlock()
 	page.page = page.Page().Timeout(timeout)
 	return &page
 }
@@ -437,19 +441,31 @@ func (p *Page) NavigateURL(action *Action, out ActionData) error {
 		return errkit.Newf("failed to parse url %v while creating http request", url)
 	}
 
-	// ===== parameter automerge =====
-	// while merging parameters first preference is given to target params
-	finalparams := parsedURL.Params.Clone()
-	finalparams.Merge(p.inputURL.Params.Encode())
-	parsedURL.Params = finalparams
+	mergeNavigateParams(parsedURL, p.inputURL)
 
+	historyStart := p.historyLen()
 	if err := p.page.Navigate(parsedURL.String()); err != nil {
+		return errkit.Wrapf(err, "could not navigate to url %s", parsedURL.String())
+	}
+	if err := p.emptyErrorNavigation(historyStart); err != nil {
 		return errkit.Wrapf(err, "could not navigate to url %s", parsedURL.String())
 	}
 
 	p.updateLastNavigatedURL()
 
 	return nil
+}
+
+// mergeNavigateParams merges the target's query parameters ahead of the
+// template action's, so on a duplicate name the target's value comes first,
+// matching the HTTP protocol's request builder (build_request.go), which also
+// gives first preference to target params. The input URL's parameters are
+// cloned, never mutated, since the input URL is shared across the page's
+// actions.
+func mergeNavigateParams(actionURL, inputURL *urlutil.URL) {
+	finalparams := inputURL.Params.Clone()
+	finalparams.Merge(actionURL.Params.Encode())
+	actionURL.Params = finalparams
 }
 
 // RunScript runs a script on the loaded page
@@ -495,8 +511,55 @@ func (p *Page) ClickElement(act *Action, out ActionData) error {
 	if err = element.ScrollIntoView(); err != nil {
 		return errors.Wrap(err, errCouldNotScroll)
 	}
+
+	// If the click triggers a main-frame navigation (such as a form submit or
+	// link), wait for the new document to finish loading so subsequent actions
+	// and matchers see the post-navigation DOM consistently across browsers.
+	navStarted := make(chan struct{})
+	navStopped := make(chan struct{})
+	var startOnce, stopOnce sync.Once
+	watchPage, cancelWatch := p.page.WithCancel()
+	wait := watchPage.EachEvent(func(e *proto.PageFrameStartedLoading) {
+		if e.FrameID == p.page.FrameID {
+			startOnce.Do(func() { close(navStarted) })
+		}
+	}, func(e *proto.PageFrameStoppedLoading) bool {
+		if e.FrameID != p.page.FrameID {
+			return false
+		}
+		select {
+		case <-navStarted:
+			stopOnce.Do(func() { close(navStopped) })
+			return true
+		default:
+			return false
+		}
+	})
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		wait()
+	}()
+	defer func() {
+		cancelWatch()
+		<-watchDone
+	}()
+
 	if err = element.Click(proto.InputMouseButtonLeft, 1); err != nil {
 		return errors.Wrap(err, "could not click element")
+	}
+
+	pageCtx := p.page.GetContext()
+	timer := time.NewTimer(150 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-navStarted:
+		select {
+		case <-navStopped:
+		case <-pageCtx.Done():
+		}
+	case <-timer.C:
+	case <-pageCtx.Done():
 	}
 	return nil
 }
@@ -767,6 +830,18 @@ func (p *Page) SelectInputElement(act *Action, out ActionData) error {
 
 // WaitPageLifecycleEvent waits for specified page lifecycle event name
 func (p *Page) WaitPageLifecycleEvent(act *Action, out ActionData, event proto.PageLifecycleEventName) error {
+	if event == proto.PageLifecycleEventNameLoad {
+		dur, err := getTimeout(p, act)
+		if err != nil {
+			return err
+		}
+		if err := p.page.Timeout(dur).WaitLoad(); err != nil {
+			return err
+		}
+		p.updateLastNavigatedURL()
+		return nil
+	}
+
 	fn, err := getNavigationFunc(p, act, event)
 	if err != nil {
 		return err
@@ -1047,9 +1122,21 @@ func (p *Page) SleepAction(act *Action, out ActionData) error {
 		return err
 	}
 
-	time.Sleep(duration)
+	// the page context ends with the scan context and the page timeout, so
+	// a long sleep does not hold the worker after either of them
+	return sleepContext(p.page.GetContext(), duration)
+}
 
-	return nil
+// sleepContext waits for duration, or returns the error of ctx when it ends first.
+func sleepContext(ctx context.Context, duration time.Duration) error {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // selectorBy returns a selector from a representation.

@@ -70,9 +70,14 @@ func (q *Path) Parse(req *retryablehttp.Request) (bool, error) {
 	usedKeys := make(map[string]struct{}, len(segments))
 
 	// First assign named path parameters when provided (e.g. from OpenAPI).
+	// Ignore a numeric name that collides with another segment's 1-based
+	// positional index so unnamed segments remain addressable.
 	for i := range segments {
 		idxKey := strconv.Itoa(i + 1)
 		if name, ok := q.pathParams[idxKey]; ok && name != "" {
+			if n, err := strconv.Atoi(name); err == nil && n >= 1 && n <= len(segments) && n != i+1 {
+				continue
+			}
 			if _, exists := usedKeys[name]; !exists {
 				q.segmentKeys[i] = name
 				usedKeys[name] = struct{}{}
@@ -147,7 +152,9 @@ func (q *Path) Rebuild() (*retryablehttp.Request, error) {
 	for i := 1; i < len(originalSplit); i++ {
 		originalSegment := originalSplit[i]
 		if originalSegment == "" {
-			// Skip empty segments
+			// Keep empty segments (trailing slash, "//") so the fuzzed
+			// path has the same shape as the original one.
+			rebuiltSegments = append(rebuiltSegments, "")
 			continue
 		}
 

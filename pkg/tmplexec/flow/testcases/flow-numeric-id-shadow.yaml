@@ -1,0 +1,27 @@
+id: flow-numeric-id-shadow
+
+info:
+  name: flow template with a numeric request id shadowing a position
+  author: pdteam
+  severity: info
+
+flow: |
+  http("1")
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/first"
+    matchers:
+      - type: word
+        words:
+          - "first"
+
+  - id: "1"
+    method: GET
+    path:
+      - "{{BaseURL}}/second"
+    matchers:
+      - type: word
+        words:
+          - "second"
