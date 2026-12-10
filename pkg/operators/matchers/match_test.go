@@ -1,6 +1,7 @@
 package matchers
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/govaluate"
@@ -435,12 +436,167 @@ func TestMatchWords_CaseInsensitive_DynamicValue(t *testing.T) {
 	require.Equal(t, []string{"example.com"}, matched)
 }
 
+func TestMatchWords_CaseInsensitive_MixedCaseVariablesAndDSL(t *testing.T) {
+	t.Run("mixed-case built-in variable", func(t *testing.T) {
+		m := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			CaseInsensitive: true,
+			Words:           []string{"Welcome {{BaseURL}}"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.Equal(t, []string{"Welcome {{BaseURL}}"}, m.Words)
+
+		isMatched, matched := m.MatchWords("welcome HTTPS://EXAMPLE.COM/app", map[string]interface{}{
+			"BaseURL": "https://Example.COM/app",
+		})
+		require.True(t, isMatched)
+		require.Equal(t, []string{"welcome https://example.com/app"}, matched)
+	})
+
+	t.Run("general marker variable", func(t *testing.T) {
+		m := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			CaseInsensitive: true,
+			Words:           []string{"§Host§"},
+		}
+		require.NoError(t, m.CompileMatchers())
+
+		isMatched, matched := m.MatchWords("host: EXAMPLE.COM", map[string]interface{}{
+			"Host": "Example.COM",
+		})
+		require.True(t, isMatched)
+		require.Equal(t, []string{"example.com"}, matched)
+	})
+
+	t.Run("case-sensitive DSL argument", func(t *testing.T) {
+		m := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			CaseInsensitive: true,
+			Words:           []string{"{{base64('Admin')}}"},
+		}
+		require.NoError(t, m.CompileMatchers())
+
+		isMatched, matched := m.MatchWords("token=QWRtaW4=", nil)
+		require.True(t, isMatched)
+		require.Equal(t, []string{"qwrtaw4="}, matched)
+	})
+
+	t.Run("static words still lowercased at compile time", func(t *testing.T) {
+		m := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			CaseInsensitive: true,
+			Words:           []string{"StaticWord", "unclosed {{Marker"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.Equal(t, []string{"staticword", "unclosed {{marker"}, m.Words)
+
+		isMatched, matched := m.MatchWords("STATICWORD", nil)
+		require.True(t, isMatched)
+		require.Equal(t, []string{"staticword"}, matched)
+	})
+
+	t.Run("render error fallback stays case-insensitive under OR", func(t *testing.T) {
+		m := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			Condition:       "or",
+			CaseInsensitive: true,
+			Words:           []string{"Prefix-{{base64_decode(bad)}}"},
+		}
+		require.NoError(t, m.CompileMatchers())
+
+		isMatched, matched := m.MatchWords("prefix-{{base64_decode(bad)}}", map[string]interface{}{
+			"bad": "!!!",
+		})
+		require.True(t, isMatched)
+		require.Equal(t, []string{"prefix-{{base64_decode(bad)}}"}, matched)
+	})
+}
+
 func TestMatcher_MatchDSL_ErrorHandling(t *testing.T) {
 	// First expression errors (division by zero), second is true
 	m := &Matcher{Type: MatcherTypeHolder{MatcherType: DSLMatcher}, Condition: "or", DSL: []string{"1 / 0", "1 == 1"}}
 	require.NoError(t, m.CompileMatchers())
 	ok := m.MatchDSL(map[string]interface{}{})
 	require.True(t, ok)
+}
+
+func TestMatcher_MatchDSL_ConditionSemantics(t *testing.T) {
+	t.Run("AND returns false when non-final expression returns non-bool", func(t *testing.T) {
+		m := &Matcher{
+			Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
+			Condition: "and",
+			DSL:       []string{"len(body)", "status_code == 200"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.False(t, m.MatchDSL(map[string]interface{}{
+			"body":        "",
+			"status_code": 200,
+		}))
+	})
+
+	t.Run("AND returns false when final expression returns non-bool", func(t *testing.T) {
+		m := &Matcher{
+			Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
+			Condition: "and",
+			DSL:       []string{"status_code == 200", "len(body)"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.False(t, m.MatchDSL(map[string]interface{}{
+			"body":        "hello",
+			"status_code": 200,
+		}))
+	})
+
+	t.Run("OR continues after non-bool expression", func(t *testing.T) {
+		m := &Matcher{
+			Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
+			Condition: "or",
+			DSL:       []string{"len(body)", "status_code == 200"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.True(t, m.MatchDSL(map[string]interface{}{
+			"body":        "",
+			"status_code": 200,
+		}))
+	})
+
+	t.Run("OR continues after marker resolution error", func(t *testing.T) {
+		expr := "contains(body, '{{base64_decode(bad)}}')"
+		data := map[string]interface{}{
+			"body":        "hello",
+			"bad":         "!!!",
+			"status_code": 200,
+		}
+		_, err := resolveDSLStringMarkers(expr, data, nil)
+		require.Error(t, err)
+
+		m := &Matcher{
+			Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
+			Condition: "or",
+			DSL:       []string{expr, "status_code == 200"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.True(t, m.MatchDSL(data))
+	})
+
+	t.Run("AND returns false on marker resolution error", func(t *testing.T) {
+		expr := "contains(body, '{{base64_decode(bad)}}')"
+		data := map[string]interface{}{
+			"body":        "hello",
+			"bad":         "!!!",
+			"status_code": 200,
+		}
+		_, err := resolveDSLStringMarkers(expr, data, nil)
+		require.Error(t, err)
+
+		m := &Matcher{
+			Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
+			Condition: "and",
+			DSL:       []string{expr, "status_code == 200"},
+		}
+		require.NoError(t, m.CompileMatchers())
+		require.False(t, m.MatchDSL(data))
+	})
 }
 
 // TestMatcher_MatchXPath_XMLPrologHTMLFallback covers documents that declare
@@ -486,4 +642,92 @@ func TestMatcher_MatchXPath_XMLPrologNoFallbackOnMiss(t *testing.T) {
 
 	isMatched = m.MatchXPath(body)
 	require.False(t, isMatched, "Well-formed XML must not be searched again with the case-folding HTML parser")
+}
+
+func TestMatchWords_CaseInsensitive_ASCIIFold(t *testing.T) {
+	// The new paths run only on a corpus of 64 bytes or more.
+	pad := strings.Repeat("x", 64)
+	tests := []struct {
+		name      string
+		corpus    string
+		words     []string
+		condition string
+		matchAll  bool
+		want      bool
+		wantWords []string
+	}{
+		{"fold first word", pad + "Server: APACHE Tomcat/9.0", []string{"apache tomcat", "kelvin"}, "or", false, true, []string{"apache tomcat"}},
+		{"later word in lowercase copy", pad + "Server: APACHE Tomcat/9.0", []string{"nginx", "tomcat"}, "or", false, true, []string{"tomcat"}},
+		{"and", pad + "Server: APACHE Tomcat/9.0", []string{"apache", "tomcat/9"}, "and", false, true, []string{"apache", "tomcat/9"}},
+		{"and miss", pad + "Server: APACHE Tomcat/9.0", []string{"apache", "nginx"}, "and", false, false, []string{}},
+		{"many candidates", strings.Repeat("aA", 64) + "ABC", []string{"abc", "aab"}, "or", true, true, []string{"abc", "aab"}},
+		{"non-ascii word", pad + "CAFE", []string{"café"}, "or", false, false, []string{}},
+		{"lowercase corpus", pad + "server: nginx", []string{"nginx"}, "or", false, true, []string{"nginx"}},
+		{"kelvin sign lowercases to ascii", pad + "unit: \u212aELVIN", []string{"kelvin"}, "or", false, true, []string{"kelvin"}},
+		{"invalid utf-8", pad + "\xffADMIN", []string{"admin"}, "or", false, true, []string{"admin"}},
+		{"short corpus", "Server: APACHE", []string{"apache"}, "or", false, true, []string{"apache"}},
+		{"and first word miss", pad + "Server: APACHE", []string{"nginx", "apache"}, "and", false, false, []string{}},
+		{"and one word", pad + "Server: APACHE", []string{"apache"}, "and", false, true, []string{"apache"}},
+		{"render error", pad + "Server: APACHE", []string{"{{base64_decode(1,2,3)}}", "apache"}, "and", false, false, []string{}},
+		{"empty word", pad + "Server: APACHE", []string{""}, "or", false, true, []string{""}},
+		{"first byte not a letter", pad + `{"ROLE":"ADMIN"}`, []string{`"admin"`}, "or", false, true, []string{`"admin"`}},
+		{"miss at the end", pad + "ADMIX", []string{"admin"}, "or", false, false, []string{}},
+		{"non-ascii first byte", "É" + pad + "ADMIN", []string{"admin"}, "or", false, true, []string{"admin"}},
+		{"non-ascii corpus with upper case", pad + "ADMIN É", []string{"admin é"}, "or", false, true, []string{"admin é"}},
+		{"non-ascii corpus in lowercase", pad + "admin é", []string{"admin"}, "or", false, true, []string{"admin"}},
+		{"32 words fold", strings.Repeat(pad, 8) + "ADMIN", append(make([]string, 31), "admin"), "and", false, true, append(make([]string, 31), "admin")},
+		{"33 words copy", strings.Repeat(pad, 8) + "ADMIN", append(make([]string, 32), "admin"), "and", false, true, append(make([]string, 32), "admin")},
+		{"too many words for the corpus", pad + "ADMIN", []string{"x", "xx", "xxx", "xxxx", "admin"}, "and", false, true, []string{"x", "xx", "xxx", "xxxx", "admin"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &Matcher{
+				Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+				CaseInsensitive: true,
+				Words:           tt.words,
+				Condition:       tt.condition,
+				MatchAll:        tt.matchAll,
+			}
+			require.NoError(t, m.CompileMatchers())
+
+			isMatched, matched := m.MatchWords(tt.corpus, nil)
+			require.Equal(t, tt.want, isMatched)
+			require.Equal(t, tt.wantWords, matched)
+		})
+	}
+}
+
+// AND with match-all: every value has to be present, and the collected list
+// comes back from the post-loop return rather than the end-of-loop one.
+func TestMatchBinary_MatchAllWithAnd(t *testing.T) {
+	m := &Matcher{Type: MatcherTypeHolder{MatcherType: BinaryMatcher}, Condition: "and", MatchAll: true, Binary: []string{"414141", "50494e47"}} // "AAA", "PING"
+	require.NoError(t, m.CompileMatchers())
+
+	ok, got := m.MatchBinary("xxPINGyyAAAzz")
+	require.True(t, ok)
+	require.Equal(t, []string{"AAA", "PING"}, got)
+
+	// a missing value fails the AND even with match-all
+	ok, got = m.MatchBinary("xxAAAzz")
+	require.False(t, ok)
+	require.Empty(t, got)
+}
+
+func TestMatchBinary_MatchAllCollectsEveryMatch(t *testing.T) {
+	m := &Matcher{Type: MatcherTypeHolder{MatcherType: BinaryMatcher}, Condition: "or", MatchAll: true, Binary: []string{"414141", "50494e47", "5a5a5a"}} // "AAA", "PING", "ZZZ"
+	require.NoError(t, m.CompileMatchers())
+
+	ok, got := m.MatchBinary("xxPINGyyAAAzz")
+	require.True(t, ok)
+	require.Equal(t, []string{"AAA", "PING"}, got)
+
+	ok, got = m.MatchBinary("nothing here")
+	require.False(t, ok)
+	require.Empty(t, got)
+
+	// Without match-all the first match still wins.
+	m.MatchAll = false
+	ok, got = m.MatchBinary("xxPINGyyAAAzz")
+	require.True(t, ok)
+	require.Equal(t, []string{"AAA"}, got)
 }

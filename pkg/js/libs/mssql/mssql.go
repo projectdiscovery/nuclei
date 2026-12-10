@@ -247,6 +247,9 @@ func (c *MSSQLClient) ExecuteQuery(ctx context.Context, host string, port int, u
 
 	data, err := utils.UnmarshalSQLRows(rows)
 	if err != nil {
+		if errors.Is(err, utils.ErrSQLRowsIncomplete) {
+			return nil, err
+		}
 		if data != nil && len(data.Rows) > 0 {
 			return data, nil
 		}
@@ -256,9 +259,13 @@ func (c *MSSQLClient) ExecuteQuery(ctx context.Context, host string, port int, u
 }
 
 func mssqlConnString(target, username, password, dbName string) string {
-	return fmt.Sprintf("sqlserver://%s:%s@%s?database=%s&connection+timeout=30",
-		url.PathEscape(username),
-		url.PathEscape(password),
-		target,
-		url.QueryEscape(dbName))
+	// PathEscape leaves ':' alone, so "a:b" as a user name was read as user "a"
+	// with password "b:...". UserPassword escapes the user info properly.
+	u := url.URL{
+		Scheme:   "sqlserver",
+		User:     url.UserPassword(username, password),
+		Host:     target,
+		RawQuery: "database=" + url.QueryEscape(dbName) + "&connection+timeout=30",
+	}
+	return u.String()
 }

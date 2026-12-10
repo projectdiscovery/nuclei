@@ -7,9 +7,11 @@ import (
 	"github.com/antchfx/htmlquery"
 	"github.com/antchfx/xmlquery"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+	"golang.org/x/net/html"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/xmldecl"
 )
 
 // ExtractRegex extracts text from a corpus and returns it
@@ -86,7 +88,7 @@ func (e *Extractor) ExtractKval(data map[string]interface{}) map[string]struct{}
 
 // ExtractXPath extracts items from text using XPath selectors
 func (e *Extractor) ExtractXPath(corpus string) map[string]struct{} {
-	if strings.HasPrefix(corpus, "<?xml") {
+	if xmldecl.Has(corpus) {
 		if results, err := e.extractXML(corpus); err == nil {
 			return results
 		}
@@ -116,9 +118,19 @@ func (e *Extractor) ExtractHTML(corpus string) map[string]struct{} {
 			var value string
 
 			if e.Attribute != "" {
+				// A node without the attribute is not an extraction, but an
+				// attribute that is present and empty (value="") is.
+				if !htmlHasAttr(node, e.Attribute) {
+					continue
+				}
 				value = htmlquery.SelectAttr(node, e.Attribute)
 			} else {
 				value = htmlquery.InnerText(node)
+				// A node with no text is not an extraction. A synthetic
+				// attribute-axis result (//a/@href) keeps its value, even when empty.
+				if value == "" && (node.Type != html.ElementNode || node.Parent != nil) {
+					continue
+				}
 			}
 			if _, ok := results[value]; !ok {
 				results[value] = struct{}{}
@@ -155,9 +167,15 @@ func (e *Extractor) extractXML(corpus string) (map[string]struct{}, error) {
 			var value string
 
 			if e.Attribute != "" {
+				if !xmlHasAttr(node, e.Attribute) {
+					continue
+				}
 				value = node.SelectAttr(e.Attribute)
 			} else {
 				value = node.InnerText()
+				if value == "" && node.Type != xmlquery.AttributeNode {
+					continue
+				}
 			}
 			if _, ok := results[value]; !ok {
 				results[value] = struct{}{}
@@ -214,10 +232,11 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 
 	for _, compiledExpression := range e.dslCompiled {
 		result, err := dsl.EvalWithOptions(compiledExpression, data, options)
-		// ignore errors that are related to missing parameters
-		// eg: dns dsl can have all the parameters that are not present
-		if err != nil && !strings.HasPrefix(err.Error(), "No parameter") {
-			return results
+		// An expression that cannot be evaluated (missing parameters, which
+		// dns dsl hits routinely, or any other error) only affects itself;
+		// the remaining expressions still get to extract.
+		if err != nil {
+			continue
 		}
 
 		if result != nil {
@@ -228,4 +247,39 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 		}
 	}
 	return results
+}
+
+// htmlHasAttr reports whether the node carries the attribute, even when its
+// value is empty. An XPath attribute match such as //a/@href comes back as a
+// synthetic parentless element named after the attribute, which carries no
+// attributes itself; SelectAttr reads its value, so it counts as present.
+func htmlHasAttr(n *html.Node, name string) bool {
+	if n == nil {
+		return false
+	}
+	if n.Type == html.ElementNode && n.Parent == nil && n.Data == name {
+		return true
+	}
+	return htmlquery.ExistsAttr(n, name)
+}
+
+// xmlHasAttr reports whether the node carries the attribute, even when its
+// value is empty, resolving the name the way SelectAttr does: a prefixed name
+// matches the prefix and local name, an unprefixed one only an attribute with
+// no prefix. An XPath attribute match such as //item/@id is a synthetic
+// AttributeNode named after the attribute.
+func xmlHasAttr(n *xmlquery.Node, name string) bool {
+	if n.Type == xmlquery.AttributeNode {
+		return n.Data == name
+	}
+	space, local := "", name
+	if i := strings.IndexByte(name, ':'); i > 0 {
+		space, local = name[:i], name[i+1:]
+	}
+	for _, attr := range n.Attr {
+		if attr.Name.Local == local && attr.Name.Space == space {
+			return true
+		}
+	}
+	return false
 }
