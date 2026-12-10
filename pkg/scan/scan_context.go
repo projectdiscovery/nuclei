@@ -61,81 +61,114 @@ func (s *ScanContext) GenerateErrorMessage() error {
 	return s.error
 }
 
-// GenerateResult returns final results slice from all events
+// GenerateResult returns final results slice from all events. The results are
+// copies: the context keeps writing the scan error into the results it holds,
+// so a caller that has been handed the slice never sees it change underneath.
 func (s *ScanContext) GenerateResult() []*output.ResultEvent {
 	s.m.Lock()
 	defer s.m.Unlock()
 
-	return slices.Clone(s.results)
+	results := make([]*output.ResultEvent, 0, len(s.results))
+	for _, result := range s.results {
+		if result == nil {
+			results = append(results, nil)
+			continue
+		}
+		clone := *result
+		results = append(results, &clone)
+	}
+	return results
 }
 
 // LogEvent logs events to all events and triggers any callbacks
 func (s *ScanContext) LogEvent(e *output.InternalWrappedEvent) {
-	s.m.Lock()
-	defer s.m.Unlock()
 	if e == nil {
 		// do not log nil events
 		return
 	}
 
-	if s.OnResult != nil {
-		s.OnResult(e)
-	}
+	e.RLock()
+	results := e.Results
+	e.RUnlock()
 
+	s.m.Lock()
 	if s.withEvents {
 		s.events = append(s.events, e)
 	}
+	s.results = append(s.results, results...)
+	onResult := s.OnResult
+	s.m.Unlock()
 
-	e.RLock()
-	defer e.RUnlock()
-
-	s.results = append(s.results, e.Results...)
+	// The callback runs after the lock is released. A callback that logs a
+	// warning or an error on this context would otherwise wait for a lock its
+	// own goroutine is already holding, and hang.
+	if onResult != nil {
+		onResult(e)
+	}
 }
 
 // LogError logs error to all events and triggers any callbacks
 func (s *ScanContext) LogError(err error) {
-	s.m.Lock()
-	defer s.m.Unlock()
 	if err == nil {
 		return
 	}
-	if s.OnError != nil {
-		s.OnError(err)
-	}
+
+	s.m.Lock()
 	if s.error == nil {
 		s.error = err
 	} else {
 		s.error = errkit.Append(s.error, err)
 	}
-
 	errorMessage := s.error.Error()
-
+	// Results recorded so far carry the error of the scan. GenerateResult hands
+	// out copies, so writing the message here cannot race a caller that already
+	// holds a result.
 	for _, result := range s.results {
-		result.Error = errorMessage
+		if result != nil {
+			result.Error = errorMessage
+		}
+	}
+	events := slices.Clone(s.events)
+	onError := s.OnError
+	s.m.Unlock()
+
+	for _, e := range events {
+		if e.InternalEvent == nil {
+			continue
+		}
+		// the event belongs to the protocol that produced it, so it is written
+		// under the event's own lock
+		e.Lock()
+		e.InternalEvent["error"] = errorMessage
+		e.Unlock()
 	}
 
-	for _, e := range s.events {
-		if e.InternalEvent != nil {
-			e.InternalEvent["error"] = errorMessage
-		}
+	if onError != nil {
+		onError(err)
 	}
 }
 
 // LogWarning logs warning to all events
 func (s *ScanContext) LogWarning(format string, args ...any) {
-	s.m.Lock()
-	defer s.m.Unlock()
 	val := fmt.Sprintf(format, args...)
 
-	if s.OnWarning != nil {
-		s.OnWarning(val)
+	s.m.Lock()
+	s.warnings = append(s.warnings, val)
+	message := strings.Join(s.warnings, "; ")
+	events := slices.Clone(s.events)
+	onWarning := s.OnWarning
+	s.m.Unlock()
+
+	for _, e := range events {
+		if e.InternalEvent == nil {
+			continue
+		}
+		e.Lock()
+		e.InternalEvent["warning"] = message
+		e.Unlock()
 	}
 
-	s.warnings = append(s.warnings, val)
-
-	for _, e := range s.events {
-		if e.InternalEvent != nil {
-			e.InternalEvent["warning"] = strings.Join(s.warnings, "; ")
-		}
+	if onWarning != nil {
+		onWarning(val)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/stretchr/testify/require"
@@ -63,4 +64,54 @@ func TestGenerateErrorMessageConcurrentWithLogError(t *testing.T) {
 	}
 	wg.Wait()
 	require.Error(t, sc.GenerateErrorMessage())
+}
+
+// A callback is part of the context's public surface. A callback that logs to
+// the context it belongs to must not deadlock, so the context must not hold
+// its lock while it calls out.
+func TestCallbackMayLogToItsOwnContext(t *testing.T) {
+	sc := NewScanContext(context.Background(), nil)
+	sc.OnResult = func(*output.InternalWrappedEvent) {
+		sc.LogWarning("callback ran")
+	}
+	sc.OnError = func(error) {
+		sc.LogWarning("callback ran")
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sc.LogEvent(&output.InternalWrappedEvent{Results: []*output.ResultEvent{{TemplateID: "a"}}})
+		sc.LogError(errors.New("boom"))
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a callback that logs to its own context deadlocked")
+	}
+}
+
+// GenerateResult hands results to the caller. The context keeps logging errors
+// after that, and it must not write into the results the caller now holds.
+func TestGenerateResultIsNotMutatedAfterReturn(t *testing.T) {
+	sc := NewScanContext(context.Background(), nil)
+	sc.LogEvent(&output.InternalWrappedEvent{Results: []*output.ResultEvent{{TemplateID: "a"}}})
+	results := sc.GenerateResult()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 500; i++ {
+			_ = results[0].Error
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 500; i++ {
+			sc.LogError(errors.New("boom"))
+		}
+	}()
+	wg.Wait()
 }
