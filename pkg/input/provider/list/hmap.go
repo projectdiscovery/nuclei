@@ -633,7 +633,16 @@ func parseExcludeTarget(value string) (excludeTarget, bool) {
 	}
 	if strings.Contains(value, "://") {
 		if u, err := urlutil.ParseURL(value, true); err == nil && u != nil && u.Hostname() != "" {
-			return hostExcludeTarget(u.Hostname(), u.Port()), true
+			port := u.Port()
+			if port == "" {
+				switch strings.ToLower(u.Scheme) {
+				case "http", "ws":
+					port = "80"
+				case "https", "wss":
+					port = "443"
+				}
+			}
+			return hostExcludeTarget(u.Hostname(), port), true
 		}
 	}
 	if strings.ContainsAny(value, `\^$*+?()[]{}|`) {
