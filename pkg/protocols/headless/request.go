@@ -356,7 +356,8 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, payloads 
 		newInput := input.Clone()
 		newInput.MetaInput.Input = gr.Request.String()
 
-		if err := request.executeRequestWithPayloads(newInput, gr.DynamicValues, previous, gr.InteractURLs, callback); err != nil {
+		values := valuesForFuzzedRequest(gr.DynamicValues, newInput)
+		if err := request.executeRequestWithPayloads(newInput, values, previous, gr.InteractURLs, callback); err != nil {
 			return false
 		}
 
@@ -387,6 +388,28 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, payloads 
 		}
 	}
 	return nil
+}
+
+// valuesForFuzzedRequest returns the dynamic values for one fuzzed request.
+//
+// DynamicValues carries the URL variables (BaseURL, Path, Query, ...) that
+// were generated from the original input. The engine merges payloads over
+// the variables it generates from the fuzzed input, so those stale values
+// win and a navigate step using {{BaseURL}} goes to the original URL: a
+// part: path payload never reaches the page. Regenerate the known URL
+// variables from the fuzzed input so they override the original ones.
+// Non-URL values (payloads, template variables, constants) are preserved,
+// and header/cookie fuzzing leaves the URL unchanged, so the regenerated
+// values are identical to the original ones in that case.
+func valuesForFuzzedRequest(dynamicValues map[string]interface{}, fuzzedInput *contextargs.Context) map[string]interface{} {
+	values := generators.MergeMaps(dynamicValues)
+	urlVariables := protocolutils.GenerateVariablesWithContextArgs(fuzzedInput, false)
+	for _, name := range protocolutils.KnownVariables {
+		if value, ok := urlVariables[name]; ok {
+			values[name] = value
+		}
+	}
+	return values
 }
 
 // getLastNavigationURLWithLog returns last successfully navigated URL

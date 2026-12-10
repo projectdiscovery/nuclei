@@ -219,7 +219,8 @@ func tryCollectConditionsMatchinfo(template *Template) map[string]interface{} {
 		parameters["epss_percentile"] = template.Info.Classification.EPSSPercentile
 	}
 
-	if template.Type() == types.HTTPProtocol {
+	// a template can mix protocols, Type() reports only the first one
+	if template.HasHTTPRequest() {
 		var httpMethods, bodies []string
 		// TODO: convert bodies to a unique string (most common operations are len and contains)
 		for _, req := range template.RequestsHTTP {
@@ -267,6 +268,12 @@ func tryCollectConditionsMatchinfo(template *Template) map[string]interface{} {
 	for _, req := range template.RequestsWebsocket {
 		matcherTypes = append(matcherTypes, collectMatcherTypes(req.Matchers)...)
 	}
+	for _, req := range template.RequestsCode {
+		matcherTypes = append(matcherTypes, collectMatcherTypes(req.Matchers)...)
+	}
+	for _, req := range template.RequestsJavascript {
+		matcherTypes = append(matcherTypes, collectMatcherTypes(req.Matchers)...)
+	}
 	matcherTypes = sliceutil.Dedupe(sliceutil.PruneEmptyStrings(matcherTypes))
 	parameters["matcher_type"] = matcherTypes
 
@@ -294,6 +301,12 @@ func tryCollectConditionsMatchinfo(template *Template) map[string]interface{} {
 		extractorTypes = append(extractorTypes, collectExtractorTypes(req.Extractors)...)
 	}
 	for _, req := range template.RequestsWebsocket {
+		extractorTypes = append(extractorTypes, collectExtractorTypes(req.Extractors)...)
+	}
+	for _, req := range template.RequestsCode {
+		extractorTypes = append(extractorTypes, collectExtractorTypes(req.Extractors)...)
+	}
+	for _, req := range template.RequestsJavascript {
 		extractorTypes = append(extractorTypes, collectExtractorTypes(req.Extractors)...)
 	}
 	extractorTypes = sliceutil.Dedupe(sliceutil.PruneEmptyStrings(extractorTypes))

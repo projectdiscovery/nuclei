@@ -23,6 +23,8 @@ func (w *StandardWriter) formatJSON(output *ResultEvent) ([]byte, error) {
 		trimmed := *output
 		trimmed.Request = ""
 		trimmed.Response = ""
+		// the curl command is a rendering of the raw request, headers and all
+		trimmed.CURLCommand = ""
 		output = &trimmed
 	}
 	return json.Marshal(output)

@@ -3,6 +3,7 @@ package component
 import (
 	stdjson "encoding/json"
 	"reflect"
+	"slices"
 	"strconv"
 
 	"github.com/leslie-qiwa/flat"
@@ -97,7 +98,9 @@ func (v *Value) SetParsedValue(key, value string) bool {
 	// otherwise replace it
 	switch v := origValue.(type) {
 	case []interface{}:
-		// update last value
+		// update last value on a copy, the slice is shared with every
+		// clone of this value and with the request it was parsed from
+		v = slices.Clone(v)
 		if len(v) > 0 {
 			v[len(v)-1] = value
 		}
@@ -179,7 +182,7 @@ func (v *Value) Encode() (string, error) {
 	return toEncodeStr, nil
 }
 
-// In go, []int, []string are not implictily converted to []interface{}
+// In go, []int, []string are not implicitly converted to []interface{}
 // when using type assertion and they need to be handled separately.
 func IsTypedSlice(v interface{}) ([]interface{}, bool) {
 	if reflect.ValueOf(v).Kind() == reflect.Slice {

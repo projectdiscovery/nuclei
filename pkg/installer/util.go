@@ -27,7 +27,7 @@ const maxNewAdditionsResponseSize = 4 * 1024 * 1024
 func GetNewTemplatesInVersions(versions ...string) []string {
 	allTemplates := []string{}
 	for _, v := range versions {
-		if v == config.DefaultConfig.TemplateVersion {
+		if v == config.DefaultConfig.GetTemplateVersion() {
 			allTemplates = append(allTemplates, config.DefaultConfig.GetNewAdditions()...)
 			continue
 		}
@@ -84,6 +84,9 @@ func getNewAdditionsFileFromGitHub(version string) ([]string, error) {
 		if config.IsTemplate(text) {
 			templatesList = append(templatesList, text)
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read .new-additions for %s: %w", version, err)
 	}
 	return templatesList, nil
 }

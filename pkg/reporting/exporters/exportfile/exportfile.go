@@ -10,10 +10,11 @@ import (
 
 // CheckWritable reports whether path can be created or written, so an exporter
 // that only writes at the end of a scan fails at startup and not after hours of
-// scanning. A file this call creates is removed again; an existing file is left
-// untouched.
+// scanning. A file this call creates is removed again; an existing entry is left
+// untouched, including a symlink whose target does not exist yet: Lstat sees the
+// link itself, so the cleanup below never removes a link it did not create.
 func CheckWritable(path string) error {
-	_, statErr := os.Stat(path)
+	_, statErr := os.Lstat(path)
 	created := os.IsNotExist(statErr)
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o644)
 	if err != nil {
