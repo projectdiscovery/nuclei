@@ -80,9 +80,11 @@ func URL(raw string) string {
 	stripTrackingParams(parsed)
 
 	// A trailing slash addresses the same resource as its absence for every
-	// path but the root, where "/" is the path.
+	// path but the root, where "/" is the path. Only one is dropped: a server
+	// can tell "/a//" from "/a/", so trimming every trailing slash would merge
+	// two targets that are not the same.
 	if path := parsed.Path; len(path) > 1 && strings.HasSuffix(path, "/") {
-		parsed.Path = strings.TrimRight(path, "/")
+		parsed.Path = strings.TrimSuffix(path, "/")
 	}
 
 	return parsed.String()
@@ -128,8 +130,17 @@ func splitHostPort(host string) (string, string, bool) {
 	return host[:idx], host[idx+1:], true
 }
 
+// isDefaultPort reports whether port is the default for scheme. ws and wss are
+// the websocket forms of http and https and share their ports, so a websocket
+// target written with its default port is the same target as one without it.
 func isDefaultPort(scheme, port string) bool {
-	return (scheme == "http" && port == "80") || (scheme == "https" && port == "443")
+	switch scheme {
+	case "http", "ws":
+		return port == "80"
+	case "https", "wss":
+		return port == "443"
+	}
+	return false
 }
 
 // Origin returns the scheme and host a URL addresses, which is what a template
