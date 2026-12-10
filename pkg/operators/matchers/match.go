@@ -94,9 +94,9 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 			if matcher.condition == ANDCondition {
 				return false, []string{}
 			}
-		} else {
-			word = result.Text
+			continue
 		}
+		word = result.Text
 		if matcher.CaseInsensitive {
 			word = strings.ToLower(word)
 		}
@@ -153,9 +153,9 @@ func (matcher *Matcher) matchWordsFold(corpus string, data map[string]interface{
 			if matcher.condition == ANDCondition {
 				return false, []string{}
 			}
-		} else {
-			word = result.Text
+			continue
 		}
+		word = result.Text
 		word = strings.ToLower(word)
 
 		var found bool
@@ -389,6 +389,9 @@ func (matcher *Matcher) MatchHTML(corpus string) bool {
 	for _, k := range matcher.XPath {
 		nodes, err := htmlquery.QueryAll(doc, k)
 		if err != nil {
+			if matcher.condition == ANDCondition {
+				return false
+			}
 			continue
 		}
 
@@ -435,6 +438,9 @@ func (matcher *Matcher) matchXML(corpus string) (bool, error) {
 	for _, k := range matcher.XPath {
 		nodes, err := xmlquery.QueryAll(doc, k)
 		if err != nil {
+			if matcher.condition == ANDCondition {
+				return false, nil
+			}
 			continue
 		}
 
