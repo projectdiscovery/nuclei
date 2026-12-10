@@ -10,9 +10,12 @@ import (
 )
 
 var (
-	ErrNotFound          = errors.New("not found")
-	regexUserAgent       = regexp.MustCompile(`(?mi)\r\nUser-Agent: .+\r\n`)
-	regexDefaultInteract = regexp.MustCompile(`(?mi)[a-zA-Z1-9%.]+interact.sh`)
+	ErrNotFound    = errors.New("not found")
+	regexUserAgent = regexp.MustCompile(`(?mi)\r\nUser-Agent: .+\r\n`)
+	// The correlation id is random, so the whole host is removed whatever it
+	// carries: an id can hold any letter or digit, and the dot before the
+	// suffix is literal, so a host that only looks like one is kept.
+	regexDefaultInteract = regexp.MustCompile(`(?i)[a-z0-9._%-]*interact\.sh`)
 )
 
 type Options struct {
