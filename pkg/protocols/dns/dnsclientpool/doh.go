@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -259,16 +260,32 @@ func newPolicyProxyDialer(executionID, rawProxy string, timeout time.Duration) (
 		return nil, fmt.Errorf("dns proxy dialer for %q does not support context", proxyURL.Scheme)
 	}
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
-		if dialers := protocolstate.GetDialersWithId(executionID); dialers == nil || dialers.Fastdialer == nil {
+		dialers := protocolstate.GetDialersWithId(executionID)
+		if dialers == nil || dialers.Fastdialer == nil {
 			return nil, fmt.Errorf("dialers not initialized for %s", executionID)
 		}
-		host, _, splitErr := net.SplitHostPort(address)
+		host, port, splitErr := net.SplitHostPort(address)
 		if splitErr != nil {
 			return nil, splitErr
 		}
 		if !protocolstate.IsHostAllowed(executionID, host) {
 			return nil, protocolstate.ErrHostDenied.Msgf(host)
 		}
-		return ctxDialer.DialContext(ctx, network, address)
+		// Pin a policy-validated IP before dialing through SOCKS5 so the proxy
+		// cannot resolve host to a denied address; TLS verification still uses
+		// the original hostname in queryDoT and http.Transport.
+		if _, parseErr := netip.ParseAddr(host); parseErr == nil {
+			return ctxDialer.DialContext(ctx, network, address)
+		}
+		dnsData, err := dialers.Fastdialer.GetDNSData(host)
+		if err != nil || dnsData == nil {
+			return nil, protocolstate.ErrHostDenied.Msgf(host)
+		}
+		for _, ip := range append(append([]string(nil), dnsData.A...), dnsData.AAAA...) {
+			if protocolstate.IsHostAllowed(executionID, ip) {
+				return ctxDialer.DialContext(ctx, network, net.JoinHostPort(ip, port))
+			}
+		}
+		return nil, protocolstate.ErrHostDenied.Msgf(host)
 	}, nil
 }

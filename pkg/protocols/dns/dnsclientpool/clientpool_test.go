@@ -219,6 +219,12 @@ func TestClientsRespectSocksProxy(t *testing.T) {
 	beforeDeniedDot := proxyHits.Load()
 	_, _ = dotDenied.Do(q)
 	require.Equal(t, beforeDeniedDot, proxyHits.Load(), "DoT query to excluded resolver must be blocked before dialing proxy")
+
+	dotUnresolved, err := Get(dotExecOpts, &Configuration{Retries: 1, Resolvers: []string{"dot:nonexistent.invalid:853"}, Proxy: proxyURL})
+	require.NoError(t, err)
+	beforeUnresolvedDot := proxyHits.Load()
+	_, _ = dotUnresolved.Do(q)
+	require.Equal(t, beforeUnresolvedDot, proxyHits.Load(), "DoT hostname without validated IP must fail closed before dialing proxy")
 }
 
 func TestProxiedClientBoundsSilentSocksHandshake(t *testing.T) {
