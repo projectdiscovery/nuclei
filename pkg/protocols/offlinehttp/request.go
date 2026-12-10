@@ -17,7 +17,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
-	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/utils/conversion"
 	syncutil "github.com/projectdiscovery/utils/sync"
@@ -167,7 +166,7 @@ func (request *Request) executeRawInput(data, inputString string, input *context
 	// http protocol uses, applied to that url. A bare response names nothing,
 	// so it gets none, as before. Keys already in the map are never replaced.
 	if resp.Request != nil {
-		for k, v := range protocolutils.GenerateVariables(reqURL, false, nil) {
+		for k, v := range utils.GenerateVariables(reqURL, false, nil) {
 			if _, exists := outputEvent[k]; !exists {
 				outputEvent[k] = v
 			}
