@@ -136,6 +136,10 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		client.trackers = append(client.trackers, tracker)
 	}
 	if options.MarkdownExporter != nil {
+		// -or on the command line reaches every exporter, whether the
+		// exporter was configured on the command line or in the report
+		// config file.
+		options.MarkdownExporter.OmitRaw = options.MarkdownExporter.OmitRaw || options.OmitRaw
 		exporter, err := markdown.New(options.MarkdownExporter)
 		if err != nil {
 			return nil, errkit.Wrapf(err, "could not create export client: %v", ErrExportClientCreation)
@@ -150,6 +154,10 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		client.exporters = append(client.exporters, exporter)
 	}
 	if options.JSONExporter != nil {
+		// -or on the command line reaches every exporter, whether the
+		// exporter was configured on the command line or in the report
+		// config file.
+		options.JSONExporter.OmitRaw = options.JSONExporter.OmitRaw || options.OmitRaw
 		exporter, err := json_exporter.New(options.JSONExporter)
 		if err != nil {
 			return nil, errkit.Wrapf(err, "could not create export client: %v", ErrExportClientCreation)
@@ -157,6 +165,10 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		client.exporters = append(client.exporters, exporter)
 	}
 	if options.JSONLExporter != nil {
+		// -or on the command line reaches every exporter, whether the
+		// exporter was configured on the command line or in the report
+		// config file.
+		options.JSONLExporter.OmitRaw = options.JSONLExporter.OmitRaw || options.OmitRaw
 		exporter, err := jsonl.New(options.JSONLExporter)
 		if err != nil {
 			return nil, errkit.Wrapf(err, "could not create export client: %v", ErrExportClientCreation)
@@ -164,6 +176,10 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		client.exporters = append(client.exporters, exporter)
 	}
 	if options.CSVExporter != nil {
+		// -or on the command line reaches every exporter, whether the
+		// exporter was configured on the command line or in the report
+		// config file.
+		options.CSVExporter.OmitRaw = options.CSVExporter.OmitRaw || options.OmitRaw
 		exporter, err := csv.New(options.CSVExporter)
 		if err != nil {
 			return nil, errkit.Wrapf(err, "could not create export client: %v", ErrExportClientCreation)
@@ -171,6 +187,10 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		client.exporters = append(client.exporters, exporter)
 	}
 	if options.PDFExporter != nil {
+		// -or on the command line reaches every exporter, whether the
+		// exporter was configured on the command line or in the report
+		// config file.
+		options.PDFExporter.OmitRaw = options.PDFExporter.OmitRaw || options.OmitRaw
 		exporter, err := pdf.New(options.PDFExporter)
 		if err != nil {
 			return nil, errkit.Wrapf(err, "could not create export client: %v", ErrExportClientCreation)
@@ -178,6 +198,10 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		client.exporters = append(client.exporters, exporter)
 	}
 	if options.ElasticsearchExporter != nil {
+		// -or on the command line reaches every exporter, whether the
+		// exporter was configured on the command line or in the report
+		// config file.
+		options.ElasticsearchExporter.OmitRaw = options.ElasticsearchExporter.OmitRaw || options.OmitRaw
 		options.ElasticsearchExporter.HttpClient = options.HttpClient
 		options.ElasticsearchExporter.ExecutionId = options.ExecutionId
 		exporter, err := es.New(options.ElasticsearchExporter)
@@ -187,6 +211,10 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		client.exporters = append(client.exporters, exporter)
 	}
 	if options.SplunkExporter != nil {
+		// -or on the command line reaches every exporter, whether the
+		// exporter was configured on the command line or in the report
+		// config file.
+		options.SplunkExporter.OmitRaw = options.SplunkExporter.OmitRaw || options.OmitRaw
 		options.SplunkExporter.HttpClient = options.HttpClient
 		options.SplunkExporter.ExecutionId = options.ExecutionId
 		exporter, err := splunk.New(options.SplunkExporter)
@@ -196,6 +224,10 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		client.exporters = append(client.exporters, exporter)
 	}
 	if options.MongoDBExporter != nil {
+		// -or on the command line reaches every exporter, whether the
+		// exporter was configured on the command line or in the report
+		// config file.
+		options.MongoDBExporter.OmitRaw = options.MongoDBExporter.OmitRaw || options.OmitRaw
 		exporter, err := mongo.New(options.MongoDBExporter)
 		if err != nil {
 			return nil, errkit.Wrapf(err, "could not create export client: %v", ErrExportClientCreation)
