@@ -105,7 +105,9 @@ func (q *Path) Rebuild() (*retryablehttp.Request, error) {
 	for i := 1; i < len(originalSplit); i++ {
 		originalSegment := originalSplit[i]
 		if originalSegment == "" {
-			// Skip empty segments
+			// Keep empty segments (trailing slash, "//") so the fuzzed
+			// path has the same shape as the original one.
+			rebuiltSegments = append(rebuiltSegments, "")
 			continue
 		}
 

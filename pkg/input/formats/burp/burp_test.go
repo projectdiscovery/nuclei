@@ -1,7 +1,10 @@
 package burp
 
 import (
+	"encoding/base64"
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/types"
@@ -63,4 +66,23 @@ func TestBurpParseResponseBodyContent(t *testing.T) {
 	require.NotNil(t, first.Response)
 	require.Contains(t, first.Response.Raw, `"id":"1"`)
 	require.Contains(t, first.Request.Raw, "POST /scans")
+}
+
+func TestBurpParseSkipsMalformedItem(t *testing.T) {
+	item := func(url, raw string) string {
+		return fmt.Sprintf(`<item><url><![CDATA[%s]]></url><host ip="1.1.1.1">example.com</host><port>80</port><protocol>http</protocol><method>GET</method><path>/</path><request base64="true"><![CDATA[%s]]></request><status>200</status><response base64="false"></response></item>`,
+			url, base64.StdEncoding.EncodeToString([]byte(raw)))
+	}
+	data := `<?xml version="1.0"?><items burpVersion="2023">` +
+		item("http://example.com/a", "BROKEN") +
+		item("http://example.com/b", "GET /b HTTP/1.1\r\nHost: example.com\r\n\r\n") +
+		`</items>`
+
+	var got []string
+	err := New().Parse(strings.NewReader(data), func(request *types.RequestResponse) bool {
+		got = append(got, request.URL.String())
+		return false
+	}, "burp.xml")
+	require.NoError(t, err)
+	require.Equal(t, []string{"http://example.com/b"}, got)
 }

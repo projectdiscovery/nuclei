@@ -10,6 +10,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/exportfile"
 	"github.com/projectdiscovery/sarif"
 )
 
@@ -42,6 +43,11 @@ type Options struct {
 
 // New creates a new sarif exporter integration client based on options.
 func New(options *Options) (*Exporter, error) {
+	if options.File != "" {
+		if err := exportfile.CheckWritable(options.File); err != nil {
+			return nil, err
+		}
+	}
 	report := sarif.NewReport()
 	exporter := &Exporter{
 		sarif:   report,
@@ -104,7 +110,22 @@ func (exporter *Exporter) getSeverity(severity string) (sarif.Level, string) {
 		return sarif.None, "1"
 	}
 
-	return sarif.None, "9.5"
+	return sarif.None, unratedSeverityScore
+}
+
+// unratedSeverityScore is the security-severity of a finding whose severity is
+// unknown. GitHub reads a value above 9.0 as critical, so the old fallback of
+// 9.5 reported an unrated finding as the most severe one.
+const unratedSeverityScore = "0.0"
+
+// clampCVSSScore keeps a template's cvss score inside the 0.0-10.0 range the
+// security-severity property is defined over. Code scanning ignores a value it
+// cannot read, so an out-of-range score silently cost the finding its rating.
+func clampCVSSScore(score float64) float64 {
+	if score > 10 {
+		return 10
+	}
+	return score
 }
 
 // Export exports a passed result event to sarif structure
@@ -125,7 +146,7 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	resultHeader := fmt.Sprintf("%s (%s) found on %s", ruleName, ruleID, event.URL)
 	resultLevel, vulnRating := exporter.getSeverity(severity)
 	if classification := event.Info.Classification; classification != nil && classification.CVSSScore > 0 {
-		vulnRating = fmt.Sprintf("%.1f", classification.CVSSScore)
+		vulnRating = fmt.Sprintf("%.1f", clampCVSSScore(classification.CVSSScore))
 	}
 
 	// Extra metadata if generated sarif is uploaded to GitHub security page

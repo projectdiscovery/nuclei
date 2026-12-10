@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/fastdialer/fastdialer"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/tlsverify"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/useragent"
@@ -347,4 +349,83 @@ func TestSharingTransportUnwrapsForTLSVerification(t *testing.T) {
 	got, ok := tlsverify.Client(&http.Client{Transport: wrapped}).Transport.(*http.Transport)
 	require.True(t, ok, "tlsverify did not reach the scan transport under the sharing wrapper")
 	require.False(t, got.TLSClientConfig.InsecureSkipVerify)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestSharedResponsesIsolateDialIPAndSNI(t *testing.T) {
+	var hits atomic.Int32
+	transport := newSharingTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		n := hits.Add(1)
+		sni, _ := req.Context().Value(fastdialer.SniName).(string)
+		body := fmt.Sprintf("hit=%d;sni=%s", n, sni)
+		return &http.Response{
+			StatusCode:    http.StatusOK,
+			Header:        http.Header{"Content-Type": {"text/plain"}},
+			ContentLength: int64(len(body)),
+			Body:          io.NopCloser(strings.NewReader(body)),
+			Request:       req,
+		}, nil
+	}))
+
+	do := func(ctx context.Context, rawURL, tplID string) string {
+		t.Helper()
+		req, err := http.NewRequestWithContext(WithSharedResponse(ctx, tplID), http.MethodGet, rawURL, nil)
+		require.NoError(t, err)
+		resp, err := transport.RoundTrip(req)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		b, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return string(b)
+	}
+
+	ctxIP1 := contextargs.WithCustomIP(context.Background(), &contextargs.MetaInput{Input: "https://pinned.test", CustomIP: "198.51.100.1"})
+	ctxIP2 := contextargs.WithCustomIP(context.Background(), &contextargs.MetaInput{Input: "https://pinned.test", CustomIP: "198.51.100.2"})
+	ctxIP1Upper := contextargs.WithCustomIP(context.Background(), &contextargs.MetaInput{Input: "https://PINNED.TEST.", CustomIP: "198.51.100.1"})
+	ctxIP1Mapped := contextargs.WithCustomIP(context.Background(), &contextargs.MetaInput{Input: "https://pinned.test", CustomIP: "::ffff:198.51.100.1"})
+
+	// distinct CustomIPs and unpinned requests must not share cached responses
+	b1 := do(ctxIP1, "https://pinned.test/", "tpl-a")
+	b2 := do(ctxIP2, "https://pinned.test/", "tpl-b")
+	bUnpinned := do(context.Background(), "https://pinned.test/", "tpl-c")
+	require.EqualValues(t, 3, hits.Load())
+	require.NotEqual(t, b1, b2)
+	require.NotEqual(t, b1, bUnpinned)
+
+	// equivalent host case/trailing dot and IPv4-mapped IPv6 canonicalize together
+	require.Equal(t, b1, do(ctxIP1Upper, "https://pinned.test/", "tpl-d"))
+	require.Equal(t, b1, do(ctxIP1Mapped, "https://pinned.test/", "tpl-d2"))
+	require.EqualValues(t, 3, hits.Load())
+
+	// fastdialer.IP overrides CustomIP, including explicit empty string (matches fastdialer.pinnedIP)
+	bDirect := do(context.WithValue(ctxIP1, fastdialer.IP, "203.0.113.9"), "https://pinned.test/", "tpl-e")
+	require.EqualValues(t, 4, hits.Load())
+	require.NotEqual(t, b1, bDirect)
+	require.Equal(t, bUnpinned, do(context.WithValue(ctxIP1, fastdialer.IP, ""), "https://pinned.test/", "tpl-e2"))
+	require.EqualValues(t, 4, hits.Load())
+
+	// redirect targets on another host do not inherit pinned.test's CustomIP
+	bOther := do(ctxIP1, "https://other.test/", "tpl-f")
+	require.Equal(t, bOther, do(context.Background(), "https://other.test/", "tpl-g"))
+	require.EqualValues(t, 5, hits.Load())
+
+	// @tls-sni keys by the exact SNI sent on the wire and combines cleanly with CustomIP
+	bNoSNI := do(context.Background(), "https://sni.test/", "tpl-sni-1")
+	bSNIA := do(context.WithValue(context.Background(), fastdialer.SniName, "vhost-a.test"), "https://sni.test/", "tpl-sni-2")
+	bSNIAUpper := do(context.WithValue(context.Background(), fastdialer.SniName, "VHost-A.test."), "https://sni.test/", "tpl-sni-3")
+	bSNIEmpty := do(context.WithValue(context.Background(), fastdialer.SniName, ""), "https://sni.test/", "tpl-sni-4")
+	bSNIPinned := do(context.WithValue(ctxIP1, fastdialer.SniName, "vhost-a.test"), "https://pinned.test/", "tpl-sni-5")
+	require.EqualValues(t, 10, hits.Load())
+	require.Equal(t, "hit=6;sni=", bNoSNI)
+	require.Equal(t, "hit=7;sni=vhost-a.test", bSNIA)
+	require.Equal(t, "hit=8;sni=VHost-A.test.", bSNIAUpper)
+	require.NotEqual(t, bNoSNI, bSNIEmpty)
+	require.NotEqual(t, b1, bSNIPinned)
+
+	// identical exact SNI still shares across templates
+	require.Equal(t, bSNIA, do(context.WithValue(context.Background(), fastdialer.SniName, "vhost-a.test"), "https://sni.test/", "tpl-sni-6"))
+	require.EqualValues(t, 10, hits.Load())
 }

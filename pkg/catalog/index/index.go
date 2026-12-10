@@ -21,7 +21,7 @@ const (
 
 	// IndexVersion is the schema version for cache invalidation on breaking
 	// changes.
-	IndexVersion = 3
+	IndexVersion = 4
 
 	// DefaultMaxSize is the default maximum number of templates to cache.
 	DefaultMaxSize = 50000
@@ -69,6 +69,7 @@ func NewIndex(cacheDir string) (*Index, error) {
 			weight += len(value.ID)
 			weight += len(value.FilePath)
 			weight += 24 // ModTime is time.Time (24B)
+			weight += 8  // Size is int64
 			weight += len(value.Name)
 			weight += len(value.Severity)
 			weight += len(value.ProtocolType)
@@ -108,7 +109,8 @@ func NewDefaultIndex() (*Index, error) {
 	return NewIndex("")
 }
 
-// Get retrieves metadata for a template path, validating freshness via mtime.
+// Get retrieves metadata for a template path, validating freshness against the
+// file's size and modification time.
 func (i *Index) Get(path string) (*Metadata, bool) {
 	i.mu.RLock()
 	metadata, found := i.cache.GetIfPresent(path)
@@ -139,22 +141,36 @@ func (i *Index) Get(path string) (*Metadata, bool) {
 // the correct checksum before calling this method.
 // Use [SetFromTemplate] for automatic extraction and checksum computation.
 //
-// Returns the metadata and whether it was successfully cached (false if evicted).
+// Returns the metadata that is cached and whether it is present in the cache
+// after the call. A replaced entry reports the new metadata: callers filter
+// with this value, so it is never the entry that was replaced.
 func (i *Index) Set(path string, metadata *Metadata) (*Metadata, bool) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 
-	cached, ok := i.cache.Set(path, metadata.clone())
+	stored := metadata.clone()
+	if stored.Size == 0 {
+		if info, err := os.Stat(path); err == nil {
+			stored.Size = info.Size()
+		}
+	}
+
+	// otter's Set returns the value it replaced, and false, when the key is
+	// already present, so the entry is read back instead of trusting it.
+	i.cache.Set(path, stored)
 	i.dirty = true
 
-	return cached.clone(), ok
+	_, found := i.cache.GetEntryQuietly(path)
+
+	return stored.clone(), found
 }
 
 // SetFromTemplate extracts metadata from a parsed template and stores it.
 //
 // Returns the metadata and whether it was successfully cached. The metadata is
 // always returned (even on checksum failure) for immediate filtering use.
-// Returns false if the metadata was not cached (e.g., set, evicted).
+// Returns false when the file cannot be read or the entry did not stay in the
+// cache.
 func (i *Index) SetFromTemplate(path string, tpl *templates.Template) (*Metadata, bool) {
 	metadata := NewMetadataFromTemplate(path, tpl)
 
@@ -163,6 +179,7 @@ func (i *Index) SetFromTemplate(path string, tpl *templates.Template) (*Metadata
 		return metadata, false
 	}
 	metadata.ModTime = info.ModTime()
+	metadata.Size = info.Size()
 
 	if i.cache == nil {
 		return metadata, false
