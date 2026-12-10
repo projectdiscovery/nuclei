@@ -214,16 +214,20 @@ func isExcludedTarget(excludedTargets []string, vals ...string) bool {
 }
 
 func validatePolicyHost(np *networkpolicy.NetworkPolicy, canonHost string) (string, bool) {
-	trimmed := strings.TrimSuffix(canonHost, ".")
-	if trimmed == "" || strings.HasSuffix(trimmed, ".") || strings.Contains(trimmed, "..") {
+	trimmed, hasRootDot := strings.CutSuffix(canonHost, ".")
+	if trimmed == "" || strings.HasPrefix(trimmed, ".") || strings.HasSuffix(trimmed, ".") || strings.Contains(trimmed, "..") {
 		return "", false
 	}
 	lower := strings.ToLower(trimmed)
 	lookup, forms := trimmed, []string{canonHost, trimmed, lower}
-	if ascii, err := idna.ToASCII(lower); err == nil && ascii != "" {
+	if ascii, err := idna.Lookup.ToASCII(lower); err == nil && ascii != "" {
+		lookup, forms = ascii, append(forms, ascii)
+	} else if ascii, err := idna.ToASCII(lower); err == nil && ascii != "" {
 		lookup, forms = ascii, append(forms, ascii)
 	}
-	if uni, err := idna.ToUnicode(lower); err == nil && uni != "" {
+	if uni, err := idna.Lookup.ToUnicode(lower); err == nil && uni != "" {
+		forms = append(forms, uni)
+	} else if uni, err := idna.ToUnicode(lower); err == nil && uni != "" {
 		forms = append(forms, uni)
 	}
 	denyOnly := *np
@@ -234,6 +238,9 @@ func validatePolicyHost(np *networkpolicy.NetworkPolicy, canonHost string) (stri
 			return "", false
 		}
 		allowed = allowed || np.Validate(f)
+	}
+	if hasRootDot {
+		lookup += "."
 	}
 	return lookup, allowed
 }
