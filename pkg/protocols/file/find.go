@@ -148,6 +148,13 @@ func (request *Request) validatePath(absPath, item string, inArchive bool) bool 
 	// extension check
 	if len(request.extensions) > 0 {
 		if _, ok := request.extensions[extension]; ok {
+			// a file the template denies by name or directory stays denied. an
+			// extension the template lists to match wins over an extension deny
+			// rule, so a listed .zip is still read despite the default denylist.
+			if rule, denied := request.isInDenyList(absPath, item); denied && !strings.EqualFold(rule, extension) {
+				gologger.Verbose().Msgf("Ignoring path %s due to denylist item %s\n", item, rule)
+				return false
+			}
 			return true
 		} else if !request.allExtensions {
 			return false
