@@ -26,14 +26,14 @@ func TestValidateRawRequestShapes(t *testing.T) {
 			want: `header name "X Probe" contains`,
 		},
 		{
-			name: "header line without a colon",
-			raw:  "GET / HTTP/1.1\nHost: {{Hostname}}\nX-Probe v\n",
-			want: "has no colon",
+			name: "body that starts without a blank line",
+			raw:  "PUT /x HTTP/1.1\nHost: {{Hostname}}\nContent-Type: application/json\n{\n\"a\":1\n}",
+			want: "",
 		},
 		{
-			name: "host set twice",
+			name: "host set twice is a valid probe",
 			raw:  "GET / HTTP/1.1\nHost: {{Hostname}}\nHost: other.example\n",
-			want: "sets Host more than once",
+			want: "",
 		},
 		{
 			name: "indented header line from a YAML block is fine",
@@ -67,5 +67,52 @@ func TestValidateRawRequestAcceptsValidShapes(t *testing.T) {
 	for _, raw := range valid {
 		request := &Request{ID: "raw-validate", Raw: []string{raw}}
 		require.NoError(t, request.validate(), "raw request should validate: %q", raw)
+	}
+}
+
+// The raw request is rendered before it is parsed, so a header name or a whole
+// header line the author wrote as a placeholder is not a syntax error: the
+// sender sees the rendered text, and checking the unrendered one would reject a
+// template that works today.
+func TestValidateRawRequestLeavesPlaceholdersToTheRenderer(t *testing.T) {
+	valid := []string{
+		"GET / HTTP/1.1\nHost: {{Hostname}}\n{{Header}}: v\n",
+		"GET / HTTP/1.1\nHost: {{Hostname}}\n{{HeaderLine}}\n",
+		"GET / HTTP/1.1\nHost: {{Hostname}}\nX-{{suffix}}: v\n",
+		"GET / HTTP/1.1\nHost: {{Hostname}}\n§line§\n",
+		"GET / HTTP/1.1\nHost: {{Hostname}}\nX-Probe: {{value}}\n",
+		// The shapes reported on the PR: a name built from a variable, a
+		// placeholder that is only part of a name, and a whole-line variable.
+		"GET / HTTP/1.1\nHost: {{Hostname}}\n{{str}}: v\n",
+		"GET / HTTP/1.1\nHost: {{Hostname}}\n{{header}}: v\n",
+		"GET / HTTP/1.1\nHost: {{Hostname}}\n{{headers}}: v\n",
+		"GET / HTTP/1.1\nHost: {{Hostname}}\n{{escape}}Host: v\n",
+		"GET / HTTP/1.1\nHost: {{Hostname}}\n{{Hostname}}\n",
+	}
+	for _, raw := range valid {
+		request := &Request{ID: "raw-validate", Raw: []string{raw}}
+		require.NoError(t, request.validate(), "raw request should validate: %q", raw)
+	}
+
+	// A literal defect next to a placeholder is still reported.
+	literal := &Request{ID: "raw-validate", Raw: []string{"GET / HTTP/1.1\nHost: {{Hostname}}\nX Probe: {{value}}\n"}}
+	err := literal.validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), `header name "X Probe" contains`)
+}
+
+// An unsafe request is sent by the rawhttp engine exactly as written, so a
+// header a normal client would reject is allowed there on purpose. The same
+// raw request on a safe request is still rejected at compile time.
+func TestValidateRawRequestSkipsStrictChecksWhenUnsafe(t *testing.T) {
+	raws := []string{
+		"GET / HTTP/1.1\nHost: {{Hostname}}\nX Probe: v\n",
+		"GET / HTTP/1.1\nHost: {{Hostname}}\nX-Probe : v\n",
+	}
+	for _, raw := range raws {
+		safe := &Request{ID: "raw-validate", Raw: []string{raw}}
+		require.Error(t, safe.validate(), "safe request should be rejected: %q", raw)
+		unsafeRequest := &Request{ID: "raw-validate", Raw: []string{raw}, Unsafe: true}
+		require.NoError(t, unsafeRequest.validate(), "unsafe request should be accepted: %q", raw)
 	}
 }

@@ -3,6 +3,8 @@ package http
 import (
 	"fmt"
 	"strings"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 )
 
 // validateRawRequests rejects raw requests whose headers the sender would
@@ -17,9 +19,14 @@ func (request *Request) validateRawRequests() error {
 	return nil
 }
 
-// validateRawRequestHeaders checks the header block of one raw request: a name
-// the sender rejects fails the whole request, and a Host set twice silently
-// replaces the first one.
+// validateRawRequestHeaders checks the header block of one raw request: a header
+// name the sender rejects fails the whole request.
+//
+// Three things are deliberately not errors. A duplicate Host is a valid probe
+// for host header attacks. A header name that is still a placeholder ({{name}},
+// §part§) is resolved by the builder before the request is parsed, so only the
+// rendered text can be judged. A line without a colon ends the header block,
+// because a body can start there without a blank line in between.
 //
 // The request line itself is left alone: it carries placeholders that may hold
 // spaces, and a request the author broke there is reported by the builder.
@@ -41,7 +48,6 @@ func validateRawRequestHeaders(raw string) error {
 		return nil // nothing to check; the builder reports an empty request
 	}
 
-	hostSeen := false
 	for _, line := range lines[requestLineIndex+1:] {
 		if strings.TrimSpace(line) == "" {
 			break // the headers end at the first blank line
@@ -55,7 +61,15 @@ func validateRawRequestHeaders(raw string) error {
 		}
 		name, _, found := strings.Cut(line, ":")
 		if !found {
-			return fmt.Errorf("header line %q has no colon, write \"Name: value\"", line)
+			// A line without a colon ends the header block: some templates start
+			// the body on the line after the last header, with no blank line in
+			// between, and the parser and the sender own everything from here.
+			break
+		}
+		if hasPlaceholder(name) {
+			// The name is a variable or a fuzz part, so the name the sender sees
+			// is the rendered one; its syntax is checked there.
+			continue
 		}
 		if trimmed := strings.TrimRight(name, " \t"); trimmed != name {
 			return fmt.Errorf("header name %q has trailing whitespace, write %q", name, trimmed+": ...")
@@ -66,14 +80,16 @@ func validateRawRequestHeaders(raw string) error {
 		if !isHTTPToken(name) {
 			return fmt.Errorf("header name %q contains a character that cannot appear in a header name", name)
 		}
-		if strings.EqualFold(name, "Host") {
-			if hostSeen {
-				return fmt.Errorf("raw request sets Host more than once")
-			}
-			hostSeen = true
-		}
 	}
 	return nil
+}
+
+// hasPlaceholder reports whether text still carries a marker the builder fills
+// in before the request is sent: a {{variable}} or a §fuzz part§. The raw
+// request is rendered and then parsed, so the sender never sees these, and
+// checking their syntax here would reject a template that works today.
+func hasPlaceholder(text string) bool {
+	return strings.Contains(text, marker.ParenthesisOpen) || strings.Contains(text, marker.General)
 }
 
 // isHTTPToken reports whether value is an RFC 7230 token, the character set a

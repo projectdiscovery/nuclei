@@ -19,8 +19,13 @@ func (request *Request) validate() error {
 		return errors.New("'protocol-redirects' requires 'redirects' or 'host-redirects' to be enabled")
 	}
 
-	if err := request.validateRawRequests(); err != nil {
-		return err
+	// Unsafe requests go to the rawhttp engine, which sends the bytes the author
+	// wrote without normalizing them; a header a normal client would reject is
+	// the point of the option, so the strict header checks do not apply to it.
+	if !request.Unsafe {
+		if err := request.validateRawRequests(); err != nil {
+			return err
+		}
 	}
 
 	return nil
