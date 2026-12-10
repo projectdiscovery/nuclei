@@ -215,8 +215,12 @@ func TestDependentPayloadRateLimitWaitDoesNotExpireHTTPTimeout(t *testing.T) {
 	options.RestrictLocalNetworkAccess = false
 	options.PerHostRateLimit = true
 	options.RateLimit = 1
-	options.RateLimitDuration = 300 * time.Millisecond
-	options.SetTimeouts(&types.Timeouts{HttpTimeout: 200 * time.Millisecond})
+	// The wait between requests has to stay far longer than the request
+	// deadline, and the deadline has to stay far longer than a local round
+	// trip: 200ms was not enough on a loaded windows runner, where the request
+	// itself (not the wait) blew the deadline and failed the test.
+	options.RateLimitDuration = 2 * time.Second
+	options.SetTimeouts(&types.Timeouts{HttpTimeout: time.Second})
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 
