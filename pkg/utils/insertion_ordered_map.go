@@ -33,12 +33,19 @@ func (insertionOrderedStringMap *InsertionOrderedStringMap) Len() int {
 	return len(insertionOrderedStringMap.values)
 }
 
+// reset clears both the values and the recorded insertion order, so a decode
+// into a map that already holds entries replaces it instead of appending to it.
+func (insertionOrderedStringMap *InsertionOrderedStringMap) reset() {
+	insertionOrderedStringMap.values = make(map[string]interface{})
+	insertionOrderedStringMap.keys = nil
+}
+
 func (insertionOrderedStringMap *InsertionOrderedStringMap) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	var data yaml.MapSlice
 	if err := unmarshal(&data); err != nil {
 		return err
 	}
-	insertionOrderedStringMap.values = make(map[string]interface{})
+	insertionOrderedStringMap.reset()
 	for _, v := range data {
 		if v.Key == nil {
 			continue
@@ -60,7 +67,7 @@ func (insertionOrderedStringMap *InsertionOrderedStringMap) UnmarshalJSON(data [
 	if err := json.Unmarshal(data, &dataMap); err != nil {
 		return err
 	}
-	insertionOrderedStringMap.values = make(map[string]interface{})
+	insertionOrderedStringMap.reset()
 	for k, v := range dataMap {
 		insertionOrderedStringMap.Set(k, toString(v))
 	}
