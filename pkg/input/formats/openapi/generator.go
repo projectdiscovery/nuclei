@@ -132,6 +132,85 @@ func parameterValueString(value interface{}, sep string) string {
 	return strings.Join(parts, sep)
 }
 
+// parameterStyle returns the style a parameter is serialized with. OAS 3.0.3
+// defaults a header or path parameter to simple and everything else to form.
+func parameterStyle(value *openapi3.Parameter) string {
+	if value.Style != "" {
+		return value.Style
+	}
+	switch value.In {
+	case "header", "path":
+		return openapi3.SerializationSimple
+	}
+	return openapi3.SerializationForm
+}
+
+// explodeObjectParameter reports whether an object parameter sends its
+// properties as key=value pairs. OAS 3.0.3 defaults explode to true for the
+// form style and false for simple.
+func explodeObjectParameter(value *openapi3.Parameter) bool {
+	if value.Explode != nil {
+		return *value.Explode
+	}
+	return parameterStyle(value) == openapi3.SerializationForm
+}
+
+// objectPropertyKeys returns the object's property names in sorted order so the
+// generated request is stable.
+func objectPropertyKeys(object map[string]interface{}) []string {
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// objectParameterValue renders an object parameter as text for the header and
+// path locations, where the only styles are simple and form: exploded it is
+// key=value,key=value, and plain it is key,value,key,value.
+func objectParameterValue(value *openapi3.Parameter, object map[string]interface{}) string {
+	exploded := explodeObjectParameter(value)
+	parts := make([]string, 0, len(object)*2)
+	for _, key := range objectPropertyKeys(object) {
+		if exploded {
+			parts = append(parts, key+"="+types.ToString(object[key]))
+			continue
+		}
+		parts = append(parts, key, types.ToString(object[key]))
+	}
+	return strings.Join(parts, ",")
+}
+
+// objectCookies returns the cookies an object parameter sends. Form is the only
+// style a cookie parameter can use, and it is exploded by default, which puts
+// every property in its own cookie. A plain object stays in one cookie.
+func objectCookies(value *openapi3.Parameter, object map[string]interface{}) []*http.Cookie {
+	if !explodeObjectParameter(value) {
+		return []*http.Cookie{{Name: value.Name, Value: objectCookieValue(object)}}
+	}
+	keys := objectPropertyKeys(object)
+	cookies := make([]*http.Cookie, 0, len(keys))
+	for _, key := range keys {
+		// net/http sanitizes a cookie, dropping a name separator or a value byte
+		// it cannot send, so the form style is applied here: both the name and
+		// the value are form-encoded and come back unchanged on the wire.
+		cookies = append(cookies, &http.Cookie{Name: url.QueryEscape(key), Value: url.QueryEscape(types.ToString(object[key]))})
+	}
+	return cookies
+}
+
+// objectCookieValue renders a plain object as the value of its single cookie,
+// form-encoding the properties so a separator or a non-ASCII byte survives the
+// sanitizing net/http applies to a cookie value.
+func objectCookieValue(object map[string]interface{}) string {
+	parts := make([]string, 0, len(object)*2)
+	for _, key := range objectPropertyKeys(object) {
+		parts = append(parts, url.QueryEscape(key), url.QueryEscape(types.ToString(object[key])))
+	}
+	return strings.Join(parts, ",")
+}
+
 // overrideParameters returns the path-item parameters with the operation's
 // parameters applied over them. OAS 3.0.3 lets an operation define a parameter
 // that a path item already defines, and the operation's definition replaces it
@@ -379,13 +458,29 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				query.Add(value.Name, parameterValueString(paramValue, arraySeparator(value.Style)))
 			}
 		case "header":
-			req.Header.Set(value.Name, parameterValueString(paramValue, ","))
+			// An object is sent by style: key=value pairs when exploded and
+			// key,value pairs otherwise.
+			if object, ok := paramValue.(map[string]interface{}); ok {
+				req.Header.Set(value.Name, objectParameterValue(value, object))
+			} else {
+				req.Header.Set(value.Name, parameterValueString(paramValue, ","))
+			}
 		case "path":
+			pathValue := parameterValueString(paramValue, ",")
+			if object, ok := paramValue.(map[string]interface{}); ok {
+				pathValue = objectParameterValue(value, object)
+			}
 			opts.requestPath = fasttemplate.ExecuteStringStd(opts.requestPath, "{", "}", map[string]interface{}{
-				value.Name: parameterValueString(paramValue, ","),
+				value.Name: pathValue,
 			})
 		case "cookie":
-			req.AddCookie(&http.Cookie{Name: value.Name, Value: parameterValueString(paramValue, ",")})
+			if object, ok := paramValue.(map[string]interface{}); ok {
+				for _, cookie := range objectCookies(value, object) {
+					req.AddCookie(cookie)
+				}
+			} else {
+				req.AddCookie(&http.Cookie{Name: value.Name, Value: parameterValueString(paramValue, ",")})
+			}
 		}
 	}
 	if missingAuth {
