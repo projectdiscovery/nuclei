@@ -49,9 +49,30 @@ func validateRawRequestHeaders(raw string) error {
 		return nil // nothing to check; the builder reports an empty request
 	}
 
-	for _, line := range lines[requestLineIndex+1:] {
-		if strings.TrimSpace(line) == "" {
+	// A placeholder expression may span source lines: the renderer searches the
+	// whole request text for spans and the expression parser accepts newline
+	// whitespace inside one, so a span that opens on a header line and closes on
+	// a later one renders to a single line. openMarker is the close marker of a
+	// span still open when a line ends, and openLine is the line it opened on.
+	openMarker, openLine := "", -1
+	// deferred is set once the header block holds a whole-line placeholder: the
+	// text it renders to decides where the headers end, and a value of "" ends
+	// them, so the lines after it cannot be classified from the source.
+	deferred := false
+
+	for i := requestLineIndex + 1; i < len(lines); i++ {
+		line := lines[i]
+		if openMarker == "" && strings.TrimSpace(line) == "" {
 			break // the headers end at the first blank line
+		}
+		if openMarker != "" {
+			// This line continues a placeholder that opened on an earlier line.
+			// What the line becomes is the rendered text, so it is not judged as
+			// a literal header line.
+			if strings.Contains(line, openMarker) {
+				openMarker, openLine = "", -1
+			}
+			continue
 		}
 		// Annotations (@Host, @tls-sni, @timeout) are not headers, and a YAML
 		// block keeps the indentation the author wrote, so leading whitespace is
@@ -64,20 +85,27 @@ func validateRawRequestHeaders(raw string) error {
 		if !found {
 			if isOnlyPlaceholder(line) {
 				// A whole header line written as a placeholder becomes a header
-				// once the builder renders it, and the literal lines after it are
-				// still headers, so keep checking them.
+				// once the builder renders it, and it can also render to a blank
+				// line, which ends the header block and makes the lines after it
+				// body. Which one it is depends on the value, so they are left to
+				// the rendered request.
+				deferred = true
 				continue
 			}
-			if hasOpeningMarker(line) && !completePlaceholder(line) {
-				// No colon outside a placeholder, and a marker that never closes:
-				// the renderer leaves it as written and the sender drops the
-				// request, so this is the compile-time report.
-				return fmt.Errorf("header line %q has a placeholder that is never closed", line)
+			if closeMarker := openMarkerAtEnd(line); closeMarker != "" {
+				openMarker, openLine = closeMarker, i
+				continue
 			}
 			// A line without a colon ends the header block: some templates start
 			// the body on the line after the last header, with no blank line in
 			// between, and the parser and the sender own everything from here.
 			break
+		}
+		if deferred {
+			// Whether this line is a header at all depends on a value only the
+			// builder has, so a literal defect here is left to the rendered
+			// request rather than rejecting a template that works today.
+			continue
 		}
 		if completePlaceholder(name) {
 			// The name is a variable or a fuzz part, so the name the sender sees
@@ -93,6 +121,11 @@ func validateRawRequestHeaders(raw string) error {
 		if !isHTTPToken(name) {
 			return fmt.Errorf("header name %q contains a character that cannot appear in a header name", name)
 		}
+	}
+	if openMarker != "" {
+		// The renderer leaves a marker it cannot close as written and the sender
+		// drops the request, so this is the compile-time report.
+		return fmt.Errorf("header line %q has a placeholder that is never closed", strings.TrimLeft(lines[openLine], " \t"))
 	}
 	return nil
 }
@@ -148,10 +181,32 @@ func isOnlyPlaceholder(line string) bool {
 	return (braced || general) && completePlaceholder(trimmed)
 }
 
-// hasOpeningMarker reports whether text holds a placeholder marker at all,
-// complete or not.
-func hasOpeningMarker(text string) bool {
-	return strings.Contains(text, marker.ParenthesisOpen) || strings.Contains(text, marker.General)
+// openMarkerAtEnd returns the close marker of a placeholder that is still open
+// when text ends, or "" when every marker in text is closed. A span that opens
+// here may close on a later source line.
+func openMarkerAtEnd(text string) string {
+	var inBrace, inGeneral bool
+	for i := 0; i < len(text); i++ {
+		switch {
+		case inBrace && strings.HasPrefix(text[i:], marker.ParenthesisClose):
+			inBrace = false
+			i++
+		case inGeneral && strings.HasPrefix(text[i:], marker.General):
+			inGeneral = false
+		case !inBrace && !inGeneral && strings.HasPrefix(text[i:], marker.ParenthesisOpen):
+			inBrace = true
+			i++
+		case !inBrace && !inGeneral && strings.HasPrefix(text[i:], marker.General):
+			inGeneral = true
+		}
+	}
+	if inBrace {
+		return marker.ParenthesisClose
+	}
+	if inGeneral {
+		return marker.General
+	}
+	return ""
 }
 
 // isHTTPToken reports whether value is an RFC 7230 token, the character set a

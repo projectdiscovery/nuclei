@@ -100,12 +100,23 @@ func TestValidateRawRequestLeavesPlaceholdersToTheRenderer(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), `header name "X Probe" contains`)
 
-	// A whole-line placeholder is a header once rendered, so the literal header
-	// lines after it are still checked.
-	afterPlaceholder := &Request{ID: "raw-validate", Raw: []string{"GET / HTTP/1.1\nHost: {{Hostname}}\n{{HeaderLine}}\nX Probe: v\n"}}
-	err = afterPlaceholder.validate()
-	require.Error(t, err)
-	require.Contains(t, err.Error(), `header name "X Probe" contains`)
+	// A whole-line placeholder renders to a header line, and it can also render
+	// to a blank line, which ends the header block and makes what follows body.
+	// The value is only known to the builder, so the lines after it are left to
+	// the rendered request instead of being rejected as literal headers.
+	afterPlaceholder := &Request{ID: "raw-validate", Raw: []string{"GET / HTTP/1.1\nHost: {{Hostname}}\n{{HeaderLine}}\nX Probe: body\n"}}
+	require.NoError(t, afterPlaceholder.validate())
+
+	// An expression can span source lines: the renderer searches the whole
+	// request for spans and the parser accepts a newline inside one, so the two
+	// lines render to a single valid header line.
+	multiline := &Request{ID: "raw-validate", Raw: []string{"GET / HTTP/1.1\nHost: {{Hostname}}\n{{concat(\n\"X-Test\", \": v\")}}\n"}}
+	require.NoError(t, multiline.validate())
+
+	// A marker that opens on a header line and closes on a later one is the same
+	// thing, so a header written after it is still a header once rendered.
+	multilineThenHeader := &Request{ID: "raw-validate", Raw: []string{"GET / HTTP/1.1\nHost: {{Hostname}}\n{{concat(\n\"X-Test\", \": v\")}}\nX-Probe: v\n"}}
+	require.NoError(t, multilineThenHeader.validate())
 
 	// A colon inside a complete placeholder belongs to the expression, not to
 	// the header name.
