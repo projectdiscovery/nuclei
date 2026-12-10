@@ -151,7 +151,7 @@ func (request *Request) validatePath(absPath, item string, inArchive bool) bool 
 			// a file the template denies by name or directory stays denied. an
 			// extension the template lists to match wins over an extension deny
 			// rule, so a listed .zip is still read despite the default denylist.
-			if rule, denied := request.isInDenyList(absPath, item); denied && !strings.EqualFold(rule, extension) {
+			if rule, denied := request.isInNonExtensionDenyList(absPath, item); denied {
 				gologger.Verbose().Msgf("Ignoring path %s due to denylist item %s\n", item, rule)
 				return false
 			}
@@ -193,9 +193,16 @@ func (request *Request) validatePath(absPath, item string, inArchive bool) bool 
 }
 
 func (request *Request) isInDenyList(absPath, item string) (string, bool) {
+	if rule, ok := request.isInExtensionDenyList(item); ok {
+		return rule, true
+	}
+	return request.isInNonExtensionDenyList(absPath, item)
+}
+
+// isInExtensionDenyList reports whether the extension of item is denied
+// (case-insensitive).
+func (request *Request) isInExtensionDenyList(item string) (string, bool) {
 	extension := filepath.Ext(item)
-	// check for possible deny rules
-	// - extension is in deny list (case-insensitive)
 	if _, ok := request.denyList[extension]; ok {
 		return extension, true
 	}
@@ -204,7 +211,13 @@ func (request *Request) isInDenyList(absPath, item string) (string, bool) {
 			return lower, true
 		}
 	}
+	return "", false
+}
 
+// isInNonExtensionDenyList checks the deny rules that name a file, a path or a
+// directory. They are evaluated on their own so an extension rule cannot mask
+// them.
+func (request *Request) isInNonExtensionDenyList(absPath, item string) (string, bool) {
 	// - full path is in deny list
 	if _, ok := request.denyList[item]; ok {
 		return item, true

@@ -53,3 +53,19 @@ func TestValidatePathExtensionFilterWithoutDeny(t *testing.T) {
 
 	require.True(t, request.validatePath(dir, item, false), "the extension filter rejected a file it should match")
 }
+
+// TestValidatePathNameDenyRuleSurvivesDefaultExtensionDeny covers a listed
+// extension next to a file-name deny rule: the default .zip exclusion must not
+// hide secret.zip from its own rule, while other .zip files stay readable.
+func TestValidatePathNameDenyRuleSurvivesDefaultExtensionDeny(t *testing.T) {
+	request, dir, _ := newDenylistRequest(t, []string{"secret.zip"})
+	request.extensions = map[string]struct{}{".zip": {}}
+	request.denyExtensions = map[string]struct{}{".zip": {}}
+	secret := filepath.Join(dir, "secret.zip")
+	other := filepath.Join(dir, "other.zip")
+	require.NoError(t, os.WriteFile(secret, []byte("hello"), 0o600))
+	require.NoError(t, os.WriteFile(other, []byte("hello"), 0o600))
+
+	require.False(t, request.validatePath(dir, secret, false), "secret.zip was accepted although its name is denied")
+	require.True(t, request.validatePath(dir, other, false), "a listed .zip without a name rule was rejected")
+}
