@@ -129,6 +129,16 @@ func TestValidateRawRequestLeavesPlaceholdersToTheRenderer(t *testing.T) {
 	err = unclosed.validate()
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "is never closed")
+
+	// A quoted closing marker inside a multiline expression must not close the span early.
+	quotedClose := &Request{ID: "raw-validate", Raw: []string{"GET / HTTP/1.1\nHost: {{Hostname}}\n{{concat(\n\"X-Test\", \": }}\",\n\"x:\", \" v\")}}\n"}}
+	require.NoError(t, quotedClose.validate())
+
+	// A multiline expression in a header value must not stop validation of subsequent headers.
+	multilineValueThenBadHeader := &Request{ID: "raw-validate", Raw: []string{"GET / HTTP/1.1\nHost: {{Hostname}}\nX-A: {{concat(\n\"v\", \"\")}}\nX Probe: v\n"}}
+	err = multilineValueThenBadHeader.validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), `header name "X Probe" contains`)
 }
 
 // An unsafe request is sent by the rawhttp engine exactly as written, so a

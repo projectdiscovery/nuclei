@@ -55,6 +55,7 @@ func validateRawRequestHeaders(raw string) error {
 	// a later one renders to a single line. openMarker is the close marker of a
 	// span still open when a line ends, and openLine is the line it opened on.
 	openMarker, openLine := "", -1
+	var inQuote byte
 	// deferred is set once the header block holds a whole-line placeholder: the
 	// text it renders to decides where the headers end, and a value of "" ends
 	// them, so the lines after it cannot be classified from the source.
@@ -69,8 +70,9 @@ func validateRawRequestHeaders(raw string) error {
 			// This line continues a placeholder that opened on an earlier line.
 			// What the line becomes is the rendered text, so it is not judged as
 			// a literal header line.
-			if strings.Contains(line, openMarker) {
-				openMarker, openLine = "", -1
+			openMarker, inQuote = advancePlaceholderSpan(line, openMarker, inQuote)
+			if openMarker == "" {
+				openLine = -1
 			}
 			continue
 		}
@@ -92,8 +94,8 @@ func validateRawRequestHeaders(raw string) error {
 				deferred = true
 				continue
 			}
-			if closeMarker := openMarkerAtEnd(line); closeMarker != "" {
-				openMarker, openLine = closeMarker, i
+			if closeMarker, q := advancePlaceholderSpan(line, "", 0); closeMarker != "" {
+				openMarker, inQuote, openLine = closeMarker, q, i
 				continue
 			}
 			// A line without a colon ends the header block: some templates start
@@ -107,19 +109,19 @@ func validateRawRequestHeaders(raw string) error {
 			// request rather than rejecting a template that works today.
 			continue
 		}
-		if completePlaceholder(name) {
-			// The name is a variable or a fuzz part, so the name the sender sees
-			// is the rendered one; its syntax is checked there.
-			continue
+		if !completePlaceholder(name) {
+			if trimmed := strings.TrimRight(name, " \t"); trimmed != name {
+				return fmt.Errorf("header name %q has trailing whitespace, write %q", name, trimmed+": ...")
+			}
+			if name == "" {
+				return fmt.Errorf("header line %q has an empty name", line)
+			}
+			if !isHTTPToken(name) {
+				return fmt.Errorf("header name %q contains a character that cannot appear in a header name", name)
+			}
 		}
-		if trimmed := strings.TrimRight(name, " \t"); trimmed != name {
-			return fmt.Errorf("header name %q has trailing whitespace, write %q", name, trimmed+": ...")
-		}
-		if name == "" {
-			return fmt.Errorf("header line %q has an empty name", line)
-		}
-		if !isHTTPToken(name) {
-			return fmt.Errorf("header name %q contains a character that cannot appear in a header name", name)
+		if closeMarker, q := advancePlaceholderSpan(line[len(name)+1:], "", 0); closeMarker != "" {
+			openMarker, inQuote, openLine = closeMarker, q, i
 		}
 	}
 	if openMarker != "" {
@@ -181,32 +183,54 @@ func isOnlyPlaceholder(line string) bool {
 	return (braced || general) && completePlaceholder(trimmed)
 }
 
-// openMarkerAtEnd returns the close marker of a placeholder that is still open
-// when text ends, or "" when every marker in text is closed. A span that opens
-// here may close on a later source line.
-func openMarkerAtEnd(text string) string {
-	var inBrace, inGeneral bool
+// advancePlaceholderSpan scans text starting from the given openMarker and
+// quote state, returning the openMarker and quote state at the end of text.
+// Quoted closing markers inside {{...}} expressions do not close the span.
+func advancePlaceholderSpan(text, openMarker string, inQuote byte) (string, byte) {
+	escaped := false
 	for i := 0; i < len(text); i++ {
+		if openMarker == marker.ParenthesisClose {
+			if inQuote != 0 {
+				if escaped {
+					escaped = false
+					continue
+				}
+				if text[i] == '\\' {
+					escaped = true
+					continue
+				}
+				if text[i] == inQuote {
+					inQuote = 0
+				}
+				continue
+			}
+			if text[i] == '"' || text[i] == '\'' {
+				inQuote = text[i]
+				continue
+			}
+			if strings.HasPrefix(text[i:], marker.ParenthesisClose) {
+				openMarker = ""
+				i += len(marker.ParenthesisClose) - 1
+			}
+			continue
+		}
+		if openMarker == marker.General {
+			if strings.HasPrefix(text[i:], marker.General) {
+				openMarker = ""
+				i += len(marker.General) - 1
+			}
+			continue
+		}
 		switch {
-		case inBrace && strings.HasPrefix(text[i:], marker.ParenthesisClose):
-			inBrace = false
-			i++
-		case inGeneral && strings.HasPrefix(text[i:], marker.General):
-			inGeneral = false
-		case !inBrace && !inGeneral && strings.HasPrefix(text[i:], marker.ParenthesisOpen):
-			inBrace = true
-			i++
-		case !inBrace && !inGeneral && strings.HasPrefix(text[i:], marker.General):
-			inGeneral = true
+		case strings.HasPrefix(text[i:], marker.ParenthesisOpen):
+			openMarker = marker.ParenthesisClose
+			i += len(marker.ParenthesisOpen) - 1
+		case strings.HasPrefix(text[i:], marker.General):
+			openMarker = marker.General
+			i += len(marker.General) - 1
 		}
 	}
-	if inBrace {
-		return marker.ParenthesisClose
-	}
-	if inGeneral {
-		return marker.General
-	}
-	return ""
+	return openMarker, inQuote
 }
 
 // isHTTPToken reports whether value is an RFC 7230 token, the character set a
