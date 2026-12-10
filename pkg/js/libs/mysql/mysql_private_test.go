@@ -122,3 +122,37 @@ func TestSandboxDSN(t *testing.T) {
 		require.Contains(t, err.Error(), "127.0.0.1")
 	})
 }
+
+// BuildDSN used to QueryEscape the user name, but the driver does not
+// unescape it, so "svc+ops" reached the server as "svc%2Bops". The database
+// name is unescaped by the driver, so it has to be escaped here.
+func TestBuildDSNRoundTrip(t *testing.T) {
+	tests := []struct {
+		name, user, pass, db string
+	}{
+		{"plain", "root", "secret", "app"},
+		{"plus and at in user", "svc+ops@corp", "pw", "app"},
+		{"space and percent in user", "a b%", "pw", ""},
+		{"awkward password", "root", `p:@/?#%&=+ `, "app"},
+		{"database needing escape", "root", "pw", "my db?x/y%"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dsn, err := BuildDSN(MySQLOptions{Host: "127.0.0.1", Port: 3306, Username: tt.user, Password: tt.pass, DbName: tt.db})
+			require.NoError(t, err)
+			sandboxed, err := sandboxDSN("", dsn)
+			require.NoError(t, err)
+			cfg, err := mysql.ParseDSN(sandboxed)
+			require.NoError(t, err)
+			require.Equal(t, tt.user, cfg.User)
+			require.Equal(t, tt.pass, cfg.Passwd)
+			require.Equal(t, tt.db, cfg.DBName)
+			require.Equal(t, "127.0.0.1:3306", cfg.Addr)
+		})
+	}
+
+	t.Run("colon in user is refused", func(t *testing.T) {
+		_, err := BuildDSN(MySQLOptions{Host: "127.0.0.1", Port: 3306, Username: "a:b", Password: "pw"})
+		require.Error(t, err)
+	})
+}

@@ -1,6 +1,7 @@
 package matchers
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/govaluate"
@@ -641,4 +642,92 @@ func TestMatcher_MatchXPath_XMLPrologNoFallbackOnMiss(t *testing.T) {
 
 	isMatched = m.MatchXPath(body)
 	require.False(t, isMatched, "Well-formed XML must not be searched again with the case-folding HTML parser")
+}
+
+func TestMatchWords_CaseInsensitive_ASCIIFold(t *testing.T) {
+	// The new paths run only on a corpus of 64 bytes or more.
+	pad := strings.Repeat("x", 64)
+	tests := []struct {
+		name      string
+		corpus    string
+		words     []string
+		condition string
+		matchAll  bool
+		want      bool
+		wantWords []string
+	}{
+		{"fold first word", pad + "Server: APACHE Tomcat/9.0", []string{"apache tomcat", "kelvin"}, "or", false, true, []string{"apache tomcat"}},
+		{"later word in lowercase copy", pad + "Server: APACHE Tomcat/9.0", []string{"nginx", "tomcat"}, "or", false, true, []string{"tomcat"}},
+		{"and", pad + "Server: APACHE Tomcat/9.0", []string{"apache", "tomcat/9"}, "and", false, true, []string{"apache", "tomcat/9"}},
+		{"and miss", pad + "Server: APACHE Tomcat/9.0", []string{"apache", "nginx"}, "and", false, false, []string{}},
+		{"many candidates", strings.Repeat("aA", 64) + "ABC", []string{"abc", "aab"}, "or", true, true, []string{"abc", "aab"}},
+		{"non-ascii word", pad + "CAFE", []string{"café"}, "or", false, false, []string{}},
+		{"lowercase corpus", pad + "server: nginx", []string{"nginx"}, "or", false, true, []string{"nginx"}},
+		{"kelvin sign lowercases to ascii", pad + "unit: \u212aELVIN", []string{"kelvin"}, "or", false, true, []string{"kelvin"}},
+		{"invalid utf-8", pad + "\xffADMIN", []string{"admin"}, "or", false, true, []string{"admin"}},
+		{"short corpus", "Server: APACHE", []string{"apache"}, "or", false, true, []string{"apache"}},
+		{"and first word miss", pad + "Server: APACHE", []string{"nginx", "apache"}, "and", false, false, []string{}},
+		{"and one word", pad + "Server: APACHE", []string{"apache"}, "and", false, true, []string{"apache"}},
+		{"render error", pad + "Server: APACHE", []string{"{{base64_decode(1,2,3)}}", "apache"}, "and", false, false, []string{}},
+		{"empty word", pad + "Server: APACHE", []string{""}, "or", false, true, []string{""}},
+		{"first byte not a letter", pad + `{"ROLE":"ADMIN"}`, []string{`"admin"`}, "or", false, true, []string{`"admin"`}},
+		{"miss at the end", pad + "ADMIX", []string{"admin"}, "or", false, false, []string{}},
+		{"non-ascii first byte", "É" + pad + "ADMIN", []string{"admin"}, "or", false, true, []string{"admin"}},
+		{"non-ascii corpus with upper case", pad + "ADMIN É", []string{"admin é"}, "or", false, true, []string{"admin é"}},
+		{"non-ascii corpus in lowercase", pad + "admin é", []string{"admin"}, "or", false, true, []string{"admin"}},
+		{"32 words fold", strings.Repeat(pad, 8) + "ADMIN", append(make([]string, 31), "admin"), "and", false, true, append(make([]string, 31), "admin")},
+		{"33 words copy", strings.Repeat(pad, 8) + "ADMIN", append(make([]string, 32), "admin"), "and", false, true, append(make([]string, 32), "admin")},
+		{"too many words for the corpus", pad + "ADMIN", []string{"x", "xx", "xxx", "xxxx", "admin"}, "and", false, true, []string{"x", "xx", "xxx", "xxxx", "admin"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &Matcher{
+				Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+				CaseInsensitive: true,
+				Words:           tt.words,
+				Condition:       tt.condition,
+				MatchAll:        tt.matchAll,
+			}
+			require.NoError(t, m.CompileMatchers())
+
+			isMatched, matched := m.MatchWords(tt.corpus, nil)
+			require.Equal(t, tt.want, isMatched)
+			require.Equal(t, tt.wantWords, matched)
+		})
+	}
+}
+
+// AND with match-all: every value has to be present, and the collected list
+// comes back from the post-loop return rather than the end-of-loop one.
+func TestMatchBinary_MatchAllWithAnd(t *testing.T) {
+	m := &Matcher{Type: MatcherTypeHolder{MatcherType: BinaryMatcher}, Condition: "and", MatchAll: true, Binary: []string{"414141", "50494e47"}} // "AAA", "PING"
+	require.NoError(t, m.CompileMatchers())
+
+	ok, got := m.MatchBinary("xxPINGyyAAAzz")
+	require.True(t, ok)
+	require.Equal(t, []string{"AAA", "PING"}, got)
+
+	// a missing value fails the AND even with match-all
+	ok, got = m.MatchBinary("xxAAAzz")
+	require.False(t, ok)
+	require.Empty(t, got)
+}
+
+func TestMatchBinary_MatchAllCollectsEveryMatch(t *testing.T) {
+	m := &Matcher{Type: MatcherTypeHolder{MatcherType: BinaryMatcher}, Condition: "or", MatchAll: true, Binary: []string{"414141", "50494e47", "5a5a5a"}} // "AAA", "PING", "ZZZ"
+	require.NoError(t, m.CompileMatchers())
+
+	ok, got := m.MatchBinary("xxPINGyyAAAzz")
+	require.True(t, ok)
+	require.Equal(t, []string{"AAA", "PING"}, got)
+
+	ok, got = m.MatchBinary("nothing here")
+	require.False(t, ok)
+	require.Empty(t, got)
+
+	// Without match-all the first match still wins.
+	m.MatchAll = false
+	ok, got = m.MatchBinary("xxPINGyyAAAzz")
+	require.True(t, ok)
+	require.Equal(t, []string{"AAA"}, got)
 }

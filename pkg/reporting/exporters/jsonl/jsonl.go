@@ -6,6 +6,7 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/exportfile"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
 
@@ -29,6 +30,11 @@ type Options struct {
 
 // New creates a new JSONL exporter integration client based on options.
 func New(options *Options) (*Exporter, error) {
+	if options.File != "" {
+		if err := exportfile.CheckWritable(options.File); err != nil {
+			return nil, err
+		}
+	}
 	exporter := &Exporter{
 		mutex:   &sync.Mutex{},
 		options: options,
@@ -47,6 +53,7 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	if exporter.options.OmitRaw {
 		row.Request = ""
 		row.Response = ""
+		row.CURLCommand = ""
 	}
 
 	// Add the event to the rows

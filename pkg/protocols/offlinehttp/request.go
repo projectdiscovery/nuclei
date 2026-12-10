@@ -145,7 +145,8 @@ func (request *Request) executeRawInput(data, inputString string, input *context
 		return errors.Wrap(err, "could not read raw http response body")
 	}
 	reqURL := inputString
-	if inputString == "" {
+	if inputString == "" && resp.Request != nil {
+		// a bare response has no request to take the url from
 		reqURL = getURLFromRequest(resp.Request)
 	}
 
