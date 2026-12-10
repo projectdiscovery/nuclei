@@ -22,9 +22,9 @@ ifeq ($(shell go env GOOS),windows)
 endif
 
 .PHONY: all build build-stats clean devtools-all devtools-bindgen devtools-scrapefuncs fuzz fuzz-ci fuzz-tools
-.PHONY: devtools-tsgen docs docgen dsl-docs functional go-build lint lint-strict fuzzplayground syntax-docs
+.PHONY: devtools-tsgen docs docgen dsl-docs functional go-build lint lint-strict fuzzplayground syntax-docs genschema
 .PHONY: integration integration-debug regression jsupdate-all jsupdate-bindgen jsupdate-tsgen memogen scan-charts test test-with-lint
-.PHONY: tidy ts verify download vet template-validate build-fuzz discover-fuzz-packages
+.PHONY: tidy ts verify download vet template-validate build-fuzz discover-fuzz-packages fuzz-ignorelists
 
 all: build
 
@@ -83,6 +83,12 @@ syntax-docs: docgen
 syntax-docs:
 	./bin/docgen SYNTAX-REFERENCE.md nuclei-jsonschema.json
 
+# Regenerate nuclei-jsonschema.json only (skips markdown docs output).
+genschema:
+	rm -f ./bin/docgen
+	$(GOBUILD) -o ./bin/docgen cmd/docgen/docgen.go
+	./bin/docgen /dev/null nuclei-jsonschema.json
+
 # RACE controls the data-race detector (on by default for local runs). CI builds
 # the race variant on a single OS and passes RACE= elsewhere, since data races are
 # OS-independent and the detector costs ~2-3x build+run time on every runner.
@@ -112,7 +118,7 @@ functional: build
 		exit 1; \
 	fi; \
 	RELEASE_BINARY="$$release_binary" DEV_BINARY="$(PWD)/bin/nuclei" \
-		$(GOTEST) -tags=functional -timeout 1h ./internal/tests/functional
+		$(GOTEST) -tags=functional -timeout 1h -v ./internal/tests/functional
 
 tidy:
 	$(GOMOD) tidy
@@ -281,6 +287,11 @@ memogen: GOBUILD_PACKAGES = cmd/memogen/memogen.go
 memogen: go-build
 memogen:
 	./$(GOBUILD_OUTPUT) -src pkg/js/libs -tpl cmd/memogen/function.tpl
+
+# Regenerate default fuzz ignore lists from seed_*.txt (existing lists).
+# Pass WAPPALYZER=1 to also merge names from wappalyzergo fingerprints.
+fuzz-ignorelists:
+	$(GOCMD) run ./pkg/fuzz/component/cmd/genignorelists $(if $(WAPPALYZER),-wappalyzer,) -out ./pkg/fuzz/component/ignorelists.gen.go
 
 dsl-docs: GOBUILD_OUTPUT = ./bin/scrapefuncs
 dsl-docs: GOBUILD_PACKAGES = pkg/js/devtools/scrapefuncs/main.go

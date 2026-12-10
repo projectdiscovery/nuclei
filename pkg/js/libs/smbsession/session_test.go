@@ -4,12 +4,16 @@ import (
 	"context"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	gpsession "github.com/projectdiscovery/goimpacket/pkg/session"
+	gpsmb "github.com/projectdiscovery/goimpacket/pkg/smb"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
@@ -57,6 +61,107 @@ func TestListDirOnFakeBackend(t *testing.T) {
 	require.Equal(t, "docs", entries[1].Name)
 	require.True(t, entries[1].IsDir)
 	require.Equal(t, "backup", fake.mounted)
+}
+
+func TestListDirContextAlreadyCancelled(t *testing.T) {
+	started := make(chan struct{})
+	hang := &hangBackend{fakeBackend: *newFakeBackend(nil), started: started, wait: make(chan struct{})}
+	sess := &Session{backend: hang, closed: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := sess.ListDirContext(ctx, "backup", ".")
+	require.ErrorIs(t, err, context.Canceled)
+	select {
+	case <-started:
+		t.Fatal("Ls must not run when the context is already cancelled")
+	default:
+	}
+}
+
+func TestListDirContextUnblocksCancelledLs(t *testing.T) {
+	started := make(chan struct{})
+	closed := make(chan struct{})
+	hang := &hangBackend{fakeBackend: *newFakeBackend(nil), started: started, wait: closed}
+	sess := &Session{backend: hang, closed: closed}
+	ctx, cancel := context.WithCancel(context.Background())
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := sess.ListDirContext(ctx, "backup", ".")
+		errCh <- err
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Ls did not start")
+	}
+	cancel()
+
+	select {
+	case err := <-errCh:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("listing stayed blocked after cancel")
+	}
+}
+
+func TestListTreeContextUnblocksCancelledLs(t *testing.T) {
+	started := make(chan struct{})
+	closed := make(chan struct{})
+	hang := &hangBackend{fakeBackend: *newFakeBackend(nil), started: started, wait: closed}
+	sess := &Session{backend: hang, closed: closed}
+	ctx, cancel := context.WithCancel(context.Background())
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := sess.ListTreeContext(ctx, "backup", ".", 2, 100)
+		errCh <- err
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Ls did not start")
+	}
+	cancel()
+
+	select {
+	case err := <-errCh:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("tree listing stayed blocked after cancel")
+	}
+}
+
+func TestListDirContextNilContext(t *testing.T) {
+	fake := newFakeBackend(map[string][]fakeNode{
+		".": {{name: "a.txt", size: 1, content: "x"}},
+	})
+	sess := &Session{backend: fake, closed: make(chan struct{})}
+	var ctx context.Context
+	entries, err := sess.ListDirContext(ctx, "backup", ".")
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "a.txt", entries[0].Name)
+}
+
+func TestListTreeContextNilContext(t *testing.T) {
+	fake := newFakeBackend(map[string][]fakeNode{
+		".": {{name: "a.txt", size: 1, content: "x"}},
+	})
+	sess := &Session{backend: fake, closed: make(chan struct{})}
+	var ctx context.Context
+	entries, err := sess.ListTreeContext(ctx, "backup", ".", 1, 100)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "a.txt", entries[0].Name)
+}
+
+func TestCloseIdempotent(t *testing.T) {
+	sess := &Session{closed: make(chan struct{})}
+	sess.Close()
+	sess.Close()
 }
 
 func TestListDirRejectsEscapeAndBadShare(t *testing.T) {
@@ -173,6 +278,19 @@ type fakeBackend struct {
 	mounted string
 }
 
+type hangBackend struct {
+	fakeBackend
+	started   chan struct{}
+	startOnce sync.Once
+	wait      <-chan struct{}
+}
+
+func (h *hangBackend) Ls(string) ([]os.FileInfo, error) {
+	h.startOnce.Do(func() { close(h.started) })
+	<-h.wait
+	return nil, context.Canceled
+}
+
 func newFakeBackend(dirs map[string][]fakeNode) *fakeBackend {
 	if dirs == nil {
 		dirs = map[string][]fakeNode{}
@@ -260,3 +378,34 @@ func (f fakeFileInfo) Mode() os.FileMode {
 func (f fakeFileInfo) ModTime() time.Time { return f.mod }
 func (f fakeFileInfo) IsDir() bool        { return f.n.isDir }
 func (f fakeFileInfo) Sys() any           { return nil }
+
+// The real client has no streaming Open, so readFile fell back to Cat, which
+// loads the whole file before the size limit is checked. The backend of a real
+// session must offer Open so the limit is applied while reading.
+func TestClientBackendStreamsFiles(t *testing.T) {
+	sess := &Session{client: gpsmb.NewClient(gpsession.Target{Host: "127.0.0.1", Port: 445}, &gpsession.Credentials{})}
+	opener, ok := sess.ops().(shareOpener)
+	require.True(t, ok, "a real session must read files through Open")
+
+	_, err := opener.Open("a.txt")
+	require.Error(t, err, "Open without a mounted share must fail, not panic")
+}
+
+// maxBytes+1 wrapped negative at MaxInt64, so the probe read nothing and a
+// small file came back empty without an error.
+func TestReadFileAtMaximumLimit(t *testing.T) {
+	fake := newFakeBackend(map[string][]fakeNode{
+		".": {{name: "a.txt", size: 1, content: "x"}},
+	})
+	sess := &Session{backend: fake}
+	body, err := sess.ReadFile("share", "a.txt", math.MaxInt64)
+	require.NoError(t, err)
+	require.Equal(t, "x", body)
+
+	body, err = sess.ReadFile("share", "a.txt", 1)
+	require.NoError(t, err)
+	require.Equal(t, "x", body)
+
+	_, err = sess.ReadFile("share", "a.txt", 0)
+	require.NoError(t, err)
+}

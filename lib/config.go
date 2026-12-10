@@ -293,6 +293,7 @@ func WithNetworkConfig(opts NetworkConfig) NucleiSDKOptions {
 		}
 		e.opts.NoHostErrors = opts.DisableMaxHostErr
 		e.opts.MaxHostError = opts.MaxHostError
+		e.opts.TrackError = opts.TrackError
 		if e.opts.ShouldUseHostError() {
 			maxHostError := opts.MaxHostError
 			if e.opts.TemplateThreads > maxHostError {
@@ -324,6 +325,21 @@ func WithProxy(proxy []string, proxyInternalRequests bool) NucleiSDKOptions {
 		}
 		e.opts.Proxy = proxy
 		e.opts.ProxyInternal = proxyInternalRequests
+		return nil
+	}
+}
+
+// WithExecutionOrder sets the order templates run in: "tiered" (the default),
+// which runs clusters, tech and panels first and CVEs last, or "path", which
+// runs them in template path order. An empty order selects the default.
+func WithExecutionOrder(order string) NucleiSDKOptions {
+	return func(e *NucleiEngine) error {
+		switch order {
+		case "", pkgtypes.ExecutionOrderTiered, pkgtypes.ExecutionOrderPath:
+		default:
+			return errkit.Newf("invalid execution order %q: must be %q or %q", order, pkgtypes.ExecutionOrderTiered, pkgtypes.ExecutionOrderPath)
+		}
+		e.opts.ExecutionOrder = order
 		return nil
 	}
 }
@@ -367,7 +383,9 @@ func UseOutputWriter(writer OutputWriter) NucleiSDKOptions {
 	}
 }
 
-// StatsWriter
+// StatsWriter receives scan statistics. A writer that also implements
+// progress.TaskTracker is told how many template executions the scan runs
+// and how many are done.
 type StatsWriter progress.Progress
 
 // UseStatsWriter allows setting a custom stats writer
@@ -502,7 +520,8 @@ func WithAuthProvider(provider authprovider.AuthProvider) NucleiSDKOptions {
 	}
 }
 
-// LoadSecretsFromFile allows loading secrets from file
+// LoadSecretsFromFile allows loading secrets from file.
+// The prefetch argument is ignored: secrets are always prefetched when the engine is created.
 func LoadSecretsFromFile(files []string, prefetch bool) NucleiSDKOptions {
 	return func(e *NucleiEngine) error {
 		e.opts.SecretsFile = goflags.StringSlice(files)
@@ -543,7 +562,12 @@ func DisableUpdateCheck() NucleiSDKOptions {
 	}
 }
 
-// WithResumeFile allows setting a resume file
+// WithResumeFile sets the resume file. The engine skips the work the file marks
+// as done, and ExecuteCallbackWithCtx saves the scan's progress to it when its
+// context is cancelled. Every call resumes from the file as the engine loaded it
+// and saves only its own progress. A scan that finishes leaves the file
+// unchanged, so pass a new path for a fresh scan. ThreadSafeNucleiEngine ignores
+// the file.
 func WithResumeFile(file string) NucleiSDKOptions {
 	return func(e *NucleiEngine) error {
 		e.opts.Resume = file

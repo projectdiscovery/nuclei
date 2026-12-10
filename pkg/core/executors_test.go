@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/logrusorgru/aurora/v4"
+	"github.com/projectdiscovery/gologger"
 	inputtypes "github.com/projectdiscovery/nuclei/v3/pkg/input/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
@@ -654,4 +656,162 @@ func Test_executeTemplateWithTargets_RespectsCancellation(t *testing.T) {
 
 	var matched atomic.Bool
 	e.executeTemplateWithTargets(ctx, tpl, targets, &matched)
+}
+
+func newCancelTestEngine() *Engine {
+	opts := &types.Options{
+		TemplateThreads:         1,
+		HeadlessTemplateThreads: 1,
+		BulkSize:                1,
+		HeadlessBulkSize:        1,
+		Logger:                  gologger.DefaultLogger,
+	}
+	e := New(opts)
+	e.SetExecuterOptions(&protocols.ExecutorOptions{Logger: e.Logger, ResumeCfg: types.NewResumeCfg(), ProtocolType: tmpltypes.HTTPProtocol})
+	return e
+}
+
+type gateExecuter struct {
+	started chan struct{}
+	once    sync.Once
+}
+
+func (g *gateExecuter) Compile() error { return nil }
+func (g *gateExecuter) Requests() int  { return 1 }
+func (g *gateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
+	g.once.Do(func() { close(g.started) })
+	<-ctx.Context().Done()
+	return false, ctx.Context().Err()
+}
+func (g *gateExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.ResultEvent, error) {
+	_, err := g.Execute(ctx)
+	return nil, err
+}
+
+func TestExecuteTemplateSprayUnblocksCancelledAcquire(t *testing.T) {
+	e := newCancelTestEngine()
+	gate := &gateExecuter{started: make(chan struct{})}
+	templatesList := []*templates.Template{{Executer: gate}, {Executer: &gateExecuter{started: make(chan struct{})}}}
+	targets := &fakeTargetProvider{values: []*contextargs.MetaInput{{Input: "a"}}}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.executeTemplateSpray(ctx, templatesList, targets)
+	}()
+
+	select {
+	case <-gate.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first template did not start")
+	}
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("executeTemplateSpray stayed blocked after cancel")
+	}
+}
+
+func TestExecuteHostSprayUnblocksCancelledAcquire(t *testing.T) {
+	e := newCancelTestEngine()
+	gate := &gateExecuter{started: make(chan struct{})}
+	templatesList := []*templates.Template{{Executer: gate}}
+	targets := &fakeTargetProvider{values: []*contextargs.MetaInput{{Input: "a"}, {Input: "b"}}}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.executeHostSpray(ctx, templatesList, targets)
+	}()
+
+	select {
+	case <-gate.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first host did not start")
+	}
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("executeHostSpray stayed blocked after cancel")
+	}
+}
+
+func TestExecuteTemplatesOnTargetUnblocksCancelledAcquire(t *testing.T) {
+	e := newCancelTestEngine()
+	gate := &gateExecuter{started: make(chan struct{})}
+	var matched atomic.Bool
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.executeTemplatesOnTarget(ctx, []*templates.Template{{Executer: gate}, {Executer: &gateExecuter{started: make(chan struct{})}}}, &contextargs.MetaInput{Input: "a"}, &matched)
+	}()
+
+	select {
+	case <-gate.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first template did not start")
+	}
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("executeTemplatesOnTarget stayed blocked after cancel")
+	}
+}
+
+type selfContainedExecuter struct {
+	events []*output.ResultEvent
+	err    error
+}
+
+func (r *selfContainedExecuter) Compile() error { return nil }
+func (r *selfContainedExecuter) Requests() int  { return 1 }
+func (r *selfContainedExecuter) Execute(*scan.ScanContext) (bool, error) {
+	return len(r.events) > 0, r.err
+}
+func (r *selfContainedExecuter) ExecuteWithResults(*scan.ScanContext) ([]*output.ResultEvent, error) {
+	return r.events, r.err
+}
+
+func TestExecuteAllSelfContainedCallbackReportsMatchOnlyWithResults(t *testing.T) {
+	tests := []struct {
+		name          string
+		executer      *selfContainedExecuter
+		wantMatch     bool
+		wantCallbacks int
+	}{
+		{"no results", &selfContainedExecuter{}, false, 0},
+		{"failed run", &selfContainedExecuter{err: errors.New("boom")}, false, 0},
+		{"one result", &selfContainedExecuter{events: []*output.ResultEvent{{TemplateID: "self"}}}, true, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			engine := newCancelTestEngine()
+			engine.executerOpts.Colorizer = aurora.New(aurora.WithColors(false))
+			var callbacks atomic.Int32
+			engine.Callback = func(*output.ResultEvent) { callbacks.Add(1) }
+			template := &templates.Template{ID: "self", Executer: tt.executer}
+
+			var results atomic.Bool
+			var waitGroup sync.WaitGroup
+			engine.executeAllSelfContained(context.Background(), []*templates.Template{template}, &results, &waitGroup)
+			waitGroup.Wait()
+
+			if got := results.Load(); got != tt.wantMatch {
+				t.Fatalf("match = %v, want %v", got, tt.wantMatch)
+			}
+			if got := int(callbacks.Load()); got != tt.wantCallbacks {
+				t.Fatalf("callbacks = %d, want %d", got, tt.wantCallbacks)
+			}
+		})
+	}
 }

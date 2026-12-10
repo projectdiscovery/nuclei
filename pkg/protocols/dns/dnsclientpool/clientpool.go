@@ -12,9 +12,9 @@ import (
 )
 
 var (
-	clientPool *mapsutil.SyncLockMap[string, *retryabledns.Client]
+	clientPool *mapsutil.SyncLockMap[string, *Client]
 
-	normalClient *retryabledns.Client
+	normalClient *Client
 	m            sync.Mutex
 )
 
@@ -26,33 +26,69 @@ var defaultResolvers = []string{
 	"8.8.4.4:53", // Google
 }
 
-// Init initializes the client pool implementation
+// Init initializes the client pool implementation.
+// Each resolver list gets its own client, so a later scan is not stuck with the first scan's resolvers.
 func Init(options *types.Options) error {
-	m.Lock()
-	defer m.Unlock()
-
-	// Don't create clients if already created in the past.
-	if normalClient != nil {
-		return nil
-	}
-	clientPool = mapsutil.NewSyncLockMap[string, *retryabledns.Client]()
-
-	resolvers := defaultResolvers
-	if len(options.InternalResolversList) > 0 {
-		resolvers = options.InternalResolversList
-	}
-	var err error
-	normalClient, err = retryabledns.New(resolvers, 1)
+	client, err := cachedClient(resolversFor(options), proxyFor(options, nil))
 	if err != nil {
 		return errors.Wrap(err, "could not create dns client")
 	}
+	m.Lock()
+	normalClient = client
+	m.Unlock()
 	return nil
 }
 
-func getNormalClient() *retryabledns.Client {
+func resolversFor(options *types.Options) []string {
+	if options != nil && len(options.InternalResolversList) > 0 {
+		return options.InternalResolversList
+	}
+	return defaultResolvers
+}
+
+// proxyFor returns the effective SOCKS proxy for a DNS client, preferring the
+// operator's scan-level AliveSocksProxy over per-configuration Proxy.
+func proxyFor(options *types.Options, configuration *Configuration) string {
+	if options != nil && options.AliveSocksProxy != "" {
+		return options.AliveSocksProxy
+	}
+	if configuration != nil {
+		return configuration.Proxy
+	}
+	return ""
+}
+
+// appendProxyKey unambiguously frames the effective proxy into a pool key so
+// proxied and direct clients (or distinct proxies) never collide.
+func appendProxyKey(key, proxy string) string {
+	if proxy == "" {
+		return key
+	}
+	return key + "\x00p=" + strconv.Itoa(len(proxy)) + ":" + proxy
+}
+
+func cachedClient(resolvers []string, proxy string) (*Client, error) {
 	m.Lock()
 	defer m.Unlock()
-	return normalClient
+	if clientPool == nil {
+		clientPool = mapsutil.NewSyncLockMap[string, *Client]()
+	}
+	key := appendProxyKey(strings.Join(resolvers, ","), proxy)
+	if client, ok := clientPool.Get(key); ok {
+		return client, nil
+	}
+	dnsClient, err := retryabledns.NewWithOptions(retryabledns.Options{
+		BaseResolvers: resolvers,
+		MaxRetries:    1,
+		Timeout:       retryabledns.DefaultOptions.Timeout,
+		Proxy:         proxy,
+	})
+	if err != nil {
+		return nil, err
+	}
+	client := &Client{Client: dnsClient}
+	_ = clientPool.Set(key, client)
+	return client, nil
 }
 
 // Configuration contains the custom configuration options for a client
@@ -79,29 +115,37 @@ func (c *Configuration) Hash() string {
 }
 
 // Get creates or gets a client for the protocol based on custom configuration
-func Get(options *types.Options, configuration *Configuration) (*retryabledns.Client, error) {
+func Get(options *types.Options, configuration *Configuration) (*Client, error) {
+	proxy := proxyFor(options, configuration)
 	if (configuration.Retries <= 1) && len(configuration.Resolvers) == 0 {
-		return getNormalClient(), nil
+		return cachedClient(resolversFor(options), proxy)
 	}
-	hash := configuration.Hash()
-	if client, ok := clientPool.Get(hash); ok {
-		return client, nil
+	if len(options.InternalResolversList) == 0 && hasPolicyResolver(configuration.Resolvers) {
+		return getPolicyClient(options, configuration)
 	}
-
 	resolvers := defaultResolvers
 	if len(options.InternalResolversList) > 0 {
 		resolvers = options.InternalResolversList
 	} else if len(configuration.Resolvers) > 0 {
 		resolvers = configuration.Resolvers
 	}
-	client, err := retryabledns.NewWithOptions(retryabledns.Options{
+	// The resolvers and proxy that apply depend on scan options, so both are
+	// part of the key: scans with different settings must not share a client.
+	hash := appendProxyKey(configuration.Hash()+"|"+strings.Join(resolvers, ","), proxy)
+	if client, ok := clientPool.Get(hash); ok {
+		return client, nil
+	}
+
+	dnsClient, err := retryabledns.NewWithOptions(retryabledns.Options{
 		BaseResolvers: resolvers,
 		MaxRetries:    configuration.Retries,
-		Proxy:         options.AliveSocksProxy,
+		Timeout:       retryabledns.DefaultOptions.Timeout,
+		Proxy:         proxy,
 	})
 	if err != nil {
 		return nil, errors.Wrap(err, "could not create dns client")
 	}
+	client := &Client{Client: dnsClient}
 	_ = clientPool.Set(hash, client)
 
 	return client, nil

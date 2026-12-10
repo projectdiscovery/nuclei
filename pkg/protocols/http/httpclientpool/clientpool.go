@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
+	"golang.org/x/net/idna"
 	"golang.org/x/net/proxy"
 	"golang.org/x/net/publicsuffix"
 
@@ -27,9 +28,9 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	httputil "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
-	"github.com/projectdiscovery/ratelimit"
 	"github.com/projectdiscovery/rawhttp"
 	"github.com/projectdiscovery/retryablehttp-go"
+	"github.com/projectdiscovery/utils/errkit"
 	urlutil "github.com/projectdiscovery/utils/url"
 )
 
@@ -127,6 +128,8 @@ func (t *connTrackingTransport) RoundTrip(req *http.Request) (*http.Response, er
 	// Compute the host key once (URL is already parsed) so the GotConn hook can
 	// update both the global counters and the per-host bucket from one trace.
 	host := normalizeHost(req.URL)
+	var used atomic.Pointer[desyncConn]
+	var generation atomic.Uint64
 	trace := &httptrace.ClientTrace{
 		GotConn: func(info httptrace.GotConnInfo) {
 			if info.Reused {
@@ -135,10 +138,39 @@ func (t *connTrackingTransport) RoundTrip(req *http.Request) (*http.Response, er
 				connStats.New.Add(1)
 			}
 			recordHostConn(host, info.Reused)
+			if tracked, ok := info.Conn.(*desyncConn); ok {
+				generation.Store(tracked.markBusy())
+				used.Store(tracked)
+			}
+		},
+		PutIdleConn: func(err error) {
+			if err != nil {
+				return
+			}
+			if tracked := used.Load(); tracked != nil {
+				tracked.markIdle(generation.Load())
+			}
 		},
 	}
 	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
-	return t.base.RoundTrip(req)
+	resp, err := t.base.RoundTrip(req)
+	// A tracked connection is not a *tls.Conn, and that is the only type
+	// net/http reads handshake metadata from, so it leaves resp.TLS nil over
+	// HTTPS. Restore it from the connection that served this exchange, which
+	// is what enrichEventWithTLSMetadata and the DSL fields depend on.
+	if err == nil && resp != nil && resp.TLS == nil {
+		if tracked := used.Load(); tracked != nil {
+			if state, ok := tracked.tlsState(); ok {
+				resp.TLS = &state
+			}
+		}
+	}
+	return resp, err
+}
+
+// Unwrap returns the underlying transport.
+func (t *connTrackingTransport) Unwrap() http.RoundTripper {
+	return t.base
 }
 
 func (t *connTrackingTransport) CloseIdleConnections() {
@@ -156,6 +188,7 @@ type ConnectionConfiguration struct {
 	// This overrides all other timeouts and is used for accurate time based fuzzing.
 	CustomMaxTimeout time.Duration
 	cookiejar        *cookiejar.Jar
+	jarOverride      http.CookieJar
 	mu               sync.RWMutex
 }
 
@@ -166,6 +199,15 @@ func (cc *ConnectionConfiguration) SetCookieJar(cookiejar *cookiejar.Jar) {
 	cc.cookiejar = cookiejar
 }
 
+// SetIsolatedCookieJar sets a custom http.CookieJar implementation that takes
+// precedence over cookiejar for this connection configuration.
+func (cc *ConnectionConfiguration) SetIsolatedCookieJar(jar http.CookieJar) {
+	cc.mu.Lock()
+	defer cc.mu.Unlock()
+
+	cc.jarOverride = jar
+}
+
 func (cc *ConnectionConfiguration) GetCookieJar() *cookiejar.Jar {
 	cc.mu.RLock()
 	defer cc.mu.RUnlock()
@@ -173,11 +215,26 @@ func (cc *ConnectionConfiguration) GetCookieJar() *cookiejar.Jar {
 	return cc.cookiejar
 }
 
+// GetActiveCookieJar returns the explicit http.CookieJar configured on this
+// connection configuration, preferring jarOverride over cookiejar.
+func (cc *ConnectionConfiguration) GetActiveCookieJar() http.CookieJar {
+	cc.mu.RLock()
+	defer cc.mu.RUnlock()
+
+	if cc.jarOverride != nil {
+		return cc.jarOverride
+	}
+	if cc.cookiejar != nil {
+		return cc.cookiejar
+	}
+	return nil
+}
+
 func (cc *ConnectionConfiguration) HasCookieJar() bool {
 	cc.mu.RLock()
 	defer cc.mu.RUnlock()
 
-	return cc.cookiejar != nil
+	return cc.cookiejar != nil || cc.jarOverride != nil
 }
 
 // Configuration contains the custom configuration options for a client
@@ -207,9 +264,12 @@ func (c *Configuration) Clone() *Configuration {
 			DisableKeepAlive: c.Connection.DisableKeepAlive,
 			CustomMaxTimeout: c.Connection.CustomMaxTimeout,
 		}
-		if c.Connection.HasCookieJar() {
+		if c.Connection.GetCookieJar() != nil {
 			cookiejar := *c.Connection.GetCookieJar()
 			cloneConnection.SetCookieJar(&cookiejar)
+		}
+		if c.Connection.jarOverride != nil {
+			cloneConnection.SetIsolatedCookieJar(c.Connection.jarOverride)
 		}
 		clone.Connection = cloneConnection
 	}
@@ -349,6 +409,13 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 		clientKey += ":" + host
 	}
 
+	// A host caught sending unsolicited idle responses gets its own cache
+	// entry, so the keep-alive client already cached for it is not reused.
+	noReuse := IsHostDesynced(options, host)
+	if noReuse {
+		clientKey += ":noreuse"
+	}
+
 	// Fast path: lock-free cache hit.
 	if !hasExplicitJar {
 		if client, ok := pool.GetClient(clientKey); ok {
@@ -375,7 +442,8 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 	maxIdleConns := maxIdleConnsPerHost
 	maxConnsPerHost := 0 // unlimited by default; the SPM handler controls concurrency
 
-	disableKeepAlives := configuration.Connection != nil && configuration.Connection.DisableKeepAlive
+	disableKeepAlives := noReuse ||
+		(configuration.Connection != nil && configuration.Connection.DisableKeepAlive)
 
 	responseHeaderTimeout := options.GetTimeouts().HttpResponseHeaderTimeout
 	if configuration.ResponseHeaderTimeout != 0 {
@@ -395,27 +463,50 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 	transportKey := transportHash(host, disableKeepAlives, maxIdleConns, maxIdleConnsPerHost, maxConnsPerHost, responseHeaderTimeout)
 
 	createTransport := func() (http.RoundTripper, error) {
-		// Set the base TLS configuration definition
-		tlsConfig := &tls.Config{
-			Renegotiation:      tls.RenegotiateOnceAsClient,
-			InsecureSkipVerify: true,
-			MinVersion:         tls.VersionTLS10,
-			ClientSessionCache: sharedTLSSessionCache,
-		}
-
-		if options.SNI != "" {
-			tlsConfig.ServerName = options.SNI
-		}
-
-		tlsConfig, err := utils.AddConfiguredClientCertToRequest(tlsConfig, options)
+		tlsConfig, err := NewTLSConfig(options)
 		if err != nil {
-			return nil, errors.Wrap(err, "could not create client certificate")
+			return nil, err
+		}
+
+		// Wrap keep-alive dials so an idle leftover can close the connection
+		// and quarantine the host. Proxies are left alone: CONNECT is performed
+		// by net/http outside a round trip we can mark busy/idle.
+		proxied := options.AliveHttpProxy != "" || options.AliveSocksProxy != ""
+		trackDesync := func(dial func(context.Context, string, string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
+			if disableKeepAlives || proxied {
+				return dial
+			}
+			return func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, err := dial(ctx, network, addr)
+				if err != nil {
+					return conn, err
+				}
+				return newDesyncConn(conn, addr, func(host string) {
+					if dialers.HTTPDesyncHosts != nil {
+						dialers.HTTPDesyncHosts.Store(host, desyncedHostTTL)
+					}
+					countDesyncedResponse()
+				}), nil
+			}
+		}
+
+		hasNetworkPolicy := options.RestrictLocalNetworkAccess || len(options.ExcludeTargets) > 0
+		guardDialHost := func(dial func(context.Context, string, string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
+			if !hasNetworkPolicy {
+				return dial
+			}
+			return func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if _, ok := parsePolicyHost(addr); !ok {
+					return nil, errkit.FromError(protocolstate.ErrHostDenied.Msgf(addr)).SetKind(errkit.ErrKindNetworkPermanent)
+				}
+				return dial(ctx, network, addr)
+			}
 		}
 
 		transport := &http.Transport{
 			ForceAttemptHTTP2: options.ForceAttemptHTTP2,
-			DialContext:       dialers.Fastdialer.Dial,
-			DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			DialContext:       guardDialHost(trackDesync(dialers.Fastdialer.Dial)),
+			DialTLSContext: guardDialHost(trackDesync(func(ctx context.Context, network, addr string) (net.Conn, error) {
 				if options.TlsImpersonate {
 					return dialers.Fastdialer.DialTLSWithConfigImpersonate(ctx, network, addr, tlsConfig, impersonate.Random, nil)
 				}
@@ -423,7 +514,7 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 					return dialers.Fastdialer.DialTLSWithConfig(ctx, network, addr, tlsConfig)
 				}
 				return dialers.Fastdialer.DialTLS(ctx, network, addr)
-			},
+			})),
 			MaxIdleConns:          maxIdleConns,
 			MaxIdleConnsPerHost:   maxIdleConnsPerHost,
 			MaxConnsPerHost:       maxConnsPerHost,
@@ -433,11 +524,26 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 			ResponseHeaderTimeout: responseHeaderTimeout,
 		}
 
+		// When a network policy is active, SOCKS proxies route through
+		// dialers.Fastdialer (wired with options.AliveSocksProxy in
+		// protocolstate.Init). Without policy flags, keep the legacy SOCKS
+		// dialer so hostnames resolve on the proxy rather than locally.
 		if options.AliveHttpProxy != "" {
 			if proxyURL, err := url.Parse(options.AliveHttpProxy); err == nil {
-				transport.Proxy = http.ProxyURL(proxyURL)
+				baseProxy := http.ProxyURL(proxyURL)
+				if hasNetworkPolicy {
+					executionID := options.ExecutionId
+					transport.Proxy = func(req *http.Request) (*url.URL, error) {
+						if err := checkHTTPProxyRequestAllowed(executionID, req); err != nil {
+							return nil, err
+						}
+						return baseProxy(req)
+					}
+				} else {
+					transport.Proxy = baseProxy
+				}
 			}
-		} else if options.AliveSocksProxy != "" {
+		} else if options.AliveSocksProxy != "" && !hasNetworkPolicy {
 			socksURL, proxyErr := url.Parse(options.AliveSocksProxy)
 			if proxyErr != nil {
 				return nil, proxyErr
@@ -459,19 +565,25 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 				if err != nil {
 					return nil, err
 				}
-				if tlsConfig.ServerName == "" {
+				cfg := tlsConfig.Clone()
+				if cfg.ServerName == "" {
 					// addr should be in form of host:port already set from canonicalAddr
 					host, _, err := net.SplitHostPort(addr)
 					if err != nil {
+						_ = conn.Close()
 						return nil, err
 					}
-					tlsConfig.ServerName = host
+					cfg.ServerName = host
 				}
-				return tls.Client(conn, tlsConfig), nil
+				return tls.Client(conn, cfg), nil
 			}
 		}
 
-		return &connTrackingTransport{base: transport}, nil
+		tracking := &connTrackingTransport{base: transport}
+		if shared := getSharedResponses(options); shared != nil {
+			return &sharingTransport{base: tracking, shared: shared}, nil
+		}
+		return tracking, nil
 	}
 	redirectFlow := configuration.RedirectFlow
 	maxRedirects := configuration.MaxRedirects
@@ -500,9 +612,9 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 		// (workflows, multi-step templates) hit the same cached client so cookies
 		// are retained across requests. Explicit jars from input.CookieJar bypass
 		// the client cache for full isolation.
-		var jar *cookiejar.Jar
+		var jar http.CookieJar
 		if hasExplicitJar {
-			jar = configuration.Connection.GetCookieJar()
+			jar = configuration.Connection.GetActiveCookieJar()
 		} else if !configuration.DisableCookie {
 			var err error
 			if jar, err = cookiejar.New(&cookiejar.Options{PublicSuffixList: publicsuffix.List}); err != nil {
@@ -629,6 +741,9 @@ const (
 	FollowSameHostRedirect
 	FollowAllRedirect
 	FollowSameSchemeRedirect
+	// FollowSameHostSameSchemeRedirect follows a redirect only when it stays on
+	// the host and the scheme of the previous hop.
+	FollowSameHostSameSchemeRedirect
 )
 
 const defaultMaxRedirects = 10
@@ -654,6 +769,11 @@ func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRed
 			return checkMaxRedirects(req, via, maxRedirects)
 		case FollowAllRedirect:
 			return checkMaxRedirects(req, via, maxRedirects)
+		case FollowSameHostSameSchemeRedirect:
+			if err := makeCheckRedirectFunc(FollowSameHostRedirect, maxRedirects)(req, via); err != nil {
+				return err
+			}
+			return makeCheckRedirectFunc(FollowSameSchemeRedirect, maxRedirects)(req, via)
 		case FollowSameSchemeRedirect:
 			previousScheme := via[len(via)-1].URL.Scheme
 			if req.URL.Scheme != previousScheme {
@@ -667,18 +787,38 @@ func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRed
 
 // normalizeHost strips default ports (80 for http, 443 for https) from
 // the URL host so that "example.com:80" and "example.com" compare equal.
+// Host names are case-insensitive, so the result is lowercase: a redirect
+// to "EXAMPLE.com" stays on the same host.
 func normalizeHost(u *url.URL) string {
 	host, port, err := net.SplitHostPort(u.Host)
 	if err != nil {
-		return u.Host
+		return normalizeHostName(u.Host)
 	}
 	if (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
 		if strings.Contains(host, ":") {
-			return "[" + host + "]"
+			return "[" + normalizeHostName(host) + "]"
 		}
-		return host
+		return normalizeHostName(host)
 	}
-	return u.Host
+	return net.JoinHostPort(normalizeHostName(host), port)
+}
+
+// normalizeHostName canonicalizes a host for comparison. DNS names compare
+// in their IDNA ASCII (punycode) form: Unicode lowercasing alone never
+// matches the punycode spelling of the same name and can conflate distinct
+// names. An IPv6 zone identifier is case-sensitive - "eth0" and "ETH0" are
+// different interfaces - so it keeps its case. RFC 6874 writes the zone
+// separator as "%25", but url.Parse has already decoded it to a bare '%' by
+// the time u.Host is read, so the split happens on '%'.
+func normalizeHostName(host string) string {
+	if i := strings.IndexByte(host, '%'); i >= 0 && strings.Contains(host, ":") {
+		return normalizeHostName(host[:i]) + host[i:]
+	}
+	lower := strings.ToLower(host)
+	if ascii, err := idna.ToASCII(lower); err == nil {
+		return ascii
+	}
+	return lower
 }
 
 func checkMaxRedirects(req *http.Request, via []*http.Request, maxRedirects int) error {
@@ -719,67 +859,6 @@ func isURLEncoded(s string) bool {
 	return decoded != s
 }
 
-// GetPerHostRateLimiter gets or creates a rate limiter for a specific host
-// Returns nil if per-host rate limiting is not enabled
-func GetPerHostRateLimiter(options *types.Options, hostname string) (*ratelimit.Limiter, error) {
-	if !options.PerHostRateLimit {
-		return nil, nil
-	}
-
-	dialers := protocolstate.GetDialersWithId(options.ExecutionId)
-	if dialers == nil {
-		return nil, fmt.Errorf("dialers not initialized for %s", options.ExecutionId)
-	}
-
-	dialers.Lock()
-	if dialers.PerHostRateLimitPool == nil {
-		poolSize := options.PerHostRateLimitPoolSize
-		if poolSize == 0 {
-			poolSize = 1024
-		} else if poolSize < 0 {
-			// expirable.LRU uses zero as its unbounded mode. This is useful for
-			// scan-persistent embedders that must never refresh a host budget
-			// merely because many other hosts were visited.
-			poolSize = 0
-		}
-		// Keep entries for the entire scan duration - no TTL-based eviction during scan
-		// so all hosts are tracked throughout the entire scan, even for very long scans
-		dialers.PerHostRateLimitPool = NewPerHostRateLimitPool(poolSize, 24*time.Hour, 24*time.Hour, options)
-	}
-	poolAny := dialers.PerHostRateLimitPool
-	dialers.Unlock()
-
-	pool, ok := poolAny.(*PerHostRateLimitPool)
-	if !ok || pool == nil {
-		return nil, nil
-	}
-
-	return pool.GetOrCreate(hostname)
-}
-
-// RecordPerHostRateLimitRequest records a request for pps stats calculation
-func RecordPerHostRateLimitRequest(options *types.Options, hostname string) {
-	if !options.PerHostRateLimit || hostname == "" {
-		return
-	}
-
-	dialers := protocolstate.GetDialersWithId(options.ExecutionId)
-	if dialers == nil {
-		return
-	}
-
-	dialers.Lock()
-	poolAny := dialers.PerHostRateLimitPool
-	dialers.Unlock()
-
-	pool, ok := poolAny.(*PerHostRateLimitPool)
-	if !ok || pool == nil {
-		return
-	}
-
-	pool.RecordRequest(hostname)
-}
-
 // GetHTTPToHTTPSPortTracker gets or creates the HTTP-to-HTTPS port tracker
 func GetHTTPToHTTPSPortTracker(options *types.Options) *HTTPToHTTPSPortTracker {
 	dialers := protocolstate.GetDialersWithId(options.ExecutionId)
@@ -814,4 +893,234 @@ func RecordHTTPToHTTPSPortMismatch(options *types.Options, hostname string) {
 	}
 
 	tracker.RecordHTTPToHTTPSPort(hostname)
+}
+
+// NewTLSConfig returns the TLS configuration HTTP requests to scan targets use,
+// honoring -sni and client certificates.
+func NewTLSConfig(options *types.Options) (*tls.Config, error) {
+	tlsConfig := &tls.Config{
+		Renegotiation: tls.RenegotiateOnceAsClient,
+		// Scan targets present untrusted certificates. This is the same configuration the HTTP client used inline.
+		InsecureSkipVerify: true, // codeql[go/disabled-certificate-check]
+		// Keep the scan client's existing minimum so older targets still connect.
+		MinVersion:         tls.VersionTLS10, // codeql[go/insecure-tls]
+		ClientSessionCache: sharedTLSSessionCache,
+	}
+
+	if options.SNI != "" {
+		tlsConfig.ServerName = options.SNI
+	}
+
+	tlsConfig, err := utils.AddConfiguredClientCertToRequest(tlsConfig, options)
+	if err != nil {
+		return nil, errors.Wrap(err, "could not create client certificate")
+	}
+	return tlsConfig, nil
+}
+
+func isValidOptionalPort(port string) bool {
+	if port == "" {
+		return true
+	}
+	_, err := strconv.ParseUint(port, 10, 16)
+	return err == nil
+}
+
+func stripIPv6Zone(host string) (string, bool) {
+	i := strings.IndexByte(host, '%')
+	if i == -1 {
+		return host, true
+	}
+	prefix, zone := host[:i], host[i+1:]
+	if zone == "" || !strings.Contains(prefix, ":") || net.ParseIP(prefix) == nil {
+		return host, false
+	}
+	for j := 0; j < len(zone); j++ {
+		c := zone[j]
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '.', c == '_', c == '-', c == '~':
+		default:
+			return host, false
+		}
+	}
+	return prefix, true
+}
+
+// isLegacyNumericIPv4 reports whether s (ignoring a single trailing dot) is a
+// 1-to-4 component decimal, octal, or hexadecimal numeric IPv4 form accepted
+// by legacy inet_aton/getaddrinfo resolvers (e.g. 0x7f000001, 0x7f.1, 127.1).
+func isLegacyNumericIPv4(s string) bool {
+	trimmed := strings.TrimSuffix(s, ".")
+	parts := strings.Split(trimmed, ".")
+	if len(parts) < 1 || len(parts) > 4 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+		if len(p) > 2 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X') {
+			for i := 2; i < len(p); i++ {
+				c := p[i]
+				switch {
+				case '0' <= c && c <= '9', 'a' <= c && c <= 'f', 'A' <= c && c <= 'F':
+				default:
+					return false
+				}
+			}
+			continue
+		}
+		for i := 0; i < len(p); i++ {
+			if p[i] < '0' || p[i] > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isValidDNSName(s string) bool {
+	l := len(s)
+	if l == 0 || s == "." || l > 254 || (l == 254 && s[l-1] != '.') || isLegacyNumericIPv4(s) {
+		return false
+	}
+	last := byte('.')
+	nonNumeric := false
+	partlen := 0
+	for i := 0; i < l; i++ {
+		c := s[i]
+		switch {
+		case 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || c == '_':
+			nonNumeric = true
+			partlen++
+		case '0' <= c && c <= '9':
+			partlen++
+		case c == '-':
+			if last == '.' {
+				return false
+			}
+			partlen++
+			nonNumeric = true
+		case c == '.':
+			if last == '.' || last == '-' || partlen == 0 || partlen > 63 {
+				return false
+			}
+			partlen = 0
+		default:
+			return false
+		}
+		last = c
+	}
+	if last == '-' || partlen > 63 {
+		return false
+	}
+	return nonNumeric
+}
+
+// parsePolicyHost extracts and validates a host from an HTTP authority or dial
+// address before any network-policy DNS lookup, rejecting malformed values
+// (such as percent-encoded paths or slashes) independently of the OS resolver.
+func parsePolicyHost(hostport string) (string, bool) {
+	h := strings.TrimSpace(hostport)
+	if h == "" {
+		return "", false
+	}
+	if net.ParseIP(h) != nil {
+		return h, true
+	}
+	if strings.HasPrefix(h, "[") {
+		if strings.HasSuffix(h, "]") {
+			inner := h[1 : len(h)-1]
+			ip, ok := stripIPv6Zone(inner)
+			if ok && strings.Contains(ip, ":") && net.ParseIP(ip) != nil {
+				return ip, true
+			}
+			return "", false
+		}
+		sh, port, err := net.SplitHostPort(h)
+		if err != nil || !isValidOptionalPort(port) {
+			return "", false
+		}
+		ip, ok := stripIPv6Zone(sh)
+		if ok && strings.Contains(ip, ":") && net.ParseIP(ip) != nil {
+			return ip, true
+		}
+		return "", false
+	}
+	if strings.Contains(h, "%") {
+		if ip, ok := stripIPv6Zone(h); ok && ip != h {
+			return ip, true
+		}
+		return "", false
+	}
+	if strings.Contains(h, ":") {
+		sh, port, err := net.SplitHostPort(h)
+		if err != nil || !isValidOptionalPort(port) {
+			return "", false
+		}
+		h = sh
+	}
+	if h == "" {
+		return "", false
+	}
+	if net.ParseIP(h) != nil {
+		return h, true
+	}
+	needsIDNA := false
+	for i := 0; i < len(h); i++ {
+		if h[i] >= 0x80 {
+			needsIDNA = true
+			break
+		}
+	}
+	if !needsIDNA && strings.Contains(strings.ToLower(h), "xn--") {
+		needsIDNA = true
+	}
+	if !needsIDNA {
+		if !isValidDNSName(h) {
+			return "", false
+		}
+		return strings.ToLower(h), true
+	}
+	ascii, err := idna.Lookup.ToASCII(h)
+	if err != nil || !isValidDNSName(ascii) {
+		return "", false
+	}
+	return ascii, true
+}
+
+func checkHTTPProxyHostAllowed(executionID, rawAuthority string) (string, error) {
+	host, ok := parsePolicyHost(rawAuthority)
+	if !ok {
+		return "", errkit.FromError(protocolstate.ErrHostDenied.Msgf(rawAuthority)).SetKind(errkit.ErrKindNetworkPermanent)
+	}
+	if protocolstate.GetDialersWithId(executionID) == nil || !protocolstate.IsHostAllowed(executionID, host) {
+		return "", errkit.FromError(protocolstate.ErrHostDenied.Msgf(host)).SetKind(errkit.ErrKindNetworkPermanent)
+	}
+	return host, nil
+}
+
+func checkHTTPProxyRequestAllowed(executionID string, req *http.Request) error {
+	if req == nil || req.URL == nil {
+		return nil
+	}
+	urlHost, err := checkHTTPProxyHostAllowed(executionID, req.URL.Host)
+	if err != nil {
+		return err
+	}
+	// For plain HTTP proxy requests, net/http serializes req.Host (when set)
+	// into the absolute-form request target sent to the proxy; HTTPS CONNECT
+	// always targets req.URL.Host.
+	if strings.EqualFold(req.URL.Scheme, "http") && req.URL.Opaque == "" {
+		if reqHost := strings.TrimSpace(req.Host); reqHost != "" {
+			host, ok := parsePolicyHost(reqHost)
+			if !ok {
+				return errkit.FromError(protocolstate.ErrHostDenied.Msgf(reqHost)).SetKind(errkit.ErrKindNetworkPermanent)
+			}
+			if !strings.EqualFold(host, urlHost) && !protocolstate.IsHostAllowed(executionID, host) {
+				return errkit.FromError(protocolstate.ErrHostDenied.Msgf(host)).SetKind(errkit.ErrKindNetworkPermanent)
+			}
+		}
+	}
+	return nil
 }

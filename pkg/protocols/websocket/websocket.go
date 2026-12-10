@@ -1,6 +1,7 @@
 package websocket
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -110,7 +111,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.dialer = client
 
 	if len(request.Payloads) > 0 {
-		request.generator, err = generators.New(request.Payloads, request.AttackType.Value, request.options.TemplatePath, options.Catalog, options.Options.AttackType, types.DefaultOptions())
+		request.generator, err = generators.New(request.Payloads, request.AttackType.Value, request.options.TemplatePath, options.Catalog, options.Options.AttackType, options.Options)
 		if err != nil {
 			return errors.Wrap(err, "could not parse payloads")
 		}
@@ -172,6 +173,22 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	return nil
 }
 
+// resolveDialAddress turns the rendered template address into the address that
+// is dialed. A template address without a path takes the input's path, and a
+// fragment is dropped: it addresses client-side state, never a server path.
+func resolveDialAddress(rendered, inputPath string) (string, error) {
+	parsedAddress, err := url.Parse(rendered)
+	if err != nil {
+		return "", err
+	}
+	if parsedAddress.Path == "" || parsedAddress.Path == "/" {
+		parsedAddress.Path = inputPath
+	}
+	parsedAddress.Fragment = ""
+	parsedAddress.RawFragment = ""
+	return parsedAddress.String(), nil
+}
+
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
 func (request *Request) executeRequestWithPayloads(target *contextargs.Context, hostname string, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
 	header := http.Header{}
@@ -181,6 +198,10 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	if err != nil {
 		return errors.Wrap(err, parseUrlErrorMessage)
 	}
+	// A fragment addresses client-side state, never a server path. It stays on
+	// the stored input, but is stripped before it reaches the dial address.
+	parsed.Fragment = ""
+	parsed.RawFragment = ""
 
 	defaultVars := protocolutils.GenerateVariables(parsed, false, nil)
 	optionVars := generators.BuildPayloadFromOptions(request.options.Options)
@@ -198,6 +219,16 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	payloadValues = generators.MergeMaps(payloadValues, request.options.Constants)
 
 	requestOptions := request.options
+	// subprotocols requested via a Sec-WebSocket-Protocol header are negotiated
+	// through the dialer rather than sent as a raw header: gobwas/ws validates the
+	// server-selected protocol against Dialer.Protocols and rejects one that was
+	// only set as a header, so a server that echoes the requested subprotocol
+	// (e.g. Vite's "vite-hmr") would otherwise fail the handshake.
+	var subprotocols []string
+	// A template may spell the Host header in several cases; hostHeaderKey
+	// picks the one that supplies the dialer host.
+	hostKey := hostHeaderKey(request.Headers)
+	dialerHost := ""
 	for key, value := range request.Headers {
 		result, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: value, Values: payloadValues})
 		if dataErr != nil {
@@ -205,6 +236,34 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 			requestOptions.Progress.IncrementFailedRequestsBy(1)
 
 			return errors.Wrap(dataErr, evaluateTemplateExpressionErrorMessage)
+		}
+
+		if http.CanonicalHeaderKey(key) == "Sec-Websocket-Protocol" {
+			for _, proto := range strings.Split(result.Text, ",") {
+				// Subprotocol values are written into the handshake request line by
+				// gobwas/ws, so a CR or LF would smuggle extra handshake headers;
+				// reject any such value instead of negotiating it.
+				if trimmed := strings.TrimSpace(proto); trimmed != "" && !strings.ContainsAny(trimmed, "\r\n") {
+					subprotocols = append(subprotocols, trimmed)
+				}
+			}
+			continue
+		}
+
+		if strings.EqualFold(key, "Host") {
+			// gobwas writes Host from the dial URL before the custom headers,
+			// so a Host left in the header map would send two Host lines, which
+			// servers reject; set it as the dialer host instead. The value is
+			// written into the handshake request line verbatim, so a CR or LF
+			// would smuggle extra handshake lines; reject it like a smuggled
+			// subprotocol value.
+			if key == hostKey {
+				if strings.ContainsAny(result.Text, "\r\n") {
+					return errors.New("websocket: Host header value must not contain CR or LF")
+				}
+				dialerHost = result.Text
+			}
+			continue
 		}
 
 		header.Set(key, result.Text)
@@ -220,10 +279,22 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		tlsConfig.ServerName = requestOptions.Options.SNI
 	}
 
+	// Dial reports both a refused TCP connection and a rejected HTTP upgrade.
+	// Only the TCP result belongs to host backoff: an upgrade failure means
+	// the port already accepted the connection.
+	var dialed bool
+	var dialErr error
 	websocketDialer := ws.Dialer{
+		Host:      dialerHost,
 		Header:    ws.HandshakeHeaderHTTP(header),
+		Protocols: subprotocols,
 		Timeout:   time.Duration(requestOptions.Options.Timeout) * time.Second,
-		NetDial:   request.dialer.Dial,
+		NetDial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			dialed = true
+			conn, err := request.dialer.Dial(ctx, network, address)
+			dialErr = err
+			return conn, err
+		},
 		TLSConfig: tlsConfig,
 	}
 
@@ -239,9 +310,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		return errors.Wrap(dataErr, evaluateTemplateExpressionErrorMessage)
 	}
 
-	addressToDial := addressResult.Text
-
-	parsedAddress, err := url.Parse(addressToDial)
+	addressToDial, err := resolveDialAddress(addressResult.Text, parsed.Path)
 	if err != nil {
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
@@ -249,15 +318,33 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		return errors.Wrap(err, parseUrlErrorMessage)
 	}
 
-	if parsedAddress.Path == "" || parsedAddress.Path == "/" {
-		parsedAddress.Path = parsed.Path
+	if err := requestOptions.HostBackoffWait(target.Context(), addressToDial); err != nil {
+		return err
+	}
+	if err := requestOptions.RateLimitTakeContext(target.Context(), addressToDial); err != nil {
+		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
+		requestOptions.Progress.IncrementFailedRequestsBy(1)
+
+		return errors.Wrap(err, "could not take rate limit")
 	}
 
-	addressToDial = parsedAddress.String()
-
 	timeStart := time.Now()
-	conn, readBuffer, _, err := websocketDialer.Dial(target.Context(), addressToDial)
+	// ws.Dialer.Timeout only bounds the TCP connect when the context is not
+	// context.Background: the upgrade exchange then runs under the context
+	// alone, so a server that accepts the connection and never answers the
+	// upgrade held the request until the scan context ended (-sa, SDK
+	// contexts). Bound the whole handshake by -timeout.
+	dialCtx := target.Context()
+	if timeout := time.Duration(requestOptions.Options.Timeout) * time.Second; timeout > 0 {
+		var cancel context.CancelFunc
+		dialCtx, cancel = context.WithTimeout(dialCtx, timeout)
+		defer cancel()
+	}
+	conn, readBuffer, _, err := websocketDialer.Dial(dialCtx, addressToDial)
 	handshakeDuration := time.Since(timeStart)
+	if dialed {
+		requestOptions.HostBackoffObserveDial(addressToDial, dialErr)
+	}
 	if err != nil {
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
@@ -300,7 +387,11 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	data["response"] = responseBuilder.String()
 	data["host"] = input
 	data["matched"] = addressToDial
-	data["ip"] = request.dialer.GetDialedIP(hostname)
+	if target.MetaInput.CustomIP != "" {
+		data["ip"] = target.MetaInput.CustomIP
+	} else {
+		data["ip"] = request.dialer.GetDialedIP(hostname)
+	}
 	if len(stepDurations) > 0 {
 		addWebsocketDurationFields(data, stepDurations)
 	} else {
@@ -344,6 +435,12 @@ func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map
 		}
 		reqBuilder.WriteString(result.Text)
 
+		// bound each write/read exchange by -timeout, so a server that
+		// accepts the upgrade and then stays silent cannot hold the request open
+		if timeout := time.Duration(requestOptions.Options.Timeout) * time.Second; timeout > 0 {
+			_ = conn.SetDeadline(time.Now().Add(timeout))
+		}
+
 		timeStart := time.Now()
 		err = wsutil.WriteClientMessage(conn, ws.OpText, []byte(result.Text))
 		if err != nil {
@@ -352,7 +449,7 @@ func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map
 			return nil, "", nil, errors.Wrap(err, "could not write request to server")
 		}
 
-		msg, opCode, err := wsutil.ReadServerData(conn)
+		msg, opCode, err := readServerMessage(conn, maxMessageSize)
 		if err != nil {
 			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 			requestOptions.Progress.IncrementFailedRequestsBy(1)
@@ -380,6 +477,57 @@ func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map
 	return inputEvents, reqBuilder.String(), durations, nil
 }
 
+// maxMessageSize bounds one data message received from the server, whatever the
+// number of frames it comes in. The target chooses the length, and the whole
+// message is held in memory, so a hostile server could otherwise exhaust it.
+// It matches the 10MB limit on an HTTP response body.
+var maxMessageSize int64 = 10 * 1024 * 1024
+
+// readServerMessage reads the next text or binary message from conn like
+// wsutil.ReadServerData, which has no size limit, and fails on a message above
+// limit bytes without reading the rest of it. Control frames are handled as
+// wsutil.ReadServerData does.
+func readServerMessage(conn net.Conn, limit int64) ([]byte, ws.OpCode, error) {
+	controlHandler := wsutil.ControlFrameHandler(conn, ws.StateClientSide)
+	reader := wsutil.Reader{
+		Source:         conn,
+		State:          ws.StateClientSide,
+		CheckUTF8:      true,
+		OnIntermediate: controlHandler,
+	}
+	for {
+		header, err := reader.NextFrame()
+		if err != nil {
+			return nil, 0, err
+		}
+		if header.OpCode.IsControl() {
+			if err := controlHandler(header, &reader); err != nil {
+				return nil, 0, err
+			}
+			continue
+		}
+		if header.OpCode&(ws.OpText|ws.OpBinary) == 0 {
+			if err := reader.Discard(); err != nil {
+				return nil, 0, err
+			}
+			continue
+		}
+		if header.Length > limit {
+			return nil, 0, fmt.Errorf("websocket message is larger than %d bytes", limit)
+		}
+
+		message, err := io.ReadAll(io.LimitReader(&reader, limit+1))
+		if err != nil {
+			return nil, 0, err
+		}
+		if int64(len(message)) > limit {
+			return nil, 0, fmt.Errorf("websocket message is larger than %d bytes", limit)
+		}
+
+		return message, header.OpCode, nil
+	}
+}
+
 func addWebsocketDurationFields(event map[string]interface{}, durations []time.Duration) {
 	for i, duration := range durations {
 		seconds := duration.Seconds()
@@ -389,6 +537,24 @@ func addWebsocketDurationFields(event map[string]interface{}, durations []time.D
 }
 
 // getAddress returns the address of the host to make request to
+// hostHeaderKey returns the template header key that carries the Host value,
+// matching its name case-insensitively like HTTP does. The exact "Host"
+// spelling wins; among other spellings the lowest key in byte order is used,
+// so the choice does not depend on map iteration order. It returns "" when no
+// Host header is set.
+func hostHeaderKey(headers map[string]string) string {
+	if _, ok := headers["Host"]; ok {
+		return "Host"
+	}
+	found := ""
+	for k := range headers {
+		if strings.EqualFold(k, "Host") && (found == "" || k < found) {
+			found = k
+		}
+	}
+	return found
+}
+
 func getAddress(toTest string) (string, error) {
 	parsed, err := url.Parse(toTest)
 	if err != nil {
@@ -400,7 +566,10 @@ func getAddress(toTest string) (string, error) {
 		return "", fmt.Errorf("invalid url scheme provided: %s", scheme)
 	}
 	if parsed != nil && parsed.Host != "" {
-		return parsed.Host, nil
+		// The bare hostname: the result feeds tls.Config.ServerName, where a
+		// "host:port" value is written into the SNI extension verbatim, and
+		// dialer.GetDialedIP, whose history is keyed without the port.
+		return parsed.Hostname(), nil
 	}
 	return "", nil
 }
@@ -474,5 +643,14 @@ func (request *Request) Type() templateTypes.ProtocolType {
 
 // UpdateOptions replaces this request's options with a new copy
 func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
+	r.Operators = protocols.CloneOperators(r.Operators)
+	r.CompiledOperators = nil
+	if r.options == nil {
+		if opts != nil {
+			r.options = opts.Copy()
+		}
+		return
+	}
+	r.options = r.options.Copy()
 	r.options.ApplyNewEngineOptions(opts)
 }

@@ -3,8 +3,12 @@ package headless
 import (
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
+	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -19,6 +23,8 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
@@ -133,42 +139,61 @@ func extractBaseURLFromActions(steps []*engine.Action) (string, error) {
 }
 
 func (request *Request) executeRequestWithPayloads(input *contextargs.Context, payloads map[string]interface{}, previous output.InternalEvent, interactshURLs []string, callback protocols.OutputEventCallback) error {
-	instance, err := request.options.Browser.NewInstance()
-	if err != nil {
-		request.options.Output.Request(request.options.TemplatePath, input.MetaInput.Input, request.Type().String(), err)
-		request.options.Progress.IncrementFailedRequestsBy(1)
-		return errors.Wrap(err, errCouldNotGetHtmlElement)
-	}
-	defer func() {
-		_ = instance.Close()
-	}()
-
-	instance.SetInteractsh(request.options.Interactsh)
-
+	pageTimeout := time.Duration(request.options.Options.PageTimeout) * time.Second
 	if _, err := url.Parse(input.MetaInput.Input); err != nil {
 		request.options.Output.Request(request.options.TemplatePath, input.MetaInput.Input, request.Type().String(), err)
 		request.options.Progress.IncrementFailedRequestsBy(1)
 		return errors.Wrap(err, errCouldNotGetHtmlElement)
 	}
+	backoffKey := hostratelimit.NormalizeHostPort(input.MetaInput.Input)
 	options := &engine.Options{
-		Timeout:       time.Duration(request.options.Options.PageTimeout) * time.Second,
+		Timeout:       pageTimeout,
 		DisableCookie: request.DisableCookie,
 		Options:       request.options.Options,
+		// only the navigation's status speaks for the host: a failed step or
+		// a subresource from another origin does not
+		OnNavigationResponse: func(resp *http.Response) {
+			request.options.HostBackoff.Observe(backoffKey, resp.StatusCode, hostbackoff.RetryAfter(resp.Header.Get("Retry-After")), nil)
+		},
 	}
 
 	if !options.DisableCookie && input.CookieJar == nil {
 		return errors.New("cookie reuse enabled but cookie-jar is nil")
 	}
 
+	if err := request.options.HostBackoff.Wait(input.Context(), backoffKey); err != nil {
+		return err
+	}
+	// limited as one request per run of the steps, the unit progress counts
+	if err := request.options.RateLimitTakeContext(input.Context(), input.MetaInput.Input); err != nil {
+		request.options.Output.Request(request.options.TemplatePath, input.MetaInput.Input, request.Type().String(), err)
+		request.options.Progress.IncrementFailedRequestsBy(1)
+		return errors.Wrap(err, "could not take rate limit")
+	}
+
+	instance, err := request.options.Browser.NewInstanceWithContext(input.Context(), pageTimeout)
+	if err != nil {
+		request.options.Output.Request(request.options.TemplatePath, input.MetaInput.Input, request.Type().String(), err)
+		request.options.Progress.IncrementFailedRequestsBy(1)
+		return errors.Wrap(err, errCouldNotGetHtmlElement)
+	}
+	var page *engine.Page
+	defer func() {
+		if closeErr := instance.CloseWithPage(page); closeErr != nil {
+			gologger.Warning().Msgf("Could not close headless browser instance: %s", closeErr)
+		}
+	}()
+	instance.SetInteractsh(request.options.Interactsh)
+
 	timeStart := time.Now()
-	out, page, err := instance.Run(input, request.Steps, payloads, options)
+	out, createdPage, err := instance.Run(input, request.Steps, payloads, options)
 	runDuration := time.Since(timeStart)
 	if err != nil {
 		request.options.Output.Request(request.options.TemplatePath, input.MetaInput.Input, request.Type().String(), err)
 		request.options.Progress.IncrementFailedRequestsBy(1)
 		return errors.Wrap(err, errCouldNotGetHtmlElement)
 	}
-	defer page.Close()
+	page = createdPage
 
 	page.InteractshURLs = append(interactshURLs, page.InteractshURLs...)
 
@@ -205,11 +230,11 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		responseBody, _ = html.HTML()
 	}
 
-	header := out.GetOrDefault("header", "").(string)
+	header := stringOutput(out, "header")
 
 	// NOTE(dwisiswant0): `status_code` key should be an integer type.
 	// Ref: https://github.com/projectdiscovery/nuclei/pull/5545#discussion_r1721291013
-	statusCode := out.GetOrDefault("status_code", "").(string)
+	statusCode := stringOutput(out, "status_code")
 
 	outputEvent := request.responseToDSLMap(responseBody, header, statusCode, reqBuilder.String(), input.MetaInput.Input, navigatedURL, page.DumpHistory())
 	addHeadlessDurationFields(outputEvent, page.ActionDurations, runDuration)
@@ -219,8 +244,8 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		outputEvent = generators.MergeMaps(outputEvent, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 	}
 
-	maps.Copy(outputEvent, out)
-	maps.Copy(outputEvent, payloads)
+	warnReservedKeys(request.options.TemplateID, "action output", mergeEventVariables(outputEvent, out))
+	warnReservedKeys(request.options.TemplateID, "payload", mergeEventVariables(outputEvent, payloads))
 
 	var event *output.InternalWrappedEvent
 	if len(page.InteractshURLs) == 0 {
@@ -246,6 +271,53 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		return types.ErrNoMoreRequests
 	}
 	return nil
+}
+
+// stringOutput returns the string value of an action output, or "" when it is
+// missing or not a string. An action output named header or status_code survives
+// when no response was recorded, and it is not necessarily a string.
+func stringOutput(out map[string]interface{}, key string) string {
+	value, _ := out[key].(string)
+	return value
+}
+
+// mergeEventVariables merges action outputs and payload values into the
+// response event. Fields the protocol owns (status_code, header, duration_N,
+// ...) win over both, the same rule the engine applies to target-controlled
+// headers and the HTTP protocol applies to its own fields; otherwise a
+// payload or an action named like a response field would replace the response
+// its matchers see. It returns the sorted reserved keys that were skipped
+// while holding a value other than the one in the event, so the caller can
+// tell the template author. The engine's own copy of a response field is not
+// reported.
+func mergeEventVariables(event output.InternalEvent, values map[string]interface{}) []string {
+	var skipped []string
+	for k, v := range values {
+		if engine.ReservedResponseKey(k) {
+			if current, ok := event[k]; !ok || !reflect.DeepEqual(current, v) {
+				skipped = append(skipped, k)
+			}
+			continue
+		}
+		event[k] = v
+	}
+	slices.Sort(skipped)
+	return skipped
+}
+
+// warnedReservedKeys remembers the template and key pairs that were warned
+// about, so a name that clashes is reported once, not for every target.
+var warnedReservedKeys sync.Map
+
+// warnReservedKeys logs a warning for keys of a template that could not be
+// merged into the event because the protocol owns them.
+func warnReservedKeys(templateID, source string, keys []string) {
+	for _, key := range keys {
+		if _, seen := warnedReservedKeys.LoadOrStore(templateID+"\x00"+source+"\x00"+key, struct{}{}); seen {
+			continue
+		}
+		gologger.Warning().Msgf("[%s] headless: %s %q is a reserved response field and was ignored, rename it", templateID, source, key)
+	}
 }
 
 func addHeadlessDurationFields(event output.InternalEvent, actionDurations []time.Duration, runDuration time.Duration) {

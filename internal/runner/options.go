@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"fmt"
 	"io/fs"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,10 +22,12 @@ import (
 	"github.com/projectdiscovery/gologger/levels"
 	"github.com/projectdiscovery/nuclei/v3/internal/server/proxy"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
+	"github.com/projectdiscovery/nuclei/v3/pkg/installer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolinit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/csv"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/jsonexporter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/jsonl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/markdown"
@@ -56,10 +60,19 @@ func ConfigureOptions() error {
 	return nil
 }
 
+// readsTargetsFromStdin reports whether targets are read from a stdin pipe.
+// Targets given with -u, -l, or uncover take its place: under cron, CI or an
+// agent stdin is often a pipe nothing writes to or closes, and reading it
+// would hold the scan until it does.
+func readsTargetsFromStdin(options *types.Options, stdinIsPipe bool) bool {
+	hasOtherTargets := len(options.Targets) > 0 || options.TargetsFilePath != "" || options.Uncover || len(options.UncoverQuery) > 0
+	// a replay runs over stored events and has no targets to wait for
+	return stdinIsPipe && !options.DisableStdin && !hasOtherTargets && options.ReplayFile == ""
+}
+
 // ParseOptions parses the command line flags provided by a user
 func ParseOptions(options *types.Options) {
-	// Check if stdin pipe was given
-	options.Stdin = !options.DisableStdin && fileutil.HasStdin()
+	options.Stdin = readsTargetsFromStdin(options, fileutil.HasStdin())
 
 	// Read the inputs from env variables that not passed by flag.
 	readEnvInputVars(options)
@@ -86,7 +99,7 @@ func ParseOptions(options *types.Options) {
 	if options.ListTemplateProfiles {
 		options.Logger.Print().Msgf(
 			"Listing available %v nuclei template profiles for %v",
-			config.DefaultConfig.TemplateVersion,
+			config.DefaultConfig.GetTemplateVersion(),
 			config.DefaultConfig.TemplatesDirectory,
 		)
 		templatesRootDir := config.DefaultConfig.GetTemplateDir()
@@ -110,6 +123,14 @@ func ParseOptions(options *types.Options) {
 		options.Logger.Debug().Msgf("Store response directory specified, enabling \"store-resp\" flag automatically\n")
 		options.StoreResponse = true
 	}
+	// Derived before validation: -uncover-query turns uncover on, and -plan
+	// has to reject that before any target lookup starts.
+	if options.UncoverQuery != nil {
+		options.Uncover = true
+		if len(options.UncoverEngine) == 0 {
+			options.UncoverEngine = append(options.UncoverEngine, "shodan")
+		}
+	}
 	// Validate the options passed by the user and if any
 	// invalid options have been used, exit.
 	if err := ValidateOptions(options); err != nil {
@@ -129,19 +150,12 @@ func ParseOptions(options *types.Options) {
 		_ = os.Setenv("GITHUB_TOKEN", options.GitHubToken)
 	}
 
-	if options.UncoverQuery != nil {
-		options.Uncover = true
-		if len(options.UncoverEngine) == 0 {
-			options.UncoverEngine = append(options.UncoverEngine, "shodan")
-		}
-	}
-
 	if options.OfflineHTTP {
 		options.DisableHTTPProbe = true
 	}
 }
 
-// validateOptions validates the configuration options passed
+// ValidateOptions validates the configuration options passed
 func ValidateOptions(options *types.Options) error {
 	if err := validateOptions.Struct(options); err != nil {
 		if _, ok := err.(*validator.InvalidValidationError); ok {
@@ -152,6 +166,15 @@ func ValidateOptions(options *types.Options) error {
 			errs = append(errs, err.Namespace()+": "+err.Tag())
 		}
 		return errors.Wrap(errors.New(strings.Join(errs, ", ")), "validation failed for these fields")
+	}
+	if err := validatePlanOptions(options); err != nil {
+		return err
+	}
+	if options.AutoTech && options.AutomaticScan {
+		return errors.New("-auto-tech cannot be used with -automatic-scan, which runs only the templates its tags select")
+	}
+	if options.AutoTech && options.Resume != "" {
+		return errors.New("-auto-tech cannot be used with -resume, which does not keep what the tech templates detected")
 	}
 	if options.Verbose && options.Silent {
 		return errors.New("both verbose and silent mode specified")
@@ -167,8 +190,16 @@ func ValidateOptions(options *types.Options) error {
 	if options.ShouldFollowHTTPRedirects() && options.DisableRedirects {
 		return errors.New("both follow redirects and disable redirects specified")
 	}
+	switch options.UpdateTemplatesChannel {
+	case "", installer.TemplatesChannelStable, installer.TemplatesChannelLatest:
+	default:
+		return fmt.Errorf("invalid templates update channel %q, must be %q or %q", options.UpdateTemplatesChannel, installer.TemplatesChannelStable, installer.TemplatesChannelLatest)
+	}
 	// loading the proxy server list from file or cli and test the connectivity
 	if err := loadProxyServers(options); err != nil {
+		return err
+	}
+	if err := validateReplayProxy(options.ReplayProxy); err != nil {
 		return err
 	}
 	if options.Validate {
@@ -211,24 +242,13 @@ func ValidateOptions(options *types.Options) error {
 		}
 	}
 
-	// verify that a valid ip version type was selected (4, 6)
-	if len(options.IPVersion) == 0 {
-		// add ipv4 as default
-		options.IPVersion = append(options.IPVersion, "4")
-	}
-	var useIPV4, useIPV6 bool
+	// An empty -iv leaves one unpinned target so the dialer can fall back
+	// between address families. -sa resolves and scans every selected address.
+	// Explicit -iv 4, -iv 6 and -iv 4,6 retain their usual selection semantics.
 	for _, ipv := range options.IPVersion {
-		switch ipv {
-		case "4":
-			useIPV4 = true
-		case "6":
-			useIPV6 = true
-		default:
+		if ipv != "4" && ipv != "6" {
 			return fmt.Errorf("unsupported ip version: %s", ipv)
 		}
-	}
-	if !useIPV4 && !useIPV6 {
-		return errors.New("ipv4 and/or ipv6 must be selected")
 	}
 	return nil
 }
@@ -361,6 +381,18 @@ func createReportingOptions(options *types.Options) (*reporting.Options, error) 
 			}
 		}
 	}
+	if options.CSVExport != "" {
+		// Combine the CLI options with the config file options with the CLI options taking precedence
+		if reportingOptions.CSVExporter != nil {
+			reportingOptions.CSVExporter.File = options.CSVExport
+			reportingOptions.CSVExporter.OmitRaw = options.OmitRawRequests
+		} else {
+			reportingOptions.CSVExporter = &csv.Options{
+				File:    options.CSVExport,
+				OmitRaw: options.OmitRawRequests,
+			}
+		}
+	}
 	if options.PDFExport != "" {
 		if reportingOptions.PDFExporter != nil {
 			reportingOptions.PDFExporter.File = options.PDFExport
@@ -419,16 +451,39 @@ func loadResolvers(options *types.Options) {
 
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
-		part := scanner.Text()
-		if part == "" {
-			continue
-		}
-		if strings.Contains(part, ":") {
+		if part := normalizeResolver(scanner.Text()); part != "" {
 			options.InternalResolversList = append(options.InternalResolversList, part)
-		} else {
-			options.InternalResolversList = append(options.InternalResolversList, part+":53")
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		options.Logger.Fatal().Msgf("Could not read resolvers file: %s\n", err)
+	}
+}
+
+// normalizeResolver turns one resolvers file line into host:port, adding the
+// default port 53 when none is given. It trims surrounding whitespace (a CRLF
+// file leaves a trailing \r), skips blank and # comment lines (returning ""),
+// and brackets a bare IPv6 address, which holds colons but no port.
+//
+// A line with a protocol prefix (udp:, tcp:, dot:, doh:) is passed through
+// unchanged: retryabledns strips the prefix and applies its own default port,
+// 53 or 853 for dot:, so adding one here would only duplicate that rule. A
+// prefixed line therefore stays without a port if the file gave none.
+func normalizeResolver(line string) string {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.HasPrefix(line, "#") {
+		return ""
+	}
+	if addr, err := netip.ParseAddr(line); err == nil {
+		return net.JoinHostPort(addr.String(), "53")
+	}
+	if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+		return line + ":53"
+	}
+	if strings.Contains(line, ":") {
+		return line
+	}
+	return line + ":53"
 }
 
 func validateTemplatePaths(logger *gologger.Logger, templatesDirectory string, templatePaths, workflowPaths []string) {
@@ -529,4 +584,38 @@ func readEnvInputVars(options *types.Options) {
 func getBoolEnvValue(key string) bool {
 	value := os.Getenv(key)
 	return strings.EqualFold(value, "true")
+}
+
+// validatePlanOptions rejects options that change the templates or targets
+// only once scanning starts, which a plan written beforehand cannot show.
+func validatePlanOptions(options *types.Options) error {
+	if options.RunPlanFile != "" && options.PlanFile != "" {
+		return errors.New("-plan cannot be used with -run-plan")
+	}
+	if options.RunPlanFile != "" && options.Resume != "" {
+		return errors.New("-run-plan cannot be used with -resume, the plan's done log resumes it")
+	}
+	if options.PlanFile == "" && options.RunPlanFile == "" {
+		return nil
+	}
+	// -automatic-scan builds its own engine, so a plan set on the main engine
+	// would never be consulted. The other flags change the targets only after
+	// a plan has been written.
+	flag := "-plan"
+	if options.PlanFile == "" {
+		flag = "-run-plan"
+	}
+	switch {
+	case options.AutomaticScan:
+		return fmt.Errorf("%s cannot be used with -automatic-scan, which picks templates while scanning", flag)
+	case options.AutoTech:
+		return fmt.Errorf("%s cannot be used with -auto-tech, which picks templates while scanning", flag)
+	case options.Uncover || len(options.UncoverQuery) > 0:
+		return fmt.Errorf("%s cannot be used with -uncover, which finds targets over the network", flag)
+	case options.PreflightPortScan:
+		return fmt.Errorf("%s cannot be used with -preflight-portscan, which drops targets after scanning their ports", flag)
+	case options.DASTServer || options.DASTProxy:
+		return fmt.Errorf("%s cannot be used with -dast-server or -dast-proxy, which start a server instead of writing a plan", flag)
+	}
+	return nil
 }

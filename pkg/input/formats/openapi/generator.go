@@ -9,6 +9,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/clbanning/mxj/v2"
@@ -33,36 +34,12 @@ const (
 
 // GenerateRequestsFromSchema generates http requests from an OpenAPI 3.0 document object
 func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOptions, callback formats.ParseReqRespCallback) error {
-	if len(schema.Servers) == 0 {
+	// Null entries in `servers:` are skipped below, so a list of only null
+	// entries has no usable server, the same as an empty list.
+	if !slices.ContainsFunc(schema.Servers, func(s *openapi3.Server) bool { return s != nil }) {
 		return errors.New("no servers found in openapi schema")
 	}
-
-	// new set of globalParams obtained from security schemes
-	globalParams := openapi3.NewParameters()
-
-	if len(schema.Security) > 0 {
-		params, err := GetGlobalParamsForSecurityRequirement(schema, &schema.Security)
-		if err != nil {
-			return err
-		}
-		globalParams = append(globalParams, params...)
-	}
-
-	// validate global param requirements
-	for _, param := range globalParams {
-		if val, ok := opts.Variables[param.Value.Name]; ok {
-			param.Value.Example = val
-		} else {
-			// if missing check for validation
-			if opts.SkipFormatValidation {
-				gologger.Verbose().Msgf("openapi: skipping all requests due to missing global auth parameter: %s\n", param.Value.Name)
-				return nil
-			} else {
-				// fatal error
-				gologger.Fatal().Msgf("openapi: missing global auth parameter: %s\n", param.Value.Name)
-			}
-		}
-	}
+	globalParams, globalSecurityErr := selectSecurityParameters(schema, &schema.Security, opts.Variables)
 
 	missingVarMap := make(map[string]struct{})
 	optionalVarMap := make(map[string]struct{})
@@ -75,23 +52,32 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 	}
 
 	for _, serverURL := range schema.Servers {
-		pathURL := serverURL.URL
+		// A null entry in the `servers:` list decodes to a nil *Server, so skip
+		// it rather than dereferencing it.
+		if serverURL == nil {
+			continue
+		}
+		pathURL := serverURLWithDefaults(serverURL)
 		// Split the server URL into baseURL and serverPath
 		u, err := url.Parse(pathURL)
 		if err != nil {
 			return errors.Wrap(err, "could not parse server url")
 		}
 		baseURL := fmt.Sprintf("%s://%s", u.Scheme, u.Host)
-		serverPath := u.Path
+		// A trailing slash, as in "https://host/", would double the slash in front of every path.
+		serverPath := strings.TrimSuffix(u.Path, "/")
 
 		for path, v := range schema.Paths.Map() {
 			// a path item can have parameters
 			ops := v.Operations()
-			requestPath := path
-			if serverPath != "" {
-				requestPath = serverPath + path
-			}
+			// Exactly one slash joins the server path and the operation path,
+			// whether or not the path key has a leading slash.
+			requestPath := serverPath + "/" + strings.TrimPrefix(path, "/")
 			for method, ov := range ops {
+				// An override need not use an unsupported global security scheme.
+				if ov.Security == nil && globalSecurityErr != nil {
+					return globalSecurityErr
+				}
 				if err := generateRequestsFromOp(&generateReqOptions{
 					requiredOnly:              opts.RequiredOnly,
 					method:                    method,
@@ -132,6 +118,188 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 	return nil
 }
 
+// parameterValueString renders a parameter value as text. A list becomes its
+// items joined by sep rather than Go's bracketed slice form.
+func parameterValueString(value interface{}, sep string) string {
+	items, ok := value.([]interface{})
+	if !ok {
+		return types.ToString(value)
+	}
+	parts := make([]string, 0, len(items))
+	for _, item := range items {
+		parts = append(parts, types.ToString(item))
+	}
+	return strings.Join(parts, sep)
+}
+
+// parameterStyle returns the style a parameter is serialized with. OAS 3.0.3
+// defaults a header or path parameter to simple and everything else to form.
+func parameterStyle(value *openapi3.Parameter) string {
+	if value.Style != "" {
+		return value.Style
+	}
+	switch value.In {
+	case "header", "path":
+		return openapi3.SerializationSimple
+	}
+	return openapi3.SerializationForm
+}
+
+// explodeObjectParameter reports whether an object parameter sends its
+// properties as key=value pairs. OAS 3.0.3 defaults explode to true for the
+// form style and false for simple.
+func explodeObjectParameter(value *openapi3.Parameter) bool {
+	if value.Explode != nil {
+		return *value.Explode
+	}
+	return parameterStyle(value) == openapi3.SerializationForm
+}
+
+// objectPropertyKeys returns the object's property names in sorted order so the
+// generated request is stable.
+func objectPropertyKeys(object map[string]interface{}) []string {
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// objectParameterValue renders an object parameter as text for the header and
+// path locations, where the only styles are simple and form: exploded it is
+// key=value,key=value, and plain it is key,value,key,value.
+func objectParameterValue(value *openapi3.Parameter, object map[string]interface{}) string {
+	exploded := explodeObjectParameter(value)
+	parts := make([]string, 0, len(object)*2)
+	for _, key := range objectPropertyKeys(object) {
+		if exploded {
+			parts = append(parts, key+"="+types.ToString(object[key]))
+			continue
+		}
+		parts = append(parts, key, types.ToString(object[key]))
+	}
+	return strings.Join(parts, ",")
+}
+
+// objectCookies returns the cookies an object parameter sends. Form is the only
+// style a cookie parameter can use, and it is exploded by default, which puts
+// every property in its own cookie. A plain object stays in one cookie.
+func objectCookies(value *openapi3.Parameter, object map[string]interface{}) []*http.Cookie {
+	if !explodeObjectParameter(value) {
+		return []*http.Cookie{{Name: value.Name, Value: objectCookieValue(object)}}
+	}
+	keys := objectPropertyKeys(object)
+	cookies := make([]*http.Cookie, 0, len(keys))
+	for _, key := range keys {
+		// net/http sanitizes a cookie, dropping a name separator or a value byte
+		// it cannot send, so the form style is applied here: both the name and
+		// the value are form-encoded and come back unchanged on the wire.
+		cookies = append(cookies, &http.Cookie{Name: url.QueryEscape(key), Value: url.QueryEscape(types.ToString(object[key]))})
+	}
+	return cookies
+}
+
+// objectCookieValue renders a plain object as the value of its single cookie,
+// form-encoding the properties so a separator or a non-ASCII byte survives the
+// sanitizing net/http applies to a cookie value.
+func objectCookieValue(object map[string]interface{}) string {
+	parts := make([]string, 0, len(object)*2)
+	for _, key := range objectPropertyKeys(object) {
+		parts = append(parts, url.QueryEscape(key), url.QueryEscape(types.ToString(object[key])))
+	}
+	return strings.Join(parts, ",")
+}
+
+// overrideParameters returns the path-item parameters with the operation's
+// parameters applied over them. OAS 3.0.3 lets an operation define a parameter
+// that a path item already defines, and the operation's definition replaces it
+// by name and location; both would otherwise be serialized into the request.
+func overrideParameters(pathParams, opParams openapi3.Parameters) openapi3.Parameters {
+	overridden := make(map[string]struct{}, len(opParams))
+	for _, parameter := range opParams {
+		if parameter != nil && parameter.Value != nil {
+			overridden[parameter.Value.In+"\x00"+parameter.Value.Name] = struct{}{}
+		}
+	}
+
+	out := make(openapi3.Parameters, 0, len(pathParams)+len(opParams))
+	for _, parameter := range pathParams {
+		if parameter != nil && parameter.Value != nil {
+			if _, replaced := overridden[parameter.Value.In+"\x00"+parameter.Value.Name]; replaced {
+				continue
+			}
+		}
+		out = append(out, parameter)
+	}
+	return append(out, opParams...)
+}
+
+// explodeParameter reports whether an array is sent as repeated keys. Under
+// OAS 3.0.3 explode defaults to true only for the form style.
+func explodeParameter(value *openapi3.Parameter) bool {
+	if value.Explode != nil {
+		return *value.Explode
+	}
+	return value.Style == "" || value.Style == openapi3.SerializationForm
+}
+
+// arraySeparator picks the join separator for a non-exploded query array.
+func arraySeparator(style string) string {
+	switch style {
+	case openapi3.SerializationSpaceDelimited:
+		return " "
+	case openapi3.SerializationPipeDelimited:
+		return "|"
+	}
+	return ","
+}
+
+// objectQueryValues returns the query pairs an object parameter sends, ordered
+// by property name so the generated request is stable.
+func objectQueryValues(value *openapi3.Parameter, object map[string]interface{}) [][2]string {
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+
+	pairs := make([][2]string, 0, len(keys))
+	switch {
+	case value.Style == openapi3.SerializationDeepObject:
+		for _, key := range keys {
+			pairs = append(pairs, [2]string{value.Name + "[" + key + "]", types.ToString(object[key])})
+		}
+		return pairs
+	case explodeParameter(value):
+		for _, key := range keys {
+			pairs = append(pairs, [2]string{key, types.ToString(object[key])})
+		}
+		return pairs
+	}
+	parts := make([]string, 0, len(keys)*2)
+	for _, key := range keys {
+		parts = append(parts, key, types.ToString(object[key]))
+	}
+	return [][2]string{{value.Name, strings.Join(parts, ",")}}
+}
+
+// serverURLWithDefaults replaces the {variable} placeholders of a server URL
+// with the default value declared for each variable. Variables with no default are left as they are.
+func serverURLWithDefaults(server *openapi3.Server) string {
+	serverURL := server.URL
+	for name, variable := range server.Variables {
+		// A variable without a default keeps its placeholder, so the URL
+		// still fails to parse and the user gets an error, not requests to
+		// an empty host.
+		if variable == nil || variable.Default == "" {
+			continue
+		}
+		serverURL = strings.ReplaceAll(serverURL, "{"+name+"}", variable.Default)
+	}
+	return serverURL
+}
+
 type generateReqOptions struct {
 	// requiredOnly specifies whether to generate only required fields
 	requiredOnly bool
@@ -148,7 +316,7 @@ type generateReqOptions struct {
 	// post request generation callback
 	callback formats.ParseReqRespCallback
 
-	// global parameters
+	// Selected global authentication parameters, used only without an override.
 	globalParams openapi3.Parameters
 	// requestparams map
 	reqParams openapi3.Parameters
@@ -173,23 +341,45 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	if reqParams == nil {
 		reqParams = openapi3.NewParameters()
 	}
-	// add existing req params
-	reqParams = append(reqParams, opts.op.Parameters...)
-	// check for endpoint specific auth
+	// An operation parameter replaces a path-item parameter with the same name
+	// and location, so each pair is serialized once, from the operation's side.
+	reqParams = overrideParameters(reqParams, opts.op.Parameters)
+	// Select one complete requirement for this operation before adding its
+	// authentication parameters. Operation security overrides global security.
+	authParams := opts.globalParams
 	if opts.op.Security != nil {
-		params, err := GetGlobalParamsForSecurityRequirement(opts.schema, opts.op.Security)
+		authParams, err = selectSecurityParameters(opts.schema, opts.op.Security, opts.opts.Variables)
 		if err != nil {
 			return err
 		}
-		reqParams = append(reqParams, params...)
-	} else {
-		reqParams = append(reqParams, opts.globalParams...)
+	}
+	reqParams = append(reqParams, authParams...)
+	authParameters := make(map[*openapi3.Parameter]struct{}, len(authParams))
+	for _, parameter := range authParams {
+		authParameters[parameter.Value] = struct{}{}
+	}
+
+	// Collect missing credentials before ordinary parameter validation can return
+	// early. Still validate ordinary parameters so their diagnostics are retained.
+	missingAuth := false
+	for _, parameter := range authParams {
+		value := parameter.Value
+		if types.ToString(opts.opts.Variables[value.Name]) != "" {
+			continue
+		}
+		missingAuth = true
+		if opts.missingParamValueCallback != nil {
+			opts.missingParamValueCallback(value, opts)
+		}
 	}
 
 	query := url.Values{}
 	for _, parameter := range reqParams {
 		value := parameter.Value
 
+		if _, isAuth := authParameters[value]; missingAuth && isAuth {
+			continue
+		}
 		if value.Schema == nil || value.Schema.Value == nil {
 			continue
 		}
@@ -250,28 +440,68 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 
 		switch value.In {
 		case "query":
-			query.Set(value.Name, types.ToString(paramValue))
+			// An object is sent as its own keys, by style: deepObject uses
+			// name[key]=value, form repeats key=value when exploded and joins
+			// them into name=key,value when not.
+			if object, ok := paramValue.(map[string]interface{}); ok {
+				// Each parameter is serialized once, so an emitted key is left
+				// alone: it can belong to another parameter that happens to use
+				// the same name as one of this object's properties.
+				for _, pair := range objectQueryValues(value, object) {
+					query.Add(pair[0], pair[1])
+				}
+			} else if items, ok := paramValue.([]interface{}); ok && explodeParameter(value) {
+				for _, item := range items {
+					query.Add(value.Name, types.ToString(item))
+				}
+			} else {
+				query.Add(value.Name, parameterValueString(paramValue, arraySeparator(value.Style)))
+			}
 		case "header":
-			req.Header.Set(value.Name, types.ToString(paramValue))
+			// An object is sent by style: key=value pairs when exploded and
+			// key,value pairs otherwise.
+			if object, ok := paramValue.(map[string]interface{}); ok {
+				req.Header.Set(value.Name, objectParameterValue(value, object))
+			} else {
+				req.Header.Set(value.Name, parameterValueString(paramValue, ","))
+			}
 		case "path":
+			pathValue := parameterValueString(paramValue, ",")
+			if object, ok := paramValue.(map[string]interface{}); ok {
+				pathValue = objectParameterValue(value, object)
+			}
 			opts.requestPath = fasttemplate.ExecuteStringStd(opts.requestPath, "{", "}", map[string]interface{}{
-				value.Name: types.ToString(paramValue),
+				value.Name: pathValue,
 			})
 		case "cookie":
-			req.AddCookie(&http.Cookie{Name: value.Name, Value: types.ToString(paramValue)})
+			if object, ok := paramValue.(map[string]interface{}); ok {
+				for _, cookie := range objectCookies(value, object) {
+					req.AddCookie(cookie)
+				}
+			} else {
+				req.AddCookie(&http.Cookie{Name: value.Name, Value: parameterValueString(paramValue, ",")})
+			}
 		}
+	}
+	if missingAuth {
+		return nil
 	}
 	req.URL.RawQuery = query.Encode()
 	req.URL.Path = opts.requestPath
 
 	if opts.op.RequestBody != nil {
 		for content, value := range opts.op.RequestBody.Value.Content {
+			// A null media-type entry (e.g. `content: {application/json: }`)
+			// decodes to a nil *MediaType, so skip it before dereferencing.
+			if value == nil {
+				continue
+			}
 			cloned := req.Clone(req.Context())
 
 			var val interface{}
 
 			if value.Schema == nil || value.Schema.Value == nil {
-				val = generateEmptySchemaValue(content)
+				val, _ = generateExampleFromSchema(generateEmptySchemaValue(content))
 			} else {
 				var err error
 
@@ -291,15 +521,25 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 					cloned.Header.Set("Content-Type", "application/json")
 				}
 			case "application/xml":
-				values := mxj.Map(val.(map[string]interface{}))
+				var marshalled []byte
+				var err error
+				switch v := val.(type) {
+				case map[string]interface{}:
+					marshalled, err = mxj.Map(v).Xml()
+				case string:
+					marshalled = []byte(v)
+				default:
+					err = errors.Errorf("unsupported xml example type %T", val)
+				}
 
-				if marshalled, err := values.Xml(); err == nil {
+				if err == nil {
 					// body = string(marshalled)
 					cloned.Body = io.NopCloser(bytes.NewReader(marshalled))
 					cloned.ContentLength = int64(len(marshalled))
 					cloned.Header.Set("Content-Type", "application/xml")
 				} else {
 					gologger.Warning().Msgf("openapi: could not encode xml")
+					continue
 				}
 			case "application/x-www-form-urlencoded":
 				if values, ok := val.(map[string]interface{}); ok {
@@ -345,7 +585,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 					// use two strings
 					str = "string1\nstring2"
 				}
-				if value.Schema != nil && generic.EqualsAny(value.Schema.Value.Format, "bindary", "byte") {
+				if value.Schema != nil && generic.EqualsAny(value.Schema.Value.Format, "binary", "byte") {
 					cloned.Body = io.NopCloser(bytes.NewReader([]byte(str)))
 					cloned.ContentLength = int64(len(str))
 					cloned.Header.Set("Content-Type", "application/octet-stream")
@@ -391,44 +631,78 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	return nil
 }
 
-// GetGlobalParamsForSecurityRequirement returns the global parameters for a security requirement
+// GetGlobalParamsForSecurityRequirement returns parameters for the first supported
+// security alternative, or no parameters when anonymous access is permitted.
 func GetGlobalParamsForSecurityRequirement(schema *openapi3.T, requirement *openapi3.SecurityRequirements) ([]*openapi3.ParameterRef, error) {
-	globalParams := openapi3.NewParameters()
-	if len(schema.Components.SecuritySchemes) == 0 {
-		return nil, errkit.Newf("security requirements (%+v) without any security schemes found in openapi file", schema.Security)
+	return selectSecurityParameters(schema, requirement, nil)
+}
+
+// selectSecurityParameters chooses the first fully supplied alternative. If none
+// is supplied, return the first supported alternative for missing-value reporting.
+func selectSecurityParameters(schema *openapi3.T, requirement *openapi3.SecurityRequirements, variables map[string]interface{}) ([]*openapi3.ParameterRef, error) {
+	if requirement == nil || len(*requirement) == 0 {
+		return nil, nil
 	}
-	found := false
-	// this api is protected for each security scheme pull its corresponding scheme
-schemaLabel:
+	var fallback []*openapi3.ParameterRef
+	var firstError error
 	for _, security := range *requirement {
-		for name := range security {
-			if scheme, ok := schema.Components.SecuritySchemes[name]; ok {
-				found = true
-				param, err := GenerateParameterFromSecurityScheme(scheme)
-				if err != nil {
-					return nil, err
-
-				}
-				globalParams = append(globalParams, &openapi3.ParameterRef{Value: param})
-				continue schemaLabel
+		if len(security) == 0 {
+			return nil, nil
+		}
+		params := openapi3.NewParameters()
+		complete, supported := true, true
+		// Map order must not change which schemes are emitted or reported missing.
+		for _, name := range mapsutil.GetSortedKeys(security) {
+			var scheme *openapi3.SecuritySchemeRef
+			if schema.Components != nil {
+				scheme = schema.Components.SecuritySchemes[name]
 			}
+			if scheme == nil || scheme.Value == nil {
+				if firstError == nil {
+					firstError = errkit.Newf("security scheme (%s) not found in openapi file", name)
+				}
+				supported = false
+				break
+			}
+			param, err := GenerateParameterFromSecurityScheme(scheme)
+			if err != nil {
+				if firstError == nil {
+					firstError = err
+				}
+				supported = false
+				break
+			}
+			params = append(params, &openapi3.ParameterRef{Value: param})
+			complete = complete && types.ToString(variables[param.Name]) != ""
 		}
-		if !found && len(security) > 1 {
-			// if this is case then both security schemes are required
-			return nil, errkit.Newf("security requirement (%+v) not found in openapi file", security)
+		if !supported {
+			continue
+		}
+		if complete {
+			return params, nil
+		}
+		if fallback == nil {
+			fallback = params
 		}
 	}
-	if !found {
-		return nil, errkit.Newf("security requirement (%+v) not found in openapi file", requirement)
+	if fallback != nil {
+		return fallback, nil
 	}
-
-	return globalParams, nil
+	return nil, firstError
 }
 
 // GenerateParameterFromSecurityScheme generates an example from a schema object
 func GenerateParameterFromSecurityScheme(scheme *openapi3.SecuritySchemeRef) (*openapi3.Parameter, error) {
-	if !generic.EqualsAny(scheme.Value.Type, "http", "apiKey") {
+	if !generic.EqualsAny(scheme.Value.Type, "http", "apiKey", "oauth2", "openIdConnect") {
 		return nil, errkit.Newf("unsupported security scheme type (%s) found in openapi file", scheme.Value.Type)
+	}
+	if generic.EqualsAny(scheme.Value.Type, "oauth2", "openIdConnect") {
+		// Access tokens are supplied by the caller through the Authorization variable.
+		// Request generation does not acquire or refresh tokens from the provider.
+		h := openapi3.NewHeaderParameter(DEFAULT_HTTP_SCHEME_HEADER).WithSchema(openapi3.NewStringSchema())
+		h.Required = true
+		h.Description = globalAuth
+		return h, nil
 	}
 	if scheme.Value.Type == "http" {
 		// check scheme
@@ -443,12 +717,12 @@ func GenerateParameterFromSecurityScheme(scheme *openapi3.SecuritySchemeRef) (*o
 		// create parameters using the scheme
 		switch scheme.Value.Scheme {
 		case "basic":
-			h := openapi3.NewHeaderParameter(headerName)
+			h := openapi3.NewHeaderParameter(headerName).WithSchema(openapi3.NewStringSchema())
 			h.Required = true
 			h.Description = globalAuth // differentiator for normal variables and global auth
 			return h, nil
 		case "bearer":
-			h := openapi3.NewHeaderParameter(headerName)
+			h := openapi3.NewHeaderParameter(headerName).WithSchema(openapi3.NewStringSchema())
 			h.Required = true
 			h.Description = globalAuth // differentiator for normal variables and global auth
 			return h, nil
@@ -466,17 +740,17 @@ func GenerateParameterFromSecurityScheme(scheme *openapi3.SecuritySchemeRef) (*o
 		// create parameters using the scheme
 		switch scheme.Value.In {
 		case "query":
-			q := openapi3.NewQueryParameter(scheme.Value.Name)
+			q := openapi3.NewQueryParameter(scheme.Value.Name).WithSchema(openapi3.NewStringSchema())
 			q.Required = true
 			q.Description = globalAuth // differentiator for normal variables and global auth
 			return q, nil
 		case "header":
-			h := openapi3.NewHeaderParameter(scheme.Value.Name)
+			h := openapi3.NewHeaderParameter(scheme.Value.Name).WithSchema(openapi3.NewStringSchema())
 			h.Required = true
 			h.Description = globalAuth // differentiator for normal variables and global auth
 			return h, nil
 		case "cookie":
-			c := openapi3.NewCookieParameter(scheme.Value.Name)
+			c := openapi3.NewCookieParameter(scheme.Value.Name).WithSchema(openapi3.NewStringSchema())
 			c.Required = true
 			c.Description = globalAuth // differentiator for normal variables and global auth
 			return c, nil

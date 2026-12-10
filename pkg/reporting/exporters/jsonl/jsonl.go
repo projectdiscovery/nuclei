@@ -6,6 +6,7 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/exportfile"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
 
@@ -29,6 +30,11 @@ type Options struct {
 
 // New creates a new JSONL exporter integration client based on options.
 func New(options *Options) (*Exporter, error) {
+	if options.File != "" {
+		if err := exportfile.CheckWritable(options.File); err != nil {
+			return nil, err
+		}
+	}
 	exporter := &Exporter{
 		mutex:   &sync.Mutex{},
 		options: options,
@@ -42,13 +48,16 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	exporter.mutex.Lock()
 	defer exporter.mutex.Unlock()
 
+	// Work on a copy: every exporter is handed the same event.
+	row := *event
 	if exporter.options.OmitRaw {
-		event.Request = ""
-		event.Response = ""
+		row.Request = ""
+		row.Response = ""
+		row.CURLCommand = ""
 	}
 
 	// Add the event to the rows
-	exporter.rows = append(exporter.rows, *event)
+	exporter.rows = append(exporter.rows, row)
 
 	// If the batch size is greater than 0 and the number of rows has reached the batch, flush it to the database
 	if exporter.options.BatchSize > 0 && len(exporter.rows) >= exporter.options.BatchSize {
@@ -110,6 +119,9 @@ func (exporter *Exporter) Close() error {
 	// Write all pending rows
 	err := exporter.WriteRows()
 	if err != nil {
+		if exporter.outputFile != nil {
+			_ = exporter.outputFile.Close()
+		}
 		// The error is already logged, return it to bubble up to the caller
 		return err
 	}

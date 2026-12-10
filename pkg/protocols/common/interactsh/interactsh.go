@@ -58,7 +58,14 @@ type Client struct {
 	// determines if wait the cooldown period in case of generated URL
 	generated atomic.Bool
 	matched   atomic.Bool
+	// lastExpirySweep is when dropExpiredRequests last ran, in Unix nanoseconds.
+	lastExpirySweep atomic.Int64
+
+	onInteractionMu sync.RWMutex
+	onInteraction   func(i *server.Interaction, foundRequest *RequestData)
 }
+
+var _ IClient = &Client{}
 
 var interactshSNIAnnotationRegex = regexp.MustCompile(`(?m)^[\t ]*@tls-sni:[\t ]*(?:https?://)?interactsh-url[\t ]*$`)
 
@@ -162,6 +169,22 @@ func New(options *Options) (*Client, error) {
 	return interactClient, nil
 }
 
+func (c *Client) SetInteractionCallback(cb func(interaction *server.Interaction, foundRequest *RequestData)) {
+	c.onInteractionMu.Lock()
+	defer c.onInteractionMu.Unlock()
+	c.onInteraction = cb
+}
+
+func (c *Client) notifyInteraction(interaction *server.Interaction, request *RequestData, err error) {
+	c.onInteractionMu.RLock()
+	cb := c.onInteraction
+	c.onInteractionMu.RUnlock()
+	if cb == nil || err != nil || request == nil {
+		return
+	}
+	cb(interaction, request)
+}
+
 func (c *Client) initializeCaches() {
 	c.cacheOnce.Do(func() {
 		requests := gcache.New[string, *RequestData](c.options.CacheSize).LRU().Build()
@@ -206,6 +229,7 @@ func (c *Client) poll() error {
 		request, err := c.requests.Get(interaction.UniqueID)
 		callbackAdmitted := request != nil && request.Scope.beginCallback()
 		c.requestLifecycleMu.RUnlock()
+		c.notifyInteraction(interaction, request, err)
 		// for more context in github actions
 		if strings.EqualFold(os.Getenv("GITHUB_ACTIONS"), "true") && c.options.Debug {
 			gologger.DefaultLogger.Print().Msgf("[Interactsh]: got interaction of %v for request %v and error %v", interaction, request, err)
@@ -242,7 +266,7 @@ func (c *Client) poll() error {
 	return nil
 }
 
-// requestShouldStopAtFirstmatch checks if further interactions should be stopped
+// requestShouldStopAtFirstMatch checks if further interactions should be stopped
 // note: extra care should be taken while using this function since internalEvent is
 // synchronized all the time and if caller functions has already acquired lock its best to explicitly specify that
 // we could use `TryLock()` but that may over complicate things and need to differentiate
@@ -390,9 +414,13 @@ func (c *Client) URL() (string, error) {
 
 // Close the interactsh clients after waiting for cooldown period.
 func (c *Client) Close() bool {
+	if c == nil {
+		return false
+	}
 	if c.cooldownDuration > 0 && c.generated.Load() {
 		time.Sleep(c.cooldownDuration)
 	}
+
 	if c.interactsh != nil {
 		_ = c.interactsh.StopPolling()
 		_ = c.interactsh.Close()
@@ -455,7 +483,7 @@ func (c *Client) MakePlaceholders(urls []string, data map[string]interface{}) {
 	c.initializeCaches()
 	for _, url := range urls {
 		if interactshURLMarker, err := c.interactshURLs.Get(url); interactshURLMarker != "" && err == nil {
-			interactshMarker := strings.TrimSuffix(strings.TrimPrefix(interactshURLMarker, "{{"), "}}")
+			interactshMarker := markerName(interactshURLMarker)
 
 			c.interactshURLs.Remove(url)
 
@@ -467,6 +495,21 @@ func (c *Client) MakePlaceholders(urls []string, data map[string]interface{}) {
 			data[strings.Replace(interactshMarker, "url", "id", 1)] = url[:urlIndex]
 		}
 	}
+}
+
+// markerName returns the variable name inside a raw {{name}} or URL-encoded
+// %7B%7Bname%7D%7D marker.
+func markerName(interactshURLMarker string) string {
+	name := interactshURLMarker
+	if len(name) >= 6 && strings.EqualFold(name[:6], "%7B%7B") {
+		name = name[6:]
+	} else {
+		name = strings.TrimPrefix(name, "{{")
+	}
+	if len(name) >= 6 && strings.EqualFold(name[len(name)-6:], "%7D%7D") {
+		return name[:len(name)-6]
+	}
+	return strings.TrimSuffix(name, "}}")
 }
 
 // MakeResultEventFunc is a result making function for nuclei
@@ -498,6 +541,7 @@ func (c *Client) RequestEvent(interactshURLs []string, data *RequestData) {
 		return
 	}
 	c.initializeCaches()
+	c.dropExpiredRequests()
 	for _, interactshURL := range interactshURLs {
 		id := strings.TrimRight(strings.TrimSuffix(interactshURL, c.getHostname()), ".")
 
@@ -527,6 +571,34 @@ func (c *Client) RequestEvent(interactshURLs []string, data *RequestData) {
 				_ = c.requests.SetWithExpire(id, data, c.eviction)
 			}
 			c.requestLifecycleMu.RUnlock()
+		}
+	}
+}
+
+// dropExpiredRequests removes the registrations past their eviction deadline,
+// at most once per poll interval.
+//
+// The cache drops an expired entry only when its key is read again or the LRU
+// needs room, and the key of a target that never calls back is never read. So
+// without this, a scan keeps the event of every OOB request, response body and
+// full response included, until the cache is full: CacheSize times the response
+// read size. An expired entry can no longer match anyway, since the poller's
+// lookup drops it unprocessed.
+func (c *Client) dropExpiredRequests() {
+	now := time.Now().UnixNano()
+	last := c.lastExpirySweep.Load()
+	if now-last < int64(c.pollDuration) || !c.lastExpirySweep.CompareAndSwap(last, now) {
+		return
+	}
+
+	// The write lock keeps a registration from being replaced between its
+	// expiry check and its removal.
+	c.requestLifecycleMu.Lock()
+	defer c.requestLifecycleMu.Unlock()
+
+	for _, id := range c.requests.Keys(false) {
+		if !c.requests.Has(id) {
+			c.requests.Remove(id)
 		}
 	}
 }

@@ -185,6 +185,27 @@ func TestTagBasedFilter(t *testing.T) {
 		matched, _ = filter.Match(dummyTemplate, nil)
 		require.False(t, matched, "could not get correct match")
 	})
+	t.Run("match-exclude-id-over-include-id", func(t *testing.T) {
+		filter, err := NewTagFilter(&TagFilterConfig{
+			IncludeIds: []string{"cve-test"},
+			ExcludeIds: []string{"cve-test"},
+		})
+		require.NoError(t, err)
+		dummyTemplate := newDummyTemplate("cve-test", nil, nil, severity.Low, types.HTTPProtocol)
+		matched, _ := filter.Match(dummyTemplate, nil)
+		require.False(t, matched, "an excluded id must not match when it is also included")
+	})
+	t.Run("match-exclude-id-also-excluded-as-tag", func(t *testing.T) {
+		filter, err := NewTagFilter(&TagFilterConfig{
+			ExcludeTags: []string{"dup"},
+			ExcludeIds:  []string{"dup"},
+		})
+		require.NoError(t, err)
+
+		dummyTemplate := newDummyTemplate("dup", nil, []string{"pdteam"}, severity.Info, types.HTTPProtocol)
+		matched, _ := filter.Match(dummyTemplate, nil)
+		require.False(t, matched, "could not get correct match")
+	})
 	t.Run("match-exclude-type", func(t *testing.T) {
 		filter, err := NewTagFilter(&TagFilterConfig{
 			ExcludeProtocols: []types.ProtocolType{types.HTTPProtocol},
@@ -277,4 +298,26 @@ func testAdvancedFiltering(t *testing.T, includeConditions []string, template *T
 	}
 	matched, _ := advancedFilter.Match(template, nil)
 	require.Equal(t, shouldMatch, matched, "could not get correct match")
+}
+
+// A filter value without a comma must be trimmed like each element of a
+// comma-separated one: " tech" from a config file or flag used to stay
+// " tech" and silently matched nothing.
+func TestSplitCommaTrimTrimsSingleValue(t *testing.T) {
+	require.Equal(t, []string{"tech"}, splitCommaTrim(" tech "))
+	require.Equal(t, []string{"tech"}, splitCommaTrim("Tech"))
+	require.Equal(t, []string{"cve", "2021"}, splitCommaTrim("cve, 2021"))
+	require.Equal(t, []string{"cve", "2021"}, splitCommaTrim(" cve , 2021 "))
+}
+
+// The same value reaches the filter through splitCommaTrimSet, so a padded
+// single tag must still match a template carrying it.
+func TestTagFilterMatchesPaddedSingleTag(t *testing.T) {
+	filter, err := NewTagFilter(&TagFilterConfig{Tags: []string{" tech "}})
+	require.NoError(t, err)
+
+	template := &Template{Info: model.Info{Tags: stringslice.StringSlice{Value: []string{"tech"}}}}
+	matched, err := filter.Match(template, nil)
+	require.NoError(t, err)
+	require.True(t, matched, "tag filter with a padded single value must match")
 }

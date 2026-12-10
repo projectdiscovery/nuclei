@@ -2,6 +2,8 @@ package raw
 
 import (
 	"encoding/base64"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
@@ -236,6 +238,86 @@ username=admin&password=login`, parseURL(t, "https://test.com"), false, false)
 	require.Equal(t, "username=admin&password=login", request.Data, "Could not parse request data correctly")
 }
 
+// A self-contained request with a relative target takes its authority from
+// the Host header whatever its spelling.
+func TestParseRawRequestRelativeTargetHostIsCaseInsensitive(t *testing.T) {
+	for _, spelling := range []string{"Host", "host", "HOST"} {
+		t.Run(spelling, func(t *testing.T) {
+			request, err := ParseRawRequest("GET /admin HTTP/1.1\r\n"+spelling+": example.com\r\n\r\n", false)
+			require.NoError(t, err)
+			require.Equal(t, "http://example.com/admin", request.FullURL)
+		})
+	}
+}
+
+// With several spellings of Host the same one is chosen every time: the exact
+// "Host" spelling, otherwise the lowest key in byte order.
+func TestHostHeaderIsDeterministic(t *testing.T) {
+	request := &Request{Headers: map[string]string{"host": "b.test", "Host": "a.test", "HOST": "c.test"}}
+	for range 50 {
+		host, ok := request.HostHeader()
+		require.True(t, ok)
+		require.Equal(t, "a.test", host)
+	}
+
+	request = &Request{Headers: map[string]string{"host": "b.test", "HOST": "c.test", "hOST": "d.test"}}
+	for range 50 {
+		host, ok := request.HostHeader()
+		require.True(t, ok)
+		require.Equal(t, "c.test", host)
+	}
+
+	_, ok := (&Request{Headers: map[string]string{"X-Host": "a.test"}}).HostHeader()
+	require.False(t, ok)
+}
+
+func TestParseRawRequestVersionlessRequestLine(t *testing.T) {
+	// A two-field request line omits the path, so the second field is the
+	// version. Testing it with a substring match also claimed any path that
+	// happens to contain "HTTP", and the path was dropped.
+	request, err := ParseRawRequest("GET /HTTPProxy\r\nHost: example.com\r\n\r\n", true)
+	require.Nil(t, err, "could not parse request")
+	require.Equal(t, "/HTTPProxy", request.Path, "a path containing HTTP is not a version token")
+
+	request, err = ParseRawRequest("GET /api/HTTPHandler\r\nHost: example.com\r\n\r\n", true)
+	require.Nil(t, err, "could not parse request")
+	require.Equal(t, "/api/HTTPHandler", request.Path, "a path containing HTTP is not a version token")
+
+	// The case the branch exists for still works. ParseRawRequest is for
+	// self-contained templates and rejects an empty path, so this one is read
+	// at the layer where the behaviour lives.
+	raw, err := readRawRequest("GET HTTP/1.1\r\nHost: example.com\r\n\r\n", true)
+	require.Nil(t, err, "could not read request")
+	require.Equal(t, "GET", raw.Method, "Could not parse method correctly")
+	require.Empty(t, raw.Path, "a request line carrying only a version leaves the path to the input URL")
+}
+
+func TestParseRawRequestHeaderWithoutColon(t *testing.T) {
+	request, err := ParseRawRequest("GET /admin HTTP/1.1\r\nHost: example.com\r\nAuthorization: Bearer s3cr3t\r\nX-Forwarded-For\r\n\r\n", false)
+	require.Nil(t, err, "could not parse request")
+	require.Equal(t, "Bearer s3cr3t", request.Headers["Authorization"], "the header before the malformed one should keep its value")
+	require.Empty(t, request.Headers["X-Forwarded-For"], "a header line without a colon should not inherit the previous value")
+
+	// A malformed line in the middle should not disturb the header after it.
+	request, err = ParseRawRequest("GET / HTTP/1.1\r\nHost: example.com\r\nX-Junk\r\nAccept: */*\r\n\r\n", false)
+	require.Nil(t, err, "could not parse request")
+	require.Empty(t, request.Headers["X-Junk"], "a header line without a colon should not inherit the previous value")
+	require.Equal(t, "*/*", request.Headers["Accept"], "the header after the malformed one should be parsed normally")
+}
+
+func TestParseRawRequestHeaderBlockEndingAtEOF(t *testing.T) {
+	// The header block ends at EOF with no blank line after the last header.
+	// The empty read used to fall through and be stored as a header named "",
+	// which rawhttp writes as a bare CRLF, ending the header block early and
+	// pushing every header after it into the body.
+	request, err := ParseRawRequest("GET /admin HTTP/1.1\r\nHost: example.com\r\nAuthorization: Bearer s3cr3t\r\n", false)
+	require.Nil(t, err, "could not parse request")
+	require.NotContains(t, request.Headers, "", "an empty line at EOF should not become a header")
+	require.Len(t, request.Headers, 2, "only the two real headers belong in the map")
+	require.Equal(t, "example.com", request.Headers["Host"], "Could not parse host correctly")
+	require.Equal(t, "Bearer s3cr3t", request.Headers["Authorization"], "Could not parse authorization correctly")
+}
+
 func TestParseUnsafeRequestWithPath(t *testing.T) {
 	request, err := Parse(`GET /manager/html HTTP/1.1
 Host: {{Hostname}}
@@ -261,6 +343,51 @@ Connection: close`, parseURL(t, "http://scanme.sh"), true, false)
 	require.Nil(t, err, "could not parse unsafe request with annotation")
 	require.Contains(t, string(request.UnsafeRawBytes), "GET /foo HTTP/1.1", "unsafe request line should be preserved")
 	require.NotContains(t, string(request.UnsafeRawBytes), "@Host:", "annotation lines must not be present in unsafe raw bytes")
+}
+
+func TestSplitAnnotations(t *testing.T) {
+	tests := []struct {
+		name        string
+		request     string
+		annotations string
+	}{
+		{name: "empty"},
+		{name: "no annotations", request: "GET / HTTP/1.1\r\nHost: a\r\n\r\n"},
+		{
+			name:        "leading annotations",
+			request:     "@Host: b\r\n@timeout: 5s\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n",
+			annotations: "@Host: b\r\n@timeout: 5s\r\n",
+		},
+		{
+			name:        "annotation lines after the request line",
+			request:     "@once\nPOST / HTTP/1.1\n@Host: c\n\nhello\n@Host: d\n",
+			annotations: "@once\n",
+		},
+		{
+			name:        "annotations without a request line",
+			request:     "@Host: b\n@once",
+			annotations: "@Host: b\n@once",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			annotations, rest := SplitAnnotations(tt.request)
+			require.Equal(t, tt.annotations, annotations)
+			require.Equal(t, tt.request, annotations+rest)
+		})
+	}
+}
+
+func TestParseUnsafeRequestKeepsAnnotationLinesInBody(t *testing.T) {
+	const (
+		head = "POST /foo HTTP/1.1\nHost: {{Hostname}}\n\n"
+		body = "hello\n@Host: decoy.example\n"
+	)
+	request, err := Parse("@Host: honey.scanme.sh\n"+head+body, parseURL(t, "http://scanme.sh"), true, false)
+	require.NoError(t, err)
+	require.Equal(t, head+body, string(request.UnsafeRawBytes))
+	require.Equal(t, body, request.Data)
 }
 
 func TestTryFillCustomHeaders(t *testing.T) {
@@ -389,4 +516,273 @@ func parseURL(t *testing.T, inputurl string) *urlutil.URL {
 		t.Fatalf("failed to parse url %v", urlx)
 	}
 	return urlx
+}
+
+func TestUnsafeRequestLineWithoutPathIsKept(t *testing.T) {
+	const request = "GET\r\nHost: example.com\r\n\r\n"
+
+	var req *Request
+	require.NotPanics(t, func() {
+		var err error
+		req, err = Parse(request, parseURL(t, "https://example.com"), true, false)
+		require.NoError(t, err)
+	})
+	require.Equal(t, "GET", req.Method)
+	require.Equal(t, "", req.Path)
+	require.Equal(t, request, string(req.UnsafeRawBytes))
+
+	_, err := Parse(request, parseURL(t, "https://example.com"), false, false)
+	require.Error(t, err, "a safe request must still need a full request line")
+}
+
+func TestApplyAuthStrategyReplacesHeadersHoweverCased(t *testing.T) {
+	t.Run("headers-strategy", func(t *testing.T) {
+		req := &Request{Headers: map[string]string{"x-api-key": "old"}}
+		strategy := authx.NewHeadersAuthStrategy(&authx.Secret{Headers: []authx.KV{{Key: "X-API-Key", Value: "new"}}})
+		req.ApplyAuthStrategy(strategy)
+		require.Len(t, req.Headers, 1, "the secret header must replace the template's %q, not add a differently-cased twin", "x-api-key")
+		require.Equal(t, map[string]string{"X-API-Key": "new"}, req.Headers, "the secret's casing is kept")
+	})
+	t.Run("bearer-strategy", func(t *testing.T) {
+		req := &Request{Headers: map[string]string{"authorization": "Basic b2xk"}}
+		strategy := authx.NewBearerTokenAuthStrategy(&authx.Secret{Token: "tok"})
+		req.ApplyAuthStrategy(strategy)
+		require.Equal(t, map[string]string{"Authorization": "Bearer tok"}, req.Headers)
+	})
+}
+
+func TestApplyAuthStrategyCollapsesMultipleAuthorizationCasings(t *testing.T) {
+	// A raw template carrying the same header under two spellings must end
+	// with exactly one Authorization entry holding the strategy's value;
+	// keeping any twin sends both on the wire.
+	req := &Request{Headers: map[string]string{
+		"authorization": "Basic b2xk",
+		"Authorization": "Bearer stale",
+		"X-Other":       "keep",
+	}}
+	strategy := authx.NewBasicAuthStrategy(&authx.Secret{Username: "u", Password: "p"})
+	req.ApplyAuthStrategy(strategy)
+
+	var authValues []string
+	for k, v := range req.Headers {
+		if strings.EqualFold(k, "Authorization") {
+			authValues = append(authValues, v)
+		}
+	}
+	require.Len(t, authValues, 1, "only one Authorization entry may survive")
+	require.Equal(t, "Basic dTpw", authValues[0])
+	require.Equal(t, "keep", req.Headers["X-Other"])
+}
+
+// The raw and the non-raw path must leave the same header key behind: the
+// casing of the secret, with the casing of the template's header gone.
+func TestApplyAuthStrategyKeyCasingMatchesNonRawPath(t *testing.T) {
+	tests := []struct {
+		name     string
+		strategy authx.AuthStrategy
+		stale    string
+		wantKey  string
+	}{
+		{"headers", authx.NewHeadersAuthStrategy(&authx.Secret{Headers: []authx.KV{{Key: "X-API-Key", Value: "new"}}}), "x-api-key", "X-API-Key"},
+		{"headers-lower-secret", authx.NewHeadersAuthStrategy(&authx.Secret{Headers: []authx.KV{{Key: "x-api-key", Value: "new"}}}), "X-API-KEY", "x-api-key"},
+		{"bearer", authx.NewBearerTokenAuthStrategy(&authx.Secret{Token: "tok"}), "authorization", "Authorization"},
+		{"basic", authx.NewBasicAuthStrategy(&authx.Secret{Username: "u", Password: "p"}), "AUTHORIZATION", "Authorization"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rawReq := &Request{Headers: map[string]string{tc.stale: "stale"}}
+			rawReq.ApplyAuthStrategy(tc.strategy)
+
+			httpReq, err := http.NewRequest(http.MethodGet, "https://example.com", nil)
+			require.NoError(t, err)
+			httpReq.Header[tc.stale] = []string{"stale"}
+			tc.strategy.Apply(httpReq)
+
+			var rawKeys, httpKeys []string
+			for k := range rawReq.Headers {
+				rawKeys = append(rawKeys, k)
+			}
+			for k := range httpReq.Header {
+				httpKeys = append(httpKeys, k)
+			}
+			require.Equal(t, []string{tc.wantKey}, httpKeys, "the non-raw path keeps the casing of the secret")
+			require.Equal(t, httpKeys, rawKeys, "the raw path keeps the same casing as the non-raw path")
+		})
+	}
+}
+
+func TestParseMultipartContentTypeCaseInsensitive(t *testing.T) {
+	body := "--abc\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\nval\r\n--abc--\r\n"
+
+	cases := map[string]string{
+		"canonical header":    "Content-Type: multipart/form-data; boundary=abc",
+		"lowercase header":    "content-type: multipart/form-data; boundary=abc",
+		"mixed case header":   "Content-type: multipart/form-data; boundary=abc",
+		"uppercase mediatype": "Content-Type: MULTIPART/FORM-DATA; boundary=abc",
+	}
+	for name, header := range cases {
+		t.Run(name, func(t *testing.T) {
+			request, err := Parse("POST /upload HTTP/1.1\r\nHost: x\r\n"+header+"\r\n\r\n"+body, parseURL(t, "http://example.com/"), false, false)
+			require.NoError(t, err)
+			require.Equal(t, body, request.Data, "multipart body must keep its trailing CRLF whatever the header case")
+		})
+	}
+}
+
+func TestTryFillCustomHeadersLineAnchored(t *testing.T) {
+	t.Run("after host not x-forwarded-host", func(t *testing.T) {
+		r := &Request{
+			UnsafeRawBytes: []byte("GET / HTTP/1.1\r\nX-Forwarded-Host: a\r\nHost: example.com\r\n\r\n"),
+		}
+		require.NoError(t, r.TryFillCustomHeaders([]string{"X-Test: 1"}))
+		require.Equal(t, "GET / HTTP/1.1\r\nX-Forwarded-Host: a\r\nHost: example.com\r\nX-Test: 1\r\n\r\n", string(r.UnsafeRawBytes))
+	})
+
+	t.Run("absolute-form target with host: in it", func(t *testing.T) {
+		r := &Request{
+			UnsafeRawBytes: []byte("GET http://myhost:8080/x HTTP/1.1\r\nHost: myhost:8080\r\n\r\n"),
+		}
+		require.NoError(t, r.TryFillCustomHeaders([]string{"X-Test: 1"}))
+		require.Equal(t, "GET http://myhost:8080/x HTTP/1.1\r\nHost: myhost:8080\r\nX-Test: 1\r\n\r\n", string(r.UnsafeRawBytes))
+	})
+
+	t.Run("bare LF endings", func(t *testing.T) {
+		r := &Request{
+			UnsafeRawBytes: []byte("GET / HTTP/1.1\nHost: example.com\n\n"),
+		}
+		require.NoError(t, r.TryFillCustomHeaders([]string{"X-Test: 1"}))
+		require.Equal(t, "GET / HTTP/1.1\nHost: example.com\nX-Test: 1\n\n", string(r.UnsafeRawBytes))
+	})
+
+	t.Run("host: in the body only", func(t *testing.T) {
+		r := &Request{
+			UnsafeRawBytes: []byte("POST /x HTTP/1.1\r\nHost: example.com\r\nContent-Length: 10\r\n\r\na: 1\r\nhost: z\r\n"),
+		}
+		require.NoError(t, r.TryFillCustomHeaders([]string{"X-Test: 1"}))
+		require.Equal(t, "POST /x HTTP/1.1\r\nHost: example.com\r\nX-Test: 1\r\nContent-Length: 10\r\n\r\na: 1\r\nhost: z\r\n", string(r.UnsafeRawBytes))
+	})
+
+	t.Run("no host header", func(t *testing.T) {
+		r := &Request{
+			UnsafeRawBytes: []byte("GET / HTTP/1.1\r\nX-Test: 1\r\n\r\n"),
+		}
+		require.Error(t, r.TryFillCustomHeaders([]string{"X-Test: 2"}))
+	})
+}
+
+func TestTryFillCustomHeadersWithNonUTF8Bytes(t *testing.T) {
+	fuzz := strings.Repeat("\xff", 40)
+	for name, eol := range map[string]string{"CRLF": "\r\n", "LF": "\n"} {
+		t.Run(name, func(t *testing.T) {
+			raw := "GET / HTTP/1.1" + eol + "X-Fuzz: " + fuzz + eol + "Host: x" + eol + "Accept: */*" + eol + eol
+			r := &Request{UnsafeRawBytes: []byte(raw)}
+			require.NotPanics(t, func() {
+				require.NoError(t, r.TryFillCustomHeaders([]string{"X-Test: 1"}))
+			})
+			want := "GET / HTTP/1.1" + eol + "X-Fuzz: " + fuzz + eol + "Host: x" + eol + "X-Test: 1" + eol + "Accept: */*" + eol + eol
+			require.Equal(t, want, string(r.UnsafeRawBytes))
+		})
+	}
+
+	t.Run("invalid bytes with no host header", func(t *testing.T) {
+		r := &Request{UnsafeRawBytes: []byte("GET / HTTP/1.1\n" + "X-Fuzz: " + fuzz + "\n\n")}
+		require.NotPanics(t, func() { require.Error(t, r.TryFillCustomHeaders([]string{"X-Test: 1"})) })
+	})
+}
+
+func TestParseMultipartDetectionUsesTheMediaTypeOnly(t *testing.T) {
+	body := "line one\r\n"
+	for name, tc := range map[string]struct {
+		header    string
+		multipart bool
+	}{
+		"parameter looks multipart":  {`Content-Type: text/plain; filename="MULTIPART/readme.txt"`, false},
+		"parameter after boundary":   {`Content-Type: application/json; note=multipart/`, false},
+		"leading space media type":   {"Content-Type:  Multipart/Mixed; boundary=abc", true},
+		"no parameters":              {"Content-Type: multipart/form-data", true},
+		"media type only has prefix": {"Content-Type: multipart", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			request, err := Parse("POST /u HTTP/1.1\r\nHost: x\r\n"+tc.header+"\r\n\r\n"+body, parseURL(t, "http://example.com/"), false, false)
+			require.NoError(t, err)
+			if tc.multipart {
+				require.Equal(t, body, request.Data)
+			} else {
+				require.Equal(t, strings.TrimSpace(body), request.Data)
+			}
+		})
+	}
+}
+
+func TestParseRawRequestRelativePathStartingWithHTTP(t *testing.T) {
+	request, err := ParseRawRequest("GET httpbin/status/200 HTTP/1.1\r\nHost: example.com\r\n\r\n", false)
+	require.NoError(t, err)
+	require.Equal(t, "/httpbin/status/200", request.Path)
+	require.Equal(t, "http://example.com/httpbin/status/200", request.FullURL)
+
+	request, err = ParseRawRequest("GET /httpdocs HTTP/1.1\r\nHost: example.com\r\n\r\n", false)
+	require.NoError(t, err)
+	require.Equal(t, "http://example.com/httpdocs", request.FullURL)
+
+	// an absolute target keeps working
+	request, err = ParseRawRequest("GET https://example.com/a HTTP/1.1\r\nHost: ignored\r\n\r\n", false)
+	require.NoError(t, err)
+	require.Equal(t, "/a", request.Path)
+
+	// an uppercase scheme is an absolute target too; it must not be
+	// mistaken for a relative path and joined onto the Host header
+	_, err = ParseRawRequest("GET HTTPS://example.com/a HTTP/1.1\r\nHost: h\r\n\r\n", false)
+	require.Error(t, err)
+}
+
+// TestParseLowercaseMultipartContentTypeKeepsBody: header names are
+// case-insensitive, so a lowercase content-type must still mark the body as
+// multipart and keep the closing boundary's CRLF.
+func TestParseLowercaseMultipartContentTypeKeepsBody(t *testing.T) {
+	req := "POST /upload HTTP/1.1\r\nHost: example.com\r\ncontent-type: multipart/form-data; boundary=abc\r\n\r\n--abc\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\nx\r\n--abc--\r\n"
+	input, err := urlutil.Parse("https://example.com")
+	require.NoError(t, err)
+	r, err := Parse(req, input, false, false)
+	require.NoError(t, err)
+	require.True(t, strings.HasSuffix(r.Data, "--abc--\r\n"), "multipart closing boundary must keep its CRLF, got %q", r.Data)
+}
+
+// TestParseLookalikeContentTypeNameIsNotMultipart: a header whose name merely
+// contains Content-Type (X-Content-Type-Options) must not mark the body as
+// multipart.
+func TestParseLookalikeContentTypeNameIsNotMultipart(t *testing.T) {
+	req := "POST /upload HTTP/1.1\r\nHost: example.com\r\nX-Content-Type-Options: multipart/nosniff\r\n\r\nbody\r\n"
+	input, err := urlutil.Parse("https://example.com")
+	require.NoError(t, err)
+	r, err := Parse(req, input, false, false)
+	require.NoError(t, err)
+	require.Equal(t, "body", r.Data)
+}
+
+func TestApplyAuthStrategyMergesCookieHeaderHoweverCased(t *testing.T) {
+	for _, key := range []string{"Cookie", "cookie", "COOKIE"} {
+		req := &Request{Headers: map[string]string{key: "session=abc"}}
+		strategy := authx.NewCookiesAuthStrategy(&authx.Secret{Cookies: []authx.Cookie{{Key: "token", Value: "xyz"}}})
+		req.ApplyAuthStrategy(strategy)
+		require.Len(t, req.Headers, 1, "the auth cookies must merge into the existing %q header, not add a second one", key)
+		require.Contains(t, req.Headers[key], "session=abc")
+		require.Contains(t, req.Headers[key], "token=xyz")
+	}
+}
+
+func TestApplyAuthStrategyCookieTargetIsDeterministic(t *testing.T) {
+	strategy := authx.NewCookiesAuthStrategy(&authx.Secret{Cookies: []authx.Cookie{{Key: "token", Value: "xyz"}}})
+	for i := 0; i < 50; i++ {
+		// the exact key wins over a differently cased one
+		req := &Request{Headers: map[string]string{"cookie": "a=1", "Cookie": "b=2"}}
+		req.ApplyAuthStrategy(strategy)
+		require.Equal(t, "a=1", req.Headers["cookie"])
+		require.Contains(t, req.Headers["Cookie"], "token=xyz")
+
+		// with no exact key, the lowest key in byte order wins
+		req = &Request{Headers: map[string]string{"cookie": "a=1", "COOKIE": "b=2"}}
+		req.ApplyAuthStrategy(strategy)
+		require.Equal(t, "a=1", req.Headers["cookie"])
+		require.Contains(t, req.Headers["COOKIE"], "token=xyz")
+	}
 }
