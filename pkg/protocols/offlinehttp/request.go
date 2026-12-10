@@ -144,19 +144,26 @@ func (request *Request) executeRawInput(data, inputString string, input *context
 	if err != nil {
 		return errors.Wrap(err, "could not read raw http response body")
 	}
-	reqURL := inputString
-	if inputString == "" && resp.Request != nil {
-		// a bare response has no request to take the url from
+	// a saved request followed by its response carries the url, the path and the
+	// host in its request line. a bare response has none of them, so it keeps the
+	// input as the path and the input string as the identity.
+	reqURL, path, host := inputString, data, ""
+	if resp.Request != nil {
 		reqURL = getURLFromRequest(resp.Request)
+		path = resp.Request.URL.RequestURI()
+		host = requestHost(resp.Request)
 	}
 
-	outputEvent := request.responseToDSLMap(resp, data, reqURL, data, conversion.String(dumpedResponse), conversion.String(body), utils.HeadersToString(resp.Header), 0, nil)
+	outputEvent := request.responseToDSLMap(resp, path, reqURL, data, conversion.String(dumpedResponse), conversion.String(body), utils.HeadersToString(resp.Header), 0, nil)
 	// add response fields to template context and merge templatectx variables to output event
 	request.options.AddTemplateVars(input.MetaInput, request.Type(), request.GetID(), outputEvent)
 	if request.options.HasTemplateCtx(input.MetaInput) {
 		outputEvent = generators.MergeMaps(outputEvent, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 	}
 	outputEvent["ip"] = ""
+	if host != "" {
+		outputEvent["host"] = host
+	}
 
 	event := eventcreator.CreateEvent(request, outputEvent, request.options.Options.Debug || request.options.Options.DebugResponse)
 	callback(event)
@@ -167,7 +174,16 @@ func getURLFromRequest(req *http.Request) string {
 	if req.URL.Scheme == "" {
 		req.URL.Scheme = "https"
 	}
-	return fmt.Sprintf("%s://%s%s", req.URL.Scheme, req.Host, req.URL.Path)
+	// the query string is part of the url the request asks for
+	return fmt.Sprintf("%s://%s%s", req.URL.Scheme, requestHost(req), req.URL.RequestURI())
+}
+
+// requestHost returns the host the request line names.
+func requestHost(req *http.Request) string {
+	if req.Host != "" {
+		return req.Host
+	}
+	return req.URL.Host
 }
 
 // UpdateOptions replaces this request's options with a new copy
