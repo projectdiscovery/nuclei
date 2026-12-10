@@ -3,6 +3,7 @@ package http
 import (
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/replacer"
 	"github.com/stretchr/testify/require"
 )
 
@@ -88,6 +89,12 @@ func TestValidateRawRequestLeavesPlaceholdersToTheRenderer(t *testing.T) {
 		"GET / HTTP/1.1\nHost: {{Hostname}}\n{{headers}}: v\n",
 		"GET / HTTP/1.1\nHost: {{Hostname}}\n{{escape}}Host: v\n",
 		"GET / HTTP/1.1\nHost: {{Hostname}}\n{{Hostname}}\n",
+		// The renderer leaves a marker it cannot resolve as written, so an
+		// unmatched marker in a value is literal text the sender carries.
+		"GET / HTTP/1.1\nHost: {{Hostname}}\nX-Test: literal {{\n\n",
+		// A constant key may contain an apostrophe, which is valid Go template
+		// syntax and resolves from the template constants.
+		"GET / HTTP/1.1\nHost: {{Hostname}}\nX-Test: {{odd'key}}\n",
 	}
 	for _, raw := range valid {
 		request := &Request{ID: "raw-validate", Raw: []string{raw}}
@@ -155,4 +162,23 @@ func TestValidateRawRequestSkipsStrictChecksWhenUnsafe(t *testing.T) {
 		unsafeRequest := &Request{ID: "raw-validate", Raw: []string{raw}, Unsafe: true}
 		require.NoError(t, unsafeRequest.validate(), "unsafe request should be accepted: %q", raw)
 	}
+}
+
+// An unmatched marker in a header value is left as written by the renderer, so
+// it is literal text rather than a broken placeholder. The headers after it are
+// still checked, and the same marker in a header name is still reported.
+func TestValidateRawRequestUnmatchedValueMarkerIsLiteral(t *testing.T) {
+	vals := map[string]interface{}{"Hostname": "example.com", "odd'key": "ok"}
+	require.Equal(t, "X-Test: literal {{", replacer.Replace("X-Test: literal {{", vals))
+	require.Equal(t, "X-Test: ok", replacer.Replace("X-Test: {{odd'key}}", vals))
+
+	literalThenBadHeader := &Request{ID: "raw-validate", Raw: []string{"GET / HTTP/1.1\nHost: {{Hostname}}\nX-Test: literal {{\nX Probe: v\n"}}
+	err := literalThenBadHeader.validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), `header name "X Probe" contains`)
+
+	unmatchedInName := &Request{ID: "raw-validate", Raw: []string{"GET / HTTP/1.1\nHost: {{Hostname}}\nX-{{oops: v\n\n"}}
+	err = unmatchedInName.validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "is never closed")
 }
