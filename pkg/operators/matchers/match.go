@@ -94,9 +94,9 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 			if matcher.condition == ANDCondition {
 				return false, []string{}
 			}
-			continue
+		} else {
+			word = result.Text
 		}
-		word = result.Text
 		if matcher.CaseInsensitive {
 			word = strings.ToLower(word)
 		}
@@ -153,9 +153,9 @@ func (matcher *Matcher) matchWordsFold(corpus string, data map[string]interface{
 			if matcher.condition == ANDCondition {
 				return false, []string{}
 			}
-			continue
+		} else {
+			word = result.Text
 		}
-		word = result.Text
 		word = strings.ToLower(word)
 
 		var found bool

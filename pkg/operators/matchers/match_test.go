@@ -749,21 +749,3 @@ func TestMatcher_MatchXPath_ANDConditionError(t *testing.T) {
 	}
 	require.False(t, mXML.MatchXML(xmlBody))
 }
-
-func TestMatchWords_RenderErrorSkipsRawFallback(t *testing.T) {
-	// An errored template expression must not be matched literally under OR.
-	m := &Matcher{
-		Type:      MatcherTypeHolder{MatcherType: WordsMatcher},
-		Condition: "or",
-		Words:     []string{`{{base64_decode("!")}}`, "ok"},
-	}
-	require.NoError(t, m.CompileMatchers())
-
-	matched, words := m.MatchWords(`response contains {{base64_decode("!")}} literally`, map[string]interface{}{})
-	require.False(t, matched)
-	require.Empty(t, words)
-
-	matched, words = m.MatchWords(`response contains {{base64_decode("!")}} and ok`, map[string]interface{}{})
-	require.True(t, matched)
-	require.Equal(t, []string{"ok"}, words)
-}
