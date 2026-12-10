@@ -3,6 +3,7 @@ package tmplexec
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -44,6 +45,9 @@ func NewTemplateExecuter(requests []protocols.Request, options *protocols.Execut
 		// we use a dummy input here because goal of flow executor at this point is to just check
 		// syntax and other things are correct before proceeding to actual execution
 		// during execution new instance of flow will be created as it is tightly coupled with lot of executor options
+		if err := checkDuplicateRequestIDs(requests); err != nil {
+			return nil, err
+		}
 		p, err := compiler.SourceAutoMode(options.Flow, false)
 		if err != nil {
 			return nil, fmt.Errorf("could not compile flow: %s", err)
@@ -329,4 +333,39 @@ func (e *TemplateExecuter) getTemplateType() string {
 		return "multiprotocol"
 	}
 	return e.requests[0].Type().String()
+}
+
+// checkDuplicateRequestIDs rejects a flow template in which two requests of
+// the same protocol share an id, or one request carries a numeric id that
+// collides with another request's position. The flow executor keys the
+// requests of one protocol in a map by id, falling back to the request's
+// 1-based position when no id is set, so both shapes silently replace one
+// request with another and make one of them unreachable.
+func checkDuplicateRequestIDs(requests []protocols.Request) error {
+	counts := make(map[string]int, len(requests))
+	for _, request := range requests {
+		counts[request.Type().String()]++
+	}
+	seen := make(map[string]struct{}, len(requests))
+	positions := make(map[string]int, len(requests))
+	for _, request := range requests {
+		proto := request.Type().String()
+		positions[proto]++
+		id := request.GetID()
+		if id == "" {
+			continue
+		}
+		key := proto + ":" + id
+		if _, dup := seen[key]; dup {
+			return fmt.Errorf("duplicate %s request id %q in flow template", proto, id)
+		}
+		seen[key] = struct{}{}
+		// A numeric id equal to another request's position shadows it: an
+		// earlier position is overwritten when the id is registered, a later
+		// one overwrites the id when the position is registered.
+		if n, err := strconv.Atoi(id); err == nil && strconv.Itoa(n) == id && n >= 1 && n <= counts[proto] && n != positions[proto] {
+			return fmt.Errorf("numeric %s request id %q collides with the request at position %d in flow template", proto, id, n)
+		}
+	}
+	return nil
 }

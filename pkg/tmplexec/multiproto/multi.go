@@ -79,6 +79,11 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 
 	previous := mapsutil.NewSyncLockMap[string, any]()
 
+	// matched tracks a match of this execution (one target) only; the
+	// executer-wide m.results must not gate the request loop, since it is
+	// shared across targets and stays set after any earlier target matched
+	matched := &atomic.Bool{}
+
 	// template context: contains values extracted using `internal` extractor from previous protocols
 	// these values are extracted from each protocol in queue and are passed to next protocol in queue
 	// instead of adding separator field to handle such cases these values are appended to `dynamicValues` (which are meant to be used in workflows)
@@ -103,6 +108,15 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 		err := req.ExecuteWithResults(inputItem, output.InternalEvent(values), output.InternalEvent(previous.GetAll()), func(event *output.InternalWrappedEvent) {
 			if event == nil {
 				return
+			}
+
+			// only a real match counts for stop-at-first-match: extractor-only
+			// events (the login-flow pattern) must not stop the remaining requests
+			if event.HasOperatorResult() {
+				m.results.CompareAndSwap(false, true)
+				if utils.IsOutputMatch(event) {
+					matched.CompareAndSwap(false, true)
+				}
 			}
 
 			utils.FillPreviousEvent(req.GetID(), event, previous)
@@ -154,6 +168,11 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 			}
 			// always log errors
 			utils.LogRequestError(ctx, m.options.TemplateID, err)
+		}
+		// If a match was found and stop at first match is set, stop executing
+		// the remaining requests for this target
+		if matched.Load() && (m.options.StopAtFirstMatch || m.options.Options.StopAtFirstMatch) {
+			break
 		}
 	}
 

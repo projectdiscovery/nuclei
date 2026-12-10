@@ -234,9 +234,19 @@ func (i *ListInputProvider) Set(executionId string, value string) {
 	i.set(executionId, value, nil)
 }
 
+// normalizeTargetValue trims a target and normalizes its URL form unless the
+// user asked to keep URLs exactly as given (-dnm / DisableURLNormalization).
+func (i *ListInputProvider) normalizeTargetValue(value string) string {
+	URL := strings.TrimSpace(value)
+	if !i.normalizeURLs {
+		return URL
+	}
+	return normalizeTargetURL(URL)
+}
+
 // set stores value bound to selection; a nil selection runs every template.
 func (i *ListInputProvider) set(executionId string, value string, selection *targetprofile.Selection) {
-	URL := strings.TrimSpace(value)
+	URL := i.normalizeTargetValue(value)
 	if URL == "" {
 		return
 	}
@@ -283,7 +293,7 @@ func (i *ListInputProvider) SetWithProbe(executionId string, value string, probe
 
 // SetWithExclusions normalizes and stores passed input values if not excluded
 func (i *ListInputProvider) SetWithExclusions(executionId string, value string) error {
-	URL := strings.TrimSpace(value)
+	URL := i.normalizeTargetValue(value)
 	if URL == "" {
 		return nil
 	}
@@ -390,7 +400,10 @@ func (i *ListInputProvider) initializeInputSources(opts *Options) error {
 func (i *ListInputProvider) scanInputFromReader(executionId string, reader io.Reader) error {
 	scanner := bufio.NewScanner(reader)
 	for scanner.Scan() {
-		if err := i.addInput(executionId, scanner.Text()); err != nil {
+		// a UTF-8 byte order mark (written by Windows editors) would
+		// otherwise become part of the target and make it unusable
+		line := strings.TrimPrefix(scanner.Text(), "\ufeff")
+		if err := i.addInput(executionId, line); err != nil {
 			return err
 		}
 	}
@@ -429,6 +442,9 @@ func (i *ListInputProvider) addInput(executionId string, item string) error {
 // header, SNI and template variables, and connections go to the ip, so the ip
 // is checked against the network policy (-eh, -lna) here.
 func (i *ListInputProvider) setPinned(executionId string, line targetprofile.Line) {
+	// the line is normalized like any other input, so a pinned target and a
+	// plain one for the same host end up as the same value
+	line.Target = i.normalizeTargetValue(line.Target)
 	if dialers := protocolstate.GetDialersWithId(executionId); dialers != nil && dialers.NetworkPolicy != nil {
 		if !dialers.NetworkPolicy.Validate(line.IP) {
 			gologger.Warning().Msgf("Skipping %s: ip %s is not allowed by the network policy", line.Target, line.IP)
@@ -485,7 +501,7 @@ func (i *ListInputProvider) isExcludedInput(metaInput *contextargs.MetaInput) bo
 }
 
 func (i *ListInputProvider) Del(executionId string, value string) {
-	URL := strings.TrimSpace(value)
+	URL := i.normalizeTargetValue(value)
 	if URL == "" {
 		return
 	}
@@ -570,6 +586,11 @@ func (i *ListInputProvider) setItem(metaInput *contextargs.MetaInput, selection 
 // value is not a URL and has no collapsed form.
 func (i *ListInputProvider) normalizedKey(metaInput *contextargs.MetaInput) string {
 	collapsed := normalize.URL(metaInput.Input)
+	// Preserve non-empty fragments so distinct SPA hash routes
+	// (e.g. https://example.com/#/a and https://example.com/#/b) are not collapsed.
+	if idx := strings.IndexByte(metaInput.Input, '#'); idx >= 0 && idx+1 < len(metaInput.Input) {
+		collapsed += metaInput.Input[idx:]
+	}
 	if collapsed == metaInput.Input {
 		return ""
 	}

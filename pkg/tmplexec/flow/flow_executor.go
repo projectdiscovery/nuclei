@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/projectdiscovery/goja"
@@ -48,10 +50,16 @@ type FlowExecutor struct {
 
 	// logic related variables
 	results *atomic.Bool
+	// matched is per-executor, and one executor serves exactly one
+	// target x template pair, so this is per-target state; it drives
+	// stop-at-first-match across the whole flow execution
+	matched *atomic.Bool
 	allErrs mapsutil.SyncLockMap[string, error]
 	// these are keys whose values are meant to be flatten before executing
 	// a request ex: if dynamic extractor returns ["value"] it will be converted to "value"
-	flattenKeys []string
+	// the result callback of a parallel request writes it from several goroutines
+	flattenKeys   []string
+	flattenKeysMu sync.Mutex
 
 	// executions counts how many times the flow ran each request
 	executions map[protocols.Request]*atomic.Int64
@@ -95,6 +103,7 @@ func NewFlowExecutor(requests []protocols.Request, ctx *scan.ScanContext, option
 	}
 	f := &FlowExecutor{
 		allProtocols: allprotos,
+		matched:      &atomic.Bool{},
 		options:      options,
 		allErrs: mapsutil.SyncLockMap[string, error]{
 			ReadOnly: atomic.Bool{},
@@ -113,6 +122,9 @@ func NewFlowExecutor(requests []protocols.Request, ctx *scan.ScanContext, option
 func (f *FlowExecutor) Compile() error {
 	if f.results == nil {
 		f.results = new(atomic.Bool)
+	}
+	if f.matched == nil {
+		f.matched = new(atomic.Bool)
 	}
 
 	// load all variables and evaluate with existing data
@@ -196,9 +208,9 @@ func (f *FlowExecutor) Compile() error {
 			}
 
 			// before executing any protocol function flatten tracked values
-			if len(f.flattenKeys) > 0 {
+			if flattenKeys := f.flattenKeysSnapshot(); len(flattenKeys) > 0 {
 				ctx := f.options.GetTemplateCtx(f.ctx.Input.MetaInput)
-				for _, key := range f.flattenKeys {
+				for _, key := range flattenKeys {
 					if value, ok := ctx.Get(key); ok {
 						ctx.Set(key, flatten(value))
 					}
@@ -356,6 +368,24 @@ func (f *FlowExecutor) ReadDataFromFile(payload string) ([]string, error) {
 		}
 	}
 	return values, nil
+}
+
+// addFlattenKey records a key to flatten before the next request. A key is
+// recorded once, however many results export it.
+func (f *FlowExecutor) addFlattenKey(key string) {
+	f.flattenKeysMu.Lock()
+	defer f.flattenKeysMu.Unlock()
+	if slices.Contains(f.flattenKeys, key) {
+		return
+	}
+	f.flattenKeys = append(f.flattenKeys, key)
+}
+
+// flattenKeysSnapshot returns a copy of the keys to flatten.
+func (f *FlowExecutor) flattenKeysSnapshot() []string {
+	f.flattenKeysMu.Lock()
+	defer f.flattenKeysMu.Unlock()
+	return slices.Clone(f.flattenKeys)
 }
 
 // Name returns the type of engine
