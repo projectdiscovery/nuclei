@@ -123,9 +123,11 @@ func (s *ScanContext) LogEvent(e *output.InternalWrappedEvent) {
 	// goroutine is holding. Callbacks of one kind still run one at a time, as
 	// they did under m: the ones in the tree share state between calls.
 	if onResult != nil {
+		// the unlock is deferred so a hook that panics cannot leave the mutex
+		// held: the caller may recover the panic and log again
 		s.resultCallbacks.Lock()
+		defer s.resultCallbacks.Unlock()
 		onResult(e)
-		s.resultCallbacks.Unlock()
 	}
 }
 
@@ -143,12 +145,16 @@ func (s *ScanContext) LogError(err error) {
 		s.error = errkit.Append(s.error, err)
 	}
 	errorMessage := s.error.Error()
-	// Results recorded so far carry the error of the scan. GenerateResult hands
-	// out copies, so writing the message here cannot race a caller that already
-	// holds a result.
-	for _, result := range s.results {
+	// The results recorded so far carry the error of the scan. Each one is
+	// replaced by a copy rather than written in place: LogEvent hands the same
+	// pointers to the hook, so a hook that reads a result while an error is
+	// logged would be reading it while it is written. Copying here costs one
+	// shallow copy per recorded result per error, not one per logged event.
+	for i, result := range s.results {
 		if result != nil {
-			result.Error = errorMessage
+			updated := *result
+			updated.Error = errorMessage
+			s.results[i] = &updated
 		}
 	}
 	events := slices.Clone(s.events)
@@ -170,9 +176,11 @@ func (s *ScanContext) LogError(err error) {
 	// the callback runs outside eventWrites as well as outside s.m, so a hook
 	// that logs on this context cannot wait for a lock its own goroutine holds
 	if onError != nil {
+		// deferred for the same reason as the result hook: a panic in the hook
+		// must not keep every later callback of this kind waiting
 		s.errorCallbacks.Lock()
+		defer s.errorCallbacks.Unlock()
 		onError(err)
-		s.errorCallbacks.Unlock()
 	}
 }
 
@@ -199,8 +207,10 @@ func (s *ScanContext) LogWarning(format string, args ...any) {
 	s.eventWrites.Unlock()
 
 	if onWarning != nil {
+		// deferred for the same reason as the result hook: a panic in the hook
+		// must not keep every later callback of this kind waiting
 		s.warningCallbacks.Lock()
+		defer s.warningCallbacks.Unlock()
 		onWarning(val)
-		s.warningCallbacks.Unlock()
 	}
 }

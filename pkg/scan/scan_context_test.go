@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -227,4 +228,91 @@ func TestOnResultCallbacksRunOneAtATime(t *testing.T) {
 	require.True(t, firstMatched)
 	require.Len(t, extracts, 1)
 	require.Contains(t, extracts, "extract")
+}
+
+// A hook that panics must not leave its callback mutex held: the caller can
+// recover the panic, and the next callback of that kind still has to run.
+func TestCallbackPanicDoesNotBlockTheNextCallback(t *testing.T) {
+	run := func(t *testing.T, log func(*ScanContext), setHook func(*ScanContext, func())) {
+		t.Helper()
+
+		sc := NewScanContext(context.Background(), nil)
+		calls := 0
+		setHook(sc, func() {
+			calls++
+			if calls == 1 {
+				panic("hook exploded")
+			}
+		})
+
+		func() {
+			defer func() {
+				require.NotNil(t, recover(), "the hook was expected to panic")
+			}()
+			log(sc)
+		}()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			log(sc)
+		}()
+
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the second callback of the same kind never ran")
+		}
+		require.Equal(t, 2, calls)
+	}
+
+	event := &output.InternalWrappedEvent{Results: []*output.ResultEvent{{TemplateID: "a"}}}
+
+	t.Run("result", func(t *testing.T) {
+		run(t, func(sc *ScanContext) { sc.LogEvent(event) },
+			func(sc *ScanContext, hook func()) {
+				sc.OnResult = func(*output.InternalWrappedEvent) { hook() }
+			})
+	})
+	t.Run("error", func(t *testing.T) {
+		run(t, func(sc *ScanContext) { sc.LogError(errors.New("boom")) },
+			func(sc *ScanContext, hook func()) {
+				sc.OnError = func(error) { hook() }
+			})
+	})
+	t.Run("warning", func(t *testing.T) {
+		run(t, func(sc *ScanContext) { sc.LogWarning("careful") },
+			func(sc *ScanContext, hook func()) {
+				sc.OnWarning = func(string) { hook() }
+			})
+	})
+}
+
+// LogEvent hands the hook the same result pointers it stores, and LogError
+// writes the scan error into the recorded results. A hook that reads a result
+// while another goroutine logs an error is reading it while it is written.
+func TestHookReadingResultsDoesNotRaceLogError(t *testing.T) {
+	sc := NewScanContext(context.Background(), nil)
+
+	started := make(chan struct{})
+	writerDone := make(chan struct{})
+	sc.OnResult = func(e *output.InternalWrappedEvent) {
+		close(started)
+		for {
+			select {
+			case <-writerDone:
+				return
+			default:
+				_, _ = json.Marshal(e.Results)
+			}
+		}
+	}
+
+	go func() {
+		<-started
+		sc.LogError(errors.New("boom"))
+		close(writerDone)
+	}()
+
+	sc.LogEvent(&output.InternalWrappedEvent{Results: []*output.ResultEvent{{TemplateID: "a", Host: "https://test.com"}}})
 }
