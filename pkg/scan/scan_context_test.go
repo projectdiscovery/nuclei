@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -114,4 +115,67 @@ func TestGenerateResultIsNotMutatedAfterReturn(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+}
+
+func TestEventMessageIsNotStaleUnderConcurrentLogError(t *testing.T) {
+	sc := NewScanContext(context.Background(), nil)
+	sc.withEvents = true
+	event := &output.InternalWrappedEvent{InternalEvent: output.InternalEvent{}}
+	sc.LogEvent(event)
+
+	// The message written into the event is computed under the context lock and
+	// written after it is released. With several callers, one that computed an
+	// older message must not write it after a newer one, or the event reports
+	// less than the context knows.
+	for i := 0; i < 200; i++ {
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for j := 0; j < 12; j++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				sc.LogError(errors.New("boom"))
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		want := sc.GenerateErrorMessage()
+		require.NotNil(t, want)
+		event.RLock()
+		got := event.InternalEvent["error"]
+		event.RUnlock()
+		require.Equal(t, want.Error(), got, "iteration %d", i)
+	}
+}
+
+func TestEventWarningIsNotStaleUnderConcurrentLogWarning(t *testing.T) {
+	sc := NewScanContext(context.Background(), nil)
+	sc.withEvents = true
+	event := &output.InternalWrappedEvent{InternalEvent: output.InternalEvent{}}
+	sc.LogEvent(event)
+
+	for i := 0; i < 200; i++ {
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for j := 0; j < 12; j++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				sc.LogWarning("careful %d", 1)
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		sc.m.Lock()
+		want := strings.Join(sc.warnings, "; ")
+		sc.m.Unlock()
+		event.RLock()
+		got := event.InternalEvent["warning"]
+		event.RUnlock()
+		require.Equal(t, want, got, "iteration %d", i)
+	}
 }

@@ -42,6 +42,13 @@ type ScanContext struct {
 
 	// might not be required but better to sync
 	m sync.Mutex
+
+	// eventWrites serializes the writes of the cumulative error and warning
+	// messages into the recorded events. The message is computed under m and
+	// written after m is released, so without this a call that computed an
+	// older message could write it after a newer one and leave the event
+	// reporting less than the context knows.
+	eventWrites sync.Mutex
 }
 
 // NewScanContext creates a new scan context using input
@@ -113,6 +120,7 @@ func (s *ScanContext) LogError(err error) {
 		return
 	}
 
+	s.eventWrites.Lock()
 	s.m.Lock()
 	if s.error == nil {
 		s.error = err
@@ -142,7 +150,10 @@ func (s *ScanContext) LogError(err error) {
 		e.InternalEvent["error"] = errorMessage
 		e.Unlock()
 	}
+	s.eventWrites.Unlock()
 
+	// the callback runs outside eventWrites as well as outside s.m, so a hook
+	// that logs on this context cannot wait for a lock its own goroutine holds
 	if onError != nil {
 		onError(err)
 	}
@@ -152,6 +163,7 @@ func (s *ScanContext) LogError(err error) {
 func (s *ScanContext) LogWarning(format string, args ...any) {
 	val := fmt.Sprintf(format, args...)
 
+	s.eventWrites.Lock()
 	s.m.Lock()
 	s.warnings = append(s.warnings, val)
 	message := strings.Join(s.warnings, "; ")
@@ -167,6 +179,7 @@ func (s *ScanContext) LogWarning(format string, args ...any) {
 		e.InternalEvent["warning"] = message
 		e.Unlock()
 	}
+	s.eventWrites.Unlock()
 
 	if onWarning != nil {
 		onWarning(val)
