@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"fmt"
 	"io/fs"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -449,16 +451,39 @@ func loadResolvers(options *types.Options) {
 
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
-		part := scanner.Text()
-		if part == "" {
-			continue
-		}
-		if strings.Contains(part, ":") {
+		if part := normalizeResolver(scanner.Text()); part != "" {
 			options.InternalResolversList = append(options.InternalResolversList, part)
-		} else {
-			options.InternalResolversList = append(options.InternalResolversList, part+":53")
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		options.Logger.Fatal().Msgf("Could not read resolvers file: %s\n", err)
+	}
+}
+
+// normalizeResolver turns one resolvers file line into host:port, adding the
+// default port 53 when none is given. It trims surrounding whitespace (a CRLF
+// file leaves a trailing \r), skips blank and # comment lines (returning ""),
+// and brackets a bare IPv6 address, which holds colons but no port.
+//
+// A line with a protocol prefix (udp:, tcp:, dot:, doh:) is passed through
+// unchanged: retryabledns strips the prefix and applies its own default port,
+// 53 or 853 for dot:, so adding one here would only duplicate that rule. A
+// prefixed line therefore stays without a port if the file gave none.
+func normalizeResolver(line string) string {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.HasPrefix(line, "#") {
+		return ""
+	}
+	if addr, err := netip.ParseAddr(line); err == nil {
+		return net.JoinHostPort(addr.String(), "53")
+	}
+	if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+		return line + ":53"
+	}
+	if strings.Contains(line, ":") {
+		return line
+	}
+	return line + ":53"
 }
 
 func validateTemplatePaths(logger *gologger.Logger, templatesDirectory string, templatePaths, workflowPaths []string) {
