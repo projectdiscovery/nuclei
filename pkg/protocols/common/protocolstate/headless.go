@@ -213,22 +213,39 @@ func isExcludedTarget(excludedTargets []string, vals ...string) bool {
 	return false
 }
 
+func hasEmptyLabel(host string) bool {
+	trimmed := strings.TrimSuffix(host, ".")
+	return trimmed == "" || strings.HasPrefix(trimmed, ".") || strings.HasSuffix(trimmed, ".") || strings.Contains(trimmed, "..")
+}
+
 func validatePolicyHost(np *networkpolicy.NetworkPolicy, canonHost string) (string, bool) {
-	trimmed, hasRootDot := strings.CutSuffix(canonHost, ".")
-	if trimmed == "" || strings.HasPrefix(trimmed, ".") || strings.HasSuffix(trimmed, ".") || strings.Contains(trimmed, "..") {
+	if hasEmptyLabel(canonHost) {
 		return "", false
 	}
+	trimmed, hasRootDot := strings.CutSuffix(canonHost, ".")
 	lower := strings.ToLower(trimmed)
 	lookup, forms := trimmed, []string{canonHost, trimmed, lower}
 	if ascii, err := idna.Lookup.ToASCII(lower); err == nil && ascii != "" {
-		lookup, forms = ascii, append(forms, ascii)
+		if hasEmptyLabel(ascii) {
+			return "", false
+		}
+		lookup = ascii
+		asciiTrimmed, asciiRootDot := strings.CutSuffix(ascii, ".")
+		hasRootDot = hasRootDot || asciiRootDot
+		forms = append(forms, ascii, asciiTrimmed)
 	} else if ascii, err := idna.ToASCII(lower); err == nil && ascii != "" {
-		lookup, forms = ascii, append(forms, ascii)
+		if hasEmptyLabel(ascii) {
+			return "", false
+		}
+		lookup = ascii
+		asciiTrimmed, asciiRootDot := strings.CutSuffix(ascii, ".")
+		hasRootDot = hasRootDot || asciiRootDot
+		forms = append(forms, ascii, asciiTrimmed)
 	}
 	if uni, err := idna.Lookup.ToUnicode(lower); err == nil && uni != "" {
-		forms = append(forms, uni)
+		forms = append(forms, uni, strings.TrimSuffix(uni, "."))
 	} else if uni, err := idna.ToUnicode(lower); err == nil && uni != "" {
-		forms = append(forms, uni)
+		forms = append(forms, uni, strings.TrimSuffix(uni, "."))
 	}
 	denyOnly := *np
 	denyOnly.AllowRules = nil
@@ -239,7 +256,7 @@ func validatePolicyHost(np *networkpolicy.NetworkPolicy, canonHost string) (stri
 		}
 		allowed = allowed || np.Validate(f)
 	}
-	if hasRootDot {
+	if hasRootDot && !strings.HasSuffix(lookup, ".") {
 		lookup += "."
 	}
 	return lookup, allowed

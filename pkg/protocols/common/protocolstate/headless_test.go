@@ -129,8 +129,11 @@ func TestIsHostAllowedHostnameRulesAndProxyOnly(t *testing.T) {
 		"http://excluded.test.",
 		"http://regex.example",
 		"http://regex.example.",
+		"http://regex.example。",
 		"http://regex.example..",
 		"http://.regex.example",
+		"http://。example.com",
+		"http://a。。example.test",
 		"http://bücher.example",
 		"http://bu\u0308cher.example",
 		"http://xn--bcher-kva.example",
@@ -160,6 +163,9 @@ func TestIsHostAllowedHostnameRulesAndProxyOnly(t *testing.T) {
 	lookup, ok := validatePolicyHost(allowNP, "ok.allowed.test.")
 	require.True(t, ok)
 	require.Equal(t, "ok.allowed.test.", lookup, "absolute FQDN must keep trailing root dot for DNS lookup")
+	lookupFullwidth, ok := validatePolicyHost(allowNP, "ok.allowed.test。")
+	require.True(t, ok)
+	require.Equal(t, "ok.allowed.test.", lookupFullwidth, "fullwidth root dot must normalize to ASCII root dot for DNS lookup")
 	require.False(t, IsHostAllowed(allowExec, "http://.ok.allowed.test"))
 	require.False(t, IsHostAllowed(allowExec, "http://ok.allowed.test.."))
 	require.False(t, IsHostAllowed(allowExec, "http://deny.allowed.test"))
