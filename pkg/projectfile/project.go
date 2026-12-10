@@ -68,7 +68,7 @@ func buildInteractRegex(serverURLs string) *regexp.Regexp {
 	// hosts: "shop.toast.me" contains "oast.me" but is a different name, and it has
 	// to keep its own request. The two boundary characters are captured so the
 	// replacement can put them back.
-	return regexp.MustCompile(`(?i)(^|[^a-z0-9._-])(?:[a-z0-9_-]+\.)*(?:` + strings.Join(quoted, "|") + `)($|[^a-z0-9_-])`)
+	return regexp.MustCompile(`(?i)(^|[^a-z0-9._-])(?:[a-z0-9_-]+\.)*(?:` + strings.Join(quoted, "|") + `)($|[^a-z0-9._-])`)
 }
 
 type Options struct {

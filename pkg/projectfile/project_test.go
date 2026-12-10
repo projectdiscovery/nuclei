@@ -134,3 +134,29 @@ func TestCleanupDataLeavesAValueWithoutAServerHostUntouched(t *testing.T) {
 		require.Equal(t, value, string(pf.cleanupData([]byte(value))), value)
 	}
 }
+
+// A host that continues past the server domain is not an interactsh host: the
+// dot ends the name the same way the leading dot starts it, so nothing before
+// the dot is taken. Two such hosts have to stay distinct, and the domain itself
+// still strips.
+func TestCleanupDataKeepsHostsThatContinuePastTheServerDomain(t *testing.T) {
+	pf := &ProjectFile{}
+
+	var cleaned []string
+	for _, host := range []string{
+		"a.oast.me.victim.com",
+		"b.oast.me.victim.com",
+	} {
+		request := []byte("GET / HTTP/1.1\r\nHost: " + host + "\r\n\r\n")
+		got := string(pf.cleanupData(request))
+		require.Equal(t, string(request), got, host)
+		cleaned = append(cleaned, got)
+	}
+	require.NotEqual(t, cleaned[0], cleaned[1])
+
+	require.Equal(t, "GET / HTTP/1.1\r\nHost: \r\n\r\n",
+		string(pf.cleanupData([]byte("GET / HTTP/1.1\r\nHost: id.oast.me\r\n\r\n"))))
+
+	require.Equal(t, "GET / HTTP/1.1\r\nHost: ,\r\n\r\n",
+		string(pf.cleanupData([]byte("GET / HTTP/1.1\r\nHost: a.oast.pro,b.oast.pro\r\n\r\n"))))
+}
