@@ -12,10 +12,7 @@ import (
 // the generated reporting config lists the exporter with an empty block
 func TestEmptyOptionsStillWriteTheReport(t *testing.T) {
 	dir := t.TempDir()
-	wd, err := os.Getwd()
-	require.NoError(t, err)
-	require.NoError(t, os.Chdir(dir))
-	t.Cleanup(func() { _ = os.Chdir(wd) })
+	t.Chdir(dir)
 
 	exporter, err := New(&Options{})
 	require.NoError(t, err)
