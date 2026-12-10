@@ -570,3 +570,63 @@ func TestPayloadThreadsIsolateTemplateContext(t *testing.T) {
 	require.Zero(t, leaked.Load(), "templateCtx value leaked across active payload groups or lost initial flow var")
 	require.Equal(t, int32(1), matched.Load())
 }
+
+// TestPayloadThreadsPublishesResponseVarsToParentTemplateCtx verifies that
+// response variables (such as probe_body) written to isolated group template
+// contexts are published back to the parent template context once the
+// payload-threaded block completes, so subsequent flow blocks can read them.
+//
+//nolint:paralleltest // testutils.Init state is shared
+func TestPayloadThreadsPublishesResponseVarsToParentTemplateCtx(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	options.RestrictLocalNetworkAccess = false
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	execOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "payload-threads-publish-response-vars",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	execOpts.Flow = "http(1); http(2)"
+	t.Cleanup(execOpts.RateLimiter.Stop)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, "resp-%s", r.URL.Query().Get("p"))
+	}))
+	t.Cleanup(server.Close)
+
+	//nolint:exhaustruct,exhaustruct_v5 // fixtures keep zero-value defaults
+	request := &httpprotocol.Request{
+		ID: "probe",
+		Raw: []string{
+			"GET /a?p={{p}} HTTP/1.1\r\nHost: {{Hostname}}\r\n\r\n",
+			"GET /b?p={{p}} HTTP/1.1\r\nHost: {{Hostname}}\r\n\r\n",
+		},
+		AttackType:     generators.AttackTypeHolder{Value: generators.PitchForkAttack},
+		Payloads:       map[string]any{"p": []string{"one", "two"}},
+		PayloadThreads: 2,
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher},
+				DSL:  []string{`contains(body_2, "resp-")`},
+			}},
+		},
+	}
+	require.NoError(t, request.Compile(execOpts))
+	disableLowMemoryWarning(t)
+
+	ctxArgs := contextargs.NewWithInput(context.Background(), server.URL)
+	err := request.ExecuteWithResults(
+		ctxArgs,
+		make(output.InternalEvent),
+		make(output.InternalEvent),
+		func(event *output.InternalWrappedEvent) {},
+	)
+	require.NoError(t, err)
+
+	vars := execOpts.GetTemplateCtx(ctxArgs.MetaInput).GetAll()
+	body, ok := vars["probe_body"]
+	require.True(t, ok, "expected probe_body to be published to parent templateCtx, got keys: %v", vars)
+	require.Contains(t, fmt.Sprint(body), "resp-")
+}

@@ -1220,10 +1220,17 @@ func (request *Request) cloneRequestWithIsolatedTemplateCtx(metaInput *contextar
 	return &groupReq
 }
 
+type cookieTombstone struct {
+	name   string
+	path   string
+	domain string
+}
+
 type isolatedCookieJar struct {
 	base       http.CookieJar
 	local      *cookiejar.Jar
 	suppressed *cookiejar.Jar
+	tombstones []cookieTombstone
 	mu         sync.Mutex
 }
 
@@ -1246,6 +1253,16 @@ func newIsolatedCookieJar(base http.CookieJar) (*isolatedCookieJar, error) {
 	}, nil
 }
 
+func defaultCookiePath(requestPath string) string {
+	if requestPath == "" || requestPath[0] != '/' {
+		return "/"
+	}
+	if i := strings.LastIndex(requestPath, "/"); i > 0 {
+		return requestPath[:i]
+	}
+	return "/"
+}
+
 func (j *isolatedCookieJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 	if len(cookies) == 0 {
 		return
@@ -1262,12 +1279,25 @@ func (j *isolatedCookieJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 		if c == nil || c.Name == "" {
 			continue
 		}
+		path := c.Path
+		if path == "" || path[0] != '/' {
+			path = defaultCookiePath(u.Path)
+		}
+		domain := strings.ToLower(strings.TrimPrefix(c.Domain, "."))
+		if domain == "" {
+			domain = strings.ToLower(u.Hostname())
+		}
+		j.tombstones = append(j.tombstones, cookieTombstone{
+			name:   c.Name,
+			path:   path,
+			domain: domain,
+		})
 		sentinels = append(sentinels, &http.Cookie{
 			Name:    c.Name,
 			Value:   "1",
 			Path:    c.Path,
 			Domain:  c.Domain,
-			Secure:  c.Secure,
+			Secure:  false,
 			Expires: time.Now().Add(24 * time.Hour),
 			MaxAge:  86400,
 		})
@@ -1303,11 +1333,40 @@ func (j *isolatedCookieJar) Cookies(u *url.URL) []*http.Cookie {
 		return baseCookies
 	}
 
+	// Only suppress a parent cookie when a tombstone actually matches its
+	// domain/path scope, rather than hiding unrelated same-named cookies
+	// scoped to a more specific path (e.g. Path=/ deletion must not hide
+	// a parent Path=/app cookie).
+	type cookieKV struct{ name, value string }
+	suppressedPairs := make(map[cookieKV]int)
+	if len(suppressedNames) > 0 {
+		host := strings.ToLower(u.Hostname())
+		for _, ts := range j.tombstones {
+			if _, ok := suppressedNames[ts.name]; !ok {
+				continue
+			}
+			if host != ts.domain && !strings.HasSuffix(host, "."+ts.domain) {
+				continue
+			}
+			probeURL := *u
+			probeURL.Path = ts.path
+			probeURL.RawPath = ""
+			for _, bc := range j.base.Cookies(&probeURL) {
+				if bc.Name == ts.name {
+					suppressedPairs[cookieKV{bc.Name, bc.Value}]++
+				}
+			}
+		}
+	}
+
 	merged := make([]*http.Cookie, 0, len(baseCookies)+len(localCookies))
 	for _, c := range baseCookies {
-		if _, hidden := suppressedNames[c.Name]; !hidden {
-			merged = append(merged, c)
+		k := cookieKV{c.Name, c.Value}
+		if suppressedPairs[k] > 0 {
+			suppressedPairs[k]--
+			continue
 		}
+		merged = append(merged, c)
 	}
 	merged = append(merged, localCookies...)
 	return merged
@@ -1349,6 +1408,9 @@ func (request *Request) executeDependentPayloads(input *contextargs.Context, dyn
 	var workersWG sync.WaitGroup
 	var errorsMu sync.Mutex
 	var executionErrors []error
+	var completedTemplateArgsMu sync.Mutex
+	var completedTemplateArgs []map[string]interface{}
+	var completedTemplateVars []map[string]interface{}
 	var accounted atomic.Int64
 	for i := 0; i < workers; i++ {
 		workersWG.Add(1)
@@ -1383,6 +1445,21 @@ func (request *Request) executeDependentPayloads(input *contextargs.Context, dyn
 				}
 				err = groupReq.executeSequentialHTTP(groupInput, dynamicValues, previous, wrappedCallback, generator, &accounted, &found)
 				permits.Release(weight)
+				if groupReq != request && groupReq.options.HasTemplateCtx(input.MetaInput) {
+					groupCtx := groupReq.options.GetTemplateCtx(input.MetaInput)
+					args := groupCtx.GetAll()
+					vars := groupCtx.GetTemplateVariables()
+					if len(args) > 0 || len(vars) > 0 {
+						completedTemplateArgsMu.Lock()
+						if len(args) > 0 {
+							completedTemplateArgs = append(completedTemplateArgs, args)
+						}
+						if len(vars) > 0 {
+							completedTemplateVars = append(completedTemplateVars, vars)
+						}
+						completedTemplateArgsMu.Unlock()
+					}
+				}
 				if err != nil {
 					if found.Load() && errors.Is(err, context.Canceled) {
 						continue
@@ -1410,6 +1487,15 @@ enqueue:
 	}
 	close(tasks)
 	workersWG.Wait()
+	if len(completedTemplateArgs) > 0 || len(completedTemplateVars) > 0 {
+		parentCtx := request.options.GetTemplateCtx(input.MetaInput)
+		for _, args := range completedTemplateArgs {
+			parentCtx.Merge(args)
+		}
+		for _, vars := range completedTemplateVars {
+			parentCtx.MergeTemplateVariables(vars)
+		}
+	}
 	missing := int64(request.Requests()) - accounted.Load()
 	if missing < 0 {
 		return fmt.Errorf("dependent payload request accounting exceeded planned requests by %d", -missing)
