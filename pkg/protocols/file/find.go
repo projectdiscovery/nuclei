@@ -39,17 +39,24 @@ func (request *Request) getInputPaths(ctx context.Context, target string, callba
 	// pattern into a literal path.
 	if hasGlobMeta(target) {
 		matched, err := request.findGlobPathMatches(ctx, target, processed, callback)
-		if err != nil {
+		switch {
+		case err == nil && matched:
+			return nil
+		case err == nil:
+			// A pattern that matches nothing and names no existing path scans
+			// nothing, as before. When the literal path does exist, it is a file
+			// whose name holds a metacharacter and is handled below.
+			if _, statErr := os.Stat(target); statErr != nil {
+				return nil
+			}
+		case errors.Is(err, filepath.ErrBadPattern):
+			// A malformed pattern is an error only when no file holds the literal
+			// name, e.g. report[1.txt is a valid file name that Glob rejects.
+			if _, statErr := os.Stat(target); statErr != nil {
+				return errors.Wrap(err, "could not find glob matches")
+			}
+		default:
 			return errors.Wrap(err, "could not find glob matches")
-		}
-		if matched {
-			return nil
-		}
-		// A pattern that matches nothing and names no existing path scans
-		// nothing, as before. When the literal path does exist, it is a file
-		// whose name holds a metacharacter and is handled below.
-		if _, statErr := os.Stat(target); statErr != nil {
-			return nil
 		}
 	}
 
@@ -100,7 +107,7 @@ func globBase(pattern string) string {
 func (request *Request) findGlobPathMatches(ctx context.Context, absPath string, processed map[string]struct{}, callback func(string) error) (bool, error) {
 	matches, err := filepath.Glob(absPath)
 	if err != nil {
-		return false, errors.Errorf("wildcard found, but unable to glob: %s\n", err)
+		return false, errors.Wrap(err, "wildcard found, but unable to glob")
 	}
 	// A relative denylist rule is resolved against the directory the pattern
 	// names, not against the pattern text.
@@ -181,6 +188,12 @@ func (request *Request) findDirectoryMatches(ctx context.Context, absPath, root 
 				if request.NoRecursive && path != root {
 					return filepath.SkipDir
 				}
+				return nil
+			}
+			// a named pipe or device would block the open until a writer
+			// appears, so only regular files, reached through any symlink, are
+			// queued
+			if info, statErr := os.Stat(path); statErr != nil || !info.Mode().IsRegular() {
 				return nil
 			}
 			if !request.validatePath(absPath, path, false) {

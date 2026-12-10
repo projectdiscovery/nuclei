@@ -58,7 +58,7 @@ func collectTargets(t *testing.T, request *Request, target, base string) []strin
 	err := request.getInputPaths(context.Background(), target, func(item string) error {
 		rel, relErr := filepath.Rel(base, item)
 		require.NoError(t, relErr)
-		got = append(got, rel)
+		got = append(got, filepath.ToSlash(rel))
 		return nil
 	})
 	require.NoError(t, err, "could not resolve input paths for %s", target)
@@ -145,4 +145,25 @@ func TestLiteralFileWithGlobMetacharacterIsScanned(t *testing.T) {
 
 	got := collectTargets(t, request, name, dir)
 	require.Equal(t, []string{"report[1].txt"}, got)
+}
+
+// A malformed glob is only an error when no file holds the literal name: a
+// file called report[1.txt is valid on disk and must still be scanned.
+func TestMalformedGlobNameLiteralFileIsScanned(t *testing.T) {
+	dir := t.TempDir()
+	name := filepath.Join(dir, "report[1.txt")
+	require.NoError(t, os.WriteFile(name, []byte("TEST"), permissionutil.TempFilePermission))
+	request := targetRequest(t, false, []string{"all"}, nil)
+
+	got := collectTargets(t, request, name, dir)
+	require.Equal(t, []string{"report[1.txt"}, got)
+}
+
+// Control: a malformed pattern that names no existing file is still reported.
+func TestMalformedGlobWithoutLiteralReturnsError(t *testing.T) {
+	dir := t.TempDir()
+	request := targetRequest(t, false, []string{"all"}, nil)
+
+	err := request.getInputPaths(context.Background(), filepath.Join(dir, "missing[1.txt"), func(string) error { return nil })
+	require.Error(t, err)
 }
