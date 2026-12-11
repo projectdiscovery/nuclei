@@ -787,17 +787,14 @@ func (request *Request) generateEventData(input *contextargs.Context, values map
 		data["ip"] = input.MetaInput.CustomIP
 	} else {
 		// context: https://github.com/projectdiscovery/nuclei/issues/5021
+		// The dialer keys a dial by host, so the input is reduced to its host
+		// without the port or the URL around it. Reading the raw input left a
+		// URL target as "https://host:443/path", which never matched a dial and
+		// reported no ip at all, and the port split cut a bare IPv6 literal at
+		// its last group.
 		hostname := input.MetaInput.Input
-		if strings.Contains(hostname, ":") {
-			host, _, err := net.SplitHostPort(hostname)
-			if err == nil {
-				hostname = host
-			} else {
-				// naive way
-				if !strings.Contains(hostname, "]") {
-					hostname = hostname[:strings.LastIndex(hostname, ":")]
-				}
-			}
+		if parsed, parseErr := urlutil.Parse(hostname); parseErr == nil && parsed.Hostname() != "" {
+			hostname = parsed.Hostname()
 		}
 		data["ip"] = dialers.Fastdialer.GetDialedIP(hostname)
 		// if input itself was an ip, use it
@@ -807,16 +804,22 @@ func (request *Request) generateEventData(input *contextargs.Context, values map
 
 		// if ip is not found,this is because ssh and other protocols do not use fastdialer
 		// although its not perfect due to its use case dial and get ip
-		dnsData, err := dialers.Fastdialer.GetDNSData(hostname)
-		if err == nil {
-			for _, v := range dnsData.A {
-				data["ip"] = v
-				break
-			}
-			if data["ip"] == "" {
-				for _, v := range dnsData.AAAA {
+		//
+		// Resolving the host is a live lookup, so it stays on the input this
+		// fallback was written for: a bare host, optionally with a port. A URL
+		// target gets its ip from the dial the script made, if it made one.
+		if !strings.Contains(input.MetaInput.Input, "/") {
+			dnsData, err := dialers.Fastdialer.GetDNSData(hostname)
+			if err == nil {
+				for _, v := range dnsData.A {
 					data["ip"] = v
 					break
+				}
+				if data["ip"] == "" {
+					for _, v := range dnsData.AAAA {
+						data["ip"] = v
+						break
+					}
 				}
 			}
 		}
