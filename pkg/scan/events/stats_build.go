@@ -25,37 +25,46 @@ type ScanStatsWorker struct {
 	directory string
 	file      *os.File
 	enc       json.Encoder
+	// err is the first write error. A scan whose stats cannot be written keeps
+	// scanning: the stats are a diagnostic, not a result.
+	err error
 }
 
-// Init initializes the scan stats worker
-func InitWithConfig(config *ScanConfig, statsDirectory string) {
+// InitWithConfig initializes the scan stats worker in statsDirectory, or in the
+// current directory when it is empty. It returns what went wrong instead of
+// panicking: a scan that cannot record its stats still scans.
+func InitWithConfig(config *ScanConfig, statsDirectory string) error {
+	base := statsDirectory
+	if base == "" {
+		base = "."
+	}
 	currentTime := time.Now().Format("20060102150405")
-	dirName := fmt.Sprintf("nuclei-stats-%s", currentTime)
-	err := os.Mkdir(dirName, 0755)
-	if err != nil {
-		panic(err)
+	directory := filepath.Join(base, fmt.Sprintf("nuclei-stats-%s", currentTime))
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return fmt.Errorf("create stats directory: %w", err)
 	}
 	// save the config to the directory
 	bin, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("encode stats config: %w", err)
 	}
-	err = os.WriteFile(filepath.Join(dirName, ConfigFile), bin, 0755)
-	if err != nil {
-		panic(err)
+	if err := os.WriteFile(filepath.Join(directory, ConfigFile), bin, 0o600); err != nil {
+		return fmt.Errorf("write stats config: %w", err)
 	}
-	defaultWorker = &ScanStatsWorker{config: config, m: &sync.Mutex{}, directory: dirName}
-	err = defaultWorker.initEventsFile()
-	if err != nil {
-		panic(err)
+	worker := &ScanStatsWorker{config: config, m: &sync.Mutex{}, directory: directory}
+	if err := worker.initEventsFile(); err != nil {
+		return err
 	}
+	defaultWorker = worker
+
+	return nil
 }
 
 // initEventsFile initializes the events file for the worker
 func (s *ScanStatsWorker) initEventsFile() error {
-	f, err := os.Create(filepath.Join(s.directory, EventsFile))
+	f, err := os.OpenFile(filepath.Join(s.directory, EventsFile), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
-		return err
+		return fmt.Errorf("create stats events file: %w", err)
 	}
 	s.file = f
 	s.enc = json.NewEncoder(f)
@@ -67,9 +76,11 @@ func (s *ScanStatsWorker) AddScanEvent(event ScanEvent) {
 	s.m.Lock()
 	defer s.m.Unlock()
 
-	err := s.enc.Encode(event)
-	if err != nil {
-		panic(err)
+	if s.err != nil {
+		return
+	}
+	if err := s.enc.Encode(event); err != nil {
+		s.err = err
 	}
 }
 

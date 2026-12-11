@@ -1,0 +1,38 @@
+//go:build stats
+
+package events
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// The recorder writes where it is told to, not into the directory the scan was
+// started from.
+func TestStatsRecorderHonoursItsDirectory(t *testing.T) {
+	dir := t.TempDir()
+
+	require.NoError(t, InitWithConfig(&ScanConfig{Name: "test"}, dir))
+	AddScanEvent(ScanEvent{Target: "example.com", EventType: ScanStarted})
+	Close()
+
+	files, err := filepath.Glob(filepath.Join(dir, "nuclei-stats-*", EventsFile))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+
+	data, err := os.ReadFile(files[0])
+	require.NoError(t, err)
+	require.Contains(t, string(data), "example.com")
+}
+
+// A stats file that cannot be written is reported, not a panic that ends the
+// scan.
+func TestStatsRecorderReportsAFileError(t *testing.T) {
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	require.NoError(t, os.WriteFile(blocked, []byte("not a directory"), 0o600))
+
+	require.Error(t, InitWithConfig(&ScanConfig{Name: "test"}, blocked))
+}
