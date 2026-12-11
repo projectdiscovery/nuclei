@@ -71,6 +71,26 @@ http:
           - "token=([a-z]+)"
 `
 
+// flowMatchingTemplate is a flow template that matches the response and writes output.
+const flowMatchingTemplate = `id: flow-matching
+
+info:
+  name: flow matching
+  author: test
+  severity: info
+
+flow: http(1)
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/token"
+    matchers:
+      - type: word
+        words:
+          - "token=abc"
+`
+
 // A flow that only extracts an internal value writes no result, exactly like
 // the same request run without a flow. Execute reports whether the template
 // produced a result, and the CLI and the SDK read it that way, so a flow
@@ -81,11 +101,13 @@ http:
 //nolint:paralleltest // protocolstate is initialized per subtest through the global options
 func TestFlowWithoutOutputReportsNoMatch(t *testing.T) {
 	tests := []struct {
-		name     string
-		template string
+		name        string
+		template    string
+		wantMatched bool
 	}{
-		{name: "generic engine", template: extractOnlyTemplate},
-		{name: "flow engine", template: flowExtractOnlyTemplate},
+		{name: "generic engine", template: extractOnlyTemplate, wantMatched: false},
+		{name: "flow engine", template: flowExtractOnlyTemplate, wantMatched: false},
+		{name: "flow engine matching", template: flowMatchingTemplate, wantMatched: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -110,6 +132,7 @@ func TestFlowWithoutOutputReportsNoMatch(t *testing.T) {
 				RateLimiter: ratelimit.New(context.Background(), uint(options.RateLimit), time.Second),
 				Parser:      templates.NewParser(),
 			}
+			t.Cleanup(executerOpts.RateLimiter.Stop)
 
 			var writes atomic.Int32
 
@@ -129,8 +152,13 @@ func TestFlowWithoutOutputReportsNoMatch(t *testing.T) {
 			matched, err := template.Executer.Execute(scan.NewScanContext(context.Background(), input))
 			require.NoError(t, err)
 
-			require.Zero(t, writes.Load(), "an internal extraction is not a result")
-			require.False(t, matched, "a template that wrote no result must not report a match")
+			if test.wantMatched {
+				require.Equal(t, int32(1), writes.Load(), "a matching flow must write a result")
+				require.True(t, matched, "a matching flow that wrote a result must report a match")
+			} else {
+				require.Zero(t, writes.Load(), "an internal extraction is not a result")
+				require.False(t, matched, "a template that wrote no result must not report a match")
+			}
 		})
 	}
 }
