@@ -96,7 +96,7 @@ require (
 	github.com/projectdiscovery/mapcidr v1.1.97
 	github.com/projectdiscovery/networkpolicy v0.1.61
 	github.com/projectdiscovery/ratelimit v0.1.2
-	github.com/projectdiscovery/rawhttp v0.3.5-0.20261208223850-ea1c0afbb050
+	github.com/projectdiscovery/rawhttp v0.3.5-0.20261209033004-9c266127abc8
 	github.com/projectdiscovery/retryabledns v1.0.122
 	github.com/projectdiscovery/retryablehttp-go v1.3.38
 	github.com/projectdiscovery/rod v0.117.0

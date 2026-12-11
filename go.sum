@@ -965,8 +965,8 @@ github.com/projectdiscovery/networkpolicy v0.1.61 h1:q4IrgnQsqm69sy+GYuZGq2sz2Kx
 github.com/projectdiscovery/networkpolicy v0.1.61/go.mod h1:Csto0qvbKPbFtAdTpyc1TPM0i2aW/eLS2o0jtdBUSnw=
 github.com/projectdiscovery/ratelimit v0.1.2 h1:VaKzayxjMirK6IZdBRj8IcIQ7MMIQxKHL8i7S6uSe34=
 github.com/projectdiscovery/ratelimit v0.1.2/go.mod h1:PI2nKrD4t0v2QzBxsWSz1suzn2FszI4EhW5KO21o9Rk=
-github.com/projectdiscovery/rawhttp v0.3.5-0.20261208223850-ea1c0afbb050 h1:GlNzO8NwWJJQRUzm37mfwDVitumSdFt5BsJHbyWa3Bc=
-github.com/projectdiscovery/rawhttp v0.3.5-0.20261208223850-ea1c0afbb050/go.mod h1:G3AnTXHwhi/yteLou10fBNWr7GtUAt3wq7uB4NK9GG8=
+github.com/projectdiscovery/rawhttp v0.3.5-0.20261209033004-9c266127abc8 h1:kiIZ/rCwkdYfzKiJco5a6GiTKXmlMg6BOrh/6+uToeo=
+github.com/projectdiscovery/rawhttp v0.3.5-0.20261209033004-9c266127abc8/go.mod h1:G3AnTXHwhi/yteLou10fBNWr7GtUAt3wq7uB4NK9GG8=
 github.com/projectdiscovery/retryabledns v1.0.122 h1:Vy21vSpuGnXA+xYoNOCBFhAa7F8og+Y2OtO5jEUKvhc=
 github.com/projectdiscovery/retryabledns v1.0.122/go.mod h1:5NPVXevT/wS9gaF+lu+u17oQjBUaGKHQQHarDkLe/Vs=
 github.com/projectdiscovery/retryablehttp-go v1.3.38 h1:CSVTa7Z3/cXXo0AqLM5FrgOTbb876bPwEiDzfPnTcGg=
