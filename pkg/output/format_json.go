@@ -2,6 +2,8 @@ package output
 
 import (
 	"fmt"
+	"math"
+	"strconv"
 
 	json "github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
@@ -64,7 +66,21 @@ func sanitizeJSONValue(v interface{}) interface{} {
 			converted[i] = sanitizeJSONValue(val)
 		}
 		return converted
+	case float64:
+		return jsonSafeFloat(typed)
+	case float32:
+		return jsonSafeFloat(float64(typed))
 	default:
 		return v
 	}
+}
+
+// jsonSafeFloat keeps a NaN or an infinity as text. Template metadata is YAML,
+// where .nan and .inf decode to a float the JSON encoder rejects, and one such
+// value would otherwise fail the encoding of the whole result.
+func jsonSafeFloat(value float64) interface{} {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return strconv.FormatFloat(value, 'g', -1, 64)
+	}
+	return value
 }
