@@ -74,11 +74,47 @@ func (matcher *Matcher) Validate() error {
 		return fmt.Errorf("%s matcher requires at least one %s value", matcher.matcherType, requiredField)
 	}
 
+	if err := matcher.validatePatternValues(); err != nil {
+		return err
+	}
+
 	// validate the XPath query
 	if matcher.matcherType == XPathMatcher {
 		for _, query := range matcher.XPath {
 			if _, err = xpath.Compile(query); err != nil {
 				return err
+			}
+		}
+	}
+	return nil
+}
+
+// validatePatternValues rejects an empty binary or regex value.
+//
+// Both match every response: an empty binary pattern is contained in every
+// corpus, and an empty regex matches at every position, so a template that
+// carries one is an always-true check and the finding it produces is
+// indistinguishable from a real one.
+//
+// An empty word is deliberately not rejected. It matches every response the same
+// way, but ten published templates in nuclei-templates use it on purpose as an
+// always-true matcher (nine cloud/azure templates whose finding text comes from a
+// DSL extractor, and the tcp placeholder in CVE-2018-0171 that lets its flow
+// continue), so rejecting it would stop them loading. Empty regex and binary
+// values have no published users.
+func (matcher *Matcher) validatePatternValues() error {
+	checks := []struct {
+		field  string
+		values []string
+		reason string
+	}{
+		{"binary", matcher.Binary, "an empty binary pattern matches every response"},
+		{"regex", matcher.Regex, "an empty regex matches every response"},
+	}
+	for _, check := range checks {
+		for index, value := range check.values {
+			if value == "" {
+				return fmt.Errorf("%s matcher value %d is empty: %s", check.field, index+1, check.reason)
 			}
 		}
 	}
