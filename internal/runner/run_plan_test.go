@@ -160,3 +160,38 @@ func TestPlanRunReadsACompleteLastLineWithoutANewline(t *testing.T) {
 	require.False(t, run.Skip("00000000000000c1"))
 	require.NoError(t, run.close())
 }
+
+func TestPlanRunRejectsInvalidUnterminatedFinalLine(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{
+			name:    "invalid id without newline",
+			content: `{"id":"00000000000000a1"}` + "\n" + `{"id":"not-hex"}`,
+			wantErr: "invalid id",
+		},
+		{
+			name:    "invalid alternative-to without newline",
+			content: `{"id":"00000000000000a1"}` + "\n" + `{"id":"00000000000000a2","alternative-to":"bad"}`,
+			wantErr: "invalid alternative-to",
+		},
+		{
+			name:    "non-json garbage without newline",
+			content: `{"id":"00000000000000a1"}` + "\n" + `not json`,
+			wantErr: "plan.jsonl:2",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			planFile := filepath.Join(t.TempDir(), "plan.jsonl")
+			require.NoError(t, os.WriteFile(planFile, []byte(tc.content), 0o644))
+
+			_, err := openPlanRun(planFile)
+			require.Error(t, err)
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
