@@ -67,23 +67,24 @@ type Writer interface {
 
 // StandardWriter is a writer writing output to file and screen for results.
 type StandardWriter struct {
-	json                  bool
-	jsonReqResp           bool
-	timestamp             bool
-	noMetadata            bool
-	matcherStatus         bool
-	responseSaveSize      int
-	honeypotDetector      *honeypotdetector.Detector
-	suppressHoneypot      bool
-	honeypotThreshold     int
-	mutex                 *sync.Mutex
-	aurora                *aurora.Aurora
-	outputFile            io.WriteCloser
-	traceFile             io.WriteCloser
-	errorFile             io.WriteCloser
-	outputArtifact        artifact
-	traceArtifact         artifact
-	errorArtifact         artifact
+	json              bool
+	jsonReqResp       bool
+	timestamp         bool
+	noMetadata        bool
+	matcherStatus     bool
+	responseSaveSize  int
+	honeypotDetector  *honeypotdetector.Detector
+	suppressHoneypot  bool
+	honeypotThreshold int
+	mutex             *sync.Mutex
+	aurora            *aurora.Aurora
+	outputFile        io.WriteCloser
+	traceFile         io.WriteCloser
+	errorFile         io.WriteCloser
+	// pointers: artifact holds a sync.Once, which must not be copied
+	outputArtifact        *artifact
+	traceArtifact         *artifact
+	errorArtifact         *artifact
 	store                 *responseStore
 	storeMu               sync.Mutex
 	artifacts             *sink.Registry
@@ -298,9 +299,9 @@ func NewStandardWriter(options *types.Options) (*StandardWriter, error) {
 	logf := func(format string, args ...any) { gologger.Warning().Msgf(format, args...) }
 
 	registry := sink.NewRegistry()
-	outputArtifact := artifact{path: options.Output, policy: sink.Policy{Mode: lineMode, Logf: logf}, registry: registry}
-	traceArtifact := artifact{path: options.TraceLogFile, policy: sink.Policy{Mode: lineMode, Logf: logf}, registry: registry}
-	errorArtifact := artifact{path: options.ErrorLogFile, policy: sink.Policy{Mode: lineMode, Logf: logf}, registry: registry}
+	outputArtifact := &artifact{path: options.Output, policy: sink.Policy{Mode: lineMode, Logf: logf}, registry: registry}
+	traceArtifact := &artifact{path: options.TraceLogFile, policy: sink.Policy{Mode: lineMode, Logf: logf}, registry: registry}
+	errorArtifact := &artifact{path: options.ErrorLogFile, policy: sink.Policy{Mode: lineMode, Logf: logf}, registry: registry}
 
 	writer := &StandardWriter{
 		json:              options.JSONL,
@@ -421,7 +422,7 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 	}
 
 	if w.outputFile != nil || w.outputArtifact.path != "" {
-		output, err := w.resolve(&w.outputArtifact, &w.outputFile)
+		output, err := w.resolve(w.outputArtifact, &w.outputFile)
 		if err != nil {
 			w.recordArtifactError(err)
 
@@ -626,7 +627,7 @@ func (w *StandardWriter) Request(templatePath, input, requestType string, reques
 
 	// A log write that fails is kept and reported once at exit: dropping it
 	// silently is how a scan loses the record of what it did.
-	if trace, traceErr := w.resolve(&w.traceArtifact, &w.traceFile); traceErr != nil {
+	if trace, traceErr := w.resolve(w.traceArtifact, &w.traceFile); traceErr != nil {
 		w.recordArtifactError(traceErr)
 	} else if trace != nil {
 		if _, err := trace.Write(data); err != nil {
@@ -635,7 +636,7 @@ func (w *StandardWriter) Request(templatePath, input, requestType string, reques
 	}
 
 	if requestErr != nil {
-		if errorLog, errorErr := w.resolve(&w.errorArtifact, &w.errorFile); errorErr != nil {
+		if errorLog, errorErr := w.resolve(w.errorArtifact, &w.errorFile); errorErr != nil {
 			w.recordArtifactError(errorErr)
 		} else if errorLog != nil {
 			if _, err := errorLog.Write(data); err != nil {
@@ -702,7 +703,7 @@ func (w *StandardWriter) Close() {
 	// A scan that found nothing still leaves the empty output file the flags
 	// asked for, so every artifact is opened once here, then closed with the
 	// rest of the scan's files by the registry.
-	for _, pending := range []*artifact{&w.outputArtifact, &w.traceArtifact, &w.errorArtifact} {
+	for _, pending := range []*artifact{w.outputArtifact, w.traceArtifact, w.errorArtifact} {
 		if _, err := pending.open(); err != nil {
 			w.recordArtifactError(err)
 		}
