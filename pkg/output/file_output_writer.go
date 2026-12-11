@@ -1,49 +1,26 @@
 package output
 
 import (
-	"os"
-	"sync"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output/sink"
 )
 
-// fileWriter is a concurrent file based output writer.
-type fileWriter struct {
-	file *os.File
-	mu   sync.Mutex
+// sinkWriter adapts a sink to the io.WriteCloser the writer fields hold. One
+// record is one sink write, so a line is never torn, and the close reports what
+// the sink hit instead of dropping it.
+type sinkWriter struct {
+	sink *sink.Sink
 }
 
-// NewFileOutputWriter creates a new buffered writer for a file
-func newFileOutputWriter(file string, resume bool) (*fileWriter, error) {
-	var output *os.File
-	var err error
-	if resume {
-		output, err = os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-	} else {
-		output, err = os.Create(file)
+// Write writes one record.
+func (w *sinkWriter) Write(data []byte) (int, error) {
+	if err := w.sink.WriteLine(data); err != nil {
+		return 0, err
 	}
-	if err != nil {
-		return nil, err
-	}
-	return &fileWriter{file: output}, nil
-}
 
-// WriteString writes an output to the underlying file
-func (w *fileWriter) Write(data []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if _, err := w.file.Write(data); err != nil {
-		return 0, err
-	}
-	if _, err := w.file.Write([]byte("\n")); err != nil {
-		return 0, err
-	}
 	return len(data) + 1, nil
 }
 
-// Close closes the underlying writer flushing everything to disk
-func (w *fileWriter) Close() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	//nolint:errcheck // we don't care whether sync failed or succeeded.
-	w.file.Sync()
-	return w.file.Close()
+// Close commits the artifact.
+func (w *sinkWriter) Close() error {
+	return w.sink.Close()
 }
