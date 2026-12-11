@@ -12,7 +12,6 @@ require (
 	github.com/DataDog/gostackparse v0.7.0
 	github.com/FalconOpsLLC/goexec v0.3.0
 	github.com/Masterminds/semver/v3 v3.5.0
-	github.com/Mzack9999/go-rsync v0.0.0-20250821180103-81ffa574ef4d
 	github.com/RedTeamPentesting/adauth v0.5.4-0.20260511073005-3d18e8a5a687
 	github.com/adrg/xdg v0.5.3
 	github.com/alecthomas/chroma/v2 v2.27.0
@@ -82,13 +81,15 @@ require (
 	github.com/projectdiscovery/fastdialer v0.6.5
 	github.com/projectdiscovery/fasttemplate v0.0.2
 	github.com/projectdiscovery/gcache v0.0.0-20241015120333-12546c6e3f4c
+	github.com/projectdiscovery/go-rsync v0.0.0-20261209213721-efaf0bfaaaef
 	github.com/projectdiscovery/goflags v0.2.3
-	github.com/projectdiscovery/goimpacket v0.1.1-0.20261007205806-6042a8213eeb
-	github.com/projectdiscovery/goja v0.0.0-20261105204359-4285f3c977ed
-	github.com/projectdiscovery/goja_nodejs v0.0.0-20260618132410-8519f75f703d
+	github.com/projectdiscovery/goimpacket v0.1.1-0.20261104085503-b980638a906e
+	github.com/projectdiscovery/goja v0.0.0-20261209214201-1bd432ee394c
+	github.com/projectdiscovery/goja_nodejs v0.0.0-20261209214636-40b9af86834e
+	github.com/projectdiscovery/goleak v0.0.0-20261209214748-9c67456d68da
 	github.com/projectdiscovery/gologger v1.1.77
 	github.com/projectdiscovery/gostruct v0.0.2
-	github.com/projectdiscovery/govaluate v0.0.0-20261102102118-9294133b15a2
+	github.com/projectdiscovery/govaluate v0.0.0-20261208164851-3660bd5ec956
 	github.com/projectdiscovery/gozero v0.1.1
 	github.com/projectdiscovery/hmap v0.0.107
 	github.com/projectdiscovery/httpx v1.13.0
@@ -119,7 +120,6 @@ require (
 	github.com/spf13/cast v1.10.0
 	github.com/stretchr/testify v1.12.1
 	github.com/syndtr/goleveldb v1.0.0
-	github.com/tarunKoyalwar/goleak v0.0.0-20240429141123-0efa90dbdcf9
 	github.com/trivago/tgo v1.0.7
 	github.com/yassinebenaid/godump v0.11.1
 	github.com/zmap/zcrypto v0.0.0-20261015050653-aa1de3126e87

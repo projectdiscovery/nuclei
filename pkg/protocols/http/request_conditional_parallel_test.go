@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/goleak"
 	"github.com/stretchr/testify/require"
-	"github.com/tarunKoyalwar/goleak"
 
 	"github.com/projectdiscovery/utils/memguardian"
 
