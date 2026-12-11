@@ -94,8 +94,16 @@ func (c *Config) IsCustomTemplate(templatePath string) bool {
 	return !filepathutil.IsPathWithinDirectory(templatePath, c.TemplatesDirectory)
 }
 
-// WriteVersionCheckData writes version check data to config file
+// WriteVersionCheckData writes version check data to config file.
+//
+// The check runs beside the update decision it feeds, so the result fields are
+// updated and persisted under the config lock: NeedsTemplateUpdate reads the
+// templates version under that lock, and a string field written beside it can
+// be read torn.
 func (c *Config) WriteVersionCheckData(ignoreHash, nucleiVersion, templatesVersion string) error {
+	c.m.Lock()
+	defer c.m.Unlock()
+
 	updated := false
 
 	if ignoreHash != "" && c.LatestNucleiIgnoreHash != ignoreHash {
@@ -116,7 +124,7 @@ func (c *Config) WriteVersionCheckData(ignoreHash, nucleiVersion, templatesVersi
 
 	// write config to disk if any of the fields are updated
 	if updated {
-		return c.WriteTemplatesConfig()
+		return c.writeTemplatesConfigLocked(c.TemplateVersion)
 	}
 
 	return nil

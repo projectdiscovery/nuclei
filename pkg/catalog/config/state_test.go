@@ -308,3 +308,60 @@ func TestTemplateVersionConcurrentReloadAndRead(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+// TestVersionCheckDataConcurrentWithUpdateChecks is a regression test for a data
+// race between the version check recording its results (WriteVersionCheckData)
+// and the update decision and version read that run beside it
+// (NeedsTemplateUpdate, GetTemplateVersion, both of which take the config
+// lock). A string field written without the lock can be read torn, so the
+// update decision can compare against a corrupt version. Run with -race.
+func TestVersionCheckDataConcurrentWithUpdateChecks(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &Config{stateDir: filepath.Join(dir, "state"), configDir: filepath.Join(dir, "config")}
+	cfg.SetTemplatesDir(filepath.Join(dir, "templates"))
+	cfg.TemplateVersion = "v1.0.0"
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		// alternate the version so every round records a change
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+				version := "v10.1.0"
+				if i%2 == 1 {
+					version = "v10.1.1"
+				}
+				if err := cfg.WriteVersionCheckData("", "v3.0.0", version); err != nil {
+					t.Errorf("write version check data: %v", err)
+					return
+				}
+			}
+		}
+	}()
+
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = cfg.NeedsTemplateUpdate()
+					_ = cfg.GetTemplateVersion()
+				}
+			}
+		}()
+	}
+
+	time.Sleep(200 * time.Millisecond)
+	close(stop)
+	wg.Wait()
+}
