@@ -779,15 +779,18 @@ func (request *Request) executeRequestWithPayloads(
 // the lists have to be the same length. An empty list emits no event: there is
 // no row to report.
 func (request *Request) emitListEvents(data map[string]interface{}, payload map[string]interface{}, lists map[string][]interface{}, callback protocols.OutputEventCallback) error {
-	length := -1
-	for _, list := range lists {
-		if length == -1 {
-			length = len(list)
-			continue
-		}
-		if len(list) != length {
-			return errkit.New("ExportAsList exported lists of different lengths, which cannot be paired by index")
-		}
+	length, err := listEventCount(lists)
+	if err != nil {
+		// rows that cannot be paired are not reported at all, and the failure
+		// travels as an event because the payload callers drop a returned
+		// non-permanent error, which would make the mismatch invisible there.
+		failureData := maps.Clone(data)
+		failureData["error"] = err.Error()
+		event := eventcreator.CreateEventWithAdditionalOptions(request, generators.MergeMaps(payload, failureData), request.options.Options.Debug || request.options.Options.DebugResponse, func(wrappedEvent *output.InternalWrappedEvent) {
+			wrappedEvent.OperatorsResult.PayloadValues = payload
+		})
+		callback(event)
+		return nil
 	}
 
 	for i := range length {
@@ -795,7 +798,9 @@ func (request *Request) emitListEvents(data map[string]interface{}, payload map[
 		for key, list := range lists {
 			eventData[key] = listElementString(list[i])
 		}
-		event := eventcreator.CreateEventWithAdditionalOptions(request, generators.MergeMaps(eventData, payload), request.options.Options.Debug || request.options.Options.DebugResponse, func(wrappedEvent *output.InternalWrappedEvent) {
+		// the element is what this event is about, so it wins over a payload
+		// value that happens to share its name
+		event := eventcreator.CreateEventWithAdditionalOptions(request, generators.MergeMaps(payload, eventData), request.options.Options.Debug || request.options.Options.DebugResponse, func(wrappedEvent *output.InternalWrappedEvent) {
 			wrappedEvent.OperatorsResult.PayloadValues = payload
 		})
 		callback(event)
@@ -803,13 +808,29 @@ func (request *Request) emitListEvents(data map[string]interface{}, payload map[
 	return nil
 }
 
+// listEventCount is the number of events the exported lists describe, which is
+// the length they all share. Lists of different lengths cannot be paired by
+// index, so they are an error.
+func listEventCount(lists map[string][]interface{}) (int, error) {
+	length := -1
+	for _, list := range lists {
+		if length == -1 {
+			length = len(list)
+			continue
+		}
+		if len(list) != length {
+			return 0, errkit.New("ExportAsList exported lists of different lengths, which cannot be paired by index")
+		}
+	}
+	return length, nil
+}
+
 // listElementString is what an event carries for its element: a string as it
 // is, anything else as JSON, so a json extractor or a word matcher can read the
-// fields of a structured element.
+// fields of a structured element and a null stays distinguishable from an empty
+// string.
 func listElementString(element interface{}) string {
 	switch value := element.(type) {
-	case nil:
-		return ""
 	case string:
 		return value
 	case []byte:
