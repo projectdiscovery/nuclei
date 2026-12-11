@@ -133,7 +133,10 @@ func parseFuzzJSONTemplate(data []byte) (*Template, error) {
 }
 
 func compileFuzzTemplate(data []byte) (*Template, error) {
-	template, err := parseTemplateNoVerify(data, newFuzzExecutorOptions())
+	options := newFuzzExecutorOptions()
+	// Fuzzed input arrives as bytes, so the format is detected the same way
+	// ParseTemplateFromReader detects it, and both decoders stay exercised.
+	template, err := parseTemplateNoVerify(data, templateFormatForData(data, options), options)
 	if err != nil {
 		return nil, err
 	}
