@@ -61,7 +61,7 @@ func clusterKey(request protocols.Request) (string, bool) {
 // corpus holds raw traffic, credentials included, so only its owner can read
 // it.
 func NewRecorder(path string, templatesList []*templates.Template) (*Recorder, error) {
-	writer, err := sink.Open(path, sink.Policy{Mode: sink.Replace})
+	writer, err := sink.Open(sink.Options{Path: path, Mode: sink.Replace})
 	if err != nil {
 		return nil, err
 	}

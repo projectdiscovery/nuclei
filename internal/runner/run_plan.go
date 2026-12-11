@@ -95,7 +95,7 @@ func openPlanRun(planFile string) (*planRun, error) {
 	// The done log is appended through the sink: one write per id, private to
 	// its user, and an id an interrupted run left half-written is dropped on
 	// open instead of being extended.
-	log, err := sink.Open(planDoneLog(planFile), sink.Policy{Mode: sink.Append})
+	log, err := sink.Open(sink.Options{Path: planDoneLog(planFile), Mode: sink.Append})
 	if err != nil {
 		return nil, err
 	}

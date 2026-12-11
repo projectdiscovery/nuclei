@@ -17,7 +17,7 @@ func TestCreatesAPrivateFileAndDirectory(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "reports", "scan.jsonl")
 
-	writer, err := Open(path, Policy{Mode: Replace})
+	writer, err := Open(Options{Path: path, Mode: Replace})
 	require.NoError(t, err)
 	require.NoError(t, writer.WriteLine([]byte("a")))
 	require.NoError(t, writer.Commit())
@@ -39,7 +39,7 @@ func TestReplaceKeepsThePreviousFileUntilCommit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "scan.jsonl")
 	require.NoError(t, os.WriteFile(path, []byte("previous\n"), 0o644))
 
-	writer, err := Open(path, Policy{Mode: Replace})
+	writer, err := Open(Options{Path: path, Mode: Replace})
 	require.NoError(t, err)
 	require.NoError(t, writer.WriteLine([]byte("new")))
 
@@ -67,7 +67,7 @@ func TestAppendDropsACutOffRecord(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("first\nsecond-cut"), 0o644))
 
 	var notices []string
-	writer, err := Open(path, Policy{Mode: Append, Logf: func(format string, args ...any) {
+	writer, err := Open(Options{Path: path, Mode: Append, Logf: func(format string, args ...any) {
 		notices = append(notices, fmt.Sprintf(format, args...))
 	}})
 	require.NoError(t, err)
@@ -91,7 +91,7 @@ func TestAppendKeepsACompleteFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("first\nsecond\n"), 0o644))
 
 	var notices []string
-	writer, err := Open(path, Policy{Mode: Append, Logf: func(format string, args ...any) {
+	writer, err := Open(Options{Path: path, Mode: Append, Logf: func(format string, args ...any) {
 		notices = append(notices, fmt.Sprintf(format, args...))
 	}})
 	require.NoError(t, err)
@@ -112,7 +112,7 @@ func TestAppendDropsAFileOfOneUnfinishedRecord(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "scan.jsonl")
 	require.NoError(t, os.WriteFile(path, []byte("cut"), 0o644))
 
-	writer, err := Open(path, Policy{Mode: Append})
+	writer, err := Open(Options{Path: path, Mode: Append})
 	require.NoError(t, err)
 	require.Equal(t, 3, writer.Dropped())
 	require.NoError(t, writer.Close())
@@ -125,7 +125,7 @@ func TestAppendDropsAFileOfOneUnfinishedRecord(t *testing.T) {
 // Records written at the same time stay whole lines: one record is one write.
 func TestConcurrentWritesKeepWholeLines(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "scan.jsonl")
-	writer, err := Open(path, Policy{Mode: Replace})
+	writer, err := Open(Options{Path: path, Mode: Replace})
 	require.NoError(t, err)
 
 	const writers, records = 8, 50
@@ -160,7 +160,7 @@ func TestConcurrentWritesKeepWholeLines(t *testing.T) {
 // forgotten by the writes after it.
 func TestErrorIsStickyAndReportedAtExit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "scan.jsonl")
-	writer, err := Open(path, Policy{Mode: Append})
+	writer, err := Open(Options{Path: path, Mode: Append})
 	require.NoError(t, err)
 	require.NoError(t, writer.WriteLine([]byte("first")))
 	require.NoError(t, writer.Commit(), "the first record is written")
@@ -182,7 +182,7 @@ func TestStreamWritesAsItGoes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "scan.jsonl")
 	require.NoError(t, os.WriteFile(path, []byte("previous\n"), 0o644))
 
-	writer, err := Open(path, Policy{Mode: Stream})
+	writer, err := Open(Options{Path: path, Mode: Stream})
 	require.NoError(t, err)
 	require.NoError(t, writer.WriteLine([]byte("first")))
 

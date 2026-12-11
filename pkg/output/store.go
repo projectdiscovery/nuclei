@@ -93,7 +93,7 @@ func (s *responseStore) file(path string) (*storedFile, error) {
 		s.evictLeastRecent()
 	}
 
-	opened, err := sink.Open(path, sink.Policy{Mode: sink.Append})
+	opened, err := sink.Open(sink.Options{Path: path, Mode: sink.Append})
 	if err != nil {
 		return nil, err
 	}

@@ -41,7 +41,7 @@ func (r *Runner) writePlan(store *loader.Store, engine *core.Engine) error {
 	// The plan is written through the sink: the entries stream into a temp file
 	// and Commit makes them visible, so a scan killed while writing its plan
 	// leaves the previous one in place, and the plan is private to its user.
-	writer, err := sink.Open(r.options.PlanFile, sink.Policy{Mode: sink.Replace})
+	writer, err := sink.Open(sink.Options{Path: r.options.PlanFile, Mode: sink.Replace})
 	if err != nil {
 		return err
 	}

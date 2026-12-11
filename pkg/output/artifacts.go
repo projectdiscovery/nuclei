@@ -28,7 +28,7 @@ func (a *artifact) open() (io.WriteCloser, error) {
 		return nil, nil
 	}
 	a.once.Do(func() {
-		opened, err := sink.Open(a.path, a.policy)
+		opened, err := sink.Open(sink.Options{Path: a.path, Mode: a.policy.Mode, FileMode: a.policy.FileMode, DirMode: a.policy.DirMode, Logf: a.policy.Logf})
 		if err != nil {
 			a.err = err
 
