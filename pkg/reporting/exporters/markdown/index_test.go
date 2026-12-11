@@ -52,13 +52,32 @@ func TestExportIndexesWrittenReport(t *testing.T) {
 	}
 }
 
-func TestExportRejectsMissingIndexBeforeWritingReport(t *testing.T) {
+// A scan recreates the index of a report directory someone cleaned up, and
+// still links the finding it writes.
+func TestExportCreatesTheIndexWhenItIsMissing(t *testing.T) {
 	dir := t.TempDir()
 	exporter, err := New(&Options{Directory: dir})
 	require.NoError(t, err)
-	require.NoError(t, os.Remove(filepath.Join(dir, indexFileName)))
-	require.Error(t, exporter.Export(&output.ResultEvent{TemplateID: "test-template", Host: "example.com"}))
-	files, err := os.ReadDir(dir)
+	require.NoFileExists(t, filepath.Join(dir, indexFileName))
+
+	require.NoError(t, exporter.Export(&output.ResultEvent{TemplateID: "test-template", Host: "example.com"}))
+
+	index, err := os.ReadFile(filepath.Join(dir, indexFileName))
 	require.NoError(t, err)
-	require.Empty(t, files)
+	require.Contains(t, string(index), "[example.com](")
+}
+
+// An export that cannot be indexed leaves no report behind that the index does
+// not name.
+func TestExportLeavesNoReportWhenTheIndexCannotBeWritten(t *testing.T) {
+	dir := t.TempDir()
+	exporter, err := New(&Options{Directory: dir})
+	require.NoError(t, err)
+	require.NoError(t, os.Mkdir(filepath.Join(dir, indexFileName), 0o700))
+
+	require.Error(t, exporter.Export(&output.ResultEvent{TemplateID: "test-template", Host: "example.com"}))
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "only the entry that blocked the index is there")
 }
