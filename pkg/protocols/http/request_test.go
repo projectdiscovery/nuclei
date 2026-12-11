@@ -1874,11 +1874,20 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	var maximum atomic.Int32
 	var total atomic.Int32
 	var matched atomic.Int32
+	// The peak this test reads has to be a fact about how many requests the
+	// executor issued at once, not about how many goroutines the scheduler started
+	// inside a fixed sleep. With a 40ms hold and eight payloads, a loaded runner
+	// can start four of them in the window and fail an assertion the code
+	// satisfies, which is what happened: it measured 4 and wanted more than 4.
+	// The gate holds each request until want of them are in flight together, and a
+	// generation that never fills is released when the deadline passes, so a
+	// genuinely lower concurrency still measures low instead of hanging the test.
+	gate := newConcurrencyGate(8, 2*time.Second)
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		current := active.Add(1)
 		for previous := maximum.Load(); current > previous && !maximum.CompareAndSwap(previous, current); previous = maximum.Load() {
 		}
-		time.Sleep(40 * time.Millisecond)
+		gate.hold()
 		active.Add(-1)
 		total.Add(1)
 		writer.WriteHeader(http.StatusOK)
@@ -3166,4 +3175,47 @@ func TestHTTPToHTTPSUnrelated400IsNotRetried(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, matched, "an ordinary 400 is still a response the matcher can see")
 	require.Equal(t, int32(0), tlsHits.Load())
+}
+
+// concurrencyGate releases handlers in generations. A handler that arrives waits
+// until want of them are waiting at the same time, and then the whole generation
+// is released at once; a generation that never fills is released when the
+// deadline passes. That makes the peak concurrency a caller measures a fact about
+// how many requests were issued together, not about how many the scheduler
+// started inside a fixed sleep.
+type concurrencyGate struct {
+	want    int
+	timeout time.Duration
+
+	mu      sync.Mutex
+	waiting int
+	release chan struct{}
+}
+
+func newConcurrencyGate(want int, timeout time.Duration) *concurrencyGate {
+	return &concurrencyGate{ //nolint:exhaustruct,exhaustruct_v5 // the zero values are the defaults
+		want:    want,
+		timeout: timeout,
+		release: make(chan struct{}),
+	}
+}
+
+func (gate *concurrencyGate) hold() {
+	gate.mu.Lock()
+	gate.waiting++
+	if gate.waiting >= gate.want {
+		close(gate.release)
+		gate.waiting = 0
+		gate.release = make(chan struct{})
+		gate.mu.Unlock()
+
+		return
+	}
+	release := gate.release
+	gate.mu.Unlock()
+
+	select {
+	case <-release:
+	case <-time.After(gate.timeout):
+	}
 }
