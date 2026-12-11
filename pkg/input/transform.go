@@ -186,7 +186,28 @@ func (h *Helper) convertInputToType(input string, inputType inputType, defaultPo
 		if uri != nil && stringsutil.EqualFoldAny(uri.Scheme, "ws", "wss") {
 			return input
 		}
-		// empty if prefix is not given
+		// Every other protocol derives a usable target from a bare host or an
+		// http(s) URL; a websocket template used to get an empty target here,
+		// so the request never ran and the scan still reported success. Derive
+		// the scheme the same way the rest of the target is derived.
+		if isURL {
+			abs, err := urlutil.ParseAbsoluteURL(input, false)
+			if err != nil || abs == nil {
+				return ""
+			}
+			switch strings.ToLower(abs.Scheme) {
+			case "http":
+				abs.Scheme = "ws"
+			case "https":
+				abs.Scheme = "wss"
+			default:
+				return ""
+			}
+			return abs.String()
+		}
+		if input != "" {
+			return "ws://" + input
+		}
 		return ""
 	}
 	// do not return empty
