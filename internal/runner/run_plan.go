@@ -115,7 +115,9 @@ type tailedFile struct {
 }
 
 // read passes each complete new line to fn and its error to onErr. A line
-// still being written is left for the next read, unless final is set.
+// still being written is left for the next read, unless final is set. A last
+// line with no newline after it is complete only if it parses: a writer cut off
+// mid-line leaves one that does not, and it is read again from its start.
 func (tail *tailedFile) read(final bool, fn func([]byte) error, onErr func(error)) error {
 	file, err := os.Open(tail.path)
 	if os.IsNotExist(err) {
@@ -140,11 +142,22 @@ func (tail *tailedFile) read(final bool, fn func([]byte) error, onErr func(error
 		if len(line) == 0 {
 			return nil
 		}
-		tail.offset += int64(len(line))
+		raw := line
+		unterminated := raw[len(raw)-1] != '\n'
+		tail.offset += int64(len(raw))
 		tail.number++
-		if line = bytes.TrimSpace(line); len(line) > 0 {
-			if err := fn(line); err != nil && onErr != nil {
-				onErr(fmt.Errorf("%s:%d: %w", tail.path, tail.number, err))
+		if line = bytes.TrimSpace(raw); len(line) > 0 {
+			if err := fn(line); err != nil {
+				if unterminated {
+					// the file was cut off inside this line, so it is not an entry
+					// yet: leave it for the next read, from its start
+					tail.offset -= int64(len(raw))
+					tail.number--
+					return nil
+				}
+				if onErr != nil {
+					onErr(fmt.Errorf("%s:%d: %w", tail.path, tail.number, err))
+				}
 			}
 		}
 		if readErr == io.EOF {
