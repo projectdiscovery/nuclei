@@ -174,15 +174,23 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 }
 
 // resolveDialAddress turns the rendered template address into the address that
-// is dialed. A template address without a path takes the input's path, and a
-// fragment is dropped: it addresses client-side state, never a server path.
-func resolveDialAddress(rendered, inputPath string) (string, error) {
+// is dialed. A template address without a path takes the input's path, raw
+// escapes included: %2F addresses a different resource than /, and the path is
+// dialed as the input spelled it. A fragment is dropped: it addresses
+// client-side state, never a server path.
+func resolveDialAddress(rendered, inputEscapedPath string) (string, error) {
 	parsedAddress, err := url.Parse(rendered)
 	if err != nil {
 		return "", err
 	}
 	if parsedAddress.Path == "" || parsedAddress.Path == "/" {
-		parsedAddress.Path = inputPath
+		decodedPath, unescapeErr := url.PathUnescape(inputEscapedPath)
+		if unescapeErr != nil {
+			// an escape net/url cannot decode is dialed as written, as before
+			decodedPath = inputEscapedPath
+		}
+		parsedAddress.Path = decodedPath
+		parsedAddress.RawPath = inputEscapedPath
 	}
 	parsedAddress.Fragment = ""
 	parsedAddress.RawFragment = ""
@@ -310,7 +318,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		return errors.Wrap(dataErr, evaluateTemplateExpressionErrorMessage)
 	}
 
-	addressToDial, err := resolveDialAddress(addressResult.Text, parsed.Path)
+	addressToDial, err := resolveDialAddress(addressResult.Text, parsed.EscapedPath())
 	if err != nil {
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
