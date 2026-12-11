@@ -196,7 +196,12 @@ func CreateTemplateInfoTable(templateInfo *model.Info, formatter ResultFormatter
 		}
 
 		rows = append(rows, generateCVECWEIDLinksFromClassification(classification)...)
-		rows = append(rows, []string{"CVSS-Score", strconv.FormatFloat(classification.CVSSScore, 'f', 2, 64)})
+		// A classification can carry a CVE or CWE id without a score, and 0.0 is
+		// a score of its own, so the row is only added when the template gave one.
+		// The csv and sarif exporters read the score the same way.
+		if classification.CVSSScore > 0 {
+			rows = append(rows, []string{"CVSS-Score", strconv.FormatFloat(classification.CVSSScore, 'f', 2, 64)})
+		}
 	}
 
 	for _, key := range sortedKeys(templateInfo.Metadata) {
