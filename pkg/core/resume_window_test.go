@@ -28,14 +28,17 @@ func TestResumeIgnoresAWindowPastTheInputList(t *testing.T) {
 	cfg := resumeWindowCfg(5)
 
 	ran := resumedRuns(cfg, []string{"a", "b", "c"}, nil)
-	require.Equal(t, []string{"a", "b", "c"}, ran, "every input of this run has to run")
+	require.ElementsMatch(t, []string{"a", "b", "c"}, ran, "every input of this run has to run")
 }
 
 // A window that still points inside the list is this run's progress: the
-// interrupted target and the ones after it run, the ones before it do not.
+// interrupted target and the ones after it run, the ones before it do not. The
+// targets of a run execute concurrently, so which of them is recorded first is
+// scheduling and not progress: the set is what this asserts, and ElementsMatch
+// is how it says so.
 func TestResumeKeepsAWindowInsideTheInputList(t *testing.T) {
 	cfg := resumeWindowCfg(1)
 
 	ran := resumedRuns(cfg, []string{"a", "b", "c"}, nil)
-	require.Equal(t, []string{"b", "c"}, ran)
+	require.ElementsMatch(t, []string{"b", "c"}, ran)
 }
