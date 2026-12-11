@@ -92,6 +92,19 @@ type Request struct {
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.options = options
 
+	// A declared sandbox is the isolation the template asked for, so a partial
+	// one is refused rather than dropped: gozero's docker sandbox needs both an
+	// image and a working directory, and useSandbox() asks only for the image,
+	// so a sandbox without one used to run the source directly on the host.
+	if request.Sandbox != nil {
+		if request.Sandbox.Image == "" {
+			return errkit.New("code request sandbox.image is required: a sandbox without an image would run on the host")
+		}
+		if request.Sandbox.WorkingDir == "" {
+			return errkit.New("code request sandbox.working-dir is required: a sandbox without a working directory would run on the host")
+		}
+	}
+
 	gozeroOptions := &gozero.Options{
 		Engines:                  request.Engine,
 		Args:                     request.Args,
