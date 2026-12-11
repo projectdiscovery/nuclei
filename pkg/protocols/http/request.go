@@ -122,7 +122,15 @@ func (request *Request) observeHostBackoff(host string, resp *http.Response, err
 		statusCode = resp.StatusCode
 		retryAfter = hostbackoff.RetryAfter(resp.Header.Get("Retry-After"))
 	}
-	request.options.HostBackoff.Observe(hostratelimit.NormalizeHostPort(answeredHost(host, resp)), statusCode, retryAfter, err)
+	answered := answeredHost(host, resp)
+	originKey := hostratelimit.NormalizeHostPort(host)
+	answeredKey := hostratelimit.NormalizeHostPort(answered)
+	if answeredKey != originKey {
+		// The origin answered with a redirect to another host. Record a healthy
+		// observation on the origin so any delay it previously earned can decay.
+		request.options.HostBackoff.Observe(originKey, http.StatusFound, 0, nil)
+	}
+	request.options.HostBackoff.Observe(answeredKey, statusCode, retryAfter, err)
 }
 
 // answeredHost returns the address the response came from. A redirect to
@@ -2091,6 +2099,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			}
 			if request.sharesResponse {
 				generatedRequest.request.WithContext(httpclientpool.WithSharedResponse(generatedRequest.request.Context(), request.options.TemplateID))
+			}
+			if request.options != nil && request.options.HostBackoff != nil {
+				generatedRequest.request.WithContext(httpclientpool.WithRedirectBackoff(generatedRequest.request.Context(), request.options.HostBackoffWait))
 			}
 			resp, err = executingClient.Do(generatedRequest.request)
 			sent = true
