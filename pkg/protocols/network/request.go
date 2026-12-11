@@ -28,6 +28,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/replacer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
@@ -65,6 +66,12 @@ func (request *Request) getOpenPorts(target *contextargs.Context) ([]string, err
 		}
 		addr, err := getAddress(cloned.MetaInput.Input)
 		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		// The preflight dials every candidate port before executeAddress runs,
+		// so an address without a port is refused here as well.
+		if err := protocolstate.ValidateDialAddress(addr); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -328,6 +335,13 @@ func (request *Request) executeAddress(variables map[string]interface{}, actualA
 		err := errors.New("no port provided in network protocol request")
 		request.options.Output.Request(request.options.TemplatePath, address, request.Type().String(), err)
 		// The deferred count counts the requests this address would have sent.
+		request.options.Progress.IncrementErrorsBy(1)
+		return err
+	}
+	// An address that ends in a colon names no port, and Go reads the empty
+	// port as port 0, so it is refused here rather than dialed.
+	if err := protocolstate.ValidateDialAddress(actualAddress); err != nil {
+		request.options.Output.Request(request.options.TemplatePath, address, request.Type().String(), err)
 		request.options.Progress.IncrementErrorsBy(1)
 		return err
 	}
