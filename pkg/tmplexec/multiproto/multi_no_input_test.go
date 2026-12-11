@@ -46,7 +46,12 @@ func (r blockRequest) ExecuteWithResults(
 //
 //nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults
 func TestBlockWithoutInputKeepsLaterBlocks(t *testing.T) {
-	const target = "https://example.com/path"
+	// The target carries a port on purpose: the file input transform refuses a
+	// input with a port before it looks at anything else, which makes "no input
+	// to send" true on every platform. Without the port the filepath branch asks
+	// the filesystem, and Windows answers differently from Linux for the same
+	// URL, which made the premise of this test platform dependent.
+	const target = "https://example.com:8443/path"
 
 	// the premise of this test, asserted rather than assumed: the file protocol
 	// has no input to send for a URL target

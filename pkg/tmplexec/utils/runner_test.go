@@ -116,7 +116,7 @@ func TestRunnerReportsBlockWithoutInput(t *testing.T) {
 	req := &fakeRequest{protocolType: templateTypes.FileProtocol}
 	runner := newTestRunner(t, true, req)
 
-	ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), "https://example.com/path"))
+	ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), "https://example.com:8443/path"))
 	err := runner.Run(ctx, req, output.InternalEvent{}, func(*output.InternalWrappedEvent) {})
 
 	require.ErrorIs(t, err, ErrNoInput)
