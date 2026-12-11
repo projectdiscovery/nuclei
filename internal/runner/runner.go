@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"sort"
@@ -32,8 +31,6 @@ import (
 	uncoverlib "github.com/projectdiscovery/uncover"
 	pdcpauth "github.com/projectdiscovery/utils/auth/pdcp"
 	"github.com/projectdiscovery/utils/env"
-	fileutil "github.com/projectdiscovery/utils/file"
-	permissionutil "github.com/projectdiscovery/utils/permission"
 	pprofutil "github.com/projectdiscovery/utils/pprof"
 	updateutils "github.com/projectdiscovery/utils/update"
 
@@ -54,6 +51,7 @@ import (
 	parsers "github.com/projectdiscovery/nuclei/v3/pkg/loader/workflow"
 	llmclient "github.com/projectdiscovery/nuclei/v3/pkg/operators/common/llm"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output/sink"
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/projectfile"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
@@ -1192,21 +1190,34 @@ func templateVersionInfo(cfg *config.Config, colorizer *aurora.Aurora) string {
 	return versionInfo(cfg, colorizer, cfg.TemplateVersion, cfg.LatestNucleiTemplatesVersion, "nuclei-templates")
 }
 
-// SaveResumeConfig to file
+// SaveResumeConfig to file.
+//
+// The checkpoint is the only record of what the scan finished, and it is
+// written while the scan may be killed at any moment, so it goes through the
+// sink in Replace mode: the data lands in a temp file next to the destination
+// and the rename that makes it visible happens last, so a scan killed during
+// the write leaves the previous checkpoint in place instead of a truncated one.
+// The sink creates the directory 0700 and the file 0600, as before.
 func (r *Runner) SaveResumeConfig(path string) error {
-	dir := filepath.Dir(path)
-	if !fileutil.FolderExists(dir) {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("create resume directory %q: %w", dir, err)
-		}
-	}
-
 	data, err := json.MarshalIndent(r.resumeCfg.Snapshot(), "", "\t")
 	if err != nil {
 		return fmt.Errorf("encode resume configuration: %w", err)
 	}
 
-	if err := os.WriteFile(path, data, permissionutil.ConfigFilePermission); err != nil {
+	file, err := sink.Open(sink.Options{Path: path, Mode: sink.Replace})
+	if err != nil {
+		return fmt.Errorf("write resume configuration %q: %w", path, err)
+	}
+	if err := file.Write(data); err != nil {
+		// Close discards the temp file and keeps the destination as it was.
+		_ = file.Close()
+
+		return fmt.Errorf("write resume configuration %q: %w", path, err)
+	}
+	// Commit is where a Replace sink publishes the file, so its error is the
+	// one that says the checkpoint was not saved and must be reported, not
+	// dropped.
+	if err := file.Commit(); err != nil {
 		return fmt.Errorf("write resume configuration %q: %w", path, err)
 	}
 

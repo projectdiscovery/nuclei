@@ -216,6 +216,11 @@ func main() {
 			}
 			nucleiRunner.Close()
 			if err != nil {
+				// the crash file is the only record of what this scan finished,
+				// so say which file is missing and what it costs, here and in
+				// the error the monitor reports
+				options.Logger.Error().Msgf("Couldn't create crash resume file %s: %s (progress of this scan is lost)\n", resumeFileName, err)
+
 				return errkit.Wrap(err, "couldn't create crash resume file")
 			}
 			return nil
@@ -253,7 +258,9 @@ func main() {
 			options.Logger.Info().Msgf("Creating resume file: %s\n", resumeFileName)
 			err := nucleiRunner.SaveResumeConfig(resumeFileName)
 			if err != nil {
-				options.Logger.Error().Msgf("Couldn't create resume file: %s\n", err)
+				// the file is written on the way out, so a failure here is the
+				// last chance to say the progress was not kept
+				options.Logger.Error().Msgf("Couldn't create resume file %s: %s (progress of this scan is lost)\n", resumeFileName, err)
 			}
 		}
 
