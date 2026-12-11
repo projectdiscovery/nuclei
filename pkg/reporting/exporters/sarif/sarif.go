@@ -2,6 +2,7 @@ package sarif
 
 import (
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path"
@@ -282,7 +283,11 @@ func (exporter *Exporter) Close() error {
 	defer exporter.mutex.Unlock()
 
 	if len(exporter.rules) == 0 {
-		// no output if there are no results
+		// A scan that finds nothing must not leave the previous scan's report
+		// where a pipeline reads the current result as this scan's.
+		if err := os.Remove(exporter.options.File); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return errors.Wrap(err, "failed to remove the previous sarif report")
+		}
 		return nil
 	}
 	// links results and rules/templates
@@ -295,11 +300,15 @@ func (exporter *Exporter) Close() error {
 	if err != nil {
 		return errors.Wrap(err, "failed to generate sarif report")
 	}
-	if err := os.WriteFile(exporter.options.File, bin, 0644); err != nil {
+	report, err := exportfile.OpenReplace(exporter.options.File, nil)
+	if err != nil {
 		return errors.Wrap(err, "failed to create sarif file")
 	}
+	if _, err := report.Write(bin); err != nil {
+		return errors.Wrap(err, "failed to write sarif file")
+	}
 
-	return nil
+	return report.Commit()
 }
 
 // asWritten returns the event with its info as the template wrote it. Every
