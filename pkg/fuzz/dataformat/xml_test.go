@@ -44,3 +44,23 @@ func TestXMLEncodeWithoutDeclaration(t *testing.T) {
 		require.Equal(t, `<root><a>1</a></root>`, got)
 	}
 }
+
+func TestXMLEncodeEscapesValues(t *testing.T) {
+	x := NewXML()
+	kv, err := x.Decode(`<root id="a&amp;b"><a>x &amp; y</a><b><![CDATA[1 < 2]]></b></root>`)
+	require.NoError(t, err)
+
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, `<root id="a&amp;b"><a>x &amp; y</a><b>1 &lt; 2</b></root>`, got)
+
+	payload := `'"><x>&`
+	kv.Set("root", map[string]interface{}{"-id": payload, "a": payload})
+	got, err = x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, `<root id="'&quot;&gt;&lt;x&gt;&amp;"><a>'"&gt;&lt;x&gt;&amp;</a></root>`, got)
+
+	decoded, err := x.Decode(got)
+	require.NoError(t, err)
+	require.Equal(t, map[string]interface{}{"-id": payload, "a": payload}, decoded.Get("root"))
+}
