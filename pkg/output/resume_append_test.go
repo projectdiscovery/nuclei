@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	"github.com/stretchr/testify/require"
 )
@@ -17,15 +18,13 @@ func TestResumeAppendsAfterAPartialLine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out.jsonl")
 	require.NoError(t, os.WriteFile(path, []byte(`{"template-id":"cut`), 0o644))
 
-	writer, err := newFileOutputWriter(path, true)
+	writer, err := NewStandardWriter(&types.Options{JSONL: true, Output: path, Resume: "checkpoint.cfg"})
 	require.NoError(t, err)
+	writer.DisableStdout = true
 	for _, id := range []string{"a", "b"} {
-		data, err := json.Marshal(&ResultEvent{TemplateID: id})
-		require.NoError(t, err)
-		_, err = writer.Write(data)
-		require.NoError(t, err)
+		require.NoError(t, writer.Write(&ResultEvent{TemplateID: id, Type: "http", Host: "h"}))
 	}
-	require.NoError(t, writer.Close())
+	writer.Close()
 
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -48,13 +47,11 @@ func TestResumeAppendDoesNotAddABlankLine(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, append(first, '\n'), 0o644))
 
-	writer, err := newFileOutputWriter(path, true)
+	writer, err := NewStandardWriter(&types.Options{JSONL: true, Output: path, Resume: "checkpoint.cfg"})
 	require.NoError(t, err)
-	next, err := json.Marshal(&ResultEvent{TemplateID: "next"})
-	require.NoError(t, err)
-	_, err = writer.Write(next)
-	require.NoError(t, err)
-	require.NoError(t, writer.Close())
+	writer.DisableStdout = true
+	require.NoError(t, writer.Write(&ResultEvent{TemplateID: "next", Type: "http", Host: "h"}))
+	writer.Close()
 
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
