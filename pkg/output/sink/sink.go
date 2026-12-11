@@ -50,20 +50,42 @@ const (
 	Append
 )
 
-// Options configure a sink.
-type Options struct {
-	// Path is the file to write.
-	Path string
+// Policy is how a sink writes its file.
+type Policy struct {
 	// Mode is how the file is written.
 	Mode Mode
+	// FileMode and DirMode are the modes of the file and of the directories the
+	// sink creates. Zero means the defaults: FilePermission and DirPermission.
+	// A file that already exists keeps the mode it has.
+	FileMode os.FileMode
+	DirMode  os.FileMode
 	// Logf receives the notice about a repaired file. Nil silences it.
 	Logf func(format string, args ...any)
 }
 
+// fileMode returns the mode a file the sink creates gets.
+func (p Policy) fileMode() os.FileMode {
+	if p.FileMode == 0 {
+		return FilePermission
+	}
+
+	return p.FileMode
+}
+
+// dirMode returns the mode a directory the sink creates gets.
+func (p Policy) dirMode() os.FileMode {
+	if p.DirMode == 0 {
+		return DirPermission
+	}
+
+	return p.DirMode
+}
+
 // Sink writes one file for a scan.
 type Sink struct {
-	mu   sync.Mutex
-	opts Options
+	mu     sync.Mutex
+	path   string
+	policy Policy
 
 	file    *os.File
 	temp    string
@@ -72,26 +94,27 @@ type Sink struct {
 	closed  bool
 }
 
-// Open creates the sink for options.Path, creating its directory if needed.
+// Open creates the sink for path, creating its directory if needed.
 //
 // In Replace mode nothing is written to the destination until Commit: the file
 // is opened as a temp file next to it, so a scan that is killed leaves the
 // previous file as it was. In Append mode the file is opened for appending, and
 // a last record cut off by an earlier run is dropped, which is reported to
-// Options.Logf with the number of bytes.
-func Open(options Options) (*Sink, error) {
-	if options.Path == "" {
+// policy.Logf with the number of bytes. A file the sink creates gets
+// policy.FileMode; one that already exists keeps its mode.
+func Open(path string, policy Policy) (*Sink, error) {
+	if path == "" {
 		return nil, errors.New("no output file")
 	}
-	directory := filepath.Dir(options.Path)
+	directory := filepath.Dir(path)
 	if directory != "" && directory != "." {
-		if err := os.MkdirAll(directory, DirPermission); err != nil {
+		if err := os.MkdirAll(directory, policy.dirMode()); err != nil {
 			return nil, fmt.Errorf("create output directory %q: %w", directory, err)
 		}
 	}
 
-	s := &Sink{opts: options}
-	switch options.Mode {
+	s := &Sink{path: path, policy: policy}
+	switch policy.Mode {
 	case Replace:
 		if err := s.openReplace(); err != nil {
 			return nil, err
@@ -105,7 +128,7 @@ func Open(options Options) (*Sink, error) {
 			return nil, err
 		}
 	default:
-		return nil, fmt.Errorf("unknown output mode %d", options.Mode)
+		return nil, fmt.Errorf("unknown output mode %d", policy.Mode)
 	}
 
 	return s, nil
@@ -113,21 +136,13 @@ func Open(options Options) (*Sink, error) {
 
 // openStream truncates the file and writes it as the scan goes.
 func (s *Sink) openStream() error {
-	file, err := os.OpenFile(s.opts.Path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, FilePermission)
+	file, err := os.OpenFile(s.path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, s.policy.fileMode())
 	if err != nil {
 		return fmt.Errorf("create output file: %w", err)
 	}
 	s.file = file
-	s.private()
 
 	return nil
-}
-
-// private makes a file the sink took over private to its user, when the
-// filesystem allows it. A file this sink creates is already 0600.
-func (s *Sink) private() {
-	//nolint:errcheck // a filesystem without modes keeps the one it has.
-	s.file.Chmod(FilePermission)
 }
 
 // openReplace opens the temp file the replacement is written to.
@@ -135,11 +150,11 @@ func (s *Sink) openReplace() error {
 	// a temp file an earlier run was killed before committing
 	s.removeStaleTemps()
 
-	file, err := os.CreateTemp(filepath.Dir(s.opts.Path), tempPrefix+filepath.Base(s.opts.Path)+".tmp-")
+	file, err := os.CreateTemp(filepath.Dir(s.path), tempPrefix+filepath.Base(s.path)+".tmp-")
 	if err != nil {
 		return fmt.Errorf("create output file: %w", err)
 	}
-	if err := file.Chmod(FilePermission); err != nil {
+	if err := file.Chmod(s.policy.fileMode()); err != nil {
 		_ = file.Close()
 		_ = os.Remove(file.Name())
 
@@ -152,12 +167,11 @@ func (s *Sink) openReplace() error {
 
 // openAppend opens the existing file for appending and repairs its last record.
 func (s *Sink) openAppend() error {
-	file, err := os.OpenFile(s.opts.Path, os.O_RDWR|os.O_CREATE|os.O_APPEND, FilePermission)
+	file, err := os.OpenFile(s.path, os.O_RDWR|os.O_CREATE|os.O_APPEND, s.policy.fileMode())
 	if err != nil {
 		return fmt.Errorf("open output file: %w", err)
 	}
 	s.file = file
-	s.private()
 
 	return s.repairTail()
 }
@@ -188,8 +202,8 @@ func (s *Sink) repairTail() error {
 		return fmt.Errorf("repair output file: %w", err)
 	}
 	s.dropped = int(dropped)
-	if s.opts.Logf != nil {
-		s.opts.Logf("Repaired %s: dropped %d bytes of a record the previous run left unfinished", s.opts.Path, dropped)
+	if s.policy.Logf != nil {
+		s.policy.Logf("Repaired %s: dropped %d bytes of a record the previous run left unfinished", s.path, dropped)
 	}
 
 	return nil
@@ -217,7 +231,7 @@ func (s *Sink) lastNewline(size int64) (int64, error) {
 // removeStaleTemps removes temp files an earlier run was killed before
 // committing. Only files this sink's naming scheme produced are touched.
 func (s *Sink) removeStaleTemps() {
-	matches, err := filepath.Glob(filepath.Join(filepath.Dir(s.opts.Path), tempPrefix+filepath.Base(s.opts.Path)+".tmp-*"))
+	matches, err := filepath.Glob(filepath.Join(filepath.Dir(s.path), tempPrefix+filepath.Base(s.path)+".tmp-*"))
 	if err != nil {
 		return
 	}
@@ -281,9 +295,9 @@ func (s *Sink) Commit() error {
 	if err := s.file.Close(); err != nil && s.err == nil {
 		s.err = fmt.Errorf("close output file: %w", err)
 	}
-	if s.opts.Mode == Replace {
+	if s.policy.Mode == Replace {
 		if s.err == nil {
-			s.err = renameOver(s.temp, s.opts.Path)
+			s.err = renameOver(s.temp, s.path)
 		}
 		if s.err != nil {
 			s.removeTemp()
@@ -317,7 +331,7 @@ func (s *Sink) Dropped() int {
 
 // Path returns the file the sink writes.
 func (s *Sink) Path() string {
-	return s.opts.Path
+	return s.path
 }
 
 // removeTemp removes the temp file, if one was created.

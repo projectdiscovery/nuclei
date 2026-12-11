@@ -17,7 +17,7 @@ func TestCreatesAPrivateFileAndDirectory(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "reports", "scan.jsonl")
 
-	writer, err := Open(Options{Path: path, Mode: Replace})
+	writer, err := Open(path, Policy{Mode: Replace})
 	require.NoError(t, err)
 	require.NoError(t, writer.WriteLine([]byte("a")))
 	require.NoError(t, writer.Commit())
@@ -39,7 +39,7 @@ func TestReplaceKeepsThePreviousFileUntilCommit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "scan.jsonl")
 	require.NoError(t, os.WriteFile(path, []byte("previous\n"), 0o644))
 
-	writer, err := Open(Options{Path: path, Mode: Replace})
+	writer, err := Open(path, Policy{Mode: Replace})
 	require.NoError(t, err)
 	require.NoError(t, writer.WriteLine([]byte("new")))
 
@@ -67,7 +67,7 @@ func TestAppendDropsACutOffRecord(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("first\nsecond-cut"), 0o644))
 
 	var notices []string
-	writer, err := Open(Options{Path: path, Mode: Append, Logf: func(format string, args ...any) {
+	writer, err := Open(path, Policy{Mode: Append, Logf: func(format string, args ...any) {
 		notices = append(notices, fmt.Sprintf(format, args...))
 	}})
 	require.NoError(t, err)
@@ -91,7 +91,7 @@ func TestAppendKeepsACompleteFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("first\nsecond\n"), 0o644))
 
 	var notices []string
-	writer, err := Open(Options{Path: path, Mode: Append, Logf: func(format string, args ...any) {
+	writer, err := Open(path, Policy{Mode: Append, Logf: func(format string, args ...any) {
 		notices = append(notices, fmt.Sprintf(format, args...))
 	}})
 	require.NoError(t, err)
@@ -112,7 +112,7 @@ func TestAppendDropsAFileOfOneUnfinishedRecord(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "scan.jsonl")
 	require.NoError(t, os.WriteFile(path, []byte("cut"), 0o644))
 
-	writer, err := Open(Options{Path: path, Mode: Append})
+	writer, err := Open(path, Policy{Mode: Append})
 	require.NoError(t, err)
 	require.Equal(t, 3, writer.Dropped())
 	require.NoError(t, writer.Close())
@@ -125,7 +125,7 @@ func TestAppendDropsAFileOfOneUnfinishedRecord(t *testing.T) {
 // Records written at the same time stay whole lines: one record is one write.
 func TestConcurrentWritesKeepWholeLines(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "scan.jsonl")
-	writer, err := Open(Options{Path: path, Mode: Replace})
+	writer, err := Open(path, Policy{Mode: Replace})
 	require.NoError(t, err)
 
 	const writers, records = 8, 50
@@ -160,7 +160,7 @@ func TestConcurrentWritesKeepWholeLines(t *testing.T) {
 // forgotten by the writes after it.
 func TestErrorIsStickyAndReportedAtExit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "scan.jsonl")
-	writer, err := Open(Options{Path: path, Mode: Append})
+	writer, err := Open(path, Policy{Mode: Append})
 	require.NoError(t, err)
 	require.NoError(t, writer.WriteLine([]byte("first")))
 	require.NoError(t, writer.Commit(), "the first record is written")
@@ -176,13 +176,13 @@ func TestErrorIsStickyAndReportedAtExit(t *testing.T) {
 }
 
 // Stream mode writes the file as the scan goes: an output that is followed
-// while the scan runs has to be readable before the scan ends. A file the scan
-// takes over is tightened to private, since it now holds results.
+// while the scan runs has to be readable before the scan ends. A file that
+// already exists keeps the mode its owner gave it.
 func TestStreamWritesAsItGoes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "scan.jsonl")
 	require.NoError(t, os.WriteFile(path, []byte("previous\n"), 0o644))
 
-	writer, err := Open(Options{Path: path, Mode: Stream})
+	writer, err := Open(path, Policy{Mode: Stream})
 	require.NoError(t, err)
 	require.NoError(t, writer.WriteLine([]byte("first")))
 
@@ -192,7 +192,7 @@ func TestStreamWritesAsItGoes(t *testing.T) {
 
 	file, err := os.Stat(path)
 	require.NoError(t, err)
-	require.Equal(t, FilePermission, file.Mode().Perm(), "a file the scan writes is private")
+	require.Equal(t, os.FileMode(0o644), file.Mode().Perm(), "a file that already exists keeps its mode")
 
 	require.NoError(t, writer.WriteLine([]byte("second")))
 	require.NoError(t, writer.Close())
