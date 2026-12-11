@@ -82,7 +82,7 @@ func newNucleiExecutor(opts *NucleiExecutorOptions) (*nucleiExecutor, error) {
 		Colorizer:           opts.Colorizer,
 		ResumeCfg:           resumeCfg,
 		ExcludeMatchers:     excludematchers.New(opts.Options.ExcludeMatchers),
-		InputHelper:         input.NewHelper(),
+		InputHelper:         input.NewHelperWithStrictProbe(opts.Options.StrictProbe),
 		TemporaryDirectory:  opts.TemporaryDirectory,
 		Parser:              opts.Parser,
 		FuzzParamsFrequency: fuzzFreqCache,

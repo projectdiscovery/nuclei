@@ -419,6 +419,11 @@ func (e *Engine) hostDown(
 	if helper := e.executerOpts.InputHelper; helper != nil {
 		target = helper.TransformPinned(target, value.CustomIP, types.HTTPProtocol)
 	}
+	if target == "" {
+		// the probe found no web service and -strict-probe drops the target, so
+		// there is no address of its own to check
+		return false, false
+	}
 
 	if !strings.Contains(target, "://") {
 		target = "https://" + target

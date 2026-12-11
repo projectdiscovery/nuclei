@@ -707,7 +707,7 @@ func (r *Runner) RunEnumeration() error {
 		Colorizer:           r.colorizer,
 		ResumeCfg:           r.resumeCfg,
 		ExcludeMatchers:     excludematchers.New(r.options.ExcludeMatchers),
-		InputHelper:         input.NewHelper(),
+		InputHelper:         input.NewHelperWithStrictProbe(r.options.StrictProbe),
 		TemporaryDirectory:  r.tmpDir,
 		Parser:              r.parser,
 		FuzzParamsFrequency: fuzzFreqCache,

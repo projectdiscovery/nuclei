@@ -120,3 +120,40 @@ func TestConvertInputToType(t *testing.T) {
 		require.Equal(t, test.result, result, "could not get correct result %+v", test)
 	}
 }
+
+// TestStrictProbe covers -strict-probe: an input the http probe found no web
+// service for is dropped instead of being scanned as a URL guessed from it, and
+// every input that was never probed is left alone.
+func TestStrictProbe(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err, "could not create hybrid map")
+	defer func() {
+		_ = hm.Close()
+	}()
+
+	_ = hm.Set(ProbeKey("app.test", ""), []byte("http://app.test"))
+	_ = hm.Set(ProbeKey("app.test", "127.0.0.2"), []byte("https://app.test"))
+
+	strict := &Helper{InputsHTTP: hm, StrictProbe: true}
+	lenient := &Helper{InputsHTTP: hm}
+
+	require.Equal(t, "http://app.test", strict.TransformPinned("app.test", "", templateTypes.HTTPProtocol), "a target the probe found a web service for")
+	require.Equal(t, "", strict.TransformPinned("db.test", "", templateTypes.HTTPProtocol), "a target the probe found no web service for is dropped")
+	require.Equal(t, "", strict.Transform("db.test", templateTypes.HTTPProtocol), "the probe map path drops it too")
+	require.Equal(t, "db.test", lenient.TransformPinned("db.test", "", templateTypes.HTTPProtocol), "default off keeps the fallback")
+
+	require.Equal(t, "https://app.test", strict.TransformPinned("app.test", "127.0.0.2", templateTypes.HTTPProtocol), "a pinned target with a probe of its own")
+	require.Equal(t, "", strict.TransformPinned("app.test", "127.0.0.3", templateTypes.HTTPProtocol), "a pinned target without a probe of its own is dropped")
+	require.Equal(t, "app.test", lenient.TransformPinned("app.test", "127.0.0.3", templateTypes.HTTPProtocol), "default off keeps the pinned fallback")
+
+	require.Equal(t, "https://explicit.test", strict.Transform("https://explicit.test", templateTypes.HTTPProtocol), "an input with a scheme is never probed and never dropped")
+	require.Equal(t, "https://explicit.test", strict.TransformPinned("https://explicit.test", "127.0.0.2", templateTypes.HTTPProtocol), "an input with a scheme is not dropped when pinned either")
+
+	require.Equal(t, "db.test", strict.Transform("db.test", templateTypes.DNSProtocol), "a protocol that is not probed")
+	require.Equal(t, "db.test:3306", strict.Transform("db.test:3306", templateTypes.NetworkProtocol), "the network protocol keeps its host and port")
+	require.Equal(t, "db.test:443", strict.Transform("db.test", templateTypes.SSLProtocol), "the ssl protocol keeps its default port")
+	require.Equal(t, "db.test", strict.TransformPinned("db.test", "127.0.0.2", templateTypes.DNSProtocol), "a protocol that is not probed is not dropped when pinned")
+
+	unprobed := &Helper{StrictProbe: true}
+	require.Equal(t, "db.test", unprobed.Transform("db.test", templateTypes.HTTPProtocol), "a scan that never probed keeps every target")
+}

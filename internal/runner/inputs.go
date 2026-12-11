@@ -82,10 +82,12 @@ func (r *Runner) initializeTemplatesHTTPInput(templateCount int64) (*hybrid.Hybr
 		return nil, errors.Wrap(err, "could not create adaptive group")
 	}
 	var count atomic.Int32
+	var probed atomic.Int32
 	r.inputProvider.Iterate(func(value *contextargs.MetaInput) bool {
 		if stringsutil.HasPrefixAny(value.Input, "http://", "https://") {
 			return true
 		}
+		probed.Add(1)
 
 		if r.options.ProbeConcurrency > 0 && swg.Size != r.options.ProbeConcurrency {
 			if err := swg.Resize(context.Background(), r.options.ProbeConcurrency); err != nil {
@@ -113,5 +115,12 @@ func (r *Runner) initializeTemplatesHTTPInput(templateCount int64) (*hybrid.Hybr
 	swg.Wait()
 
 	r.Logger.Info().Msgf("Found %d URL from httpx", count.Load())
+	if r.options.StrictProbe {
+		// the targets without a probe result are dropped from the scan, so the
+		// count says why they are missing from the findings
+		if skipped := probed.Load() - count.Load(); skipped > 0 {
+			r.Logger.Info().Msgf("%d targets without an http service are skipped (-strict-probe)", skipped)
+		}
+	}
 	return hm, nil
 }

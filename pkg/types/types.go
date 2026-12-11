@@ -544,6 +544,9 @@ type Options struct {
 	PayloadConcurrency int
 	// ProbeConcurrency is the number of concurrent http probes to run with httpx
 	ProbeConcurrency int
+	// StrictProbe skips a target the http probe found no web service for
+	// instead of scanning the raw input as a URL guessed from it
+	StrictProbe bool
 	// TemplateLoadingConcurrency is the number of concurrent template loading operations
 	TemplateLoadingConcurrency int
 	// Dast only runs DAST templates

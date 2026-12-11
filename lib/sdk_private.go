@@ -310,7 +310,7 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 		Browser:            e.browserInstance,
 		Parser:             e.compiledParser,
 		DoNotCache:         e.opts.DoNotCacheTemplates,
-		InputHelper:        input.NewHelper(),
+		InputHelper:        input.NewHelperWithStrictProbe(e.opts.StrictProbe),
 		TemporaryDirectory: e.tmpDir,
 		Logger:             e.opts.Logger,
 	}
