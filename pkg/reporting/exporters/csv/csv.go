@@ -2,7 +2,6 @@ package csv
 
 import (
 	"encoding/csv"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/exportfile"
 )
 
 const (
@@ -18,11 +18,6 @@ const (
 	// exporter. The generated default reporting config lists every exporter with
 	// an empty block, and an empty block must not stop the client from starting.
 	defaultFile = "nuclei-results.csv"
-
-	// filePerm keeps the export private to the current user. Rows carry
-	// extracted response data and a replayable curl command, which can include
-	// credentials, so the file is not world readable by default.
-	filePerm = 0o600
 
 	// multiValueSeparator separates the elements of a multi-value cell.
 	multiValueSeparator = "\n"
@@ -74,11 +69,11 @@ var header = []string{
 
 // Exporter is an exporter for nuclei results in CSV format
 type Exporter struct {
-	options    *Options
-	mutex      *sync.Mutex
-	writer     *csv.Writer
-	outputFile *os.File
-	closed     bool
+	options *Options
+	mutex   *sync.Mutex
+	writer  *csv.Writer
+	report  *exportfile.Report
+	closed  bool
 }
 
 // New creates a new CSV exporter integration client based on options.
@@ -91,28 +86,34 @@ func New(options *Options) (*Exporter, error) {
 		opts.File = defaultFile
 	}
 
-	outputFile, err := os.OpenFile(opts.File, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, filePerm)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to create CSV file")
+	if err := exportfile.CheckWritable(opts.File); err != nil {
+		return nil, err
 	}
+	// The file is opened by the first write, not here: a scan that never starts
+	// must not truncate the report of the last one.
+	return &Exporter{mutex: &sync.Mutex{}, options: opts}, nil
+}
 
-	writer := csv.NewWriter(outputFile)
+// open creates the file and writes the header row; the caller holds the mutex.
+func (exporter *Exporter) open() error {
+	if exporter.report != nil {
+		return nil
+	}
+	report, err := exportfile.OpenStream(exporter.options.File, nil)
+	if err != nil {
+		return errors.Wrap(err, "failed to create CSV file")
+	}
+	writer := csv.NewWriter(report)
 	if err := writer.Write(header); err != nil {
-		_ = outputFile.Close()
-		return nil, errors.Wrap(err, "failed to write CSV header")
+		return errors.Wrap(err, "failed to write CSV header")
 	}
 	writer.Flush()
 	if err := writer.Error(); err != nil {
-		_ = outputFile.Close()
-		return nil, errors.Wrap(err, "failed to write CSV header")
+		return errors.Wrap(err, "failed to write CSV header")
 	}
+	exporter.report, exporter.writer = report, writer
 
-	return &Exporter{
-		mutex:      &sync.Mutex{},
-		options:    opts,
-		writer:     writer,
-		outputFile: outputFile,
-	}, nil
+	return nil
 }
 
 // Export appends the passed result event as a flattened row to the CSV file.
@@ -129,6 +130,9 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 
 	if exporter.closed {
 		return errors.New("CSV exporter is closed")
+	}
+	if err := exporter.open(); err != nil {
+		return err
 	}
 
 	if err := exporter.writer.Write(formatRow(event, exporter.options.OmitRaw)); err != nil {
@@ -296,13 +300,17 @@ func (exporter *Exporter) Close() error {
 	}
 	exporter.closed = true
 
+	// A scan that found nothing still writes the header, so the file says what
+	// it is instead of holding the report of the last scan.
+	if err := exporter.open(); err != nil {
+		return err
+	}
 	exporter.writer.Flush()
 	if err := exporter.writer.Error(); err != nil {
-		_ = exporter.outputFile.Close()
 		return errors.Wrap(err, "failed to flush CSV file")
 	}
 
-	if err := exporter.outputFile.Close(); err != nil {
+	if err := exporter.report.Commit(); err != nil {
 		return errors.Wrap(err, "failed to close CSV file")
 	}
 
