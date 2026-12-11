@@ -1,7 +1,6 @@
 package jsonexporter
 
 import (
-	"os"
 	"sync"
 
 	"github.com/pkg/errors"
@@ -13,7 +12,11 @@ import (
 type Exporter struct {
 	options *Options
 	mutex   *sync.Mutex
-	rows    []output.ResultEvent
+	report  *exportfile.Report
+	// written counts the records already in the array, so the separator goes
+	// between them and not before the first one.
+	written int
+	closed  bool
 }
 
 // Options contains the configuration options for JSON exporter client
@@ -41,20 +44,21 @@ func New(options *Options) (*Exporter, error) {
 	if err := exportfile.CheckWritable(opts.File); err != nil {
 		return nil, err
 	}
-	options = opts
-	exporter := &Exporter{
-		mutex:   &sync.Mutex{},
-		options: options,
-		rows:    []output.ResultEvent{},
-	}
-	return exporter, nil
+	// The report is opened by the first write, not here: a scan that never
+	// starts must not replace the report of the last one.
+	return &Exporter{mutex: &sync.Mutex{}, options: opts}, nil
 }
 
-// Export appends the passed result event to the list of objects to be exported to
-// the resulting JSON file
+// Export writes the passed result event to the JSON array of the report. The
+// array is written as the scan runs, so the whole result set is never held in
+// memory, and the file only appears at its path once it is complete.
 func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	exporter.mutex.Lock()
 	defer exporter.mutex.Unlock()
+
+	if exporter.closed {
+		return errors.New("JSON exporter is closed")
+	}
 
 	// Work on a copy: every exporter is handed the same event.
 	row := *event
@@ -64,28 +68,60 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 		row.CURLCommand = ""
 	}
 
-	// Add the event to the rows
-	exporter.rows = append(exporter.rows, row)
+	if err := exporter.open(); err != nil {
+		return err
+	}
+	obj, err := json.Marshal(row)
+	if err != nil {
+		return errors.Wrap(err, "failed to generate JSON report")
+	}
+	if exporter.written > 0 {
+		if _, err := exporter.report.Write([]byte(",")); err != nil {
+			return errors.Wrap(err, "failed to write JSON report")
+		}
+	}
+	if _, err := exporter.report.Write(obj); err != nil {
+		return errors.Wrap(err, "failed to write JSON report")
+	}
+	exporter.written++
 
 	return nil
 }
 
-// Close writes the in-memory data to the JSON file specified by options.JSONExport
-// and closes the exporter after operation
+// open starts the array; the caller holds the mutex.
+func (exporter *Exporter) open() error {
+	if exporter.report != nil {
+		return nil
+	}
+	report, err := exportfile.OpenReplace(exporter.options.File, nil)
+	if err != nil {
+		return errors.Wrap(err, "failed to create JSON file")
+	}
+	if _, err := report.Write([]byte("[")); err != nil {
+		return errors.Wrap(err, "failed to write JSON report")
+	}
+	exporter.report = report
+
+	return nil
+}
+
+// Close finishes the array and puts the report in place. A scan that found
+// nothing writes an empty array rather than the report of the last one.
 func (exporter *Exporter) Close() error {
 	exporter.mutex.Lock()
 	defer exporter.mutex.Unlock()
 
-	// Convert the rows to JSON byte array
-	obj, err := json.Marshal(exporter.rows)
-	if err != nil {
-		return errors.Wrap(err, "failed to generate JSON report")
+	if exporter.closed {
+		return nil
+	}
+	exporter.closed = true
+
+	if err := exporter.open(); err != nil {
+		return err
+	}
+	if _, err := exporter.report.Write([]byte("]")); err != nil {
+		return errors.Wrap(err, "failed to write JSON report")
 	}
 
-	// Attempt to write the JSON to file specified in options.JSONExport
-	if err := os.WriteFile(exporter.options.File, obj, 0644); err != nil {
-		return errors.Wrap(err, "failed to create JSON file")
-	}
-
-	return nil
+	return exporter.report.Commit()
 }
