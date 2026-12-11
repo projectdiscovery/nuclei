@@ -314,7 +314,7 @@ func templateMarkers(value string) []string {
 // whole name so that "responses" or "x_response" do not count.
 func mentionsResponseIdentifier(expression string) bool {
 	for _, name := range strings.FieldsFunc(expression, func(r rune) bool {
-		return !(r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r))
+		return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	}) {
 		if IsResponseVar(name) {
 			return true
