@@ -187,8 +187,12 @@ func (c *Client) Do(msg *dns.Msg) (*dns.Msg, error) {
 	}
 	var resp *dns.Msg
 	var err error
-	for i := 0; i < c.retries; i++ {
-		index := atomic.AddUint32(&c.index, 1)
+	// a configuration that does not set a retry count still sends the query once
+	attempts := max(c.retries, 1)
+	for i := 0; i < attempts; i++ {
+		// the counter starts at zero, so the first attempt queries the first
+		// resolver of the list and the retries move on through it
+		index := atomic.AddUint32(&c.index, 1) - 1
 		r := c.resolvers[index%uint32(len(c.resolvers))]
 		if r.url != "" {
 			resp, err = c.doh.QueryWithDOHMsg(r.method, doh.Resolver{URL: r.url}, msg)
@@ -200,6 +204,11 @@ func (c *Client) Do(msg *dns.Msg) (*dns.Msg, error) {
 		if err == nil && resp != nil && resp.Rcode == dns.RcodeSuccess {
 			return resp, nil
 		}
+	}
+	if err != nil {
+		// keep the last resolver error: "retries exceeded" alone hides whether
+		// the resolver refused the connection or the proxy was down
+		return resp, fmt.Errorf("%w: %w", retryabledns.ErrRetriesExceeded, err)
 	}
 	return resp, retryabledns.ErrRetriesExceeded
 }
