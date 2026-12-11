@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -17,18 +18,49 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
-// userAgentServer records the User-Agent of every page request it serves.
-func userAgentServer(t *testing.T) (*httptest.Server, chan string) {
+// pageRequest is one request the server served: the path says which template it
+// belongs to, the user agent is what that template sent.
+type pageRequest struct {
+	path      string
+	userAgent string
+}
+
+// userAgentServer records the User-Agent of every page request it serves. Chrome
+// also asks for /favicon.ico after a navigation, and that request carries no
+// template's user agent, so it is left out: a stray entry in the queue would
+// otherwise be read as the next template's request.
+func userAgentServer(t *testing.T) (*httptest.Server, chan pageRequest) {
 	t.Helper()
 
-	seen := make(chan string, 8)
+	seen := make(chan pageRequest, 16)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen <- r.UserAgent()
+		if r.URL.Path != "/favicon.ico" {
+			seen <- pageRequest{path: r.URL.Path, userAgent: r.UserAgent()}
+		}
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = w.Write([]byte("<html><body>ok</body></html>"))
 	}))
 	t.Cleanup(server.Close)
 	return server, seen
+}
+
+// userAgentFor returns the user agent the template navigating to path sent,
+// skipping any other request that arrived in between.
+func userAgentFor(t *testing.T, seen chan pageRequest, path string) string {
+	t.Helper()
+
+	timeout := time.After(30 * time.Second)
+	for {
+		select {
+		case request := <-seen:
+			if request.path == path {
+				return request.userAgent
+			}
+		case <-timeout:
+			t.Fatalf("no request for %s", path)
+			return ""
+		}
+	}
 }
 
 // headlessRequest builds one navigate-and-wait headless request with the given
@@ -71,23 +103,23 @@ func TestHeadlessUserAgentIsPerTemplate(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(browser.Close)
 
-	runHeadless(t, headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Custom}, "agent-a"), server.URL)
-	require.Equal(t, "agent-a", <-seen)
+	runHeadless(t, headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Custom}, "agent-a"), server.URL+"/first")
+	require.Equal(t, "agent-a", userAgentFor(t, seen, "/first"))
 
-	runHeadless(t, headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Custom}, "agent-b"), server.URL)
-	require.Equal(t, "agent-b", <-seen, "the second template ran with the first template's user agent")
+	runHeadless(t, headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Custom}, "agent-b"), server.URL+"/second")
+	require.Equal(t, "agent-b", userAgentFor(t, seen, "/second"), "the second template ran with the first template's user agent")
 
 	// a template that names no user agent keeps the browser default, not the
 	// previous template's
-	runHeadless(t, headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Default}, ""), server.URL)
-	defaultAgent := <-seen
+	runHeadless(t, headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Default}, ""), server.URL+"/default")
+	defaultAgent := userAgentFor(t, seen, "/default")
 	require.NotEqual(t, "agent-a", defaultAgent, "the default template inherited the previous user agent")
 	require.NotEqual(t, "agent-b", defaultAgent, "the default template inherited the previous user agent")
 	require.True(t, strings.Contains(defaultAgent, "Chrome") || strings.Contains(defaultAgent, "chrome"), "expected the browser's own user agent, got %q", defaultAgent)
 
 	// and a template that turns the user agent off must not inherit one either
-	runHeadless(t, headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Off}, ""), server.URL)
-	require.NotContains(t, []string{"agent-a", "agent-b"}, <-seen, "the off template inherited a previous user agent")
+	runHeadless(t, headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Off}, ""), server.URL+"/off")
+	require.NotContains(t, []string{"agent-a", "agent-b"}, userAgentFor(t, seen, "/off"), "the off template inherited a previous user agent")
 }
 
 // The user agent set with -H is the scan's default, and a template that names
@@ -106,9 +138,9 @@ func TestHeadlessUserAgentGlobalDefaultIsOverriddenByTemplate(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(browser.Close)
 
-	runHeadless(t, headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Default}, ""), server.URL)
-	require.Equal(t, "global-agent", <-seen, "the -H user agent must be the default")
+	runHeadless(t, headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Default}, ""), server.URL+"/global-default")
+	require.Equal(t, "global-agent", userAgentFor(t, seen, "/global-default"), "the -H user agent must be the default")
 
-	runHeadless(t, headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Custom}, "agent-c"), server.URL)
-	require.Equal(t, "agent-c", <-seen, "a template's own user agent must win over the -H default")
+	runHeadless(t, headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Custom}, "agent-c"), server.URL+"/template-override")
+	require.Equal(t, "agent-c", userAgentFor(t, seen, "/template-override"), "a template's own user agent must win over the -H default")
 }
