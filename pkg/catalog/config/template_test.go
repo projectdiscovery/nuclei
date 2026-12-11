@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/csv"
 	"os"
 	"path/filepath"
 	"testing"
@@ -203,4 +204,96 @@ func TestURLClassificationAndFormatAgree(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestWriteTemplatesIndexRoundTripsPaths pins the index writer to the format
+// its reader uses: GetNucleiTemplatesIndex parses .templates-index with
+// encoding/csv. Concatenating id and path by hand writes a record a csv reader
+// cannot read back whenever the path holds a comma or a quote, which are both
+// legal in a directory name.
+func TestWriteTemplatesIndexRoundTripsPaths(t *testing.T) {
+	tests := []struct {
+		name    string
+		dirName string
+	}{
+		{name: "comma in templates root", dirName: "templates, backup"},
+		{name: "quote in templates root", dirName: `templates "backup"`},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), test.dirName)
+			if err := os.MkdirAll(filepath.Join(root, "http"), 0o755); err != nil {
+				t.Fatalf("create templates root: %v", err)
+			}
+
+			index := map[string]string{
+				"indexed-template": filepath.Join(root, "http", "indexed.yaml"),
+				"other-template":   filepath.Join(root, "http", "other.yaml"),
+			}
+			cfg := &Config{}
+			cfg.SetTemplatesDir(root)
+			if err := cfg.WriteTemplatesIndex(index); err != nil {
+				t.Fatalf("write templates index: %v", err)
+			}
+
+			file, err := os.Open(cfg.GetTemplateIndexFilePath())
+			if err != nil {
+				t.Fatalf("open templates index: %v", err)
+			}
+			defer func() {
+				_ = file.Close()
+			}()
+
+			records, err := csv.NewReader(file).ReadAll()
+			if err != nil {
+				t.Fatalf("parse templates index: %v", err)
+			}
+
+			got := make(map[string]string, len(records))
+			for _, record := range records {
+				if len(record) != 2 {
+					t.Fatalf("index record %q has %d fields, want 2", record, len(record))
+				}
+				got[record[0]] = record[1]
+			}
+			require.Equal(t, index, got)
+		})
+	}
+}
+
+// TestGetNucleiTemplatesIndexRebuildsMalformedIndex covers the read side of the
+// same file. A record that carries a third field is not the shape this package
+// writes, and a file whose records are uniformly malformed still parses, so
+// every entry would be dropped in silence: field two is a truncated path that
+// does not exist. The index is derived data, so it is rebuilt from the
+// templates on disk instead.
+func TestGetNucleiTemplatesIndexRebuildsMalformedIndex(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgDir := t.TempDir()
+
+	oldConfigDir := DefaultConfig.GetConfigDir()
+	oldTemplatesDir := DefaultConfig.TemplatesDirectory
+	DefaultConfig.SetConfigDir(cfgDir)
+	DefaultConfig.SetTemplatesDir(tmpDir)
+	t.Cleanup(func() {
+		DefaultConfig.SetConfigDir(oldConfigDir)
+		DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	templatePath := filepath.Join(tmpDir, "http", "indexed.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(templatePath), 0o755))
+	require.NoError(t, os.WriteFile(templatePath, []byte(`id: indexed-template
+info:
+  name: Indexed Template
+  author: test
+  severity: info`), 0644))
+
+	// What WriteTemplatesIndex produced for a root named "templates, backup".
+	malformed := "indexed-template," + filepath.Join(tmpDir, "templates") + ", backup/http/indexed.yaml\n"
+	require.NoError(t, os.WriteFile(DefaultConfig.GetTemplateIndexFilePath(), []byte(malformed), 0o600))
+
+	index, err := GetNucleiTemplatesIndex()
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"indexed-template": templatePath}, index)
 }
