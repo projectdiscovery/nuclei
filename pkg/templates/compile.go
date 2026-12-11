@@ -833,19 +833,40 @@ func verifyAndCompileTemplate(template *Template, data []byte) error {
 }
 
 // parseTemplateNoVerify parses the template without applying any verification.
+// Decoding still follows the driving parser's strictness: templates arriving
+// through [ParseTemplateFromReader] must be rejected for unknown fields the
+// same way the file path rejects them, and a template holding a preprocessor is
+// decoded here rather than by [Parser.parseTemplate].
 func parseTemplateNoVerify(data []byte, srcOptions *protocols.ExecutorOptions) (*Template, error) {
 	template := &Template{}
+	noStrictSyntax := templateNoStrictSyntax(srcOptions)
 
 	var err error
 
+	// template.Path is empty here, so the format resolves to the YAML default;
+	// the format-specific branches are kept in step with the strictness anyway
+	// so a future format hint cannot reintroduce a lax parse.
 	switch config.GetTemplateFormatFromExt(template.Path) {
 	case config.JSON:
-		err = json.Unmarshal(data, template)
+		if noStrictSyntax {
+			err = json.Unmarshal(data, template)
+		} else {
+			err = template.unmarshalJSONStrict(data)
+		}
 	case config.YAML:
-		err = yaml.Unmarshal(data, template)
+		if noStrictSyntax {
+			err = yaml.Unmarshal(data, template)
+		} else {
+			err = yaml.UnmarshalStrict(data, template)
+		}
 	default:
 		// assume its yaml
-		if err = yaml.Unmarshal(data, template); err != nil {
+		if noStrictSyntax {
+			err = yaml.Unmarshal(data, template)
+		} else {
+			err = yaml.UnmarshalStrict(data, template)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -855,6 +876,20 @@ func parseTemplateNoVerify(data []byte, srcOptions *protocols.ExecutorOptions) (
 	}
 
 	return prepareTemplate(template, srcOptions)
+}
+
+// templateNoStrictSyntax reports the strictness of the parser driving a parse.
+// Options without a [Parser] (hand-built ExecutorOptions, tests) keep the
+// historical lax behaviour rather than guessing a setting.
+func templateNoStrictSyntax(options *protocols.ExecutorOptions) bool {
+	if options == nil {
+		return true
+	}
+	parser, ok := options.Parser.(*Parser)
+	if !ok || parser == nil {
+		return true
+	}
+	return parser.NoStrictSyntax
 }
 
 func prepareTemplate(template *Template, srcOptions *protocols.ExecutorOptions) (*Template, error) {
