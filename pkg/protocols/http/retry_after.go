@@ -8,7 +8,6 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
-	"github.com/projectdiscovery/retryablehttp-go"
 )
 
 // maxRetryAfterResend bounds the wait a server can ask for with Retry-After and
@@ -39,20 +38,22 @@ func resendAfter(resp *http.Response) (time.Duration, bool) {
 	return wait, true
 }
 
-// sendWithRetryAfter sends req and, when the host answers a rate-limit status
-// that names a Retry-After, waits what it asked for and sends the same request
-// again, up to the configured retry budget. Without this the rate-limit answer
-// is the template's only view of the host: the scan slows down for the next
-// request but the one that was refused is never asked again.
+// sendWithRetryAfter sends a request through send and, when the host answers a
+// rate-limit status that names a Retry-After, waits what it asked for and sends
+// it again, up to the configured retry budget. It only does so for a request
+// that asked for it: -retries defaults to 1, so resending by default would send
+// every request to a rate-limiting host twice and hand the template the second
+// answer instead of the one it matched before.
+//
+// send is called once per attempt and builds the request it sends, so a payload
+// goes out whole every time rather than the tail a refused attempt left unread.
 //
 // Each refused attempt is reported to the per-host governor under key, the same
 // key the caller waited on, so the host still earns the delay and the resend
-// does not hide the overload from the rest of the scan. The body is rewound
-// from GetBody before a resend, so a request with a payload sends its payload
-// again rather than the tail the refused attempt left unread.
-func (request *Request) sendWithRetryAfter(ctx context.Context, client *retryablehttp.Client, req *retryablehttp.Request, key string) (*http.Response, error) {
-	resp, err := client.Do(req)
-	if err != nil {
+// does not hide the overload from the rest of the scan.
+func (request *Request) sendWithRetryAfter(ctx context.Context, key string, send func() (*http.Response, error)) (*http.Response, error) {
+	resp, err := send()
+	if err != nil || !request.RetryAfter {
 		return resp, err
 	}
 	budget := 0
@@ -65,7 +66,7 @@ func (request *Request) sendWithRetryAfter(ctx context.Context, client *retryabl
 			return resp, nil
 		}
 		request.observeHostBackoff(key, resp, nil)
-		gologger.Verbose().Msgf("[%s] %s asked to wait %s before %s is sent again\n", request.options.TemplateID, req.URL, wait, req.Method)
+		gologger.Verbose().Msgf("[%s] the host asked to wait %s before this request is sent again\n", request.options.TemplateID, wait)
 		drainAndClose(resp)
 		if !waitFor(ctx, wait) {
 			// The scan is stopping. Report the answer the host gave rather
@@ -79,8 +80,7 @@ func (request *Request) sendWithRetryAfter(ctx context.Context, client *retryabl
 		if err := request.waitHostBackoff(ctx, key); err != nil {
 			return resp, nil
 		}
-		rewindRequestBody(req)
-		resp, err = client.Do(req)
+		resp, err = send()
 		if err != nil {
 			return resp, err
 		}

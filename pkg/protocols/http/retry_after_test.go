@@ -48,17 +48,18 @@ func rateLimitedTarget(t *testing.T, status int, retryAfter string, hits *atomic
 
 // runRateLimitRequest compiles a one-request template against target and
 // reports whether it matched.
-func runRateLimitRequest(t *testing.T, target string, status int, method HTTPMethodTypeHolder, payload string) bool {
+func runRateLimitRequest(t *testing.T, target string, status int, method HTTPMethodTypeHolder, payload string, retryAfter bool) bool {
 	t.Helper()
 	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = t.Name()
 	testutils.Init(options)
 
 	request := &Request{
-		ID:     "rate-limit-resend",
-		Method: method,
-		Path:   []string{"{{BaseURL}}/"},
-		Body:   payload,
+		ID:         "rate-limit-resend",
+		Method:     method,
+		Path:       []string{"{{BaseURL}}/"},
+		Body:       payload,
+		RetryAfter: retryAfter,
 		Operators: operators.Operators{Matchers: []*matchers.Matcher{{
 			Part:  "body",
 			Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
@@ -102,7 +103,7 @@ func TestRateLimitResponseIsSentAgain(t *testing.T) {
 			server := rateLimitedTarget(t, tc.status, "1", &hits, nil)
 			defer server.Close()
 
-			matched := runRateLimitRequest(t, server.URL, tc.status, HTTPMethodTypeHolder{MethodType: HTTPGet}, "")
+			matched := runRateLimitRequest(t, server.URL, tc.status, HTTPMethodTypeHolder{MethodType: HTTPGet}, "", true)
 			require.True(t, matched, "the request has to be sent again after the wait the host asked for")
 			require.Equal(t, int32(2), hits.Load())
 		})
@@ -118,7 +119,7 @@ func TestRateLimitResendSendsTheBodyAgain(t *testing.T) {
 	defer server.Close()
 
 	const payload = "user=root&pass=secret"
-	matched := runRateLimitRequest(t, server.URL, http.StatusTooManyRequests, HTTPMethodTypeHolder{MethodType: HTTPPost}, payload)
+	matched := runRateLimitRequest(t, server.URL, http.StatusTooManyRequests, HTTPMethodTypeHolder{MethodType: HTTPPost}, payload, true)
 	require.True(t, matched)
 	require.Equal(t, int32(2), hits.Load())
 	require.Equal(t, payload, body.Load(), "the resend has to carry the whole body")
@@ -136,9 +137,10 @@ func TestRateLimitWithoutRetryAfterIsNotResent(t *testing.T) {
 	testutils.Init(options)
 
 	request := &Request{
-		ID:     "rate-limit-no-header",
-		Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
-		Path:   []string{"{{BaseURL}}/"},
+		ID:         "rate-limit-no-header",
+		Method:     HTTPMethodTypeHolder{MethodType: HTTPGet},
+		Path:       []string{"{{BaseURL}}/"},
+		RetryAfter: true,
 		Operators: operators.Operators{Matchers: []*matchers.Matcher{{
 			Part:   "status_code",
 			Type:   matchers.MatcherTypeHolder{MatcherType: matchers.StatusMatcher},
@@ -173,7 +175,7 @@ func TestLongRetryAfterIsNotResent(t *testing.T) {
 	server := rateLimitedTarget(t, http.StatusTooManyRequests, "120", &hits, nil)
 	defer server.Close()
 
-	require.False(t, runRateLimitRequest(t, server.URL, http.StatusTooManyRequests, HTTPMethodTypeHolder{MethodType: HTTPGet}, ""))
+	require.False(t, runRateLimitRequest(t, server.URL, http.StatusTooManyRequests, HTTPMethodTypeHolder{MethodType: HTTPGet}, "", true))
 	require.Equal(t, int32(1), hits.Load())
 }
 
@@ -195,9 +197,10 @@ func TestRateLimitResendStopsAtRetryBudget(t *testing.T) {
 	testutils.Init(options)
 
 	request := &Request{
-		ID:     "rate-limit-budget",
-		Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
-		Path:   []string{"{{BaseURL}}/"},
+		ID:         "rate-limit-budget",
+		Method:     HTTPMethodTypeHolder{MethodType: HTTPGet},
+		Path:       []string{"{{BaseURL}}/"},
+		RetryAfter: true,
 		Operators: operators.Operators{Matchers: []*matchers.Matcher{{
 			Part:   "status_code",
 			Type:   matchers.MatcherTypeHolder{MatcherType: matchers.StatusMatcher},
@@ -255,9 +258,10 @@ func TestRateLimitResendWaitsForTheHostBackoff(t *testing.T) {
 	governor := hostbackoff.New(hostbackoff.Config{Step: 2 * time.Second, Max: 2 * time.Second})
 
 	request := &Request{
-		ID:     "rate-limit-paced-resend",
-		Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
-		Path:   []string{"{{BaseURL}}/"},
+		ID:         "rate-limit-paced-resend",
+		Method:     HTTPMethodTypeHolder{MethodType: HTTPGet},
+		Path:       []string{"{{BaseURL}}/"},
+		RetryAfter: true,
 		Operators: operators.Operators{Matchers: []*matchers.Matcher{{
 			Part:  "body",
 			Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
@@ -297,4 +301,91 @@ func TestRateLimitResendWaitsForTheHostBackoff(t *testing.T) {
 	const gapTolerance = 500 * time.Millisecond
 	require.InDelta(t, wantGap.Seconds(), seen[1].Sub(seen[0]).Seconds(), gapTolerance.Seconds(),
 		"the resend has to wait the Retry-After and the host's earned delay")
+}
+
+// Resending is opt-in. -retries defaults to 1, so resending by default would
+// send every request to a host that answers 429 with a Retry-After twice, and
+// the template would match the second answer instead of the rate-limit one it
+// matched before this change.
+func TestRateLimitResendIsOptIn(t *testing.T) {
+	var hits atomic.Int32
+	server := rateLimitedTarget(t, http.StatusTooManyRequests, "1", &hits, nil)
+	defer server.Close()
+
+	options := testutils.DefaultOptions.Copy()
+	options.ExecutionId = t.Name()
+	testutils.Init(options)
+
+	request := &Request{
+		ID:     "rate-limit-default-off",
+		Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
+		Path:   []string{"{{BaseURL}}/"},
+		Operators: operators.Operators{Matchers: []*matchers.Matcher{{
+			Part:   "status_code",
+			Type:   matchers.MatcherTypeHolder{MatcherType: matchers.StatusMatcher},
+			Status: []int{http.StatusTooManyRequests},
+		}}},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   request.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	require.NoError(t, request.Compile(executerOpts))
+
+	var matched bool
+	require.NoError(t, request.ExecuteWithResults(
+		contextargs.NewWithInput(context.Background(), server.URL),
+		make(output.InternalEvent),
+		make(output.InternalEvent),
+		func(event *output.InternalWrappedEvent) {
+			if event.OperatorsResult != nil && event.OperatorsResult.Matched {
+				matched = true
+			}
+		},
+	))
+	require.True(t, matched, "without the opt-in the 429 is the answer the template sees")
+	require.Equal(t, int32(1), hits.Load(), "a request that did not opt in is not sent again")
+}
+
+// A raw request is sent again the same way: the body is rebuilt for the resend
+// rather than reusing the reader the refused attempt exhausted.
+func TestRawRequestIsSentAgainWhenOptedIn(t *testing.T) {
+	var hits atomic.Int32
+	server := rateLimitedTarget(t, http.StatusTooManyRequests, "1", &hits, nil)
+	defer server.Close()
+
+	options := testutils.DefaultOptions.Copy()
+	options.ExecutionId = t.Name()
+	testutils.Init(options)
+
+	request := &Request{
+		ID:         "rate-limit-raw",
+		Raw:        []string{"POST / HTTP/1.1\r\nHost: {{Hostname}}\r\nContent-Length: 9\r\n\r\nuser=root"},
+		Unsafe:     true,
+		RetryAfter: true,
+		Operators: operators.Operators{Matchers: []*matchers.Matcher{{
+			Part:  "body",
+			Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+			Words: []string{rateLimitPage},
+		}}},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   request.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	require.NoError(t, request.Compile(executerOpts))
+
+	var matched bool
+	require.NoError(t, request.ExecuteWithResults(
+		contextargs.NewWithInput(context.Background(), server.URL),
+		make(output.InternalEvent),
+		make(output.InternalEvent),
+		func(event *output.InternalWrappedEvent) {
+			if event.OperatorsResult != nil && event.OperatorsResult.Matched {
+				matched = true
+			}
+		},
+	))
+	require.True(t, matched, "the raw request has to be sent again after the wait")
+	require.Equal(t, int32(2), hits.Load())
 }

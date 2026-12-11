@@ -1942,13 +1942,19 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		formedURL = fmt.Sprintf("%s%s", inputUrl, generatedRequest.rawRequest.Path)
 
 		// send rawhttp request and get response
-		resp, err = httpclientpool.SendRawRequest(generatedRequest.original.rawhttpClient, &httpclientpool.RawHttpRequestOpts{
+		rawOpts := &httpclientpool.RawHttpRequestOpts{
 			Method:  generatedRequest.rawRequest.Method,
 			URL:     inputUrl,
 			Path:    generatedRequest.rawRequest.Path,
 			Headers: generators.ExpandMapValues(generatedRequest.rawRequest.Headers),
-			Body:    io.NopCloser(strings.NewReader(generatedRequest.rawRequest.Data)),
 			Options: &options,
+		}
+		resp, err = request.sendWithRetryAfter(input.Context(), hostname, func() (*http.Response, error) {
+			// the body is built per attempt, so a resend sends the whole payload
+			// rather than the reader the refused attempt exhausted
+			attempt := *rawOpts
+			attempt.Body = strings.NewReader(generatedRequest.rawRequest.Data)
+			return httpclientpool.SendRawRequest(generatedRequest.original.rawhttpClient, &attempt)
 		})
 		sent = true
 	} else {
@@ -2063,10 +2069,12 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			if request.sharesResponse {
 				generatedRequest.request.WithContext(httpclientpool.WithSharedResponse(generatedRequest.request.Context(), request.options.TemplateID))
 			}
-			// A host that answers a rate-limit status with a Retry-After is
-			// asking for this request again, so ask it again before the answer
-			// becomes the template's only view of the host.
-			resp, err = request.sendWithRetryAfter(generatedRequest.request.Context(), executingClient, generatedRequest.request, backoffKey)
+			resp, err = request.sendWithRetryAfter(generatedRequest.request.Context(), backoffKey, func() (*http.Response, error) {
+				// a resend sends the payload again, not the tail the refused
+				// attempt left unread
+				rewindRequestBody(generatedRequest.request)
+				return executingClient.Do(generatedRequest.request)
+			})
 			sent = true
 
 			// Self-heal: if this is the request that *first* discovers the
