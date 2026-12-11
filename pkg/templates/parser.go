@@ -106,7 +106,7 @@ func (p *Parser) CompiledCache() *Cache {
 func (p *Parser) ParsedCount() int {
 	p.Lock()
 	defer p.Unlock()
-	return len(p.parsedTemplatesCache.items.Map)
+	return p.parsedTemplatesCache.count()
 }
 
 func (p *Parser) CompiledCount() int {

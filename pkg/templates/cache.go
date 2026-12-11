@@ -11,14 +11,16 @@ import (
 
 // Templates is a cache for caching and storing templates for reuse.
 type Cache struct {
-	items *mapsutil.SyncLockMap[string, parsedTemplate]
-	loads singleflight.Group
+	items    *mapsutil.SyncLockMap[string, parsedTemplate]
+	laxItems *mapsutil.SyncLockMap[string, parsedTemplate]
+	loads    singleflight.Group
 }
 
 // New returns a new templates cache
 func NewCache() *Cache {
 	return &Cache{
-		items: mapsutil.NewSyncLockMap[string, parsedTemplate](),
+		items:    mapsutil.NewSyncLockMap[string, parsedTemplate](),
+		laxItems: mapsutil.NewSyncLockMap[string, parsedTemplate](),
 	}
 }
 
@@ -28,14 +30,6 @@ type parsedTemplate struct {
 	err      error
 	filePath string
 	modTime  time.Time
-	// noStrictSyntax records the parser strictness the template was parsed
-	// with. The parsed form depends on it: a lax parse accepts fields a strict
-	// parse rejects, so a strict parser must not reuse a lax entry.
-	noStrictSyntax bool
-	// syntaxRecorded is false for entries stored through Store or
-	// StoreWithoutRaw, which carry no strictness and stay reusable by any
-	// parser (callers that hand-build cache entries).
-	syntaxRecorded bool
 }
 
 // setModTime sets the modification time of the file if it exists.
@@ -60,85 +54,114 @@ func (p *parsedTemplate) isValid(templatePath string) bool {
 	return stat.ModTime().Equal(p.modTime)
 }
 
-// Has returns true if the cache has a template. The template
-// is returned along with any errors if found.
-func (t *Cache) Has(template string) (*Template, []byte, error) {
-	value, ok := t.items.Get(template)
+func lookupValid(store *mapsutil.SyncLockMap[string, parsedTemplate], template string) (*Template, []byte, error, bool) {
+	if store == nil {
+		return nil, nil, nil, false
+	}
+	value, ok := store.Get(template)
 	if !ok {
-		return nil, nil, nil
+		return nil, nil, nil, false
 	}
 
 	if !value.isValid(template) {
-		t.items.Delete(template)
-
-		return nil, nil, nil
+		store.Delete(template)
+		return nil, nil, nil, false
 	}
 
-	return value.template, conversion.Bytes(value.raw), value.err
+	return value.template, conversion.Bytes(value.raw), value.err, true
+}
+
+// Has returns true if the cache has a template. The template
+// is returned along with any errors if found.
+func (t *Cache) Has(template string) (*Template, []byte, error) {
+	if tpl, raw, err, ok := lookupValid(t.items, template); ok {
+		return tpl, raw, err
+	}
+	if tpl, raw, err, ok := lookupValid(t.laxItems, template); ok {
+		return tpl, raw, err
+	}
+	return nil, nil, nil
 }
 
 // Store stores a template with data and error
 func (t *Cache) Store(id string, tpl *Template, raw []byte, err error) {
-	t.store(id, tpl, raw, err, false, false)
+	t.storeIn(t.items, id, tpl, raw, err)
 }
 
 // StoreWithoutRaw stores a template without raw data for memory efficiency
 func (t *Cache) StoreWithoutRaw(id string, tpl *Template, err error) {
-	t.store(id, tpl, nil, err, false, false)
+	t.storeIn(t.items, id, tpl, nil, err)
 }
 
 // StoreForSyntax stores a template with the parser strictness it was parsed
-// under, so a parser with a different NoStrictSyntax setting does not reuse it.
+// under, so strict and lax entries do not evict each other or leak across
+// strictness boundaries.
 func (t *Cache) StoreForSyntax(id string, tpl *Template, raw []byte, err error, noStrictSyntax bool) {
-	t.store(id, tpl, raw, err, noStrictSyntax, true)
+	if noStrictSyntax {
+		t.storeIn(t.laxItems, id, tpl, raw, err)
+		return
+	}
+	t.storeIn(t.items, id, tpl, raw, err)
 }
 
-func (t *Cache) store(id string, tpl *Template, raw []byte, err error, noStrictSyntax, syntaxRecorded bool) {
+func (t *Cache) storeIn(store *mapsutil.SyncLockMap[string, parsedTemplate], id string, tpl *Template, raw []byte, err error) {
 	entry := parsedTemplate{
-		template:       tpl,
-		err:            err,
-		raw:            conversion.String(raw),
-		filePath:       id,
-		noStrictSyntax: noStrictSyntax,
-		syntaxRecorded: syntaxRecorded,
+		template: tpl,
+		err:      err,
+		raw:      conversion.String(raw),
+		filePath: id,
 	}
 
 	entry.setModTime(id)
-	_ = t.items.Set(id, entry)
+	_ = store.Set(id, entry)
 }
 
-// HasForSyntax returns the cached template only when it was parsed under the
-// same strictness. A lax entry in a strict parser would accept fields (and
-// duplicate keys) the parser is configured to reject, so it counts as a miss.
+// HasForSyntax returns a cached template compatible with the requested
+// strictness. A strict (or unrecorded legacy) entry satisfies both strict and
+// lax lookups; a lax entry only satisfies lax lookups.
 func (t *Cache) HasForSyntax(template string, noStrictSyntax bool) (*Template, []byte, error) {
-	value, ok := t.items.Get(template)
-	if !ok {
+	if noStrictSyntax {
+		if tpl, raw, err, ok := lookupValid(t.laxItems, template); ok {
+			return tpl, raw, err
+		}
+		if tpl, raw, err, ok := lookupValid(t.items, template); ok {
+			return tpl, raw, err
+		}
 		return nil, nil, nil
 	}
 
-	if value.syntaxRecorded && value.noStrictSyntax != noStrictSyntax {
-		return nil, nil, nil
+	if tpl, raw, err, ok := lookupValid(t.items, template); ok {
+		return tpl, raw, err
 	}
-
-	if !value.isValid(template) {
-		t.items.Delete(template)
-
-		return nil, nil, nil
-	}
-
-	return value.template, conversion.Bytes(value.raw), value.err
+	return nil, nil, nil
 }
 
 // Get returns only the template without raw bytes
 func (t *Cache) Get(id string) (*Template, error) {
-	value, ok := t.items.Get(id)
-	if !ok {
-		return nil, nil
+	if value, ok := t.items.Get(id); ok {
+		return value.template, value.err
 	}
-	return value.template, value.err
+	if value, ok := t.laxItems.Get(id); ok {
+		return value.template, value.err
+	}
+	return nil, nil
+}
+
+func (t *Cache) count() int {
+	seen := make(map[string]struct{})
+	_ = t.items.Iterate(func(k string, _ parsedTemplate) error {
+		seen[k] = struct{}{}
+		return nil
+	})
+	_ = t.laxItems.Iterate(func(k string, _ parsedTemplate) error {
+		seen[k] = struct{}{}
+		return nil
+	})
+	return len(seen)
 }
 
 // Purge the cache
 func (t *Cache) Purge() {
 	t.items.Clear()
+	t.laxItems.Clear()
 }
