@@ -38,4 +38,11 @@ func TestCancelledScanAlwaysReportsCancellation(t *testing.T) { //nolint:paralle
 		assert.FileExists(t, resumeFile, "a cancelled scan must save the progress it had")
 	})
 
+	t.Run("cancelled while a request is in flight", func(t *testing.T) {
+		target, arrived, _ := startHoldingServer(t, 1)
+		resumeFile := filepath.Join(t.TempDir(), "state", "saved.cfg")
+
+		require.ErrorIs(t, scanUntilCancelled(t, resumeFile, target, arrived), context.Canceled)
+		assert.FileExists(t, resumeFile, "a cancelled scan must save the progress it had")
+	})
 }
