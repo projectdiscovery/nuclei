@@ -633,13 +633,27 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 			}
 		}
 		client := retryablehttp.NewWithHTTPClient(httpclient, retryableHttpOptions)
-		if jar != nil {
-			client.HTTPClient.Jar = jar
-			// net/http appends jar cookies to the request header. Remove conflicts
-			// before each attempt so captured cookies cannot mask reissued values.
-			client.RequestLogHook = func(req *http.Request, _ int) {
+		// A retry resends the same request, and the body it hands the transport
+		// is a cursor that rewinds only once a read reaches EOF. An attempt that
+		// stopped partway through the body therefore leaves the cursor mid-body,
+		// and the retry carries a body that does not match its Content-Length,
+		// which the transport rejects. Start every attempt after the first from
+		// GetBody so the whole body is sent again.
+		client.RequestLogHook = func(req *http.Request, attempt int) {
+			if attempt > 0 && req.GetBody != nil {
+				if body, err := req.GetBody(); err == nil {
+					req.Body = body
+				}
+			}
+			if client.HTTPClient.Jar != nil {
+				// net/http appends jar cookies to the request header. Remove
+				// conflicts before each attempt so captured cookies cannot mask
+				// reissued values.
 				removeJarCookieConflicts(req, client.HTTPClient.Jar)
 			}
+		}
+		if jar != nil {
+			client.HTTPClient.Jar = jar
 			checkRedirect := client.HTTPClient.CheckRedirect
 			client.HTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 				if err := checkRedirect(req, via); err != nil {
