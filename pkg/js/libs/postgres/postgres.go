@@ -26,6 +26,17 @@ type (
 	// const client = new postgres.PGClient;
 	// ```
 	PGClient struct{}
+
+	// PostgresOptions defines the connection options for a Postgres database.
+	PostgresOptions struct {
+		Host     string
+		Port     int
+		Username string
+		Password string
+		DbName   string
+		Timeout  int // Timeout is in seconds.
+		SSLMode  string
+	}
 )
 
 // IsPostgres checks if the given host and port are running Postgres database.
@@ -46,6 +57,9 @@ func (c *PGClient) IsPostgres(ctx context.Context, host string, port int) (bool,
 func isPostgres(ctx context.Context, executionId string, host string, port int) (bool, error) {
 	timeout := 10 * time.Second
 
+	if !protocolstate.IsHostAllowed(executionId, host) {
+		return false, protocolstate.ErrHostDenied.Msgf(host)
+	}
 	dialer := protocolstate.GetDialersWithId(executionId)
 	if dialer == nil {
 		return false, fmt.Errorf("dialers not initialized for %s", executionId)
@@ -74,6 +88,8 @@ func isPostgres(ctx context.Context, executionId string, host string, port int) 
 }
 
 // Connect connects to Postgres database using given credentials.
+//
+// Deprecated: prefer ConnectWithOptions for new templates.
 // If connection is successful, it returns true.
 // If connection is unsuccessful, it returns false and error.
 // The connection is closed after the function returns.
@@ -93,6 +109,27 @@ func (c *PGClient) Connect(ctx context.Context, host string, port int, username 
 	}
 	executionId := ctx.Value("executionId").(string)
 	return memoizedconnect(ctx, executionId, host, port, username, password, "postgres")
+}
+
+// ConnectWithOptions connects to Postgres using the supplied connection options.
+func (c *PGClient) ConnectWithOptions(ctx context.Context, opts PostgresOptions) (bool, error) {
+	if opts.Host == "" || opts.Port <= 0 {
+		return false, fmt.Errorf("invalid host or port")
+	}
+	sslMode, err := postgresSSLMode(opts.SSLMode)
+	if err != nil {
+		return false, err
+	}
+	opts.SSLMode = sslMode
+	ok, err := c.IsPostgres(ctx, opts.Host, opts.Port)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, fmt.Errorf("not a postgres service")
+	}
+	executionId := ctx.Value("executionId").(string)
+	return connectWithOptions(ctx, executionId, opts)
 }
 
 // ExecuteQuery connects to Postgres database using given credentials and database name.
@@ -150,20 +187,37 @@ func executeQuery(ctx context.Context, executionId string, host string, port int
 // are always set, also when empty: lib/pq fills unset values from the scanner's environment (PGUSER, PGPASSWORD,
 // PGDATABASE), a service file (PGSERVICE) and ~/.pgpass (PGPASSFILE), which sends the operator's credentials to the target.
 func buildPostgresDSN(host string, port int, username, password, dbName string) string {
+	return buildPostgresDSNWithOptions(PostgresOptions{
+		Host: host, Port: port, Username: username, Password: password, DbName: dbName,
+	})
+}
+
+func buildPostgresDSNWithOptions(opts PostgresOptions) string {
+	if opts.SSLMode == "" {
+		opts.SSLMode = "disable"
+	}
 	quote := strings.NewReplacer(`\`, `\\`, `'`, `\'`)
-	params := []struct{ key, value string }{
-		{"host", host},
-		{"port", strconv.Itoa(port)},
-		{"user", username},
-		{"password", password},
-		{"dbname", dbName},
-		{"sslmode", "disable"},
-		{"connect_timeout", "10"},
+	type parameter struct{ key, value string }
+	params := []parameter{
+		{"host", strings.TrimSuffix(strings.TrimPrefix(opts.Host, "["), "]")},
+		{"port", strconv.Itoa(opts.Port)},
+		{"user", opts.Username},
+		{"password", opts.Password},
+		{"dbname", opts.DbName},
+		{"sslmode", opts.SSLMode},
+		{"connect_timeout", strconv.Itoa(int(postgresTimeout(opts.Timeout) / time.Second))},
 		{"service", ""},
 		{"options", ""},
 		{"application_name", ""},
 		// a path below a file never exists, so no password file is read
 		{"passfile", filepath.Join(os.DevNull, "pgpass")},
+	}
+	if opts.SSLMode != "disable" {
+		params = append(params,
+			parameter{"ssl_min_protocol_version", "TLSv1.2"},
+			parameter{"sslrootcert", "system"},
+			parameter{"sslcert", filepath.Join(os.DevNull, "postgresql.crt")},
+		)
 	}
 	kvs := make([]string, 0, len(params))
 	for _, param := range params {
@@ -173,6 +227,8 @@ func buildPostgresDSN(host string, port int, username, password, dbName string) 
 }
 
 // ConnectWithDB connects to Postgres database using given credentials and database name.
+//
+// Deprecated: prefer ConnectWithOptions for new templates.
 // If connection is successful, it returns true.
 // If connection is unsuccessful, it returns false and error.
 // The connection is closed after the function returns.
@@ -198,21 +254,27 @@ func (c *PGClient) ConnectWithDB(ctx context.Context, host string, port int, use
 
 // @memo
 func connect(ctx context.Context, executionId string, host string, port int, username string, password string, dbName string) (bool, error) {
-	if host == "" || port <= 0 {
+	return connectWithOptions(ctx, executionId, PostgresOptions{
+		Host: host, Port: port, Username: username, Password: password, DbName: dbName,
+	})
+}
+
+func connectWithOptions(ctx context.Context, executionId string, opts PostgresOptions) (bool, error) {
+	if opts.Host == "" || opts.Port <= 0 {
 		return false, fmt.Errorf("invalid host or port")
 	}
 
-	if !protocolstate.IsHostAllowed(executionId, host) {
+	if !protocolstate.IsHostAllowed(executionId, opts.Host) {
 		// host is not valid according to network policy
-		return false, protocolstate.ErrHostDenied.Msgf(host)
+		return false, protocolstate.ErrHostDenied.Msgf(opts.Host)
 	}
 
-	execCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	execCtx, cancel := context.WithTimeout(ctx, postgresTimeout(opts.Timeout))
 	defer cancel()
 
 	// lib/pq with every credential set, as go-pg replaces an empty user, password or database
 	// with PGUSER, PGPASSWORD or PGDATABASE from the scanner's environment
-	db, err := pgwrap.OpenDB(execCtx, executionId, buildPostgresDSN(host, port, username, password, dbName))
+	db, err := pgwrap.OpenDB(execCtx, executionId, buildPostgresDSNWithOptions(opts))
 	if err != nil {
 		return false, err
 	}
@@ -237,4 +299,25 @@ func connect(ctx context.Context, executionId string, host string, port int, use
 		return false, nil
 	}
 	return true, nil
+}
+
+func postgresTimeout(timeout int) time.Duration {
+	if timeout > 0 {
+		return time.Duration(timeout) * time.Second
+	}
+	return 10 * time.Second
+}
+
+func postgresSSLMode(sslMode string) (string, error) {
+	switch sslMode {
+	case "", "disable":
+		return "disable", nil
+	case "require", "verify-ca", "verify-full":
+		// Preserve verification of both the certificate chain and hostname.
+		return "verify-full", nil
+	case "allow", "prefer":
+		return "", fmt.Errorf("postgres sslmode %q is unsupported: TLS fallback is unavailable", sslMode)
+	default:
+		return "", fmt.Errorf("unsupported postgres sslmode %q", sslMode)
+	}
 }

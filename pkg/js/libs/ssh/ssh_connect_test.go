@@ -62,7 +62,7 @@ func TestRunIsBoundedBySetTimeout(t *testing.T) {
 	connect(t, client, host, port)
 	done := make(chan error, 1)
 	go func() {
-		_, err := client.Run("id")
+		_, err := client.Run(t.Context(), "id")
 		done <- err
 	}()
 	select {
@@ -83,7 +83,7 @@ func TestRunAllowsCommandsLongerThanSetTimeout(t *testing.T) {
 	client.SetTimeout(1)
 	connect(t, client, host, port)
 	defer closeClient(t, client)
-	output, err := client.Run("sleep 2; echo done")
+	output, err := client.Run(t.Context(), "sleep 2; echo done")
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
@@ -101,7 +101,7 @@ func TestRunBoundsExecRequestBySetTimeout(t *testing.T) {
 	connect(t, client, host, port)
 	done := make(chan error, 1)
 	go func() {
-		_, err := client.Run("id")
+		_, err := client.Run(t.Context(), "id")
 		done <- err
 	}()
 	select {

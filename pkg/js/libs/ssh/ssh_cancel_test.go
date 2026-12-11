@@ -12,6 +12,7 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/compiler"
 	sshlib "github.com/projectdiscovery/nuclei/v3/pkg/js/libs/ssh"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
@@ -162,7 +163,7 @@ func TestJSDeadlineClosesSSHConnection(t *testing.T) {
 	source := fmt.Sprintf(`const ssh = require('nuclei/ssh'); const c = new ssh.SSHClient(); Export(c.ConnectSSHInfoMode('127.0.0.1', %d));`, peer.port())
 	begin := time.Now()
 	go func() {
-		_, err := executeSSHScript(t.Context(), source, 250*time.Millisecond)
+		_, err := executeSSHScript(t, source, 250*time.Millisecond)
 		done <- err
 	}()
 	peer.waitAccepted(t)
@@ -199,17 +200,23 @@ func TestJSDeadlineClosesSSHConnection(t *testing.T) {
 	}
 
 	// A subsequent execution must be able to acquire the single pool slot.
-	if _, err := executeSSHScript(t.Context(), `Export(true);`, 3*time.Second); err != nil {
+	if _, err := executeSSHScript(t, `Export(true);`, 3*time.Second); err != nil {
 		t.Errorf("JS pool did not recover after peer cleanup: %v", err)
 	}
 }
 
-func executeSSHScript(ctx context.Context, source string, budget time.Duration) (compiler.ExecuteResult, error) {
+func executeSSHScript(t *testing.T, source string, budget time.Duration) (compiler.ExecuteResult, error) {
+	executionId := "ssh-script-" + t.Name()
+	if err := protocolstate.Init(&types.Options{ExecutionId: executionId}); err != nil {
+		return nil, err
+	}
+	t.Cleanup(func() { protocolstate.Close(executionId) })
+
 	program, err := compiler.SourceAutoMode(source, false)
 	if err != nil {
 		return nil, err
 	}
-	return compiler.New().ExecuteWithOptions(ctx, program, nil, &compiler.ExecuteOptions{Source: &source, TimeoutVariants: &types.Timeouts{JsCompilerExecutionTimeout: budget}})
+	return compiler.New().ExecuteWithOptions(t.Context(), program, nil, &compiler.ExecuteOptions{ExecutionId: executionId, Source: &source, TimeoutVariants: &types.Timeouts{JsCompilerExecutionTimeout: budget}})
 }
 
 func TestSSHInfoAlreadyCanceled(t *testing.T) {

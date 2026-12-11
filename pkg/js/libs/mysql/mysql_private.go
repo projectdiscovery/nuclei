@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -51,11 +52,14 @@ func BuildDSN(opts MySQLOptions) (string, error) {
 	if opts.Protocol == "" {
 		opts.Protocol = "tcp"
 	}
-	// We're going to use a custom dialer when creating MySQL connections, so if we've been
-	// given "tcp" as the protocol, then quietly switch it to "nucleitcp", which we have
-	// already registered.
-	if opts.Protocol == "tcp" {
+	switch opts.Protocol {
+	case "tcp", "nucleitcp":
+		// We're going to use a custom dialer when creating MySQL connections, so if we've been
+		// given "tcp" as the protocol, then quietly switch it to "nucleitcp", which we have
+		// already registered with fastdialer + network policy.
 		opts.Protocol = "nucleitcp"
+	default:
+		return "", fmt.Errorf("unsupported mysql protocol %q (only tcp is allowed)", opts.Protocol)
 	}
 	// the driver unescapes the database name as a path element
 	if opts.DbName == "" {
@@ -80,14 +84,20 @@ func BuildDSN(opts MySQLOptions) (string, error) {
 	if opts.RawQuery != "" {
 		dsn.WriteString(opts.RawQuery)
 	}
-	return dsn.String(), nil
+	config, err := mysql.ParseDSN(dsn.String())
+	if err != nil {
+		return "", err
+	}
+	if opts.Timeout > 0 {
+		config.Timeout = time.Duration(opts.Timeout) * time.Second
+	}
+	return config.FormatDSN(), nil
 }
 
 // sandboxDSN enforces local file and network policy on a MySQL DSN.
 // allowAllFiles is only honored when -lfa is enabled. tcp, tcp4 and tcp6
 // DSNs are rewritten to nucleitcp so the driver uses the fastdialer
-// registered in protocolstate. Unix sockets are treated as loopback for -lna.
-// Other networks are rejected.
+// registered in protocolstate. Unix sockets and other networks are rejected.
 func sandboxDSN(executionId, dsn string) (string, error) {
 	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil {
@@ -109,6 +119,7 @@ func sandboxDSN(executionId, dsn string) (string, error) {
 		if !protocolstate.IsHostAllowed(executionId, unixPolicyHost) {
 			return "", protocolstate.ErrHostDenied.Msgf(unixPolicyHost)
 		}
+		return "", fmt.Errorf("unsupported mysql protocol %q (only tcp is allowed)", netName)
 	case "tcp", "tcp4", "tcp6", "nucleitcp":
 		// Only nucleitcp has a registered dialer; the others would use the
 		// driver's plain net.Dialer and skip the dial-time policy check.
@@ -136,6 +147,13 @@ func openDB(executionId, dsn string) (*sql.DB, error) {
 	dsn, err := sandboxDSN(executionId, dsn)
 	if err != nil {
 		return nil, err
+	}
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if !protocolstate.IsHostAllowed(executionId, cfg.Addr) {
+		return nil, protocolstate.ErrHostDenied.Msgf(cfg.Addr)
 	}
 	return sql.Open("mysql", dsn)
 }
