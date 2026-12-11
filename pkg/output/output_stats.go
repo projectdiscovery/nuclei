@@ -23,6 +23,9 @@ func NewTrackerWriter(t *stats.Tracker) *StatsOutputWriter {
 
 func (tw *StatsOutputWriter) Close() {}
 
+// Err reports nothing: this writer keeps no file, so nothing it does is lost.
+func (tw *StatsOutputWriter) Err() error { return nil }
+
 func (tw *StatsOutputWriter) Colorizer() *aurora.Aurora {
 	return tw.colorizer
 }

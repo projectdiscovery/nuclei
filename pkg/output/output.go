@@ -49,6 +49,10 @@ var ErrHoneypotSuppressed = stderrors.New("honeypot suppressed result")
 type Writer interface {
 	// Close closes the output writer interface
 	Close()
+	// Err returns the first error that lost part of the output, or nil. The
+	// exit path reads it after Close: a scan whose report is incomplete must
+	// not exit like a clean one.
+	Err() error
 	// Colorizer returns the colorizer instance for writer
 	Colorizer() *aurora.Aurora
 	// Write writes the event to file and/or screen.
@@ -714,10 +718,8 @@ func (w *StandardWriter) Close() {
 	if w.artifacts != nil {
 		w.recordArtifactError(w.artifacts.CloseAll())
 	}
-	// one line, at exit, for anything that was lost
-	if err := w.Err(); err != nil {
-		gologger.Error().Msgf("Could not finish the scan artifacts: %s", err)
-	}
+	// the error is kept, not logged here: the exit path reports it once, after
+	// Close, and turns it into the status the scan exits with
 }
 
 // WriteFailure writes the failure event for template to file and/or screen.

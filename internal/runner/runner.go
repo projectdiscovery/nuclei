@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -120,6 +121,11 @@ type Runner struct {
 	fuzzStats       *fuzzStats.Tracker
 	dastServer      *server.DASTServer
 	llmClient       llmclient.Client
+
+	// closeOnce makes Close run once: the scan's own exit and the signal
+	// handler both end there, and whichever runs first closes the files.
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // New creates a new client for running the enumeration process.
@@ -491,8 +497,18 @@ func (r *Runner) runStandardEnumeration(executerOpts *protocols.ExecutorOptions,
 	return r.executeTemplatesInput(store, engine)
 }
 
-// Close releases all the resources and cleans up
-func (r *Runner) Close() {
+// Close releases all the resources and cleans up, and returns the error of an
+// artifact that could not be finished, if any. It is safe to call more than
+// once: the scan's exit and the signal handler both end here, and the files are
+// closed by whichever call gets there first.
+func (r *Runner) Close() error {
+	r.closeOnce.Do(func() { r.closeErr = r.close() })
+
+	return r.closeErr
+}
+
+// close is the body of Close, run once.
+func (r *Runner) close() error {
 	if r.dastServer != nil {
 		r.dastServer.Close()
 	}
@@ -526,9 +542,6 @@ func (r *Runner) Close() {
 	if r.hostErrors != nil {
 		r.hostErrors.Close()
 	}
-	if r.output != nil {
-		r.output.Close()
-	}
 
 	if r.honeypotDetector != nil {
 		r.Logger.Print().Msgf("%s\n", r.honeypotDetector.Summary())
@@ -559,8 +572,19 @@ func (r *Runner) Close() {
 		_ = os.RemoveAll(r.tmpDir)
 	}
 
+	// The artifacts go last. Everything that hands out results is stopped
+	// above, so this is the point after which nothing writes, and the files are
+	// closed once here rather than at every return.
+	var artifactErr error
+	if r.output != nil {
+		r.output.Close()
+		artifactErr = r.output.Err()
+	}
+
 	//this is no-op unless nuclei is built with stats build tag
 	events.Close()
+
+	return artifactErr
 }
 
 // setupPDCPUpload sets up the PDCP upload writer
