@@ -679,18 +679,18 @@ func (store *Store) ValidateTemplates() error {
 }
 
 func (store *Store) areWorkflowsValid(filteredWorkflowPaths map[string]struct{}) bool {
-	return store.areWorkflowOrTemplatesValid(filteredWorkflowPaths, true, func(templatePath string, tagFilter *templates.TagFilter) (bool, error) {
+	return store.areWorkflowOrTemplatesValid(filteredWorkflowPaths, func(templatePath string, tagFilter *templates.TagFilter) (bool, error) {
 		return store.config.ExecutorOptions.Parser.LoadWorkflow(templatePath, store.config.Catalog)
 	})
 }
 
 func (store *Store) areTemplatesValid(filteredTemplatePaths map[string]struct{}) bool {
-	return store.areWorkflowOrTemplatesValid(filteredTemplatePaths, false, func(templatePath string, tagFilter *templates.TagFilter) (bool, error) {
+	return store.areWorkflowOrTemplatesValid(filteredTemplatePaths, func(templatePath string, tagFilter *templates.TagFilter) (bool, error) {
 		return store.config.ExecutorOptions.Parser.LoadTemplate(templatePath, store.tagFilter, nil, store.config.Catalog)
 	})
 }
 
-func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string]struct{}, isWorkflow bool, load func(templatePath string, tagFilter *templates.TagFilter) (bool, error)) bool {
+func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string]struct{}, load func(templatePath string, tagFilter *templates.TagFilter) (bool, error)) bool {
 	areTemplatesValid := true
 
 	for templatePath := range filteredTemplatePaths {
@@ -735,26 +735,23 @@ func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string
 				// areTemplatesValid = false
 				store.logger.Warning().Msgf("Found duplicate template ID during validation '%s' => '%s': %s\n", templatePath, existingTemplatePath, template.ID)
 			}
-
-			if !isWorkflow && template.HasWorkflows() {
-				continue
-			}
 		}
 
 		// A scan skips an unsigned template when -disable-unsigned-templates is
 		// set, so validation must not call that template valid: a CI gate that
 		// runs -validate would pass a template the scan then refuses to use.
-		if !isWorkflow && !template.Verified && store.config.ExecutorOptions.Options.DisableUnsignedTemplates {
+		if !template.HasWorkflows() && !template.Verified && store.config.ExecutorOptions.Options.DisableUnsignedTemplates {
 			store.logger.Warning().Msgf("Unsigned template %s (%s) would be skipped by the scan: -disable-unsigned-templates is set\n", templatePath, template.ID)
 			areTemplatesValid = false
 			continue
 		}
 
-		if isWorkflow {
-			if !areWorkflowTemplatesValid(store, template.Workflows) {
-				areTemplatesValid = false
-				continue
-			}
+		// A workflow is validated through the templates it names, whichever
+		// flag handed it over: a workflow step runs the same way whether the
+		// file came from -w or from a directory given to -t.
+		if !areWorkflowTemplatesValid(store, template.Workflows) {
+			areTemplatesValid = false
+			continue
 		}
 	}
 
@@ -765,6 +762,22 @@ func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemp
 	for _, workflow := range workflows {
 		if !areWorkflowTemplatesValid(store, workflow.Subtemplates) {
 			return false
+		}
+
+		// A matcher's subtemplates run once the step matched, so they are part
+		// of the workflow and are resolved like the step's own subtemplates.
+		for _, matcher := range workflow.Matchers {
+			if !areWorkflowTemplatesValid(store, matcher.Subtemplates) {
+				return false
+			}
+		}
+
+		// A step that selects its templates by tag names no path. The tags are
+		// resolved against the templates directory when the workflow loads, and
+		// an empty path would otherwise resolve to the working directory, which
+		// then has to hold templates for validation to pass.
+		if workflow.Template == "" {
+			continue
 		}
 
 		_, err := store.config.Catalog.GetTemplatePath(workflow.Template)

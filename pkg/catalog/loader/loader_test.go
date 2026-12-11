@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -1103,4 +1104,177 @@ http:
 	require.True(t, loaded[0].Verified)
 	require.Equal(t, verifier, loaded[0].TemplateVerifier)
 	require.Equal(t, before+1, templates.SignatureStatsSnapshot()[verifier], "the runtime verifier is counted")
+}
+
+// newWorkflowValidateStore builds a store in validation mode for the given
+// workflow files, mirroring how the CLI passes -w.
+func newWorkflowValidateStore(t *testing.T, executionID string, workflowPaths []string) (*Store, *bytes.Buffer) {
+	t.Helper()
+
+	options := testutils.DefaultOptions.Copy()
+	var output bytes.Buffer
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetWriter(&utils.CaptureWriter{Buffer: &output})
+	logger.SetMaxLevel(levels.LevelDebug)
+	options.Logger = logger
+	options.ExecutionId = executionID
+	options.Workflows = workflowPaths
+	options.Validate = true
+	options.TemplateLoadingConcurrency = 1
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	catalog := disk.NewCatalog("")
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	executerOpts.Catalog = catalog
+	parser := templates.NewParser()
+	parser.ShouldValidate = true
+	executerOpts.Parser = parser
+	executerOpts.Logger = options.Logger
+
+	workflowLoader, err := workflow.NewLoader(executerOpts)
+	require.NoError(t, err)
+	executerOpts.WorkflowLoader = workflowLoader
+
+	store, err := New(NewConfig(options, catalog, executerOpts))
+	require.NoError(t, err)
+	return store, &output
+}
+
+const validateWorkflowBaseTemplate = `id: base-template
+
+info:
+  name: Base Template
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers:
+      - type: word
+        words:
+          - "hello"
+        name: hello-matcher
+`
+
+func writeValidateFile(t *testing.T, path, contents string) string {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+	return path
+}
+
+// TestValidateTemplatesRejectsMissingMatcherSubtemplate covers a subtemplate
+// nested under a matcher: the step's own subtemplates were validated, the
+// matcher's were not, so a workflow that names a template that does not exist
+// passed -validate.
+func TestValidateTemplatesRejectsMissingMatcherSubtemplate(t *testing.T) {
+	dir := t.TempDir()
+	base := writeValidateFile(t, filepath.Join(dir, "base.yaml"), validateWorkflowBaseTemplate)
+	missing := filepath.Join(dir, "does-not-exist.yaml")
+	workflowPath := writeValidateFile(t, filepath.Join(dir, "matcher-subtemplate.yaml"), `id: matcher-subtemplate-workflow
+
+info:
+  name: Matcher Subtemplate Workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: `+base+`
+    matchers:
+      - name: hello-matcher
+        subtemplates:
+          - template: `+missing+`
+`)
+
+	store, output := newWorkflowValidateStore(t, "loader-validate-matcher-subtemplate", []string{workflowPath})
+	require.Error(t, store.ValidateTemplates())
+	require.Contains(t, output.String(), missing)
+}
+
+// TestValidateTemplatesRejectsMissingSubtemplateOfWorkflowPassedAsTemplate
+// covers a workflow file handed to -t: the workflow branches were skipped for
+// every template that has workflows, so the templates the workflow names were
+// never resolved.
+func TestValidateTemplatesRejectsMissingSubtemplateOfWorkflowPassedAsTemplate(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "does-not-exist.yaml")
+	workflowPath := writeValidateFile(t, filepath.Join(dir, "subtemplate.yaml"), `id: subtemplate-workflow
+
+info:
+  name: Subtemplate Workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: `+missing+`
+`)
+
+	store, output := newValidateStore(t, "loader-validate-workflow-as-template", workflowPath)
+	require.Error(t, store.ValidateTemplates())
+	require.Contains(t, output.String(), missing)
+}
+
+// TestValidateTemplatesAcceptsWorkflowWithExistingTemplates is the positive
+// control for the two cases above: a workflow whose step and matcher
+// subtemplate both resolve is valid, whichever flag hands it over.
+func TestValidateTemplatesAcceptsWorkflowWithExistingTemplates(t *testing.T) {
+	dir := t.TempDir()
+	base := writeValidateFile(t, filepath.Join(dir, "base.yaml"), validateWorkflowBaseTemplate)
+	sub := writeValidateFile(t, filepath.Join(dir, "sub.yaml"), strings.ReplaceAll(validateWorkflowBaseTemplate, "base-template", "sub-template"))
+	workflowPath := writeValidateFile(t, filepath.Join(dir, "valid.yaml"), `id: valid-workflow
+
+info:
+  name: Valid Workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: `+base+`
+    subtemplates:
+      - template: `+sub+`
+    matchers:
+      - name: hello-matcher
+        subtemplates:
+          - template: `+sub+`
+`)
+
+	t.Run("workflows-flag", func(t *testing.T) {
+		store, output := newWorkflowValidateStore(t, "loader-validate-valid-workflow-w", []string{workflowPath})
+		require.NoError(t, store.ValidateTemplates(), output.String())
+	})
+
+	t.Run("templates-flag", func(t *testing.T) {
+		store, output := newValidateStore(t, "loader-validate-valid-workflow-t", workflowPath)
+		require.NoError(t, store.ValidateTemplates(), output.String())
+	})
+}
+
+// TestValidateTemplatesAcceptsTagsOnlyWorkflowStep covers a step that selects
+// its templates by tag: it names no path, and an empty path resolved to the
+// working directory, which was then walked and had to contain templates for
+// validation to pass.
+func TestValidateTemplatesAcceptsTagsOnlyWorkflowStep(t *testing.T) {
+	workflowPath := writeValidateFile(t, filepath.Join(t.TempDir(), "tags-step.yaml"), `id: tags-step-workflow
+
+info:
+  name: Tags Step Workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - tags: probe-tag
+`)
+
+	// an empty directory: any template found here would have to come from the
+	// working directory rather than the workflow
+	empty := t.TempDir()
+	t.Chdir(empty)
+
+	store, output := newWorkflowValidateStore(t, "loader-validate-tags-step", []string{workflowPath})
+	require.NoError(t, store.ValidateTemplates(), output.String())
 }
