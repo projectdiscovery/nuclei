@@ -34,7 +34,7 @@ func (x *XML) Encode(data KV) (string, error) {
 		if key == "#_xml_header" {
 			continue
 		}
-		body[key] = value
+		body[key] = escapeXMLValues(value, strings.HasPrefix(key, "-"))
 	}
 	marshalled, err := mxj.Map(body).Xml()
 	if err != nil {
@@ -44,6 +44,53 @@ func (x *XML) Encode(data KV) (string, error) {
 		return fmt.Sprintf("<?%s?>%s", header, string(marshalled)), nil
 	}
 	return string(marshalled), err
+}
+
+// RawXML is a value that Encode writes as is. Fuzzed values use it so that a
+// payload carrying markup, such as an XInclude or XXE probe, reaches the target
+// unchanged, while the values Decode returned are escaped again.
+type RawXML string
+
+var (
+	xmlTextEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	xmlAttrEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
+)
+
+// EscapeXML escapes a decoded text or, when attribute is set, attribute value
+// the way Encode writes it.
+func EscapeXML(value string, attribute bool) string {
+	if attribute {
+		return xmlAttrEscaper.Replace(value)
+	}
+	return xmlTextEscaper.Replace(value)
+}
+
+// escapeXMLValues returns a copy of value with its strings escaped for XML.
+// Decode stores element text and attribute values unescaped and mxj writes
+// them back as they are, so a value such as "a &amp; b" would otherwise
+// produce a document the target cannot parse. Attribute keys carry mxj's "-"
+// prefix and are written in double quotes. RawXML values are left as they are.
+func escapeXMLValues(value interface{}, attribute bool) interface{} {
+	switch v := value.(type) {
+	case string:
+		return EscapeXML(v, attribute)
+	case RawXML:
+		return string(v)
+	case map[string]interface{}:
+		escaped := make(map[string]interface{}, len(v))
+		for key, item := range v {
+			escaped[key] = escapeXMLValues(item, strings.HasPrefix(key, "-"))
+		}
+		return escaped
+	case []interface{}:
+		escaped := make([]interface{}, len(v))
+		for i, item := range v {
+			escaped[i] = escapeXMLValues(item, attribute)
+		}
+		return escaped
+	default:
+		return value
+	}
 }
 
 var xmlHeader = regexp.MustCompile(`\<\?(.*)\?\>`)

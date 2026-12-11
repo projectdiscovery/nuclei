@@ -84,6 +84,39 @@ func TestBodyXMLComponent(t *testing.T) {
 	require.Equal(t, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><stockCheck><productId>2'6842</productId><storeId>1</storeId></stockCheck>", string(newBody), "unexpected body")
 }
 
+func TestBodyXMLComponentKeepsPayloadMarkup(t *testing.T) {
+	req, err := retryablehttp.NewRequest("POST", "https://example.com", strings.NewReader(`<r id="a&amp;b"><a>1</a><b>x &amp; y</b></r>`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/xml")
+
+	bodyComponent := New(RequestBodyComponent)
+	parsed, err := bodyComponent.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	rebuild := func() string {
+		t.Helper()
+		rebuilt, err := bodyComponent.Rebuild()
+		require.NoError(t, err)
+		data, err := io.ReadAll(rebuilt.Body)
+		require.NoError(t, err)
+		return string(data)
+	}
+
+	xinclude := `<asd xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include parse="text" href="file:///etc/passwd"/></asd>`
+	require.NoError(t, bodyComponent.SetValue("r~a", xinclude))
+	require.Equal(t, `<r id="a&amp;b"><a>`+xinclude+`</a><b>x &amp; y</b></r>`, rebuild())
+
+	require.NoError(t, bodyComponent.SetValue("r~a", "1"))
+	require.NoError(t, bodyComponent.SetValue("r~b", "x & y"))
+	require.Equal(t, `<r id="a&amp;b"><a>1</a><b>x &amp; y</b></r>`, rebuild())
+
+	escaper, ok := bodyComponent.(ValueEscaper)
+	require.True(t, ok)
+	require.Equal(t, "x &amp; y", escaper.EscapeValue("r~b", "x & y"))
+	require.Equal(t, `a&amp;&quot;b`, escaper.EscapeValue("r~-id", `a&"b`))
+}
+
 func TestBodyFormComponent(t *testing.T) {
 	formData := urlutil.NewOrderedParams()
 	formData.Set("key1", "value1")

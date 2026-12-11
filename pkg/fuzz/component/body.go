@@ -21,7 +21,10 @@ type Body struct {
 	req *retryablehttp.Request
 }
 
-var _ Component = &Body{}
+var (
+	_ Component    = &Body{}
+	_ ValueEscaper = &Body{}
+)
 
 // NewBody creates a new body component
 func NewBody() *Body {
@@ -130,6 +133,22 @@ func (b *Body) SetValue(key string, value string) error {
 		return ErrSetValue
 	}
 	return nil
+}
+
+// SetRawValue sets a value that is already in the form the body encoder writes
+func (b *Body) SetRawValue(key string, value string) error {
+	if !b.value.SetRawParsedValue(key, value) {
+		return ErrSetValue
+	}
+	return nil
+}
+
+// EscapeValue escapes a decoded value of key the way the body encoder writes it
+func (b *Body) EscapeValue(key, value string) string {
+	if b.value == nil {
+		return value
+	}
+	return b.value.Escape(key, value)
 }
 
 // Delete deletes a key from the component
