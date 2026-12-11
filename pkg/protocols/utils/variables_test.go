@@ -204,3 +204,21 @@ func checkResults(t *testing.T, mapSet interface{}, mapSubset interface{}) {
 		}
 	}
 }
+
+// An escape in the path names a different resource than the character it stands
+// for: %2F is data inside a segment while "/" ends it, and %3F is not a query.
+// A template builds its request from {{BaseURL}}, so an escape dropped there
+// sends the scan to a target that was never asked for.
+func TestBaseURLKeepsTheEscapedPath(t *testing.T) {
+	for _, raw := range []string{
+		"http://127.0.0.1:8000/a%2Fb",
+		"http://127.0.0.1:8000/a%3Fb",
+		"http://127.0.0.1:8000/a%20b",
+		"http://127.0.0.1:8000/50%25/x",
+	} {
+		parsed, err := urlutil.Parse(raw)
+		require.NoError(t, err)
+
+		require.Equal(t, raw, GenerateVariables(parsed, false, nil)["BaseURL"], raw)
+	}
+}

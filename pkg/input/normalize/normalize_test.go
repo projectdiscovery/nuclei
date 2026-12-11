@@ -90,3 +90,37 @@ func TestIsTrackingParam(t *testing.T) {
 	require.False(t, IsTrackingParam("id"))
 	require.False(t, IsTrackingParam("ref"), "a generic name can be functional")
 }
+
+// A percent escape in a path names a different resource than the character it
+// stands for: an encoded slash is data inside a segment, while a plain slash
+// ends it. The collapsed form must keep the path as the target wrote it, or a
+// target is folded onto one a server answers differently and dropped as a
+// duplicate of it.
+func TestURLKeepsTheEscapedPath(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"encoded slash", "https://example.com/a%2Fb", "https://example.com/a%2Fb"},
+		{"encoded slash with a trailing slash", "https://example.com/a%2Fb/", "https://example.com/a%2Fb"},
+		{"encoded question mark", "https://example.com/a%3Fb/c", "https://example.com/a%3Fb/c"},
+		{"encoded space", "https://example.com/a%20b/", "https://example.com/a%20b"},
+		{"encoded percent", "https://example.com/50%25/x/", "https://example.com/50%25/x"},
+		{"encoded hash", "https://example.com/a%23b", "https://example.com/a%23b"},
+		{"escaped path with the host case and tracking parameter still collapsed", "https://Example.COM:443/a%2Fb/?utm_source=news", "https://example.com/a%2Fb"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, URL(tt.raw))
+		})
+	}
+}
+
+// Two targets that differ only by an escape are two targets, not one.
+func TestURLDoesNotMergeEscapedAndPlainPaths(t *testing.T) {
+	require.NotEqual(t, URL("https://example.com/a/b"), URL("https://example.com/a%2Fb"),
+		"an encoded slash is data inside a segment, not a separator")
+	require.NotEqual(t, URL("https://example.com/x?y"), URL("https://example.com/x%3Fy"),
+		"an encoded question mark is part of the path, not a query")
+}
