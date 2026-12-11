@@ -279,9 +279,11 @@ func (s *Sink) Write(data []byte) error {
 	if s.err != nil {
 		return s.err
 	}
+	// A write that arrives after Commit is a caller that outlived the scan's
+	// exit path. The file is closed and its report already decided, so the
+	// write is a no-op that reports what the close reported rather than
+	// latching a second failure over it.
 	if s.closed {
-		s.err = errors.New("output file is closed")
-
 		return s.err
 	}
 	if _, err := s.file.Write(data); err != nil {
