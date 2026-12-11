@@ -356,6 +356,16 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		_ = conn.Close()
 	}()
 
+	// The write and read below block on the connection, which the scan context
+	// cannot interrupt by itself: a stopped scan (-sa, an SDK context, Ctrl-C)
+	// would otherwise wait out -timeout for every message in flight. Closing the
+	// connection unblocks the pending read, and the context error is reported
+	// below in place of the read error it produces.
+	stopCancelWatch := context.AfterFunc(target.Context(), func() {
+		_ = conn.Close()
+	})
+	defer stopCancelWatch()
+
 	responseBuilder := &strings.Builder{}
 	if readBuffer != nil {
 		_, _ = io.Copy(responseBuilder, readBuffer) // Copy initial response
@@ -363,6 +373,11 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 
 	events, requestOutput, stepDurations, err := request.readWriteInputWebsocket(conn, payloadValues, input, responseBuilder)
 	if err != nil {
+		// A cancel or a passed scan deadline ends the exchange. The request that
+		// was in flight is already counted as a failure by the read/write loop.
+		if ctxErr := target.Context().Err(); ctxErr != nil {
+			return errors.Wrap(ctxErr, "websocket request interrupted")
+		}
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 
