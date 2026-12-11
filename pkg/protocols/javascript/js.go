@@ -348,7 +348,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 
 	payloadValues["Hostname"] = hostPort
 	payloadValues["Host"] = hostname
-	payloadValues["Port"] = portFromInput(input)
+	payloadValues["Port"] = input.Port()
 
 	hostnameVariables := protocolutils.GenerateDNSVariables(hostname)
 	scope := request.options.NewVariablesScope(payloadValues, hostnameVariables, request.options.Constants)
@@ -836,7 +836,7 @@ func (request *Request) getArgsCopy(input *contextargs.Context, payloadValues ma
 
 	// "Port" is a special variable that is considered as network port
 	// and is conditional based on input port and default port specified in input
-	argsCopy["Port"] = portFromInput(input)
+	argsCopy["Port"] = input.Port()
 
 	return &compiler.ExecuteArgs{Args: argsCopy}, interactshURLs, nil
 }
@@ -884,32 +884,6 @@ var RequestPartDefinitions = map[string]string{
 	"response": "Javascript protocol result response",
 	"host":     "Host is the input to the template",
 	"matched":  "Matched is the input which was matched upon",
-}
-
-// portFromInput returns the port a javascript template gets for this input: the
-// explicit port when the input names one, and otherwise the scheme's default for
-// http and https. It is the same value every other protocol's {{Port}} holds,
-// since they read it from protocolutils.GenerateVariables, and it keeps a
-// template that builds {{Host}}:{{Port}} off an empty port, which Go reads as
-// port 0. A scheme-less input has no default to take, so its port stays empty.
-func portFromInput(input *contextargs.Context) string {
-	if input == nil || input.MetaInput == nil {
-		return ""
-	}
-	parsed, err := urlutil.Parse(input.MetaInput.Input)
-	if err != nil {
-		return ""
-	}
-	if port := parsed.Port(); port != "" {
-		return port
-	}
-	switch strings.ToLower(parsed.Scheme) {
-	case "http":
-		return "80"
-	case "https":
-		return "443"
-	}
-	return ""
 }
 
 // getAddress returns the address of the host to make request to
