@@ -23,7 +23,35 @@ func newFileOutputWriter(file string, resume bool) (*fileWriter, error) {
 	if err != nil {
 		return nil, err
 	}
+	if resume && endsMidLine(file) {
+		// A previous run that was cut off leaves a partial record, which this
+		// run's first result must not extend: it would be unreadable in a JSONL
+		// file. The plan's done log starts a new line the same way.
+		if _, err := output.Write([]byte("\n")); err != nil {
+			_ = output.Close()
+			return nil, err
+		}
+	}
 	return &fileWriter{file: output}, nil
+}
+
+// endsMidLine reports whether the file exists, is not empty and does not end
+// with a newline, which is what an interrupted write leaves behind.
+func endsMidLine(file string) bool {
+	info, err := os.Stat(file)
+	if err != nil || info.Size() == 0 {
+		return false
+	}
+	input, err := os.Open(file)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = input.Close() }()
+	last := make([]byte, 1)
+	if _, err := input.ReadAt(last, info.Size()-1); err != nil {
+		return false
+	}
+	return last[0] != '\n'
 }
 
 // WriteString writes an output to the underlying file
