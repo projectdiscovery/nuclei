@@ -4,6 +4,7 @@ import (
 	"context"
 	"math/rand"
 	"net"
+	"strings"
 
 	"github.com/miekg/dns"
 
@@ -16,9 +17,26 @@ import (
 // traceNameServerPort is the port of the name servers that a trace queries.
 var traceNameServerPort = "53"
 
+// referralNameServers returns the name servers of a delegation. A root or
+// parent server answers with a referral that lists the name servers of the
+// next zone in the authority section, and retryabledns parses only the answer
+// section, so DNSData.NS is empty for it.
+func referralNameServers(msg *dns.Msg) []string {
+	if msg == nil {
+		return nil
+	}
+	var names []string
+	for _, record := range msg.Ns {
+		if ns, ok := record.(*dns.NS); ok {
+			names = append(names, strings.TrimSuffix(ns.Ns, "."))
+		}
+	}
+	return names
+}
+
 // trace follows the delegation of host from the root servers in the same way
 // as retryabledns.Client.Trace, but it skips name server addresses that the
-// network policy denies. The name servers come from the answers, so the owner
+// network policy denies. The name servers come from the responses, so the owner
 // of a zone could otherwise send the queries of a trace to internal addresses.
 func trace(ctx context.Context, executionID string, client *dnsclientpool.Client, host string, requestType uint16, maxRecursion int) (*retryabledns.TraceData, error) {
 	var traceData retryabledns.TraceData
@@ -48,28 +66,31 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 
 		var nameServers []string
 		var nextCname string
+		var nsNames []string
 		for _, dnsData := range responses {
 			if dnsData == nil {
 				continue
 			}
-			for _, ns := range dnsData.NS {
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
-				}
-				// resolve through the scan resolvers (-r), not the system resolver
-				nsData, err := client.A(ns)
-				if err != nil || nsData == nil {
-					continue
-				}
-				for _, ip := range nsData.A {
-					if !protocolstate.IsHostAllowed(executionID, ip) {
-						continue
-					}
-					nameServers = append(nameServers, net.JoinHostPort(ip, traceNameServerPort))
-				}
-			}
+			nsNames = append(nsNames, dnsData.NS...)
+			nsNames = append(nsNames, referralNameServers(dnsData.RawResp)...)
 			if nextCname == "" && len(dnsData.CNAME) > 0 {
 				nextCname = dnsData.CNAME[0]
+			}
+		}
+		for _, ns := range sliceutil.Dedupe(nsNames) {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			// resolve through the scan resolvers (-r), not the system resolver
+			nsData, err := client.A(ns)
+			if err != nil || nsData == nil {
+				continue
+			}
+			for _, ip := range nsData.A {
+				if !protocolstate.IsHostAllowed(executionID, ip) {
+					continue
+				}
+				nameServers = append(nameServers, net.JoinHostPort(ip, traceNameServerPort))
 			}
 		}
 		nameServers = sliceutil.Dedupe(nameServers)
