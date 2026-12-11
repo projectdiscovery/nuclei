@@ -750,6 +750,11 @@ func ConnReadNWithTimeout(conn net.Conn, n int64, timeout time.Duration) ([]byte
 	case 0:
 		n = 4096 // default buffer size
 	}
+	// read-size is unvalidated template input, and a negative size other than
+	// -1 (read all) names no buffer: make panics on it and takes the scan down.
+	if n < 0 {
+		return nil, fmt.Errorf("invalid read size %d", n)
+	}
 	b := make([]byte, n)
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 	count, err := conn.Read(b)
