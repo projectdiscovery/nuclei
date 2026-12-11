@@ -213,15 +213,23 @@ func TestURLClassificationAndFormatAgree(t *testing.T) {
 // legal in a directory name.
 func TestWriteTemplatesIndexRoundTripsPaths(t *testing.T) {
 	tests := []struct {
-		name    string
-		dirName string
+		name          string
+		dirName       string
+		skipOnWindows bool
 	}{
 		{name: "comma in templates root", dirName: "templates, backup"},
-		{name: "quote in templates root", dirName: `templates "backup"`},
+		// A double quote is not a legal character in a Windows file name, so the
+		// case cannot be constructed there at all. The comma above is legal on
+		// every platform and carries the same escaping requirement.
+		{name: "quote in templates root", dirName: `templates "backup"`, skipOnWindows: true},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			if test.skipOnWindows && osutils.IsWindows() {
+				t.Skip("a double quote is not a legal character in a Windows file name")
+			}
+
 			root := filepath.Join(t.TempDir(), test.dirName)
 			if err := os.MkdirAll(filepath.Join(root, "http"), 0o755); err != nil {
 				t.Fatalf("create templates root: %v", err)
