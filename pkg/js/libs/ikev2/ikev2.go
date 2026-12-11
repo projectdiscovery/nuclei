@@ -28,6 +28,16 @@ type (
 	}
 )
 
+// AppendPayload appends a payload to the IKE message
+// payload can be any of the payloads like IKENotification, IKENonce, etc.
+// @example
+// ```javascript
+// const ikev2 = require('nuclei/ikev2');
+// const message = new ikev2.IKEMessage();
+// const nonce = new ikev2.IKENonce();
+// nonce.NonceData = [1, 2, 3];
+// message.AppendPayload(nonce);
+// ```
 func (m *IKEMessage) AppendPayload(payload any) error {
 	p, ok := payload.(IKEPayload)
 	if !ok {
@@ -37,6 +47,16 @@ func (m *IKEMessage) AppendPayload(payload any) error {
 	return nil
 }
 
+// Encode encodes the final IKE message
+// @example
+// ```javascript
+// const ikev2 = require('nuclei/ikev2');
+// const message = new ikev2.IKEMessage();
+// const nonce = new ikev2.IKENonce();
+// nonce.NonceData = [1, 2, 3];
+// message.AppendPayload(nonce);
+// log(message.Encode());
+// ```
 func (m *IKEMessage) Encode() ([]byte, error) {
 	firstNext := ikePayloadNone
 	if len(m.payloads) > 0 {
@@ -72,12 +92,24 @@ func (m *IKEMessage) Encode() ([]byte, error) {
 	return out, nil
 }
 
+// IKEPayload is the IKEv2 payload interface
+// All the payloads like IKENotification, IKENonce, etc. implement
+// this interface.
 type IKEPayload interface {
 	payloadType() uint8
 	marshal() ([]byte, error)
 }
 
 type (
+	// IKENotification is the IKEv2 Notification payload
+	// this implements the IKEPayload interface
+	// @example
+	// ```javascript
+	// const ikev2 = require('nuclei/ikev2');
+	// const notify = new ikev2.IKENotification();
+	// notify.NotifyMessageType = ikev2.IKE_NOTIFY_NO_PROPOSAL_CHOSEN;
+	// notify.NotificationData = [1, 2, 3];
+	// ```
 	IKENotification struct {
 		NotifyMessageType uint16
 		NotificationData  []byte
@@ -108,6 +140,14 @@ const (
 )
 
 type (
+	// IKENonce is the IKEv2 Nonce payload
+	// this implements the IKEPayload interface
+	// @example
+	// ```javascript
+	// const ikev2 = require('nuclei/ikev2');
+	// const nonce = new ikev2.IKENonce();
+	// nonce.NonceData = [1, 2, 3];
+	// ```
 	IKENonce struct {
 		NonceData []byte
 	}
