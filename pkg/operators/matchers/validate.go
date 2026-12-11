@@ -128,8 +128,8 @@ func (matcher *Matcher) validateLLM() error {
 	if matcher.Negative {
 		return fmt.Errorf("llm matcher cannot be negative")
 	}
-	if matcher.MinConfidence < 0 || matcher.MinConfidence > 1 {
-		return fmt.Errorf("llm matcher min-confidence must be between 0 and 1, got %v", matcher.MinConfidence)
+	if matcher.MinConfidence != nil && (*matcher.MinConfidence < 0 || *matcher.MinConfidence > 1) {
+		return fmt.Errorf("llm matcher min-confidence must be between 0 and 1, got %v", *matcher.MinConfidence)
 	}
 	if matcher.MaxInputTokens < 0 {
 		return fmt.Errorf("llm matcher max-input-tokens cannot be negative, got %d", matcher.MaxInputTokens)
