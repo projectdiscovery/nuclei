@@ -2,6 +2,7 @@ package utils
 
 import (
 	"fmt"
+	"net/url"
 	"path"
 	"strings"
 
@@ -169,7 +170,7 @@ func generateVariables(inputURL *urlutil.URL, removeTrailingSlash bool) map[stri
 	for k, v := range KnownVariables {
 		switch k {
 		case BaseURL:
-			knownVariables[v] = parsed.String()
+			knownVariables[v] = escapedPathURL(parsed, escapedPath)
 		case RootURL:
 			if parsed.Scheme != "" {
 				knownVariables[v] = fmt.Sprintf("%s://%s", parsed.Scheme, parsed.Host)
@@ -195,8 +196,26 @@ func generateVariables(inputURL *urlutil.URL, removeTrailingSlash bool) map[stri
 		case Scheme:
 			knownVariables[v] = parsed.Scheme
 		case Input:
-			knownVariables[v] = parsed.String()
+			knownVariables[v] = escapedPathURL(parsed, escapedPath)
 		}
 	}
 	return generators.MergeMaps(knownVariables, GenerateDNSVariables(parsed.Hostname()))
+}
+
+// escapedPathURL returns u as a string with path as its escaped path. The
+// parser decodes a percent escape into Path, and the string is built from the
+// decoded path, so a target written with %2F would go out as a segment
+// separator and %3F as the start of a query: the request would not be the one
+// the target names. {{BaseURL}} is what a template builds its request from, so
+// the escape has to survive here.
+func escapedPathURL(u *urlutil.URL, escapedPath string) string {
+	decoded, err := url.PathUnescape(escapedPath)
+	if err != nil {
+		return u.String()
+	}
+	withPath := *u.URL
+	withPath.Path = decoded
+	withPath.RawPath = escapedPath
+
+	return withPath.String()
 }
