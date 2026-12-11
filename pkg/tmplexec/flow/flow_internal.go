@@ -45,6 +45,9 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 	if len(opts.reqIDS) == 0 {
 		// execution logic for http()/dns() etc
 		for index := range f.allProtocols[opts.protoName] {
+			if f.ctx.Context().Err() != nil {
+				return matcherStatus.Load()
+			}
 			req := f.allProtocols[opts.protoName][index]
 			// transform input if required
 			inputItem := f.ctx.Input.Clone()
@@ -72,6 +75,9 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 				}
 				if storeErr := f.allErrs.Set(opts.protoName+":"+id, err); storeErr != nil {
 					f.ctx.LogError(fmt.Errorf("failed to store flow runtime errors got %v", storeErr))
+				}
+				if f.ctx.Context().Err() != nil {
+					return matcherStatus.Load()
 				}
 				// the remaining requests of the group still run, as they do in
 				// the id form below: a failed request is logged, and the next one
