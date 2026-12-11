@@ -1,0 +1,174 @@
+package templates_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/stretchr/testify/require"
+)
+
+// requireTrailingDataError matches the JSON decoder's rejection of a payload
+// that holds more than one document. The wording depends on the decoder behind
+// it: the strict template decoder says "trailing data", encoding/json says
+// "after top-level value", and the sonic-backed fast path says "Syntax error at
+// index". All three mean the second document was not ignored.
+func requireTrailingDataError(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	message := err.Error()
+	require.True(t,
+		strings.Contains(message, "trailing data") ||
+			strings.Contains(message, "after top-level value") ||
+			strings.Contains(message, "Syntax error at index"),
+		"expected a trailing-data error, got: %v", err)
+}
+
+// A template supplied as bytes has no extension to take its format from, so the
+// format is detected from the content. JSON input must go through the JSON
+// decoder, which rejects the second document of a concatenated payload; the
+// YAML decoder silently keeps the first one.
+func TestParseTemplateFromReaderRejectsTrailingJSONData(t *testing.T) {
+	setup()
+
+	const source = `{
+  "id": "reader-json-trailing",
+  "info": {"name": "reader json trailing", "author": "pdteam", "severity": "info"},
+  "http": [{"method": "GET", "path": ["{{BaseURL}}"], "matchers": [{"type": "word", "words": ["HTTP"]}]}]
+}
+{"id": "hijack", "info": {"name": "x", "author": "y", "severity": "high"}}
+`
+
+	opts := executerOpts.Copy()
+	opts.Parser = templates.NewParser()
+	_, err := templates.ParseTemplateFromReader(strings.NewReader(source), nil, opts)
+	requireTrailingDataError(t, err)
+}
+
+// A single JSON document sent as bytes still parses, including one that starts
+// with a byte order mark, which the format decision tolerates and the JSON
+// decoder does not accept on its own.
+func TestParseTemplateFromReaderDecodesJSONWithByteOrderMark(t *testing.T) {
+	setup()
+
+	const source = "\xef\xbb\xbf" + `{
+  "id": "reader-json-bom",
+  "info": {"name": "reader json bom", "author": "pdteam", "severity": "info"},
+  "http": [{"method": "GET", "path": ["{{BaseURL}}"], "matchers": [{"type": "word", "words": ["HTTP"]}]}]
+}`
+
+	opts := executerOpts.Copy()
+	opts.Parser = templates.NewParser()
+	parsed, err := templates.ParseTemplateFromReader(strings.NewReader(source), nil, opts)
+	require.NoError(t, err)
+	require.Equal(t, "reader-json-bom", parsed.ID)
+	require.Len(t, parsed.RequestsHTTP, 1)
+}
+
+// YAML flow mappings also open with '{', so detection must not claim them for
+// the JSON decoder. The whole payload has to be one JSON object for that.
+func TestParseTemplateFromReaderKeepsYAMLFlowMapping(t *testing.T) {
+	setup()
+
+	const source = `{id: reader-flow-yaml, info: {name: reader flow yaml, author: pdteam, severity: info}, http: [{method: GET, path: ["{{BaseURL}}"], matchers: [{type: word, words: [HTTP]}]}]}`
+
+	opts := executerOpts.Copy()
+	opts.Parser = templates.NewParser()
+	parsed, err := templates.ParseTemplateFromReader(strings.NewReader(source), nil, opts)
+	require.NoError(t, err, "flow-style YAML must still decode as YAML")
+	require.Equal(t, "reader-flow-yaml", parsed.ID)
+	require.Len(t, parsed.RequestsHTTP, 1)
+}
+
+// The file path knows the format from the extension, and that has to hold when
+// the template holds a preprocessor: expansion happens before decoding, and the
+// expanded JSON must still be decoded as JSON.
+func TestParsePreprocessedJSONFileRejectsTrailingData(t *testing.T) {
+	setup()
+
+	const source = `{
+  "id": "preprocessed-json-trailing",
+  "info": {"name": "preprocessed json {{randstr}}", "author": "pdteam", "severity": "info"},
+  "http": [{"method": "GET", "path": ["{{BaseURL}}"], "matchers": [{"type": "word", "words": ["HTTP"]}]}]
+}
+{"id": "hijack", "info": {"name": "x", "author": "y", "severity": "high"}}
+`
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "preprocessed-json-trailing.json")
+	require.NoError(t, os.WriteFile(path, []byte(source), 0o600))
+
+	opts := executerOpts.Copy()
+	opts.Parser = templates.NewParser()
+	_, err := templates.Parse(path, nil, opts)
+	requireTrailingDataError(t, err)
+}
+
+// The YAML path is unchanged by the format decision, including when a
+// preprocessor is expanded.
+func TestParsePreprocessedYAMLFileStillParses(t *testing.T) {
+	setup()
+
+	const source = `id: preprocessed-yaml
+info:
+  name: preprocessed yaml {{randstr}}
+  author: pdteam
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/{{randstr}}"
+    matchers:
+      - type: word
+        words:
+          - HTTP
+`
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "preprocessed-yaml.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(source), 0o600))
+
+	opts := executerOpts.Copy()
+	opts.Parser = templates.NewParser()
+	parsed, err := templates.Parse(path, nil, opts)
+	require.NoError(t, err)
+	require.Equal(t, "preprocessed-yaml", parsed.ID)
+	require.NotContains(t, parsed.RequestsHTTP[0].Path[0], "{{randstr}}")
+}
+
+// The reader path is as strict as the file path. A field the template model does
+// not know is a typo the scan would ignore, and the lax decoder accepted it
+// while the same JSON loaded as a .json file failed. One case per place a
+// template can carry one.
+func TestParseTemplateFromReaderRejectsUnknownFields(t *testing.T) {
+	setup()
+
+	tests := []struct {
+		name   string
+		source string
+	}{
+		{
+			name:   "top level",
+			source: `{"id":"unknown-top","idz":"x","info":{"name":"n","author":"a","severity":"info"},"http":[{"method":"GET","path":["{{BaseURL}}"]}]}`,
+		},
+		{
+			name:   "under info",
+			source: `{"id":"unknown-info","info":{"name":"n","author":"a","severity":"info","namez":"x"},"http":[{"method":"GET","path":["{{BaseURL}}"]}]}`,
+		},
+		{
+			name:   "under a request",
+			source: `{"id":"unknown-request","info":{"name":"n","author":"a","severity":"info"},"http":[{"method":"GET","path":["{{BaseURL}}"],"pathz":"/x"}]}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := executerOpts.Copy()
+			opts.Parser = templates.NewParser()
+			_, err := templates.ParseTemplateFromReader(strings.NewReader(tt.source), nil, opts)
+			require.Error(t, err, "an unknown field has to be rejected on the reader path too")
+			require.Contains(t, err.Error(), "unknown field")
+		})
+	}
+}
