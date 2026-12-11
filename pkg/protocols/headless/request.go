@@ -53,10 +53,6 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 		input = contextargs.NewWithInput(input.Context(), url)
 	}
 
-	if request.options.Browser.UserAgent() == "" {
-		request.options.Browser.SetUserAgent(request.compiledUserAgent)
-	}
-
 	vars := protocolutils.GenerateVariablesWithContextArgs(input, false)
 	optionVars := generators.BuildPayloadFromOptions(request.options.Options)
 	scope := request.options.NewVariablesScope(vars)
@@ -150,6 +146,9 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		Timeout:       pageTimeout,
 		DisableCookie: request.DisableCookie,
 		Options:       request.options.Options,
+		// the user agent belongs to this request, so it travels with the page
+		// rather than through the shared browser
+		UserAgent: request.compiledUserAgent,
 		// only the navigation's status speaks for the host: a failed step or
 		// a subresource from another origin does not
 		OnNavigationResponse: func(resp *http.Response) {
