@@ -254,7 +254,9 @@ type ResultEvent struct {
 }
 
 // MarshalJSON encodes the event with every map nested in Metadata keyed by
-// strings. Metadata can hold javascript args decoded from template YAML.
+// strings. Metadata can hold javascript args decoded from template YAML, and a
+// .nan or .inf there decodes to a float the encoder rejects, so those become
+// text instead of failing the whole result.
 func (r ResultEvent) MarshalJSON() ([]byte, error) {
 	// resultEvent has the fields of ResultEvent but not this method, so marshaling it does not recurse.
 	type resultEvent ResultEvent
@@ -263,7 +265,12 @@ func (r ResultEvent) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	encoded.Metadata = metadata
+	encoded.Metadata = sanitizeMetadataForJSON(metadata)
+	if len(r.Info.Metadata) > 0 {
+		info := r.Info
+		info.Metadata = sanitizeMetadataForJSON(r.Info.Metadata)
+		encoded.Info = info
+	}
 	return json.Marshal(encoded)
 }
 
