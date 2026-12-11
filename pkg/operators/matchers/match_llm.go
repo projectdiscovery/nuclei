@@ -10,6 +10,10 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
 
+// defaultMinConfidence is the floor an llm matcher uses when the template sets no
+// min-confidence of its own.
+const defaultMinConfidence = 0.5
+
 // LLMClient is re-exported for tests and callers that inject a client directly.
 type LLMClient = llmclient.Client
 
@@ -103,9 +107,8 @@ func (matcher *Matcher) MatchLLMWithAudit(corpus string, inputs []string, values
 		return false, nil, audit
 	}
 	// A verdict that states no confidence carries no number at all, which is not
-	// the same as a stated 0: it cannot meet any floor, so it never matches. That
-	// is what lets the floor keep its documented default of 0 instead of being
-	// raised to 0.5 to catch a missing field.
+	// the same as a stated 0: it cannot meet any floor, so it never matches. The
+	// default floor below therefore only ever covers a verdict that states one.
 	if verdict.Confidence == nil {
 		return false, nil, nil
 	}
@@ -116,9 +119,11 @@ func (matcher *Matcher) MatchLLMWithAudit(corpus string, inputs []string, values
 		return false, nil, nil
 	}
 
-	// The documented default is 0, and an explicit 0 asks for the same thing: any
-	// stated confidence qualifies.
-	minConfidence := 0.0
+	// A template that sets no floor gets the default, because a verdict at 0.3
+	// firing a matcher that never asked for a floor is noisier than the matcher the
+	// template declared. An explicit min-confidence: 0 is a floor the template did
+	// ask for, so it is honoured as written: any stated confidence qualifies.
+	minConfidence := defaultMinConfidence
 	if matcher.MinConfidence != nil {
 		minConfidence = *matcher.MinConfidence
 	}

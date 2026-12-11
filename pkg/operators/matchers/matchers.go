@@ -125,12 +125,16 @@ type Matcher struct {
 	Options []string `yaml:"options,omitempty" json:"options,omitempty" jsonschema:"title=allowed llm verdicts,description=Fixed set of verdicts the model may return; defaults to yes and no"`
 	// description: |
 	//   MinConfidence is the minimum confidence (0-1) an llm verdict needs to
-	//   count as a match. Defaults to 0.
+	//   count as a match. Defaults to 0.5.
+	//
+	//   The default is deliberate: with no floor at all, a verdict at 0.3 fires a
+	//   matcher that never asked for a floor, which is a noisier matcher than the
+	//   template declared.
 	//
 	//   It is a pointer so that an unset field and an explicit 0 stay different
-	//   values in the type. They mean the same thing to a match now, because the
-	//   documented default is 0, but reading a zero value to decide what the
-	//   template asked for is what made an explicit 0 behave like 0.5.
+	//   values in the type. An explicit min-confidence: 0 is a floor the template
+	//   asked for, so it is honoured: any stated confidence qualifies. A verdict
+	//   that states no confidence at all fails closed and meets no floor.
 	MinConfidence *float64 `yaml:"min-confidence,omitempty" json:"min-confidence,omitempty" jsonschema:"title=minimum llm confidence,description=Minimum confidence between 0 and 1 for an llm verdict to match"`
 	// description: |
 	// description: |

@@ -12,11 +12,11 @@ import (
 // minConfidencePtr sets the optional field the way a template does.
 func minConfidencePtr(value float64) *float64 { return &value }
 
-// The field documents its default as 0, so a template that leaves it out and one
-// that writes 0 ask for the same thing: any stated confidence counts. The type
-// keeps the two apart even though they now mean the same, because reading a zero
-// value to decide what the template asked for is what made an explicit 0 behave
-// like 0.5.
+// The field documents its default as 0.5, so a template that leaves it out gets
+// that floor and a verdict below it does not fire the matcher. A template that
+// writes 0 asks for something different and gets it: any stated confidence
+// counts. The type keeps the two apart, because reading a zero value to decide
+// what the template asked for is what made an explicit 0 behave like 0.5.
 func TestMatchLLMConfidenceFloorFollowsTheDocumentedDefault(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -24,8 +24,9 @@ func TestMatchLLMConfidenceFloorFollowsTheDocumentedDefault(t *testing.T) {
 		stated   float64
 		wantFire bool
 	}{
-		{"unset floor accepts a low stated confidence", nil, 0.2, true},
-		{"explicit zero floor accepts a low stated confidence", minConfidencePtr(0), 0.2, true},
+		{"unset floor rejects a verdict below the default", nil, 0.3, false},
+		{"unset floor accepts a verdict at the default", nil, 0.5, true},
+		{"explicit zero floor accepts a low stated confidence", minConfidencePtr(0), 0.3, true},
 		{"explicit zero floor accepts a stated zero", minConfidencePtr(0), 0, true},
 		{"explicit floor rejects a lower stated confidence", minConfidencePtr(0.8), 0.7, false},
 		{"explicit floor accepts a higher stated confidence", minConfidencePtr(0.8), 0.9, true},
@@ -65,15 +66,28 @@ func TestMatchLLMConfidenceMustBeStated(t *testing.T) {
 	}
 }
 
-// A native judge reports a confidence as a number, so it always states one.
+// A native judge reports a confidence as a number, so it always states one, and
+// it is held to the same default floor a text verdict is.
 func TestMatchLLMJudgeUsesTheDocumentedFloor(t *testing.T) {
 	m := llmMatcher("is this an admin panel?")
-	m.SetLLMClient(&stubJudge{verdict: llmclient.Verdict{Label: "yes", Confidence: 0.1, Model: "judge-1"}})
+	judge := &stubJudge{verdict: llmclient.Verdict{Label: "yes", Confidence: 0.1, Model: "judge-1"}}
+	m.SetLLMClient(judge)
 
 	ok, _, audit := m.MatchLLMWithAudit("<form ...>", nil, nil)
-	require.True(t, ok)
+	require.False(t, ok, "a judge verdict below the default floor must not fire")
 	require.NotNil(t, audit)
 	require.InDelta(t, 0.1, audit.Confidence, 1e-9)
+
+	judge.verdict.Confidence = 0.6
+	ok, _, audit = m.MatchLLMWithAudit("<form ...>", nil, nil)
+	require.True(t, ok)
+	require.NotNil(t, audit)
+	require.InDelta(t, 0.6, audit.Confidence, 1e-9)
+}
+
+// The default is the documented 0.5, kept in one place.
+func TestMinConfidenceDefaultIsHalf(t *testing.T) {
+	require.Equal(t, 0.5, defaultMinConfidence)
 }
 
 // The type has to keep an unset field apart from an explicit 0, which is what a
