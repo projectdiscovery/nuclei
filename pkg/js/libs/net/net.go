@@ -345,6 +345,12 @@ func tlsConfigFromOptions(address string, opts TLSOptions) (*tls.Config, error) 
 }
 
 func openTLS(ctx context.Context, protocol, address string, opts TLSOptions) (*NetConn, error) {
+	// The direct path below dials through Fastdialer without going through
+	// Dial, so the address is validated here for every branch.
+	if err := protocolstate.ValidateDialAddress(address); err != nil {
+		return nil, err
+	}
+
 	timeout := getTimeoutFromContext(ctx)
 	config, err := tlsConfigFromOptions(address, opts)
 	if err != nil {

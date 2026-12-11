@@ -21,6 +21,13 @@ import (
 func runAddressRequest(t *testing.T, target, address string) error {
 	t.Helper()
 
+	return runAddressRequestWithPorts(t, target, address, "")
+}
+
+// runAddressRequestWithPorts is runAddressRequest with a template port list.
+func runAddressRequestWithPorts(t *testing.T, target, address, ports string) error {
+	t.Helper()
+
 	options := testutils.DefaultOptions.Copy()
 	options.SetExecutionID(t.Name())
 	testutils.Init(options)
@@ -31,6 +38,7 @@ func runAddressRequest(t *testing.T, target, address string) error {
 	request := &Request{
 		ID:       "network-empty-port",
 		Address:  []string{address},
+		Port:     ports,
 		ReadSize: 2,
 	}
 	require.NoError(t, request.Compile(executerOpts))
@@ -72,4 +80,14 @@ func TestAddressWithPortIsDialed(t *testing.T) {
 	port := serveReply(t, okReply)
 
 	require.NoError(t, runAddressRequest(t, "127.0.0.1:"+port, "{{Host}}:{{Port}}"))
+}
+
+// TestOpenPortPreflightDoesNotDialPortZero covers the preflight that runs when a
+// template lists more than one port: it dials each candidate before
+// executeAddress validates anything, so a target that pins port 0 must be
+// refused there too.
+func TestOpenPortPreflightDoesNotDialPortZero(t *testing.T) {
+	err := runAddressRequestWithPorts(t, "127.0.0.1:0", "{{Hostname}}", "80,443")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "refusing to dial")
 }

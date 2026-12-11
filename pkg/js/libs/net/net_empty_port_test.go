@@ -28,3 +28,22 @@ func TestDialRejectsAddressWithoutPort(t *testing.T) {
 		})
 	}
 }
+
+// TestOpenTLSRejectsAddressWithoutPort covers the TLS entry point, which dials
+// through Fastdialer directly when no proxy and no explicit ServerName are set,
+// so it does not reach Dial.
+func TestOpenTLSRejectsAddressWithoutPort(t *testing.T) {
+	opts := &types.Options{ExecutionId: "net-tls-empty-port-" + t.Name()}
+	require.NoError(t, protocolstate.Init(opts))
+	t.Cleanup(func() { protocolstate.Close(opts.ExecutionId) })
+
+	ctx := context.WithValue(context.Background(), "executionId", opts.ExecutionId) // nolint: staticcheck
+
+	for _, address := range []string{"127.0.0.1:", "127.0.0.1:0"} {
+		t.Run(address, func(t *testing.T) {
+			_, err := OpenTLS(ctx, "tcp", address)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "refusing to dial")
+		})
+	}
+}

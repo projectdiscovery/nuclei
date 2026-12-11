@@ -69,6 +69,12 @@ func (request *Request) getOpenPorts(target *contextargs.Context) ([]string, err
 			errs = append(errs, err)
 			continue
 		}
+		// The preflight dials every candidate port before executeAddress runs,
+		// so an address without a port is refused here as well.
+		if err := protocolstate.ValidateDialAddress(addr); err != nil {
+			errs = append(errs, err)
+			continue
+		}
 		if request.dialer == nil {
 			request.dialer, _ = networkclientpool.Get(request.options.Options, &networkclientpool.Configuration{})
 		}
