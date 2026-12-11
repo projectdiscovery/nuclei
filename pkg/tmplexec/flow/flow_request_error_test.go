@@ -73,10 +73,70 @@ func TestFlowSendsRequestsAfterRequestError(t *testing.T) {
 	require.NoError(t, template.Executer.Compile())
 
 	input := contextargs.NewWithInput(context.Background(), server.URL)
-	_, err = template.Executer.Execute(scan.NewScanContext(context.Background(), input))
-	// the failed request is reported as the flow's error; that is not what this
-	// test is about
-	_ = err
-
+	matched, err := template.Executer.Execute(scan.NewScanContext(context.Background(), input))
+	require.Error(t, err, "the failed first request must be retained in the flow error")
+	require.ErrorContains(t, err, "http:http_1")
+	require.True(t, matched, "the second request matched and must report matched=true")
 	require.Equal(t, int32(1), hits.Load(), "the request after the failed one must be sent")
+}
+
+const flowCancelTemplate = `id: flow-cancel-stops-group
+
+info:
+  name: flow cancel stops group
+  author: test
+  severity: info
+
+flow: http()
+
+http:
+  - method: GET
+    path:
+      - "%s/a"
+    matchers:
+      - type: status
+        status:
+          - 200
+  - method: GET
+    path:
+      - "%s/b"
+    matchers:
+      - type: status
+        status:
+          - 200
+`
+
+//nolint:paralleltest // setup() fills a package-level executerOpts
+func TestFlowStopsRemainingRequestsOnContextCancel(t *testing.T) {
+	setup()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	var firstHits, secondHits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/a":
+			firstHits.Add(1)
+			cancel()
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/b":
+			secondHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	path := filepath.Join(t.TempDir(), "flow-cancel-stops-group.yaml")
+	require.NoError(t, os.WriteFile(path, fmt.Appendf(nil, flowCancelTemplate, server.URL, server.URL), 0o600))
+
+	template, err := templates.Parse(path, nil, executerOpts)
+	require.NoError(t, err)
+	require.NoError(t, template.Executer.Compile())
+
+	input := contextargs.NewWithInput(ctx, server.URL)
+	_, _ = template.Executer.Execute(scan.NewScanContext(ctx, input))
+
+	require.Equal(t, int32(1), firstHits.Load(), "first request should have run")
+	require.Zero(t, secondHits.Load(), "remaining requests must not run after context cancellation")
 }
