@@ -122,6 +122,11 @@ type Runner struct {
 	fuzzStats       *fuzzStats.Tracker
 	dastServer      *server.DASTServer
 	llmClient       llmclient.Client
+
+	// resumeInputsDigest identifies the ordered input list of this run. The
+	// resume positions are indexes into the list the checkpoint was written for,
+	// so this is what tells whether a loaded checkpoint still describes it.
+	resumeInputsDigest string
 }
 
 // New creates a new client for running the enumeration process.
@@ -333,6 +338,9 @@ func New(options *types.Options) (*Runner, error) {
 		return nil, errors.Wrap(err, "could not create input provider")
 	}
 	runner.inputProvider = inputProvider
+	// The digest is taken here, once: the provider is iterated for the whole
+	// scan and the list does not change after this point.
+	runner.resumeInputsDigest = inputsDigest(inputProvider)
 
 	// Create the output file if asked
 	outputWriter, err := output.NewStandardWriter(options)
@@ -389,6 +397,14 @@ func New(options *types.Options) (*Runner, error) {
 		err = json.Unmarshal(file, &resumeCfg)
 		if err != nil {
 			return nil, err
+		}
+
+		// The positions in the file are indexes into the list it was written
+		// for. When this run's list is another one they point at other targets,
+		// so they are dropped and every target runs: repeating work is safe,
+		// skipping targets this run never ran loses findings.
+		if dropped, mismatch := resumeCfg.ApplyInputsDigest(runner.resumeInputsDigest); mismatch {
+			runner.Logger.Warning().Msgf("The input list changed since the resume file was written: running every target, and dropping the saved progress of %d template(s)", dropped)
 		}
 
 		resumeCfg.Compile()
@@ -1193,6 +1209,10 @@ func (r *Runner) SaveResumeConfig(path string) error {
 			return fmt.Errorf("create resume directory %q: %w", dir, err)
 		}
 	}
+
+	// The checkpoint says which input list its positions describe, so a resumed
+	// scan can tell whether they still apply.
+	r.resumeCfg.SetInputsDigest(r.resumeInputsDigest)
 
 	data, err := json.MarshalIndent(r.resumeCfg.Snapshot(), "", "\t")
 	if err != nil {

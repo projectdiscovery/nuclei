@@ -33,6 +33,13 @@ type ResumeCfg struct {
 	sync.RWMutex
 	ResumeFrom map[string]*ResumeInfo `json:"resumeFrom"`
 	Current    map[string]*ResumeInfo `json:"-"`
+	// InputsDigest identifies the ordered input list the saved positions are
+	// indexes into. A position means "the nth input", so the same positions
+	// describe another set of targets once the list changes: the digest is what
+	// lets a resumed scan tell that the checkpoint is not about its own list.
+	// A checkpoint written before the field existed carries none, and cannot be
+	// checked.
+	InputsDigest string `json:"inputsDigest,omitempty"`
 }
 
 type ResumeInfo struct {
@@ -123,8 +130,9 @@ func (resumeCfg *ResumeCfg) Clone() *ResumeCfg {
 	}
 
 	return &ResumeCfg{
-		ResumeFrom: resumeFrom,
-		Current:    current,
+		ResumeFrom:   resumeFrom,
+		Current:      current,
+		InputsDigest: resumeCfg.InputsDigest,
 	}
 }
 
@@ -184,4 +192,52 @@ func (resumeCfg *ResumeCfg) Compile() {
 		}
 		resumeInfo.DoAbove = max
 	}
+}
+
+// SetInputsDigest records the digest of the input list this scan iterates, so
+// the checkpoint it saves says which list its positions describe.
+func (resumeCfg *ResumeCfg) SetInputsDigest(digest string) {
+	resumeCfg.Lock()
+	defer resumeCfg.Unlock()
+	resumeCfg.InputsDigest = digest
+}
+
+// MatchesInputs reports whether the saved positions were written for the input
+// list with this digest. A checkpoint that carries no digest was written before
+// the field existed and cannot be checked, so it is trusted.
+func (resumeCfg *ResumeCfg) MatchesInputs(digest string) bool {
+	resumeCfg.RLock()
+	defer resumeCfg.RUnlock()
+	return resumeCfg.InputsDigest == "" || resumeCfg.InputsDigest == digest
+}
+
+// ApplyInputsDigest records the digest of the input list this run iterates and
+// reports whether the saved positions were written for it. A checkpoint that
+// carries no digest cannot be checked and is trusted. When the digests differ
+// the saved positions describe another list, so they are dropped, and the
+// number of templates whose progress was dropped is returned with the mismatch.
+func (resumeCfg *ResumeCfg) ApplyInputsDigest(digest string) (dropped int, mismatch bool) {
+	resumeCfg.Lock()
+	defer resumeCfg.Unlock()
+
+	mismatch = resumeCfg.InputsDigest != "" && resumeCfg.InputsDigest != digest
+	if mismatch {
+		dropped = len(resumeCfg.ResumeFrom)
+		resumeCfg.ResumeFrom = make(map[string]*ResumeInfo)
+	}
+	resumeCfg.InputsDigest = digest
+
+	return dropped, mismatch
+}
+
+// DropProgress forgets the saved positions, so every target of every template
+// runs again. Current is left alone: it is this scan's own progress and is not
+// saved. It returns the number of templates whose saved progress was dropped,
+// which is the work the caller is repeating.
+func (resumeCfg *ResumeCfg) DropProgress() int {
+	resumeCfg.Lock()
+	defer resumeCfg.Unlock()
+	dropped := len(resumeCfg.ResumeFrom)
+	resumeCfg.ResumeFrom = make(map[string]*ResumeInfo)
+	return dropped
 }
