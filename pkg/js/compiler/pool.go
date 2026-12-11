@@ -228,6 +228,30 @@ func registerExportHelpers(runtime *goja.Runtime, opts *ExecuteOptions, buff *by
 			return goja.Null()
 		},
 	})
+	// register ExportAsList function
+	_ = gojs.RegisterFuncWithSignature(runtime, gojs.FuncOpts{
+		Name:        "ExportAsList",
+		Signatures:  []string{"ExportAsList(key string,value any)"},
+		Description: "Exports an array with the specified key, keeping its elements, so the protocol emits one event per element",
+		FuncDecl: func(call goja.FunctionCall, runtime *goja.Runtime) goja.Value {
+			if len(call.Arguments) != 2 {
+				panic(runtime.ToValue("ExportAsList expects 2 arguments"))
+			}
+			key := call.Argument(0).String()
+			exported := call.Argument(1).Export()
+			value := reflect.ValueOf(exported)
+			if !value.IsValid() || value.Kind() != reflect.Slice {
+				// an event per element needs a value that has elements
+				panic(runtime.ToValue("ExportAsList expects an array as its second argument"))
+			}
+			elements := make([]interface{}, value.Len())
+			for i := range elements {
+				elements[i] = value.Index(i).Interface()
+			}
+			opts.exports[key] = ExportedList(elements)
+			return goja.Null()
+		},
+	})
 }
 
 // Internal purposes i.e generating bindings
