@@ -1920,6 +1920,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			hostname = parsed.Host
 		}
 		options := *generatedRequest.original.rawhttpClient.Options
+		// The template's own cap, not the shared client's default: rawhttp
+		// reads MaxRedirects from the per-call options.
+		if request.MaxRedirects > 0 {
+			options.MaxRedirects = request.MaxRedirects
+		}
 		options.FollowRedirects = request.Redirects
 		options.CustomRawBytes = generatedRequest.rawRequest.UnsafeRawBytes
 		options.ForceReadAllBody = request.ForceReadAllBody
