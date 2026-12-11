@@ -122,3 +122,76 @@ func TestPlanRunCoversAlternativesOfAFinishedOriginThePlanLacks(t *testing.T) {
 	require.True(t, run.Skip("00000000000000a2"), "its origin is covered")
 	require.NoError(t, run.close())
 }
+
+// A plan file written by a run that was cut off ends in a partial line. The
+// plan is still usable: its complete entries run, and the partial one is read
+// from its start when the rest of the line arrives.
+func TestPlanRunReadsAPlanWhoseLastLineWasCutOff(t *testing.T) {
+	planFile := filepath.Join(t.TempDir(), "plan.jsonl")
+	require.NoError(t, os.WriteFile(planFile, []byte(`{"id":"00000000000000a1","target":"https://a.example","templates":["generic"]}
+{"id":"00000000000000b1","target":"https://b.exa`), 0o644))
+
+	run, err := openPlanRun(planFile)
+	require.NoError(t, err)
+	require.Len(t, run.entries, 1, "the complete entry is read")
+	require.False(t, run.Skip("00000000000000a1"))
+	require.True(t, run.Skip("00000000000000b1"), "the cut-off entry is not in the plan yet")
+
+	file, err := os.OpenFile(planFile, os.O_APPEND|os.O_WRONLY, 0o644)
+	require.NoError(t, err)
+	_, err = file.WriteString(`mple","templates":["generic"]}` + "\n")
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+
+	run.poll(func(err error) { t.Error(err) })
+	require.False(t, run.Skip("00000000000000b1"), "the completed line is read from its start")
+	require.NoError(t, run.close())
+}
+
+// A last line that is complete but has no trailing newline is still an entry,
+// so a plan edited by hand is not cut short.
+func TestPlanRunReadsACompleteLastLineWithoutANewline(t *testing.T) {
+	planFile := filepath.Join(t.TempDir(), "plan.jsonl")
+	require.NoError(t, os.WriteFile(planFile, []byte(`{"id":"00000000000000c1","target":"https://c.example","templates":["generic"]}`), 0o644))
+
+	run, err := openPlanRun(planFile)
+	require.NoError(t, err)
+	require.Len(t, run.entries, 1)
+	require.False(t, run.Skip("00000000000000c1"))
+	require.NoError(t, run.close())
+}
+
+func TestPlanRunRejectsInvalidUnterminatedFinalLine(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{
+			name:    "invalid id without newline",
+			content: `{"id":"00000000000000a1"}` + "\n" + `{"id":"not-hex"}`,
+			wantErr: "invalid id",
+		},
+		{
+			name:    "invalid alternative-to without newline",
+			content: `{"id":"00000000000000a1"}` + "\n" + `{"id":"00000000000000a2","alternative-to":"bad"}`,
+			wantErr: "invalid alternative-to",
+		},
+		{
+			name:    "non-json garbage without newline",
+			content: `{"id":"00000000000000a1"}` + "\n" + `not json`,
+			wantErr: "plan.jsonl:2",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			planFile := filepath.Join(t.TempDir(), "plan.jsonl")
+			require.NoError(t, os.WriteFile(planFile, []byte(tc.content), 0o644))
+
+			_, err := openPlanRun(planFile)
+			require.Error(t, err)
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
