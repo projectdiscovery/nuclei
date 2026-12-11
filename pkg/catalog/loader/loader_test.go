@@ -3,10 +3,13 @@ package loader
 import (
 	"bytes"
 	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -1103,4 +1106,299 @@ http:
 	require.True(t, loaded[0].Verified)
 	require.Equal(t, verifier, loaded[0].TemplateVerifier)
 	require.Equal(t, before+1, templates.SignatureStatsSnapshot()[verifier], "the runtime verifier is counted")
+}
+
+// newWorkflowValidateStore builds a store in validation mode for the given
+// workflow files, mirroring how the CLI passes -w.
+func newWorkflowValidateStore(t *testing.T, executionID string, workflowPaths []string) (*Store, *bytes.Buffer) {
+	t.Helper()
+
+	options := testutils.DefaultOptions.Copy()
+	var output bytes.Buffer
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetWriter(&utils.CaptureWriter{Buffer: &output})
+	logger.SetMaxLevel(levels.LevelDebug)
+	options.Logger = logger
+	options.ExecutionId = executionID
+	options.Workflows = workflowPaths
+	options.Validate = true
+	options.TemplateLoadingConcurrency = 1
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	catalog := disk.NewCatalog("")
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	executerOpts.Catalog = catalog
+	parser := templates.NewParser()
+	parser.ShouldValidate = true
+	executerOpts.Parser = parser
+	executerOpts.Logger = options.Logger
+
+	workflowLoader, err := workflow.NewLoader(executerOpts)
+	require.NoError(t, err)
+	executerOpts.WorkflowLoader = workflowLoader
+
+	store, err := New(NewConfig(options, catalog, executerOpts))
+	require.NoError(t, err)
+	return store, &output
+}
+
+const validateWorkflowBaseTemplate = `id: base-template
+
+info:
+  name: Base Template
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers:
+      - type: word
+        words:
+          - "hello"
+        name: hello-matcher
+`
+
+func writeValidateFile(t *testing.T, path, contents string) string {
+	t.Helper()
+	require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+	return path
+}
+
+// TestValidateTemplatesRejectsMissingMatcherSubtemplate covers a subtemplate
+// nested under a matcher: the step's own subtemplates were validated, the
+// matcher's were not, so a workflow that names a template that does not exist
+// passed -validate.
+func TestValidateTemplatesRejectsMissingMatcherSubtemplate(t *testing.T) {
+	dir := t.TempDir()
+	base := writeValidateFile(t, filepath.Join(dir, "base.yaml"), validateWorkflowBaseTemplate)
+	missing := filepath.Join(dir, "does-not-exist.yaml")
+	workflowPath := writeValidateFile(t, filepath.Join(dir, "matcher-subtemplate.yaml"), `id: matcher-subtemplate-workflow
+
+info:
+  name: Matcher Subtemplate Workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: `+base+`
+    matchers:
+      - name: hello-matcher
+        subtemplates:
+          - template: `+missing+`
+`)
+
+	store, output := newWorkflowValidateStore(t, "loader-validate-matcher-subtemplate", []string{workflowPath})
+	require.Error(t, store.ValidateTemplates())
+	require.Contains(t, output.String(), missing)
+}
+
+// TestValidateTemplatesRejectsMissingSubtemplateOfWorkflowPassedAsTemplate
+// covers a workflow file handed to -t: the workflow branches were skipped for
+// every template that has workflows, so the templates the workflow names were
+// never resolved.
+func TestValidateTemplatesRejectsMissingSubtemplateOfWorkflowPassedAsTemplate(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "does-not-exist.yaml")
+	workflowPath := writeValidateFile(t, filepath.Join(dir, "subtemplate.yaml"), `id: subtemplate-workflow
+
+info:
+  name: Subtemplate Workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: `+missing+`
+`)
+
+	store, output := newValidateStore(t, "loader-validate-workflow-as-template", workflowPath)
+	require.Error(t, store.ValidateTemplates())
+	require.Contains(t, output.String(), missing)
+}
+
+// TestValidateTemplatesAcceptsWorkflowWithExistingTemplates is the positive
+// control for the two cases above: a workflow whose step and matcher
+// subtemplate both resolve is valid, whichever flag hands it over.
+func TestValidateTemplatesAcceptsWorkflowWithExistingTemplates(t *testing.T) {
+	dir := t.TempDir()
+	base := writeValidateFile(t, filepath.Join(dir, "base.yaml"), validateWorkflowBaseTemplate)
+	sub := writeValidateFile(t, filepath.Join(dir, "sub.yaml"), strings.ReplaceAll(validateWorkflowBaseTemplate, "base-template", "sub-template"))
+	workflowPath := writeValidateFile(t, filepath.Join(dir, "valid.yaml"), `id: valid-workflow
+
+info:
+  name: Valid Workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: `+base+`
+    subtemplates:
+      - template: `+sub+`
+    matchers:
+      - name: hello-matcher
+        subtemplates:
+          - template: `+sub+`
+`)
+
+	t.Run("workflows-flag", func(t *testing.T) {
+		store, output := newWorkflowValidateStore(t, "loader-validate-valid-workflow-w", []string{workflowPath})
+		require.NoError(t, store.ValidateTemplates(), output.String())
+	})
+
+	t.Run("templates-flag", func(t *testing.T) {
+		store, output := newValidateStore(t, "loader-validate-valid-workflow-t", workflowPath)
+		require.NoError(t, store.ValidateTemplates(), output.String())
+	})
+}
+
+// TestValidateTemplatesAcceptsTagsOnlyWorkflowStep covers a step that selects
+// its templates by tag: it names no path, and an empty path resolved to the
+// working directory, which was then walked and had to contain templates for
+// validation to pass.
+func TestValidateTemplatesAcceptsTagsOnlyWorkflowStep(t *testing.T) {
+	workflowPath := writeValidateFile(t, filepath.Join(t.TempDir(), "tags-step.yaml"), `id: tags-step-workflow
+
+info:
+  name: Tags Step Workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - tags: probe-tag
+`)
+
+	// an empty directory: any template found here would have to come from the
+	// working directory rather than the workflow
+	empty := t.TempDir()
+	t.Chdir(empty)
+
+	store, output := newWorkflowValidateStore(t, "loader-validate-tags-step", []string{workflowPath})
+	require.NoError(t, store.ValidateTemplates(), output.String())
+}
+
+func newMetadataListStore(t *testing.T, executionID string, templatePaths []string) *Store {
+	t.Helper()
+
+	var output bytes.Buffer
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetWriter(&utils.CaptureWriter{Buffer: &output})
+	logger.SetMaxLevel(levels.LevelDebug)
+
+	options := testutils.DefaultOptions.Copy()
+	options.Logger = logger
+	options.ExecutionId = executionID
+	options.Templates = templatePaths
+	options.TemplateList = true
+	catalog := disk.NewCatalog("")
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	executerOpts.Catalog = catalog
+	executerOpts.Parser = templates.NewParser()
+	executerOpts.Logger = logger
+
+	store, err := New(NewConfig(options, catalog, executerOpts))
+	require.NoError(t, err)
+	return store
+}
+
+const duplicateIDTemplate = `id: %s
+
+info:
+  name: %s
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+
+func loadedTemplatePaths(store *Store) []string {
+	paths := make([]string, 0, len(store.Templates()))
+	for _, template := range store.Templates() {
+		paths = append(paths, template.Path)
+	}
+	return paths
+}
+
+// TestLoadTemplatesOnlyMetadataListsTemplatesInPathOrder covers -tl / -td:
+// the templates were collected in a map and listed in map iteration order, so
+// every run printed them in a different order.
+func TestLoadTemplatesOnlyMetadataListsTemplatesInPathOrder(t *testing.T) {
+	dir := t.TempDir()
+	var written []string
+	for _, name := range []string{"zeta", "alpha", "mike", "bravo", "yankee", "charlie"} {
+		written = append(written, writeValidateFile(t, filepath.Join(dir, name+".yaml"),
+			fmt.Sprintf(duplicateIDTemplate, name+"-template", name)))
+	}
+	slices.Sort(written)
+
+	var first []string
+	for run := range 3 {
+		store := newMetadataListStore(t, fmt.Sprintf("loader-list-order-%d", run), []string{dir})
+		require.NoError(t, store.LoadTemplatesOnlyMetadata())
+
+		got := loadedTemplatePaths(store)
+		require.Equal(t, written, got, "run %d did not list the templates in path order", run)
+		if run == 0 {
+			first = got
+		} else {
+			require.Equal(t, first, got, "run %d listed the templates in a different order", run)
+		}
+	}
+}
+
+// TestLoadTemplatesOnlyMetadataKeepsFirstDuplicateIDByPath covers the same
+// listing path with two files sharing one template ID: the file that survived
+// was whichever the map yielded first.
+func TestLoadTemplatesOnlyMetadataKeepsFirstDuplicateIDByPath(t *testing.T) {
+	dir := t.TempDir()
+	first := writeValidateFile(t, filepath.Join(dir, "a-shared.yaml"),
+		fmt.Sprintf(duplicateIDTemplate, "shared-template", "first"))
+	writeValidateFile(t, filepath.Join(dir, "b-shared.yaml"),
+		fmt.Sprintf(duplicateIDTemplate, "shared-template", "second"))
+
+	for run := range 5 {
+		store := newMetadataListStore(t, fmt.Sprintf("loader-list-duplicate-%d", run), []string{dir})
+		require.NoError(t, store.LoadTemplatesOnlyMetadata())
+
+		require.Len(t, store.Templates(), 1)
+		require.Equal(t, first, store.Templates()[0].Path, "run %d kept the other file with the same template ID", run)
+	}
+}
+
+// TestLoadTemplatesWithTagsKeepsFirstDuplicateIDByPath is the same contract for
+// a scan load: the retained file of two that share an ID is the first in path
+// order, not whichever goroutine finished first.
+func TestLoadTemplatesWithTagsKeepsFirstDuplicateIDByPath(t *testing.T) {
+	dir := t.TempDir()
+	first := writeValidateFile(t, filepath.Join(dir, "a-shared.yaml"),
+		fmt.Sprintf(duplicateIDTemplate, "shared-scan-template", "first"))
+	writeValidateFile(t, filepath.Join(dir, "b-shared.yaml"),
+		fmt.Sprintf(duplicateIDTemplate, "shared-scan-template", "second"))
+	distinct := writeValidateFile(t, filepath.Join(dir, "c-distinct.yaml"),
+		fmt.Sprintf(duplicateIDTemplate, "distinct-scan-template", "distinct"))
+
+	for run := range 5 {
+		store, _ := newValidateStore(t, fmt.Sprintf("loader-scan-duplicate-%d", run), dir)
+		store.config.ExecutorOptions.Options.Validate = false
+		loaded, err := store.LoadTemplates([]string{dir})
+		require.NoError(t, err)
+
+		require.Equal(t, []string{first, distinct}, pathsOf(loaded), "run %d", run)
+	}
+}
+
+func pathsOf(loaded []*templates.Template) []string {
+	paths := make([]string, 0, len(loaded))
+	for _, template := range loaded {
+		paths = append(paths, template.Path)
+	}
+	return paths
 }

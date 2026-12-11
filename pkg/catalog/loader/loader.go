@@ -3,6 +3,7 @@ package loader
 import (
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"slices"
@@ -616,7 +617,10 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 	isListOrDisplay := store.config.ExecutorOptions.Options.TemplateList ||
 		store.config.ExecutorOptions.Options.TemplateDisplay
 
-	for templatePath := range validPaths {
+	// The listing is user-facing, so it is emitted in path order: two runs print
+	// the same list, and when two files share a template ID the first in path
+	// order is the one kept.
+	for _, templatePath := range slices.Sorted(maps.Keys(validPaths)) {
 		template, _, _ := templatesCache.Has(templatePath)
 		if template == nil {
 			continue
@@ -679,18 +683,18 @@ func (store *Store) ValidateTemplates() error {
 }
 
 func (store *Store) areWorkflowsValid(filteredWorkflowPaths map[string]struct{}) bool {
-	return store.areWorkflowOrTemplatesValid(filteredWorkflowPaths, true, func(templatePath string, tagFilter *templates.TagFilter) (bool, error) {
+	return store.areWorkflowOrTemplatesValid(filteredWorkflowPaths, func(templatePath string, tagFilter *templates.TagFilter) (bool, error) {
 		return store.config.ExecutorOptions.Parser.LoadWorkflow(templatePath, store.config.Catalog)
 	})
 }
 
 func (store *Store) areTemplatesValid(filteredTemplatePaths map[string]struct{}) bool {
-	return store.areWorkflowOrTemplatesValid(filteredTemplatePaths, false, func(templatePath string, tagFilter *templates.TagFilter) (bool, error) {
+	return store.areWorkflowOrTemplatesValid(filteredTemplatePaths, func(templatePath string, tagFilter *templates.TagFilter) (bool, error) {
 		return store.config.ExecutorOptions.Parser.LoadTemplate(templatePath, store.tagFilter, nil, store.config.Catalog)
 	})
 }
 
-func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string]struct{}, isWorkflow bool, load func(templatePath string, tagFilter *templates.TagFilter) (bool, error)) bool {
+func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string]struct{}, load func(templatePath string, tagFilter *templates.TagFilter) (bool, error)) bool {
 	areTemplatesValid := true
 
 	for templatePath := range filteredTemplatePaths {
@@ -735,26 +739,23 @@ func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string
 				// areTemplatesValid = false
 				store.logger.Warning().Msgf("Found duplicate template ID during validation '%s' => '%s': %s\n", templatePath, existingTemplatePath, template.ID)
 			}
-
-			if !isWorkflow && template.HasWorkflows() {
-				continue
-			}
 		}
 
 		// A scan skips an unsigned template when -disable-unsigned-templates is
 		// set, so validation must not call that template valid: a CI gate that
 		// runs -validate would pass a template the scan then refuses to use.
-		if !isWorkflow && !template.Verified && store.config.ExecutorOptions.Options.DisableUnsignedTemplates {
+		if !template.HasWorkflows() && !template.Verified && store.config.ExecutorOptions.Options.DisableUnsignedTemplates {
 			store.logger.Warning().Msgf("Unsigned template %s (%s) would be skipped by the scan: -disable-unsigned-templates is set\n", templatePath, template.ID)
 			areTemplatesValid = false
 			continue
 		}
 
-		if isWorkflow {
-			if !areWorkflowTemplatesValid(store, template.Workflows) {
-				areTemplatesValid = false
-				continue
-			}
+		// A workflow is validated through the templates it names, whichever
+		// flag handed it over: a workflow step runs the same way whether the
+		// file came from -w or from a directory given to -t.
+		if !areWorkflowTemplatesValid(store, template.Workflows) {
+			areTemplatesValid = false
+			continue
 		}
 	}
 
@@ -765,6 +766,22 @@ func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemp
 	for _, workflow := range workflows {
 		if !areWorkflowTemplatesValid(store, workflow.Subtemplates) {
 			return false
+		}
+
+		// A matcher's subtemplates run once the step matched, so they are part
+		// of the workflow and are resolved like the step's own subtemplates.
+		for _, matcher := range workflow.Matchers {
+			if !areWorkflowTemplatesValid(store, matcher.Subtemplates) {
+				return false
+			}
+		}
+
+		// A step that selects its templates by tag names no path. The tags are
+		// resolved against the templates directory when the workflow loads, and
+		// an empty path would otherwise resolve to the working directory, which
+		// then has to hold templates for validation to pass.
+		if workflow.Template == "" {
+			continue
 		}
 
 		_, err := store.config.Catalog.GetTemplatePath(workflow.Template)
@@ -835,29 +852,9 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 	store.logErroredTemplates(errs)
 
 	loadedTemplates := sliceutil.NewSyncSlice[*templates.Template]()
-	loadedTemplateIDs := mapsutil.NewSyncLockMap[string, struct{}]()
 
 	loadTemplate := func(tmpl *templates.Template) {
-		if loadedTemplateIDs.Has(tmpl.ID) {
-			store.logger.Debug().Msgf("Skipping duplicate template ID '%s' from path '%s'", tmpl.ID, tmpl.Path)
-			return
-		}
-
-		_ = loadedTemplateIDs.Set(tmpl.ID, struct{}{})
-
 		loadedTemplates.Append(tmpl)
-		// increment signed/unsigned counters. RecordSignature creates the
-		// counter for verifiers registered at runtime, which SignatureStats
-		// does not preallocate.
-		if tmpl.Verified {
-			verifier := tmpl.TemplateVerifier
-			if verifier == "" {
-				verifier = keys.PDVerifier
-			}
-			templates.RecordSignature(verifier)
-		} else {
-			templates.RecordSignature(templates.Unsigned)
-		}
 	}
 
 	// noteExcludedByTag surfaces a template the index filter dropped because it
@@ -1057,7 +1054,35 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 		return loadedTemplates.Slice[i].Path < loadedTemplates.Slice[j].Path
 	})
 
-	return loadedTemplates.Slice, nil
+	// Templates are deduplicated by ID here rather than as they load: the load
+	// runs on several goroutines, so deciding on arrival kept whichever file
+	// finished first, and two runs could load different files with the same ID.
+	// The first path in the sorted order above is the one kept.
+	finalTemplates := make([]*templates.Template, 0, len(loadedTemplates.Slice))
+	loadedTemplateIDs := make(map[string]struct{}, len(loadedTemplates.Slice))
+	for _, tmpl := range loadedTemplates.Slice {
+		if _, ok := loadedTemplateIDs[tmpl.ID]; ok {
+			store.logger.Debug().Msgf("Skipping duplicate template ID '%s' from path '%s'", tmpl.ID, tmpl.Path)
+			continue
+		}
+		loadedTemplateIDs[tmpl.ID] = struct{}{}
+		finalTemplates = append(finalTemplates, tmpl)
+
+		// increment signed/unsigned counters. RecordSignature creates the
+		// counter for verifiers registered at runtime, which SignatureStats
+		// does not preallocate.
+		if tmpl.Verified {
+			verifier := tmpl.TemplateVerifier
+			if verifier == "" {
+				verifier = keys.PDVerifier
+			}
+			templates.RecordSignature(verifier)
+		} else {
+			templates.RecordSignature(templates.Unsigned)
+		}
+	}
+
+	return finalTemplates, nil
 }
 
 // IsHTTPBasedProtocolUsed returns true if http/headless protocol is being used for
