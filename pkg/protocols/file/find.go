@@ -223,7 +223,9 @@ func callInputPath(ctx context.Context, callback func(string) error, path string
 func (request *Request) validatePath(absPath, item string, inArchive bool) bool {
 	// extensions are matched case-insensitively, so IMG.JPG is treated like img.jpg
 	extension := strings.ToLower(filepath.Ext(item))
-	// extension check
+	// extension check. the list holds extensions and mime types, so a file
+	// whose extension is not listed can still match a listed mime type below.
+	extensionGateActive := false
 	if len(request.extensions) > 0 {
 		if _, ok := request.extensions[extension]; ok {
 			// a file the template denies by name or directory stays denied. an
@@ -235,7 +237,10 @@ func (request *Request) validatePath(absPath, item string, inArchive bool) bool 
 			}
 			return true
 		} else if !request.allExtensions {
-			return false
+			if !request.MimeType || len(request.mimeTypesChecks) == 0 || inArchive {
+				return false
+			}
+			extensionGateActive = true
 		}
 	}
 
@@ -250,9 +255,21 @@ func (request *Request) validatePath(absPath, item string, inArchive bool) bool 
 		if fileExists {
 			dataChunk, _ = readChunk(item)
 			if len(request.mimeTypesChecks) > 0 && matchAnyMimeTypes(dataChunk, request.mimeTypesChecks) {
+				// a mime type the template lists to match wins over an extension
+				// deny rule the same way a listed extension does, but a file
+				// denied by name or directory stays denied
+				if rule, denied := request.isInNonExtensionDenyList(absPath, item); denied {
+					gologger.Verbose().Msgf("Ignoring path %s due to denylist item %s\n", item, rule)
+					return false
+				}
 				return true
 			}
 		}
+	}
+	if extensionGateActive {
+		// the extension filter is active and neither the extension nor a mime
+		// type matched, so the file is not a match
+		return false
 	}
 
 	if matchingRule, ok := request.isInDenyList(absPath, item); ok {
