@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/csv"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -184,36 +185,59 @@ func getTemplateID(filePath string) (string, error) {
 	return GetTemplateIDFromReader(file, filePath)
 }
 
+// readTemplatesIndexFile parses the index written by WriteTemplatesIndex.
+//
+// A record must hold exactly a template id and a template path. A record with
+// more fields comes from a file this package did not write, and its second
+// field is a truncated path, so the caller rebuilds the index instead of
+// dropping entries in silence. A file whose records are uniformly malformed
+// still parses as CSV, which is why the shape is checked per record.
+func readTemplatesIndexFile(indexFile string) (map[string]string, error) {
+	file, err := os.Open(indexFile)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = file.Close()
+	}()
+
+	records, err := csv.NewReader(file).ReadAll()
+	if err != nil {
+		return nil, err
+	}
+
+	index := make(map[string]string, len(records))
+	for _, record := range records {
+		if len(record) != 2 {
+			return nil, fmt.Errorf("record %q has %d fields, want 2", record, len(record))
+		}
+
+		// Normalize path for consistent comparison (handles Windows path issues)
+		normalizedPath := filepath.Clean(record[1])
+		// Validate that the file actually exists (prevents stale entries from deleted files on Windows)
+		if fileutil.FileExists(normalizedPath) {
+			index[record[0]] = normalizedPath
+		}
+	}
+
+	return index, nil
+}
+
 // GetTemplatesIndexFile returns map[template-id]: template-file-path
 func GetNucleiTemplatesIndex() (map[string]string, error) {
 	indexFile := DefaultConfig.GetTemplateIndexFilePath()
-	index := map[string]string{}
 	if fileutil.FileExists(indexFile) {
-		f, err := os.Open(indexFile)
+		index, err := readTemplatesIndexFile(indexFile)
 		if err == nil {
-			csvReader := csv.NewReader(f)
-			records, err := csvReader.ReadAll()
-			if err == nil {
-				for _, v := range records {
-					if len(v) >= 2 {
-						templateID := v[0]
-						templatePath := v[1]
-						// Normalize path for consistent comparison (handles Windows path issues)
-						normalizedPath := filepath.Clean(templatePath)
-						// Validate that the file actually exists (prevents stale entries from deleted files on Windows)
-						if fileutil.FileExists(normalizedPath) {
-							index[templateID] = normalizedPath
-						}
-					}
-				}
-				// Close file handle before returning
-				_ = f.Close()
-				return index, nil
-			}
-			_ = f.Close()
+			return index, nil
 		}
-		DefaultConfig.Logger.Error().Msgf("failed to read index file creating new one: %v", err)
+
+		// The index is derived data, so a file this reader cannot trust is
+		// rebuilt from the templates on disk rather than used in part.
+		DefaultConfig.Logger.Error().Msgf("failed to read index file %q, rebuilding it: %v", indexFile, err)
 	}
+
+	index := map[string]string{}
 
 	ignoreDirs := DefaultConfig.GetAllCustomTemplateDirs()
 
