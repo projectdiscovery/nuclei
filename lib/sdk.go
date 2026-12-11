@@ -367,25 +367,26 @@ func (e *NucleiEngine) ExecuteCallbackWithCtx(ctx context.Context, callback ...f
 		_ = e.engine.ExecuteScanWithOpts(ctx, templatesAndWorkflows, e.inputProvider, false)
 	}()
 
-	// wait for context to be cancelled
-	select {
-	case <-ctx.Done():
-		<-wait(&wg) // wait for scan to finish
+	// The scan ends either because it finished or because ctx was cancelled,
+	// and in a cancelled scan the two happen at almost the same instant: the
+	// cancel arrives while the scan is unwinding. Waiting here and deciding on
+	// ctx.Err() afterwards makes the answer independent of which of the two
+	// lands first; the cancelled path below already waited for the scan, so
+	// this does not make cancellation any slower.
+	<-wait(&wg)
 
+	if err := ctx.Err(); err != nil {
 		// Only a cancelled scan saves its progress; a finished scan has nothing
 		// to resume.
 		if e.opts.Resume != "" {
-			err := e.saveResumeCfg()
-			if err != nil {
+			if saveErr := e.saveResumeCfg(); saveErr != nil {
 				// Join the save error so the caller learns the file was not
 				// written, while errors.Is still matches the context error.
-				return errors.Join(ctx.Err(), err)
+				return errors.Join(err, saveErr)
 			}
 		}
 
-		return ctx.Err()
-	case <-wait(&wg):
-		// scan finished
+		return err
 	}
 	return nil
 }
