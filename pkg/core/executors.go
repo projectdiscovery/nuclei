@@ -87,6 +87,23 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templ
 
 	currentInfo, resumeFromInfo := e.resumeInfo(template.ID)
 
+	// A checkpoint's positions are indexes into the input list it was written for.
+	// When its window starts at or past the last input of this run, the list has
+	// shrunk since the checkpoint was written, so every position points at another
+	// target, or at none: the skip below would drop this run's whole input list
+	// without a single request. Such a checkpoint cannot describe this run, and
+	// running every input again only repeats work, so it is ignored.
+	resumeCompleted := resumeFromInfo.IsCompleted()
+	resumeSkipUnder := resumeFromInfo.GetSkipUnder()
+	resumeDoAbove := resumeFromInfo.GetDoAbove()
+	resumeIgnored := false
+	if inputs := target.Count(); !resumeCompleted && inputs > 0 && int64(resumeSkipUnder) >= inputs {
+		resumeIgnored = true
+		resumeSkipUnder, resumeDoAbove = 0, 0
+
+		e.options.Logger.Warning().Msgf("[%s] Ignoring the saved resume position: it starts at target %d, past the %d targets of this run", template.ID, resumeFromInfo.GetSkipUnder(), inputs)
+	}
+
 	// track progression
 	cleanupInFlight := func(index uint32) {
 		currentInfo.Lock()
@@ -145,17 +162,17 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templ
 		// Best effort to track the host progression
 		// skips indexes lower than the minimum in-flight at interruption time
 		var skip bool
-		if resumeFromInfo.IsCompleted() { // the template was completed
+		if resumeCompleted { // the template was completed
 			e.options.Logger.Debug().Msgf("[%s] Skipping \"%s\": Resume - Template already completed", template.ID, scannedValue.Input)
 			skip = true
-		} else if index < resumeFromInfo.GetSkipUnder() { // index lower than the sliding window (bulk-size)
+		} else if index < resumeSkipUnder { // index lower than the sliding window (bulk-size)
 			e.options.Logger.Debug().Msgf("[%s] Skipping \"%s\": Resume - Target already processed", template.ID, scannedValue.Input)
 			skip = true
-		} else if resumeFromInfo.IsInFlight(index) { // the target wasn't completed successfully
+		} else if !resumeIgnored && resumeFromInfo.IsInFlight(index) { // the target wasn't completed successfully
 			e.options.Logger.Debug().Msgf("[%s] Repeating \"%s\": Resume - Target wasn't completed", template.ID, scannedValue.Input)
 			// skip is already false, but leaving it here for clarity
 			skip = false
-		} else if index > resumeFromInfo.GetDoAbove() { // index above the sliding window (bulk-size)
+		} else if index > resumeDoAbove { // index above the sliding window (bulk-size)
 			// skip is already false - but leaving it here for clarity
 			skip = false
 		}
