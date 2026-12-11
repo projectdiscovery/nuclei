@@ -310,6 +310,14 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	if err != nil {
 		return errkit.Wrap(err, "could not split input host port")
 	}
+	// An address that ends in a colon names no port, and the connect below
+	// reports it as an unresolvable host. Refuse it the way the tcp and
+	// javascript paths do.
+	if err := protocolstate.ValidateDialAddress(addressToDial); err != nil {
+		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), err)
+		requestOptions.Progress.IncrementFailedRequestsBy(1)
+		return err
+	}
 
 	var hostIp string
 	if input.MetaInput.CustomIP != "" {
