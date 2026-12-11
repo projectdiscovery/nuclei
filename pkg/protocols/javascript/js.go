@@ -335,7 +335,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 		request.options.Progress.IncrementFailedRequestsBy(1)
 		return err
 	}
-	hostname, port, _ := net.SplitHostPort(hostPort)
+	hostname, _, _ := net.SplitHostPort(hostPort)
 	if hostname == "" {
 		hostname = hostPort
 	}
@@ -348,7 +348,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 
 	payloadValues["Hostname"] = hostPort
 	payloadValues["Host"] = hostname
-	payloadValues["Port"] = port
+	payloadValues["Port"] = input.Port()
 
 	hostnameVariables := protocolutils.GenerateDNSVariables(hostname)
 	scope := request.options.NewVariablesScope(payloadValues, hostnameVariables, request.options.Constants)
