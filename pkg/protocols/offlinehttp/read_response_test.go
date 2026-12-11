@@ -320,6 +320,48 @@ func TestReadResponseFromStringPreservesHTTPVersionText(t *testing.T) {
 	}
 }
 
+// TestReadResponseFromStringRequestLineWithoutMinorVersion covers a pair saved
+// from an HTTP/2 or HTTP/3 session: the request line names the protocol without
+// a minor version, the way Burp writes it. The go parser only accepts HTTP/X.Y
+// in a request line, so without the same normalization the whole file is
+// dropped instead of matched.
+func TestReadResponseFromStringRequestLineWithoutMinorVersion(t *testing.T) {
+	const body = "hello world"
+
+	tests := []struct {
+		name string
+		data string
+	}{
+		{
+			name: "http2-request-line",
+			data: "GET /admin/login?next=/home HTTP/2\r\nHost: example.com\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n" + body,
+		},
+		{
+			name: "http2-request-line-and-status-line",
+			data: "GET /admin/login?next=/home HTTP/2\r\nHost: example.com\r\n\r\nHTTP/2 200 OK\r\nContent-Length: 11\r\n\r\n" + body,
+		},
+		{
+			name: "http3-request-line-and-status-line",
+			data: "GET /admin/login?next=/home HTTP/3\r\nHost: example.com\r\n\r\nHTTP/3 200 OK\r\nContent-Length: 11\r\n\r\n" + body,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp, err := readResponseFromString(tt.data)
+			require.NoError(t, err, "could not read response from string")
+			require.Equal(t, "200 OK", resp.Status, "could not get correct status")
+			require.NotNil(t, resp.Request, "the request line was not parsed")
+			require.Equal(t, "GET", resp.Request.Method, "could not get correct method")
+			require.Equal(t, "/admin/login?next=/home", resp.Request.URL.RequestURI(), "could not get correct request target")
+
+			gotBody, err := io.ReadAll(resp.Body)
+			require.NoError(t, err, "could not read response body")
+			require.Equal(t, body, string(gotBody), "could not get correct parsed body")
+		})
+	}
+}
+
 func TestReadResponseFromStringInterimResponses(t *testing.T) {
 	tests := []struct {
 		name       string

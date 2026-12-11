@@ -31,6 +31,7 @@ func readResponseFromString(data string) (*http.Response, error) {
 // readRequestResponse reads a raw HTTP request from the start of data and the
 // response that follows it.
 func readRequestResponse(data string) (*http.Response, error) {
+	data = addMinorVersionToRequestLine(data)
 	sr := strings.NewReader(data)
 	br := bufio.NewReader(sr)
 	// unread bytes are either still in sr or buffered in br
@@ -90,6 +91,31 @@ func readResponse(data string, req *http.Request) (*http.Response, error) {
 // is the response.
 func isInterimResponse(resp *http.Response) bool {
 	return resp != nil && resp.StatusCode >= 100 && resp.StatusCode <= 199 && resp.StatusCode != http.StatusSwitchingProtocols
+}
+
+// addMinorVersionToRequestLine inserts ".0" into the protocol of a request line
+// that has no minor version, such as "GET / HTTP/2", the way Burp writes a pair
+// saved from an HTTP/2 or HTTP/3 session. The go parser only accepts HTTP/X.Y in
+// a request line, so without this the request is not recognized and the whole
+// file is then read as a bare response and rejected. Only the protocol token
+// changes, so the target, the headers and the body stay intact.
+func addMinorVersionToRequestLine(data string) string {
+	lineEnd := strings.IndexByte(data, '\n')
+	if lineEnd < 0 {
+		lineEnd = len(data)
+	}
+	// the protocol is the last field of the request line
+	line := strings.TrimSuffix(data[:lineEnd], "\r")
+	version, ok := strings.CutPrefix(line[strings.LastIndexByte(line, ' ')+1:], "HTTP/")
+	if !ok || version == "" || strings.ContainsRune(version, '.') {
+		return data
+	}
+	for _, r := range version {
+		if r < '0' || r > '9' {
+			return data
+		}
+	}
+	return data[:len(line)] + ".0" + data[len(line):]
 }
 
 // addMinorVersionToHTTP inserts ".0" into a leading protocol such as HTTP/2.
