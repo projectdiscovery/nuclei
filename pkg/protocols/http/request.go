@@ -2063,7 +2063,10 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			if request.sharesResponse {
 				generatedRequest.request.WithContext(httpclientpool.WithSharedResponse(generatedRequest.request.Context(), request.options.TemplateID))
 			}
-			resp, err = executingClient.Do(generatedRequest.request)
+			// A host that answers a rate-limit status with a Retry-After is
+			// asking for this request again, so ask it again before the answer
+			// becomes the template's only view of the host.
+			resp, err = request.sendWithRetryAfter(generatedRequest.request.Context(), executingClient, generatedRequest.request, backoffKey)
 			sent = true
 
 			// Self-heal: if this is the request that *first* discovers the
