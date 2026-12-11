@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -159,20 +160,37 @@ func TestConcurrentWritesKeepWholeLines(t *testing.T) {
 // A write that fails is kept and reported once, at exit, rather than being
 // forgotten by the writes after it.
 func TestErrorIsStickyAndReportedAtExit(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("/dev/full is how a write fails without filling a disk")
+	}
+
+	writer, err := Open(Options{Path: "/dev/full", Mode: Stream})
+	require.NoError(t, err)
+
+	writeErr := writer.WriteLine([]byte("first"))
+	require.Error(t, writeErr)
+	require.ErrorIs(t, writer.Err(), writeErr, "the first error is kept")
+	require.Equal(t, writeErr, writer.WriteLine([]byte("again")), "later writes report the same error")
+	require.ErrorIs(t, writer.Commit(), writeErr, "the close reports the error the writes hit")
+	require.ErrorIs(t, writer.WriteLine([]byte("after the close")), writeErr, "a late write reports the latched error")
+}
+
+// A write that arrives after Commit is a caller that outlived the exit path.
+// The file is closed and its report already decided, so the write is a no-op
+// that reports what the close reported instead of latching a new failure.
+func TestWriteAfterCommitIsANoOp(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "scan.jsonl")
 	writer, err := Open(Options{Path: path, Mode: Append})
 	require.NoError(t, err)
 	require.NoError(t, writer.WriteLine([]byte("first")))
 	require.NoError(t, writer.Commit(), "the first record is written")
 
-	writeErr := writer.WriteLine([]byte("after the commit"))
-	require.Error(t, writeErr)
-	require.ErrorIs(t, writer.Err(), writeErr, "the first error is kept")
-	require.Equal(t, writeErr, writer.WriteLine([]byte("again")), "later writes report the same error")
+	require.NoError(t, writer.WriteLine([]byte("after the commit")), "the close had nothing to report")
+	require.NoError(t, writer.Err(), "a late write does not invent a failure")
 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	require.Equal(t, "first\n", string(data), "nothing is written after the failure")
+	require.Equal(t, "first\n", string(data), "nothing is written after the commit")
 }
 
 // Stream mode writes the file as the scan goes: an output that is followed
