@@ -30,11 +30,14 @@ func (e *Engine) executeAllSelfContained(ctx context.Context, alltemplates []*te
 	// template pools bound it too: -c and -headc limit the templates running in
 	// parallel, and without a slot every self-contained template of the scan
 	// would start at once.
-	wp := e.workPool
-	if wp == nil {
-		wp = e.GetWorkPool()
-	}
+	wp := e.GetWorkPool()
 	for _, v := range alltemplates {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		wp.RefreshWithConfigContext(ctx, e.GetWorkPoolConfig())
 		pool := wp.Default
 		if v.Type() == types.HeadlessProtocol {
 			pool = wp.Headless
