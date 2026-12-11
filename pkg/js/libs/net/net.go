@@ -178,6 +178,12 @@ func dialTargetHost(address string) string {
 // When an HTTP(S) proxy is present in context, TCP dials use HTTP CONNECT.
 // Misconfigured proxies return an error instead of silently dialing direct.
 func Dial(ctx context.Context, protocol, address string) (net.Conn, error) {
+	// A portless address is refused before any traffic leaves: Go dials an
+	// empty port as port 0, which the target never answers.
+	if err := protocolstate.ValidateDialAddress(address); err != nil {
+		return nil, err
+	}
+
 	executionId, err := executionIDFromContext(ctx)
 	if err != nil {
 		return nil, err
