@@ -5,11 +5,11 @@
 package replay
 
 import (
-	"os"
 	"strconv"
 	"sync"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output/sink"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
@@ -36,7 +36,7 @@ type requestRef struct {
 // Recorder appends the events of a scan to a corpus file.
 type Recorder struct {
 	mu       sync.Mutex
-	file     *os.File
+	sink     *sink.Sink
 	requests map[protocols.Request]requestRef
 	err      error
 }
@@ -61,11 +61,11 @@ func clusterKey(request protocols.Request) (string, bool) {
 // corpus holds raw traffic, credentials included, so only its owner can read
 // it.
 func NewRecorder(path string, templatesList []*templates.Template) (*Recorder, error) {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	writer, err := sink.Open(path, sink.Policy{Mode: sink.Replace})
 	if err != nil {
 		return nil, err
 	}
-	recorder := &Recorder{file: file, requests: make(map[protocols.Request]requestRef)}
+	recorder := &Recorder{sink: writer, requests: make(map[protocols.Request]requestRef)}
 	for _, source := range sources(templatesList) {
 		single := len(source.requests) == 1 && source.clustered
 		for i, request := range source.requests {
@@ -105,7 +105,7 @@ func (r *Recorder) write(line record[map[string]any]) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	// written straight to the file: ctrl+c exits without running defers
-	if _, err := r.file.Write(append(data, '\n')); err != nil && r.err == nil {
+	if err := r.sink.WriteLine(data); err != nil && r.err == nil {
 		r.err = err
 	}
 }
@@ -114,7 +114,7 @@ func (r *Recorder) write(line record[map[string]any]) {
 func (r *Recorder) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.file.Close(); err != nil && r.err == nil {
+	if err := r.sink.Close(); err != nil && r.err == nil {
 		r.err = err
 	}
 	return r.err

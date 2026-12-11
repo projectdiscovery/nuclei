@@ -929,7 +929,9 @@ func (r *Runner) RunEnumeration() error {
 	// during execution a directory with 2 files will be created in the current directory
 	// config.json - containing below info
 	// events.jsonl - containing all start and end times of all templates
-	events.InitWithConfig(&events.ScanConfig{
+	// The stats directory is the nuclei state directory: a scan writes its own
+	// files there, not in whatever directory it was started from.
+	statsErr := events.InitWithConfig(&events.ScanConfig{
 		Name:                "nuclei-stats", // make this configurable
 		TargetCount:         inputCount,
 		TemplatesCount:      len(store.Templates()) + len(store.Workflows()),
@@ -937,7 +939,10 @@ func (r *Runner) RunEnumeration() error {
 		PayloadConcurrency:  r.options.PayloadConcurrency,
 		JsConcurrency:       r.options.JsConcurrency,
 		Retries:             r.options.Retries,
-	}, "")
+	}, config.DefaultConfig.GetStateDir())
+	if statsErr != nil {
+		r.Logger.Warning().Msgf("Could not record scan stats: %s", statsErr)
+	}
 
 	if r.dastServer != nil {
 		go func() {
