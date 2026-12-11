@@ -15,6 +15,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/utils"
 
 	"github.com/kitabisa/go-ci"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -63,6 +64,11 @@ type FlowExecutor struct {
 
 	// executions counts how many times the flow ran each request
 	executions map[protocols.Request]*atomic.Int64
+
+	// values carries the values of the blocks that already ran from one
+	// request to the next, under the id of the block that produced them, as
+	// the other engines do
+	values *utils.BlockValues
 }
 
 // NewFlowExecutor creates a new flow executor from a list of requests
@@ -114,6 +120,7 @@ func NewFlowExecutor(requests []protocols.Request, ctx *scan.ScanContext, option
 		ctx:            ctx,
 		program:        program,
 		executions:     executions,
+		values:         utils.NewBlockValues(),
 	}
 	return f, nil
 }

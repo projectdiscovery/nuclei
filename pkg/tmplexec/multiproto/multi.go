@@ -2,7 +2,6 @@ package multiproto
 
 import (
 	"strconv"
-	"sync"
 	"sync/atomic"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
@@ -10,7 +9,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/utils"
-	mapsutil "github.com/projectdiscovery/utils/maps"
 )
 
 // Mutliprotocol is a template executer engine that executes multiple protocols
@@ -78,7 +76,7 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 		m.options.GetTemplateCtx(ctx.Input.MetaInput).Set(key, value)
 	})
 
-	previous := mapsutil.NewSyncLockMap[string, any]()
+	blockValues := utils.NewBlockValues()
 
 	// matched tracks a match of this execution (one target) only; the
 	// executer-wide m.results must not gate the request loop, since it is
@@ -106,16 +104,10 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 		}
 		// FIXME: this hack of using hash to get templateCtx has known issues scan context based approach should be adopted ASAP
 		values := m.options.GetTemplateCtx(inputItem.MetaInput).GetAll()
-		// the callback is not concurrent safe, and the scan context no longer
-		// serializes it for us, so it carries its own lock
-		var callbackMu sync.Mutex
-		err := req.ExecuteWithResults(inputItem, output.InternalEvent(values), output.InternalEvent(previous.GetAll()), func(event *output.InternalWrappedEvent) {
-			callbackMu.Lock()
-			defer callbackMu.Unlock()
-			if event == nil {
-				return
-			}
-
+		// the callback records the block's values for the next block, and the
+		// shared block values serialize it, since a block that sends in
+		// parallel calls it from several goroutines
+		err := req.ExecuteWithResults(inputItem, output.InternalEvent(values), blockValues.Previous(), blockValues.Callback(req, func(event *output.InternalWrappedEvent) {
 			// only a real match counts for stop-at-first-match: extractor-only
 			// events (the login-flow pattern) must not stop the remaining requests
 			if event.HasOperatorResult() {
@@ -124,8 +116,6 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 					matched.CompareAndSwap(false, true)
 				}
 			}
-
-			utils.FillPreviousEvent(req.GetID(), event, previous)
 
 			// log event and generate result for the event
 			ctx.LogEvent(event)
@@ -160,7 +150,7 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 			templateCtx := m.options.GetTemplateCtx(ctx.Input.MetaInput)
 			templateCtx.Merge(evaluation.Values)
 			templateCtx.MergeTemplateVariables(evaluation.TemplateValues)
-		})
+		}))
 
 		// a protocol's error is logged and the next protocol still runs, so that it emits its events (#5995)
 		// a cancelled scan is the exception: the loop returns the context error
