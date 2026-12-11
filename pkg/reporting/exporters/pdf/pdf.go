@@ -2,8 +2,6 @@ package pdf
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +10,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/exportfile"
 )
 
 const (
@@ -85,25 +84,26 @@ func (e *Exporter) Close() error {
 	if len(snapshot) == 0 {
 		return nil
 	}
-	if dir := filepath.Dir(opts.File); dir != "." && dir != "" {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			return errors.Wrap(err, "could not create directory for PDF report")
-		}
-	}
 	return generate(&opts, snapshot)
 }
 
 func generate(opts *Options, results []output.ResultEvent) error {
+	// The document is written to a temp file and only put in place once it is
+	// complete, so a reader never finds a half-written report at the path.
+	report, err := exportfile.OpenReplace(opts.File, nil)
+	if err != nil {
+		return errors.Wrap(err, "could not create PDF report")
+	}
 	doc := fpdf.New("P", "mm", "A4", "")
 	doc.SetMargins(12, 15, 12)
 	doc.SetAutoPageBreak(true, 18)
 	renderHeader(doc)
 	renderSummary(doc, results)
 	renderFindings(doc, results)
-	if err := doc.OutputFileAndClose(opts.File); err != nil {
+	if err := doc.Output(report); err != nil {
 		return errors.Wrap(err, "could not write PDF report")
 	}
-	return nil
+	return report.Commit()
 }
 
 func renderHeader(doc *fpdf.Fpdf) {
