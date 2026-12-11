@@ -199,6 +199,15 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		return errkit.New("refusing to execute unverified code template; sign it (-sign) or run a verified template")
 	}
 
+	// validate mode deliberately compiles a request without its engine, so a
+	// template can be validated on a host that does not have every engine
+	// installed. Such a request has no runner, and running it has to report the
+	// missing engine: the call below would dereference nil inside the execution
+	// goroutine and take the whole process down instead of failing the request.
+	if request.gozero == nil {
+		return errkit.Newf("[%s] engines '%s' not available on host", request.options.TemplateID, strings.Join(request.Engine, ","))
+	}
+
 	metaSrc, err := gozero.NewSourceWithString(input.MetaInput.Input, "", request.options.TemporaryDirectory)
 	if err != nil {
 		return err
