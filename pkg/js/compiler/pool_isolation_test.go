@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"context"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -115,7 +116,28 @@ func TestPooledExecutionIsolatesGlobalsPrototypesAndBuiltins(t *testing.T) {
 		require.NoError(t, out.err)
 		assertClean(out.rt, out.res)
 	}
-	require.Less(t, created.Load(), int64(2+concurrency), "clean pooled runtimes should be reused")
+	// A clean runtime comes back to the pool, and a later execution should get
+	// that one instead of building a new one. Ask for it here, on one goroutine
+	// running executions back to back: counting creations across the eight
+	// goroutines above measured the scheduler rather than the pool. They all start
+	// at once from an empty pool, and an entry in another processor's private slot
+	// of a sync.Pool is not visible to them, so a loaded runner legitimately builds
+	// one runtime per goroutine. The collector is held off so the pool cannot drop
+	// what it holds in the middle of the check.
+	previousGC := debug.SetGCPercent(-1)
+	defer debug.SetGCPercent(previousGC)
+
+	reused := created.Load()
+	for range concurrency {
+		var rt *goja.Runtime
+		res, err := c.ExecuteWithOptions(t.Context(), checkProg, NewExecuteArgs(), execOpts(checkSrc, func(got *goja.Runtime) error {
+			rt = got
+			return nil
+		}))
+		require.NoError(t, err)
+		assertClean(rt, res)
+	}
+	require.Less(t, created.Load()-reused, int64(concurrency), "clean pooled runtimes should be reused")
 }
 
 func TestPooledExecutionDiscardsIrreversiblyMutatedRuntime(t *testing.T) {
