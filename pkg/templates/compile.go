@@ -849,7 +849,14 @@ func parseTemplateNoVerify(data []byte, format config.TemplateFormat, srcOptions
 		// The format decision tolerates a UTF-8 byte order mark, so the JSON
 		// decoder has to as well: encoding/json rejects it.
 		data = bytes.TrimPrefix(data, utf8BOM)
-		err = json.Unmarshal(data, template)
+		// The reader path is as strict as the file path: a field the template
+		// model does not know is a typo the scan would silently ignore, and the
+		// lax decoder accepts it. -no-strict-syntax turns the check off for both.
+		if srcOptions != nil && srcOptions.Options != nil && srcOptions.Options.NoStrictSyntax {
+			err = json.Unmarshal(data, template)
+		} else {
+			err = template.unmarshalJSONStrict(data)
+		}
 	case config.YAML:
 		err = yaml.Unmarshal(data, template)
 	default:

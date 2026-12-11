@@ -137,3 +137,38 @@ http:
 	require.Equal(t, "preprocessed-yaml", parsed.ID)
 	require.NotContains(t, parsed.RequestsHTTP[0].Path[0], "{{randstr}}")
 }
+
+// The reader path is as strict as the file path. A field the template model does
+// not know is a typo the scan would ignore, and the lax decoder accepted it
+// while the same JSON loaded as a .json file failed. One case per place a
+// template can carry one.
+func TestParseTemplateFromReaderRejectsUnknownFields(t *testing.T) {
+	setup()
+
+	tests := []struct {
+		name   string
+		source string
+	}{
+		{
+			name:   "top level",
+			source: `{"id":"unknown-top","idz":"x","info":{"name":"n","author":"a","severity":"info"},"http":[{"method":"GET","path":["{{BaseURL}}"]}]}`,
+		},
+		{
+			name:   "under info",
+			source: `{"id":"unknown-info","info":{"name":"n","author":"a","severity":"info","namez":"x"},"http":[{"method":"GET","path":["{{BaseURL}}"]}]}`,
+		},
+		{
+			name:   "under a request",
+			source: `{"id":"unknown-request","info":{"name":"n","author":"a","severity":"info"},"http":[{"method":"GET","path":["{{BaseURL}}"],"pathz":"/x"}]}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := executerOpts.Copy()
+			opts.Parser = templates.NewParser()
+			_, err := templates.ParseTemplateFromReader(strings.NewReader(tt.source), nil, opts)
+			require.Error(t, err, "an unknown field has to be rejected on the reader path too")
+			require.Contains(t, err.Error(), "unknown field")
+		})
+	}
+}
