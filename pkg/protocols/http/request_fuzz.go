@@ -38,7 +38,7 @@ import (
 // 2. use scanContext instead of contextargs.Context
 func (request *Request) executeFuzzingRule(input *contextargs.Context, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
 	// methdology:
-	// to check applicablity of rule, we first try to execute it with one value
+	// to check applicability of rule, we first try to execute it with one value
 	// if it is applicable, we execute all requests
 	// if it is not applicable, we log and fail silently
 

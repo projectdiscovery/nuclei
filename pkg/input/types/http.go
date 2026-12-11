@@ -322,7 +322,7 @@ func ParseRawRequest(raw string) (rr *RequestResponse, err error) {
 			}
 			continue
 		}
-		rr.Request.Headers.Set(key, value)
+		addRawHeader(&rr.Request.Headers, key, value)
 	}
 
 	// parse body
@@ -362,4 +362,25 @@ func ParseRawRequestWithURL(raw, url string) (rr *RequestResponse, err error) {
 	}
 	rr.URL = *urlx
 	return rr, nil
+}
+
+// addRawHeader adds one header line to headers. The map holds one value per
+// name, so a repeated Cookie line, in any letter case, is joined to the
+// earlier one with "; " instead of replacing it: HTTP/2 clients often send
+// cookies as several cookie lines (RFC 9113 section 8.2.3). Other headers keep
+// the previous behavior, where a repeated line replaces the earlier value;
+// joining single-valued headers such as Content-Length would make them
+// invalid.
+func addRawHeader(headers *mapsutil.OrderedMap[string, string], key, value string) {
+	if strings.EqualFold(key, "Cookie") {
+		for _, existingKey := range headers.GetKeys() {
+			if !strings.EqualFold(existingKey, "Cookie") {
+				continue
+			}
+			existing, _ := headers.Get(existingKey)
+			headers.Set(existingKey, existing+"; "+value)
+			return
+		}
+	}
+	headers.Set(key, value)
 }

@@ -182,7 +182,7 @@ func (v *Value) Encode() (string, error) {
 	return toEncodeStr, nil
 }
 
-// In go, []int, []string are not implictily converted to []interface{}
+// In go, []int, []string are not implicitly converted to []interface{}
 // when using type assertion and they need to be handled separately.
 func IsTypedSlice(v interface{}) ([]interface{}, bool) {
 	if reflect.ValueOf(v).Kind() == reflect.Slice {

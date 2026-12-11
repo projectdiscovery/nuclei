@@ -396,9 +396,15 @@ func (i *ListInputProvider) initializeInputSources(opts *Options) error {
 	return nil
 }
 
+// maxInputLineSize is the longest target line read from a list or stdin.
+// bufio.Scanner stops at 64 KiB by default, which a long URL or target line
+// can exceed.
+const maxInputLineSize = 16 * 1024 * 1024
+
 // scanInputFromReader scans a line of input from reader and passes it for storage
 func (i *ListInputProvider) scanInputFromReader(executionId string, reader io.Reader) error {
 	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 0, bufio.MaxScanTokenSize), maxInputLineSize)
 	for scanner.Scan() {
 		// a UTF-8 byte order mark (written by Windows editors) would
 		// otherwise become part of the target and make it unusable
@@ -406,6 +412,12 @@ func (i *ListInputProvider) scanInputFromReader(executionId string, reader io.Re
 		if err := i.addInput(executionId, line); err != nil {
 			return err
 		}
+	}
+	// Scan also stops on a read error or a line over the limit; returning
+	// nil then would silently drop the rest of the targets. The stdin read
+	// timeout still just ends the input.
+	if err := scanner.Err(); err != nil && !errors.Is(err, readerutil.ErrTimeout) {
+		return errors.Wrap(err, "could not read input")
 	}
 	return nil
 }
@@ -605,21 +617,125 @@ func (i *ListInputProvider) normalizedKey(metaInput *contextargs.MetaInput) stri
 
 const removeTargetsChunkSize = 5000
 
+// excludeTarget is one parsed -eh value: a hostname or ip literal, optionally
+// scoped to a port, or a regular expression.
+type excludeTarget struct {
+	host  string
+	port  string
+	ip    net.IP
+	regex *regexp.Regexp
+}
+
+// parseExcludeTarget reads one -eh value. An ip literal, bracketed or not, is
+// matched as an ip, never as a regex: the brackets of [2001:db8::1] would
+// otherwise read as a character class and remove [2001:db8::10] too. A
+// literal url excludes by its host. A port in any form scopes the exclusion
+// to that port, so excluding example.com:8443 keeps example.com on 443 and
+// 8080. Only a value that is none of these and carries regex syntax keeps
+// regex semantics, as the dial-time exclusion rules in protocolstate do; a
+// plain hostname or ip is not a pattern, so excluding 192.0.2.1 must keep
+// 192.0.2.10 and excluding example.com must keep myexample.com.
+func parseExcludeTarget(value string) (excludeTarget, bool) {
+	if strings.HasPrefix(value, "[") {
+		if end := strings.Index(value, "]"); end > 0 {
+			if ip := net.ParseIP(value[1:end]); ip != nil {
+				switch rest := value[end+1:]; {
+				case rest == "":
+					return excludeTarget{ip: ip}, true
+				case strings.HasPrefix(rest, ":") && !strings.Contains(rest, "/"):
+					return excludeTarget{ip: ip, port: rest[1:]}, true
+				case strings.Contains(rest, "/"):
+					// A bracketed ip literal carrying a path needs URL
+					// parsing: the port fast path would swallow the path
+					// into the port, and the brackets would read as regex
+					// syntax below. Non-IP bracketed values keep their
+					// regex semantics.
+					if u, err := urlutil.ParseURL(value, true); err == nil && u != nil && u.Hostname() != "" {
+						return hostExcludeTarget(u.Hostname(), u.Port()), true
+					}
+					return excludeTarget{}, false
+				}
+			}
+		}
+	}
+	if ip := net.ParseIP(value); ip != nil {
+		return excludeTarget{ip: ip}, true
+	}
+	if strings.Contains(value, "://") {
+		if u, err := urlutil.ParseURL(value, true); err == nil && u != nil && u.Hostname() != "" {
+			port := u.Port()
+			if port == "" {
+				switch strings.ToLower(u.Scheme) {
+				case "http", "ws":
+					port = "80"
+				case "https", "wss":
+					port = "443"
+				}
+			}
+			return hostExcludeTarget(u.Hostname(), port), true
+		}
+	}
+	if strings.ContainsAny(value, `\^$*+?()[]{}|`) {
+		if re, err := regexp.Compile(value); err == nil {
+			return excludeTarget{regex: re}, true
+		}
+		return excludeTarget{}, false
+	}
+	// A value carrying a path (example.com:8443/path) is parsed as a URL:
+	// SplitHostPort would swallow the path into the port.
+	if !strings.Contains(value, "/") {
+		if host, port, err := net.SplitHostPort(value); err == nil {
+			return hostExcludeTarget(host, port), true
+		}
+	}
+	targetURL, err := urlutil.ParseURL(value, true)
+	if err != nil || targetURL == nil {
+		return excludeTarget{}, false
+	}
+	host := targetURL.Hostname()
+	if host == "" {
+		host = targetURL.Host
+	}
+	if host == "" {
+		return excludeTarget{}, false
+	}
+	return hostExcludeTarget(host, targetURL.Port()), true
+}
+
+// hostExcludeTarget builds a literal exclude target, treating an ip host as
+// an ip so forms like 2001:db8::01 and 2001:db8::1 compare equal.
+func hostExcludeTarget(host, port string) excludeTarget {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if ip := net.ParseIP(host); ip != nil {
+		return excludeTarget{ip: ip, port: port}
+	}
+	return excludeTarget{host: host, port: port}
+}
+
+// matches reports whether a stored target falls under the exclusion. host is
+// the target's hostname, port its explicit port, hostWithPort its Host as
+// written, which regex entries match against as before.
+func (e excludeTarget) matches(host, port, hostWithPort string) bool {
+	if e.regex != nil {
+		return e.regex.MatchString(hostWithPort)
+	}
+	if e.port != "" && e.port != port {
+		return false
+	}
+	if e.ip != nil {
+		tip := net.ParseIP(host)
+		return tip != nil && tip.Equal(e.ip)
+	}
+	return host == e.host || strings.HasSuffix(host, "."+e.host)
+}
+
 // delItem removes all hostMap entries matching any of the given targets in a single scan.
 func (i *ListInputProvider) delItem(targets ...*contextargs.MetaInput) {
-	type parsedTarget struct {
-		host  string
-		regex *regexp.Regexp
-	}
-
-	var parsed []parsedTarget
+	var parsed []excludeTarget
 	for _, mi := range targets {
-		targetUrl, err := urlutil.ParseURL(mi.Input, true)
-		if err != nil {
-			continue
+		if et, ok := parseExcludeTarget(mi.Input); ok {
+			parsed = append(parsed, et)
 		}
-		re, _ := regexp.Compile(mi.Input)
-		parsed = append(parsed, parsedTarget{host: targetUrl.Host, regex: re})
 	}
 	if len(parsed) == 0 {
 		return
@@ -639,8 +755,23 @@ func (i *ListInputProvider) delItem(targets ...*contextargs.MetaInput) {
 		if err != nil {
 			return nil
 		}
+		host := strings.ToLower(strings.TrimSuffix(tmpUrl.Hostname(), "."))
+		if host == "" {
+			host = strings.ToLower(tmpUrl.Host)
+		}
+		// A normalized target drops a default port; compare exclusions
+		// against the effective port of the stored URL instead.
+		port := tmpUrl.Port()
+		if port == "" {
+			switch strings.ToLower(tmpUrl.Scheme) {
+			case "http":
+				port = "80"
+			case "https":
+				port = "443"
+			}
+		}
 		for _, pt := range parsed {
-			if tmpUrl.Host == pt.host || (pt.regex != nil && pt.regex.MatchString(tmpUrl.Host)) {
+			if pt.matches(host, port, tmpUrl.Host) {
 				keysToDelete = append(keysToDelete, tmpKey)
 				break
 			}

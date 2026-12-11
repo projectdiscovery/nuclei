@@ -116,7 +116,7 @@ var gojapool = &sync.Pool{
 }
 
 // ExecuteProgram executes a compiled program with the default options.
-// it deligates if a particular program should run in a pooled or non-pooled runtime
+// it delegates if a particular program should run in a pooled or non-pooled runtime
 func ExecuteProgram(ctx context.Context, p *goja.Program, args *ExecuteArgs, opts *ExecuteOptions) (goja.Value, error) {
 	if opts == nil {
 		opts = &ExecuteOptions{}

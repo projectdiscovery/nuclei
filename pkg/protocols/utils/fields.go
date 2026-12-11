@@ -37,7 +37,7 @@ func GetJsonFieldsFromURL(URL string) JsonFields {
 
 	if fields.Port == "" {
 		fields.Port = "80"
-		if fields.Scheme == "https" {
+		if fields.Scheme == "https" || fields.Scheme == "wss" {
 			fields.Port = "443"
 		}
 	}
@@ -69,7 +69,7 @@ func GetJsonFieldsFromMetaInput(ctx *contextargs.MetaInput) JsonFields {
 
 	if fields.Port == "" {
 		fields.Port = "80"
-		if fields.Scheme == "https" {
+		if fields.Scheme == "https" || fields.Scheme == "wss" {
 			fields.Port = "443"
 		}
 	}

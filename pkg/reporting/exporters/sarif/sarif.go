@@ -2,10 +2,14 @@ package sarif
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
@@ -41,13 +45,25 @@ type Options struct {
 	File string `yaml:"file"`
 }
 
+// defaultFile is used when no file is configured.
+const defaultFile = "nuclei-results.sarif"
+
 // New creates a new sarif exporter integration client based on options.
 func New(options *Options) (*Exporter, error) {
-	if options.File != "" {
-		if err := exportfile.CheckWritable(options.File); err != nil {
-			return nil, err
-		}
+	// An empty block in the generated reporting config must not end in a failed
+	// write after the scan: fall back to a default file, as the CSV and PDF
+	// exporters do, and check it can be written now.
+	opts := &Options{}
+	if options != nil {
+		*opts = *options
 	}
+	if opts.File == "" {
+		opts.File = defaultFile
+	}
+	if err := exportfile.CheckWritable(opts.File); err != nil {
+		return nil, err
+	}
+	options = opts
 	report := sarif.NewReport()
 	exporter := &Exporter{
 		sarif:   report,
@@ -80,7 +96,7 @@ func (exporter *Exporter) addToolDetails() {
 	exporter.sarif.RegisterTool(driver)
 
 	reportLocation := sarif.ArtifactLocation{
-		Uri: "file:///" + exporter.options.File,
+		Uri: fileURI(exporter.options.File),
 		Description: &sarif.Message{
 			Text: "Nuclei Sarif Report",
 		},
@@ -93,6 +109,47 @@ func (exporter *Exporter) addToolDetails() {
 		ExecutionSuccessful: true,
 	}
 	exporter.sarif.RegisterToolInvocation(invocation)
+}
+
+// fileURI returns the file URI of a report path. Prefixing "file:///" to the
+// path as given gives "file:////tmp/report.sarif" for an absolute path and
+// points a relative path at the root of the file system.
+func fileURI(file string) string {
+	// Resolve the directory before anything cleans the path lexically: for
+	// a path such as "link/../report.sarif" the file is written next to the
+	// symlink target, not next to the symlink.
+	dir, name := filepath.Split(file)
+	switch {
+	case filepath.IsAbs(dir):
+	case filepath.VolumeName(dir) != "" || (dir != "" && os.IsPathSeparator(dir[0])):
+		// a Windows drive-relative ("C:report") or drive-rooted ("\report")
+		// path is not relative to the working directory
+		if absolute, err := filepath.Abs(dir); err == nil {
+			dir = absolute
+		}
+	default:
+		// joined by hand: filepath.Join would clean "link/.." away
+		if wd, err := os.Getwd(); err == nil {
+			dir = wd + string(filepath.Separator) + dir
+		}
+	}
+	if runtime.GOOS == "windows" {
+		// Windows removes "link\.." lexically before it walks the path, so
+		// clean first there to name the file Close writes
+		dir = filepath.Clean(dir)
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		file = filepath.Join(resolved, name)
+	}
+	if absolute, err := filepath.Abs(file); err == nil {
+		file = absolute
+	}
+	file = filepath.ToSlash(file)
+	if !strings.HasPrefix(file, "/") {
+		// a Windows path such as C:/report.sarif
+		file = "/" + file
+	}
+	return (&url.URL{Scheme: "file", Path: file}).String()
 }
 
 // getSeverity in terms of sarif
@@ -110,7 +167,22 @@ func (exporter *Exporter) getSeverity(severity string) (sarif.Level, string) {
 		return sarif.None, "1"
 	}
 
-	return sarif.None, "9.5"
+	return sarif.None, unratedSeverityScore
+}
+
+// unratedSeverityScore is the security-severity of a finding whose severity is
+// unknown. GitHub reads a value above 9.0 as critical, so the old fallback of
+// 9.5 reported an unrated finding as the most severe one.
+const unratedSeverityScore = "0.0"
+
+// clampCVSSScore keeps a template's cvss score inside the 0.0-10.0 range the
+// security-severity property is defined over. Code scanning ignores a value it
+// cannot read, so an out-of-range score silently cost the finding its rating.
+func clampCVSSScore(score float64) float64 {
+	if score > 10 {
+		return 10
+	}
+	return score
 }
 
 // Export exports a passed result event to sarif structure
@@ -131,7 +203,7 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	resultHeader := fmt.Sprintf("%s (%s) found on %s", ruleName, ruleID, event.URL)
 	resultLevel, vulnRating := exporter.getSeverity(severity)
 	if classification := event.Info.Classification; classification != nil && classification.CVSSScore > 0 {
-		vulnRating = fmt.Sprintf("%.1f", classification.CVSSScore)
+		vulnRating = fmt.Sprintf("%.1f", clampCVSSScore(classification.CVSSScore))
 	}
 
 	// Extra metadata if generated sarif is uploaded to GitHub security page
@@ -544,7 +616,12 @@ func normalizeAndTruncate(value string, limit int) string {
 		return ""
 	}
 	if limit > 0 && len(normalized) > limit {
-		return normalized[:limit-3] + "..."
+		// cut on a rune boundary: a split rune is written as U+FFFD
+		cut := limit - 3
+		for cut > 0 && !utf8.RuneStart(normalized[cut]) {
+			cut--
+		}
+		return normalized[:cut] + "..."
 	}
 	return normalized
 }
