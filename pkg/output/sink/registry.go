@@ -1,11 +1,10 @@
 package sink
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"sync"
-
-	"go.uber.org/multierr"
 )
 
 // Registry owns the artifacts of one scan, so the exit path closes them once
@@ -45,9 +44,9 @@ func (r *Registry) Track(name string, closer io.Closer) {
 	_ = closer.Close()
 }
 
-// CloseAll closes every tracked artifact once and returns their errors, so the
-// exit path can report a lost report in one line. A second call returns the
-// result of the first and closes nothing again.
+// CloseAll closes every tracked artifact once and returns their errors, one
+// per artifact, so the exit path can report a lost report as one line per file.
+// A second call returns the result of the first and closes nothing again.
 func (r *Registry) CloseAll() error {
 	r.mu.Lock()
 	if r.closed {
@@ -61,12 +60,16 @@ func (r *Registry) CloseAll() error {
 	r.entries = nil
 	r.mu.Unlock()
 
-	var err error
+	// errors.Join puts every artifact on its own line: the exit path prints
+	// this once, and a lost report is read as one line per file, naming the
+	// path and what went wrong with it.
+	var errs []error
 	for _, tracked := range entries {
 		if closeErr := tracked.closer.Close(); closeErr != nil {
-			err = multierr.Append(err, fmt.Errorf("%s: %w", tracked.name, closeErr))
+			errs = append(errs, fmt.Errorf("%s: %w", tracked.name, closeErr))
 		}
 	}
+	err := errors.Join(errs...)
 
 	r.mu.Lock()
 	r.err = err

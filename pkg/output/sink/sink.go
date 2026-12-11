@@ -1,11 +1,3 @@
-// Package sink is the one place nuclei opens a file for scan output.
-//
-// A scan artifact is a file someone else reads later, so the sink owns what
-// every writer would otherwise decide for itself: the permission the file is
-// created with, whether a half-written file can be seen at all, and what a
-// write that fails means for the ones after it. Results carry credentials,
-// extracted response data and replayable requests, so a file the scan creates
-// is private to the user, and so is every directory it creates for it.
 package sink
 
 import (

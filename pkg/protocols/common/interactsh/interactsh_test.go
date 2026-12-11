@@ -25,7 +25,8 @@ type requestRoutingWriter struct {
 	writes atomic.Int32
 }
 
-func (*requestRoutingWriter) Close() {}
+func (*requestRoutingWriter) Close()     {}
+func (*requestRoutingWriter) Err() error { return nil }
 func (*requestRoutingWriter) Colorizer() *aurora.Aurora {
 	return aurora.New(aurora.WithColors(false))
 }

@@ -24,6 +24,18 @@ func (mw *MultiWriter) Close() {
 	}
 }
 
+// Err returns what the writers could not write. The exit path asks the writer
+// it holds, which may be this one, whether part of the output was lost.
+func (mw *MultiWriter) Err() error {
+	var errs []error
+	for _, writer := range mw.writers {
+		if err := writer.Err(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func (mw *MultiWriter) Colorizer() *aurora.Aurora {
 	// Return the colorizer of the first writer
 	if len(mw.writers) > 0 {
