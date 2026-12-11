@@ -193,7 +193,18 @@ func (request *Request) preserveFuzzedCookies(client *retryablehttp.Client, conf
 	}
 	// This client belongs to one generated request and its synchronous analyzer
 	// follow-ups. Reset protection before each attempt, after any prior redirect.
-	client.RequestLogHook = func(req *http.Request, _ int) {
+	//
+	// The pooled client's hook already does two things this one must not drop:
+	// it rewinds the body before a retry, and it strips the jar cookies that
+	// would mask the values on the request. Chain it rather than replacing it,
+	// or a retried cookie-fuzzed request resends only the part of the body the
+	// failed attempt left unread. It runs first so the fuzzed cookie values are
+	// applied after the conflict strip, not removed by it.
+	previousHook := client.RequestLogHook
+	client.RequestLogHook = func(req *http.Request, attempt int) {
+		if previousHook != nil {
+			previousHook(req, attempt)
+		}
 		if jar != nil {
 			client.HTTPClient.Jar = view
 		}
