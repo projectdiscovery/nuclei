@@ -3,6 +3,8 @@ package configuration
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -353,4 +355,173 @@ func TestTemplatesDirectoryOverridePrecedence(t *testing.T) {
 	if got != want {
 		t.Fatalf("template directory = %q, want flag path %q", got, want)
 	}
+}
+
+// TestResolveProfilePath pins every form ResolveProfilePath accepts, so the
+// resolution order is stated in one place: an ID, a path under the profiles
+// directory at any depth, a plain relative path, a path in the working
+// directory and an absolute path.
+func TestResolveProfilePath(t *testing.T) {
+	templatesDir := t.TempDir()
+	profilesDir := filepath.Join(templatesDir, "profiles")
+
+	flat := filepath.Join(profilesDir, "flat.yaml")
+	nested := filepath.Join(profilesDir, "nested", "recommended.yaml")
+	deep := filepath.Join(profilesDir, "nested", "deeper", "recommended.yml")
+	bareName := filepath.Join(profilesDir, "nested", "bare")
+	for _, path := range []string{flat, nested, deep, bareName} {
+		writeConfigFile(t, path, "severity: [high]\n")
+	}
+
+	absolute := filepath.Join(t.TempDir(), "absolute-profile.yaml")
+	writeConfigFile(t, absolute, "severity: [high]\n")
+
+	tests := []struct {
+		name  string
+		given string
+		want  string
+	}{
+		{
+			name:  "id",
+			given: "flat",
+			want:  flat,
+		},
+		{
+			name:  "id in a nested directory",
+			given: "recommended",
+			want:  nested,
+		},
+		{
+			name:  "profiles path",
+			given: filepath.Join("profiles", "flat.yaml"),
+			want:  flat,
+		},
+		{
+			name:  "profiles path in a subdirectory",
+			given: filepath.Join("profiles", "nested", "recommended.yaml"),
+			want:  nested,
+		},
+		{
+			name:  "dotted profiles path",
+			given: "./" + filepath.Join("profiles", "nested", "recommended.yaml"),
+			want:  nested,
+		},
+		{
+			name:  "file name without a directory",
+			given: "flat.yaml",
+			want:  flat,
+		},
+		{
+			name:  "relative path without an extension",
+			given: filepath.Join("nested", "bare"),
+			want:  bareName,
+		},
+		{
+			name:  "absolute path",
+			given: absolute,
+			want:  absolute,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := ResolveProfilePath(test.given, templatesDir)
+			if err != nil {
+				t.Fatalf("resolve profile %q: %v", test.given, err)
+			}
+			if got != test.want {
+				t.Fatalf("profile %q resolved to %q, want %q", test.given, got, test.want)
+			}
+		})
+	}
+
+	t.Run("unknown id", func(t *testing.T) {
+		_, err := ResolveProfilePath("missing-profile", templatesDir)
+		if err == nil {
+			t.Fatal("unknown profile ID resolved")
+		}
+		if !strings.Contains(err.Error(), "is not a profile ID or profile path") {
+			t.Fatalf("error = %v, want it to name the unknown profile ID", err)
+		}
+	})
+
+	t.Run("unknown path", func(t *testing.T) {
+		missing := filepath.Join(profilesDir, "nested", "missing.yaml")
+		_, err := ResolveProfilePath(filepath.Join("nested", "missing.yaml"), templatesDir)
+		if err == nil {
+			t.Fatal("missing profile file resolved")
+		}
+		// The error quotes the path it tried. Compare the two paths rather than
+		// the message text: on Windows the temp directory comes back as a short
+		// path (RUNNER~1) in one place and not the other, and the separator and
+		// case differences that follow made an identical-looking message fail.
+		got, ok := quotedPath(err.Error())
+		if !ok {
+			t.Fatalf("error = %q, want it to name %q", err.Error(), missing)
+		}
+		if !samePath(got, missing) {
+			t.Fatalf("error names %q, want it to name %q", got, missing)
+		}
+	})
+
+	t.Run("empty value", func(t *testing.T) {
+		if _, err := ResolveProfilePath("", templatesDir); err == nil {
+			t.Fatal("empty profile value resolved")
+		}
+	})
+
+	t.Run("directory is not a profile", func(t *testing.T) {
+		if _, err := ResolveProfilePath("profiles", templatesDir); err == nil {
+			t.Fatal("profiles directory resolved as a profile file")
+		}
+	})
+
+	t.Run("file in the working directory", func(t *testing.T) {
+		dir := t.TempDir()
+		local := filepath.Join(dir, "local-profile.yaml")
+		writeConfigFile(t, local, "severity: [high]\n")
+		t.Chdir(dir)
+
+		got, err := ResolveProfilePath("local-profile.yaml", templatesDir)
+		if err != nil {
+			t.Fatalf("resolve working directory profile: %v", err)
+		}
+		if got != local {
+			t.Fatalf("profile resolved to %q, want %q", got, local)
+		}
+	})
+}
+
+// quotedPath returns the path an error message quotes, and whether it quotes one.
+// The profile resolver reports the file it tried with %q, so the path can be
+// compared as a path instead of as message text.
+func quotedPath(message string) (string, bool) {
+	start := strings.Index(message, "\"")
+	end := strings.LastIndex(message, "\"")
+	if start < 0 || end <= start {
+		return "", false
+	}
+
+	// The resolver reports the path with %q, which escapes a Windows separator:
+	// the message carries a doubled backslash where the path has one. Unquote it
+	// so the comparison is between paths and not between an escaped rendering
+	// and a raw path.
+	if unquoted, err := strconv.Unquote(message[start : end+1]); err == nil {
+		return unquoted, true
+	}
+
+	return message[start+1 : end], true
+}
+
+// samePath reports whether two paths name the same file. Windows reports a
+// temporary directory as a short path in one place and not the other, and its
+// filesystem is case insensitive, so the comparison there ignores case and
+// compares cleaned paths.
+func samePath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+
+	return a == b
 }
