@@ -1,6 +1,7 @@
 package types
 
 import (
+	"encoding/json"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGeneratedResumePathsUseStateDirectory(t *testing.T) {
@@ -159,4 +161,70 @@ func TestSnapshotLeavesProgressUntouched(t *testing.T) {
 	if _, ok := cfg.ResumeFrom["unreached"].InFlight[9]; ok || len(cfg.ResumeFrom) != 1 {
 		t.Fatalf("ResumeFrom changed: %v", cfg.ResumeFrom)
 	}
+}
+
+// The digest of the input list travels with the checkpoint, so a resumed scan
+// can tell whether the saved positions describe its own list.
+func TestResumeCfgInputsDigest(t *testing.T) {
+	t.Parallel()
+
+	cfg := NewResumeCfg()
+	//nolint:exhaustruct,exhaustruct_v5 // zero values are the defaults
+	cfg.ResumeFrom["probe"] = &ResumeInfo{}
+	//nolint:exhaustruct,exhaustruct_v5 // zero values are the defaults
+	cfg.Current["probe"] = &ResumeInfo{}
+	cfg.SetInputsDigest("abc")
+
+	require.True(t, cfg.MatchesInputs("abc"))
+	require.False(t, cfg.MatchesInputs("def"))
+
+	// written before the field existed: it cannot be checked, so it is trusted
+	require.True(t, NewResumeCfg().MatchesInputs("def"))
+
+	// the digest is saved and loaded with the rest of the checkpoint
+	data, err := json.Marshal(cfg.Snapshot())
+	require.NoError(t, err)
+
+	var loaded ResumeCfg
+	require.NoError(t, json.Unmarshal(data, &loaded))
+	require.True(t, loaded.MatchesInputs("abc"))
+	require.False(t, loaded.MatchesInputs("def"))
+
+	// dropping the saved positions reports the work that is repeated, and leaves
+	// this scan's own progress alone
+	require.Equal(t, 1, cfg.DropProgress())
+	require.Empty(t, cfg.ResumeFrom)
+	require.NotEmpty(t, cfg.Current)
+}
+
+// Applying the digest of the list this run iterates keeps the saved positions
+// only when they were written for that list.
+func TestResumeCfgApplyInputsDigest(t *testing.T) {
+	t.Parallel()
+
+	cfg := NewResumeCfg()
+	//nolint:exhaustruct,exhaustruct_v5 // zero values are the defaults
+	cfg.ResumeFrom["a"] = &ResumeInfo{}
+	//nolint:exhaustruct,exhaustruct_v5 // zero values are the defaults
+	cfg.ResumeFrom["b"] = &ResumeInfo{}
+
+	// a checkpoint written before the field existed is trusted, and gains the
+	// digest of this run
+	dropped, mismatch := cfg.ApplyInputsDigest("list-1")
+	require.False(t, mismatch)
+	require.Zero(t, dropped)
+	require.Len(t, cfg.ResumeFrom, 2)
+
+	// the same list keeps them
+	dropped, mismatch = cfg.ApplyInputsDigest("list-1")
+	require.False(t, mismatch)
+	require.Zero(t, dropped)
+	require.Len(t, cfg.ResumeFrom, 2)
+
+	// another list drops them, and says how many templates lost progress
+	dropped, mismatch = cfg.ApplyInputsDigest("list-2")
+	require.True(t, mismatch)
+	require.Equal(t, 2, dropped)
+	require.Empty(t, cfg.ResumeFrom)
+	require.True(t, cfg.MatchesInputs("list-2"))
 }
