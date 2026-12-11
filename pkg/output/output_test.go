@@ -35,7 +35,7 @@ func TestStandardWriterRequest(t *testing.T) {
 		require.NoError(t, err)
 		w.Request("path", "input", "http", nil)
 
-		require.Equal(t, `{"template":"path","type":"http","input":"input","address":"input:","error":"none"}`, traceWriter.String())
+		require.Equal(t, `{"template":"path","type":"http","input":"input","address":"input","error":"none"}`, traceWriter.String())
 		require.Empty(t, errorWriter.String())
 	})
 
