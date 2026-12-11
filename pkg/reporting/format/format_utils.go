@@ -117,17 +117,27 @@ func CreateReportDescription(event *output.ResultEvent, formatter ResultFormatte
 			builder.WriteString("\n")
 		}
 		if len(event.Metadata) > 0 {
-			builder.WriteString(formatter.MakeBold("Metadata:"))
-			builder.WriteString("\n\n")
+			// A list or a map is rendered the way the template info table
+			// renders it, not as the Go value: the finding's metadata reaches
+			// the same report and the same issue body as the template's.
+			var metadataLines strings.Builder
 			for _, k := range sortedKeys(event.Metadata) {
-				v := event.Metadata[k]
-				builder.WriteString("- ")
-				builder.WriteString(k)
-				builder.WriteString(": ")
-				builder.WriteString(types.ToString(v))
+				value := metadataValueText(event.Metadata[k])
+				if utils.IsBlank(value) {
+					continue
+				}
+				metadataLines.WriteString("- ")
+				metadataLines.WriteString(k)
+				metadataLines.WriteString(": ")
+				metadataLines.WriteString(value)
+				metadataLines.WriteString("\n")
+			}
+			if metadataLines.Len() > 0 {
+				builder.WriteString(formatter.MakeBold("Metadata:"))
+				builder.WriteString("\n\n")
+				builder.WriteString(metadataLines.String())
 				builder.WriteString("\n")
 			}
-			builder.WriteString("\n")
 		}
 	}
 	if event.Interaction != nil {
