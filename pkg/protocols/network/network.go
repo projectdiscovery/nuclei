@@ -171,6 +171,13 @@ func (request *Request) GetID() string {
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	var err error
 
+	// read-size is template input and only -1 (read all) means anything below
+	// zero. Any other negative size would panic the read allocation at scan
+	// time, so the template is refused here instead.
+	if request.ReadSize < -1 {
+		return errors.Errorf("invalid read-size %d: use -1 to read all, or a positive size", request.ReadSize)
+	}
+
 	request.options = options
 	for _, address := range request.Address {
 		// check if the connection should be encrypted
