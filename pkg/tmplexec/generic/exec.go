@@ -2,6 +2,7 @@ package generic
 
 //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 import (
+	"errors"
 	"sync/atomic"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
@@ -41,7 +42,7 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 			dynamicValues[key] = value
 		})
 	}
-	values := utils.NewBlockValues()
+	runner := utils.NewRunner(g.options, g.requests)
 
 	// matched tracks a match of this execution (one target) only; the
 	// executer-wide g.results is shared across targets and stays set after
@@ -55,17 +56,9 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 		default:
 		}
 
-		inputItem := ctx.Input.Clone()
-		if g.options.InputHelper != nil && ctx.Input.MetaInput.Input != "" && !utils.HasOfflineHTTPResponse(ctx.Input.MetaInput, req.Type()) {
-			if inputItem.MetaInput.Input = g.options.InputHelper.TransformPinned(inputItem.MetaInput.Input, inputItem.MetaInput.CustomIP, req.Type()); inputItem.MetaInput.Input == "" {
-				return nil
-			}
-		}
-
-		// the callback records the block's values for the next block, and the
-		// shared block values serialize it, since a block that sends in
-		// parallel calls it from several goroutines
-		err := req.ExecuteWithResults(inputItem, dynamicValues, values.Previous(), values.Callback(req, func(event *output.InternalWrappedEvent) {
+		// the runner derives the block's input, hands it the values of the
+		// blocks before it, serializes the callback and logs a failure
+		err := runner.Run(ctx, req, dynamicValues, func(event *output.InternalWrappedEvent) {
 			if event.HasOperatorResult() {
 				g.results.CompareAndSwap(false, true)
 				// only a real match counts for stop-at-first-match: extractor-only
@@ -77,9 +70,10 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 			// for ExecuteWithResults : this callback will execute user defined callback and some error handling
 			// for Execute : this callback will print the result to output
 			ctx.LogEvent(event)
-		}))
-		if err != nil {
-			utils.LogRequestError(ctx, g.options.TemplateID, err)
+		})
+		if errors.Is(err, utils.ErrNoInput) {
+			// this template has nothing to send to this target
+			return nil
 		}
 		// If a match was found and stop at first match is set, break out of the loop and return
 		if matched.Load() && (g.options.StopAtFirstMatch || g.options.Options.StopAtFirstMatch) {
