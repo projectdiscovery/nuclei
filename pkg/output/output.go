@@ -290,7 +290,7 @@ func NewStandardWriter(options *types.Options) (*StandardWriter, error) {
 	}
 	var traceOutput io.WriteCloser
 	if options.TraceLogFile != "" {
-		output, err := newFileOutputWriter(options.TraceLogFile, resumeBool)
+		output, err := newLogWriter(options.TraceLogFile, resumeBool)
 		if err != nil {
 			return nil, errors.Wrap(err, "could not create output file")
 		}
@@ -298,7 +298,7 @@ func NewStandardWriter(options *types.Options) (*StandardWriter, error) {
 	}
 	var errorOutput io.WriteCloser
 	if options.ErrorLogFile != "" {
-		output, err := newFileOutputWriter(options.ErrorLogFile, resumeBool)
+		output, err := newLogWriter(options.ErrorLogFile, resumeBool)
 		if err != nil {
 			return nil, errors.Wrap(err, "could not create error file")
 		}
@@ -684,8 +684,12 @@ func (w *StandardWriter) Colorizer() *aurora.Aurora {
 
 // Close closes the output writing interface
 func (w *StandardWriter) Close() {
+	// The output file is the scan's result: a failure to finish it is a lost
+	// report, so it is reported once, here, instead of being dropped.
 	if w.outputFile != nil {
-		_ = w.outputFile.Close()
+		if err := w.outputFile.Close(); err != nil {
+			gologger.Error().Msgf("Could not finish the output file: %s", err)
+		}
 	}
 	if w.traceFile != nil {
 		_ = w.traceFile.Close()

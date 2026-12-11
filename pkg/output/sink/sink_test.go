@@ -1,0 +1,203 @@
+package sink
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// A file the scan creates is private, and so is the directory it creates for
+// it: results carry credentials and replayable requests.
+func TestCreatesAPrivateFileAndDirectory(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "reports", "scan.jsonl")
+
+	writer, err := Open(Options{Path: path, Mode: Replace})
+	require.NoError(t, err)
+	require.NoError(t, writer.WriteLine([]byte("a")))
+	require.NoError(t, writer.Commit())
+
+	directory, err := os.Stat(filepath.Join(root, "reports"))
+	require.NoError(t, err)
+	require.Equal(t, DirPermission, directory.Mode().Perm(), "a directory the scan creates is private")
+
+	file, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, FilePermission, file.Mode().Perm(), "an output file the scan creates is private")
+}
+
+// Replace mode writes nothing at the destination before Commit, so a reader
+// sees the previous file or the new one, never a half-written one. The commit
+// itself replaces an existing file, which is the rename the Windows CI run
+// proves too.
+func TestReplaceKeepsThePreviousFileUntilCommit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scan.jsonl")
+	require.NoError(t, os.WriteFile(path, []byte("previous\n"), 0o644))
+
+	writer, err := Open(Options{Path: path, Mode: Replace})
+	require.NoError(t, err)
+	require.NoError(t, writer.WriteLine([]byte("new")))
+
+	// before the commit the destination is untouched
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "previous\n", string(before))
+
+	require.NoError(t, writer.Commit())
+
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "new\n", string(after), "the commit replaces the existing file")
+
+	leftovers, err := filepath.Glob(filepath.Join(filepath.Dir(path), tempPrefix+"*"))
+	require.NoError(t, err)
+	require.Empty(t, leftovers, "a committed sink leaves no temp file")
+}
+
+// A run killed in the middle of a record leaves a line without its newline.
+// Append mode drops it on open and says how many bytes it dropped, so the file
+// stays readable and the next record is not appended to a broken line.
+func TestAppendDropsACutOffRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scan.jsonl")
+	require.NoError(t, os.WriteFile(path, []byte("first\nsecond-cut"), 0o644))
+
+	var notices []string
+	writer, err := Open(Options{Path: path, Mode: Append, Logf: func(format string, args ...any) {
+		notices = append(notices, fmt.Sprintf(format, args...))
+	}})
+	require.NoError(t, err)
+	require.Equal(t, len("second-cut"), writer.Dropped())
+	require.Len(t, notices, 1)
+	require.Contains(t, notices[0], "dropped 10 bytes")
+	require.Contains(t, notices[0], path)
+
+	require.NoError(t, writer.WriteLine([]byte("third")))
+	require.NoError(t, writer.Commit())
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "first\nthird\n", string(data))
+}
+
+// A file that already ends with a newline is left alone: the repair only drops
+// what the previous run did not finish.
+func TestAppendKeepsACompleteFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scan.jsonl")
+	require.NoError(t, os.WriteFile(path, []byte("first\nsecond\n"), 0o644))
+
+	var notices []string
+	writer, err := Open(Options{Path: path, Mode: Append, Logf: func(format string, args ...any) {
+		notices = append(notices, fmt.Sprintf(format, args...))
+	}})
+	require.NoError(t, err)
+	require.Zero(t, writer.Dropped())
+	require.Empty(t, notices)
+
+	require.NoError(t, writer.WriteLine([]byte("third")))
+	require.NoError(t, writer.Commit())
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "first\nsecond\nthird\n", string(data))
+}
+
+// A file with no newline at all is one unfinished record, and nothing of it can
+// be read: the repair leaves an empty file.
+func TestAppendDropsAFileOfOneUnfinishedRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scan.jsonl")
+	require.NoError(t, os.WriteFile(path, []byte("cut"), 0o644))
+
+	writer, err := Open(Options{Path: path, Mode: Append})
+	require.NoError(t, err)
+	require.Equal(t, 3, writer.Dropped())
+	require.NoError(t, writer.Close())
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Empty(t, data)
+}
+
+// Records written at the same time stay whole lines: one record is one write.
+func TestConcurrentWritesKeepWholeLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scan.jsonl")
+	writer, err := Open(Options{Path: path, Mode: Replace})
+	require.NoError(t, err)
+
+	const writers, records = 8, 50
+	var group sync.WaitGroup
+	group.Add(writers)
+	for writerIndex := 0; writerIndex < writers; writerIndex++ {
+		go func(writerIndex int) {
+			defer group.Done()
+			for record := 0; record < records; record++ {
+				line := fmt.Sprintf("writer-%d-record-%d", writerIndex, record)
+				require.NoError(t, writer.WriteLine([]byte(line)))
+			}
+		}(writerIndex)
+	}
+	group.Wait()
+	require.NoError(t, writer.Commit())
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	require.Len(t, lines, writers*records)
+
+	seen := make(map[string]struct{}, len(lines))
+	for _, line := range lines {
+		require.Regexp(t, `^writer-\d+-record-\d+$`, line, "a line was interleaved with another")
+		seen[line] = struct{}{}
+	}
+	require.Len(t, seen, writers*records, "every record is written exactly once")
+}
+
+// A write that fails is kept and reported once, at exit, rather than being
+// forgotten by the writes after it.
+func TestErrorIsStickyAndReportedAtExit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scan.jsonl")
+	writer, err := Open(Options{Path: path, Mode: Append})
+	require.NoError(t, err)
+	require.NoError(t, writer.WriteLine([]byte("first")))
+	require.NoError(t, writer.Commit(), "the first record is written")
+
+	writeErr := writer.WriteLine([]byte("after the commit"))
+	require.Error(t, writeErr)
+	require.ErrorIs(t, writer.Err(), writeErr, "the first error is kept")
+	require.Equal(t, writeErr, writer.WriteLine([]byte("again")), "later writes report the same error")
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "first\n", string(data), "nothing is written after the failure")
+}
+
+// Stream mode writes the file as the scan goes: an output that is followed
+// while the scan runs has to be readable before the scan ends. A file the scan
+// takes over is tightened to private, since it now holds results.
+func TestStreamWritesAsItGoes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scan.jsonl")
+	require.NoError(t, os.WriteFile(path, []byte("previous\n"), 0o644))
+
+	writer, err := Open(Options{Path: path, Mode: Stream})
+	require.NoError(t, err)
+	require.NoError(t, writer.WriteLine([]byte("first")))
+
+	written, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "first\n", string(written), "the record is readable before the scan ends")
+
+	file, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, FilePermission, file.Mode().Perm(), "a file the scan writes is private")
+
+	require.NoError(t, writer.WriteLine([]byte("second")))
+	require.NoError(t, writer.Close())
+
+	written, err = os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "first\nsecond\n", string(written))
+}
