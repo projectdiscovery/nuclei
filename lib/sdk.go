@@ -360,20 +360,13 @@ func (e *NucleiEngine) ExecuteCallbackWithCtx(ctx context.Context, callback ...f
 
 	e.resetResumeProgress()
 
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_ = e.engine.ExecuteScanWithOpts(ctx, templatesAndWorkflows, e.inputProvider, false)
-	}()
+	_ = e.engine.ExecuteScanWithOpts(ctx, templatesAndWorkflows, e.inputProvider, false)
 
 	// The scan ends either because it finished or because ctx was cancelled,
 	// and in a cancelled scan the two happen at almost the same instant: the
-	// cancel arrives while the scan is unwinding. Waiting here and deciding on
-	// ctx.Err() afterwards makes the answer independent of which of the two
-	// lands first; the cancelled path below already waited for the scan, so
-	// this does not make cancellation any slower.
-	<-wait(&wg)
+	// cancel arrives while the scan is unwinding. Deciding on ctx.Err() after
+	// the scan returns makes the answer depend on the context's state, not on
+	// which of the two landed first.
 
 	if err := ctx.Err(); err != nil {
 		// Only a cancelled scan saves its progress; a finished scan has nothing
@@ -449,16 +442,6 @@ func NewNucleiEngine(options ...NucleiSDKOptions) (*NucleiEngine, error) {
 // GetParser returns the template parser with cache
 func (e *NucleiEngine) GetParser() *templates.Parser {
 	return e.parser
-}
-
-// wait for a waitgroup to finish
-func wait(wg *sync.WaitGroup) <-chan struct{} {
-	ch := make(chan struct{})
-	go func() {
-		defer close(ch)
-		wg.Wait()
-	}()
-	return ch
 }
 
 // GetClusterTemplateIDs returns the template IDs for a given cluster ID
