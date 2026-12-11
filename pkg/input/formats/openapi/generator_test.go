@@ -447,6 +447,17 @@ func TestExtractPathParamsTracksSubstitutionBoundaries(t *testing.T) {
 	}))
 }
 
+func TestExtractPathParamsAfterDoubleBraceSegment(t *testing.T) {
+	t.Parallel()
+
+	// "{{id}}" is substituted as "{" + value + "}", so id="x/y" gives the
+	// segments "{x" and "y}" and next lands at 1-based index 4.
+	require.Equal(t, map[string]string{"4": "next"}, extractPathParams("/a/{{id}}/{next}", map[string]string{
+		"id":   "x/y",
+		"next": "z",
+	}))
+}
+
 func TestGenerateRequestsOperationParamOverridesPathItemParam(t *testing.T) {
 	doc := `{
 		"openapi": "3.0.3",

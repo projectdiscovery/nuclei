@@ -119,7 +119,6 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/syndtr/goleveldb v1.0.0
 	github.com/trivago/tgo v1.0.7
-	github.com/valyala/fasttemplate v1.2.2
 	github.com/yassinebenaid/godump v0.11.1
 	github.com/zmap/zcrypto v0.0.0-20261015050653-aa1de3126e87
 	github.com/zmap/zgrab2 v0.1.8
@@ -404,7 +403,6 @@ require (
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
 	github.com/ulikunitz/xz v0.5.15 // indirect
 	github.com/urfave/cli v1.22.16 // indirect
-	github.com/valyala/bytebufferpool v1.0.0 // indirect
 	github.com/vjeantet/goldap v0.0.0-20261205103822-aade2d6f67dc // indirect
 	github.com/vmihailenco/bufpool v0.1.11 // indirect
 	github.com/vmihailenco/msgpack/v5 v5.3.4 // indirect

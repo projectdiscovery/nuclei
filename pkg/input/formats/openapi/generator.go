@@ -26,7 +26,6 @@ import (
 	"github.com/projectdiscovery/utils/errkit"
 	"github.com/projectdiscovery/utils/generic"
 	mapsutil "github.com/projectdiscovery/utils/maps"
-	"github.com/valyala/fasttemplate"
 )
 
 const (
@@ -652,10 +651,17 @@ func extractPathParams(templatePath string, substituted map[string]string) map[s
 	if len(substituted) == 0 {
 		return nil
 	}
-	subAny := make(map[string]interface{}, len(substituted))
+
+	// Replace each "{name}" in place, as generateRequestsFromOp does with
+	// strings.ReplaceAll. A template scanner such as fasttemplate reads
+	// "{{id}}" differently, which shifts the indices of the segments after it
+	// (#8824).
+	var oldnew []string
 	for k, v := range substituted {
-		subAny[k] = v
+		oldnew = append(oldnew, "{"+k+"}", v)
 	}
+
+	expander := strings.NewReplacer(oldnew...)
 
 	var pathParams map[string]string
 	concreteIdx := 0
@@ -674,7 +680,8 @@ func extractPathParams(templatePath string, substituted map[string]string) map[s
 				continue
 			}
 		}
-		expanded := fasttemplate.ExecuteStringStd(seg, "{", "}", subAny)
+
+		expanded := expander.Replace(seg)
 		concreteIdx += len(nonEmptyPathSegments(expanded))
 	}
 	return pathParams
