@@ -61,14 +61,14 @@ func (rule *Rule) executePartComponentOnValues(input *ExecuteRuleInput, payloadS
 		var evaluated, originalEvaluated string
 		var err error
 
-		evaluated, input.InteractURLs, err = rule.executeEvaluate(input, key, valueStr, payloadStr, input.InteractURLs)
+		evaluated, input.InteractURLs, err = rule.executeEvaluateOn(input, ruleComponent, key, valueStr, payloadStr, input.InteractURLs)
 		if err != nil {
 			return err
 		}
 
 		if input.ApplyPayloadInitialTransformation != nil {
 			evaluated = input.ApplyPayloadInitialTransformation(evaluated, input.AnalyzerParams)
-			originalEvaluated, _, err = rule.executeEvaluate(input, key, valueStr, originalPayload, input.InteractURLs)
+			originalEvaluated, _, err = rule.executeEvaluateOn(input, ruleComponent, key, valueStr, originalPayload, input.InteractURLs)
 			if err != nil {
 				return err
 			}
@@ -216,7 +216,14 @@ func (rule *Rule) execWithInput(input *ExecuteRuleInput, httpReq *retryablehttp.
 // executeEvaluate executes evaluation of payload on a key and value and
 // returns completed values to be replaced and processed
 // for fuzzing.
-func (rule *Rule) executeEvaluate(input *ExecuteRuleInput, _, value, payload string, interactshURLs []string) (string, []string, error) {
+func (rule *Rule) executeEvaluate(input *ExecuteRuleInput, key, value, payload string, interactshURLs []string) (string, []string, error) {
+	return rule.executeEvaluateOn(input, nil, key, value, payload, interactshURLs)
+}
+
+// executeEvaluateOn is executeEvaluate for a value of ruleComponent. When the
+// component escapes the values it decoded, the parts of value joined with the
+// payload are escaped and the payload is kept as it is.
+func (rule *Rule) executeEvaluateOn(input *ExecuteRuleInput, ruleComponent component.Component, key, value, payload string, interactshURLs []string) (string, []string, error) {
 	values := generators.MergeMaps(rule.options.Variables.GetAll(), map[string]interface{}{
 		"value": value,
 	}, rule.options.Options.Vars.AsMap(), input.Values)
@@ -232,14 +239,26 @@ func (rule *Rule) executeEvaluate(input *ExecuteRuleInput, _, value, payload str
 		return payload, result.InteractURLs, err
 	}
 
-	replaced := rule.executeRuleTypes(input, value, result.Text)
+	var escape func(string) string
+	if escaper, ok := ruleComponent.(component.ValueEscaper); ok {
+		escape = func(s string) string { return escaper.EscapeValue(key, s) }
+	}
+	replaced := rule.executeRuleTypes(input, value, result.Text, escape)
 
 	return replaced, result.InteractURLs, nil
 }
 
 // executeRuleTypes executes replacement for a key and value
 // ex: prefix, postfix, infix, replace , replace-regex
-func (rule *Rule) executeRuleTypes(_ *ExecuteRuleInput, value, replacement string) string {
+//
+// escape, when set, is applied to the parts of value kept around replacement.
+func (rule *Rule) executeRuleTypes(_ *ExecuteRuleInput, value, replacement string, escape func(string) string) string {
+	original := func(s string) string {
+		if escape == nil {
+			return s
+		}
+		return escape(s)
+	}
 	var builder strings.Builder
 	if rule.ruleType == prefixRuleType || rule.ruleType == postfixRuleType {
 		builder.Grow(len(value) + len(replacement))
@@ -249,28 +268,39 @@ func (rule *Rule) executeRuleTypes(_ *ExecuteRuleInput, value, replacement strin
 	switch rule.ruleType {
 	case prefixRuleType:
 		builder.WriteString(replacement)
-		builder.WriteString(value)
+		builder.WriteString(original(value))
 		returnValue = builder.String()
 	case postfixRuleType:
-		builder.WriteString(value)
+		builder.WriteString(original(value))
 		builder.WriteString(replacement)
 		returnValue = builder.String()
 	case infixRuleType:
 		if len(value) <= 1 {
-			builder.WriteString(value)
+			builder.WriteString(original(value))
 			builder.WriteString(replacement)
 			returnValue = builder.String()
 		} else {
 			middleIndex := len(value) / 2
-			builder.WriteString(value[:middleIndex])
+			builder.WriteString(original(value[:middleIndex]))
 			builder.WriteString(replacement)
-			builder.WriteString(value[middleIndex:])
+			builder.WriteString(original(value[middleIndex:]))
 			returnValue = builder.String()
 		}
 	case replaceRuleType:
 		returnValue = replacement
 	case replaceRegexRuleType:
-		returnValue = rule.replaceRegex.ReplaceAllString(value, replacement)
+		if escape == nil {
+			returnValue = rule.replaceRegex.ReplaceAllString(value, replacement)
+			break
+		}
+		var replaced []byte
+		last := 0
+		for _, match := range rule.replaceRegex.FindAllStringSubmatchIndex(value, -1) {
+			replaced = append(replaced, escape(value[last:match[0]])...)
+			replaced = rule.replaceRegex.ExpandString(replaced, replacement, value, match)
+			last = match[1]
+		}
+		returnValue = string(append(replaced, escape(value[last:])...))
 	}
 	return returnValue
 }

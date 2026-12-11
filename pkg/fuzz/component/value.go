@@ -2,9 +2,11 @@ package component
 
 import (
 	stdjson "encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/leslie-qiwa/flat"
 	"github.com/logrusorgru/aurora/v4"
@@ -23,6 +25,8 @@ type Value struct {
 	parsed     dataformat.KV
 	dataFormat string
 	encoder    dataformat.DataFormat
+	// decoded holds the parsed XML values before any were set
+	decoded map[string]interface{}
 }
 
 // NewValue returns a new value component
@@ -47,6 +51,7 @@ func (v *Value) Clone() *Value {
 		parsed:     v.parsed.Clone(),
 		dataFormat: v.dataFormat,
 		encoder:    v.encoder,
+		decoded:    v.decoded,
 	}
 }
 
@@ -63,6 +68,7 @@ func (v *Value) Parsed() dataformat.KV {
 // SetParsed sets the parsed value map
 func (v *Value) SetParsed(data dataformat.KV, dataFormat string) {
 	v.dataFormat = dataFormat
+	v.decoded = nil
 	if data.OrderedMap != nil {
 		v.parsed = data
 		return
@@ -74,6 +80,37 @@ func (v *Value) SetParsed(data dataformat.KV, dataFormat string) {
 	} else {
 		v.parsed = dataformat.KVMap(parsed)
 	}
+	if dataFormat == dataformat.XMLDataFormat {
+		v.decoded = maps.Clone(v.parsed.Map)
+	}
+}
+
+// storedValue returns value in the form it is kept for key. The XML encoder
+// escapes the values it decoded, so a value that differs from the decoded
+// one, such as a fuzz payload carrying markup, is kept as raw XML. Setting the
+// decoded value back restores the escaped form.
+func (v *Value) storedValue(key, value string) interface{} {
+	if v.dataFormat != dataformat.XMLDataFormat {
+		return value
+	}
+	decoded := v.decoded[key]
+	if list, ok := decoded.([]interface{}); ok && len(list) > 0 {
+		decoded = list[len(list)-1]
+	}
+	if decoded == value {
+		return value
+	}
+	return dataformat.RawXML(value)
+}
+
+// Escape returns value, decoded from key, in the form the encoder writes it,
+// so it can be joined with a payload that is written as is.
+func (v *Value) Escape(key, value string) string {
+	if v.dataFormat != dataformat.XMLDataFormat {
+		return value
+	}
+	name := key[strings.LastIndex(key, flatOpts.Delimiter)+1:]
+	return dataformat.EscapeXML(value, strings.HasPrefix(name, "-"))
 }
 
 // SetParsedValue sets the parsed value for a key
@@ -83,9 +120,10 @@ func (v *Value) SetParsedValue(key, value string) bool {
 		return false
 	}
 
+	stored := v.storedValue(key, value)
 	origValue := v.parsed.Get(key)
 	if origValue == nil {
-		v.parsed.Set(key, value)
+		v.parsed.Set(key, stored)
 		return true
 	}
 
@@ -102,11 +140,11 @@ func (v *Value) SetParsedValue(key, value string) bool {
 		// clone of this value and with the request it was parsed from
 		v = slices.Clone(v)
 		if len(v) > 0 {
-			v[len(v)-1] = value
+			v[len(v)-1] = stored
 		}
 		origValue = v
-	case string:
-		origValue = value
+	case string, dataformat.RawXML:
+		origValue = stored
 	case json.Number:
 		if !isValidJSONNumber(value) {
 			return false

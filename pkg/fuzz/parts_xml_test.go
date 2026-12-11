@@ -1,0 +1,77 @@
+package fuzz
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/component"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/projectdiscovery/retryablehttp-go"
+	"github.com/stretchr/testify/require"
+)
+
+func TestExecuteXMLBodyEscapesOriginalAndKeepsPayload(t *testing.T) {
+	const (
+		target   = "http://127.0.0.1/xml"
+		body     = `<r><a>x &amp; y</a><b>1</b></r>`
+		xinclude = `<asd xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include parse="text" href="file:///etc/passwd"/></asd>`
+		xxe      = `<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>&xxe;`
+	)
+
+	items := []struct {
+		name         string
+		ruleType     string
+		replaceRegex string
+		payload      string
+		expected     string
+	}{
+		{name: "prefix", ruleType: "prefix", payload: "'", expected: `<r><a>'x &amp; y</a><b>1</b></r>`},
+		{name: "postfix", ruleType: "postfix", payload: "'", expected: `<r><a>x &amp; y'</a><b>1</b></r>`},
+		{name: "infix", ruleType: "infix", payload: "'", expected: `<r><a>x '&amp; y</a><b>1</b></r>`},
+		{name: "replace-regex", ruleType: "replace-regex", replaceRegex: "y$", payload: "<z/>", expected: `<r><a>x &amp; <z/></a><b>1</b></r>`},
+		{name: "replace xinclude", ruleType: "replace", payload: xinclude, expected: `<r><a>` + xinclude + `</a><b>1</b></r>`},
+		{name: "postfix xxe", ruleType: "postfix", payload: xxe, expected: `<r><a>x &amp; y` + xxe + `</a><b>1</b></r>`},
+	}
+
+	for _, item := range items {
+		t.Run(item.name, func(t *testing.T) {
+			rule := &Rule{
+				Part:         component.RequestBodyComponent,
+				Type:         item.ruleType,
+				Mode:         "single",
+				Keys:         []string{"r~a"},
+				ReplaceRegex: item.replaceRegex,
+				Fuzz:         SliceOrMapSlice{Value: []string{item.payload}},
+			}
+			require.NoError(t, rule.Compile(nil, &protocols.ExecutorOptions{
+				Variables:  newFuzzTestVariables(),
+				Options:    &types.Options{},
+				Interactsh: &interactsh.Client{},
+			}))
+
+			req, err := retryablehttp.NewRequest(http.MethodPost, target, strings.NewReader(body))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/xml")
+
+			var got []string
+			err = rule.Execute(&ExecuteRuleInput{
+				Input:       contextargs.NewWithInput(context.Background(), target),
+				BaseRequest: req,
+				Callback: func(gr GeneratedRequest) bool {
+					data, err := io.ReadAll(gr.Request.Body)
+					require.NoError(t, err)
+					got = append(got, string(data))
+					return true
+				},
+			})
+			require.NoError(t, err)
+			require.Equal(t, []string{item.expected}, got)
+		})
+	}
+}

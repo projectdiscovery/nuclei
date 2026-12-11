@@ -50,6 +50,14 @@ type Component interface {
 	Clone() Component
 }
 
+// ValueEscaper is implemented by components whose encoder escapes the values
+// it decoded and writes set values that differ from them as they are.
+// EscapeValue escapes a decoded value of key so it can be joined with a raw
+// payload.
+type ValueEscaper interface {
+	EscapeValue(key, value string) string
+}
+
 const (
 	// RequestBodyComponent is the name of the request body component
 	RequestBodyComponent = "body"

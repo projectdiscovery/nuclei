@@ -64,3 +64,15 @@ func TestXMLEncodeEscapesValues(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[string]interface{}{"-id": payload, "a": payload}, decoded.Get("root"))
 }
+
+func TestXMLEncodeKeepsRawValues(t *testing.T) {
+	x := NewXML()
+	kv, err := x.Decode(`<root><a>1</a><b>x &amp; y</b></root>`)
+	require.NoError(t, err)
+
+	payload := `<asd xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include parse="text" href="file:///etc/passwd"/></asd>`
+	kv.Set("root", map[string]interface{}{"a": RawXML(payload), "b": "x & y"})
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, `<root><a>`+payload+`</a><b>x &amp; y</b></root>`, got)
+}
