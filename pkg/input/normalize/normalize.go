@@ -79,14 +79,23 @@ func URL(raw string) string {
 
 	stripTrackingParams(parsed)
 
+	// The path keeps the form the target was written in. The parser decodes the
+	// escapes into Path and keeps the original form in RawPath, while String()
+	// writes the decoded Path: a decoded "%2F" would become a segment
+	// separator and a decoded "%3F" a query, folding the target onto one the
+	// server answers differently. The escaped form is what the collapsed URL
+	// carries, so an escape survives the round trip.
+	path := parsed.EscapedPath()
 	// A trailing slash addresses the same resource as its absence for every
 	// path but the root, where "/" is the path. Only one is dropped: a server
 	// can tell "/a//" from "/a/", so trimming every trailing slash would merge
 	// two targets that are not the same. A path made only of slashes ("//") is
 	// left alone, since dropping one slash would collide with the root "/".
-	if path := parsed.Path; len(path) > 1 && strings.HasSuffix(path, "/") && strings.Trim(path, "/") != "" {
-		parsed.Path = strings.TrimSuffix(path, "/")
+	if len(path) > 1 && strings.HasSuffix(path, "/") && strings.Trim(path, "/") != "" {
+		path = strings.TrimSuffix(path, "/")
 	}
+	parsed.Path = path
+	parsed.RawPath = ""
 
 	return parsed.String()
 }
