@@ -114,7 +114,8 @@ func TestWebSocketSubprotocolControlCharacterIsRejected(t *testing.T) {
 }
 
 // The scan's global custom headers are meant for every request, and the
-// handshake is one; a template header of the same name still wins.
+// handshake is one. Where both set a name the global -H value wins, which is
+// what the http protocol does with setCustomHeaders.
 func TestWebSocketGlobalCustomHeadersReachHandshake(t *testing.T) {
 	server, seen := headerRecordingServer(t)
 	address := "ws" + server.URL[len("http"):]
@@ -124,7 +125,7 @@ func TestWebSocketGlobalCustomHeadersReachHandshake(t *testing.T) {
 
 	got := <-seen
 	require.Equal(t, "1", got.Get("X-Scan"), "a global custom header must reach the handshake")
-	require.Equal(t, "Bearer template", got.Get("Authorization"), "a template header must win over the global one")
+	require.Equal(t, "Bearer global", got.Get("Authorization"), "-H wins over a template header of the same name, as it does for http")
 }
 
 // Header names are case-insensitive and a value may contain commas; a legal

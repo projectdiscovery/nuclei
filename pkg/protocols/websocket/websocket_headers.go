@@ -21,8 +21,10 @@ import (
 type headerRenderer func(text string) (string, error)
 
 // handshakeHeaders builds the header map of the upgrade request from the scan's
-// global custom headers (-H) and the template's own headers, the template's
-// winning a name both set.
+// global custom headers (-H) and the template's own headers. A name both set
+// takes the global value, which is what the http protocol does: its
+// setCustomHeaders runs after the template's headers are built and overwrites
+// them. -H is new to this protocol, so it means here what it means there.
 //
 // Host is not part of the map: gobwas writes Host from the dial URL before the
 // custom headers, so a Host left in the map sends two Host lines, which servers
@@ -35,40 +37,10 @@ func handshakeHeaders(globalHeaders []string, templateHeaders map[string]string,
 	dialerHost := ""
 	var subprotocols []string
 
-	// a template Host wins over a global one, and the exact "Host" spelling wins
-	// among the template keys, the way HTTP treats the name case-insensitively
+	// the template's headers go in first, so the scan's own -H headers below can
+	// override them. The exact "Host" spelling wins among the template keys, the
+	// way HTTP treats the name case-insensitively.
 	templateHostKey := hostHeaderKey(templateHeaders)
-
-	for _, line := range globalHeaders {
-		name, value, ok := splitCustomHeader(line)
-		if !ok {
-			continue
-		}
-		rendered, err := render(value)
-		if err != nil {
-			return nil, "", nil, err
-		}
-		switch {
-		case strings.EqualFold(name, "Host"):
-			if templateHostKey != "" {
-				continue
-			}
-			if err := validateHandshakeHeaderValue("Host", rendered); err != nil {
-				return nil, "", nil, err
-			}
-			dialerHost = rendered
-		case http.CanonicalHeaderKey(name) == "Sec-Websocket-Protocol":
-			protocols, err := handshakeSubprotocols(rendered)
-			if err != nil {
-				return nil, "", nil, err
-			}
-			subprotocols = protocols
-		default:
-			if err := setHandshakeHeader(header, name, rendered); err != nil {
-				return nil, "", nil, err
-			}
-		}
-	}
 
 	for key, value := range templateHeaders {
 		rendered, err := render(value)
@@ -95,6 +67,35 @@ func handshakeHeaders(globalHeaders []string, templateHeaders map[string]string,
 			}
 		default:
 			if err := setHandshakeHeader(header, key, rendered); err != nil {
+				return nil, "", nil, err
+			}
+		}
+	}
+
+	for _, line := range globalHeaders {
+		name, value, ok := splitCustomHeader(line)
+		if !ok {
+			continue
+		}
+		rendered, err := render(value)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		switch {
+		case strings.EqualFold(name, "Host"):
+			// a global Host replaces the template's, as it does for http
+			if err := validateHandshakeHeaderValue("Host", rendered); err != nil {
+				return nil, "", nil, err
+			}
+			dialerHost = rendered
+		case http.CanonicalHeaderKey(name) == "Sec-Websocket-Protocol":
+			protocols, err := handshakeSubprotocols(rendered)
+			if err != nil {
+				return nil, "", nil, err
+			}
+			subprotocols = protocols
+		default:
+			if err := setHandshakeHeader(header, name, rendered); err != nil {
 				return nil, "", nil, err
 			}
 		}
