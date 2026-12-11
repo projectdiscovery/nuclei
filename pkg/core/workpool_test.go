@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -171,4 +172,45 @@ func scanTemplates(workflow bool, options *types.Options, runsMu *sync.Mutex, ru
 	}
 
 	return list
+}
+
+// A self-contained template is a template execution, so the template pools
+// bound it: -c is how many templates run at once, and without a slot every
+// self-contained template of the scan starts together.
+//
+//nolint:paralleltest,exhaustruct,exhaustruct_v5 // fixtures keep zero-value defaults
+func TestExecuteAllSelfContainedHonorsTemplateConcurrency(t *testing.T) {
+	const (
+		templateCount = 4
+		threads       = 1
+	)
+
+	executer := &adaptiveConcurrencyExecuter{delay: 20 * time.Millisecond}
+	options := &types.Options{
+		BulkSize:                1,
+		TemplateThreads:         threads,
+		HeadlessBulkSize:        1,
+		HeadlessTemplateThreads: threads,
+	}
+	engine := New(options)
+
+	templatesList := make([]*templates.Template, 0, templateCount)
+	for index := range templateCount {
+		templatesList = append(templatesList, &templates.Template{
+			ID:            fmt.Sprintf("self-contained-%d", index),
+			Path:          fmt.Sprintf("self-contained-%d.yaml", index),
+			SelfContained: true,
+			TotalRequests: 1,
+			Executer:      executer,
+		})
+	}
+
+	var results atomic.Bool
+	var waitGroup sync.WaitGroup
+	engine.executeAllSelfContained(context.Background(), templatesList, &results, &waitGroup)
+	waitGroup.Wait()
+
+	require.Equal(t, int32(templateCount), executer.completed.Load())
+	require.LessOrEqual(t, executer.maxInFlight.Load(), int32(threads),
+		"self-contained templates ran past the template concurrency")
 }
