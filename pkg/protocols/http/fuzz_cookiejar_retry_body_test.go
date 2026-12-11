@@ -36,17 +36,17 @@ func TestCookieFuzzedRequestResendsItsWholeBody(t *testing.T) {
 
 	// The attempt that failed read part of the body before the connection went.
 	partial := make([]byte, 1024)
-	_, err = io.ReadFull(req.Request.Body, partial)
+	_, err = io.ReadFull(req.Body, partial)
 	require.NoError(t, err)
 
 	// The retry starts here, exactly as the client calls it.
 	fuzzed.RequestLogHook(req.Request, 1)
 
-	rest, err := io.ReadAll(req.Request.Body)
+	rest, err := io.ReadAll(req.Body)
 	require.NoError(t, err)
 	require.Len(t, rest, len(payload), "a cookie-fuzzed retry has to resend the whole body")
 
 	// The fuzz hook's own work still runs after the chained hook: the fuzzed
 	// value is still the one on the request.
-	require.Contains(t, req.Request.Header.Get("Cookie"), "session=fuzz")
+	require.Contains(t, req.Header.Get("Cookie"), "session=fuzz")
 }

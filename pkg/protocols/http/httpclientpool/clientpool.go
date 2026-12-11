@@ -645,11 +645,11 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 					req.Body = body
 				}
 			}
-			if jar != nil {
+			if client.HTTPClient.Jar != nil {
 				// net/http appends jar cookies to the request header. Remove
 				// conflicts before each attempt so captured cookies cannot mask
 				// reissued values.
-				removeJarCookieConflicts(req, jar)
+				removeJarCookieConflicts(req, client.HTTPClient.Jar)
 			}
 		}
 		if jar != nil {
