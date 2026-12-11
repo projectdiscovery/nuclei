@@ -536,7 +536,9 @@ func (r *Runner) Close() {
 		r.Logger.Print().Msgf("%s\n", r.honeypotDetector.Summary())
 	}
 	if r.issuesClient != nil {
-		r.issuesClient.Close()
+		if err := r.issuesClient.Close(); err != nil {
+			r.Logger.Error().Msgf("Could not finish the report: %s", err)
+		}
 	}
 	if r.projectFile != nil {
 		r.projectFile.Close()
