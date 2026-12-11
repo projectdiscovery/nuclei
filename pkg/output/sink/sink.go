@@ -81,6 +81,24 @@ func (p Policy) dirMode() os.FileMode {
 	return p.DirMode
 }
 
+// Options is the argument of Open: the file a report is written to, and how.
+// The fields are flat so a caller can name the path and the mode in one value.
+type Options struct {
+	Path string
+	Mode Mode
+	// FileMode and DirMode are the modes of the file and of the directories the
+	// sink creates. Zero means the defaults, FilePermission and DirPermission.
+	FileMode os.FileMode
+	DirMode  os.FileMode
+	// Logf receives the notice about a repaired file. Nil silences it.
+	Logf func(format string, args ...any)
+}
+
+// policy is how the options ask the file to be written.
+func (o Options) policy() Policy {
+	return Policy{Mode: o.Mode, FileMode: o.FileMode, DirMode: o.DirMode, Logf: o.Logf}
+}
+
 // Sink writes one file for a scan.
 type Sink struct {
 	mu     sync.Mutex
@@ -94,15 +112,26 @@ type Sink struct {
 	closed  bool
 }
 
-// Open creates the sink for path, creating its directory if needed.
+// Open creates the sink for opts.Path, creating its directory if needed.
 //
+// In Replace mode nothing is written to the destination until Commit: the file
+// is opened as a temp file next to it, so a scan that is killed leaves the
+// previous file as it was. In Append mode the file is opened for appending, and
+// a last record cut off by an earlier run is dropped, which is reported to
+// opts.Logf with the number of bytes. A file the sink creates gets
+// opts.FileMode, or FilePermission when that is zero; one that already exists
+// keeps its mode.
+func Open(opts Options) (*Sink, error) {
+	return openFile(opts.Path, opts.policy())
+}
+
 // In Replace mode nothing is written to the destination until Commit: the file
 // is opened as a temp file next to it, so a scan that is killed leaves the
 // previous file as it was. In Append mode the file is opened for appending, and
 // a last record cut off by an earlier run is dropped, which is reported to
 // policy.Logf with the number of bytes. A file the sink creates gets
 // policy.FileMode; one that already exists keeps its mode.
-func Open(path string, policy Policy) (*Sink, error) {
+func openFile(path string, policy Policy) (*Sink, error) {
 	if path == "" {
 		return nil, errors.New("no output file")
 	}
