@@ -34,12 +34,30 @@ func (request *Request) getInputPaths(ctx context.Context, target string, callba
 		})
 	}
 
-	// Template input includes a wildcard
-	if strings.Contains(target, "*") && !request.NoRecursive {
-		if err := request.findGlobPathMatches(ctx, target, processed, callback); err != nil {
+	// Template input includes a wildcard. A pattern is expanded in both modes:
+	// no-recursive limits how far a directory walk goes, it does not turn a
+	// pattern into a literal path.
+	if hasGlobMeta(target) {
+		matched, err := request.findGlobPathMatches(ctx, target, processed, callback)
+		switch {
+		case err == nil && matched:
+			return nil
+		case err == nil:
+			// A pattern that matches nothing and names no existing path scans
+			// nothing, as before. When the literal path does exist, it is a file
+			// whose name holds a metacharacter and is handled below.
+			if _, statErr := os.Stat(target); statErr != nil {
+				return nil
+			}
+		case errors.Is(err, filepath.ErrBadPattern):
+			// A malformed pattern is an error only when no file holds the literal
+			// name, e.g. report[1.txt is a valid file name that Glob rejects.
+			if _, statErr := os.Stat(target); statErr != nil {
+				return errors.Wrap(err, "could not find glob matches")
+			}
+		default:
 			return errors.Wrap(err, "could not find glob matches")
 		}
-		return nil
 	}
 
 	// Template input is either a file or a directory
@@ -50,35 +68,83 @@ func (request *Request) getInputPaths(ctx context.Context, target string, callba
 	if file {
 		return nil
 	}
-	if request.NoRecursive {
-		return nil // we don't process dirs in no-recursive mode
-	}
-	// Recursively walk down the Templates directory and run all
-	// the template file checks
-	if err := request.findDirectoryMatches(ctx, target, processed, callback); err != nil {
+	// Walk the directory: every file below it, or only the files it holds
+	// itself with no-recursive.
+	if err := request.findDirectoryMatches(ctx, target, target, processed, callback); err != nil {
 		return errors.Wrap(err, "could not find directory matches")
 	}
 	return nil
 }
 
-// findGlobPathMatches returns the matched files from a glob path
-func (request *Request) findGlobPathMatches(ctx context.Context, absPath string, processed map[string]struct{}, callback func(string) error) error {
+// hasGlobMeta reports whether the path holds a glob metacharacter that
+// filepath.Glob acts on.
+func hasGlobMeta(path string) bool {
+	return strings.ContainsAny(path, "*?[")
+}
+
+// globBase returns the directory the pattern is resolved against, which is the
+// deepest directory of the pattern that holds no metacharacter. Relative
+// denylist rules are matched against it, so they keep working for a glob
+// input.
+func globBase(pattern string) string {
+	dir := pattern
+	for hasGlobMeta(dir) {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		// The pattern's own directory is the best base available.
+		return filepath.Dir(pattern)
+	}
+	return dir
+}
+
+// findGlobPathMatches returns the matched files from a glob path. It reports
+// whether the pattern matched anything at all.
+func (request *Request) findGlobPathMatches(ctx context.Context, absPath string, processed map[string]struct{}, callback func(string) error) (bool, error) {
 	matches, err := filepath.Glob(absPath)
 	if err != nil {
-		return errors.Errorf("wildcard found, but unable to glob: %s\n", err)
+		return false, errors.Wrap(err, "wildcard found, but unable to glob")
 	}
+	// A relative denylist rule is resolved against the directory the pattern
+	// names, not against the pattern text.
+	base := globBase(absPath)
+	matched := false
 	for _, match := range matches {
-		if !request.validatePath(absPath, match, false) {
+		if err := ctx.Err(); err != nil {
+			return matched, err
+		}
+		info, statErr := os.Stat(match)
+		if statErr != nil {
 			continue
 		}
-		if _, ok := processed[match]; !ok {
-			processed[match] = struct{}{}
-			if err := callInputPath(ctx, callback, match); err != nil {
-				return err
+		matched = true
+		// A directory matched by the pattern is walked like a directory input,
+		// so `dir/*` also scans the files inside the directories it names.
+		if info.IsDir() {
+			if err := request.findDirectoryMatches(ctx, base, match, processed, callback); err != nil {
+				return matched, err
 			}
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		if !request.validatePath(base, match, false) {
+			continue
+		}
+		if _, ok := processed[match]; ok {
+			continue
+		}
+		processed[match] = struct{}{}
+		if err := callInputPath(ctx, callback, match); err != nil {
+			return matched, err
 		}
 	}
-	return nil
+	return matched, nil
 }
 
 // findFileMatches finds if a path is an absolute file. If the path
@@ -103,10 +169,13 @@ func (request *Request) findFileMatches(ctx context.Context, absPath string, pro
 	return true, nil
 }
 
-// findDirectoryMatches finds matches for templates from a directory
-func (request *Request) findDirectoryMatches(ctx context.Context, absPath string, processed map[string]struct{}, callback func(string) error) error {
+// findDirectoryMatches finds matches for templates from a directory. absPath
+// is the path relative denylist rules are resolved against, and root is the
+// directory that is walked. With no-recursive only the files the root holds
+// itself are returned: the walk never enters a subdirectory.
+func (request *Request) findDirectoryMatches(ctx context.Context, absPath, root string, processed map[string]struct{}, callback func(string) error) error {
 	err := filepath.WalkDir(
-		absPath,
+		root,
 		func(path string, d fs.DirEntry, walkErr error) error {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -116,6 +185,15 @@ func (request *Request) findDirectoryMatches(ctx context.Context, absPath string
 				return nil
 			}
 			if d.IsDir() {
+				if request.NoRecursive && path != root {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			// a named pipe or device would block the open until a writer
+			// appears, so only regular files, reached through any symlink, are
+			// queued
+			if info, statErr := os.Stat(path); statErr != nil || !info.Mode().IsRegular() {
 				return nil
 			}
 			if !request.validatePath(absPath, path, false) {
@@ -148,6 +226,13 @@ func (request *Request) validatePath(absPath, item string, inArchive bool) bool 
 	// extension check
 	if len(request.extensions) > 0 {
 		if _, ok := request.extensions[extension]; ok {
+			// a file the template denies by name or directory stays denied. an
+			// extension the template lists to match wins over an extension deny
+			// rule, so a listed .zip is still read despite the default denylist.
+			if rule, denied := request.isInNonExtensionDenyList(absPath, item); denied {
+				gologger.Verbose().Msgf("Ignoring path %s due to denylist item %s\n", item, rule)
+				return false
+			}
 			return true
 		} else if !request.allExtensions {
 			return false
@@ -186,9 +271,16 @@ func (request *Request) validatePath(absPath, item string, inArchive bool) bool 
 }
 
 func (request *Request) isInDenyList(absPath, item string) (string, bool) {
+	if rule, ok := request.isInExtensionDenyList(item); ok {
+		return rule, true
+	}
+	return request.isInNonExtensionDenyList(absPath, item)
+}
+
+// isInExtensionDenyList reports whether the extension of item is denied
+// (case-insensitive).
+func (request *Request) isInExtensionDenyList(item string) (string, bool) {
 	extension := filepath.Ext(item)
-	// check for possible deny rules
-	// - extension is in deny list (case-insensitive)
 	if _, ok := request.denyList[extension]; ok {
 		return extension, true
 	}
@@ -197,7 +289,13 @@ func (request *Request) isInDenyList(absPath, item string) (string, bool) {
 			return lower, true
 		}
 	}
+	return "", false
+}
 
+// isInNonExtensionDenyList checks the deny rules that name a file, a path or a
+// directory. They are evaluated on their own so an extension rule cannot mask
+// them.
+func (request *Request) isInNonExtensionDenyList(absPath, item string) (string, bool) {
 	// - full path is in deny list
 	if _, ok := request.denyList[item]; ok {
 		return item, true

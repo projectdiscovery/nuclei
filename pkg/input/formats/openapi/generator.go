@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/clbanning/mxj/v2"
@@ -132,6 +134,109 @@ func parameterValueString(value interface{}, sep string) string {
 	return strings.Join(parts, sep)
 }
 
+// parameterStyle returns the style a parameter is serialized with. OAS 3.0.3
+// defaults a header or path parameter to simple and everything else to form.
+func parameterStyle(value *openapi3.Parameter) string {
+	if value.Style != "" {
+		return value.Style
+	}
+	switch value.In {
+	case "header", "path":
+		return openapi3.SerializationSimple
+	}
+	return openapi3.SerializationForm
+}
+
+// explodeObjectParameter reports whether an object parameter sends its
+// properties as key=value pairs. OAS 3.0.3 defaults explode to true for the
+// form style and false for simple.
+func explodeObjectParameter(value *openapi3.Parameter) bool {
+	if value.Explode != nil {
+		return *value.Explode
+	}
+	return parameterStyle(value) == openapi3.SerializationForm
+}
+
+// objectPropertyKeys returns the object's property names in sorted order so the
+// generated request is stable.
+func objectPropertyKeys(object map[string]interface{}) []string {
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// objectParameterValue renders an object parameter as text for the header and
+// path locations, where the only styles are simple and form: exploded it is
+// key=value,key=value, and plain it is key,value,key,value.
+func objectParameterValue(value *openapi3.Parameter, object map[string]interface{}) string {
+	exploded := explodeObjectParameter(value)
+	parts := make([]string, 0, len(object)*2)
+	for _, key := range objectPropertyKeys(object) {
+		if exploded {
+			parts = append(parts, key+"="+types.ToString(object[key]))
+			continue
+		}
+		parts = append(parts, key, types.ToString(object[key]))
+	}
+	return strings.Join(parts, ",")
+}
+
+// objectCookies returns the cookies an object parameter sends. Form is the only
+// style a cookie parameter can use, and it is exploded by default, which puts
+// every property in its own cookie. A plain object stays in one cookie.
+func objectCookies(value *openapi3.Parameter, object map[string]interface{}) []*http.Cookie {
+	if !explodeObjectParameter(value) {
+		return []*http.Cookie{{Name: value.Name, Value: objectCookieValue(object)}}
+	}
+	keys := objectPropertyKeys(object)
+	cookies := make([]*http.Cookie, 0, len(keys))
+	for _, key := range keys {
+		// net/http sanitizes a cookie, dropping a name separator or a value byte
+		// it cannot send, so the form style is applied here: both the name and
+		// the value are form-encoded and come back unchanged on the wire.
+		cookies = append(cookies, &http.Cookie{Name: url.QueryEscape(key), Value: url.QueryEscape(types.ToString(object[key]))})
+	}
+	return cookies
+}
+
+// objectCookieValue renders a plain object as the value of its single cookie,
+// form-encoding the properties so a separator or a non-ASCII byte survives the
+// sanitizing net/http applies to a cookie value.
+func objectCookieValue(object map[string]interface{}) string {
+	parts := make([]string, 0, len(object)*2)
+	for _, key := range objectPropertyKeys(object) {
+		parts = append(parts, url.QueryEscape(key), url.QueryEscape(types.ToString(object[key])))
+	}
+	return strings.Join(parts, ",")
+}
+
+// overrideParameters returns the path-item parameters with the operation's
+// parameters applied over them. OAS 3.0.3 lets an operation define a parameter
+// that a path item already defines, and the operation's definition replaces it
+// by name and location; both would otherwise be serialized into the request.
+func overrideParameters(pathParams, opParams openapi3.Parameters) openapi3.Parameters {
+	overridden := make(map[string]struct{}, len(opParams))
+	for _, parameter := range opParams {
+		if parameter != nil && parameter.Value != nil {
+			overridden[parameter.Value.In+"\x00"+parameter.Value.Name] = struct{}{}
+		}
+	}
+
+	out := make(openapi3.Parameters, 0, len(pathParams)+len(opParams))
+	for _, parameter := range pathParams {
+		if parameter != nil && parameter.Value != nil {
+			if _, replaced := overridden[parameter.Value.In+"\x00"+parameter.Value.Name]; replaced {
+				continue
+			}
+		}
+		out = append(out, parameter)
+	}
+	return append(out, opParams...)
+}
+
 // explodeParameter reports whether an array is sent as repeated keys. Under
 // OAS 3.0.3 explode defaults to true only for the form style.
 func explodeParameter(value *openapi3.Parameter) bool {
@@ -150,6 +255,35 @@ func arraySeparator(style string) string {
 		return "|"
 	}
 	return ","
+}
+
+// objectQueryValues returns the query pairs an object parameter sends, ordered
+// by property name so the generated request is stable.
+func objectQueryValues(value *openapi3.Parameter, object map[string]interface{}) [][2]string {
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+
+	pairs := make([][2]string, 0, len(keys))
+	switch {
+	case value.Style == openapi3.SerializationDeepObject:
+		for _, key := range keys {
+			pairs = append(pairs, [2]string{value.Name + "[" + key + "]", types.ToString(object[key])})
+		}
+		return pairs
+	case explodeParameter(value):
+		for _, key := range keys {
+			pairs = append(pairs, [2]string{key, types.ToString(object[key])})
+		}
+		return pairs
+	}
+	parts := make([]string, 0, len(keys)*2)
+	for _, key := range keys {
+		parts = append(parts, key, types.ToString(object[key]))
+	}
+	return [][2]string{{value.Name, strings.Join(parts, ",")}}
 }
 
 // serverURLWithDefaults replaces the {variable} placeholders of a server URL
@@ -209,8 +343,9 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	if reqParams == nil {
 		reqParams = openapi3.NewParameters()
 	}
-	// add existing req params
-	reqParams = append(reqParams, opts.op.Parameters...)
+	// An operation parameter replaces a path-item parameter with the same name
+	// and location, so each pair is serialized once, from the operation's side.
+	reqParams = overrideParameters(reqParams, opts.op.Parameters)
 	// Select one complete requirement for this operation before adding its
 	// authentication parameters. Operation security overrides global security.
 	authParams := opts.globalParams
@@ -241,6 +376,8 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	}
 
 	query := url.Values{}
+	templatePath := opts.requestPath
+	substitutedPathParams := make(map[string]string)
 	for _, parameter := range reqParams {
 		value := parameter.Value
 
@@ -275,6 +412,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				} else {
 					// if it is in path then remove it from path
 					opts.requestPath = strings.ReplaceAll(opts.requestPath, fmt.Sprintf("{%s}", value.Name), "")
+					templatePath = strings.ReplaceAll(templatePath, fmt.Sprintf("{%s}", value.Name), "")
 					if !opts.opts.RequiredOnly {
 						gologger.Verbose().Msgf("openapi: skipping optional param (%s) in (%v) in request [%s] %s due to missing value (%v)\n", value.Name, value.In, opts.method, opts.requestPath, value.Name)
 					}
@@ -291,6 +429,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				} else {
 					// if it is in path then remove it from path
 					opts.requestPath = strings.ReplaceAll(opts.requestPath, fmt.Sprintf("{%s}", value.Name), "")
+					templatePath = strings.ReplaceAll(templatePath, fmt.Sprintf("{%s}", value.Name), "")
 					if !opts.opts.RequiredOnly {
 						gologger.Verbose().Msgf("openapi: skipping optional param (%s) in (%v) in request [%s] %s due to missing value (%v)\n", value.Name, value.In, opts.method, opts.requestPath, value.Name)
 					}
@@ -302,31 +441,54 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 		if opts.requiredOnly && !value.Required {
 			// remove them from path if any
 			opts.requestPath = strings.ReplaceAll(opts.requestPath, fmt.Sprintf("{%s}", value.Name), "")
+			templatePath = strings.ReplaceAll(templatePath, fmt.Sprintf("{%s}", value.Name), "")
 			continue // Skip this parameter if it is not required and we want only required ones
 		}
 
 		switch value.In {
 		case "query":
-			// A query array is `a=1&a=2` when exploded, otherwise joined by the style separator.
-			if items, ok := paramValue.([]interface{}); ok && explodeParameter(value) {
-				// An operation parameter overrides the path-item parameter of the
-				// same name and location; adding the array items must not keep an
-				// overridden value set earlier.
-				query.Del(value.Name)
+			// An object is sent as its own keys, by style: deepObject uses
+			// name[key]=value, form repeats key=value when exploded and joins
+			// them into name=key,value when not.
+			if object, ok := paramValue.(map[string]interface{}); ok {
+				// Each parameter is serialized once, so an emitted key is left
+				// alone: it can belong to another parameter that happens to use
+				// the same name as one of this object's properties.
+				for _, pair := range objectQueryValues(value, object) {
+					query.Add(pair[0], pair[1])
+				}
+			} else if items, ok := paramValue.([]interface{}); ok && explodeParameter(value) {
 				for _, item := range items {
 					query.Add(value.Name, types.ToString(item))
 				}
 			} else {
-				query.Set(value.Name, parameterValueString(paramValue, arraySeparator(value.Style)))
+				query.Add(value.Name, parameterValueString(paramValue, arraySeparator(value.Style)))
 			}
 		case "header":
-			req.Header.Set(value.Name, parameterValueString(paramValue, ","))
+			// An object is sent by style: key=value pairs when exploded and
+			// key,value pairs otherwise.
+			if object, ok := paramValue.(map[string]interface{}); ok {
+				req.Header.Set(value.Name, objectParameterValue(value, object))
+			} else {
+				req.Header.Set(value.Name, parameterValueString(paramValue, ","))
+			}
 		case "path":
+			pathValue := parameterValueString(paramValue, ",")
+			if object, ok := paramValue.(map[string]interface{}); ok {
+				pathValue = objectParameterValue(value, object)
+			}
 			opts.requestPath = fasttemplate.ExecuteStringStd(opts.requestPath, "{", "}", map[string]interface{}{
-				value.Name: parameterValueString(paramValue, ","),
+				value.Name: pathValue,
 			})
+			substitutedPathParams[value.Name] = pathValue
 		case "cookie":
-			req.AddCookie(&http.Cookie{Name: value.Name, Value: parameterValueString(paramValue, ",")})
+			if object, ok := paramValue.(map[string]interface{}); ok {
+				for _, cookie := range objectCookies(value, object) {
+					req.AddCookie(cookie)
+				}
+			} else {
+				req.AddCookie(&http.Cookie{Name: value.Name, Value: parameterValueString(paramValue, ",")})
+			}
 		}
 	}
 	if missingAuth {
@@ -334,6 +496,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	}
 	req.URL.RawQuery = query.Encode()
 	req.URL.Path = opts.requestPath
+	pathParams := extractPathParams(templatePath, substitutedPathParams)
 
 	if opts.op.RequestBody != nil {
 		for content, value := range opts.op.RequestBody.Value.Content {
@@ -456,6 +619,9 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 			if err != nil {
 				return errors.Wrap(err, "could not parse raw request")
 			}
+			if len(pathParams) > 0 {
+				rr.PathParams = maps.Clone(pathParams)
+			}
 			opts.callback(rr)
 			continue
 		}
@@ -473,8 +639,58 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	if err != nil {
 		return errors.Wrap(err, "could not parse raw request")
 	}
+	if len(pathParams) > 0 {
+		rr.PathParams = maps.Clone(pathParams)
+	}
 	opts.callback(rr)
 	return nil
+}
+
+// extractPathParams maps 1-based non-empty path segment indices in the
+// substituted path to their OpenAPI path parameter names from templatePath.
+// Each template segment's concrete segment count is tracked individually so
+// multi-segment or empty substitutions cannot misalign or corrupt other params.
+func extractPathParams(templatePath string, substituted map[string]string) map[string]string {
+	if len(substituted) == 0 {
+		return nil
+	}
+	subAny := make(map[string]interface{}, len(substituted))
+	for k, v := range substituted {
+		subAny[k] = v
+	}
+
+	var pathParams map[string]string
+	concreteIdx := 0
+	for _, seg := range nonEmptyPathSegments(templatePath) {
+		if len(seg) > 2 && strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
+			name := seg[1 : len(seg)-1]
+			if val, ok := substituted[name]; ok {
+				valSegs := nonEmptyPathSegments(val)
+				if len(valSegs) == 1 {
+					if pathParams == nil {
+						pathParams = make(map[string]string)
+					}
+					pathParams[strconv.Itoa(concreteIdx+1)] = name
+				}
+				concreteIdx += len(valSegs)
+				continue
+			}
+		}
+		expanded := fasttemplate.ExecuteStringStd(seg, "{", "}", subAny)
+		concreteIdx += len(nonEmptyPathSegments(expanded))
+	}
+	return pathParams
+}
+
+func nonEmptyPathSegments(p string) []string {
+	parts := strings.Split(p, "/")
+	segs := make([]string, 0, len(parts))
+	for _, s := range parts {
+		if s != "" {
+			segs = append(segs, s)
+		}
+	}
+	return segs
 }
 
 // GetGlobalParamsForSecurityRequirement returns parameters for the first supported

@@ -186,9 +186,14 @@ func (e *NucleiEngine) LoadTargets(targets []string, probeNonHttp bool) {
 	}
 }
 
+// maxTargetLineSize is the longest target line LoadTargetsFromReader reads.
+// bufio.Scanner stops at 64 KiB by default, which a long URL can exceed.
+const maxTargetLineSize = 16 * 1024 * 1024
+
 // LoadTargetsFromReader adds targets(urls/domains/ips only) from reader to the nuclei engine
 func (e *NucleiEngine) LoadTargetsFromReader(reader io.Reader, probeNonHttp bool) {
 	buff := bufio.NewScanner(reader)
+	buff.Buffer(make([]byte, 0, bufio.MaxScanTokenSize), maxTargetLineSize)
 	firstLine := true
 	for buff.Scan() {
 		line := buff.Text()
@@ -204,6 +209,11 @@ func (e *NucleiEngine) LoadTargetsFromReader(reader io.Reader, probeNonHttp bool
 		} else {
 			e.inputProvider.Set(e.opts.ExecutionId, line)
 		}
+	}
+	// the signature has no error to return, so at least say that the rest
+	// of the targets was not loaded
+	if err := buff.Err(); err != nil && e.Logger != nil {
+		e.Logger.Warning().Msgf("Could not read all targets: %s", err)
 	}
 }
 
@@ -234,7 +244,7 @@ func (e *NucleiEngine) ParseTemplate(data []byte) (*templates.Template, error) {
 	return templates.ParseTemplateFromReader(bytes.NewReader(data), nil, e.executerOpts)
 }
 
-// SignTemplate signs the tempalate using given signer
+// SignTemplate signs the template using given signer
 func (e *NucleiEngine) SignTemplate(tmplSigner *signer.TemplateSigner, data []byte) ([]byte, error) {
 	tmpl, err := e.ParseTemplate(data)
 	if err != nil {

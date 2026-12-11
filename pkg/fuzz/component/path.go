@@ -2,6 +2,8 @@ package component
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -16,6 +18,8 @@ type Path struct {
 
 	originalPath string
 	req          *retryablehttp.Request
+	pathParams   map[string]string // optional 1-based segment index -> parameter name
+	segmentKeys  []string          // resolved key for each non-empty segment
 }
 
 var _ Component = &Path{}
@@ -23,6 +27,16 @@ var _ Component = &Path{}
 // NewPath creates a new URL component
 func NewPath() *Path {
 	return &Path{}
+}
+
+// SetPathParams sets optional 1-based path segment index to parameter name
+// mappings (e.g., extracted from an OpenAPI schema) before Parse is called.
+func (q *Path) SetPathParams(params map[string]string) {
+	if len(params) == 0 {
+		q.pathParams = nil
+		return
+	}
+	q.pathParams = maps.Clone(params)
 }
 
 // Name returns the name of the component
@@ -38,7 +52,7 @@ func (q *Path) Parse(req *retryablehttp.Request) (bool, error) {
 	q.value = NewValue("")
 
 	split := strings.Split(req.Path, "/")
-	values := make(map[string]interface{})
+	var segments []string
 	for i, segment := range split {
 		if segment == "" && i == 0 {
 			// Skip the first empty segment from leading "/"
@@ -48,8 +62,41 @@ func (q *Path) Parse(req *retryablehttp.Request) (bool, error) {
 			// Skip any other empty segments
 			continue
 		}
-		// Use 1-based indexing and store individual segments
-		key := strconv.Itoa(len(values) + 1)
+		segments = append(segments, segment)
+	}
+
+	values := make(map[string]interface{}, len(segments))
+	q.segmentKeys = make([]string, len(segments))
+	usedKeys := make(map[string]struct{}, len(segments))
+
+	// First assign named path parameters when provided (e.g. from OpenAPI).
+	// Ignore a numeric name that collides with another segment's 1-based
+	// positional index so unnamed segments remain addressable.
+	for i := range segments {
+		idxKey := strconv.Itoa(i + 1)
+		if name, ok := q.pathParams[idxKey]; ok && name != "" {
+			if n, err := strconv.Atoi(name); err == nil && n >= 1 && n <= len(segments) && n != i+1 {
+				continue
+			}
+			if _, exists := usedKeys[name]; !exists {
+				q.segmentKeys[i] = name
+				usedKeys[name] = struct{}{}
+			}
+		}
+	}
+	// Fall back to 1-based segment indices for unnamed segments.
+	for i, segment := range segments {
+		key := q.segmentKeys[i]
+		if key == "" {
+			idxKey := strconv.Itoa(i + 1)
+			if _, exists := usedKeys[idxKey]; exists {
+				// Avoid clobbering an explicit path param that happened to be numeric.
+				continue
+			}
+			key = idxKey
+			q.segmentKeys[i] = key
+			usedKeys[key] = struct{}{}
+		}
 		values[key] = segment
 	}
 	q.value.SetParsed(dataformat.KVMap(values), "")
@@ -101,7 +148,7 @@ func (q *Path) Rebuild() (*retryablehttp.Request, error) {
 	}
 
 	// Process each segment
-	segmentIndex := 1 // 1-based indexing for our stored values
+	segmentIndex := 0
 	for i := 1; i < len(originalSplit); i++ {
 		originalSegment := originalSplit[i]
 		if originalSegment == "" {
@@ -111,10 +158,24 @@ func (q *Path) Rebuild() (*retryablehttp.Request, error) {
 			continue
 		}
 
-		// Check if we have a replacement for this segment
-		key := strconv.Itoa(segmentIndex)
-		if newValue, exists := q.value.parsed.Map.GetOrDefault(key, "").(string); exists && newValue != "" {
-			rebuiltSegments = append(rebuiltSegments, newValue)
+		// Check if we have a replacement for this segment. When segmentKeys is
+		// populated, an empty entry means the segment was left unassigned (e.g.
+		// its positional index was claimed by a named path parameter), so keep
+		// the original segment unchanged rather than reusing another key.
+		var key string
+		if len(q.segmentKeys) > 0 {
+			if segmentIndex < len(q.segmentKeys) {
+				key = q.segmentKeys[segmentIndex]
+			}
+		} else {
+			key = strconv.Itoa(segmentIndex + 1)
+		}
+		if key != "" {
+			if newValue, exists := q.value.parsed.Map.GetOrDefault(key, "").(string); exists && newValue != "" {
+				rebuiltSegments = append(rebuiltSegments, newValue)
+			} else {
+				rebuiltSegments = append(rebuiltSegments, originalSegment)
+			}
 		} else {
 			rebuiltSegments = append(rebuiltSegments, originalSegment)
 		}
@@ -148,5 +209,7 @@ func (q *Path) Clone() Component {
 		value:        q.value.Clone(),
 		originalPath: q.originalPath,
 		req:          q.req.Clone(context.Background()),
+		pathParams:   maps.Clone(q.pathParams),
+		segmentKeys:  slices.Clone(q.segmentKeys),
 	}
 }

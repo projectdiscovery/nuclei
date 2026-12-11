@@ -5,7 +5,9 @@ import (
 	"crypto/md5"
 	"fmt"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -215,8 +217,12 @@ func TestDependentPayloadRateLimitWaitDoesNotExpireHTTPTimeout(t *testing.T) {
 	options.RestrictLocalNetworkAccess = false
 	options.PerHostRateLimit = true
 	options.RateLimit = 1
-	options.RateLimitDuration = 300 * time.Millisecond
-	options.SetTimeouts(&types.Timeouts{HttpTimeout: 200 * time.Millisecond})
+	// The wait between requests has to stay far longer than the request
+	// deadline, and the deadline has to stay far longer than a local round
+	// trip: 200ms was not enough on a loaded windows runner, where the request
+	// itself (not the wait) blew the deadline and failed the test.
+	options.RateLimitDuration = 2 * time.Second
+	options.SetTimeouts(&types.Timeouts{HttpTimeout: time.Second})
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 
@@ -799,4 +805,55 @@ func operatorsWithMatchers(matchers ...*matcherpkg.Matcher) operatorpkg.Operator
 
 func operatorsWithExtractors(extractors ...*extractorpkg.Extractor) operatorpkg.Operators {
 	return operatorpkg.Operators{Extractors: extractors}
+}
+
+func TestIsolatedCookieJarPreservesRestrictionsAndDeletes(t *testing.T) {
+	base, err := cookiejar.New(nil)
+	require.NoError(t, err)
+
+	httpsApp, err := url.Parse("https://example.com/app/login")
+	require.NoError(t, err)
+	httpApp, err := url.Parse("http://example.com/app/a")
+	require.NoError(t, err)
+	httpsOther, err := url.Parse("https://example.com/other")
+	require.NoError(t, err)
+	httpsAppSub, err := url.Parse("https://example.com/app/b")
+	require.NoError(t, err)
+
+	base.SetCookies(httpsApp, []*http.Cookie{
+		{Name: "sid", Value: "secret", Path: "/app", Secure: true},
+		{Name: "theme", Value: "dark", Path: "/"},
+	})
+
+	isoA, err := newIsolatedCookieJar(base)
+	require.NoError(t, err)
+	isoB, err := newIsolatedCookieJar(base)
+	require.NoError(t, err)
+
+	// Secure and Path attributes from the parent jar are preserved: httpApp receives
+	// non-Secure theme=dark but must not receive Secure sid=secret.
+	gotHTTP := isoA.Cookies(httpApp)
+	require.Len(t, gotHTTP, 1, "Secure cookie must not be sent over plain HTTP")
+	require.Equal(t, "theme", gotHTTP[0].Name)
+	gotOther := isoA.Cookies(httpsOther)
+	require.Len(t, gotOther, 1)
+	require.Equal(t, "theme", gotOther[0].Name)
+
+	gotApp := isoA.Cookies(httpsAppSub)
+	require.Len(t, gotApp, 2)
+
+	// Overrides and deletions in isoA stay isolated from isoB and base.
+	isoA.SetCookies(httpsAppSub, []*http.Cookie{
+		{Name: "sid", Value: "deleted", Path: "/app", MaxAge: -1},
+		{Name: "theme", Value: "light", Path: "/"},
+	})
+
+	afterDel := isoA.Cookies(httpsAppSub)
+	require.Len(t, afterDel, 1)
+	require.Equal(t, "theme", afterDel[0].Name)
+	require.Equal(t, "light", afterDel[0].Value)
+
+	// isoB and base still see the original parent cookies untouched.
+	require.Len(t, isoB.Cookies(httpsAppSub), 2)
+	require.Len(t, base.Cookies(httpsAppSub), 2)
 }
