@@ -360,7 +360,10 @@ func createReportingOptions(options *types.Options) (*reporting.Options, error) 
 		}
 	}
 	if options.SarifExport != "" {
-		reportingOptions.SarifExporter = &sarif.Options{File: options.SarifExport}
+		reportingOptions.SarifExporter = &sarif.Options{
+			File:    options.SarifExport,
+			OmitRaw: options.OmitRawRequests,
+		}
 	}
 	if options.JSONExport != "" {
 		reportingOptions.JSONExporter = &jsonexporter.Options{

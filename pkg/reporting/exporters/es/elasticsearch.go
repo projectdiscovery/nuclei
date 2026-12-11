@@ -39,6 +39,8 @@ type Options struct {
 	Password string `yaml:"password"  validate:"required"`
 	// IndexName is the name of the elasticsearch index
 	IndexName string `yaml:"index-name"  validate:"required"`
+	// OmitRaw excludes the Request and Response from the results (helps with filesize)
+	OmitRaw bool `yaml:"omit-raw"`
 
 	HttpClient  *retryablehttp.Client `yaml:"-"`
 	ExecutionId string                `yaml:"-"`
@@ -54,6 +56,7 @@ type Exporter struct {
 	url            string
 	authentication string
 	elasticsearch  *http.Client
+	omitRaw        bool
 }
 
 // New creates and returns a new exporter for elasticsearch
@@ -120,13 +123,23 @@ func New(option *Options) (*Exporter, error) {
 		authentication: authentication,
 		elasticsearch:  client,
 	}
+	ei.omitRaw = option.OmitRaw
+
 	return ei, nil
 }
 
 // Export exports a passed result event to elasticsearch
 func (exporter *Exporter) Export(event *output.ResultEvent) error {
+	// Work on a copy: every exporter is handed the same event.
+	sent := *event
+	if exporter.omitRaw {
+		sent.Request = ""
+		sent.Response = ""
+		sent.CURLCommand = ""
+	}
+
 	d := data{
-		Event:     event,
+		Event:     &sent,
 		Timestamp: time.Now().Format(time.RFC3339),
 	}
 	b, err := json.Marshal(&d)

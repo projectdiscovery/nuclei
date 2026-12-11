@@ -43,6 +43,9 @@ type Exporter struct {
 type Options struct {
 	// File is the file to export found sarif result to
 	File string `yaml:"file"`
+	// OmitRaw excludes the curl command, which is a rendering of the raw
+	// request, from the report
+	OmitRaw bool `yaml:"omit-raw"`
 }
 
 // defaultFile is used when no file is configured.
@@ -241,13 +244,25 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 
 	location := buildLocation(event, resultTarget)
 
+	// Work on a copy: every exporter is handed the same event. The curl
+	// command is a rendering of the raw request, headers and cookies
+	// included, so a report with omit-raw set must not carry it.
+	messageEvent := event
+	if exporter.options.OmitRaw {
+		trimmed := *event
+		trimmed.CURLCommand = ""
+		trimmed.Request = ""
+		trimmed.Response = ""
+		messageEvent = &trimmed
+	}
+
 	// vulnerability report/result
 	result := &sarif.Result{
 		RuleId:    ruleID,
 		RuleIndex: ruleIndex,
 		Level:     resultLevel,
 		Kind:      sarif.Open,
-		Message:   buildResultMessage(event, resultHeader, ruleID),
+		Message:   buildResultMessage(messageEvent, resultHeader, ruleID),
 		Locations: []sarif.Location{location},
 		Rule: sarif.ReportingDescriptorReference{
 			Id: ruleID,
