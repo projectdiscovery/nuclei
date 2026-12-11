@@ -6,13 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/projectdiscovery/gologger"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/exportfile"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/markdown/util"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/format"
 	fileutil "github.com/projectdiscovery/utils/file"
@@ -26,6 +27,8 @@ const maxFilenameLength = 255
 type Exporter struct {
 	directory string
 	options   *Options
+	mutex     sync.Mutex
+	index     *exportfile.Report
 }
 
 // Options contains the configuration options for GitHub issue tracker client
@@ -46,29 +49,39 @@ func New(options *Options) (*Exporter, error) {
 		}
 		directory = dir
 	}
-	_ = os.MkdirAll(directory, 0755)
-
-	// index generation header
-	dataHeader := util.CreateTableHeader("Hostname/IP", "Finding", "Severity")
-
-	err := os.WriteFile(filepath.Join(directory, indexFileName), []byte(dataHeader), 0644)
-	if err != nil {
+	// The reports hold raw requests and responses, so the directory is private
+	// to its user. It is created here so a bad path fails before the scan runs;
+	// the index is not touched, so a scan that never starts keeps the last
+	// report where it is.
+	if err := os.MkdirAll(directory, os.FileMode(0o700)); err != nil {
 		return nil, err
 	}
 
 	return &Exporter{options: options, directory: directory}, nil
 }
 
-// Export exports a passed result event to markdown
-func (exporter *Exporter) Export(event *output.ResultEvent) error {
-	// index file generation
-	file, err := os.OpenFile(filepath.Join(exporter.directory, indexFileName), os.O_APPEND|os.O_WRONLY, 0644)
+// openIndex writes the table header; the caller holds the mutex.
+func (exporter *Exporter) openIndex() error {
+	if exporter.index != nil {
+		return nil
+	}
+	report, err := exportfile.OpenStream(filepath.Join(exporter.directory, indexFileName), nil)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		_ = file.Close()
-	}()
+	// index generation header
+	if _, err := report.Write([]byte(util.CreateTableHeader("Hostname/IP", "Finding", "Severity"))); err != nil {
+		return err
+	}
+	exporter.index = report
+
+	return nil
+}
+
+// Export exports a passed result event to markdown
+func (exporter *Exporter) Export(event *output.ResultEvent) error {
+	exporter.mutex.Lock()
+	defer exporter.mutex.Unlock()
 
 	filename := createFileName(event)
 
@@ -90,8 +103,8 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 		subdirectory = sanitizeFilename(subdirectory)
 
 		// Create the subdirectory if it does not exist
-		if err = fileutil.CreateFolders(filepath.Join(exporter.directory, subdirectory)); err != nil {
-			gologger.Warning().Msgf("Could not create subdirectory for markdown report: %s", err)
+		if err := fileutil.CreateFolders(filepath.Join(exporter.directory, subdirectory)); err != nil {
+			return err
 		}
 	}
 
@@ -104,13 +117,26 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	dataBuilder.WriteString("\n")
 	dataBuilder.WriteString(util.CreateHorizontalLine())
 	dataBuilder.WriteString(format.CreateReportDescription(event, util.MarkdownFormatter{}, exporter.options.OmitRaw))
-	data := dataBuilder.Bytes()
 
-	if err := os.WriteFile(filepath.Join(exporter.directory, subdirectory, filename), data, 0644); err != nil {
+	// The index is opened before the finding is written: an export that cannot
+	// be indexed must not leave a report behind that nothing points at, and the
+	// row is added only once the report is there.
+	if err := exporter.openIndex(); err != nil {
+		return err
+	}
+	report, err := exportfile.OpenReplace(filepath.Join(exporter.directory, subdirectory, filename), nil)
+	if err != nil {
+		return err
+	}
+	if _, err := report.Write(dataBuilder.Bytes()); err != nil {
+		return err
+	}
+	if err := report.Commit(); err != nil {
 		return err
 	}
 
-	_, err = file.WriteString(util.CreateTableRow(util.EscapeTableCell(host), util.EscapeTableCell(finding), util.EscapeTableCell(severity)))
+	_, err = exporter.index.Write([]byte(util.CreateTableRow(util.EscapeTableCell(host), util.EscapeTableCell(finding), util.EscapeTableCell(severity))))
+
 	return err
 }
 
@@ -158,9 +184,17 @@ func createFileName(event *output.ResultEvent) string {
 	return prefix + uniqueSuffix
 }
 
-// Close closes the exporter after operation
+// Close finishes the index. A scan that found nothing leaves an empty table
+// rather than the report of the last scan.
 func (exporter *Exporter) Close() error {
-	return nil
+	exporter.mutex.Lock()
+	defer exporter.mutex.Unlock()
+
+	if err := exporter.openIndex(); err != nil {
+		return err
+	}
+
+	return exporter.index.Commit()
 }
 
 func sanitizeFilename(filename string) string {
