@@ -194,7 +194,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	header := http.Header{}
 	input := target.MetaInput.Input
 
-	parsed, err := urlutil.Parse(input)
+	parsed, err := urlutil.ParseAbsoluteURL(input, false)
 	if err != nil {
 		return errors.Wrap(err, parseUrlErrorMessage)
 	}

@@ -221,60 +221,53 @@ func callInputPath(ctx context.Context, callback func(string) error, path string
 
 // validatePath validates a file path for blacklist and whitelist options
 func (request *Request) validatePath(absPath, item string, inArchive bool) bool {
+	// path, filename, and directory deny rules always take precedence over
+	// extension and MIME allowlists (and avoid reading denied files for MIME
+	// detection).
+	if rule, denied := request.isInNonExtensionDenyList(absPath, item); denied {
+		gologger.Verbose().Msgf("Ignoring path %s due to denylist item %s\n", item, rule)
+		return false
+	}
+
 	// extensions are matched case-insensitively, so IMG.JPG is treated like img.jpg
 	extension := strings.ToLower(filepath.Ext(item))
-	// extension check
-	if len(request.extensions) > 0 {
-		if _, ok := request.extensions[extension]; ok {
-			// a file the template denies by name or directory stays denied. an
-			// extension the template lists to match wins over an extension deny
-			// rule, so a listed .zip is still read despite the default denylist.
-			if rule, denied := request.isInNonExtensionDenyList(absPath, item); denied {
-				gologger.Verbose().Msgf("Ignoring path %s due to denylist item %s\n", item, rule)
-				return false
-			}
-			return true
-		} else if !request.allExtensions {
-			return false
-		}
+	_, extensionListed := request.extensions[extension]
+	if len(request.extensions) > 0 && !extensionListed && !request.allExtensions {
+		return false
 	}
 
 	var (
 		fileExists bool
 		dataChunk  []byte
 	)
-	if !inArchive && request.MimeType {
-		// mime type check
-		// read first bytes to infer runtime type
+	if !inArchive && request.MimeType && (len(request.mimeTypesChecks) > 0 || len(request.denyMimeTypesChecks) > 0) {
+		// read first bytes once to evaluate MIME deny/allow rules
 		fileExists = fileutil.FileExists(item)
 		if fileExists {
 			dataChunk, _ = readChunk(item)
-			if len(request.mimeTypesChecks) > 0 && matchAnyMimeTypes(dataChunk, request.mimeTypesChecks) {
-				return true
+			if len(request.denyMimeTypesChecks) > 0 && matchAnyMimeTypes(dataChunk, request.denyMimeTypesChecks) {
+				return false
 			}
 		}
 	}
 
-	if matchingRule, ok := request.isInDenyList(absPath, item); ok {
+	// extension check (explicit extensions override default extension denylist)
+	if extensionListed {
+		return true
+	}
+
+	if !inArchive && request.MimeType && fileExists {
+		if len(request.mimeTypesChecks) > 0 && matchAnyMimeTypes(dataChunk, request.mimeTypesChecks) {
+			return true
+		}
+	}
+
+	if matchingRule, ok := request.isInExtensionDenyList(item); ok {
 		gologger.Verbose().Msgf("Ignoring path %s due to denylist item %s\n", item, matchingRule)
 		return false
 	}
 
-	// denied mime type checks
-	if !inArchive && request.MimeType && fileExists {
-		if len(request.denyMimeTypesChecks) > 0 && matchAnyMimeTypes(dataChunk, request.denyMimeTypesChecks) {
-			return false
-		}
-	}
-
 	return true
-}
-
-func (request *Request) isInDenyList(absPath, item string) (string, bool) {
-	if rule, ok := request.isInExtensionDenyList(item); ok {
-		return rule, true
-	}
-	return request.isInNonExtensionDenyList(absPath, item)
 }
 
 // isInExtensionDenyList reports whether the extension of item is denied
