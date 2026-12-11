@@ -2,8 +2,11 @@ package markdown
 
 import (
 	"bytes"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -73,7 +76,6 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	// subdirectory to store the file in.
 	// This will allow us to sort the files into subdirectories based on the sort mode. The subdirectory will need to
 	// be created if it does not exist.
-	fileUrl := filename
 	subdirectory := ""
 	switch exporter.options.SortMode {
 	case "severity":
@@ -87,16 +89,13 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 		// Sanitize the subdirectory name to remove any characters that are not allowed in a directory name
 		subdirectory = sanitizeFilename(subdirectory)
 
-		// Prepend the subdirectory name to the filename for the fileUrl
-		fileUrl = filepath.Join(subdirectory, filename)
-
 		// Create the subdirectory if it does not exist
 		if err = fileutil.CreateFolders(filepath.Join(exporter.directory, subdirectory)); err != nil {
 			gologger.Warning().Msgf("Could not create subdirectory for markdown report: %s", err)
 		}
 	}
 
-	host := util.CreateLink(event.Host, fileUrl)
+	host := util.CreateLink(escapeLinkText(event.Host), linkTarget(subdirectory, filename))
 	finding := event.TemplateID + " " + event.MatcherName
 	severity := event.Info.SeverityHolder.Severity.String()
 
@@ -111,8 +110,29 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 		return err
 	}
 
-	_, err = file.WriteString(util.CreateTableRow(host, finding, severity))
+	_, err = file.WriteString(util.CreateTableRow(util.EscapeTableCell(host), util.EscapeTableCell(finding), util.EscapeTableCell(severity)))
 	return err
+}
+
+// linkTarget is the report path as a Markdown link destination: each segment
+// is percent-encoded, and the parentheses too, so a name with a space, a '#',
+// a '%' or an unbalanced ')' still points at the file.
+func linkTarget(subdirectory, filename string) string {
+	enc := func(seg string) string {
+		seg = url.PathEscape(seg)
+		seg = strings.ReplaceAll(seg, "(", "%28")
+		return strings.ReplaceAll(seg, ")", "%29")
+	}
+	if subdirectory == "" {
+		return enc(filename)
+	}
+	return enc(subdirectory) + "/" + enc(filename)
+}
+
+// escapeLinkText keeps a host that carries brackets from ending the link text.
+func escapeLinkText(text string) string {
+	text = strings.ReplaceAll(text, "[", "\\[")
+	return strings.ReplaceAll(text, "]", "\\]")
 }
 
 func createFileName(event *output.ResultEvent) string {
@@ -155,6 +175,14 @@ func sanitizeFilenamePart(filename string) string {
 	// without a separator, a name of "..foo" is harmless but a name of ".."
 	// alone (or any sequence containing "..") is treated by filepath.Clean as
 	// a parent reference once joined with the report directory.
+	// control characters (a newline in a matcher name, say) would split the
+	// index row and the link that points at this file
+	filename = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '_'
+		}
+		return r
+	}, filename)
 	return stringsutil.ReplaceAll(filename, "_", "?", "/", "\\", "..", ">", "|", ":", ";", "*", "<", "\"", "'", " ")
 }
 

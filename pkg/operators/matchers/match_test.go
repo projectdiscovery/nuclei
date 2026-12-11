@@ -731,3 +731,21 @@ func TestMatchBinary_MatchAllCollectsEveryMatch(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, []string{"AAA"}, got)
 }
+
+func TestMatcher_MatchXPath_ANDConditionError(t *testing.T) {
+	htmlBody := `<html><body><h1>Title</h1></body></html>`
+	mHTML := &Matcher{
+		Type:      MatcherTypeHolder{MatcherType: XPathMatcher},
+		condition: ANDCondition,
+		XPath:     []string{"//div[", "//h1"},
+	}
+	require.False(t, mHTML.MatchHTML(htmlBody))
+
+	xmlBody := `<root><item>x</item></root>`
+	mXML := &Matcher{
+		Type:      MatcherTypeHolder{MatcherType: XPathMatcher},
+		condition: ANDCondition,
+		XPath:     []string{"//item[", "//item"},
+	}
+	require.False(t, mXML.MatchXML(xmlBody))
+}

@@ -169,6 +169,24 @@ func TestParseRawRequestHeaderParsing(t *testing.T) {
 			host:    "example.com",
 			headers: map[string]string{"content-type": "text/plain"},
 		},
+		{
+			name:    "repeated cookie lines",
+			raw:     "GET / HTTP/1.1\r\nHost: example.com\r\ncookie: session=abc\r\ncookie: csrf=xyz\r\n\r\n",
+			host:    "example.com",
+			headers: map[string]string{"cookie": "session=abc; csrf=xyz"},
+		},
+		{
+			name:    "repeated cookie lines in another case",
+			raw:     "GET / HTTP/1.1\r\nHost: example.com\r\nCookie: session=abc\r\ncookie: csrf=xyz\r\n\r\n",
+			host:    "example.com",
+			headers: map[string]string{"Cookie": "session=abc; csrf=xyz"},
+		},
+		{
+			name:    "repeated content-length stays one value",
+			raw:     "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello",
+			host:    "example.com",
+			headers: map[string]string{"Content-Length": "5"},
+		},
 	}
 
 	for _, tt := range tests {

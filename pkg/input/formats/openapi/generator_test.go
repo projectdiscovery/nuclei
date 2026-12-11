@@ -349,6 +349,154 @@ func TestGenerateParameterUnsupportedSecurityScheme(t *testing.T) {
 	require.ErrorContains(t, err, "unsupported security scheme type (mutualTLS)")
 }
 
+func TestGenerateRequestsRecordsPathParams(t *testing.T) {
+	document := `{
+		"openapi": "3.0.3",
+		"info": {"title": "Books API", "version": "1.0"},
+		"servers": [{"url": "https://example.com/api"}],
+		"paths": {
+			"/books/v1/{book_title}": {
+				"get": {
+					"parameters": [
+						{
+							"name": "book_title",
+							"in": "path",
+							"required": true,
+							"schema": {"type": "string", "example": "bookTitle77"}
+						}
+					],
+					"responses": {"200": {"description": "OK"}}
+				},
+				"put": {
+					"parameters": [
+						{
+							"name": "book_title",
+							"in": "path",
+							"required": true,
+							"schema": {"type": "string", "example": "bookTitle77"}
+						}
+					],
+					"requestBody": {
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {"pages": {"type": "integer", "example": 120}}
+								}
+							}
+						}
+					},
+					"responses": {"200": {"description": "OK"}}
+				}
+			},
+			"/users/{user_id}/books/{book_title}": {
+				"get": {
+					"parameters": [
+						{
+							"name": "user_id",
+							"in": "path",
+							"required": true,
+							"schema": {"type": "string", "example": "u42"}
+						},
+						{
+							"name": "book_title",
+							"in": "path",
+							"required": true,
+							"schema": {"type": "string", "example": "bookTitle77"}
+						}
+					],
+					"responses": {"200": {"description": "OK"}}
+				}
+			}
+		}
+	}`
+
+	parser := New()
+	parser.SetOptions(formats.InputFormatOptions{SkipFormatValidation: true})
+	byKey := make(map[string]*httpTypes.RequestResponse)
+	err := parser.Parse(strings.NewReader(document), func(rr *httpTypes.RequestResponse) bool {
+		byKey[rr.Request.Method+" "+rr.URL.Path] = rr
+		return false
+	}, "")
+	require.NoError(t, err)
+	require.Len(t, byKey, 3)
+
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		rr := byKey[method+" /api/books/v1/bookTitle77"]
+		require.NotNil(t, rr)
+		require.Equal(t, map[string]string{"4": "book_title"}, rr.PathParams)
+	}
+
+	multi := byKey[http.MethodGet+" /api/users/u42/books/bookTitle77"]
+	require.NotNil(t, multi)
+	require.Equal(t, map[string]string{"3": "user_id", "5": "book_title"}, multi.PathParams)
+}
+
+func TestExtractPathParamsTracksSubstitutionBoundaries(t *testing.T) {
+	// first expands to two segments ("a", "b") and second is empty: neither
+	// should mislabel "b" as second.
+	require.Empty(t, extractPathParams("/books/{first}/{second}", map[string]string{
+		"first":  "a/b",
+		"second": "",
+	}))
+
+	// first expands to two segments ("a", "b"), so second lands at 1-based index 4.
+	require.Equal(t, map[string]string{"4": "second"}, extractPathParams("/books/{first}/{second}", map[string]string{
+		"first":  "a/b",
+		"second": "bookTitle77",
+	}))
+}
+
+func TestGenerateRequestsOperationParamOverridesPathItemParam(t *testing.T) {
+	doc := `{
+		"openapi": "3.0.3",
+		"info": {"title": "Override test", "version": "1.0"},
+		"servers": [{"url": "https://example.com"}],
+		"paths": {
+			"/items/{first}/{second}": {
+				"parameters": [
+					{
+						"name": "first",
+						"in": "path",
+						"required": true,
+						"schema": {"type": "string", "example": "a/b"}
+					},
+					{
+						"name": "second",
+						"in": "path",
+						"required": true,
+						"schema": {"type": "string", "example": "s1"}
+					}
+				],
+				"get": {
+					"parameters": [
+						{
+							"name": "first",
+							"in": "path",
+							"required": true,
+							"schema": {"type": "string", "example": "single"}
+						}
+					],
+					"responses": {"200": {"description": "OK"}}
+				}
+			}
+		}
+	}`
+
+	schema, err := openapi3.NewLoader().LoadFromData([]byte(doc))
+	require.NoError(t, err)
+
+	var got *httpTypes.RequestResponse
+	err = GenerateRequestsFromSchema(schema, formats.InputFormatOptions{SkipFormatValidation: true}, func(rr *httpTypes.RequestResponse) bool {
+		got = rr
+		return false
+	})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "/items/single/s1", got.URL.Path)
+	require.Equal(t, map[string]string{"2": "first", "3": "second"}, got.PathParams)
+}
+
 func TestGenerateRequestsScalarAfterExplodedObjectQuery(t *testing.T) {
 	doc := `{
 		"openapi":"3.0.3",
@@ -380,6 +528,7 @@ func TestGenerateRequestsScalarAfterExplodedObjectQuery(t *testing.T) {
 			}
 		}
 	}`
+
 	schema, err := openapi3.NewLoader().LoadFromData([]byte(doc))
 	require.NoError(t, err)
 

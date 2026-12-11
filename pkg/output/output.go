@@ -1,6 +1,7 @@
 package output
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	stderrors "errors"
 	"fmt"
@@ -37,7 +38,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
-	osutils "github.com/projectdiscovery/utils/os"
 	unitutils "github.com/projectdiscovery/utils/unit"
 	urlutil "github.com/projectdiscovery/utils/url"
 )
@@ -791,28 +791,63 @@ func truncateResponse(response string, limit int) string {
 	return response[:limit]
 }
 
+// maxStoredNameBytes bounds the readable part of a stored response file name.
+// The name sits under a protocol subfolder inside the store directory, so it
+// stays well inside the 255-byte limit of one path element.
+const maxStoredNameBytes = 120
+
+// unsafeFileNameChars cannot appear in a file name on every platform the CLI
+// ships for. They are replaced on all of them, so a scan writes the same layout
+// wherever it ran.
+const unsafeFileNameChars = `/\:*?"<>|`
+
+// sanitizeFileName turns a host and a template id into one path element.
+//
+// A dot and a dash are kept: foo-bar.example.com and foo.bar.example.com are
+// two hosts, and folding both to foo_bar_example_com put the responses of one
+// into the file of the other. A character a file name cannot hold becomes an
+// underscore, and a name that is too long is cut on a character boundary and
+// marked with a digest of the whole input, so two long names that share a
+// prefix stay apart.
 func sanitizeFileName(fileName string) string {
-	fileName = strings.ReplaceAll(fileName, "http:", "")
-	fileName = strings.ReplaceAll(fileName, "https:", "")
-	fileName = strings.ReplaceAll(fileName, "/", "_")
-	fileName = strings.ReplaceAll(fileName, "\\", "_")
-	fileName = strings.ReplaceAll(fileName, "-", "_")
-	fileName = strings.ReplaceAll(fileName, ".", "_")
-	if osutils.IsWindows() {
-		fileName = strings.ReplaceAll(fileName, ":", "_")
+	original := fileName
+	fileName = strings.TrimPrefix(fileName, "https://")
+	fileName = strings.TrimPrefix(fileName, "http://")
+
+	var builder strings.Builder
+	builder.Grow(len(fileName))
+	for _, char := range fileName {
+		if char < 0x20 || char == 0x7f || strings.ContainsRune(unsafeFileNameChars, char) {
+			builder.WriteRune('_')
+			continue
+		}
+		builder.WriteRune(char)
 	}
-	fileName = strings.TrimPrefix(fileName, "__")
-	return fileName
+
+	name := strings.Trim(builder.String(), ". ")
+	if name == "" {
+		return "host_" + shortDigest(original)
+	}
+	if len(name) > maxStoredNameBytes {
+		cut := maxStoredNameBytes
+		for cut > 0 && !utf8.RuneStart(name[cut]) {
+			cut--
+		}
+		name = name[:cut] + "_" + shortDigest(original)
+	}
+	return name
+}
+
+// shortDigest returns eight hexadecimal characters of the sha256 of value.
+func shortDigest(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return fmt.Sprintf("%x", sum[:4])
 }
 func (w *StandardWriter) WriteStoreDebugData(host, templateID, eventType string, data string) {
 	if w.storeResponse {
-		if len(host) > 60 {
-			host = host[:57] + "..."
-		}
-		if len(templateID) > 100 {
-			templateID = templateID[:97] + "..."
-		}
-
+		// the name is bounded and marked by sanitizeFileName: cutting the
+		// host and the id here split multi-byte characters and could not
+		// keep two long names apart
 		filename := sanitizeFileName(fmt.Sprintf("%s_%s", host, templateID))
 		subFolder := filepath.Join(w.storeResponseDir, sanitizeFileName(eventType))
 		if !fileutil.FolderExists(subFolder) {

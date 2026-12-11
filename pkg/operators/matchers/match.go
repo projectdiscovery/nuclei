@@ -389,6 +389,9 @@ func (matcher *Matcher) MatchHTML(corpus string) bool {
 	for _, k := range matcher.XPath {
 		nodes, err := htmlquery.QueryAll(doc, k)
 		if err != nil {
+			if matcher.condition == ANDCondition {
+				return false
+			}
 			continue
 		}
 
@@ -435,6 +438,9 @@ func (matcher *Matcher) matchXML(corpus string) (bool, error) {
 	for _, k := range matcher.XPath {
 		nodes, err := xmlquery.QueryAll(doc, k)
 		if err != nil {
+			if matcher.condition == ANDCondition {
+				return false, nil
+			}
 			continue
 		}
 

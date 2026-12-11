@@ -164,7 +164,7 @@ func (f *FlowExecutor) protocolResultCallback(req protocols.Request, matcherStat
 						// if length of v is 1 then remove slice and convert it to single value
 						if len(v) == 1 {
 							// add it to flatten keys list so it will be flattened to a string later
-							f.flattenKeys = append(f.flattenKeys, k)
+							f.addFlattenKey(k)
 							// flatten and convert it to string
 							f.options.GetTemplateCtx(f.ctx.Input.MetaInput).Set(k, v[0])
 						} else {

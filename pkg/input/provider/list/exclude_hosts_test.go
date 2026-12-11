@@ -1,0 +1,134 @@
+package list
+
+import (
+	"sort"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/projectdiscovery/hmap/store/hybrid"
+	"github.com/projectdiscovery/nuclei/v3/pkg/input/normalize"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+)
+
+func newExcludeTestProvider(t *testing.T, targets ...string) *ListInputProvider {
+	t.Helper()
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+	input := &ListInputProvider{
+		hostMap:       hm,
+		normalizeURLs: true,
+		patterns:      normalize.NewFingerprinter(0),
+		excludedHosts: make(map[string]struct{}),
+	}
+	t.Cleanup(input.Close)
+	for _, raw := range targets {
+		meta := contextargs.NewMetaInput()
+		meta.Input = raw
+		input.setItem(meta, nil)
+	}
+	return input
+}
+
+func remainingInputs(input *ListInputProvider) []string {
+	var got []string
+	input.Iterate(func(value *contextargs.MetaInput) bool {
+		got = append(got, value.Input)
+		return true
+	})
+	sort.Strings(got)
+	return got
+}
+
+// -eh names a host, not a pattern: excluding one address or hostname must not
+// also remove addresses or hostnames that merely contain it. Entries with
+// regex syntax keep regex semantics.
+func TestExcludeHostRemovesOnlyThatHost(t *testing.T) {
+	cases := []struct {
+		name    string
+		exclude string
+		targets []string
+		want    []string
+	}{
+		{"ip is not a prefix pattern", "192.0.2.1",
+			[]string{"192.0.2.1", "192.0.2.10", "192.0.2.100", "192.0.2.2"},
+			[]string{"192.0.2.10", "192.0.2.100", "192.0.2.2"}},
+		{"dot is not a wildcard", "example.com",
+			[]string{"example.com", "exampleXcom", "myexample.com", "example.com.evil.org"},
+			[]string{"example.com.evil.org", "exampleXcom", "myexample.com"}},
+		{"url form", "http://example.com",
+			[]string{"http://example.com/", "http://example.community/"},
+			[]string{"http://example.community/"}},
+		{"subdomains stay excluded", "example.com",
+			[]string{"example.com", "api.example.com", "deep.api.example.com", "myexample.com"},
+			[]string{"myexample.com"}},
+		{"regex entries still match", `\.internal$`,
+			[]string{"db.internal", "cache.internal", "db.external"},
+			[]string{"db.external"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			input := newExcludeTestProvider(t, c.targets...)
+			input.Del("", c.exclude)
+			require.Equal(t, c.want, remainingInputs(input))
+		})
+	}
+}
+
+// An -eh value may carry a port or be an ip literal. A port in the value
+// scopes the exclusion to that port, so excluding example.com:8443 keeps
+// example.com on 443 and 8080. A bare ip matches that ip on every port, and
+// brackets around an ipv6 literal are punctuation, not a regex character
+// class.
+func TestExcludeHostPortAndIPLiteral(t *testing.T) {
+	cases := []struct {
+		name    string
+		exclude string
+		targets []string
+		want    []string
+	}{
+		{"port scopes the exclusion", "example.com:8443",
+			[]string{"http://example.com:8443", "https://example.com", "http://example.com:8080"},
+			[]string{"http://example.com:8080", "https://example.com"}},
+		{"ip with port", "192.0.2.1:8443",
+			[]string{"http://192.0.2.1:8443", "http://192.0.2.1:8080", "https://192.0.2.1"},
+			[]string{"http://192.0.2.1:8080", "https://192.0.2.1"}},
+		{"bare ipv6 excludes every port", "2001:db8::1",
+			[]string{"http://[2001:db8::1]", "http://[2001:db8::1]:8443", "http://[2001:db8::10]"},
+			[]string{"http://[2001:db8::10]"}},
+		{"bracketed ipv6 is not a character class", "[2001:db8::1]",
+			[]string{"http://[2001:db8::1]", "http://[2001:db8::10]"},
+			[]string{"http://[2001:db8::10]"}},
+		{"literal url with ipv6 and port", "http://[2001:db8::1]:8080",
+			[]string{"http://[2001:db8::1]:8080", "http://[2001:db8::1]:9090", "http://[2001:db8::10]:8080"},
+			[]string{"http://[2001:db8::10]:8080", "http://[2001:db8::1]:9090"}},
+		{"literal url with query string", "http://example.com/?a=1",
+			[]string{"http://example.com/", "http://example.com.evil.org/"},
+			[]string{"http://example.com.evil.org/"}},
+		{"scheme-less host port with path", "example.com:8443/path",
+			[]string{"http://example.com:8443/path", "http://example.com:8443/other", "http://example.com:8080/path"},
+			[]string{"http://example.com:8080/path"}},
+		{"bracket regex keeps regex semantics", "[ab]/?",
+			[]string{"http://a.test", "http://c.test"},
+			[]string{"http://c.test"}},
+		{"default http port matches a port-scoped exclusion", "example.com:80",
+			[]string{"http://example.com:80", "http://example.com:8080"},
+			[]string{"http://example.com:8080"}},
+		{"default https port matches a port-scoped exclusion", "example.com:443",
+			[]string{"https://example.com", "http://example.com"},
+			[]string{"http://example.com"}},
+		{"bracketed ipv6 with port and path", "[2001:db8::1]:8443/path",
+			[]string{"http://[2001:db8::1]:8443/path", "http://[2001:db8::1]:8080/path", "http://[2001:db8::10]:8443/path"},
+			[]string{"http://[2001:db8::10]:8443/path", "http://[2001:db8::1]:8080/path"}},
+		{"bracketed ipv6 with port", "[2001:db8::1]:8443",
+			[]string{"http://[2001:db8::1]:8443", "http://[2001:db8::1]", "http://[2001:db8::10]"},
+			[]string{"http://[2001:db8::10]", "http://[2001:db8::1]"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			input := newExcludeTestProvider(t, c.targets...)
+			input.Del("", c.exclude)
+			require.Equal(t, c.want, remainingInputs(input))
+		})
+	}
+}

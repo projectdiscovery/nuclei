@@ -131,6 +131,9 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		return errkit.Wrap(err, "could not get network client")
 	}
 	request.dialer = client
+	// the scan-mode check below ignores case, and tlsx and the checks after it
+	// know only the lower case names
+	request.ScanMode = strings.ToLower(strings.TrimSpace(request.ScanMode))
 	switch {
 	//validate scanmode
 	case request.ScanMode == "":
@@ -187,14 +190,14 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		tlsxOptions.ScanMode = "ctls"
 		fallbackService, err := tlsx.New(&fallbackOptions)
 		if err != nil {
-			return errkit.New("could not create tlsx service")
+			return errkit.Wrap(err, "could not create tlsx service")
 		}
 		request.tlsxFallback = fallbackService
 	}
 
 	tlsxService, err := tlsx.New(tlsxOptions)
 	if err != nil {
-		return errkit.New("could not create tlsx service")
+		return errkit.Wrap(err, "could not create tlsx service")
 	}
 	request.tlsx = tlsxService
 
@@ -352,6 +355,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	}
 
 	requestOptions.Output.Request(requestOptions.TemplateID, hostPort, request.Type().String(), err)
+	requestOptions.Progress.IncrementRequests()
 	gologger.Verbose().Msgf("[%s] Sent SSL request to %s", request.options.TemplateID, hostPort)
 
 	if requestOptions.Options.Debug || requestOptions.Options.DebugRequests || requestOptions.Options.StoreResponse {
