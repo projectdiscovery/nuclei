@@ -70,11 +70,12 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 				if id == "" {
 					id, _ = reqMap.GetKeyWithValue(req)
 				}
-				err = f.allErrs.Set(opts.protoName+":"+id, err)
-				if err != nil {
-					f.ctx.LogError(fmt.Errorf("failed to store flow runtime errors got %v", err))
+				if storeErr := f.allErrs.Set(opts.protoName+":"+id, err); storeErr != nil {
+					f.ctx.LogError(fmt.Errorf("failed to store flow runtime errors got %v", storeErr))
 				}
-				return matcherStatus.Load()
+				// the remaining requests of the group still run, as they do in
+				// the id form below: a failed request is logged, and the next one
+				// may go elsewhere and emit its events (#5995)
 			}
 			if shouldStop() {
 				return true
