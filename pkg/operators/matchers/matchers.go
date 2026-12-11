@@ -3,8 +3,11 @@ package matchers
 import (
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/projectdiscovery/govaluate"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 )
 
 // Matcher is used to match a part in the output from a protocol.
@@ -231,7 +234,9 @@ func (matcher *Matcher) NeedsResponse() bool {
 			}
 		}
 	}
-	return MentionsResponse(matcher.DSL, matcher.Words, matcher.Regex)
+	// An llm matcher compares the responses named by its inputs, so those markers
+	// are a read of the response too.
+	return MentionsResponse(matcher.Words, matcher.Regex, matcher.Inputs) || DSLMentionsResponse(matcher.DSL)
 }
 
 // IsResponseVar reports whether name is the full response or a numbered copy of it.
@@ -240,15 +245,113 @@ func IsResponseVar(name string) bool {
 	return name == "response" || strings.HasPrefix(name, "response_")
 }
 
-// MentionsResponse reports whether any value refers to the response by name,
-// either as a DSL variable or as a {{response}} placeholder.
+// MentionsResponse reports whether any word or regex reads the response through a
+// template marker, either the {{response}} form or the §response§ form.
+//
+// The literal text of a pattern is matched against whatever part the matcher
+// selects, so it never needs the response itself: a word such as
+// "x-response-format" is text to find in the body. Searching the raw value for the
+// substring "response" counted it as a read, which made the http protocol build the
+// full raw response for matchers that never look at it.
 func MentionsResponse(values ...[]string) bool {
 	for _, list := range values {
 		for _, value := range list {
-			if strings.Contains(strings.ToLower(value), "response") {
-				return true
+			for _, expression := range templateMarkers(value) {
+				if mentionsResponseIdentifier(expression) {
+					return true
+				}
 			}
 		}
 	}
 	return false
+}
+
+// DSLMentionsResponse reports whether a DSL expression reads the response as a
+// variable. The expression is scanned with its string literals removed, so a
+// pattern such as contains(body, 'response') does not count.
+//
+// It backs up the compiled variables of a matcher or extractor, which are exact
+// once the expression is compiled and are the reason this is only a fallback.
+func DSLMentionsResponse(expressions []string) bool {
+	for _, expression := range expressions {
+		if mentionsResponseIdentifier(stripStringLiterals(expression)) {
+			return true
+		}
+	}
+	return false
+}
+
+// templateMarkers returns the expressions a value carries inside template markers,
+// in both the {{...}} form and the §...§ form.
+func templateMarkers(value string) []string {
+	var markers []string
+
+	for rest := value; ; {
+		open := strings.Index(rest, marker.ParenthesisOpen)
+		if open < 0 {
+			break
+		}
+		inner := rest[open+len(marker.ParenthesisOpen):]
+		closing := strings.Index(inner, marker.ParenthesisClose)
+		if closing < 0 {
+			break
+		}
+		markers = append(markers, inner[:closing])
+		rest = inner[closing+len(marker.ParenthesisClose):]
+	}
+
+	// The general form pairs two markers around the expression.
+	parts := strings.Split(value, marker.General)
+	for index := 1; index < len(parts); index += 2 {
+		markers = append(markers, parts[index])
+	}
+
+	return markers
+}
+
+// mentionsResponseIdentifier reports whether an expression reads the response as a
+// variable: the name itself or a numbered copy such as response_2, matched as a
+// whole name so that "responses" or "x_response" do not count.
+func mentionsResponseIdentifier(expression string) bool {
+	for _, name := range strings.FieldsFunc(expression, func(r rune) bool {
+		return !(r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r))
+	}) {
+		if IsResponseVar(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// stripStringLiterals removes the quoted parts of a DSL expression. They are data
+// for the expression, not variable names, so a word inside one says nothing about
+// what the expression reads.
+func stripStringLiterals(expression string) string {
+	var builder strings.Builder
+	builder.Grow(len(expression))
+
+	for index := 0; index < len(expression); {
+		char := expression[index]
+		if char != '\'' && char != '"' {
+			builder.WriteByte(char)
+			index++
+			continue
+		}
+
+		quote := char
+		index++
+		for index < len(expression) {
+			if expression[index] == '\\' {
+				index += 2
+				continue
+			}
+			if expression[index] == quote {
+				index++
+				break
+			}
+			index++
+		}
+	}
+
+	return builder.String()
 }

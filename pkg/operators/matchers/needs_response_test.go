@@ -1,0 +1,90 @@
+package matchers
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// A matcher reads the full response only through its part, through a template
+// marker in a word or regex, or through a DSL variable. The literal text of a
+// pattern is matched against whatever part the matcher selects, so a word or a
+// regex that merely contains the substring "response" says nothing about needing
+// the response itself, and neither does a DSL string literal. Treating those as
+// reads made the http protocol build the full raw response for matchers that
+// never look at it.
+func TestNeedsResponseOnlyForRealResponseReads(t *testing.T) {
+	tests := []struct {
+		name    string
+		matcher *Matcher
+		want    bool
+	}{
+		{"word that merely contains the word", &Matcher{
+			Type:  MatcherTypeHolder{MatcherType: WordsMatcher},
+			Words: []string{"x-response-format"},
+		}, false},
+		{"regex that merely contains the word", &Matcher{
+			Type:  MatcherTypeHolder{MatcherType: RegexMatcher},
+			Regex: []string{`(?i)^response code: \d+$`},
+		}, false},
+		{"dsl string literal that merely contains the word", &Matcher{
+			Type: MatcherTypeHolder{MatcherType: DSLMatcher},
+			DSL:  []string{`contains(body, 'response')`},
+		}, false},
+		{"dsl variable that is not the response", &Matcher{
+			Type: MatcherTypeHolder{MatcherType: DSLMatcher},
+			DSL:  []string{`contains(all_headers, 'server')`},
+		}, false},
+		{"word marker reading the response", &Matcher{
+			Type:  MatcherTypeHolder{MatcherType: WordsMatcher},
+			Words: []string{"{{response}}"},
+		}, true},
+		{"word marker reading a numbered response", &Matcher{
+			Type:  MatcherTypeHolder{MatcherType: WordsMatcher},
+			Words: []string{"prefix {{response_2}} suffix"},
+		}, true},
+		{"general marker reading the response", &Matcher{
+			Type:  MatcherTypeHolder{MatcherType: WordsMatcher},
+			Words: []string{"§response§"},
+		}, true},
+		{"marker that is not the response", &Matcher{
+			Type:  MatcherTypeHolder{MatcherType: WordsMatcher},
+			Words: []string{"{{host}}/responses"},
+		}, false},
+		{"dsl variable", &Matcher{
+			Type: MatcherTypeHolder{MatcherType: DSLMatcher},
+			DSL:  []string{`len(response) > 0`},
+		}, true},
+		{"dsl numbered variable", &Matcher{
+			Type: MatcherTypeHolder{MatcherType: DSLMatcher},
+			DSL:  []string{`contains(response_1, 'admin')`},
+		}, true},
+		{"llm inputs reading numbered responses", &Matcher{
+			Type:   MatcherTypeHolder{MatcherType: LLMMatcher},
+			Prompt: "do these two responses differ",
+			Inputs: []string{"{{response_1}}", "{{response_2}}"},
+		}, true},
+		{"llm inputs reading bodies", &Matcher{
+			Type:   MatcherTypeHolder{MatcherType: LLMMatcher},
+			Prompt: "do these two responses differ",
+			Inputs: []string{"{{body_1}}", "{{body_2}}"},
+		}, false},
+		{"part response", &Matcher{
+			Type:  MatcherTypeHolder{MatcherType: WordsMatcher},
+			Part:  "response",
+			Words: []string{"admin"},
+		}, true},
+		{"part body", &Matcher{
+			Type:  MatcherTypeHolder{MatcherType: WordsMatcher},
+			Part:  "body",
+			Words: []string{"admin"},
+		}, false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.NoError(t, test.matcher.CompileMatchers())
+			require.Equal(t, test.want, test.matcher.NeedsResponse())
+		})
+	}
+}
