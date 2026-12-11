@@ -290,6 +290,18 @@ func (c *Config) setTemplatesDir(dirPath string) {
 		dirPath = filepath.Join(cwd, dirPath)
 	}
 
+	// The recorded version describes the templates installed at the previous
+	// root, so a different root cannot inherit it: the installer reads a
+	// non-empty version as "templates are installed here" and skips both the
+	// fresh install and the update, leaving the new root empty. A symlink and
+	// its target are the same root, so the comparison uses their identity. A
+	// config that has no root yet records no version to invalidate.
+	if c.TemplatesDirectory != "" && CanonicalTemplatesPath(c.TemplatesDirectory) != CanonicalTemplatesPath(dirPath) {
+		c.m.Lock()
+		c.TemplateVersion = ""
+		c.m.Unlock()
+	}
+
 	c.TemplatesDirectory = dirPath
 	// Update the custom templates directory
 	c.CustomGitHubTemplatesDirectory = filepath.Join(dirPath, CustomGitHubTemplatesDirName)
@@ -456,11 +468,7 @@ func (c *Config) applyDefaultConfig() error {
 		return err
 	}
 
-	rootChanged := filepath.Clean(c.TemplatesDirectory) != filepath.Clean(root)
 	c.setTemplatesDir(root)
-	if rootChanged {
-		c.TemplateVersion = ""
-	}
 
 	return nil
 }

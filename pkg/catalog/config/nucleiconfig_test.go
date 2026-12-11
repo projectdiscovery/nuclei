@@ -129,3 +129,76 @@ func TestNeedsIgnoreFileUpdateUsesActiveFile(t *testing.T) {
 		t.Fatal("valid active ignore file required an update without a remote hash")
 	}
 }
+
+// TestSetTemplatesDirVersionFollowsRoot pins the templates version recorded in
+// state to the directory it was recorded for. Pointing the config at another
+// root must drop it: the installer reads a non-empty version as "templates are
+// installed here", so it skips both the fresh install and the update, and the
+// new root stays empty.
+func TestSetTemplatesDirVersionFollowsRoot(t *testing.T) {
+	dir := t.TempDir()
+	recordedRoot := filepath.Join(dir, "recorded-templates")
+	otherRoot := filepath.Join(dir, "other-templates")
+	for _, root := range []string{recordedRoot, otherRoot} {
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			t.Fatalf("create templates root: %v", err)
+		}
+	}
+
+	stateDir := filepath.Join(dir, "state")
+	state, err := json.Marshal(map[string]string{
+		"nuclei-templates-directory":      recordedRoot,
+		"nuclei-templates-version":        "v10.1.0",
+		"nuclei-templates-latest-version": "v10.1.0",
+	})
+	if err != nil {
+		t.Fatalf("marshal templates state: %v", err)
+	}
+	writeTestFile(t, filepath.Join(stateDir, TemplatesStateFileName), state, 0o600)
+
+	loadConfig := func(t *testing.T) *Config {
+		t.Helper()
+		cfg := &Config{stateDir: stateDir, configDir: filepath.Join(dir, "config")}
+		if err := cfg.ReadTemplatesConfig(); err != nil {
+			t.Fatalf("read templates state: %v", err)
+		}
+		if cfg.TemplateVersion != "v10.1.0" {
+			t.Fatalf("loaded version = %q, want v10.1.0", cfg.TemplateVersion)
+		}
+		return cfg
+	}
+
+	t.Run("recorded root keeps the version", func(t *testing.T) {
+		cfg := loadConfig(t)
+		cfg.SetTemplatesDir(recordedRoot)
+		if cfg.TemplateVersion != "v10.1.0" {
+			t.Fatalf("version = %q after selecting the recorded root, want v10.1.0", cfg.TemplateVersion)
+		}
+		if cfg.NeedsTemplateUpdate() {
+			t.Fatal("recorded root with an installed version requested an update")
+		}
+	})
+
+	t.Run("another root drops the version", func(t *testing.T) {
+		cfg := loadConfig(t)
+		cfg.SetTemplatesDir(otherRoot)
+		if cfg.TemplateVersion != "" {
+			t.Fatalf("version = %q after selecting another root, want empty", cfg.TemplateVersion)
+		}
+		if !cfg.NeedsTemplateUpdate() {
+			t.Fatal("root without templates inherited the version of another root and requested no update")
+		}
+	})
+
+	t.Run("another name of the recorded root keeps the version", func(t *testing.T) {
+		link := filepath.Join(dir, "templates-link")
+		if err := os.Symlink(recordedRoot, link); err != nil {
+			t.Skipf("symlinks are unavailable: %v", err)
+		}
+		cfg := loadConfig(t)
+		cfg.SetTemplatesDir(link)
+		if cfg.TemplateVersion != "v10.1.0" {
+			t.Fatalf("version = %q after selecting a symlink to the recorded root, want v10.1.0", cfg.TemplateVersion)
+		}
+	})
+}
