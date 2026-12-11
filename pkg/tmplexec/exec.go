@@ -42,13 +42,16 @@ var _ protocols.Executer = &TemplateExecuter{}
 // NewTemplateExecuter creates a new request TemplateExecuter for list of requests
 func NewTemplateExecuter(requests []protocols.Request, options *protocols.ExecutorOptions) (*TemplateExecuter, error) {
 	e := &TemplateExecuter{requests: requests, options: options, results: &atomic.Bool{}}
+	// a request id is how a flow addresses a request and how the values of one
+	// block are named for the blocks after it, so two blocks of a protocol
+	// cannot share one: the second would silently replace or lose the first
+	if err := checkDuplicateRequestIDs(requests, options.Flow != ""); err != nil {
+		return nil, err
+	}
 	if options.Flow != "" {
 		// we use a dummy input here because goal of flow executor at this point is to just check
 		// syntax and other things are correct before proceeding to actual execution
 		// during execution new instance of flow will be created as it is tightly coupled with lot of executor options
-		if err := checkDuplicateRequestIDs(requests); err != nil {
-			return nil, err
-		}
 		p, err := compiler.SourceAutoMode(options.Flow, false)
 		if err != nil {
 			return nil, fmt.Errorf("could not compile flow: %s", err)
@@ -360,12 +363,17 @@ func (e *TemplateExecuter) getTemplateType() string {
 // requests of one protocol in a map by id, falling back to the request's
 // 1-based position when no id is set, so both shapes silently replace one
 // request with another and make one of them unreachable.
-func checkDuplicateRequestIDs(requests []protocols.Request) error {
+func checkDuplicateRequestIDs(requests []protocols.Request, flow bool) error {
+	kind := "template"
+	if flow {
+		kind = "flow template"
+	}
+
 	counts := make(map[string]int, len(requests))
 	for _, request := range requests {
 		counts[request.Type().String()]++
 	}
-	seen := make(map[string]struct{}, len(requests))
+	seen := make(map[string]int, len(requests))
 	positions := make(map[string]int, len(requests))
 	for _, request := range requests {
 		proto := request.Type().String()
@@ -375,15 +383,15 @@ func checkDuplicateRequestIDs(requests []protocols.Request) error {
 			continue
 		}
 		key := proto + ":" + id
-		if _, dup := seen[key]; dup {
-			return fmt.Errorf("duplicate %s request id %q in flow template", proto, id)
+		if first, dup := seen[key]; dup {
+			return fmt.Errorf("duplicate %s request id %q at blocks %d and %d in %s", proto, id, first, positions[proto], kind)
 		}
-		seen[key] = struct{}{}
+		seen[key] = positions[proto]
 		// A numeric id equal to another request's position shadows it: an
 		// earlier position is overwritten when the id is registered, a later
 		// one overwrites the id when the position is registered.
 		if n, err := strconv.Atoi(id); err == nil && strconv.Itoa(n) == id && n >= 1 && n <= counts[proto] && n != positions[proto] {
-			return fmt.Errorf("numeric %s request id %q collides with the request at position %d in flow template", proto, id, n)
+			return fmt.Errorf("numeric %s request id %q at block %d collides with the request at position %d in %s", proto, id, positions[proto], n, kind)
 		}
 	}
 	return nil
