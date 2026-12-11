@@ -120,6 +120,9 @@ func (r *Runner) initializeTemplatesHTTPInput(templateCount int64) (*hybrid.Hybr
 		// count says why they are missing from the findings
 		if skipped := probed.Load() - count.Load(); skipped > 0 {
 			r.Logger.Info().Msgf("%d targets without an http service are skipped (-strict-probe)", skipped)
+			if probeTracker != nil {
+				probeTracker.SetProbeSkipped(int64(skipped))
+			}
 		}
 	}
 	return hm, nil

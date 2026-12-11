@@ -341,3 +341,31 @@ func TestPrintCallbackProbing(t *testing.T) {
 		})
 	}
 }
+
+// TestPrintCallbackSkipped covers the -strict-probe count: it is printed only
+// when targets were skipped, so a scan without the flag reads as before.
+func TestPrintCallbackSkipped(t *testing.T) {
+	t.Run("targets skipped", func(t *testing.T) {
+		ticker := &StatsTicker{}
+		stats := &statsClientSpy{
+			counters: map[string]uint64{"requests": 10, "total": 40, "skipped": 3},
+			statics:  map[string]interface{}{"startedAt": time.Now()},
+		}
+
+		out, ok := ticker.makePrintCallback()(stats).(string)
+		require.True(t, ok)
+		require.Contains(t, out, "| Skipped: 3")
+	})
+
+	t.Run("nothing skipped", func(t *testing.T) {
+		ticker := &StatsTicker{}
+		stats := &statsClientSpy{
+			counters: map[string]uint64{"requests": 10, "total": 40, "skipped": 0},
+			statics:  map[string]interface{}{"startedAt": time.Now()},
+		}
+
+		out, ok := ticker.makePrintCallback()(stats).(string)
+		require.True(t, ok)
+		require.NotContains(t, out, "Skipped")
+	})
+}

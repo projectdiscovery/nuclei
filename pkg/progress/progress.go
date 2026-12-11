@@ -61,6 +61,9 @@ type ProbeTracker interface {
 	InitProbe(hostCount, templateCount, probeTotal int64)
 	// IncrementProbes increments the probed-hosts counter by 1.
 	IncrementProbes()
+	// SetProbeSkipped records how many probed inputs the probe found no web
+	// service for, which -strict-probe drops from the scan.
+	SetProbeSkipped(count int64)
 }
 
 var (
@@ -151,12 +154,19 @@ func (p *StatsTicker) InitProbe(hostCount, templateCount, probeTotal int64) {
 	p.register(hostCount, int(templateCount), 0)
 	p.stats.AddCounter("probed", uint64(0))
 	p.stats.AddCounter("probeTotal", uint64(probeTotal))
+	p.stats.AddCounter("skipped", uint64(0))
 	p.start()
 }
 
 // IncrementProbes increments the probed-hosts counter by 1.
 func (p *StatsTicker) IncrementProbes() {
 	p.stats.IncrementCounter("probed", 1)
+}
+
+// SetProbeSkipped records how many probed inputs the probe found no web
+// service for, which -strict-probe drops from the scan.
+func (p *StatsTicker) SetProbeSkipped(count int64) {
+	p.stats.IncrementCounter("skipped", int(count))
 }
 
 // Init initializes the progress display mechanism by setting counters, etc.
@@ -287,6 +297,13 @@ func (p *StatsTicker) makePrintCallback() func(stats clistats.StatisticsClient) 
 		if hosts, ok := stats.GetStatic("hosts"); ok {
 			builder.WriteString(" | Hosts: ")
 			builder.WriteString(clistats.String(hosts))
+		}
+
+		if skipped, ok := stats.GetCounter("skipped"); ok && skipped > 0 {
+			// -strict-probe dropped these targets, so the count says why their
+			// findings are missing
+			builder.WriteString(" | Skipped: ")
+			builder.WriteString(clistats.String(skipped))
 		}
 
 		probed, _ := stats.GetCounter("probed")
