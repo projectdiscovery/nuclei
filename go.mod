@@ -98,7 +98,7 @@ require (
 	github.com/projectdiscovery/n3iwf v0.0.0-20230523120440-b8cd232ff1f5
 	github.com/projectdiscovery/networkpolicy v0.1.60
 	github.com/projectdiscovery/ratelimit v0.1.1
-	github.com/projectdiscovery/rawhttp v0.3.5-0.20261208223850-ea1c0afbb050
+	github.com/projectdiscovery/rawhttp v0.3.5-0.20261209033004-9c266127abc8
 	github.com/projectdiscovery/retryabledns v1.0.121
 	github.com/projectdiscovery/retryablehttp-go v1.3.37
 	github.com/projectdiscovery/rod v0.117.0
