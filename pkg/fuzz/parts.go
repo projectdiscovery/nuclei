@@ -74,7 +74,7 @@ func (rule *Rule) executePartComponentOnValues(input *ExecuteRuleInput, payloadS
 			}
 		}
 
-		if err := ruleComponent.SetValue(key, evaluated); err != nil {
+		if err := setEvaluatedValue(ruleComponent, key, evaluated); err != nil {
 			// gologger.Warning().Msgf("could not set value due to format restriction original(%s, %s[%T]) , new(%s,%s[%T])", key, valueStr, value, key, evaluated, evaluated)
 			return nil
 		}
@@ -248,6 +248,15 @@ func (rule *Rule) executeEvaluateOn(input *ExecuteRuleInput, ruleComponent compo
 	return replaced, result.InteractURLs, nil
 }
 
+// setEvaluatedValue sets a value returned by executeEvaluateOn for
+// ruleComponent, which is already escaped where the component needs it.
+func setEvaluatedValue(ruleComponent component.Component, key, evaluated string) error {
+	if escaper, ok := ruleComponent.(component.ValueEscaper); ok {
+		return escaper.SetRawValue(key, evaluated)
+	}
+	return ruleComponent.SetValue(key, evaluated)
+}
+
 // executeRuleTypes executes replacement for a key and value
 // ex: prefix, postfix, infix, replace , replace-regex
 //
@@ -297,7 +306,20 @@ func (rule *Rule) executeRuleTypes(_ *ExecuteRuleInput, value, replacement strin
 		last := 0
 		for _, match := range rule.replaceRegex.FindAllStringSubmatchIndex(value, -1) {
 			replaced = append(replaced, escape(value[last:match[0]])...)
-			replaced = rule.replaceRegex.ExpandString(replaced, replacement, value, match)
+			// expand against the escaped groups so captured original text is
+			// escaped while the replacement itself is kept as it is
+			var groups string
+			groupMatch := make([]int, len(match))
+			for i := 0; i < len(match); i += 2 {
+				if match[i] < 0 {
+					groupMatch[i], groupMatch[i+1] = -1, -1
+					continue
+				}
+				groupMatch[i] = len(groups)
+				groups += escape(value[match[i]:match[i+1]])
+				groupMatch[i+1] = len(groups)
+			}
+			replaced = rule.replaceRegex.ExpandString(replaced, replacement, groups, groupMatch)
 			last = match[1]
 		}
 		returnValue = string(append(replaced, escape(value[last:])...))

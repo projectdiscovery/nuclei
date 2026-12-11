@@ -135,6 +135,14 @@ func (b *Body) SetValue(key string, value string) error {
 	return nil
 }
 
+// SetRawValue sets a value that is already in the form the body encoder writes
+func (b *Body) SetRawValue(key string, value string) error {
+	if !b.value.SetRawParsedValue(key, value) {
+		return ErrSetValue
+	}
+	return nil
+}
+
 // EscapeValue escapes a decoded value of key the way the body encoder writes it
 func (b *Body) EscapeValue(key, value string) string {
 	if b.value == nil {

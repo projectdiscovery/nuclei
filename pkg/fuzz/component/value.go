@@ -116,11 +116,26 @@ func (v *Value) Escape(key, value string) string {
 // SetParsedValue sets the parsed value for a key
 // in the parsed map
 func (v *Value) SetParsedValue(key, value string) bool {
+	return v.setParsedValue(key, value, v.storedValue(key, value))
+}
+
+// SetRawParsedValue sets value for key the way SetParsedValue does, except
+// that an XML value is always kept as raw XML. It is used for values already
+// in the form the encoder writes, such as a payload joined with escaped parts
+// of the decoded value.
+func (v *Value) SetRawParsedValue(key, value string) bool {
+	var stored interface{} = value
+	if v.dataFormat == dataformat.XMLDataFormat {
+		stored = dataformat.RawXML(value)
+	}
+	return v.setParsedValue(key, value, stored)
+}
+
+func (v *Value) setParsedValue(key, value string, stored interface{}) bool {
 	if key == "" {
 		return false
 	}
 
-	stored := v.storedValue(key, value)
 	origValue := v.parsed.Get(key)
 	if origValue == nil {
 		v.parsed.Set(key, stored)

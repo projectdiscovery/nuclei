@@ -26,6 +26,7 @@ func TestExecuteXMLBodyEscapesOriginalAndKeepsPayload(t *testing.T) {
 
 	items := []struct {
 		name         string
+		body         string
 		ruleType     string
 		replaceRegex string
 		payload      string
@@ -35,6 +36,8 @@ func TestExecuteXMLBodyEscapesOriginalAndKeepsPayload(t *testing.T) {
 		{name: "postfix", ruleType: "postfix", payload: "'", expected: `<r><a>x &amp; y'</a><b>1</b></r>`},
 		{name: "infix", ruleType: "infix", payload: "'", expected: `<r><a>x '&amp; y</a><b>1</b></r>`},
 		{name: "replace-regex", ruleType: "replace-regex", replaceRegex: "y$", payload: "<z/>", expected: `<r><a>x &amp; <z/></a><b>1</b></r>`},
+		{name: "replace-regex capture", ruleType: "replace-regex", replaceRegex: "(x & y)", payload: "${1}<z/>", expected: `<r><a>x &amp; y<z/></a><b>1</b></r>`},
+		{name: "replace-regex matching original", body: `<r><a>&amp;amp;p</a><b>1</b></r>`, ruleType: "replace-regex", replaceRegex: "amp;p", payload: "p", expected: `<r><a>&amp;p</a><b>1</b></r>`},
 		{name: "replace xinclude", ruleType: "replace", payload: xinclude, expected: `<r><a>` + xinclude + `</a><b>1</b></r>`},
 		{name: "postfix xxe", ruleType: "postfix", payload: xxe, expected: `<r><a>x &amp; y` + xxe + `</a><b>1</b></r>`},
 	}
@@ -55,7 +58,11 @@ func TestExecuteXMLBodyEscapesOriginalAndKeepsPayload(t *testing.T) {
 				Interactsh: &interactsh.Client{},
 			}))
 
-			req, err := retryablehttp.NewRequest(http.MethodPost, target, strings.NewReader(body))
+			itemBody := body
+			if item.body != "" {
+				itemBody = item.body
+			}
+			req, err := retryablehttp.NewRequest(http.MethodPost, target, strings.NewReader(itemBody))
 			require.NoError(t, err)
 			req.Header.Set("Content-Type", "application/xml")
 
