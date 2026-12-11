@@ -1117,7 +1117,7 @@ func init() {
 	MATCHERSMatcherDoc.Fields[15].Name = "min-confidence"
 	MATCHERSMatcherDoc.Fields[15].Type = "float64"
 	MATCHERSMatcherDoc.Fields[15].Note = ""
-	MATCHERSMatcherDoc.Fields[15].Description = "MinConfidence is the minimum confidence (0-1) an llm verdict needs to\ncount as a match. Defaults to 0."
+	MATCHERSMatcherDoc.Fields[15].Description = "MinConfidence is the minimum confidence (0-1) an llm verdict needs to\ncount as a match. Defaults to 0.5."
 	MATCHERSMatcherDoc.Fields[15].Comments[encoder.LineComment] = "MinConfidence is the minimum confidence (0-1) an llm verdict needs to"
 	MATCHERSMatcherDoc.Fields[16].Name = "inputs"
 	MATCHERSMatcherDoc.Fields[16].Type = "[]string"

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Client is the minimal surface an llm operator needs. It is intentionally
@@ -51,7 +52,21 @@ func TruncateApproxTokens(input string, maxTokens int) string {
 		return input
 	}
 
-	return input[:maxTokens*4]
+	limit := maxTokens * 4
+	if limit >= len(input) {
+		return input
+	}
+
+	// A byte budget lands inside a multi-byte character about as often as it lands
+	// between two of them, and a prompt that ends with a partial rune is not the
+	// text the response carried: the provider either rejects it or shows the model a
+	// replacement character. Back the cut up to the start of the rune it lands in,
+	// which only ever makes the prompt shorter than the budget.
+	for limit > 0 && !utf8.RuneStart(input[limit]) {
+		limit--
+	}
+
+	return input[:limit]
 }
 
 // FrameResponse wraps an untrusted response body in a randomly named boundary
