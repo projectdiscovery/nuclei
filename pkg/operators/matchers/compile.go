@@ -16,11 +16,15 @@ import (
 func (matcher *Matcher) CompileMatchers() error {
 	var ok bool
 
-	// Support hexadecimal encoding for matchers too.
+	// Support hexadecimal encoding for matchers too. hexDecoded records which
+	// words are now raw bytes, so the case fold below knows not to read them as
+	// text.
+	hexDecoded := make([]bool, len(matcher.Words))
 	if matcher.Encoding == "hex" {
 		for i, word := range matcher.Words {
 			if decoded, err := hex.DecodeString(word); err == nil && len(decoded) > 0 {
 				matcher.Words[i] = string(decoded)
+				hexDecoded[i] = true
 			}
 		}
 	}
@@ -95,6 +99,14 @@ func (matcher *Matcher) CompileMatchers() error {
 			return fmt.Errorf("case-insensitive flag is supported only for 'word' matchers (not '%s')", matcher.Type)
 		}
 		for i, word := range matcher.Words {
+			if hexDecoded[i] {
+				// A decoded hex word is a byte pattern, so only its ASCII letters are
+				// folded. strings.ToLower would decode the bytes as UTF-8 and replace
+				// every byte above 0x7F that is not part of a valid sequence with
+				// U+FFFD, which is a different pattern than the one the template wrote.
+				matcher.Words[i] = asciiLowerBytes(word)
+				continue
+			}
 			// Preserve casing for words containing placeholders or DSL expressions
 			// so variable names and helper arguments resolve before lowercasing at match time.
 			if !hasTemplateMarkers(word) {

@@ -64,7 +64,14 @@ func (matcher *Matcher) MatchWords(corpus string, data map[string]interface{}) (
 // MatchWordsWithOptions matches words with the current scan's DSL network policy.
 func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]interface{}, options *types.Options) (bool, []string) {
 	if matcher.CaseInsensitive {
-		if len(corpus) < 64 {
+		if matcher.Encoding == "hex" {
+			// A hex-encoded word is a byte pattern, so the corpus is folded byte
+			// by byte. strings.ToLower reads the bytes as UTF-8: it replaces every
+			// byte above 0x7F that is not part of a valid sequence with U+FFFD and
+			// remaps the ones that are, so the pattern and the corpus no longer
+			// describe the bytes the response carries.
+			corpus = asciiLowerBytes(corpus)
+		} else if len(corpus) < 64 {
 			// On a short corpus, the scan below costs more than it saves.
 			corpus = strings.ToLower(corpus)
 		} else if n, upper := asciiPrefixLen(corpus); n < len(corpus) {
@@ -98,7 +105,13 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 			word = result.Text
 		}
 		if matcher.CaseInsensitive {
-			word = strings.ToLower(word)
+			if matcher.Encoding == "hex" {
+				// Fold the decoded bytes, never strings.ToLower: the word is a byte
+				// pattern and must keep every byte above 0x7F as it was decoded.
+				word = asciiLowerBytes(word)
+			} else {
+				word = strings.ToLower(word)
+			}
 		}
 		// Continue if the word doesn't match
 		if !strings.Contains(corpus, word) {
@@ -557,6 +570,33 @@ func toLowerFrom(s string, n int, upper bool) string {
 		b.WriteRune(unicode.ToLower(r))
 	}
 	return b.String()
+}
+
+// asciiLowerBytes returns s with its ASCII upper case letters folded to lower
+// case and every other byte left as it is. A hex-encoded word is a byte pattern,
+// so it cannot be folded with strings.ToLower: that decodes the bytes as UTF-8,
+// replaces each byte above 0x7F that is not part of a valid sequence with U+FFFD,
+// and remaps the ones that are, so the pattern stops describing the bytes the
+// template encoded.
+func asciiLowerBytes(s string) string {
+	first := -1
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; 'A' <= c && c <= 'Z' {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		return s
+	}
+
+	b := []byte(s)
+	for i := first; i < len(b); i++ {
+		if c := b[i]; 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // isASCII reports whether s has only ASCII bytes.
