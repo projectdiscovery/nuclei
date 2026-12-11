@@ -7,7 +7,6 @@ import (
 	"io"
 	"maps"
 	"net"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -191,7 +190,6 @@ func resolveDialAddress(rendered, inputPath string) (string, error) {
 
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
 func (request *Request) executeRequestWithPayloads(target *contextargs.Context, hostname string, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
-	header := http.Header{}
 	input := target.MetaInput.Input
 
 	parsed, err := urlutil.ParseAbsoluteURL(input, false)
@@ -219,54 +217,18 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	payloadValues = generators.MergeMaps(payloadValues, request.options.Constants)
 
 	requestOptions := request.options
-	// subprotocols requested via a Sec-WebSocket-Protocol header are negotiated
-	// through the dialer rather than sent as a raw header: gobwas/ws validates the
-	// server-selected protocol against Dialer.Protocols and rejects one that was
-	// only set as a header, so a server that echoes the requested subprotocol
-	// (e.g. Vite's "vite-hmr") would otherwise fail the handshake.
-	var subprotocols []string
-	// A template may spell the Host header in several cases; hostHeaderKey
-	// picks the one that supplies the dialer host.
-	hostKey := hostHeaderKey(request.Headers)
-	dialerHost := ""
-	for key, value := range request.Headers {
-		result, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: value, Values: payloadValues})
+	header, dialerHost, subprotocols, err := handshakeHeaders(request.options.Options.CustomHeaders, request.Headers, func(text string) (string, error) {
+		result, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: text, Values: payloadValues})
 		if dataErr != nil {
-			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), dataErr)
-			requestOptions.Progress.IncrementFailedRequestsBy(1)
-
-			return errors.Wrap(dataErr, evaluateTemplateExpressionErrorMessage)
+			return "", errors.Wrap(dataErr, evaluateTemplateExpressionErrorMessage)
 		}
+		return result.Text, nil
+	})
+	if err != nil {
+		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
+		requestOptions.Progress.IncrementFailedRequestsBy(1)
 
-		if http.CanonicalHeaderKey(key) == "Sec-Websocket-Protocol" {
-			for _, proto := range strings.Split(result.Text, ",") {
-				// Subprotocol values are written into the handshake request line by
-				// gobwas/ws, so a CR or LF would smuggle extra handshake headers;
-				// reject any such value instead of negotiating it.
-				if trimmed := strings.TrimSpace(proto); trimmed != "" && !strings.ContainsAny(trimmed, "\r\n") {
-					subprotocols = append(subprotocols, trimmed)
-				}
-			}
-			continue
-		}
-
-		if strings.EqualFold(key, "Host") {
-			// gobwas writes Host from the dial URL before the custom headers,
-			// so a Host left in the header map would send two Host lines, which
-			// servers reject; set it as the dialer host instead. The value is
-			// written into the handshake request line verbatim, so a CR or LF
-			// would smuggle extra handshake lines; reject it like a smuggled
-			// subprotocol value.
-			if key == hostKey {
-				if strings.ContainsAny(result.Text, "\r\n") {
-					return errors.New("websocket: Host header value must not contain CR or LF")
-				}
-				dialerHost = result.Text
-			}
-			continue
-		}
-
-		header.Set(key, result.Text)
+		return err
 	}
 
 	tlsConfig := &tls.Config{
