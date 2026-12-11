@@ -282,7 +282,12 @@ func (exporter *Exporter) Close() error {
 	defer exporter.mutex.Unlock()
 
 	if len(exporter.rules) == 0 {
-		// no output if there are no results
+		// no output if there are no results. The report path can still hold the
+		// file of an earlier scan, and a stale file is read as this scan's
+		// result, so it is removed rather than left in place.
+		if err := os.Remove(exporter.options.File); err != nil && !os.IsNotExist(err) {
+			return errors.Wrap(err, "failed to clear the report of an earlier scan")
+		}
 		return nil
 	}
 	// links results and rules/templates
