@@ -74,11 +74,13 @@ func (request *Request) TmplClusterKey() uint64 {
 // for the other. Self-contained, signed, analyzer, raw-response, and
 // duration-reading requests are also excluded because they change request
 // targeting, signing, or timing/response-sharing semantics.
+// Error matchers are excluded: the cluster executer only shares responses, so
+// a failed request would never reach them.
 func (request *Request) IsClusterable() bool {
 	if len(request.Payloads) > 0 || len(request.Fuzzing) > 0 || len(request.Raw) > 0 || len(request.Body) > 0 ||
 		request.Unsafe || request.Pipeline || request.SelfContained || request.Signature.Value != 0 ||
 		request.Analyzer != nil || request.NeedsRequestCondition() || request.Name != "" ||
-		request.readsRawResponse || request.readsDuration || request.sendsRaceCopies() {
+		request.readsRawResponse || request.readsDuration || request.sendsRaceCopies() || request.HasErrorMatchers() {
 		return false
 	}
 	if request.options == nil && reads(request, "", "duration", "raw_body", "raw_response") {
