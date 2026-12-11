@@ -385,7 +385,21 @@ func (e *NucleiEngine) ExecuteCallbackWithCtx(ctx context.Context, callback ...f
 
 		return ctx.Err()
 	case <-wait(&wg):
-		// scan finished
+		// The scan can finish on the same tick its context is cancelled: the
+		// cancellation aborts the request that is in flight, and that abort is what
+		// lets the scan unwind, so both cases of this select are ready at once and a
+		// bare select answers whichever one it happens to pick. The caller's context
+		// is cancelled either way, so that is the answer it gets, and the progress is
+		// saved for the same reason it is saved on the other branch.
+		if err := ctx.Err(); err != nil {
+			if e.opts.Resume != "" {
+				if saveErr := e.saveResumeCfg(); saveErr != nil {
+					return errors.Join(err, saveErr)
+				}
+			}
+
+			return err
+		}
 	}
 	return nil
 }
