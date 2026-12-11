@@ -229,6 +229,13 @@ func (request *Request) validatePath(absPath, item string, inArchive bool) bool 
 		return false
 	}
 
+	// extensions are matched case-insensitively, so IMG.JPG is treated like img.jpg
+	extension := strings.ToLower(filepath.Ext(item))
+	_, extensionListed := request.extensions[extension]
+	if len(request.extensions) > 0 && !extensionListed && !request.allExtensions {
+		return false
+	}
+
 	var (
 		fileExists bool
 		dataChunk  []byte
@@ -244,15 +251,9 @@ func (request *Request) validatePath(absPath, item string, inArchive bool) bool 
 		}
 	}
 
-	// extensions are matched case-insensitively, so IMG.JPG is treated like img.jpg
-	extension := strings.ToLower(filepath.Ext(item))
 	// extension check (explicit extensions override default extension denylist)
-	if len(request.extensions) > 0 {
-		if _, ok := request.extensions[extension]; ok {
-			return true
-		} else if !request.allExtensions {
-			return false
-		}
+	if extensionListed {
+		return true
 	}
 
 	if !inArchive && request.MimeType && fileExists {
