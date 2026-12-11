@@ -3,6 +3,8 @@ package configuration
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -449,8 +451,16 @@ func TestResolveProfilePath(t *testing.T) {
 		if err == nil {
 			t.Fatal("missing profile file resolved")
 		}
-		if !strings.Contains(err.Error(), missing) {
-			t.Fatalf("error = %v, want it to name %q", err, missing)
+		// The error quotes the path it tried. Compare the two paths rather than
+		// the message text: on Windows the temp directory comes back as a short
+		// path (RUNNER~1) in one place and not the other, and the separator and
+		// case differences that follow made an identical-looking message fail.
+		got, ok := quotedPath(err.Error())
+		if !ok {
+			t.Fatalf("error = %q, want it to name %q", err.Error(), missing)
+		}
+		if !samePath(got, missing) {
+			t.Fatalf("error names %q, want it to name %q", got, missing)
 		}
 	})
 
@@ -480,4 +490,38 @@ func TestResolveProfilePath(t *testing.T) {
 			t.Fatalf("profile resolved to %q, want %q", got, local)
 		}
 	})
+}
+
+// quotedPath returns the path an error message quotes, and whether it quotes one.
+// The profile resolver reports the file it tried with %q, so the path can be
+// compared as a path instead of as message text.
+func quotedPath(message string) (string, bool) {
+	start := strings.Index(message, "\"")
+	end := strings.LastIndex(message, "\"")
+	if start < 0 || end <= start {
+		return "", false
+	}
+
+	// The resolver reports the path with %q, which escapes a Windows separator:
+	// the message carries a doubled backslash where the path has one. Unquote it
+	// so the comparison is between paths and not between an escaped rendering
+	// and a raw path.
+	if unquoted, err := strconv.Unquote(message[start : end+1]); err == nil {
+		return unquoted, true
+	}
+
+	return message[start+1 : end], true
+}
+
+// samePath reports whether two paths name the same file. Windows reports a
+// temporary directory as a short path in one place and not the other, and its
+// filesystem is case insensitive, so the comparison there ignores case and
+// compares cleaned paths.
+func samePath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+
+	return a == b
 }
