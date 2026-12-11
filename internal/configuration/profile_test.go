@@ -354,3 +354,130 @@ func TestTemplatesDirectoryOverridePrecedence(t *testing.T) {
 		t.Fatalf("template directory = %q, want flag path %q", got, want)
 	}
 }
+
+// TestResolveProfilePath pins every form ResolveProfilePath accepts, so the
+// resolution order is stated in one place: an ID, a path under the profiles
+// directory at any depth, a plain relative path, a path in the working
+// directory and an absolute path.
+func TestResolveProfilePath(t *testing.T) {
+	templatesDir := t.TempDir()
+	profilesDir := filepath.Join(templatesDir, "profiles")
+
+	flat := filepath.Join(profilesDir, "flat.yaml")
+	nested := filepath.Join(profilesDir, "nested", "recommended.yaml")
+	deep := filepath.Join(profilesDir, "nested", "deeper", "recommended.yml")
+	bareName := filepath.Join(profilesDir, "nested", "bare")
+	for _, path := range []string{flat, nested, deep, bareName} {
+		writeConfigFile(t, path, "severity: [high]\n")
+	}
+
+	absolute := filepath.Join(t.TempDir(), "absolute-profile.yaml")
+	writeConfigFile(t, absolute, "severity: [high]\n")
+
+	tests := []struct {
+		name  string
+		given string
+		want  string
+	}{
+		{
+			name:  "id",
+			given: "flat",
+			want:  flat,
+		},
+		{
+			name:  "id in a nested directory",
+			given: "recommended",
+			want:  nested,
+		},
+		{
+			name:  "profiles path",
+			given: filepath.Join("profiles", "flat.yaml"),
+			want:  flat,
+		},
+		{
+			name:  "profiles path in a subdirectory",
+			given: filepath.Join("profiles", "nested", "recommended.yaml"),
+			want:  nested,
+		},
+		{
+			name:  "dotted profiles path",
+			given: "./" + filepath.Join("profiles", "nested", "recommended.yaml"),
+			want:  nested,
+		},
+		{
+			name:  "file name without a directory",
+			given: "flat.yaml",
+			want:  flat,
+		},
+		{
+			name:  "relative path without an extension",
+			given: filepath.Join("nested", "bare"),
+			want:  bareName,
+		},
+		{
+			name:  "absolute path",
+			given: absolute,
+			want:  absolute,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := ResolveProfilePath(test.given, templatesDir)
+			if err != nil {
+				t.Fatalf("resolve profile %q: %v", test.given, err)
+			}
+			if got != test.want {
+				t.Fatalf("profile %q resolved to %q, want %q", test.given, got, test.want)
+			}
+		})
+	}
+
+	t.Run("unknown id", func(t *testing.T) {
+		_, err := ResolveProfilePath("missing-profile", templatesDir)
+		if err == nil {
+			t.Fatal("unknown profile ID resolved")
+		}
+		if !strings.Contains(err.Error(), "is not a profile ID or profile path") {
+			t.Fatalf("error = %v, want it to name the unknown profile ID", err)
+		}
+	})
+
+	t.Run("unknown path", func(t *testing.T) {
+		missing := filepath.Join(profilesDir, "nested", "missing.yaml")
+		_, err := ResolveProfilePath(filepath.Join("nested", "missing.yaml"), templatesDir)
+		if err == nil {
+			t.Fatal("missing profile file resolved")
+		}
+		if !strings.Contains(err.Error(), missing) {
+			t.Fatalf("error = %v, want it to name %q", err, missing)
+		}
+	})
+
+	t.Run("empty value", func(t *testing.T) {
+		if _, err := ResolveProfilePath("", templatesDir); err == nil {
+			t.Fatal("empty profile value resolved")
+		}
+	})
+
+	t.Run("directory is not a profile", func(t *testing.T) {
+		if _, err := ResolveProfilePath("profiles", templatesDir); err == nil {
+			t.Fatal("profiles directory resolved as a profile file")
+		}
+	})
+
+	t.Run("file in the working directory", func(t *testing.T) {
+		dir := t.TempDir()
+		local := filepath.Join(dir, "local-profile.yaml")
+		writeConfigFile(t, local, "severity: [high]\n")
+		t.Chdir(dir)
+
+		got, err := ResolveProfilePath("local-profile.yaml", templatesDir)
+		if err != nil {
+			t.Fatalf("resolve working directory profile: %v", err)
+		}
+		if got != local {
+			t.Fatalf("profile resolved to %q, want %q", got, local)
+		}
+	})
+}
