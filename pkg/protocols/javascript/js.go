@@ -27,6 +27,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
@@ -98,11 +99,15 @@ type Request struct {
 	preConditionCompiled *goja.Program `yaml:"-" json:"-"`
 
 	scriptCompiled *goja.Program `yaml:"-" json:"-"`
+	// nonHTTPOnly is set when the scripts can only speak dedicated non-HTTP
+	// protocols; see speaksOnlyNonHTTP.
+	nonHTTPOnly bool `yaml:"-" json:"-"`
 }
 
 // Compile compiles the request generators preparing any requests possible.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.options = options
+	request.nonHTTPOnly = speaksOnlyNonHTTP(request.Code, request.PreCondition)
 
 	var err error
 	if len(request.Payloads) > 0 {
@@ -335,6 +340,13 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 		request.options.Progress.IncrementFailedRequestsBy(1)
 		return err
 	}
+	if request.skipOnHTTPPort(target.Context(), port, input, hostPort) {
+		// Requests() already counted the requests this port now skips
+		request.options.Progress.SetRequests(uint64(request.requestsPerPort()))
+		request.options.Output.Request(request.options.TemplateID, hostPort, request.Type().String(), errkit.New(skipReason(port)))
+		return nil
+	}
+
 	hostname, port, _ := net.SplitHostPort(hostPort)
 	if hostname == "" {
 		hostname = hostPort
@@ -407,7 +419,16 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 		interactshURLs = append(interactshURLs, argURLs...)
 		argsCopy.TemplateCtx = templateCtx.GetAll()
 
-		result, err := request.options.JsCompiler.ExecuteWithOptions(target.Context(), request.preConditionCompiled, argsCopy,
+		ctx := input.Context()
+		ticket, err := request.options.StreamLimit.Acquire(ctx, hostPort)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			ticket.Release(hostlimit.Outcome{})
+			return err
+		}
+		result, err := request.options.JsCompiler.ExecuteWithOptions(ctx, request.preConditionCompiled, argsCopy,
 			&compiler.ExecuteOptions{
 				ExecutionId:     requestOptions.Options.ExecutionId,
 				TimeoutVariants: requestOptions.Options.GetTimeouts(),
@@ -416,6 +437,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 				Source:          &request.PreCondition,
 			},
 		)
+		ticket.Release(hostlimit.Outcome{})
 
 		request.options.Progress.IncrementRequests()
 
@@ -499,13 +521,13 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 				return errors.Wrap(err, "could not evaluate payload helper expressions")
 			}
 
-			if err := request.executeRequestWithPayloads(hostPort, input, hostname, renderedValue.Values, nil, func(result *output.InternalWrappedEvent) {
+			if err := request.executeRequestWithPayloads(input.Context(), hostPort, input, hostname, renderedValue.Values, nil, func(result *output.InternalWrappedEvent) {
 				if result.OperatorsResult != nil && result.OperatorsResult.Matched {
 					gotMatches = true
 				}
 				callback(result)
 			}, requestOptions, renderedValue.InteractURLs); err != nil {
-				if errkit.IsNetworkPermanentErr(err) {
+				if errors.Is(err, input.Context().Err()) || errkit.IsNetworkPermanentErr(err) {
 					// gologger.Verbose().Msgf("Could not execute request: %s\n", err)
 					return err
 				}
@@ -518,7 +540,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 			}
 		}
 	}
-	return request.executeRequestWithPayloads(hostPort, input, hostname, nil, payloadValues, callback, requestOptions, interactshURLs)
+	return request.executeRequestWithPayloads(input.Context(), hostPort, input, hostname, nil, payloadValues, callback, requestOptions, interactshURLs)
 }
 
 func (request *Request) executeRequestParallel(ctxParent context.Context, hostPort, hostname string, input *contextargs.Context, payloadValues map[string]interface{}, callback protocols.OutputEventCallback, interactshURLs []string) error {
@@ -595,7 +617,9 @@ func (request *Request) executeRequestParallel(ctxParent context.Context, hostPo
 			}
 
 			if err := sg.AddWithContext(ctx); err != nil {
-				setRunErr(err)
+				if !errors.Is(err, ctx.Err()) {
+					setRunErr(err)
+				}
 				break iteratorLoop
 			}
 			go func(value map[string]interface{}, urls []string) {
@@ -606,13 +630,13 @@ func (request *Request) executeRequestParallel(ctxParent context.Context, hostPo
 				}
 
 				shouldStopAtFirstMatch := request.options.Options.StopAtFirstMatch || request.StopAtFirstMatch
-				if err := request.executeRequestWithPayloads(hostPort, input, hostname, value, nil, func(result *output.InternalWrappedEvent) {
+				if err := request.executeRequestWithPayloads(ctx, hostPort, input, hostname, value, nil, func(result *output.InternalWrappedEvent) {
 					if result.OperatorsResult != nil && result.OperatorsResult.Matched {
 						gotmatches.Store(true)
 					}
 					callback(result)
 				}, requestOptions, urls); err != nil {
-					if errkit.IsNetworkPermanentErr(err) {
+					if !errors.Is(err, ctx.Err()) && errkit.IsNetworkPermanentErr(err) {
 						setRunErr(err)
 						return
 					}
@@ -633,10 +657,11 @@ func (request *Request) executeRequestParallel(ctxParent context.Context, hostPo
 		return runErr
 	}
 
-	return nil
+	return ctxParent.Err()
 }
 
 func (request *Request) executeRequestWithPayloads(
+	ctx context.Context,
 	hostPort string,
 	input *contextargs.Context,
 	_ string,
@@ -663,14 +688,24 @@ func (request *Request) executeRequestWithPayloads(
 
 	// a script's network calls are not visible here, so like progress it is
 	// limited as one request per execution
-	if err := request.options.HostBackoffWait(input.Context(), hostPort); err != nil {
+	if err := request.options.HostBackoffWait(ctx, hostPort); err != nil {
 		return err
 	}
-	if err := request.options.RateLimitTakeContext(input.Context(), hostPort); err != nil {
+	if err := request.options.RateLimitTakeContext(ctx, hostPort); err != nil {
 		return err
 	}
 
-	ctx := input.Context()
+	// The script holds one stream slot while it runs. Its errors cannot be
+	// classified, so it only counts against the endpoint and never cuts the
+	// limit: this can lower concurrency, never raise it.
+	ticket, err := request.options.StreamLimit.Acquire(ctx, hostPort)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		ticket.Release(hostlimit.Outcome{})
+		return err
+	}
 	if request.options.HostBackoff != nil {
 		// the script's own dials are the only signal: report them as they happen
 		ctx = protocolstate.WithDialObserver(ctx, request.options.HostBackoffObserveDial)
@@ -684,6 +719,7 @@ func (request *Request) executeRequestWithPayloads(
 			Source:          &request.Code,
 		},
 	)
+	ticket.Release(hostlimit.Outcome{})
 	if err != nil {
 		// shouldn't fail even if it returned error instead create a failure event
 		results = compiler.ExecuteResult{"success": false, "error": err.Error()}

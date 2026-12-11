@@ -18,6 +18,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/writer" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	javascript "github.com/projectdiscovery/nuclei/v3/pkg/protocols/javascript"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/ratelimit"
@@ -291,6 +292,57 @@ func TestPreConditionRequestsAreCounted(t *testing.T) {
 			require.Equal(t, tt.wantErrors, progress.errors.Load())
 		})
 	}
+}
+
+// A precondition can make network calls, so it must wait for a stream slot of
+// the endpoint like the main script does.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestPreConditionWaitsForStreamLimit(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "pre-condition-stream-limit"})
+	executorOptions.JsCompiler = templates.GetJsCompiler()
+	executorOptions.Verified = true
+	executorOptions.StreamLimit = hostlimit.New(hostlimit.Config{Initial: 1, Min: 1, Max: 1})
+	progress := &countingProgress{}
+	executorOptions.Progress = progress
+
+	// A false precondition ends the run, so only the precondition can wait.
+	request := &javascript.Request{
+		Args:         map[string]interface{}{},
+		PreCondition: "false",
+		Code:         `true`,
+	}
+	require.NoError(t, request.Compile(executorOptions))
+
+	const endpoint = "127.0.0.1:1"
+	held, err := executorOptions.StreamLimit.Acquire(context.Background(), endpoint)
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+	go func() {
+		target := contextargs.NewWithInput(context.Background(), endpoint)
+		done <- request.ExecuteWithResults(target, nil, nil, func(*output.InternalWrappedEvent) {})
+	}()
+
+	select {
+	case err := <-done:
+		t.Fatalf("precondition ran while the endpoint had no free stream slot: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	require.Zero(t, progress.requests.Load(), "precondition must not run before admission")
+
+	held.Release(hostlimit.Outcome{})
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("precondition did not run after the stream slot was released")
+	}
+	require.Equal(t, int64(request.Requests()), progress.requests.Load())
 }
 
 //nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; the test options are global
