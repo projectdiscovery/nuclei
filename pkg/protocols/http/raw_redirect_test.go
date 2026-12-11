@@ -52,9 +52,10 @@ func redirectServer(t *testing.T) (*httptest.Server, func() []string) {
 	}
 }
 
-// runUnsafeRawRequest executes an unsafe raw request against server and returns
-// the paths the server was asked for. options may set the global follow flags.
-func runUnsafeRawRequest(t *testing.T, options *types.Options, request *Request, target string) []string {
+// runUnsafeRawRequest executes an unsafe raw request against server. options may
+// set the global follow flags; the paths the server was asked for are read from
+// the test's own server.
+func runUnsafeRawRequest(t *testing.T, options *types.Options, request *Request, target string) {
 	t.Helper()
 
 	testutils.Init(options)
@@ -71,8 +72,6 @@ func runUnsafeRawRequest(t *testing.T, options *types.Options, request *Request,
 		func(*output.InternalWrappedEvent) {},
 	)
 	require.NoError(t, err)
-
-	return nil
 }
 
 // unsafeRawRequest builds a request whose raw block asks for /hop0.
