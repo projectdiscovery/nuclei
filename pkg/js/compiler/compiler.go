@@ -80,6 +80,28 @@ func NewExecuteArgs() *ExecuteArgs {
 // ExecuteResult is the result of executing a script.
 type ExecuteResult map[string]interface{}
 
+// ExportedList is what a script exported with ExportAsList: the elements of the
+// array it passed, kept typed instead of flattened into a string. A protocol
+// that can emit more than one event per execution emits one per element.
+type ExportedList []interface{}
+
+// ExportedLists returns the lists a script exported with ExportAsList, keyed by
+// export name. Everything else a script exported is left out.
+func (e ExecuteResult) ExportedLists() map[string][]interface{} {
+	var lists map[string][]interface{}
+	for key, value := range e {
+		list, ok := value.(ExportedList)
+		if !ok {
+			continue
+		}
+		if lists == nil {
+			lists = make(map[string][]interface{}, 1)
+		}
+		lists[key] = list
+	}
+	return lists
+}
+
 // Map returns the map representation of the ExecuteResult
 func (e ExecuteResult) Map() map[string]interface{} {
 	if e == nil {
