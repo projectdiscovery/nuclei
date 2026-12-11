@@ -269,13 +269,6 @@ func (request *Request) validatePath(absPath, item string, inArchive bool) bool 
 	return true
 }
 
-func (request *Request) isInDenyList(absPath, item string) (string, bool) {
-	if rule, ok := request.isInExtensionDenyList(item); ok {
-		return rule, true
-	}
-	return request.isInNonExtensionDenyList(absPath, item)
-}
-
 // isInExtensionDenyList reports whether the extension of item is denied
 // (case-insensitive).
 func (request *Request) isInExtensionDenyList(item string) (string, bool) {
