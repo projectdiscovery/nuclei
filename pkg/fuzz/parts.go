@@ -308,18 +308,18 @@ func (rule *Rule) executeRuleTypes(_ *ExecuteRuleInput, value, replacement strin
 			replaced = append(replaced, escape(value[last:match[0]])...)
 			// expand against the escaped groups so captured original text is
 			// escaped while the replacement itself is kept as it is
-			var groups string
+			var groups strings.Builder
 			groupMatch := make([]int, len(match))
 			for i := 0; i < len(match); i += 2 {
 				if match[i] < 0 {
 					groupMatch[i], groupMatch[i+1] = -1, -1
 					continue
 				}
-				groupMatch[i] = len(groups)
-				groups += escape(value[match[i]:match[i+1]])
-				groupMatch[i+1] = len(groups)
+				groupMatch[i] = groups.Len()
+				groups.WriteString(escape(value[match[i]:match[i+1]]))
+				groupMatch[i+1] = groups.Len()
 			}
-			replaced = rule.replaceRegex.ExpandString(replaced, replacement, groups, groupMatch)
+			replaced = rule.replaceRegex.ExpandString(replaced, replacement, groups.String(), groupMatch)
 			last = match[1]
 		}
 		returnValue = string(append(replaced, escape(value[last:])...))
