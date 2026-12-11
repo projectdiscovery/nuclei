@@ -9,14 +9,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"sync"
 	"testing"
-
-	"github.com/projectdiscovery/gologger"
-	"github.com/projectdiscovery/gologger/levels"
-	gologger_writer "github.com/projectdiscovery/gologger/writer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/csv"
@@ -208,41 +202,33 @@ func (t *recordingTracker) CreateIssue(event *output.ResultEvent) (*filters.Crea
 	return &filters.CreateIssueResponse{IssueID: "test"}, nil
 }
 
-type captureWriter struct {
-	mu   sync.Mutex
-	logs []string
-}
-
-func (w *captureWriter) Write(data []byte, _ levels.Level) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.logs = append(w.logs, string(data))
-}
-
 type failingCloseExporter struct{}
 
 func (failingCloseExporter) Export(*output.ResultEvent) error { return nil }
 func (failingCloseExporter) Close() error                     { return errors.New("disk full") }
 
-// A report written at Close that fails used to vanish without a message: the
-// scan ended with exit code 0 and no file.
-func TestReportingCloseReportsExporterFailure(t *testing.T) {
-	writer := &captureWriter{}
-	gologger.DefaultLogger.SetWriter(writer)
-	t.Cleanup(func() { gologger.DefaultLogger.SetWriter(gologger_writer.NewCLI()) })
-
+// A report written at Close that fails used to vanish: the failure went to the
+// log and the scan ended with exit code 0 and no file.
+func TestReportingCloseReturnsExporterFailure(t *testing.T) {
 	client, err := New(&Options{}, "", true)
 	require.NoError(t, err)
 	client.(*ReportingClient).RegisterExporter(failingCloseExporter{})
-	client.Close()
 
-	// The logger is global, so other tests may log too: look for the line
-	// instead of counting lines.
-	writer.mu.Lock()
-	defer writer.mu.Unlock()
-	require.True(t, slices.ContainsFunc(writer.logs, func(line string) bool {
-		return strings.Contains(line, "disk full")
-	}), "no log line reports the exporter failure: %q", writer.logs)
+	require.ErrorContains(t, client.Close(), "disk full")
+}
+
+// A construction that fails must not leave the artifacts of the exporters it
+// already built behind.
+func TestAFailedConstructionLeavesNoArtifact(t *testing.T) {
+	directory := t.TempDir()
+	csvPath := filepath.Join(directory, "results.csv")
+
+	_, err := New(&Options{
+		CSVExporter:  &csv.Options{File: csvPath},
+		JSONExporter: &jsonexporter.Options{File: filepath.Join(directory, "missing", "report.json")},
+	}, "", true)
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	require.NoFileExists(t, csvPath, "the CSV exporter the client built was left behind")
 }
 
 // An exporter that writes its file at the end of the scan has to fail when the
