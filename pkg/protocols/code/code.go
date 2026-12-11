@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -85,7 +86,6 @@ type Request struct {
 	options              *protocols.ExecutorOptions `yaml:"-" json:"-"`
 	preConditionCompiled *goja.Program              `yaml:"-" json:"-"`
 	gozero               *gozero.Gozero             `yaml:"-" json:"-"`
-	src                  *gozero.Source             `yaml:"-" json:"-"`
 }
 
 // Compile compiles the request generators preparing any requests possible.
@@ -131,13 +131,16 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		request.gozero = engine
 	}
 
-	var src *gozero.Source
-
-	src, err = gozero.NewSourceWithString(request.Source, request.Pattern, request.options.TemporaryDirectory)
+	// The source is written out per run, the same way the input of a run is, so
+	// nothing is left on disk or held open between runs. This one only proves
+	// the source can be written at all.
+	src, err := gozero.NewSourceWithString(request.Source, request.Pattern, request.options.TemporaryDirectory)
 	if err != nil {
 		return err
 	}
-	request.src = src
+	if cleanupErr := src.Cleanup(); cleanupErr != nil {
+		return cleanupErr
+	}
 
 	if len(request.Matchers) > 0 || len(request.Extractors) > 0 {
 		compiled := &request.Operators
@@ -198,6 +201,26 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	if !request.options.Verified {
 		return errkit.New("refusing to execute unverified code template; sign it (-sign) or run a verified template")
 	}
+
+	// Both the template source and the input are written to a temporary file for
+	// this run and removed when it ends. Keeping the template source for the life
+	// of the request left its file behind for every compiled template, and no
+	// path ever removed it.
+	src, err := gozero.NewSourceWithString(request.Source, request.Pattern, request.options.TemporaryDirectory)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// gozero closes this descriptor before it runs the source
+		// (EarlyCloseFileDescriptor), and its Cleanup stops at that failed Close
+		// without removing the file, so both steps are done here. Close is a
+		// no-op when gozero already closed it, and a run that never reached the
+		// engine still releases the descriptor.
+		_ = src.Close()
+		if removeErr := os.Remove(src.Filename); removeErr != nil && !os.IsNotExist(removeErr) {
+			gologger.Warning().Msgf("could not remove code source %s: %s\n", src.Filename, removeErr)
+		}
+	}()
 
 	metaSrc, err := gozero.NewSourceWithString(input.MetaInput.Input, "", request.options.TemporaryDirectory)
 	if err != nil {
@@ -280,7 +303,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		if request.useSandbox() {
 			return request.gozero.EvalWithVirtualEnv(
 				ctx, gozero.VirtualEnvDocker,
-				request.src,
+				src,
 				metaSrc,
 				&sandbox.DockerConfiguration{
 					WorkingDir: request.Sandbox.WorkingDir,
@@ -288,7 +311,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 				},
 			)
 		}
-		return request.gozero.Eval(ctx, request.src, metaSrc)
+		return request.gozero.Eval(ctx, src, metaSrc)
 	})
 	if gOutput == nil {
 		// write error to stderr buff
