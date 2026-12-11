@@ -11,8 +11,8 @@ import (
 )
 
 // -resume appends to the output file. A previous run cut off in the middle of a
-// line leaves a partial record, and the first result of this run must not extend
-// it: that would make the result itself unreadable in a JSONL file.
+// line leaves a record without its newline, which cannot be read: it is dropped
+// so the results of this run are whole lines.
 func TestResumeAppendsAfterAPartialLine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out.jsonl")
 	require.NoError(t, os.WriteFile(path, []byte(`{"template-id":"cut`), 0o644))
@@ -30,9 +30,8 @@ func TestResumeAppendsAfterAPartialLine(t *testing.T) {
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
 	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
-	require.Len(t, lines, 3, "one partial record and two results: %q", string(raw))
-	require.Equal(t, `{"template-id":"cut`, lines[0], "the partial record is left as it was")
-	for _, line := range lines[1:] {
+	require.Len(t, lines, 2, "the cut-off record is dropped, the two results are kept: %q", string(raw))
+	for _, line := range lines {
 		var event struct {
 			TemplateID string `json:"template-id"`
 		}
