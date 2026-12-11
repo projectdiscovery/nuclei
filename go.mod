@@ -91,7 +91,7 @@ require (
 	github.com/projectdiscovery/gozero v0.1.1
 	github.com/projectdiscovery/hmap v0.0.108
 	github.com/projectdiscovery/httpx v1.13.0
-	github.com/projectdiscovery/interactsh v1.4.1
+	github.com/projectdiscovery/interactsh v1.4.2-0.20261211162655-52d9b9af7b41
 	github.com/projectdiscovery/jarm-go v0.0.0-20261024230946-287503242a0b
 	github.com/projectdiscovery/mapcidr v1.1.97
 	github.com/projectdiscovery/networkpolicy v0.1.61
@@ -237,6 +237,7 @@ require (
 	github.com/dlclark/regexp2/v2 v2.11.0 // indirect
 	github.com/docker/cli v29.2.0+incompatible // indirect
 	github.com/docker/go-connections v0.7.0 // indirect
+	github.com/dop251/goja v0.0.0-20260311135729-065cd970411c // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/ebitengine/purego v0.10.0 // indirect
 	github.com/emersion/go-sasl v0.0.0-20241020182733-b788ff22d5a6 // indirect
