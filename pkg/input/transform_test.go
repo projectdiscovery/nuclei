@@ -108,10 +108,11 @@ func TestConvertInputToType(t *testing.T) {
 		{"google.com", typeHostWithOptionalPort, "google.com:443", "443"},
 		{"http://google.com", typeHostWithOptionalPort, "google.com:443", "443"},
 
-		// websocket
-		{"google.com", typeWebsocket, "", ""},
-		{"google.com:443", typeWebsocket, "", ""},
-		{"https://google.com:443", typeWebsocket, "", ""},
+		// websocket derives the scheme like the other protocols derive the rest
+		// of the target, so a bare host or an http(s) URL still runs
+		{"google.com", typeWebsocket, "ws://google.com", ""},
+		{"google.com:443", typeWebsocket, "ws://google.com:443", ""},
+		{"https://google.com:443", typeWebsocket, "wss://google.com:443", ""},
 		{"wss://google.com", typeWebsocket, "wss://google.com", ""},
 	}
 
