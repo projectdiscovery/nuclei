@@ -15,7 +15,7 @@ import (
 	"github.com/projectdiscovery/gcache"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/interactsh/pkg/client"
-	"github.com/projectdiscovery/interactsh/pkg/server"
+	interactshTypes "github.com/projectdiscovery/interactsh/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/frequency"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
@@ -43,7 +43,7 @@ type Client struct {
 	// requests is a stored cache for interactsh-url->request-event data.
 	requests gcache.Cache[string, *RequestData]
 	// interactions is a stored cache for interactsh-interaction->interactsh-url data
-	interactions gcache.Cache[string, []*server.Interaction]
+	interactions gcache.Cache[string, []*interactshTypes.Interaction]
 	// matchedTemplates is a stored cache to track matched templates
 	matchedTemplates gcache.Cache[string, bool]
 	// interactshURLs is a stored cache to track multiple interactsh markers
@@ -62,7 +62,7 @@ type Client struct {
 	lastExpirySweep atomic.Int64
 
 	onInteractionMu sync.RWMutex
-	onInteraction   func(i *server.Interaction, foundRequest *RequestData)
+	onInteraction   func(i *interactshTypes.Interaction, foundRequest *RequestData)
 }
 
 var _ IClient = &Client{}
@@ -169,13 +169,13 @@ func New(options *Options) (*Client, error) {
 	return interactClient, nil
 }
 
-func (c *Client) SetInteractionCallback(cb func(interaction *server.Interaction, foundRequest *RequestData)) {
+func (c *Client) SetInteractionCallback(cb func(interaction *interactshTypes.Interaction, foundRequest *RequestData)) {
 	c.onInteractionMu.Lock()
 	defer c.onInteractionMu.Unlock()
 	c.onInteraction = cb
 }
 
-func (c *Client) notifyInteraction(interaction *server.Interaction, request *RequestData, err error) {
+func (c *Client) notifyInteraction(interaction *interactshTypes.Interaction, request *RequestData, err error) {
 	c.onInteractionMu.RLock()
 	cb := c.onInteraction
 	c.onInteractionMu.RUnlock()
@@ -188,7 +188,7 @@ func (c *Client) notifyInteraction(interaction *server.Interaction, request *Req
 func (c *Client) initializeCaches() {
 	c.cacheOnce.Do(func() {
 		requests := gcache.New[string, *RequestData](c.options.CacheSize).LRU().Build()
-		interactions := gcache.New[string, []*server.Interaction](defaultMaxInteractionsCount).LRU().Build()
+		interactions := gcache.New[string, []*interactshTypes.Interaction](defaultMaxInteractionsCount).LRU().Build()
 		matchedTemplates := gcache.New[string, bool](defaultMaxInteractionsCount).LRU().Build()
 		interactshURLs := gcache.New[string, string](defaultMaxInteractionsCount).LRU().Build()
 
@@ -224,7 +224,7 @@ func (c *Client) poll() error {
 
 	c.setHostname(interactDomain)
 
-	err = interactsh.StartPolling(c.pollDuration, func(interaction *server.Interaction) {
+	err = interactsh.StartPolling(c.pollDuration, func(interaction *interactshTypes.Interaction) {
 		c.requestLifecycleMu.RLock()
 		request, err := c.requests.Get(interaction.UniqueID)
 		callbackAdmitted := request != nil && request.Scope.beginCallback()
@@ -239,7 +239,7 @@ func (c *Client) poll() error {
 			// lru cache, so we can correlate when we get an add request.
 			items, err := c.interactions.Get(interaction.UniqueID)
 			if errkit.Is(err, gcache.KeyNotFoundError) || items == nil {
-				_ = c.interactions.SetWithExpire(interaction.UniqueID, []*server.Interaction{interaction}, defaultInteractionDuration)
+				_ = c.interactions.SetWithExpire(interaction.UniqueID, []*interactshTypes.Interaction{interaction}, defaultInteractionDuration)
 			} else {
 				items = append(items, interaction)
 				_ = c.interactions.SetWithExpire(interaction.UniqueID, items, defaultInteractionDuration)
@@ -284,7 +284,7 @@ func requestShouldStopAtFirstMatch(request *RequestData) bool {
 }
 
 // processInteractionForRequest processes an interaction for a request
-func (c *Client) processInteractionForRequest(interaction *server.Interaction, data *RequestData) bool {
+func (c *Client) processInteractionForRequest(interaction *interactshTypes.Interaction, data *RequestData) bool {
 	var result *operators.Result
 	var matched bool
 	var templateID string
@@ -638,7 +638,7 @@ func HasMarkers(data string) bool {
 	return marker.HasInteractshURLMarker(data) || interactshSNIAnnotationRegex.MatchString(data)
 }
 
-func (c *Client) debugPrintInteraction(interaction *server.Interaction, event *operators.Result) {
+func (c *Client) debugPrintInteraction(interaction *interactshTypes.Interaction, event *operators.Result) {
 	builder := &bytes.Buffer{}
 
 	switch interaction.Protocol {

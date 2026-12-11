@@ -17,7 +17,6 @@ import (
 	"github.com/clbanning/mxj/v2"
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/pkg/errors"
-	"github.com/projectdiscovery/fasttemplate"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats"
@@ -27,6 +26,7 @@ import (
 	"github.com/projectdiscovery/utils/errkit"
 	"github.com/projectdiscovery/utils/generic"
 	mapsutil "github.com/projectdiscovery/utils/maps"
+	"github.com/valyala/fasttemplate"
 )
 
 const (
@@ -477,9 +477,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 			if object, ok := paramValue.(map[string]interface{}); ok {
 				pathValue = objectParameterValue(value, object)
 			}
-			opts.requestPath = fasttemplate.ExecuteStringStd(opts.requestPath, "{", "}", map[string]interface{}{
-				value.Name: pathValue,
-			})
+			opts.requestPath = strings.ReplaceAll(opts.requestPath, "{"+value.Name+"}", pathValue)
 			substitutedPathParams[value.Name] = pathValue
 		case "cookie":
 			if object, ok := paramValue.(map[string]interface{}); ok {
