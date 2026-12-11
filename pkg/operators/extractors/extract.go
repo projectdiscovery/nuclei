@@ -77,6 +77,14 @@ func (e *Extractor) ExtractKval(data map[string]interface{}) map[string]struct{}
 		if !ok {
 			continue
 		}
+		// A key that is present with a nil value carries nothing: it is the map
+		// equivalent of a field the response never sent. types.ToString turns it
+		// into an empty string, which would be recorded as an extraction the
+		// response never carried. A key that is present and empty is still an
+		// extraction, the same way a present but empty xpath attribute is.
+		if item == nil {
+			continue
+		}
 		itemString := types.ToString(item)
 		if _, ok := results[itemString]; !ok {
 			results[itemString] = struct{}{}
