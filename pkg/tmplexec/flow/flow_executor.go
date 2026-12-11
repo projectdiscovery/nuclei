@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/projectdiscovery/goja"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
@@ -368,6 +369,33 @@ func (f *FlowExecutor) ReadDataFromFile(payload string) ([]string, error) {
 		}
 	}
 	return values, nil
+}
+
+// requestValues returns the values a request is handed: the template context,
+// with a value an extractor produced more than once reduced to its first match.
+//
+// The context itself keeps the whole list, because a flow reads it as an array
+// (iterate(template["imports"])), while a request renders {{name}} into a URL or
+// a body, where a list has no meaning: without this a multi-value extract sent
+// the next request to a path holding the whole list, "[a b]", where the other
+// engines send the first value.
+func (f *FlowExecutor) requestValues() output.InternalEvent {
+	values := f.options.GetTemplateCtx(f.ctx.Input.MetaInput).GetAll()
+
+	for _, key := range f.flattenKeysSnapshot() {
+		switch value := values[key].(type) {
+		case []string:
+			if len(value) > 0 {
+				values[key] = value[0]
+			}
+		case []any:
+			if len(value) > 0 {
+				values[key] = value[0]
+			}
+		}
+	}
+
+	return output.InternalEvent(values)
 }
 
 // addFlattenKey records a key to flatten before the next request. A key is
