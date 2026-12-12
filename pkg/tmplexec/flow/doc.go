@@ -10,8 +10,8 @@
 // Values move between requests through the template context. A request's
 // internal extractors write their values there, set() writes one from the
 // script, and every request sees the context as it stands when it starts. The
-// `template` object mirrors the same context, refreshed after every request and
-// after every set(), so a script reads back what it just set.
+// `template` object mirrors the same context, refreshed after every request, so
+// a script reads what an earlier request produced or set.
 //
 // A failed request is reported once for the whole flow. The executor collects
 // the errors of the requests it ran and returns them together, and the engine

@@ -18,11 +18,12 @@ import (
 var ErrNoInput = errors.New("the protocol cannot take this input")
 
 // Runner runs one request block of a template for one target, the same way in
-// every template engine: it derives the block's input, hands it the values of
-// the blocks before it, serializes the result callback, records what the block
-// produced for the blocks after it, counts the run and applies one policy to a
-// failure. An engine keeps only its own callback, its stop check and, for flow,
-// how it reports errors.
+// every template engine: it derives the block's input, serializes the result
+// callback, counts the run and applies one policy to a failure. Where an engine
+// passes values from block to block, it also hands the block the values of the
+// blocks before it and records what the block produced for the blocks after it;
+// a flow keeps its values in the template context instead. An engine keeps only
+// its own callback, its stop check and, for flow, how it reports errors.
 type Runner struct {
 	options *protocols.ExecutorOptions
 	values  *BlockValues

@@ -63,8 +63,7 @@ type FlowExecutor struct {
 	flattenKeys   []string
 	flattenKeysMu sync.Mutex
 
-	// runner runs each request of the flow: it derives the block's input,
-	// hands it the values of the blocks before it, serializes its callback and
+	// runner runs each request of the flow: it derives the block's input and
 	// counts its runs, which settle progress at the end of the flow
 	runner *utils.Runner
 }

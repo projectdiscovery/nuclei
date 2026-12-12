@@ -52,7 +52,9 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 			err := f.runner.Run(f.ctx, req, f.requestValues(req), f.protocolResultCallback(req, matcherStatus, opts))
 			if errors.Is(err, utils.ErrNoInput) {
 				// this block has nothing to send for this target; the requests
-				// after it still run
+				// after it still run, and the scan still records the block it
+				// could not run, as it did when this ended the flow
+				f.ctx.LogError(fmt.Errorf("failed to transform input for protocol %s", req.Type()))
 				continue
 			}
 
@@ -103,7 +105,9 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 		err := f.runner.Run(f.ctx, req, f.requestValues(req), f.protocolResultCallback(req, matcherStatus, opts))
 		if errors.Is(err, utils.ErrNoInput) {
 			// this block has nothing to send for this target; the next id still
-			// runs
+			// runs, and the scan still records the block it could not run, as it
+			// did when this ended the flow
+			f.ctx.LogError(fmt.Errorf("failed to transform input for protocol %s", req.Type()))
 			continue
 		}
 
