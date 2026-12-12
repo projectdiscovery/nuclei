@@ -26,6 +26,7 @@ type responseStore struct {
 	clock  uint64
 	closed bool
 	err    error
+	record []byte
 }
 
 // storedFile is one open response file.
@@ -71,7 +72,19 @@ func (s *responseStore) Write(host, templateID, eventType, data string) error {
 
 		return err
 	}
-	if err := file.sink.WriteLine([]byte(data)); err != nil {
+	// Writes are serialized and the sink does not retain the slice. Reuse the
+	// buffer for typical responses, without keeping large captures in memory.
+	const maxRetainedRecord = 64 * 1024
+	record := s.record[:0]
+	if len(data) >= maxRetainedRecord {
+		record = make([]byte, 0, len(data)+1)
+	}
+	record = append(record, data...)
+	record = append(record, '\n')
+	if cap(record) <= maxRetainedRecord {
+		s.record = record
+	}
+	if err := file.sink.Write(record); err != nil {
 		s.err = err
 
 		return err
@@ -143,6 +156,7 @@ func (s *responseStore) Close() error {
 		return s.err
 	}
 	s.closed = true
+	s.record = nil
 	for path := range s.open {
 		s.closeFile(path)
 	}
