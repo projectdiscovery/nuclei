@@ -578,7 +578,11 @@ func (r *Runner) close() error {
 	var artifactErr error
 	if r.output != nil {
 		r.output.Close()
-		artifactErr = r.output.Err()
+		// A writer that keeps an artifact says what it lost; the Writer
+		// interface does not carry Err, so an SDK's own writer still compiles.
+		if reporter, ok := r.output.(interface{ Err() error }); ok {
+			artifactErr = reporter.Err()
+		}
 	}
 
 	//this is no-op unless nuclei is built with stats build tag

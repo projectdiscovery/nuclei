@@ -117,6 +117,28 @@ func Open(opts Options) (*Sink, error) {
 	return openFile(opts.Path, opts.policy())
 }
 
+// Probe reports whether the sink could open its file, without writing to it and
+// without truncating what is already there. The startup path uses it so a bad
+// path fails the scan before the first result instead of at it.
+func Probe(opts Options) error {
+	if opts.Path == "" {
+		return nil
+	}
+	policy := opts.policy()
+	directory := filepath.Dir(opts.Path)
+	if directory != "" && directory != "." {
+		if err := os.MkdirAll(directory, policy.dirMode()); err != nil {
+			return fmt.Errorf("create output directory %q: %w", directory, err)
+		}
+	}
+	file, err := os.OpenFile(opts.Path, os.O_CREATE|os.O_WRONLY, policy.fileMode())
+	if err != nil {
+		return err
+	}
+
+	return file.Close()
+}
+
 // In Replace mode nothing is written to the destination until Commit: the file
 // is opened as a temp file next to it, so a scan that is killed leaves the
 // previous file as it was. In Append mode the file is opened for appending, and
@@ -333,6 +355,28 @@ func (s *Sink) Commit() error {
 // Close commits the sink and reports what went wrong, if anything did.
 func (s *Sink) Close() error {
 	return s.Commit()
+}
+
+// Release closes the file without flushing it to disk, and in Replace mode
+// without renaming it over the destination. It is for a caller that closes many
+// files in a hot path, such as the response store evicting the least recently
+// written one: a sync per file would put the disk in front of every stored
+// response and hold the store's lock while it happened. What was written is in
+// the page cache and reaches the disk with the rest of the scan's writes.
+func (s *Sink) Release() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.closed {
+		return s.err
+	}
+	s.closed = true
+
+	if err := s.file.Close(); err != nil && s.err == nil {
+		s.err = fmt.Errorf("close output file: %w", err)
+	}
+
+	return s.err
 }
 
 // Err returns the first error the sink hit, so a caller can report a lost

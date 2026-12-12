@@ -29,8 +29,12 @@ func (mw *MultiWriter) Close() {
 func (mw *MultiWriter) Err() error {
 	var errs []error
 	for _, writer := range mw.writers {
-		if err := writer.Err(); err != nil {
-			errs = append(errs, err)
+		// The interface stays as it was so a caller's own writer keeps
+		// compiling; the ones that keep an artifact answer here.
+		if reporter, ok := writer.(interface{ Err() error }); ok {
+			if err := reporter.Err(); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
 	return errors.Join(errs...)

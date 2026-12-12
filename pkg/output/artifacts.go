@@ -43,6 +43,16 @@ func (a *artifact) open() (io.WriteCloser, error) {
 	return a.closer, a.err
 }
 
+// Check reports whether the artifact can be written, so a bad path fails the
+// scan at startup instead of at the first record. It does not write or truncate.
+func (a *artifact) Check() error {
+	if a.path == "" {
+		return nil
+	}
+
+	return sink.Probe(sink.Options{Path: a.path, Mode: a.policy.Mode, FileMode: a.policy.FileMode, DirMode: a.policy.DirMode, Logf: a.policy.Logf})
+}
+
 // resolve opens the artifact and caches the closer in the writer field the rest
 // of the package reads. A closer set by a caller, as the tests do, is kept.
 func (w *StandardWriter) resolve(a *artifact, cached *io.WriteCloser) (io.WriteCloser, error) {

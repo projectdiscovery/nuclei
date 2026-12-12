@@ -49,10 +49,6 @@ var ErrHoneypotSuppressed = stderrors.New("honeypot suppressed result")
 type Writer interface {
 	// Close closes the output writer interface
 	Close()
-	// Err returns the first error that lost part of the output, or nil. The
-	// exit path reads it after Close: a scan whose report is incomplete must
-	// not exit like a clean one.
-	Err() error
 	// Colorizer returns the colorizer instance for writer
 	Colorizer() *aurora.Aurora
 	// Write writes the event to file and/or screen.
@@ -306,6 +302,15 @@ func NewStandardWriter(options *types.Options) (*StandardWriter, error) {
 	outputArtifact := &artifact{path: options.Output, policy: sink.Policy{Mode: lineMode, Logf: logf}, registry: registry}
 	traceArtifact := &artifact{path: options.TraceLogFile, policy: sink.Policy{Mode: lineMode, Logf: logf}, registry: registry}
 	errorArtifact := &artifact{path: options.ErrorLogFile, policy: sink.Policy{Mode: lineMode, Logf: logf}, registry: registry}
+
+	// A path that cannot be written has to fail here, at startup, the way the
+	// files did when this constructor opened them: a scan that discovers it at
+	// the first record has already done the work.
+	for _, artifact := range []*artifact{outputArtifact, traceArtifact, errorArtifact} {
+		if err := artifact.Check(); err != nil {
+			return nil, err
+		}
+	}
 
 	writer := &StandardWriter{
 		json:              options.JSONL,

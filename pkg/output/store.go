@@ -119,14 +119,16 @@ func (s *responseStore) evictLeastRecent() {
 	}
 }
 
-// closeFile closes one open file and keeps its first error.
+// closeFile closes one open file and keeps its first error. It does not flush
+// it: an eviction happens on almost every stored response, and a sync there
+// would put the disk in the path of every request, under this lock.
 func (s *responseStore) closeFile(path string) {
 	file, ok := s.open[path]
 	if !ok {
 		return
 	}
 	delete(s.open, path)
-	if err := file.sink.Close(); err != nil && s.err == nil {
+	if err := file.sink.Release(); err != nil && s.err == nil {
 		s.err = err
 	}
 }
@@ -142,7 +144,11 @@ func (s *responseStore) Close() error {
 	}
 	s.closed = true
 	for path := range s.open {
-		s.closeFile(path)
+		file := s.open[path]
+		delete(s.open, path)
+		if err := file.sink.Commit(); err != nil && s.err == nil {
+			s.err = err
+		}
 	}
 
 	return s.err
