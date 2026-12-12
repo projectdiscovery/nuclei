@@ -235,6 +235,10 @@ func TestPingInsideFragmentedMessageIsAnswered(t *testing.T) {
 		_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpContinuation, true, []byte("mented")))
 		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 		header, err := ws.ReadHeader(conn)
+		if err == nil {
+			// consume the payload: closing with unread data resets the connection
+			_, err = io.CopyN(io.Discard, conn, header.Length)
+		}
 		pong <- err == nil && header.OpCode == ws.OpPong
 	}))
 	defer server.Close()

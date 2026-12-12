@@ -685,6 +685,10 @@ func TestReadServerMessageBoundsMessageSize(t *testing.T) {
 			if err != nil || pong.OpCode != ws.OpPong {
 				return
 			}
+			// consume the payload so the connection is not reset when it closes
+			if _, err := io.CopyN(io.Discard, conn, pong.Length); err != nil {
+				return
+			}
 			_ = wsutil.WriteServerMessage(conn, ws.OpText, []byte("pong-ok"))
 		})
 		require.NoError(t, err)
