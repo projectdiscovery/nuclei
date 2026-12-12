@@ -71,7 +71,7 @@ func (r *Report) Commit() error {
 	}
 	if r.previous != 0 {
 		//nolint:errcheck // a filesystem without modes keeps the one it has.
-		os.Chmod(r.Sink.Path(), r.previous)
+		os.Chmod(r.Path(), r.previous)
 	}
 	return nil
 }

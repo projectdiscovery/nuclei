@@ -93,7 +93,7 @@ func TestNewVerifiesTLSWithScanClient(t *testing.T) {
 		client, err := reporting.New(ro, "", true)
 		if err == nil {
 			_ = client.CreateIssue(event)
-			client.Close()
+			_ = client.Close()
 		}
 		require.Zero(t, hits.Load(), "%s sent a request to a server with an untrusted certificate", name)
 	}
