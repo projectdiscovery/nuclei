@@ -144,3 +144,70 @@ func TestHeadlessUserAgentGlobalDefaultIsOverriddenByTemplate(t *testing.T) {
 	runHeadless(t, headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Custom}, "agent-c"), server.URL+"/template-override")
 	require.Equal(t, "agent-c", userAgentFor(t, seen, "/template-override"), "a template's own user agent must win over the -H default")
 }
+
+// The matrix a reviewer checks before trusting this change: a template that
+// names a user agent uses it, and a template that names none keeps whatever the
+// scan was started with.
+func TestHeadlessUserAgentMatrix(t *testing.T) {
+	tests := []struct {
+		name          string
+		holder        userAgent.UserAgentHolder
+		custom        string
+		customHeaders []string
+		want          string
+		wantBrowser   bool
+	}{
+		{
+			// no user_agent in the template and no -H: the template seeds the
+			// shared browser with its own compiled agent, as it always has
+			name:        "no template agent, no -H",
+			holder:      userAgent.UserAgentHolder{Value: userAgent.Random},
+			wantBrowser: true,
+		},
+		{
+			name:          "no template agent, -H default",
+			holder:        userAgent.UserAgentHolder{Value: userAgent.Random},
+			customHeaders: []string{"User-Agent: cli-agent"},
+			want:          "cli-agent",
+		},
+		{
+			name:   "template agent, no -H",
+			holder: userAgent.UserAgentHolder{Value: userAgent.Custom},
+			custom: "template-agent",
+			want:   "template-agent",
+		},
+		{
+			name:          "template agent, -H default",
+			holder:        userAgent.UserAgentHolder{Value: userAgent.Custom},
+			custom:        "template-agent",
+			customHeaders: []string{"User-Agent: cli-agent"},
+			want:          "template-agent",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server, seen := userAgentServer(t)
+
+			options := testutils.DefaultOptions.Copy()
+			options.SetExecutionID(t.Name())
+			options.PageTimeout = 10
+			options.CustomHeaders = test.customHeaders
+			testutils.Init(options)
+			t.Cleanup(func() { testutils.Cleanup(options) })
+
+			browser, err := engine.New(options)
+			require.NoError(t, err)
+			t.Cleanup(browser.Close)
+
+			request := headlessRequest(t, browser, options, test.holder, test.custom)
+			runHeadless(t, request, server.URL+"/matrix")
+
+			got := userAgentFor(t, seen, "/matrix")
+			if test.wantBrowser {
+				require.Equal(t, request.compiledUserAgent, got, "a template that names no agent seeds the browser with its own")
+				return
+			}
+			require.Equal(t, test.want, got)
+		})
+	}
+}

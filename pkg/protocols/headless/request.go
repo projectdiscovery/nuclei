@@ -17,6 +17,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
+	useragent "github.com/projectdiscovery/nuclei/v3/pkg/model/types/userAgent"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
@@ -142,13 +143,24 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		return errors.Wrap(err, errCouldNotGetHtmlElement)
 	}
 	backoffKey := hostratelimit.NormalizeHostPort(input.MetaInput.Input)
+	// Only a template that names its own user agent gets a per-request one. A
+	// template that leaves it out keeps the scan's -H default, and with no -H it
+	// seeds the shared browser exactly as it always did, so the headless default
+	// (a random agent) still applies to the whole scan rather than to this page.
+	requestAgent := ""
+	if request.UserAgent.Value == useragent.Custom {
+		requestAgent = request.compiledUserAgent
+	} else if request.options.Browser.UserAgent() == "" {
+		request.options.Browser.SetUserAgent(request.compiledUserAgent)
+	}
+
 	options := &engine.Options{
 		Timeout:       pageTimeout,
 		DisableCookie: request.DisableCookie,
 		Options:       request.options.Options,
 		// the user agent belongs to this request, so it travels with the page
 		// rather than through the shared browser
-		UserAgent: request.compiledUserAgent,
+		UserAgent: requestAgent,
 		// only the navigation's status speaks for the host: a failed step or
 		// a subresource from another origin does not
 		OnNavigationResponse: func(resp *http.Response) {
