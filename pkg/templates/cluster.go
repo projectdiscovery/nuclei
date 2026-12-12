@@ -26,6 +26,26 @@ import (
 	cryptoutil "github.com/projectdiscovery/utils/crypto"
 )
 
+// CanCluster reports whether the template itself is eligible for request
+// clustering before checking its protocol request. Flow, multiprotocol,
+// info-placeholder, variable/constant, self-contained, and signed templates
+// run on their own because a cluster executes only its first member's request
+// and template-level options.
+func (template *Template) CanCluster() bool {
+	if template == nil {
+		return false
+	}
+	hasVars := template.Variables.Len() > 0 || (template.Options != nil && template.Options.Variables.Len() > 0)
+	hasConstants := len(template.Constants) > 0 || (template.Options != nil && len(template.Options.Constants) > 0)
+	return template.Flow == "" &&
+		!template.SelfContained &&
+		!template.UsesRequestSignature() &&
+		(template.Options == nil || !template.Options.IsMultiProtocol) &&
+		!template.Info.HasPlaceholders() &&
+		!hasVars &&
+		!hasConstants
+}
+
 // Cluster clusters a list of templates into a lesser number if possible based
 // on the similarity between the sent requests.
 //
@@ -55,16 +75,15 @@ func Cluster(list []*Template) [][]*Template {
 	http := make(map[uint64][]*Template)
 	dns := make(map[uint64][]*Template)
 	ssl := make(map[uint64][]*Template)
+	// keys in the order they were first seen, so the clusters come out in the
+	// same order on every run instead of Go's random map order
+	var httpKeys, dnsKeys, sslKeys []uint64
 
 	final := [][]*Template{}
 
 	// Split up templates that might be clusterable
 	for _, template := range list {
-		// it is not possible to cluster flow and multiprotocol due to dependent execution.
-		// Info placeholders are filled from the event a finding came from, and a
-		// cluster shares one event that already holds the first template's variables
-		// and extracted values, so a template with them runs on its own.
-		if template.Flow != "" || template.Options.IsMultiProtocol || template.Info.HasPlaceholders() {
+		if !template.CanCluster() {
 			final = append(final, []*Template{template})
 			continue
 		}
@@ -75,6 +94,7 @@ func Cluster(list []*Template) [][]*Template {
 				hash := template.RequestsDNS[0].TmplClusterKey()
 				if dns[hash] == nil {
 					dns[hash] = []*Template{}
+					dnsKeys = append(dnsKeys, hash)
 				}
 				dns[hash] = append(dns[hash], template)
 			} else {
@@ -86,6 +106,7 @@ func Cluster(list []*Template) [][]*Template {
 				hash := template.RequestsHTTP[0].TmplClusterKey()
 				if http[hash] == nil {
 					http[hash] = []*Template{}
+					httpKeys = append(httpKeys, hash)
 				}
 				http[hash] = append(http[hash], template)
 			} else {
@@ -96,6 +117,7 @@ func Cluster(list []*Template) [][]*Template {
 				hash := template.RequestsSSL[0].TmplClusterKey()
 				if ssl[hash] == nil {
 					ssl[hash] = []*Template{}
+					sslKeys = append(sslKeys, hash)
 				}
 				ssl[hash] = append(ssl[hash], template)
 			} else {
@@ -107,14 +129,14 @@ func Cluster(list []*Template) [][]*Template {
 	}
 
 	// add all clusterd templates
-	for _, templates := range http {
-		final = append(final, templates)
+	for _, hash := range httpKeys {
+		final = append(final, http[hash])
 	}
-	for _, templates := range dns {
-		final = append(final, templates)
+	for _, hash := range dnsKeys {
+		final = append(final, dns[hash])
 	}
-	for _, templates := range ssl {
-		final = append(final, templates)
+	for _, hash := range sslKeys {
+		final = append(final, ssl[hash])
 	}
 
 	return final
@@ -313,6 +335,13 @@ func (e *ClusterExecuter) TemplatePaths() []string {
 		paths = append(paths, operator.templatePath)
 	}
 	return paths
+}
+
+// Members calls fn with the path and info of every member.
+func (e *ClusterExecuter) Members(fn func(path string, info model.Info)) {
+	for _, operator := range e.operators {
+		fn(operator.templatePath, operator.templateInfo)
+	}
 }
 
 // operatorsFor returns the members selected for input by per-target profiles.

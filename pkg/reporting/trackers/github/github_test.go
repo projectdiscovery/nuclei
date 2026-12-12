@@ -124,3 +124,23 @@ func TestNewRefusesUntrustedCertificateFromInsecureTLSDialer(t *testing.T) {
 	require.ErrorContains(t, err, "certificate")
 	require.Positive(t, dialed.Load(), "the caller's dialer was not used")
 }
+
+func TestFindIssueByTitleEscapesQuery(t *testing.T) {
+	var q string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q = r.URL.Query().Get("q")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"total_count":0,"items":[]}`))
+	}))
+	defer srv.Close()
+	tracker, err := New(&Options{BaseURL: srv.URL + "/", Username: "u", Owner: "o", ProjectName: "r", Token: "t"})
+	require.NoError(t, err)
+	_, err = tracker.findIssueByTitle(context.Background(), `a "quoted" \ title`)
+	require.Error(t, err)
+	require.Contains(t, q, `"a \"quoted\" \\ title"`)
+}
+
+func TestEscapeSearchPhrase(t *testing.T) {
+	require.Equal(t, `plain`, escapeSearchPhrase("plain"))
+	require.Equal(t, `a\\\"b`, escapeSearchPhrase(`a\"b`))
+}

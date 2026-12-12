@@ -506,3 +506,91 @@ func TestIsValidPercentEscape(t *testing.T) {
 		require.Equal(t, tc.want, IsValidPercentEscape(tc.s, tc.i), "IsValidPercentEscape(%q, %d)", tc.s, tc.i)
 	}
 }
+
+func TestPathComponent_NamedPathParams(t *testing.T) {
+	req, err := retryablehttp.NewRequest(http.MethodGet, "https://example.com/books/v1/bookTitle77", nil)
+	require.NoError(t, err)
+
+	pathComp := NewPath()
+	pathComp.SetPathParams(map[string]string{"3": "book_title"})
+	found, err := pathComp.Parse(req)
+	require.NoError(t, err)
+	require.True(t, found)
+
+	got := make(map[string]string)
+	require.NoError(t, pathComp.Iterate(func(key string, value interface{}) error {
+		got[key] = value.(string)
+		return nil
+	}))
+	require.Equal(t, map[string]string{
+		"1":          "books",
+		"2":          "v1",
+		"book_title": "bookTitle77",
+	}, got)
+
+	cloned := pathComp.Clone()
+	require.NoError(t, cloned.SetValue("book_title", "other_book"))
+
+	rebuilt, err := cloned.Rebuild()
+	require.NoError(t, err)
+	require.Equal(t, "/books/v1/other_book", rebuilt.Path)
+
+	// Resetting restores the original path segment.
+	require.NoError(t, cloned.SetValue("book_title", "bookTitle77"))
+	restored, err := cloned.Rebuild()
+	require.NoError(t, err)
+	require.Equal(t, "/books/v1/bookTitle77", restored.Path)
+}
+
+func TestPathComponent_NumericNamedPathParamDoesNotClobberSegment(t *testing.T) {
+	req, err := retryablehttp.NewRequest(http.MethodGet, "https://example.com/books/42", nil)
+	require.NoError(t, err)
+
+	pathComp := NewPath()
+	// Segment 2 has an explicit parameter literally named "1", colliding with
+	// segment 1's default positional key. It must not hide segment 1.
+	pathComp.SetPathParams(map[string]string{"2": "1"})
+	found, err := pathComp.Parse(req)
+	require.NoError(t, err)
+	require.True(t, found)
+
+	require.NoError(t, pathComp.SetValue("1", "X"))
+	rebuilt, err := pathComp.Rebuild()
+	require.NoError(t, err)
+	require.Equal(t, "/X/42", rebuilt.Path)
+
+	require.NoError(t, pathComp.SetValue("2", "Y"))
+	rebuilt, err = pathComp.Rebuild()
+	require.NoError(t, err)
+	require.Equal(t, "/X/Y", rebuilt.Path)
+}
+
+func TestPathRebuildPreservesShape(t *testing.T) {
+	tests := []struct {
+		name, in, key, payload, want string
+	}{
+		{"trailing slash", "http://example.com/api/users/?q=1", "2", "zzz", "/api/zzz/"},
+		{"trailing slash first segment", "http://example.com/api/users/", "1", "zzz", "/zzz/users/"},
+		{"double slash", "http://example.com/a//b", "2", "zzz", "/a//zzz"},
+		{"no trailing slash", "http://example.com/a/b", "2", "zzz", "/a/zzz"},
+		{"root", "http://example.com/", "", "", "/"},
+		{"encoded payload keeps trailing slash", "http://example.com/a/b/", "2", "x y", "/a/x y/"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := retryablehttp.NewRequest(http.MethodGet, tt.in, nil)
+			require.NoError(t, err)
+
+			c := NewPath()
+			_, err = c.Parse(req)
+			require.NoError(t, err)
+			if tt.key != "" {
+				require.NoError(t, c.SetValue(tt.key, tt.payload))
+			}
+			rebuilt, err := c.Rebuild()
+			require.NoError(t, err)
+			require.Equal(t, tt.want, rebuilt.Path)
+			require.Equal(t, req.RawQuery, rebuilt.RawQuery)
+		})
+	}
+}

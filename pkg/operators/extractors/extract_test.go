@@ -204,3 +204,28 @@ func TestExtractor_ExtractXPath_XMLPrologNoFallbackOnMiss(t *testing.T) {
 
 	require.Equal(t, map[string]struct{}{"x": {}}, e.ExtractXPath(body))
 }
+
+// A DSL expression that fails to evaluate must not drop the expressions after
+// it. Expressions before it already kept their results.
+func TestExtractor_ExtractDSL_FailingExpressionDoesNotStopOthers(t *testing.T) {
+	data := map[string]interface{}{"hello": "hi"}
+	cases := []struct {
+		name string
+		dsl  []string
+		want map[string]struct{}
+	}{
+		{"error first", []string{`to_number("abc")`, `to_upper(hello)`}, map[string]struct{}{"HI": {}}},
+		{"error middle", []string{`to_upper(hello)`, `hex_decode("zz")`, `"ok"`}, map[string]struct{}{"HI": {}, "ok": {}}},
+		{"error last", []string{`to_upper(hello)`, `to_number("abc")`}, map[string]struct{}{"HI": {}}},
+		{"missing parameter first", []string{`to_upper(absent)`, `to_upper(hello)`}, map[string]struct{}{"HI": {}}},
+		{"every expression fails", []string{`to_number("abc")`, `hex_decode("zz")`}, map[string]struct{}{}},
+		{"empty result skipped", []string{`""`, `to_upper(hello)`}, map[string]struct{}{"HI": {}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Extractor{Type: ExtractorTypeHolder{ExtractorType: DSLExtractor}, DSL: tc.dsl}
+			require.NoError(t, e.CompileExtractors())
+			require.Equal(t, tc.want, e.ExtractDSL(data))
+		})
+	}
+}

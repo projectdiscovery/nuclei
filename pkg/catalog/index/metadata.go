@@ -34,6 +34,11 @@ type Metadata struct {
 	// ModTime is the modification time of the template file.
 	ModTime time.Time `gob:"mod_time"`
 
+	// Size is the size of the template file in bytes. [Metadata.IsValid]
+	// compares it with ModTime to catch most rewrites that keep the
+	// modification time; a rewrite that also keeps the size still matches.
+	Size int64 `gob:"size,omitempty"`
+
 	// Name is the name of the template.
 	Name string `gob:"name"`
 
@@ -132,15 +137,15 @@ func templateProduct(tpl *templates.Template) string {
 	return strings.ToLower(strings.TrimSpace(product))
 }
 
-// IsValid checks if the cached metadata is still valid by comparing the file
-// modification time.
+// IsValid reports whether the file still has the cached size and modification
+// time.
 func (m *Metadata) IsValid() bool {
 	info, err := os.Stat(m.FilePath)
 	if err != nil {
 		return false
 	}
 
-	return m.ModTime.Equal(info.ModTime())
+	return m.Size == info.Size() && m.ModTime.Equal(info.ModTime())
 }
 
 // MatchesSeverity checks if the metadata matches the given severity.

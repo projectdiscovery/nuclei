@@ -412,6 +412,7 @@ func TestMetadataValidation(t *testing.T) {
 			ID:       "test",
 			FilePath: tmpFile,
 			ModTime:  info.ModTime(),
+			Size:     info.Size(),
 		}
 
 		// Should be valid
