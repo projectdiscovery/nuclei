@@ -18,10 +18,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// runScan runs a real scan of the leak test template against server, writes the
-// report to outputPath, and closes the scan the way the exit path does. It
-// returns what the close reported: nil when every artifact was finished.
-func runScan(t *testing.T, server *httptest.Server, outputPath string) error {
+// newReportScan prepares a real scan of the leak test template against server.
+func newReportScan(t *testing.T, server *httptest.Server, outputPath string) (*runner.Runner, error) {
 	t.Helper()
 
 	_, thisFile, _, ok := runtime.Caller(0)
@@ -38,8 +36,12 @@ func runScan(t *testing.T, server *httptest.Server, outputPath string) error {
 	options.ExecutionId = xid.New().String()
 
 	runner.ParseOptions(options)
-	nucleiRunner, err := runner.New(options)
-	require.NoError(t, err)
+	return runner.New(options)
+}
+
+// finishReportScan runs the scan and returns the artifact error reported at exit.
+func finishReportScan(t *testing.T, nucleiRunner *runner.Runner) error {
+	t.Helper()
 	require.NoError(t, nucleiRunner.RunEnumeration())
 
 	closeErr := nucleiRunner.Close()
@@ -82,7 +84,9 @@ func TestScanWritesItsReportToAFileAndToADirectory(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "report.jsonl")
 		require.NoError(t, os.WriteFile(path, []byte("previous\n"), 0o644))
 
-		require.NoError(t, runScan(t, server, path))
+		nucleiRunner, err := newReportScan(t, server, path)
+		require.NoError(t, err)
+		require.NoError(t, finishReportScan(t, nucleiRunner))
 
 		report := readReport(t, path)
 		require.Len(t, report, 1, "the scan replaces the previous report with its one finding")
@@ -91,14 +95,18 @@ func TestScanWritesItsReportToAFileAndToADirectory(t *testing.T) {
 
 		file, err := os.Stat(path)
 		require.NoError(t, err)
-		require.Equal(t, os.FileMode(0o644), file.Mode().Perm(), "a file that already exists keeps its mode")
+		if runtime.GOOS != "windows" {
+			require.Equal(t, os.FileMode(0o644), file.Mode().Perm(), "a file that already exists keeps its mode")
+		}
 	})
 
 	t.Run("directory", func(t *testing.T) {
 		root := t.TempDir()
 		path := filepath.Join(root, "reports", "report.jsonl")
 
-		require.NoError(t, runScan(t, server, path))
+		nucleiRunner, err := newReportScan(t, server, path)
+		require.NoError(t, err)
+		require.NoError(t, finishReportScan(t, nucleiRunner))
 
 		report := readReport(t, path)
 		require.Len(t, report, 1)
@@ -106,19 +114,39 @@ func TestScanWritesItsReportToAFileAndToADirectory(t *testing.T) {
 
 		directory, err := os.Stat(filepath.Join(root, "reports"))
 		require.NoError(t, err)
-		require.Equal(t, os.FileMode(0o700), directory.Mode().Perm(), "the directory the scan creates is private")
+		require.True(t, directory.IsDir())
 		file, err := os.Stat(path)
 		require.NoError(t, err)
-		require.Equal(t, os.FileMode(0o600), file.Mode().Perm(), "the report the scan creates is private")
+		// Windows does not expose POSIX permission bits through os.FileMode.
+		if runtime.GOOS != "windows" {
+			require.Equal(t, os.FileMode(0o700), directory.Mode().Perm(), "the directory the scan creates is private")
+			require.Equal(t, os.FileMode(0o600), file.Mode().Perm(), "the report the scan creates is private")
+		}
 	})
 
-	t.Run("lost report", func(t *testing.T) {
-		// a directory cannot be written as a file, so the report is lost and the
-		// close the exit path turns into a status says which file it was
+	t.Run("rejects a bad output path at startup", func(t *testing.T) {
 		path := t.TempDir()
+		nucleiRunner, err := newReportScan(t, server, path)
+		if nucleiRunner != nil {
+			defer func() { _ = nucleiRunner.Close() }()
+		}
+		require.ErrorContains(t, err, "could not create output file")
+		require.ErrorContains(t, err, path)
+	})
 
-		err := runScan(t, server, path)
-		require.Error(t, err, "a scan whose report is incomplete does not close cleanly")
-		require.Contains(t, err.Error(), path)
+	t.Run("reports a lost report after startup", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "report.jsonl")
+		nucleiRunner, err := newReportScan(t, server, path)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = nucleiRunner.Close() })
+
+		// Replace the file after the startup probe succeeds, before the scan
+		// writes its first finding. A directory cannot be opened as an output
+		// file on any platform, even when the test runs with elevated rights.
+		require.NoError(t, os.Remove(path))
+		require.NoError(t, os.Mkdir(path, 0o700))
+
+		err = finishReportScan(t, nucleiRunner)
+		require.ErrorContains(t, err, path, "exit reports the file the scan could not write")
 	})
 }

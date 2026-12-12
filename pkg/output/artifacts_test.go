@@ -9,40 +9,46 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The constructor opens no artifact: a writer that is built and dropped holds
-// no descriptor, and a template that fails to compile cannot truncate the
-// report the last scan wrote.
-func TestConstructorOpensNoArtifact(t *testing.T) {
+// The startup probe checks the output paths without truncating the last report.
+func TestConstructorProbesWithoutTruncating(t *testing.T) {
 	dir := t.TempDir()
 	output := filepath.Join(dir, "out.jsonl")
 	require.NoError(t, os.WriteFile(output, []byte("previous\n"), 0o600))
 
+	trace := filepath.Join(dir, "trace.log")
+	errorLog := filepath.Join(dir, "error.log")
 	_, err := NewStandardWriter(&types.Options{
 		Output:       output,
-		TraceLogFile: filepath.Join(dir, "trace.log"),
-		ErrorLogFile: filepath.Join(dir, "error.log"),
+		TraceLogFile: trace,
+		ErrorLogFile: errorLog,
 	})
 	require.NoError(t, err)
 
 	data, err := os.ReadFile(output)
 	require.NoError(t, err)
 	require.Equal(t, "previous\n", string(data), "the previous report is left as it was")
-	require.NoFileExists(t, filepath.Join(dir, "trace.log"))
-	require.NoFileExists(t, filepath.Join(dir, "error.log"))
+	for _, path := range []string{trace, errorLog} {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Empty(t, data, "the probe creates the file without writing to it")
+	}
 }
 
 // A log that cannot be written is reported at exit instead of being dropped by
 // the write that failed.
 func TestLogWriteErrorsReachTheExitPath(t *testing.T) {
-	// a directory cannot be opened as a file, and the log is only opened when
-	// it is first written, so the constructor still succeeds
-	writer, err := NewStandardWriter(&types.Options{JSONL: true, TraceLogFile: t.TempDir()})
+	path := filepath.Join(t.TempDir(), "trace.log")
+	writer, err := NewStandardWriter(&types.Options{JSONL: true, TraceLogFile: path})
 	require.NoError(t, err)
+	t.Cleanup(writer.Close)
 	writer.DisableStdout = true
 
+	// Fail the first actual log write, not the startup probe.
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.Mkdir(path, 0o700))
+
 	writer.Request("template.yaml", "https://example.com", "http", nil)
-	require.Error(t, writer.Err(), "the failed log write is kept for the exit path")
-	writer.Close()
+	require.ErrorContains(t, writer.Err(), path, "the failed log write is kept for the exit path")
 }
 
 // A scan that finds nothing still leaves the empty output file -o asked for.
