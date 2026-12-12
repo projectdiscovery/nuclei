@@ -17,6 +17,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
+	useragent "github.com/projectdiscovery/nuclei/v3/pkg/model/types/userAgent"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
@@ -51,10 +52,6 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 			return err
 		}
 		input = contextargs.NewWithInput(input.Context(), url)
-	}
-
-	if request.options.Browser.UserAgent() == "" {
-		request.options.Browser.SetUserAgent(request.compiledUserAgent)
 	}
 
 	vars := protocolutils.GenerateVariablesWithContextArgs(input, false)
@@ -146,10 +143,29 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		return errors.Wrap(err, errCouldNotGetHtmlElement)
 	}
 	backoffKey := hostratelimit.NormalizeHostPort(input.MetaInput.Input)
+	// User agent precedence, the same as in the http and websocket protocols: a
+	// user agent set with -H wins, then the template's own user_agent, then the
+	// browser's own agent. A template's agent belongs to that template's page; a
+	// template that names none and a scan started with no -H seed the shared
+	// browser with the template's compiled agent, the headless default (a random
+	// one), as before.
+	requestAgent := ""
+	switch {
+	case request.options.Browser.HasHeaderUserAgent():
+		// -H decided for the whole scan, so nothing a template says replaces it
+	case request.UserAgent.Value == useragent.Custom:
+		requestAgent = request.compiledUserAgent
+	case request.options.Browser.UserAgent() == "":
+		request.options.Browser.SetUserAgent(request.compiledUserAgent)
+	}
+
 	options := &engine.Options{
 		Timeout:       pageTimeout,
 		DisableCookie: request.DisableCookie,
 		Options:       request.options.Options,
+		// the user agent belongs to this request, so it travels with the page
+		// rather than through the shared browser
+		UserAgent: requestAgent,
 		// only the navigation's status speaks for the host: a failed step or
 		// a subresource from another origin does not
 		OnNavigationResponse: func(resp *http.Response) {
