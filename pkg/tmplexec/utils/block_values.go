@@ -9,15 +9,15 @@ import (
 	mapsutil "github.com/projectdiscovery/utils/maps"
 )
 
-// BlockValues carries the values the blocks of a template produced from one
-// block to the next, under the id of the block that produced them, and
-// serializes the result callback that records them.
+// BlockValues carries the values a template's blocks produced from one block to
+// the next, under the id of the block that produced them, and serializes the
+// result callback that records them.
 //
 // A block that sends in parallel (payload threads, race) calls the result
 // callback from several goroutines, so the callback of one block has to run one
 // result at a time: the values it records and the events it logs are shared.
-// Every engine shares values this way; the flow engine used to pass an empty
-// previous event, so a flow template never saw them.
+// The generic and multiprotocol engines each carried their own copy of this;
+// this is the one copy they share.
 type BlockValues struct {
 	mu       sync.Mutex
 	previous *mapsutil.SyncLockMap[string, any]
