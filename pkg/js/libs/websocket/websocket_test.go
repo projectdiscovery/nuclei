@@ -234,8 +234,8 @@ func TestPingInsideFragmentedMessageIsAnswered(t *testing.T) {
 		_ = ws.WriteFrame(conn, ws.NewPingFrame([]byte("mid")))
 		_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpContinuation, true, []byte("mented")))
 		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-		frame, err := ws.ReadFrame(conn)
-		pong <- err == nil && frame.Header.OpCode == ws.OpPong
+		header, err := ws.ReadHeader(conn)
+		pong <- err == nil && header.OpCode == ws.OpPong
 	}))
 	defer server.Close()
 	executionID := initExec(t, &types.Options{})
