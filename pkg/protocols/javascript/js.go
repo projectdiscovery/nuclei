@@ -3,6 +3,7 @@ package javascript
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net"
@@ -710,7 +711,14 @@ func (request *Request) executeRequestWithPayloads(
 		}
 	}
 
+	// A script that exported a list asks for one event per element, so the lists
+	// are taken out here and the key carries their string form on the single
+	// event paths below.
+	listExports := results.ExportedLists()
 	values := mapsutil.Merge(payloadValues, results)
+	for key, list := range listExports {
+		values[key] = listString(list)
+	}
 	// generate event data
 	data, genErr := request.generateEventData(input, values, hostPort)
 	if genErr != nil {
@@ -743,6 +751,10 @@ func (request *Request) executeRequestWithPayloads(
 		request.options.Interactsh.MakePlaceholders(interactshURLs, data)
 	}
 
+	if len(listExports) > 0 && len(interactshURLs) == 0 {
+		return request.emitListEvents(data, payload, listExports, callback)
+	}
+
 	var event *output.InternalWrappedEvent
 	if len(interactshURLs) == 0 {
 		event = eventcreator.CreateEventWithAdditionalOptions(request, generators.MergeMaps(data, payloadValues), request.options.Options.Debug || request.options.Options.DebugResponse, func(wrappedEvent *output.InternalWrappedEvent) {
@@ -760,6 +772,85 @@ func (request *Request) executeRequestWithPayloads(
 		})
 	}
 	return nil
+}
+
+// emitListEvents emits one event per element of the lists a script exported
+// with ExportAsList. Element i of every list belongs to the same event, so all
+// the lists have to be the same length. An empty list emits no event: there is
+// no row to report.
+func (request *Request) emitListEvents(data map[string]interface{}, payload map[string]interface{}, lists map[string][]interface{}, callback protocols.OutputEventCallback) error {
+	length, err := listEventCount(lists)
+	if err != nil {
+		// rows that cannot be paired are not reported at all, and the failure
+		// travels as an event because the payload callers drop a returned
+		// non-permanent error, which would make the mismatch invisible there.
+		failureData := maps.Clone(data)
+		failureData["error"] = err.Error()
+		event := eventcreator.CreateEventWithAdditionalOptions(request, generators.MergeMaps(payload, failureData), request.options.Options.Debug || request.options.Options.DebugResponse, func(wrappedEvent *output.InternalWrappedEvent) {
+			wrappedEvent.OperatorsResult.PayloadValues = payload
+		})
+		callback(event)
+		return nil
+	}
+
+	for i := range length {
+		eventData := maps.Clone(data)
+		for key, list := range lists {
+			eventData[key] = listElementString(list[i])
+		}
+		// the element is what this event is about, so it wins over a payload
+		// value that happens to share its name
+		event := eventcreator.CreateEventWithAdditionalOptions(request, generators.MergeMaps(payload, eventData), request.options.Options.Debug || request.options.Options.DebugResponse, func(wrappedEvent *output.InternalWrappedEvent) {
+			wrappedEvent.OperatorsResult.PayloadValues = payload
+		})
+		callback(event)
+	}
+	return nil
+}
+
+// listEventCount is the number of events the exported lists describe, which is
+// the length they all share. Lists of different lengths cannot be paired by
+// index, so they are an error.
+func listEventCount(lists map[string][]interface{}) (int, error) {
+	length := -1
+	for _, list := range lists {
+		if length == -1 {
+			length = len(list)
+			continue
+		}
+		if len(list) != length {
+			return 0, errkit.New("ExportAsList exported lists of different lengths, which cannot be paired by index")
+		}
+	}
+	return length, nil
+}
+
+// listElementString is what an event carries for its element: a string as it
+// is, anything else as JSON, so a json extractor or a word matcher can read the
+// fields of a structured element and a null stays distinguishable from an empty
+// string.
+func listElementString(element interface{}) string {
+	switch value := element.(type) {
+	case string:
+		return value
+	case []byte:
+		return string(value)
+	}
+	encoded, err := json.Marshal(element)
+	if err != nil {
+		return types.ToString(element)
+	}
+	return string(encoded)
+}
+
+// listString is the string form of a whole exported list, used where a single
+// event carries everything.
+func listString(list []interface{}) string {
+	encoded, err := json.Marshal(list)
+	if err != nil {
+		return types.ToString(list)
+	}
+	return string(encoded)
 }
 
 // generateEventData generates event data for the request

@@ -1,0 +1,69 @@
+package compiler_test
+
+//nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+import (
+	"testing"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/js/compiler"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/stretchr/testify/require"
+)
+
+// ExportAsList keeps the elements of the array a script exported, so a protocol
+// can emit one event per element. Export and ExportAs keep flattening their
+// value into a string, which is what every existing template relies on.
+func TestExportAsListKeepsTheElements(t *testing.T) {
+	t.Parallel()
+
+	script := `
+		const users = [{name: "a"}, {name: "b"}];
+		ExportAsList("users", users);
+		ExportAs("flattened", users);
+		Export("count: 2");
+		true;
+	`
+	program, err := compiler.SourceAutoMode(script, false)
+	require.NoError(t, err)
+
+	opts := &compiler.ExecuteOptions{
+		ExecutionId:     t.Name(),
+		Source:          &script,
+		TimeoutVariants: types.NewTimeoutVariant(5),
+	}
+	result, err := compiler.New().ExecuteWithOptions(t.Context(), program, compiler.NewExecuteArgs(), opts)
+	require.NoError(t, err)
+
+	lists := result.ExportedLists()
+	require.Len(t, lists, 1)
+	require.Len(t, lists["users"], 2)
+	require.Equal(t, map[string]interface{}{"name": "a"}, lists["users"][0])
+	require.Equal(t, map[string]interface{}{"name": "b"}, lists["users"][1])
+
+	flattened, ok := result["flattened"].(string)
+	require.True(t, ok, "ExportAs must keep exporting a string, got %T", result["flattened"])
+	require.Contains(t, flattened, "a")
+	require.Contains(t, flattened, "b")
+	require.Contains(t, result["response"], "count: 2")
+}
+
+// A value with no elements cannot become one event per element, so the export
+// fails where the script made the mistake instead of silently emitting one
+// event for the whole value.
+func TestExportAsListRejectsANonArray(t *testing.T) {
+	t.Parallel()
+
+	script := `
+		ExportAsList("users", "not an array");
+		true;
+	`
+	program, err := compiler.SourceAutoMode(script, false)
+	require.NoError(t, err)
+
+	opts := &compiler.ExecuteOptions{
+		ExecutionId:     t.Name(),
+		Source:          &script,
+		TimeoutVariants: types.NewTimeoutVariant(5),
+	}
+	_, err = compiler.New().ExecuteWithOptions(t.Context(), program, compiler.NewExecuteArgs(), opts)
+	require.ErrorContains(t, err, "ExportAsList expects an array")
+}
