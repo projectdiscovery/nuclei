@@ -22,7 +22,10 @@ import (
 
 // Browser is a browser structure for nuclei headless module
 type Browser struct {
-	customAgent    string
+	customAgent string
+	// headerAgent says customAgent was set with -H. That is the scan's decision
+	// for every request, so it outranks a template's own user_agent.
+	headerAgent    bool
 	defaultHeaders map[string]string
 	tempDir        string
 	engine         *rod.Browser
@@ -148,6 +151,7 @@ func NewWithContext(ctx context.Context, options *types.Options) (*Browser, erro
 	engine := &Browser{
 		tempDir:        dataStore,
 		customAgent:    customAgent,
+		headerAgent:    customAgent != "",
 		defaultHeaders: defaultHeaders,
 		engine:         browser,
 		options:        options,
@@ -301,6 +305,13 @@ func (b *Browser) SetUserAgent(customUserAgent string) {
 // UserAgent fetch the currently set custom user agent
 func (b *Browser) UserAgent() string {
 	return b.customAgent
+}
+
+// HasHeaderUserAgent reports whether the scan set a user agent with -H, which
+// outranks a template's own user_agent the way it does in the http and websocket
+// protocols.
+func (b *Browser) HasHeaderUserAgent() bool {
+	return b.headerAgent
 }
 
 // applyDefaultHeaders setsheaders passed via cli -H flag

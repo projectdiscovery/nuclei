@@ -122,9 +122,9 @@ func TestHeadlessUserAgentIsPerTemplate(t *testing.T) {
 	require.NotContains(t, []string{"agent-a", "agent-b"}, userAgentFor(t, seen, "/off"), "the off template inherited a previous user agent")
 }
 
-// The user agent set with -H is the scan's default, and a template that names
-// its own still wins for its own requests.
-func TestHeadlessUserAgentGlobalDefaultIsOverriddenByTemplate(t *testing.T) {
+// A user agent set with -H is the scan's decision for every request, so it wins
+// over a template's own, as it does in the http and websocket protocols.
+func TestHeadlessUserAgentFromHeaderWinsOverTemplate(t *testing.T) {
 	server, seen := userAgentServer(t)
 
 	options := testutils.DefaultOptions.Copy()
@@ -142,7 +142,7 @@ func TestHeadlessUserAgentGlobalDefaultIsOverriddenByTemplate(t *testing.T) {
 	require.Equal(t, "global-agent", userAgentFor(t, seen, "/global-default"), "the -H user agent must be the default")
 
 	runHeadless(t, headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Custom}, "agent-c"), server.URL+"/template-override")
-	require.Equal(t, "agent-c", userAgentFor(t, seen, "/template-override"), "a template's own user agent must win over the -H default")
+	require.Equal(t, "global-agent", userAgentFor(t, seen, "/template-override"), "a user agent set with -H must win over the template's own")
 }
 
 // The matrix a reviewer checks before trusting this change: a template that
@@ -177,11 +177,12 @@ func TestHeadlessUserAgentMatrix(t *testing.T) {
 			want:   "template-agent",
 		},
 		{
-			name:          "template agent, -H default",
+			// -H outranks the template's own agent, as in http and websocket
+			name:          "template agent, -H wins",
 			holder:        userAgent.UserAgentHolder{Value: userAgent.Custom},
 			custom:        "template-agent",
 			customHeaders: []string{"User-Agent: cli-agent"},
-			want:          "template-agent",
+			want:          "cli-agent",
 		},
 	}
 	for _, test := range tests {
