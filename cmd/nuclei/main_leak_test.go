@@ -84,7 +84,7 @@ func runCLIRunnerLeakTest(t *testing.T) {
 	nucleiRunner, err := runner.New(options)
 	require.NoError(t, err)
 	require.NotNil(t, nucleiRunner)
-	defer nucleiRunner.Close()
+	defer func() { _ = nucleiRunner.Close() }()
 
 	require.NoError(t, nucleiRunner.RunEnumeration())
 }

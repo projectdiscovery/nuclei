@@ -227,7 +227,7 @@ func main() {
 			if options.EnableCloudUpload {
 				options.Logger.Info().Msgf("Uploading scan results to cloud...")
 			}
-			nucleiRunner.Close()
+			_ = nucleiRunner.Close()
 			if err != nil {
 				// the crash file is the only record of what this scan finished,
 				// so say which file is missing and what it costs, here and in

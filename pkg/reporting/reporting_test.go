@@ -37,7 +37,7 @@ func TestReportingOmitRawIsPerExporter(t *testing.T) {
 	event := output.ResultEvent{TemplateID: "raw", Type: "http", Host: "example.com", URL: "http://example.com", Matched: "http://example.com", Request: "GET / HTTP/1.1", Response: "HTTP/1.1 200 OK"}
 	event.Info.SeverityHolder.Severity = severity.Info
 	require.NoError(t, client.CreateIssue(&event))
-	client.Close()
+	_ = client.Close()
 
 	data, err := os.ReadFile(jsonPath)
 	require.NoError(t, err)
@@ -102,7 +102,7 @@ func TestReportingDedupeRedirectedInputs(t *testing.T) {
 			}
 			close(start)
 			wg.Wait()
-			client.Close()
+			_ = client.Close()
 
 			wantURLs := []string{events[0].URL, events[1].URL}
 			require.ElementsMatch(t, wantURLs, tracker.urls)
@@ -149,7 +149,7 @@ func TestReportingCSVExporter(t *testing.T) {
 		t.Chdir(t.TempDir())
 		client, err := New(&Options{CSVExporter: &csv.Options{}}, "", true)
 		require.NoError(t, err)
-		client.Close()
+		_ = client.Close()
 		require.FileExists(t, "nuclei-results.csv")
 	})
 
@@ -170,7 +170,7 @@ func TestReportingCSVExporter(t *testing.T) {
 		require.NoError(t, client.CreateIssue(event))
 		// the same finding again is deduplicated like for every other exporter
 		require.NoError(t, client.CreateIssue(event))
-		client.Close()
+		_ = client.Close()
 
 		f, err := os.Open(csvPath)
 		require.NoError(t, err)

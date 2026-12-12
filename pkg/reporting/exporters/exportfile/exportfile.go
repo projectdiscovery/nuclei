@@ -65,6 +65,7 @@ func (r *Report) Write(data []byte) (int, error) {
 // Commit finishes the report, and gives a report that was already at the path
 // the mode its owner gave it.
 func (r *Report) Commit() error {
+	//nolint:staticcheck // QF1008 would rewrite this to r.Commit(), which is this method: it would call itself.
 	if err := r.Sink.Commit(); err != nil {
 		return err
 	}
