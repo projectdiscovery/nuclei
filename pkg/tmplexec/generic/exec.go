@@ -2,14 +2,12 @@ package generic
 
 //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 import (
-	"sync"
 	"sync/atomic"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/utils"
-	mapsutil "github.com/projectdiscovery/utils/maps"
 )
 
 // generic engine as name suggests is a generic template
@@ -43,7 +41,7 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 			dynamicValues[key] = value
 		})
 	}
-	previous := mapsutil.NewSyncLockMap[string, any]()
+	values := utils.NewBlockValues()
 
 	// matched tracks a match of this execution (one target) only; the
 	// executer-wide g.results is shared across targets and stays set after
@@ -64,19 +62,10 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 			}
 		}
 
-		// the callback is not concurrent safe, and the scan context no longer
-		// serializes it for us, so it carries its own lock
-		var callbackMu sync.Mutex
-		err := req.ExecuteWithResults(inputItem, dynamicValues, output.InternalEvent(previous.GetAll()), func(event *output.InternalWrappedEvent) {
-			callbackMu.Lock()
-			defer callbackMu.Unlock()
-			if event == nil {
-				// ideally this should never happen since protocol exits on error and callback is not called
-				return
-			}
-
-			utils.FillPreviousEvent(req.GetID(), event, previous)
-
+		// the callback records the block's values for the next block, and the
+		// shared block values serialize it, since a block that sends in
+		// parallel calls it from several goroutines
+		err := req.ExecuteWithResults(inputItem, dynamicValues, values.Previous(), values.Callback(req, func(event *output.InternalWrappedEvent) {
 			if event.HasOperatorResult() {
 				g.results.CompareAndSwap(false, true)
 				// only a real match counts for stop-at-first-match: extractor-only
@@ -88,7 +77,7 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 			// for ExecuteWithResults : this callback will execute user defined callback and some error handling
 			// for Execute : this callback will print the result to output
 			ctx.LogEvent(event)
-		})
+		}))
 		if err != nil {
 			utils.LogRequestError(ctx, g.options.TemplateID, err)
 		}
