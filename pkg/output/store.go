@@ -133,8 +133,8 @@ func (s *responseStore) closeFile(path string) {
 	}
 }
 
-// Close closes every open file and returns the first error. It is safe to call
-// more than once.
+// Close releases every open file without syncing, matching the original
+// -sresp durability. It returns the first error and is safe to call again.
 func (s *responseStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -144,11 +144,7 @@ func (s *responseStore) Close() error {
 	}
 	s.closed = true
 	for path := range s.open {
-		file := s.open[path]
-		delete(s.open, path)
-		if err := file.sink.Commit(); err != nil && s.err == nil {
-			s.err = err
-		}
+		s.closeFile(path)
 	}
 
 	return s.err
