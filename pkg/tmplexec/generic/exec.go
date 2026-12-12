@@ -2,14 +2,13 @@ package generic
 
 //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 import (
-	"sync"
+	"errors"
 	"sync/atomic"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/utils"
-	mapsutil "github.com/projectdiscovery/utils/maps"
 )
 
 // generic engine as name suggests is a generic template
@@ -43,7 +42,7 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 			dynamicValues[key] = value
 		})
 	}
-	previous := mapsutil.NewSyncLockMap[string, any]()
+	runner := utils.NewRunner(g.options, g.requests)
 
 	// matched tracks a match of this execution (one target) only; the
 	// executer-wide g.results is shared across targets and stays set after
@@ -57,26 +56,9 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 		default:
 		}
 
-		inputItem := ctx.Input.Clone()
-		if g.options.InputHelper != nil && ctx.Input.MetaInput.Input != "" && !utils.HasOfflineHTTPResponse(ctx.Input.MetaInput, req.Type()) {
-			if inputItem.MetaInput.Input = g.options.InputHelper.TransformPinned(inputItem.MetaInput.Input, inputItem.MetaInput.CustomIP, req.Type()); inputItem.MetaInput.Input == "" {
-				return nil
-			}
-		}
-
-		// the callback is not concurrent safe, and the scan context no longer
-		// serializes it for us, so it carries its own lock
-		var callbackMu sync.Mutex
-		err := req.ExecuteWithResults(inputItem, dynamicValues, output.InternalEvent(previous.GetAll()), func(event *output.InternalWrappedEvent) {
-			callbackMu.Lock()
-			defer callbackMu.Unlock()
-			if event == nil {
-				// ideally this should never happen since protocol exits on error and callback is not called
-				return
-			}
-
-			utils.FillPreviousEvent(req.GetID(), event, previous)
-
+		// the runner derives the block's input, hands it the values of the
+		// blocks before it, serializes the callback and logs a failure
+		err := runner.Run(ctx, req, dynamicValues, func(event *output.InternalWrappedEvent) {
 			if event.HasOperatorResult() {
 				g.results.CompareAndSwap(false, true)
 				// only a real match counts for stop-at-first-match: extractor-only
@@ -89,8 +71,9 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 			// for Execute : this callback will print the result to output
 			ctx.LogEvent(event)
 		})
-		if err != nil {
-			utils.LogRequestError(ctx, g.options.TemplateID, err)
+		if errors.Is(err, utils.ErrNoInput) {
+			// this template has nothing to send to this target
+			return nil
 		}
 		// If a match was found and stop at first match is set, break out of the loop and return
 		if matched.Load() && (g.options.StopAtFirstMatch || g.options.Options.StopAtFirstMatch) {

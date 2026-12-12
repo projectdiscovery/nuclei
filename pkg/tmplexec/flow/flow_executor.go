@@ -11,10 +11,12 @@ import (
 	"sync/atomic"
 
 	"github.com/projectdiscovery/goja"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/utils"
 
 	"github.com/kitabisa/go-ci"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -61,8 +63,10 @@ type FlowExecutor struct {
 	flattenKeys   []string
 	flattenKeysMu sync.Mutex
 
-	// executions counts how many times the flow ran each request
-	executions map[protocols.Request]*atomic.Int64
+	// runner runs each request of the flow: it derives the block's input,
+	// hands it the values of the blocks before it, serializes its callback and
+	// counts its runs, which settle progress at the end of the flow
+	runner *utils.Runner
 }
 
 // NewFlowExecutor creates a new flow executor from a list of requests
@@ -70,9 +74,7 @@ type FlowExecutor struct {
 // unlike other engines where we compile once and execute multiple times
 func NewFlowExecutor(requests []protocols.Request, ctx *scan.ScanContext, options *protocols.ExecutorOptions, results *atomic.Bool, program *goja.Program) (*FlowExecutor, error) {
 	allprotos := make(map[string][]protocols.Request)
-	executions := make(map[protocols.Request]*atomic.Int64, len(requests))
 	for _, req := range requests {
-		executions[req] = &atomic.Int64{}
 		switch req.Type() {
 		case templateTypes.DNSProtocol:
 			allprotos[templateTypes.DNSProtocol.String()] = append(allprotos[templateTypes.DNSProtocol.String()], req)
@@ -113,7 +115,7 @@ func NewFlowExecutor(requests []protocols.Request, ctx *scan.ScanContext, option
 		results:        results,
 		ctx:            ctx,
 		program:        program,
-		executions:     executions,
+		runner:         utils.NewCountingRunner(options, requests),
 	}
 	return f, nil
 }
@@ -280,7 +282,12 @@ func (f *FlowExecutor) ExecuteWithResults(ctx *scan.ScanContext) error {
 	if err := runtime.Set("set", func(call goja.FunctionCall) goja.Value {
 		varName := call.Argument(0).Export()
 		varValue := call.Argument(1).Export()
-		f.options.GetTemplateCtx(f.ctx.Input.MetaInput).Set(types.ToString(varName), varValue)
+		templateCtx := f.options.GetTemplateCtx(f.ctx.Input.MetaInput)
+		templateCtx.Set(types.ToString(varName), varValue)
+		// `template` mirrors the template context and is refreshed after every
+		// protocol call; refresh it here too, so a flow can read back a value
+		// it just set instead of only from the next request on
+		_ = runtime.Set("template", templateCtx.GetAll())
 		return goja.Null()
 	}); err != nil {
 		return err
@@ -322,14 +329,7 @@ func (f *FlowExecutor) ExecuteWithResults(ctx *scan.ScanContext) error {
 // once: requests the flow never ran count as processed, as protocols do for
 // skipped requests, and extra runs of a request are added to the total
 func (f *FlowExecutor) reconcileProgress() {
-	for req, executions := range f.executions {
-		switch runs := executions.Load(); {
-		case runs == 0:
-			f.options.Progress.SetRequests(uint64(req.Requests()))
-		case runs > 1:
-			f.options.Progress.AddToTotal((runs - 1) * int64(req.Requests()))
-		}
-	}
+	f.runner.ReconcileProgress()
 }
 
 // GetRuntimeErrors returns all runtime errors (i.e errors from all protocol combined)
@@ -368,6 +368,33 @@ func (f *FlowExecutor) ReadDataFromFile(payload string) ([]string, error) {
 		}
 	}
 	return values, nil
+}
+
+// requestValues returns the values a request is handed: the template context,
+// with a value an extractor produced more than once reduced to its first match.
+//
+// The context itself keeps the whole list, because a flow reads it as an array
+// (iterate(template["imports"])), while a request renders {{name}} into a URL or
+// a body, where a list has no meaning: without this a multi-value extract sent
+// the next request to a path holding the whole list, "[a b]", where the other
+// engines send the first value.
+func (f *FlowExecutor) requestValues() output.InternalEvent {
+	values := f.options.GetTemplateCtx(f.ctx.Input.MetaInput).GetAll()
+
+	for _, key := range f.flattenKeysSnapshot() {
+		switch value := values[key].(type) {
+		case []string:
+			if len(value) > 0 {
+				values[key] = value[0]
+			}
+		case []any:
+			if len(value) > 0 {
+				values[key] = value[0]
+			}
+		}
+	}
+
+	return output.InternalEvent(values)
 }
 
 // addFlattenKey records a key to flatten before the next request. A key is
