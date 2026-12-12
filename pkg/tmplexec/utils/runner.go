@@ -38,6 +38,12 @@ type Runner struct {
 	// ReconcileProgress); the other engines run every request once and do not
 	// need them.
 	executions map[protocols.Request]*atomic.Int64
+
+	// shareValues says whether a block is handed the values the blocks before
+	// it produced. The generic and multiprotocol engines pass them on; a flow
+	// keeps its values in the template context, which the flow script reads and
+	// writes, and a flow block is not given the previous block's event.
+	shareValues bool
 }
 
 // NewRunner returns a runner that logs a failed request on the scan and warns
@@ -55,7 +61,11 @@ func NewRunner(options *protocols.ExecutorOptions, requests []protocols.Request)
 // The counts are keyed by the request, so the requests have to be comparable
 // values; the ones a parsed template produces are pointers.
 func NewCountingRunner(options *protocols.ExecutorOptions, requests []protocols.Request) *Runner {
-	return newRunner(options, false, true, requests)
+	runner := newRunner(options, false, true, requests)
+	// a flow block is not handed the values of the blocks before it: the flow
+	// script owns the template context, and a block renders from that
+	runner.shareValues = false
+	return runner
 }
 
 func newRunner(options *protocols.ExecutorOptions, logFailures, count bool, requests []protocols.Request) *Runner {
@@ -63,6 +73,7 @@ func newRunner(options *protocols.ExecutorOptions, logFailures, count bool, requ
 		options:     options,
 		values:      NewBlockValues(),
 		logFailures: logFailures,
+		shareValues: true,
 	}
 	if count {
 		runner.executions = make(map[protocols.Request]*atomic.Int64, len(requests))
@@ -109,7 +120,12 @@ func (r *Runner) Run(
 		return err
 	}
 
-	err = req.ExecuteWithResults(inputItem, payload, r.values.Previous(), r.values.Callback(req, onEvent))
+	previous, callback := output.InternalEvent{}, onEvent
+	if r.shareValues {
+		previous, callback = r.values.Previous(), r.values.Callback(req, onEvent)
+	}
+
+	err = req.ExecuteWithResults(inputItem, payload, previous, callback)
 
 	if r.executions != nil {
 		if counter, ok := r.executions[req]; ok {
