@@ -633,13 +633,27 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 			}
 		}
 		client := retryablehttp.NewWithHTTPClient(httpclient, retryableHttpOptions)
-		if jar != nil {
-			client.HTTPClient.Jar = jar
-			// net/http appends jar cookies to the request header. Remove conflicts
-			// before each attempt so captured cookies cannot mask reissued values.
-			client.RequestLogHook = func(req *http.Request, _ int) {
+		// A retry resends the same request, and the body it hands the transport
+		// is a cursor that rewinds only once a read reaches EOF. An attempt that
+		// stopped partway through the body therefore leaves the cursor mid-body,
+		// and the retry carries a body that does not match its Content-Length,
+		// which the transport rejects. Start every attempt after the first from
+		// GetBody so the whole body is sent again.
+		client.RequestLogHook = func(req *http.Request, attempt int) {
+			if attempt > 0 && req.GetBody != nil {
+				if body, err := req.GetBody(); err == nil {
+					req.Body = body
+				}
+			}
+			if client.HTTPClient.Jar != nil {
+				// net/http appends jar cookies to the request header. Remove
+				// conflicts before each attempt so captured cookies cannot mask
+				// reissued values.
 				removeJarCookieConflicts(req, client.HTTPClient.Jar)
 			}
+		}
+		if jar != nil {
+			client.HTTPClient.Jar = jar
 			checkRedirect := client.HTTPClient.CheckRedirect
 			client.HTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 				if err := checkRedirect(req, via); err != nil {
@@ -750,7 +764,44 @@ const defaultMaxRedirects = 10
 
 type checkRedirectFunc func(req *http.Request, via []*http.Request) error
 
+type redirectBackoffWaitKey struct{}
+
+// WithRedirectBackoff attaches a per-host backoff wait callback to ctx so
+// CheckRedirect paces cross-host redirects before following them.
+func WithRedirectBackoff(ctx context.Context, wait func(context.Context, string) error) context.Context {
+	if wait == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, redirectBackoffWaitKey{}, wait)
+}
+
+func waitRedirectBackoff(req *http.Request, via []*http.Request) error {
+	if req == nil || req.URL == nil {
+		return nil
+	}
+	wait, _ := req.Context().Value(redirectBackoffWaitKey{}).(func(context.Context, string) error)
+	if wait == nil {
+		return nil
+	}
+	if len(via) > 0 && via[len(via)-1] != nil && via[len(via)-1].URL != nil {
+		if normalizeHost(via[len(via)-1].URL) == normalizeHost(req.URL) {
+			return nil
+		}
+	}
+	return wait(req.Context(), req.URL.String())
+}
+
 func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRedirectFunc {
+	policy := makeCheckRedirectPolicyFunc(redirectType, maxRedirects)
+	return func(req *http.Request, via []*http.Request) error {
+		if err := policy(req, via); err != nil {
+			return err
+		}
+		return waitRedirectBackoff(req, via)
+	}
+}
+
+func makeCheckRedirectPolicyFunc(redirectType RedirectFlow, maxRedirects int) checkRedirectFunc {
 	return func(req *http.Request, via []*http.Request) error {
 		switch redirectType {
 		case DontFollowRedirect:
@@ -770,10 +821,10 @@ func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRed
 		case FollowAllRedirect:
 			return checkMaxRedirects(req, via, maxRedirects)
 		case FollowSameHostSameSchemeRedirect:
-			if err := makeCheckRedirectFunc(FollowSameHostRedirect, maxRedirects)(req, via); err != nil {
+			if err := makeCheckRedirectPolicyFunc(FollowSameHostRedirect, maxRedirects)(req, via); err != nil {
 				return err
 			}
-			return makeCheckRedirectFunc(FollowSameSchemeRedirect, maxRedirects)(req, via)
+			return makeCheckRedirectPolicyFunc(FollowSameSchemeRedirect, maxRedirects)(req, via)
 		case FollowSameSchemeRedirect:
 			previousScheme := via[len(via)-1].URL.Scheme
 			if req.URL.Scheme != previousScheme {
