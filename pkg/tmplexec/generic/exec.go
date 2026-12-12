@@ -41,7 +41,7 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 			dynamicValues[key] = value
 		})
 	}
-	values := utils.NewBlockValues()
+	blockValues := utils.NewBlockValues()
 
 	// matched tracks a match of this execution (one target) only; the
 	// executer-wide g.results is shared across targets and stays set after
@@ -65,7 +65,7 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 		// the callback records the block's values for the next block, and the
 		// shared block values serialize it, since a block that sends in
 		// parallel calls it from several goroutines
-		err := req.ExecuteWithResults(inputItem, dynamicValues, values.Previous(), values.Callback(req, func(event *output.InternalWrappedEvent) {
+		err := req.ExecuteWithResults(inputItem, dynamicValues, blockValues.Previous(), blockValues.Callback(req, func(event *output.InternalWrappedEvent) {
 			if event.HasOperatorResult() {
 				g.results.CompareAndSwap(false, true)
 				// only a real match counts for stop-at-first-match: extractor-only
