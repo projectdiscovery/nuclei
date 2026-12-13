@@ -413,6 +413,14 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 				clonedEvent.Results = e.requests.MakeResultEvent(clonedEvent)
 				results = true
 
+				// A caller can install a callback on the context: a workflow
+				// step collects the extracts a later step may reference that
+				// way. Fire it as a single template's executer does, and keep
+				// writing the result here, so the callback observes the result
+				// instead of owning it. ExecuteWithResults already does this
+				// (#8316); Execute did not, so a clustered step dropped the
+				// extracts of every member.
+				ctx.LogEvent(clonedEvent)
 				_ = writer.WriteResult(clonedEvent, e.options.Output, e.options.Progress, e.options.IssuesClient)
 			} else if !matched && e.options.Options.MatcherStatus {
 				if err := e.options.Output.WriteFailure(clonedEvent); err != nil {

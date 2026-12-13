@@ -114,6 +114,12 @@ func ResolveOverride(ctx context.Context, hostname string) string {
 	return ip
 }
 
+// Remove drops the key from the context, if it is set.
+func (ctx *Context) Remove(key string) {
+	ctx.args.Delete(key)
+	ctx.clearTemplateVariable(key)
+}
+
 // Set the specific key-value pair
 func (ctx *Context) Set(key string, value interface{}) {
 	_ = ctx.args.Set(key, value)

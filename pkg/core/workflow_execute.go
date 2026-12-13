@@ -46,6 +46,18 @@ func (e *Engine) executeWorkflow(ctx *scan.ScanContext, w *workflows.Workflow) b
 		if err != nil {
 			gologger.Warning().Msgf(workflowStepExecutionError, template.Template, err)
 		}
+		// A step works on its own copy of the input, so the values it extracted
+		// are carried back here: a later step references them by name, and the
+		// workflow shares one execution environment.
+		stepValues := newCtx.Input.GetAll()
+		var staleAliases []string
+		for key, value := range stepValues {
+			staleAliases = append(staleAliases, staleExtractAliases(ctx.Input, key, value)...)
+			ctx.Input.Set(key, value)
+		}
+		for _, key := range staleAliases {
+			ctx.Input.Remove(key)
+		}
 	}
 
 	pending.Wait()
@@ -104,6 +116,16 @@ func (e *Engine) runWorkflowStep(
 				}
 				_, err = executer.Executer.ExecuteWithResults(ctx)
 			} else {
+				// The extracts of a step belong to the workflow, not only to the
+				// step's subtemplates: a later step referencing one of them reads
+				// it from the step input, which this step never filled before.
+				ctx.OnResult = func(result *output.InternalWrappedEvent) {
+					if result == nil || result.OperatorsResult == nil || result.OperatorsResult.Extracts == nil {
+						return
+					}
+					setWorkflowExtracts(ctx.Input, result.OperatorsResult.Extracts)
+				}
+
 				var matched bool
 				matched, err = executer.Executer.Execute(ctx)
 				if matched {
@@ -254,4 +276,35 @@ func setWorkflowExtracts(input *contextargs.Context, extracts map[string][]strin
 			input.Set(k, v)
 		}
 	}
+}
+
+// staleExtractAliases returns the numeric aliases an earlier write of key left
+// behind and this one no longer covers: a key: [a, b] extract also writes key0
+// and key1, so a later step writing key: [c] must not leave key1 behind for a
+// step that references it. Only the aliases the value being replaced accounts
+// for are returned, so a workflow variable that merely looks like an alias of
+// another name is left alone.
+func staleExtractAliases(shared *contextargs.Context, key string, value interface{}) []string {
+	previous, ok := shared.Get(key)
+	if !ok {
+		return nil
+	}
+	previousValues, ok := previous.([]string)
+	if !ok {
+		return nil
+	}
+
+	written := 0
+	if values, ok := value.([]string); ok {
+		written = len(values)
+	}
+	if written >= len(previousValues) {
+		return nil
+	}
+
+	stale := make([]string, 0, len(previousValues)-written)
+	for index := written; index < len(previousValues); index++ {
+		stale = append(stale, fmt.Sprintf("%s%d", key, index))
+	}
+	return stale
 }
