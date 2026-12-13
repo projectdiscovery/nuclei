@@ -42,7 +42,7 @@ func queryFuzzURLs(t *testing.T, rawURL, payload string) []string {
 		BaseRequest: req,
 		Values:      map[string]interface{}{},
 		Callback: func(gr GeneratedRequest) bool {
-			urls = append(urls, gr.Request.URL.String())
+			urls = append(urls, gr.Request.String())
 			return true
 		},
 	})
