@@ -2,6 +2,8 @@ package responsehighlighter
 
 import (
 	"encoding/hex"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,16 +66,17 @@ func TestHighlight(t *testing.T) {
 
 	t.Run("Test highlighting without hexdump", func(t *testing.T) {
 		result := Highlight(&operatorResult, input, false, false)
-		expected :=
-			"\x1b[32ma\x1b[0m\x1b[32mb\x1b[0mc\x1b[32md\x1b[0m\x1b[32me\x1b[0m\x1b[32mf\x1b[0m\x1b[32mg\x1b[0m\x1b[32mh\x1b[0m\x1b[32mi\x1b[0m\x1b[32mj\x1b[0mklmn\x1b[32m" +
-				"a\x1b[0m\x1b[32mb\x1b[0mc\x1b[32md\x1b[0m\x1b[32me\x1b[0m\x1b[32mf\x1b[0m\x1b[32mg\x1b[0m\x1b[32mh\x1b[0m\x1b[32mi\x1b[0m\x1b[32mj\x1b[0mklmn\x1b[32m" +
-				"a\x1b[0m\x1b[32mb\x1b[0mc\x1b[32md\x1b[0m\x1b[32me\x1b[0m\x1b[32mf\x1b[0m\x1b[32mg\x1b[0m\x1b[32mh\x1b[0m\x1b[32mi\x1b[0m\x1b[32mj\x1b[0mklmn\x1b[32m" +
-				"a\x1b[0m\x1b[32mb\x1b[0mc\x1b[32md\x1b[0m\x1b[32me\x1b[0m\x1b[32mf\x1b[0m\x1b[32mg\x1b[0m\x1b[32mh\x1b[0m\x1b[32mi\x1b[0m\x1b[32mj\x1b[0mklmn\x1b[32m" +
-				"a\x1b[0m\x1b[32mb\x1b[0mc\x1b[32md\x1b[0m\x1b[32me\x1b[0m\x1b[32mf\x1b[0m\x1b[32mg\x1b[0m\x1b[32mh\x1b[0m\x1b[32mi\x1b[0m\x1b[32mj\x1b[0mklmn\x1b[32m" +
-				"a\x1b[0m\x1b[32mb\x1b[0mc\x1b[32md\x1b[0m\x1b[32me\x1b[0m\x1b[32mf\x1b[0m\x1b[32mg\x1b[0m\x1b[32mh\x1b[0m\x1b[32mi\x1b[0m\x1b[32mj\x1b[0mklmn\x1b[32m" +
-				"a\x1b[0m\x1b[32mb\x1b[0mc\x1b[32md\x1b[0m\x1b[32me\x1b[0m\x1b[32mf\x1b[0m\x1b[32mg\x1b[0m\x1b[32mh\x1b[0m\x1b[32mi\x1b[0m\x1b[32mj\x1b[0mklmn\x1b[32m" +
-				"a\x1b[0m\x1b[32mb\x1b[0mc\x1b[32md\x1b[0m\x1b[32me\x1b[0m\x1b[32mf\x1b[0m\x1b[32mg\x1b[0m\x1b[32mh\x1b[0m\x1b[32mi\x1b[0m\x1b[32mj\x1b[0mklmn\x1b[32m" +
-				"a\x1b[0m\x1b[32mb\x1b[0mc\x1b[32md\x1b[0m\x1b[32me\x1b[0m\x1b[32mf\x1b[0m\x1b[32mg\x1b[0m\x1b[32mh\x1b[0m\x1b[32mi\x1b[0m\x1b[32mj\x1b[0mklmn"
+		// One colour span per match, and the longest match at each position:
+		// "ab" and "defghij" in every line, with nothing re-coloured.
+		expected := "\x1b[32mab\x1b[0mc\x1b[32mdefghij\x1b[0mklmn" +
+			"\x1b[32mab\x1b[0mc\x1b[32mdefghij\x1b[0mklmn" +
+			"\x1b[32mab\x1b[0mc\x1b[32mdefghij\x1b[0mklmn" +
+			"\x1b[32mab\x1b[0mc\x1b[32mdefghij\x1b[0mklmn" +
+			"\x1b[32mab\x1b[0mc\x1b[32mdefghij\x1b[0mklmn" +
+			"\x1b[32mab\x1b[0mc\x1b[32mdefghij\x1b[0mklmn" +
+			"\x1b[32mab\x1b[0mc\x1b[32mdefghij\x1b[0mklmn" +
+			"\x1b[32mab\x1b[0mc\x1b[32mdefghij\x1b[0mklmn" +
+			"\x1b[32mab\x1b[0mc\x1b[32mdefghij\x1b[0mklmn"
 		print(result)
 		require.Equal(t, expected, result)
 	})
@@ -102,10 +105,12 @@ start ValueToMatch-2.1 end
 	}
 	operatorResult := operators.Result{Matches: matches}
 
+	// The longest match wins at each position, so "ValueToMatch-1.2.3" is one
+	// span rather than the shorter "ValueToMatch" coloured inside it.
 	expected :=
-		"\nstart \x1b[32mV\x1b[0m\x1b[32ma\x1b[0m\x1b[32ml\x1b[0m\x1b[32mu\x1b[0m\x1b[32me\x1b[0m\x1b[32mT\x1b[0m\x1b[32mo\x1b[0m\x1b[32mM\x1b[0m\x1b[32ma\x1b[0m\x1b[32mt\x1b[0m\x1b[32mc\x1b[0m\x1b[32mh\x1b[0m end\n" +
-			"start \x1b[32mV\x1b[0m\x1b[32ma\x1b[0m\x1b[32ml\x1b[0m\x1b[32mu\x1b[0m\x1b[32me\x1b[0m\x1b[32mT\x1b[0m\x1b[32mo\x1b[0m\x1b[32mM\x1b[0m\x1b[32ma\x1b[0m\x1b[32mt\x1b[0m\x1b[32mc\x1b[0m\x1b[32mh\x1b[0m\x1b[32m-\x1b[0m\x1b[32m1\x1b[0m\x1b[32m.\x1b[0m\x1b[32m2\x1b[0m\x1b[32m.\x1b[0m\x1b[32m3\x1b[0m end\n" +
-			"start \x1b[32mV\x1b[0m\x1b[32ma\x1b[0m\x1b[32ml\x1b[0m\x1b[32mu\x1b[0m\x1b[32me\x1b[0m\x1b[32mT\x1b[0m\x1b[32mo\x1b[0m\x1b[32mM\x1b[0m\x1b[32ma\x1b[0m\x1b[32mt\x1b[0m\x1b[32mc\x1b[0m\x1b[32mh\x1b[0m\x1b[32m-\x1b[0m\x1b[32m2\x1b[0m\x1b[32m.\x1b[0m\x1b[32m1\x1b[0m end \n"
+		"\nstart \x1b[32mValueToMatch\x1b[0m end\n" +
+			"start \x1b[32mValueToMatch-1.2.3\x1b[0m end\n" +
+			"start \x1b[32mValueToMatch-2.1\x1b[0m end \n"
 	result := Highlight(&operatorResult, input, false, false)
 	require.Equal(t, expected, result)
 }
@@ -133,5 +138,66 @@ func TestHexDumpHighlightDoesNotExplode(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Highlight hung — exponential ReplaceAll regression")
+	}
+}
+
+// A match that appears inside an ANSI escape sequence must not be coloured:
+// replacing one match at a time rewrote the codes of an earlier match, so a
+// match of "m" split every "\x1b[32m" in the output and the terminal printed
+// the remains of them.
+func TestHighlightDoesNotColourInsideItsOwnEscapeCodes(t *testing.T) {
+	op := &operators.Result{Matches: map[string][]string{"word": {"abc", "m", "0"}}}
+	got := Highlight(op, "abc", false, false)
+
+	require.Equal(t, "\x1b[32mabc\x1b[0m", got)
+	require.Equal(t, "abc", stripANSI(got))
+}
+
+// The longest match wins at a position, so a short match inside a longer one
+// is not coloured twice.
+func TestHighlightPrefersTheLongestMatch(t *testing.T) {
+	op := &operators.Result{Matches: map[string][]string{"long": {"abcdef"}, "short": {"abc"}}}
+	require.Equal(t, "\x1b[32mabcdef\x1b[0m", Highlight(op, "abcdef", false, false))
+}
+
+// Every occurrence is coloured, not only the first.
+func TestHighlightColoursEveryOccurrence(t *testing.T) {
+	op := &operators.Result{Matches: map[string][]string{"word": {"aa"}}}
+	require.Equal(t, "\x1b[32maa\x1b[0m\x1b[32maa\x1b[0m", Highlight(op, "aaaa", false, false))
+}
+
+// An empty match is dropped rather than matching at every position.
+func TestHighlightIgnoresEmptyMatches(t *testing.T) {
+	op := &operators.Result{Matches: map[string][]string{"word": {"", "ab"}}}
+	require.Equal(t, "x\x1b[32mab\x1b[0m", Highlight(op, "xab", false, false))
+}
+
+var ansiEscape = regexp.MustCompile("\\x1b\\[[0-9;]*m")
+
+func stripANSI(s string) string {
+	return ansiEscape.ReplaceAllString(s, "")
+}
+
+func BenchmarkHighlightASCII(b *testing.B) {
+	body := "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n" +
+		strings.Repeat("<div class=\"row\">some page text here</div>\n", 100) + "secret-token-abc123"
+	op := &operators.Result{Matches: map[string][]string{"word": {"secret-token-abc123", "row", "page", "div"}}}
+	b.SetBytes(int64(len(body)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = Highlight(op, body, false, false)
+	}
+}
+
+// The realistic shape: a page and two matches, which is what a scan shows.
+func BenchmarkHighlightASCIIFewMatches(b *testing.B) {
+	body := "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n" + strings.Repeat("<p>some page text</p>\n", 200)
+	op := &operators.Result{Matches: map[string][]string{"word": {"secret-token-abc123"}}}
+	b.SetBytes(int64(len(body)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = Highlight(op, body, false, false)
 	}
 }

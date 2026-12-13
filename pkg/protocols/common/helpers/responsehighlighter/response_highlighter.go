@@ -13,36 +13,58 @@ import (
 var colorFunction = aurora.Green
 
 func Highlight(operatorResult *operators.Result, response string, noColor, hexDump bool) string {
-	result := response
-	if operatorResult != nil && !noColor {
-		for _, currentMatch := range getSortedMatches(operatorResult) {
-			if hexDump {
-				highlightedHexDump, err := toHighLightedHexDump(result, currentMatch)
-				if err == nil {
-					result = highlightedHexDump.String()
-				}
-			} else {
-				result = highlightASCII(currentMatch, result)
-			}
-		}
+	if operatorResult == nil || noColor {
+		return response
+	}
+	matches := getSortedMatches(operatorResult)
+	if len(matches) == 0 {
+		return response
+	}
+	if !hexDump {
+		return highlightASCII(matches, response)
 	}
 
+	result := response
+	for _, currentMatch := range matches {
+		highlightedHexDump, err := toHighLightedHexDump(result, currentMatch)
+		if err == nil {
+			result = highlightedHexDump.String()
+		}
+	}
 	return result
 }
 
-func highlightASCII(currentMatch string, result string) string {
-	var coloredMatchBuilder strings.Builder
-	for _, char := range currentMatch {
-		coloredMatchBuilder.WriteString(addColor(string(char)))
+// highlightASCII colours every occurrence of every match in one pass over the
+// response, longest match first at each position.
+//
+// Replacing one match at a time rewrote text that had already been coloured:
+// a match that appears inside an ANSI escape sequence, "m" or "0" for example,
+// split the codes of an earlier match and the terminal printed the remains of
+// them as text. Colouring a whole match in one call instead of one call per
+// character also removes an allocation per character of every match.
+func highlightASCII(matches []string, response string) string {
+	// One pass, with every match known up front, so a replacement is never
+	// scanned again. Replacing one match at a time rewrote the ANSI codes of an
+	// earlier match whenever a match appeared inside them, "m" or "0" for
+	// example, and the terminal printed the remains of the codes as text.
+	// strings.Replacer prefers the first pair that matches at a position, and
+	// the matches arrive longest first.
+	pairs := make([]string, 0, 2*len(matches))
+	for _, match := range matches {
+		pairs = append(pairs, match, addColor(match))
 	}
-
-	return strings.ReplaceAll(result, currentMatch, coloredMatchBuilder.String())
+	return strings.NewReplacer(pairs...).Replace(response)
 }
 
 func getSortedMatches(operatorResult *operators.Result) []string {
 	sortedMatches := make([]string, 0, len(operatorResult.Matches))
 	for _, matches := range operatorResult.Matches {
-		sortedMatches = append(sortedMatches, matches...)
+		for _, match := range matches {
+			// An empty match would match at every position and colour nothing.
+			if match != "" {
+				sortedMatches = append(sortedMatches, match)
+			}
+		}
 	}
 
 	sort.Slice(sortedMatches, func(i, j int) bool {
