@@ -338,12 +338,12 @@ func unresolvedMarkerNames(data string) []string {
 // not match the one the regex ran on, and both forms are ordered against each
 // other by the same offsets.
 func unresolvedMarkerNamesIn(data string, includeSections bool) []string {
-	type marker struct {
+	type foundMarker struct {
 		pos  int
 		name string
 	}
 
-	var markers []marker
+	var markers []foundMarker
 
 	scanned := data
 	if includeSections {
@@ -362,6 +362,16 @@ func unresolvedMarkerNamesIn(data string, includeSections bool) []string {
 		pos += searched
 		searched = pos + len(match[0])
 
+		// A name that holds a section marker is a name, not an expression the
+		// engine can solve: the section form is decoded for this scan, so its
+		// encoded spelling would otherwise read as an operator and the marker
+		// would be reported as resolved while the request still carries it.
+		if strings.Contains(match[1], "§") {
+			markers = append(markers, foundMarker{pos: pos, name: match[1]})
+
+			continue
+		}
+
 		// Skip if the match is an expression
 		if numericalExpressionRegex.MatchString(match[1]) {
 			continue
@@ -371,14 +381,14 @@ func unresolvedMarkerNamesIn(data string, includeSections bool) []string {
 			continue
 		}
 
-		markers = append(markers, marker{pos: pos, name: match[1]})
+		markers = append(markers, foundMarker{pos: pos, name: match[1]})
 	}
 	if includeSections {
 		for _, section := range sectionMarkerRegex.FindAllStringSubmatchIndex(scanned, -1) {
 			if len(section) < 4 {
 				continue
 			}
-			markers = append(markers, marker{pos: section[0], name: scanned[section[2]:section[3]]})
+			markers = append(markers, foundMarker{pos: section[0], name: scanned[section[2]:section[3]]})
 		}
 	}
 	sort.SliceStable(markers, func(i, j int) bool { return markers[i].pos < markers[j].pos })
