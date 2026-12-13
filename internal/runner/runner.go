@@ -122,10 +122,38 @@ type Runner struct {
 	dastServer      *server.DASTServer
 	llmClient       llmclient.Client
 
+	// recorder writes the replay corpus. It is a field rather than a local of
+	// RunEnumeration because the signal handler exits through Close, which
+	// skips that function's defers: a corpus left in Replace mode's temp file
+	// is a corpus the scan never wrote.
+	recorderMu sync.Mutex
+	recorder   *replay.Recorder
+
 	// closeOnce makes Close run once: the scan's own exit and the signal
 	// handler both end there, and whichever runs first closes the files.
 	closeOnce sync.Once
 	closeErr  error
+}
+
+// setRecorder hands the replay recorder to the runner, which finishes it on
+// whichever exit path runs first.
+func (r *Runner) setRecorder(recorder *replay.Recorder) {
+	r.recorderMu.Lock()
+	defer r.recorderMu.Unlock()
+	r.recorder = recorder
+}
+
+// closeRecorder commits the replay corpus once and reports what went wrong.
+func (r *Runner) closeRecorder() error {
+	r.recorderMu.Lock()
+	recorder := r.recorder
+	r.recorder = nil
+	r.recorderMu.Unlock()
+
+	if recorder == nil {
+		return nil
+	}
+	return recorder.Close()
 }
 
 // New creates a new client for running the enumeration process.
@@ -564,12 +592,21 @@ func (r *Runner) close() error {
 	if r.rateLimiter != nil {
 		r.rateLimiter.Stop()
 	}
-	r.progress.Stop()
+	if r.progress != nil {
+		r.progress.Stop()
+	}
 	if r.browser != nil {
 		r.browser.Close()
 	}
 	if r.tmpDir != "" {
 		_ = os.RemoveAll(r.tmpDir)
+	}
+
+	// The replay corpus is written by the scan's own goroutines, so it is
+	// finished here too: a signal handler that reaches Close must not leave it
+	// in the temp file Replace mode writes.
+	if err := r.closeRecorder(); err != nil {
+		r.Logger.Error().Msgf("Could not write %s: %s", r.options.StoreEvents, err)
 	}
 
 	// The artifacts go last. Everything that hands out results is stopped
@@ -882,9 +919,10 @@ func (r *Runner) RunEnumeration() error {
 			return errors.Wrap(err, "could not create events file")
 		}
 		previous := eventcreator.SetRecord(recorder.Record)
+		r.setRecorder(recorder)
 		defer func() {
 			eventcreator.SetRecord(previous)
-			if err := recorder.Close(); err != nil {
+			if err := r.closeRecorder(); err != nil {
 				r.Logger.Error().Msgf("Could not write %s: %s", r.options.StoreEvents, err)
 			}
 		}()
@@ -1000,7 +1038,9 @@ func (r *Runner) RunEnumeration() error {
 	}
 	r.fuzzFrequencyCache.Close()
 
-	r.progress.Stop()
+	if r.progress != nil {
+		r.progress.Stop()
+	}
 	timeTaken := time.Since(now)
 
 	// Print pool/tracker stats if available (single dialers lookup, reads under lock)
