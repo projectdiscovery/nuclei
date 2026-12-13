@@ -44,12 +44,50 @@ func HasMarkers(expression string) bool {
 
 	stringSpans := findStringLiteralSpans(expression)
 	for _, match := range dslStringMarkerRegex.FindAllStringSubmatchIndex(expression, -1) {
+		if isEscapedAt(expression, match[0]) {
+			continue
+		}
 		if _, ok := stringLiteralForSpan(stringSpans, match[0], match[1]); ok {
 			return true
 		}
 	}
 
+	// A marker whose helper arguments hold braces is not a match for the plain
+	// marker pattern, and Resolve still replaces it, so ask the resolver's
+	// question rather than answering false and letting the call run unresolved.
+	for _, expr := range expressions.FindExpressions(expression, "{{", "}}", nil) {
+		marker := "{{" + expr + "}}"
+		for start := 0; ; {
+			index := strings.Index(expression[start:], marker)
+			if index < 0 {
+				break
+			}
+
+			index += start
+			end := index + len(marker)
+			if !isEscapedAt(expression, index) {
+				if _, ok := stringLiteralForSpan(stringSpans, index, end); ok {
+					return true
+				}
+			}
+
+			start = end
+		}
+	}
+
 	return false
+}
+
+// isEscapedAt reports whether the byte at index is escaped by a backslash, so a
+// marker written with an escaped opener is left to the expression language
+// instead of being read as a template marker.
+func isEscapedAt(expression string, index int) bool {
+	backslashes := 0
+	for i := index - 1; i >= 0 && expression[i] == '\\'; i-- {
+		backslashes++
+	}
+
+	return backslashes%2 == 1
 }
 
 // Resolve replaces the template markers inside the string literals of a DSL
@@ -116,6 +154,11 @@ func findDSLStringMarkers(expression string, data map[string]interface{}, string
 			index += start
 			end := index + len(marker)
 
+			if isEscapedAt(expression, index) {
+				start = end
+				continue
+			}
+
 			stringSpan, ok := stringLiteralForSpan(stringSpans, index, end)
 			if !ok {
 				return nil, fmt.Errorf("unresolved DSL placeholder %q is not inside a string literal", expr)
@@ -129,7 +172,7 @@ func findDSLStringMarkers(expression string, data map[string]interface{}, string
 	}
 
 	for _, match := range dslStringMarkerRegex.FindAllStringSubmatchIndex(expression, -1) {
-		if len(match) < 4 || markerWithinSpans(match[0], match[1], occupiedSpans) {
+		if len(match) < 4 || markerWithinSpans(match[0], match[1], occupiedSpans) || isEscapedAt(expression, match[0]) {
 			continue
 		}
 
