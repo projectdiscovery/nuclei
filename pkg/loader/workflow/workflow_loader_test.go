@@ -153,3 +153,31 @@ func TestGetTemplatePathsByTagsCountsSyntaxWarningsOfLoadedTemplates(t *testing.
 		})
 	}
 }
+
+// -eid takes wildcards, and a workflow step that pulls templates by tag has to
+// honour them the same way the metadata index filter does for a normal run.
+func TestGetTemplatePathsByTagsExcludeIdWildcard(t *testing.T) {
+	template := func(id string, tags ...string) *templates.Template {
+		return &templates.Template{ID: id, Info: model.Info{
+			Name:           id,
+			Authors:        stringslice.StringSlice{Value: "author"},
+			Tags:           stringslice.StringSlice{Value: tags},
+			SeverityHolder: severity.Holder{Severity: severity.Info},
+		}}
+	}
+	parser := &countingParser{
+		templates: map[string]*templates.Template{
+			"cve-2020-1111.yaml": template("cve-2020-1111", "step"),
+			"cve-2021-1111.yaml": template("cve-2021-1111", "step"),
+		},
+		parses: make(map[string]int),
+	}
+	options := types.DefaultOptions()
+	options.ExcludeIds = []string{"CVE-2020-*"}
+	cat := &countingCatalog{paths: slices.Collect(maps.Keys(parser.templates))}
+	loader, err := NewLoader(&protocols.ExecutorOptions{Options: options, Catalog: cat, Parser: parser})
+	require.NoError(t, err)
+
+	require.Equal(t, []string{"cve-2021-1111.yaml"}, loader.GetTemplatePathsByTags([]string{"step"}, false),
+		"a wildcard exclusion must drop the template it matches")
+}

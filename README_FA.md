@@ -408,7 +408,7 @@ CLOUD:
 
 AUTHENTICATION:
    -sf, -secret-file string[]               path to config file containing secrets for nuclei authenticated scan
-   -ps, -prefetch-secrets                   prefetch secrets from the secrets file
+   -ps, -prefetch-secrets                   no-op, secrets are always prefetched before the scan starts
    -alu, -auth-login-url string             login page url for turnkey auto-login authenticated scan
    -au, -auth-username string               username for auto-login (-auth-login-url)
    -apw, -auth-password string              password for auto-login (-auth-login-url); prefer NUCLEI_AUTH_PASSWORD to avoid argv exposure

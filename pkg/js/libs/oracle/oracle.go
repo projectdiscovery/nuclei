@@ -11,8 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/praetorian-inc/fingerprintx/pkg/plugins"
-	"github.com/praetorian-inc/fingerprintx/pkg/plugins/services/oracledb"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	goora "github.com/sijms/go-ora/v2"
@@ -47,9 +45,21 @@ type (
 // const isOracle = oracle.IsOracle('acme.com', 1521);
 // log(toJSON(isOracle));
 // ```
-func (c *OracleClient) IsOracle(ctx context.Context, host string, port int) (IsOracleResponse, error) {
+func IsOracle(ctx context.Context, host string, port int) (IsOracleResponse, error) {
 	executionId := ctx.Value("executionId").(string)
 	return memoizedisOracle(ctx, executionId, host, port)
+}
+
+// IsOracle checks if a host is running an Oracle server
+// @example
+// ```javascript
+// const oracle = require('nuclei/oracle');
+// const client = new oracle.OracleClient();
+// const isOracle = client.IsOracle('acme.com', 1521);
+// log(toJSON(isOracle));
+// ```
+func (c *OracleClient) IsOracle(ctx context.Context, host string, port int) (IsOracleResponse, error) {
+	return IsOracle(ctx, host, port)
 }
 
 // @memo
@@ -70,16 +80,14 @@ func isOracle(ctx context.Context, executionId string, host string, port int) (I
 		_ = conn.Close()
 	}()
 
-	oracledbPlugin := oracledb.ORACLEPlugin{}
-	service, err := oracledbPlugin.Run(conn, timeout, plugins.Target{Host: host})
+	info, ok, err := probeTNSListener(conn, timeout)
 	if err != nil {
 		return resp, err
 	}
-	if service == nil {
+	if !ok {
 		return resp, nil
 	}
-	resp.Banner = service.Version
-	resp.Banner = service.Metadata().(plugins.ServiceOracle).Info
+	resp.Banner = info.banner()
 	resp.IsOracle = true
 	return resp, nil
 }

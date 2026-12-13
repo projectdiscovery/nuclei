@@ -566,3 +566,33 @@ func TestRedirectFailureDoesNotMarkOriginalTarget(t *testing.T) {
 	require.False(t, cache.Check(protoType, target), "redirect failure must not mark original target unresponsive")
 	require.True(t, cache.Check(protoType, redirect), "redirect failure must be keyed to redirect host")
 }
+
+func TestNormalizeCacheValueCanonicalizesHostSpelling(t *testing.T) {
+	cache := New(30, DefaultMaxHostsCount, nil)
+
+	// A host name is case insensitive and an IPv6 address has several
+	// spellings. Each pair below names one endpoint, so both entries have to
+	// land in the same bucket: otherwise -mhe needs MaxHostError failures per
+	// spelling before the host is skipped.
+	pairs := [][2]string{
+		{"http://[::1]:8080", "http://[0:0:0:0:0:0:0:1]:8080"},
+		{"http://[::1]", "http://[0:0:0:0:0:0:0:1]"},
+		{"http://Example.COM:8080", "http://example.com:8080"},
+	}
+	for _, pair := range pairs {
+		require.Equal(t, cache.NormalizeCacheValue(pair[0]), cache.NormalizeCacheValue(pair[1]))
+	}
+
+	// the cache value keeps the shape it had for one spelling
+	require.Equal(t, "[::1]:8080", cache.NormalizeCacheValue("http://[::1]:8080"))
+	require.Equal(t, "example.com:443", cache.NormalizeCacheValue("example.com:443"))
+	require.Equal(t, "127.0.0.1:18422", cache.NormalizeCacheValue("127.0.0.1:18422"))
+}
+
+func TestCacheCheckCountsBothSpellingsOfOneHost(t *testing.T) {
+	cache := New(1, DefaultMaxHostsCount, nil)
+
+	cache.MarkFailedOrRemove(protoType, newCtxArgs("http://[::1]:18099"), errors.New("no address found for host"))
+
+	require.True(t, cache.Check(protoType, newCtxArgs("http://[0:0:0:0:0:0:0:1]:18099")))
+}

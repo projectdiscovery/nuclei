@@ -187,6 +187,10 @@ func TestGetAddress(t *testing.T) {
 		"https://127.0.0.1/path":  "127.0.0.1:443",
 		"https://[::1]":           "[::1]:443",
 		"https://example.com/a:b": "example.com:443",
+		"http://127.0.0.1":        "127.0.0.1:80",
+		"http://127.0.0.1/path":   "127.0.0.1:80",
+		"http://[::1]":            "[::1]:80",
+		"127.0.0.1":               "127.0.0.1",
 	} {
 		got, err := getAddress(target)
 		require.NoError(t, err, target)

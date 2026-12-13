@@ -3,6 +3,8 @@ package runner
 import (
 	"bufio"
 	"bytes"
+	stdjson "encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,8 +12,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
+
+var errIncompletePlanLine = errors.New("incomplete plan line")
 
 // planFollowInterval is how often a running plan picks up entries appended to
 // it and ids appended to its cancel log.
@@ -85,6 +90,9 @@ func openPlanRun(planFile string) (*planRun, error) {
 	if lineErr != nil {
 		return nil, lineErr
 	}
+	if run.plan.incomplete {
+		gologger.Warning().Msgf("Skipping incomplete trailing line %d in plan %s", run.plan.number+1, planFile)
+	}
 	if err := run.cancel.read(false, run.addCancel, nil); err != nil {
 		return nil, err
 	}
@@ -109,14 +117,19 @@ func openPlanRun(planFile string) (*planRun, error) {
 
 // tailedFile reads the lines appended to a file since the last read.
 type tailedFile struct {
-	path   string
-	offset int64
-	number int
+	path       string
+	offset     int64
+	number     int
+	incomplete bool
 }
 
 // read passes each complete new line to fn and its error to onErr. A line
-// still being written is left for the next read, unless final is set.
+// still being written is left for the next read, unless final is set. A last
+// line with no newline after it is rewound only when it is an incomplete JSON
+// object, so complete-but-invalid entries and non-JSON garbage still report
+// errors through onErr.
 func (tail *tailedFile) read(final bool, fn func([]byte) error, onErr func(error)) error {
+	tail.incomplete = false
 	file, err := os.Open(tail.path)
 	if os.IsNotExist(err) {
 		return nil
@@ -140,11 +153,23 @@ func (tail *tailedFile) read(final bool, fn func([]byte) error, onErr func(error
 		if len(line) == 0 {
 			return nil
 		}
-		tail.offset += int64(len(line))
+		raw := line
+		unterminated := raw[len(raw)-1] != '\n'
+		tail.offset += int64(len(raw))
 		tail.number++
-		if line = bytes.TrimSpace(line); len(line) > 0 {
-			if err := fn(line); err != nil && onErr != nil {
-				onErr(fmt.Errorf("%s:%d: %w", tail.path, tail.number, err))
+		if line = bytes.TrimSpace(raw); len(line) > 0 {
+			if err := fn(line); err != nil {
+				if unterminated && errors.Is(err, errIncompletePlanLine) {
+					// the file was cut off inside this line, so it is not an entry
+					// yet: leave it for the next read, from its start
+					tail.offset -= int64(len(raw))
+					tail.number--
+					tail.incomplete = true
+					return nil
+				}
+				if onErr != nil {
+					onErr(fmt.Errorf("%s:%d: %w", tail.path, tail.number, err))
+				}
 			}
 		}
 		if readErr == io.EOF {
@@ -153,12 +178,24 @@ func (tail *tailedFile) read(final bool, fn func([]byte) error, onErr func(error
 	}
 }
 
+func isTruncatedJSONObject(line []byte) bool {
+	if len(line) == 0 || line[0] != '{' {
+		return false
+	}
+	var raw stdjson.RawMessage
+	err := stdjson.NewDecoder(bytes.NewReader(line)).Decode(&raw)
+	return errors.Is(err, io.ErrUnexpectedEOF)
+}
+
 func (run *planRun) addEntry(line []byte) error {
 	var entry struct {
 		ID            string `json:"id"`
 		AlternativeTo string `json:"alternative-to"`
 	}
 	if err := json.Unmarshal(line, &entry); err != nil {
+		if isTruncatedJSONObject(line) {
+			return fmt.Errorf("%w: %w", errIncompletePlanLine, err)
+		}
 		return err
 	}
 	// the summary line has no id

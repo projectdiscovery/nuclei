@@ -62,12 +62,11 @@ func (e *Extractor) ExtractRegex(corpus string) map[string]struct{} {
 // ExtractKval extracts key value pairs from a data map
 func (e *Extractor) ExtractKval(data map[string]interface{}) map[string]struct{} {
 	if e.CaseInsensitive {
+		// Only the keys are compared without case. The values are returned
+		// exactly as the response carried them.
 		inputData := data
 		data = make(map[string]interface{}, len(inputData))
 		for k, v := range inputData {
-			if s, ok := v.(string); ok {
-				v = strings.ToLower(s)
-			}
 			data[strings.ToLower(k)] = v
 		}
 	}

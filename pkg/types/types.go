@@ -530,7 +530,7 @@ type Options struct {
 	JsConcurrency int
 	// SecretsFile is file containing secrets for nuclei
 	SecretsFile goflags.StringSlice
-	// PreFetchSecrets pre-fetches the secrets from the auth provider
+	// PreFetchSecrets is ignored: secrets are always prefetched before the scan starts.
 	PreFetchSecrets bool
 	// AuthLoginURL is the login page URL for turnkey auto-login (template-free
 	// authenticated scanning). When set, nuclei detects the login form, submits

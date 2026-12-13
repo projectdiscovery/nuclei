@@ -26,16 +26,36 @@ import (
 
 // executeAllSelfContained executes all self contained templates that do not use `target`
 func (e *Engine) executeAllSelfContained(ctx context.Context, alltemplates []*templates.Template, results *atomic.Bool, sg *sync.WaitGroup) {
+	// A self-contained template is a template execution like any other, so the
+	// template pools bound it too: -c and -headc limit the templates running in
+	// parallel, and without a slot every self-contained template of the scan
+	// would start at once.
+	wp := e.GetWorkPool()
 	for _, v := range alltemplates {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		wp.RefreshWithConfigContext(ctx, e.GetWorkPoolConfig())
+		pool := wp.Default
+		if v.Type() == types.HeadlessProtocol {
+			pool = wp.Headless
+		}
+		if err := pool.AddWithContext(ctx); err != nil {
+			return
+		}
 		usesSharedTemplateBudget := v.Type() != types.HeadlessProtocol
 		if usesSharedTemplateBudget {
 			if err := e.options.AcquireTemplateThread(ctx); err != nil {
+				pool.Done()
 				return
 			}
 		}
 		sg.Add(1)
-		go func(template *templates.Template, sharedBudget bool) {
+		go func(template *templates.Template, sharedBudget bool, slot *syncutil.AdaptiveWaitGroup) {
 			defer sg.Done()
+			defer slot.Done()
 			if sharedBudget {
 				defer e.options.ReleaseTemplateThread()
 			}
@@ -69,7 +89,7 @@ func (e *Engine) executeAllSelfContained(ctx context.Context, alltemplates []*te
 				planned()
 			}
 			results.CompareAndSwap(false, match)
-		}(v, usesSharedTemplateBudget)
+		}(v, usesSharedTemplateBudget, pool)
 	}
 }
 
