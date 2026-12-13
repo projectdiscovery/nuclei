@@ -49,3 +49,25 @@ func TestSignKeepsBodyMarkerLine(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, verified)
 }
+
+// A comment appended after a foreign signature hides that signature from the
+// content extraction. Signing still has to refuse: otherwise appending a line
+// would be enough to take over an executable template somebody else signed.
+func TestSignRejectsResigningWithATrailingComment(t *testing.T) {
+	tmpl := &mockSignableTemplate{hasJavascript: true}
+	templateData := []byte("id: javascript-template")
+
+	foreignSignature, err := foreignSigner(t).Sign(templateData, tmpl)
+	require.NoError(t, err)
+
+	signed := templateData
+	signed = append(signed, []byte("\n"+foreignSignature)...)
+	signed = append(signed, []byte("\n# extra comment")...)
+
+	signature, content := ExtractSignatureAndContent(signed)
+	require.Empty(t, signature, "a signature that is no longer the last line is not the signature")
+	require.Contains(t, string(content), "# extra comment")
+
+	_, err = signer.Sign(signed, tmpl)
+	require.ErrorContains(t, err, "re-signing executable templates are not allowed")
+}
