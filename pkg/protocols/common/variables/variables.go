@@ -73,7 +73,7 @@ func (variables *Variable) UnmarshalYAML(unmarshal func(interface{}) error) erro
 	evaluated := variables.Evaluate(map[string]interface{}{})
 
 	for k, v := range evaluated {
-		variables.Set(k, v)
+		variables.setDecoded(k, v)
 	}
 
 	return nil
@@ -98,7 +98,7 @@ func (variables *Variable) UnmarshalJSON(data []byte) error {
 	evaluated := variables.Evaluate(map[string]interface{}{})
 
 	for k, v := range evaluated {
-		variables.Set(k, v)
+		variables.setDecoded(k, v)
 	}
 
 	return nil
@@ -162,7 +162,7 @@ func (variables *Variable) CloneWith(cloneValue func(key string, value interface
 	clone.InsertionOrderedStringMap = *utils.NewEmptyInsertionOrderedStringMap(variables.Len())
 
 	variables.ForEach(func(key string, value interface{}) {
-		clone.Set(key, cloneValue(key, value))
+		clone.setDecoded(key, cloneValue(key, value))
 	})
 
 	clone.evalOrder = append([]string(nil), variables.evalOrder...)
@@ -173,6 +173,23 @@ func (variables *Variable) CloneWith(cloneValue func(key string, value interface
 	}
 
 	return clone
+}
+
+// Set stores value under key.
+//
+// The static values were worked out from the values the template was decoded with,
+// so a value set afterwards invalidates all of them: a variable that read the old
+// value would otherwise keep the result it had then, and Evaluate would answer
+// with a value that no longer matches what is stored.
+func (variables *Variable) Set(key string, value interface{}) {
+	variables.InsertionOrderedStringMap.Set(key, value)
+	variables.staticValues = nil
+}
+
+// setDecoded stores a value the template itself was decoded with. The static
+// values were worked out from exactly those values, so they still hold.
+func (variables *Variable) setDecoded(key string, value interface{}) {
+	variables.InsertionOrderedStringMap.Set(key, value)
 }
 
 // GetAll returns all variables as a map

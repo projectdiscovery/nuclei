@@ -544,3 +544,24 @@ func TestUnmarshalJSONKeepsDeclaredOrderForCrossReferences(t *testing.T) {
 		require.Equal(t, "base/middle/base-suffix", values["bb"])
 	}
 }
+
+// TestSetInvalidatesStaticValues pins that a value set after the template was
+// decoded is the value the variable evaluates to. The static values are worked
+// out once, from the values the template was decoded with, so a value that
+// changes afterwards has to retire them.
+func TestSetInvalidatesStaticValues(t *testing.T) {
+	data := `
+base: value
+label: "{{base}}-label"
+`
+	variables := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte(data), &variables))
+
+	require.Equal(t, "value-label", variables.Evaluate(map[string]interface{}{})["label"])
+
+	variables.Set("base", "changed")
+
+	evaluated := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "changed", evaluated["base"])
+	require.Equal(t, "changed-label", evaluated["label"], "label must follow the value that is set")
+}
