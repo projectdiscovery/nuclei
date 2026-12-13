@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -94,7 +95,7 @@ func TestSaveResumeConfigReportsUnwritableDirectory(t *testing.T) {
 
 	err := resumeRunner(t, "first").SaveResumeConfig(path)
 	require.Error(t, err, "an unwritable directory must be reported")
-	require.Contains(t, err.Error(), path, "the error names the file that was not written")
+	require.ErrorContains(t, err, strconv.Quote(path), "the error names the file that was not written")
 	require.NoFileExists(t, path)
 }
 
