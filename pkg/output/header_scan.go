@@ -19,12 +19,14 @@ func redactHeaderValues(data string, set compiledRedaction, present []bool) stri
 		}
 		key := set.keys[i]
 		if !headerScanSafeKey(key) {
-			// A key the scan cannot resume past on its own: an empty key, or one
-			// holding a byte the scan reads as a value boundary. A key containing
-			// such a byte can itself span the byte the scan would resume after,
-			// which would hide a later occurrence, and an empty key has no text to
-			// find at all. The regexp built for this key is exact by construction,
-			// and a key like this costs nothing worth optimizing for.
+			// A key the scan cannot handle on its own: an empty key, one holding a
+			// byte the scan reads as a value boundary, or one holding whitespace.
+			// A key containing a boundary byte can itself span the byte the scan
+			// would resume after, which would hide a later occurrence, and a key
+			// of whitespace makes the scan walk the same whitespace run again
+			// from every byte of it. The regexp built for this key is exact by
+			// construction and linear, and a key like this costs nothing worth
+			// optimizing for.
 			data = set.headers[i].ReplaceAllString(data, `$1***$3`)
 			continue
 		}
@@ -34,13 +36,21 @@ func redactHeaderValues(data string, set compiledRedaction, present []bool) stri
 }
 
 // headerScanSafeKey reports whether redactHeaderValue finds every occurrence of
-// key without the regexp fallback.
+// key in linear time without the regexp fallback.
 func headerScanSafeKey(key string) bool {
 	if key == "" {
 		return false
 	}
 	for i := 0; i < len(key); i++ {
-		if isHeaderValueExcluded(key[i]) {
+		c := key[i]
+		if isHeaderValueExcluded(c) {
+			return false
+		}
+		// A key holding whitespace of its own can end right where the run the
+		// scan skips before the colon begins, so a body that is mostly
+		// whitespace makes the scan walk the same run again from every byte of
+		// it. Ordinary header names have no whitespace in them.
+		if isRegexSpace(c) {
 			return false
 		}
 	}
