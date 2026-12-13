@@ -96,3 +96,34 @@ func TestCompileMatchersRejectsNegativeSize(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "size")
 }
+
+// TestCompileMatchersRejectsUnknownEncoding pins that an encoding spelling the
+// compiler does not implement is an error. It used to be ignored, so the word
+// kept its encoded form and could never match the bytes it describes, which
+// reads like the response not carrying the pattern.
+func TestCompileMatchersRejectsUnknownEncoding(t *testing.T) {
+	for _, encoding := range []string{"base64", "HEX", "hex ", "utf8"} {
+		t.Run(encoding, func(t *testing.T) {
+			matcher := &Matcher{
+				Type:     MatcherTypeHolder{MatcherType: WordsMatcher},
+				Encoding: encoding,
+				Words:    []string{"50494e47"},
+			}
+			err := matcher.CompileMatchers()
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "encoding")
+		})
+	}
+
+	t.Run("hex still decodes", func(t *testing.T) {
+		matcher := &Matcher{
+			Type:     MatcherTypeHolder{MatcherType: WordsMatcher},
+			Encoding: "hex",
+			Words:    []string{"50494e47"},
+		}
+		require.NoError(t, matcher.CompileMatchers())
+
+		matched, _ := matcher.MatchWords("PING", nil)
+		require.True(t, matched)
+	})
+}

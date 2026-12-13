@@ -38,6 +38,13 @@ func (matcher *Matcher) CompileMatchers() error {
 		return err
 	}
 
+	// An unknown encoding used to be ignored, so the word kept its encoded form
+	// and could never match the decoded bytes. Only hex is implemented, and a
+	// spelling like HEX or "hex " is a typo, not a request for something else.
+	if matcher.Encoding != "" && matcher.Encoding != "hex" {
+		return fmt.Errorf("unknown encoding specified: %s", matcher.Encoding)
+	}
+
 	// A negative size can never equal a response length, so the matcher would
 	// silently never match and read like the target not having the expected body.
 	if matcher.matcherType == SizeMatcher {
