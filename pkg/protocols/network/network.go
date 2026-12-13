@@ -169,6 +169,9 @@ func (request *Request) GetID() string {
 
 // Compile compiles the protocol request for further execution.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
+	if err := protocols.ValidateOperatorParts("network", RequestPartDefinitions, &request.Operators); err != nil {
+		return err
+	}
 	var err error
 
 	request.options = options

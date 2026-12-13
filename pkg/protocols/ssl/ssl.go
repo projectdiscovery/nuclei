@@ -121,6 +121,9 @@ func (request *Request) IsClusterable() bool {
 
 // Compile compiles the request generators preparing any requests possible.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
+	if err := protocols.ValidateOperatorParts("ssl", RequestPartDefinitions, &request.Operators); err != nil {
+		return err
+	}
 	request.options = options
 
 	client, err := networkclientpool.Get(options.Options, &networkclientpool.Configuration{
@@ -471,14 +474,12 @@ var RequestPartDefinitions = map[string]string{
 	"key_exchange":     "Key exchange is the TLS key exchange group negotiated in the handshake",
 	"not_after":        "Timestamp after which the remote cert expires",
 	"not_before":       "Timestamp before which the certificate is not valid",
-	"probe_status":     "Probe status indicates if the probe was successful",
 	"serial":           "Serial is the serial number of the certificate",
 	"sni":              "SNI is the server name indication used in the handshake",
 	"subject_an":       "Subject AN is the list of subject alternative names",
 	"subject_cn":       "Subject CN is the common name of the certificate subject",
 	"subject_dn":       "Subject DN is the distinguished name of the certificate subject",
 	"subject_org":      "Subject organization is the organization of the certificate subject",
-	"tls_connection":   "TLS connection is the type of TLS connection used",
 	"tls_version":      "TLS version is the version of the TLS protocol used",
 }
 

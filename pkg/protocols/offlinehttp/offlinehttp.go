@@ -21,22 +21,20 @@ type Request struct {
 // description. Multiple definitions are separated by commas.
 // Definitions not having a name (generated on runtime) are prefixed & suffixed by <>.
 var RequestPartDefinitions = map[string]string{
-	"template-id":           "ID of the template executed",
-	"template-info":         "Info Block of the template executed",
-	"template-path":         "Path of the template executed",
-	"host":                  "Host is the input to the template",
-	"matched":               "Matched is the input which was matched upon",
-	"type":                  "Type is the type of request made",
-	"request":               "HTTP request made from the client",
-	"response":              "HTTP response received from server",
-	"status_code":           "Status Code received from the Server",
-	"body":                  "HTTP response body received from server (default)",
-	"content_length":        "HTTP Response content length",
-	"header,all_headers":    "HTTP response headers",
-	"duration":              "HTTP request time duration",
-	"all":                   "HTTP response body + headers",
-	"cookies_from_response": "HTTP response cookies in name:value format",
-	"headers_from_response": "HTTP response headers in name:value format",
+	"template-id":        "ID of the template executed",
+	"template-info":      "Info Block of the template executed",
+	"template-path":      "Path of the template executed",
+	"host":               "Host is the input to the template",
+	"matched":            "Matched is the input which was matched upon",
+	"type":               "Type is the type of request made",
+	"request":            "HTTP request made from the client",
+	"response":           "HTTP response received from server",
+	"status_code":        "Status Code received from the Server",
+	"body":               "HTTP response body received from server (default)",
+	"content_length":     "HTTP Response content length",
+	"header,all_headers": "HTTP response headers",
+	"duration":           "HTTP request time duration",
+	"all":                "HTTP response body + headers",
 }
 
 // GetID returns the unique ID of the request if any.
@@ -46,6 +44,9 @@ func (request *Request) GetID() string {
 
 // Compile compiles the protocol request for further execution.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
+	if err := protocols.ValidateOperatorParts("offlinehttp", RequestPartDefinitions, request.Operators); err != nil {
+		return err
+	}
 	operatorsList := options.Operators
 	if request.Operators != nil {
 		operatorsList = []*operators.Operators{request.Operators}

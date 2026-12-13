@@ -103,6 +103,9 @@ func (request *Request) GetID() string {
 
 // Compile compiles the protocol request for further execution.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
+	if err := protocols.ValidateOperatorParts("headless", RequestPartDefinitions, &request.Operators); err != nil {
+		return err
+	}
 	request.options = options
 
 	// TODO: logic similar to network + http => probably can be refactored

@@ -100,6 +100,9 @@ const (
 
 // Compile compiles the request generators preparing any requests possible.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
+	if err := protocols.ValidateOperatorParts("websocket", RequestPartDefinitions, &request.Operators); err != nil {
+		return err
+	}
 	request.options = options
 
 	client, err := networkclientpool.Get(options.Options, &networkclientpool.Configuration{

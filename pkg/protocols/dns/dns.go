@@ -140,6 +140,9 @@ func (r *Request) Options() *protocols.ExecutorOptions {
 
 // Compile compiles the protocol request for further execution.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
+	if err := protocols.ValidateOperatorParts("dns", RequestPartDefinitions, &request.Operators); err != nil {
+		return err
+	}
 	if request.Retries == 0 {
 		request.Retries = 3
 	}

@@ -54,6 +54,9 @@ type Request struct {
 
 // Compile compiles the request generators preparing any requests possible.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
+	if err := protocols.ValidateOperatorParts("whois", RequestPartDefinitions, &request.Operators); err != nil {
+		return err
+	}
 	var err error
 	if request.Server != "" {
 		request.parsedServerURL, err = url.Parse(request.Server)

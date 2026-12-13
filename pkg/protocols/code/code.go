@@ -90,6 +90,9 @@ type Request struct {
 
 // Compile compiles the request generators preparing any requests possible.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
+	if err := protocols.ValidateOperatorParts("code", RequestPartDefinitions, &request.Operators); err != nil {
+		return err
+	}
 	request.options = options
 
 	gozeroOptions := &gozero.Options{
