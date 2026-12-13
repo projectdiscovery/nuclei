@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/miekg/dns"
@@ -25,9 +27,43 @@ import (
 
 // EvalWithOptions evaluates an expression with the current scan's network policy.
 // Cached expressions remain context-free; scan authority is never stored in them.
+//
+// An expression that calls a network helper is parsed against a helper set bound
+// to one scan. That set and that parse are kept, because a matcher evaluates the
+// same expression for every request and neither depends on the values.
 func EvalWithOptions(expression *govaluate.EvaluableExpression, values map[string]interface{}, options *types.Options) (interface{}, error) {
-	if options == nil || !hasNetworkHelper(expression.String()) {
+	source := expression.String()
+	if options == nil || !hasNetworkHelper(source) {
 		return expression.Evaluate(values)
+	}
+
+	key := boundExpressionKey{options: options, source: source}
+	if cached, ok := boundExpressions.load(key); ok {
+		return cached.Evaluate(values)
+	}
+
+	bound, err := govaluate.NewEvaluableExpressionWithFunctions(source, boundHelperFunctions(options))
+	if err != nil {
+		return nil, err
+	}
+
+	boundExpressions.store(key, bound)
+
+	return bound.Evaluate(values)
+}
+
+// boundExpressionKey identifies a parse against one scan's helper set.
+type boundExpressionKey struct {
+	options *types.Options
+	source  string
+}
+
+// boundHelperFunctions returns the helper set with the network helpers bound to
+// one scan. The set is built once per scan: cloning the registry and building
+// the closures for every evaluation was the cost of every network helper call.
+func boundHelperFunctions(options *types.Options) map[string]govaluate.ExpressionFunction {
+	if cached, ok := boundHelpers.Load(options); ok {
+		return cached.(map[string]govaluate.ExpressionFunction)
 	}
 
 	functions := maps.Clone(HelperFunctions)
@@ -36,12 +72,18 @@ func EvalWithOptions(expression *govaluate.EvaluableExpression, values map[strin
 	functions["publicip"] = functions["public_ip"]
 	functions["jarm"] = func(args ...interface{}) (interface{}, error) { return jarm(options, args...) }
 
-	bound, err := govaluate.NewEvaluableExpressionWithFunctions(expression.String(), functions)
-	if err != nil {
-		return nil, err
+	// Bounded: a process that runs many scans must not keep one set per scan.
+	if boundHelperCount.Add(1) > maxBoundHelpers {
+		boundHelpers.Range(func(key, _ any) bool {
+			boundHelpers.Delete(key)
+			return true
+		})
+		boundHelperCount.Store(1)
 	}
 
-	return bound.Evaluate(values)
+	boundHelpers.Store(options, functions)
+
+	return functions
 }
 
 // networkHelperCall matches a helper invocation, not a substring in another
@@ -49,8 +91,83 @@ func EvalWithOptions(expression *govaluate.EvaluableExpression, values map[strin
 // network helper, so an unrecognized spelling cannot bypass the gate.
 var networkHelperCall = regexp.MustCompile(`\b(?:public_ip|publicip|resolve|jarm)\s*\(`)
 
+const (
+	// maxBoundHelpers bounds the scans whose bound helper sets are kept.
+	maxBoundHelpers = 64
+
+	// maxNetworkHelperChecks bounds the expression texts whose network-helper
+	// answer is kept. The answer depends on the text alone.
+	maxNetworkHelperChecks = 4096
+)
+
+var (
+	boundHelpers           sync.Map // *types.Options -> map[string]govaluate.ExpressionFunction
+	boundHelperCount       atomic.Int64
+	boundExpressions       boundedExpressionCache
+	networkHelperCallCache boundedTextFlags
+)
+
 func hasNetworkHelper(expression string) bool {
-	return networkHelperCall.MatchString(stripQuotedStrings(expression))
+	if known, ok := networkHelperCallCache.load(expression); ok {
+		return known
+	}
+
+	answer := networkHelperCall.MatchString(stripQuotedStrings(expression))
+	networkHelperCallCache.store(expression, answer)
+
+	return answer
+}
+
+// boundedExpressionCache keeps the parses made against one scan's helper set.
+type boundedExpressionCache struct {
+	entries sync.Map
+	size    atomic.Int64
+}
+
+func (c *boundedExpressionCache) load(key boundExpressionKey) (*govaluate.EvaluableExpression, bool) {
+	value, ok := c.entries.Load(key)
+	if !ok {
+		return nil, false
+	}
+
+	return value.(*govaluate.EvaluableExpression), true
+}
+
+func (c *boundedExpressionCache) store(key boundExpressionKey, value *govaluate.EvaluableExpression) {
+	if _, loaded := c.entries.LoadOrStore(key, value); loaded {
+		return
+	}
+
+	if c.size.Add(1) > maxNetworkHelperChecks {
+		c.entries.Clear()
+		c.size.Store(1)
+	}
+}
+
+// boundedTextFlags keeps one boolean answer per text.
+type boundedTextFlags struct {
+	entries sync.Map
+	size    atomic.Int64
+}
+
+func (c *boundedTextFlags) load(key string) (bool, bool) {
+	value, ok := c.entries.Load(key)
+	if !ok {
+		return false, false
+	}
+
+	return value.(bool), true
+}
+
+func (c *boundedTextFlags) store(key string, value bool) {
+	if _, loaded := c.entries.LoadOrStore(key, value); loaded {
+		return
+	}
+
+	if c.size.Add(1) > maxNetworkHelperChecks {
+		c.entries.Clear()
+		c.size.Store(1)
+	}
 }
 
 func stripQuotedStrings(expression string) string {
