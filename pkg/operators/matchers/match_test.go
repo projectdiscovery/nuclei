@@ -765,3 +765,17 @@ func TestMatcherMatchDSLLeavesEscapedBracesAlone(t *testing.T) {
 
 	require.True(t, matcher.MatchDSL(data))
 }
+
+// TestMatcherMatchDSLResolvesHelperOnlyMarker covers a marker inside a string
+// literal that reads no variable but holds a helper call: it is a marker all the
+// same, and resolving it is what makes the comparison see the helper's value.
+func TestMatcherMatchDSLResolvesHelperOnlyMarker(t *testing.T) {
+	matcher := &Matcher{
+		Type: MatcherTypeHolder{MatcherType: DSLMatcher},
+		DSL:  []string{`contains(body, '{{to_lower("ALICE")}}')`},
+	}
+	require.NoError(t, matcher.CompileMatchers())
+
+	require.True(t, matcher.MatchDSL(map[string]interface{}{"body": "alice"}))
+	require.False(t, matcher.MatchDSL(map[string]interface{}{"body": "bob"}))
+}
