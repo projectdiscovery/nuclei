@@ -61,6 +61,11 @@ func cookieCorpus() []string {
 		"Cookiex: not-a-cookie\r\n",
 		"X-Cookie: also-not\r\n",
 		"Cookie: a=b\r\nContent-Length: 0\r\nCookie: c=d\r\n",
+		// A name spelled with the Kelvin sign folds to k, and the regexp
+		// matched it; a vertical tab is not whitespace to \s and the regexp
+		// did not.
+		"Coo\u212aie: session=abc;theme=dark\r\n",
+		"Cookie=Cookie\v:secret",
 	}
 }
 
@@ -150,4 +155,28 @@ func BenchmarkScanCookieHeadersRegexp(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_ = cookieHeaderValue.FindAllStringSubmatchIndex(body, -1)
 	}
+}
+
+// The two cases a byte-wise name comparison and a hand-written whitespace set
+// got wrong: a name spelled with the Kelvin sign, which the case-insensitive
+// regexp folded to k, and a vertical tab, which the regexp class \s does not
+// accept. The custom-only key makes the difference visible in the output: when
+// the header is found, the cookie value keeps its own fields, and when it is
+// not, the query pass masks them.
+func TestScanCookieHeadersFoldsUnicodeNamesAndRejectsVerticalTab(t *testing.T) {
+	cookiePatterns := compileRedactPatterns([]string{"session"}).cookies
+
+	kelvin := "Coo\u212aie: session=abc;theme=dark\r\n"
+	require.Equal(t, redactCookieHeadersWithRegexp(kelvin, cookiePatterns), redactCookieHeaderValues(kelvin, cookiePatterns))
+	require.Len(t, scanCookieHeaders(kelvin), 1)
+	require.Contains(t, redactCookieHeaderValues(kelvin, cookiePatterns), ";theme=dark")
+
+	verticalTab := "Cookie=Cookie\v:secret"
+	require.Equal(t, redactCookieHeadersWithRegexp(verticalTab, cookiePatterns), redactCookieHeaderValues(verticalTab, cookiePatterns))
+	require.Empty(t, scanCookieHeaders(verticalTab))
+
+	// Form feed stays whitespace, because the regexp accepted it.
+	formFeed := "Cookie\f:session=abc\r\n"
+	require.Equal(t, redactCookieHeadersWithRegexp(formFeed, cookiePatterns), redactCookieHeaderValues(formFeed, cookiePatterns))
+	require.Len(t, scanCookieHeaders(formFeed), 1)
 }

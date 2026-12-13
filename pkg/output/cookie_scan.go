@@ -3,6 +3,8 @@ package output
 import (
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // cookieHeaderMatch is one Cookie or Set-Cookie header found in a body: where
@@ -71,38 +73,56 @@ func scanCookieHeaders(data string) []cookieHeaderMatch {
 // starting at i, or 0 when there is none. The regexp alternation tries Cookie
 // first at each position, so this does too.
 func cookieHeaderNameAt(data string, i int) int {
-	if hasPrefixFold(data[i:], "cookie") {
-		return i + len("cookie")
+	if end := matchFoldPrefix(data[i:], "cookie"); end > 0 {
+		return i + end
 	}
-	if hasPrefixFold(data[i:], "set-cookie") {
-		return i + len("set-cookie")
+	if end := matchFoldPrefix(data[i:], "set-cookie"); end > 0 {
+		return i + end
 	}
 	return 0
 }
 
-// hasPrefixFold reports whether s starts with prefix, ignoring ASCII case. The
-// names it is used for are ASCII, so folding beyond ASCII cannot change the
-// answer.
-func hasPrefixFold(s, prefix string) bool {
-	if len(s) < len(prefix) {
-		return false
-	}
-	for i := 0; i < len(prefix); i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
+// matchFoldPrefix reports the number of bytes of s taken by name when s starts
+// with name under the folding a case-insensitive regexp uses, or 0 when it does
+// not. Folding is Unicode simple folding rather than ASCII lowercasing, because
+// `(?i)cookie` also matches a name spelled with the Kelvin sign, which folds to
+// k, and a scan that missed that name would leave the header unmasked.
+func matchFoldPrefix(s, name string) int {
+	offset := 0
+	for _, want := range name {
+		if offset >= len(s) {
+			return 0
 		}
-		if c != prefix[i] {
-			return false
+		got, size := utf8.DecodeRuneInString(s[offset:])
+		if !foldEqual(got, want) {
+			return 0
 		}
+		offset += size
 	}
-	return true
+	return offset
 }
 
-// isRegexSpace reports whether c is matched by the regexp class \s.
+// foldEqual reports whether a and b are equal under Unicode simple folding,
+// which is what the regexp engine compares with under `(?i)`.
+func foldEqual(a, b rune) bool {
+	if a == b {
+		return true
+	}
+	for r := unicode.SimpleFold(a); r != a; r = unicode.SimpleFold(r) {
+		if r == b {
+			return true
+		}
+	}
+	return false
+}
+
+// isRegexSpace reports whether c is matched by the regexp class \s, which is
+// space, tab, form feed, carriage return and line feed. It is not \v: the
+// class the writer used before did not accept a vertical tab, and accepting one
+// here would let a value the old code masked through.
 func isRegexSpace(c byte) bool {
 	switch c {
-	case ' ', '\t', '\n', '\v', '\f', '\r':
+	case ' ', '\t', '\n', '\f', '\r':
 		return true
 	}
 	return false
