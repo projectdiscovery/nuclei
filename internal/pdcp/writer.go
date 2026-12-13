@@ -199,14 +199,18 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 	defer func() {
 		u.done <- struct{}{}
 		close(u.done)
-		if dropped := u.dropped.Load(); dropped > 0 {
+		dropped := u.dropped.Load()
+		if dropped > 0 {
 			u.Logger.Warning().Msgf("Dropped %d scan result(s) the cloud uploader could not keep up with", dropped)
 		}
+		// counter counts the records read from the pipe, so the records dropped
+		// ahead of the uploader are not among those uploaded.
+		uploaded := int64(u.counter.Load()) - dropped
 		// if no scanid is generated no results were uploaded
 		if scanID := u.getScanID(); scanID == "" {
 			u.Logger.Verbose().Msgf("Scan results upload to cloud skipped, no results found to upload")
 		} else {
-			u.Logger.Info().Msgf("%v Scan results uploaded to cloud, you can view scan results at %v", u.counter.Load(), getScanDashBoardURL(scanID, u.getTeamID()))
+			u.Logger.Info().Msgf("%v Scan results uploaded to cloud, you can view scan results at %v", uploaded, getScanDashBoardURL(scanID, u.getTeamID()))
 		}
 	}()
 	// temporary buffer to store the results
