@@ -48,3 +48,28 @@ func TestApplyNewEngineOptionsCopiesPerRun(t *testing.T) {
 
 	require.NotSame(t, first.Options, second.Options, "each run copies the options once for itself")
 }
+
+// A load that reuses an engine's options after changing them takes a fresh
+// copy. The SDK reloads templates through LoadAllTemplates on the same engine
+// options, and the templates that load compiles must see the options it was
+// given rather than the previous load's.
+//
+//nolint:paralleltest // the shared copy is a per-run guard under test
+func TestResetSharedOptionsTakesAFreshCopy(t *testing.T) {
+	callerOptions := &types.Options{}
+	engine := &ExecutorOptions{Options: callerOptions}
+
+	first := &ExecutorOptions{}
+	first.ApplyNewEngineOptions(engine)
+
+	// the second load changes the engine's options in place, as the SDK does
+	callerOptions.Timeout = 1
+	engine.ResetSharedOptions()
+
+	second := &ExecutorOptions{}
+	second.ApplyNewEngineOptions(engine)
+
+	require.NotSame(t, first.Options, second.Options, "a reload takes a fresh copy of the options")
+	require.Equal(t, 1, second.Options.Timeout, "the reloaded copy carries the options the load was given")
+	require.Zero(t, first.Options.Timeout, "the previous load keeps its own copy")
+}

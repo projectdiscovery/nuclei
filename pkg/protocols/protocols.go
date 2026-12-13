@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"reflect"
-	"sync"
 	"sync/atomic"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
@@ -160,10 +159,11 @@ type ExecutorOptions struct {
 	// DoNotCache bool disables optional caching of the templates structure
 	DoNotCache bool
 
-	// optionsForRuns is the copy of Options that sharedOptions makes once and
-	// gives to every cache-hit template compiled against this run.
-	optionsForRuns *types.Options
-	optionsOnce    sync.Once
+	// optionsForRuns is the copy of Options that sharedOptions makes once per
+	// load and gives to every cache-hit template compiled by it. A load that
+	// reuses these options after changing them clears it first, so the
+	// templates it compiles see the options it was given.
+	optionsForRuns atomic.Pointer[types.Options]
 
 	Colorizer      *aurora.Aurora
 	WorkflowLoader model.WorkflowLoader
@@ -759,10 +759,22 @@ func (e *ExecutorOptions) ResetScanState() {
 // ApplyNewEngineOptions for each cached template, and nothing writes to the
 // copy once the run is set up.
 func (n *ExecutorOptions) sharedOptions() *types.Options {
-	n.optionsOnce.Do(func() {
-		n.optionsForRuns = n.Options.Copy()
-	})
-	return n.optionsForRuns
+	if shared := n.optionsForRuns.Load(); shared != nil {
+		return shared
+	}
+	// Two loads of the same options can race here; the first copy published
+	// wins and the other is dropped.
+	n.optionsForRuns.CompareAndSwap(nil, n.Options.Copy())
+
+	return n.optionsForRuns.Load()
+}
+
+// ResetSharedOptions drops the copy sharedOptions made, so the next template
+// compiled against these options takes a fresh copy of them. A load that reuses
+// an engine's options after changing them has to call this, or the templates it
+// compiles share the copy the previous load made.
+func (n *ExecutorOptions) ResetSharedOptions() {
+	n.optionsForRuns.Store(nil)
 }
 
 // ApplyNewEngineOptions updates an existing ExecutorOptions with options from a new engine. This
