@@ -40,3 +40,22 @@ func TestResponseStoreReusesOnlyBoundedRecordBuffers(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "first\n"+large+"\nlast\n", string(data))
 }
+
+// One file that cannot be written is that file's failure. The responses of the
+// other hosts and templates still reach their own files instead of the store
+// giving up on all of them.
+func TestResponseStoreKeepsStoringAfterOneFileFails(t *testing.T) {
+	dir := t.TempDir()
+	// a directory where the first host's response file would go
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "http", "blocked_template.txt"), 0o700))
+
+	store := newResponseStore(dir, 2)
+	require.Error(t, store.Write("blocked", "template", "http", "response"), "the unwritable file reports its failure")
+
+	require.NoError(t, store.Write("other", "template", "http", "response"), "the other host still stores its response")
+	require.NoError(t, store.Close())
+
+	data, err := os.ReadFile(filepath.Join(dir, "http", "other_template.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "response\n", string(data))
+}

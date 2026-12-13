@@ -225,3 +225,23 @@ func TestStreamWritesAsItGoes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "first\nsecond\n", string(written))
 }
+
+// A report written over an existing file keeps the mode its owner gave it, the
+// same rule the stream and append modes follow. Only a file the sink creates
+// gets the private default.
+func TestReplaceKeepsTheModeOfAnExistingFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows reports every writable file as 0666")
+	}
+	path := filepath.Join(t.TempDir(), "scan.json")
+	require.NoError(t, os.WriteFile(path, []byte("previous\n"), 0o644))
+
+	writer, err := Open(Options{Path: path, Mode: Replace})
+	require.NoError(t, err)
+	require.NoError(t, writer.WriteLine([]byte("new")))
+	require.NoError(t, writer.Commit())
+
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o644), info.Mode().Perm(), "the replacement took the destination's mode")
+}
