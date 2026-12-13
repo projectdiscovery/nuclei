@@ -565,3 +565,22 @@ label: "{{base}}-label"
 	require.Equal(t, "changed", evaluated["base"])
 	require.Equal(t, "changed-label", evaluated["label"], "label must follow the value that is set")
 }
+
+// TestExactKeyDependencyIsNotStatic covers a variable that reads a declared key
+// whose name is not an identifier. The key reads a runtime value, so the
+// variable that reads it has to be evaluated per request: treating it as static
+// freezes the decode-time result.
+func TestExactKeyDependencyIsNotStatic(t *testing.T) {
+	data := `
+a: left
+b: right
+"a+b": "{{Host}}"
+alias: "{{a+b}}"
+`
+	variables := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte(data), &variables))
+
+	evaluated := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "example.com", evaluated["a+b"])
+	require.Equal(t, "example.com", evaluated["alias"])
+}

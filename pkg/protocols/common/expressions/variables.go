@@ -351,9 +351,12 @@ func braceReferences(data string) []referencedName {
 
 		// A marker that names no variable can still name a key: a key does not
 		// have to be an identifier, so "{{123}}" reads the key "123" even
-		// though it parses as a number. The caller drops candidates that are
-		// not declared keys.
-		if err != nil || len(compiled.Vars()) == 0 {
+		// though it parses as a number. The renderer gives an exact key
+		// precedence over the expression the marker parses to, so a marker that
+		// is not a call is a candidate in its own right as well: "{{a+b}}" reads
+		// the key "a+b" when one is declared. The caller drops the candidates
+		// that are not declared keys.
+		if err != nil || len(compiled.Vars()) == 0 || !isCallMarker(match[1]) {
 			reads = append(reads, referencedName{pos: pos, name: match[1]})
 		}
 
@@ -367,6 +370,24 @@ func braceReferences(data string) []referencedName {
 	}
 
 	return reads
+}
+
+// isCallMarker reports whether a marker is a helper call, whose arguments name
+// what it reads, rather than an expression that can itself be a declared key.
+func isCallMarker(marker string) bool {
+	marker = strings.TrimSpace(marker)
+	for index := 0; index < len(marker); index++ {
+		char := marker[index]
+		switch {
+		case char == '(':
+			return index > 0
+		case char == '_' || char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9':
+		default:
+			return false
+		}
+	}
+
+	return false
 }
 
 // sectionReferences returns the names read by the § § markers in data.
