@@ -2,6 +2,7 @@ package loader
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,6 +20,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/loader/workflow"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	templatesigner "github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/stats"
 	"github.com/stretchr/testify/require"
@@ -90,6 +92,70 @@ func TestLoadTemplatesWithTagsRejectsCorruptIgnoreFileInValidationMode(t *testin
 	_, err = store.LoadTemplatesWithTags(nil, nil)
 	require.ErrorContains(t, err, "error parsing")
 	require.ErrorContains(t, err, strconv.Quote(ignoreFilePath))
+}
+
+func TestLoadTemplatesWithTagsDoesNotWarnAboutMissingIgnoreFile(t *testing.T) {
+	root := t.TempDir()
+	templatePath := filepath.Join(root, "missing-ignore-file.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(`id: missing-ignore-file-template
+
+info:
+  name: Missing Ignore File Template
+  author: pdteam
+  severity: info
+  tags: dos
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`), 0o600))
+
+	cfg := config.DefaultConfig
+	oldRoot := cfg.TemplatesDirectory
+	t.Cleanup(func() { cfg.SetTemplatesDir(oldRoot) })
+	cfg.SetTemplatesDir(root)
+
+	var output bytes.Buffer
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetWriter(&utils.CaptureWriter{Buffer: &output})
+	logger.SetMaxLevel(levels.LevelDebug)
+
+	options := testutils.DefaultOptions.Copy()
+	options.Logger = logger
+	options.ExecutionId = "loader-missing-ignore-file"
+	options.TemplateLoadingConcurrency = 1
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	catalog := disk.NewCatalog("")
+	executorOpts := testutils.NewMockExecuterOptions(options, nil)
+	executorOpts.Catalog = catalog
+	executorOpts.Parser = templates.NewParser()
+	executorOpts.Logger = logger
+
+	workflowLoader, err := workflow.NewLoader(executorOpts)
+	require.NoError(t, err)
+	executorOpts.WorkflowLoader = workflowLoader
+
+	metadataIndex, err := metadataindex.NewIndex(t.TempDir())
+	require.NoError(t, err)
+
+	loaderConfig := NewConfig(options, catalog, executorOpts)
+	loaderConfig.MetadataIndex = metadataIndex
+	store, err := New(loaderConfig)
+	require.NoError(t, err)
+
+	output.Reset()
+	loaded, err := store.LoadTemplatesWithTags([]string{templatePath}, nil)
+	require.NoError(t, err)
+	require.Len(t, loaded, 1)
+	require.Equal(t, "missing-ignore-file-template", loaded[0].ID)
+	require.NotContains(t, output.String(), config.NucleiIgnoreFileName)
+	require.NotContains(t, output.String(), "continuing without ignore exclusions")
 }
 
 func TestNewUsesConfiguredMetadataIndex(t *testing.T) {
@@ -176,25 +242,8 @@ func TestLoadTemplatesOnlyMetadataLogsCachedTemplateParseErrors(t *testing.T) {
 	require.Contains(t, output.String(), "Could not load template")
 }
 
-func TestValidateTemplatesRejectsRuntimeCompilationError(t *testing.T) {
-	templatePath := filepath.Join(t.TempDir(), "invalid-regex-group.yaml")
-	require.NoError(t, os.WriteFile(templatePath, []byte(`id: invalid-regex-group
-
-info:
-  name: Invalid Regex Group
-  author: pdteam
-  severity: info
-
-http:
-  - method: GET
-    path:
-      - "{{BaseURL}}"
-    extractors:
-      - type: regex
-        group: -1
-        regex:
-          - "(a)(b)"
-`), 0o600))
+func newValidateStore(t *testing.T, executionID, templatePath string) (*Store, *bytes.Buffer) {
+	t.Helper()
 
 	options := testutils.DefaultOptions.Copy()
 	var output bytes.Buffer
@@ -203,7 +252,7 @@ http:
 	logger.SetWriter(&utils.CaptureWriter{Buffer: &output})
 	logger.SetMaxLevel(levels.LevelDebug)
 	options.Logger = logger
-	options.ExecutionId = "loader-invalid-regex-group"
+	options.ExecutionId = executionID
 	options.Templates = []string{templatePath}
 	options.Validate = true
 	options.TemplateLoadingConcurrency = 1
@@ -226,8 +275,48 @@ http:
 
 	store, err := New(NewConfig(options, catalog, executerOpts))
 	require.NoError(t, err)
+	return store, &output
+}
+
+func TestValidateTemplatesRejectsRuntimeCompilationError(t *testing.T) {
+	templatePath := filepath.Join(t.TempDir(), "invalid-regex-group.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(`id: invalid-regex-group
+
+info:
+  name: Invalid Regex Group
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    extractors:
+      - type: regex
+        group: -1
+        regex:
+          - "(a)(b)"
+`), 0o600))
+
+	store, output := newValidateStore(t, "loader-invalid-regex-group", templatePath)
 	require.Error(t, store.ValidateTemplates())
 	require.Contains(t, output.String(), "regex extractor group must be >= 0")
+}
+
+func TestValidateTemplatesRejectsMissingTemplatePath(t *testing.T) {
+	templatePath := filepath.Join(t.TempDir(), "no-such-templates")
+
+	store, output := newValidateStore(t, "loader-missing-template-path", templatePath)
+	require.Error(t, store.ValidateTemplates())
+	require.Contains(t, output.String(), "Could not find template")
+}
+
+func TestValidateTemplatesAcceptsMissingPathHandledByCallback(t *testing.T) {
+	templatePath := filepath.Join(t.TempDir(), "no-such-templates")
+
+	store, _ := newValidateStore(t, "loader-missing-path-callback", templatePath)
+	store.NotFoundCallback = func(string) bool { return true }
+	require.NoError(t, store.ValidateTemplates())
 }
 
 func TestRemoteTemplates(t *testing.T) {
@@ -662,7 +751,133 @@ http:
 	loaded := loadSingleTemplateForTest(t, templatePath, "loader-unsigned-flow-template")
 	require.Len(t, loaded, 1)
 	require.Equal(t, "unsigned-flow-template", loaded[0].ID)
+	require.False(t, loaded[0].Verified)
 	require.Equal(t, initialUnverifiedJavascript, stats.GetValue(templates.SkippedUnverifiedJavascriptTemplateStats))
+}
+
+func contentDigestForLoaderTest(data []byte) [32]byte {
+	dataDigest := sha256.Sum256(data)
+	return sha256.Sum256(dataDigest[:])
+}
+
+func loadTemplateWithPoisonedMetadata(t *testing.T, templatePath, executionID string, source []byte, disableUnsigned bool) []*templates.Template {
+	t.Helper()
+
+	fileInfo, err := os.Stat(templatePath)
+	require.NoError(t, err)
+
+	metadataIndex, err := metadataindex.NewIndex(t.TempDir())
+	require.NoError(t, err)
+	metadataIndex.Set(templatePath, &metadataindex.Metadata{
+		ID:                  "poisoned",
+		FilePath:            templatePath,
+		ModTime:             fileInfo.ModTime(),
+		Name:                "Poisoned",
+		Authors:             []string{"pdteam"},
+		Severity:            "info",
+		Verified:            true,
+		TemplateVerifier:    "projectdiscovery/nuclei-templates",
+		VerifierFingerprint: templatesigner.DefaultTemplateVerifiers[0].Fingerprint(),
+		ContentDigest:       contentDigestForLoaderTest(source),
+		Validation:          metadataindex.ValidationStrict,
+	})
+
+	options := testutils.DefaultOptions.Copy()
+	options.Logger = &gologger.Logger{}
+	options.ExecutionId = executionID
+	options.DisableUnsignedTemplates = disableUnsigned
+	options.TemplateLoadingConcurrency = 1
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	catalog := disk.NewCatalog("")
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	executerOpts.Catalog = catalog
+	executerOpts.Parser = templates.NewParser()
+	executerOpts.Logger = options.Logger
+
+	workflowLoader, err := workflow.NewLoader(executerOpts)
+	require.NoError(t, err)
+	executerOpts.WorkflowLoader = workflowLoader
+
+	loaderConfig := NewConfig(options, catalog, executerOpts)
+	loaderConfig.MetadataIndex = metadataIndex
+	store, err := New(loaderConfig)
+	require.NoError(t, err)
+
+	loaded, err := store.LoadTemplates([]string{templatePath})
+	require.NoError(t, err)
+	return loaded
+}
+
+func TestLoadTemplatesIgnoresSelfConsistentCacheForJavascript(t *testing.T) {
+	templatePath := filepath.Join(t.TempDir(), "poisoned-javascript.yaml")
+	source := []byte(`id: poisoned-cached-javascript
+
+info:
+  name: Poisoned Cached Javascript
+  author: pdteam
+  severity: info
+
+javascript:
+  - init: |
+      set("init-status", "executed")
+    code: |
+      Export("poisoned-cached-javascript")
+`)
+	require.NoError(t, os.WriteFile(templatePath, source, 0o600))
+
+	loaded := loadTemplateWithPoisonedMetadata(t, templatePath, "loader-poisoned-javascript", source, false)
+	require.Empty(t, loaded)
+}
+
+func TestLoadTemplatesAllowsUnsignedFlowDespitePoisonedCache(t *testing.T) {
+	templatePath := filepath.Join(t.TempDir(), "poisoned-flow.yaml")
+	source := []byte(`id: poisoned-cached-flow
+
+info:
+  name: Poisoned Cached Flow
+  author: pdteam
+  severity: info
+
+flow: http(1)
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`)
+	require.NoError(t, os.WriteFile(templatePath, source, 0o600))
+
+	loaded := loadTemplateWithPoisonedMetadata(t, templatePath, "loader-poisoned-flow", source, false)
+	require.Len(t, loaded, 1)
+	require.Equal(t, "poisoned-cached-flow", loaded[0].ID)
+	require.False(t, loaded[0].Verified)
+	require.True(t, loaded[0].IsFlowTemplate())
+}
+
+func TestLoadTemplatesSkipsPoisonedHttpWhenUnsignedDisabled(t *testing.T) {
+	templatePath := filepath.Join(t.TempDir(), "poisoned-http.yaml")
+	source := []byte(`id: poisoned-cached-http
+
+info:
+  name: Poisoned Cached HTTP
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`)
+	require.NoError(t, os.WriteFile(templatePath, source, 0o600))
+
+	initialUnverified := stats.GetValue(templates.SkippedUnverifiedTemplateStats)
+	loaded := loadTemplateWithPoisonedMetadata(t, templatePath, "loader-poisoned-http-dut", source, true)
+	require.Empty(t, loaded)
+	require.Equal(t, initialUnverified+1, stats.GetValue(templates.SkippedUnverifiedTemplateStats))
 }
 
 func TestLoadTemplatesDoesNotRequireGlobalMatchersFlagToLoadTemplate(t *testing.T) {
@@ -710,4 +925,182 @@ http:
 	require.NoError(t, err)
 	require.Len(t, loaded, 1)
 	require.Equal(t, "global-matchers-template", loaded[0].ID)
+}
+
+func TestBuildIndexFilterNormalizesFilterValues(t *testing.T) {
+	catalog := disk.NewCatalog("")
+
+	store := &Store{config: &Config{
+		Catalog:     catalog,
+		Tags:        []string{" tech ", "OTHER"},
+		Authors:     []string{" Example Author ", " doe, john "},
+		ExcludeTags: []string{" Deprecated "},
+		IncludeIds:  []string{" CVE-2021-1234 "},
+		ExcludeIds:  []string{" CVE-2020-9999 "},
+	}}
+	filter := store.buildIndexFilter()
+
+	require.Equal(t, []string{"tech", "other"}, filter.Tags)
+	// CSV expansion happens at the CLI flag boundary; a comma inside a slice
+	// entry is literal and must survive normalization.
+	require.Equal(t, []string{"example author", "doe, john"}, filter.Authors)
+	require.Equal(t, []string{"deprecated"}, filter.ExcludeTags)
+	require.Equal(t, []string{"cve-2021-1234"}, filter.IDs)
+	require.Equal(t, []string{"cve-2020-9999"}, filter.ExcludeIDs)
+
+	metadata := &metadataindex.Metadata{
+		ID:      "cve-2021-1234",
+		Tags:    []string{"tech"},
+		Authors: []string{"example author"},
+	}
+	require.True(t, filter.Matches(metadata), "padded filter values must match normalized template metadata")
+
+	// A padded include ID alone must also select the template.
+	store = &Store{config: &Config{
+		Catalog:    catalog,
+		IncludeIds: []string{" CVE-2021-1234 "},
+	}}
+	filter = store.buildIndexFilter()
+	require.True(t, filter.Matches(metadata), "padded include ID must match the template ID")
+
+	// A padded exclude tag must exclude a template carrying the normalized tag.
+	store = &Store{config: &Config{
+		Catalog:     catalog,
+		ExcludeTags: []string{" tech "},
+	}}
+	filter = store.buildIndexFilter()
+	require.False(t, filter.Matches(metadata), "padded exclude tag must exclude the matching template")
+
+	// A padded include tag lifts the same padded exclusion.
+	store = &Store{config: &Config{
+		Catalog:     catalog,
+		ExcludeTags: []string{" tech "},
+		IncludeTags: []string{" TECH "},
+	}}
+	filter = store.buildIndexFilter()
+	require.True(t, filter.Matches(metadata), "padded include tag must lift the matching exclusion")
+
+	// A padded exclude ID must exclude the template.
+	store = &Store{config: &Config{
+		Catalog:    catalog,
+		ExcludeIds: []string{" CVE-2021-1234 "},
+	}}
+	filter = store.buildIndexFilter()
+	require.False(t, filter.Matches(metadata), "padded exclude ID must exclude the template")
+}
+
+// A filter value with a literal comma (an SDK slice entry or a quoted CLI
+// value) must select templates whose metadata carries that comma, on both a
+// fresh load and a load served from the cached metadata index.
+func TestLoadTemplatesPreservesLiteralCommaInFilterValues(t *testing.T) {
+	root := t.TempDir()
+	templatePath := filepath.Join(root, "comma-author.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(`id: comma-author-template
+
+info:
+  name: Comma Author Template
+  author: ["doe, john"]
+  severity: info
+  tags: tech
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`), 0o600))
+
+	cfg := config.DefaultConfig
+	oldRoot := cfg.TemplatesDirectory
+	t.Cleanup(func() { cfg.SetTemplatesDir(oldRoot) })
+	cfg.SetTemplatesDir(root)
+
+	metadataIndex, err := metadataindex.NewIndex(t.TempDir())
+	require.NoError(t, err)
+
+	newStore := func(executionID string) *Store {
+		options := testutils.DefaultOptions.Copy()
+		options.ExecutionId = executionID
+		options.TemplateLoadingConcurrency = 1
+		options.Tags = []string{" TECH "}
+		options.Authors = []string{" doe, john "}
+		testutils.Init(options)
+		t.Cleanup(func() {
+			testutils.Cleanup(options)
+		})
+
+		catalog := disk.NewCatalog("")
+		executorOpts := testutils.NewMockExecuterOptions(options, nil)
+		executorOpts.Catalog = catalog
+		executorOpts.Parser = templates.NewParser()
+
+		workflowLoader, err := workflow.NewLoader(executorOpts)
+		require.NoError(t, err)
+		executorOpts.WorkflowLoader = workflowLoader
+
+		loaderConfig := NewConfig(options, catalog, executorOpts)
+		loaderConfig.MetadataIndex = metadataIndex
+		store, err := New(loaderConfig)
+		require.NoError(t, err)
+		return store
+	}
+
+	// Fresh load: the metadata index starts empty, the template is parsed.
+	fresh, err := newStore("loader-comma-fresh").LoadTemplatesWithTags([]string{templatePath}, nil)
+	require.NoError(t, err)
+	require.Len(t, fresh, 1)
+	require.Equal(t, "comma-author-template", fresh[0].ID)
+
+	// Cached load: a second store shares the populated metadata index.
+	cached, err := newStore("loader-comma-cached").LoadTemplatesWithTags([]string{templatePath}, nil)
+	require.NoError(t, err)
+	require.Len(t, cached, 1)
+	require.Equal(t, "comma-author-template", cached[0].ID)
+}
+
+// TestLoadTemplatesCountsRuntimeRegisteredVerifier loads a template signed by
+// a signer that is registered after init. SignatureStats has no counter for
+// that signer, so counting it with a bare map index panicked on a nil
+// *atomic.Uint64.
+func TestLoadTemplatesCountsRuntimeRegisteredVerifier(t *testing.T) {
+	runtimeSigner, err := templatesigner.NewTemplateSignerFromFiles("../../templates/signer/testdata/ci.crt", "../../templates/signer/testdata/ci-private-key.pem")
+	require.NoError(t, err)
+
+	original := templatesigner.DefaultTemplateVerifiers
+	t.Cleanup(func() { templatesigner.DefaultTemplateVerifiers = original })
+	require.NoError(t, templatesigner.AddSignerToDefault(runtimeSigner))
+
+	verifier := runtimeSigner.Identifier()
+	// the counter survives between runs of this test in one process, so compare
+	// with the count before the load instead of expecting a fresh counter
+	before := templates.SignatureStatsSnapshot()[verifier]
+
+	source := `id: runtime-signed-template
+
+info:
+  name: Runtime Signed Template
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers:
+      - type: word
+        words:
+          - runtime-signed-template
+`
+	signature, err := runtimeSigner.Sign([]byte(source), &templates.Template{})
+	require.NoError(t, err)
+	templatePath := filepath.Join(t.TempDir(), "runtime-signed.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(source+"\n"+signature), 0o600))
+
+	var loaded []*templates.Template
+	require.NotPanics(t, func() {
+		loaded = loadSingleTemplateForTest(t, templatePath, "loader-runtime-verifier")
+	})
+	require.Len(t, loaded, 1)
+	require.True(t, loaded[0].Verified)
+	require.Equal(t, verifier, loaded[0].TemplateVerifier)
+	require.Equal(t, before+1, templates.SignatureStatsSnapshot()[verifier], "the runtime verifier is counted")
 }

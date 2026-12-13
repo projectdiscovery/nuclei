@@ -5,8 +5,8 @@ import (
 	"reflect"
 	"sync"
 
-	"github.com/projectdiscovery/goja"
 	"github.com/logrusorgru/aurora/v4"
+	"github.com/projectdiscovery/goja"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/gojs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -18,38 +18,60 @@ import (
 
 var jsOnce sync.Once
 
+// createNewRuntime creates a fresh clean JS runtime with registered builtins
+func createNewRuntime() *goja.Runtime {
+	runtime := protocolstate.NewJSRuntime()
+	registerBuiltins(runtime)
+	return runtime
+}
+
 // js runtime pool using sync.Pool
 var gojapool = &sync.Pool{
 	New: func() interface{} {
-		runtime := protocolstate.NewJSRuntime()
-		registerBuiltins(runtime)
-		return runtime
+		return createNewRuntime()
 	},
 }
 
 var sizedgojapool *sizedpool.SizedPool[*goja.Runtime]
 
-// GetJSRuntime returns a new JS runtime from pool
+// GetJSRuntime returns a JS runtime from the process-global pool.
+//
+// Deprecated: GetJSRuntime ignores cancellation and can block until another
+// scan releases a runtime. Use GetJSRuntimeContext.
 func GetJSRuntime(opts *types.Options) *goja.Runtime {
-	jsOnce.Do(func() {
-		if opts.JsConcurrency < 100 {
-			opts.JsConcurrency = 100
-		}
-		sizedgojapool, _ = sizedpool.New(
-			sizedpool.WithPool[*goja.Runtime](gojapool),
-			sizedpool.WithSize[*goja.Runtime](int64(opts.JsConcurrency)),
-		)
-	})
-	runtime, _ := sizedgojapool.Get(context.TODO())
+	runtime, _ := GetJSRuntimeContext(context.TODO(), opts)
 	return runtime
 }
 
-// PutJSRuntime returns a JS runtime to pool
+// GetJSRuntimeContext returns a JS runtime from the process-global pool.
+//
+// A runtime stays checked out for as long as the flow runs, including any wait
+// on the rate limiter, so this can block once the pool is saturated. The
+// context lets a cancelled scan stop waiting for a runtime it will not use.
+func GetJSRuntimeContext(ctx context.Context, opts *types.Options) (*goja.Runtime, error) {
+	jsOnce.Do(func() {
+		// Never write back to the caller's options: a reused *types.Options is
+		// read concurrently by the protocols of the engine that owns it, and a
+		// mutation here races with those reads. Size the pool from a local copy.
+		size := opts.JsConcurrency
+		if size < 100 {
+			size = 100
+		}
+		sizedgojapool, _ = sizedpool.New(
+			sizedpool.WithPool[*goja.Runtime](gojapool),
+			sizedpool.WithSize[*goja.Runtime](int64(size)),
+		)
+	})
+	return sizedgojapool.Get(ctx)
+}
+
+// PutJSRuntime returns a JS runtime to pool.
+// When reuse is false, a brand new clean runtime is replenished to avoid leaking globals.
 func PutJSRuntime(runtime *goja.Runtime, reuse bool) {
 	if reuse {
 		sizedgojapool.Put(runtime)
 	} else {
-		sizedgojapool.Put(gojapool.Get().(*goja.Runtime))
+		sizedgojapool.Put(createNewRuntime())
 	}
 }
 

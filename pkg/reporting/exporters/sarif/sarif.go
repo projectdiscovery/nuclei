@@ -2,14 +2,19 @@ package sarif
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/exportfile"
 	"github.com/projectdiscovery/sarif"
 )
 
@@ -19,6 +24,11 @@ const (
 	maxRuleReferences      = 8
 	fallbackTemplateRuleID = "nuclei-template"
 )
+
+// maxInfoValueLength keeps filled info whole for every template in
+// nuclei-templates (the longest field is under 3000 characters) while a
+// placeholder such as {{body}} cannot pour a whole response into the report.
+const maxInfoValueLength = 4096
 
 // Exporter is an exporter for nuclei sarif output format.
 type Exporter struct {
@@ -33,10 +43,30 @@ type Exporter struct {
 type Options struct {
 	// File is the file to export found sarif result to
 	File string `yaml:"file"`
+	// OmitRaw excludes the curl command, which is a rendering of the raw
+	// request, from the report
+	OmitRaw bool `yaml:"omit-raw"`
 }
+
+// defaultFile is used when no file is configured.
+const defaultFile = "nuclei-results.sarif"
 
 // New creates a new sarif exporter integration client based on options.
 func New(options *Options) (*Exporter, error) {
+	// An empty block in the generated reporting config must not end in a failed
+	// write after the scan: fall back to a default file, as the CSV and PDF
+	// exporters do, and check it can be written now.
+	opts := &Options{}
+	if options != nil {
+		*opts = *options
+	}
+	if opts.File == "" {
+		opts.File = defaultFile
+	}
+	if err := exportfile.CheckWritable(opts.File); err != nil {
+		return nil, err
+	}
+	options = opts
 	report := sarif.NewReport()
 	exporter := &Exporter{
 		sarif:   report,
@@ -69,7 +99,7 @@ func (exporter *Exporter) addToolDetails() {
 	exporter.sarif.RegisterTool(driver)
 
 	reportLocation := sarif.ArtifactLocation{
-		Uri: "file:///" + exporter.options.File,
+		Uri: fileURI(exporter.options.File),
 		Description: &sarif.Message{
 			Text: "Nuclei Sarif Report",
 		},
@@ -82,6 +112,47 @@ func (exporter *Exporter) addToolDetails() {
 		ExecutionSuccessful: true,
 	}
 	exporter.sarif.RegisterToolInvocation(invocation)
+}
+
+// fileURI returns the file URI of a report path. Prefixing "file:///" to the
+// path as given gives "file:////tmp/report.sarif" for an absolute path and
+// points a relative path at the root of the file system.
+func fileURI(file string) string {
+	// Resolve the directory before anything cleans the path lexically: for
+	// a path such as "link/../report.sarif" the file is written next to the
+	// symlink target, not next to the symlink.
+	dir, name := filepath.Split(file)
+	switch {
+	case filepath.IsAbs(dir):
+	case filepath.VolumeName(dir) != "" || (dir != "" && os.IsPathSeparator(dir[0])):
+		// a Windows drive-relative ("C:report") or drive-rooted ("\report")
+		// path is not relative to the working directory
+		if absolute, err := filepath.Abs(dir); err == nil {
+			dir = absolute
+		}
+	default:
+		// joined by hand: filepath.Join would clean "link/.." away
+		if wd, err := os.Getwd(); err == nil {
+			dir = wd + string(filepath.Separator) + dir
+		}
+	}
+	if runtime.GOOS == "windows" {
+		// Windows removes "link\.." lexically before it walks the path, so
+		// clean first there to name the file Close writes
+		dir = filepath.Clean(dir)
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		file = filepath.Join(resolved, name)
+	}
+	if absolute, err := filepath.Abs(file); err == nil {
+		file = absolute
+	}
+	file = filepath.ToSlash(file)
+	if !strings.HasPrefix(file, "/") {
+		// a Windows path such as C:/report.sarif
+		file = "/" + file
+	}
+	return (&url.URL{Scheme: "file", Path: file}).String()
 }
 
 // getSeverity in terms of sarif
@@ -99,7 +170,22 @@ func (exporter *Exporter) getSeverity(severity string) (sarif.Level, string) {
 		return sarif.None, "1"
 	}
 
-	return sarif.None, "9.5"
+	return sarif.None, unratedSeverityScore
+}
+
+// unratedSeverityScore is the security-severity of a finding whose severity is
+// unknown. GitHub reads a value above 9.0 as critical, so the old fallback of
+// 9.5 reported an unrated finding as the most severe one.
+const unratedSeverityScore = "0.0"
+
+// clampCVSSScore keeps a template's cvss score inside the 0.0-10.0 range the
+// security-severity property is defined over. Code scanning ignores a value it
+// cannot read, so an out-of-range score silently cost the finding its rating.
+func clampCVSSScore(score float64) float64 {
+	if score > 10 {
+		return 10
+	}
+	return score
 }
 
 // Export exports a passed result event to sarif structure
@@ -120,7 +206,7 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	resultHeader := fmt.Sprintf("%s (%s) found on %s", ruleName, ruleID, event.URL)
 	resultLevel, vulnRating := exporter.getSeverity(severity)
 	if classification := event.Info.Classification; classification != nil && classification.CVSSScore > 0 {
-		vulnRating = fmt.Sprintf("%.1f", classification.CVSSScore)
+		vulnRating = fmt.Sprintf("%.1f", clampCVSSScore(classification.CVSSScore))
 	}
 
 	// Extra metadata if generated sarif is uploaded to GitHub security page
@@ -130,6 +216,7 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	}
 
 	// rule contain details of template
+	templateEvent := asWritten(event)
 	rule := sarif.ReportingDescriptor{
 		Id:      ruleID,
 		Name:    ruleName,
@@ -138,11 +225,11 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 			Text: ruleName,
 		},
 		FullDescription: &sarif.MultiformatMessageString{
-			Text: buildRuleDescription(event, ruleName),
+			Text: buildRuleDescription(templateEvent, ruleName),
 		},
 		Help: &sarif.MultiformatMessageString{
-			Text:     buildRuleHelpText(event),
-			Markdown: buildRuleHelpMarkdown(event, ruleName),
+			Text:     buildRuleHelpText(templateEvent),
+			Markdown: buildRuleHelpMarkdown(templateEvent, ruleName),
 		},
 		Properties: ghMeta,
 	}
@@ -157,13 +244,25 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 
 	location := buildLocation(event, resultTarget)
 
+	// Work on a copy: every exporter is handed the same event. The curl
+	// command is a rendering of the raw request, headers and cookies
+	// included, so a report with omit-raw set must not carry it.
+	messageEvent := event
+	if exporter.options.OmitRaw {
+		trimmed := *event
+		trimmed.CURLCommand = ""
+		trimmed.Request = ""
+		trimmed.Response = ""
+		messageEvent = &trimmed
+	}
+
 	// vulnerability report/result
 	result := &sarif.Result{
 		RuleId:    ruleID,
 		RuleIndex: ruleIndex,
 		Level:     resultLevel,
 		Kind:      sarif.Open,
-		Message:   buildResultMessage(event, resultHeader, ruleID),
+		Message:   buildResultMessage(messageEvent, resultHeader, ruleID),
 		Locations: []sarif.Location{location},
 		Rule: sarif.ReportingDescriptorReference{
 			Id: ruleID,
@@ -201,6 +300,18 @@ func (exporter *Exporter) Close() error {
 	}
 
 	return nil
+}
+
+// asWritten returns the event with its info as the template wrote it. Every
+// finding of a template shares one rule, so the rule describes the template;
+// text filled for one finding goes on that finding's result message instead.
+func asWritten(event *output.ResultEvent) *output.ResultEvent {
+	if event.TemplateInfo == nil {
+		return event
+	}
+	written := *event
+	written.Info = *event.TemplateInfo
+	return &written
 }
 
 func buildRuleDescription(event *output.ResultEvent, ruleName string) string {
@@ -275,6 +386,13 @@ func buildRuleHelpMarkdown(event *output.ResultEvent, ruleName string) string {
 
 func buildResultMessage(event *output.ResultEvent, resultHeader, ruleID string) *sarif.Message {
 	detailLines := []string{}
+	// Filled info is all the report has of this finding's text, so it gets a
+	// longer limit than the other details.
+	for _, field := range event.Info.FilledFields(event.TemplateInfo) {
+		if value := normalizeAndTruncate(*field.Value, maxInfoValueLength); value != "" {
+			detailLines = append(detailLines, field.Label+": "+value)
+		}
+	}
 	target := getResultTarget(event)
 	addDetail(&detailLines, "Target", target)
 	if matched := normalizeAndTruncate(event.Matched, maxDetailValueLength); matched != "" && matched != target {
@@ -513,7 +631,12 @@ func normalizeAndTruncate(value string, limit int) string {
 		return ""
 	}
 	if limit > 0 && len(normalized) > limit {
-		return normalized[:limit-3] + "..."
+		// cut on a rune boundary: a split rune is written as U+FFFD
+		cut := limit - 3
+		for cut > 0 && !utf8.RuneStart(normalized[cut]) {
+			cut--
+		}
+		return normalized[:cut] + "..."
 	}
 	return normalized
 }

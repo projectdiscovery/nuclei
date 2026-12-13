@@ -2,9 +2,12 @@ package markdown
 
 import (
 	"bytes"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/projectdiscovery/gologger"
@@ -18,6 +21,7 @@ import (
 
 const indexFileName = "index.md"
 const extension = ".md"
+const maxFilenameLength = 255
 
 type Exporter struct {
 	directory string
@@ -72,7 +76,6 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	// subdirectory to store the file in.
 	// This will allow us to sort the files into subdirectories based on the sort mode. The subdirectory will need to
 	// be created if it does not exist.
-	fileUrl := filename
 	subdirectory := ""
 	switch exporter.options.SortMode {
 	case "severity":
@@ -86,23 +89,15 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 		// Sanitize the subdirectory name to remove any characters that are not allowed in a directory name
 		subdirectory = sanitizeFilename(subdirectory)
 
-		// Prepend the subdirectory name to the filename for the fileUrl
-		fileUrl = filepath.Join(subdirectory, filename)
-
 		// Create the subdirectory if it does not exist
 		if err = fileutil.CreateFolders(filepath.Join(exporter.directory, subdirectory)); err != nil {
 			gologger.Warning().Msgf("Could not create subdirectory for markdown report: %s", err)
 		}
 	}
 
-	host := util.CreateLink(event.Host, fileUrl)
+	host := util.CreateLink(escapeLinkText(event.Host), linkTarget(subdirectory, filename))
 	finding := event.TemplateID + " " + event.MatcherName
 	severity := event.Info.SeverityHolder.Severity.String()
-
-	_, err = file.WriteString(util.CreateTableRow(host, finding, severity))
-	if err != nil {
-		return err
-	}
 
 	dataBuilder := &bytes.Buffer{}
 	dataBuilder.WriteString(util.CreateHeading3(format.Summary(event)))
@@ -111,29 +106,56 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	dataBuilder.WriteString(format.CreateReportDescription(event, util.MarkdownFormatter{}, exporter.options.OmitRaw))
 	data := dataBuilder.Bytes()
 
-	return os.WriteFile(filepath.Join(exporter.directory, subdirectory, filename), data, 0644)
+	if err := os.WriteFile(filepath.Join(exporter.directory, subdirectory, filename), data, 0644); err != nil {
+		return err
+	}
+
+	_, err = file.WriteString(util.CreateTableRow(util.EscapeTableCell(host), util.EscapeTableCell(finding), util.EscapeTableCell(severity)))
+	return err
+}
+
+// linkTarget is the report path as a Markdown link destination: each segment
+// is percent-encoded, and the parentheses too, so a name with a space, a '#',
+// a '%' or an unbalanced ')' still points at the file.
+func linkTarget(subdirectory, filename string) string {
+	enc := func(seg string) string {
+		seg = url.PathEscape(seg)
+		seg = strings.ReplaceAll(seg, "(", "%28")
+		return strings.ReplaceAll(seg, ")", "%29")
+	}
+	if subdirectory == "" {
+		return enc(filename)
+	}
+	return enc(subdirectory) + "/" + enc(filename)
+}
+
+// escapeLinkText keeps a host that carries brackets from ending the link text.
+func escapeLinkText(text string) string {
+	text = strings.ReplaceAll(text, "[", "\\[")
+	return strings.ReplaceAll(text, "]", "\\]")
 }
 
 func createFileName(event *output.ResultEvent) string {
-	filenameBuilder := &strings.Builder{}
-	filenameBuilder.WriteString(event.TemplateID)
-	filenameBuilder.WriteString("-")
-	filenameBuilder.WriteString(event.Host)
-	filenameBuilder.WriteString("-")
-	filenameBuilder.WriteString(uuid.NewString())
-
-	var suffix string
+	operatorName := ""
 	if event.MatcherName != "" {
-		suffix = event.MatcherName
+		operatorName = event.MatcherName
 	} else if event.ExtractorName != "" {
-		suffix = event.ExtractorName
+		operatorName = event.ExtractorName
 	}
-	if suffix != "" {
-		filenameBuilder.WriteRune('-')
-		filenameBuilder.WriteString(event.MatcherName)
+
+	// Keep the UUID and extension outside the truncated prefix. Cutting the
+	// assembled name drops them when the template id or host is long, so
+	// different findings overwrite one report.
+	uniqueSuffix := "-" + uuid.NewString()
+	if operatorName != "" {
+		operatorBudget := maxFilenameLength - len(uniqueSuffix) - len(extension) - 1
+		uniqueSuffix += "-" + truncateFilename(sanitizeFilenamePart(operatorName), operatorBudget)
 	}
-	filenameBuilder.WriteString(extension)
-	return sanitizeFilename(filenameBuilder.String())
+	uniqueSuffix += extension
+
+	prefix := sanitizeFilenamePart(event.TemplateID + "-" + event.Host)
+	prefix = truncateFilename(prefix, maxFilenameLength-len(uniqueSuffix))
+	return prefix + uniqueSuffix
 }
 
 // Close closes the exporter after operation
@@ -142,9 +164,10 @@ func (exporter *Exporter) Close() error {
 }
 
 func sanitizeFilename(filename string) string {
-	if len(filename) > 256 {
-		filename = filename[0:255]
-	}
+	return truncateFilename(sanitizeFilenamePart(filename), maxFilenameLength)
+}
+
+func sanitizeFilenamePart(filename string) string {
 	// Note: "\\" must be replaced together with "/" so an attacker-controlled
 	// host or template id with Windows-style path separators cannot traverse
 	// out of the configured directory when this value is later used as a
@@ -152,5 +175,27 @@ func sanitizeFilename(filename string) string {
 	// without a separator, a name of "..foo" is harmless but a name of ".."
 	// alone (or any sequence containing "..") is treated by filepath.Clean as
 	// a parent reference once joined with the report directory.
+	// control characters (a newline in a matcher name, say) would split the
+	// index row and the link that points at this file
+	filename = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '_'
+		}
+		return r
+	}, filename)
 	return stringsutil.ReplaceAll(filename, "_", "?", "/", "\\", "..", ">", "|", ":", ";", "*", "<", "\"", "'", " ")
+}
+
+func truncateFilename(filename string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(filename) <= maxBytes {
+		return filename
+	}
+	filename = filename[:maxBytes]
+	for len(filename) > 0 && !utf8.ValidString(filename) {
+		filename = filename[:len(filename)-1]
+	}
+	return filename
 }

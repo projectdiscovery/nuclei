@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/projectdiscovery/gologger"
@@ -59,7 +61,12 @@ const (
 // runs scans using templates and returns results
 type NucleiEngine struct {
 	// user options
-	resultCallbacks             []func(event *output.ResultEvent)
+	resultCallbacks []func(event *output.ResultEvent)
+	// callCallbacks holds the callbacks of the latest ExecuteCallbackWithCtx
+	// call. They stay registered after it returns, so late OOB matches collected
+	// before Close still reach the caller, until the next call replaces them.
+	callCallbacks               []func(event *output.ResultEvent)
+	callCallbacksMu             sync.RWMutex
 	onFailureCallback           func(event *output.InternalEvent)
 	disableTemplatesAutoUpgrade bool
 	enableStats                 bool
@@ -70,7 +77,7 @@ type NucleiEngine struct {
 
 	// unexported core fields
 	ctx              context.Context
-	interactshClient *interactsh.Client
+	interactshClient interactsh.IClient
 	catalog          catalog.Catalog
 	rateLimiter      *ratelimit.Limiter
 	store            *loader.Store
@@ -151,6 +158,9 @@ func (e *NucleiEngine) GetTemplates() []*templates.Template {
 	if !e.templatesLoaded {
 		_ = e.LoadAllTemplates()
 	}
+	if e.store == nil {
+		return nil
+	}
 	return e.store.Templates()
 }
 
@@ -158,6 +168,9 @@ func (e *NucleiEngine) GetTemplates() []*templates.Template {
 func (e *NucleiEngine) GetWorkflows() []*templates.Template {
 	if !e.templatesLoaded {
 		_ = e.LoadAllTemplates()
+	}
+	if e.store == nil {
+		return nil
 	}
 	return e.store.Workflows()
 }
@@ -173,15 +186,34 @@ func (e *NucleiEngine) LoadTargets(targets []string, probeNonHttp bool) {
 	}
 }
 
+// maxTargetLineSize is the longest target line LoadTargetsFromReader reads.
+// bufio.Scanner stops at 64 KiB by default, which a long URL can exceed.
+const maxTargetLineSize = 16 * 1024 * 1024
+
 // LoadTargetsFromReader adds targets(urls/domains/ips only) from reader to the nuclei engine
 func (e *NucleiEngine) LoadTargetsFromReader(reader io.Reader, probeNonHttp bool) {
 	buff := bufio.NewScanner(reader)
+	buff.Buffer(make([]byte, 0, bufio.MaxScanTokenSize), maxTargetLineSize)
+	firstLine := true
 	for buff.Scan() {
-		if probeNonHttp {
-			_ = e.inputProvider.SetWithProbe(e.opts.ExecutionId, buff.Text(), e.httpxClient)
-		} else {
-			e.inputProvider.Set(e.opts.ExecutionId, buff.Text())
+		line := buff.Text()
+		// A UTF-8 byte order mark (written by Windows editors) only appears
+		// at the start of the stream. Strip it from the first line alone: a
+		// U+FEFF on a later line is data and must be preserved.
+		if firstLine {
+			line = strings.TrimPrefix(line, "\ufeff")
+			firstLine = false
 		}
+		if probeNonHttp {
+			_ = e.inputProvider.SetWithProbe(e.opts.ExecutionId, line, e.httpxClient)
+		} else {
+			e.inputProvider.Set(e.opts.ExecutionId, line)
+		}
+	}
+	// the signature has no error to return, so at least say that the rest
+	// of the targets was not loaded
+	if err := buff.Err(); err != nil && e.Logger != nil {
+		e.Logger.Warning().Msgf("Could not read all targets: %s", err)
 	}
 }
 
@@ -212,7 +244,7 @@ func (e *NucleiEngine) ParseTemplate(data []byte) (*templates.Template, error) {
 	return templates.ParseTemplateFromReader(bytes.NewReader(data), nil, e.executerOpts)
 }
 
-// SignTemplate signs the tempalate using given signer
+// SignTemplate signs the template using given signer
 func (e *NucleiEngine) SignTemplate(tmplSigner *signer.TemplateSigner, data []byte) ([]byte, error) {
 	tmpl, err := e.ParseTemplate(data)
 	if err != nil {
@@ -251,7 +283,7 @@ func (e *NucleiEngine) closeInternal() {
 	if e.hostErrCache != nil {
 		e.hostErrCache.Close()
 	}
-	if e.executerOpts.RateLimiter != nil {
+	if e.executerOpts != nil && e.executerOpts.RateLimiter != nil {
 		e.executerOpts.RateLimiter.Stop()
 	}
 	if e.rateLimiter != nil {
@@ -297,9 +329,11 @@ func (e *NucleiEngine) Close() {
 // enable matcher-status option if you expect this callback to be called for all results regardless if it matched or not
 func (e *NucleiEngine) ExecuteCallbackWithCtx(ctx context.Context, callback ...func(event *output.ResultEvent)) error {
 	if !e.templatesLoaded {
-		_ = e.LoadAllTemplates()
+		if err := e.LoadAllTemplates(); err != nil {
+			return err
+		}
 	}
-	if len(e.store.Templates()) == 0 && len(e.store.Workflows()) == 0 {
+	if e.store == nil || (len(e.store.Templates()) == 0 && len(e.store.Workflows()) == 0) {
 		return ErrNoTemplatesAvailable
 	}
 	if e.inputProvider.Count() == 0 {
@@ -312,27 +346,40 @@ func (e *NucleiEngine) ExecuteCallbackWithCtx(ctx context.Context, callback ...f
 			filtered = append(filtered, cb)
 		}
 	}
-	e.resultCallbacks = append(e.resultCallbacks, filtered...)
+	// Keep the engine callbacks (WithResultCallback) apart from the per-call
+	// ones. The next call replaces the per-call callbacks, so an earlier call's
+	// callbacks are not replayed, but they are not dropped on return either.
+	e.callCallbacksMu.Lock()
+	e.callCallbacks = filtered
+	e.callCallbacksMu.Unlock()
 
 	templatesAndWorkflows := append(e.store.Templates(), e.store.Workflows()...)
 	if len(templatesAndWorkflows) == 0 {
 		return ErrNoTemplatesAvailable
 	}
 
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_ = e.engine.ExecuteScanWithOpts(ctx, templatesAndWorkflows, e.inputProvider, false)
-	}()
+	e.resetResumeProgress()
 
-	// wait for context to be cancelled
-	select {
-	case <-ctx.Done():
-		<-wait(&wg) // wait for scan to finish
-		return ctx.Err()
-	case <-wait(&wg):
-		// scan finished
+	_ = e.engine.ExecuteScanWithOpts(ctx, templatesAndWorkflows, e.inputProvider, false)
+
+	// The scan ends either because it finished or because ctx was cancelled,
+	// and in a cancelled scan the two happen at almost the same instant: the
+	// cancel arrives while the scan is unwinding. Deciding on ctx.Err() after
+	// the scan returns makes the answer depend on the context's state, not on
+	// which of the two landed first.
+
+	if err := ctx.Err(); err != nil {
+		// Only a cancelled scan saves its progress; a finished scan has nothing
+		// to resume.
+		if e.opts.Resume != "" {
+			if saveErr := e.saveResumeCfg(); saveErr != nil {
+				// Join the save error so the caller learns the file was not
+				// written, while errors.Is still matches the context error.
+				return errors.Join(err, saveErr)
+			}
+		}
+
+		return err
 	}
 	return nil
 }
@@ -378,6 +425,10 @@ func NewNucleiEngineCtx(ctx context.Context, options ...NucleiSDKOptions) (*Nucl
 		}
 	}
 	if err := e.init(ctx); err != nil {
+		// init may already own interactsh, a browser, a temp dir, and
+		// reporting. Close is safe on a partial engine: executerOpts is
+		// checked, and protocolinit.Close is a no-op before Init.
+		e.Close()
 		return nil, err
 	}
 	return e, nil
@@ -391,16 +442,6 @@ func NewNucleiEngine(options ...NucleiSDKOptions) (*NucleiEngine, error) {
 // GetParser returns the template parser with cache
 func (e *NucleiEngine) GetParser() *templates.Parser {
 	return e.parser
-}
-
-// wait for a waitgroup to finish
-func wait(wg *sync.WaitGroup) <-chan struct{} {
-	ch := make(chan struct{})
-	go func() {
-		defer close(ch)
-		wg.Wait()
-	}()
-	return ch
 }
 
 // GetClusterTemplateIDs returns the template IDs for a given cluster ID

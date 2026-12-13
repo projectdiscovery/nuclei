@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/pkg/errors"
+	"golang.org/x/net/idna"
 	"golang.org/x/net/proxy"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
@@ -18,6 +21,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpcache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/expand"
+	iputil "github.com/projectdiscovery/utils/ip"
 	mapsutil "github.com/projectdiscovery/utils/maps"
 )
 
@@ -69,6 +73,9 @@ func Init(options *types.Options) error {
 			if existingDialers.Fastdialer != nil {
 				existingDialers.Fastdialer.Close()
 			}
+			if existingDialers.HTTPProxyTunnelFastdialer != nil {
+				existingDialers.HTTPProxyTunnelFastdialer.Close()
+			}
 			dialers.Delete(options.ExecutionId)
 			return initDialers(options)
 		}
@@ -91,6 +98,7 @@ func Init(options *types.Options) error {
 func initDialers(options *types.Options) error {
 	opts := fastdialer.DefaultOptions
 	opts.DialerTimeout = options.GetTimeouts().DialTimeout
+	opts.OnDialResult = reportDialResult
 	if options.DialerKeepAlive > 0 {
 		opts.DialerKeepAlive = options.DialerKeepAlive
 	}
@@ -100,15 +108,20 @@ func initDialers(options *types.Options) error {
 		switch {
 		case asn.IsASN(excludeTarget):
 			expandedDenyList = append(expandedDenyList, expand.ASN(excludeTarget)...)
-		default:
+		case iputil.IsIP(excludeTarget) || iputil.IsCIDR(excludeTarget):
 			expandedDenyList = append(expandedDenyList, excludeTarget)
+		default:
+			expandedDenyList = append(expandedDenyList, excludeHostRules(excludeTarget)...)
 		}
 	}
 
 	if options.RestrictLocalNetworkAccess {
 		expandedDenyList = append(expandedDenyList, networkpolicy.DefaultIPv4DenylistRanges...)
 		expandedDenyList = append(expandedDenyList, networkpolicy.DefaultIPv6DenylistRanges...)
+		// the unspecified address connects to the local host
+		expandedDenyList = append(expandedDenyList, "::/128")
 	}
+	expandedDenyList = append(expandedDenyList, mappedDenyRanges(expandedDenyList)...)
 	npOptions := &networkpolicy.Options{
 		DenyList: expandedDenyList,
 	}
@@ -206,6 +219,18 @@ func initDialers(options *types.Options) error {
 		return errors.Wrap(err, "could not create network policy")
 	}
 
+	// a separate dialer tunnels raw TCP/TLS protocols through an http proxy,
+	// since the shared one is also used by the http client which already
+	// speaks to the proxy itself
+	var tunnelDialer *fastdialer.Dialer
+	if options.AliveHttpProxy != "" {
+		tunnelDialer, err = newHTTPProxyTunnelDialer(opts, options.AliveHttpProxy)
+		if err != nil {
+			dialer.Close()
+			return errors.Wrap(err, "could not create http proxy tunnel dialer")
+		}
+	}
+
 	// Per-host HTTP clients and transports are evicted after 90 seconds of
 	// inactivity (checked lazily every 30 seconds). Evicted transports get
 	// their idle connections closed immediately, so connections to
@@ -214,8 +239,10 @@ func initDialers(options *types.Options) error {
 
 	dialersInstance := &Dialers{
 		Fastdialer:                 dialer,
+		HTTPProxyTunnelFastdialer:  tunnelDialer,
 		NetworkPolicy:              networkPolicy,
 		HTTPClientPool:             httpClientPool,
+		HTTPDesyncHosts:            NewExpiringSet(time.Minute),
 		LocalFileAccessAllowed:     options.AllowLocalFileAccess,
 		RestrictLocalNetworkAccess: options.RestrictLocalNetworkAccess,
 		ExcludeTargets:             options.ExcludeTargets,
@@ -288,6 +315,25 @@ func interfaceAddress(interfaceName string) (net.IP, error) {
 	return address, nil
 }
 
+// newHTTPProxyTunnelDialer returns a fastdialer with the same settings as
+// opts that reaches every target through an http CONNECT proxy.
+func newHTTPProxyTunnelDialer(opts fastdialer.Options, proxyURL string) (*fastdialer.Dialer, error) {
+	var forward proxy.ContextDialer = opts.Dialer
+	if opts.Dialer == nil {
+		forward = &net.Dialer{
+			Timeout:   opts.DialerTimeout,
+			KeepAlive: opts.DialerKeepAlive,
+		}
+	}
+	connectDialer, err := newHTTPConnectDialer(proxyURL, forward, opts.DialerTimeout)
+	if err != nil {
+		return nil, err
+	}
+	var proxyDialer proxy.Dialer = connectDialer
+	opts.ProxyDialer = &proxyDialer
+	return fastdialer.NewDialer(opts)
+}
+
 // interfaceAddresses returns all interface addresses.
 func interfaceAddresses(interfaceName string) ([]net.Addr, error) {
 	if interfaceName == "any" {
@@ -324,6 +370,9 @@ func Close(executionId string) {
 			pool.Close()
 		}
 		dialersInstance.Fastdialer.Close()
+		if dialersInstance.HTTPProxyTunnelFastdialer != nil {
+			dialersInstance.HTTPProxyTunnelFastdialer.Close()
+		}
 	}
 
 	dialers.Delete(executionId)
@@ -332,4 +381,48 @@ func Close(executionId string) {
 		httpcache.Close()
 		StopActiveMemGuardian()
 	}
+}
+
+// mappedDenyRanges returns the IPv4-mapped IPv6 form (::ffff:a.b.c.d) of each
+// IPv4 address and range in denyList. The network policy checks a mapped
+// address such as [::ffff:127.0.0.1] only against IPv6 ranges, but the dialer
+// connects to the IPv4 host, so without these forms it passes -eh and -lna.
+func mappedDenyRanges(denyList []string) []string {
+	var mapped []string
+	for _, entry := range denyList {
+		cidr := entry
+		if !strings.Contains(cidr, "/") {
+			cidr += "/32"
+		}
+		_, ipNet, err := net.ParseCIDR(cidr)
+		if err != nil || ipNet.IP.To4() == nil || strings.Contains(entry, ":") {
+			continue
+		}
+		ones, _ := ipNet.Mask.Size()
+		mapped = append(mapped, fmt.Sprintf("::ffff:%s/%d", ipNet.IP.To4(), 96+ones))
+	}
+	return mapped
+}
+
+// excludeHostRules turns an exclude entry into network policy deny rules.
+// networkpolicy treats non-IP entries as unanchored regexes, so a plain
+// "test.com" would also deny "latest.com". Plain hostnames match the host and
+// its subdomains instead; entries with regex syntax are kept as given.
+func excludeHostRules(target string) []string {
+	if strings.ContainsAny(target, `\^$*+?()[]{}|`) {
+		return []string{target}
+	}
+
+	host := strings.TrimSuffix(target, ".")
+	hosts := []string{host}
+	// the network DSL helpers only normalize plain rules, so add the IDNA form here
+	if ascii, err := idna.ToASCII(strings.ToLower(host)); err == nil && !strings.EqualFold(ascii, host) {
+		hosts = append(hosts, ascii)
+	}
+
+	rules := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		rules = append(rules, `(?i)(^|\.)`+regexp.QuoteMeta(h)+`\.?$`)
+	}
+	return rules
 }

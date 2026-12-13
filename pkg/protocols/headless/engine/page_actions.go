@@ -11,10 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-rod/rod"
-	"github.com/go-rod/rod/lib/input"
-	"github.com/go-rod/rod/lib/proto"
-	"github.com/go-rod/rod/lib/utils"
 	"github.com/kitabisa/go-ci"
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/gologger"
@@ -24,6 +20,10 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	filepathutil "github.com/projectdiscovery/nuclei/v3/pkg/utils/filepath"
+	"github.com/projectdiscovery/rod"
+	"github.com/projectdiscovery/rod/lib/input"
+	"github.com/projectdiscovery/rod/lib/proto"
+	"github.com/projectdiscovery/rod/lib/utils"
 	contextutil "github.com/projectdiscovery/utils/context"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
@@ -230,7 +230,9 @@ func (p *Page) WaitVisible(act *Action, out ActionData) error {
 }
 
 func (p *Page) Sleeper(pollTimeout, timeout time.Duration) *Page {
+	p.mutex.RLock()
 	page := *p
+	p.mutex.RUnlock()
 	page.page = page.Page().Sleeper(func() utils.Sleeper {
 		return createBackOffSleeper(pollTimeout, timeout)
 	})
@@ -238,7 +240,9 @@ func (p *Page) Sleeper(pollTimeout, timeout time.Duration) *Page {
 }
 
 func (p *Page) Timeout(timeout time.Duration) *Page {
+	p.mutex.RLock()
 	page := *p
+	p.mutex.RUnlock()
 	page.page = page.Page().Timeout(timeout)
 	return &page
 }
@@ -437,19 +441,31 @@ func (p *Page) NavigateURL(action *Action, out ActionData) error {
 		return errkit.Newf("failed to parse url %v while creating http request", url)
 	}
 
-	// ===== parameter automerge =====
-	// while merging parameters first preference is given to target params
-	finalparams := parsedURL.Params.Clone()
-	finalparams.Merge(p.inputURL.Params.Encode())
-	parsedURL.Params = finalparams
+	mergeNavigateParams(parsedURL, p.inputURL)
 
+	historyStart := p.historyLen()
 	if err := p.page.Navigate(parsedURL.String()); err != nil {
+		return errkit.Wrapf(err, "could not navigate to url %s", parsedURL.String())
+	}
+	if err := p.emptyErrorNavigation(historyStart); err != nil {
 		return errkit.Wrapf(err, "could not navigate to url %s", parsedURL.String())
 	}
 
 	p.updateLastNavigatedURL()
 
 	return nil
+}
+
+// mergeNavigateParams merges the target's query parameters ahead of the
+// template action's, so on a duplicate name the target's value comes first,
+// matching the HTTP protocol's request builder (build_request.go), which also
+// gives first preference to target params. The input URL's parameters are
+// cloned, never mutated, since the input URL is shared across the page's
+// actions.
+func mergeNavigateParams(actionURL, inputURL *urlutil.URL) {
+	finalparams := inputURL.Params.Clone()
+	finalparams.Merge(actionURL.Params.Encode())
+	actionURL.Params = finalparams
 }
 
 // RunScript runs a script on the loaded page
@@ -495,8 +511,55 @@ func (p *Page) ClickElement(act *Action, out ActionData) error {
 	if err = element.ScrollIntoView(); err != nil {
 		return errors.Wrap(err, errCouldNotScroll)
 	}
+
+	// If the click triggers a main-frame navigation (such as a form submit or
+	// link), wait for the new document to finish loading so subsequent actions
+	// and matchers see the post-navigation DOM consistently across browsers.
+	navStarted := make(chan struct{})
+	navStopped := make(chan struct{})
+	var startOnce, stopOnce sync.Once
+	watchPage, cancelWatch := p.page.WithCancel()
+	wait := watchPage.EachEvent(func(e *proto.PageFrameStartedLoading) {
+		if e.FrameID == p.page.FrameID {
+			startOnce.Do(func() { close(navStarted) })
+		}
+	}, func(e *proto.PageFrameStoppedLoading) bool {
+		if e.FrameID != p.page.FrameID {
+			return false
+		}
+		select {
+		case <-navStarted:
+			stopOnce.Do(func() { close(navStopped) })
+			return true
+		default:
+			return false
+		}
+	})
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		wait()
+	}()
+	defer func() {
+		cancelWatch()
+		<-watchDone
+	}()
+
 	if err = element.Click(proto.InputMouseButtonLeft, 1); err != nil {
 		return errors.Wrap(err, "could not click element")
+	}
+
+	pageCtx := p.page.GetContext()
+	timer := time.NewTimer(150 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-navStarted:
+		select {
+		case <-navStopped:
+		case <-pageCtx.Done():
+		}
+	case <-timer.C:
+	case <-pageCtx.Done():
 	}
 	return nil
 }
@@ -526,6 +589,13 @@ func (p *Page) RightClickElement(act *Action, out ActionData) error {
 	return nil
 }
 
+// maxScreenshotsPerPage and maxScreenshotSize bound the disk space that the
+// screenshots of one page can use when local file access is off.
+const (
+	maxScreenshotsPerPage = 10
+	maxScreenshotSize     = 10 * 1024 * 1024
+)
+
 // Screenshot executes screenshot action on a page
 func (p *Page) Screenshot(act *Action, out ActionData) error {
 	to, err := p.getActionArg(act, "to")
@@ -533,10 +603,49 @@ func (p *Page) Screenshot(act *Action, out ActionData) error {
 		return err
 	}
 
-	if to == "" {
+	generatedName := to == ""
+	if generatedName {
 		to = ksuid.New().String()
 		if act.Name != "" {
 			out[act.Name] = to
+		}
+	}
+
+	lfaAllowed := protocolstate.IsLfaAllowed(p.options.Options)
+	if !lfaAllowed {
+		if p.screenshots >= maxScreenshotsPerPage {
+			return errkit.Newf("screenshot limit of %d per page reached, use -allow-local-file-access flag to remove it", maxScreenshotsPerPage)
+		}
+		p.screenshots++
+	}
+
+	var filePath string
+	if lfaAllowed {
+		filePath, err = fileutil.CleanPath(to)
+		if err != nil {
+			return errkit.Newf("could not clean output screenshot path %s", to)
+		}
+		if !strings.HasSuffix(filePath, ".png") {
+			filePath += ".png"
+		}
+	} else {
+		if err := p.isScreenshotPathAllowed(to); err != nil {
+			return err
+		}
+		// Without local file access the template only names a file inside a
+		// directory that nuclei creates, so it cannot choose where files land.
+		baseDir, err := p.instance.browser.getScreenshotDir()
+		if err != nil {
+			return errkit.Wrap(err, "could not create screenshot directory")
+		}
+		filePath = filepath.Join(baseDir, filepath.Clean(to))
+		// Add .png before the containment check, so that a name such as "."
+		// cannot turn into a sibling of the directory.
+		if !strings.HasSuffix(filePath, ".png") {
+			filePath += ".png"
+		}
+		if !isScreenshotPathWithinDirectory(filePath, baseDir) {
+			return ErrLFAccessDenied
 		}
 	}
 
@@ -555,23 +664,8 @@ func (p *Page) Screenshot(act *Action, out ActionData) error {
 	if err != nil {
 		return errors.Wrap(err, "could not take screenshot")
 	}
-
-	to, err = fileutil.CleanPath(to)
-	if err != nil {
-		return errkit.Newf("could not clean output screenshot path %s", to)
-	}
-
-	// Build the final write path (with .png) BEFORE running any containment
-	// gate. Otherwise inputs like "." or a bare directory name pass the gate
-	// against `to` and then the .png suffix moves the actual write outside
-	// cwd (e.g. <cwd>.png is a sibling of cwd and not contained by it).
-	filePath := to
-	if !strings.HasSuffix(filePath, ".png") {
-		filePath += ".png"
-	}
-
-	if err := p.isScreenshotPathAllowed(filePath); err != nil {
-		return err
+	if !lfaAllowed && len(data) > maxScreenshotSize {
+		return errkit.Newf("screenshot of %d bytes is over the limit of %d bytes, use -allow-local-file-access flag to remove it", len(data), maxScreenshotSize)
 	}
 
 	mkdir, err := p.getActionArg(act, "mkdir")
@@ -596,25 +690,29 @@ func (p *Page) Screenshot(act *Action, out ActionData) error {
 	if err != nil {
 		return errors.Wrap(err, "could not write screenshot")
 	}
+	// The generated name alone does not locate a file inside the screenshot directory.
+	if generatedName && act.Name != "" && !lfaAllowed {
+		out[act.Name] = filePath
+	}
 	gologger.Info().Msgf("Screenshot successfully saved at %v\n", filePath)
 	return nil
 }
 
+// isScreenshotPathAllowed checks the path a template gives for a screenshot.
+// Without local file access it must be relative and must not contain "..".
 func (p *Page) isScreenshotPathAllowed(to string) error {
 	if protocolstate.IsLfaAllowed(p.options.Options) {
 		return nil
 	}
 
-	cwd, err := os.Getwd()
-	if err != nil {
-		return errkit.Wrap(err, "could not get current working directory")
-	}
-
-	if !isScreenshotPathWithinDirectory(to, cwd) {
-		// writing outside of cwd requires -lfa flag
+	if filepath.IsAbs(to) || filepath.VolumeName(to) != "" || strings.HasPrefix(to, "/") || strings.HasPrefix(to, `\`) {
 		return ErrLFAccessDenied
 	}
-
+	for _, part := range strings.FieldsFunc(to, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if part == ".." {
+			return ErrLFAccessDenied
+		}
+	}
 	return nil
 }
 
@@ -732,6 +830,18 @@ func (p *Page) SelectInputElement(act *Action, out ActionData) error {
 
 // WaitPageLifecycleEvent waits for specified page lifecycle event name
 func (p *Page) WaitPageLifecycleEvent(act *Action, out ActionData, event proto.PageLifecycleEventName) error {
+	if event == proto.PageLifecycleEventNameLoad {
+		dur, err := getTimeout(p, act)
+		if err != nil {
+			return err
+		}
+		if err := p.page.Timeout(dur).WaitLoad(); err != nil {
+			return err
+		}
+		p.updateLastNavigatedURL()
+		return nil
+	}
+
 	fn, err := getNavigationFunc(p, act, event)
 	if err != nil {
 		return err
@@ -845,7 +955,11 @@ func (p *Page) ExtractElement(act *Action, out ActionData) error {
 		}
 
 		if act.Name != "" {
-			out[act.Name] = *attrValue
+			var value string
+			if attrValue != nil {
+				value = *attrValue
+			}
+			out[act.Name] = value
 		}
 	default:
 		text, err := element.Text()
@@ -1008,9 +1122,21 @@ func (p *Page) SleepAction(act *Action, out ActionData) error {
 		return err
 	}
 
-	time.Sleep(duration)
+	// the page context ends with the scan context and the page timeout, so
+	// a long sleep does not hold the worker after either of them
+	return sleepContext(p.page.GetContext(), duration)
+}
 
-	return nil
+// sleepContext waits for duration, or returns the error of ctx when it ends first.
+func sleepContext(ctx context.Context, duration time.Duration) error {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // selectorBy returns a selector from a representation.

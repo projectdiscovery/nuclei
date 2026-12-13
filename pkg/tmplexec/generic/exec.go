@@ -1,9 +1,10 @@
 package generic
 
+//nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 import (
+	"sync"
 	"sync/atomic"
 
-	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
@@ -44,6 +45,11 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 	}
 	previous := mapsutil.NewSyncLockMap[string, any]()
 
+	// matched tracks a match of this execution (one target) only; the
+	// executer-wide g.results is shared across targets and stays set after
+	// any earlier target matched, so it must not gate the request loop
+	matched := &atomic.Bool{}
+
 	for _, req := range g.requests {
 		select {
 		case <-ctx.Context().Done():
@@ -53,13 +59,17 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 
 		inputItem := ctx.Input.Clone()
 		if g.options.InputHelper != nil && ctx.Input.MetaInput.Input != "" && !utils.HasOfflineHTTPResponse(ctx.Input.MetaInput, req.Type()) {
-			if inputItem.MetaInput.Input = g.options.InputHelper.Transform(inputItem.MetaInput.Input, req.Type()); inputItem.MetaInput.Input == "" {
+			if inputItem.MetaInput.Input = g.options.InputHelper.TransformPinned(inputItem.MetaInput.Input, inputItem.MetaInput.CustomIP, req.Type()); inputItem.MetaInput.Input == "" {
 				return nil
 			}
 		}
 
+		// the callback is not concurrent safe, and the scan context no longer
+		// serializes it for us, so it carries its own lock
+		var callbackMu sync.Mutex
 		err := req.ExecuteWithResults(inputItem, dynamicValues, output.InternalEvent(previous.GetAll()), func(event *output.InternalWrappedEvent) {
-			// this callback is not concurrent safe so mutex should be used to synchronize
+			callbackMu.Lock()
+			defer callbackMu.Unlock()
 			if event == nil {
 				// ideally this should never happen since protocol exits on error and callback is not called
 				return
@@ -69,20 +79,21 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 
 			if event.HasOperatorResult() {
 				g.results.CompareAndSwap(false, true)
+				// only a real match counts for stop-at-first-match: extractor-only
+				// events (the login-flow pattern) must not stop the remaining requests
+				if utils.IsOutputMatch(event) {
+					matched.CompareAndSwap(false, true)
+				}
 			}
 			// for ExecuteWithResults : this callback will execute user defined callback and some error handling
 			// for Execute : this callback will print the result to output
 			ctx.LogEvent(event)
 		})
 		if err != nil {
-			ctx.LogError(err)
-			gologger.Warning().Msgf("[%s] Could not execute request for %s: %s\n", g.options.TemplateID, ctx.Input.MetaInput.PrettyPrint(), err)
-		}
-		if g.options.HostErrorsCache != nil {
-			g.options.HostErrorsCache.MarkFailedOrRemove(g.options.ProtocolType.String(), ctx.Input, err)
+			utils.LogRequestError(ctx, g.options.TemplateID, err)
 		}
 		// If a match was found and stop at first match is set, break out of the loop and return
-		if g.results.Load() && (g.options.StopAtFirstMatch || g.options.Options.StopAtFirstMatch) {
+		if matched.Load() && (g.options.StopAtFirstMatch || g.options.Options.StopAtFirstMatch) {
 			break
 		}
 	}

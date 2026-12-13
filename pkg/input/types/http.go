@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"maps"
 	"net/textproto"
 	"strings"
 	"sync"
@@ -35,6 +36,9 @@ type RequestResponse struct {
 	Request *HttpRequest `json:"request"`
 	// Response is the response of the request
 	Response *HttpResponse `json:"response"`
+	// PathParams maps 1-based path segment indices (e.g. "3") to parameter
+	// names (e.g. "book_title") when sourced from structured specs such as OpenAPI.
+	PathParams map[string]string `json:"path_params,omitempty"`
 
 	// unexported / internal fields
 	// lazy build request
@@ -53,6 +57,9 @@ func (rr *RequestResponse) Clone() *RequestResponse {
 	}
 	if rr.Response != nil {
 		cloned.Response = rr.Response.Clone()
+	}
+	if len(rr.PathParams) > 0 {
+		cloned.PathParams = maps.Clone(rr.PathParams)
 	}
 	return cloned
 }
@@ -112,16 +119,34 @@ func (rr *RequestResponse) ID() string {
 func (rr *RequestResponse) MarshalJSON() ([]byte, error) {
 	m := make(map[string]interface{})
 	m["url"] = rr.URL.String()
-	reqBin, err := json.Marshal(rr.Request)
-	if err != nil {
-		return nil, err
+	// Request and Response are optional (UnmarshalJSON only reads the keys when
+	// present), so nil pointers omit their keys instead of emitting "null".
+	//
+	// The pre-marshaled bytes must be wrapped as json.Message: encoding/json
+	// (and sonic) encode a bare []byte as a base64 *string*, which this type's
+	// own UnmarshalJSON — expecting a JSON object — cannot decode, breaking the
+	// json.JSONCodec round-trip contract asserted above.
+	if rr.Request != nil {
+		reqBin, err := json.Marshal(rr.Request)
+		if err != nil {
+			return nil, err
+		}
+		m["request"] = json.Message(reqBin)
 	}
-	m["request"] = reqBin
-	respBin, err := json.Marshal(rr.Response)
-	if err != nil {
-		return nil, err
+	if rr.Response != nil {
+		respBin, err := json.Marshal(rr.Response)
+		if err != nil {
+			return nil, err
+		}
+		m["response"] = json.Message(respBin)
 	}
-	m["response"] = respBin
+	if len(rr.PathParams) > 0 {
+		pathParamsBin, err := json.Marshal(rr.PathParams)
+		if err != nil {
+			return nil, err
+		}
+		m["path_params"] = json.Message(pathParamsBin)
+	}
 	return json.Marshal(m)
 }
 
@@ -161,6 +186,17 @@ func (rr *RequestResponse) UnmarshalJSON(data []byte) error {
 			return err
 		}
 		rr.Response = &resp
+	}
+
+	pathParamsBin, ok := m["path_params"]
+	if ok {
+		var pathParams map[string]string
+		if err := json.Unmarshal(pathParamsBin, &pathParams); err != nil {
+			return err
+		}
+		if len(pathParams) > 0 {
+			rr.PathParams = pathParams
+		}
 	}
 	return nil
 }
@@ -286,7 +322,7 @@ func ParseRawRequest(raw string) (rr *RequestResponse, err error) {
 			}
 			continue
 		}
-		rr.Request.Headers.Set(key, value)
+		addRawHeader(&rr.Request.Headers, key, value)
 	}
 
 	// parse body
@@ -326,4 +362,25 @@ func ParseRawRequestWithURL(raw, url string) (rr *RequestResponse, err error) {
 	}
 	rr.URL = *urlx
 	return rr, nil
+}
+
+// addRawHeader adds one header line to headers. The map holds one value per
+// name, so a repeated Cookie line, in any letter case, is joined to the
+// earlier one with "; " instead of replacing it: HTTP/2 clients often send
+// cookies as several cookie lines (RFC 9113 section 8.2.3). Other headers keep
+// the previous behavior, where a repeated line replaces the earlier value;
+// joining single-valued headers such as Content-Length would make them
+// invalid.
+func addRawHeader(headers *mapsutil.OrderedMap[string, string], key, value string) {
+	if strings.EqualFold(key, "Cookie") {
+		for _, existingKey := range headers.GetKeys() {
+			if !strings.EqualFold(existingKey, "Cookie") {
+				continue
+			}
+			existing, _ := headers.Get(existingKey)
+			headers.Set(existingKey, existing+"; "+value)
+			return
+		}
+	}
+	headers.Set(key, value)
 }

@@ -17,7 +17,8 @@ import (
 // Match matches a generic data response again a given matcher
 func (request *Request) Match(data map[string]interface{}, matcher *matchers.Matcher) (bool, []string) {
 	itemStr, ok := request.getMatchPart(matcher.Part, data)
-	if !ok && matcher.Type.MatcherType != matchers.DSLMatcher {
+	// an llm matcher with inputs compares whole responses instead of one part
+	if !ok && matcher.Type.MatcherType != matchers.DSLMatcher && len(matcher.Inputs) == 0 {
 		return false, []string{}
 	}
 
@@ -40,6 +41,8 @@ func (request *Request) Match(data map[string]interface{}, matcher *matchers.Mat
 		return matcher.Result(matcher.MatchDSLWithOptions(data, request.options.GetOptions())), []string{}
 	case matchers.XPathMatcher:
 		return matcher.Result(matcher.MatchXPath(itemStr)), []string{}
+	case matchers.LLMMatcher:
+		return protocols.MatchLLM(data, matcher, itemStr, request.options)
 	}
 	return false, []string{}
 }
@@ -80,6 +83,8 @@ func (request *Request) Extract(data map[string]interface{}, extractor *extracto
 		return extractor.ExtractXPath(itemStr)
 	case extractors.JSONExtractor:
 		return extractor.ExtractJSON(itemStr)
+	case extractors.LLMExtractor:
+		return protocols.ExtractLLM(data, extractor, itemStr, request.options)
 	}
 	return nil
 }
@@ -90,7 +95,7 @@ func (request *Request) getMatchPart(part string, data output.InternalEvent) (st
 		part = "data"
 	case "history":
 		part = "history"
-	case "header":
+	case "header", "all_headers":
 		part = "header"
 	}
 
@@ -111,6 +116,7 @@ func (request *Request) responseToDSLMap(resp, headers, status_code, req, host, 
 		"req":           req,
 		"data":          resp,
 		"header":        headers,
+		"all_headers":   headers,
 		"status_code":   status_code,
 		"history":       history,
 		"type":          request.Type().String(),

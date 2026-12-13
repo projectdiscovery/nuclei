@@ -2,8 +2,10 @@ package sarif
 
 import (
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -20,22 +22,22 @@ import (
 // makeEvent returns a fully populated ResultEvent suitable for the integration tests.
 func makeEvent() *output.ResultEvent {
 	return &output.ResultEvent{
-		TemplateID:   "test-template",
-		TemplateURL:  "https://templates.example.com/test-template.yaml",
-		Template:     "/tmp/nuclei-templates/cves/test-template.yaml",
-		TemplatePath: "/tmp/nuclei-templates/cves/test-template.yaml",
-		Type:         "http",
-		Host:         "example.com",
-		URL:          "https://example.com",
-		Path:         "/admin",
-		Matched:      "https://example.com/admin",
-		IP:           "93.184.216.34",
-		MatcherName:  "status-200",
-		ExtractorName: "version",
+		TemplateID:       "test-template",
+		TemplateURL:      "https://templates.example.com/test-template.yaml",
+		Template:         "/tmp/nuclei-templates/cves/test-template.yaml",
+		TemplatePath:     "/tmp/nuclei-templates/cves/test-template.yaml",
+		Type:             "http",
+		Host:             "example.com",
+		URL:              "https://example.com",
+		Path:             "/admin",
+		Matched:          "https://example.com/admin",
+		IP:               "93.184.216.34",
+		MatcherName:      "status-200",
+		ExtractorName:    "version",
 		ExtractedResults: []string{"v1.2.3", "v1.2.4"},
-		CURLCommand:   "curl -X GET https://example.com/admin",
-		Lines:         []int{0, 42},
-		Timestamp:     time.Now(),
+		CURLCommand:      "curl -X GET https://example.com/admin",
+		Lines:            []int{0, 42},
+		Timestamp:        time.Now(),
 		Info: model.Info{
 			Name:           "Test Finding",
 			Authors:        stringslice.StringSlice{Value: "tester"},
@@ -330,6 +332,90 @@ func TestClose_NoEventsWritesNoFile(t *testing.T) {
 	require.True(t, os.IsNotExist(statErr))
 }
 
+func TestClose_ReportFileURI(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("checks a unix file URI")
+	}
+	t.Chdir(t.TempDir())
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+
+	exp, err := New(&Options{File: "report.sarif"})
+	require.NoError(t, err)
+	require.NoError(t, exp.Export(makeEvent()))
+	require.NoError(t, exp.Close())
+
+	bin, err := os.ReadFile("report.sarif")
+	require.NoError(t, err)
+	var log upstream.SarifLog
+	require.NoError(t, json.Unmarshal(bin, &log))
+	require.Len(t, log.Runs, 1)
+	require.NotEmpty(t, log.Runs[0].Invocations)
+	require.NotEmpty(t, log.Runs[0].Invocations[0].ResponseFiles)
+	uri, err := url.Parse(log.Runs[0].Invocations[0].ResponseFiles[0].Uri)
+	require.NoError(t, err)
+	require.Equal(t, "file", uri.Scheme)
+	wd, err = filepath.EvalSymlinks(wd)
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(wd, "report.sarif"), uri.Path)
+}
+
+func TestFileURIResolvesSymlinkedParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a unix symlink")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	target := filepath.Join(root, "b", "sub")
+	require.NoError(t, os.MkdirAll(target, 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "a"), 0o755))
+	require.NoError(t, os.Symlink(target, filepath.Join(root, "a", "link")))
+
+	// the file lands in b/, so the URI must name b/report.sarif
+	uri, err := url.Parse(fileURI(filepath.Join(root, "a", "link") + "/../report.sarif"))
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(root, "b", "report.sarif"), uri.Path)
+
+	// the same for a relative path, from a working directory reached
+	// through a symlink (as /var is on macOS)
+	t.Chdir(filepath.Join(root, "a", "link"))
+	uri, err = url.Parse(fileURI("../report.sarif"))
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(root, "b", "report.sarif"), uri.Path)
+}
+
+func TestFileURI(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("checks a unix file URI")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	dir := filepath.Join(root, "nuclei out")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+
+	got := fileURI(filepath.Join(dir, "report.sarif"))
+	require.Contains(t, got, "/nuclei%20out/report.sarif")
+	require.Equal(t, (&url.URL{Scheme: "file", Path: filepath.Join(dir, "report.sarif")}).String(), got)
+}
+
+func TestFileURIWindowsDriveRooted(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("checks a windows drive-rooted path")
+	}
+	t.Chdir(t.TempDir())
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	if strings.HasPrefix(filepath.VolumeName(wd), `\\`) {
+		t.Skip("temp dir is on a UNC share, not a drive")
+	}
+
+	// `\report.sarif` is written at the root of the current drive, not in
+	// the working directory
+	uri, err := url.Parse(fileURI(`\report.sarif`))
+	require.NoError(t, err)
+	require.True(t, strings.EqualFold("/"+filepath.VolumeName(wd)+"/report.sarif", uri.Path), uri.Path)
+}
+
 func TestExport_Close_RoundTrip(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "report.sarif")
 	exp, err := New(&Options{File: out})
@@ -429,6 +515,78 @@ func TestExport_StableRuleIndices(t *testing.T) {
 		require.Equal(t, log.Runs[0].Tool.Driver.Rules[res.RuleIndex].Id, res.RuleId,
 			"result %d index points to wrong rule", i)
 	}
+}
+
+// The rule describes the template whatever finding arrives first, and each
+// finding carries the text filled for it, while text the template wrote stays
+// on the rule.
+func TestExport_FilledInfoStaysOnTheFinding(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "report.sarif")
+	exp, err := New(&Options{File: out})
+	require.NoError(t, err)
+
+	written := makeEvent().Info
+	written.Description = "Service {{version}} found on {{host}}:6379"
+	first := makeEvent()
+	first.TemplateInfo = &written
+	first.Info.Description = "Service 6.0.9 found on 10.0.0.2:6379"
+	second := makeEvent()
+	second.TemplateInfo = &written
+	second.Info.Description = "Service 7.2.4 found on 10.0.0.1:6379"
+	require.NoError(t, exp.Export(first))
+	require.NoError(t, exp.Export(second))
+	require.NoError(t, exp.Close())
+
+	bin, err := os.ReadFile(out)
+	require.NoError(t, err)
+	var log upstream.SarifLog
+	require.NoError(t, json.Unmarshal(bin, &log))
+	run := log.Runs[0]
+
+	require.Len(t, run.Tool.Driver.Rules, 1)
+	rule := run.Tool.Driver.Rules[0]
+	require.Contains(t, rule.FullDescription.Text, "Service {{version}} found on {{host}}:6379")
+	require.NotContains(t, rule.FullDescription.Text, "6.0.9")
+	require.Contains(t, rule.Help.Text, "Impact: Severe impact")
+	require.Len(t, run.Result, 2)
+	require.Contains(t, run.Result[0].Message.Text, "Description: Service 6.0.9 found on 10.0.0.2:6379")
+	require.Contains(t, run.Result[1].Message.Text, "Description: Service 7.2.4 found on 10.0.0.1:6379")
+	require.NotContains(t, run.Result[1].Message.Text, "Impact:")
+}
+
+func TestBuildResultMessageKeepsFilledInfoWhole(t *testing.T) {
+	event := makeEvent()
+	written := event.Info
+	event.TemplateInfo = &written
+	event.Info.Description = strings.Repeat("x", 2*maxDetailValueLength)
+
+	message := buildResultMessage(event, "header", "test-template")
+
+	require.Contains(t, message.Text, "Description: "+event.Info.Description)
+}
+
+// A placeholder such as {{body}} cannot pour a whole response into the report.
+func TestBuildResultMessageCapsFilledInfo(t *testing.T) {
+	event := makeEvent()
+	written := event.Info
+	event.TemplateInfo = &written
+	event.Info.Description = strings.Repeat("x", 2*maxInfoValueLength)
+
+	message := buildResultMessage(event, "header", "test-template")
+
+	require.Contains(t, message.Text, "Description: "+strings.Repeat("x", maxInfoValueLength-3)+"...")
+	require.NotContains(t, message.Text, strings.Repeat("x", maxInfoValueLength))
+}
+
+// Static info describes the template, so it stays on the rule as before.
+func TestExport_StaticInfoStaysOnTheRule(t *testing.T) {
+	exp, err := New(&Options{File: filepath.Join(t.TempDir(), "report.sarif")})
+	require.NoError(t, err)
+
+	require.NoError(t, exp.Export(makeEvent()))
+
+	require.Contains(t, exp.rules[0].FullDescription.Text, "A test vulnerability description.")
+	require.NotContains(t, buildResultMessage(makeEvent(), "header", "test-template").Text, "Description:")
 }
 
 func TestExport_CVSSScoreOverridesSeverity(t *testing.T) {

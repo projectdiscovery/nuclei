@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	gpsession "github.com/projectdiscovery/goimpacket/pkg/session"
@@ -57,8 +59,10 @@ type shareOpener interface {
 
 // Session wraps an authenticated goimpacket SMB client.
 type Session struct {
-	client  *gpsmb.Client
-	backend shareBackend // when set (tests), used instead of client
+	client    *gpsmb.Client
+	backend   shareBackend // when set (tests), used instead of client
+	closed    chan struct{}
+	closeOnce sync.Once
 }
 
 // Dial connects and authenticates to host:port using the execution's dialer.
@@ -92,36 +96,33 @@ func Dial(ctx context.Context, executionID, host string, port int, creds Creds) 
 	target := gpsession.Target{Host: host, Port: port}
 	client := gpsmb.NewClientWithDialer(target, gpCreds, gptransport.NewExecDialer(executionID))
 
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- client.Connect()
-	}()
-	select {
-	case <-ctx.Done():
-		client.Close()
-		// Drain connect result so the goroutine can exit; ignore the outcome
-		// because cancellation already won the race.
-		<-errCh
-		return nil, ctx.Err()
-	case err := <-errCh:
-		if err != nil {
-			return nil, err
+	if err := client.ConnectContext(ctx); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
-		return &Session{client: client}, nil
+		return nil, err
 	}
+	return &Session{client: client}, nil
 }
 
 // FromClient wraps an already-connected goimpacket SMB client (e.g. dcerpc's).
 func FromClient(client *gpsmb.Client) *Session {
-	return &Session{client: client}
+	return &Session{client: client, closed: make(chan struct{})}
 }
 
-// Close tears down the SMB session. Safe on nil.
+// Close tears down the SMB session. Safe on nil and idempotent.
 func (s *Session) Close() {
-	if s == nil || s.client == nil {
+	if s == nil {
 		return
 	}
-	s.client.Close()
+	s.closeOnce.Do(func() {
+		if s.closed != nil {
+			close(s.closed)
+		}
+		if s.client != nil {
+			s.client.Close()
+		}
+	})
 }
 
 // Native returns the underlying goimpacket client for advanced callers.
@@ -142,7 +143,54 @@ func (s *Session) ops() shareBackend {
 	if s.client == nil {
 		return nil
 	}
-	return s.client
+	return &clientBackend{Client: s.client}
+}
+
+// clientBackend adds a streaming Open to the goimpacket client, which only has
+// Cat. Cat reads the whole file into memory, so the size cap in readFile was
+// applied after a multi-gigabyte file had already been loaded.
+type clientBackend struct {
+	*gpsmb.Client
+	share string
+}
+
+func (b *clientBackend) UseShare(name string) error {
+	if err := b.Client.UseShare(name); err != nil {
+		return err
+	}
+	b.share = name
+	return nil
+}
+
+// Open opens file on the selected share. The returned reader unmounts the extra
+// tree connection it needed when it is closed.
+func (b *clientBackend) Open(file string) (io.ReadCloser, error) {
+	if b.share == "" || b.Session == nil {
+		return nil, fmt.Errorf("no share selected")
+	}
+	share, err := b.Session.Mount(b.share)
+	if err != nil {
+		return nil, err
+	}
+	f, err := share.Open(file)
+	if err != nil {
+		_ = share.Umount()
+		return nil, err
+	}
+	return &shareFile{ReadCloser: f, closeShare: share.Umount}, nil
+}
+
+type shareFile struct {
+	io.ReadCloser
+	closeShare func() error
+}
+
+func (f *shareFile) Close() error {
+	err := f.ReadCloser.Close()
+	if uerr := f.closeShare(); err == nil {
+		err = uerr
+	}
+	return err
 }
 
 // ListShares enumerates share names.
@@ -156,11 +204,19 @@ func (s *Session) ListShares() ([]string, error) {
 
 // ListDir lists one directory on share (share-relative path).
 func (s *Session) ListDir(share, dir string) ([]Entry, error) {
+	return s.ListDirContext(context.Background(), share, dir)
+}
+
+// ListDirContext lists one directory and stops waiting when ctx is cancelled
+// by closing the session, matching Dial.
+func (s *Session) ListDirContext(ctx context.Context, share, dir string) ([]Entry, error) {
 	ops := s.ops()
 	if ops == nil {
 		return nil, fmt.Errorf("smb session not connected")
 	}
-	return listDir(ops, share, dir)
+	return s.awaitEntries(ctx, func(ctx context.Context) ([]Entry, error) {
+		return listDir(ctx, ops, share, dir)
+	})
 }
 
 // ReadFile reads a file from share, capped at maxBytes (default DefaultMaxReadBytes).
@@ -174,14 +230,51 @@ func (s *Session) ReadFile(share, filePath string, maxBytes int64) (string, erro
 
 // ListTree walks share directories up to maxDepth / maxEntries.
 func (s *Session) ListTree(share, root string, maxDepth, maxEntries int) ([]Entry, error) {
+	return s.ListTreeContext(context.Background(), share, root, maxDepth, maxEntries)
+}
+
+// ListTreeContext walks share directories and stops waiting when ctx is cancelled
+// by closing the session, matching Dial.
+func (s *Session) ListTreeContext(ctx context.Context, share, root string, maxDepth, maxEntries int) ([]Entry, error) {
 	ops := s.ops()
 	if ops == nil {
 		return nil, fmt.Errorf("smb session not connected")
 	}
-	return listTree(ops, share, root, maxDepth, maxEntries)
+	return s.awaitEntries(ctx, func(ctx context.Context) ([]Entry, error) {
+		return listTree(ctx, ops, share, root, maxDepth, maxEntries)
+	})
 }
 
-func listDir(ops shareBackend, share, dir string) ([]Entry, error) {
+func (s *Session) awaitEntries(ctx context.Context, fn func(context.Context) ([]Entry, error)) ([]Entry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type rec struct {
+		entries []Entry
+		err     error
+	}
+	ch := make(chan rec, 1)
+	go func() {
+		entries, err := fn(ctx)
+		ch <- rec{entries, err}
+	}()
+	select {
+	case <-ctx.Done():
+		s.Close()
+		<-ch
+		return nil, ctx.Err()
+	case r := <-ch:
+		return r.entries, r.err
+	}
+}
+
+func listDir(ctx context.Context, ops shareBackend, share, dir string) ([]Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := RequireShareName(share); err != nil {
 		return nil, err
 	}
@@ -232,7 +325,13 @@ func readFile(ops shareBackend, share, filePath string, maxBytes int64) (string,
 			return "", err
 		}
 		defer func() { _ = f.Close() }()
-		limited := io.LimitReader(f, maxBytes+1)
+		// read one byte past the cap to tell "exactly at the cap" from "over it";
+		// at MaxInt64 the +1 would wrap negative and read nothing
+		probe := maxBytes
+		if probe < math.MaxInt64 {
+			probe++
+		}
+		limited := io.LimitReader(f, probe)
 		body, err := io.ReadAll(limited)
 		if err != nil {
 			return "", err
@@ -252,7 +351,10 @@ func readFile(ops shareBackend, share, filePath string, maxBytes int64) (string,
 	return body, nil
 }
 
-func listTree(ops shareBackend, share, root string, maxDepth, maxEntries int) ([]Entry, error) {
+func listTree(ctx context.Context, ops shareBackend, share, root string, maxDepth, maxEntries int) ([]Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := RequireShareName(share); err != nil {
 		return nil, err
 	}
@@ -273,6 +375,9 @@ func listTree(ops shareBackend, share, root string, maxDepth, maxEntries int) ([
 	var out []Entry
 	var walk func(rel string, depth int) error
 	walk = func(rel string, depth int) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if len(out) >= maxEntries {
 			return fmt.Errorf("tree listing exceeded max entries (%d)", maxEntries)
 		}

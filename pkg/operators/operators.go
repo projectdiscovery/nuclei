@@ -3,6 +3,7 @@ package operators
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -76,7 +77,14 @@ func (operators *Operators) GetRequestProbeID(position int) string {
 // Compile compiles the operators as well as their corresponding matchers and extractors
 func (operators *Operators) Compile() error {
 	if operators.MatchersCondition != "" {
-		operators.matchersCondition = matchers.ConditionTypes[operators.MatchersCondition]
+		condition, ok := matchers.ConditionTypes[operators.MatchersCondition]
+		// An unknown condition must not silently fall back to the zero value:
+		// it behaves as OR at match time, so an unsupported value like "xor" would report
+		// findings when any single matcher matches.
+		if !ok {
+			return fmt.Errorf("unknown matchers-condition specified: %s", operators.MatchersCondition)
+		}
+		operators.matchersCondition = condition
 	} else {
 		operators.matchersCondition = matchers.ORCondition
 	}
@@ -113,6 +121,24 @@ func (operators *Operators) HasDSL() bool {
 // GetMatchersCondition returns the condition for the matchers
 func (operators *Operators) GetMatchersCondition() matchers.ConditionType {
 	return operators.matchersCondition
+}
+
+// NeedsResponse returns true if any matcher or extractor requires the full response.
+func (operators *Operators) NeedsResponse() bool {
+	if operators == nil {
+		return false
+	}
+	for _, matcher := range operators.Matchers {
+		if matcher.NeedsResponse() {
+			return true
+		}
+	}
+	for _, extractor := range operators.Extractors {
+		if extractor.NeedsResponse() {
+			return true
+		}
+	}
+	return false
 }
 
 // Result is a result structure created from operators running on data.
@@ -270,12 +296,28 @@ func (operators *Operators) Execute(data map[string]interface{}, match MatchFunc
 		Operators:     operators,
 	}
 
+	// Seed the audit map before extractors may trigger MergeMaps below. That
+	// merge builds a new outer map and only shallow-copies values, so a map
+	// created on first write after the merge would live on the local copy and
+	// never reach the caller's InternalEvent. Seeding first keeps one shared
+	// inner map for MatchLLM and AttachLLMAudits.
+	seedLLMAuditMap(data, operators.Matchers)
+
 	// state variable to check if all extractors are internal
 	var allInternalExtractors = true
 
 	runExtractor := func(extractor *extractors.Extractor) {
 		var extractorResults []string
-		for match := range extract(data, extractor) {
+		// Extractors return a set; iterate it in sorted order so the output,
+		// the Extracts list and the dynamic values do not depend on Go's
+		// random map iteration order from run to run.
+		extracted := extract(data, extractor)
+		sortedMatches := make([]string, 0, len(extracted))
+		for match := range extracted {
+			sortedMatches = append(sortedMatches, match)
+		}
+		slices.Sort(sortedMatches)
+		for _, match := range sortedMatches {
 			extractorResults = append(extractorResults, match)
 
 			if extractor.Internal {
@@ -351,6 +393,16 @@ func (operators *Operators) Execute(data map[string]interface{}, match MatchFunc
 			} else { // if it's a "named" matcher with OR condition, then display it
 				if matcherCondition == matchers.ORCondition && matcher.Name != "" {
 					result.Matches[matcher.Name] = matched
+				} else if matcherCondition == matchers.ORCondition && matcher.GetType() == matchers.LLMMatcher {
+					// An unnamed OR result has no matcher name, so its audit is
+					// looked up under the empty name. Record the deciding
+					// matcher's audit there, since earlier rejected llm matchers
+					// also left audits under their own keys.
+					if audits, ok := data[matchers.AuditEventKey].(map[string]*matchers.LLMAudit); ok {
+						if audit := audits[matcher.LLMAuditKey()]; audit != nil {
+							audits[""] = audit
+						}
+					}
 				}
 			}
 			matches = true
@@ -448,13 +500,44 @@ func (operators *Operators) ExecuteInternalExtractors(data map[string]interface{
 		if !extractor.Internal {
 			continue
 		}
-		for match := range extract(data, extractor) {
-			if _, ok := dynamicValues[extractor.Name]; !ok {
-				dynamicValues[extractor.Name] = match
-			}
+		extracted := extract(data, extractor)
+		if len(extracted) == 0 {
+			continue
+		}
+		// Sort so the first match kept is the same on every run, matching Execute.
+		sortedMatches := make([]string, 0, len(extracted))
+		for match := range extracted {
+			sortedMatches = append(sortedMatches, match)
+		}
+		slices.Sort(sortedMatches)
+		if _, ok := dynamicValues[extractor.Name]; !ok {
+			dynamicValues[extractor.Name] = sortedMatches[0]
 		}
 	}
 	return dynamicValues
+}
+
+// seedLLMAuditMap puts an empty audit map on data before Execute may replace
+// that map with MergeMaps. MatchLLM writes into the shared inner map; the
+// caller's InternalEvent keeps the same reference and AttachLLMAudits can read it.
+func seedLLMAuditMap(data map[string]interface{}, matchersList []*matchers.Matcher) {
+	if data == nil {
+		return
+	}
+	var needsSeed bool
+	for _, matcher := range matchersList {
+		if matcher != nil && matcher.GetType() == matchers.LLMMatcher {
+			needsSeed = true
+			break
+		}
+	}
+	if !needsSeed {
+		return
+	}
+	if _, ok := data[matchers.AuditEventKey].(map[string]*matchers.LLMAudit); ok {
+		return
+	}
+	data[matchers.AuditEventKey] = make(map[string]*matchers.LLMAudit)
 }
 
 // IsEmpty determines if the operator has matchers or extractors

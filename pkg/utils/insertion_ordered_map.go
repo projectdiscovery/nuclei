@@ -1,10 +1,12 @@
 package utils
 
 import (
+	"bytes"
+	stdjson "encoding/json"
 	"fmt"
+	"io"
 	"strconv"
 
-	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
 )
 
@@ -38,24 +40,71 @@ func (insertionOrderedStringMap *InsertionOrderedStringMap) UnmarshalYAML(unmars
 	if err := unmarshal(&data); err != nil {
 		return err
 	}
+	// Replace the whole map: values is rebuilt, so the keys of any previous
+	// decode must go too, or ForEach would visit them with nil values.
+	insertionOrderedStringMap.keys = nil
 	insertionOrderedStringMap.values = make(map[string]interface{})
 	for _, v := range data {
 		if v.Key == nil {
 			continue
 		}
-		insertionOrderedStringMap.Set(v.Key.(string), toString(v.Value))
+		// Only string keys are valid here. A bare `1:` or `true:` key decodes to a
+		// non-string value, which previously panicked; reject it with an error
+		// instead of converting, so `1` and "1" are never merged into one entry.
+		key, ok := v.Key.(string)
+		if !ok {
+			return fmt.Errorf("invalid map key %v (%T): keys must be strings, quote the key to use it as a string", v.Key, v.Key)
+		}
+		insertionOrderedStringMap.Set(key, toString(v.Value))
 	}
 	return nil
 }
 
+// UnmarshalJSON reads a JSON object keeping the order its keys appear in, as
+// UnmarshalYAML does. Decoding into a Go map would visit the keys in random
+// order, and variables that refer to earlier ones depend on that order.
 func (insertionOrderedStringMap *InsertionOrderedStringMap) UnmarshalJSON(data []byte) error {
-	var dataMap map[string]interface{}
-	if err := json.Unmarshal(data, &dataMap); err != nil {
+	decoder := stdjson.NewDecoder(bytes.NewReader(data))
+
+	token, err := decoder.Token()
+	if err != nil {
 		return err
 	}
+	// Replace the whole map: values is rebuilt, so the keys of any previous
+	// decode must go too, or ForEach would visit them with nil values.
+	insertionOrderedStringMap.keys = nil
 	insertionOrderedStringMap.values = make(map[string]interface{})
-	for k, v := range dataMap {
-		insertionOrderedStringMap.Set(k, toString(v))
+	if token != nil {
+		delim, ok := token.(stdjson.Delim)
+		if !ok || delim != '{' {
+			return fmt.Errorf("cannot unmarshal %v into an ordered string map", token)
+		}
+		for decoder.More() {
+			keyToken, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := keyToken.(string)
+			if !ok {
+				return fmt.Errorf("invalid map key %v", keyToken)
+			}
+			var value interface{}
+			if err := decoder.Decode(&value); err != nil {
+				return err
+			}
+			insertionOrderedStringMap.Set(key, toString(value))
+		}
+		if _, err := decoder.Token(); err != nil { // closing brace
+			return err
+		}
+	}
+	// Like encoding/json, data after the top-level value is an error. Token
+	// skips trailing whitespace, so only real content trips this.
+	if _, err := decoder.Token(); err != io.EOF {
+		if err == nil {
+			return fmt.Errorf("unexpected data after top-level JSON value")
+		}
+		return err
 	}
 	return nil
 }

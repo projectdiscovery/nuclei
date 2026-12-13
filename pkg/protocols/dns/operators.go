@@ -21,7 +21,8 @@ import (
 // Match matches a generic data response against a given matcher
 func (request *Request) Match(data map[string]interface{}, matcher *matchers.Matcher) (bool, []string) {
 	item, ok := request.getMatchPart(matcher.Part, data)
-	if !ok && matcher.Type.MatcherType != matchers.DSLMatcher {
+	// an llm matcher with inputs compares whole responses instead of one part
+	if !ok && matcher.Type.MatcherType != matchers.DSLMatcher && len(matcher.Inputs) == 0 {
 		return false, []string{}
 	}
 
@@ -44,6 +45,8 @@ func (request *Request) Match(data map[string]interface{}, matcher *matchers.Mat
 		return matcher.Result(matcher.MatchDSLWithOptions(data, request.options.GetOptions())), []string{}
 	case matchers.XPathMatcher:
 		return matcher.Result(matcher.MatchXPath(types.ToString(item))), []string{}
+	case matchers.LLMMatcher:
+		return protocols.MatchLLM(data, matcher, types.ToString(item), request.options)
 	}
 	return false, []string{}
 }
@@ -62,6 +65,8 @@ func (request *Request) Extract(data map[string]interface{}, extractor *extracto
 		return extractor.ExtractKval(data)
 	case extractors.DSLExtractor:
 		return extractor.ExtractDSLWithOptions(data, request.options.GetOptions())
+	case extractors.LLMExtractor:
+		return protocols.ExtractLLM(data, extractor, types.ToString(item), request.options)
 	}
 	return nil
 }
@@ -130,20 +135,33 @@ func (request *Request) MakeResultEventItem(wrapped *output.InternalWrappedEvent
 	return data
 }
 
-func rrToString(resourceRecords []dns.RR) string { // TODO rewrite with generics when available
-	buffer := &bytes.Buffer{}
+func rrToString(resourceRecords []dns.RR) string {
+	var builder strings.Builder
 	for _, resourceRecord := range resourceRecords {
-		buffer.WriteString(resourceRecord.String())
+		if resourceRecord == nil {
+			continue
+		}
+		record := resourceRecord.String()
+		if record == "" {
+			continue
+		}
+		if builder.Len() > 0 {
+			builder.WriteByte('\n')
+		}
+		builder.WriteString(record)
 	}
-	return buffer.String()
+	return builder.String()
 }
 
 func questionToString(resourceRecords []dns.Question) string {
-	buffer := &bytes.Buffer{}
-	for _, resourceRecord := range resourceRecords {
-		buffer.WriteString(resourceRecord.String())
+	var builder strings.Builder
+	for i, resourceRecord := range resourceRecords {
+		if i > 0 {
+			builder.WriteByte('\n')
+		}
+		builder.WriteString(resourceRecord.String())
 	}
-	return buffer.String()
+	return builder.String()
 }
 
 func traceToString(traceData *retryabledns.TraceData, withSteps bool) string {

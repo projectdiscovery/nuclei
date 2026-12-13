@@ -30,6 +30,7 @@ type TagFilter struct {
 	excludeTypes      map[types.ProtocolType]struct{}
 	allowedIds        map[string]struct{}
 	excludeIds        map[string]struct{}
+	excludeIdPatterns []string
 	includeConditions map[string]*govaluate.EvaluableExpression
 }
 
@@ -167,7 +168,7 @@ func isTemplateTypeMatch(tagFilter *TagFilter, templateType types.ProtocolType) 
 }
 
 func isIdMatch(tagFilter *TagFilter, templateId string) bool {
-	if len(tagFilter.excludeIds) == 0 && len(tagFilter.allowedIds) == 0 {
+	if len(tagFilter.excludeIds) == 0 && len(tagFilter.excludeIdPatterns) == 0 && len(tagFilter.allowedIds) == 0 {
 		return true
 	}
 
@@ -185,8 +186,20 @@ func isIdMatch(tagFilter *TagFilter, templateId string) bool {
 	}
 
 	excluded := false
-	if len(tagFilter.excludeIds) > 0 {
-		_, excluded = tagFilter.excludeIds[templateId]
+	if _, ok := tagFilter.excludeIds[templateId]; ok {
+		excluded = true
+	}
+	if !excluded {
+		for _, pattern := range tagFilter.excludeIdPatterns {
+			match, err := filepath.Match(pattern, templateId)
+			if err != nil {
+				continue
+			}
+			if match {
+				excluded = true
+				break
+			}
+		}
 	}
 
 	return included && !excluded
@@ -219,7 +232,8 @@ func tryCollectConditionsMatchinfo(template *Template) map[string]interface{} {
 		parameters["epss_percentile"] = template.Info.Classification.EPSSPercentile
 	}
 
-	if template.Type() == types.HTTPProtocol {
+	// a template can mix protocols, Type() reports only the first one
+	if template.HasHTTPRequest() {
 		var httpMethods, bodies []string
 		// TODO: convert bodies to a unique string (most common operations are len and contains)
 		for _, req := range template.RequestsHTTP {
@@ -267,6 +281,12 @@ func tryCollectConditionsMatchinfo(template *Template) map[string]interface{} {
 	for _, req := range template.RequestsWebsocket {
 		matcherTypes = append(matcherTypes, collectMatcherTypes(req.Matchers)...)
 	}
+	for _, req := range template.RequestsCode {
+		matcherTypes = append(matcherTypes, collectMatcherTypes(req.Matchers)...)
+	}
+	for _, req := range template.RequestsJavascript {
+		matcherTypes = append(matcherTypes, collectMatcherTypes(req.Matchers)...)
+	}
 	matcherTypes = sliceutil.Dedupe(sliceutil.PruneEmptyStrings(matcherTypes))
 	parameters["matcher_type"] = matcherTypes
 
@@ -294,6 +314,12 @@ func tryCollectConditionsMatchinfo(template *Template) map[string]interface{} {
 		extractorTypes = append(extractorTypes, collectExtractorTypes(req.Extractors)...)
 	}
 	for _, req := range template.RequestsWebsocket {
+		extractorTypes = append(extractorTypes, collectExtractorTypes(req.Extractors)...)
+	}
+	for _, req := range template.RequestsCode {
+		extractorTypes = append(extractorTypes, collectExtractorTypes(req.Extractors)...)
+	}
+	for _, req := range template.RequestsJavascript {
 		extractorTypes = append(extractorTypes, collectExtractorTypes(req.Extractors)...)
 	}
 	extractorTypes = sliceutil.Dedupe(sliceutil.PruneEmptyStrings(extractorTypes))
@@ -366,84 +392,20 @@ type TagFilterConfig struct {
 // It takes into account Tags, Severities, ExcludeSeverities, Authors, IncludeTags, ExcludeTags, Conditions.
 func NewTagFilter(config *TagFilterConfig) (*TagFilter, error) {
 	filter := &TagFilter{
-		allowedTags:       make(map[string]struct{}),
-		authors:           make(map[string]struct{}),
-		severities:        make(map[severity.Severity]struct{}),
-		excludeSeverities: make(map[severity.Severity]struct{}),
-		block:             make(map[string]struct{}),
-		matchAllows:       make(map[string]struct{}),
-		types:             make(map[types.ProtocolType]struct{}),
-		excludeTypes:      make(map[types.ProtocolType]struct{}),
-		allowedIds:        make(map[string]struct{}),
-		excludeIds:        make(map[string]struct{}),
+		allowedTags:       splitCommaTrimSet(config.Tags),
+		authors:           splitCommaTrimSet(config.Authors),
+		severities:        toMap(config.Severities),
+		excludeSeverities: toMap(config.ExcludeSeverities),
+		block:             splitCommaTrimSet(config.ExcludeTags),
+		matchAllows:       splitCommaTrimSet(config.IncludeTags),
+		types:             toMap(config.Protocols),
+		excludeTypes:      toMap(config.ExcludeProtocols),
+		// an included ID does not lift its exclusion: exclusions apply
+		// however a template is selected
+		allowedIds:        splitCommaTrimSet(config.IncludeIds),
 		includeConditions: make(map[string]*govaluate.EvaluableExpression),
 	}
-	for _, tag := range config.ExcludeTags {
-		for _, val := range splitCommaTrim(tag) {
-			if _, ok := filter.block[val]; !ok {
-				filter.block[val] = struct{}{}
-			}
-		}
-	}
-	for _, tag := range config.Severities {
-		if _, ok := filter.severities[tag]; !ok {
-			filter.severities[tag] = struct{}{}
-		}
-	}
-	for _, tag := range config.ExcludeSeverities {
-		if _, ok := filter.excludeSeverities[tag]; !ok {
-			filter.excludeSeverities[tag] = struct{}{}
-		}
-	}
-	for _, tag := range config.Authors {
-		for _, val := range splitCommaTrim(tag) {
-			if _, ok := filter.authors[val]; !ok {
-				filter.authors[val] = struct{}{}
-			}
-		}
-	}
-	for _, tag := range config.Tags {
-		for _, val := range splitCommaTrim(tag) {
-			if _, ok := filter.allowedTags[val]; !ok {
-				filter.allowedTags[val] = struct{}{}
-			}
-			// Note: only tags specified in IncludeTags should be removed from the block list
-			// not normal tags like config.Tags
-		}
-	}
-	for _, tag := range config.IncludeTags {
-		for _, val := range splitCommaTrim(tag) {
-			if _, ok := filter.matchAllows[val]; !ok {
-				filter.matchAllows[val] = struct{}{}
-			}
-			delete(filter.block, val)
-		}
-	}
-	for _, tag := range config.Protocols {
-		if _, ok := filter.types[tag]; !ok {
-			filter.types[tag] = struct{}{}
-		}
-	}
-	for _, tag := range config.ExcludeProtocols {
-		if _, ok := filter.excludeTypes[tag]; !ok {
-			filter.excludeTypes[tag] = struct{}{}
-		}
-	}
-	for _, id := range config.ExcludeIds {
-		for _, val := range splitCommaTrim(id) {
-			if _, ok := filter.block[val]; !ok {
-				filter.excludeIds[val] = struct{}{}
-			}
-		}
-	}
-	for _, id := range config.IncludeIds {
-		for _, val := range splitCommaTrim(id) {
-			if _, ok := filter.allowedIds[val]; !ok {
-				filter.allowedIds[val] = struct{}{}
-			}
-			delete(filter.excludeIds, val)
-		}
-	}
+	filter.excludeIds, filter.excludeIdPatterns = splitIdExclusions(config.ExcludeIds)
 	for _, includeCondition := range config.IncludeConditions {
 		compiled, err := govaluate.NewEvaluableExpressionWithFunctions(includeCondition, dsl.HelperFunctions)
 		if err != nil {
@@ -461,7 +423,7 @@ which implicitly does the normalization before any other calls starting to use i
 */
 func splitCommaTrim(value string) []string {
 	if !strings.Contains(value, ",") {
-		return []string{strings.ToLower(value)}
+		return []string{strings.ToLower(strings.TrimSpace(value))}
 	}
 	split := strings.Split(value, ",")
 	final := make([]string, len(split))
@@ -471,12 +433,45 @@ func splitCommaTrim(value string) []string {
 	return final
 }
 
-func toMap(slice []string) map[string]struct{} {
-	result := make(map[string]struct{}, len(slice))
-	for _, value := range slice {
-		if _, ok := result[value]; !ok {
-			result[value] = struct{}{}
+// splitCommaTrimSet returns the set of values, each split by splitCommaTrim.
+func splitCommaTrimSet(values []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(values))
+
+	for _, value := range values {
+		for _, val := range splitCommaTrim(value) {
+			set[val] = struct{}{}
 		}
 	}
+
+	return set
+}
+
+// splitIdExclusions separates the exact ids from the wildcard patterns of an
+// exclusion list, the same way the metadata index filter compiles -eid, so both
+// filter paths drop the same templates.
+func splitIdExclusions(values []string) (map[string]struct{}, []string) {
+	exact := make(map[string]struct{}, len(values))
+	var patterns []string
+
+	for _, value := range values {
+		for _, idOrPattern := range splitCommaTrim(value) {
+			if strings.ContainsAny(idOrPattern, "*?[") {
+				patterns = append(patterns, idOrPattern)
+				continue
+			}
+			exact[idOrPattern] = struct{}{}
+		}
+	}
+
+	return exact, patterns
+}
+
+func toMap[T comparable](slice []T) map[T]struct{} {
+	result := make(map[T]struct{}, len(slice))
+
+	for _, value := range slice {
+		result[value] = struct{}{}
+	}
+
 	return result
 }

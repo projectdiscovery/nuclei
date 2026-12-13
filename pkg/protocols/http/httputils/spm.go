@@ -58,7 +58,7 @@ func NewBlockingSPMHandler[T comparable](ctx context.Context, size int, maxResul
 		maxResults:  maxResults,
 	}
 	s.internalWg.Add(1)
-	go s.run(ctx)
+	go s.run(ctx1)
 	return s
 }
 
@@ -77,7 +77,7 @@ func NewNonBlockingSPMHandler[T comparable](ctx context.Context, maxResults int,
 		maxResults:  maxResults,
 	}
 	s.internalWg.Add(1)
-	go s.run(ctx)
+	go s.run(ctx1)
 	return s
 }
 
@@ -132,16 +132,23 @@ func (h *StopAtFirstMatchHandler[T]) run(ctx context.Context) {
 			if !ok {
 				return
 			}
-			if h.onResult != nil {
-				h.onResult(val)
-			}
-			if len(h.results) >= h.maxResults {
-				// skip or do not store the result
-				continue
-			}
-			h.results[val] = struct{}{}
+			h.recordResult(val)
 		}
 	}
+}
+
+func (h *StopAtFirstMatchHandler[T]) recordResult(val T) {
+	if h.onResult != nil {
+		h.onResult(val)
+	}
+	if len(h.results) < h.maxResults {
+		h.results[val] = struct{}{}
+	}
+}
+
+// Context is canceled when the handler stops.
+func (h *StopAtFirstMatchHandler[T]) Context() context.Context {
+	return h.ctx
 }
 
 // Done returns a channel with the context done signal when stop at first match is detected
@@ -163,14 +170,20 @@ func (h *StopAtFirstMatchHandler[T]) FoundFirstMatch() bool {
 	return false
 }
 
-// Acquire acquires a new work
-func (h *StopAtFirstMatchHandler[T]) Acquire() {
+// Acquire acquires a new work slot. A cancelled handler context returns
+// without taking a slot so a cancelled scan does not wait on a full pool.
+func (h *StopAtFirstMatchHandler[T]) Acquire() error {
+	if err := h.ctx.Err(); err != nil {
+		return err
+	}
 	switch h.poolType {
 	case Blocking:
-		h.sgPool.Add()
+		return h.sgPool.AddWithContext(h.ctx)
 	case NonBlocking:
 		h.wgPool.Add(1)
+		return nil
 	}
+	return nil
 }
 
 // Release releases a work
@@ -205,6 +218,9 @@ func (h *StopAtFirstMatchHandler[T]) Wait() {
 	// after waiting it closes the error channel
 	close(h.ResultChan)
 	h.internalWg.Wait()
+	for val := range h.ResultChan {
+		h.recordResult(val)
+	}
 }
 
 // CombinedResults returns the combined results

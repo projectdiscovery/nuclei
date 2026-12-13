@@ -1,9 +1,12 @@
 package core
 
 import (
+	"sync"
+
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
@@ -40,12 +43,27 @@ type TemplateExecutionCallback func(TemplateExecutionEvent)
 // templates to leading to the final execution by the work pool, it is
 // handled by the engine.
 type Engine struct {
-	workPool                  *WorkPool
+	workPool *WorkPool
+	// originScoped tracks origin-scoped template attempts. A pair is finished
+	// only after a successful execution, so a failed first target does not
+	// suppress every later URL on that origin.
+	originScoped              sync.Map
 	options                   *types.Options
 	executerOpts              *protocols.ExecutorOptions
 	Callback                  func(*output.ResultEvent) // Executed on results
 	templateExecutionCallback TemplateExecutionCallback
+	planRun                   PlanRun
+	resultHook                ResultHook
 	Logger                    *gologger.Logger
+}
+
+// ResultHook observes the results of a template run on a target.
+type ResultHook func(input *contextargs.MetaInput, results []*output.ResultEvent)
+
+// SetResultHook makes the engine pass the results of every template run on a
+// target to hook, in addition to writing them; nil removes it.
+func (e *Engine) SetResultHook(hook ResultHook) {
+	e.resultHook = hook
 }
 
 // New returns a new Engine instance

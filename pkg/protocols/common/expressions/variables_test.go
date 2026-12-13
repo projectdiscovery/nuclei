@@ -32,8 +32,11 @@ func TestUnresolvedVariablesCheck(t *testing.T) {
 		{"{{test}}", errors.New("unresolved variables found: test")},
 		{"{{test}}/{{another}}", errors.New("unresolved variables found: test,another")},
 		{"test", nil},
+		{`{"value":"test%20value"}`, nil},
 		{"%7b%7btest%7d%7d", errors.New("unresolved variables found: test")},
 		{"%7B%7Bfirst%2Asecond%7D%7D", errors.New("unresolved variables found: first%2Asecond")},
+		{"{%7btest}%7d", errors.New("unresolved variables found: test")},
+		{"%7B{test%7D}", errors.New("unresolved variables found: test")},
 		{"{{7*7}}", nil},
 		{"{{'a'+'b'}}", nil},
 		{"{{'a'}}", nil},
@@ -41,6 +44,26 @@ func TestUnresolvedVariablesCheck(t *testing.T) {
 	for _, test := range tests {
 		err := ContainsUnresolvedVariables(test.data)
 		require.Equal(t, test.err, err, "could not get unresolved variables")
+	}
+}
+
+func TestReferencesVariables(t *testing.T) {
+	names := map[string]interface{}{"Hostname": "", "Port": ""}
+
+	tests := []struct {
+		data string
+		want bool
+	}{
+		{data: "user@{{Hostname}}", want: true},
+		{data: "{{to_lower(Hostname)}}:{{Port}}", want: true},
+		{data: "{{Hostname_suffix}}", want: false},
+		{data: "{{secret}}-{{to_upper(seed)}}", want: false},
+		{data: "{{7*7}}", want: false},
+		{data: "Hostname", want: false},
+	}
+
+	for _, test := range tests {
+		require.Equal(t, test.want, ReferencesVariables(test.data, names), test.data)
 	}
 }
 
@@ -54,4 +77,119 @@ func TestUnresolvedVariablesCheckDoesNotExecuteHelpers(t *testing.T) {
 	err := ContainsUnresolvedVariables("{{test_side_effect(1)}}")
 	require.NoError(t, err)
 	require.Zero(t, calls)
+}
+
+func TestVariableChecksInspectAllInputs(t *testing.T) {
+	checks := map[string]func(...string) error{
+		"unresolved": ContainsUnresolvedVariables,
+		"names": func(items ...string) error {
+			return ContainsVariablesWithNames(map[string]interface{}{"known": "value"}, items...)
+		},
+		"ignore list": func(items ...string) error {
+			return ContainsVariablesWithIgnoreList(map[string]interface{}{"known": "value"}, items...)
+		},
+	}
+	for name, check := range checks {
+		t.Run(name, func(t *testing.T) {
+			for _, items := range [][]string{
+				{"literal", "{{missing}}"},
+				{"", "literal", "{{missing}}"},
+				{"{{missing}}", "literal"},
+				{"literal", "{{missing}}", "literal"},
+			} {
+				err := check(items...)
+				require.ErrorContains(t, err, "missing", "%v", items)
+			}
+			require.NoError(t, check("literal", "{{7*7}}", "other"))
+			require.NoError(t, check())
+		})
+	}
+}
+
+func TestEncodedMarkersAreMatchedSeparately(t *testing.T) {
+	data := "/a?x=%7B%7Bu%7D%7D&y=%7B%7Bv%7D%7D"
+
+	matches := findVariableMatches(data)
+	require.Len(t, matches, 2)
+	require.Equal(t, "u", matches[0][1])
+	require.Equal(t, "v", matches[1][1])
+
+	known := map[string]interface{}{"u": "1", "v": "2"}
+	require.NoError(t, ContainsVariablesWithIgnoreList(known, data))
+
+	err := ContainsUnresolvedVariables(data)
+	require.EqualError(t, err, "unresolved variables found: u,v")
+}
+
+func TestMixedMarkersAreMatchedSeparately(t *testing.T) {
+	matches := findVariableMatches("{{a}}/%7B%7Bb%7D%7D/{{c}}")
+	require.Len(t, matches, 3)
+	require.Equal(t, "a", matches[0][1])
+	require.Equal(t, "b", matches[1][1])
+	require.Equal(t, "c", matches[2][1])
+}
+
+func TestRawMarkerKeepsEncodedCloserInsideItsDSL(t *testing.T) {
+	for _, data := range []string{`{{md5("%7d%7d")}}`, `{{concat(BaseURL, "%7D%7D")}}`} {
+		matches := findVariableMatches(data)
+		require.Len(t, matches, 1, data)
+		require.Equal(t, data[2:len(data)-2], matches[0][1], data)
+	}
+	require.NoError(t, ContainsUnresolvedVariables(`{{md5("%7d%7d")}}`))
+	require.True(t, ReferencesVariables(`{{concat(BaseURL, "%7D%7D")}}`, map[string]interface{}{"BaseURL": ""}))
+}
+
+func TestMixedMarkerDoesNotCrossIntoNextRawMarker(t *testing.T) {
+	matches := findVariableMatches("{{u%7D%7D/{{v}}")
+	require.Len(t, matches, 2)
+	require.Equal(t, "u", matches[0][1])
+	require.Equal(t, "v", matches[1][1])
+	known := map[string]interface{}{"u": "1", "v": "2"}
+	require.NoError(t, ContainsVariablesWithIgnoreList(known, "{{u%7D%7D/{{v}}"))
+}
+
+func TestUnbalancedQuoteDoesNotCrossIntoNextMarker(t *testing.T) {
+	for _, tc := range []struct {
+		data  string
+		names []string
+	}{
+		{`/?a=%7B%7B'%7D%7D&b=%7B%7B'%7D%7D`, []string{"'", "'"}},
+		{`%7B%7Ba'%7D%7D/%7B%7Bb'%7D%7D`, []string{"a'", "b'"}},
+		{`{{u'%7D%7D/{{v'}}`, []string{"u'", "v'"}},
+		{`{{a"}}/{{b"}}`, []string{`a"`, `b"`}},
+	} {
+		matches := findVariableMatches(tc.data)
+		var names []string
+		for _, m := range matches {
+			names = append(names, m[1])
+		}
+		require.Equal(t, tc.names, names, tc.data)
+	}
+}
+
+func TestQuotedMarkerPairsDoNotTruncateExpression(t *testing.T) {
+	for _, tc := range []struct {
+		data  string
+		names []string
+	}{
+		{`%7B%7Bmd5("%7b%7b%7d%7d")%7D%7D`, []string{`md5("%7b%7b%7d%7d")`}},
+		{`%7B%7Bmd5('%7b%7b%7d%7d')%7D%7D`, []string{`md5('%7b%7b%7d%7d')`}},
+		{`{{md5("%7b%7b%7d%7d")}}`, []string{`md5("%7b%7b%7d%7d")`}},
+		{`{{md5("{{%7d%7d")}}/{{v}}`, []string{`md5("{{%7d%7d")`, "v"}},
+		{`/?a=%7B%7B'%7D%7D&b=%7B%7B'%7D%7D`, []string{"'", "'"}},
+	} {
+		var names []string
+		for _, m := range findVariableMatches(tc.data) {
+			names = append(names, m[1])
+		}
+		require.Equal(t, tc.names, names, tc.data)
+	}
+}
+
+func TestEncodedMarkerKeepsQuotedEncodedCloser(t *testing.T) {
+	data := `%7B%7Bmd5("%7d%7d")%7D%7D`
+	matches := findVariableMatches(data)
+	require.Len(t, matches, 1)
+	require.Equal(t, `md5("%7d%7d")`, matches[0][1])
+	require.NoError(t, ContainsUnresolvedVariables(data))
 }
