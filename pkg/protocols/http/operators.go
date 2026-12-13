@@ -4,6 +4,8 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
@@ -121,11 +123,10 @@ func (request *Request) responseToDSLMap(resp *http.Response, host, matched, raw
 	data := make(output.InternalEvent, 12+len(extra)+len(resp.Header)+len(resp.Cookies()))
 	maps.Copy(data, extra)
 	for _, cookie := range resp.Cookies() {
-		request.setHashOrDefault(data, strings.ToLower(cookie.Name), cookie.Value)
+		request.setHashOrDefault(data, dslHeaderName(cookie.Name), cookie.Value)
 	}
 	for k, v := range resp.Header {
-		k = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(k), "-", "_"))
-		request.setHashOrDefault(data, k, strings.Join(v, " "))
+		request.setHashOrDefault(data, dslHeaderName(k), headerValue(v))
 	}
 	data["host"] = host
 	data["type"] = request.Type().String()
@@ -245,4 +246,37 @@ func (request *Request) truncateResponse(response interface{}) string {
 		return responseString[:request.options.Options.ResponseSaveSize]
 	}
 	return responseString
+}
+
+// dslHeaderNames caches the name a header or cookie takes in the DSL map: the
+// lowercased name with dashes as underscores. A response repeats the same few
+// dozen names, and rebuilding each one per response costs two allocations per
+// header. The cache is bounded so a server that invents a name per response
+// cannot grow it.
+var dslHeaderNames sync.Map
+
+var dslHeaderNamesCount atomic.Int64
+
+// dslHeaderNamesMax bounds the cache; the names of real responses fit in it.
+const dslHeaderNamesMax = 4096
+
+func dslHeaderName(name string) string {
+	if cached, ok := dslHeaderNames.Load(name); ok {
+		return cached.(string)
+	}
+	normalized := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(name), "-", "_"))
+	if dslHeaderNamesCount.Load() < dslHeaderNamesMax {
+		dslHeaderNames.Store(name, normalized)
+		dslHeaderNamesCount.Add(1)
+	}
+	return normalized
+}
+
+// headerValue joins the values of one header the way the DSL map always has,
+// without copying the single value most headers carry.
+func headerValue(values []string) string {
+	if len(values) == 1 {
+		return values[0]
+	}
+	return strings.Join(values, " ")
 }
