@@ -36,22 +36,23 @@ func TestPartsRejectsUnknownPart(t *testing.T) {
 		require.NoError(t, rule.Compile(nil, newRuleExecutorOptions()), "every name in parts is a real part")
 	})
 
-	t.Run("a typo in parts fails compilation", func(t *testing.T) {
+	t.Run("a name that is not a part fails compilation", func(t *testing.T) {
 		rule := &Rule{
 			Type:  "replace",
-			Parts: []string{"query", "hedaer"},
+			Parts: []string{"query", "queries"},
 		}
 		err := rule.Compile(nil, newRuleExecutorOptions())
 		require.Error(t, err, "a parts entry that names no part must fail compilation instead of being skipped")
-		require.Contains(t, err.Error(), "hedaer", "the error names the entry that is not a part")
+		require.Contains(t, err.Error(), "queries", "the error names the entry that is not a part")
 	})
 
-	t.Run("a parts list of one unknown name fails compilation", func(t *testing.T) {
+	t.Run("a parts list of one name that is not a part fails compilation", func(t *testing.T) {
 		rule := &Rule{
 			Type:  "replace",
-			Parts: []string{"queries"},
+			Parts: []string{"url"},
 		}
 		err := rule.Compile(nil, newRuleExecutorOptions())
 		require.Error(t, err, "a rule whose only part is not a part would fuzz nothing")
+		require.Contains(t, err.Error(), "url", "the error names the entry that is not a part")
 	})
 }
