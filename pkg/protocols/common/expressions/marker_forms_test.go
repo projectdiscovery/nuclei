@@ -108,3 +108,47 @@ func TestVariablesWithIgnoreListCoversSectionMarkers(t *testing.T) {
 	require.EqualError(t, ContainsVariablesWithIgnoreList(skip, "/api/{{missing}}/x"),
 		"unresolved variables with values found: missing")
 }
+
+// TestUnresolvedBraceVariablesIgnoresSectionMarkers covers the brace-only variant
+// the DSL expression path uses. That path replaces markers by recompiling the
+// expression and cannot replace a section marker, so a section marker alone must
+// not send it into the resolver.
+func TestUnresolvedBraceVariablesIgnoresSectionMarkers(t *testing.T) {
+	require.NoError(t, ContainsUnresolvedBraceVariables(`'§needle§' == '§needle§'`))
+	require.NoError(t, ContainsUnresolvedBraceVariables("§missing§"))
+	require.EqualError(t, ContainsUnresolvedBraceVariables(`contains(body, '{{missing}}')`),
+		"unresolved variables found: missing")
+	// The full guard still sees both forms.
+	require.EqualError(t, ContainsUnresolvedVariables("§missing§"), "unresolved variables found: missing")
+}
+
+// TestSectionMarkerNamesFromEncodedSpelling covers a marker that reaches the guard
+// in its percent-encoded spelling, which is what the http builder produces: the
+// name has to be read from the same buffer the offsets came from.
+func TestSectionMarkerNamesFromEncodedSpelling(t *testing.T) {
+	for _, tc := range []struct {
+		data string
+		want string
+	}{
+		{data: "/api/%C2%A7missing%C2%A7/x", want: "unresolved variables found: missing"},
+		{data: "/api/%c2%a7missing%c2%a7/x", want: "unresolved variables found: missing"},
+		{data: "/api/%A7missing%A7/x", want: "unresolved variables found: missing"},
+		// Encoded and brace markers in one string keep their document order.
+		{data: "/%C2%A7a%C2%A7/{{b}}/%C2%A7c%C2%A7", want: "unresolved variables found: a,b,c"},
+	} {
+		t.Run(tc.data, func(t *testing.T) {
+			require.EqualError(t, ContainsUnresolvedVariables(tc.data), tc.want)
+		})
+	}
+}
+
+// TestEncodedSectionNameMatchesKnownNames covers the map and ignore-list paths
+// with an encoded name: a name the caller knows must not be reported just because
+// it arrived percent-encoded.
+func TestEncodedSectionNameMatchesKnownNames(t *testing.T) {
+	known := map[string]interface{}{"known": "value"}
+	require.NoError(t, ContainsVariablesWithNames(known, "/api/%C2%A7known%C2%A7/x"))
+	require.NoError(t, ContainsVariablesWithIgnoreList(known, "/api/%C2%A7known%C2%A7/x"))
+	require.EqualError(t, ContainsVariablesWithNames(known, "/api/%C2%A7missing%C2%A7/x"),
+		"unresolved variables with values found: missing")
+}

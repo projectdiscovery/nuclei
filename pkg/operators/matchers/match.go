@@ -301,7 +301,7 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, options
 
 	// Iterate over all the expressions accepted as valid
 	for i, expression := range matcher.dslCompiled {
-		if varErr := expressions.ContainsUnresolvedVariables(expression.String()); varErr != nil {
+		if varErr := expressions.ContainsUnresolvedBraceVariables(expression.String()); varErr != nil {
 			resolvedExpression, err := resolveDSLStringMarkers(expression.String(), data, options)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)

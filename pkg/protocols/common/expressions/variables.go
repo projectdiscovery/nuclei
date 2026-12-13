@@ -284,6 +284,24 @@ func ContainsUnresolvedVariables(items ...string) error {
 	return nil
 }
 
+// ContainsUnresolvedBraceVariables returns an error with variable names if the
+// passed input contains unresolved {{<pattern-here>}} variables, and only that
+// form.
+//
+// It is for callers whose own resolver understands nothing else. The DSL
+// expression path resolves markers inside string literals by recompiling the
+// expression, and a section marker it cannot replace would leave the expression
+// unrunnable, so that path must not be told about the section form.
+func ContainsUnresolvedBraceVariables(items ...string) error {
+	for _, data := range items {
+		if names := unresolvedMarkerNamesIn(data, false); len(names) > 0 {
+			return errors.New("unresolved variables found: " + strings.Join(names, ","))
+		}
+	}
+
+	return nil
+}
+
 // decodedSectionMarkers returns data with a percent-encoded § replaced by the
 // character, so a marker that reached the request as %C2%A7name%C2%A7 is read the
 // same way as §name§. The request builder escapes the path before the guard sees
@@ -311,6 +329,15 @@ func decodedSectionMarkers(data string) string {
 // A brace marker that holds an expression the expression engine can still solve
 // is not unresolved, which is why those are filtered out here.
 func unresolvedMarkerNames(data string) []string {
+	return unresolvedMarkerNamesIn(data, true)
+}
+
+// unresolvedMarkerNamesIn reads the markers of the forms it is asked for. It
+// works on one buffer: the section form is read from the copy with its encoded
+// spelling decoded, so a name is never sliced out of a buffer whose offsets do
+// not match the one the regex ran on, and both forms are ordered against each
+// other by the same offsets.
+func unresolvedMarkerNamesIn(data string, includeSections bool) []string {
 	type marker struct {
 		pos  int
 		name string
@@ -318,12 +345,17 @@ func unresolvedMarkerNames(data string) []string {
 
 	var markers []marker
 
+	scanned := data
+	if includeSections {
+		scanned = decodedSectionMarkers(data)
+	}
+
 	searched := 0
-	for _, match := range findVariableMatches(data) {
+	for _, match := range findVariableMatches(scanned) {
 		if len(match) < 2 {
 			continue
 		}
-		pos := strings.Index(data[searched:], match[0])
+		pos := strings.Index(scanned[searched:], match[0])
 		if pos < 0 {
 			continue
 		}
@@ -341,11 +373,13 @@ func unresolvedMarkerNames(data string) []string {
 
 		markers = append(markers, marker{pos: pos, name: match[1]})
 	}
-	for _, section := range sectionMarkerRegex.FindAllStringSubmatchIndex(decodedSectionMarkers(data), -1) {
-		if len(section) < 4 {
-			continue
+	if includeSections {
+		for _, section := range sectionMarkerRegex.FindAllStringSubmatchIndex(scanned, -1) {
+			if len(section) < 4 {
+				continue
+			}
+			markers = append(markers, marker{pos: section[0], name: scanned[section[2]:section[3]]})
 		}
-		markers = append(markers, marker{pos: section[0], name: data[section[2]:section[3]]})
 	}
 	sort.SliceStable(markers, func(i, j int) bool { return markers[i].pos < markers[j].pos })
 
