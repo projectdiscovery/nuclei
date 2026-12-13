@@ -79,6 +79,12 @@ func (e *Engine) runWorkflowStep(
 	template *workflows.WorkflowTemplate, ctx *scan.ScanContext, results *atomic.Bool,
 	swg *syncutil.AdaptiveWaitGroup, pending *sync.WaitGroup, releaseSlot func(),
 ) error {
+	// A step's own branch finishes before the next step starts: a template
+	// further along the workflow references the values the branch extracted,
+	// and the branch runs in parallel with its siblings only.
+	var children sync.WaitGroup
+	defer children.Wait()
+
 	var firstMatched bool
 	var err error
 	var mainErr error
@@ -154,14 +160,14 @@ func (e *Engine) runWorkflowStep(
 							return
 						}
 						pending.Add(1)
+						children.Add(1)
 
 						go func(subtemplate *workflows.WorkflowTemplate) {
 							defer pending.Done()
+							defer children.Done()
 							release := slotRelease(swg)
 							defer release()
 
-							// create a new context with the same input but with unset callbacks
-							// clone the Input so that other parallel executions won't overwrite the shared variables when subsequent templates are running
 							subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
 
 							stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, pending, release)
@@ -195,13 +201,14 @@ func (e *Engine) runWorkflowStep(
 				return err
 			}
 			pending.Add(1)
+			children.Add(1)
 
 			go func(template *workflows.WorkflowTemplate) {
 				defer pending.Done()
+				defer children.Done()
 				release := slotRelease(swg)
 				defer release()
 
-				// create a new context with the same input but with unset callbacks
 				subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
 
 				stepErr := e.runWorkflowStep(template, subCtx, results, swg, pending, release)
