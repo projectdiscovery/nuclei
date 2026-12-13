@@ -236,7 +236,7 @@ func TestRecordBufferIsReused(t *testing.T) {
 	require.Less(t, allocs, 40.0, "the record buffer is reused, not allocated per record: %v allocs", allocs)
 }
 
-var ansiPattern = regexp.MustCompile("\\x1b\\[[0-9;]*m")
+var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 // The screen format is unchanged by the move to a caller-owned buffer: the
 // record is compared against the line the old path produced, not against the
