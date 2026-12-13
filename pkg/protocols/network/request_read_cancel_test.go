@@ -12,6 +12,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolinit"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
 // A read that ends because the scan was cancelled reports the cancellation, and
@@ -46,6 +47,9 @@ func TestCanceledScanReportsTheCancellation(t *testing.T) {
 		Inputs:  []*Input{{Data: "ping", Read: 4, Name: "first"}},
 	}
 	require.NoError(t, request.Compile(executerOpts))
+	// the dial timeout does not bound the read: the read runs to TcpReadTimeout,
+	// which the default puts at five seconds on every run
+	request.options.Options.SetTimeouts(&types.Timeouts{TcpReadTimeout: time.Second})
 	progress := countRequests(request)
 
 	ctx, cancel := context.WithCancel(context.Background())
