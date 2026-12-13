@@ -112,6 +112,7 @@ func TestInfixKeepsRunesWhole(t *testing.T) {
 		{value: "héllo", want: "héXllo"},
 		{value: "日本語", want: "日X本語"},
 		{value: "a", want: "aX"},
+		{value: "é", want: "éX"},
 		{value: "", want: "X"},
 	}
 	for _, test := range tests {

@@ -283,7 +283,9 @@ func (rule *Rule) executeRuleTypes(_ *ExecuteRuleInput, value, replacement strin
 func middleRuneOffset(value string) int {
 	middle := utf8.RuneCountInString(value) / 2
 	if middle == 0 {
-		return 0
+		// A single rune has no middle to split at. Returning the end of the value
+		// puts the payload after it, which is where the ASCII guard sends "a".
+		return len(value)
 	}
 	index := 0
 	for offset := range value {
