@@ -234,9 +234,6 @@ func EscapeStringValue(value string, quote byte) string {
 	return builder.String()
 }
 
-// maxIterations to avoid infinite loop
-const maxIterations = 250
-
 // FindExpressions returns the expressions in data, the text between each
 // matching OpenMarker and CloseMarker pair, in order.
 func FindExpressions(data, OpenMarker, CloseMarker string, base map[string]interface{}) []string {
@@ -264,10 +261,20 @@ type expressionSpan struct {
 // For each open marker, it takes the nearest close marker that makes the text
 // between them an expression. When none does, the search resumes right after
 // the open marker.
+//
+// A marker whose text is a plain placeholder name is skipped as a whole. The
+// markers after it cannot close an expression that starts here, so trying them
+// would only re-parse the rest of the text for every placeholder: a request
+// made of placeholders would cost time quadratic in its length, on every
+// render, because a candidate that fails to parse is not reusable.
 func findExpressionSpans(data, openMarker, closeMarker string, base map[string]any) []expressionSpan {
 	var spans []expressionSpan
 
-	for offset, iterations := 0, 0; iterations <= maxIterations; iterations++ {
+	// The scan always moves past the marker it looked at, so it ends with the
+	// text. It is not capped: a cap would leave every expression after it
+	// unrendered, and a payload with more markers than the cap is a valid
+	// template.
+	for offset := 0; ; {
 		openIndex := strings.Index(data[offset:], openMarker)
 		if openIndex < 0 {
 			break
@@ -276,6 +283,13 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 		start := offset + openIndex
 		inner := start + len(openMarker)
 		offset = inner
+
+		if closeIndex := stringsutil.IndexAt(data, closeMarker, inner); closeIndex >= 0 {
+			if name := data[inner:closeIndex]; isPlaceholderName(name) {
+				offset = closeIndex + len(closeMarker)
+				continue
+			}
+		}
 
 		for search := inner; ; {
 			closeIndex := stringsutil.IndexAt(data, closeMarker, search)
@@ -296,21 +310,57 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 	return spans
 }
 
+// isPlaceholderName reports whether name is a plain placeholder name, made of
+// letters, digits and underscores, such as hostname or rand_int.
+//
+// A helper name is not a placeholder name: a marker holding only a helper name
+// is a bad expression, and it keeps being reported as one.
+func isPlaceholderName(name string) bool {
+	if name == "" {
+		return false
+	}
+
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+			continue
+		}
+
+		return false
+	}
+
+	_, isHelper := dsl.HelperFunctions[name]
+
+	return !isHelper
+}
+
+// isExpression reports whether data, the text of one marker, is an expression:
+// it reads a value the render was given, or it calls a helper. A literal such
+// as 2+2 is not an expression.
 func isExpression(data string, base map[string]interface{}) bool {
 	if _, ok := base[data]; ok {
 		return false
 	}
 
-	if parsesWithoutFunctions(data) {
-		if stringsutil.ContainsAny(data, getFunctionsNames(base)...) {
-			return true
-		} else if stringsutil.ContainsAny(data, dsl.FunctionNames...) {
-			return true
-		}
+	if !parsesWithoutFunctions(data) {
+		// It needs a helper, so it is an expression as soon as it compiles.
+		_, err := compileExpression(data)
+
+		return err == nil
+	}
+
+	compiled, err := compileExpression(data)
+	if err != nil {
 		return false
 	}
-	_, err := compileExpression(data)
-	return err == nil
+
+	for _, name := range compiled.Vars() {
+		if _, ok := base[name]; ok {
+			return true
+		}
+	}
+
+	return false
 }
 
 // unresolvedVarMarkers returns concatenated {{...}} markers found in the
@@ -342,12 +392,4 @@ func unresolvedVarMarkers(vars []string, base map[string]any) string {
 		}
 	}
 	return strings.Join(markers, "")
-}
-
-func getFunctionsNames(m map[string]interface{}) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	return keys
 }

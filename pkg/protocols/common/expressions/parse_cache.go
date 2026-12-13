@@ -1,6 +1,7 @@
 package expressions
 
 import (
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -38,11 +39,14 @@ func (c *boundedCache[V]) load(key string) (V, bool) {
 }
 
 func (c *boundedCache[V]) store(key string, value V) {
+	if _, loaded := c.entries.LoadOrStore(key, value); loaded {
+		return
+	}
+
 	if c.size.Add(1) > parseCacheEntries {
 		c.entries.Clear()
 		c.size.Store(1)
 	}
-	c.entries.Store(key, value)
 }
 
 var (
@@ -54,6 +58,12 @@ var (
 	// plainParseCache holds whether a source parses without any helper
 	// functions. That outcome does not depend on runtime state.
 	plainParseCache boundedCache[bool]
+
+	// failedParseCache holds the parse error of a source that cannot name a
+	// helper, and so fails the same way whatever is registered later. Template
+	// text asks about the same candidates on every render, so the error is
+	// reused instead of parsed again.
+	failedParseCache boundedCache[error]
 )
 
 // compileExpression parses source with the DSL helper functions, reusing a
@@ -65,10 +75,20 @@ func compileExpression(source string) (*govaluate.EvaluableExpression, error) {
 		if cached, ok := compiledCache.load(source); ok {
 			return cached, nil
 		}
+
+		if !mayNameHelper(source) {
+			if failed, ok := failedParseCache.load(source); ok {
+				return nil, failed
+			}
+		}
 	}
 
 	compiled, err := govaluate.NewEvaluableExpressionWithFunctions(source, dsl.HelperFunctions)
 	if err != nil {
+		if cacheable && !mayNameHelper(source) {
+			failedParseCache.store(source, err)
+		}
+
 		return nil, err
 	}
 
@@ -77,6 +97,13 @@ func compileExpression(source string) (*govaluate.EvaluableExpression, error) {
 	}
 
 	return compiled, nil
+}
+
+// mayNameHelper reports whether source contains a call, and so can name a
+// helper that is registered while the scan runs. A source that cannot is
+// parsed the same way on every attempt.
+func mayNameHelper(source string) bool {
+	return strings.ContainsRune(source, '(')
 }
 
 // parsesWithoutFunctions reports whether source is a valid expression that
