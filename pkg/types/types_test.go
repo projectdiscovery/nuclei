@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
@@ -277,4 +278,50 @@ func restoreTemplatesDir(t *testing.T, templatesDir string) {
 	t.Cleanup(func() {
 		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
 	})
+}
+
+func TestLoadHelperFileRejectsSymlinkToHardLink(t *testing.T) {
+	templatesDir := t.TempDir()
+	restoreTemplatesDir(t, templatesDir)
+
+	outsideFile := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hardLink := filepath.Join(templatesDir, "hl.txt")
+	if err := os.Link(outsideFile, hardLink); err != nil {
+		t.Skipf("hard links not supported on this filesystem: %v", err)
+	}
+	symToHardLink := filepath.Join(templatesDir, "sym-hl.txt")
+	if err := os.Symlink(hardLink, symToHardLink); err != nil {
+		t.Skipf("symlinks not supported in this environment: %v", err)
+	}
+
+	normalFile := filepath.Join(templatesDir, "normal.txt")
+	if err := os.WriteFile(normalFile, []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symToNormal := filepath.Join(templatesDir, "sym-normal.txt")
+	if err := os.Symlink(normalFile, symToNormal); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := &Options{}
+	templatePath := filepath.Join(templatesDir, "tpl.yaml")
+
+	for _, name := range []string{"hl.txt", "sym-hl.txt"} {
+		rc, err := opts.LoadHelperFile(name, templatePath, nil)
+		if rc != nil {
+			_ = rc.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "denied (hard link)") {
+			t.Fatalf("expected hard link denial for %q, got err=%v", name, err)
+		}
+	}
+
+	rc, err := opts.LoadHelperFile("sym-normal.txt", templatePath, nil)
+	if err != nil {
+		t.Fatalf("expected symlink to normal regular file to succeed, got err=%v", err)
+	}
+	_ = rc.Close()
 }

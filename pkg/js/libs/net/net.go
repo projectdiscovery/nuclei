@@ -180,6 +180,12 @@ func dialTargetHost(address string) string {
 // When an HTTP(S) proxy is present in context, TCP dials use HTTP CONNECT.
 // Misconfigured proxies return an error instead of silently dialing direct.
 func Dial(ctx context.Context, protocol, address string) (net.Conn, error) {
+	// A portless address is refused before any traffic leaves: Go dials an
+	// empty port as port 0, which the target never answers.
+	if err := protocolstate.ValidateDialAddress(address); err != nil {
+		return nil, err
+	}
+
 	executionId, err := executionIDFromContext(ctx)
 	if err != nil {
 		return nil, err
@@ -281,6 +287,12 @@ func OpenTLSWithOptions(ctx context.Context, protocol, address string, opts TLSO
 }
 
 func openTLS(ctx context.Context, protocol, address string, opts TLSOptions) (*NetConn, error) {
+	// The direct path below dials through Fastdialer without going through
+	// Dial, so the address is validated here for every branch.
+	if err := protocolstate.ValidateDialAddress(address); err != nil {
+		return nil, err
+	}
+
 	timeout := getTimeoutFromContext(ctx)
 	host := dialTargetHost(address)
 	config, err := buildTLSConfig(host, []TLSOptions{opts})
@@ -629,8 +641,12 @@ func (c *NetConn) RecvFull(ctx context.Context, N int) (jsutils.Uint8Array, erro
 	return c.toValue(ctx, bin)
 }
 
+// maxRecvBuffer is the most one Recv call allocates, the 8MB RecvFull names.
+// Recv returns whatever the read produced, so a larger N only trims the buffer.
+const maxRecvBuffer = 8 << 20
+
 // Recv is similar to RecvFull but does not guarantee full read instead
-// it creates a buffer of N bytes and returns whatever is returned by the connection
+// it creates a buffer of N bytes (capped at 8MB, the RecvFull limit) and returns whatever is returned by the connection
 // for reading headers or initial bytes from the server this is usually used.
 // for reading a fixed number of already known bytes (ex: body based on content-length) use RecvFull.
 // The data is returned as a Uint8Array.
@@ -668,7 +684,7 @@ func (c *NetConn) RecvFullString(N int) (string, error) {
 }
 
 // RecvString is similar to RecvFullString but does not guarantee full read, instead
-// it creates a buffer of N bytes and returns whatever is returned by the connection
+// it creates a buffer of N bytes (capped at 8MB, the RecvFull limit) and returns whatever is returned by the connection
 // for reading headers or initial bytes from the server this is usually used.
 // for reading a fixed number of already known bytes (ex: body based on content-length) use RecvFullString.
 // @example
@@ -704,7 +720,7 @@ func (c *NetConn) RecvFullHex(N int) (string, error) {
 }
 
 // RecvHex is similar to RecvFullHex but does not guarantee full read instead
-// it creates a buffer of N bytes and returns whatever is returned by the connection
+// it creates a buffer of N bytes (capped at 8MB, the RecvFull limit) and returns whatever is returned by the connection
 // as a lowercase hex string.
 // @example
 // ```javascript
@@ -812,6 +828,9 @@ func (c *NetConn) recv(N int) ([]byte, error) {
 	if c.conn == nil {
 		return nil, errNoConnection
 	}
+	// N usually comes from a length the server sent. Recv returns whatever
+	// the read produced, so a count above the cap only trims the buffer.
+	N = min(N, maxRecvBuffer)
 	if err := jsutils.CheckAllocation(int64(N), "receive size"); err != nil {
 		return nil, err
 	}

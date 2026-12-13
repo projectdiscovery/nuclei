@@ -2,6 +2,8 @@ package raw
 
 import (
 	"encoding/base64"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
@@ -531,4 +533,256 @@ func TestUnsafeRequestLineWithoutPathIsKept(t *testing.T) {
 
 	_, err := Parse(request, parseURL(t, "https://example.com"), false, false)
 	require.Error(t, err, "a safe request must still need a full request line")
+}
+
+func TestApplyAuthStrategyReplacesHeadersHoweverCased(t *testing.T) {
+	t.Run("headers-strategy", func(t *testing.T) {
+		req := &Request{Headers: map[string]string{"x-api-key": "old"}}
+		strategy := authx.NewHeadersAuthStrategy(&authx.Secret{Headers: []authx.KV{{Key: "X-API-Key", Value: "new"}}})
+		req.ApplyAuthStrategy(strategy)
+		require.Len(t, req.Headers, 1, "the secret header must replace the template's %q, not add a differently-cased twin", "x-api-key")
+		require.Equal(t, map[string]string{"X-API-Key": "new"}, req.Headers, "the secret's casing is kept")
+	})
+	t.Run("bearer-strategy", func(t *testing.T) {
+		req := &Request{Headers: map[string]string{"authorization": "Basic b2xk"}}
+		strategy := authx.NewBearerTokenAuthStrategy(&authx.Secret{Token: "tok"})
+		req.ApplyAuthStrategy(strategy)
+		require.Equal(t, map[string]string{"Authorization": "Bearer tok"}, req.Headers)
+	})
+}
+
+func TestApplyAuthStrategyCollapsesMultipleAuthorizationCasings(t *testing.T) {
+	// A raw template carrying the same header under two spellings must end
+	// with exactly one Authorization entry holding the strategy's value;
+	// keeping any twin sends both on the wire.
+	req := &Request{Headers: map[string]string{
+		"authorization": "Basic b2xk",
+		"Authorization": "Bearer stale",
+		"X-Other":       "keep",
+	}}
+	strategy := authx.NewBasicAuthStrategy(&authx.Secret{Username: "u", Password: "p"})
+	req.ApplyAuthStrategy(strategy)
+
+	var authValues []string
+	for k, v := range req.Headers {
+		if strings.EqualFold(k, "Authorization") {
+			authValues = append(authValues, v)
+		}
+	}
+	require.Len(t, authValues, 1, "only one Authorization entry may survive")
+	require.Equal(t, "Basic dTpw", authValues[0])
+	require.Equal(t, "keep", req.Headers["X-Other"])
+}
+
+// The raw and the non-raw path must leave the same header key behind: the
+// casing of the secret, with the casing of the template's header gone.
+func TestApplyAuthStrategyKeyCasingMatchesNonRawPath(t *testing.T) {
+	tests := []struct {
+		name     string
+		strategy authx.AuthStrategy
+		stale    string
+		wantKey  string
+	}{
+		{"headers", authx.NewHeadersAuthStrategy(&authx.Secret{Headers: []authx.KV{{Key: "X-API-Key", Value: "new"}}}), "x-api-key", "X-API-Key"},
+		{"headers-lower-secret", authx.NewHeadersAuthStrategy(&authx.Secret{Headers: []authx.KV{{Key: "x-api-key", Value: "new"}}}), "X-API-KEY", "x-api-key"},
+		{"bearer", authx.NewBearerTokenAuthStrategy(&authx.Secret{Token: "tok"}), "authorization", "Authorization"},
+		{"basic", authx.NewBasicAuthStrategy(&authx.Secret{Username: "u", Password: "p"}), "AUTHORIZATION", "Authorization"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rawReq := &Request{Headers: map[string]string{tc.stale: "stale"}}
+			rawReq.ApplyAuthStrategy(tc.strategy)
+
+			httpReq, err := http.NewRequest(http.MethodGet, "https://example.com", nil)
+			require.NoError(t, err)
+			httpReq.Header[tc.stale] = []string{"stale"}
+			tc.strategy.Apply(httpReq)
+
+			var rawKeys, httpKeys []string
+			for k := range rawReq.Headers {
+				rawKeys = append(rawKeys, k)
+			}
+			for k := range httpReq.Header {
+				httpKeys = append(httpKeys, k)
+			}
+			require.Equal(t, []string{tc.wantKey}, httpKeys, "the non-raw path keeps the casing of the secret")
+			require.Equal(t, httpKeys, rawKeys, "the raw path keeps the same casing as the non-raw path")
+		})
+	}
+}
+
+func TestParseMultipartContentTypeCaseInsensitive(t *testing.T) {
+	body := "--abc\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\nval\r\n--abc--\r\n"
+
+	cases := map[string]string{
+		"canonical header":    "Content-Type: multipart/form-data; boundary=abc",
+		"lowercase header":    "content-type: multipart/form-data; boundary=abc",
+		"mixed case header":   "Content-type: multipart/form-data; boundary=abc",
+		"uppercase mediatype": "Content-Type: MULTIPART/FORM-DATA; boundary=abc",
+	}
+	for name, header := range cases {
+		t.Run(name, func(t *testing.T) {
+			request, err := Parse("POST /upload HTTP/1.1\r\nHost: x\r\n"+header+"\r\n\r\n"+body, parseURL(t, "http://example.com/"), false, false)
+			require.NoError(t, err)
+			require.Equal(t, body, request.Data, "multipart body must keep its trailing CRLF whatever the header case")
+		})
+	}
+}
+
+func TestTryFillCustomHeadersLineAnchored(t *testing.T) {
+	t.Run("after host not x-forwarded-host", func(t *testing.T) {
+		r := &Request{
+			UnsafeRawBytes: []byte("GET / HTTP/1.1\r\nX-Forwarded-Host: a\r\nHost: example.com\r\n\r\n"),
+		}
+		require.NoError(t, r.TryFillCustomHeaders([]string{"X-Test: 1"}))
+		require.Equal(t, "GET / HTTP/1.1\r\nX-Forwarded-Host: a\r\nHost: example.com\r\nX-Test: 1\r\n\r\n", string(r.UnsafeRawBytes))
+	})
+
+	t.Run("absolute-form target with host: in it", func(t *testing.T) {
+		r := &Request{
+			UnsafeRawBytes: []byte("GET http://myhost:8080/x HTTP/1.1\r\nHost: myhost:8080\r\n\r\n"),
+		}
+		require.NoError(t, r.TryFillCustomHeaders([]string{"X-Test: 1"}))
+		require.Equal(t, "GET http://myhost:8080/x HTTP/1.1\r\nHost: myhost:8080\r\nX-Test: 1\r\n\r\n", string(r.UnsafeRawBytes))
+	})
+
+	t.Run("bare LF endings", func(t *testing.T) {
+		r := &Request{
+			UnsafeRawBytes: []byte("GET / HTTP/1.1\nHost: example.com\n\n"),
+		}
+		require.NoError(t, r.TryFillCustomHeaders([]string{"X-Test: 1"}))
+		require.Equal(t, "GET / HTTP/1.1\nHost: example.com\nX-Test: 1\n\n", string(r.UnsafeRawBytes))
+	})
+
+	t.Run("host: in the body only", func(t *testing.T) {
+		r := &Request{
+			UnsafeRawBytes: []byte("POST /x HTTP/1.1\r\nHost: example.com\r\nContent-Length: 10\r\n\r\na: 1\r\nhost: z\r\n"),
+		}
+		require.NoError(t, r.TryFillCustomHeaders([]string{"X-Test: 1"}))
+		require.Equal(t, "POST /x HTTP/1.1\r\nHost: example.com\r\nX-Test: 1\r\nContent-Length: 10\r\n\r\na: 1\r\nhost: z\r\n", string(r.UnsafeRawBytes))
+	})
+
+	t.Run("no host header", func(t *testing.T) {
+		r := &Request{
+			UnsafeRawBytes: []byte("GET / HTTP/1.1\r\nX-Test: 1\r\n\r\n"),
+		}
+		require.Error(t, r.TryFillCustomHeaders([]string{"X-Test: 2"}))
+	})
+}
+
+func TestTryFillCustomHeadersWithNonUTF8Bytes(t *testing.T) {
+	fuzz := strings.Repeat("\xff", 40)
+	for name, eol := range map[string]string{"CRLF": "\r\n", "LF": "\n"} {
+		t.Run(name, func(t *testing.T) {
+			raw := "GET / HTTP/1.1" + eol + "X-Fuzz: " + fuzz + eol + "Host: x" + eol + "Accept: */*" + eol + eol
+			r := &Request{UnsafeRawBytes: []byte(raw)}
+			require.NotPanics(t, func() {
+				require.NoError(t, r.TryFillCustomHeaders([]string{"X-Test: 1"}))
+			})
+			want := "GET / HTTP/1.1" + eol + "X-Fuzz: " + fuzz + eol + "Host: x" + eol + "X-Test: 1" + eol + "Accept: */*" + eol + eol
+			require.Equal(t, want, string(r.UnsafeRawBytes))
+		})
+	}
+
+	t.Run("invalid bytes with no host header", func(t *testing.T) {
+		r := &Request{UnsafeRawBytes: []byte("GET / HTTP/1.1\n" + "X-Fuzz: " + fuzz + "\n\n")}
+		require.NotPanics(t, func() { require.Error(t, r.TryFillCustomHeaders([]string{"X-Test: 1"})) })
+	})
+}
+
+func TestParseMultipartDetectionUsesTheMediaTypeOnly(t *testing.T) {
+	body := "line one\r\n"
+	for name, tc := range map[string]struct {
+		header    string
+		multipart bool
+	}{
+		"parameter looks multipart":  {`Content-Type: text/plain; filename="MULTIPART/readme.txt"`, false},
+		"parameter after boundary":   {`Content-Type: application/json; note=multipart/`, false},
+		"leading space media type":   {"Content-Type:  Multipart/Mixed; boundary=abc", true},
+		"no parameters":              {"Content-Type: multipart/form-data", true},
+		"media type only has prefix": {"Content-Type: multipart", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			request, err := Parse("POST /u HTTP/1.1\r\nHost: x\r\n"+tc.header+"\r\n\r\n"+body, parseURL(t, "http://example.com/"), false, false)
+			require.NoError(t, err)
+			if tc.multipart {
+				require.Equal(t, body, request.Data)
+			} else {
+				require.Equal(t, strings.TrimSpace(body), request.Data)
+			}
+		})
+	}
+}
+
+func TestParseRawRequestRelativePathStartingWithHTTP(t *testing.T) {
+	request, err := ParseRawRequest("GET httpbin/status/200 HTTP/1.1\r\nHost: example.com\r\n\r\n", false)
+	require.NoError(t, err)
+	require.Equal(t, "/httpbin/status/200", request.Path)
+	require.Equal(t, "http://example.com/httpbin/status/200", request.FullURL)
+
+	request, err = ParseRawRequest("GET /httpdocs HTTP/1.1\r\nHost: example.com\r\n\r\n", false)
+	require.NoError(t, err)
+	require.Equal(t, "http://example.com/httpdocs", request.FullURL)
+
+	// an absolute target keeps working
+	request, err = ParseRawRequest("GET https://example.com/a HTTP/1.1\r\nHost: ignored\r\n\r\n", false)
+	require.NoError(t, err)
+	require.Equal(t, "/a", request.Path)
+
+	// an uppercase scheme is an absolute target too; it must not be
+	// mistaken for a relative path and joined onto the Host header
+	_, err = ParseRawRequest("GET HTTPS://example.com/a HTTP/1.1\r\nHost: h\r\n\r\n", false)
+	require.Error(t, err)
+}
+
+// TestParseLowercaseMultipartContentTypeKeepsBody: header names are
+// case-insensitive, so a lowercase content-type must still mark the body as
+// multipart and keep the closing boundary's CRLF.
+func TestParseLowercaseMultipartContentTypeKeepsBody(t *testing.T) {
+	req := "POST /upload HTTP/1.1\r\nHost: example.com\r\ncontent-type: multipart/form-data; boundary=abc\r\n\r\n--abc\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\nx\r\n--abc--\r\n"
+	input, err := urlutil.Parse("https://example.com")
+	require.NoError(t, err)
+	r, err := Parse(req, input, false, false)
+	require.NoError(t, err)
+	require.True(t, strings.HasSuffix(r.Data, "--abc--\r\n"), "multipart closing boundary must keep its CRLF, got %q", r.Data)
+}
+
+// TestParseLookalikeContentTypeNameIsNotMultipart: a header whose name merely
+// contains Content-Type (X-Content-Type-Options) must not mark the body as
+// multipart.
+func TestParseLookalikeContentTypeNameIsNotMultipart(t *testing.T) {
+	req := "POST /upload HTTP/1.1\r\nHost: example.com\r\nX-Content-Type-Options: multipart/nosniff\r\n\r\nbody\r\n"
+	input, err := urlutil.Parse("https://example.com")
+	require.NoError(t, err)
+	r, err := Parse(req, input, false, false)
+	require.NoError(t, err)
+	require.Equal(t, "body", r.Data)
+}
+
+func TestApplyAuthStrategyMergesCookieHeaderHoweverCased(t *testing.T) {
+	for _, key := range []string{"Cookie", "cookie", "COOKIE"} {
+		req := &Request{Headers: map[string]string{key: "session=abc"}}
+		strategy := authx.NewCookiesAuthStrategy(&authx.Secret{Cookies: []authx.Cookie{{Key: "token", Value: "xyz"}}})
+		req.ApplyAuthStrategy(strategy)
+		require.Len(t, req.Headers, 1, "the auth cookies must merge into the existing %q header, not add a second one", key)
+		require.Contains(t, req.Headers[key], "session=abc")
+		require.Contains(t, req.Headers[key], "token=xyz")
+	}
+}
+
+func TestApplyAuthStrategyCookieTargetIsDeterministic(t *testing.T) {
+	strategy := authx.NewCookiesAuthStrategy(&authx.Secret{Cookies: []authx.Cookie{{Key: "token", Value: "xyz"}}})
+	for i := 0; i < 50; i++ {
+		// the exact key wins over a differently cased one
+		req := &Request{Headers: map[string]string{"cookie": "a=1", "Cookie": "b=2"}}
+		req.ApplyAuthStrategy(strategy)
+		require.Equal(t, "a=1", req.Headers["cookie"])
+		require.Contains(t, req.Headers["Cookie"], "token=xyz")
+
+		// with no exact key, the lowest key in byte order wins
+		req = &Request{Headers: map[string]string{"cookie": "a=1", "COOKIE": "b=2"}}
+		req.ApplyAuthStrategy(strategy)
+		require.Equal(t, "a=1", req.Headers["cookie"])
+		require.Contains(t, req.Headers["COOKIE"], "token=xyz")
+	}
 }

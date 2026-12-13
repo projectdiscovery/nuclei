@@ -134,3 +134,50 @@ func TestRecvFullReadAllAndResets(t *testing.T) {
 	_, err = c.recv(8)
 	require.ErrorIs(t, err, syscall.ECONNRESET)
 }
+
+// readLenConn records the buffer length each Read call is offered, so a test
+// can see how much Recv was willing to allocate.
+type readLenConn struct {
+	net.Conn
+	lens []int
+}
+
+func (c *readLenConn) Read(b []byte) (int, error) {
+	c.lens = append(c.lens, len(b))
+	return 0, io.EOF
+}
+
+func (c *readLenConn) SetDeadline(time.Time) error { return nil }
+func (c *readLenConn) Close() error                { return nil }
+
+func TestRecvClampsBufferAtTheRecvFullLimit(t *testing.T) {
+	fc := &readLenConn{}
+	c := &NetConn{conn: fc, timeout: time.Second}
+
+	// A huge count is clamped to the 8MB RecvFull limit before the buffer is
+	// allocated; without the clamp Read would be offered 1GB here.
+	_, _ = c.recv(1 << 30)
+	require.Equal(t, []int{maxRecvBuffer}, fc.lens)
+
+	// A count under the limit is offered as is.
+	_, _ = c.recv(64)
+	require.Equal(t, []int{maxRecvBuffer, 64}, fc.lens)
+}
+
+func TestRecvRejectsNegativeAndClampsHugeCounts(t *testing.T) {
+	server, client := net.Pipe()
+	defer func() { _ = server.Close(); _ = client.Close() }()
+	conn := &NetConn{conn: client}
+
+	require.NotPanics(t, func() {
+		_, err := conn.recv(-1)
+		require.Error(t, err)
+	})
+
+	go func() { _, _ = server.Write([]byte("hello")) }()
+	require.NotPanics(t, func() {
+		got, err := conn.recv(1 << 30)
+		require.NoError(t, err)
+		require.Equal(t, "hello", string(got))
+	})
+}
