@@ -72,6 +72,8 @@ import (
 	httpProtocol "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
+	"go.uber.org/multierr"
+
 	"github.com/projectdiscovery/nuclei/v3/pkg/replay"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
@@ -574,9 +576,13 @@ func (r *Runner) close() error {
 	if r.honeypotDetector != nil {
 		r.Logger.Print().Msgf("%s\n", r.honeypotDetector.Summary())
 	}
+	// A report that could not be finished is a lost report, so it belongs in
+	// the close result and in the exit status, not only in the log.
+	var reportErr error
 	if r.issuesClient != nil {
 		if err := r.issuesClient.Close(); err != nil {
 			r.Logger.Error().Msgf("Could not finish the report: %s", err)
+			reportErr = err
 		}
 	}
 	if r.projectFile != nil {
@@ -624,6 +630,10 @@ func (r *Runner) close() error {
 
 	//this is no-op unless nuclei is built with stats build tag
 	events.Close()
+
+	if reportErr != nil {
+		artifactErr = multierr.Combine(reportErr, artifactErr)
+	}
 
 	return artifactErr
 }
