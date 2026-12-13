@@ -50,12 +50,16 @@ func GetJSRuntime(opts *types.Options) *goja.Runtime {
 // context lets a cancelled scan stop waiting for a runtime it will not use.
 func GetJSRuntimeContext(ctx context.Context, opts *types.Options) (*goja.Runtime, error) {
 	jsOnce.Do(func() {
-		if opts.JsConcurrency < 100 {
-			opts.JsConcurrency = 100
+		// Never write back to the caller's options: a reused *types.Options is
+		// read concurrently by the protocols of the engine that owns it, and a
+		// mutation here races with those reads. Size the pool from a local copy.
+		size := opts.JsConcurrency
+		if size < 100 {
+			size = 100
 		}
 		sizedgojapool, _ = sizedpool.New(
 			sizedpool.WithPool[*goja.Runtime](gojapool),
-			sizedpool.WithSize[*goja.Runtime](int64(opts.JsConcurrency)),
+			sizedpool.WithSize[*goja.Runtime](int64(size)),
 		)
 	})
 	return sizedgojapool.Get(ctx)

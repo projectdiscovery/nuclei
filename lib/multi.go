@@ -49,6 +49,9 @@ func createEphemeralObjects(ctx context.Context, base *NucleiEngine, opts *types
 		Parser:            base.parser,
 		Browser:           base.browserInstance,
 		DoNotCache:        opts.DoNotCacheTemplates,
+		// secrets from WithAuthProvider or LoadSecretsFromFile, built
+		// (and prefetched) once by the base engine
+		AuthProvider: base.executerOpts.AuthProvider,
 	}
 	if base.interactshClient != nil {
 		u.executerOpts.InteractshScope = base.interactshClient.NewRequestScope()
@@ -137,6 +140,7 @@ func closeEphemeralObjects(u *unsafeOptions) {
 	u.executerOpts.Interactsh = nil
 	u.executerOpts.InteractshScope = nil
 	u.executerOpts.HostErrorsCache = nil
+	u.executerOpts.AuthProvider = nil
 	u.executerOpts.Progress = nil
 	u.executerOpts.Catalog = nil
 	u.executerOpts.Parser = nil
@@ -193,7 +197,8 @@ func (e *ThreadSafeNucleiEngine) GlobalResultCallback(callback func(event *outpu
 // GlobalResultCallback). Not all options are thread-safe.
 func (e *ThreadSafeNucleiEngine) ExecuteNucleiWithOptsCtx(ctx context.Context, targets []string, opts ...NucleiSDKOptions) error {
 	baseOpts := e.eng.opts.Copy()
-	tmpEngine := &NucleiEngine{opts: baseOpts, mode: threadSafe}
+	// options may log (WithNetworkConfig does), so give them the engine's logger
+	tmpEngine := &NucleiEngine{opts: baseOpts, mode: threadSafe, Logger: e.eng.Logger}
 	for _, option := range opts {
 		if err := option(tmpEngine); err != nil {
 			return err

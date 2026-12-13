@@ -7,17 +7,35 @@
 
 package json
 
-import "github.com/bytedance/sonic"
+import (
+	stdjson "encoding/json"
 
-var api = sonic.ConfigStd
+	"github.com/bytedance/sonic"
+)
+
+var (
+	api          = sonic.ConfigStd
+	apiUseNumber = sonic.Config{
+		EscapeHTML:       true,
+		SortMapKeys:      true,
+		CompactMarshaler: true,
+		CopyString:       true,
+		ValidateString:   true,
+		UseNumber:        true,
+	}.Froze()
+)
+
+// Number represents a JSON number literal.
+type Number = stdjson.Number
 
 // Exported functions from the [sonic.API].
 var (
-	Marshal       = api.Marshal
-	Unmarshal     = api.Unmarshal
-	MarshalIndent = api.MarshalIndent
-	NewDecoder    = api.NewDecoder
-	NewEncoder    = api.NewEncoder
+	Marshal            = api.Marshal
+	Unmarshal          = api.Unmarshal
+	UnmarshalUseNumber = apiUseNumber.Unmarshal
+	MarshalIndent      = api.MarshalIndent
+	NewDecoder         = api.NewDecoder
+	NewEncoder         = api.NewEncoder
 )
 
 // Encoder is a JSON encoder.

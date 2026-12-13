@@ -140,3 +140,16 @@ func TestEscapeCodeBlockMarkdown(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateTableEscapesPipeAndNewline(t *testing.T) {
+	table, err := CreateTable([]string{"Key", "Value"}, [][]string{
+		{"tags", "a|b"},
+		{"list", "line1\nline2\r\nline3"},
+		{"done", `already \| escaped`},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "| Key | Value |\n| --- | --- |\n| tags | a\\|b |\n| list | line1<br>line2<br>line3 |\n| done | already \\| escaped |\n", table)
+	for _, line := range strings.Split(strings.TrimSpace(table), "\n") {
+		require.Equal(t, 3, strings.Count(strings.ReplaceAll(line, `\|`, ""), "|")) // 2 columns = 3 delimiters
+	}
+}

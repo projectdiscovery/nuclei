@@ -53,6 +53,11 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	// compiling again must not register the same operators twice
 	request.compiledOperators = nil
 	for _, operator := range operatorsList {
+		// -em and the template id are carried by the operator, and every other
+		// protocol sets them here. Without this the matcher blocklist never
+		// reaches an offline-http template and -em silently does nothing.
+		operator.ExcludeMatchers = options.ExcludeMatchers
+		operator.TemplateID = options.TemplateID
 		if err := operator.Compile(); err != nil {
 			return errors.Wrap(err, "could not compile operators")
 		}

@@ -126,6 +126,8 @@ func executeQuery(ctx context.Context, executionId string, host string, port int
 		return nil, protocolstate.ErrHostDenied.Msgf(host)
 	}
 
+	// executionId selects the dialer. It is not a connection parameter: PostgreSQL
+	// rejects an unknown startup GUC with SQLSTATE 42704.
 	connStr := buildPostgresDSN(host, port, username, password, dbName)
 	db, err := pgwrap.OpenDB(ctx, executionId, connStr)
 	if err != nil {
@@ -149,6 +151,7 @@ func executeQuery(ctx context.Context, executionId string, host string, port int
 // buildPostgresDSN returns a lib/pq key=value connection string. user, password, dbname, service and passfile
 // are always set, also when empty: lib/pq fills unset values from the scanner's environment (PGUSER, PGPASSWORD,
 // PGDATABASE), a service file (PGSERVICE) and ~/.pgpass (PGPASSFILE), which sends the operator's credentials to the target.
+// An empty password stays empty, so Connect succeeds only when the server accepts that login.
 func buildPostgresDSN(host string, port int, username, password, dbName string) string {
 	quote := strings.NewReplacer(`\`, `\\`, `'`, `\'`)
 	params := []struct{ key, value string }{
@@ -210,8 +213,7 @@ func connect(ctx context.Context, executionId string, host string, port int, use
 	execCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	// lib/pq with every credential set, as go-pg replaces an empty user, password or database
-	// with PGUSER, PGPASSWORD or PGDATABASE from the scanner's environment
+	// Credentials come only from the arguments; see buildPostgresDSN.
 	db, err := pgwrap.OpenDB(execCtx, executionId, buildPostgresDSN(host, port, username, password, dbName))
 	if err != nil {
 		return false, err

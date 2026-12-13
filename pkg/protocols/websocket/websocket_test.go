@@ -3,10 +3,10 @@ package websocket
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -29,23 +29,6 @@ import (
 
 // Keep duration assertions above the timer granularity of fast local sockets on Windows.
 const durationObservationDelay = 10 * time.Millisecond
-
-// resolveAddress mirrors the path resolution logic in executeRequestWithPayloads.
-// it parses the template address and the input URL then applies the path rule.
-func resolveAddress(templateAddress, inputURL string) (string, error) {
-	parsedAddress, err := url.Parse(templateAddress)
-	if err != nil {
-		return "", err
-	}
-	parsed, err := urlutil.Parse(inputURL)
-	if err != nil {
-		return "", err
-	}
-	if parsedAddress.Path == "" || parsedAddress.Path == "/" {
-		parsedAddress.Path = parsed.Path
-	}
-	return parsedAddress.String(), nil
-}
 
 func TestAddressResolution(t *testing.T) {
 	tests := []struct {
@@ -86,6 +69,14 @@ func TestAddressResolution(t *testing.T) {
 			templateAddress: "wss://example.com",
 			inputURL:        "https://example.com/api/ws",
 			expected:        "wss://example.com/api/ws",
+		},
+
+		// a fragment is client-side state and is never dialed
+		{
+			name:            "fragment from the rendered address is dropped",
+			templateAddress: "wss://example.com/api#/admin",
+			inputURL:        "https://example.com/api#/admin",
+			expected:        "wss://example.com/api",
 		},
 		{
 			name:            "root template path - input path used",
@@ -203,7 +194,9 @@ func TestAddressResolution(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := resolveAddress(tt.templateAddress, tt.inputURL)
+			parsed, err := urlutil.Parse(tt.inputURL)
+			require.NoError(t, err)
+			result, err := resolveDialAddress(tt.templateAddress, parsed.Path)
 			require.NoError(t, err)
 			require.Equal(t, tt.expected, result)
 		})
@@ -223,19 +216,19 @@ func TestGetAddress(t *testing.T) {
 			want:  "example.com",
 		},
 		{
-			name:  "wss scheme returns host with port",
+			name:  "wss scheme returns bare host",
 			input: "wss://example.com:8443/path",
-			want:  "example.com:8443",
+			want:  "example.com",
 		},
 		{
 			name:  "ws with non-standard port",
 			input: "ws://example.com:9090",
-			want:  "example.com:9090",
+			want:  "example.com",
 		},
 		{
 			name:  "wss with standard port",
 			input: "wss://example.com:443/ws",
-			want:  "example.com:443",
+			want:  "example.com",
 		},
 		{
 			name:  "ws IPv4",
@@ -245,7 +238,17 @@ func TestGetAddress(t *testing.T) {
 		{
 			name:  "ws IPv4 with port",
 			input: "ws://192.168.1.1:8080/ws",
-			want:  "192.168.1.1:8080",
+			want:  "192.168.1.1",
+		},
+		{
+			name:  "ws host with port",
+			input: "ws://example.com:8080/ws",
+			want:  "example.com",
+		},
+		{
+			name:  "wss host with port",
+			input: "wss://example.com:8443/ws",
+			want:  "example.com",
 		},
 		{
 			name:    "http scheme rejected",
@@ -573,4 +576,179 @@ func TestWebSocketSubprotocolNegotiation(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, gotEvent)
 	require.Contains(t, fmt.Sprintf("%v", gotEvent["response"]), "negotiated-ok")
+}
+
+func TestReadServerMessageBoundsMessageSize(t *testing.T) {
+	const limit = 1024
+
+	exchange := func(t *testing.T, write func(conn net.Conn)) ([]byte, error) {
+		t.Helper()
+		server := testutils.NewWebsocketServer("", func(conn net.Conn) {
+			if _, _, err := wsutil.ReadClientData(conn); err != nil {
+				return
+			}
+			write(conn)
+			// Wait for the client to hang up before the handler returns. Closing with
+			// unread client data (a pong, for instance) makes Windows send a reset
+			// that discards what the client has not read yet.
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			_, _ = io.Copy(io.Discard, conn)
+		}, func(string) bool { return true })
+		defer server.Close()
+
+		conn, _, _, err := ws.Dial(context.Background(), strings.ReplaceAll(server.URL, "http", "ws"))
+		require.NoError(t, err)
+		defer func() { _ = conn.Close() }()
+		require.NoError(t, wsutil.WriteClientMessage(conn, ws.OpText, []byte("go")))
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		msg, _, err := readServerMessage(conn, limit)
+		return msg, err
+	}
+
+	t.Run("message within the limit", func(t *testing.T) {
+		msg, err := exchange(t, func(conn net.Conn) {
+			_ = wsutil.WriteServerMessage(conn, ws.OpText, []byte(strings.Repeat("a", limit)))
+		})
+		require.NoError(t, err)
+		require.Len(t, msg, limit)
+	})
+	t.Run("single frame above the limit", func(t *testing.T) {
+		_, err := exchange(t, func(conn net.Conn) {
+			_ = wsutil.WriteServerMessage(conn, ws.OpBinary, []byte(strings.Repeat("a", limit+1)))
+		})
+		require.ErrorContains(t, err, "larger than")
+	})
+	t.Run("fragments above the limit", func(t *testing.T) {
+		_, err := exchange(t, func(conn net.Conn) {
+			chunk := []byte(strings.Repeat("a", limit/4))
+			_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpText, false, chunk))
+			for i := 0; i < 4; i++ {
+				_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpContinuation, i == 3, chunk))
+			}
+		})
+		require.ErrorContains(t, err, "larger than")
+	})
+	t.Run("fragments exactly at the limit", func(t *testing.T) {
+		msg, err := exchange(t, func(conn net.Conn) {
+			chunk := []byte(strings.Repeat("a", limit/4))
+			_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpText, false, chunk))
+			for i := 0; i < 3; i++ {
+				_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpContinuation, i == 2, chunk))
+			}
+		})
+		require.NoError(t, err)
+		require.Len(t, msg, limit)
+	})
+	t.Run("fragments one byte above the limit", func(t *testing.T) {
+		_, err := exchange(t, func(conn net.Conn) {
+			chunk := []byte(strings.Repeat("a", limit/4))
+			_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpText, false, chunk))
+			for i := 0; i < 2; i++ {
+				_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpContinuation, false, chunk))
+			}
+			_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpContinuation, false, chunk[:len(chunk)-1]))
+			_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpContinuation, true, []byte("ab")))
+		})
+		require.ErrorContains(t, err, "larger than")
+	})
+	t.Run("empty message", func(t *testing.T) {
+		msg, err := exchange(t, func(conn net.Conn) {
+			_ = wsutil.WriteServerMessage(conn, ws.OpText, nil)
+		})
+		require.NoError(t, err)
+		require.Empty(t, msg)
+	})
+	t.Run("stray continuation frame is a protocol error", func(t *testing.T) {
+		_, err := exchange(t, func(conn net.Conn) {
+			_ = ws.WriteFrame(conn, ws.NewFrame(ws.OpContinuation, true, []byte("stray")))
+			_ = wsutil.WriteServerMessage(conn, ws.OpText, []byte("real"))
+		})
+		require.ErrorContains(t, err, "continuation")
+	})
+	t.Run("invalid utf-8 text is an error as before", func(t *testing.T) {
+		_, err := exchange(t, func(conn net.Conn) {
+			_ = wsutil.WriteServerMessage(conn, ws.OpText, []byte{0xff, 0xfe})
+		})
+		require.Error(t, err)
+	})
+	t.Run("close frame from the server is an error", func(t *testing.T) {
+		_, err := exchange(t, func(conn net.Conn) {
+			_ = wsutil.WriteServerMessage(conn, ws.OpClose, ws.NewCloseFrameBody(ws.StatusNormalClosure, ""))
+		})
+		require.Error(t, err)
+	})
+	t.Run("ping before the message is answered", func(t *testing.T) {
+		msg, err := exchange(t, func(conn net.Conn) {
+			_ = ws.WriteFrame(conn, ws.NewPingFrame([]byte("p")))
+			// the client has to answer the ping before it reads on
+			pong, err := ws.ReadFrame(conn)
+			if err != nil || pong.Header.OpCode != ws.OpPong {
+				return
+			}
+			_ = wsutil.WriteServerMessage(conn, ws.OpText, []byte("pong-ok"))
+		})
+		require.NoError(t, err)
+		require.Equal(t, "pong-ok", string(msg))
+	})
+}
+
+func TestWebSocketRejectsOversizedServerMessage(t *testing.T) {
+	previous := maxMessageSize
+	maxMessageSize = 1024
+	t.Cleanup(func() { maxMessageSize = previous })
+
+	server := testutils.NewWebsocketServer("", func(conn net.Conn) {
+		if _, op, err := wsutil.ReadClientData(conn); err == nil {
+			_ = wsutil.WriteServerMessage(conn, op, []byte(strings.Repeat("a", 4096)))
+		}
+	}, func(string) bool { return true })
+	defer server.Close()
+
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	target := strings.ReplaceAll(server.URL, "http", "ws")
+	request := &Request{ID: "oversized-ws", Address: target, Inputs: []*Input{{Data: "hello"}}}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "testing-websocket-oversized",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	require.NoError(t, request.Compile(executerOpts))
+
+	events := 0
+	err := request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), target), nil, nil, func(*output.InternalWrappedEvent) { events++ })
+	require.ErrorContains(t, err, "larger than 1024 bytes")
+	require.Zero(t, events)
+}
+
+// The dialed address is reported as "matched". A fragment on the input or on
+// the rendered template address must not reach it.
+func TestWebSocketFragmentIsNotDialed(t *testing.T) {
+	server := testutils.NewWebsocketServer("", func(conn net.Conn) { _ = conn.Close() }, func(string) bool { return true })
+	t.Cleanup(server.Close)
+	base := strings.ReplaceAll(server.URL, "http", "ws")
+
+	cases := []struct {
+		name, address, input, want string
+	}{
+		{"fragment on the input through BaseURL", "{{BaseURL}}", base + "/api#/admin", base + "/api"},
+		{"fragment on the template address", base + "/api#/admin", base + "/api", base + "/api"},
+		{"fragment on both", base + "#top", base + "/api#/admin", base + "/api"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			options := testutils.DefaultOptions.Copy()
+			options.SetExecutionID(t.Name())
+			testutils.Init(options)
+			t.Cleanup(func() { testutils.Cleanup(options) })
+			executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "websocket-fragment"})
+			request := &Request{ID: "websocket-fragment", Address: tc.address}
+			require.NoError(t, request.Compile(executerOpts))
+
+			var got output.InternalEvent
+			input := contextargs.NewWithInput(context.Background(), tc.input)
+			require.NoError(t, request.ExecuteWithResults(input, nil, nil, func(e *output.InternalWrappedEvent) { got = e.InternalEvent }))
+			require.Equal(t, tc.want, got["matched"])
+		})
+	}
 }

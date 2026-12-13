@@ -2,7 +2,9 @@ package rdp
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -296,37 +298,76 @@ func setConnDeadlineFromContext(conn net.Conn, ctx context.Context) error {
 	return conn.SetDeadline(deadline)
 }
 
-// testRDPProtocol tests RDP with a specific security protocol
+// x224ConnectionRequest builds a TPKT and X.224 Connection Request carrying an
+// RDP_NEG_REQ for the given requestedProtocols bit mask (MS-RDPBCGR 2.2.1.1).
+func x224ConnectionRequest(requestedProtocols uint32) []byte {
+	req := []byte{
+		0x03, 0x00, 0x00, 0x13, // TPKT, 19 bytes
+		0x0e, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00, // X.224 CR, no cookie
+		0x01, 0x00, 0x08, 0x00, // RDP_NEG_REQ, flags 0, length 8
+	}
+	return binary.LittleEndian.AppendUint32(req, requestedProtocols)
+}
+
+// selectedProtocol reads the protocol a server picked from its X.224 Connection
+// Confirm. ok is false when the reply is not a Connection Confirm or carries an
+// RDP_NEG_FAILURE (MS-RDPBCGR 2.2.1.2). A confirm without a negotiation block
+// means standard RDP security (0).
+func selectedProtocol(buf []byte) (protocol uint32, ok bool) {
+	if len(buf) < 11 || buf[0] != 0x03 || buf[1] != 0x00 || buf[5]&0xf0 != 0xd0 {
+		return 0, false
+	}
+	if len(buf) < 19 || buf[4] < 0x0e {
+		return 0, true
+	}
+	if buf[11] != 0x02 { // RDP_NEG_RSP; 0x03 is RDP_NEG_FAILURE
+		return 0, false
+	}
+	return binary.LittleEndian.Uint32(buf[15:19]), true
+}
+
+// readTPKT reads one complete TPKT frame. A single Read can return part of a
+// reply, and parsing a prefix of RDP_NEG_FAILURE as a legacy confirm would
+// report a protocol the server refused. Anything that is not a TPKT header
+// comes back as a nil frame, which selectedProtocol rejects.
+func readTPKT(conn net.Conn) ([]byte, error) {
+	header := make([]byte, 4)
+	if _, err := io.ReadFull(conn, header); err != nil {
+		return nil, err
+	}
+	length := int(binary.BigEndian.Uint16(header[2:4]))
+	if header[0] != 0x03 || header[1] != 0x00 || length < 11 || length > 1024 {
+		return nil, nil
+	}
+	frame := make([]byte, length)
+	copy(frame, header)
+	if _, err := io.ReadFull(conn, frame[4:]); err != nil {
+		return nil, err
+	}
+	return frame, nil
+}
+
+// testRDPProtocol asks for one security protocol and reports whether the server
+// agrees to use it. The "CredSSP" probe requests SSL and CredSSP together (3),
+// so it counts only when the server picks CredSSP itself.
 func testRDPProtocol(conn net.Conn, protocol int) (bool, error) {
-	// Send RDP connection request with specific protocol
-	// This is a simplified version - in reality you'd need to implement the full RDP protocol
-	// including the negotiation phase with the specified protocol
-	_, err := conn.Write([]byte{0x03, 0x00, 0x00, 0x13, 0x0e, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00, byte(protocol), 0x00, 0x08, 0x00, 0x03, 0x00, 0x00, 0x00})
-	if err != nil {
+	if _, err := conn.Write(x224ConnectionRequest(uint32(protocol))); err != nil {
 		return false, err
 	}
 
-	// Read response
-	buf := make([]byte, 1024)
-	n, err := conn.Read(buf)
+	frame, err := readTPKT(conn)
 	if err != nil {
 		return false, err
 	}
-
-	// Check if response indicates RDP
-	if n >= 19 && buf[0] == 0x03 && buf[1] == 0x00 && buf[2] == 0x00 {
-		// For CredSSP and CredSSP with Early User Auth, we need to check for NLA support
-		if protocol == 3 || protocol == 8 {
-			// Check for NLA support in the response
-			if n >= 19 && buf[18]&0x01 != 0 {
-				return true, nil
-			}
-			return false, nil
-		}
-		return true, nil
+	selected, ok := selectedProtocol(frame)
+	if !ok {
+		return false, nil
 	}
-
-	return false, nil
+	want := uint32(protocol)
+	if protocol == 3 {
+		want = 2
+	}
+	return selected == want, nil
 }
 
 // testRDPCipher tests RDP with a specific encryption level
