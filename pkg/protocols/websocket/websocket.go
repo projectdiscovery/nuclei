@@ -356,6 +356,14 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		_ = conn.Close()
 	}()
 
+	// A cancel has to reach the read: each exchange is bounded only by the
+	// deadline set on the connection, so without closing it a cancelled scan
+	// waits that deadline out before it notices.
+	stopOnCancel := context.AfterFunc(target.Context(), func() {
+		_ = conn.Close()
+	})
+	defer func() { stopOnCancel() }()
+
 	responseBuilder := &strings.Builder{}
 	if readBuffer != nil {
 		_, _ = io.Copy(responseBuilder, readBuffer) // Copy initial response
@@ -363,6 +371,11 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 
 	events, requestOutput, stepDurations, err := request.readWriteInputWebsocket(conn, payloadValues, input, responseBuilder)
 	if err != nil {
+		if ctxErr := target.Context().Err(); ctxErr != nil {
+			// The read ended because the scan was cancelled, not because the
+			// server failed, so it is not counted as a failed request.
+			return errors.Wrap(ctxErr, "websocket scan canceled")
+		}
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 
