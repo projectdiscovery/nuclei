@@ -25,7 +25,7 @@ func silentWebsocketServer(t *testing.T) (string, *atomic.Int32) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
-	var upgraded *atomic.Int32 = &atomic.Int32{}
+	upgraded := &atomic.Int32{}
 	var mu sync.Mutex
 	var conns []net.Conn
 
