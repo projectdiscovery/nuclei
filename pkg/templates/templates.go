@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/invopop/jsonschema"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/code"
@@ -443,8 +444,20 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 	template.importedFileContentsCaptured = true
 
 	loadFile := func(source string) (string, bool) {
+		// A helper that sits next to the template is read from there. Without
+		// this the loader would resolve the reference as written, which without
+		// the sandbox means the process working directory, so a template whose
+		// helper sits beside it would load only when nuclei happened to be
+		// started from that directory. A reference with no sibling keeps the
+		// loader's own order, so a helper in the templates directory still wins
+		// over a same-named file in the working directory.
+		helperPath := source
+		if sibling, ok := helperFileSibling(source, options.TemplatePath); ok {
+			helperPath = sibling
+		}
+
 		// load file respecting sandbox
-		data, err := options.Options.LoadHelperFile(source, options.TemplatePath, options.Catalog)
+		data, err := options.Options.LoadHelperFile(helperPath, options.TemplatePath, options.Catalog)
 		if err == nil {
 			defer func() {
 				_ = data.Close()
@@ -551,6 +564,24 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 	return multierr.Combine(errs...)
 }
 
+// helperFileSibling returns the path of a helper that sits next to the
+// template, when there is one.
+func helperFileSibling(source, templatePath string) (string, bool) {
+	if strings.ContainsRune(source, '\n') || filepath.IsAbs(source) || templatePath == "" {
+		return "", false
+	}
+
+	sibling := filepath.Join(filepath.Dir(templatePath), source)
+	if absolute, err := filepath.Abs(sibling); err == nil {
+		sibling = absolute
+	}
+	if sibling == source || !fileutil.FileExists(sibling) {
+		return "", false
+	}
+
+	return sibling, true
+}
+
 // helperFileCandidates returns the paths a helper reference can name, in the
 // order they are looked up: relative to the template's own directory, then as
 // given. They are only probed for existence; the loader resolves the reference
@@ -560,13 +591,20 @@ func helperFileCandidates(source, templatePath string) []string {
 		return []string{source}
 	}
 
+	candidates := make([]string, 0, 3)
 	if templatePath != "" {
-		if relative := filepath.Join(filepath.Dir(templatePath), source); relative != source {
-			return []string{relative, source}
+		if sibling := filepath.Join(filepath.Dir(templatePath), source); sibling != source {
+			candidates = append(candidates, sibling)
 		}
 	}
+	// A helper that lives in the configured templates directory is loaded from
+	// there by the sandbox rules, so the probe has to look there too or the
+	// reference would be taken for an inline snippet.
+	if templatesDir := config.DefaultConfig.GetTemplateDir(); templatesDir != "" {
+		candidates = append(candidates, filepath.Join(templatesDir, source))
+	}
 
-	return []string{source}
+	return append(candidates, source)
 }
 
 // GetFileImports returns a list of files that are imported by the template
