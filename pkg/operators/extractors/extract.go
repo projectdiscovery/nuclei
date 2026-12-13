@@ -190,7 +190,12 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 
 	var jsonObj interface{}
 
-	if err := json.Unmarshal([]byte(corpus), &jsonObj); err != nil {
+	// Numbers are decoded as json.Number instead of float64. A JSON integer
+	// wider than 2^53 loses its last digits as a float64, so an id like
+	// 741234567890123456 came back as 741234567890123500 and a template that
+	// extracted it reported a value the target never sent. gojq turns a
+	// json.Number into an int64 or a big.Int, which keeps every digit.
+	if err := json.UnmarshalUseNumber([]byte(corpus), &jsonObj); err != nil {
 		return results
 	}
 
