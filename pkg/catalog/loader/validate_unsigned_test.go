@@ -204,3 +204,68 @@ workflows:
 		require.NoError(t, store.ValidateTemplates())
 	})
 }
+
+const unsignedCodeSubtemplate = `id: unsigned-code-subtemplate
+
+info:
+  name: Unsigned code subtemplate
+  author: pdteam
+  severity: info
+
+code:
+  - engine:
+      - sh
+      - -c
+    source: "echo hello"
+`
+
+func writeUnsignedCodeWorkflow(t *testing.T) (string, string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	subPath := filepath.Join(dir, "unsigned-code-subtemplate.yaml")
+	require.NoError(t, os.WriteFile(subPath, []byte(unsignedCodeSubtemplate), 0o600))
+
+	workflow := fmt.Sprintf(`id: workflow-unsigned-code
+
+info:
+  name: Workflow unsigned code
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: %s
+`, subPath)
+	workflowPath := filepath.Join(dir, "workflow.yaml")
+	require.NoError(t, os.WriteFile(workflowPath, []byte(workflow), 0o600))
+
+	return workflowPath, subPath
+}
+
+// TestValidateTemplatesRejectsWorkflowWithUnsignedCodeSubtemplate covers a
+// workflow whose only step a scan drops: validation reported it valid, so a CI
+// gate passed on a workflow that runs nothing.
+func TestValidateTemplatesRejectsWorkflowWithUnsignedCodeSubtemplate(t *testing.T) {
+	workflowPath, subPath := writeUnsignedCodeWorkflow(t)
+
+	store, output := newValidateStore(t, "loader-workflow-unsigned-code", workflowPath)
+
+	require.Error(t, store.ValidateTemplates())
+	require.Contains(t, output.String(), subPath)
+	require.Contains(t, output.String(), "unsigned code template")
+}
+
+// TestScanStillRunsWorkflowWithUnsignedCodeSubtemplate keeps the change to
+// validation: a scan drops the step and carries on instead of failing, so the
+// workflow still loads.
+func TestScanStillRunsWorkflowWithUnsignedCodeSubtemplate(t *testing.T) {
+	workflowPath, _ := writeUnsignedCodeWorkflow(t)
+
+	store, _ := newValidateStore(t, "loader-workflow-unsigned-code-scan", workflowPath)
+	store.config.ExecutorOptions.Options.Validate = false
+
+	loaded := store.LoadWorkflows([]string{workflowPath})
+	require.Len(t, loaded, 1, "a scan still loads the workflow rather than failing on the dropped step")
+	require.Len(t, loaded[0].Workflow.Workflows, 1)
+	require.Empty(t, loaded[0].Workflow.Workflows[0].Executers, "the unverified code step is still dropped")
+}
