@@ -58,7 +58,10 @@ func (w *fileWriter) Flush() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
-		return os.ErrClosed
+		// Close already synced the file and recorded its own error, and a scan
+		// that is interrupted closes the runner before it flushes. Reporting a
+		// closed sink here would turn every Ctrl-C with -o into a failed scan.
+		return nil
 	}
 	return w.sync()
 }
@@ -73,9 +76,9 @@ func (w *fileWriter) sync() error {
 	return w.file.Sync()
 }
 
-// Close flushes the buffer, syncs the file and closes it, returning the first
-// error. A close that silently dropped buffered records or failed to sync them
-// would report a scan as complete over an incomplete file.
+// Close syncs the file and closes it, returning the errors of both. A sync
+// error at close means records may not be on disk although every write
+// succeeded, which would report a scan as complete over an incomplete file.
 func (w *fileWriter) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()

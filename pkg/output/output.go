@@ -91,7 +91,9 @@ type StandardWriter struct {
 	// stdout is where screen and JSON records go unless DisableStdout is set.
 	// It is a field so a caller, and a test, can supply a sink that fails.
 	stdout                io.Writer
-	AddNewLinesOutputFile bool // by default this is only done for stdout
+	// AddNewLinesOutputFile ends each result record with a newline on every
+	// sink, the output file included; stdout is the default.
+	AddNewLinesOutputFile bool
 	KeysToRedact          []string
 	// NoRedact skips the default credential keys; KeysToRedact still apply.
 	NoRedact bool
@@ -109,9 +111,8 @@ type StandardWriter struct {
 
 	// writeFailure is the first error a sink returned while a result was being
 	// written, kept so a scan cannot report success over an output file it did
-	// not finish. writeFailures counts the records lost after it.
-	writeFailure  atomic.Pointer[writeFailure]
-	writeFailures atomic.Int64
+	// not finish.
+	writeFailure atomic.Pointer[writeFailure]
 }
 
 // writeFailure is the first failure to persist a result.
@@ -532,7 +533,6 @@ func (w *StandardWriter) recordFailure(err error) {
 	if err == nil {
 		return
 	}
-	w.writeFailures.Add(1)
 	w.writeFailure.CompareAndSwap(nil, &writeFailure{err: err})
 }
 
@@ -543,11 +543,6 @@ func (w *StandardWriter) WriteError() error {
 		return failure.err
 	}
 	return nil
-}
-
-// FailedWrites returns the number of records that could not be written.
-func (w *StandardWriter) FailedWrites() int64 {
-	return w.writeFailures.Load()
 }
 
 // Flush writes any buffered records to their sinks. A scan flushes before it
@@ -759,9 +754,8 @@ func (w *StandardWriter) Request(templatePath, input, requestType string, reques
 	}
 }
 
-// writeRecord writes one JSON line, separator included. The file sink writes
-// exactly what it is given, so the record separator is written here for every
-// sink: a trace or error log piped to a custom writer ends its lines too.
+// writeRecord writes one result record and then its separator. The file sink
+// adds no separator of its own, so every sink receives the same line.
 func writeRecord(sink io.Writer, data, separator []byte) error {
 	if _, err := sink.Write(data); err != nil {
 		return err

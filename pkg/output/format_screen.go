@@ -9,13 +9,6 @@ import (
 	mapsutil "github.com/projectdiscovery/utils/maps"
 )
 
-// formatScreen formats the output for showing on screen.
-func (w *StandardWriter) formatScreen(output *ResultEvent) []byte {
-	builder := &bytes.Buffer{}
-	w.formatScreenTo(builder, output)
-	return builder.Bytes()
-}
-
 // formatScreenTo formats the output for showing on screen into builder. The
 // caller owns the buffer, so the write path can build a record in a pooled
 // buffer instead of allocating one per result.
