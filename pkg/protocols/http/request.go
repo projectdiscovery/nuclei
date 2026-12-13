@@ -23,7 +23,6 @@ import (
 	"github.com/pkg/errors"
 	"go.uber.org/multierr"
 	"golang.org/x/sync/semaphore"
-	"moul.io/http2curl"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/gologger"
@@ -2245,27 +2244,10 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		request.resetRedirectHostResults(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL()), resp)
 	}
 
-	var curlCommand string
-	if !request.Unsafe && resp != nil && generatedRequest.request != nil && resp.Request != nil && !request.Race {
-		body := generatedRequest.body()
-		// Use a clone to avoid a race condition with the http transport
-		req := resp.Request.Clone(resp.Request.Context())
-		// Large bodies are left out to keep the command readable.
-		omitBody := len(body) > maxCurlBodySize
-		if omitBody {
-			req.Body = nil
-			req.Header.Del("Content-Length")
-		} else {
-			req.Body = io.NopCloser(bytes.NewReader(body))
-		}
-		command, err := http2curl.GetCurlCommand(req)
-		if err == nil && command != nil {
-			curlCommand = command.String()
-			if omitBody {
-				curlCommand += fmt.Sprintf(" # body omitted: %d bytes", len(body))
-			}
-		}
-	}
+	// The curl command is built after the matchers run, for the events that
+	// produce a result (see curlCommandFor): most requests in a scan match
+	// nothing, and formatting and escaping a command they will never report is
+	// work per request that nothing reads.
 
 	gologger.Verbose().Msgf("[%s] Sent HTTP request to %s", request.options.TemplateID, formedURL)
 	request.options.Output.Request(request.options.TemplatePath, formedURL, request.Type().String(), err)
@@ -2426,7 +2408,6 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			outputEvent = generators.MergeMaps(outputEvent, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 		}
 		hostname = hostWithoutPort(hostname)
-		outputEvent["curl-command"] = curlCommand
 		outputEvent["ip"] = outputIP(input.MetaInput.CustomIP, targetHost, hostname, getDialedIP)
 		if input.MetaInput.CustomIP == "" {
 			// try getting cname
@@ -2464,8 +2445,19 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			interimEvent[ReqURLPatternKey] = generatedRequest.requestURLPattern
 		}
 		isDebug := request.options.Options.Debug || request.options.Options.DebugResponse
+		if hasInteractMatchers {
+			// A template that matches on an interactsh callback builds its
+			// Result from this event when the callback arrives, and that path
+			// never runs the matched-event callback below, so the command has
+			// to be in the event already even though this response matches
+			// nothing.
+			interimEvent["curl-command"] = request.curlCommandFor(generatedRequest, resp)
+		}
 		event := eventcreator.CreateEventWithAdditionalOptions(request, interimEvent, isDebug, func(internalWrappedEvent *output.InternalWrappedEvent) {
 			internalWrappedEvent.OperatorsResult.PayloadValues = generatedRequest.meta
+			// The event matched, so a Result is about to be built from this
+			// map and its curl command is read there.
+			internalWrappedEvent.InternalEvent["curl-command"] = request.curlCommandFor(generatedRequest, resp)
 			if internalWrappedEvent.InternalEvent["response"] == "" || internalWrappedEvent.InternalEvent["response"] == nil {
 				internalWrappedEvent.InternalEvent["response"] = getFullResponse()
 			}
@@ -2497,6 +2489,8 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				if event["response"] == "" || event["response"] == nil {
 					event["response"] = getFullResponse()
 				}
+				// A global matcher builds its own Result from this map.
+				event["curl-command"] = request.curlCommandFor(generatedRequest, resp)
 				callback(eventcreator.CreateEventWithOperatorResults(request, event, result))
 			})
 		}
