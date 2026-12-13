@@ -468,6 +468,9 @@ type compiledRedaction struct {
 	// keysLower is the lowercase form of each key, parallel to the three
 	// pattern slices, for the literal-presence fast path in redactWithSet.
 	keysLower []string
+	// keysBytes is keysLower as bytes, so the fast path can search a
+	// lowercased buffer without converting a string per key per result.
+	keysBytes [][]byte
 }
 
 func (c compiledRedaction) empty() bool {
@@ -483,6 +486,7 @@ func compileRedactPatterns(keys []string) compiledRedaction {
 		set.cookies = append(set.cookies, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*=\s*["']?)([^"'&\r\n\s]*?)(;\s*[\w.-]+(?:=|;|\r|\n|$)|["'&\r\n\s]|$)`, quoted)))
 		set.queries = append(set.queries, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*=\s*["']?)([^"'&\r\n\s]*)(["'&\r\n\s]|$)`, quoted)))
 		set.keysLower = append(set.keysLower, strings.ToLower(key))
+		set.keysBytes = append(set.keysBytes, []byte(strings.ToLower(key)))
 	}
 	return set
 }
@@ -521,15 +525,15 @@ func redactWithSet(data string, set compiledRedaction) string {
 	// non-ASCII characters always run their regexes. Among ASCII letters only
 	// 's' has such a partner (ſ), so an ASCII key containing 's' is treated as
 	// present whenever ſ appears in the data.
-	lower := strings.ToLower(data)
-	longS := strings.ContainsRune(lower, 'ſ')
-	present := make([]bool, len(set.keysLower))
-	any := false
-	for i, key := range set.keysLower {
-		present[i] = !isASCII(key) || strings.Contains(lower, key) || (longS && strings.ContainsRune(key, 's'))
-		any = any || present[i]
+	// The presence flags live on the stack for the handful of default keys a
+	// writer normally carries, so a result that needs no redaction allocates
+	// nothing at all to find that out.
+	var stackFlags [32]bool
+	present := stackFlags[:len(set.keysLower)]
+	if len(set.keysLower) > len(stackFlags) {
+		present = make([]bool, len(set.keysLower))
 	}
-	if !any {
+	if !set.markPresent(data, present) {
 		return data
 	}
 	data = applyRedact(data, filterPresent(set.headers, present))
