@@ -13,10 +13,6 @@ import (
 
 var numericalExpressionRegex = regexp.MustCompile(`^[0-9+\-/\W]+$`)
 
-// nestedBraceMarkerRegex matches a marker that may itself hold another marker,
-// such as {{to_upper('{{second}}')}}.
-var nestedBraceMarkerRegex = regexp.MustCompile(`\{\{((?:[^{}]|\{\{[^{}]*\}\})*)\}\}`)
-
 // brace reports whether data[i:] starts an opening or closing brace unit and
 // returns its length: a raw brace or a URL-encoded one (%7B/%7b, %7D/%7d).
 func brace(data string, i int, open bool) (n int, encoded bool) {
@@ -354,8 +350,26 @@ func braceReferences(data string) []referencedName {
 		// to_upper('{{second, which names nothing. Read the outer marker to its
 		// real end and take the names from the markers inside it instead.
 		if strings.Contains(match[1], "{{") {
-			for _, outer := range nestedBraceMarkerRegex.FindAllStringSubmatch(data[pos:], -1) {
-				for _, name := range ReferencedNames(outer[1]) {
+			// Read this marker to its real end once. Scanning the remaining text
+			// for every nested marker reads the same bytes again for each of them,
+			// and a marker whose helper arguments hold a single brace is not a
+			// match for a pattern that excludes braces at all.
+			end := outerMarkerEnd(data, pos)
+			if end < 0 {
+				end = pos + len(match[0])
+			}
+			outer := data[pos+2 : end-2]
+			searched = end
+
+			// The markers inside the outer one name what it reads.
+			for _, name := range ReferencedNames(outer) {
+				reads = append(reads, referencedName{pos: pos, name: name})
+			}
+
+			// So do the names the outer expression reads beside them, which are
+			// not markers and so are invisible to the scan above.
+			if compiled, err := compileExpression(outer); err == nil {
+				for _, name := range compiled.Vars() {
 					reads = append(reads, referencedName{pos: pos, name: name})
 				}
 			}
@@ -387,6 +401,28 @@ func braceReferences(data string) []referencedName {
 	}
 
 	return reads
+}
+
+// outerMarkerEnd returns the offset just past the marker that starts at start,
+// counting a nested "{{" as another level and ignoring single braces. It returns
+// -1 when the marker is not closed.
+func outerMarkerEnd(data string, start int) int {
+	depth := 0
+	for index := start; index < len(data); index++ {
+		switch {
+		case strings.HasPrefix(data[index:], "{{"):
+			depth++
+			index++
+		case strings.HasPrefix(data[index:], "}}"):
+			depth--
+			if depth == 0 {
+				return index + 2
+			}
+			index++
+		}
+	}
+
+	return -1
 }
 
 // isCallMarker reports whether a marker is a helper call, whose arguments name

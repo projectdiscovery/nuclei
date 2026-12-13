@@ -64,3 +64,19 @@ func TestReferencedNamesExactKey(t *testing.T) {
 	require.Contains(t, ReferencedNames("{{a+b}}"), "a")
 	require.NotContains(t, ReferencedNames("{{concat(first, second)}}"), "concat(first, second)")
 }
+
+// TestReferencedNamesNestedMarkerBraces covers a nested marker whose helper
+// arguments hold a single brace. A pattern that excludes braces cannot see the
+// outer marker at all, so the name inside it was lost and the value that read it
+// ran before it.
+func TestReferencedNamesNestedMarkerBraces(t *testing.T) {
+	require.Equal(t, []string{"second"}, ReferencedNames(`{{concat('{', '{{second}}')}}`))
+	require.Equal(t, []string{"second"}, ReferencedNames(`{{concat('{{second}}', '}')}}`))
+}
+
+// TestReferencedNamesOuterBareNames covers names the outer expression reads
+// beside the markers nested in it: they are not markers, so only the outer
+// expression names them.
+func TestReferencedNamesOuterBareNames(t *testing.T) {
+	require.ElementsMatch(t, []string{"first", "second"}, ReferencedNames(`{{concat('{{first}}', second)}}`))
+}
