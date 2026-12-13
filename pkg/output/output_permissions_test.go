@@ -3,6 +3,7 @@ package output
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -28,7 +29,9 @@ func TestOutputFileIsPrivate(t *testing.T) {
 
 	file, err := os.Stat(path)
 	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0o600), file.Mode().Perm(), "the output file is readable only by its owner")
+	if runtime.GOOS != "windows" {
+		require.Equal(t, os.FileMode(0o600), file.Mode().Perm(), "the output file is readable only by its owner")
+	}
 }
 
 // A directory the scan creates for the output is private too.
@@ -39,5 +42,7 @@ func TestOutputDirectoryIsPrivate(t *testing.T) {
 
 	directory, err := os.Stat(filepath.Join(root, "reports"))
 	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0o700), directory.Mode().Perm(), "a directory created for the output is private")
+	if runtime.GOOS != "windows" {
+		require.Equal(t, os.FileMode(0o700), directory.Mode().Perm(), "a directory created for the output is private")
+	}
 }

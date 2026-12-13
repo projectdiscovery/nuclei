@@ -89,6 +89,7 @@ type StandardWriter struct {
 	storeMu               sync.Mutex
 	artifacts             *sink.Registry
 	openMu                sync.Mutex
+	closeStreamsOnce      sync.Once
 	artifactErrMu         sync.Mutex
 	artifactErr           error
 	severityColors        func(severity.Severity) string
@@ -430,7 +431,7 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 		_, _ = os.Stdout.Write([]byte("\n"))
 	}
 
-	if w.outputFile != nil || w.outputArtifact.path != "" {
+	if w.outputFile != nil || w.outputArtifact.configured() {
 		output, err := w.resolve(w.outputArtifact, &w.outputFile)
 		if err != nil {
 			w.recordArtifactError(err)
@@ -616,7 +617,7 @@ type JSONLogRequest struct {
 
 // Request writes a log the requests trace log
 func (w *StandardWriter) Request(templatePath, input, requestType string, requestErr error) {
-	if w.traceFile == nil && w.errorFile == nil && w.traceArtifact.path == "" && w.errorArtifact.path == "" && w.JSONLogRequestHook == nil {
+	if w.traceFile == nil && w.errorFile == nil && !w.traceArtifact.configured() && !w.errorArtifact.configured() && w.JSONLogRequestHook == nil {
 		return
 	}
 
@@ -723,6 +724,21 @@ func (w *StandardWriter) Close() {
 	if w.artifacts != nil {
 		w.recordArtifactError(w.artifacts.CloseAll())
 	}
+	// NewWriter takes streams that are not owned by the artifact registry.
+	w.closeStreamsOnce.Do(func() {
+		for _, pair := range []struct {
+			artifact *artifact
+			stream   io.WriteCloser
+		}{
+			{w.outputArtifact, w.outputFile},
+			{w.traceArtifact, w.traceFile},
+			{w.errorArtifact, w.errorFile},
+		} {
+			if pair.stream != nil && !pair.artifact.configured() {
+				w.recordArtifactError(pair.stream.Close())
+			}
+		}
+	})
 	// the error is kept, not logged here: the exit path reports it once, after
 	// Close, and turns it into the status the scan exits with
 }

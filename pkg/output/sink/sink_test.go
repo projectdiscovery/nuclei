@@ -25,11 +25,15 @@ func TestCreatesAPrivateFileAndDirectory(t *testing.T) {
 
 	directory, err := os.Stat(filepath.Join(root, "reports"))
 	require.NoError(t, err)
-	require.Equal(t, DirPermission, directory.Mode().Perm(), "a directory the scan creates is private")
+	if runtime.GOOS != "windows" {
+		require.Equal(t, DirPermission, directory.Mode().Perm(), "a directory the scan creates is private")
+	}
 
 	file, err := os.Stat(path)
 	require.NoError(t, err)
-	require.Equal(t, FilePermission, file.Mode().Perm(), "an output file the scan creates is private")
+	if runtime.GOOS != "windows" {
+		require.Equal(t, FilePermission, file.Mode().Perm(), "an output file the scan creates is private")
+	}
 }
 
 // Replace mode writes nothing at the destination before Commit, so a reader
@@ -210,7 +214,9 @@ func TestStreamWritesAsItGoes(t *testing.T) {
 
 	file, err := os.Stat(path)
 	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0o644), file.Mode().Perm(), "a file that already exists keeps its mode")
+	if runtime.GOOS != "windows" {
+		require.Equal(t, os.FileMode(0o644), file.Mode().Perm(), "a file that already exists keeps its mode")
+	}
 
 	require.NoError(t, writer.WriteLine([]byte("second")))
 	require.NoError(t, writer.Close())

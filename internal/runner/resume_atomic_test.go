@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -68,6 +69,8 @@ func TestSaveResumeConfigKeepsPreviousFileWhenKilled(t *testing.T) {
 	interrupted, err := sink.Open(sink.Options{Path: path, Mode: sink.Replace})
 	require.NoError(t, err)
 	require.NoError(t, interrupted.Write([]byte(`{"resumeFrom":{"second":{"compl`)))
+	// A killed process releases its file handle without publishing the file.
+	require.NoError(t, interrupted.Release())
 
 	require.True(t, loadResumeFile(t, path).ResumeFrom["first"].Completed,
 		"the checkpoint of the previous run must still be readable")
@@ -84,8 +87,8 @@ func TestSaveResumeConfigKeepsPreviousFileWhenKilled(t *testing.T) {
 //nolint:paralleltest // the test writes files in its own temp dir
 func TestSaveResumeConfigReportsUnwritableDirectory(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "closed")
-	require.NoError(t, os.Mkdir(dir, 0o500))
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	// A regular file cannot hold a checkpoint on any OS or under elevated rights.
+	require.NoError(t, os.WriteFile(dir, []byte("not a directory"), 0o600))
 
 	path := filepath.Join(dir, "resume.cfg")
 
@@ -113,10 +116,15 @@ func TestSaveResumeConfigKeepsFormatAndPermissions(t *testing.T) {
 
 	fileInfo, err := os.Stat(path)
 	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0o600), fileInfo.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		require.Equal(t, os.FileMode(0o600), fileInfo.Mode().Perm())
+	}
 	dirInfo, err := os.Stat(filepath.Dir(path))
 	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0o700), dirInfo.Mode().Perm())
+	require.True(t, dirInfo.IsDir())
+	if runtime.GOOS != "windows" {
+		require.Equal(t, os.FileMode(0o700), dirInfo.Mode().Perm())
+	}
 
 	require.True(t, loadResumeFile(t, path).ResumeFrom["first"].Completed)
 }
