@@ -36,3 +36,16 @@ func TestStatsRecorderReportsAFileError(t *testing.T) {
 
 	require.Error(t, InitWithConfig(&ScanConfig{Name: "test"}, blocked))
 }
+
+// A scan that cannot record its stats still scans. A failed initialization
+// leaves no worker behind, so the next event is dropped instead of panicking on
+// a worker that has no mutex and no encoder.
+func TestFailedInitializationLeavesNoWorker(t *testing.T) {
+	dir := t.TempDir()
+	blocked := filepath.Join(dir, "blocked")
+	require.NoError(t, os.WriteFile(blocked, []byte("x"), 0o600))
+
+	require.Error(t, InitWithConfig(&ScanConfig{Name: "test"}, blocked))
+	require.NotPanics(t, func() { AddScanEvent(ScanEvent{}) })
+	require.NotPanics(t, Close)
+}
