@@ -530,7 +530,7 @@ type Options struct {
 	JsConcurrency int
 	// SecretsFile is file containing secrets for nuclei
 	SecretsFile goflags.StringSlice
-	// PreFetchSecrets pre-fetches the secrets from the auth provider
+	// PreFetchSecrets is ignored: secrets are always prefetched before the scan starts.
 	PreFetchSecrets bool
 	// FormatUseRequiredOnly only uses required fields when generating requests
 	FormatUseRequiredOnly bool

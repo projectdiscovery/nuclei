@@ -1345,3 +1345,36 @@ func TestBrowserCookiesOutsideInputPath(t *testing.T) {
 		require.Equal(t, "abc", out["token"], "a cookie scoped to another path must still be exposed")
 	})
 }
+
+func TestSleepContextStopsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+
+	start := time.Now()
+	err := sleepContext(ctx, 30*time.Second)
+
+	require.ErrorIs(t, err, context.Canceled)
+	require.Less(t, time.Since(start), 5*time.Second, "sleep kept running after the context ended")
+}
+
+func TestSleepContextWaitsForDuration(t *testing.T) {
+	start := time.Now()
+	require.NoError(t, sleepContext(context.Background(), 150*time.Millisecond))
+	require.GreaterOrEqual(t, time.Since(start), 150*time.Millisecond)
+}
+
+// The helper tests above pass even if SleepAction hands sleepContext the wrong
+// context. This one runs the action through Instance.Run with a page timeout
+// shorter than the sleep, so it fails if the sleep is not tied to the page.
+func TestActionSleepStopsAtPageTimeout(t *testing.T) {
+	actions := []*Action{
+		{ActionType: ActionTypeHolder{ActionType: ActionNavigate}, Data: map[string]string{"url": "{{BaseURL}}"}},
+		{ActionType: ActionTypeHolder{ActionType: ActionSleep}, Data: map[string]string{"duration": "30"}},
+	}
+
+	start := time.Now()
+	testHeadlessSimpleResponse(t, "", actions, 3*time.Second, func(_ *Page, err error, _ ActionData) {
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+	require.Less(t, time.Since(start), 15*time.Second, "sleep kept running after the page timeout")
+}

@@ -2,6 +2,7 @@ package multiproto
 
 import (
 	"strconv"
+	"sync"
 	"sync/atomic"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
@@ -105,7 +106,12 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 		}
 		// FIXME: this hack of using hash to get templateCtx has known issues scan context based approach should be adopted ASAP
 		values := m.options.GetTemplateCtx(inputItem.MetaInput).GetAll()
+		// the callback is not concurrent safe, and the scan context no longer
+		// serializes it for us, so it carries its own lock
+		var callbackMu sync.Mutex
 		err := req.ExecuteWithResults(inputItem, output.InternalEvent(values), output.InternalEvent(previous.GetAll()), func(event *output.InternalWrappedEvent) {
+			callbackMu.Lock()
+			defer callbackMu.Unlock()
 			if event == nil {
 				return
 			}

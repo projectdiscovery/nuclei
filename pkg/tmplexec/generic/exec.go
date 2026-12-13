@@ -2,6 +2,7 @@ package generic
 
 //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 import (
+	"sync"
 	"sync/atomic"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
@@ -63,8 +64,12 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 			}
 		}
 
+		// the callback is not concurrent safe, and the scan context no longer
+		// serializes it for us, so it carries its own lock
+		var callbackMu sync.Mutex
 		err := req.ExecuteWithResults(inputItem, dynamicValues, output.InternalEvent(previous.GetAll()), func(event *output.InternalWrappedEvent) {
-			// this callback is not concurrent safe so mutex should be used to synchronize
+			callbackMu.Lock()
+			defer callbackMu.Unlock()
 			if event == nil {
 				// ideally this should never happen since protocol exits on error and callback is not called
 				return

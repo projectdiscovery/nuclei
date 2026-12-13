@@ -293,7 +293,9 @@ func handleTemplatesEditorURLs(input string) string {
 		return input
 	}
 
-	if strings.HasSuffix(parsed.Path, ".yaml") {
+	// the URL already names a template file, whatever the case of its
+	// extension, so it is not given a second one
+	if config.GetTemplateFormatFromExt(parsed.Path) != config.Unknown {
 		return input
 	}
 
@@ -447,6 +449,7 @@ func (store *Store) cacheValidatedMetadata(templatePath string, template *templa
 		return metadata
 	}
 	metadata.ModTime = info.ModTime()
+	metadata.Size = info.Size()
 
 	store.metadataIndex.Set(templatePath, metadata)
 	return metadata
@@ -736,6 +739,15 @@ func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string
 			if !isWorkflow && template.HasWorkflows() {
 				continue
 			}
+		}
+
+		// A scan skips an unsigned template when -disable-unsigned-templates is
+		// set, so validation must not call that template valid: a CI gate that
+		// runs -validate would pass a template the scan then refuses to use.
+		if !isWorkflow && !template.Verified && store.config.ExecutorOptions.Options.DisableUnsignedTemplates {
+			store.logger.Warning().Msgf("Unsigned template %s (%s) would be skipped by the scan: -disable-unsigned-templates is set\n", templatePath, template.ID)
+			areTemplatesValid = false
+			continue
 		}
 
 		if isWorkflow {

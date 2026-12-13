@@ -26,6 +26,26 @@ import (
 	cryptoutil "github.com/projectdiscovery/utils/crypto"
 )
 
+// CanCluster reports whether the template itself is eligible for request
+// clustering before checking its protocol request. Flow, multiprotocol,
+// info-placeholder, variable/constant, self-contained, and signed templates
+// run on their own because a cluster executes only its first member's request
+// and template-level options.
+func (template *Template) CanCluster() bool {
+	if template == nil {
+		return false
+	}
+	hasVars := template.Variables.Len() > 0 || (template.Options != nil && template.Options.Variables.Len() > 0)
+	hasConstants := len(template.Constants) > 0 || (template.Options != nil && len(template.Options.Constants) > 0)
+	return template.Flow == "" &&
+		!template.SelfContained &&
+		!template.UsesRequestSignature() &&
+		(template.Options == nil || !template.Options.IsMultiProtocol) &&
+		!template.Info.HasPlaceholders() &&
+		!hasVars &&
+		!hasConstants
+}
+
 // Cluster clusters a list of templates into a lesser number if possible based
 // on the similarity between the sent requests.
 //
@@ -63,11 +83,7 @@ func Cluster(list []*Template) [][]*Template {
 
 	// Split up templates that might be clusterable
 	for _, template := range list {
-		// it is not possible to cluster flow and multiprotocol due to dependent execution.
-		// Info placeholders are filled from the event a finding came from, and a
-		// cluster shares one event that already holds the first template's variables
-		// and extracted values, so a template with them runs on its own.
-		if template.Flow != "" || template.Options.IsMultiProtocol || template.Info.HasPlaceholders() {
+		if !template.CanCluster() {
 			final = append(final, []*Template{template})
 			continue
 		}

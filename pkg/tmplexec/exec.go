@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -152,7 +153,22 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		e.options.RemoveTemplateCtx(ctx.Input.MetaInput)
 	}()
 
+	// The result callback is no longer called under the scan context's lock, so
+	// a template that runs its requests in parallel can reach this from more
+	// than one goroutine. The last matcher event is the one a failed scan is
+	// reported from, so it is kept behind its own lock.
+	var lastMatcherEventMu sync.Mutex
 	var lastMatcherEvent *output.InternalWrappedEvent
+	setLastMatcherEvent := func(event *output.InternalWrappedEvent) {
+		lastMatcherEventMu.Lock()
+		lastMatcherEvent = event
+		lastMatcherEventMu.Unlock()
+	}
+	getLastMatcherEvent := func() *output.InternalWrappedEvent {
+		lastMatcherEventMu.Lock()
+		defer lastMatcherEventMu.Unlock()
+		return lastMatcherEvent
+	}
 	writeFailureCallback := func(event *output.InternalWrappedEvent, matcherStatus bool) {
 		if !matched.Load() && matcherStatus {
 			if err := e.options.Output.WriteFailure(event); err != nil {
@@ -188,7 +204,7 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		// in that case we can skip it, otherwise we've to show failure in
 		// case of matcher-status flag.
 		if !event.HasOperatorResult() && event.InternalEvent != nil {
-			lastMatcherEvent = event
+			setLastMatcherEvent(event)
 		} else {
 			var isGlobalMatchers bool
 			isGlobalMatchers, _ = event.InternalEvent["global-matchers"].(bool)
@@ -201,7 +217,7 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 			if wr && !isGlobalMatchers {
 				matched.Store(true)
 			} else {
-				lastMatcherEvent = event
+				setLastMatcherEvent(event)
 			}
 		}
 	}
@@ -214,7 +230,10 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 	// so in compile step earlier we compile it to validate javascript syntax and other things
 	// and while executing we create new instance of flow executor everytime
 	if e.options.Flow != "" {
-		flowexec, err := flow.NewFlowExecutor(e.requests, ctx, e.options, executed, e.program)
+		// the flow engine records whether any request produced an operator
+		// result, which includes an internal extraction that writes nothing;
+		// that is not a match, so it must not feed the flag Execute reports
+		flowexec, err := flow.NewFlowExecutor(e.requests, ctx, e.options, e.results, e.program)
 		if err != nil {
 			ctx.LogError(err)
 			return false, fmt.Errorf("could not create flow executor: %s", err)
@@ -229,7 +248,7 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 	}
 	ctx.LogError(errx)
 
-	if lastMatcherEvent != nil {
+	if lastMatcherEvent := getLastMatcherEvent(); lastMatcherEvent != nil {
 		lastMatcherEvent.Lock()
 		defer lastMatcherEvent.Unlock()
 

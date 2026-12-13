@@ -13,6 +13,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/nucleierr"
 	"github.com/projectdiscovery/utils/errkit"
 	stringsutil "github.com/projectdiscovery/utils/strings"
@@ -112,36 +113,12 @@ func (c *Cache) Close() {
 }
 
 // NormalizeCacheValue processes the input value and returns a normalized cache
-// value.
+// value. It is the bucket one host's errors are counted in, so it is built by
+// the shared per-host normalizer: the cache then groups a host exactly like the
+// per-host rate limit pool and the host backoff governor do, instead of keeping
+// a bucket per spelling.
 func (c *Cache) NormalizeCacheValue(value string) string {
-	var normalizedValue = value
-
-	u, err := url.ParseRequestURI(value)
-	if err != nil || u.Host == "" {
-		if strings.Contains(value, ":") {
-			return normalizedValue
-		}
-		u, err2 := url.ParseRequestURI("https://" + value)
-		if err2 != nil {
-			return normalizedValue
-		}
-
-		normalizedValue = u.Host
-	} else {
-		port := u.Port()
-		if port == "" {
-			switch u.Scheme {
-			case "https":
-				normalizedValue = net.JoinHostPort(u.Hostname(), "443")
-			case "http":
-				normalizedValue = net.JoinHostPort(u.Hostname(), "80")
-			}
-		} else {
-			normalizedValue = u.Host
-		}
-	}
-
-	return normalizedValue
+	return hostratelimit.NormalizeHostPort(value)
 }
 
 // ErrUnresponsiveHost reports that a request was not sent because the

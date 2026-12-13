@@ -244,7 +244,10 @@ func TestHTTPOperatorExtract(t *testing.T) {
 
 		data := request.Extract(event, extractor)
 		require.Greater(t, len(data), 0, "could not extractor kval valid response")
-		require.Equal(t, map[string]struct{}{"test-response": {}}, data, "could not extract correct kval data")
+		// CaseInsensitive relaxes the key comparison only. The value is
+		// returned as the response carried it, the same as the case-sensitive
+		// kval subtest above.
+		require.Equal(t, map[string]struct{}{"Test-Response": {}}, data, "could not extract correct kval data")
 	})
 }
 
