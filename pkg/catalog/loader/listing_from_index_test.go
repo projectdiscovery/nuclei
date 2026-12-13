@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/projectdiscovery/gologger"
 	"github.com/stretchr/testify/require"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
@@ -14,6 +15,7 @@ import (
 	metadataindex "github.com/projectdiscovery/nuclei/v3/pkg/catalog/index"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	yamlutil "github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
 )
 
 func listingTemplateSource(id, name string) string {
@@ -90,10 +92,8 @@ func TestLoadTemplatesOnlyMetadataAnswersFromTheIndex(t *testing.T) {
 	// the first listing writes the index
 	firstStore := listingStore(t, root, index)
 	require.NoError(t, firstStore.LoadTemplatesOnlyMetadata())
-	t.Logf("after first load: templates=%d index=%d", len(firstStore.Templates()), index.Size())
 	secondStore := listingStore(t, root, index)
 	require.NoError(t, secondStore.LoadTemplatesOnlyMetadata())
-	t.Logf("after second load: templates=%d", len(secondStore.Templates()))
 	require.ElementsMatch(t, []string{"listing-first", "listing-second"}, listedIDs(secondStore))
 
 	// rewrite the first template with content of the same length that is not a
@@ -114,11 +114,12 @@ func TestLoadTemplatesOnlyMetadataAnswersFromTheIndex(t *testing.T) {
 		"a template the index describes as it is now lists without being parsed")
 
 	// a template whose file changed since the index was written is still read
-	// and parsed, so the index never hides a change
-	require.NoError(t, os.WriteFile(first, []byte(listingTemplateSource("listing-first", "Listing First")+"\n# edited\n"), 0o600))
+	// and parsed, so the index never hides a change. The edited file carries a
+	// new id, so this passes only when it is parsed again.
+	require.NoError(t, os.WriteFile(first, []byte(listingTemplateSource("listing-first-edited", "Listing First")), 0o600))
 	store = listingStore(t, root, index)
 	require.NoError(t, store.LoadTemplatesOnlyMetadata())
-	require.ElementsMatch(t, []string{"listing-first", "listing-second"}, listedIDs(store),
+	require.ElementsMatch(t, []string{"listing-first-edited", "listing-second"}, listedIDs(store),
 		"a template whose file changed is parsed again")
 }
 
@@ -160,4 +161,62 @@ func TestJSONLListingParsesTheTemplate(t *testing.T) {
 	require.Len(t, store.Templates(), 1)
 	require.Equal(t, "Listing template description", store.Templates()[0].Info.Description,
 		"a jsonl listing carries the fields the index does not hold")
+}
+
+// A template parsed with include expansion takes part of its info from a file
+// the index does not describe, so it is parsed on every listing: changing the
+// included file alone must not leave the parent listed with stale metadata.
+//
+//nolint:paralleltest // the templates directory of the default config is shared
+func TestListingParsesTemplatesThatExpandIncludes(t *testing.T) {
+	root := t.TempDir()
+	include := filepath.Join(root, "info.yaml")
+	parent := filepath.Join(root, "parent.yaml")
+	require.NoError(t, os.WriteFile(include, []byte("name: Parent From Include\nauthor: pdteam\nseverity: info\ntags: listing\n"), 0o600))
+	require.NoError(t, os.WriteFile(parent, []byte("id: listing-parent\n\ninfo:\n  # !include:info.yaml\n\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}\"\n    matchers:\n      - type: word\n        words:\n          - \"listing\"\n"), 0o600))
+
+	cfg := config.DefaultConfig
+	oldRoot := cfg.TemplatesDirectory
+	t.Cleanup(func() { cfg.SetTemplatesDir(oldRoot) })
+	cfg.SetTemplatesDir(root)
+
+	oldStrict := yamlutil.StrictSyntax
+	yamlutil.StrictSyntax = false
+	t.Cleanup(func() { yamlutil.StrictSyntax = oldStrict })
+
+	index, err := metadataindex.NewIndex(t.TempDir())
+	require.NoError(t, err, "could not create metadata index")
+
+	// the parser that expands includes is the lax one
+	laxStore := func() *Store {
+		options := testutils.DefaultOptions.Copy()
+		options.TemplateList = true
+		options.NoStrictSyntax = true
+		parser := templates.NewParser()
+		parser.NoStrictSyntax = true
+
+		store, err := New(&Config{
+			Catalog:         disk.NewCatalog(""),
+			ExecutorOptions: &protocols.ExecutorOptions{Options: options, Parser: parser},
+			Logger:          &gologger.Logger{},
+			MetadataIndex:   index,
+		})
+		require.NoError(t, err, "could not create loader")
+		store.finalTemplates = []string{root}
+		return store
+	}
+
+	// the first listing writes the index for the parent file
+	first := laxStore()
+	require.NoError(t, first.LoadTemplatesOnlyMetadata())
+	require.ElementsMatch(t, []string{"listing-parent"}, listedIDs(first))
+
+	// the included file alone changes: the parent keeps its size and
+	// modification time, so its index entry still describes it
+	require.NoError(t, os.WriteFile(include, []byte("name: [unclosed\n"), 0o600))
+
+	store := laxStore()
+	require.NoError(t, store.LoadTemplatesOnlyMetadata())
+	require.Empty(t, listedIDs(store),
+		"a template whose include no longer parses is not listed from stale metadata")
 }
