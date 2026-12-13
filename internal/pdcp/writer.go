@@ -33,9 +33,15 @@ const (
 	appendEndpoint = "/v1/scans/%s/import"
 	flushTimer     = time.Minute
 	MaxChunkSize   = 4 * unitutils.Mega // 4 MB
-	xidRe          = `^[a-z0-9]{20}$`
-	teamIDHeader   = "X-Team-Id"
-	NoneTeamID     = "none"
+	// maxQueuedRecords bounds the records waiting for an upload. The uploader
+	// reads the results pipe and uploads from one goroutine, so without a queue
+	// the pipe fills while an upload is in flight and every executor writing a
+	// result waits for the network. A record beyond this bound is dropped and
+	// counted rather than held in memory without limit.
+	maxQueuedRecords = 4096
+	xidRe            = `^[a-z0-9]{20}$`
+	teamIDHeader     = "X-Team-Id"
+	NoneTeamID       = "none"
 )
 
 var (
@@ -58,6 +64,7 @@ type UploadWriter struct {
 	scanID    string
 	scanName  string
 	counter   atomic.Int32
+	dropped   atomic.Int64
 	TeamID    string
 	Logger    *gologger.Logger
 }
@@ -157,7 +164,7 @@ func (u *UploadWriter) SetTeamID(id string) {
 
 func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 	reader := bufio.NewReader(r)
-	ch := make(chan string, 4)
+	ch := make(chan string, maxQueuedRecords)
 
 	// continuously read from the reader and send to channel
 	go func() {
@@ -179,6 +186,11 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 				// what is left.
 				_, _ = io.Copy(io.Discard, reader)
 				return
+			default:
+				// The uploader is behind by more than the queue holds. The
+				// record is dropped and counted: blocking here would stop the
+				// scan on the cloud's upload speed.
+				u.dropped.Add(1)
 			}
 		}
 	}()
@@ -187,6 +199,9 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 	defer func() {
 		u.done <- struct{}{}
 		close(u.done)
+		if dropped := u.dropped.Load(); dropped > 0 {
+			u.Logger.Warning().Msgf("Dropped %d scan result(s) the cloud uploader could not keep up with", dropped)
+		}
 		// if no scanid is generated no results were uploaded
 		if scanID := u.getScanID(); scanID == "" {
 			u.Logger.Verbose().Msgf("Scan results upload to cloud skipped, no results found to upload")
