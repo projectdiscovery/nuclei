@@ -298,3 +298,16 @@ func TestRequestWritesWholeRecords(t *testing.T) {
 	require.Equal(t, 1, strings.Count(trace.String(), "\n"))
 	require.True(t, strings.HasSuffix(trace.String(), "}\n"))
 }
+
+// A destination that is not a regular file has nothing to sync: -o /dev/null
+// accepts every write and reports EINVAL for a sync, which is not a failed
+// scan.
+func TestFileWriterFlushesNonRegularDestination(t *testing.T) {
+	sink, err := newFileOutputWriter(os.DevNull, false)
+	require.NoError(t, err)
+
+	_, err = sink.Write([]byte("a result\n"))
+	require.NoError(t, err)
+	require.NoError(t, sink.Flush())
+	require.NoError(t, sink.Close())
+}

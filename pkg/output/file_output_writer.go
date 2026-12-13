@@ -60,6 +60,16 @@ func (w *fileWriter) Flush() error {
 	if w.closed {
 		return os.ErrClosed
 	}
+	return w.sync()
+}
+
+// sync flushes the file to disk when it is a regular file. A device or a pipe,
+// such as -o /dev/null or a named pipe, has nothing to sync and reports EINVAL,
+// which is not a failed scan.
+func (w *fileWriter) sync() error {
+	if info, err := w.file.Stat(); err == nil && !info.Mode().IsRegular() {
+		return nil
+	}
 	return w.file.Sync()
 }
 
@@ -74,7 +84,7 @@ func (w *fileWriter) Close() error {
 	}
 	w.closed = true
 
-	syncErr := w.file.Sync()
+	syncErr := w.sync()
 	closeErr := w.file.Close()
 	return multierr.Combine(syncErr, closeErr)
 }
