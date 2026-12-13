@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 )
@@ -215,8 +216,12 @@ func (s *Sink) openAppend() error {
 		return fmt.Errorf("open output file: %w", err)
 	}
 	s.file = file
+	if err := s.repairTail(); err != nil {
+		_ = file.Close()
+		return err
+	}
 
-	return s.repairTail()
+	return nil
 }
 
 // repairTail drops a last record that the file ends without a newline after,
@@ -241,7 +246,13 @@ func (s *Sink) repairTail() error {
 	}
 
 	dropped := info.Size() - last - 1
-	if err := s.file.Truncate(last + 1); err != nil {
+	truncate := s.file.Truncate
+	if runtime.GOOS == "windows" {
+		// An O_APPEND handle cannot truncate on Windows. Use a separate
+		// writable handle only when repairing an incomplete final record.
+		truncate = func(size int64) error { return os.Truncate(s.path, size) }
+	}
+	if err := truncate(last + 1); err != nil {
 		return fmt.Errorf("repair output file: %w", err)
 	}
 	s.dropped = int(dropped)

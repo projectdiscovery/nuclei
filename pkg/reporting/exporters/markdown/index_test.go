@@ -14,6 +14,7 @@ func TestExportDoesNotIndexFailedReport(t *testing.T) {
 	dir := t.TempDir()
 	exporter, err := New(&Options{Directory: dir, SortMode: "host"})
 	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, exporter.Close()) })
 	indexPath := filepath.Join(dir, indexFileName)
 
 	// Keep a successfully exported finding in the index, then make the next
@@ -38,6 +39,7 @@ func TestExportIndexesWrittenReport(t *testing.T) {
 			dir := t.TempDir()
 			exporter, err := New(&Options{Directory: dir, SortMode: mode})
 			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, exporter.Close()) })
 			require.NoError(t, exporter.Export(&output.ResultEvent{TemplateID: "test-template", Host: "example.com"}))
 			index, err := os.ReadFile(filepath.Join(dir, indexFileName))
 			require.NoError(t, err)
@@ -58,6 +60,7 @@ func TestExportCreatesTheIndexWhenItIsMissing(t *testing.T) {
 	dir := t.TempDir()
 	exporter, err := New(&Options{Directory: dir})
 	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, exporter.Close()) })
 	require.NoFileExists(t, filepath.Join(dir, indexFileName))
 
 	require.NoError(t, exporter.Export(&output.ResultEvent{TemplateID: "test-template", Host: "example.com"}))

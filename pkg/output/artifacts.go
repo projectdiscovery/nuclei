@@ -21,10 +21,12 @@ type artifact struct {
 	err    error
 }
 
+func (a *artifact) configured() bool { return a != nil && a.path != "" }
+
 // open opens the artifact once and returns it. An artifact without a path is
 // nil, which callers read as "not configured".
 func (a *artifact) open() (io.WriteCloser, error) {
-	if a.path == "" {
+	if !a.configured() {
 		return nil, nil
 	}
 	a.once.Do(func() {
@@ -46,7 +48,7 @@ func (a *artifact) open() (io.WriteCloser, error) {
 // Check reports whether the artifact can be written, so a bad path fails the
 // scan at startup instead of at the first record. It does not write or truncate.
 func (a *artifact) Check() error {
-	if a.path == "" {
+	if !a.configured() {
 		return nil
 	}
 
