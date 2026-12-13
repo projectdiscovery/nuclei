@@ -153,8 +153,11 @@ func (i *ListInputProvider) Iterate(callback func(value *contextargs.MetaInput) 
 			return err
 		}
 		// `-eh` removes entries from the hostMap, but stream mode iterates its
-		// own file, which cannot drop a single entry once written.
-		if i.isExcludedInput(metaInput) {
+		// own file, which cannot drop a single entry once written. Only stream
+		// mode needs the check: elsewhere the removed entries are already gone,
+		// and asking per entry would marshal every input on every pass, which
+		// the engine makes once per template.
+		if i.hostMapStream != nil && i.isExcludedInput(metaInput) {
 			return nil
 		}
 		if !callback(metaInput) {
