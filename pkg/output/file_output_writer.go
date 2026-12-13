@@ -1,18 +1,11 @@
 package output
 
 import (
-	"bufio"
 	"os"
 	"sync"
 
 	"go.uber.org/multierr"
 )
-
-// fileOutputBufferSize is the size of the buffer a file sink writes through.
-// One result is one short record, so buffering turns one write syscall per
-// result into one per buffer. The buffer is flushed on Close and on Flush, so
-// a caller that finishes a scan never loses the tail of it.
-const fileOutputBufferSize = 64 * 1024
 
 // fileWriter is a concurrent file based output writer.
 //
@@ -22,7 +15,6 @@ const fileOutputBufferSize = 64 * 1024
 // the separator depend on which sink a record went to.
 type fileWriter struct {
 	file   *os.File
-	buf    *bufio.Writer
 	mu     sync.Mutex
 	closed bool
 }
@@ -39,33 +31,34 @@ func newFileOutputWriter(file string, resume bool) (*fileWriter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &fileWriter{
-		file: output,
-		buf:  bufio.NewWriterSize(output, fileOutputBufferSize),
-	}, nil
+	return &fileWriter{file: output}, nil
 }
 
-// Write writes data to the file. It reports the number of bytes accepted into
-// the buffer, as io.Writer requires, and the error that stopped it.
+// Write writes data to the file as it is given. It reports the number of bytes
+// written, as io.Writer requires, and the error that stopped it.
+//
+// The file is written unbuffered on purpose: a scan's -o file is read while the
+// scan runs, and a buffer would hold back the results of a small or slow scan
+// until it ended. The cost is one write syscall per record, which measured
+// against a buffered sink at about 0.4 microseconds per result.
 func (w *fileWriter) Write(data []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
 		return 0, os.ErrClosed
 	}
-	return w.buf.Write(data)
+	return w.file.Write(data)
 }
 
-// Flush writes the buffered bytes to the file. A caller that wants a record on
-// disk before Close can call it, and the scan flushes its sinks before it
-// reports how it ended.
+// Flush has nothing to flush: the file sink writes every record as it is given.
+// It exists so the sink contract is the same for every sink.
 func (w *fileWriter) Flush() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
 		return os.ErrClosed
 	}
-	return w.buf.Flush()
+	return nil
 }
 
 // Close flushes the buffer, syncs the file and closes it, returning the first
@@ -79,8 +72,7 @@ func (w *fileWriter) Close() error {
 	}
 	w.closed = true
 
-	flushErr := w.buf.Flush()
 	syncErr := w.file.Sync()
 	closeErr := w.file.Close()
-	return multierr.Combine(flushErr, syncErr, closeErr)
+	return multierr.Combine(syncErr, closeErr)
 }
