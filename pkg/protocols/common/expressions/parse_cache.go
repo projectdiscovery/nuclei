@@ -39,14 +39,16 @@ func (c *boundedCache[V]) load(key string) (V, bool) {
 }
 
 func (c *boundedCache[V]) store(key string, value V) {
-	if _, loaded := c.entries.LoadOrStore(key, value); loaded {
+	if _, loaded := c.entries.Load(key); loaded {
 		return
 	}
 
 	if c.size.Add(1) > parseCacheEntries {
 		c.entries.Clear()
-		c.size.Store(1)
+		c.size.Store(0)
 	}
+
+	c.entries.Store(key, value)
 }
 
 var (
