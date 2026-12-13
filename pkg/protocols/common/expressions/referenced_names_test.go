@@ -34,3 +34,23 @@ func TestReferencedNames(t *testing.T) {
 		})
 	}
 }
+
+// TestReferencedNamesNestedMarker covers a marker inside a helper's string
+// argument. The scan stops at the first closing brace, so the outer marker's text
+// is not a name; the name that matters is the inner one, and a value that reads it
+// has to be evaluated after it.
+func TestReferencedNamesNestedMarker(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  []string
+	}{
+		{value: `{{to_upper('{{second}}')}}`, want: []string{"second"}},
+		{value: `{{to_upper('x{{second}}y')}}`, want: []string{"second"}},
+		{value: `{{concat('{{first}}', '{{second}}')}}`, want: []string{"first", "second"}},
+		{value: `{{to_upper('{{second}}')}}-{{third}}`, want: []string{"second", "third"}},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			require.Equal(t, tc.want, ReferencedNames(tc.value))
+		})
+	}
+}

@@ -13,6 +13,10 @@ import (
 
 var numericalExpressionRegex = regexp.MustCompile(`^[0-9+\-/\W]+$`)
 
+// nestedBraceMarkerRegex matches a marker that may itself hold another marker,
+// such as {{to_upper('{{second}}')}}.
+var nestedBraceMarkerRegex = regexp.MustCompile(`\{\{((?:[^{}]|\{\{[^{}]*\}\})*)\}\}`)
+
 // brace reports whether data[i:] starts an opening or closing brace unit and
 // returns its length: a raw brace or a URL-encoded one (%7B/%7b, %7D/%7d).
 func brace(data string, i int, open bool) (n int, encoded bool) {
@@ -320,6 +324,19 @@ func braceReferences(data string) []referencedName {
 
 		pos += searched
 		searched = pos + len(match[0])
+
+		// A marker can hold another marker in a helper's string argument, and the
+		// scan stops at the first closing brace: {{to_upper('{{second}}')}} reads
+		// to_upper('{{second, which names nothing. Read the outer marker to its
+		// real end and take the names from the markers inside it instead.
+		if strings.Contains(match[1], "{{") {
+			for _, outer := range nestedBraceMarkerRegex.FindAllStringSubmatch(data[pos:], -1) {
+				for _, name := range ReferencedNames(outer[1]) {
+					reads = append(reads, referencedName{pos: pos, name: name})
+				}
+			}
+			continue
+		}
 
 		// A plain name and an expression that reads names both parse to the
 		// names they read, so one parse covers both.
