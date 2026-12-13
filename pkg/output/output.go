@@ -34,7 +34,6 @@ import (
 	protocolUtils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/nucleierr"
-	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
@@ -96,6 +95,10 @@ type StandardWriter struct {
 	// are not recompiled on every Write call.
 	redactPatternsOnce sync.Once
 	redactSet          compiledRedaction
+
+	// templatePaths remembers where each template lives, so a scan resolves
+	// a template's relative path once instead of once per result.
+	templatePaths templatePathCache
 
 	// JSONLogRequestHook is a hook that can be used to log request/response
 	// when using custom server code with output
@@ -383,7 +386,7 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 
 	// Enrich the result event with extra metadata on the template-path and url.
 	if event.TemplatePath != "" {
-		event.Template, event.TemplateURL = utils.TemplatePathURL(types.ToString(event.TemplatePath), types.ToString(event.TemplateID), event.TemplateVerifier)
+		event.Template, event.TemplateURL = w.templatePathURL(types.ToString(event.TemplatePath), types.ToString(event.TemplateID), types.ToString(event.TemplateVerifier))
 	}
 
 	// redact the default credential-bearing keys in addition to any
@@ -716,7 +719,7 @@ func (w *StandardWriter) WriteFailure(wrappedEvent *InternalWrappedEvent) error 
 	// if no results were found, manually create a failure event
 	event := wrappedEvent.InternalEvent
 
-	templatePath, templateURL := utils.TemplatePathURL(types.ToString(event["template-path"]), types.ToString(event["template-id"]), types.ToString(event["template-verifier"]))
+	templatePath, templateURL := w.templatePathURL(types.ToString(event["template-path"]), types.ToString(event["template-id"]), types.ToString(event["template-verifier"]))
 	var templateInfo model.Info
 	if event["template-info"] != nil {
 		templateInfo = event["template-info"].(model.Info)

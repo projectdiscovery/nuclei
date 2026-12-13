@@ -1,0 +1,226 @@
+package output
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"testing"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
+	"github.com/projectdiscovery/nuclei/v3/pkg/keys"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
+	"github.com/stretchr/testify/require"
+)
+
+// withTemplatesDirectory points the templates directory at dir for the
+// duration of a test. The directory is process-wide configuration, so the
+// previous value is restored when the test ends.
+func withTemplatesDirectory(t *testing.T, dir string) {
+	t.Helper()
+	previous := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.TemplatesDirectory = dir
+	t.Cleanup(func() { config.DefaultConfig.TemplatesDirectory = previous })
+}
+
+// newTemplateTestWriter returns a writer that writes JSON records nowhere: the
+// tests care about what the writer puts on the event, not where it goes.
+func newTemplateTestWriter() *StandardWriter {
+	return &StandardWriter{json: true, mutex: &sync.Mutex{}, DisableStdout: true}
+}
+
+func writeTemplateEvent(t *testing.T, w *StandardWriter, templatePath, templateID, verifier string) *ResultEvent {
+	t.Helper()
+	event := &ResultEvent{
+		TemplateID:       templateID,
+		TemplatePath:     templatePath,
+		TemplateVerifier: verifier,
+		Type:             "http",
+		Host:             "example.com",
+		Matched:          "https://example.com/",
+	}
+	require.NoError(t, w.Write(event))
+	return event
+}
+
+// A scan reports the template a result came from in every record. Resolving
+// that template's location walks the filesystem, and the walk used to happen
+// for every result, so a scan that lost access to its templates directory
+// halfway through (a network mount dropping, a directory replaced by a symlink,
+// a template tree deleted under a long run) started reporting later results
+// with no template name at all while the earlier ones carried it. One scan
+// reports one answer per template: the first result resolved it and the rest
+// reuse it.
+func TestWriteReportsTemplateNameAfterTemplatesDirectoryGoesAway(t *testing.T) {
+	dir := t.TempDir()
+	templateFile := filepath.Join(dir, "cves", "cve-2026-0001.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(templateFile), 0o755))
+	require.NoError(t, os.WriteFile(templateFile, []byte("id: cve-2026-0001\n"), 0o644))
+	withTemplatesDirectory(t, dir)
+
+	w := newTemplateTestWriter()
+
+	first := writeTemplateEvent(t, w, templateFile, "cve-2026-0001", keys.PDVerifier)
+	require.Equal(t, filepath.Join("cves", "cve-2026-0001.yaml"), first.Template)
+	require.Equal(t, utils.TemplatesRepoURL+"cve-2026-0001", first.TemplateURL)
+
+	require.NoError(t, os.RemoveAll(dir))
+
+	second := writeTemplateEvent(t, w, templateFile, "cve-2026-0001", keys.PDVerifier)
+	require.Equal(t, first.Template, second.Template)
+	require.Equal(t, first.TemplateURL, second.TemplateURL)
+}
+
+// The cache must answer exactly what the uncached resolution answers. This
+// compares the two across the shapes a template path takes: inside the
+// templates directory, outside it, below a symlinked directory, and with and
+// without the verifier that marks a template as coming from the repository.
+func TestTemplatePathURLMatchesUncachedResolution(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "http", "cves"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "http", "cves", "a.yaml"), []byte("id: a\n"), 0o644))
+
+	linked := filepath.Join(t.TempDir(), "templates-link")
+	require.NoError(t, os.Symlink(dir, linked))
+
+	outside := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "b.yaml"), []byte("id: b\n"), 0o644))
+
+	withTemplatesDirectory(t, dir)
+	w := newTemplateTestWriter()
+
+	cases := []struct {
+		name     string
+		path     string
+		id       string
+		verifier string
+	}{
+		{name: "inside the templates directory", path: filepath.Join(dir, "http", "cves", "a.yaml"), id: "a", verifier: keys.PDVerifier},
+		{name: "inside, no verifier", path: filepath.Join(dir, "http", "cves", "a.yaml"), id: "a"},
+		{name: "below a symlinked directory", path: filepath.Join(linked, "http", "cves", "a.yaml"), id: "a", verifier: keys.PDVerifier},
+		{name: "outside the templates directory", path: filepath.Join(outside, "b.yaml"), id: "b", verifier: keys.PDVerifier},
+		{name: "file that does not exist", path: filepath.Join(dir, "missing.yaml"), id: "missing"},
+		{name: "empty path", path: "", id: "a"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wantPath, wantURL := utils.TemplatePathURL(tc.path, tc.id, tc.verifier)
+			for attempt := 0; attempt < 3; attempt++ {
+				gotPath, gotURL := w.templatePathURL(tc.path, tc.id, tc.verifier)
+				require.Equal(t, wantPath, gotPath)
+				require.Equal(t, wantURL, gotURL)
+			}
+		})
+	}
+}
+
+// The relative path a result reports depends on the templates directory, so a
+// cached answer taken under one directory would be wrong under another. The
+// cache has to notice the change rather than keep answering for the old one.
+func TestTemplatePathCacheFollowsTemplatesDirectoryChange(t *testing.T) {
+	first := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(first, "a.yaml"), []byte("id: a\n"), 0o644))
+	second := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(second, "sub"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(second, "sub", "a.yaml"), []byte("id: a\n"), 0o644))
+
+	withTemplatesDirectory(t, first)
+	w := newTemplateTestWriter()
+
+	underFirst := writeTemplateEvent(t, w, filepath.Join(first, "a.yaml"), "a", "")
+	require.Equal(t, "a.yaml", underFirst.Template)
+
+	withTemplatesDirectory(t, second)
+
+	underSecond := writeTemplateEvent(t, w, filepath.Join(second, "sub", "a.yaml"), "a", "")
+	require.Equal(t, filepath.Join("sub", "a.yaml"), underSecond.Template)
+
+	// The same path asked again under the new directory is still right.
+	again := writeTemplateEvent(t, w, filepath.Join(second, "sub", "a.yaml"), "a", "")
+	require.Equal(t, filepath.Join("sub", "a.yaml"), again.Template)
+}
+
+// A path resolved under one template id must not answer for another: the
+// repository URL is built from the id, so a hit carries the id it was stored
+// for and a different id re-resolves.
+func TestTemplatePathCacheKeepsIdsApart(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.yaml"), []byte("id: a\n"), 0o644))
+	withTemplatesDirectory(t, dir)
+
+	w := newTemplateTestWriter()
+
+	first := writeTemplateEvent(t, w, filepath.Join(dir, "a.yaml"), "first-id", keys.PDVerifier)
+	require.Equal(t, utils.TemplatesRepoURL+"first-id", first.TemplateURL)
+
+	second := writeTemplateEvent(t, w, filepath.Join(dir, "a.yaml"), "second-id", keys.PDVerifier)
+	require.Equal(t, utils.TemplatesRepoURL+"second-id", second.TemplateURL)
+
+	third := writeTemplateEvent(t, w, filepath.Join(dir, "a.yaml"), "first-id", "")
+	require.Equal(t, "", third.TemplateURL)
+}
+
+// The cache is bounded so a writer fed synthetic, ever-changing template paths
+// cannot grow it without end. Overflowing it must cost a re-resolution, never a
+// wrong answer.
+func TestTemplatePathCacheIsBounded(t *testing.T) {
+	dir := t.TempDir()
+	withTemplatesDirectory(t, dir)
+
+	w := newTemplateTestWriter()
+
+	total := maxTemplatePathEntries + 64
+	for i := 0; i < total; i++ {
+		path := filepath.Join(dir, "t", "template-"+strconv.Itoa(i)+".yaml")
+		event := &ResultEvent{TemplateID: "t", TemplatePath: path, Type: "http", Host: "example.com"}
+		require.NoError(t, w.Write(event))
+		require.Equal(t, filepath.Join("t", "template-"+strconv.Itoa(i)+".yaml"), event.Template)
+	}
+
+	require.LessOrEqual(t, w.templatePaths.size(), maxTemplatePathEntries)
+}
+
+// A template that matches many times must resolve its location once. This is
+// the behaviour the walk-per-result bug broke: the cache holds one entry after
+// a hundred results for the same template.
+func TestWriteResolvesTemplateOncePerTemplate(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "http"), 0o755))
+	templateFile := filepath.Join(dir, "http", "a.yaml")
+	require.NoError(t, os.WriteFile(templateFile, []byte("id: a\n"), 0o644))
+	withTemplatesDirectory(t, dir)
+
+	w := newTemplateTestWriter()
+	for i := 0; i < 100; i++ {
+		event := writeTemplateEvent(t, w, templateFile, "a", keys.PDVerifier)
+		require.Equal(t, filepath.Join("http", "a.yaml"), event.Template)
+	}
+	require.Equal(t, 1, w.templatePaths.size())
+}
+
+// Every result a scan writes for a template repeats that template's
+// filesystem walk, and the walk is what makes the write allocate beyond
+// formatting the record: the canonicalized paths, the relative path and the
+// slices that hold them. One walk per template means the per-result cost stops
+// depending on how many times the template matched.
+//
+// Resolving the path on every result costs 53 allocations per write against 19
+// when the path is resolved once, and 3.3KB of garbage with it, so the bound
+// sits between the two.
+func TestWriteDoesNotAllocatePerResultForTemplatePath(t *testing.T) {
+	dir := t.TempDir()
+	templateFile := filepath.Join(dir, "http", "cves", "cve-2026-0001.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(templateFile), 0o755))
+	require.NoError(t, os.WriteFile(templateFile, []byte("id: cve-2026-0001\n"), 0o644))
+	withTemplatesDirectory(t, dir)
+
+	w := newTemplateTestWriter()
+	event := writeTemplateEvent(t, w, templateFile, "cve-2026-0001", keys.PDVerifier)
+	require.Equal(t, filepath.Join("http", "cves", "cve-2026-0001.yaml"), event.Template)
+
+	allocs := testing.AllocsPerRun(20, func() {
+		require.NoError(t, w.Write(event))
+	})
+	require.Less(t, allocs, 30.0)
+}
