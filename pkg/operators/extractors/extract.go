@@ -2,6 +2,7 @@ package extractors
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/antchfx/htmlquery"
@@ -208,6 +209,14 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 			}
 			if _, ok := v.(error); ok {
 				break
+			}
+			// A decimal or exponent literal too large for a float64 becomes an
+			// infinity. The plain decoder refused the whole document for such a
+			// number, so the value was never extracted; skip the value so a
+			// document with one does not report "+Inf", and the rest of the
+			// document still extracts.
+			if f, ok := v.(float64); ok && (math.IsInf(f, 0) || math.IsNaN(f)) {
+				continue
 			}
 			var result string
 			if res, err := types.JSONScalarToString(v); err == nil {

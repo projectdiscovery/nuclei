@@ -27,6 +27,9 @@ func TestExtractJSONKeepsIntegersExact(t *testing.T) {
 		{"exponent keeps its value", `{"v":1e20}`, ".v", []string{"100000000000000000000"}},
 		{"integer written as a float", `{"v":1.0}`, ".v", []string{"1"}},
 		{"id sent as a string", `{"id":"741234567890123456"}`, ".id", []string{"741234567890123456"}},
+		{"exponent too large for a float", `{"v":1e400}`, ".v", nil},
+		{"negative exponent too large for a float", `{"v":-1e400}`, ".v", nil},
+		{"id next to an overflowing exponent", `{"v":1e400,"id":741234567890123456}`, ".id", []string{"741234567890123456"}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
