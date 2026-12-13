@@ -28,12 +28,17 @@ var m sync.Mutex
 // of its own, because that client keeps per-query state, the verbose callback it
 // installs on the bootstrap client among it. The bootstrap client is shared
 // because it caches the IANA registry files, and openrdap keeps its registry
-// map without a lock, so it is only ever read or written with bootstrapMu held.
+// map without a lock, so it is only ever read or written while the bootstrap
+// gate is held.
 type Client struct {
 	http *http.Client
 
-	bootstrap   *bootstrap.Client
-	bootstrapMu sync.Mutex
+	// bootstrapGate serialises access to the bootstrap client. It is a channel
+	// rather than a mutex so that a query whose scan ends while it waits for a
+	// download another query started returns instead of waiting for it.
+	bootstrapGate chan struct{}
+	gateOnce      sync.Once
+	bootstrap     *bootstrap.Client
 
 	verbose func(string)
 }
@@ -56,7 +61,7 @@ func (c *Client) Do(ctx context.Context, request *rdap.Request) (*rdap.Response,
 	}
 	request = request.WithContext(ctx)
 	if request.Server != nil {
-		response, err := c.query(request)
+		response, err := c.query(request.WithServer(cloneServer(request.Server)))
 		if err != nil {
 			// rdap reports a cancelled request as a server that did not answer,
 			// so the cancellation is read from the context.
@@ -74,7 +79,7 @@ func (c *Client) Do(ctx context.Context, request *rdap.Request) (*rdap.Response,
 
 	var lastErr error
 	for _, server := range servers {
-		response, err := c.query(request.WithServer(server))
+		response, err := c.query(request.WithServer(cloneServer(server)))
 		if err == nil {
 			return response, nil
 		}
@@ -92,6 +97,19 @@ func (c *Client) Do(ctx context.Context, request *rdap.Request) (*rdap.Response,
 	return nil, lastErr
 }
 
+// cloneServer returns a copy of the server url.
+//
+// rdap.Request.URL builds the request url by writing to the server it was
+// given, and the queries of one scan share the server of the template, so each
+// query gets a copy of its own.
+func cloneServer(server *url.URL) *url.URL {
+	if server == nil {
+		return nil
+	}
+	cloned := *server
+	return &cloned
+}
+
 // query runs one RDAP request against the server the request names.
 func (c *Client) query(request *rdap.Request) (*rdap.Response, error) {
 	// A client per query: rdap.Client keeps no connection state of its own, and
@@ -102,6 +120,16 @@ func (c *Client) query(request *rdap.Request) (*rdap.Response, error) {
 		Verbose: c.verbose,
 	}
 	return client.Do(request)
+}
+
+// gate returns the bootstrap gate, creating it for a client built without one.
+func (c *Client) gate() chan struct{} {
+	c.gateOnce.Do(func() {
+		if c.bootstrapGate == nil {
+			c.bootstrapGate = make(chan struct{}, 1)
+		}
+	})
+	return c.bootstrapGate
 }
 
 // servers returns the bootstrap servers that can answer the request. The
@@ -123,9 +151,14 @@ func (c *Client) servers(ctx context.Context, request *rdap.Request) ([]*url.URL
 	}
 	question = question.WithContext(ctx)
 
-	c.bootstrapMu.Lock()
+	select {
+	case c.gate() <- struct{}{}:
+		defer func() { <-c.bootstrapGate }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+
 	answer, err := c.bootstrap.Lookup(question)
-	c.bootstrapMu.Unlock()
 	if err != nil {
 		return nil, err
 	}

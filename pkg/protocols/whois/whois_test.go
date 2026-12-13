@@ -181,7 +181,8 @@ func TestWhoisRetriesAFailedQuery(t *testing.T) {
 	require.EqualValues(t, 0, progress.errors.Load(), "a retried query that succeeded is not an error")
 }
 
-// Without a retry left, the failure is reported as one.
+// The retry count is the number of sends after the first one, and the failure
+// of the last one is reported.
 func TestWhoisDoesNotRetryBeyondTheLimit(t *testing.T) {
 	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -206,6 +207,6 @@ func TestWhoisDoesNotRetryBeyondTheLimit(t *testing.T) {
 	input := contextargs.NewWithInput(context.Background(), "example.com")
 	require.Error(t, request.ExecuteWithResults(input, nil, nil, func(*output.InternalWrappedEvent) {}))
 
-	require.EqualValues(t, 1, hits.Load(), "the query was sent more often than the retry limit allows")
+	require.EqualValues(t, 2, hits.Load(), "one send and one resend, no more")
 	require.EqualValues(t, 1, progress.errors.Load())
 }

@@ -271,6 +271,12 @@ func (request *Request) connect(ctx context.Context, host, ip, port string) (*cl
 			done <- handshake{response: response, err: err}
 			return
 		}
+		if ctx.Err() != nil {
+			// the request has already returned with the cancellation, so the
+			// fallback would be work nobody waits for.
+			done <- handshake{response: response, err: err}
+			return
+		}
 		fallbackResponse, fallbackErr := request.tlsxFallback.Connect(host, ip, port)
 		if fallbackErr != nil {
 			done <- handshake{err: fmt.Errorf("%w; fallback: %w", err, fallbackErr)}

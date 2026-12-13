@@ -75,8 +75,9 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	if request.retries <= 0 {
 		request.retries = options.Options.Retries
 	}
-	// a retry count of zero still sends the query once.
-	request.retries = max(request.retries, 1)
+	// retries counts the sends after the first one, and a scan without retries
+	// sends the query once.
+	request.retries = max(request.retries, 0)
 	request.client, _ = rdapclientpool.Get(options.Options, nil)
 
 	if len(request.Matchers) > 0 || len(request.Extractors) > 0 {
@@ -139,35 +140,46 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	// build an rdap request
 	rdapReq := rdap.NewAutoRequest(query)
 	rdapReq.Server = request.parsedServerURL
-	if err := request.options.RateLimitTakeContext(input.Context(), query); err != nil {
+	scanContext := input.Context()
+	if err := scanContext.Err(); err != nil {
+		return err
+	}
+	if err := request.options.RateLimitTakeContext(scanContext, query); err != nil {
 		return errors.Wrap(err, "could not take rate limit")
 	}
-	// The query is bounded by the scan and by the http timeout of the request,
-	// so a cancelled scan stops waiting for the server instead of sitting out
-	// the timeout of the query that is in flight.
-	ctx, cancel := context.WithTimeout(input.Context(), request.options.Options.GetTimeouts().HttpTimeout)
-	defer cancel()
 
+	// Every send is bounded by the http timeout of the request, and every send
+	// belongs to the scan, so a cancelled scan stops waiting for the server
+	// instead of sitting out the timeout of the query that is in flight. The
+	// timeout of one attempt is not the end of the scan: it is a failed attempt,
+	// which the retry count decides about.
+	timeout := request.options.Options.GetTimeouts().HttpTimeout
 	timeStart := time.Now()
 	var res *rdap.Response
 	var err error
-	for attempt := 1; ; attempt++ {
-		res, err = request.client.Do(ctx, rdapReq)
-		if err == nil || attempt >= request.retries {
+	for attempt := 0; attempt <= request.retries; attempt++ {
+		if attempt > 0 {
+			// a resend is another request, so it takes a token of its own.
+			if err := request.options.RateLimitTakeContext(scanContext, query); err != nil {
+				return errors.Wrap(err, "could not take rate limit")
+			}
+		}
+		attemptContext, cancelAttempt := context.WithTimeout(scanContext, timeout)
+		res, err = request.client.Do(attemptContext, rdapReq)
+		cancelAttempt()
+		if err == nil {
 			break
 		}
-		// a cancelled scan has no retry left to send.
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+		// a cancelled scan is not a failed attempt.
+		if scanErr := scanContext.Err(); scanErr != nil {
+			return scanErr
 		}
-		gologger.Verbose().Msgf("[%s] WHOIS query for %s failed (%s), retrying (%d/%d)", request.options.TemplateID, query, err, attempt, request.retries)
+		if attempt < request.retries {
+			gologger.Verbose().Msgf("[%s] WHOIS query for %s failed (%s), sending it again (%d/%d)", request.options.TemplateID, query, err, attempt+1, request.retries)
+		}
 	}
 	duration := time.Since(timeStart)
 	if err != nil {
-		// a cancelled scan is not a failed request.
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
 		request.options.Output.Request(request.options.TemplateID, query, request.Type().String(), err)
 		request.options.Progress.IncrementFailedRequestsBy(1)
 		return errors.Wrap(err, "could not make whois request")
