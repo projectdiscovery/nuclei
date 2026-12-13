@@ -206,7 +206,6 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 	var template *Template
 	var cacheableTemplate *Template
 	var err error
-	var data []byte
 	// sourceBytes is the content the compiled entry is built from. When the
 	// parsed-source cache serves the template the file is not read here, so the
 	// bytes it was parsed from come from that entry instead; a digest of nothing
@@ -235,12 +234,11 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 			_ = reader.Close()
 		}()
 
-		readData, readErr := io.ReadAll(reader)
+		data, readErr := io.ReadAll(reader)
 		if readErr != nil {
 			return nil, readErr
 		}
-		data = readData
-		sourceBytes = readData
+		sourceBytes = data
 
 		template, cacheableTemplate, err = parseTemplateFromData(data, preprocessor, options)
 	}
@@ -279,11 +277,11 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 
 	template.Path = filePath
 	if !options.DoNotCache && cacheableTemplate != nil {
-		// A zero digest means the source was never seen, so the entry falls back
-		// to the modification-time check rather than claiming a digest it does
-		// not have.
+		// A zero digest leaves the entry on the modification-time check. Use one
+		// when the source was never seen, or when it is remote: checking a URL
+		// would fetch the template again on every cache hit.
 		digest := sha256.Sum256(sourceBytes)
-		if len(sourceBytes) == 0 {
+		if len(sourceBytes) == 0 || utils.IsURL(filePath) {
 			digest = [sha256.Size]byte{}
 		}
 		parser.compiledTemplatesCache.StoreCompiled(filePath, cacheSafeCompiledTemplate(cacheableTemplate), digest, err)
@@ -496,10 +494,9 @@ func parseCompiledTemplateFromCache(filePath string, preprocessor Preprocessor, 
 	}
 
 	// The entry is keyed by path, and its stat check can be satisfied by a
-	// rewrite that keeps the size and modification time. A compiled entry holds
-	// no source bytes, so the digest it was compiled from is compared with the
-	// file: a verdict or a compiled request for content the file no longer
-	// holds is not served.
+	// rewrite that keeps the modification time. A compiled entry holds no source
+	// bytes, so the digest it was compiled from is compared with the file: a
+	// compiled request for content the file no longer holds is not served.
 	if digest, ok := parser.compiledTemplatesCache.Digest(filePath); ok {
 		current, readable := sourceDigest(filePath, options)
 		if !readable || current != digest {
