@@ -21,16 +21,11 @@ func (matcher *Matcher) CompileMatchers() error {
 	// hex text itself, so it silently never matched the bytes it describes.
 	if matcher.Encoding == "hex" {
 		for i, word := range matcher.Words {
-			// A word carrying a placeholder is rendered at match time, so it is
-			// not hex yet and is left alone.
-			if hasTemplateMarkers(word) {
-				continue
-			}
-			decoded, err := hex.DecodeString(word)
-			if err != nil {
-				return fmt.Errorf("could not hex decode word %q: %w", word, err)
-			}
-			if len(decoded) > 0 {
+			// A word that does not decode is left as written. Published templates
+			// set encoding: hex next to plain words ("xfiles", "SQLDB2RA") and next
+			// to odd-length byte prefixes ("030000130ed"), so refusing them breaks
+			// real templates at load; the hex text simply matches as text.
+			if decoded, err := hex.DecodeString(word); err == nil && len(decoded) > 0 {
 				matcher.Words[i] = string(decoded)
 			}
 		}
