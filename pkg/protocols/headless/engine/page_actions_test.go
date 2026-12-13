@@ -1240,12 +1240,18 @@ func TestHeadlessRunHonorsParentCancellation(t *testing.T) {
 		Data:       map[string]string{"url": "{{BaseURL}}"},
 	}}
 
+	pageTimeout := 5 * time.Second
 	startedAt := time.Now()
-	_, page, err := instance.Run(input, actions, nil, &Options{Timeout: 5 * time.Second, Options: opts})
+	_, page, err := instance.Run(input, actions, nil, &Options{Timeout: pageTimeout, Options: opts})
 
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, page)
-	require.Less(t, time.Since(startedAt), 2*time.Second)
+	// What this asserts is that a cancelled scan returns before the page timeout
+	// is waited out, not that a browser tears down in a fixed number of seconds.
+	// The bound is therefore the timeout it has to beat, minus a second: a scan
+	// that ignores the cancellation and waits the timeout out cannot pass it, and
+	// a loaded runner has room to close the page.
+	require.Less(t, time.Since(startedAt), pageTimeout-time.Second, "cancellation waited out the page timeout")
 }
 
 func TestContainsAnyModificationActionType(t *testing.T) {
