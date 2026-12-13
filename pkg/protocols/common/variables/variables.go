@@ -55,9 +55,12 @@ func (variables *Variable) UnmarshalYAML(unmarshal func(interface{}) error) erro
 		return err
 	}
 
-	if variables.LazyEval || variables.checkForLazyEval() {
-		variables.evalOrder = variables.orderByReference()
+	// The order is worked out from the values as written: the eager evaluation
+	// below replaces them, and a value that named a variable written after it
+	// would keep the marker instead of the value.
+	variables.evalOrder = variables.orderByReference()
 
+	if variables.LazyEval || variables.checkForLazyEval() {
 		return nil
 	}
 
@@ -66,8 +69,6 @@ func (variables *Variable) UnmarshalYAML(unmarshal func(interface{}) error) erro
 	for k, v := range evaluated {
 		variables.Set(k, v)
 	}
-
-	variables.evalOrder = variables.orderByReference()
 
 	return nil
 }
@@ -78,9 +79,12 @@ func (variables *Variable) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	if variables.LazyEval || variables.checkForLazyEval() {
-		variables.evalOrder = variables.orderByReference()
+	// The order is worked out from the values as written: the eager evaluation
+	// below replaces them, and a value that named a variable written after it
+	// would keep the marker instead of the value.
+	variables.evalOrder = variables.orderByReference()
 
+	if variables.LazyEval || variables.checkForLazyEval() {
 		return nil
 	}
 
@@ -89,8 +93,6 @@ func (variables *Variable) UnmarshalJSON(data []byte) error {
 	for k, v := range evaluated {
 		variables.Set(k, v)
 	}
-
-	variables.evalOrder = variables.orderByReference()
 
 	return nil
 }
@@ -132,6 +134,22 @@ func (variables *Variable) EvaluateScope(scope *Scope) Evaluation {
 	})
 
 	return Evaluation{Values: result, TemplateValues: templateValues}
+}
+
+// CloneWith returns a copy of the variables with the same entries, flags and
+// recorded evaluation order. cloneValue is called for each entry so the caller
+// can deep-copy the value it holds.
+func (variables *Variable) CloneWith(cloneValue func(key string, value interface{}) interface{}) Variable {
+	clone := Variable{LazyEval: variables.LazyEval}
+	clone.InsertionOrderedStringMap = *utils.NewEmptyInsertionOrderedStringMap(variables.Len())
+
+	variables.ForEach(func(key string, value interface{}) {
+		clone.Set(key, cloneValue(key, value))
+	})
+
+	clone.evalOrder = append([]string(nil), variables.evalOrder...)
+
+	return clone
 }
 
 // GetAll returns all variables as a map
