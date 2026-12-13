@@ -71,3 +71,22 @@ func TestSignRejectsResigningWithATrailingComment(t *testing.T) {
 	_, err = signer.Sign(signed, tmpl)
 	require.ErrorContains(t, err, "re-signing executable templates are not allowed")
 }
+
+// The same bypass with the comment appended to the signature line itself: the
+// fragment is still the foreign signer's, so signing has to refuse.
+func TestSignRejectsResigningWithATrailingSameLineComment(t *testing.T) {
+	tmpl := &mockSignableTemplate{hasJavascript: true}
+	templateData := []byte("id: javascript-template")
+
+	foreignSignature, err := foreignSigner(t).Sign(templateData, tmpl)
+	require.NoError(t, err)
+
+	signed := templateData
+	signed = append(signed, []byte("\n"+foreignSignature+" # extra comment")...)
+
+	signature, _ := ExtractSignatureAndContent(signed)
+	require.Empty(t, signature, "an appended comment keeps the line out of the content extraction")
+
+	_, err = signer.Sign(signed, tmpl)
+	require.ErrorContains(t, err, "re-signing executable templates are not allowed")
+}
