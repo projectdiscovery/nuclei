@@ -170,7 +170,15 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 							panic(fmt.Errorf("could not remove: %+v", err))
 						}
 					}()
-					_, err = io.Copy(tmpFileOut, reader)
+					// A decompressor's output length is not known before it is read, and
+					// the matches only ever see max-size bytes of it. Bound the copy the
+					// same way, so a small file that expands to gigabytes cannot fill the
+					// temporary directory first.
+					var expanded io.Reader = reader
+					if request.maxSize >= 0 {
+						expanded = io.LimitReader(reader, request.maxSize)
+					}
+					_, err = io.Copy(tmpFileOut, expanded)
 					if err != nil {
 						gologger.Error().Msgf("%s\n", err)
 						// error while elaborating the file
