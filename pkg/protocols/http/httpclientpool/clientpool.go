@@ -407,7 +407,7 @@ func redirectRateLimitHeadroom(options *types.Options, configuration *Configurat
 	}
 	hops := configuration.MaxRedirects
 	if hops <= 0 {
-		hops = defaultMaxRedirects
+		hops = DefaultMaxRedirects
 	}
 	return period * time.Duration(hops)
 }
@@ -789,7 +789,9 @@ const (
 	FollowSameHostSameSchemeRedirect
 )
 
-const defaultMaxRedirects = 10
+// DefaultMaxRedirects is the number of redirects the client follows when neither
+// the template nor the options name a cap.
+const DefaultMaxRedirects = 10
 
 type checkRedirectFunc func(req *http.Request, via []*http.Request) error
 
@@ -936,7 +938,7 @@ func normalizeHostName(host string) string {
 
 func checkMaxRedirects(req *http.Request, via []*http.Request, maxRedirects int) error {
 	if maxRedirects == 0 {
-		if len(via) > defaultMaxRedirects {
+		if len(via) > DefaultMaxRedirects {
 			return http.ErrUseLastResponse
 		}
 		return nil
