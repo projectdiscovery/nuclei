@@ -387,6 +387,31 @@ func idleConnPoolSize(templateThreads, requestThreads int) int {
 // Get creates or gets a client for the protocol based on custom configuration.
 // The host parameter scopes the client to a specific target, enabling per-host
 // connection reuse with keep-alive. Pass an empty string for non-scanning uses.
+// redirectRateLimitHeadroom is the queueing one request can see before its last
+// redirect is sent. The limiter hands out its whole burst and refills it once
+// per period, so every hop the client may follow can wait a full period. It is
+// zero when the limiter is unlimited or the client follows no redirect.
+func redirectRateLimitHeadroom(options *types.Options, configuration *Configuration) time.Duration {
+	if options == nil || configuration == nil {
+		return 0
+	}
+	if configuration.RedirectFlow == DontFollowRedirect && !options.FollowRedirects && !options.FollowHostRedirects {
+		return 0
+	}
+	if !options.PerHostRateLimit && options.RateLimit <= 0 {
+		return 0
+	}
+	period := options.RateLimitDuration
+	if period <= 0 {
+		period = time.Second
+	}
+	hops := configuration.MaxRedirects
+	if hops <= 0 {
+		hops = defaultMaxRedirects
+	}
+	return period * time.Duration(hops)
+}
+
 func Get(options *types.Options, configuration *Configuration, host string) (*retryablehttp.Client, error) {
 	return wrappedGet(options, configuration, host)
 }
@@ -434,6 +459,10 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 	if configuration.ResponseHeaderTimeout > 0 && configuration.ResponseHeaderTimeout > retryableHttpOptions.Timeout {
 		retryableHttpOptions.Timeout = configuration.ResponseHeaderTimeout
 	}
+	// A redirect takes its rate-limit slot inside the request, and the client
+	// deadline covers every hop of the chain, so it also has to cover the
+	// queueing of the hops it may follow: one limiter period each.
+	retryableHttpOptions.Timeout += redirectRateLimitHeadroom(options, configuration)
 	if options.EnableHTTPCache && !configuration.DisableHTTPCache {
 		retryableHttpOptions.WrapTransport = httpcache.NewTransportWrapper()
 	}
