@@ -30,6 +30,18 @@ func (rawStringSlice *RawStringSlice) UnmarshalYAML(unmarshal func(interface{}) 
 	return nil
 }
 
+// UnmarshalJSON keeps the values as given. Without it the promoted
+// StringSlice.UnmarshalJSON would normalize them, since it calls its own
+// Normalize and not the override above.
+func (rawStringSlice *RawStringSlice) UnmarshalJSON(data []byte) error {
+	result, err := unmarshalJSONToSlice(data)
+	if err != nil {
+		return err
+	}
+	rawStringSlice.Value = result
+	return nil
+}
+
 func (rawStringSlice RawStringSlice) JSONSchemaAlias() any {
 	return StringOrSlice("")
 }

@@ -4,7 +4,57 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"unicode/utf16"
 )
+
+// ntlmNegotiateUnicode is the Negotiate Flags bit for UTF-16LE strings.
+const ntlmNegotiateUnicode = 0x00000001
+
+// ntlmNegotiateVersion is the Negotiate Flags bit for the Version field.
+const ntlmNegotiateVersion = 0x02000000
+
+// unescapeUntilSE copies data up to the telnet Sub-option End (IAC SE),
+// turning each escaped IAC IAC into one 0xFF byte. It reports whether the end
+// marker was found.
+func unescapeUntilSE(data []byte) ([]byte, bool) {
+	out := make([]byte, 0, len(data))
+	for i := 0; i < len(data); i++ {
+		if data[i] != 0xFF {
+			out = append(out, data[i])
+			continue
+		}
+		if i+1 >= len(data) {
+			return out, false
+		}
+		switch data[i+1] {
+		case 0xFF:
+			out = append(out, 0xFF)
+			i++
+		case 0xF0:
+			return out, true
+		default:
+			out = append(out, data[i])
+		}
+	}
+	return out, false
+}
+
+// decodeNTLMString turns an NTLM string field into UTF-8. Unicode fields are
+// UTF-16LE; OEM fields are taken byte for byte as Latin-1.
+func decodeNTLMString(b []byte, unicode bool) string {
+	if !unicode {
+		runes := make([]rune, len(b))
+		for i, c := range b {
+			runes[i] = rune(c)
+		}
+		return string(runes)
+	}
+	units := make([]uint16, len(b)/2)
+	for i := range units {
+		units[i] = binary.LittleEndian.Uint16(b[2*i:])
+	}
+	return string(utf16.Decode(units))
+}
 
 // NTLMInfoResponse represents the response from NTLM information gathering
 // This matches exactly the output structure from the Nmap telnet-ntlm-info.nse script
@@ -31,14 +81,13 @@ func ParseNTLMResponse(data []byte) (*NTLMInfoResponse, error) {
 		return nil, fmt.Errorf("NTLMSSP signature not found in response")
 	}
 
-	// Find the end of NTLM data (Sub-option End: 0xFF 0xF0)
-	ntlmEnd := bytes.Index(data[ntlmStart:], []byte{0xFF, 0xF0})
-	if ntlmEnd == -1 {
+	// Extract the NTLM data up to the Sub-option End (0xFF 0xF0). Telnet sends a
+	// literal 0xFF data byte as 0xFF 0xFF, so unescape those and do not mistake
+	// an escaped 0xFF followed by 0xF0 for the end marker.
+	ntlmData, terminated := unescapeUntilSE(data[ntlmStart:])
+	if !terminated {
 		return nil, fmt.Errorf("NTLM response not properly terminated with Sub-option End")
 	}
-
-	// Extract NTLM data (NTLMSSP.*\xff\xf0)
-	ntlmData := data[ntlmStart : ntlmStart+ntlmEnd]
 
 	// Check message type (should be 2 for Challenge).
 	// The fixed header runs to offset 48 (target-info offset field ends at byte 48),
@@ -51,6 +100,10 @@ func ParseNTLMResponse(data []byte) (*NTLMInfoResponse, error) {
 	if messageType != 2 {
 		return nil, fmt.Errorf("expected NTLM challenge message, got type %d", messageType)
 	}
+
+	// The Negotiate Flags say how names are encoded: UTF-16LE with the Unicode
+	// flag, the OEM code page (read as Latin-1 here) without it.
+	unicode := binary.LittleEndian.Uint32(ntlmData[20:24])&ntlmNegotiateUnicode != 0
 
 	// Parse target name fields
 	targetNameLen := binary.LittleEndian.Uint16(ntlmData[12:14])
@@ -65,7 +118,7 @@ func ParseNTLMResponse(data []byte) (*NTLMInfoResponse, error) {
 	if targetNameLen > 0 && int(targetNameOffset) < len(ntlmData) {
 		end := int(targetNameOffset) + int(targetNameLen)
 		if end <= len(ntlmData) {
-			targetName = string(ntlmData[targetNameOffset:end])
+			targetName = decodeNTLMString(ntlmData[targetNameOffset:end], unicode)
 		}
 	}
 
@@ -79,6 +132,13 @@ func ParseNTLMResponse(data []byte) (*NTLMInfoResponse, error) {
 		if end <= len(ntlmData) {
 			parseTargetInfo(ntlmData[targetInfoOffset:end], &ntlmInfo)
 		}
+	}
+
+	// The OS version is not an AV_PAIR: with the Version flag the challenge
+	// header carries it in the 8 bytes after the target info fields (MS-NLMP 2.2.1.2).
+	if flags := binary.LittleEndian.Uint32(ntlmData[20:24]); flags&ntlmNegotiateVersion != 0 &&
+		len(ntlmData) >= 56 && targetNameOffset >= 56 && targetInfoOffset >= 56 {
+		ntlmInfo.ProductVersion = fmt.Sprintf("%d.%d.%d", ntlmData[48], ntlmData[49], binary.LittleEndian.Uint16(ntlmData[50:52]))
 	}
 
 	return &ntlmInfo, nil
@@ -98,7 +158,9 @@ func CalculateTimestampSkew(ntlmTimestamp uint64) int64 {
 	return unixTimestamp
 }
 
-// parseTargetInfo parses the NTLM target info structure to extract system details
+// parseTargetInfo parses the NTLM target info structure to extract system details.
+// AV_PAIR text values are UTF-16LE whatever the Unicode flag says (MS-NLMP 2.2.2.1);
+// only the target name in the challenge header follows the flag.
 func parseTargetInfo(data []byte, info *NTLMInfoResponse) {
 	// Target info is a series of type-length-value pairs
 	// Each entry starts with a 2-byte type and 2-byte length
@@ -120,45 +182,36 @@ func parseTargetInfo(data []byte, info *NTLMInfoResponse) {
 		case 1: // NetBIOS Computer Name
 			// Display information returned & ignore responses with null values
 			if len(infoData) > 0 {
-				info.NetBIOSComputerName = string(infoData)
+				info.NetBIOSComputerName = decodeNTLMString(infoData, true)
 			}
 		case 2: // NetBIOS Domain Name
 			if len(infoData) > 0 {
-				info.NetBIOSDomainName = string(infoData)
+				info.NetBIOSDomainName = decodeNTLMString(infoData, true)
 			}
 		case 3: // DNS Computer Name (fqdn in script)
 			if len(infoData) > 0 {
-				info.DNSComputerName = string(infoData)
+				info.DNSComputerName = decodeNTLMString(infoData, true)
 			}
 		case 4: // DNS Domain Name
 			if len(infoData) > 0 {
-				info.DNSDomainName = string(infoData)
+				info.DNSDomainName = decodeNTLMString(infoData, true)
 			}
 		case 5: // DNS Tree Name (dns_forest_name in script)
 			if len(infoData) > 0 {
-				info.DNSTreeName = string(infoData)
+				info.DNSTreeName = decodeNTLMString(infoData, true)
 			}
-		case 6: // Timestamp - 64-bit number of 100ns clicks since 1/1/1601
+		case 6: // MsvAvFlags
+			// Skip flags
+		case 7: // MsvAvTimestamp - 64-bit number of 100ns clicks since 1/1/1601
 			if len(infoData) >= 8 {
 				info.Timestamp = binary.LittleEndian.Uint64(infoData)
 			}
-		case 7: // Single Host
+		case 8: // Single Host
 			// Skip single host
-		case 8: // Target Name (target_realm in script)
-			if len(infoData) > 0 {
-				info.TargetName = string(infoData)
-			}
-		case 9: // Channel Bindings
+		case 9: // MsvAvTargetName is the service principal name, not the realm; the
+			// realm is the target name in the challenge header
+		case 10: // Channel Bindings
 			// Skip channel bindings
-		case 10: // Target Information
-			// Skip target information
-		case 11: // OS Version
-			if len(infoData) >= 8 {
-				major := uint8(infoData[0])
-				minor := uint8(infoData[1])
-				build := binary.LittleEndian.Uint16(infoData[2:4])
-				info.ProductVersion = fmt.Sprintf("%d.%d.%d", major, minor, build)
-			}
 		}
 
 		i += 4 + int(infoLen)

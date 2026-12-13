@@ -6,6 +6,7 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/exportfile"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
 
@@ -27,8 +28,25 @@ type Options struct {
 	BatchSize int `yaml:"batch-size"`
 }
 
+// defaultFile is used when no file is configured.
+const defaultFile = "nuclei-results.jsonl"
+
 // New creates a new JSONL exporter integration client based on options.
 func New(options *Options) (*Exporter, error) {
+	// An empty block in the generated reporting config must not end in a failed
+	// write after the scan: fall back to a default file, as the CSV and PDF
+	// exporters do, and check it can be written now.
+	opts := &Options{}
+	if options != nil {
+		*opts = *options
+	}
+	if opts.File == "" {
+		opts.File = defaultFile
+	}
+	if err := exportfile.CheckWritable(opts.File); err != nil {
+		return nil, err
+	}
+	options = opts
 	exporter := &Exporter{
 		mutex:   &sync.Mutex{},
 		options: options,
@@ -47,6 +65,7 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	if exporter.options.OmitRaw {
 		row.Request = ""
 		row.Response = ""
+		row.CURLCommand = ""
 	}
 
 	// Add the event to the rows

@@ -61,4 +61,23 @@ func TestRequestResponseMarshalOmitsNilParts(t *testing.T) {
 	require.NoError(t, json.Unmarshal(encoded, &decoded), "got %s", encoded)
 	require.NotNil(t, decoded.Request)
 	require.Nil(t, decoded.Response)
+	require.Nil(t, decoded.PathParams)
+}
+
+func TestRequestResponsePathParamsRoundTripAndClone(t *testing.T) {
+	rr, err := ParseRawRequest("GET /books/v1/bookTitle77 HTTP/1.1\r\nHost: example.com\r\n\r\n")
+	require.NoError(t, err)
+	rr.PathParams = map[string]string{"3": "book_title"}
+
+	cloned := rr.Clone()
+	require.Equal(t, rr.PathParams, cloned.PathParams)
+	cloned.PathParams["3"] = "mutated"
+	require.Equal(t, "book_title", rr.PathParams["3"])
+
+	encoded, err := json.Marshal(rr)
+	require.NoError(t, err)
+
+	var decoded RequestResponse
+	require.NoError(t, json.Unmarshal(encoded, &decoded), "got %s", encoded)
+	require.Equal(t, map[string]string{"3": "book_title"}, decoded.PathParams)
 }

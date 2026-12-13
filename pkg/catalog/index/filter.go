@@ -183,9 +183,19 @@ func (f *Filter) matchesIncludes(m *Metadata) bool {
 
 // Compile pre-processes IDs and ExcludeIDs into fast lookup structures.
 // The first time Matches is called, this is called automatically.
-// If IDs or ExcludeIDs are modified after calling Matches, this must be called manually.
+// If IDs, ExcludeIDs, Tags, Authors, ExcludeTags or IncludeTags are modified
+// after calling Matches, this must be called manually.
 // This method is not thread-safe, so make sure noone is using the filter when calling it.
 func (f *Filter) Compile() {
+	// Template tags and authors are trimmed and lowercased at parse time
+	// (stringslice.Normalize). CLI flags arrive normalized from goflags, but
+	// SDK filters (lib.WithTemplateFilters) and .nuclei-ignore tags do not,
+	// so normalize them here as the legacy templates.TagFilter did.
+	f.Tags = normalizeFilterValues(f.Tags)
+	f.Authors = normalizeFilterValues(f.Authors)
+	f.ExcludeTags = normalizeFilterValues(f.ExcludeTags)
+	f.IncludeTags = normalizeFilterValues(f.IncludeTags)
+
 	f.includeIDPatterns = nil
 	f.includeIDs = make(map[string]struct{}, len(f.IDs))
 	for _, p := range f.IDs {
@@ -207,6 +217,20 @@ func (f *Filter) Compile() {
 			f.excludeIDs[idOrPattern] = struct{}{}
 		}
 	}
+}
+
+// normalizeFilterValues returns a copy of values lowercased and trimmed, to
+// mirror the normalization template metadata goes through when it is parsed.
+// A copy keeps the caller's slice (e.g. the loader config) untouched.
+func normalizeFilterValues(values []string) []string {
+	if len(values) == 0 {
+		return values
+	}
+	normalized := make([]string, len(values))
+	for i, value := range values {
+		normalized[i] = strings.ToLower(strings.TrimSpace(value))
+	}
+	return normalized
 }
 
 // matchesIncludeID reports whether templateID matches any entry in includeIDs or includeIDPatterns.

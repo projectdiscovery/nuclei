@@ -5,9 +5,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 )
@@ -75,4 +78,42 @@ func TestMappedFormsDeniedByDialer(t *testing.T) {
 func TestMappedDenyRanges(t *testing.T) {
 	require.Equal(t, []string{"::ffff:127.0.0.0/104", "::ffff:192.0.2.10/128", "::ffff:0.0.0.0/104"},
 		mappedDenyRanges([]string{"127.0.0.0/8", "192.0.2.10", "::1/128", "fc00::/7", `(?i)(^|\.)test\.com\.?$`, "0.0.0.0/8"}))
+}
+
+func TestNormalizePathRejectsSymlinkToHardLink(t *testing.T) {
+	templatesDir := t.TempDir()
+	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.SetTemplatesDir(templatesDir)
+	t.Cleanup(func() { config.DefaultConfig.SetTemplatesDir(oldTemplatesDir) })
+
+	outsideFile := filepath.Join(t.TempDir(), "secret.txt")
+	require.NoError(t, os.WriteFile(outsideFile, []byte("secret"), 0o600))
+	hardLink := filepath.Join(templatesDir, "hl.txt")
+	if err := os.Link(outsideFile, hardLink); err != nil {
+		t.Skipf("hard links not supported on this filesystem: %v", err)
+	}
+	symToHardLink := filepath.Join(templatesDir, "sym-hl.txt")
+	if err := os.Symlink(hardLink, symToHardLink); err != nil {
+		t.Skipf("symlinks not supported in this environment: %v", err)
+	}
+
+	normalFile := filepath.Join(templatesDir, "normal.txt")
+	require.NoError(t, os.WriteFile(normalFile, []byte("ok"), 0o600))
+	symToNormal := filepath.Join(templatesDir, "sym-normal.txt")
+	require.NoError(t, os.Symlink(normalFile, symToNormal))
+
+	opts := &types.Options{ExecutionId: "test-normalize-hardlink-symlink"}
+	_, err := NormalizePath(opts, "hl.txt")
+	require.ErrorContains(t, err, "denied (hard link)")
+
+	_, err = NormalizePath(opts, "sym-hl.txt")
+	require.ErrorContains(t, err, "denied (hard link)")
+
+	got, err := NormalizePath(opts, "sym-normal.txt")
+	require.NoError(t, err)
+	gotResolved, err := filepath.EvalSymlinks(got)
+	require.NoError(t, err)
+	wantResolved, err := filepath.EvalSymlinks(normalFile)
+	require.NoError(t, err)
+	require.Equal(t, wantResolved, gotResolved)
 }

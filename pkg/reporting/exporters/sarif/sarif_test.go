@@ -2,8 +2,10 @@ package sarif
 
 import (
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -20,22 +22,22 @@ import (
 // makeEvent returns a fully populated ResultEvent suitable for the integration tests.
 func makeEvent() *output.ResultEvent {
 	return &output.ResultEvent{
-		TemplateID:   "test-template",
-		TemplateURL:  "https://templates.example.com/test-template.yaml",
-		Template:     "/tmp/nuclei-templates/cves/test-template.yaml",
-		TemplatePath: "/tmp/nuclei-templates/cves/test-template.yaml",
-		Type:         "http",
-		Host:         "example.com",
-		URL:          "https://example.com",
-		Path:         "/admin",
-		Matched:      "https://example.com/admin",
-		IP:           "93.184.216.34",
-		MatcherName:  "status-200",
-		ExtractorName: "version",
+		TemplateID:       "test-template",
+		TemplateURL:      "https://templates.example.com/test-template.yaml",
+		Template:         "/tmp/nuclei-templates/cves/test-template.yaml",
+		TemplatePath:     "/tmp/nuclei-templates/cves/test-template.yaml",
+		Type:             "http",
+		Host:             "example.com",
+		URL:              "https://example.com",
+		Path:             "/admin",
+		Matched:          "https://example.com/admin",
+		IP:               "93.184.216.34",
+		MatcherName:      "status-200",
+		ExtractorName:    "version",
 		ExtractedResults: []string{"v1.2.3", "v1.2.4"},
-		CURLCommand:   "curl -X GET https://example.com/admin",
-		Lines:         []int{0, 42},
-		Timestamp:     time.Now(),
+		CURLCommand:      "curl -X GET https://example.com/admin",
+		Lines:            []int{0, 42},
+		Timestamp:        time.Now(),
 		Info: model.Info{
 			Name:           "Test Finding",
 			Authors:        stringslice.StringSlice{Value: "tester"},
@@ -328,6 +330,90 @@ func TestClose_NoEventsWritesNoFile(t *testing.T) {
 	require.NoError(t, exp.Close())
 	_, statErr := os.Stat(out)
 	require.True(t, os.IsNotExist(statErr))
+}
+
+func TestClose_ReportFileURI(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("checks a unix file URI")
+	}
+	t.Chdir(t.TempDir())
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+
+	exp, err := New(&Options{File: "report.sarif"})
+	require.NoError(t, err)
+	require.NoError(t, exp.Export(makeEvent()))
+	require.NoError(t, exp.Close())
+
+	bin, err := os.ReadFile("report.sarif")
+	require.NoError(t, err)
+	var log upstream.SarifLog
+	require.NoError(t, json.Unmarshal(bin, &log))
+	require.Len(t, log.Runs, 1)
+	require.NotEmpty(t, log.Runs[0].Invocations)
+	require.NotEmpty(t, log.Runs[0].Invocations[0].ResponseFiles)
+	uri, err := url.Parse(log.Runs[0].Invocations[0].ResponseFiles[0].Uri)
+	require.NoError(t, err)
+	require.Equal(t, "file", uri.Scheme)
+	wd, err = filepath.EvalSymlinks(wd)
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(wd, "report.sarif"), uri.Path)
+}
+
+func TestFileURIResolvesSymlinkedParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a unix symlink")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	target := filepath.Join(root, "b", "sub")
+	require.NoError(t, os.MkdirAll(target, 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "a"), 0o755))
+	require.NoError(t, os.Symlink(target, filepath.Join(root, "a", "link")))
+
+	// the file lands in b/, so the URI must name b/report.sarif
+	uri, err := url.Parse(fileURI(filepath.Join(root, "a", "link") + "/../report.sarif"))
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(root, "b", "report.sarif"), uri.Path)
+
+	// the same for a relative path, from a working directory reached
+	// through a symlink (as /var is on macOS)
+	t.Chdir(filepath.Join(root, "a", "link"))
+	uri, err = url.Parse(fileURI("../report.sarif"))
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(root, "b", "report.sarif"), uri.Path)
+}
+
+func TestFileURI(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("checks a unix file URI")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	dir := filepath.Join(root, "nuclei out")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+
+	got := fileURI(filepath.Join(dir, "report.sarif"))
+	require.Contains(t, got, "/nuclei%20out/report.sarif")
+	require.Equal(t, (&url.URL{Scheme: "file", Path: filepath.Join(dir, "report.sarif")}).String(), got)
+}
+
+func TestFileURIWindowsDriveRooted(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("checks a windows drive-rooted path")
+	}
+	t.Chdir(t.TempDir())
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	if strings.HasPrefix(filepath.VolumeName(wd), `\\`) {
+		t.Skip("temp dir is on a UNC share, not a drive")
+	}
+
+	// `\report.sarif` is written at the root of the current drive, not in
+	// the working directory
+	uri, err := url.Parse(fileURI(`\report.sarif`))
+	require.NoError(t, err)
+	require.True(t, strings.EqualFold("/"+filepath.VolumeName(wd)+"/report.sarif", uri.Path), uri.Path)
 }
 
 func TestExport_Close_RoundTrip(t *testing.T) {
