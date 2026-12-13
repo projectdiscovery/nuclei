@@ -169,7 +169,10 @@ func ClusterTemplates(templatesList []*Template, options *protocols.ExecutorOpti
 	clusters := Cluster(templatesList)
 	for _, cluster := range clusters {
 		if len(cluster) > 1 {
-			executerOpts := options
+			// The options are the engine's, shared with every other cluster and
+			// with the templates that are not clustered. A cluster names itself
+			// on the request it runs, which carries its own options, so the
+			// shared ones are passed through untouched.
 			clusterID := fmt.Sprintf("cluster-%s", ClusterID(cluster))
 
 			// Collect all template IDs in this cluster
@@ -188,8 +191,7 @@ func ClusterTemplates(templatesList []*Template, options *protocols.ExecutorOpti
 			for _, req := range cluster[0].RequestsSSL {
 				req.Options().TemplateID = clusterID
 			}
-			executerOpts.TemplateID = clusterID
-			executer := NewClusterExecuter(cluster, executerOpts)
+			executer := NewClusterExecuter(cluster, options)
 			finalTemplatesList = append(finalTemplatesList, &Template{
 				ID:            clusterID,
 				RequestsDNS:   cluster[0].RequestsDNS,
@@ -370,7 +372,11 @@ func onCatchAllPage(event *output.InternalWrappedEvent, operator *clusteredOpera
 
 // Execute executes the protocol group and returns true or false if results were found.
 func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
-	var results bool
+	// A request reports its responses on the goroutines that read them, and an
+	// out-of-band response is reported by the interactsh poller, so the
+	// callback can run on more than one goroutine and after the request
+	// returned. The match is recorded behind an atomic for that reason.
+	var results atomic.Bool
 
 	clusterOperators := e.operatorsFor(ctx.Input.MetaInput)
 	if len(clusterOperators) == 0 {
@@ -411,7 +417,7 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 			if matched && result != nil {
 				clonedEvent.OperatorsResult = result
 				clonedEvent.Results = e.requests.MakeResultEvent(clonedEvent)
-				results = true
+				results.Store(true)
 
 				_ = writer.WriteResult(clonedEvent, e.options.Output, e.options.Progress, e.options.IssuesClient)
 			} else if !matched && e.options.Options.MatcherStatus {
@@ -463,7 +469,7 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 	if errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 		err = nil
 	}
-	return results, err
+	return results.Load(), err
 }
 
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
@@ -485,6 +491,11 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 	// subtemplates through that callback, so logging to a private context would
 	// silently drop every subtemplate of a clustered step.
 	err := e.requests.ExecuteWithResults(inputItem, dynamicValues, nil, func(event *output.InternalWrappedEvent) {
+		if event == nil {
+			// A protocol can report nothing for a response it could not read;
+			// Execute ignores such an event too.
+			return
+		}
 		for _, operator := range clusterOperators {
 			clonedEvent := event.CloneShallow()
 
