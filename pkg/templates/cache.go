@@ -1,6 +1,7 @@
 package templates
 
 import (
+	"crypto/sha256"
 	"os"
 	"time"
 
@@ -30,6 +31,9 @@ type parsedTemplate struct {
 	err      error
 	filePath string
 	modTime  time.Time
+	// digest is the content the entry was built from. A compiled entry keeps no
+	// raw bytes, so it stores the digest of the source it was compiled from.
+	digest [sha256.Size]byte
 }
 
 // setModTime sets the modification time of the file if it exists.
@@ -91,6 +95,33 @@ func (t *Cache) Store(id string, tpl *Template, raw []byte, err error) {
 // StoreWithoutRaw stores a template without raw data for memory efficiency
 func (t *Cache) StoreWithoutRaw(id string, tpl *Template, err error) {
 	t.storeIn(t.items, id, tpl, nil, err)
+}
+
+// StoreCompiled stores a compiled template without raw data, with the digest of
+// the content it was compiled from. A compiled entry is served only while the
+// file still holds that content.
+func (t *Cache) StoreCompiled(id string, tpl *Template, digest [sha256.Size]byte, err error) {
+	t.storeIn(t.items, id, tpl, nil, err)
+	if value, ok := t.items.Get(id); ok {
+		value.digest = digest
+		_ = t.items.Set(id, value)
+	}
+}
+
+// Digest returns the content digest recorded with an entry.
+func (t *Cache) Digest(id string) ([sha256.Size]byte, bool) {
+	value, ok := t.items.Get(id)
+	if !ok || value.digest == ([sha256.Size]byte{}) {
+		return [sha256.Size]byte{}, false
+	}
+
+	return value.digest, true
+}
+
+// Delete drops an entry that no longer describes the file it is keyed by.
+func (t *Cache) Delete(id string) {
+	t.items.Delete(id)
+	t.laxItems.Delete(id)
 }
 
 // StoreForSyntax stores a template with the parser strictness it was parsed
