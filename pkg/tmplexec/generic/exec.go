@@ -2,6 +2,7 @@ package generic
 
 //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 import (
+	"sync"
 	"sync/atomic"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
@@ -44,6 +45,11 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 	}
 	previous := mapsutil.NewSyncLockMap[string, any]()
 
+	// matched tracks a match of this execution (one target) only; the
+	// executer-wide g.results is shared across targets and stays set after
+	// any earlier target matched, so it must not gate the request loop
+	matched := &atomic.Bool{}
+
 	for _, req := range g.requests {
 		select {
 		case <-ctx.Context().Done():
@@ -58,8 +64,12 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 			}
 		}
 
+		// the callback is not concurrent safe, and the scan context no longer
+		// serializes it for us, so it carries its own lock
+		var callbackMu sync.Mutex
 		err := req.ExecuteWithResults(inputItem, dynamicValues, output.InternalEvent(previous.GetAll()), func(event *output.InternalWrappedEvent) {
-			// this callback is not concurrent safe so mutex should be used to synchronize
+			callbackMu.Lock()
+			defer callbackMu.Unlock()
 			if event == nil {
 				// ideally this should never happen since protocol exits on error and callback is not called
 				return
@@ -69,6 +79,11 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 
 			if event.HasOperatorResult() {
 				g.results.CompareAndSwap(false, true)
+				// only a real match counts for stop-at-first-match: extractor-only
+				// events (the login-flow pattern) must not stop the remaining requests
+				if utils.IsOutputMatch(event) {
+					matched.CompareAndSwap(false, true)
+				}
 			}
 			// for ExecuteWithResults : this callback will execute user defined callback and some error handling
 			// for Execute : this callback will print the result to output
@@ -78,7 +93,7 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 			utils.LogRequestError(ctx, g.options.TemplateID, err)
 		}
 		// If a match was found and stop at first match is set, break out of the loop and return
-		if g.results.Load() && (g.options.StopAtFirstMatch || g.options.Options.StopAtFirstMatch) {
+		if matched.Load() && (g.options.StopAtFirstMatch || g.options.Options.StopAtFirstMatch) {
 			break
 		}
 	}

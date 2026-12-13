@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/projectdiscovery/utils/chromeshell"
 	fileutil "github.com/projectdiscovery/utils/file"
 	osutils "github.com/projectdiscovery/utils/os"
 )
@@ -40,6 +42,15 @@ type Browser struct {
 
 // New creates a new nuclei headless browser module
 func New(options *types.Options) (*Browser, error) {
+	return NewWithContext(context.Background(), options)
+}
+
+// NewWithContext creates a new nuclei headless browser module bound to ctx for
+// browser preparation.
+func NewWithContext(ctx context.Context, options *types.Options) (*Browser, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var launcherURL, dataStore string
 	var proxyServer *headlessProxy
 	var err error
@@ -52,31 +63,54 @@ func New(options *types.Options) (*Browser, error) {
 			return nil, errors.Wrap(err, "could not create temporary directory")
 		}
 
+		browserPath, isChromeShell, err := browserPath(ctx, options)
+		if err != nil {
+			_ = os.RemoveAll(dataStore)
+			return nil, err
+		}
 		proxyServer, err = newHeadlessProxy(options)
 		if err != nil {
 			return nil, err
 		}
 
-		noSandbox := MustDisableSandbox()
-		chromeLauncher, err = newChromeLauncher(options, dataStore, proxyServer.Addr(), noSandbox)
-		if err != nil {
-			_ = proxyServer.Close()
-			return nil, err
+		// newLauncher returns the launcher for path, empty for the default
+		// browser.
+		newLauncher := func(path string, noSandbox bool) (*launcher.Launcher, error) {
+			configured, err := newChromeLauncher(options, dataStore, proxyServer.Addr(), noSandbox)
+			if err != nil {
+				return nil, err
+			}
+			if path != "" {
+				configured.Bin(path)
+			}
+			return configured, nil
 		}
 
-		launcherURL, err = chromeLauncher.Launch()
-		if err != nil && !noSandbox && !chromeLauncher.Has(flags.NoSandbox) && isSandboxLaunchError(err) {
-			logger := options.Logger
-			if logger == nil {
-				logger = gologger.DefaultLogger
+		noSandbox := MustDisableSandbox()
+		launcherURL, err = launchBrowser(browserPath, isChromeShell, func(path string) (string, error) {
+			configured, err := newLauncher(path, noSandbox)
+			if err != nil {
+				return "", err
 			}
-			logger.Warning().Msgf("Could not start the browser with its sandbox, starting it without sandbox. To keep the sandbox, allow unprivileged user namespaces (for example sysctl kernel.unprivileged_userns_clone=1 or kernel.apparmor_restrict_unprivileged_userns=0) or in docker use a seccomp profile that allows user namespaces (for example --security-opt seccomp=unconfined): %s", sandboxLine(err.Error()))
-			chromeLauncher.Kill()
-			chromeLauncher, err = newChromeLauncher(options, dataStore, proxyServer.Addr(), true)
-			if err == nil {
-				launcherURL, err = chromeLauncher.Launch()
+			chromeLauncher = configured
+
+			url, err := chromeLauncher.Launch()
+			if err != nil && !noSandbox && !chromeLauncher.Has(flags.NoSandbox) && isSandboxLaunchError(err) {
+				logger := options.Logger
+				if logger == nil {
+					logger = gologger.DefaultLogger
+				}
+				logger.Warning().Msgf("Could not start the browser with its sandbox, starting it without sandbox. To keep the sandbox, allow unprivileged user namespaces (for example sysctl kernel.unprivileged_userns_clone=1 or kernel.apparmor_restrict_unprivileged_userns=0) or in docker use a seccomp profile that allows user namespaces (for example --security-opt seccomp=unconfined): %s", sandboxLine(err.Error()))
+				chromeLauncher.Kill()
+				configured, err = newLauncher(path, true)
+				if err != nil {
+					return "", err
+				}
+				chromeLauncher = configured
+				url, err = chromeLauncher.Launch()
 			}
-		}
+			return url, err
+		})
 		if err != nil {
 			_ = proxyServer.Close()
 			return nil, err
@@ -122,6 +156,66 @@ func New(options *types.Options) (*Browser, error) {
 		proxy:          proxyServer,
 	}
 	return engine, nil
+}
+
+// browserPath returns the browser binary to launch, empty for the rod default,
+// and whether that binary is chrome-headless-shell.
+func browserPath(ctx context.Context, options *types.Options) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	executablePath, err := os.Executable()
+	if err != nil {
+		return "", false, err
+	}
+
+	// if musl is used, most likely we are on alpine linux which is not supported by go-rod, so we fallback to default chrome
+	useMusl, _ := fileutil.UseMusl(executablePath)
+	if options.UseInstalledChrome || useMusl {
+		if chromePath, hasChrome := launcher.LookPath(); hasChrome {
+			return chromePath, false, nil
+		}
+		return "", false, errors.New("the chrome browser is not installed")
+	}
+	if options.ShowBrowser || !chromeshell.Supported() {
+		return "", false, nil
+	}
+
+	// Prefer chrome-headless-shell for local headless templates; skip it when
+	// headed since the shell binary cannot show a UI.
+	downloadCtx, cancel := context.WithTimeout(ctx, chromeshell.DefaultDownloadTimeout)
+	defer cancel()
+	shellPath, err := chromeshell.EnsureWithOptions(downloadCtx, chromeshell.Options{Proxy: downloadProxy(options)})
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", false, ctx.Err()
+		}
+		gologger.Warning().Msgf("Could not prepare chrome-headless-shell, using the default browser: %s\n", err)
+		return "", false, nil
+	}
+	return shellPath, true, nil
+}
+
+// downloadProxy returns the scan proxy for the chrome-headless-shell download,
+// or empty to use the environment proxy.
+func downloadProxy(options *types.Options) string {
+	if options.AliveHttpProxy != "" {
+		return options.AliveHttpProxy
+	}
+	return options.AliveSocksProxy
+}
+
+// launchBrowser launches browserPath and, only when it is chrome-headless-shell,
+// retries once with the default browser. An installed Chrome that fails to
+// launch is returned as an error, as before.
+func launchBrowser(browserPath string, isChromeShell bool, launch func(string) (string, error)) (string, error) {
+	launcherURL, err := launch(browserPath)
+	if err == nil || !isChromeShell {
+		return launcherURL, err
+	}
+
+	gologger.Warning().Msgf("Could not launch chrome-headless-shell, using the default browser: %s\n", err)
+	return launch("")
 }
 
 // MustDisableSandbox reports whether the browser must run without its sandbox.

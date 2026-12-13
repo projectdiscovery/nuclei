@@ -55,3 +55,63 @@ func TestDetectEncryptionBannerExcludesNegotiation(t *testing.T) {
 	require.Equal(t, "Ubuntu 26.04 東京\r\nlogin: ", info.Banner)
 	require.Contains(t, info.Options, 0x18)
 }
+
+func serveOnce(t *testing.T, write func(conn net.Conn)) net.Conn {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		write(conn)
+	}()
+	conn, err := net.Dial("tcp", l.Addr().String())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+// A fast flood hits the banner cap long before the deadline.
+func TestDetectEncryptionStopsAtTheBannerCap(t *testing.T) {
+	conn := serveOnce(t, func(conn net.Conn) {
+		chunk := make([]byte, 1024)
+		for i := range chunk {
+			chunk[i] = 'A'
+		}
+		for {
+			if _, err := conn.Write(chunk); err != nil {
+				return
+			}
+		}
+	})
+	start := time.Now()
+	info, err := DetectEncryption(conn, 10*time.Second)
+	require.NoError(t, err)
+	require.Less(t, time.Since(start), 5*time.Second, "the cap, not the 10s deadline, must end the read")
+	require.GreaterOrEqual(t, len(info.Banner), maxEncryptionBanner)
+	require.LessOrEqual(t, len(info.Banner), maxEncryptionBanner+1024)
+}
+
+// A slow trickle never reaches the cap, so only the overall deadline ends it.
+func TestDetectEncryptionStopsAtTheOverallDeadline(t *testing.T) {
+	conn := serveOnce(t, func(conn net.Conn) {
+		for {
+			if _, err := conn.Write([]byte("A")); err != nil {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+	start := time.Now()
+	info, err := DetectEncryption(conn, 600*time.Millisecond)
+	require.NoError(t, err)
+	elapsed := time.Since(start)
+	require.GreaterOrEqual(t, elapsed, 500*time.Millisecond)
+	require.Less(t, elapsed, 2*time.Second)
+	require.Less(t, len(info.Banner), maxEncryptionBanner)
+	require.NotEmpty(t, info.Banner)
+}

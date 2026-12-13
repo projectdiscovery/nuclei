@@ -43,7 +43,10 @@ export function GetServerInfoAuth(host: string, port: number, password: string):
 
 
 /**
- * IsAuthenticated checks if the redis server requires authentication
+ * IsAuthenticated checks if the redis server requires authentication. It
+ * returns true when the server answers PING with an authentication error, false
+ * when it answers PONG without a password, and an error when the port does not
+ * speak redis.
  * @example
  * ```javascript
  * const redis = require('nuclei/redis');

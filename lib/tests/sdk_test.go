@@ -10,7 +10,7 @@ import (
 	nuclei "github.com/projectdiscovery/nuclei/v3/lib"
 	"github.com/projectdiscovery/utils/env"
 	"github.com/stretchr/testify/require"
-	"github.com/tarunKoyalwar/goleak"
+	"github.com/projectdiscovery/goleak"
 )
 
 var knownLeaks = []goleak.Option{

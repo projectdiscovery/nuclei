@@ -66,6 +66,13 @@ func (c *Config) ReadTemplatesConfig() error {
 // directory is ignored.
 func (c *Config) ReloadTemplateVersion() error {
 	statePath := c.getTemplatesConfigFilePath()
+	// The read happens under the config lock: the write path replaces the
+	// state file with a rename, and an unlocked reader holding the old file
+	// open makes that rename fail on Windows. The lock also closes the
+	// read-then-apply window in which a concurrent write could be overwritten
+	// with the older state.
+	c.m.Lock()
+	defer c.m.Unlock()
 	data, err := os.ReadFile(statePath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -78,8 +85,6 @@ func (c *Config) ReloadTemplateVersion() error {
 		return fmt.Errorf("decode templates state %q: %w", statePath, err)
 	}
 
-	c.m.Lock()
-	defer c.m.Unlock()
 	// compare the resolved directory, so state written through a symlink is
 	// visible to a process using the real path, and the other way around
 	if CanonicalTemplatesPath(state.TemplatesDirectory) == CanonicalTemplatesPath(c.TemplatesDirectory) {
@@ -88,11 +93,33 @@ func (c *Config) ReloadTemplateVersion() error {
 	return nil
 }
 
+// GetTemplateVersion returns the installed templates version, safe for
+// concurrent use with ReloadTemplateVersion and SetTemplatesVersion.
+func (c *Config) GetTemplateVersion() string {
+	c.m.Lock()
+	defer c.m.Unlock()
+
+	return c.TemplateVersion
+}
+
 // WriteTemplatesConfig atomically writes restart-persistent templates state.
 func (c *Config) WriteTemplatesConfig() error {
+	c.m.Lock()
+	defer c.m.Unlock()
+
+	return c.writeTemplatesConfigLocked(c.TemplateVersion)
+}
+
+// writeTemplatesConfigLocked persists the templates state with the given
+// installed version. The caller must hold c.m: the lock keeps the snapshot
+// consistent with concurrent ReloadTemplateVersion, SetTemplatesVersion and
+// GetTemplateVersion callers, and it serializes the replace-rename against
+// state-file readers, which Windows requires (a rename over a file another
+// goroutine holds open fails with a sharing violation).
+func (c *Config) writeTemplatesConfigLocked(version string) error {
 	state := templatesState{
 		TemplatesDirectory:           c.TemplatesDirectory,
-		TemplateVersion:              c.TemplateVersion,
+		TemplateVersion:              version,
 		LatestNucleiVersion:          c.LatestNucleiVersion,
 		LatestNucleiTemplatesVersion: c.LatestNucleiTemplatesVersion,
 	}

@@ -1,0 +1,28 @@
+id: flow-dup-request-id
+
+info:
+  name: flow template with a duplicated request id
+  author: pdteam
+  severity: info
+
+flow: |
+  http("dup")
+
+http:
+  - id: "dup"
+    method: GET
+    path:
+      - "{{BaseURL}}/first"
+    matchers:
+      - type: word
+        words:
+          - "first"
+
+  - id: "dup"
+    method: GET
+    path:
+      - "{{BaseURL}}/second"
+    matchers:
+      - type: word
+        words:
+          - "second"
