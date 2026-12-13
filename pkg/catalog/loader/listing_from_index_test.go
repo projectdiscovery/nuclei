@@ -24,6 +24,7 @@ info:
   author: pdteam
   severity: info
   tags: listing
+  description: Listing template description
 
 http:
   - method: GET
@@ -119,4 +120,44 @@ func TestLoadTemplatesOnlyMetadataAnswersFromTheIndex(t *testing.T) {
 	require.NoError(t, store.LoadTemplatesOnlyMetadata())
 	require.ElementsMatch(t, []string{"listing-first", "listing-second"}, listedIDs(store),
 		"a template whose file changed is parsed again")
+}
+
+// A -jsonl listing serializes the whole info block, and the index only holds
+// the fields a plain listing prints, so that listing parses the template and
+// carries the rest.
+//
+//nolint:paralleltest // the templates directory of the default config is shared
+func TestJSONLListingParsesTheTemplate(t *testing.T) {
+	root := t.TempDir()
+	first := filepath.Join(root, "first.yaml")
+	require.NoError(t, os.WriteFile(first, []byte(listingTemplateSource("listing-first", "Listing First")), 0o600))
+
+	cfg := config.DefaultConfig
+	oldRoot := cfg.TemplatesDirectory
+	t.Cleanup(func() { cfg.SetTemplatesDir(oldRoot) })
+	cfg.SetTemplatesDir(root)
+
+	index, err := metadataindex.NewIndex(t.TempDir())
+	require.NoError(t, err, "could not create metadata index")
+
+	// the plain listing writes the index
+	require.NoError(t, listingStore(t, root, index).LoadTemplatesOnlyMetadata())
+
+	// the jsonl listing must still carry what the index does not hold
+	options := testutils.DefaultOptions.Copy()
+	options.TemplateList = true
+	options.JSONL = true
+	store, err := New(&Config{
+		Catalog:         disk.NewCatalog(""),
+		ExecutorOptions: &protocols.ExecutorOptions{Options: options, Parser: templates.NewParser()},
+		Logger:          options.Logger,
+		MetadataIndex:   index,
+	})
+	require.NoError(t, err, "could not create loader")
+	store.finalTemplates = []string{root}
+
+	require.NoError(t, store.LoadTemplatesOnlyMetadata())
+	require.Len(t, store.Templates(), 1)
+	require.Equal(t, "Listing template description", store.Templates()[0].Info.Description,
+		"a jsonl listing carries the fields the index does not hold")
 }
