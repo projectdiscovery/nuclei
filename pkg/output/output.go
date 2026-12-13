@@ -528,14 +528,6 @@ func (w *StandardWriter) putRecordBuffer(buffer *bytes.Buffer) {
 // maxPooledRecordBytes is the largest record buffer the pool keeps.
 const maxPooledRecordBytes = 1 << 20
 
-// fail records the first error that stopped a result from being written and
-// returns it. Every later failure is counted, so the summary at the end of a
-// scan can say how many records were lost, not only that one was.
-func (w *StandardWriter) fail(err error) error {
-	w.recordFailure(err)
-	return err
-}
-
 func (w *StandardWriter) recordFailure(err error) {
 	if err == nil {
 		return
