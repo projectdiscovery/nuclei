@@ -86,7 +86,7 @@ func TestSignTemplateReportsAnUnreadableImport(t *testing.T) {
 	templatePath := filepath.Join(dir, "sign-import.yaml")
 	require.NoError(t, os.WriteFile(templatePath, []byte(importOutsideHomeTemplate), 0o600))
 
-	_, err := templates.SignTemplateImports(templateSigner, templatePath)
+	_, _, err := templates.SignTemplateImports(templateSigner, templatePath)
 	require.ErrorContains(t, err, "helper.sh", "the error names the import that could not be read")
 
 	// The template is left as it was.
@@ -109,13 +109,15 @@ func TestSignTemplateImportsReportsWhatItBound(t *testing.T) {
 	withDefaultTemplateSigner(t, templateSigner)
 
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "helper.sh"), []byte("echo hello\n"), 0o600))
+	helperPath := filepath.Join(dir, "helper.sh")
+	require.NoError(t, os.WriteFile(helperPath, []byte("echo hello\n"), 0o600))
 	templatePath := filepath.Join(dir, "sign-import.yaml")
 	require.NoError(t, os.WriteFile(templatePath, []byte(importOutsideHomeTemplate), 0o600))
 
-	imports, err := templates.SignTemplateImports(templateSigner, templatePath)
+	imports, written, err := templates.SignTemplateImports(templateSigner, templatePath)
 	require.NoError(t, err)
-	require.Equal(t, []string{"helper.sh"}, imports)
+	require.True(t, written)
+	require.Equal(t, []string{helperPath}, imports, "the file that was opened, not the reference as written")
 }
 
 const importRelativeToTemplatesRoot = `id: sign-import-root
@@ -157,11 +159,49 @@ func TestSignTemplateReadsAnImportRelativeToTheWorkingDirectory(t *testing.T) {
 
 	t.Chdir(root)
 
-	imports, err := templates.SignTemplateImports(templateSigner, templatePath)
+	imports, written, err := templates.SignTemplateImports(templateSigner, templatePath)
 	require.NoError(t, err)
-	require.Equal(t, []string{"protocols/code/pyfile.py"}, imports)
+	require.True(t, written)
+	require.Equal(t, []string{filepath.Join(codeDir, "pyfile.py")}, imports)
 
 	verified, err := templates.VerifyTemplateSignature(templatePath)
 	require.NoError(t, err)
 	require.True(t, verified)
+}
+
+// TestSignTemplateImportsReportsNothingWrittenForAVerifiedTemplate covers the
+// second result: a template that already verifies is left alone, so a caller
+// must not report that it was signed by this run.
+func TestSignTemplateImportsReportsNothingWrittenForAVerifiedTemplate(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+	templates.UseOptionsForSigner(options)
+
+	templateSigner := ciTemplateSigner(t)
+	withDefaultTemplateSigner(t, templateSigner)
+
+	dir := t.TempDir()
+	helperPath := filepath.Join(dir, "helper.sh")
+	require.NoError(t, os.WriteFile(helperPath, []byte("echo hello\n"), 0o600))
+	templatePath := filepath.Join(dir, "sign-import.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(importOutsideHomeTemplate), 0o600))
+
+	_, written, err := templates.SignTemplateImports(templateSigner, templatePath)
+	require.NoError(t, err)
+	require.True(t, written)
+
+	signed, err := os.ReadFile(templatePath)
+	require.NoError(t, err)
+
+	imports, written, err := templates.SignTemplateImports(templateSigner, templatePath)
+	require.NoError(t, err)
+	require.False(t, written, "an already verified template is not signed again")
+	require.Equal(t, []string{helperPath}, imports)
+
+	after, err := os.ReadFile(templatePath)
+	require.NoError(t, err)
+	require.Equal(t, signed, after, "the file is left as it was")
 }

@@ -113,13 +113,18 @@ func main() {
 					return nil
 				}
 
-				imports, err := templates.SignTemplateImports(tsigner, iterItem)
+				imports, written, err := templates.SignTemplateImports(tsigner, iterItem)
 				if err != nil {
 					if err != templates.ErrNotATemplate {
 						// skip warnings and errors as given items are not templates
 						errorCounter++
 						options.Logger.Error().Msgf("could not sign '%s': %s\n", iterItem, err)
 					}
+				} else if !written {
+					// already verified, so nothing was written and nothing was
+					// signed by this run
+					successCounter++
+					options.Logger.Info().Msgf("already verified '%s'\n", iterItem)
 				} else {
 					successCounter++
 					// the imports are part of what the signature binds, so the

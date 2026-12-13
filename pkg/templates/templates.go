@@ -472,16 +472,16 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 	// directory only made an import depend on where nuclei was started from, so
 	// the same template was signed, verified and run against different content
 	// depending on the directory.
-	helperFile := func(source string) (string, bool) {
+	helperFile := func(source string) bool {
 		if strings.ContainsRune(source, '\n') {
-			return "", false
+			return false
 		}
 		for _, candidate := range helperFileCandidates(source, options.TemplatePath) {
 			if fileutil.FileExists(candidate) {
-				return candidate, true
+				return true
 			}
 		}
-		return "", false
+		return false
 	}
 
 	// for code protocol requests
@@ -504,7 +504,7 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 		// itself is what the loader resolves, so its own order (the templates
 		// directory, then the template's directory) still decides which file a
 		// name stands for; the probe only decides that it is a file at all.
-		if _, ok := helperFile(*source); !ok {
+		if !helperFile(*source) {
 			return
 		}
 		if val, ok := loadFile(*source); ok {
@@ -524,7 +524,7 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 	// flow code references
 	if template.IsFlowTemplate() {
 		if filepath.Ext(template.Flow) == ".js" {
-			if _, ok := helperFile(template.Flow); ok {
+			if helperFile(template.Flow) {
 				if val, ok := loadFile(template.Flow); ok {
 					template.Flow = val
 				}
@@ -553,35 +553,20 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 
 // helperFileCandidates returns the paths a helper reference can name, in the
 // order they are looked up: relative to the template's own directory, then as
-// given. The loader resolves a relative helper against the template directory
-// before it applies the sandbox rules, so which file a reference names must
-// not depend on the process working directory.
-//
-// Every candidate is absolute, because the loader resolves a relative path
-// against the template directory again: a template path like
-// "templates/check.yaml" would otherwise look for templates/templates/helper.js.
+// given. They are only probed for existence; the loader resolves the reference
+// as written, so which file a name stands for stays the loader's decision.
 func helperFileCandidates(source, templatePath string) []string {
 	if filepath.IsAbs(source) {
 		return []string{source}
 	}
 
-	candidates := []string{source}
 	if templatePath != "" {
 		if relative := filepath.Join(filepath.Dir(templatePath), source); relative != source {
-			candidates = []string{relative, source}
+			return []string{relative, source}
 		}
 	}
 
-	absolute := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
-		path, err := filepath.Abs(candidate)
-		if err != nil {
-			path = candidate
-		}
-		absolute = append(absolute, path)
-	}
-
-	return absolute
+	return []string{source}
 }
 
 // GetFileImports returns a list of files that are imported by the template

@@ -52,7 +52,7 @@ func TemplateSignerLFA() {
 // VerifyTemplateSignature verifies the signature of the template
 // using default signers
 func VerifyTemplateSignature(templatePath string) (bool, error) {
-	template, _, err := getTemplate(templatePath)
+	template, _, _, err := getTemplate(templatePath)
 	if err != nil {
 		return false, err
 	}
@@ -61,50 +61,54 @@ func VerifyTemplateSignature(templatePath string) (bool, error) {
 
 // SignTemplate signs the template using custom signer
 func SignTemplate(templateSigner *signer.TemplateSigner, templatePath string) error {
-	_, err := SignTemplateImports(templateSigner, templatePath)
+	_, _, err := SignTemplateImports(templateSigner, templatePath)
 
 	return err
 }
 
 // SignTemplateImports signs the template and returns the import paths the
-// signature binds, so a caller can show what was signed. A template without
-// imports returns an empty list.
-func SignTemplateImports(templateSigner *signer.TemplateSigner, templatePath string) ([]string, error) {
+// signature binds, so a caller can show what was signed. The second result
+// reports whether a signature was written: a template that already verifies is
+// left alone, and a caller must not report that it was signed.
+func SignTemplateImports(templateSigner *signer.TemplateSigner, templatePath string) ([]string, bool, error) {
 	// sign templates requires code files such as javascript bash command to be included
 	// in template hence we first load template and append such resolved file references to content
 	initOnce()
 
 	// signing is only supported on yaml nuclei templates
 	if !strings.HasSuffix(templatePath, extensions.YAML) {
-		return nil, ErrNotATemplate
+		return nil, false, ErrNotATemplate
 	}
 
-	template, bin, err := getTemplate(templatePath)
+	template, bin, imports, err := getTemplate(templatePath)
 	if err != nil {
-		return nil, errkit.Wrap(err, "failed to get template from disk")
+		return nil, false, errkit.Wrap(err, "failed to get template from disk")
 	}
 	if len(template.Workflows) > 0 {
 		// signing workflows is not supported at least yet
-		return nil, ErrNotATemplate
+		return nil, false, ErrNotATemplate
 	}
 
-	imports := template.GetFileImports()
 	if template.Verified {
-		return imports, nil
+		return imports, false, nil
 	}
 
 	_, content := signer.ExtractSignatureAndContent(bin)
 	signatureData, err := templateSigner.Sign(bin, template)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	buff := bytes.NewBuffer(content)
 	buff.WriteString("\n" + signatureData)
 
-	return imports, os.WriteFile(templatePath, buff.Bytes(), 0644)
+	if writeErr := os.WriteFile(templatePath, buff.Bytes(), 0644); writeErr != nil {
+		return nil, false, writeErr
+	}
+
+	return imports, true, nil
 }
 
-func getTemplate(templatePath string) (*Template, []byte, error) {
+func getTemplate(templatePath string) (*Template, []byte, []string, error) {
 	templateCatalog := disk.NewCatalog(filepath.Dir(templatePath))
 	// The imports of the named template are part of what a signature covers, so
 	// they are read even where the sandbox would refuse them for a scan.
@@ -118,6 +122,10 @@ func getTemplate(templatePath string) (*Template, []byte, error) {
 	// signing depended on where nuclei was started from.
 	options := defaultOpts.Copy()
 	options.AllowLocalFileAccess = true
+	// opened records the files the loader actually read, so the caller can show
+	// what the signature binds rather than the references as the template wrote
+	// them: the same reference can name a different file from another directory.
+	var opened []string
 	options.LoadHelperFileFunction = func(helperFile, templatePath string, catalog catalog.Catalog) (io.ReadCloser, error) {
 		// Read the import the way a scan resolves it, so a signature covers the
 		// file a scan would load. GetValidAbsPath answers that for the allowed
@@ -140,6 +148,13 @@ func getTemplate(templatePath string) (*Template, []byte, error) {
 		for _, resolved := range candidates {
 			file, err := os.Open(resolved)
 			if err == nil {
+				// an absolute path, so the report names one file wherever the
+				// command was run from
+				absolute, absErr := filepath.Abs(resolved)
+				if absErr != nil {
+					absolute = resolved
+				}
+				opened = append(opened, absolute)
 				return file, nil
 			}
 			openErr = err
@@ -155,11 +170,11 @@ func getTemplate(templatePath string) (*Template, []byte, error) {
 	}
 	bin, err := os.ReadFile(templatePath)
 	if err != nil {
-		return nil, bin, err
+		return nil, bin, nil, err
 	}
 	template, err := ParseTemplateFromReader(bytes.NewReader(bin), nil, executerOpts)
 	if err != nil {
-		return nil, bin, errkit.Wrap(err, "failed to parse template")
+		return nil, bin, nil, errkit.Wrap(err, "failed to parse template")
 	}
-	return template, bin, nil
+	return template, bin, opened, nil
 }
