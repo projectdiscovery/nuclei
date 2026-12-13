@@ -37,9 +37,12 @@ func EvalWithOptions(expression *govaluate.EvaluableExpression, values map[strin
 		return expression.Evaluate(values)
 	}
 
+	cacheable := len(source) <= maxCachedSourceLen
 	key := boundExpressionKey{options: options, source: source}
-	if cached, ok := boundExpressions.load(key); ok {
-		return cached.Evaluate(values)
+	if cacheable {
+		if cached, ok := boundExpressions.load(key); ok {
+			return cached.Evaluate(values)
+		}
 	}
 
 	bound, err := govaluate.NewEvaluableExpressionWithFunctions(source, boundHelperFunctions(options))
@@ -47,7 +50,9 @@ func EvalWithOptions(expression *govaluate.EvaluableExpression, values map[strin
 		return nil, err
 	}
 
-	boundExpressions.store(key, bound)
+	if cacheable {
+		boundExpressions.store(key, bound)
+	}
 
 	return bound.Evaluate(values)
 }
@@ -95,6 +100,12 @@ const (
 	// maxBoundHelpers bounds the scans whose bound helper sets are kept.
 	maxBoundHelpers = 64
 
+	// maxCachedSourceLen keeps a request-specific source out of the caches. A
+	// matcher such as len('{{body}}') > 0 has the response body inlined into
+	// its expression before it is evaluated, and such a source changes with
+	// every request: caching it would pin the responses, not the expressions.
+	maxCachedSourceLen = 1024
+
 	// maxNetworkHelperChecks bounds the expression texts whose network-helper
 	// answer is kept. The answer depends on the text alone.
 	maxNetworkHelperChecks = 4096
@@ -108,12 +119,17 @@ var (
 )
 
 func hasNetworkHelper(expression string) bool {
-	if known, ok := networkHelperCallCache.load(expression); ok {
-		return known
+	cacheable := len(expression) <= maxCachedSourceLen
+	if cacheable {
+		if known, ok := networkHelperCallCache.load(expression); ok {
+			return known
+		}
 	}
 
 	answer := networkHelperCall.MatchString(stripQuotedStrings(expression))
-	networkHelperCallCache.store(expression, answer)
+	if cacheable {
+		networkHelperCallCache.store(expression, answer)
+	}
 
 	return answer
 }
