@@ -5,7 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	"fmt"
+	stderrors "errors"
 	"io"
 	"maps"
 	"os"
@@ -162,12 +162,8 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 						return
 					}
 					defer func() {
-						if err := tmpFileOut.Close(); err != nil {
-							panic(fmt.Errorf("could not close: %+v", err))
-						}
-
-						if err := os.Remove(tmpFileOut.Name()); err != nil {
-							panic(fmt.Errorf("could not remove: %+v", err))
+						if err := closeAndRemoveTempFile(tmpFileOut); err != nil {
+							gologger.Warning().Msgf("Could not clean up the decompressed copy of %s: %s\n", filePath, err)
 						}
 					}()
 					_, err = io.Copy(tmpFileOut, reader)
@@ -231,6 +227,14 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 		return errors.Wrap(err, "could not send file request")
 	}
 	return nil
+}
+
+// closeAndRemoveTempFile closes the temporary copy of a decompressed stream and
+// removes it. A failure here is not the scan's to die on: the copy is scratch, and
+// the file it was made from has already been read. A panic in the goroutine that
+// runs a request would take the whole scan down over a failed unlink.
+func closeAndRemoveTempFile(file *os.File) error {
+	return stderrors.Join(file.Close(), os.Remove(file.Name()))
 }
 
 func (request *Request) processFile(filePath string, input *contextargs.Context, previousInternalEvent output.InternalEvent) (*output.InternalWrappedEvent, []FileMatch, error) {
