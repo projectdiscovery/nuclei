@@ -750,3 +750,18 @@ func TestMatcher_MatchXPath_ANDConditionError(t *testing.T) {
 	}
 	require.False(t, mXML.MatchXML(xmlBody))
 }
+
+// TestMatcherMatchDSLLeavesEscapedBracesAlone covers an expression whose string
+// literal only holds escaped braces: it is not a marker, so the matcher does not
+// try to resolve it and the literal is compared as written.
+func TestMatcherMatchDSLLeavesEscapedBracesAlone(t *testing.T) {
+	data := map[string]interface{}{"body": "%7B%7Bname%7D%7D"}
+
+	matcher := &Matcher{
+		Type: MatcherTypeHolder{MatcherType: DSLMatcher},
+		DSL:  []string{`contains(body, '%7B%7Bname%7D%7D')`},
+	}
+	require.NoError(t, matcher.CompileMatchers())
+
+	require.True(t, matcher.MatchDSL(data))
+}

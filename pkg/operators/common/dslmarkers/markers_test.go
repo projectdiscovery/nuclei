@@ -61,3 +61,22 @@ func TestResolveReportsHelperFailure(t *testing.T) {
 	}, nil)
 	require.Error(t, err)
 }
+
+func TestHasMarkers(t *testing.T) {
+	for _, tc := range []struct {
+		expression string
+		want       bool
+	}{
+		{expression: `to_upper('{{name}}')`, want: true},
+		{expression: `to_upper('{{to_lower("ALICE")}}')`, want: true},
+		{expression: `contains(body,'-{{path}}')`, want: true},
+		{expression: `to_upper('%7B%7Bname%7D%7D')`, want: false},
+		{expression: `to_upper(name)`, want: false},
+		{expression: `len(body) > 3`, want: false},
+		{expression: `to_upper('plain')`, want: false},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			require.Equal(t, tc.want, HasMarkers(tc.expression))
+		})
+	}
+}

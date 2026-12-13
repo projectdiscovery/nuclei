@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
-	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
 	"strings"
 
 	"github.com/antchfx/htmlquery"
@@ -235,7 +234,7 @@ func (e *Extractor) hasExpressionMarkers(i int) bool {
 		return false
 	}
 
-	return expressions.ContainsUnresolvedVariables(e.dslCompiled[i].String()) != nil
+	return dslmarkers.HasMarkers(e.dslCompiled[i].String())
 }
 
 // ExtractDSL execute the expression and returns the results

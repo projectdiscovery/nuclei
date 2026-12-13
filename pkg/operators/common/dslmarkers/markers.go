@@ -33,6 +33,25 @@ type stringLiteralSpan struct {
 	quote byte
 }
 
+// HasMarkers reports whether expression holds a template marker inside a string
+// literal, which is what Resolve can replace. A marker anywhere else belongs to
+// the expression language and is left alone, and a marker written with escaped
+// braces is not a template marker at all.
+func HasMarkers(expression string) bool {
+	if !strings.Contains(expression, "{{") {
+		return false
+	}
+
+	stringSpans := findStringLiteralSpans(expression)
+	for _, match := range dslStringMarkerRegex.FindAllStringSubmatchIndex(expression, -1) {
+		if _, ok := stringLiteralForSpan(stringSpans, match[0], match[1]); ok {
+			return true
+		}
+	}
+
+	return false
+}
+
 // Resolve replaces the template markers inside the string literals of a DSL
 // expression with the values they name, escaped for the literal they sit in, so
 // the expression can be compiled again with the values in place.
