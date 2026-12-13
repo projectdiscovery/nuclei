@@ -11,6 +11,25 @@ import (
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 )
 
+func TestCloneWithContextPreservesInputWithoutSharingMutableState(t *testing.T) {
+	parent := NewWithInput(context.Background(), "https://example.com")
+	parent.Set("shared", "original")
+	childCtx, cancel := context.WithCancel(context.Background())
+	child := parent.CloneWithContext(childCtx)
+
+	require.Equal(t, parent.MetaInput.Input, child.MetaInput.Input)
+	childValue, ok := child.Get("shared")
+	require.True(t, ok)
+	require.Equal(t, "original", childValue)
+	child.Set("shared", "changed")
+	parentValue, ok := parent.Get("shared")
+	require.True(t, ok)
+	require.Equal(t, "original", parentValue)
+	cancel()
+	require.ErrorIs(t, child.Context().Err(), context.Canceled)
+	require.NoError(t, parent.Context().Err())
+}
+
 // newNetworkContext returns the context a network request receives for target.
 // The executers transform a target for the protocol first, and UseNetworkPort
 // can only tell a scheme-implied port from a typed one if that keeps the scheme.

@@ -59,7 +59,7 @@ func addResponseVariables(data map[string]interface{}, resp *http.Response, brow
 		vars[k] = strings.Join(resp.Header[name], " ")
 	}
 	for k, v := range vars {
-		if _, ok := reservedResponseKeys[k]; ok || strings.HasPrefix(k, "duration_") {
+		if ReservedResponseKey(k) {
 			continue
 		}
 		if _, ok := data[k]; ok {
@@ -67,6 +67,15 @@ func addResponseVariables(data map[string]interface{}, resp *http.Response, brow
 		}
 		data[k] = v
 	}
+}
+
+// ReservedResponseKey reports whether key is an event field the headless
+// protocol owns, so action outputs and payload values must not overwrite it.
+func ReservedResponseKey(key string) bool {
+	if _, ok := reservedResponseKeys[key]; ok {
+		return true
+	}
+	return strings.HasPrefix(key, "duration_")
 }
 
 // cookieMatchesHost reports whether a browser cookie with the given domain is

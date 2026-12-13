@@ -24,11 +24,19 @@ func (x *XML) IsType(data string) bool {
 // Encode encodes the data into XML format
 func (x *XML) Encode(data KV) (string, error) {
 	var header string
-	if value := data.Get("#_xml_header"); value != nil {
-		header = value.(string)
-		data.Delete("#_xml_header")
+	if value, ok := data.Get("#_xml_header").(string); ok {
+		header = value
 	}
-	marshalled, err := mxj.Map(data.Map).Xml()
+	// encode a copy without the header key, the caller reuses data for the
+	// next fuzzed request and must keep the XML declaration
+	body := make(map[string]interface{}, len(data.Map))
+	for key, value := range data.Map {
+		if key == "#_xml_header" {
+			continue
+		}
+		body[key] = value
+	}
+	marshalled, err := mxj.Map(body).Xml()
 	if err != nil {
 		return "", err
 	}

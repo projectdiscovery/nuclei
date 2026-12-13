@@ -11,8 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/praetorian-inc/fingerprintx/pkg/plugins"
-	"github.com/praetorian-inc/fingerprintx/pkg/plugins/services/oracledb"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	goora "github.com/sijms/go-ora/v2"
@@ -37,9 +35,7 @@ type (
 	// const oracle = require('nuclei/oracle');
 	// const client = new oracle.OracleClient();
 	// ```
-	OracleClient struct {
-		connector *goora.OracleConnector
-	}
+	OracleClient struct{}
 )
 
 // IsOracle checks if a host is running an Oracle server
@@ -49,9 +45,21 @@ type (
 // const isOracle = oracle.IsOracle('acme.com', 1521);
 // log(toJSON(isOracle));
 // ```
-func (c *OracleClient) IsOracle(ctx context.Context, host string, port int) (IsOracleResponse, error) {
+func IsOracle(ctx context.Context, host string, port int) (IsOracleResponse, error) {
 	executionId := ctx.Value("executionId").(string)
 	return memoizedisOracle(ctx, executionId, host, port)
+}
+
+// IsOracle checks if a host is running an Oracle server
+// @example
+// ```javascript
+// const oracle = require('nuclei/oracle');
+// const client = new oracle.OracleClient();
+// const isOracle = client.IsOracle('acme.com', 1521);
+// log(toJSON(isOracle));
+// ```
+func (c *OracleClient) IsOracle(ctx context.Context, host string, port int) (IsOracleResponse, error) {
+	return IsOracle(ctx, host, port)
 }
 
 // @memo
@@ -72,16 +80,14 @@ func isOracle(ctx context.Context, executionId string, host string, port int) (I
 		_ = conn.Close()
 	}()
 
-	oracledbPlugin := oracledb.ORACLEPlugin{}
-	service, err := oracledbPlugin.Run(conn, timeout, plugins.Target{Host: host})
+	info, ok, err := probeTNSListener(conn, timeout)
 	if err != nil {
 		return resp, err
 	}
-	if service == nil {
+	if !ok {
 		return resp, nil
 	}
-	resp.Banner = service.Version
-	resp.Banner = service.Metadata().(plugins.ServiceOracle).Info
+	resp.Banner = info.banner()
 	resp.IsOracle = true
 	return resp, nil
 }
@@ -92,20 +98,20 @@ func (c *OracleClient) oracleDbInstance(ctx context.Context, connStr string, exe
 		return nil, err
 	}
 
-	if c.connector == nil {
-		connector := goora.NewConnector(connStr)
-		oraConnector, ok := connector.(*goora.OracleConnector)
-		if !ok {
-			return nil, fmt.Errorf("failed to cast connector to OracleConnector")
-		}
-		c.connector = oraConnector
+	// Build the connector from this call's DSN. A connector keeps the DSN it
+	// was created with, so reusing the one cached on the client sent every
+	// later Connect or ExecuteQuery to the first host with the first
+	// credentials.
+	connector := goora.NewConnector(connStr)
+	oraConnector, ok := connector.(*goora.OracleConnector)
+	if !ok {
+		return nil, fmt.Errorf("failed to cast connector to OracleConnector")
 	}
+	// The dialer carries the current execution context, not a stale or
+	// already-canceled one.
+	oraConnector.Dialer(&oracleCustomDialer{executionId: executionId, ctx: ctx})
 
-	// Refresh the dialer on every call so the connector uses the current
-	// execution context instead of a stale or already-canceled one.
-	c.connector.Dialer(&oracleCustomDialer{executionId: executionId, ctx: ctx})
-
-	return c.connector, nil
+	return oraConnector, nil
 }
 
 func sandboxDSN(executionId string, dsn string) (string, error) {

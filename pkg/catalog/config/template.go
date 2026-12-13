@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/csv"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,9 +55,30 @@ func GetKnownMiscDirectories() []string {
 	return trailedSlashDirs
 }
 
+// templateExtension returns the lowercased extension of a template path or
+// URL. A query string and a fragment are not part of a URL's path, so
+// https://host/t.json?raw=1 is a JSON template, not an unknown format: the
+// extension comes from the URL path, so a query string does not hide it.
+//
+// A URL that names the file only in its query, such as
+// https://host/download?file=t.yaml, has no extension in its path, so the
+// URL's own suffix decides. The path keeps precedence whenever it has an
+// extension, and the URL is never rewritten here because it is fetched as
+// written. Classification and decoding both read the extension through this
+// function, so a URL cannot be accepted as a template and then fail to decode
+// for want of a format.
+func templateExtension(pathOrURL string) string {
+	if parsed, err := url.Parse(pathOrURL); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+		if ext := strings.ToLower(filepath.Ext(parsed.Path)); ext != "" {
+			return ext
+		}
+	}
+	return strings.ToLower(filepath.Ext(pathOrURL))
+}
+
 // GetTemplateFormatFromExt returns template format
 func GetTemplateFormatFromExt(filePath string) TemplateFormat {
-	fileExt := strings.ToLower(filepath.Ext(filePath))
+	fileExt := templateExtension(filePath)
 	switch fileExt {
 	case extensions.JSON:
 		return JSON
@@ -72,6 +94,15 @@ func GetSupportTemplateFileExtensions() []string {
 	return []string{extensions.YAML, extensions.JSON}
 }
 
+// IsTemplateURL reports whether rawURL points at a template file. The
+// extension is read from the URL path and compared case-insensitively, because
+// the path itself is case-sensitive on the server and must be left untouched.
+// templateExtension is the same rule the parser uses to pick a decoder, so a
+// URL accepted here always has a format to decode with.
+func IsTemplateURL(rawURL string) bool {
+	return slices.Contains(GetSupportTemplateFileExtensions(), templateExtension(rawURL))
+}
+
 // IsTemplate returns true if the file is a template based on its path.
 // It used by goflags and other places to filter out non-template files.
 func IsTemplate(fpath string) bool {
@@ -82,9 +113,12 @@ func IsTemplate(fpath string) bool {
 // and root directory. If rootDir is provided, it checks for excluded
 // directories relative to the root.
 func IsTemplateWithRoot(fpath, rootDir string) bool {
+	// the extension is read from the path as given: FromSlash rewrites a
+	// remote URL's slashes on Windows, which would hide the extension behind
+	// the query string
+	fext := templateExtension(fpath)
 	fpath = filepath.FromSlash(fpath)
 	fname := filepath.Base(fpath)
-	fext := strings.ToLower(filepath.Ext(fpath))
 
 	if IsKnownConfigFile(fname) {
 		return false
