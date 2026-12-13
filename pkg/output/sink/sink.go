@@ -185,7 +185,14 @@ func (s *Sink) openReplace() error {
 	if err != nil {
 		return fmt.Errorf("create output file: %w", err)
 	}
-	if err := file.Chmod(s.opts.fileMode()); err != nil {
+	// A file that already exists keeps the mode its owner gave it, so the
+	// replacement takes the destination's mode and only a new file gets the
+	// sink's default.
+	mode := s.opts.fileMode()
+	if info, statErr := os.Stat(s.path); statErr == nil {
+		mode = info.Mode().Perm()
+	}
+	if err := file.Chmod(mode); err != nil {
 		_ = file.Close()
 		_ = os.Remove(file.Name())
 

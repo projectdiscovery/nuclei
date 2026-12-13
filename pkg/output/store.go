@@ -68,8 +68,9 @@ func (s *responseStore) Write(host, templateID, eventType, data string) error {
 
 	file, err := s.file(path)
 	if err != nil {
-		s.err = err
-
+		// One file that cannot be opened is that file's failure. Latching it
+		// here would stop the responses of every other host and template from
+		// being stored, so it is reported and the store carries on.
 		return err
 	}
 	// Writes are serialized and the sink does not retain the slice. Reuse the
@@ -85,8 +86,8 @@ func (s *responseStore) Write(host, templateID, eventType, data string) error {
 		s.record = record
 	}
 	if err := file.sink.Write(record); err != nil {
-		s.err = err
-
+		// the sink keeps its own error; latching it here would drop every
+		// response that comes after it, including the ones with a writable file
 		return err
 	}
 
