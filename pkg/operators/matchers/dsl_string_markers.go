@@ -155,18 +155,25 @@ func soleCallParens(expression string) (int, int, bool) {
 	var quote byte
 	for index := name; index < len(expression); index++ {
 		char := expression[index]
-		switch {
-		case quote != 0:
-			if char == '\\' {
+		switch char {
+		case '\\':
+			if quote != 0 {
 				index++
+			}
+		case '\'', '"':
+			if quote == 0 {
+				quote = char
 			} else if char == quote {
 				quote = 0
 			}
-		case char == '\'' || char == '"':
-			quote = char
-		case char == '(':
-			depth++
-		case char == ')':
+		case '(':
+			if quote == 0 {
+				depth++
+			}
+		case ')':
+			if quote != 0 {
+				break
+			}
 			depth--
 			if depth == 0 {
 				closing := 0
@@ -194,35 +201,6 @@ func skipSpaces(expression string, start int) int {
 	}
 
 	return start
-}
-
-// matchingParen returns the offset of the parenthesis that closes the one at
-// open, or -1 when it is not closed.
-func matchingParen(expression string, open int) int {
-	depth := 0
-	var quote byte
-	for index := open; index < len(expression); index++ {
-		char := expression[index]
-		switch {
-		case quote != 0:
-			if char == '\\' {
-				index++
-			} else if char == quote {
-				quote = 0
-			}
-		case char == '\'' || char == '"':
-			quote = char
-		case char == '(':
-			depth++
-		case char == ')':
-			depth--
-			if depth == 0 {
-				return index
-			}
-		}
-	}
-
-	return -1
 }
 
 func isSpaceByte(char byte) bool {
