@@ -2,7 +2,9 @@ package rdapclientpool
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -41,6 +43,62 @@ type Client struct {
 	bootstrap     *bootstrap.Client
 
 	verbose func(string)
+}
+
+// maxRDAPResponseSize bounds how much of one RDAP response is read. A real one is
+// kilobytes: the full domain object of a large registrar is a few tens of KB. The
+// number is the 10MB the websocket protocol allows a single message, so a remote
+// server cannot decide how much memory a scan uses, whatever the rdap client does
+// with the body.
+const maxRDAPResponseSize = 10 << 20
+
+// ErrResponseTooLarge reports a response that went past maxRDAPResponseSize. The
+// body is refused rather than cut short: a truncated RDAP object would parse as if
+// it were complete, and a recon tool that reports a partial object as whole is
+// worse than one that reports the failure.
+var ErrResponseTooLarge = stderrors.New("RDAP response exceeded the 10MB limit")
+
+// boundedTransport refuses a response body past maxRDAPResponseSize.
+type boundedTransport struct {
+	base http.RoundTripper
+	// tooLarge records the refusal, because rdap answers it with a generic "no
+	// server responded" error and the reason would otherwise be lost.
+	tooLarge error
+}
+
+func (t *boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	response, err := t.base.RoundTrip(req)
+	if err != nil || response == nil {
+		return response, err
+	}
+	response.Body = &boundedBody{inner: response.Body, transport: t, remaining: maxRDAPResponseSize}
+	return response, nil
+}
+
+// boundedBody reads at most remaining bytes and refuses the rest.
+type boundedBody struct {
+	inner     io.ReadCloser
+	transport *boundedTransport
+	remaining int64
+}
+
+func (b *boundedBody) Read(p []byte) (int, error) {
+	if b.remaining <= 0 {
+		return 0, b.refuse()
+	}
+	if int64(len(p)) > b.remaining {
+		p = p[:b.remaining]
+	}
+	n, err := b.inner.Read(p)
+	b.remaining -= int64(n)
+	return n, err
+}
+
+func (b *boundedBody) Close() error { return b.inner.Close() }
+
+func (b *boundedBody) refuse() error {
+	b.transport.tooLarge = ErrResponseTooLarge
+	return ErrResponseTooLarge
 }
 
 // Do runs the RDAP query, answering it on the server the request names or, when
@@ -115,11 +173,26 @@ func (c *Client) query(request *rdap.Request) (*rdap.Response, error) {
 	// A client per query: rdap.Client keeps no connection state of its own, and
 	// sharing one would share the per-query verbose callback it sets on the
 	// bootstrap client.
+	base := c.http.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	transport := &boundedTransport{base: base}
 	client := &rdap.Client{
-		HTTP:    c.http,
+		HTTP: &http.Client{
+			Transport:     transport,
+			CheckRedirect: c.http.CheckRedirect,
+			Timeout:       c.http.Timeout,
+		},
 		Verbose: c.verbose,
 	}
-	return client.Do(request)
+	response, err := client.Do(request)
+	if err != nil && transport.tooLarge != nil {
+		// rdap reports a refused body as a server that did not answer, so the
+		// reason is reported from the transport instead.
+		return response, transport.tooLarge
+	}
+	return response, err
 }
 
 // gate returns the bootstrap gate, creating it for a client built without one.
