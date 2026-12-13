@@ -28,9 +28,9 @@ func TestCanceledScanStopsBetweenSteps(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = listener.Close() })
 
-	// The scan is cancelled before the first step is answered, so the answer
-	// still reaches the step in flight and the next step starts on a scan that
-	// is already over.
+	// The first step arrives, the scan is cancelled, and only then is that step
+	// answered: the answer reaches the step in flight, and the step after it
+	// would start on a scan that is already over.
 	received := make(chan string, 2)
 	go func() {
 		conn, err := listener.Accept()
@@ -38,14 +38,18 @@ func TestCanceledScanStopsBetweenSteps(t *testing.T) {
 			return
 		}
 		defer func() { _ = conn.Close() }()
-		cancel()
+
 		buffer := make([]byte, 16)
 		read, err := conn.Read(buffer)
 		if err != nil {
 			return
 		}
 		received <- string(buffer[:read])
+
+		cancel()
 		_, _ = conn.Write([]byte("abc"))
+
+		// the step after the cancellation must never arrive.
 		read, err = conn.Read(buffer)
 		if err != nil {
 			return
@@ -80,7 +84,12 @@ func TestCanceledScanStopsBetweenSteps(t *testing.T) {
 	require.Less(t, elapsed, 2*time.Second, "the request kept sending its steps after the scan was cancelled")
 	require.EqualValues(t, 1, progress.requests.Load(), "a skipped request is a processed request")
 
-	require.Equal(t, "one", <-received, "the step in flight is the one that was sent")
+	select {
+	case step := <-received:
+		require.Equal(t, "one", step, "the step in flight is the one that was sent")
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first step was never sent")
+	}
 	select {
 	case step := <-received:
 		t.Fatalf("the step after the cancellation was sent: %q", step)
