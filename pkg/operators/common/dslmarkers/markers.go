@@ -164,7 +164,7 @@ func findDSLStringMarkers(expression string, data map[string]interface{}, string
 				return nil, fmt.Errorf("unresolved DSL placeholder %q is not inside a string literal", expr)
 			}
 
-			got := dslStringMarker{start: index, end: end, expr: expr, quote: stringSpan.quote}
+			got := dslStringMarker{start: index, end: end, expr: unescapeForLiteral(expr, stringSpan.quote), quote: stringSpan.quote}
 			markers = append(markers, got)
 			occupiedSpans = append(occupiedSpans, textSpan{start: index, end: end})
 			start = end
@@ -184,12 +184,23 @@ func findDSLStringMarkers(expression string, data map[string]interface{}, string
 		markers = append(markers, dslStringMarker{
 			start: match[0],
 			end:   match[1],
-			expr:  expression[match[2]:match[3]],
+			expr:  unescapeForLiteral(expression[match[2]:match[3]], stringSpan.quote),
 			quote: stringSpan.quote,
 		})
 	}
 
 	return markers, nil
+}
+
+// unescapeForLiteral undoes the escapes the marker source carries for the string
+// literal it sits in, so a marker inside a double-quoted literal renders the
+// helper expression it names rather than one holding literal backslashes.
+func unescapeForLiteral(expr string, quote byte) string {
+	if quote == 0 {
+		return expr
+	}
+
+	return strings.ReplaceAll(expr, "\\"+string(quote), string(quote))
 }
 
 func markerWithinSpans(start, end int, spans []textSpan) bool {

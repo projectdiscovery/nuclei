@@ -118,3 +118,13 @@ func TestResolveReplacesMarkerWithBracesInArguments(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, `contains(body, '{alice')`, resolved)
 }
+
+// TestResolveDecodesLiteralEscapes covers a marker inside a double-quoted
+// literal, where the marker source carries the literal's escapes. The helper
+// expression has to be rendered without them, and the value it produces has to
+// be escaped for the literal it goes back into.
+func TestResolveDecodesLiteralEscapes(t *testing.T) {
+	resolved, err := Resolve(`to_upper("{{to_lower(\"alice\")}}")`, map[string]interface{}{}, nil)
+	require.NoError(t, err)
+	require.Equal(t, `to_upper("alice")`, resolved)
+}
