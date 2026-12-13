@@ -601,7 +601,11 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 			}
 		}
 
-		if isListOrDisplay && !requiresTemplateParse && cachedMetadata != nil &&
+		// A -jsonl listing serializes the whole info block, and the index only
+		// holds the fields a plain listing prints, so that listing parses.
+		jsonlListing := isListOrDisplay && store.config.ExecutorOptions.Options.JSONL
+
+		if isListOrDisplay && !jsonlListing && !requiresTemplateParse && cachedMetadata != nil &&
 			store.metadataValidForParser(cachedMetadata) {
 			if template := listingTemplate(cachedMetadata); template != nil {
 				listing[templatePath] = template
