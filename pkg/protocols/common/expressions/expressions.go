@@ -240,10 +240,11 @@ func EscapeStringValue(value string, quote byte) string {
 // later one would make the scan quadratic in the markers of a text.
 const maxExpressionCandidates = 512
 
-// maxExpressionLen bounds the text of one candidate expression. A template
-// writes short expressions, and a longer candidate is a run of markers that
-// does not close: reading it costs time the scan should not spend.
-const maxExpressionLen = 2048
+// maxExpressionLen bounds the text of one candidate expression. It is a guard
+// against a marker that closes megabytes away, not a limit on what a template may
+// write: payload helper calls run to tens of kilobytes, such as a 27 KB
+// hex_decode in nuclei-templates, and those have to render.
+const maxExpressionLen = 1 << 20
 
 // maxScanCandidates bounds the close markers one scan tries across the whole
 // text. A template spends one attempt per marker, and a marker that is an
@@ -325,14 +326,19 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 		}
 
 		if budget <= 0 {
-			// The text has spent the attempts a scan is given on markers that
-			// do not close into expressions. The rest of it is left as it is.
-			continue
+			// The text has spent the attempts a scan is given on markers that do
+			// not close into expressions. Nothing after this point is one, and
+			// reading the rest of the text once per opener would repeat the same
+			// search for every one of them, so the scan ends here.
+			break
 		}
 
+		// A candidate that parses is an expression the scan keeps, and a template
+		// spends one of those per marker, so only a candidate that fails to parse
+		// spends the budget: a text with more expressions than the budget still
+		// renders all of them, and a text that is a run of markers that never
+		// close is what the budget is there for.
 		for search, candidates := inner, 0; candidates < maxExpressionCandidates && budget > 0; candidates++ {
-			budget--
-
 			closeIndex := stringsutil.IndexAt(data, closeMarker, search)
 			if closeIndex < 0 {
 				break
@@ -343,12 +349,15 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 				break
 			}
 
-			if expression := data[inner:closeIndex]; isExpression(expression, base) {
+			expression := data[inner:closeIndex]
+			if isExpression(expression, base) {
 				spans = append(spans, expressionSpan{start: start, end: search, expression: expression})
 				offset = search
 
 				break
 			}
+
+			budget--
 		}
 	}
 
