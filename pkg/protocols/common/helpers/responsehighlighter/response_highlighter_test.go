@@ -233,3 +233,20 @@ func stripEscapeSequences(s string) string {
 	}
 	return b.String()
 }
+
+// An occurrence that starts inside a longer match is dropped, but the part
+// after it is not: the search resumes one byte past each start, so the suffix
+// that the longer match did not cover is still coloured. Both paths agree.
+func TestHighlightColoursTheSuffixAfterAnOverlap(t *testing.T) {
+	op := &operators.Result{Matches: map[string][]string{"long": {"XXXab"}, "short": {"abab"}}}
+	const body = "XXXababab"
+
+	require.Equal(t, "\x1b[32mXXXab\x1b[0m\x1b[32mabab\x1b[0m", Highlight(op, body, false, false))
+
+	dump := hex.Dump([]byte(body))
+	got := Highlight(op, dump, false, true)
+	require.Equal(t, dump, stripEscapeSequences(got), "the dump's own text survives")
+	// The hex path colours byte by byte, so the suffix shows as four coloured
+	// bytes in the ASCII column.
+	require.Contains(t, got, "\x1b[32ma\x1b[0m\x1b[32mb\x1b[0m\x1b[32ma\x1b[0m\x1b[32mb\x1b[0m", "the suffix after the overlap is coloured")
+}

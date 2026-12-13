@@ -125,7 +125,21 @@ func highlight(values []string, patterns []string, replaceToFunc func(v string) 
 			continue
 		}
 		compiledPattern := regexp.MustCompile(pattern)
-		for _, match := range compiledPattern.FindAllStringSubmatchIndex(rows, -1) {
+		// Every occurrence, including one that starts inside a previous match:
+		// the accept pass below drops the overlap, and the occurrence after it
+		// has to stay eligible, so the search resumes one byte past each start
+		// rather than past each end.
+		for offset := 0; offset < len(rows); {
+			match := compiledPattern.FindStringSubmatchIndex(rows[offset:])
+			if match == nil {
+				break
+			}
+			for i := range match {
+				if match[i] >= 0 {
+					match[i] += offset
+				}
+			}
+			offset = match[0] + 1
 			var colored strings.Builder
 			// One colour call per capture group, which is what keeps a byte's
 			// trailing spaces and newlines out of the colour.
