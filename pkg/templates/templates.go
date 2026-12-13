@@ -465,11 +465,30 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 		return "", false
 	}
 
+	// helperFile resolves a single-line source to the file it references, or
+	// reports that it is an inline snippet. A reference is looked up the way
+	// the loader resolves every other helper file: relative to the template's
+	// own directory, then as given. Resolving it against the process working
+	// directory only made an import depend on where nuclei was started from, so
+	// the same template was signed, verified and run against different content
+	// depending on the directory.
+	helperFile := func(source string) (string, bool) {
+		if strings.ContainsRune(source, '\n') {
+			return "", false
+		}
+		for _, candidate := range helperFileCandidates(source, options.TemplatePath) {
+			if fileutil.FileExists(candidate) {
+				return candidate, true
+			}
+		}
+		return "", false
+	}
+
 	// for code protocol requests
 	for _, request := range template.RequestsCode {
 		// simple test to check if source is a file or a snippet
-		if !strings.ContainsRune(request.Source, '\n') && fileutil.FileExists(request.Source) {
-			if val, ok := loadFile(request.Source); ok {
+		if path, ok := helperFile(request.Source); ok {
+			if val, ok := loadFile(path); ok {
 				request.Source = val
 			}
 		}
@@ -478,8 +497,8 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 	// for javascript protocol code references
 	for _, request := range template.RequestsJavascript {
 		// simple test to check if source is a file or a snippet
-		if !strings.ContainsRune(request.Code, '\n') && fileutil.FileExists(request.Code) {
-			if val, ok := loadFile(request.Code); ok {
+		if path, ok := helperFile(request.Code); ok {
+			if val, ok := loadFile(path); ok {
 				request.Code = val
 			}
 		}
@@ -487,9 +506,11 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 
 	// flow code references
 	if template.IsFlowTemplate() {
-		if filepath.Ext(template.Flow) == ".js" && fileutil.FileExists(template.Flow) {
-			if val, ok := loadFile(template.Flow); ok {
-				template.Flow = val
+		if filepath.Ext(template.Flow) == ".js" {
+			if path, ok := helperFile(template.Flow); ok {
+				if val, ok := loadFile(path); ok {
+					template.Flow = val
+				}
 			}
 		}
 
@@ -504,8 +525,8 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 			if req.Type() == types.CodeProtocol {
 				request := req.(*code.Request)
 				// simple test to check if source is a file or a snippet
-				if !strings.ContainsRune(request.Source, '\n') && fileutil.FileExists(request.Source) {
-					if val, ok := loadFile(request.Source); ok {
+				if path, ok := helperFile(request.Source); ok {
+					if val, ok := loadFile(path); ok {
 						request.Source = val
 					}
 				}
@@ -517,8 +538,8 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 			if req.Type() == types.JavascriptProtocol {
 				request := req.(*javascript.Request)
 				// simple test to check if source is a file or a snippet
-				if !strings.ContainsRune(request.Code, '\n') && fileutil.FileExists(request.Code) {
-					if val, ok := loadFile(request.Code); ok {
+				if path, ok := helperFile(request.Code); ok {
+					if val, ok := loadFile(path); ok {
 						request.Code = val
 					}
 				}
@@ -527,6 +548,24 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 	}
 
 	return multierr.Combine(errs...)
+}
+
+// helperFileCandidates returns the paths a helper reference can name, in the
+// order they are looked up: relative to the template's own directory, then as
+// given. The loader resolves a relative helper against the template directory
+// before it applies the sandbox rules, so which file a reference names must
+// not depend on the process working directory.
+func helperFileCandidates(source, templatePath string) []string {
+	if filepath.IsAbs(source) || templatePath == "" {
+		return []string{source}
+	}
+
+	relative := filepath.Join(filepath.Dir(templatePath), source)
+	if relative == source {
+		return []string{source}
+	}
+
+	return []string{relative, source}
 }
 
 // GetFileImports returns a list of files that are imported by the template

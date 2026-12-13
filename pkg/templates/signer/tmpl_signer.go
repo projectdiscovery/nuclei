@@ -26,17 +26,66 @@ var (
 	SignatureFmt        = SignaturePattern + "%x" + ":%v" // `#digest: <signature>:<fragment>`
 )
 
-// ExtractSignatureAndContent extracts the signature (if present) and returns the content without the signature
+// ExtractSignatureAndContent extracts the signature (if present) and returns the content without the signature.
+//
+// A signature is the last line of the file: the marker, the hex-encoded
+// signature and, optionally, the fragment that identifies the signer. A line
+// that starts with the marker anywhere else belongs to the template body (a
+// comment, a script line, a payload) and is content. Treating it as a
+// signature would cut the content the signature has to cover, so signing a
+// template whose body carries such a line would drop the rest of it.
 func ExtractSignatureAndContent(data []byte) (signature, content []byte) {
-	dataStr := string(data)
-	if idx := strings.LastIndex(dataStr, SignaturePattern); idx != -1 {
-		signature = []byte(strings.TrimSpace(dataStr[idx:]))
-		content = bytes.TrimSpace(data[:idx])
-	} else {
-		content = data
+	trimmed := bytes.TrimSpace(data)
+	if line, ok := signatureLine(trimmed); ok {
+		return line, bytes.TrimSpace(trimmed[:len(trimmed)-len(line)])
 	}
-	content = bytes.TrimSpace(content)
-	return signature, content
+	return nil, bytes.TrimSpace(data)
+}
+
+// signatureLine returns the last line of data when it is a signature line.
+func signatureLine(data []byte) ([]byte, bool) {
+	if idx := bytes.LastIndexByte(data, '\n'); idx != -1 {
+		data = data[idx+1:]
+	}
+
+	line := bytes.TrimSpace(data)
+	payload, found := bytes.CutPrefix(line, []byte(SignaturePattern))
+	if !found || !isSignaturePayload(payload) {
+		return nil, false
+	}
+
+	return line, true
+}
+
+// isSignaturePayload reports whether payload is what [TemplateSigner.sign]
+// writes after the marker: the hex-encoded gob signature and, optionally, ':'
+// and the hex fragment that identifies the signer. Older signatures carry no
+// fragment.
+func isSignaturePayload(payload []byte) bool {
+	encoded, fragment, hasFragment := bytes.Cut(payload, []byte(":"))
+	if hasFragment && (len(fragment)%2 != 0 || !isHex(fragment)) {
+		return false
+	}
+
+	raw, err := hex.DecodeString(string(encoded))
+	if err != nil {
+		return false
+	}
+
+	var signature []byte
+	return gob.NewDecoder(bytes.NewReader(raw)).Decode(&signature) == nil
+}
+
+func isHex(data []byte) bool {
+	for _, char := range data {
+		switch {
+		case char >= '0' && char <= '9', char >= 'a' && char <= 'f', char >= 'A' && char <= 'F':
+		default:
+			return false
+		}
+	}
+
+	return true
 }
 
 // SignableTemplate is a template that can be signed

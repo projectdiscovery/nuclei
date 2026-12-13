@@ -1,0 +1,154 @@
+package templates_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
+	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/stretchr/testify/require"
+)
+
+const relativeImportTemplate = `id: relative-import
+
+info:
+  name: Relative Import
+  author: pdteam
+  severity: info
+
+javascript:
+  - code: helper.js
+    args:
+      BaseURL: "{{BaseURL}}"
+`
+
+// importFixture writes a template that imports helper.js by a reference
+// relative to its own directory, and returns the template path and the helper
+// path. The fixture lives inside the home directory, which is where the
+// sandbox allows a template to load a helper file next to itself.
+func importFixture(t *testing.T, source string) (string, string) {
+	t.Helper()
+
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+
+	dir := filepath.Join(homeDir, "templates")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+
+	helperPath := filepath.Join(dir, "helper.js")
+	require.NoError(t, os.WriteFile(helperPath, []byte(`Export("imported-code")`), 0o600))
+
+	templatePath := filepath.Join(dir, "relative-import.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(source), 0o600))
+
+	return templatePath, helperPath
+}
+
+// runFromAnotherDirectory makes the test run from a directory that holds no
+// part of the fixture, so a reference resolved against the working directory
+// cannot find it.
+func runFromAnotherDirectory(t *testing.T) {
+	t.Helper()
+
+	workingDir, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.Chdir(t.TempDir()))
+	t.Cleanup(func() {
+		_ = os.Chdir(workingDir)
+	})
+}
+
+func TestParseResolvesHelperImportRelativeToTemplateDirectory(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	templatePath, helperPath := importFixture(t, relativeImportTemplate)
+	runFromAnotherDirectory(t)
+
+	executerOptions := testutils.NewMockExecuterOptions(options, nil)
+	executerOptions.TemplatePath = templatePath
+	executerOptions.Catalog = disk.NewCatalog(filepath.Dir(templatePath))
+	executerOptions.Parser = templates.NewParser()
+
+	template, err := templates.Parse(templatePath, nil, executerOptions)
+	require.NoError(t, err)
+	require.Equal(t, []string{helperPath}, template.GetFileImports(), "the import is the file next to the template")
+	require.Equal(t, `Export("imported-code")`, template.RequestsJavascript[0].Code)
+}
+
+func TestParseKeepsSingleLineSnippetInline(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	source := `id: inline-snippet
+
+info:
+  name: Inline Snippet
+  author: pdteam
+  severity: info
+
+javascript:
+  - code: Export("inline-code")
+    args:
+      BaseURL: "{{BaseURL}}"
+`
+	templatePath, _ := importFixture(t, source)
+	runFromAnotherDirectory(t)
+
+	executerOptions := testutils.NewMockExecuterOptions(options, nil)
+	executerOptions.TemplatePath = templatePath
+	executerOptions.Catalog = disk.NewCatalog(filepath.Dir(templatePath))
+	executerOptions.Parser = templates.NewParser()
+
+	template, err := templates.Parse(templatePath, nil, executerOptions)
+	require.NoError(t, err)
+	require.Empty(t, template.GetFileImports())
+	require.Equal(t, `Export("inline-code")`, template.RequestsJavascript[0].Code)
+}
+
+func TestSignedHelperImportVerifiesFromAnotherWorkingDirectory(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	templateSigner := ciTemplateSigner(t)
+	withDefaultTemplateSigner(t, templateSigner)
+
+	templatePath, helperPath := importFixture(t, relativeImportTemplate)
+	signed := signTemplateForTest(t, templateSigner, relativeImportTemplate, helperPath)
+	require.NoError(t, os.WriteFile(templatePath, []byte(signed), 0o600))
+
+	runFromAnotherDirectory(t)
+
+	parse := func() *templates.Template {
+		executerOptions := testutils.NewMockExecuterOptions(options.Copy(), nil)
+		executerOptions.TemplatePath = templatePath
+		executerOptions.Catalog = disk.NewCatalog(filepath.Dir(templatePath))
+		executerOptions.Parser = templates.NewParser()
+		executerOptions.Parser = templates.NewParser()
+
+		template, err := templates.Parse(templatePath, nil, executerOptions)
+		require.NoError(t, err)
+
+		return template
+	}
+
+	// The signature covers the template and the imported file, so the verdict
+	// does not depend on the directory nuclei was started from.
+	require.True(t, parse().Verified)
+
+	// The import is part of what was signed: changing it invalidates the
+	// verdict even though the template file itself is untouched.
+	require.NoError(t, os.WriteFile(helperPath, []byte(`Export("tampered-code")`), 0o600))
+	require.False(t, parse().Verified)
+}
