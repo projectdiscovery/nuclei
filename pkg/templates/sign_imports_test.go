@@ -58,3 +58,62 @@ func TestSignTemplateReadsTheTemplatesOwnImports(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, verified, "the helper is part of what was signed")
 }
+
+// An import that exists but cannot be read is an error naming the file, not a
+// template signed as if the reference were inline code.
+func TestSignTemplateReportsAnUnreadableImport(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+	templates.UseOptionsForSigner(options)
+
+	templateSigner := ciTemplateSigner(t)
+	withDefaultTemplateSigner(t, templateSigner)
+
+	dir := t.TempDir()
+	helperPath := filepath.Join(dir, "helper.sh")
+	require.NoError(t, os.WriteFile(helperPath, []byte("echo hello\n"), 0o600))
+	require.NoError(t, os.Chmod(helperPath, 0o000))
+	t.Cleanup(func() {
+		_ = os.Chmod(helperPath, 0o600)
+	})
+	if _, err := os.ReadFile(helperPath); err == nil {
+		t.Skip("file permissions are not enforced for this user")
+	}
+
+	templatePath := filepath.Join(dir, "sign-import.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(importOutsideHomeTemplate), 0o600))
+
+	_, err := templates.SignTemplateImports(templateSigner, templatePath)
+	require.ErrorContains(t, err, "helper.sh", "the error names the import that could not be read")
+
+	// The template is left as it was.
+	body, readErr := os.ReadFile(templatePath)
+	require.NoError(t, readErr)
+	require.NotContains(t, string(body), "# digest: ")
+}
+
+// The imports the signature binds are reported, so a user can see what was
+// signed rather than guessing.
+func TestSignTemplateImportsReportsWhatItBound(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+	templates.UseOptionsForSigner(options)
+
+	templateSigner := ciTemplateSigner(t)
+	withDefaultTemplateSigner(t, templateSigner)
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "helper.sh"), []byte("echo hello\n"), 0o600))
+	templatePath := filepath.Join(dir, "sign-import.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(importOutsideHomeTemplate), 0o600))
+
+	imports, err := templates.SignTemplateImports(templateSigner, templatePath)
+	require.NoError(t, err)
+	require.Equal(t, []string{"helper.sh"}, imports)
+}
