@@ -14,7 +14,10 @@ import (
 
 var _ ScanEventWorker = &ScanStatsWorker{}
 
-var defaultWorker = &ScanStatsWorker{}
+// defaultWorker is nil until a scan initializes it: a worker that failed to
+// initialize has no mutex and no encoder, and the nil checks below are what
+// keeps a scan that cannot record its stats scanning.
+var defaultWorker *ScanStatsWorker
 
 // ScanStatsWorker is a worker for scanning stats
 // This tracks basic stats in jsonlines format

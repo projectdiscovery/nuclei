@@ -33,8 +33,8 @@ import (
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
-	"go.uber.org/multierr"
 	permissionutil "github.com/projectdiscovery/utils/permission"
+	"go.uber.org/multierr"
 )
 
 var (
@@ -80,11 +80,14 @@ type IssueTrackerStats struct {
 // New creates a new nuclei issue tracker reporting client
 func New(options *Options, db string, doNotDedupe bool) (result Client, err error) {
 	client := &ReportingClient{options: options}
-	// A construction that fails must not leave the exporters it already built
-	// behind, holding a report the scan will never write.
+	// A construction that fails must not finalize the exporters it already
+	// built: Close on a whole-document exporter commits the empty document it
+	// never wrote over the report the previous scan left, and the sarif
+	// exporter deletes it. Nothing was opened yet, because every exporter opens
+	// its file on the first record, so dropping them releases nothing.
 	defer func() {
 		if err != nil {
-			_ = client.closeExporters()
+			client.exporters = nil
 		}
 	}()
 

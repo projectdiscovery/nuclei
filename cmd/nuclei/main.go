@@ -306,6 +306,9 @@ func main() {
 	// An artifact that could not be finished leaves the report incomplete, so
 	// the scan does not exit like one that wrote everything it found.
 	if code != 0 {
+		// os.Exit skips the deferred cleanup, and a profile's inline secrets
+		// file is owned by main from here on: remove it before leaving.
+		cleanupInlineSecretsDirs()
 		os.Exit(code)
 	}
 	// on successful execution remove the resume file in case it exists
