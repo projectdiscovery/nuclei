@@ -25,14 +25,14 @@ func TestHexDumpHighlighting(t *testing.T) {
 			"00000070  61 62 63 \x1b[32m64\x1b[0m \x1b[32m65\x1b[0m \x1b[32m66\x1b[0m \x1b[32m67\x1b[0m \x1b[32m68\x1b[0m  \x1b[32m69\x1b[0m \x1b[32m6a\x1b[0m 6b 6c 6d 6e        |abc\x1b[32md\x1b[0m\x1b[32me\x1b[0m\x1b[32mf\x1b[0m\x1b[32mg\x1b[0m\x1b[32mh\x1b[0m\x1b[32mi\x1b[0m\x1b[32mj\x1b[0mklmn|\n"
 
 	t.Run("Test highlighting when the snippet is wrapped", func(t *testing.T) {
-		result, err := toHighLightedHexDump(hex.Dump([]byte(input)), "defghij")
+		result, err := toHighLightedHexDump(hex.Dump([]byte(input)), []string{"defghij"})
 		require.Nil(t, err)
 		require.Equal(t, highlightedHexDumpResponse, result.String())
 	})
 
 	t.Run("Test highlight when the snippet contains separator character", func(t *testing.T) {
 		value := "asdfasdfasda|basdfadsdfs|"
-		result, err := toHighLightedHexDump(hex.Dump([]byte(value)), "a|b")
+		result, err := toHighLightedHexDump(hex.Dump([]byte(value)), []string{"a|b"})
 
 		expected :=
 			"00000000  61 73 64 66 61 73 64 66  61 73 64 \x1b[32m61\x1b[0m \x1b[32m7c\x1b[0m \x1b[32m62\x1b[0m 61 73  |asdfasdfasd\x1b[32ma\x1b[0m\x1b[32m|\x1b[0m\x1b[32mb\x1b[0mas|\n" +
@@ -200,4 +200,36 @@ func BenchmarkHighlightASCIIFewMatches(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_ = Highlight(op, body, false, false)
 	}
+}
+
+// The hex-dump path had the same hazard: it re-parsed the dump once per match,
+// so a match of "m" or "0" rewrote the colour codes the previous match had
+// written. The dump's own text has to survive, and the ASCII column keeps its
+// per-byte colouring.
+func TestHexDumpHighlightDoesNotColourInsideItsOwnEscapeCodes(t *testing.T) {
+	dump := hex.Dump([]byte("abcd"))
+	op := &operators.Result{Matches: map[string][]string{"word": {"a", "m", "0"}}}
+	got := Highlight(op, dump, false, true)
+
+	require.Equal(t, dump, stripEscapeSequences(got), "the dump's own text survives the colouring")
+	require.Contains(t, got, "\x1b[32ma\x1b[0m", "the matched byte in the ASCII column is still coloured")
+}
+
+// stripEscapeSequences walks the string instead of matching it with a regexp,
+// so a code the highlighter mangled cannot hide behind a regexp that misses it.
+func stripEscapeSequences(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
+			j := i + 2
+			for j < len(s) && s[j] != 'm' {
+				j++
+			}
+			i = j + 1
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
 }

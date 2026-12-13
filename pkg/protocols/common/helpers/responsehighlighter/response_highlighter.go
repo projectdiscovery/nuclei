@@ -24,14 +24,14 @@ func Highlight(operatorResult *operators.Result, response string, noColor, hexDu
 		return highlightASCII(matches, response)
 	}
 
-	result := response
-	for _, currentMatch := range matches {
-		highlightedHexDump, err := toHighLightedHexDump(result, currentMatch)
-		if err == nil {
-			result = highlightedHexDump.String()
-		}
+	// One parse and one build for every match: re-parsing the dump once per
+	// match meant the next match was searched in the colour codes the previous
+	// one had written.
+	highlightedHexDump, err := toHighLightedHexDump(response, matches)
+	if err != nil {
+		return response
 	}
-	return result
+	return highlightedHexDump.String()
 }
 
 // highlightASCII colours every occurrence of every match in one pass over the
