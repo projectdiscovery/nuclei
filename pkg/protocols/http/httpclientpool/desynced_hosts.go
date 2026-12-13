@@ -79,8 +79,14 @@ func desyncedHostKey(target string) string {
 		return ""
 	}
 
-	if parsed, err := url.Parse(target); err == nil && parsed.Host != "" {
-		return normalizeDesyncedHost(parsed.Host)
+	// A dial address or a pool key is a bare host or host:port, which has no
+	// scheme and no path, so url.Parse can only fail to find a Host in it while
+	// still allocating a URL for every request that asks whether the host is
+	// desynced. Only a target that carries a scheme or a path needs parsing.
+	if strings.Contains(target, "://") || strings.Contains(target, "/") {
+		if parsed, err := url.Parse(target); err == nil && parsed.Host != "" {
+			return normalizeDesyncedHost(parsed.Host)
+		}
 	}
 
 	return normalizeDesyncedHost(strings.TrimSuffix(target, "/"))

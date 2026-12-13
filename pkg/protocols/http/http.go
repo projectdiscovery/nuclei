@@ -622,6 +622,12 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	if shouldDisableKeepAliveForHTTPProxy(request, options) {
 		request.connConfiguration.Connection.DisableKeepAlive = true
 	}
+	// The connection configuration is final now, and every request of this
+	// template looks up its client through it, so record its pooling key once
+	// instead of rebuilding the same string per request.
+	if request.connConfiguration != nil {
+		request.connConfiguration.Seal()
+	}
 	request.sharesResponse = canShareResponse(request, options.Flow)
 	request.readsDuration = !request.sharesResponse && reads(request, options.Flow, "duration")
 	request.readsRawResponse = request.readsRawResponse || reads(request, options.Flow, rawParts...)
