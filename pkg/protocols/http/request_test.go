@@ -1866,10 +1866,9 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 	// the pressure is injected rather than read from the machine: the guardian
-	// refreshes its own flag from real memory on a timer, so on a loaded runner
-	// the flag comes back on its own and the second phase cannot prove release
-	restoreLowMemory := protocolstate.OverrideLowMemory(true)
-	t.Cleanup(restoreLowMemory)
+	// refreshes its own flag from real memory on a timer, so on an idle runner
+	// the flag can turn off on its own and the guard never applies
+	t.Cleanup(protocolstate.OverrideLowMemory(true))
 
 	var active atomic.Int32
 	var maximum atomic.Int32
@@ -1949,10 +1948,9 @@ func TestDefaultPayloadConcurrencyRespectsMemoryPressure(t *testing.T) {
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 	// the pressure is injected rather than read from the machine: the guardian
-	// refreshes its own flag from real memory on a timer, so on a loaded runner
-	// the flag comes back on its own and the second phase cannot prove release
-	restoreLowMemory := protocolstate.OverrideLowMemory(true)
-	t.Cleanup(restoreLowMemory)
+	// refreshes its own flag from real memory on a timer, so on an idle runner
+	// the flag can turn off on its own and the guard never applies
+	t.Cleanup(protocolstate.OverrideLowMemory(true))
 
 	var active atomic.Int32
 	var maximum atomic.Int32
