@@ -238,19 +238,6 @@ code:
 	require.Equal(t, "id", template.RequestsCode[0].Source)
 }
 
-// resolveSymlinks returns the resolved form of path, or path itself when it
-// cannot be resolved.
-func resolveSymlinks(t *testing.T, path string) string {
-	t.Helper()
-
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return path
-	}
-
-	return resolved
-}
-
 // The probe decides that a reference is a file; the loader still resolves the
 // reference itself, so a name that also exists in the configured templates
 // directory keeps loading from there.
