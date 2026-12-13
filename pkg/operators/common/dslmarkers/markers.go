@@ -1,4 +1,4 @@
-package matchers
+package dslmarkers
 
 import (
 	"fmt"
@@ -33,7 +33,14 @@ type stringLiteralSpan struct {
 	quote byte
 }
 
-func resolveDSLStringMarkers(expression string, data map[string]interface{}, options *types.Options) (string, error) {
+// Resolve replaces the template markers inside the string literals of a DSL
+// expression with the values they name, escaped for the literal they sit in, so
+// the expression can be compiled again with the values in place.
+//
+// It reports an error when a marker is not inside a string literal: a marker
+// anywhere else in the expression belongs to the expression language, not to the
+// template.
+func Resolve(expression string, data map[string]interface{}, options *types.Options) (string, error) {
 	// Resolve only marker spans already present in the compiled DSL source.
 	// Values are escaped for the surrounding string literal before recompilation.
 	stringSpans := findStringLiteralSpans(expression)

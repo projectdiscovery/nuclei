@@ -1,0 +1,63 @@
+package dslmarkers
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// TestResolve covers the markers a DSL expression can carry in its string
+// literals: a plain name, an expression, both quote kinds, several markers and
+// a value that has to be escaped for the literal it lands in.
+func TestResolve(t *testing.T) {
+	data := map[string]interface{}{
+		"name":   "alice",
+		"body":   "hello alice",
+		"quote":  `a'b`,
+		"double": `a"b`,
+	}
+
+	for _, tc := range []struct {
+		expression string
+		want       string
+	}{
+		{expression: `to_upper('{{name}}')`, want: `to_upper('alice')`},
+		{expression: `contains(body, '{{name}}')`, want: `contains(body, 'alice')`},
+		{expression: `concat('{{name}}', '-suffix')`, want: `concat('alice', '-suffix')`},
+		{expression: `concat("{{name}}", "-suffix")`, want: `concat("alice", "-suffix")`},
+		{expression: `concat('{{name}}', '{{name}}')`, want: `concat('alice', 'alice')`},
+		{expression: `md5('{{to_lower(name)}}')`, want: `md5('alice')`},
+		{expression: `contains(body, '{{quote}}')`, want: `contains(body, 'a\'b')`},
+		{expression: `concat("{{double}}", "x")`, want: `concat("a\"b", "x")`},
+		{expression: `status_code == 200`, want: ``},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			got, err := Resolve(tc.expression, data, nil)
+			if tc.want == "" {
+				require.Error(t, err, "an expression without a marker has nothing to resolve")
+
+				return
+			}
+
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// TestResolveRefusesMarkerOutsideLiteral covers a marker that is not inside a
+// string literal: it belongs to the expression language, not to the template.
+func TestResolveRefusesMarkerOutsideLiteral(t *testing.T) {
+	_, err := Resolve(`{{name}} == 'alice'`, map[string]interface{}{"name": "alice"}, nil)
+	require.ErrorContains(t, err, "not inside a string literal")
+}
+
+// TestResolveReportsHelperFailure covers a marker whose expression cannot be
+// evaluated: the error reaches the caller instead of an empty string.
+func TestResolveReportsHelperFailure(t *testing.T) {
+	_, err := Resolve(`contains(body, '{{base64_decode(bad)}}')`, map[string]interface{}{
+		"body": "hello",
+		"bad":  "!!!",
+	}, nil)
+	require.Error(t, err)
+}

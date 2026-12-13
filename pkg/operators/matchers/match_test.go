@@ -1,6 +1,7 @@
 package matchers
 
 import (
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
 	"strings"
 	"testing"
 
@@ -567,7 +568,7 @@ func TestMatcher_MatchDSL_ConditionSemantics(t *testing.T) {
 			"bad":         "!!!",
 			"status_code": 200,
 		}
-		_, err := resolveDSLStringMarkers(expr, data, nil)
+		_, err := dslmarkers.Resolve(expr, data, nil)
 		require.Error(t, err)
 
 		m := &Matcher{
@@ -586,7 +587,7 @@ func TestMatcher_MatchDSL_ConditionSemantics(t *testing.T) {
 			"bad":         "!!!",
 			"status_code": 200,
 		}
-		_, err := resolveDSLStringMarkers(expr, data, nil)
+		_, err := dslmarkers.Resolve(expr, data, nil)
 		require.Error(t, err)
 
 		m := &Matcher{
