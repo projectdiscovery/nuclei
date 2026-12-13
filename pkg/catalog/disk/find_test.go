@@ -417,3 +417,56 @@ func TestGetTemplatesPathResolvesEachDirectoryOnce(t *testing.T) {
 	require.Empty(t, errs)
 	require.Equal(t, 1, calls)
 }
+
+// TestGetTemplatesPathReportsUnreadableDirectory covers a tree that could not
+// be read completely: the templates that were found are still returned, and
+// the directory that could not be read is reported instead of being dropped
+// silently.
+func TestGetTemplatesPathReportsUnreadableDirectory(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "visible.yaml"), []byte("id: visible"), 0o600))
+
+	locked := filepath.Join(root, "locked")
+	require.NoError(t, os.MkdirAll(locked, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(locked, "hidden.yaml"), []byte("id: hidden"), 0o600))
+	require.NoError(t, os.Chmod(locked, 0o000))
+	t.Cleanup(func() {
+		_ = os.Chmod(locked, 0o755)
+	})
+	if _, err := os.ReadDir(locked); err == nil {
+		t.Skip("directory permissions are not enforced for this user")
+	}
+
+	catalog := NewCatalog(root)
+	paths, errs := catalog.GetTemplatesPath([]string{root})
+
+	require.Contains(t, paths, filepath.Join(root, "visible.yaml"), "the templates that could be read are still returned")
+	require.Contains(t, errs, root, "a directory that could not be read is reported")
+}
+
+// TestGetTemplatesPathReportsUnreadableGlobMatch covers the same failure when
+// the tree is reached through a glob: the matches that could be read are
+// returned and the glob reports what it could not.
+func TestGetTemplatesPathReportsUnreadableGlobMatch(t *testing.T) {
+	root := t.TempDir()
+	open := filepath.Join(root, "open")
+	require.NoError(t, os.MkdirAll(open, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(open, "visible.yaml"), []byte("id: visible"), 0o600))
+
+	locked := filepath.Join(root, "locked")
+	require.NoError(t, os.MkdirAll(locked, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(locked, "hidden.yaml"), []byte("id: hidden"), 0o600))
+	require.NoError(t, os.Chmod(locked, 0o000))
+	t.Cleanup(func() {
+		_ = os.Chmod(locked, 0o755)
+	})
+	if _, err := os.ReadDir(locked); err == nil {
+		t.Skip("directory permissions are not enforced for this user")
+	}
+
+	glob := filepath.Join(root, "*")
+	paths, errs := NewCatalog(root).GetTemplatesPath([]string{glob})
+
+	require.Contains(t, paths, filepath.Join(open, "visible.yaml"))
+	require.Contains(t, errs, glob, "a glob match that could not be read is reported")
+}

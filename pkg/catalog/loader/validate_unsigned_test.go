@@ -204,3 +204,26 @@ workflows:
 		require.NoError(t, store.ValidateTemplates())
 	})
 }
+
+// TestValidateTemplatesRejectsUnreadableDirectory covers the gate: a template
+// tree that could not be read completely must not validate, or a CI run passes
+// while silently skipping everything under the unreadable directory.
+func TestValidateTemplatesRejectsUnreadableDirectory(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "unsigned-validate.yaml"), []byte(unsignedTemplate), 0o600))
+
+	locked := filepath.Join(dir, "locked")
+	require.NoError(t, os.MkdirAll(locked, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(locked, "hidden.yaml"), []byte(unsignedTemplate), 0o600))
+	require.NoError(t, os.Chmod(locked, 0o000))
+	t.Cleanup(func() {
+		_ = os.Chmod(locked, 0o755)
+	})
+	if _, err := os.ReadDir(locked); err == nil {
+		t.Skip("directory permissions are not enforced for this user")
+	}
+
+	store, output := newValidateStore(t, "loader-unreadable-directory", dir)
+	require.Error(t, store.ValidateTemplates(), "a tree that could not be read is not valid")
+	require.Contains(t, output.String(), "Could not find template")
+}
