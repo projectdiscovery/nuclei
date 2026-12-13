@@ -234,6 +234,12 @@ func EscapeStringValue(value string, quote byte) string {
 	return builder.String()
 }
 
+// maxExpressionCandidates bounds how many close markers the scan tries as the
+// end of one expression. An open marker with more close markers after it than
+// this does not close into an expression the scan can read, and trying every
+// later one would make the scan quadratic in the markers of a text.
+const maxExpressionCandidates = 64
+
 // FindExpressions returns the expressions in data, the text between each
 // matching OpenMarker and CloseMarker pair, in order.
 func FindExpressions(data, OpenMarker, CloseMarker string, base map[string]interface{}) []string {
@@ -268,6 +274,12 @@ type expressionSpan struct {
 // made of placeholders would cost time quadratic in its length, on every
 // render, because a candidate that fails to parse is not reusable.
 func findExpressionSpans(data, openMarker, closeMarker string, base map[string]any) []expressionSpan {
+	// An empty marker delimits nothing, and searching for it would leave the
+	// scan on the same position for ever.
+	if openMarker == "" || closeMarker == "" {
+		return nil
+	}
+
 	var spans []expressionSpan
 
 	// The scan always moves past the marker it looked at, so it ends with the
@@ -291,7 +303,7 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 			}
 		}
 
-		for search := inner; ; {
+		for search, candidates := inner, 0; candidates < maxExpressionCandidates; candidates++ {
 			closeIndex := stringsutil.IndexAt(data, closeMarker, search)
 			if closeIndex < 0 {
 				break

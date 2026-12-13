@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	stringsutil "github.com/projectdiscovery/utils/strings"
@@ -203,7 +204,12 @@ func TestFailedParseCacheSkipsHelperSources(t *testing.T) {
 	require.False(t, ok, "a source that names a helper must not have its failure cached")
 
 	dsl.HelperFunctions[name] = func(args ...interface{}) (interface{}, error) { return "ok", nil }
-	t.Cleanup(func() { delete(dsl.HelperFunctions, name) })
+	t.Cleanup(func() {
+		delete(dsl.HelperFunctions, name)
+		// The successful parse of this source must not outlive the helper, or a
+		// repeated run of the test finds it cached and the first parse succeeds.
+		compiledCache.entries.Delete(source)
+	})
 
 	compiled, err := compileExpression(source)
 	require.NoError(t, err, "the helper is registered now, so the source compiles")
@@ -262,4 +268,59 @@ func BenchmarkHasLiteralsOnly(b *testing.B) {
 	for b.Loop() {
 		_ = hasLiteralsOnly("to_lower(username)")
 	}
+}
+
+// TestFindExpressionSpansEmptyMarkers covers an empty marker: it delimits
+// nothing, and the scan must return instead of staying on the same position.
+func TestFindExpressionSpansEmptyMarkers(t *testing.T) {
+	done := make(chan []string, 1)
+	go func() {
+		done <- FindExpressions("{{hostname}}", "", "}}", nil)
+	}()
+
+	select {
+	case got := <-done:
+		require.Empty(t, got)
+	case <-time.After(5 * time.Second):
+		t.Fatal("an empty open marker must not keep the scan running")
+	}
+
+	require.Empty(t, FindExpressions("{{hostname}}", "{{", "", nil), "an empty close marker delimits nothing either")
+	require.Empty(t, findExpressionSpans("{{hostname}}", "", "", nil))
+}
+
+// TestFindExpressionSpansBoundsCandidateParses covers a text whose markers
+// never close into an expression: the scan tries a bounded number of close
+// markers per open marker, so the text renders instead of parsing every later
+// marker for every opener.
+func TestFindExpressionSpansBoundsCandidateParses(t *testing.T) {
+	text := strings.Repeat("{{(}}", 500) + "{{to_upper('a')}}"
+
+	done := make(chan struct{})
+	var result string
+	var err error
+
+	go func() {
+		defer close(done)
+		result, err = Evaluate(text, nil)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a text with markers that never close must not keep the scan running")
+	}
+
+	require.NoError(t, err)
+	require.Contains(t, result, "A", "the expression after the run of bad markers still renders")
+}
+
+// TestFindExpressionSpansFindsExpressionAfterCandidates covers the bound: a
+// marker whose expression closes within the candidates is still found.
+func TestFindExpressionSpansFindsExpressionAfterCandidates(t *testing.T) {
+	text := strings.Repeat("}}", maxExpressionCandidates-2) + "{{to_upper('a')}}"
+
+	spans := findExpressionSpans(text, "{{", "}}", nil)
+	require.Len(t, spans, 1)
+	require.Equal(t, "to_upper('a')", spans[0].expression)
 }

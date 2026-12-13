@@ -2,6 +2,7 @@ package dsl
 
 import (
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -116,4 +117,29 @@ func TestEvalWithOptionsWithoutNetworkHelper(t *testing.T) {
 
 	_, ok := boundExpressions.load(boundExpressionKey{options: options, source: compiled.String()})
 	require.False(t, ok, "an expression without a network helper is not bound to a scan")
+}
+
+// TestCachesSkipRequestSpecificSources covers a matcher that inlines the
+// response body into its expression: such a source changes with every request,
+// so neither cache keeps it.
+func TestCachesSkipRequestSpecificSources(t *testing.T) {
+	options := &types.Options{RestrictLocalNetworkAccess: true}
+	large := "contains(body, '" + strings.Repeat("x", maxCachedSourceLen) + "') && resolve('example.com')"
+
+	compiled := compileForTest(t, large)
+
+	_, err := EvalWithOptions(compiled, map[string]interface{}{"body": strings.Repeat("x", maxCachedSourceLen)}, options)
+	require.Error(t, err, "the restricted scan refuses the helper")
+
+	_, ok := boundExpressions.load(boundExpressionKey{options: options, source: large})
+	require.False(t, ok, "a request-specific source must not be kept")
+
+	require.Equal(t, networkHelperCall.MatchString(stripQuotedStrings(large)), hasNetworkHelper(large))
+	_, ok = networkHelperCallCache.load(large)
+	require.False(t, ok, "a request-specific source must not be kept by the helper check")
+
+	small := `resolve('example.com')`
+	require.True(t, hasNetworkHelper(small))
+	_, ok = networkHelperCallCache.load(small)
+	require.True(t, ok, "a template expression is still kept")
 }
