@@ -33,6 +33,9 @@ func TestExtractDSLResolvesMarkers(t *testing.T) {
 		{expression: `to_upper('{{name}}')`, want: "ALICE"},
 		{expression: `concat('{{name}}', '-suffix')`, want: "alice-suffix"},
 		{expression: `contains(body, '{{name}}')`, want: "true"},
+		// A marker that reads no variable is still a marker: it holds a helper
+		// call, and resolving it is what puts the helper's value in the literal.
+		{expression: `to_upper('{{to_lower("alice")}}')`, want: "ALICE"},
 	} {
 		t.Run(tc.expression, func(t *testing.T) {
 			extractor := compileDSLExtractor(t, tc.expression)
