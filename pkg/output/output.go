@@ -69,25 +69,28 @@ type Writer interface {
 
 // StandardWriter is a writer writing output to file and screen for results.
 type StandardWriter struct {
-	json                  bool
-	jsonReqResp           bool
-	timestamp             bool
-	noMetadata            bool
-	matcherStatus         bool
-	responseSaveSize      int
-	honeypotDetector      *honeypotdetector.Detector
-	suppressHoneypot      bool
-	honeypotThreshold     int
-	mutex                 *sync.Mutex
-	aurora                *aurora.Aurora
-	outputFile            io.WriteCloser
-	traceFile             io.WriteCloser
-	errorFile             io.WriteCloser
-	severityColors        func(severity.Severity) string
-	storeResponse         bool
-	storeResponseDir      string
-	omitTemplate          bool
-	DisableStdout         bool
+	json              bool
+	jsonReqResp       bool
+	timestamp         bool
+	noMetadata        bool
+	matcherStatus     bool
+	responseSaveSize  int
+	honeypotDetector  *honeypotdetector.Detector
+	suppressHoneypot  bool
+	honeypotThreshold int
+	mutex             *sync.Mutex
+	aurora            *aurora.Aurora
+	outputFile        io.WriteCloser
+	traceFile         io.WriteCloser
+	errorFile         io.WriteCloser
+	severityColors    func(severity.Severity) string
+	storeResponse     bool
+	storeResponseDir  string
+	omitTemplate      bool
+	DisableStdout     bool
+	// stdout is where screen and JSON records go unless DisableStdout is set.
+	// It is a field so a caller, and a test, can supply a sink that fails.
+	stdout                io.Writer
 	AddNewLinesOutputFile bool // by default this is only done for stdout
 	KeysToRedact          []string
 	// NoRedact skips the default credential keys; KeysToRedact still apply.
@@ -352,6 +355,7 @@ func NewStandardWriter(options *types.Options) (*StandardWriter, error) {
 		suppressHoneypot:  options.SuppressHoneypotResults,
 		honeypotThreshold: options.HoneypotThreshold,
 		aurora:            auroraColorizer,
+		stdout:            os.Stdout,
 		mutex:             &sync.Mutex{},
 		outputFile:        outputFile,
 		traceFile:         traceOutput,
@@ -467,9 +471,12 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 	w.mutex.Lock()
 	defer w.mutex.Unlock()
 
+	// A failing sink must not cost the record its other sinks: stdout being
+	// full says nothing about the output file.
+	var writeErrs []error
 	if !w.DisableStdout {
-		if err := writeRecord(os.Stdout, record, separator); err != nil {
-			return w.fail(err)
+		if err := writeRecord(w.stdoutWriter(), record, separator); err != nil {
+			writeErrs = append(writeErrs, err)
 		}
 	}
 
@@ -479,11 +486,25 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 			data = decolorizerRegex.ReplaceAll(data, nil)
 		}
 		if err := writeRecord(w.outputFile, data, separator); err != nil {
-			return w.fail(err)
+			writeErrs = append(writeErrs, err)
 		}
+	}
+	if len(writeErrs) > 0 {
+		// One record was lost, however many of its sinks failed.
+		err := multierr.Combine(writeErrs...)
+		w.recordFailure(err)
+		return err
 	}
 	w.resultCount.Add(1)
 	return nil
+}
+
+// stdoutWriter returns the sink for records written to stdout.
+func (w *StandardWriter) stdoutWriter() io.Writer {
+	if w.stdout != nil {
+		return w.stdout
+	}
+	return os.Stdout
 }
 
 // recordBuffer returns a reusable buffer for one record.
@@ -738,11 +759,11 @@ func (w *StandardWriter) Request(templatePath, input, requestType string, reques
 	}
 
 	if w.traceFile != nil {
-		_ = writeRecord(w.traceFile, data, []byte{'\n'})
+		_ = writeLine(w.traceFile, data)
 	}
 
 	if requestErr != nil && w.errorFile != nil {
-		_ = writeRecord(w.errorFile, data, []byte{'\n'})
+		_ = writeLine(w.errorFile, data)
 	}
 }
 
@@ -757,6 +778,17 @@ func writeRecord(sink io.Writer, data, separator []byte) error {
 		return nil
 	}
 	_, err := sink.Write(separator)
+	return err
+}
+
+// writeLine writes one record and its separator in a single write. Trace and
+// error logs are written by concurrent requests without a lock around the pair,
+// so two writes could interleave two records into one line.
+func writeLine(sink io.Writer, data []byte) error {
+	line := make([]byte, 0, len(data)+1)
+	line = append(line, data...)
+	line = append(line, '\n')
+	_, err := sink.Write(line)
 	return err
 }
 

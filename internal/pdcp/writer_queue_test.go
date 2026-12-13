@@ -29,14 +29,15 @@ func TestAutoCommitDoesNotBlockWriterOnSlowUpload(t *testing.T) {
 		uploads     atomic.Int32
 	)
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
-	defer unblock()
-
+	// Deferred calls run in reverse order: register the server first so the
+	// handler is released before Close waits for it, including on failure.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		uploads.Add(1)
 		<-release
 		_, _ = w.Write([]byte(`{"id":"abcdefghij0123456789"}`))
 	}))
 	defer srv.Close()
+	defer unblock()
 
 	parsed, err := url.Parse(srv.URL)
 	require.NoError(t, err)
@@ -51,9 +52,10 @@ func TestAutoCommitDoesNotBlockWriterOnSlowUpload(t *testing.T) {
 	reader, writer := io.Pipe()
 	go u.autoCommit(context.Background(), reader)
 
-	// More than one chunk, so an upload starts and does not return.
+	// Enough records to fill the chunk the uploader builds (4 MB) and then the
+	// queue behind it, so the drop is forced and not a matter of scheduling.
 	record := []byte(strings.Repeat("x", 1023) + "\n")
-	const records = 5000
+	records := 3 * maxQueuedRecords
 
 	written := make(chan struct{})
 	started := time.Now()
@@ -77,6 +79,7 @@ func TestAutoCommitDoesNotBlockWriterOnSlowUpload(t *testing.T) {
 	accepted := time.Since(started)
 
 	require.Greater(t, u.dropped.Load(), int64(0), "records past the queue are counted, not buffered without bound")
+	require.Less(t, u.queuedBytes.Load(), int64(maxQueuedBytes), "the queue is bounded by bytes as well as records")
 	t.Logf("accepted %d records in %s with one upload in flight, dropped %d", records, accepted, u.dropped.Load())
 
 	unblock()

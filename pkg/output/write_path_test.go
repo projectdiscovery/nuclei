@@ -178,7 +178,7 @@ func TestRequestRecordsEndWithNewline(t *testing.T) {
 	writer.Request("template.yaml", "https://example.com", "http", nil)
 	writer.Request("template.yaml", "https://example.com", "http", nil)
 
-	require.Equal(t, 4, trace.writes(), "two records, each with its separator")
+	require.Equal(t, 2, trace.writes(), "one write per record, separator included")
 	require.Equal(t, 2, strings.Count(trace.String(), "\n"))
 	for _, line := range strings.Split(strings.TrimSuffix(trace.String(), "\n"), "\n") {
 		require.True(t, strings.HasPrefix(line, "{"), "each trace record is one json line")
@@ -224,12 +224,12 @@ func TestRecordBufferReuse(t *testing.T) {
 	require.NoError(t, writer.Write(event))
 
 	buffer := writer.recordBuffer()
-	capacity := buffer.Cap()
 	writer.putRecordBuffer(buffer)
 
+	// A pool may hand back a different buffer, and -race may drop what was put
+	// in, so only the emptiness of what comes back is guaranteed.
 	reused := writer.recordBuffer()
 	require.Equal(t, 0, reused.Len())
-	require.Equal(t, capacity, reused.Cap())
 }
 
 // The screen format is unchanged by the move to a caller-owned buffer.
@@ -264,4 +264,37 @@ func TestSanitizeMetadataSkipsCleanMaps(t *testing.T) {
 	converted := sanitizeMetadataForJSON(dirty)
 	require.NotContains(t, converted["nested"], 1)
 	require.Equal(t, "one", converted["nested"].(map[string]interface{})["1"])
+}
+
+// A sink that fails does not cost the record its other sinks: stdout being
+// full says nothing about the output file.
+func TestWriteAttemptsEverySink(t *testing.T) {
+	writer, err := NewStandardWriter(&types.Options{JSONL: true})
+	require.NoError(t, err)
+	writer.DisableStdout = false
+	writer.stdout = &recordingSink{failFirst: 1}
+	file := &recordingSink{}
+	writer.outputFile = file
+
+	writeErr := writer.Write(newTestEvent())
+	require.Error(t, writeErr)
+	require.ErrorIs(t, writer.WriteError(), writeErr)
+	require.EqualValues(t, 1, writer.FailedWrites(), "one record lost, however many sinks failed")
+	require.Equal(t, 2, file.writes(), "the output file still got the record and its separator")
+	require.Contains(t, file.String(), `"template-id":"test-template"`)
+}
+
+// A trace record is one write, so two concurrent requests cannot interleave
+// their record and separator into one line.
+func TestRequestWritesWholeRecords(t *testing.T) {
+	writer, err := NewStandardWriter(&types.Options{})
+	require.NoError(t, err)
+	trace := &recordingSink{}
+	writer.traceFile = trace
+
+	writer.Request("template.yaml", "https://example.com", "http", nil)
+
+	require.Equal(t, 1, trace.writes(), "one write per trace record")
+	require.Equal(t, 1, strings.Count(trace.String(), "\n"))
+	require.True(t, strings.HasSuffix(trace.String(), "}\n"))
 }

@@ -39,9 +39,13 @@ const (
 	// result waits for the network. A record beyond this bound is dropped and
 	// counted rather than held in memory without limit.
 	maxQueuedRecords = 4096
-	xidRe            = `^[a-z0-9]{20}$`
-	teamIDHeader     = "X-Team-Id"
-	NoneTeamID       = "none"
+	// maxQueuedBytes bounds the queued records by size as well. A record can
+	// carry a raw response of about a megabyte, so a count alone would let a
+	// stalled upload hold gigabytes.
+	maxQueuedBytes = 64 * unitutils.Mega
+	xidRe          = `^[a-z0-9]{20}$`
+	teamIDHeader   = "X-Team-Id"
+	NoneTeamID     = "none"
 )
 
 var (
@@ -65,8 +69,11 @@ type UploadWriter struct {
 	scanName  string
 	counter   atomic.Int32
 	dropped   atomic.Int64
-	TeamID    string
-	Logger    *gologger.Logger
+	// queuedBytes is the size of the records waiting in the upload queue. It is
+	// approximate under concurrency, which is enough to bound memory.
+	queuedBytes atomic.Int64
+	TeamID      string
+	Logger      *gologger.Logger
 }
 
 // NewUploadWriter creates a new upload writer
@@ -178,8 +185,13 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 				return
 			}
 			u.counter.Add(1)
+			if u.queuedBytes.Load()+int64(len(data)) > maxQueuedBytes {
+				u.dropped.Add(1)
+				continue
+			}
 			select {
 			case ch <- data:
+				u.queuedBytes.Add(int64(len(data)))
 			case <-ctx.Done():
 				// the uploader is gone. Keep reading so writers of the
 				// pipe never block on a reader that stopped, and drop
@@ -242,6 +254,7 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 				flush()
 				return
 			}
+			u.queuedBytes.Add(-int64(len(line)))
 			if buff.Len() > 0 && buff.Len()+len(line) > MaxChunkSize {
 				// flush existing buffer, the line goes into the next chunk. The
 				// upload client has already retried, so a chunk that still fails

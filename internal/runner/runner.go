@@ -604,7 +604,18 @@ func (r *Runner) setupPDCPUpload(writer output.Writer) output.Writer {
 
 // RunEnumeration sets up the input layer for giving input nuclei.
 // binary and runs the actual enumeration
-func (r *Runner) RunEnumeration() error {
+func (r *Runner) RunEnumeration() (err error) {
+	// A result that reached the writer but not the file is a scan that reports
+	// success over a truncated output. Flush what is buffered on every return
+	// path, including the ones that end before the scan runs, and report the
+	// first error the writer recorded.
+	defer func() {
+		if outputErr := flushOutput(r.output); outputErr != nil {
+			r.Logger.Error().Msgf("Could not write every result: %s", outputErr)
+			err = multierr.Combine(err, outputErr)
+		}
+	}()
+
 	// Reset connection-reuse counters so the summary logged on Close()
 	// reflects only this run, not totals accumulated across multiple
 	// in-process executions (e.g. SDK / embedded usage).
@@ -998,15 +1009,6 @@ func (r *Runner) RunEnumeration() error {
 	} else {
 		matchCount := r.output.ResultCount()
 		r.Logger.Info().Msgf("Scan completed in %s. %d matches found.", shortDur(timeTaken), matchCount)
-	}
-
-	// A result that reached the writer but not the file is a scan that reports
-	// success over a truncated output. Flush what is buffered and end with the
-	// error, so a full disk or a closed pipe is not a warning lost between two
-	// result lines.
-	if outputErr := flushOutput(r.output); outputErr != nil {
-		r.Logger.Error().Msgf("Could not write every result: %s", outputErr)
-		err = multierr.Combine(err, outputErr)
 	}
 
 	// check if a passive scan was requested but no target was provided
