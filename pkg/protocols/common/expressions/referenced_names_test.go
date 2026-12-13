@@ -1,0 +1,35 @@
+package expressions
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// TestReferencedNames covers what a template value reads: plain placeholders,
+// variables inside expressions, section markers, and markers that read nothing.
+func TestReferencedNames(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  []string
+	}{
+		{value: "", want: nil},
+		{value: "plain text", want: nil},
+		{value: "{{hostname}}", want: []string{"hostname"}},
+		{value: "{{hostname}}/{{path}}", want: []string{"hostname", "path"}},
+		{value: "{{to_lower(username)}}", want: []string{"username"}},
+		{value: "{{concat(first, second)}}", want: []string{"first", "second"}},
+		{value: "{{md5('literal')}}", want: nil},
+		{value: "{{2+2}}", want: nil},
+		{value: "{{hostname}}{{hostname}}", want: []string{"hostname"}},
+		{value: "§hostname§", want: []string{"hostname"}},
+		{value: "§hostname§-{{path}}", want: []string{"hostname", "path"}},
+		{value: "%7B%7Bhostname%7D%7D", want: []string{"hostname"}},
+		{value: "{{hostname", want: nil},
+		{value: "no markers § here", want: nil},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			require.Equal(t, tc.want, ReferencedNames(tc.value))
+		})
+	}
+}

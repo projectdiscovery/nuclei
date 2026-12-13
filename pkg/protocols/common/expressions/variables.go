@@ -3,10 +3,12 @@ package expressions
 import (
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 )
 
 var numericalExpressionRegex = regexp.MustCompile(`^[0-9+\-/\W]+$`)
@@ -264,6 +266,99 @@ func findVariableMatches(data string) [][]string {
 		i = end
 	}
 	return matches
+}
+
+// referencedName is one name a value reads, at the position of the marker that
+// reads it.
+type referencedName struct {
+	pos  int
+	name string
+}
+
+// ReferencedNames returns the names data reads: the name of every plain
+// placeholder, and every variable of every expression marker. Names are
+// returned in the order their markers appear, without repeats.
+//
+// It reads a template value and reports what that value depends on, so a
+// caller can work out which values have to be evaluated before it.
+func ReferencedNames(data string) []string {
+	reads := braceReferences(data)
+	reads = append(reads, sectionReferences(data)...)
+	slices.SortStableFunc(reads, func(a, b referencedName) int { return a.pos - b.pos })
+
+	var names []string
+	seen := make(map[string]struct{}, len(reads))
+
+	for _, read := range reads {
+		if _, ok := seen[read.name]; ok {
+			continue
+		}
+
+		seen[read.name] = struct{}{}
+		names = append(names, read.name)
+	}
+
+	return names
+}
+
+// braceReferences returns the names read by the {{ }} markers in data.
+func braceReferences(data string) []referencedName {
+	var reads []referencedName
+
+	// Markers are returned in order, so each one is found after the last.
+	searched := 0
+
+	for _, match := range findVariableMatches(data) {
+		if len(match) < 2 {
+			continue
+		}
+
+		pos := strings.Index(data[searched:], match[0])
+		if pos < 0 {
+			continue
+		}
+
+		pos += searched
+		searched = pos + len(match[0])
+
+		// A plain name and an expression that reads names both parse to the
+		// names they read, so one parse covers both.
+		compiled, err := compileExpression(match[1])
+		if err != nil {
+			continue
+		}
+
+		for _, name := range compiled.Vars() {
+			reads = append(reads, referencedName{pos: pos, name: name})
+		}
+	}
+
+	return reads
+}
+
+// sectionReferences returns the names read by the § § markers in data.
+func sectionReferences(data string) []referencedName {
+	var reads []referencedName
+
+	for offset := 0; offset < len(data); {
+		open := strings.Index(data[offset:], marker.General)
+		if open < 0 {
+			break
+		}
+
+		pos := offset + open
+		rest := data[pos+len(marker.General):]
+
+		end := strings.Index(rest, marker.General)
+		if end < 0 {
+			break
+		}
+
+		reads = append(reads, referencedName{pos: pos, name: rest[:end]})
+		offset = pos + len(marker.General) + end + len(marker.General)
+	}
+
+	return reads
 }
 
 // ContainsUnresolvedVariables returns an error with variable names if the passed
