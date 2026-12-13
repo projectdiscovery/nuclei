@@ -43,8 +43,13 @@ const (
 	Append
 )
 
-// Policy is how a sink writes its file.
-type Policy struct {
+// Options is the argument of Open and Probe: the file a report is written to,
+// and how. The fields are flat so a caller can name the path and the mode in one
+// value.
+type Options struct {
+	// Path is the file the sink writes. An empty path means nothing to write,
+	// which Probe reports as writable.
+	Path string
 	// Mode is how the file is written.
 	Mode Mode
 	// FileMode and DirMode are the modes of the file and of the directories the
@@ -57,46 +62,28 @@ type Policy struct {
 }
 
 // fileMode returns the mode a file the sink creates gets.
-func (p Policy) fileMode() os.FileMode {
-	if p.FileMode == 0 {
+func (o Options) fileMode() os.FileMode {
+	if o.FileMode == 0 {
 		return FilePermission
 	}
 
-	return p.FileMode
+	return o.FileMode
 }
 
 // dirMode returns the mode a directory the sink creates gets.
-func (p Policy) dirMode() os.FileMode {
-	if p.DirMode == 0 {
+func (o Options) dirMode() os.FileMode {
+	if o.DirMode == 0 {
 		return DirPermission
 	}
 
-	return p.DirMode
-}
-
-// Options is the argument of Open: the file a report is written to, and how.
-// The fields are flat so a caller can name the path and the mode in one value.
-type Options struct {
-	Path string
-	Mode Mode
-	// FileMode and DirMode are the modes of the file and of the directories the
-	// sink creates. Zero means the defaults, FilePermission and DirPermission.
-	FileMode os.FileMode
-	DirMode  os.FileMode
-	// Logf receives the notice about a repaired file. Nil silences it.
-	Logf func(format string, args ...any)
-}
-
-// policy is how the options ask the file to be written.
-func (o Options) policy() Policy {
-	return Policy{Mode: o.Mode, FileMode: o.FileMode, DirMode: o.DirMode, Logf: o.Logf}
+	return o.DirMode
 }
 
 // Sink writes one file for a scan.
 type Sink struct {
-	mu     sync.Mutex
-	path   string
-	policy Policy
+	mu   sync.Mutex
+	path string
+	opts Options
 
 	file    *os.File
 	temp    string
@@ -115,7 +102,7 @@ type Sink struct {
 // opts.FileMode, or FilePermission when that is zero; one that already exists
 // keeps its mode.
 func Open(opts Options) (*Sink, error) {
-	return openFile(opts.Path, opts.policy())
+	return openFile(opts)
 }
 
 // Probe reports whether the sink could open its file, without writing to it and
@@ -125,14 +112,13 @@ func Probe(opts Options) error {
 	if opts.Path == "" {
 		return nil
 	}
-	policy := opts.policy()
 	directory := filepath.Dir(opts.Path)
 	if directory != "" && directory != "." {
-		if err := os.MkdirAll(directory, policy.dirMode()); err != nil {
+		if err := os.MkdirAll(directory, opts.dirMode()); err != nil {
 			return fmt.Errorf("create output directory %q: %w", directory, err)
 		}
 	}
-	file, err := os.OpenFile(opts.Path, os.O_CREATE|os.O_WRONLY, policy.fileMode())
+	file, err := os.OpenFile(opts.Path, os.O_CREATE|os.O_WRONLY, opts.fileMode())
 	if err != nil {
 		return err
 	}
@@ -144,21 +130,22 @@ func Probe(opts Options) error {
 // is opened as a temp file next to it, so a scan that is killed leaves the
 // previous file as it was. In Append mode the file is opened for appending, and
 // a last record cut off by an earlier run is dropped, which is reported to
-// policy.Logf with the number of bytes. A file the sink creates gets
-// policy.FileMode; one that already exists keeps its mode.
-func openFile(path string, policy Policy) (*Sink, error) {
+// opts.Logf with the number of bytes. A file the sink creates gets
+// opts.FileMode; one that already exists keeps its mode.
+func openFile(opts Options) (*Sink, error) {
+	path := opts.Path
 	if path == "" {
 		return nil, errors.New("no output file")
 	}
 	directory := filepath.Dir(path)
 	if directory != "" && directory != "." {
-		if err := os.MkdirAll(directory, policy.dirMode()); err != nil {
+		if err := os.MkdirAll(directory, opts.dirMode()); err != nil {
 			return nil, fmt.Errorf("create output directory %q: %w", directory, err)
 		}
 	}
 
-	s := &Sink{path: path, policy: policy}
-	switch policy.Mode {
+	s := &Sink{path: path, opts: opts}
+	switch opts.Mode {
 	case Replace:
 		if err := s.openReplace(); err != nil {
 			return nil, err
@@ -172,7 +159,7 @@ func openFile(path string, policy Policy) (*Sink, error) {
 			return nil, err
 		}
 	default:
-		return nil, fmt.Errorf("unknown output mode %d", policy.Mode)
+		return nil, fmt.Errorf("unknown output mode %d", opts.Mode)
 	}
 
 	return s, nil
@@ -180,7 +167,7 @@ func openFile(path string, policy Policy) (*Sink, error) {
 
 // openStream truncates the file and writes it as the scan goes.
 func (s *Sink) openStream() error {
-	file, err := os.OpenFile(s.path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, s.policy.fileMode())
+	file, err := os.OpenFile(s.path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, s.opts.fileMode())
 	if err != nil {
 		return fmt.Errorf("create output file: %w", err)
 	}
@@ -198,7 +185,7 @@ func (s *Sink) openReplace() error {
 	if err != nil {
 		return fmt.Errorf("create output file: %w", err)
 	}
-	if err := file.Chmod(s.policy.fileMode()); err != nil {
+	if err := file.Chmod(s.opts.fileMode()); err != nil {
 		_ = file.Close()
 		_ = os.Remove(file.Name())
 
@@ -211,7 +198,7 @@ func (s *Sink) openReplace() error {
 
 // openAppend opens the existing file for appending and repairs its last record.
 func (s *Sink) openAppend() error {
-	file, err := os.OpenFile(s.path, os.O_RDWR|os.O_CREATE|os.O_APPEND, s.policy.fileMode())
+	file, err := os.OpenFile(s.path, os.O_RDWR|os.O_CREATE|os.O_APPEND, s.opts.fileMode())
 	if err != nil {
 		return fmt.Errorf("open output file: %w", err)
 	}
@@ -256,8 +243,8 @@ func (s *Sink) repairTail() error {
 		return fmt.Errorf("repair output file: %w", err)
 	}
 	s.dropped = int(dropped)
-	if s.policy.Logf != nil {
-		s.policy.Logf("Repaired %s: dropped %d bytes of a record the previous run left unfinished", s.path, dropped)
+	if s.opts.Logf != nil {
+		s.opts.Logf("Repaired %s: dropped %d bytes of a record the previous run left unfinished", s.path, dropped)
 	}
 
 	return nil
@@ -351,7 +338,7 @@ func (s *Sink) Commit() error {
 	if err := s.file.Close(); err != nil && s.err == nil {
 		s.err = fmt.Errorf("close output file: %w", err)
 	}
-	if s.policy.Mode == Replace {
+	if s.opts.Mode == Replace {
 		if s.err == nil {
 			s.err = renameOver(s.temp, s.path)
 		}
