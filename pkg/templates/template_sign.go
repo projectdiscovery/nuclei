@@ -61,34 +61,47 @@ func VerifyTemplateSignature(templatePath string) (bool, error) {
 
 // SignTemplate signs the template using custom signer
 func SignTemplate(templateSigner *signer.TemplateSigner, templatePath string) error {
+	_, err := SignTemplateImports(templateSigner, templatePath)
+
+	return err
+}
+
+// SignTemplateImports signs the template and returns the import paths the
+// signature binds, so a caller can show what was signed. A template without
+// imports returns an empty list.
+func SignTemplateImports(templateSigner *signer.TemplateSigner, templatePath string) ([]string, error) {
 	// sign templates requires code files such as javascript bash command to be included
 	// in template hence we first load template and append such resolved file references to content
 	initOnce()
 
 	// signing is only supported on yaml nuclei templates
 	if !strings.HasSuffix(templatePath, extensions.YAML) {
-		return ErrNotATemplate
+		return nil, ErrNotATemplate
 	}
 
 	template, bin, err := getTemplate(templatePath)
 	if err != nil {
-		return errkit.Wrap(err, "failed to get template from disk")
+		return nil, errkit.Wrap(err, "failed to get template from disk")
 	}
 	if len(template.Workflows) > 0 {
 		// signing workflows is not supported at least yet
-		return ErrNotATemplate
+		return nil, ErrNotATemplate
 	}
-	if !template.Verified {
-		_, content := signer.ExtractSignatureAndContent(bin)
-		signatureData, err := templateSigner.Sign(bin, template)
-		if err != nil {
-			return err
-		}
-		buff := bytes.NewBuffer(content)
-		buff.WriteString("\n" + signatureData)
-		return os.WriteFile(templatePath, buff.Bytes(), 0644)
+
+	imports := template.GetFileImports()
+	if template.Verified {
+		return imports, nil
 	}
-	return nil
+
+	_, content := signer.ExtractSignatureAndContent(bin)
+	signatureData, err := templateSigner.Sign(bin, template)
+	if err != nil {
+		return nil, err
+	}
+	buff := bytes.NewBuffer(content)
+	buff.WriteString("\n" + signatureData)
+
+	return imports, os.WriteFile(templatePath, buff.Bytes(), 0644)
 }
 
 func getTemplate(templatePath string) (*Template, []byte, error) {
@@ -106,11 +119,17 @@ func getTemplate(templatePath string) (*Template, []byte, error) {
 	options := defaultOpts.Copy()
 	options.AllowLocalFileAccess = true
 	options.LoadHelperFileFunction = func(helperFile, templatePath string, _ catalog.Catalog) (io.ReadCloser, error) {
-		if !filepath.IsAbs(helperFile) && templatePath != "" {
-			helperFile = filepath.Join(filepath.Dir(templatePath), helperFile)
+		resolved := helperFile
+		if !filepath.IsAbs(resolved) && templatePath != "" {
+			resolved = filepath.Join(filepath.Dir(templatePath), resolved)
 		}
 
-		return os.Open(helperFile)
+		file, err := os.Open(resolved)
+		if err != nil {
+			return nil, errkit.Wrapf(err, "could not read the import %s", resolved)
+		}
+
+		return file, nil
 	}
 
 	executerOpts := &protocols.ExecutorOptions{
