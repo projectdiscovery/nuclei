@@ -43,6 +43,34 @@ var connStats ConnectionStats
 // each bucket uses atomics, keeping the hot path cheap.
 var perHostConnStats sync.Map // map[string]*hostConnStat
 
+// maxPerHostStatBuckets bounds the per-host breakdown.
+//
+// The breakdown exists to answer "which host is churning connections" when a
+// scan reports its stats, and it is only read at the end of a run (under -v).
+// A bucket is allocated for every host a scan touches, so an unbounded map
+// keeps one for every target: measured at 166 bytes retained per host, a
+// 100,000-target scan holds 17 MB, and a million-target scan 166 MB, for a
+// report that prints twenty lines. Past the cap the global counters keep
+// counting; only the per-host attribution stops, and the number of connection
+// events that could not be attributed is reported instead of being silently
+// dropped.
+const maxPerHostStatBuckets = 10000
+
+// perHostStatBuckets counts the buckets stored in perHostConnStats, so the cap
+// is checked without ranging over the map. perHostStatFolded counts the
+// connection events seen for hosts past the cap.
+//
+// perHostStatMu serializes admitting a new bucket. Checking the count and
+// storing the bucket have to happen together, or two goroutines handling
+// distinct new hosts at the cap both pass the check and the map keeps more
+// buckets than the cap allows. Updates to a bucket already in the map stay
+// lock-free.
+var (
+	perHostStatBuckets atomic.Int64
+	perHostStatFolded  atomic.Int64
+	perHostStatMu      sync.Mutex
+)
+
 // ConnectionStats tracks HTTP connection reuse across the scan.
 type ConnectionStats struct {
 	New    atomic.Int64
@@ -70,7 +98,10 @@ func recordHostConn(host string, reused bool) {
 	}
 	v, ok := perHostConnStats.Load(host)
 	if !ok {
-		v, _ = perHostConnStats.LoadOrStore(host, &hostConnStat{})
+		if v, ok = admitHostConnBucket(host); !ok {
+			perHostStatFolded.Add(1)
+			return
+		}
 	}
 	hs := v.(*hostConnStat)
 	if reused {
@@ -78,6 +109,26 @@ func recordHostConn(host string, reused bool) {
 	} else {
 		hs.New.Add(1)
 	}
+}
+
+// admitHostConnBucket stores a bucket for a host that has none, unless the cap
+// has been reached. The check and the store happen under one lock so the cap is
+// exact; the second lookup inside the lock covers a host another goroutine
+// admitted while this one was waiting for it.
+func admitHostConnBucket(host string) (any, bool) {
+	perHostStatMu.Lock()
+	defer perHostStatMu.Unlock()
+
+	if v, ok := perHostConnStats.Load(host); ok {
+		return v, true
+	}
+	if perHostStatBuckets.Load() >= maxPerHostStatBuckets {
+		return nil, false
+	}
+	bucket := &hostConnStat{}
+	perHostConnStats.Store(host, bucket)
+	perHostStatBuckets.Add(1)
+	return bucket, true
 }
 
 // GetPerHostConnectionStats returns a snapshot of per-host connection reuse.
@@ -95,6 +146,13 @@ func GetPerHostConnectionStats() []PerHostConnStat {
 	return out
 }
 
+// GetFoldedHostConnCount returns the number of connection events that arrived
+// for a host past maxPerHostStatBuckets and so have no per-host bucket. The
+// global counters in GetConnectionStats still include them.
+func GetFoldedHostConnCount() int64 {
+	return perHostStatFolded.Load()
+}
+
 // GetConnectionStats returns the current connection statistics.
 //
 // NOTE: counters are package-global and accumulate across in-process scans.
@@ -109,12 +167,17 @@ func GetConnectionStats() (newConns, reused int64) {
 // (both the global totals and the per-host breakdown). Intended to be called at
 // the start of an execution to scope the metrics to a single run.
 func ResetConnectionStats() {
+	perHostStatMu.Lock()
+	defer perHostStatMu.Unlock()
+
 	connStats.New.Store(0)
 	connStats.Reused.Store(0)
 	perHostConnStats.Range(func(k, _ any) bool {
 		perHostConnStats.Delete(k)
 		return true
 	})
+	perHostStatBuckets.Store(0)
+	perHostStatFolded.Store(0)
 }
 
 // connTrackingTransport wraps an http.RoundTripper to track connection reuse

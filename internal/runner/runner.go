@@ -522,6 +522,11 @@ func (r *Runner) Close() {
 				hostRatio := float64(s.Reused) / float64(hostTotal) * 100
 				gologger.Info().Msgf("HTTP connections [%s]: %d total, %d new, %d reused (%.1f%%)", s.Host, hostTotal, s.New, s.Reused, hostRatio)
 			}
+			// Hosts past the breakdown cap have no bucket; say how many of their
+			// connection events the per-host view does not account for.
+			if folded := httpclientpool.GetFoldedHostConnCount(); folded > 0 {
+				gologger.Info().Msgf("HTTP connections: %d connection(s) on hosts past the per-host breakdown limit (%d hosts shown)", folded, len(perHost))
+			}
 		}
 	}
 	// dump hosterrors cache
