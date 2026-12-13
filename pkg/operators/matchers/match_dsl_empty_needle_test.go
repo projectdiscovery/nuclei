@@ -1,0 +1,104 @@
+package matchers
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// compileDSLMatcher compiles a DSL matcher with the given condition and
+// polarity, so a test can state what the template wrote rather than how the
+// matcher stores it.
+func compileDSLMatcher(t *testing.T, condition string, negative bool, expressions ...string) *Matcher {
+	t.Helper()
+
+	matcher := &Matcher{
+		Type:      MatcherTypeHolder{MatcherType: DSLMatcher},
+		DSL:       expressions,
+		Condition: condition,
+		Negative:  negative,
+	}
+	require.NoError(t, matcher.CompileMatchers())
+
+	return matcher
+}
+
+// TestMatchDSLEmptyNeedleDoesNotMatch covers a marker inside a DSL string
+// literal that rendered to the empty string. contains(body, ”) and re(”) are
+// true for every response, so such an expression cannot decide a match: before
+// this guard it turned a real check into an always-true one whenever the value
+// it read happened to be empty.
+func TestMatchDSLEmptyNeedleDoesNotMatch(t *testing.T) {
+	data := map[string]interface{}{"body": "nothing to see here", "empty": ""}
+
+	for _, expression := range []string{
+		`contains(body, '{{empty}}')`,
+		`contains(tolower(body), '{{empty}}')`,
+		`regex('{{empty}}', body)`,
+	} {
+		t.Run(expression, func(t *testing.T) {
+			matcher := compileDSLMatcher(t, "or", false, expression)
+			require.False(t, matcher.MatchDSL(data), "an empty needle must not match every response")
+		})
+	}
+}
+
+// TestMatchDSLEmptyNeedleCondition covers how the guard combines with other
+// expressions: it is not a check, so it is skipped under or and it fails the
+// matcher under and.
+func TestMatchDSLEmptyNeedleCondition(t *testing.T) {
+	data := map[string]interface{}{"body": "hello", "empty": "", "status": 200}
+
+	or := compileDSLMatcher(t, "or", false, `contains(body, '{{empty}}')`, `contains(body, 'hello')`)
+	require.True(t, or.MatchDSL(data), "or must still match on the expression that is a check")
+
+	and := compileDSLMatcher(t, "and", false, `contains(body, '{{empty}}')`, `contains(body, 'hello')`)
+	require.False(t, and.MatchDSL(data), "and cannot be satisfied by an expression that is not a check")
+
+	onlyEmpty := compileDSLMatcher(t, "and", false, `contains(body, '{{empty}}')`)
+	require.False(t, onlyEmpty.MatchDSL(data))
+}
+
+// TestMatchDSLEmptyNeedleNegatedExpressionKeepsOldMeaning covers the negative
+// form written in the expression itself. !contains(body, ”) is false for every
+// response, and the guard leaves that answer alone rather than skipping into a
+// match.
+func TestMatchDSLEmptyNeedleNegatedExpressionKeepsOldMeaning(t *testing.T) {
+	data := map[string]interface{}{"body": "nothing to see here", "empty": ""}
+
+	matcher := compileDSLMatcher(t, "or", false, `!contains(body, '{{empty}}')`)
+	require.False(t, matcher.MatchDSL(data), "the negated form keeps its old meaning")
+}
+
+// TestMatchDSLNonEmptyNeedleUnchanged covers values that always render: a helper
+// or a real value leaves the expression a real check, and it decides as it did
+// before the guard.
+func TestMatchDSLNonEmptyNeedleUnchanged(t *testing.T) {
+	data := map[string]interface{}{
+		"body":  "hello world",
+		"empty": "",
+		"name":  "world",
+		"Host":  "example.com",
+	}
+
+	for _, tc := range []struct {
+		expression string
+		want       bool
+	}{
+		{expression: `contains(body, '{{name}}')`, want: true},
+		{expression: `contains(body, '{{Host}}')`, want: false},
+		{expression: `contains(body, '{{md5("hello world")}}')`, want: false},
+		{expression: `contains(body, '{{randstr}}')`, want: false},
+		{expression: `contains(body, 'world')`, want: true},
+		// A literal with text of its own is a real needle even when the marker in
+		// it renders to nothing.
+		{expression: `contains(body, 'hello {{empty}}')`, want: true},
+		{expression: `contains(body, '{{empty}}hello')`, want: true},
+		{expression: `contains(body, '')`, want: true},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			matcher := compileDSLMatcher(t, "or", false, tc.expression)
+			require.Equal(t, tc.want, matcher.MatchDSL(data))
+		})
+	}
+}

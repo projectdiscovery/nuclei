@@ -567,7 +567,7 @@ func TestMatcher_MatchDSL_ConditionSemantics(t *testing.T) {
 			"bad":         "!!!",
 			"status_code": 200,
 		}
-		_, err := resolveDSLStringMarkers(expr, data, nil)
+		_, _, err := resolveDSLStringMarkers(expr, data, nil)
 		require.Error(t, err)
 
 		m := &Matcher{
@@ -586,7 +586,7 @@ func TestMatcher_MatchDSL_ConditionSemantics(t *testing.T) {
 			"bad":         "!!!",
 			"status_code": 200,
 		}
-		_, err := resolveDSLStringMarkers(expr, data, nil)
+		_, _, err := resolveDSLStringMarkers(expr, data, nil)
 		require.Error(t, err)
 
 		m := &Matcher{

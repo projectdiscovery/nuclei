@@ -33,17 +33,23 @@ type stringLiteralSpan struct {
 	quote byte
 }
 
-func resolveDSLStringMarkers(expression string, data map[string]interface{}, options *types.Options) (string, error) {
+// resolveDSLStringMarkers replaces the template markers inside the string
+// literals of a DSL expression with the values they name, escaped for the
+// literal they sit in, so the expression can be compiled again with the values
+// in place. It also reports whether any marker rendered to the empty string,
+// because such a marker leaves an empty needle behind and the expression is then
+// satisfied by every response.
+func resolveDSLStringMarkers(expression string, data map[string]interface{}, options *types.Options) (string, bool, error) {
 	// Resolve only marker spans already present in the compiled DSL source.
 	// Values are escaped for the surrounding string literal before recompilation.
 	stringSpans := findStringLiteralSpans(expression)
 	markers, err := findDSLStringMarkers(expression, data, stringSpans)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	if len(markers) == 0 {
-		return "", fmt.Errorf("unresolved DSL placeholders must be inside string literals")
+		return "", false, fmt.Errorf("unresolved DSL placeholders must be inside string literals")
 	}
 
 	sort.Slice(markers, func(i, j int) bool {
@@ -51,6 +57,7 @@ func resolveDSLStringMarkers(expression string, data map[string]interface{}, opt
 	})
 
 	resolved := expression
+	emptyNeedle := false
 	for _, marker := range markers {
 		result, err := render.Render(render.Input{
 			Text:    "{{" + marker.expr + "}}",
@@ -58,14 +65,23 @@ func resolveDSLStringMarkers(expression string, data map[string]interface{}, opt
 			Options: options,
 		})
 		if err != nil {
-			return "", err
+			return "", false, err
+		}
+
+		// A literal that is nothing but this marker renders to nothing when the
+		// value is empty, which leaves an empty needle behind. A literal with text
+		// of its own keeps that text as the needle, so it is still a real check.
+		if result.Text == "" {
+			if span, ok := stringLiteralForSpan(stringSpans, marker.start, marker.end); ok && span.start == marker.start && span.end == marker.end {
+				emptyNeedle = true
+			}
 		}
 
 		replacement := expressions.EscapeStringValue(result.Text, marker.quote)
 		resolved = resolved[:marker.start] + replacement + resolved[marker.end:]
 	}
 
-	return resolved, nil
+	return resolved, emptyNeedle, nil
 }
 
 func findDSLStringMarkers(expression string, data map[string]interface{}, stringSpans []stringLiteralSpan) ([]dslStringMarker, error) {
