@@ -108,7 +108,13 @@ func main() {
 		errorCounter := 0
 		for _, item := range options.Templates {
 			err := filepath.WalkDir(item, func(iterItem string, d fs.DirEntry, err error) error {
-				if err != nil || d.IsDir() || !strings.HasSuffix(iterItem, extensions.YAML) {
+				if err != nil {
+					// a path that cannot be read is not a template that signed
+					options.Logger.Error().Msgf("could not read %s: %s\n", iterItem, err)
+					errorCounter++
+					return nil
+				}
+				if d.IsDir() || !strings.HasSuffix(iterItem, extensions.YAML) {
 					// skip non yaml files
 					return nil
 				}
@@ -127,9 +133,16 @@ func main() {
 			})
 			if err != nil {
 				options.Logger.Error().Msgf("%s\n", err)
+				errorCounter++
 			}
 		}
 		options.Logger.Info().Msgf("All templates signatures were elaborated success=%d failed=%d\n", successCounter, errorCounter)
+		if errorCounter > 0 {
+			// A step that signs a template set reads the exit status, not the
+			// log: a run that could not sign everything it was given has not
+			// succeeded, and reporting zero would let it pass unnoticed.
+			fatalf("Could not sign %d template(s)\n", errorCounter)
+		}
 		return
 	}
 
