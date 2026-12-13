@@ -117,3 +117,51 @@ func TestSignTemplateImportsReportsWhatItBound(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"helper.sh"}, imports)
 }
+
+const importRelativeToTemplatesRoot = `id: sign-import-root
+
+info:
+  name: Sign Import Root
+  author: pdteam
+  severity: info
+
+code:
+  - engine:
+      - sh
+      - -c
+    source: protocols/code/pyfile.py
+`
+
+// TestSignTemplateReadsAnImportRelativeToTheWorkingDirectory covers a template
+// that names its helper relative to the directory nuclei was started from, the
+// way the integration fixtures do. Joining that reference with the template's
+// own directory produces a doubled path, so signing has to fall back to the
+// reference as written instead of failing.
+func TestSignTemplateReadsAnImportRelativeToTheWorkingDirectory(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+	templates.UseOptionsForSigner(options)
+
+	templateSigner := ciTemplateSigner(t)
+	withDefaultTemplateSigner(t, templateSigner)
+
+	root := t.TempDir()
+	codeDir := filepath.Join(root, "protocols", "code")
+	require.NoError(t, os.MkdirAll(codeDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(codeDir, "pyfile.py"), []byte("print('hello')\n"), 0o600))
+	templatePath := filepath.Join(codeDir, "py-file.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(importRelativeToTemplatesRoot), 0o600))
+
+	t.Chdir(root)
+
+	imports, err := templates.SignTemplateImports(templateSigner, templatePath)
+	require.NoError(t, err)
+	require.Equal(t, []string{"protocols/code/pyfile.py"}, imports)
+
+	verified, err := templates.VerifyTemplateSignature(templatePath)
+	require.NoError(t, err)
+	require.True(t, verified)
+}
