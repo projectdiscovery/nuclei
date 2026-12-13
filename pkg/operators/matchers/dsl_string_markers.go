@@ -36,9 +36,9 @@ type stringLiteralSpan struct {
 // resolveDSLStringMarkers replaces the template markers inside the string
 // literals of a DSL expression with the values they name, escaped for the
 // literal they sit in, so the expression can be compiled again with the values
-// in place. It also reports whether any marker rendered to the empty string,
-// because such a marker leaves an empty needle behind and the expression is then
-// satisfied by every response.
+// in place. It also reports whether the expression checks with an empty needle,
+// which happens when a marker that rendered to the empty string is the argument
+// of the one call the expression makes.
 func resolveDSLStringMarkers(expression string, data map[string]interface{}, options *types.Options) (string, bool, error) {
 	// Resolve only marker spans already present in the compiled DSL source.
 	// Values are escaped for the surrounding string literal before recompilation.
@@ -57,7 +57,7 @@ func resolveDSLStringMarkers(expression string, data map[string]interface{}, opt
 	})
 
 	resolved := expression
-	emptyNeedle := false
+	var emptySpans []textSpan
 	for _, marker := range markers {
 		result, err := render.Render(render.Input{
 			Text:    "{{" + marker.expr + "}}",
@@ -73,7 +73,7 @@ func resolveDSLStringMarkers(expression string, data map[string]interface{}, opt
 		// of its own keeps that text as the needle, so it is still a real check.
 		if result.Text == "" {
 			if span, ok := stringLiteralForSpan(stringSpans, marker.start, marker.end); ok && span.start == marker.start && span.end == marker.end {
-				emptyNeedle = true
+				emptySpans = append(emptySpans, textSpan{start: marker.start, end: marker.end})
 			}
 		}
 
@@ -81,7 +81,100 @@ func resolveDSLStringMarkers(expression string, data map[string]interface{}, opt
 		resolved = resolved[:marker.start] + replacement + resolved[marker.end:]
 	}
 
-	return resolved, emptyNeedle, nil
+	return resolved, checksWithEmptyNeedle(expression, emptySpans), nil
+}
+
+// checksWithEmptyNeedle reports whether the expression does its check with one of
+// the empty literals. Only a call that is the whole expression, under at most one
+// leading "!", checks with its arguments: there an empty needle makes the call
+// true for every response. Everywhere else the empty value is a value like any
+// other, so '{{empty}}' == ” is an intentional empty-value comparison and the
+// other terms of a compound expression still decide the match.
+func checksWithEmptyNeedle(expression string, emptySpans []textSpan) bool {
+	if len(emptySpans) == 0 {
+		return false
+	}
+
+	open, close, ok := soleCallParens(expression)
+	if !ok {
+		return false
+	}
+
+	for _, span := range emptySpans {
+		if span.start > open && span.end < close {
+			return true
+		}
+	}
+
+	return false
+}
+
+// soleCallParens returns the offsets of the parentheses of the one call the
+// expression makes, when the expression is that call under at most one leading
+// "!".
+func soleCallParens(expression string) (int, int, bool) {
+	start := 0
+	for start < len(expression) && isSpaceByte(expression[start]) {
+		start++
+	}
+	if start < len(expression) && expression[start] == '!' {
+		start++
+		for start < len(expression) && isSpaceByte(expression[start]) {
+			start++
+		}
+	}
+
+	name := start
+	for name < len(expression) && isIdentifierByte(expression[name]) {
+		name++
+	}
+	if name == start {
+		return 0, 0, false
+	}
+	for name < len(expression) && isSpaceByte(expression[name]) {
+		name++
+	}
+	if name >= len(expression) || expression[name] != '(' {
+		return 0, 0, false
+	}
+
+	depth := 0
+	var quote byte
+	for index := name; index < len(expression); index++ {
+		char := expression[index]
+		switch {
+		case quote != 0:
+			if char == '\\' {
+				index++
+			} else if char == quote {
+				quote = 0
+			}
+		case char == '\'' || char == '"':
+			quote = char
+		case char == '(':
+			depth++
+		case char == ')':
+			depth--
+			if depth == 0 {
+				for rest := index + 1; rest < len(expression); rest++ {
+					if !isSpaceByte(expression[rest]) {
+						return 0, 0, false
+					}
+				}
+				return name, index, true
+			}
+		}
+	}
+
+	return 0, 0, false
+}
+
+func isSpaceByte(char byte) bool {
+	return char == ' ' || char == '\t' || char == '\n' || char == '\r'
+}
+
+func isIdentifierByte(char byte) bool {
+	return char == '_' || char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9'
 }
 
 func findDSLStringMarkers(expression string, data map[string]interface{}, stringSpans []stringLiteralSpan) ([]dslStringMarker, error) {

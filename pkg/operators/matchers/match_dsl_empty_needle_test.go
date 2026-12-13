@@ -102,3 +102,26 @@ func TestMatchDSLNonEmptyNeedleUnchanged(t *testing.T) {
 		})
 	}
 }
+
+// TestMatchDSLEmptyValueOutsideANeedle covers an empty value that the expression
+// does not check with. A literal that is nothing but a marker, used in a
+// comparison, is an intentional empty-value check; inside a compound expression
+// the other terms still decide. Neither may be skipped as an empty needle.
+func TestMatchDSLEmptyValueOutsideANeedle(t *testing.T) {
+	data := map[string]interface{}{"body": "nothing to see here", "empty": "", "status_code": 200}
+
+	t.Run("comparison", func(t *testing.T) {
+		matcher := compileDSLMatcher(t, "or", false, `'{{empty}}' == ''`)
+		require.True(t, matcher.MatchDSL(data), "an empty-value comparison is a real check")
+	})
+
+	t.Run("compound", func(t *testing.T) {
+		matcher := compileDSLMatcher(t, "or", false, `!contains(body, '{{empty}}') || status_code == 200`)
+		require.True(t, matcher.MatchDSL(data), "the terms around the empty needle still decide")
+	})
+
+	t.Run("negated needle alone", func(t *testing.T) {
+		matcher := compileDSLMatcher(t, "or", false, `!contains(body, '{{empty}}')`)
+		require.False(t, matcher.MatchDSL(data), "a negated empty needle is still not a check")
+	})
+}
