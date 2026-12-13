@@ -48,8 +48,12 @@ func BenchmarkApplyExclusions(b *testing.B) {
 	cases := []struct {
 		targets    int
 		exclusions int
+		// perValue is skipped where one value at a time walks so many inputs
+		// that a single run takes minutes.
+		perValue bool
 	}{
-		{targets: 10000, exclusions: 200},
+		{targets: 10000, exclusions: 200, perValue: true},
+		{targets: 100000, exclusions: 200, perValue: true},
 		{targets: 100000, exclusions: 2000},
 	}
 	for _, size := range cases {
@@ -60,6 +64,9 @@ func BenchmarkApplyExclusions(b *testing.B) {
 				input.excludeTargets(excludes)
 			}
 		})
+		if !size.perValue {
+			continue
+		}
 		b.Run(fmt.Sprintf("per-value/targets=%d/exclusions=%d", size.targets, size.exclusions), func(b *testing.B) {
 			input, excludes := newExcludeBenchProvider(b, size.targets, size.exclusions, 7)
 			b.ResetTimer()
