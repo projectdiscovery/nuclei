@@ -157,6 +157,13 @@ func New(cfg *Config) (*Store, error) {
 		return nil, err
 	}
 
+	// A store is one load: the templates it parses share one copy of the
+	// executor options, and a later load that reuses the same options after
+	// changing them takes a fresh copy rather than the previous load's.
+	if cfg.ExecutorOptions != nil {
+		cfg.ExecutorOptions.ResetSharedOptions()
+	}
+
 	store := &Store{
 		id:             cfg.StoreId,
 		config:         cfg,
