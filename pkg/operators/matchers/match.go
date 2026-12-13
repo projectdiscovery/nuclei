@@ -288,6 +288,21 @@ func (matcher *Matcher) MatchBinary(corpus string) (bool, []string) {
 	return false, []string{}
 }
 
+// hasExpressionMarkers reports whether the expression at index i still holds
+// template markers. The answer is recorded when the matcher is compiled; a
+// matcher built without compiling its expressions is checked here.
+func (matcher *Matcher) hasExpressionMarkers(i int) bool {
+	if i < len(matcher.dslMarkers) {
+		return matcher.dslMarkers[i]
+	}
+
+	if i >= len(matcher.dslCompiled) {
+		return false
+	}
+
+	return expressions.ContainsUnresolvedVariables(matcher.dslCompiled[i].String()) != nil
+}
+
 // MatchDSL matches on a generic map result
 func (matcher *Matcher) MatchDSL(data map[string]interface{}) bool {
 	return matcher.MatchDSLWithOptions(data, nil)
@@ -301,7 +316,7 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, options
 
 	// Iterate over all the expressions accepted as valid
 	for i, expression := range matcher.dslCompiled {
-		if varErr := expressions.ContainsUnresolvedVariables(expression.String()); varErr != nil {
+		if matcher.hasExpressionMarkers(i) {
 			resolvedExpression, err := resolveDSLStringMarkers(expression.String(), data, options)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
