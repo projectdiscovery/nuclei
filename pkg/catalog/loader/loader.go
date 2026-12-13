@@ -457,19 +457,18 @@ func (store *Store) cacheValidatedMetadata(templatePath string, template *templa
 	return metadata
 }
 
+// metadataValidForParser reports whether the index entry describes the file the
+// parser would read now. An entry validated under a different syntax policy does
+// not, and neither does any entry for a template parsed with include expansion:
+// its info comes from files the index does not describe, so only the parse can
+// tell whether they changed.
 func (store *Store) metadataValidForParser(metadata *index.Metadata) bool {
 	parser, ok := store.config.ExecutorOptions.Parser.(*templates.Parser)
+	if !ok || parser.NoStrictSyntax {
+		return false
+	}
 
-	return ok && metadata.IsValidatedFor(!parser.NoStrictSyntax)
-}
-
-// parserExpandsIncludes reports whether the parser expands include directives,
-// which makes a template's metadata depend on files the index does not
-// describe.
-func parserExpandsIncludes(store *Store) bool {
-	parser, ok := store.config.ExecutorOptions.Parser.(*templates.Parser)
-
-	return ok && parser.NoStrictSyntax
+	return metadata.IsValidatedFor(true)
 }
 
 // LoadTemplateTags loads template tags count using metadata index when possible.
@@ -599,10 +598,6 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 	// index path.
 	jsonlListing := store.config.ExecutorOptions.Options.JSONL &&
 		!store.config.ExecutorOptions.Options.TemplateDisplay
-	// With -no-strict-syntax a template can take part of its info from a
-	// same-directory include (pkg/utils/yaml), and the index describes only the
-	// file it validated, so those templates parse on every listing.
-	includesExpanded := parserExpandsIncludes(store)
 	// Include conditions need the parsed template, so nothing can be answered
 	// from the index for them.
 	requiresTemplateParse := len(store.config.IncludeConditions) > 0
@@ -625,7 +620,7 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 		// which the index does not hold, and a template parsed with include
 		// expansion takes part of its info from a file the index does not
 		// describe.
-		if isListOrDisplay && !jsonlListing && !includesExpanded && !requiresTemplateParse &&
+		if isListOrDisplay && !jsonlListing && !requiresTemplateParse &&
 			cachedMetadata != nil && store.metadataValidForParser(cachedMetadata) {
 			if template := listingTemplate(cachedMetadata); template != nil {
 				listing[templatePath] = template

@@ -163,12 +163,12 @@ func TestJSONLListingParsesTheTemplate(t *testing.T) {
 		"a jsonl listing carries the fields the index does not hold")
 }
 
-// A template parsed with include expansion takes part of its info from a file
-// the index does not describe, so it is parsed on every listing: changing the
-// included file alone must not leave the parent listed with stale metadata.
-//
-//nolint:paralleltest // the templates directory of the default config is shared
-func TestListingParsesTemplatesThatExpandIncludes(t *testing.T) {
+// includeExpansionFixture writes a template whose info comes from a
+// same-directory include, and returns the include path and a factory for a
+// listing store whose parser expands includes.
+func includeExpansionFixture(t *testing.T) (string, func() *Store) {
+	t.Helper()
+
 	root := t.TempDir()
 	include := filepath.Join(root, "info.yaml")
 	parent := filepath.Join(root, "parent.yaml")
@@ -187,8 +187,7 @@ func TestListingParsesTemplatesThatExpandIncludes(t *testing.T) {
 	index, err := metadataindex.NewIndex(t.TempDir())
 	require.NoError(t, err, "could not create metadata index")
 
-	// the parser that expands includes is the lax one
-	laxStore := func() *Store {
+	return include, func() *Store {
 		options := testutils.DefaultOptions.Copy()
 		options.TemplateList = true
 		options.NoStrictSyntax = true
@@ -205,6 +204,15 @@ func TestListingParsesTemplatesThatExpandIncludes(t *testing.T) {
 		store.finalTemplates = []string{root}
 		return store
 	}
+}
+
+// A template parsed with include expansion takes part of its info from a file
+// the index does not describe, so it is parsed on every listing: changing the
+// included file alone must not leave the parent listed with stale metadata.
+//
+//nolint:paralleltest // the templates directory of the default config is shared
+func TestListingParsesTemplatesThatExpandIncludes(t *testing.T) {
+	include, laxStore := includeExpansionFixture(t)
 
 	// the first listing writes the index for the parent file
 	first := laxStore()
@@ -219,4 +227,25 @@ func TestListingParsesTemplatesThatExpandIncludes(t *testing.T) {
 	require.NoError(t, store.LoadTemplatesOnlyMetadata())
 	require.Empty(t, listedIDs(store),
 		"a template whose include no longer parses is not listed from stale metadata")
+}
+
+// The tag listing answers from the index as well, and the same rule applies: the
+// tags of a parent whose include stopped parsing are not counted from the entry
+// the index still holds for the parent file.
+//
+//nolint:paralleltest // the templates directory of the default config is shared
+func TestTemplateTagsParseTemplatesThatExpandIncludes(t *testing.T) {
+	include, laxStore := includeExpansionFixture(t)
+
+	tags, err := laxStore().LoadTemplateTags()
+	require.NoError(t, err, "could not load template tags")
+	require.Equal(t, 1, tags["listing"], "the tag of the parent template is counted")
+
+	// the included file alone changes, as above
+	require.NoError(t, os.WriteFile(include, []byte("name: [unclosed\n"), 0o600))
+
+	tags, err = laxStore().LoadTemplateTags()
+	require.NoError(t, err, "could not load template tags")
+	require.Zero(t, tags["listing"],
+		"the tags of a template whose include no longer parses are not counted from stale metadata")
 }
