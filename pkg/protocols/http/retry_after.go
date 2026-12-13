@@ -69,7 +69,11 @@ func (request *Request) sendWithRetryAfter(ctx context.Context, key string, send
 		request.observeHostBackoff(key, resp, nil)
 		gologger.Verbose().Msgf("[%s] the host asked to wait %s before this request is sent again\n", request.options.TemplateID, wait)
 		drainAndClose(resp)
-		if !waitFor(ctx, wait) {
+		// With -host-backoff the governor holds the resend for the delay this
+		// answer earned, which is at least the Retry-After, and rateLimitTake
+		// below waits it. Waiting here as well would hold the resend for the
+		// Retry-After twice and eat the send deadline the cap is meant to fit.
+		if !request.hostBackoffOn() && !waitFor(ctx, wait) {
 			// The scan is stopping. Report the answer the host gave rather
 			// than an error the template would read as a failed request. The
 			// body was drained above, and a drained body reads back as an
@@ -91,6 +95,12 @@ func (request *Request) sendWithRetryAfter(ctx context.Context, key string, send
 		}
 	}
 	return resp, nil
+}
+
+// hostBackoffOn reports whether a per-host governor is configured, which is
+// what makes an explicit Retry-After wait redundant.
+func (request *Request) hostBackoffOn() bool {
+	return request.options != nil && request.options.HostBackoff != nil
 }
 
 // waitFor sleeps for d and reports whether the wait finished. A cancelled

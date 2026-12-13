@@ -110,6 +110,49 @@ func TestRateLimitResponseIsSentAgain(t *testing.T) {
 	}
 }
 
+// The template's duration measures the answer, not the wait the host asked for
+// before it. A template that matches on duration would otherwise match a host
+// that only rate-limited it.
+func TestRateLimitResendDoesNotCountTheWaitInDuration(t *testing.T) {
+	var hits atomic.Int32
+	server := rateLimitedTarget(t, http.StatusTooManyRequests, "1", &hits, nil)
+	defer server.Close()
+
+	options := testutils.DefaultOptions.Copy()
+	options.ExecutionId = t.Name()
+	testutils.Init(options)
+
+	request := &Request{
+		ID:         "rate-limit-duration",
+		Method:     HTTPMethodTypeHolder{MethodType: HTTPGet},
+		Path:       []string{"{{BaseURL}}/"},
+		RetryAfter: true,
+		Operators: operators.Operators{Matchers: []*matchers.Matcher{{
+			Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher},
+			DSL:  []string{"duration < 0.5"},
+		}}},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   request.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	require.NoError(t, request.Compile(executerOpts))
+
+	var matched bool
+	require.NoError(t, request.ExecuteWithResults(
+		contextargs.NewWithInput(context.Background(), server.URL),
+		make(output.InternalEvent),
+		make(output.InternalEvent),
+		func(event *output.InternalWrappedEvent) {
+			if event.OperatorsResult != nil && event.OperatorsResult.Matched {
+				matched = true
+			}
+		},
+	))
+	require.Equal(t, int32(2), hits.Load(), "the request has to be sent again")
+	require.True(t, matched, "duration has to measure the answer, not the Retry-After wait before it")
+}
+
 // A resend sends the payload again, not the tail the refused attempt left
 // unread.
 func TestRateLimitResendSendsTheBodyAgain(t *testing.T) {
@@ -253,8 +296,9 @@ func TestRateLimitResendWaitsForTheHostBackoff(t *testing.T) {
 	options.ExecutionId = t.Name()
 	testutils.Init(options)
 
-	// The refused attempt earns this host a two second delay, so the resend has
-	// to wait the Retry-After and then that delay before it is sent.
+	// The refused attempt earns this host a two second delay, which is longer
+	// than the Retry-After it asked for, so the resend waits that delay once
+	// before it is sent.
 	governor := hostbackoff.New(hostbackoff.Config{Step: 2 * time.Second, Max: 2 * time.Second})
 
 	request := &Request{
@@ -291,16 +335,17 @@ func TestRateLimitResendWaitsForTheHostBackoff(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	require.Len(t, seen, 2, "the request has to be sent again")
-	// The resend waits the Retry-After and then its own slot in the host's
-	// earned delay, so the gap between the two hits is that sum. The bound is a
-	// window rather than a floor on purpose: a timer may fire a fraction of a
-	// millisecond early, and a bare "at least" comparison would then fail a wait
-	// that was honoured. The window still separates the two behaviours, since a
-	// resend that skipped the earned delay lands 2s below it.
-	const wantGap = 3 * time.Second
+	// The governor already holds the resend for the delay the 429 earned, which
+	// is at least the Retry-After, so the gap between the two hits is that delay
+	// and not the delay plus the Retry-After. The bound is a window rather than a
+	// floor on purpose: a timer may fire a fraction of a millisecond early, and a
+	// bare "at least" comparison would then fail a wait that was honoured. The
+	// window still separates the two behaviours: waiting the Retry-After on top
+	// of the earned delay lands a second above it.
+	const wantGap = 2 * time.Second
 	const gapTolerance = 500 * time.Millisecond
 	require.InDelta(t, wantGap.Seconds(), seen[1].Sub(seen[0]).Seconds(), gapTolerance.Seconds(),
-		"the resend has to wait the Retry-After and the host's earned delay")
+		"the resend has to wait the host's earned delay once, not the Retry-After as well")
 }
 
 // Resending is opt-in. -retries defaults to 1, so resending by default would
