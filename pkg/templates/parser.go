@@ -106,7 +106,7 @@ func (p *Parser) CompiledCache() *Cache {
 func (p *Parser) ParsedCount() int {
 	p.Lock()
 	defer p.Unlock()
-	return len(p.parsedTemplatesCache.items.Map)
+	return p.parsedTemplatesCache.count()
 }
 
 func (p *Parser) CompiledCount() int {
@@ -173,7 +173,7 @@ func MatchLoadFilters(template *Template, templatePath string, tagFilter *TagFil
 
 // ParseTemplate parses a template and returns a *templates.Template structure
 func (p *Parser) ParseTemplate(templatePath string, catalog catalog.Catalog) (any, error) {
-	value, _, err := p.parsedTemplatesCache.Has(templatePath)
+	value, _, err := p.parsedTemplatesCache.HasForSyntax(templatePath, p.NoStrictSyntax)
 	if value != nil {
 		return value, err
 	}
@@ -184,7 +184,7 @@ func (p *Parser) ParseTemplate(templatePath string, catalog catalog.Catalog) (an
 	// cache between the optimistic lookup above and becoming the flight leader.
 	key := fmt.Sprintf("%t:%s", p.NoStrictSyntax, templatePath)
 	loaded, loadErr, _ := p.parsedTemplatesCache.loads.Do(key, func() (any, error) {
-		cached, _, cachedErr := p.parsedTemplatesCache.Has(templatePath)
+		cached, _, cachedErr := p.parsedTemplatesCache.HasForSyntax(templatePath, p.NoStrictSyntax)
 		if cached != nil {
 			return cached, cachedErr
 		}
@@ -244,9 +244,9 @@ func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (an
 	}
 
 	if cacheSource {
-		p.parsedTemplatesCache.Store(templatePath, template, sourceData, nil)
+		p.parsedTemplatesCache.StoreForSyntax(templatePath, template, sourceData, nil, p.NoStrictSyntax)
 	} else {
-		p.parsedTemplatesCache.StoreWithoutRaw(templatePath, template, nil)
+		p.parsedTemplatesCache.StoreForSyntax(templatePath, template, nil, nil, p.NoStrictSyntax)
 	}
 
 	return template, nil

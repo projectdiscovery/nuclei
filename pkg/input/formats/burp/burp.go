@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/pkg/errors"
+	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/types"
 	burpxml "github.com/projectdiscovery/utils/parsers/burp/xml"
@@ -51,7 +52,8 @@ func (j *BurpFormat) Parse(input io.Reader, resultsCb formats.ParseReqRespCallba
 		}
 		rawRequest, err := types.ParseRawRequestWithURL(reqRaw, item.URL)
 		if err != nil {
-			return errors.Wrap(err, "could not parse raw request")
+			gologger.Warning().Msgf("burp: Could not parse request %s: %s\n", item.URL, err)
+			continue
 		}
 
 		respRaw := item.Response.Body

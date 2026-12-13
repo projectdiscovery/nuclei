@@ -5,9 +5,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
@@ -22,7 +27,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
-	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	permissionutil "github.com/projectdiscovery/utils/permission"
 )
 
@@ -298,4 +302,452 @@ func TestFileExecuteWithResultsBulkSizeBelowOne(t *testing.T) {
 			require.Equal(t, 1, matched)
 		})
 	}
+}
+
+// A line longer than the line cap must not silently end the scan: the rest of
+// the file still has to be matched. The cap is lowered so the test stays small.
+func TestFileExecuteWithLongLine(t *testing.T) {
+	old := maxLineSize
+	maxLineSize = 1024
+	t.Cleanup(func() { maxLineSize = old })
+
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+	templateID := "testing-file-long-line"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+
+	request := &Request{
+		ID:         templateID,
+		MaxSize:    "1Gb",
+		Extensions: []string{"all"},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Name:  "test",
+				Part:  "raw",
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Words: []string{"needle"},
+			}},
+		},
+		options: executerOpts,
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	tempDir := t.TempDir()
+	data := strings.Repeat("a", int(maxLineSize)*3+1) + "\nneedle\n"
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "big.txt"), []byte(data), permissionutil.TempFilePermission))
+
+	var matched int
+	input := contextargs.NewWithInput(t.Context(), filepath.Join(tempDir, "big.txt"))
+	err := request.ExecuteWithResults(input, nil, nil, func(event *output.InternalWrappedEvent) {
+		matched += len(event.Results)
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, matched, "match after a line longer than the scanner buffer was never reported")
+}
+
+// A file that exactly fills the AND-condition chunk buffer must still be
+// matched: it used to be mistaken for a token too long, silently ending the
+// scan with no matches and no error.
+func TestFileExecuteWithAndConditionExactChunk(t *testing.T) {
+	old := defaultMaxReadSize
+	defaultMaxReadSize = 1024
+	t.Cleanup(func() { defaultMaxReadSize = old })
+
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+	templateID := "testing-file-and-chunk"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+
+	request := &Request{
+		ID:         templateID,
+		MaxSize:    "1Gb",
+		Extensions: []string{"all"},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Name:  "test",
+				Part:  "raw",
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Words: []string{"needle"},
+			}},
+			MatchersCondition: "and",
+		},
+		options: executerOpts,
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	tempDir := t.TempDir()
+	// exactly one full chunk followed by more content
+	data := strings.Repeat("a", int(defaultMaxReadSize)) + "needle"
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "chunk.txt"), []byte(data), permissionutil.TempFilePermission))
+
+	var matched int
+	input := contextargs.NewWithInput(t.Context(), filepath.Join(tempDir, "chunk.txt"))
+	err := request.ExecuteWithResults(input, nil, nil, func(event *output.InternalWrappedEvent) {
+		matched += len(event.Results)
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, matched, "file that exactly fills the AND chunk buffer was silently never matched")
+}
+
+// After an exact-size AND chunk, the scanner's final EOF call carries no
+// data. Emitting that empty token would match empty content, which a
+// negative matcher that failed on the real content treats as a finding.
+func TestFileExecuteWithAndConditionExactChunkNoEmptyTail(t *testing.T) {
+	old := defaultMaxReadSize
+	defaultMaxReadSize = 1024
+	t.Cleanup(func() { defaultMaxReadSize = old })
+
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+	templateID := "testing-file-and-empty-tail"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+
+	request := &Request{
+		ID:         templateID,
+		MaxSize:    "1Gb",
+		Extensions: []string{"all"},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Name:     "test",
+				Part:     "raw",
+				Type:     matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Words:    []string{"needle"},
+				Negative: true,
+			}},
+			MatchersCondition: "and",
+		},
+		options: executerOpts,
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	tempDir := t.TempDir()
+	// exactly one full chunk, containing the word the negative matcher rejects
+	data := "needle" + strings.Repeat("a", int(defaultMaxReadSize)-len("needle"))
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "chunk.txt"), []byte(data), permissionutil.TempFilePermission))
+
+	var matched int
+	input := contextargs.NewWithInput(t.Context(), filepath.Join(tempDir, "chunk.txt"))
+	err := request.ExecuteWithResults(input, nil, nil, func(event *output.InternalWrappedEvent) {
+		matched += len(event.Results)
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, matched, "empty tail chunk after an exact-size chunk produced a false match")
+}
+
+// Line mode must not allocate the 100Mb chunk buffer for a small file:
+// ReadString accumulates long lines regardless of the reader's buffer size.
+func TestFileLineModeSmallFileDoesNotAllocateChunkBuffer(t *testing.T) {
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+	templateID := "testing-file-line-alloc"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+
+	request := &Request{
+		ID:         templateID,
+		MaxSize:    "1Gb",
+		Extensions: []string{"all"},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Name:  "test",
+				Part:  "raw",
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Words: []string{"needle"},
+			}},
+		},
+		options: executerOpts,
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	tempDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "small.txt"), []byte("needle\n"), permissionutil.TempFilePermission))
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	var matched int
+	input := contextargs.NewWithInput(t.Context(), filepath.Join(tempDir, "small.txt"))
+	err := request.ExecuteWithResults(input, nil, nil, func(event *output.InternalWrappedEvent) {
+		matched += len(event.Results)
+	})
+	runtime.ReadMemStats(&after)
+	require.NoError(t, err)
+	require.Equal(t, 1, matched)
+	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(chunkSize)/2,
+		"scanning a small file allocated nearly the whole chunk buffer")
+}
+
+// The memory held for one line is bounded: a longer line comes out in chunks
+// of at most the cap, and the lines around it are unchanged.
+type readLineResult struct {
+	line string
+	more bool
+}
+
+func readAllLines(t *testing.T, input string, max int) []readLineResult {
+	t.Helper()
+	reader := newLineReader(strings.NewReader(input), max)
+	var got []readLineResult
+	for {
+		line, more, err := reader.readLine()
+		if err != nil {
+			require.ErrorIs(t, err, io.EOF)
+			return got
+		}
+		require.LessOrEqual(t, len(line), max)
+		got = append(got, readLineResult{line, more})
+	}
+}
+
+func TestLineReaderBoundsLineLength(t *testing.T) {
+	input := strings.Repeat("a", 20) + "\nb\n\nc\r\nd" + strings.Repeat("e", 8) + "\nlast"
+	require.Equal(t, []readLineResult{
+		{"aaaaaaaa", true}, {"aaaaaaaa", true}, {"aaaa", false}, // 20 bytes, split at the cap
+		{"b", false}, {"", false}, {"c", false}, // blank line kept, \r trimmed
+		{"deeeeeee", true}, // 8 bytes plus its newline does not add an empty line
+		{"e", false},
+		{"last", false},
+	}, readAllLines(t, input, 8))
+}
+
+func TestLineReaderTerminatorAfterExactCap(t *testing.T) {
+	// a chunk that exactly fills the cap owns its CRLF, \n or final \r
+	for name, input := range map[string]string{
+		"crlf":      "aaaaaaaa\r\nnext",
+		"lf":        "aaaaaaaa\nnext",
+		"cr at eof": "aaaaaaaa\r",
+	} {
+		got := readAllLines(t, input, 8)
+		require.Equal(t, readLineResult{"aaaaaaaa", false}, got[0], name)
+		if name == "cr at eof" {
+			require.Len(t, got, 1, name)
+		} else {
+			require.Equal(t, []readLineResult{{"aaaaaaaa", false}, {"next", false}}, got, name)
+		}
+	}
+}
+
+func TestLineReaderTrimsCRSplitByCap(t *testing.T) {
+	// the cap falls between the last byte and the \r of a CRLF line end, or
+	// right before a final \r: the \r is a terminator, not line content
+	require.Equal(t, []readLineResult{{"aaaaaaa", false}, {"next", false}}, readAllLines(t, "aaaaaaa\r\nnext", 8))
+	require.Equal(t, []readLineResult{{"aaaaaaa", false}, {"next", false}}, readAllLines(t, "aaaaaaa\nnext", 8))
+	require.Equal(t, []readLineResult{{"aaaaaaa", false}}, readAllLines(t, "aaaaaaa\r", 8))
+	require.Equal(t, []readLineResult{{"aaaaaaa", false}}, readAllLines(t, "aaaaaaa\r\n", 8))
+}
+
+func TestLineReaderKeepsLoneCRLineAtEOF(t *testing.T) {
+	// a final line that is only \r is an empty line, not the end of input
+	require.Equal(t, []readLineResult{{"a", false}, {"", false}}, readAllLines(t, "a\n\r", 8))
+}
+
+type errAfterReader struct {
+	data string
+	err  error
+}
+
+func (r *errAfterReader) Read(p []byte) (int, error) {
+	if r.data == "" {
+		return 0, r.err
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, nil
+}
+
+func TestLineReaderReportsErrorAfterExactCap(t *testing.T) {
+	boom := errors.New("input/output error")
+	reader := newLineReader(&errAfterReader{data: "aaaaaaaa", err: boom}, 8)
+	line, _, err := reader.readLine()
+	require.NoError(t, err)
+	require.Equal(t, "aaaaaaaa", line)
+	_, _, err = reader.readLine()
+	require.ErrorIs(t, err, boom)
+}
+
+// failingReader serves data, then fails like a file that hits an I/O error.
+type failingReader struct {
+	data []byte
+	err  error
+}
+
+func (r *failingReader) Read(p []byte) (int, error) {
+	if len(r.data) == 0 {
+		return 0, r.err
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, nil
+}
+
+func newReadErrorTestRequest(t *testing.T, id string) (*Request, *contextargs.Context) {
+	t.Helper()
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   id,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	request := &Request{
+		ID:         id,
+		MaxSize:    "1Gb",
+		Extensions: []string{"all"},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Name:  "test",
+				Part:  "raw",
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Words: []string{"needle"},
+			}},
+		},
+		options: executerOpts,
+	}
+	require.NoError(t, request.Compile(executerOpts))
+	return request, contextargs.NewWithInput(t.Context(), "file.txt")
+}
+
+// A read error after a match must not drop the match: it is a real finding.
+func TestProcessReaderKeepsMatchesOnReadError(t *testing.T) {
+	request, input := newReadErrorTestRequest(t, "testing-file-read-error")
+	readErr := errors.New("input/output error")
+
+	event, matches, err := request.processReader(&failingReader{data: []byte("needle\nmore"), err: readErr}, "file.txt", input, 0, nil)
+	require.NoError(t, err)
+	require.NotNil(t, event)
+	require.Len(t, matches, 1)
+	require.Len(t, event.Results, 1)
+
+	// With nothing found, the read error is still reported.
+	_, _, err = request.processReader(&failingReader{data: []byte("nothing\n"), err: readErr}, "file.txt", input, 0, nil)
+	require.ErrorIs(t, err, readErr)
+}
+
+// A line split by the cap is still one line: matches after it report the
+// right line number.
+func TestFileLineNumbersAfterLongLine(t *testing.T) {
+	old := maxLineSize
+	maxLineSize = 16
+	t.Cleanup(func() { maxLineSize = old })
+
+	request, input := newReadErrorTestRequest(t, "testing-file-line-numbers")
+	data := strings.Repeat("a", 50) + "\nneedle\n"
+	_, matches, err := request.processReader(strings.NewReader(data), "file.txt", input, 0, nil)
+	require.NoError(t, err)
+	require.Len(t, matches, 1)
+	require.Equal(t, 2, matches[0].Line)
+}
+
+// A file that is empty from the start still has its one empty token matched,
+// so a negative matcher can report it.
+func TestFileExecuteWithAndConditionEmptyFile(t *testing.T) {
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+	templateID := "testing-file-and-empty-file"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	request := &Request{
+		ID:         templateID,
+		MaxSize:    "1Gb",
+		Extensions: []string{"all"},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Name:     "test",
+				Part:     "raw",
+				Type:     matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Words:    []string{"needle"},
+				Negative: true,
+			}},
+			MatchersCondition: "and",
+		},
+		options: executerOpts,
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	tempDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "empty.txt"), nil, permissionutil.TempFilePermission))
+
+	var matched int
+	input := contextargs.NewWithInput(t.Context(), filepath.Join(tempDir, "empty.txt"))
+	err := request.ExecuteWithResults(input, nil, nil, func(event *output.InternalWrappedEvent) {
+		matched += len(event.Results)
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, matched, "an empty file was not matched against the negative matcher")
+}
+
+// Content read together with a read error is returned before the error.
+func TestLineReaderReturnsBufferedContentBeforeError(t *testing.T) {
+	boom := errors.New("input/output error")
+	reader := newLineReader(&errAfterReader{data: "aaaaaaaaX", err: boom}, 8)
+	line, more, err := reader.readLine()
+	require.NoError(t, err)
+	require.Equal(t, "aaaaaaaa", line)
+	require.True(t, more)
+	line, _, err = reader.readLine()
+	require.NoError(t, err)
+	require.Equal(t, "X", line)
+	_, _, err = reader.readLine()
+	require.ErrorIs(t, err, boom)
+}
+
+// oneShotErrorReader serves data, fails once, then reports a clean EOF, the way
+// a reader can after a transient error.
+type oneShotErrorReader struct {
+	data   string
+	err    error
+	failed bool
+}
+
+func (r *oneShotErrorReader) Read(p []byte) (int, error) {
+	if r.data != "" {
+		n := copy(p, r.data)
+		r.data = r.data[n:]
+		return n, nil
+	}
+	if !r.failed {
+		r.failed = true
+		return 0, r.err
+	}
+	return 0, io.EOF
+}
+
+// A saved read error is not replaced by the EOF that follows while the
+// buffered content is being returned.
+func TestLineReaderKeepsSavedErrorAfterBufferedContent(t *testing.T) {
+	boom := errors.New("input/output error")
+	reader := newLineReader(&oneShotErrorReader{data: "aaaaaaaaX", err: boom}, 8)
+	for range 2 {
+		_, _, err := reader.readLine()
+		require.NoError(t, err)
+	}
+	_, _, err := reader.readLine()
+	require.ErrorIs(t, err, boom, "the read error was replaced by the EOF after it")
+}
+
+// A read that fails before any data is not an empty file: no match, and the
+// error is reported.
+func TestFileExecuteWithAndConditionReadErrorBeforeData(t *testing.T) {
+	request, input := newReadErrorTestRequest(t, "testing-file-and-read-error")
+	request.Matchers[0].Negative = true
+	request.MatchersCondition = "and"
+	require.NoError(t, request.Compile(request.options))
+	readErr := errors.New("input/output error")
+
+	event, matches, err := request.processReader(&failingReader{err: readErr}, "file.txt", input, 0, nil)
+	require.ErrorIs(t, err, readErr)
+	require.Nil(t, event)
+	require.Empty(t, matches)
 }

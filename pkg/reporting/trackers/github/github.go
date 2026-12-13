@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 
 	"github.com/google/go-github/v92/github"
 	"github.com/pkg/errors"
@@ -188,7 +189,7 @@ func (i *Integration) findIssueByTitle(ctx context.Context, title string) (*gith
 		},
 	}
 
-	query := fmt.Sprintf(`is:issue repo:%s/%s "%s"`, i.options.Owner, i.options.ProjectName, title)
+	query := fmt.Sprintf(`is:issue repo:%s/%s "%s"`, i.options.Owner, i.options.ProjectName, escapeSearchPhrase(title))
 
 	for {
 		issues, resp, err := i.client.Search.Issues(ctx, query, req)
@@ -211,4 +212,11 @@ func (i *Integration) findIssueByTitle(ctx context.Context, title string) (*gith
 			PerPage: 100,
 		}
 	}
+}
+
+// escapeSearchPhrase escapes a value for use inside a double-quoted phrase of
+// a GitHub search query. A quote or backslash in the title would end the
+// phrase early and change the query.
+func escapeSearchPhrase(value string) string {
+	return strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value)
 }
