@@ -28,19 +28,18 @@ var defaultResolvers = []string{
 
 // maxPooledClients bounds the number of clients kept for distinct resolver
 // configurations. A template whose resolvers are template expressions asks for
-// one client per distinct value, and every client keeps its own resolver
-// connection pools, so the cache needs a ceiling.
+// one client per distinct value, so the cache needs a ceiling. Dropping a client
+// only drops the cache's reference: every compiled request keeps its own
+// *Client, and a retryabledns client holds no sockets unless connection pooling
+// is turned on, which nuclei does not do.
 const maxPooledClients = 64
 
 // clientCache holds the clients of the distinct resolver configurations, most
-// recently used first, and closes the client it drops.
+// recently used first, and drops the least recently used one at the ceiling.
 type clientCache struct {
 	mu      sync.Mutex
 	entries map[string]*list.Element
 	order   *list.List
-	// pinned keys are never dropped: the scan's own client is one of them, and
-	// it is handed out to every request that names no resolvers.
-	pinned map[string]struct{}
 }
 
 type cacheEntry struct {
@@ -52,7 +51,6 @@ func newClientCache() *clientCache {
 	return &clientCache{
 		entries: make(map[string]*list.Element),
 		order:   list.New(),
-		pinned:  make(map[string]struct{}),
 	}
 }
 
@@ -72,8 +70,8 @@ func (c *clientCache) get(key string) (*Client, bool) {
 	return entry.client, true
 }
 
-// set stores the client of the key, dropping the least recently used client
-// that may be dropped once the cache holds more than maxPooledClients of them.
+// set stores the client of the key, dropping the least recently used one once
+// the cache holds more than maxPooledClients of them.
 func (c *clientCache) set(key string, client *Client) {
 	c.mu.Lock()
 	if element, ok := c.entries[key]; ok {
@@ -85,50 +83,16 @@ func (c *clientCache) set(key string, client *Client) {
 		return
 	}
 	c.entries[key] = c.order.PushFront(&cacheEntry{key: key, client: client})
-	var dropped []*Client
 	for c.order.Len() > maxPooledClients {
-		// walk past the pinned clients, which are the scan's own, to the oldest
-		// client that may be dropped.
-		var victim *list.Element
-		for element := c.order.Back(); element != nil; element = element.Prev() {
-			entry, ok := element.Value.(*cacheEntry)
-			if !ok {
-				victim = element
-				break
-			}
-			if _, pinned := c.pinned[entry.key]; pinned {
-				continue
-			}
-			victim = element
-			break
-		}
+		victim := c.order.Back()
 		if victim == nil {
-			// every client left is pinned, so there is nothing to drop.
 			break
 		}
-		entry, ok := victim.Value.(*cacheEntry)
 		c.order.Remove(victim)
-		if !ok {
-			continue
-		}
-		delete(c.entries, entry.key)
-		dropped = append(dropped, entry.client)
-	}
-	c.mu.Unlock()
-
-	// closing the connection pools of a dropped client is done outside the lock,
-	// because it closes sockets.
-	for _, client := range dropped {
-		if client != nil && client.Client != nil {
-			client.Close()
+		if entry, ok := victim.Value.(*cacheEntry); ok {
+			delete(c.entries, entry.key)
 		}
 	}
-}
-
-// pin keeps the client of the key for the life of the process.
-func (c *clientCache) pin(key string) {
-	c.mu.Lock()
-	c.pinned[key] = struct{}{}
 	c.mu.Unlock()
 }
 
@@ -146,9 +110,6 @@ func Init(options *types.Options) error {
 	if err != nil {
 		return errors.Wrap(err, "could not create dns client")
 	}
-	// the scan's own client is handed to every request that names no resolvers,
-	// so it stays cached for the life of the process.
-	cache().pin(appendProxyKey(strings.Join(resolversFor(options), ","), proxyFor(options, nil)))
 	m.Lock()
 	normalClient = client
 	m.Unlock()

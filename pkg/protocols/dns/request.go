@@ -122,8 +122,9 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 //
 // The resolver client takes no context, so the query runs on a goroutine of its
 // own and the request returns as soon as the scan ends, instead of waiting out
-// the dns timeout of a resolver that never answers. The query is still bounded
-// by that timeout, so the goroutine ends there and its answer is dropped.
+// the dns timeout of a resolver that never answers. Each attempt is still
+// bounded by that timeout, so the goroutine ends within retries times the
+// timeout, and its answer is dropped.
 func (request *Request) query(ctx context.Context, client *dnsclientpool.Client, msg *dns.Msg) (*dns.Msg, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
