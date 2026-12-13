@@ -80,3 +80,41 @@ func TestHasMarkers(t *testing.T) {
 		})
 	}
 }
+
+// TestHasMarkersSeesBracesInArguments covers a marker whose helper arguments hold
+// braces. The plain marker pattern cannot match it, and Resolve replaces it, so
+// detection has to answer the resolver's question: otherwise the expression is
+// evaluated unresolved and the marker never reaches the request.
+func TestHasMarkersSeesBracesInArguments(t *testing.T) {
+	for _, expression := range []string{
+		`contains(body, '{{concat("{", name)}}')`,
+		`contains(body, '{{concat(name, "}")}}')`,
+		`to_upper('{{concat("{", name)}}')`,
+	} {
+		require.True(t, HasMarkers(expression), "%s holds a marker the resolver replaces", expression)
+	}
+}
+
+// TestEscapedMarkerOpenerIsNotAMarker covers a marker written with an escaped
+// opener. The expression language owns that text, so detection must not claim it
+// and resolution must leave it in place, including beside a real marker.
+func TestEscapedMarkerOpenerIsNotAMarker(t *testing.T) {
+	require.False(t, HasMarkers(`concat('\{{name}}', '-suffix')`))
+
+	data := map[string]interface{}{"name": "alice"}
+	_, err := Resolve(`concat('\{{name}}', '-suffix')`, data, nil)
+	require.Error(t, err, "an escaped opener leaves nothing to resolve")
+
+	resolved, err := Resolve(`concat('\{{name}}', '{{name}}')`, data, nil)
+	require.NoError(t, err)
+	require.Equal(t, `concat('\{{name}}', 'alice')`, resolved)
+}
+
+// TestResolveReplacesMarkerWithBracesInArguments covers the resolution side of a
+// marker whose arguments hold braces: the value replaces the whole marker, not
+// the inner braces.
+func TestResolveReplacesMarkerWithBracesInArguments(t *testing.T) {
+	resolved, err := Resolve(`contains(body, '{{concat("{", name)}}')`, map[string]interface{}{"name": "alice"}, nil)
+	require.NoError(t, err)
+	require.Equal(t, `contains(body, '{alice')`, resolved)
+}
