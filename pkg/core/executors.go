@@ -522,8 +522,11 @@ func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates
 	if !run {
 		return false, nil
 	}
-	// the claim is released even when the scan stopped while this target waited
-	defer func() { finish(err == nil) }()
+	// The claim is released even when the scan stopped while this target waited,
+	// and it is released as unsuccessful: a claim that ran nothing must not settle
+	// the origin, or a later scan that reuses this engine would skip it.
+	started := false
+	defer func() { finish(started && err == nil) }()
 	finished := e.templateExecutionStarted(template, value.Input)
 	defer func() { finished(ctx.Err()) }()
 	if ctx.Err() != nil {
@@ -532,6 +535,7 @@ func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates
 		// reports that it finished, with the context error.
 		return false, nil
 	}
+	started = true
 	// every protocol dials the target's host through its pinned ip, if any
 	pinnedCtx := contextargs.WithCustomIP(ctx, value)
 	ctxArgs := contextargs.New(pinnedCtx)

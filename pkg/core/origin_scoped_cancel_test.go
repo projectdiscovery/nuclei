@@ -195,3 +195,41 @@ func TestCancelledScanReleasesOriginScopedWaiters(t *testing.T) {
 		t.Fatalf("%d attempts ran, want 1: a waiter took the origin over and ran the template on the cancelled context", got)
 	}
 }
+
+// A claim that the cancellation stops before anything ran has to be released as
+// unsuccessful: settling the origin would make a later scan of the same origin,
+// on an engine that outlives this one, skip a template that never ran.
+func TestCancelledClaimDoesNotSettleTheOrigin(t *testing.T) {
+	executer := &countingExecuter{}
+	engine, template := originScopedEngine(t, executer, 1)
+	input := &contextargs.MetaInput{Input: "https://example.com/a"}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// the claim is free, so it is granted, and the guard in executeTemplateOnInput
+	// is what stops the run
+	if _, err := engine.executeTemplateOnInput(ctx, template, input); err != nil {
+		t.Fatalf("unexpected error: %s", err)
+	}
+	if got := executer.attempts.Load(); got != 0 {
+		t.Fatalf("%d attempts ran on a cancelled scan, want 0", got)
+	}
+
+	settled := false
+	engine.originScoped.Range(func(_, value any) bool {
+		settled = value == settledOrigin
+		return false
+	})
+	if settled {
+		t.Fatal("a cancelled, unexecuted claim settled the origin")
+	}
+
+	// the same engine, a live run of the same origin: the template has to run
+	if _, err := engine.executeTemplateOnInput(context.Background(), template, input); err != nil {
+		t.Fatalf("unexpected error on the live run: %s", err)
+	}
+	if got := executer.attempts.Load(); got != 1 {
+		t.Fatalf("%d attempts ran on the live run, want 1: the cancelled claim settled the origin", got)
+	}
+}
