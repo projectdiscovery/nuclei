@@ -12,10 +12,10 @@ package output
 // ampersand meaning the whole thing was not a header after all.
 func redactHeaderValues(data string, set compiledRedaction, present []bool) string {
 	for i, ok := range present {
-		if !ok || i >= len(set.keysLower) {
+		if !ok || i >= len(set.keys) {
 			continue
 		}
-		data = redactHeaderValue(data, set.keysLower[i])
+		data = redactHeaderValue(data, set.keys[i])
 	}
 	return data
 }
@@ -45,12 +45,18 @@ func redactHeaderValue(data, key string) string {
 			i++
 			continue
 		}
-		j++
-		colonEnd := j
 
-		valueStart, valueEnd, next := headerValueRange(data, colonEnd)
+		valueStart, valueEnd, next, boundary := headerValueRange(data, j+1)
 		if valueStart < 0 {
-			i++
+			// Every candidate value for this key ends at the same byte, so
+			// nothing between this key and that byte can be a header either.
+			// Resuming after it keeps a body full of keys that all fail from
+			// being rescanned once per key.
+			if boundary > i {
+				i = boundary
+			} else {
+				i++
+			}
 			continue
 		}
 
@@ -73,52 +79,88 @@ func redactHeaderValue(data, key string) string {
 }
 
 // headerValueRange finds the value of a header whose colon ends at colonEnd,
-// returning where the value starts, where it ends and where the search for the
-// next header continues.
+// returning where the value starts, where it ends, where the search for the
+// next header continues, and the byte that ended the value.
 //
-// The regexp it mirrors takes the longest whitespace run after the colon that
-// still leaves at least one byte of value and a valid terminator, and prefers
-// to take a quote along with that whitespace, so the candidates are tried from
-// the farthest whitespace position back towards the colon.
-func headerValueRange(data string, colonEnd int) (valueStart, valueEnd, next int) {
+// The regexp it mirrors allows one quote before the value, takes the longest
+// whitespace run after the colon that still leaves at least one byte of value,
+// and needs the byte after the value to be a quote, a carriage return, a line
+// feed or the end of the body. The ampersand ends a value but cannot close one,
+// so a value that runs into it is not a header at all, which is what boundary
+// reports: the caller resumes after it.
+func headerValueRange(data string, colonEnd int) (valueStart, valueEnd, next, boundary int) {
 	spaceEnd := colonEnd
 	for spaceEnd < len(data) && isRegexSpace(data[spaceEnd]) {
 		spaceEnd++
 	}
 
-	try := func(start int) bool {
-		if start >= len(data) {
-			return false
+	// The value can start after a quote, right at the end of the whitespace
+	// run, or at any whitespace byte before it, in that order of preference:
+	// the regexp's \s* is greedy but has to leave a value and a terminator, so
+	// it gives whitespace back one byte at a time until it does.
+	if spaceEnd < len(data) && (data[spaceEnd] == '"' || data[spaceEnd] == '\'') {
+		if vs, ve, nx, ok := headerValueFrom(data, spaceEnd+1); ok {
+			return vs, ve, nx, ve
 		}
-		end := start
+	}
+	if vs, ve, nx, ok := headerValueFrom(data, spaceEnd); ok {
+		return vs, ve, nx, ve
+	}
+
+	for c := spaceEnd - 1; c >= colonEnd; c-- {
+		if isHeaderValueExcluded(data[c]) {
+			// A carriage return or line feed cannot begin a value.
+			continue
+		}
+		end := c
 		for end < len(data) && !isHeaderValueExcluded(data[end]) {
 			end++
 		}
-		if end == start {
-			return false
+		if end == c {
+			continue
 		}
 		if end < len(data) && !isHeaderValueTerminator(data[end]) {
-			return false
+			// The value would run into a byte that cannot close it, and every
+			// earlier start inside this whitespace run would run into the same
+			// byte, so nothing before it can match.
+			return -1, -1, -1, end
 		}
-		valueStart, valueEnd = start, end
 		next = end
 		if end < len(data) {
 			next = end + 1
 		}
-		return true
+		return c, end, next, end
 	}
 
-	for start := spaceEnd; start >= colonEnd; start-- {
-		if start < len(data) && (data[start] == '"' || data[start] == '\'') {
-			if try(start + 1) {
-				return valueStart, valueEnd, next
-			}
-		}
-		if try(start) {
-			return valueStart, valueEnd, next
-		}
+	boundary = spaceEnd
+	for boundary < len(data) && !isHeaderValueExcluded(data[boundary]) {
+		boundary++
 	}
-	return -1, -1, -1
+	return -1, -1, -1, boundary
+}
+
+// headerValueFrom reads a value starting at start and reports whether it is a
+// value the regexp would accept: at least one byte, closed by a quote, a
+// carriage return, a line feed or the end of the body.
+func headerValueFrom(data string, start int) (valueStart, valueEnd, next int, ok bool) {
+	if start >= len(data) {
+		return 0, 0, 0, false
+	}
+	end := start
+	for end < len(data) && !isHeaderValueExcluded(data[end]) {
+		end++
+	}
+	if end == start {
+		return 0, 0, 0, false
+	}
+	if end < len(data) && !isHeaderValueTerminator(data[end]) {
+		return 0, 0, 0, false
+	}
+	next = end
+	if end < len(data) {
+		next = end + 1
+	}
+	return start, end, next, true
 }
 
 // isHeaderValueExcluded reports whether c ends a header value: the regexp's

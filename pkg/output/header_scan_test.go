@@ -3,7 +3,9 @@ package output
 import (
 	"math/rand"
 	"regexp"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -139,4 +141,49 @@ func BenchmarkRedactHeaderValueRegexp(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_ = pattern.ReplaceAllString(body, `$1***$3`)
 	}
+}
+
+// The key that is matched is the one the operator wrote, not its lowercase
+// form. Lowercasing is not the relation a case-insensitive regexp uses: U+0130
+// folds to itself but lowercases to "i", so a writer that matched the
+// lowercased key would miss a header the regexp masked.
+func TestHeaderScanMatchesKeyAsWritten(t *testing.T) {
+	for _, key := range []string{"\u0130", "Sess\u00e3o", "X-Key"} {
+		set := compileRedactPatterns([]string{key})
+		present := make([]bool, len(set.keys))
+		for i := range present {
+			present[i] = true
+		}
+
+		for _, body := range []string{
+			key + ": secret\r\n",
+			"Host: example.com\r\n" + key + ": secret\r\n",
+			strings.ToLower(key) + ": secret\r\n",
+			key + "=secret&other=1",
+		} {
+			require.Equal(t,
+				redactHeaderValueWithRegexp(body, key),
+				redactHeaderValues(body, set, present),
+				"key %q body %q", key, body,
+			)
+		}
+
+		// The value behind the key really is masked, not just left alone.
+		require.NotContains(t, redactHeaderValues(key+": secret\r\n", set, present), "secret", "key %q", key)
+	}
+}
+
+// A body where many keys each run into the same ampersand must not cost a scan
+// of the remaining body per key. Every candidate for a key ends at the same
+// byte, so the scan resumes after it. Without that, 8192 keys followed by 8192
+// value bytes advance through tens of millions of value bytes.
+func TestHeaderScanStaysLinearOnFailedCandidates(t *testing.T) {
+	body := strings.Repeat("Authorization:", 8192) + strings.Repeat("A", 8192) + "&"
+
+	started := time.Now()
+	got := redactHeaderValue(body, "Authorization")
+	elapsed := time.Since(started)
+
+	require.Equal(t, body, got, "no value here can be closed, so nothing is masked")
+	require.Less(t, elapsed, 200*time.Millisecond, "scanning %d bytes took %s", len(body), elapsed)
 }

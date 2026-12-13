@@ -465,6 +465,12 @@ type compiledRedaction struct {
 	// keysLower is the lowercase form of each key, parallel to the three
 	// pattern slices, for the literal-presence fast path in redactWithSet.
 	keysLower []string
+	// keys is the key as the operator wrote it. Matching is done on it rather
+	// than on keysLower, because lowercasing is not the same relation as the
+	// simple folding a case-insensitive regexp uses: a key like "\u0130" folds
+	// to itself but lowercases to "i", and matching the lowercased form would
+	// miss the header the regexp masked.
+	keys []string
 }
 
 func (c compiledRedaction) empty() bool {
@@ -480,6 +486,7 @@ func compileRedactPatterns(keys []string) compiledRedaction {
 		set.cookies = append(set.cookies, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*=\s*["']?)([^"'&\r\n\s]*?)(;\s*[\w.-]+(?:=|;|\r|\n|$)|["'&\r\n\s]|$)`, quoted)))
 		set.queries = append(set.queries, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*=\s*["']?)([^"'&\r\n\s]*)(["'&\r\n\s]|$)`, quoted)))
 		set.keysLower = append(set.keysLower, strings.ToLower(key))
+		set.keys = append(set.keys, key)
 	}
 	return set
 }
