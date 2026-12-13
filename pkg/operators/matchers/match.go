@@ -88,6 +88,7 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 			data = make(map[string]interface{})
 		}
 
+		rawWord := word
 		result, err := render.Render(render.Input{Text: word, Values: data, Options: options})
 		if err != nil {
 			gologger.Warning().Msgf("Error while evaluating word matcher: %q", word)
@@ -96,6 +97,16 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 			}
 		} else {
 			word = result.Text
+		}
+		// A word that carried a placeholder and rendered to nothing is not a
+		// check: the empty string is contained in every corpus, so such a
+		// matcher reports a finding on every target. A word written empty in the
+		// template is a different case and keeps its always-true behavior.
+		if word == "" && rawWord != "" {
+			if matcher.condition == ANDCondition {
+				return false, []string{}
+			}
+			continue
 		}
 		if matcher.CaseInsensitive {
 			word = strings.ToLower(word)
@@ -147,6 +158,7 @@ func (matcher *Matcher) matchWordsFold(corpus string, data map[string]interface{
 			data = make(map[string]interface{})
 		}
 
+		rawWord := word
 		result, err := render.Render(render.Input{Text: word, Values: data, Options: options})
 		if err != nil {
 			gologger.Warning().Msgf("Error while evaluating word matcher: %q", word)
@@ -155,6 +167,14 @@ func (matcher *Matcher) matchWordsFold(corpus string, data map[string]interface{
 			}
 		} else {
 			word = result.Text
+		}
+		// A word that rendered to nothing matches every corpus, so it is skipped
+		// here the same way it is in MatchWordsWithOptions.
+		if word == "" && rawWord != "" {
+			if matcher.condition == ANDCondition {
+				return false, []string{}
+			}
+			continue
 		}
 		word = strings.ToLower(word)
 

@@ -38,6 +38,16 @@ func (matcher *Matcher) CompileMatchers() error {
 		return err
 	}
 
+	// A negative size can never equal a response length, so the matcher would
+	// silently never match and read like the target not having the expected body.
+	if matcher.matcherType == SizeMatcher {
+		for _, size := range matcher.Size {
+			if size < 0 {
+				return fmt.Errorf("size matcher value cannot be negative: %d", size)
+			}
+		}
+	}
+
 	// By default, match on body if user hasn't provided any specific items
 	if matcher.Part == "" && matcher.GetType() != DSLMatcher {
 		matcher.Part = "body"
