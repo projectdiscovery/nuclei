@@ -57,6 +57,22 @@ func signatureLine(data []byte) ([]byte, bool) {
 	return line, true
 }
 
+// lastSignatureLine returns the last signature line anywhere in data, whether
+// or not it is the final line. Signing needs it: a comment appended after a
+// foreign signature hides that signature from the content extraction, and an
+// executable template must not be re-signed just because its signature is no
+// longer the last line.
+func lastSignatureLine(data []byte) ([]byte, bool) {
+	lines := bytes.Split(data, []byte("\n"))
+	for index := len(lines) - 1; index >= 0; index-- {
+		if line, ok := signatureLine(bytes.TrimSpace(lines[index])); ok {
+			return line, true
+		}
+	}
+
+	return nil, false
+}
+
 // isSignaturePayload reports whether payload is what [TemplateSigner.sign]
 // writes after the marker: the hex-encoded gob signature and, optionally, ':'
 // and the hex fragment that identifies the signer. Older signatures carry no
@@ -151,7 +167,7 @@ func publicKeyFragment(publicKey *ecdsa.PublicKey) (string, error) {
 
 // Sign signs the given template with the template signer and returns the signature
 func (t *TemplateSigner) Sign(data []byte, tmpl SignableTemplate) (string, error) {
-	existingSignature, content := ExtractSignatureAndContent(data)
+	_, content := ExtractSignatureAndContent(data)
 	content = normalizeTemplateContentForSignature(content)
 
 	// Executable templates can only be re-signed by the current signer.
@@ -161,7 +177,7 @@ func (t *TemplateSigner) Sign(data []byte, tmpl SignableTemplate) (string, error
 	}
 
 	if tmpl.HasCodeProtocol() || hasJavascript {
-		if len(existingSignature) > 0 {
+		if existingSignature, found := lastSignatureLine(data); found {
 			arr := strings.SplitN(string(existingSignature), ":", 3)
 			if len(arr) == 2 {
 				// signature has no fragment

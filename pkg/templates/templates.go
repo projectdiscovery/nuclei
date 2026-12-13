@@ -485,23 +485,38 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 	}
 
 	// for code protocol requests
-	for _, request := range template.RequestsCode {
-		// simple test to check if source is a file or a snippet
-		if path, ok := helperFile(request.Source); ok {
-			if val, ok := loadFile(path); ok {
-				request.Source = val
-			}
+	//
+	// The same request is reachable through its protocol list and through
+	// RequestsQueue, so a field is resolved once. A second pass would read the
+	// loaded contents as a reference and could replace them with the contents
+	// of a file that happens to carry that name.
+	resolved := make(map[*string]struct{})
+	resolve := func(source *string) {
+		if source == nil {
+			return
 		}
+		if _, ok := resolved[source]; ok {
+			return
+		}
+		resolved[source] = struct{}{}
+
+		// simple test to check if source is a file or a snippet
+		path, ok := helperFile(*source)
+		if !ok {
+			return
+		}
+		if val, ok := loadFile(path); ok {
+			*source = val
+		}
+	}
+
+	for _, request := range template.RequestsCode {
+		resolve(&request.Source)
 	}
 
 	// for javascript protocol code references
 	for _, request := range template.RequestsJavascript {
-		// simple test to check if source is a file or a snippet
-		if path, ok := helperFile(request.Code); ok {
-			if val, ok := loadFile(path); ok {
-				request.Code = val
-			}
-		}
+		resolve(&request.Code)
 	}
 
 	// flow code references
@@ -521,28 +536,12 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 	// mutually exclusive with flow
 	if HasRequest(template.RequestsQueue) && template.Flow == "" {
 		// this is most likely a multiprotocol template
-		for _, req := range template.RequestsQueue {
-			if req.Type() == types.CodeProtocol {
-				request := req.(*code.Request)
-				// simple test to check if source is a file or a snippet
-				if path, ok := helperFile(request.Source); ok {
-					if val, ok := loadFile(path); ok {
-						request.Source = val
-					}
-				}
-			}
-		}
-
-		// for javascript protocol code references
-		for _, req := range template.RequestsQueue {
-			if req.Type() == types.JavascriptProtocol {
-				request := req.(*javascript.Request)
-				// simple test to check if source is a file or a snippet
-				if path, ok := helperFile(request.Code); ok {
-					if val, ok := loadFile(path); ok {
-						request.Code = val
-					}
-				}
+		for _, request := range template.RequestsQueue {
+			switch request := request.(type) {
+			case *code.Request:
+				resolve(&request.Source)
+			case *javascript.Request:
+				resolve(&request.Code)
 			}
 		}
 	}
@@ -555,17 +554,32 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 // given. The loader resolves a relative helper against the template directory
 // before it applies the sandbox rules, so which file a reference names must
 // not depend on the process working directory.
+//
+// Every candidate is absolute, because the loader resolves a relative path
+// against the template directory again: a template path like
+// "templates/check.yaml" would otherwise look for templates/templates/helper.js.
 func helperFileCandidates(source, templatePath string) []string {
-	if filepath.IsAbs(source) || templatePath == "" {
+	if filepath.IsAbs(source) {
 		return []string{source}
 	}
 
-	relative := filepath.Join(filepath.Dir(templatePath), source)
-	if relative == source {
-		return []string{source}
+	candidates := []string{source}
+	if templatePath != "" {
+		if relative := filepath.Join(filepath.Dir(templatePath), source); relative != source {
+			candidates = []string{relative, source}
+		}
 	}
 
-	return []string{relative, source}
+	absolute := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		path, err := filepath.Abs(candidate)
+		if err != nil {
+			path = candidate
+		}
+		absolute = append(absolute, path)
+	}
+
+	return absolute
 }
 
 // GetFileImports returns a list of files that are imported by the template
