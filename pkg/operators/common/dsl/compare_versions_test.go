@@ -35,6 +35,10 @@ func TestCompareVersionsAcceptsDoubleEquals(t *testing.T) {
 		{expression: `compare_versions('1.2.3', '!=1.2.3')`, want: false},
 		{expression: `compare_versions('1.2.3', '>1.0.0', '==1.2.3')`, want: true},
 		{expression: `compare_versions('1.0.0', '>v0.0.1', '<v1.0.1')`, want: true},
+		// The compatibility alias is the same helper under another name.
+		{expression: `compareversions('1.2.3', '==1.2.3')`, want: true},
+		{expression: `compareversions('1.2.3', '==1.2.4')`, want: false},
+		{expression: `compareversions('1.2.3', '=1.2.3')`, want: true},
 	} {
 		t.Run(tc.expression, func(t *testing.T) {
 			got, err := evaluateExpression(t, tc.expression)
@@ -51,6 +55,12 @@ func TestCompareVersionsStillRejectsMalformedConstraints(t *testing.T) {
 		`compare_versions('1.2.3', '=>1.2.3')`,
 		`compare_versions('1.2.3', '===')`,
 		`compare_versions('not-a-version', '==1.2.3')`,
+		// A malformed sequence is not repaired into a valid one: only a
+		// standalone == is the equality operator.
+		`compare_versions('1.2.3', '!==1.2.4')`,
+		`compare_versions('1.2.3', '>==1.2.0')`,
+		`compare_versions('1.2.3', '<==1.2.0')`,
+		`compareversions('1.2.3', '!==1.2.4')`,
 	} {
 		t.Run(expression, func(t *testing.T) {
 			got, err := evaluateExpression(t, expression)
