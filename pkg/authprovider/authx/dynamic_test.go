@@ -842,3 +842,73 @@ func TestGetDomainAndDomainRegex(t *testing.T) {
 		require.Nil(t, regexes)
 	})
 }
+
+func TestDynamicAuthStrategyScoping(t *testing.T) {
+	newDynamic := func(t *testing.T) *Dynamic {
+		t.Helper()
+		d := &Dynamic{
+			TemplatePath: "auth.yaml",
+			Variables:    []KV{{Key: "user", Value: "admin"}},
+			Secrets: []*Secret{
+				{
+					Type:    "Header",
+					Domains: []string{"a.com"},
+					Headers: []KV{{Key: "X-A", Value: "{{va}}"}},
+				},
+				{
+					Type:    "Header",
+					Domains: []string{"b.com"},
+					Headers: []KV{{Key: "X-B", Value: "{{vb}}"}},
+				},
+			},
+		}
+		require.NoError(t, d.Validate())
+		d.SetLazyFetchCallback(func(dynamic *Dynamic) error {
+			dynamic.Extracted = map[string]interface{}{"va": "val-a", "vb": "val-b"}
+			return nil
+		})
+		return d
+	}
+
+	t.Run("scoped strategy applies only target secret", func(t *testing.T) {
+		d := newDynamic(t)
+		strategy := &DynamicAuthStrategy{Dynamic: *d, Secret: d.Secrets[0]}
+
+		req, err := http.NewRequest(http.MethodGet, "https://a.com", nil)
+		require.NoError(t, err)
+		strategy.Apply(req)
+		require.Equal(t, "val-a", req.Header.Get("X-A"))
+		require.Empty(t, req.Header.Get("X-B"))
+	})
+
+	t.Run("unscoped strategy preserves backwards-compatible all-secrets behavior", func(t *testing.T) {
+		d := newDynamic(t)
+		strategy := &DynamicAuthStrategy{Dynamic: *d}
+
+		req, err := http.NewRequest(http.MethodGet, "https://a.com", nil)
+		require.NoError(t, err)
+		strategy.Apply(req)
+		require.Equal(t, "val-a", req.Header.Get("X-A"))
+		require.Equal(t, "val-b", req.Header.Get("X-B"))
+	})
+
+	t.Run("GetStrategyFor returns nil on nil secret or failed fetch", func(t *testing.T) {
+		d := &Dynamic{
+			TemplatePath: "auth.yaml",
+			Variables:    []KV{{Key: "user", Value: "admin"}},
+			Secrets: []*Secret{
+				{
+					Type:    "Header",
+					Domains: []string{"a.com"},
+					Headers: []KV{{Key: "X-A", Value: "{{va}}"}},
+				},
+			},
+		}
+		require.NoError(t, d.Validate())
+		d.SetLazyFetchCallback(func(_ *Dynamic) error {
+			return errors.New("boom")
+		})
+		require.Nil(t, d.GetStrategyFor(nil))
+		require.Nil(t, d.GetStrategyFor(d.Secrets[0]))
+	})
+}

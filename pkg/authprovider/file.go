@@ -89,10 +89,28 @@ func (f *FileAuthProvider) init() {
 		}
 	}
 	for _, dynamic := range f.store.Dynamic {
-		domain, domainsRegex := dynamic.GetDomainAndDomainRegex()
+		var secrets []*authx.Secret
+		if dynamic.Secret != nil {
+			secrets = append(secrets, dynamic.Secret)
+		}
+		for _, secret := range dynamic.Secrets {
+			if secret != nil {
+				secrets = append(secrets, secret)
+			}
+		}
 
-		if len(domainsRegex) > 0 {
-			for _, domain := range domainsRegex {
+		for _, secret := range secrets {
+			strategy := &authx.DynamicAuthStrategy{
+				Dynamic: dynamic,
+				Secret:  secret,
+			}
+
+			seenRegex := make(map[string]struct{}, len(secret.DomainsRegex))
+			for _, domain := range secret.DomainsRegex {
+				if _, dup := seenRegex[domain]; dup {
+					continue
+				}
+				seenRegex[domain] = struct{}{}
 				if f.compiled == nil {
 					f.compiled = make(map[*regexp.Regexp][]authx.AuthStrategy)
 				}
@@ -100,25 +118,23 @@ func (f *FileAuthProvider) init() {
 				if err != nil {
 					continue
 				}
-				if ss, ok := f.compiled[compiled]; !ok {
-					f.compiled[compiled] = []authx.AuthStrategy{&authx.DynamicAuthStrategy{Dynamic: dynamic}}
-				} else {
-					f.compiled[compiled] = append(ss, &authx.DynamicAuthStrategy{Dynamic: dynamic})
-				}
+				f.compiled[compiled] = append(f.compiled[compiled], strategy)
 			}
-		}
-		for _, domain := range domain {
-			if f.domains == nil {
-				f.domains = make(map[string][]authx.AuthStrategy)
-			}
-			domain = strings.TrimSpace(domain)
-			domain = strings.TrimSuffix(domain, ":80")
-			domain = strings.TrimSuffix(domain, ":443")
 
-			if ss, ok := f.domains[domain]; !ok {
-				f.domains[domain] = []authx.AuthStrategy{&authx.DynamicAuthStrategy{Dynamic: dynamic}}
-			} else {
-				f.domains[domain] = append(ss, &authx.DynamicAuthStrategy{Dynamic: dynamic})
+			seenDomains := make(map[string]struct{}, len(secret.Domains))
+			for _, domain := range secret.Domains {
+				if f.domains == nil {
+					f.domains = make(map[string][]authx.AuthStrategy)
+				}
+				domain = strings.TrimSpace(domain)
+				domain = strings.TrimSuffix(domain, ":80")
+				domain = strings.TrimSuffix(domain, ":443")
+				key := strings.ToLower(domain)
+				if _, dup := seenDomains[key]; dup {
+					continue
+				}
+				seenDomains[key] = struct{}{}
+				f.domains[domain] = append(f.domains[domain], strategy)
 			}
 		}
 	}

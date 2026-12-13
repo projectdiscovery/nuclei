@@ -221,6 +221,19 @@ func (d *Dynamic) GetStrategies() []AuthStrategy {
 	return strategies
 }
 
+// GetStrategyFor fetches the dynamic secret if needed and returns the auth
+// strategy for a single secret entry belonging to it.
+func (d *Dynamic) GetStrategyFor(secret *Secret) AuthStrategy {
+	if secret == nil || d.fetchingOnThisGoroutine() {
+		return nil
+	}
+	_ = d.Fetch(false)
+	if d.fetchState != nil && d.fetchState.err != nil {
+		return nil
+	}
+	return secret.GetStrategy()
+}
+
 // Fetch fetches the dynamic secret
 // if isFatal is true, it will stop the execution if the secret could not be fetched
 func (d *Dynamic) Fetch(isFatal bool) error {
