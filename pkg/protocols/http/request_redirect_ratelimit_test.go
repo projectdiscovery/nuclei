@@ -1,0 +1,111 @@
+package http_test
+
+//nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	httpprotocol "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
+)
+
+// -rl bounds the requests a template sends, and the requests its redirects send
+// are requests too. The limit used to be taken once per request, so the hops
+// left it behind: a four-request chain went out in one millisecond at -rl 1.
+//
+//nolint:paralleltest // testutils.Init state is shared
+func TestRedirectHopsTakeTheirRateLimitSlot(t *testing.T) {
+	tests := []struct {
+		name    string
+		perHost bool
+	}{
+		{name: "global limit"},
+		{name: "per-host limit", perHost: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var arrivals []time.Time
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				arrivals = append(arrivals, time.Now())
+				mu.Unlock()
+
+				hop, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/"))
+				if err != nil || hop >= 3 {
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte("done"))
+					return
+				}
+				http.Redirect(w, r, fmt.Sprintf("/%d", hop+1), http.StatusFound)
+			}))
+			t.Cleanup(server.Close)
+
+			options := testutils.DefaultOptions.Copy()
+			options.SetExecutionID(t.Name())
+			options.RateLimit = 1
+			options.RateLimitDuration = time.Second
+			options.PerHostRateLimit = tt.perHost
+			testutils.Init(options)
+			t.Cleanup(func() { testutils.Cleanup(options) })
+
+			//nolint:exhaustruct,exhaustruct_v5 // fixtures keep zero-value defaults
+			request := &httpprotocol.Request{
+				ID:        "redirect-rate-limit",
+				Path:      []string{"{{BaseURL}}/0"},
+				Redirects: true,
+				Operators: operators.Operators{
+					Matchers: []*matchers.Matcher{{
+						Type:   matchers.MatcherTypeHolder{MatcherType: matchers.StatusMatcher},
+						Status: []int{http.StatusOK},
+					}},
+				},
+			}
+			executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+				ID:   request.ID,
+				Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "redirect-rate-limit"},
+			})
+			// The runner leaves the global limiter unlimited when the per-host
+			// one is on, so the pacing has to come from the host's limiter.
+			if tt.perHost {
+				executerOpts.RateLimiter.Stop()
+				executerOpts.RateLimiter = utils.GetRateLimiter(context.Background(), 0, 0)
+			}
+			t.Cleanup(executerOpts.RateLimiter.Stop)
+			executerOpts.HostErrorsCache = newDownHostErrorsCache(false)
+			require.NoError(t, request.Compile(executerOpts))
+
+			err := request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), server.URL),
+				make(output.InternalEvent), make(output.InternalEvent),
+				func(_ *output.InternalWrappedEvent) {})
+			require.NoError(t, err)
+
+			mu.Lock()
+			got := append([]time.Time(nil), arrivals...)
+			mu.Unlock()
+			require.Len(t, got, 4, "the request and its three redirects must all be sent")
+			for i := 1; i < len(got); i++ {
+				gap := got[i].Sub(got[i-1])
+				require.GreaterOrEqual(t, gap, 900*time.Millisecond,
+					"request %d went out %s after the one before it, under a limit of one per second", i, gap)
+			}
+		})
+	}
+}

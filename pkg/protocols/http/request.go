@@ -2103,6 +2103,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			if request.options != nil && request.options.HostBackoff != nil {
 				generatedRequest.request.WithContext(httpclientpool.WithRedirectBackoff(generatedRequest.request.Context(), request.options.HostBackoffWait))
 			}
+			if request.options != nil {
+				generatedRequest.request.WithContext(httpclientpool.WithRedirectRateLimit(generatedRequest.request.Context(), request.options.RateLimitTakeContext))
+			}
 			resp, err = executingClient.Do(generatedRequest.request)
 			sent = true
 
