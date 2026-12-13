@@ -40,6 +40,7 @@ import (
 	"github.com/logrusorgru/aurora/v4"
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/ratelimit"
+	"go.uber.org/multierr"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/colorizer"
 	"github.com/projectdiscovery/nuclei/v3/internal/httpapi"
@@ -999,12 +1000,42 @@ func (r *Runner) RunEnumeration() error {
 		r.Logger.Info().Msgf("Scan completed in %s. %d matches found.", shortDur(timeTaken), matchCount)
 	}
 
+	// A result that reached the writer but not the file is a scan that reports
+	// success over a truncated output. Flush what is buffered and end with the
+	// error, so a full disk or a closed pipe is not a warning lost between two
+	// result lines.
+	if outputErr := flushOutput(r.output); outputErr != nil {
+		r.Logger.Error().Msgf("Could not write every result: %s", outputErr)
+		err = multierr.Combine(err, outputErr)
+	}
+
 	// check if a passive scan was requested but no target was provided
 	if r.options.OfflineHTTP && len(r.options.Targets) == 0 && r.options.TargetsFilePath == "" {
 		return errors.Wrap(err, "missing required input (http response) to run passive templates")
 	}
 
 	return err
+}
+
+// flushOutput flushes the writers that buffer results and returns the first
+// error recorded while results were written, so a scan can end with it instead
+// of reporting success over an output it did not finish.
+func flushOutput(out output.Writer) error {
+	if out == nil {
+		return nil
+	}
+	var errs []error
+	if buffer, ok := out.(interface{ Flush() error }); ok {
+		if err := buffer.Flush(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if reporter, ok := out.(interface{ WriteError() error }); ok {
+		if err := reporter.WriteError(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return multierr.Combine(errs...)
 }
 
 func (r *Runner) loadIgnoreFile() error {

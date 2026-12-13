@@ -1,6 +1,7 @@
 package output
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	stderrors "errors"
@@ -102,6 +103,36 @@ type StandardWriter struct {
 	JSONLogRequestHook func(*JSONLogRequest)
 
 	resultCount atomic.Int32
+
+	// writeFailure is the first error a sink returned while a result was being
+	// written, kept so a scan cannot report success over an output file it did
+	// not finish. writeFailures counts the records lost after it.
+	writeFailure  atomic.Pointer[writeFailure]
+	writeFailures atomic.Int64
+}
+
+// writeFailure is the first failure to persist a result.
+type writeFailure struct {
+	err error
+}
+
+// errorReporter is implemented by writers that keep the first error they hit
+// while persisting a result. A scan reads it when it ends, so a full disk or a
+// closed pipe is an error the user sees instead of a warning between results.
+type errorReporter interface {
+	WriteError() error
+}
+
+// flusher is implemented by writers that buffer records. A caller that wants
+// every record on disk before the sink closes flushes it first.
+type flusher interface {
+	Flush() error
+}
+
+// recordBufferPool holds the buffers a single record is built in, so the write
+// path does not allocate a buffer for every result.
+var recordBufferPool = sync.Pool{
+	New: func() any { return new(bytes.Buffer) },
 }
 
 var _ Writer = &StandardWriter{}
@@ -331,6 +362,9 @@ func NewStandardWriter(options *types.Options) (*StandardWriter, error) {
 		omitTemplate:      options.OmitTemplate,
 		KeysToRedact:      options.Redact,
 		NoRedact:          options.NoRedact,
+		// Every record ends with one separator, whoever the sink is: the file
+		// sink writes the bytes it is given and adds none of its own.
+		AddNewLinesOutputFile: true,
 	}
 
 	if v := os.Getenv("DISABLE_STDOUT"); v == "true" || v == "1" {
@@ -403,41 +437,117 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 
 	event.Timestamp = time.Now()
 
-	var data []byte
-	var err error
+	record := w.recordBuffer()
+	defer w.putRecordBuffer(record)
 
 	if w.json {
-		data, err = w.formatJSON(event)
+		data, err := w.formatJSON(event)
+		if err != nil {
+			return errors.Wrap(err, "could not format output")
+		}
+		record.Write(data)
 	} else {
-		data = w.formatScreen(event)
+		w.formatScreenTo(record, event)
 	}
-	if err != nil {
-		return errors.Wrap(err, "could not format output")
-	}
-	if len(data) == 0 {
+	if record.Len() == 0 {
 		return nil
 	}
+	// One record is one write. The separator belongs to the record, so every
+	// sink receives the same bytes and no sink adds one of its own.
+	if w.AddNewLinesOutputFile {
+		record.WriteByte('\n')
+	}
+
 	w.mutex.Lock()
 	defer w.mutex.Unlock()
 
 	if !w.DisableStdout {
-		_, _ = os.Stdout.Write(data)
-		_, _ = os.Stdout.Write([]byte("\n"))
+		if _, err := os.Stdout.Write(record.Bytes()); err != nil {
+			return w.fail(err)
+		}
 	}
 
 	if w.outputFile != nil {
+		data := record.Bytes()
 		if !w.json {
-			data = decolorizerRegex.ReplaceAll(data, []byte(""))
+			data = decolorizerRegex.ReplaceAll(data, nil)
 		}
-		if _, writeErr := w.outputFile.Write(data); writeErr != nil {
-			return errors.Wrap(writeErr, "could not write to output")
-		}
-		if w.AddNewLinesOutputFile && w.json {
-			_, _ = w.outputFile.Write([]byte("\n"))
+		if _, err := w.outputFile.Write(data); err != nil {
+			return w.fail(err)
 		}
 	}
 	w.resultCount.Add(1)
 	return nil
+}
+
+// recordBuffer returns a reusable buffer for one record.
+func (w *StandardWriter) recordBuffer() *bytes.Buffer {
+	buffer := recordBufferPool.Get().(*bytes.Buffer)
+	buffer.Reset()
+	return buffer
+}
+
+// putRecordBuffer returns a record buffer to the pool. A buffer that grew past
+// maxPooledRecordBytes is dropped: one huge response must not pin its memory
+// for the rest of the scan.
+func (w *StandardWriter) putRecordBuffer(buffer *bytes.Buffer) {
+	if buffer.Cap() > maxPooledRecordBytes {
+		return
+	}
+	buffer.Reset()
+	recordBufferPool.Put(buffer)
+}
+
+// maxPooledRecordBytes is the largest record buffer the pool keeps.
+const maxPooledRecordBytes = 1 << 20
+
+// fail records the first error that stopped a result from being written and
+// returns it. Every later failure is counted, so the summary at the end of a
+// scan can say how many records were lost, not only that one was.
+func (w *StandardWriter) fail(err error) error {
+	w.recordFailure(err)
+	return err
+}
+
+func (w *StandardWriter) recordFailure(err error) {
+	if err == nil {
+		return
+	}
+	w.writeFailures.Add(1)
+	w.writeFailure.CompareAndSwap(nil, &writeFailure{err: err})
+}
+
+// WriteError returns the first error that stopped a result from being written,
+// or nil when every record reached its sinks.
+func (w *StandardWriter) WriteError() error {
+	if failure := w.writeFailure.Load(); failure != nil {
+		return failure.err
+	}
+	return nil
+}
+
+// FailedWrites returns the number of records that could not be written.
+func (w *StandardWriter) FailedWrites() int64 {
+	return w.writeFailures.Load()
+}
+
+// Flush writes any buffered records to their sinks. A scan flushes before it
+// reports how it ended, so the last records are on disk when the count is
+// printed and a flush error is still reported.
+func (w *StandardWriter) Flush() error {
+	var errs []error
+	for _, sink := range []io.Writer{w.outputFile, w.traceFile, w.errorFile} {
+		buffer, ok := sink.(flusher)
+		if !ok {
+			continue
+		}
+		if err := buffer.Flush(); err != nil {
+			wrapped := errors.Wrap(err, "could not flush output")
+			w.recordFailure(wrapped)
+			errs = append(errs, wrapped)
+		}
+	}
+	return multierr.Combine(errs...)
 }
 
 // defaultRedactKeys are header and parameter names that are redacted from
@@ -507,23 +617,36 @@ func redactWithSet(data string, set compiledRedaction) string {
 		return data
 	}
 	// Fast path: every redaction match begins with the key's literal text, so
-	// a key whose lowercase form is absent from the lowercased data can never
-	// match, and its regexes do not have to scan at all. One lowercase pass
-	// plus a strings.Contains per key runs at memcpy speed, while each
-	// case-insensitive regex pass costs ~3ms per 60KB of response, so a
-	// response without credential-shaped text — nearly all of them — skips
-	// essentially all redaction work. Lowercasing is not full case folding:
-	// some non-ASCII letters share a fold class without sharing a lowercase
-	// form (final sigma ς vs σ, long s ſ vs 's', and others), so keys with
-	// non-ASCII characters always run their regexes. Among ASCII letters only
-	// 's' has such a partner (ſ), so an ASCII key containing 's' is treated as
-	// present whenever ſ appears in the data.
-	lower := strings.ToLower(data)
-	longS := strings.ContainsRune(lower, 'ſ')
+	// a key whose case-folded form is absent from the data can never match, and
+	// its regexes do not have to scan at all. The search folds ASCII letters in
+	// place, so the prefilter allocates nothing: it used to lowercase the whole
+	// response into a second copy of it for every result. Data holding
+	// non-ASCII bytes takes the Unicode path, because a Unicode letter can fold
+	// to an ASCII one (the Kelvin sign K folds to k) and a search that only
+	// folded ASCII would miss a key the case-insensitive regexes match.
+	unicodeFold := !isASCII(data)
+	var lower string
+	if unicodeFold {
+		lower = strings.ToLower(data)
+	}
+	// Among ASCII letters only 's' has a partner that lowercasing does not
+	// fold to it (long s ſ), so a key containing 's' is treated as present
+	// whenever ſ appears in the data.
+	longS := strings.ContainsRune(data, 'ſ')
 	present := make([]bool, len(set.keysLower))
 	any := false
 	for i, key := range set.keysLower {
-		present[i] = !isASCII(key) || strings.Contains(lower, key) || (longS && strings.ContainsRune(key, 's'))
+		switch {
+		case !isASCII(key):
+			present[i] = true
+		case unicodeFold:
+			present[i] = strings.Contains(lower, key)
+		default:
+			present[i] = containsFoldASCII(data, key)
+		}
+		if !present[i] && longS && strings.ContainsRune(key, 's') {
+			present[i] = true
+		}
 		any = any || present[i]
 	}
 	if !any {
@@ -549,6 +672,43 @@ func isASCII(s string) bool {
 		}
 	}
 	return true
+}
+
+// containsFoldASCII reports whether data holds key when ASCII letters are
+// compared without case. It allocates nothing, unlike the lowercased copy of
+// the response it replaces.
+func containsFoldASCII(data, key string) bool {
+	if len(key) == 0 {
+		return true
+	}
+	if len(key) > len(data) {
+		return false
+	}
+	first := foldASCII(key[0])
+	for i := 0; i+len(key) <= len(data); i++ {
+		if foldASCII(data[i]) != first {
+			continue
+		}
+		matched := true
+		for j := 1; j < len(key); j++ {
+			if foldASCII(data[i+j]) != foldASCII(key[j]) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+// foldASCII lowercases an ASCII letter and leaves every other byte alone.
+func foldASCII(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
 }
 
 // filterPresent drops the patterns whose keys the fast path proved absent.
@@ -622,12 +782,22 @@ func (w *StandardWriter) Request(templatePath, input, requestType string, reques
 	}
 
 	if w.traceFile != nil {
-		_, _ = w.traceFile.Write(data)
+		writeRecord(w.traceFile, data)
 	}
 
 	if requestErr != nil && w.errorFile != nil {
-		_, _ = w.errorFile.Write(data)
+		writeRecord(w.errorFile, data)
 	}
+}
+
+// writeRecord writes one JSON line, separator included. The file sink writes
+// exactly what it is given, so the record separator is written here for every
+// sink: a trace or error log piped to a custom writer ends its lines too.
+func writeRecord(sink io.Writer, data []byte) {
+	line := make([]byte, len(data)+1)
+	copy(line, data)
+	line[len(data)] = '\n'
+	_, _ = sink.Write(line)
 }
 
 func getJSONLogRequestFromError(templatePath, input, requestType string, requestErr error) *JSONLogRequest {
@@ -682,16 +852,19 @@ func (w *StandardWriter) Colorizer() *aurora.Aurora {
 	return w.aurora
 }
 
-// Close closes the output writing interface
+// Close closes the output writing interface. It flushes first, so records
+// still buffered when a scan ends are written, and it records the first error
+// of a flush or close so the scan can report that its output is incomplete.
 func (w *StandardWriter) Close() {
-	if w.outputFile != nil {
-		_ = w.outputFile.Close()
-	}
-	if w.traceFile != nil {
-		_ = w.traceFile.Close()
-	}
-	if w.errorFile != nil {
-		_ = w.errorFile.Close()
+	_ = w.Flush()
+
+	for _, sink := range []io.Closer{w.outputFile, w.traceFile, w.errorFile} {
+		if sink == nil {
+			continue
+		}
+		if err := sink.Close(); err != nil {
+			w.recordFailure(errors.Wrap(err, "could not close output"))
+		}
 	}
 }
 

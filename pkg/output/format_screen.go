@@ -12,7 +12,14 @@ import (
 // formatScreen formats the output for showing on screen.
 func (w *StandardWriter) formatScreen(output *ResultEvent) []byte {
 	builder := &bytes.Buffer{}
+	w.formatScreenTo(builder, output)
+	return builder.Bytes()
+}
 
+// formatScreenTo formats the output for showing on screen into builder. The
+// caller owns the buffer, so the write path can build a record in a pooled
+// buffer instead of allocating one per result.
+func (w *StandardWriter) formatScreenTo(builder *bytes.Buffer, output *ResultEvent) {
 	if !w.noMetadata {
 		if w.timestamp {
 			builder.WriteRune('[')
@@ -127,5 +134,4 @@ func (w *StandardWriter) formatScreen(output *ResultEvent) []byte {
 		builder.WriteString(output.FuzzingMethod)
 		builder.WriteString("]")
 	}
-	return builder.Bytes()
 }
