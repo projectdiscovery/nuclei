@@ -53,15 +53,27 @@ func headerCorpus() []string {
 }
 
 func TestHeaderScanMatchesRegexpOnCorpus(t *testing.T) {
-	for _, key := range []string{"Authorization", "X-Api-Key", "Cookie", "Set-Cookie", "Proxy-Authorization", "a.b*c", "Sessão"} {
+	for _, key := range []string{"Authorization", "X-Api-Key", "Cookie", "Set-Cookie", "Proxy-Authorization", "a.b*c", "Sessão", "", "\uFFFD", "X&Key", " "} {
 		for _, body := range headerCorpus() {
 			require.Equal(t,
 				redactHeaderValueWithRegexp(body, key),
-				redactHeaderValue(body, key),
+				scanHeaderValue(body, key),
 				"key %q body %q", key, body,
 			)
 		}
 	}
+}
+
+// scanHeaderValue runs one key through the production entry point, so the tests
+// cover the dispatch that sends keys the scan cannot resume past to the regexp
+// built for them.
+func scanHeaderValue(data, key string) string {
+	set := compileRedactPatterns([]string{key})
+	present := make([]bool, len(set.keys))
+	for i := range present {
+		present[i] = true
+	}
+	return redactHeaderValues(data, set, present)
 }
 
 // The regexp allows whitespace, a quote and a terminator to combine in ways a
@@ -73,8 +85,9 @@ func TestHeaderScanMatchesRegexpOnRandomBodies(t *testing.T) {
 		"A", "u", "t", "h", "o", "r", "i", "z", "a", "n",
 		":", " ", "\t", "\n", "\r", "\f", "\v",
 		"\"", "'", "&", "=", "x", "1", "\u212a", "\u00e9",
+		"\xff", "\uFFFD", "\u00c3",
 	}
-	keys := []string{"Authorization", "X-Api-Key"}
+	keys := []string{"Authorization", "X-Api-Key", "", "\uFFFD", "X&Key", " "}
 
 	rng := rand.New(rand.NewSource(20261213))
 	for iteration := 0; iteration < 60000; iteration++ {
@@ -89,7 +102,58 @@ func TestHeaderScanMatchesRegexpOnRandomBodies(t *testing.T) {
 			body += alphabet[rng.Intn(len(alphabet))]
 		}
 		key := keys[rng.Intn(len(keys))]
-		require.Equal(t, redactHeaderValueWithRegexp(body, key), redactHeaderValue(body, key), "key %q body %q", key, body)
+		require.Equal(t, redactHeaderValueWithRegexp(body, key), scanHeaderValue(body, key), "key %q body %q", key, body)
+	}
+}
+
+// Each of these bodies was masked by the regexp and left partly or wholly
+// unmasked by the scan. The expected output is written out literally rather
+// than only compared against the oracle, because the point of every case is
+// that a credential must not reach the output.
+func TestHeaderScanMasksWhereTheRegexpMasks(t *testing.T) {
+	cases := []struct {
+		name string
+		key  string
+		body string
+		want string
+	}{
+		{
+			name: "empty key",
+			key:  "",
+			body: "X-Secret: secret\r\n",
+			want: "X-Secret: ***\r\n",
+		},
+		{
+			// The regexp leaves this alone, and so must the scan: the byte
+			// after the first of the two bytes of é is not a U+FFFD character.
+			name: "key that is itself U+FFFD",
+			key:  "\uFFFD",
+			body: "\u00e9: secret\r\n",
+			want: "\u00e9: secret\r\n",
+		},
+		{
+			name: "ampersand inside the key",
+			key:  "X&Key",
+			body: "X&Key: reject X&Key: secret\r\n",
+			want: "X&Key: reject X&Key: ***\r\n",
+		},
+		{
+			name: "whitespace then carriage return",
+			key:  "Authorization",
+			body: "Authorization: \r\n &",
+			want: "Authorization:***\r\n &",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := scanHeaderValue(tc.body, tc.key)
+			require.Equal(t, tc.want, got)
+			require.Equal(t, redactHeaderValueWithRegexp(tc.body, tc.key), got)
+			if tc.want != tc.body {
+				require.NotContains(t, got, "secret")
+			}
+		})
 	}
 }
 
