@@ -207,6 +207,11 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 	var cacheableTemplate *Template
 	var err error
 	var data []byte
+	// sourceBytes is the content the compiled entry is built from. When the
+	// parsed-source cache serves the template the file is not read here, so the
+	// bytes it was parsed from come from that entry instead; a digest of nothing
+	// would mark every compiled entry stale on the next parse.
+	var sourceBytes []byte
 
 	if !options.DoNotCache {
 		parsed, raw, cachedErr := parser.parsedTemplatesCache.HasForSyntax(filePath, parser.NoStrictSyntax)
@@ -215,6 +220,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 		}
 
 		if parsed != nil && len(raw) > 0 {
+			sourceBytes = raw
 			template, cacheableTemplate, err = parseCachedTemplate(parsed, raw, preprocessor, options)
 		}
 	}
@@ -234,6 +240,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 			return nil, readErr
 		}
 		data = readData
+		sourceBytes = readData
 
 		template, cacheableTemplate, err = parseTemplateFromData(data, preprocessor, options)
 	}
@@ -272,7 +279,14 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 
 	template.Path = filePath
 	if !options.DoNotCache && cacheableTemplate != nil {
-		parser.compiledTemplatesCache.StoreCompiled(filePath, cacheSafeCompiledTemplate(cacheableTemplate), sha256.Sum256(data), err)
+		// A zero digest means the source was never seen, so the entry falls back
+		// to the modification-time check rather than claiming a digest it does
+		// not have.
+		digest := sha256.Sum256(sourceBytes)
+		if len(sourceBytes) == 0 {
+			digest = [sha256.Size]byte{}
+		}
+		parser.compiledTemplatesCache.StoreCompiled(filePath, cacheSafeCompiledTemplate(cacheableTemplate), digest, err)
 	}
 
 	return template, nil
