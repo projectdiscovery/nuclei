@@ -378,3 +378,28 @@ func TestFindExpressionSpansReachesExpressionAfterQuotedClosers(t *testing.T) {
 	require.Len(t, spans, 1)
 	require.Equal(t, "to_upper('"+strings.Repeat("}}", 64)+"a')", spans[0].expression)
 }
+
+// TestFindExpressionSpansLongExpression covers an expression longer than a
+// template is expected to write but well inside what payload helper calls reach:
+// a 3 KB hex_decode has to render rather than go out as literal text.
+func TestFindExpressionSpansLongExpression(t *testing.T) {
+	payload := strings.Repeat("ab", 1500)
+	text := "x{{hex_decode('" + payload + "')}}y"
+
+	result, err := Evaluate(text, nil)
+	require.NoError(t, err)
+	require.NotContains(t, result, "{{", "a long expression must render")
+	require.True(t, strings.HasPrefix(result, "x") && strings.HasSuffix(result, "y"))
+}
+
+// TestFindExpressionSpansMoreExpressionsThanTheBudget covers a text with more
+// expressions than the scan budget: every one of them renders, because a
+// candidate that parses is not a marker that failed to close.
+func TestFindExpressionSpansMoreExpressionsThanTheBudget(t *testing.T) {
+	const count = maxScanCandidates + 1
+
+	text := strings.Repeat("{{to_upper('a')}}", count)
+	result, err := Evaluate(text, nil)
+	require.NoError(t, err)
+	require.Equal(t, strings.Repeat("A", count), result)
+}
