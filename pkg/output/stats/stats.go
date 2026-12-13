@@ -7,6 +7,7 @@ package stats
 import (
 	_ "embed"
 	"fmt"
+	"hash/maphash"
 	"sort"
 	"strconv"
 	"sync"
@@ -31,6 +32,13 @@ type Tracker struct {
 	wafRegexes  atomic.Uint64
 	wafSkips    atomic.Uint64
 	wafDuration atomic.Uint64
+	wafHits     atomic.Uint64
+
+	// wafCache remembers the fingerprint of recent response bodies. A WAF
+	// answers every blocked request with the same page, and fingerprinting that
+	// page again for every request repeated the whole regex pass for a result
+	// already known.
+	wafCache *wafCache
 
 	// counterMu serializes get-or-create of the counters above. Each map is
 	// concurrency safe on its own, but the read-then-write pair across a map
@@ -50,6 +58,7 @@ func NewTracker() *Tracker {
 		errorCodes:  mapsutil.NewSyncLockMap[string, *atomic.Int32](),
 		wafDetected: mapsutil.NewSyncLockMap[string, *atomic.Int32](),
 		wafDetector: sharedWafDetector(),
+		wafCache:    newWAFCache(),
 	}
 }
 
@@ -68,6 +77,17 @@ func (t *Tracker) TrackErrorKind(errKind string) {
 // First it detects if a waf is running and if so, it increments
 // the counter for the waf.
 func (t *Tracker) TrackWAFDetected(httpResponse string) {
+	key := t.wafCache.key(httpResponse)
+	if entry, ok := t.wafCache.get(key, len(httpResponse)); ok {
+		t.wafCalls.Add(1)
+		t.wafBytes.Add(uint64(len(httpResponse)))
+		t.wafHits.Add(1)
+		if entry.found {
+			t.incrementCounter(t.wafDetected, entry.id)
+		}
+		return
+	}
+
 	started := time.Now()
 	id, ok, detectionStats := t.wafDetector.DetectWAFWithStats(httpResponse)
 	t.wafCalls.Add(1)
@@ -75,11 +95,79 @@ func (t *Tracker) TrackWAFDetected(httpResponse string) {
 	t.wafRegexes.Add(uint64(detectionStats.RegexEvaluations))
 	t.wafSkips.Add(uint64(detectionStats.PrefilterSkips))
 	t.wafDuration.Add(uint64(time.Since(started)))
+	t.wafCache.put(key, wafCacheEntry{length: len(httpResponse), id: id, found: ok})
 	if !ok {
 		return
 	}
 
 	t.incrementCounter(t.wafDetected, id)
+}
+
+// wafCacheSize bounds how many response fingerprints a tracker remembers. A
+// scan talks to a handful of hosts and a WAF answers each of them with one
+// page, so a few hundred entries cover the repeated pages of a scan.
+const wafCacheSize = 512
+
+// wafCacheEntry is the verdict for one response body.
+type wafCacheEntry struct {
+	length int
+	id     string
+	found  bool
+}
+
+// wafCache remembers the verdict for recent response bodies, keyed by a hash of
+// the body. The length is kept with the verdict so a hash collision between two
+// bodies of different sizes cannot pass one body's verdict off as the other's.
+type wafCache struct {
+	seed    maphash.Seed
+	mu      sync.Mutex
+	entries map[uint64]wafCacheEntry
+	order   []uint64
+	next    int
+}
+
+func newWAFCache() *wafCache {
+	return &wafCache{
+		seed:    maphash.MakeSeed(),
+		entries: make(map[uint64]wafCacheEntry, wafCacheSize),
+		order:   make([]uint64, wafCacheSize),
+	}
+}
+
+// key fingerprints a body. It is the cheap part of the work: hashing 64 KB of
+// response measured about 6 microseconds against 218 for fingerprinting it.
+func (c *wafCache) key(body string) uint64 {
+	var hash maphash.Hash
+	hash.SetSeed(c.seed)
+	_, _ = hash.WriteString(body)
+	return hash.Sum64()
+}
+
+// get returns the verdict for a body with this key and length.
+func (c *wafCache) get(key uint64, length int) (wafCacheEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok || entry.length != length {
+		return wafCacheEntry{}, false
+	}
+	return entry, true
+}
+
+// put records a verdict, dropping the oldest entry when the cache is full.
+func (c *wafCache) put(key uint64, entry wafCacheEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.entries[key]; exists {
+		c.entries[key] = entry
+		return
+	}
+	if len(c.entries) >= len(c.order) {
+		delete(c.entries, c.order[c.next])
+	}
+	c.order[c.next] = key
+	c.next = (c.next + 1) % len(c.order)
+	c.entries[key] = entry
 }
 
 // WAFMetrics reports execution-local WAF analysis work. It is separate from
@@ -91,6 +179,9 @@ type WAFMetrics struct {
 	RegexEvaluations uint64
 	PrefilterSkips   uint64
 	Duration         time.Duration
+	// CacheHits counts the responses whose verdict came from a page already
+	// fingerprinted in this scan, so the regex pass was skipped.
+	CacheHits uint64
 }
 
 // GetWAFMetrics returns an atomic snapshot suitable for progress logging while
@@ -102,6 +193,7 @@ func (t *Tracker) GetWAFMetrics() WAFMetrics {
 		RegexEvaluations: t.wafRegexes.Load(),
 		PrefilterSkips:   t.wafSkips.Load(),
 		Duration:         time.Duration(t.wafDuration.Load()),
+		CacheHits:        t.wafHits.Load(),
 	}
 }
 
