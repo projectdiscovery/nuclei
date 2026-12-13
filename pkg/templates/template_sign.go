@@ -2,11 +2,13 @@ package templates
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolinit"
@@ -37,10 +39,12 @@ func UseOptionsForSigner(opts *types.Options) {
 	defaultOpts = opts
 }
 
-// New Signer/Verification logic requires it to load content of file references
-// and this is done respecting sandbox restrictions to avoid any security issues
-// AllowLocalFileAccess is a function that allows local file access by disabling sandbox restrictions
-// and **MUST** be called before signing / verifying any templates for initialization
+// TemplateSignerLFA allows local file access for signing and verifying.
+//
+// Deprecated: signing and verifying a named template read that template's own
+// imports, so they no longer need the sandbox restrictions lifted first. The
+// sandbox exists to keep an untrusted template from reading local files during
+// a scan; it is not the boundary for a file the user asked to sign.
 func TemplateSignerLFA() {
 	defaultOpts.AllowLocalFileAccess = true
 }
@@ -88,10 +92,30 @@ func SignTemplate(templateSigner *signer.TemplateSigner, templatePath string) er
 }
 
 func getTemplate(templatePath string) (*Template, []byte, error) {
-	catalog := disk.NewCatalog(filepath.Dir(templatePath))
+	templateCatalog := disk.NewCatalog(filepath.Dir(templatePath))
+	// The imports of the named template are part of what a signature covers, so
+	// they are read even where the sandbox would refuse them for a scan.
+	// Otherwise a template whose helper file sits next to it, outside the
+	// templates directory or the home directory, could be neither signed nor
+	// verified: both failed with "access to helper file denied".
+	//
+	// A relative import is read from the template's own directory, which is
+	// where templates keep their helpers. Without the sandbox this loader would
+	// otherwise open the reference against the process working directory, so
+	// signing depended on where nuclei was started from.
+	options := defaultOpts.Copy()
+	options.AllowLocalFileAccess = true
+	options.LoadHelperFileFunction = func(helperFile, templatePath string, _ catalog.Catalog) (io.ReadCloser, error) {
+		if !filepath.IsAbs(helperFile) && templatePath != "" {
+			helperFile = filepath.Join(filepath.Dir(templatePath), helperFile)
+		}
+
+		return os.Open(helperFile)
+	}
+
 	executerOpts := &protocols.ExecutorOptions{
-		Catalog:      catalog,
-		Options:      defaultOpts,
+		Catalog:      templateCatalog,
+		Options:      options,
 		TemplatePath: templatePath,
 	}
 	bin, err := os.ReadFile(templatePath)
