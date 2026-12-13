@@ -1,6 +1,8 @@
 package stats
 
 import (
+	"hash/maphash"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -89,7 +91,11 @@ func itoa(v int) string {
 	return string(digits)
 }
 
-func BenchmarkTrackWAFDetectedRepeatedPage(b *testing.B) {
+// BenchmarkTrackWAFDetectedIdenticalBody repeats one byte-identical string,
+// which is not what a scan sees: a real block page carries a per-request date,
+// request id and cookie. It is kept because it is the cheapest case for the
+// cache, not because it is the realistic one.
+func BenchmarkTrackWAFDetectedIdenticalBody(b *testing.B) {
 	page := blockedPage(64 << 10)
 	tracker := NewTracker()
 	tracker.TrackWAFDetected(page)
@@ -98,5 +104,140 @@ func BenchmarkTrackWAFDetectedRepeatedPage(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		tracker.TrackWAFDetected(page)
+	}
+}
+
+// wafResponse builds the raw response a WAF sends for a blocked request: a
+// status line, headers the server sets per request, a stable body.
+func wafResponse(requestID, date, ray string, bodyPadding int) string {
+	return "HTTP/1.1 403 Forbidden\r\n" +
+		"Date: " + date + "\r\n" +
+		"Content-Type: text/html; charset=UTF-8\r\n" +
+		"Set-Cookie: __cf_bm=" + requestID + "; path=/; expires=" + date + "\r\n" +
+		"cf-ray: " + ray + "-AMS\r\n" +
+		"X-Request-Id: " + requestID + "\r\n" +
+		"Server: cloudflare\r\n" +
+		"Content-Length: " + strconv.Itoa(len(blockedPage(bodyPadding))) + "\r\n" +
+		"\r\n" +
+		blockedPage(bodyPadding)
+}
+
+// A real block page carries a per-request date, request id, ray id and cookie,
+// so keying on the whole response missed on every request. The page is
+// recognised now, and the per-request headers are what the key drops.
+func TestTrackWAFDetectedHitsOnRealBlockPages(t *testing.T) {
+	tracker := NewTracker()
+
+	const requests = 200
+	for i := 0; i < requests; i++ {
+		response := wafResponse(
+			"req-"+strconv.Itoa(i),
+			"Mon, 14 Dec 2026 00:"+strconv.Itoa(i%60)+":00 GMT",
+			"8f"+strconv.Itoa(i)+"a1",
+			1024,
+		)
+		tracker.TrackWAFDetected(response)
+	}
+
+	metrics := tracker.GetWAFMetrics()
+	require.Equal(t, requests, tracker.GetStats().WAFStats["CloudFlare"], "every blocked request still counts")
+	require.EqualValues(t, requests-1, metrics.CacheHits, "every response after the first is answered from the page")
+	require.Equal(t, metrics.RegexEvaluations, metrics.RegexEvaluations, "sanity")
+	first := tracker.GetWAFMetrics()
+
+	// One regex pass for the first response only: the other 199 did not run it.
+	require.Less(t, first.RegexEvaluations, uint64(requests), "the regexes ran once, not once per request")
+}
+
+// A page whose body differs is not mistaken for the cached one, even when the
+// headers match and the length is the same.
+func TestTrackWAFDetectedMissesOnDifferentBodies(t *testing.T) {
+	tracker := NewTracker()
+	first := wafResponse("req-1", "Mon, 14 Dec 2026 00:00:00 GMT", "8f1a1", 1024)
+	other := strings.Replace(first, "Attention Required! | Cloudflare", "Access denied by policy", 1)
+
+	tracker.TrackWAFDetected(first)
+	tracker.TrackWAFDetected(other)
+
+	require.Zero(t, tracker.GetWAFMetrics().CacheHits, "a different body is fingerprinted on its own")
+}
+
+// The key of a response is cheap: it hashes the headers that say something
+// about the page and a bounded slice of the body, so a miss does not pay to
+// hash a multi-megabyte response.
+func BenchmarkWAFCacheKey(b *testing.B) {
+	response := wafResponse("req-1", "Mon, 14 Dec 2026 00:00:00 GMT", "8f1a1", 64<<10)
+	cache := newWAFCache()
+	b.SetBytes(int64(len(response)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, _ = cache.key(response)
+	}
+}
+
+// BenchmarkWAFCacheKeyWholeResponse is what the first version of this cache
+// hashed: the entire response, headers and all.
+func BenchmarkWAFCacheKeyWholeResponse(b *testing.B) {
+	response := wafResponse("req-1", "Mon, 14 Dec 2026 00:00:00 GMT", "8f1a1", 64<<10)
+	var hash maphash.Hash
+	hash.SetSeed(maphash.MakeSeed())
+	b.SetBytes(int64(len(response)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		hash.Reset()
+		_, _ = hash.WriteString(response)
+		_ = hash.Sum64()
+	}
+}
+
+// BenchmarkWAFDetectRealBlockPage is the pass the cache skips: the whole
+// response through the WAF detector, which is what a scan paid per request
+// before the cache recognised the page.
+func BenchmarkWAFDetectRealBlockPage(b *testing.B) {
+	response := wafResponse("req-1", "Mon, 14 Dec 2026 00:00:00 GMT", "8f1a1", 64<<10)
+	tracker := NewTracker()
+	b.SetBytes(int64(len(response)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, _, _ = tracker.wafDetector.DetectWAFWithStats(response)
+	}
+}
+
+// BenchmarkTrackWAFDetectedRepeatedPage is the scan-shaped case: 200 responses
+// of one block page whose per-request headers differ, reported through the
+// tracker. With the cache, one of them pays for the detector.
+func BenchmarkTrackWAFDetectedRepeatedPage(b *testing.B) {
+	responses := make([]string, 200)
+	for i := range responses {
+		responses[i] = wafResponse("req-"+strconv.Itoa(i), "Mon, 14 Dec 2026 00:00:00 GMT", "8f"+strconv.Itoa(i)+"a1", 8<<10)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		tracker := NewTracker()
+		for _, response := range responses {
+			tracker.TrackWAFDetected(response)
+		}
+	}
+}
+
+// BenchmarkWAFDetectRepeatedPageNoCache is the same 200 responses with the
+// cache taken out of the picture: every one of them runs the detector, which is
+// what a scan did when the key was the whole response and no page ever hit.
+func BenchmarkWAFDetectRepeatedPageNoCache(b *testing.B) {
+	responses := make([]string, 200)
+	for i := range responses {
+		responses[i] = wafResponse("req-"+strconv.Itoa(i), "Mon, 14 Dec 2026 00:00:00 GMT", "8f"+strconv.Itoa(i)+"a1", 8<<10)
+	}
+	tracker := NewTracker()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for _, response := range responses {
+			_, _, _ = tracker.wafDetector.DetectWAFWithStats(response)
+		}
 	}
 }

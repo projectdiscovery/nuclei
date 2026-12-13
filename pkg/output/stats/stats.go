@@ -6,10 +6,12 @@ package stats
 
 import (
 	_ "embed"
+	"encoding/binary"
 	"fmt"
 	"hash/maphash"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -77,8 +79,8 @@ func (t *Tracker) TrackErrorKind(errKind string) {
 // First it detects if a waf is running and if so, it increments
 // the counter for the waf.
 func (t *Tracker) TrackWAFDetected(httpResponse string) {
-	key := t.wafCache.key(httpResponse)
-	if entry, ok := t.wafCache.get(key, len(httpResponse)); ok {
+	key, bodyLength := t.wafCache.key(httpResponse)
+	if entry, ok := t.wafCache.get(key, bodyLength); ok {
 		t.wafCalls.Add(1)
 		t.wafBytes.Add(uint64(len(httpResponse)))
 		t.wafHits.Add(1)
@@ -95,7 +97,7 @@ func (t *Tracker) TrackWAFDetected(httpResponse string) {
 	t.wafRegexes.Add(uint64(detectionStats.RegexEvaluations))
 	t.wafSkips.Add(uint64(detectionStats.PrefilterSkips))
 	t.wafDuration.Add(uint64(time.Since(started)))
-	t.wafCache.put(key, wafCacheEntry{length: len(httpResponse), id: id, found: ok})
+	t.wafCache.put(key, wafCacheEntry{bodyLength: bodyLength, id: id, found: ok})
 	if !ok {
 		return
 	}
@@ -108,16 +110,18 @@ func (t *Tracker) TrackWAFDetected(httpResponse string) {
 // page, so a few hundred entries cover the repeated pages of a scan.
 const wafCacheSize = 512
 
-// wafCacheEntry is the verdict for one response body.
+// wafCacheEntry is the verdict for one response.
 type wafCacheEntry struct {
-	length int
-	id     string
-	found  bool
+	// bodyLength is the length of the body the key was taken from. The headers
+	// are not part of it because they carry per-request values, so the length
+	// that guards against a hash collision has to come from the body too.
+	bodyLength int
+	id         string
+	found      bool
 }
 
-// wafCache remembers the verdict for recent response bodies, keyed by a hash of
-// the body. The length is kept with the verdict so a hash collision between two
-// bodies of different sizes cannot pass one body's verdict off as the other's.
+// wafCache remembers the verdict for recent responses, keyed by what identifies
+// a WAF's answer rather than by the response as it arrived.
 type wafCache struct {
 	seed    maphash.Seed
 	mu      sync.Mutex
@@ -134,13 +138,97 @@ func newWAFCache() *wafCache {
 	}
 }
 
-// key fingerprints a body. It is the cheap part of the work: hashing 64 KB of
-// response measured about 6 microseconds against 218 for fingerprinting it.
-func (c *wafCache) key(body string) uint64 {
+// The bytes of a body a key is taken from. A WAF signature sits at the start of
+// a block page or in its tail, and the length covers the rest, so a key costs
+// the same whether the page is 2 KB or 2 MB.
+const (
+	wafCacheBodyPrefix = 8 << 10
+	wafCacheBodySuffix = 512
+)
+
+// header lines a server sets per response, which say nothing about the page: a
+// key that hashed them would miss on every request. Compared lowercase.
+var wafVolatileHeaders = []string{
+	"date",
+	"expires",
+	"age",
+	"set-cookie",
+	"last-modified",
+	"etag",
+	"x-request-id",
+	"x-correlation-id",
+	"x-amzn-requestid",
+	"x-amz-cf-id",
+	"cf-ray",
+	"report-to",
+	"nel",
+}
+
+// key fingerprints a response by its header lines with the per-request ones
+// dropped, the start and end of its body, and the body's length. Hashing the
+// whole response is what made a real block page miss: the headers differ on
+// every request, so the page a scan sees a thousand times was fingerprinted a
+// thousand times. Hashing the whole body instead would keep the hits and cost
+// 6 microseconds on every response that is not cached; this costs a few hundred
+// nanoseconds and a page that differs only in its per-request headers hits.
+func (c *wafCache) key(response string) (uint64, int) {
+	headers, body := splitWAFResponse(response)
+
 	var hash maphash.Hash
 	hash.SetSeed(c.seed)
-	_, _ = hash.WriteString(body)
-	return hash.Sum64()
+	for len(headers) > 0 {
+		line := headers
+		if idx := strings.IndexByte(headers, '\n'); idx >= 0 {
+			line, headers = headers[:idx], headers[idx+1:]
+		} else {
+			headers = ""
+		}
+		if wafVolatileHeader(line) {
+			continue
+		}
+		_, _ = hash.WriteString(line)
+		_, _ = hash.WriteString("\n")
+	}
+
+	prefix := body
+	if len(prefix) > wafCacheBodyPrefix {
+		prefix = prefix[:wafCacheBodyPrefix]
+	}
+	_, _ = hash.WriteString(prefix)
+	if len(body) > wafCacheBodyPrefix+wafCacheBodySuffix {
+		_, _ = hash.WriteString(body[len(body)-wafCacheBodySuffix:])
+	}
+	var length [8]byte
+	binary.LittleEndian.PutUint64(length[:], uint64(len(body)))
+	_, _ = hash.Write(length[:])
+	return hash.Sum64(), len(body)
+}
+
+// splitWAFResponse returns the header block and the body of a raw HTTP
+// response, or the whole string as the body when there is no header block.
+func splitWAFResponse(response string) (string, string) {
+	if idx := strings.Index(response, "\r\n\r\n"); idx >= 0 {
+		return response[:idx], response[idx+4:]
+	}
+	if idx := strings.Index(response, "\n\n"); idx >= 0 {
+		return response[:idx], response[idx+2:]
+	}
+	return "", response
+}
+
+// wafVolatileHeader reports whether a header line carries a per-request value.
+func wafVolatileHeader(line string) bool {
+	colon := strings.IndexByte(line, ':')
+	if colon < 0 {
+		return false
+	}
+	name := strings.TrimSpace(line[:colon])
+	for _, volatile := range wafVolatileHeaders {
+		if strings.EqualFold(name, volatile) {
+			return true
+		}
+	}
+	return false
 }
 
 // get returns the verdict for a body with this key and length.
@@ -148,7 +236,7 @@ func (c *wafCache) get(key uint64, length int) (wafCacheEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.entries[key]
-	if !ok || entry.length != length {
+	if !ok || entry.bodyLength != length {
 		return wafCacheEntry{}, false
 	}
 	return entry, true
