@@ -50,15 +50,17 @@ func (w *fileWriter) Write(data []byte) (int, error) {
 	return w.file.Write(data)
 }
 
-// Flush has nothing to flush: the file sink writes every record as it is given.
-// It exists so the sink contract is the same for every sink.
+// Flush writes what the operating system still holds for the file. The sink
+// has no buffer of its own, but a sync here is what lets the scan's final flush
+// report a write that reached the page cache and not the disk, instead of
+// leaving that error to Close, which runs after the scan has reported success.
 func (w *fileWriter) Flush() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
 		return os.ErrClosed
 	}
-	return nil
+	return w.file.Sync()
 }
 
 // Close flushes the buffer, syncs the file and closes it, returning the first
