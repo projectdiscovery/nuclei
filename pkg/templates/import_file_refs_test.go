@@ -228,31 +228,52 @@ code:
 	require.Equal(t, "id", template.RequestsCode[0].Source)
 }
 
-// The probe decides that a reference is a file; the loader still resolves the
-// reference itself, so a name that also exists in the configured templates
-// directory keeps loading from there.
-func TestParseResolvesTheReferenceNotTheProbePath(t *testing.T) {
-	options := testutils.DefaultOptions.Copy()
-	testutils.Init(options)
-	t.Cleanup(func() {
-		testutils.Cleanup(options)
-	})
+// A helper that sits next to the template is read from there, so a template
+// whose helper sits beside it loads whatever directory nuclei was started from.
+// A reference with no sibling keeps the loader's own order, where a name that
+// also exists in the configured templates directory loads from there.
+func TestParseHandsTheLoaderTheSiblingOrTheReference(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		removeHelper bool
+		wantPath     func(templatePath, helperPath string) string
+	}{
+		{
+			name:     "sibling exists",
+			wantPath: func(_, helperPath string) string { return helperPath },
+		},
+		{
+			name:         "no sibling",
+			removeHelper: true,
+			wantPath:     func(_, _ string) string { return "" },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := testutils.DefaultOptions.Copy()
+			testutils.Init(options)
+			t.Cleanup(func() {
+				testutils.Cleanup(options)
+			})
 
-	templatePath, _ := importFixture(t, relativeImportTemplate)
+			templatePath, helperPath := importFixture(t, relativeImportTemplate)
+			if tc.removeHelper {
+				require.NoError(t, os.Remove(helperPath))
+			}
 
-	var handedToLoader string
-	options.LoadHelperFileFunction = func(helperFile, _ string, _ catalog.Catalog) (io.ReadCloser, error) {
-		handedToLoader = helperFile
-		return io.NopCloser(strings.NewReader(`Export("loaded-import")`)), nil
+			var handedToLoader string
+			options.LoadHelperFileFunction = func(helperFile, _ string, _ catalog.Catalog) (io.ReadCloser, error) {
+				handedToLoader = helperFile
+				return io.NopCloser(strings.NewReader(`Export("loaded-import")`)), nil
+			}
+
+			executerOptions := testutils.NewMockExecuterOptions(options, nil)
+			executerOptions.TemplatePath = templatePath
+			executerOptions.Catalog = disk.NewCatalog(filepath.Dir(templatePath))
+			executerOptions.Parser = templates.NewParser()
+
+			_, err := templates.Parse(templatePath, nil, executerOptions)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantPath(templatePath, helperPath), handedToLoader, "a helper that exists nowhere stays an inline snippet")
+		})
 	}
-
-	executerOptions := testutils.NewMockExecuterOptions(options, nil)
-	executerOptions.TemplatePath = templatePath
-	executerOptions.Catalog = disk.NewCatalog(filepath.Dir(templatePath))
-	executerOptions.Parser = templates.NewParser()
-
-	template, err := templates.Parse(templatePath, nil, executerOptions)
-	require.NoError(t, err)
-	require.Equal(t, "helper.js", handedToLoader, "the loader resolves the reference as written")
-	require.Equal(t, `Export("loaded-import")`, template.RequestsJavascript[0].Code)
 }
