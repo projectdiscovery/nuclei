@@ -529,7 +529,7 @@ func redactWithSet(data string, set compiledRedaction) string {
 	if !any {
 		return data
 	}
-	data = applyRedact(data, filterPresent(set.headers, present))
+	data = redactHeaderValues(data, set, present)
 	if cookiePatterns := filterPresent(set.cookies, present); len(cookiePatterns) > 0 {
 		data = redactCookieHeaderValues(data, cookiePatterns)
 	}
