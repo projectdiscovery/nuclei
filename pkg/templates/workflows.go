@@ -1,6 +1,9 @@
 package templates
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/pkg/errors"
 
 	"github.com/projectdiscovery/gologger"
@@ -12,13 +15,22 @@ import (
 )
 
 // compileWorkflow compiles the workflow for execution
-func compileWorkflow(path string, preprocessor Preprocessor, options *protocols.ExecutorOptions, workflow *workflows.Workflow, loader model.WorkflowLoader) {
+func compileWorkflow(path string, preprocessor Preprocessor, options *protocols.ExecutorOptions, workflow *workflows.Workflow, loader model.WorkflowLoader) error {
+	// A scan carries on without a step it cannot load, so a failure is a warning
+	// there. Validation is the opposite question: a workflow whose step will not
+	// run is not valid, so the first failure is returned to the caller.
+	var validationErr error
 	for _, workflow := range workflow.Workflows {
 		if err := parseWorkflow(path, preprocessor, workflow, options, loader); err != nil {
 			gologger.Warning().Msgf("Could not parse workflow %s: %v\n", path, err)
+			if options.Options.Validate && validationErr == nil {
+				validationErr = err
+			}
 			continue
 		}
 	}
+
+	return validationErr
 }
 
 // parseWorkflow parses and compiles all templates of the workflow at path
@@ -90,6 +102,10 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 	}
 
 	var workflowTemplates []*Template
+	// A scan drops a subtemplate it may not run. Validation has to say so
+	// instead of reporting a workflow valid whose steps will never execute, so
+	// the skips are collected and returned as an error when validating.
+	var skippedSubtemplates []string
 
 	caps := CapabilitiesFromOptions(options.Options)
 	for _, path := range paths {
@@ -118,6 +134,7 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 			// unverified code templates are not allowed in workflows
 			stats.Increment(SkippedUnverifiedCodeTemplateStats)
 			gologger.Warning().Msgf("Skipping unverified code template(s) from workflow: %v\n", path)
+			skippedSubtemplates = append(skippedSubtemplates, fmt.Sprintf("%s: unsigned code template", path))
 			continue
 		}
 
@@ -125,6 +142,7 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 			// unverified javascript templates are not allowed in workflows
 			stats.Increment(SkippedUnverifiedJavascriptTemplateStats)
 			gologger.Warning().Msgf("Skipping unverified javascript template(s) from workflow: %v\n", path)
+			skippedSubtemplates = append(skippedSubtemplates, fmt.Sprintf("%s: unsigned javascript template", path))
 			continue
 		}
 
@@ -138,6 +156,7 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 
 		if template.UsesRequestSignature() && !template.Verified {
 			stats.Increment(SkippedRequestSignatureTemplateStats)
+			skippedSubtemplates = append(skippedSubtemplates, fmt.Sprintf("%s: unsigned template that signs its requests", path))
 			continue
 		}
 
@@ -154,6 +173,10 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 			RecordSignature(Unsigned)
 		}
 		workflowTemplates = append(workflowTemplates, template)
+	}
+
+	if options.Options.Validate && len(skippedSubtemplates) > 0 {
+		return fmt.Errorf("workflow %s selects templates a scan would skip: %s", workflow.Template, strings.Join(skippedSubtemplates, "; "))
 	}
 
 	finalTemplates, _, _ := ClusterTemplates(workflowTemplates, options.Copy())
