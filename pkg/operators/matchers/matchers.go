@@ -193,6 +193,7 @@ type Matcher struct {
 	offsetRegexCompiled []*regexp.Regexp
 	dslCompiled         []*govaluate.EvaluableExpression
 	llmClient           LLMClient
+	llmAuditKey         string
 }
 
 // ConditionType is the type of condition for matcher

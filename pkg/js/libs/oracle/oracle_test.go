@@ -2,8 +2,11 @@ package oracle
 
 import (
 	"context"
+	"net"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -99,4 +102,44 @@ func restoreOracleTemplatesDir(t *testing.T, templatesDir string) {
 	t.Cleanup(func() {
 		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
 	})
+}
+
+// TestClientUsesDSNOfEachCall checks that one client reaches the host of each
+// DSN it is given. A template that tries several hosts or credentials with one
+// client must not keep using the first DSN.
+func TestClientUsesDSNOfEachCall(t *testing.T) {
+	executionID := t.Name()
+	opts := &types.Options{ExecutionId: executionID}
+	require.NoError(t, protocolstate.Init(opts))
+
+	listen := func() (*atomic.Int32, int) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ln.Close() })
+		hits := &atomic.Int32{}
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				hits.Add(1)
+				_ = conn.Close()
+			}
+		}()
+		return hits, ln.Addr().(*net.TCPAddr).Port
+	}
+	hitsA, portA := listen()
+	hitsB, portB := listen()
+
+	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), "executionId", executionID), 10*time.Second) // nolint:staticcheck
+	defer cancel()
+	client := &OracleClient{}
+
+	_, _ = client.ConnectWithDSN(ctx, go_ora.BuildUrl("127.0.0.1", portA, "XE", "user", "pass", nil))
+	require.Positive(t, hitsA.Load())
+	require.Zero(t, hitsB.Load())
+
+	_, _ = client.ConnectWithDSN(ctx, go_ora.BuildUrl("127.0.0.1", portB, "XE", "other", "secret", nil))
+	require.Positive(t, hitsB.Load(), "the second DSN must reach its own host")
 }

@@ -5,11 +5,18 @@ import (
 	"bytes"
 	encodingcsv "encoding/csv"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
+	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/gologger/levels"
+	gologger_writer "github.com/projectdiscovery/gologger/writer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/csv"
@@ -199,4 +206,57 @@ func (t *recordingTracker) CreateIssue(event *output.ResultEvent) (*filters.Crea
 	defer t.mu.Unlock()
 	t.urls = append(t.urls, event.URL)
 	return &filters.CreateIssueResponse{IssueID: "test"}, nil
+}
+
+type captureWriter struct {
+	mu   sync.Mutex
+	logs []string
+}
+
+func (w *captureWriter) Write(data []byte, _ levels.Level) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.logs = append(w.logs, string(data))
+}
+
+type failingCloseExporter struct{}
+
+func (failingCloseExporter) Export(*output.ResultEvent) error { return nil }
+func (failingCloseExporter) Close() error                     { return errors.New("disk full") }
+
+// A report written at Close that fails used to vanish without a message: the
+// scan ended with exit code 0 and no file.
+func TestReportingCloseReportsExporterFailure(t *testing.T) {
+	writer := &captureWriter{}
+	gologger.DefaultLogger.SetWriter(writer)
+	t.Cleanup(func() { gologger.DefaultLogger.SetWriter(gologger_writer.NewCLI()) })
+
+	client, err := New(&Options{}, "", true)
+	require.NoError(t, err)
+	client.(*ReportingClient).RegisterExporter(failingCloseExporter{})
+	client.Close()
+
+	// The logger is global, so other tests may log too: look for the line
+	// instead of counting lines.
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	require.True(t, slices.ContainsFunc(writer.logs, func(line string) bool {
+		return strings.Contains(line, "disk full")
+	}), "no log line reports the exporter failure: %q", writer.logs)
+}
+
+// An exporter that writes its file at the end of the scan has to fail when the
+// client is created, not after the scan has run and the results are lost.
+func TestReportingFileExportersRejectUnwritablePath(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing", "report")
+	for name, options := range map[string]*Options{
+		"json":  {JSONExporter: &jsonexporter.Options{File: missing + ".json"}},
+		"jsonl": {JSONLExporter: &jsonl.Options{File: missing + ".jsonl"}},
+		"sarif": {SarifExporter: &sarif.Options{File: missing + ".sarif"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := New(options, "", true)
+			require.ErrorIs(t, err, fs.ErrNotExist) // OS-independent; errkit drops the wrapper text from Error()
+		})
+	}
 }

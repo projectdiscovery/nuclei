@@ -6,6 +6,40 @@ import (
 	"testing"
 )
 
+func TestNormalizeHostParsedURLs(t *testing.T) {
+	// url.Parse decodes the RFC 6874 "%25" zone separator to a bare "%" in
+	// u.Host, so normalization must preserve the zone after a literal '%'.
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"ipv6 zone non-default port", "http://[fe80::1%25ETH0]:8080/", "[fe80::1%ETH0]:8080"},
+		{"ipv6 zone default port", "http://[fe80::1%25ETH0]:80/", "[fe80::1%ETH0]"},
+		{"ipv6 zone no port", "http://[fe80::1%25eth0]/", "[fe80::1%eth0]"},
+		{"unicode host", "http://BÜCHER.de/", "xn--bcher-kva.de"},
+		{"unicode host default port", "http://bücher.de:80/", "xn--bcher-kva.de"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u, err := url.Parse(tt.raw)
+			if err != nil {
+				t.Fatalf("url.Parse(%q): %v", tt.raw, err)
+			}
+			if got := normalizeHost(u); got != tt.want {
+				t.Errorf("normalizeHost(%q) = %q, want %q", tt.raw, got, tt.want)
+			}
+		})
+	}
+	// Zones are case-sensitive interfaces: differing zone case means a
+	// different host even when the address matches.
+	zoneA, _ := url.Parse("http://[fe80::1%25ETH0]:8080/")
+	zoneB, _ := url.Parse("http://[fe80::1%25eth0]:8080/")
+	if normalizeHost(zoneA) == normalizeHost(zoneB) {
+		t.Errorf("zones ETH0 and eth0 normalized to the same host %q", normalizeHost(zoneA))
+	}
+}
+
 func TestNormalizeHost(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -42,6 +76,15 @@ func TestNormalizeHost(t *testing.T) {
 		{"ipv6 non-default port", "https", "[::1]:8443", "[::1]:8443"},
 		{"ipv6 full address default port", "http", "[2001:db8::1]:80", "[2001:db8::1]"},
 		{"ipv6 full address non-default", "http", "[2001:db8::1]:9090", "[2001:db8::1]:9090"},
+
+		// IPv6 zone identifiers are case-sensitive (RFC 6874): the address is
+		// normalized, the zone keeps its case
+		{"ipv6 zone case preserved", "http", "[fe80::1%25ETH0]:80", "[fe80::1%25ETH0]"},
+		{"ipv6 zone case preserved non-default port", "http", "[fe80::1%25ETH0]:8080", "[fe80::1%25ETH0]:8080"},
+
+		// DNS names compare in IDNA ASCII form
+		{"idna unicode host", "http", "bücher.de", "xn--bcher-kva.de"},
+		{"idna uppercase unicode host default port", "http", "BÜCHER.de:80", "xn--bcher-kva.de"},
 
 		// Empty host
 		{"empty host", "http", "", ""},
@@ -287,5 +330,30 @@ func TestMaxRedirects(t *testing.T) {
 	}
 	if err := checkFn3(req, via4); err != nil {
 		t.Errorf("should allow within default maxRedirects (10) with 9 via requests, got: %v", err)
+	}
+}
+
+func TestFollowSameHostSameSchemeRedirect(t *testing.T) {
+	tests := []struct {
+		name        string
+		oldURL      string
+		newURL      string
+		shouldAllow bool
+	}{
+		{"same host and scheme", "http://example.com/a", "http://example.com/b", true},
+		{"other host, same scheme", "http://example.com/a", "http://other.com/b", false},
+		{"same host, other scheme", "http://example.com/a", "https://example.com/b", false},
+		{"other host and scheme", "http://example.com/a", "https://other.com/b", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			checkFn := makeCheckRedirectFunc(FollowSameHostSameSchemeRedirect, 10)
+			oldReq, _ := http.NewRequest("GET", tt.oldURL, nil)
+			newReq, _ := http.NewRequest("GET", tt.newURL, nil)
+			allowed := checkFn(newReq, []*http.Request{oldReq}) == nil
+			if allowed != tt.shouldAllow {
+				t.Errorf("redirect from %q to %q: allowed=%v, want %v", tt.oldURL, tt.newURL, allowed, tt.shouldAllow)
+			}
+		})
 	}
 }
