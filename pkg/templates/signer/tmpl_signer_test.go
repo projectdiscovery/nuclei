@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/md5"
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -230,8 +231,34 @@ func TestTemplateSignerRejectsMismatchedImportedContentSnapshot(t *testing.T) {
 
 func TestTemplateSignerRejectsResigningJavascriptWithForeignSigner(t *testing.T) {
 	tmpl := &mockSignableTemplate{hasJavascript: true}
-	templateData := []byte("id: javascript-template\n# digest: 00:foreign-signer")
+	templateData := []byte("id: javascript-template")
 
-	_, err := signer.Sign(templateData, tmpl)
+	foreignSignature, err := foreignSigner(t).Sign(templateData, tmpl)
+	require.NoError(t, err)
+	signedData := append(templateData, []byte("\n"+foreignSignature)...)
+
+	_, err = signer.Sign(signedData, tmpl)
 	require.ErrorContains(t, err, "re-signing executable templates are not allowed")
+}
+
+// foreignSigner returns a signer whose key pair is not the CI one, so a
+// signature it wrote carries a fragment that the CI signer does not own.
+func foreignSigner(t *testing.T) *TemplateSigner {
+	t.Helper()
+
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	handler := &KeyHandler{}
+	handler.UserCert, err = handler.generateCertWithKey("foreign-signer", privateKey)
+	require.NoError(t, err)
+	previousNoUserPassphrase := noUserPassphrase
+	noUserPassphrase = true
+	handler.PrivateKey, err = handler.marshalPrivateKey(privateKey)
+	noUserPassphrase = previousNoUserPassphrase
+	require.NoError(t, err)
+	require.NoError(t, handler.ParseUserCert())
+	require.NoError(t, handler.ParsePrivateKey())
+
+	return &TemplateSigner{handler: handler}
 }
