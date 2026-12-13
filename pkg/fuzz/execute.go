@@ -482,6 +482,14 @@ func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *proto
 			rule.partType = valueType
 		}
 	}
+	// A rule is applied to a part by comparing names, so a name in the list
+	// that is not a part would silently fuzz nothing. Reject it here, the same
+	// way an unknown singular part is rejected above.
+	for _, part := range rule.Parts {
+		if _, ok := stringToPartType[part]; !ok {
+			return errors.Errorf("invalid part value specified in parts: %s", part)
+		}
+	}
 	if rule.Part == "" && len(rule.Parts) == 0 {
 		return errors.Errorf("no part specified for rule")
 	}
