@@ -300,9 +300,9 @@ func NewStandardWriter(options *types.Options) (*StandardWriter, error) {
 	logf := func(format string, args ...any) { gologger.Warning().Msgf(format, args...) }
 
 	registry := sink.NewRegistry()
-	outputArtifact := &artifact{path: options.Output, policy: sink.Policy{Mode: lineMode, Logf: logf}, registry: registry}
-	traceArtifact := &artifact{path: options.TraceLogFile, policy: sink.Policy{Mode: lineMode, Logf: logf}, registry: registry}
-	errorArtifact := &artifact{path: options.ErrorLogFile, policy: sink.Policy{Mode: lineMode, Logf: logf}, registry: registry}
+	outputArtifact := &artifact{opts: sink.Options{Path: options.Output, Mode: lineMode, Logf: logf}, registry: registry}
+	traceArtifact := &artifact{opts: sink.Options{Path: options.TraceLogFile, Mode: lineMode, Logf: logf}, registry: registry}
+	errorArtifact := &artifact{opts: sink.Options{Path: options.ErrorLogFile, Mode: lineMode, Logf: logf}, registry: registry}
 
 	// A path that cannot be written has to fail here, at startup, the way the
 	// files did when this constructor opened them: a scan that discovers it at

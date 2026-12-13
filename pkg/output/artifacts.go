@@ -12,8 +12,7 @@ import (
 // was, so a template that fails to compile cannot truncate the last report, and
 // a writer that is created and dropped holds no descriptor.
 type artifact struct {
-	path     string
-	policy   sink.Policy
+	opts     sink.Options
 	registry *sink.Registry
 
 	once   sync.Once
@@ -21,7 +20,7 @@ type artifact struct {
 	err    error
 }
 
-func (a *artifact) configured() bool { return a != nil && a.path != "" }
+func (a *artifact) configured() bool { return a != nil && a.opts.Path != "" }
 
 // open opens the artifact once and returns it. An artifact without a path is
 // nil, which callers read as "not configured".
@@ -30,7 +29,7 @@ func (a *artifact) open() (io.WriteCloser, error) {
 		return nil, nil
 	}
 	a.once.Do(func() {
-		opened, err := sink.Open(sink.Options{Path: a.path, Mode: a.policy.Mode, FileMode: a.policy.FileMode, DirMode: a.policy.DirMode, Logf: a.policy.Logf})
+		opened, err := sink.Open(a.opts)
 		if err != nil {
 			a.err = err
 
@@ -38,7 +37,7 @@ func (a *artifact) open() (io.WriteCloser, error) {
 		}
 		a.closer = &sinkWriter{sink: opened}
 		if a.registry != nil {
-			a.registry.Track(a.path, opened)
+			a.registry.Track(a.opts.Path, opened)
 		}
 	})
 
@@ -52,7 +51,7 @@ func (a *artifact) Check() error {
 		return nil
 	}
 
-	return sink.Probe(sink.Options{Path: a.path, Mode: a.policy.Mode, FileMode: a.policy.FileMode, DirMode: a.policy.DirMode, Logf: a.policy.Logf})
+	return sink.Probe(a.opts)
 }
 
 // resolve opens the artifact and caches the closer in the writer field the rest
