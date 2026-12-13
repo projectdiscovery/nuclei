@@ -34,3 +34,11 @@ func TestReferencedNames(t *testing.T) {
 		})
 	}
 }
+
+// TestReferencedNamesSharedSectionDelimiter covers two section markers that share
+// a delimiter: the one that closes the first opens the second, so skipping it
+// loses the second name and the value that reads it runs in the wrong order.
+func TestReferencedNamesSharedSectionDelimiter(t *testing.T) {
+	require.Contains(t, ReferencedNames("§unknown§second§-tail"), "second")
+	require.Contains(t, ReferencedNames("§unknown§second§-tail"), "unknown")
+}

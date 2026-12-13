@@ -363,8 +363,21 @@ func sectionReferences(data string) []referencedName {
 			break
 		}
 
-		reads = append(reads, referencedName{pos: pos, name: rest[:end]})
-		offset = pos + len(marker.General) + end + len(marker.General)
+		name := rest[:end]
+		if name == "" || strings.ContainsAny(name, " \t\r\n") {
+			// Not a name: the delimiter that closed the previous marker also opens
+			// this one, and what sits between two markers is text.
+			offset = pos + len(marker.General) + end + len(marker.General)
+
+			continue
+		}
+
+		reads = append(reads, referencedName{pos: pos, name: name})
+
+		// The delimiter that closes a marker also opens the next one, so the scan
+		// resumes on it: §unknown§second§ is two markers, and skipping the shared
+		// delimiter loses the second.
+		offset = pos + len(marker.General) + end
 	}
 
 	return reads
