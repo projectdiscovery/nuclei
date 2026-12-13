@@ -6,7 +6,9 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
+	"time"
 
 	"github.com/maypok86/otter/v2"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
@@ -19,7 +21,7 @@ const (
 
 	// IndexVersion is the schema version for cache invalidation on breaking
 	// changes.
-	IndexVersion = 3
+	IndexVersion = 4
 
 	// DefaultMaxSize is the default maximum number of templates to cache.
 	DefaultMaxSize = 50000
@@ -67,6 +69,7 @@ func NewIndex(cacheDir string) (*Index, error) {
 			weight += len(value.ID)
 			weight += len(value.FilePath)
 			weight += 24 // ModTime is time.Time (24B)
+			weight += 8  // Size is int64
 			weight += len(value.Name)
 			weight += len(value.Severity)
 			weight += len(value.ProtocolType)
@@ -106,7 +109,8 @@ func NewDefaultIndex() (*Index, error) {
 	return NewIndex("")
 }
 
-// Get retrieves metadata for a template path, validating freshness via mtime.
+// Get retrieves metadata for a template path, validating freshness against the
+// file's size and modification time.
 func (i *Index) Get(path string) (*Metadata, bool) {
 	i.mu.RLock()
 	metadata, found := i.cache.GetIfPresent(path)
@@ -137,22 +141,36 @@ func (i *Index) Get(path string) (*Metadata, bool) {
 // the correct checksum before calling this method.
 // Use [SetFromTemplate] for automatic extraction and checksum computation.
 //
-// Returns the metadata and whether it was successfully cached (false if evicted).
+// Returns the metadata that is cached and whether it is present in the cache
+// after the call. A replaced entry reports the new metadata: callers filter
+// with this value, so it is never the entry that was replaced.
 func (i *Index) Set(path string, metadata *Metadata) (*Metadata, bool) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 
-	cached, ok := i.cache.Set(path, metadata.clone())
+	stored := metadata.clone()
+	if stored.Size == 0 {
+		if info, err := os.Stat(path); err == nil {
+			stored.Size = info.Size()
+		}
+	}
+
+	// otter's Set returns the value it replaced, and false, when the key is
+	// already present, so the entry is read back instead of trusting it.
+	i.cache.Set(path, stored)
 	i.dirty = true
 
-	return cached.clone(), ok
+	_, found := i.cache.GetEntryQuietly(path)
+
+	return stored.clone(), found
 }
 
 // SetFromTemplate extracts metadata from a parsed template and stores it.
 //
 // Returns the metadata and whether it was successfully cached. The metadata is
 // always returned (even on checksum failure) for immediate filtering use.
-// Returns false if the metadata was not cached (e.g., set, evicted).
+// Returns false when the file cannot be read or the entry did not stay in the
+// cache.
 func (i *Index) SetFromTemplate(path string, tpl *templates.Template) (*Metadata, bool) {
 	metadata := NewMetadataFromTemplate(path, tpl)
 
@@ -161,6 +179,7 @@ func (i *Index) SetFromTemplate(path string, tpl *templates.Template) (*Metadata
 		return metadata, false
 	}
 	metadata.ModTime = info.ModTime()
+	metadata.Size = info.Size()
 
 	if i.cache == nil {
 		return metadata, false
@@ -209,6 +228,37 @@ func (i *Index) Clear() {
 	i.dirty = true
 }
 
+// cacheFileLocks serializes saves to one cache file across the Index values
+// of this process. Each Index has its own mutex, so two of them over one file
+// would otherwise rename over each other.
+var cacheFileLocks sync.Map // map[string]*sync.Mutex
+
+func lockCacheFile(path string) func() {
+	v, _ := cacheFileLocks.LoadOrStore(path, &sync.Mutex{})
+	m := v.(*sync.Mutex)
+	m.Lock()
+	return m.Unlock
+}
+
+// renameReplace moves src over dst. Windows can refuse the replace while
+// another handle or rename holds dst, so it retries briefly there.
+func renameReplace(src, dst string) error {
+	attempts := 1
+	if runtime.GOOS == "windows" {
+		attempts = 10
+	}
+	var err error
+	for attempt := range attempts {
+		if err = os.Rename(src, dst); err == nil {
+			return nil
+		}
+		if attempt < attempts-1 {
+			time.Sleep(time.Duration(attempt+1) * 10 * time.Millisecond)
+		}
+	}
+	return err
+}
+
 // Save persists the cache to disk using gob encoding.
 func (i *Index) Save() error {
 	i.mu.Lock()
@@ -218,6 +268,9 @@ func (i *Index) Save() error {
 		return nil
 	}
 
+	unlock := lockCacheFile(i.cacheFile)
+	defer unlock()
+
 	snapshot := &cacheSnapshot{
 		Version: i.version,
 		Data:    make(map[string]*Metadata, i.cache.EstimatedSize()),
@@ -225,11 +278,13 @@ func (i *Index) Save() error {
 	maps.Insert(snapshot.Data, i.cache.All())
 
 	// NOTE(dwisiswant0): write to temp for atomic op.
-	tmpFile := i.cacheFile + ".tmp"
-	file, err := os.OpenFile(tmpFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	// The temp file is this save's own: the mutex is per Index, so two indexes
+	// over one cache file would otherwise truncate and rename the same path.
+	file, err := os.CreateTemp(filepath.Dir(i.cacheFile), filepath.Base(i.cacheFile)+".*.tmp")
 	if err != nil {
 		return err
 	}
+	tmpFile := file.Name()
 	if err := file.Chmod(0o600); err != nil {
 		_ = file.Close()
 		_ = os.Remove(tmpFile)
@@ -251,7 +306,7 @@ func (i *Index) Save() error {
 		return err
 	}
 
-	if err := os.Rename(tmpFile, i.cacheFile); err != nil {
+	if err := renameReplace(tmpFile, i.cacheFile); err != nil {
 		_ = os.Remove(tmpFile)
 
 		return err

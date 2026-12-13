@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/compiler"
@@ -26,9 +27,15 @@ type Concurrency struct {
 type Server struct {
 	addr   string
 	config *types.Options
+	// mu serializes requests: they read and write the shared options, and the
+	// server handles each request on its own goroutine.
+	mu sync.Mutex
 	// token is a random Bearer token that must be presented by callers.
 	token string
 }
+
+// maxSettingsBody bounds a PUT body; the settings are a few small fields.
+const maxSettingsBody = 1 << 20
 
 // New creates a new instance of Server.  A random 32-byte hex Bearer token is
 // generated and stored; the caller should log it so operators can authenticate.
@@ -72,6 +79,8 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) bool {
 
 // Start initializes the server and its routes, then starts listening on the specified address.
 func (s *Server) Start() error {
+	// A server owns its mux. Registering on the default mux panics the second
+	// time a process starts a server.
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/concurrency", s.handleConcurrency)
 	if err := http.ListenAndServe(s.addr, mux); err != nil {
@@ -85,6 +94,10 @@ func (s *Server) handleConcurrency(w http.ResponseWriter, r *http.Request) {
 	if !s.authenticate(w, r) {
 		return
 	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	switch r.Method {
 	case http.MethodGet:
 		s.getSettings(w, r)
@@ -104,7 +117,7 @@ func (s *Server) getSettings(w http.ResponseWriter, _ *http.Request) {
 		RateLimitDuration:     s.config.RateLimitDuration.String(),
 		PayloadConcurrency:    s.config.PayloadConcurrency,
 		ProbeConcurrency:      s.config.ProbeConcurrency,
-		JavascriptConcurrency: compiler.PoolingJsVmConcurrency,
+		JavascriptConcurrency: compiler.GetPoolingJsVmConcurrency(),
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(concurrencySettings); err != nil {
@@ -116,7 +129,7 @@ func (s *Server) getSettings(w http.ResponseWriter, _ *http.Request) {
 // updateSettings handles PUT requests to update the concurrency settings.
 func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 	var newSettings Concurrency
-	if err := json.NewDecoder(r.Body).Decode(&newSettings); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxSettingsBody)).Decode(&newSettings); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -145,8 +158,8 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		s.config.ProbeConcurrency = newSettings.ProbeConcurrency
 	}
 	if newSettings.JavascriptConcurrency > 0 {
-		compiler.PoolingJsVmConcurrency = newSettings.JavascriptConcurrency
-		s.config.JsConcurrency = newSettings.JavascriptConcurrency
+		compiler.SetPoolingJsVmConcurrency(newSettings.JavascriptConcurrency)
+		s.config.JsConcurrency = newSettings.JavascriptConcurrency // no-op on speed change
 	}
 
 	w.WriteHeader(http.StatusOK)

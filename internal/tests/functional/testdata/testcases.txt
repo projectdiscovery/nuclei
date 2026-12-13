@@ -46,9 +46,6 @@
 {{binary}} -tags cve -author geeknik,pdteam  -tc severity=='high'
 {{binary}} -tc contains(authors,'pdteam')
 {{binary}} -tc contains(description,'wordpress')
-{{binary}} -tc contains(extractor_type,'regex')
-{{binary}} -tc contains(http_method,'GET')
-{{binary}} -tc contains(matcher_type,'word')
 {{binary}} -tc len(body)>0
 {{binary}} -tc protocol=='dns'
 

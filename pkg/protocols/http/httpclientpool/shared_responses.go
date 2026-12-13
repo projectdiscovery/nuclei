@@ -4,13 +4,18 @@ import (
 	"bytes"
 	"container/list"
 	"context"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
+	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/projectdiscovery/fastdialer/fastdialer"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/useragent"
@@ -124,6 +129,12 @@ func (t *sharingTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	return entry.response.copyFor(req), nil
 }
 
+// Unwrap returns the underlying transport, so reporting clients that need TLS
+// verification reach the scan transport and never share responses.
+func (t *sharingTransport) Unwrap() http.RoundTripper {
+	return t.base
+}
+
 func (t *sharingTransport) CloseIdleConnections() {
 	type closeIdler interface{ CloseIdleConnections() }
 	if ci, ok := t.base.(closeIdler); ok {
@@ -153,7 +164,14 @@ func (t *sharingTransport) send(req *http.Request, entry *sharedEntry) (*http.Re
 		return resp, nil
 	}
 	_ = resp.Body.Close()
-	entry.response = &storedResponse{response: resp, body: body}
+	// The closed Body still reaches the connection that served it, through its
+	// bufio.Reader, and the Request reaches it through the trace hooks of
+	// connTrackingTransport. copyFor sets both, so the entry keeps neither and
+	// a closed connection can be freed.
+	kept := *resp
+	kept.Body = nil
+	kept.Request = nil
+	entry.response = &storedResponse{response: &kept, body: body}
 	t.store(entry)
 	return entry.response.copyFor(req), nil
 }
@@ -256,8 +274,26 @@ var randomUserAgents = sync.OnceValue(func() map[string]struct{} {
 	return values
 })
 
+// dialIPOverride returns the canonical dial IP override for req, matching
+// fastdialer.pinnedIP precedence (fastdialer.IP over per-host ResolveOverride).
+func dialIPOverride(req *http.Request) string {
+	ctx := req.Context()
+	var ip string
+	if ctxIP := ctx.Value(fastdialer.IP); ctxIP != nil {
+		ip = fmt.Sprint(ctxIP)
+	} else if req.URL != nil {
+		ip = contextargs.ResolveOverride(ctx, req.URL.Hostname())
+	}
+	ip = strings.TrimSpace(ip)
+	if addr, err := netip.ParseAddr(ip); err == nil {
+		return addr.Unmap().String()
+	}
+	return ip
+}
+
 // sharedRequestKey is the request as the server receives it, apart from the
-// order of headers and a picked User-Agent.
+// order of headers and a picked User-Agent. Dial IP and TLS SNI overrides are
+// included so pinned-IP scans and @tls-sni probes never reuse each other's responses.
 func sharedRequestKey(req *http.Request) string {
 	var key strings.Builder
 	key.WriteString(req.Method)
@@ -265,6 +301,18 @@ func sharedRequestKey(req *http.Request) string {
 	key.WriteString(req.URL.String())
 	key.WriteByte('\n')
 	key.WriteString(req.Host)
+	if ip := dialIPOverride(req); ip != "" {
+		key.WriteString("\x00ip=")
+		key.WriteString(strconv.Itoa(len(ip)))
+		key.WriteByte(':')
+		key.WriteString(ip)
+	}
+	if sni, ok := req.Context().Value(fastdialer.SniName).(string); ok {
+		key.WriteString("\x00sni=")
+		key.WriteString(strconv.Itoa(len(sni)))
+		key.WriteByte(':')
+		key.WriteString(sni)
+	}
 	for _, name := range slices.Sorted(maps.Keys(req.Header)) {
 		values := req.Header[name]
 		if _, picked := randomUserAgents()[req.Header.Get("User-Agent")]; name == "User-Agent" && len(values) == 1 && picked {

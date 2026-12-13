@@ -1,6 +1,8 @@
 package templates
 
+//nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -15,6 +17,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/writer"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
 	protocolUtils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
@@ -22,6 +25,26 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	cryptoutil "github.com/projectdiscovery/utils/crypto"
 )
+
+// CanCluster reports whether the template itself is eligible for request
+// clustering before checking its protocol request. Flow, multiprotocol,
+// info-placeholder, variable/constant, self-contained, and signed templates
+// run on their own because a cluster executes only its first member's request
+// and template-level options.
+func (template *Template) CanCluster() bool {
+	if template == nil {
+		return false
+	}
+	hasVars := template.Variables.Len() > 0 || (template.Options != nil && template.Options.Variables.Len() > 0)
+	hasConstants := len(template.Constants) > 0 || (template.Options != nil && len(template.Options.Constants) > 0)
+	return template.Flow == "" &&
+		!template.SelfContained &&
+		!template.UsesRequestSignature() &&
+		(template.Options == nil || !template.Options.IsMultiProtocol) &&
+		!template.Info.HasPlaceholders() &&
+		!hasVars &&
+		!hasConstants
+}
 
 // Cluster clusters a list of templates into a lesser number if possible based
 // on the similarity between the sent requests.
@@ -38,7 +61,8 @@ import (
 //
 // Cases where clustering is not performed (request is considered different)
 //   - If request contains payloads,raw,body,unsafe,req-condition,name attributes
-//   - If request methods,max-redirects,disable-cookie,redirects are not equal
+//   - If an HTTP request sends race copies (race with a race_count above 0, outside a pipeline)
+//   - If request methods,max-redirects,disable-cookie,redirects,host-redirects,protocol-redirects are not equal
 //   - If request paths aren't identical.
 //   - If request headers aren't identical
 //   - Similarly for DNS, only identical DNS requests are clustered to a target.
@@ -51,16 +75,15 @@ func Cluster(list []*Template) [][]*Template {
 	http := make(map[uint64][]*Template)
 	dns := make(map[uint64][]*Template)
 	ssl := make(map[uint64][]*Template)
+	// keys in the order they were first seen, so the clusters come out in the
+	// same order on every run instead of Go's random map order
+	var httpKeys, dnsKeys, sslKeys []uint64
 
 	final := [][]*Template{}
 
 	// Split up templates that might be clusterable
 	for _, template := range list {
-		// it is not possible to cluster flow and multiprotocol due to dependent execution.
-		// Info placeholders are filled from the event a finding came from, and a
-		// cluster shares one event that already holds the first template's variables
-		// and extracted values, so a template with them runs on its own.
-		if template.Flow != "" || template.Options.IsMultiProtocol || template.Info.HasPlaceholders() {
+		if !template.CanCluster() {
 			final = append(final, []*Template{template})
 			continue
 		}
@@ -71,6 +94,7 @@ func Cluster(list []*Template) [][]*Template {
 				hash := template.RequestsDNS[0].TmplClusterKey()
 				if dns[hash] == nil {
 					dns[hash] = []*Template{}
+					dnsKeys = append(dnsKeys, hash)
 				}
 				dns[hash] = append(dns[hash], template)
 			} else {
@@ -82,6 +106,7 @@ func Cluster(list []*Template) [][]*Template {
 				hash := template.RequestsHTTP[0].TmplClusterKey()
 				if http[hash] == nil {
 					http[hash] = []*Template{}
+					httpKeys = append(httpKeys, hash)
 				}
 				http[hash] = append(http[hash], template)
 			} else {
@@ -92,6 +117,7 @@ func Cluster(list []*Template) [][]*Template {
 				hash := template.RequestsSSL[0].TmplClusterKey()
 				if ssl[hash] == nil {
 					ssl[hash] = []*Template{}
+					sslKeys = append(sslKeys, hash)
 				}
 				ssl[hash] = append(ssl[hash], template)
 			} else {
@@ -103,14 +129,14 @@ func Cluster(list []*Template) [][]*Template {
 	}
 
 	// add all clusterd templates
-	for _, templates := range http {
-		final = append(final, templates)
+	for _, hash := range httpKeys {
+		final = append(final, http[hash])
 	}
-	for _, templates := range dns {
-		final = append(final, templates)
+	for _, hash := range dnsKeys {
+		final = append(final, dns[hash])
 	}
-	for _, templates := range ssl {
-		final = append(final, templates)
+	for _, hash := range sslKeys {
+		final = append(final, ssl[hash])
 	}
 
 	return final
@@ -163,13 +189,14 @@ func ClusterTemplates(templatesList []*Template, options *protocols.ExecutorOpti
 				req.Options().TemplateID = clusterID
 			}
 			executerOpts.TemplateID = clusterID
+			executer := NewClusterExecuter(cluster, executerOpts)
 			finalTemplatesList = append(finalTemplatesList, &Template{
 				ID:            clusterID,
 				RequestsDNS:   cluster[0].RequestsDNS,
 				RequestsHTTP:  cluster[0].RequestsHTTP,
 				RequestsSSL:   cluster[0].RequestsSSL,
-				Executer:      NewClusterExecuter(cluster, executerOpts),
-				TotalRequests: len(cluster[0].RequestsHTTP) + len(cluster[0].RequestsDNS),
+				Executer:      executer,
+				TotalRequests: executer.Requests(),
 			})
 			clusterCount += len(cluster)
 		} else {
@@ -310,6 +337,13 @@ func (e *ClusterExecuter) TemplatePaths() []string {
 	return paths
 }
 
+// Members calls fn with the path and info of every member.
+func (e *ClusterExecuter) Members(fn func(path string, info model.Info)) {
+	for _, operator := range e.operators {
+		fn(operator.templatePath, operator.templateInfo)
+	}
+}
+
 // operatorsFor returns the members selected for input by per-target profiles.
 func (e *ClusterExecuter) operatorsFor(input *contextargs.MetaInput) []*clusteredOperator {
 	if e.options.TargetScope == nil {
@@ -424,8 +458,10 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		}
 	}
 
-	if e.options.HostErrorsCache != nil && e.templateType != types.HTTPProtocol {
-		e.options.HostErrorsCache.MarkFailedOrRemove(e.templateType.String(), ctx.Input, err)
+	// A skip is reported like the engine's own skip of a target: in the
+	// failure event, without a warning.
+	if errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
+		err = nil
 	}
 	return results, err
 }
@@ -436,7 +472,6 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 	if len(clusterOperators) == 0 {
 		return nil, nil
 	}
-	scanCtx := scan.NewScanContext(ctx.Context(), ctx.Input)
 	dynamicValues := make(map[string]interface{})
 
 	inputItem := ctx.Input.Clone()
@@ -445,6 +480,10 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 			return nil, nil
 		}
 	}
+	// Events are logged on the caller's context so its OnResult callback fires,
+	// exactly as a single template's executer does. A workflow step drives its
+	// subtemplates through that callback, so logging to a private context would
+	// silently drop every subtemplate of a clustered step.
 	err := e.requests.ExecuteWithResults(inputItem, dynamicValues, nil, func(event *output.InternalWrappedEvent) {
 		for _, operator := range clusterOperators {
 			clonedEvent := event.CloneShallow()
@@ -459,7 +498,7 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 				clonedEvent.InternalEvent["template-path"] = operator.templatePath
 				clonedEvent.InternalEvent["template-info"] = operator.templateInfo
 				clonedEvent.Results = e.requests.MakeResultEvent(clonedEvent)
-				scanCtx.LogEvent(clonedEvent)
+				ctx.LogEvent(clonedEvent)
 			}
 		}
 	})
@@ -467,8 +506,10 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 		ctx.LogError(err)
 	}
 
-	if e.options.HostErrorsCache != nil && e.templateType != types.HTTPProtocol {
-		e.options.HostErrorsCache.MarkFailedOrRemove(e.templateType.String(), ctx.Input, err)
+	// The skip is logged on ctx above, so the caller does not warn about it as
+	// it would about a failed request.
+	if errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
+		err = nil
 	}
-	return scanCtx.GenerateResult(), err
+	return ctx.GenerateResult(), err
 }

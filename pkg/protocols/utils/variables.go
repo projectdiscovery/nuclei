@@ -160,7 +160,7 @@ func generateVariables(inputURL *urlutil.URL, removeTrailingSlash bool) map[stri
 		base = ""
 	}
 
-	if parsed.Scheme == "ws" {
+	if parsed.Scheme == "ws" || parsed.Scheme == "wss" {
 		if values := urlutil.GetParams(parsed.URL.Query()); len(values) > 0 {
 			requestPath = escapedPath + "?" + values.Encode()
 		}

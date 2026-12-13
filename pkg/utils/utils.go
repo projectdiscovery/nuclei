@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -44,6 +45,10 @@ func ReaderFromPathOrURL(templatePath string, catalog catalog.Catalog) (io.ReadC
 		resp, err := retryablehttp.DefaultClient().Get(templatePath)
 		if err != nil {
 			return nil, err
+		}
+		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("could not fetch %s: unexpected status %s", templatePath, resp.Status)
 		}
 		return resp.Body, nil
 	} else {

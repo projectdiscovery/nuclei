@@ -1,0 +1,26 @@
+id: offline-flow-steps
+info:
+  name: Offline flow steps
+  author: pdteam
+  severity: info
+
+flow: http(1) && http(2)
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    matchers:
+      - type: word
+        words:
+          - "first-marker"
+
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    matchers:
+      - type: word
+        words:
+          - "second-marker"

@@ -9,6 +9,10 @@ import (
 
 // Request is a offline http response processing request
 type Request struct {
+	// Operators, when set, are compiled instead of options.Operators. A flow
+	// template gets one request per http step holding that step's operators.
+	Operators *operators.Operators
+
 	options           *protocols.ExecutorOptions
 	compiledOperators []*operators.Operators
 }
@@ -42,7 +46,18 @@ func (request *Request) GetID() string {
 
 // Compile compiles the protocol request for further execution.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
-	for _, operator := range options.Operators {
+	operatorsList := options.Operators
+	if request.Operators != nil {
+		operatorsList = []*operators.Operators{request.Operators}
+	}
+	// compiling again must not register the same operators twice
+	request.compiledOperators = nil
+	for _, operator := range operatorsList {
+		// -em and the template id are carried by the operator, and every other
+		// protocol sets them here. Without this the matcher blocklist never
+		// reaches an offline-http template and -em silently does nothing.
+		operator.ExcludeMatchers = options.ExcludeMatchers
+		operator.TemplateID = options.TemplateID
 		if err := operator.Compile(); err != nil {
 			return errors.Wrap(err, "could not compile operators")
 		}
