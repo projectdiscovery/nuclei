@@ -127,3 +127,16 @@ func TestCompileMatchersRejectsUnknownEncoding(t *testing.T) {
 		require.True(t, matched)
 	})
 }
+
+// TestMatchWordsEmptyWordWithNegativeMatcher pins that the guard does not flip
+// a negative matcher. A negative matcher inverts whatever the word search
+// returns, so skipping the word there would turn "never matches" into "matches
+// everything", which is the unconditional finding the guard removes for
+// positive matchers.
+func TestMatchWordsEmptyWordWithNegativeMatcher(t *testing.T) {
+	matcher := newWordsMatcher(t, "or", "{{token}}")
+	matcher.Negative = true
+
+	matched, _ := matcher.MatchWords("anything at all", map[string]interface{}{"token": ""})
+	require.False(t, matcher.Result(matched), "a negative matcher on an empty word must not match every response")
+}

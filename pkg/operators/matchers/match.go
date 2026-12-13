@@ -102,7 +102,11 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 		// check: the empty string is contained in every corpus, so such a
 		// matcher reports a finding on every target. A word written empty in the
 		// template is a different case and keeps its always-true behavior.
-		if word == "" && rawWord != "" {
+		// A negative matcher is excluded: it inverts whatever this returns, so
+		// skipping the word here would turn "never match" into "always match"
+		// for it. It keeps the old path, where the empty word matches and the
+		// negation turns that into no match.
+		if word == "" && rawWord != "" && !matcher.Negative {
 			if matcher.condition == ANDCondition {
 				return false, []string{}
 			}
@@ -170,7 +174,7 @@ func (matcher *Matcher) matchWordsFold(corpus string, data map[string]interface{
 		}
 		// A word that rendered to nothing matches every corpus, so it is skipped
 		// here the same way it is in MatchWordsWithOptions.
-		if word == "" && rawWord != "" {
+		if word == "" && rawWord != "" && !matcher.Negative {
 			if matcher.condition == ANDCondition {
 				return false, []string{}
 			}
