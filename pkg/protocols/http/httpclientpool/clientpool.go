@@ -775,6 +775,32 @@ func WithRedirectBackoff(ctx context.Context, wait func(context.Context, string)
 	return context.WithValue(ctx, redirectBackoffWaitKey{}, wait)
 }
 
+type redirectRateLimitKey struct{}
+
+// WithRedirectRateLimit attaches a rate-limit take to ctx so CheckRedirect
+// sends every redirect it follows through the same limiter as the request that
+// led to it. Without it a chain of redirects leaves the configured rate limit
+// behind: the limit is taken once per request, and the hops are requests too.
+func WithRedirectRateLimit(ctx context.Context, take func(context.Context, string) error) context.Context {
+	if take == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, redirectRateLimitKey{}, take)
+}
+
+// waitRedirectRateLimit takes a rate-limit slot for a redirect about to be
+// sent, and reports the cancellation of the scan as the reason to stop.
+func waitRedirectRateLimit(req *http.Request) error {
+	if req == nil || req.URL == nil {
+		return nil
+	}
+	take, _ := req.Context().Value(redirectRateLimitKey{}).(func(context.Context, string) error)
+	if take == nil {
+		return nil
+	}
+	return take(req.Context(), req.URL.String())
+}
+
 func waitRedirectBackoff(req *http.Request, via []*http.Request) error {
 	if req == nil || req.URL == nil {
 		return nil
@@ -795,6 +821,11 @@ func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRed
 	policy := makeCheckRedirectPolicyFunc(redirectType, maxRedirects)
 	return func(req *http.Request, via []*http.Request) error {
 		if err := policy(req, via); err != nil {
+			return err
+		}
+		// The hop counts against the rate limit before it is paced by the
+		// backoff the host has earned, so a stopped scan ends both waits.
+		if err := waitRedirectRateLimit(req); err != nil {
 			return err
 		}
 		return waitRedirectBackoff(req, via)
