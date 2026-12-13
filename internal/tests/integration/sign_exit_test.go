@@ -1,0 +1,80 @@
+//go:build integration
+// +build integration
+
+package integration_test
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+const signExitGoodTemplate = `id: sign-exit-good
+
+info:
+  name: Sign exit good
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+
+// TestSignExitStatusForTemplateThatCannotBeSigned asserts the exit status, not
+// the log: a step that signs a template set reads the code, and this used to
+// exit 0 while reporting failed=1.
+func TestSignExitStatusForTemplateThatCannotBeSigned(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "good.yaml"), []byte(signExitGoodTemplate), 0o600))
+	// invalid yaml, so signing fails for this one
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "bad.yaml"), []byte("id: broken\ninfo: [oops\n"), 0o600))
+
+	output, err := runSign(t, dir)
+
+	var exitErr *exec.ExitError
+	require.True(t, errors.As(err, &exitErr), "expected a non-zero exit, got err=%v output=%s", err, output)
+	require.NotEqual(t, 0, exitErr.ExitCode())
+	require.Contains(t, string(output), "failed=1")
+}
+
+// TestSignExitStatusForTemplatesThatAllSign keeps the change narrow: a set that
+// signs cleanly still exits 0.
+func TestSignExitStatusForTemplatesThatAllSign(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "good.yaml"), []byte(signExitGoodTemplate), 0o600))
+
+	output, err := runSign(t, dir)
+	require.NoError(t, err, "output=%s", output)
+	require.Contains(t, string(output), "success=1 failed=0")
+}
+
+// TestSignExitStatusForPathThatDoesNotExist covers a signing step pointed at the
+// wrong directory: nothing is signed, so nothing succeeded, and the exit status
+// has to say so rather than report success=0 failed=0.
+func TestSignExitStatusForPathThatDoesNotExist(t *testing.T) {
+	output, err := runSign(t, filepath.Join(t.TempDir(), "missing"))
+
+	var exitErr *exec.ExitError
+	require.True(t, errors.As(err, &exitErr), "expected a non-zero exit, got err=%v output=%s", err, output)
+	require.NotEqual(t, 0, exitErr.ExitCode())
+}
+
+func runSign(t *testing.T, templatePath string) ([]byte, error) {
+	t.Helper()
+
+	cmd := exec.Command(suite.binaryPath, "-sign", "-t", templatePath, "-nc")
+	cmd.Env = append(os.Environ(),
+		"XDG_CONFIG_HOME="+filepath.Join(t.TempDir(), "config"),
+		"XDG_STATE_HOME="+filepath.Join(t.TempDir(), "state"),
+		"XDG_CACHE_HOME="+filepath.Join(t.TempDir(), "cache"),
+		"NUCLEI_USER_CERTIFICATE="+fixturePath(testCertFile),
+		"NUCLEI_USER_PRIVATE_KEY="+fixturePath(testKeyFile),
+	)
+	return cmd.CombinedOutput()
+}
