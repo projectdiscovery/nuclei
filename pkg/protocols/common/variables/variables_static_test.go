@@ -99,3 +99,18 @@ variables:
 		_ = variables.Evaluate(values)
 	}
 }
+
+// TestCloneKeepsStaticValues covers a cloned Variable: the cache hands out
+// clones, and a clone that forgot which values are static would evaluate them
+// again on every use.
+func TestCloneKeepsStaticValues(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  base: "value"
+  label: "{{base}}-label"
+`)
+
+	clone := variables.CloneWith(func(_ string, value interface{}) interface{} { return value })
+	require.Equal(t, variables.staticValues, clone.staticValues)
+	require.Contains(t, clone.staticValues, "label")
+}

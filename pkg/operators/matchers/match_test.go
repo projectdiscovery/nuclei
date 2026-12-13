@@ -1,6 +1,7 @@
 package matchers
 
 import (
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
 	"strings"
 	"testing"
 
@@ -567,7 +568,7 @@ func TestMatcher_MatchDSL_ConditionSemantics(t *testing.T) {
 			"bad":         "!!!",
 			"status_code": 200,
 		}
-		_, err := resolveDSLStringMarkers(expr, data, nil)
+		_, err := dslmarkers.Resolve(expr, data, nil)
 		require.Error(t, err)
 
 		m := &Matcher{
@@ -586,7 +587,7 @@ func TestMatcher_MatchDSL_ConditionSemantics(t *testing.T) {
 			"bad":         "!!!",
 			"status_code": 200,
 		}
-		_, err := resolveDSLStringMarkers(expr, data, nil)
+		_, err := dslmarkers.Resolve(expr, data, nil)
 		require.Error(t, err)
 
 		m := &Matcher{
@@ -748,4 +749,19 @@ func TestMatcher_MatchXPath_ANDConditionError(t *testing.T) {
 		XPath:     []string{"//item[", "//item"},
 	}
 	require.False(t, mXML.MatchXML(xmlBody))
+}
+
+// TestMatcherMatchDSLLeavesEscapedBracesAlone covers an expression whose string
+// literal only holds escaped braces: it is not a marker, so the matcher does not
+// try to resolve it and the literal is compared as written.
+func TestMatcherMatchDSLLeavesEscapedBracesAlone(t *testing.T) {
+	data := map[string]interface{}{"body": "%7B%7Bname%7D%7D"}
+
+	matcher := &Matcher{
+		Type: MatcherTypeHolder{MatcherType: DSLMatcher},
+		DSL:  []string{`contains(body, '%7B%7Bname%7D%7D')`},
+	}
+	require.NoError(t, matcher.CompileMatchers())
+
+	require.True(t, matcher.MatchDSL(data))
 }

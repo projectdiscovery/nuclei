@@ -1,4 +1,4 @@
-package matchers
+package dslmarkers
 
 import (
 	"fmt"
@@ -33,7 +33,33 @@ type stringLiteralSpan struct {
 	quote byte
 }
 
-func resolveDSLStringMarkers(expression string, data map[string]interface{}, options *types.Options) (string, error) {
+// HasMarkers reports whether expression holds a template marker inside a string
+// literal, which is what Resolve can replace. A marker anywhere else belongs to
+// the expression language and is left alone, and a marker written with escaped
+// braces is not a template marker at all.
+func HasMarkers(expression string) bool {
+	if !strings.Contains(expression, "{{") {
+		return false
+	}
+
+	stringSpans := findStringLiteralSpans(expression)
+	for _, match := range dslStringMarkerRegex.FindAllStringSubmatchIndex(expression, -1) {
+		if _, ok := stringLiteralForSpan(stringSpans, match[0], match[1]); ok {
+			return true
+		}
+	}
+
+	return false
+}
+
+// Resolve replaces the template markers inside the string literals of a DSL
+// expression with the values they name, escaped for the literal they sit in, so
+// the expression can be compiled again with the values in place.
+//
+// It reports an error when a marker is not inside a string literal: a marker
+// anywhere else in the expression belongs to the expression language, not to the
+// template.
+func Resolve(expression string, data map[string]interface{}, options *types.Options) (string, error) {
 	// Resolve only marker spans already present in the compiled DSL source.
 	// Values are escaped for the surrounding string literal before recompilation.
 	stringSpans := findStringLiteralSpans(expression)
