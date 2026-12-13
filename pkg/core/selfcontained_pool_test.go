@@ -11,8 +11,10 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	tmpltypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
@@ -79,5 +81,46 @@ func TestSelfContainedAndTargetTemplatesShareTheTemplatePool(t *testing.T) {
 
 	if got := executer.max.Load(); got > 1 {
 		t.Fatalf("%d templates ran at once with -c 1: a self-contained template takes a slot of its own pool", got)
+	}
+}
+
+// The headless pool is the other half of the same budget: -headc has to bound a
+// self-contained headless template and a headless template on targets together,
+// not once per dispatch path.
+func TestSelfContainedAndTargetHeadlessTemplatesShareTheHeadlessPool(t *testing.T) {
+	options := &types.Options{
+		BulkSize:                1,
+		TemplateThreads:         1,
+		HeadlessBulkSize:        1,
+		HeadlessTemplateThreads: 1,
+		Logger:                  gologger.DefaultLogger,
+	}
+	engine := New(options)
+	engine.SetExecuterOptions(&protocols.ExecutorOptions{
+		Logger:    engine.Logger,
+		ResumeCfg: types.NewResumeCfg(),
+	})
+
+	executer := &overlapExecuter{hold: 150 * time.Millisecond}
+	selfContained := &templates.Template{ID: "self-contained-headless", Path: "self-contained-headless.yaml", SelfContained: true,
+		RequestsHeadless: []*headless.Request{{}}, Executer: executer}
+	targetBound := &templates.Template{ID: "target-headless", Path: "target-headless.yaml",
+		RequestsHeadless: []*headless.Request{{}}, Executer: executer}
+	if selfContained.Type() != tmpltypes.HeadlessProtocol || targetBound.Type() != tmpltypes.HeadlessProtocol {
+		t.Fatal("the templates are not headless")
+	}
+
+	targets := &fakeTargetProvider{values: []*contextargs.MetaInput{{Input: "https://example.com"}}}
+
+	ctx := context.Background()
+	var results atomic.Bool
+	var selfContainedWg sync.WaitGroup
+
+	engine.executeAllSelfContained(ctx, []*templates.Template{selfContained}, &results, &selfContainedWg)
+	engine.executeTemplateSpray(ctx, []*templates.Template{targetBound}, targets)
+	selfContainedWg.Wait()
+
+	if got := executer.max.Load(); got > 1 {
+		t.Fatalf("%d headless templates ran at once with -headc 1: the headless pool is not shared", got)
 	}
 }
