@@ -17,7 +17,9 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/index"
 	"github.com/projectdiscovery/nuclei/v3/pkg/keys"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/stringslice"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
@@ -541,6 +543,32 @@ func (store *Store) LoadTemplateTags() (map[string]int, error) {
 	return tagsMap, nil
 }
 
+// listingTemplate builds the template a -tl or -td listing shows from the index
+// entry of that path. The entry was written by a full parse of the file as it
+// is now (same modification time and size, same parser strictness), so its id,
+// name, authors, tags and severity are the parsed ones. A listing needs those
+// and the path, which is why it does not read and parse every template to
+// print them.
+func listingTemplate(metadata *index.Metadata) *templates.Template {
+	if metadata == nil || metadata.ID == "" {
+		return nil
+	}
+
+	info := model.Info{
+		Name:    metadata.Name,
+		Authors: stringslice.StringSlice{Value: metadata.Authors},
+		Tags:    stringslice.StringSlice{Value: metadata.Tags},
+	}
+	for _, supported := range severity.GetSupportedSeverities() {
+		if supported.String() == metadata.Severity {
+			info.SeverityHolder.Severity = supported
+			break
+		}
+	}
+
+	return &templates.Template{ID: metadata.ID, Path: metadata.FilePath, Info: info}
+}
+
 // LoadTemplatesOnlyMetadata loads only the metadata of the templates
 func (store *Store) LoadTemplatesOnlyMetadata() error {
 	defer store.saveMetadataIndexOnce()
@@ -550,6 +578,15 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 
 	indexFilter := store.indexFilter
 	validPaths := make(map[string]struct{})
+	// listing holds the templates answered from the index, which skip the read
+	// and the parse below
+	listing := make(map[string]*templates.Template)
+
+	isListOrDisplay := store.config.ExecutorOptions.Options.TemplateList ||
+		store.config.ExecutorOptions.Options.TemplateDisplay
+	// Include conditions need the parsed template, so nothing can be answered
+	// from the index for them.
+	requiresTemplateParse := len(store.config.IncludeConditions) > 0
 
 	for _, templatePath := range templatePaths {
 		var cachedMetadata *index.Metadata
@@ -561,6 +598,15 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 				}
 
 				cachedMetadata = metadata
+			}
+		}
+
+		if isListOrDisplay && !requiresTemplateParse && cachedMetadata != nil &&
+			store.metadataValidForParser(cachedMetadata) {
+			if template := listingTemplate(cachedMetadata); template != nil {
+				listing[templatePath] = template
+				validPaths[templatePath] = struct{}{}
+				continue
 			}
 		}
 
@@ -613,11 +659,13 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 
 	loadedTemplateIDs := mapsutil.NewSyncLockMap[string, struct{}]()
 	caps := templates.CapabilitiesFromOptions(store.config.ExecutorOptions.Options)
-	isListOrDisplay := store.config.ExecutorOptions.Options.TemplateList ||
-		store.config.ExecutorOptions.Options.TemplateDisplay
 
 	for templatePath := range validPaths {
-		template, _, _ := templatesCache.Has(templatePath)
+		template, ok := listing[templatePath]
+		if !ok {
+			parsed, _, _ := templatesCache.Has(templatePath)
+			template = parsed
+		}
 		if template == nil {
 			continue
 		}
