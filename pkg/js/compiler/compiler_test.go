@@ -590,7 +590,11 @@ func TestPooledRuntimeAbandonmentSkipsCleanupAndRuntimeAccess(t *testing.T) {
 	report := make(chan []string, 1)
 	cleanupCalled := false
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	// this window covers building the runtime as well as running the program, and
+	// a pooled runtime freezes its globals before its first execution, which on a
+	// loaded runner is tens of milliseconds rather than microseconds. The test is
+	// about the abandon path, not about how fast a runtime is built.
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
 
 	_, err = executeWithPoolingProgram(ctx, p, args, &ExecuteOptions{

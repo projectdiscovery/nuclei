@@ -85,6 +85,17 @@ func executeWithRuntime(ctx context.Context, runtime *goja.Runtime, p *goja.Prog
 
 func (s *session) run() (goja.Value, error) {
 	defer s.releaseAfterExit()
+	// the execution runs on a global object of its own, in front of the globals
+	// the runtime was created with, and the runtime's own globals are put back
+	// before it is handed to anyone else. A runtime that was abandoned is left
+	// alone: a goroutine is still running on it.
+	if beginPooledRun(s.config.runtime) {
+		defer func() {
+			if s.state != sessionAbandoned {
+				endPooledRun(s.config.runtime)
+			}
+		}()
+	}
 	defer s.cleanupPath()
 	defer s.cleanupCommon()
 
@@ -128,13 +139,26 @@ func (s *session) run() (goja.Value, error) {
 	return result.result, nil
 }
 
+// defineExecutionGlobal binds a name the execution reads as a global. It is an
+// own property of the execution's global object rather than a plain Set, which
+// refuses a name the runtime's globals already carry and are frozen: that is how
+// an argument shadows a built-in such as to_json, and how a pooled runtime keeps
+// its globals while an execution overrides one of them.
+func defineExecutionGlobal(runtime *goja.Runtime, name string, value any) {
+	global := runtime.GlobalObject()
+	if global == nil {
+		return
+	}
+	_ = global.DefineDataProperty(name, runtime.ToValue(value), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE)
+}
+
 func (s *session) prepareCommon() {
 	s.commonPrepared = true
 
 	s.config.runtime.ClearInterrupt()
-	_ = s.config.runtime.Set("template", s.config.args.TemplateCtx)
+	defineExecutionGlobal(s.config.runtime, "template", s.config.args.TemplateCtx)
 	for k, v := range s.config.args.Args {
-		_ = s.config.runtime.Set(k, v)
+		defineExecutionGlobal(s.config.runtime, k, v)
 	}
 
 	executionCtx := s.config.ctx
