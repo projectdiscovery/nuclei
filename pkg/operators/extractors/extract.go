@@ -215,7 +215,7 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 			// number, so the value was never extracted; skip the value so a
 			// document with one does not report "+Inf", and the rest of the
 			// document still extracts.
-			if f, ok := v.(float64); ok && (math.IsInf(f, 0) || math.IsNaN(f)) {
+			if hasNonFinite(v) {
 				continue
 			}
 			var result string
@@ -292,6 +292,29 @@ func xmlHasAttr(n *xmlquery.Node, name string) bool {
 	for _, attr := range n.Attr {
 		if attr.Name.Local == local && attr.Name.Space == space {
 			return true
+		}
+	}
+	return false
+}
+
+// hasNonFinite reports whether a result carries an infinity or a NaN, directly or
+// inside a map or a slice. A composite result reaches the same place a scalar
+// does, and a value that cannot be marshaled would be printed by fmt instead.
+func hasNonFinite(value interface{}) bool {
+	switch typed := value.(type) {
+	case float64:
+		return math.IsInf(typed, 0) || math.IsNaN(typed)
+	case map[string]interface{}:
+		for _, item := range typed {
+			if hasNonFinite(item) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, item := range typed {
+			if hasNonFinite(item) {
+				return true
+			}
 		}
 	}
 	return false

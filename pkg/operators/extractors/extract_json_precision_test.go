@@ -30,6 +30,8 @@ func TestExtractJSONKeepsIntegersExact(t *testing.T) {
 		{"exponent too large for a float", `{"v":1e400}`, ".v", nil},
 		{"negative exponent too large for a float", `{"v":-1e400}`, ".v", nil},
 		{"id next to an overflowing exponent", `{"v":1e400,"id":741234567890123456}`, ".id", []string{"741234567890123456"}},
+		{"composite result carrying an overflowing exponent", `{"v":1e400}`, ".", nil},
+		{"array result carrying an overflowing exponent", `{"v":[1e400]}`, ".v", nil},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
