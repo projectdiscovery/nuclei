@@ -1,0 +1,77 @@
+package core
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/stringslice"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
+)
+
+// A step reports one result per response it read, and a workflow matcher runs
+// its subtemplates once per match, so each match's extracted value reaches the
+// subtemplate. The multimatch-value-share integration case depends on it: two
+// responses of one step match the same name, and the subtemplate must see the
+// value of both.
+//
+//nolint:paralleltest // the workflow engine is exercised on the test's own context
+func TestWorkflowMatcherStartsItsSubtemplatesPerMatch(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+
+	matched := func(value string) *output.InternalWrappedEvent {
+		return &output.InternalWrappedEvent{OperatorsResult: &operators.Result{
+			Matches:  map[string][]string{"test-matcher": {}},
+			Extracts: map[string][]string{"extracted": {value}},
+		}}
+	}
+
+	var mu sync.Mutex
+	var seen []string
+
+	workflow := &workflows.Workflow{Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 10}}, Workflows: []*workflows.WorkflowTemplate{
+		{
+			Executers: []*workflows.ProtocolExecuterPair{{
+				Executer: &mockExecuter{result: true, outputs: []*output.InternalWrappedEvent{
+					matched("test-value-1"),
+					matched("test-value-2"),
+				}},
+				Options: &protocols.ExecutorOptions{Progress: progressBar},
+			}},
+			Matchers: []*workflows.Matcher{{
+				Name: stringslice.StringSlice{Value: "test-matcher"},
+				Subtemplates: []*workflows.WorkflowTemplate{{Executers: []*workflows.ProtocolExecuterPair{{
+					Executer: &mockExecuter{result: true, executeScanHook: func(ctx *scan.ScanContext) {
+						value, _ := ctx.Input.Get("extracted")
+						mu.Lock()
+						seen = append(seen, fmt.Sprint(value))
+						mu.Unlock()
+					}},
+					Options: &protocols.ExecutorOptions{Progress: progressBar},
+				}}}},
+			}},
+		},
+	}}
+
+	engine := &Engine{}
+	input := contextargs.NewWithInput(context.Background(), "https://test.com")
+	ctx := scan.NewScanContext(context.Background(), input)
+
+	require.True(t, engine.executeWorkflow(ctx, workflow), "the workflow matched")
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, seen, 2, "the matcher's subtemplate runs once per match")
+	require.Contains(t, seen, "test-value-1", "the first match's value reached the subtemplate")
+	require.Contains(t, seen, "test-value-2", "the second match's value reached the subtemplate")
+}
