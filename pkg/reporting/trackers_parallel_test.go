@@ -2,11 +2,13 @@ package reporting
 
 import (
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/dedupe"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/trackers/filters"
 	"github.com/stretchr/testify/require"
 )
@@ -18,23 +20,39 @@ type slowTracker struct {
 	delay  time.Duration
 	fail   bool
 	filter bool
+	shared *trackerLoad
 	calls  atomic.Int32
-	inFlt  atomic.Int32
-	maxFlt atomic.Int32
 }
+
+// trackerLoad counts the tracker calls in flight across every tracker of a
+// test, which is what the client's bound applies to.
+type trackerLoad struct {
+	inFlight atomic.Int32
+	peak     atomic.Int32
+	calls    atomic.Int32
+}
+
+func (l *trackerLoad) enter() {
+	l.calls.Add(1)
+	current := l.inFlight.Add(1)
+	for {
+		peak := l.peak.Load()
+		if current <= peak || l.peak.CompareAndSwap(peak, current) {
+			return
+		}
+	}
+}
+
+func (l *trackerLoad) leave() { l.inFlight.Add(-1) }
 
 func (s *slowTracker) Name() string { return s.name }
 
 func (s *slowTracker) CreateIssue(*output.ResultEvent) (*filters.CreateIssueResponse, error) {
 	s.calls.Add(1)
-	inFlight := s.inFlt.Add(1)
-	for {
-		peak := s.maxFlt.Load()
-		if inFlight <= peak || s.maxFlt.CompareAndSwap(peak, inFlight) {
-			break
-		}
+	if s.shared != nil {
+		s.shared.enter()
+		defer s.shared.leave()
 	}
-	defer s.inFlt.Add(-1)
 	time.Sleep(s.delay)
 	if s.fail {
 		return nil, errors.New("tracker refused the issue")
@@ -118,23 +136,48 @@ func TestCreateIssueSkipsFilteredTracker(t *testing.T) {
 // The number of tracker calls in flight is bounded across results, so a scan
 // with several trackers does not open a call per tracker per executor.
 func TestCreateIssueBoundsTrackerCallsInFlight(t *testing.T) {
-	previous := maxConcurrentTrackerCalls
-	_ = previous
-	trackers := make([]*slowTracker, 0, 8)
+	load := &trackerLoad{}
 	trackerList := make([]Tracker, 0, 8)
 	for i := 0; i < 8; i++ {
-		tracker := &slowTracker{name: "tracker-" + string(rune('a'+i)), delay: 40 * time.Millisecond}
-		trackers = append(trackers, tracker)
-		trackerList = append(trackerList, tracker)
+		trackerList = append(trackerList, &slowTracker{
+			name:   "tracker-" + string(rune('a'+i)),
+			delay:  20 * time.Millisecond,
+			shared: load,
+		})
 	}
 	client := newTrackerClient(trackerList...)
 	client.trackerSlots = make(chan struct{}, 2)
 
-	event := &output.ResultEvent{TemplateID: "bounded", Host: "example.com"}
-	require.NoError(t, client.CreateIssue(event))
-
-	require.Len(t, event.IssueTrackers, 8)
-	for _, tracker := range trackers {
-		require.LessOrEqual(t, tracker.maxFlt.Load(), int32(2), "at most two tracker calls in flight")
+	// Four results reported at once: without the bound the eight trackers of
+	// each result could put far more than two calls in flight.
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			event := &output.ResultEvent{TemplateID: "bounded", Host: "example.com"}
+			_ = client.CreateIssue(event)
+		}()
 	}
+	wg.Wait()
+
+	require.LessOrEqual(t, load.peak.Load(), int32(2), "at most two tracker calls in flight")
+	require.Greater(t, load.peak.Load(), int32(1), "the trackers do run together, so the bound is the only limit")
+	require.EqualValues(t, 32, load.calls.Load(), "every tracker of every result is called")
+}
+
+// A dedupe storage that cannot record a result is an error the caller must see,
+// even when every tracker succeeds: the same issue may be reported again.
+func TestCreateIssueKeepsDedupeError(t *testing.T) {
+	storage, err := dedupe.New(t.TempDir())
+	require.NoError(t, err)
+	storage.Close()
+
+	tracker := &slowTracker{name: "gitlab", delay: time.Millisecond}
+	client := newTrackerClient(tracker)
+	client.dedupe = storage
+
+	event := &output.ResultEvent{TemplateID: "dedupe", Host: "example.com"}
+	require.Error(t, client.CreateIssue(event))
+	require.Len(t, event.IssueTrackers, 1, "the trackers still report the result")
 }

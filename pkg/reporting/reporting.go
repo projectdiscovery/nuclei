@@ -446,6 +446,11 @@ func (c *ReportingClient) CreateIssue(event *output.ResultEvent) error {
 			}(tracker)
 		}
 		wg.Wait()
+		// The dedupe error is kept: it says a result could not be recorded as
+		// seen, which is why the same issue may be reported twice.
+		if err != nil {
+			errs = append([]error{err}, errs...)
+		}
 		err = multierr.Combine(errs...)
 
 		for _, exporter := range c.exporters {
