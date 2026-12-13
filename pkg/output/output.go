@@ -741,6 +741,14 @@ func (w *StandardWriter) Close() {
 	})
 	// the error is kept, not logged here: the exit path reports it once, after
 	// Close, and turns it into the status the scan exits with
+	if w.artifacts == nil {
+		// A writer built by NewWriter has no exit path to read Err(): the SDK
+		// closes it at lib/sdk.go:277 and never asks. Report it here so a
+		// failed close is not silent for those callers.
+		if err := w.Err(); err != nil {
+			gologger.Error().Msgf("Could not finalize the output files: %s", err)
+		}
+	}
 }
 
 // WriteFailure writes the failure event for template to file and/or screen.
