@@ -244,3 +244,24 @@ func TestFormatScreenMatchesBufferOutput(t *testing.T) {
 	writer.formatScreenTo(&buffer, event)
 	require.Equal(t, expected, buffer.Bytes())
 }
+
+// Metadata that is already keyed by strings is not copied per result: the
+// record keeps the map the template wrote. A map keyed by anything else is
+// still converted, because the JSON encoders cannot write it.
+func TestSanitizeMetadataSkipsCleanMaps(t *testing.T) {
+	clean := map[string]interface{}{
+		"vendor": "example",
+		"nested": []interface{}{map[string]interface{}{"verified": true}},
+	}
+	sanitized := sanitizeMetadataForJSON(clean)
+	sanitized["added"] = 1
+	require.Equal(t, 1, clean["added"], "a clean map is returned as it is, not copied")
+
+	dirty := map[string]interface{}{
+		"vendor": "example",
+		"nested": map[interface{}]interface{}{1: "one"},
+	}
+	converted := sanitizeMetadataForJSON(dirty)
+	require.NotContains(t, converted["nested"], 1)
+	require.Equal(t, "one", converted["nested"].(map[string]interface{})["1"])
+}

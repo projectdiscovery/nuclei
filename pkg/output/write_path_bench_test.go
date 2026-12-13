@@ -59,6 +59,26 @@ func BenchmarkWriteJSON(b *testing.B) {
 	}
 }
 
+func BenchmarkWriteJSONWithMetadata(b *testing.B) {
+	writer := benchmarkWriter(b, &types.Options{JSONL: true})
+	event := benchmarkEvent(1024)
+	event.Info.Metadata = map[string]interface{}{
+		"product":     "example",
+		"vendor":      "example vendor",
+		"verified":    true,
+		"max-request": 3,
+		"cpe":         "cpe:/a:example:example",
+		"tags":        []interface{}{"example", "template", "metadata"},
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := writer.Write(event); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkWriteScreen(b *testing.B) {
 	for _, size := range []int{1024, 64 << 10} {
 		b.Run(sizeName(size), func(b *testing.B) {
