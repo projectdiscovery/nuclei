@@ -192,10 +192,12 @@ func TestWriteResolvesTemplateOncePerTemplate(t *testing.T) {
 	withTemplatesDirectory(t, dir)
 
 	w := newTemplateTestWriter()
+	before := templatePathResolutions.Load()
 	for i := 0; i < 100; i++ {
 		event := writeTemplateEvent(t, w, templateFile, "a", keys.PDVerifier)
 		require.Equal(t, filepath.Join("http", "a.yaml"), event.Template)
 	}
+	require.Equal(t, int64(1), templatePathResolutions.Load()-before)
 	require.Equal(t, 1, w.templatePaths.size())
 }
 

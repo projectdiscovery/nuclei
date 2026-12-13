@@ -2,10 +2,16 @@ package output
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 )
+
+// templatePathResolutions counts the filesystem resolutions a scan actually
+// performed, for tests. It is only incremented on a miss, so a test can tell a
+// writer that resolved a template once from one that resolved it per result.
+var templatePathResolutions atomic.Int64
 
 // maxTemplatePathEntries bounds the per-writer template path cache. A scan
 // runs a bounded number of templates, so the map normally holds one entry per
@@ -98,6 +104,7 @@ func (w *StandardWriter) templatePathURL(fullPath, templateID, templateVerifier 
 		return location.path, location.url
 	}
 
+	templatePathResolutions.Add(1)
 	path, url := utils.TemplatePathURL(fullPath, templateID, templateVerifier)
 	w.templatePaths.store(fullPath, templateLocation{path: path, url: url, id: templateID, verifier: templateVerifier})
 	return path, url
