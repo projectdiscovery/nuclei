@@ -463,6 +463,15 @@ func (store *Store) metadataValidForParser(metadata *index.Metadata) bool {
 	return ok && metadata.IsValidatedFor(!parser.NoStrictSyntax)
 }
 
+// parserExpandsIncludes reports whether the parser expands include directives,
+// which makes a template's metadata depend on files the index does not
+// describe.
+func parserExpandsIncludes(store *Store) bool {
+	parser, ok := store.config.ExecutorOptions.Parser.(*templates.Parser)
+
+	return ok && parser.NoStrictSyntax
+}
+
 // LoadTemplateTags loads template tags count using metadata index when possible.
 //
 // This method is optimized for tag listing (`-tgl`) and avoids loading all
@@ -584,6 +593,16 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 
 	isListOrDisplay := store.config.ExecutorOptions.Options.TemplateList ||
 		store.config.ExecutorOptions.Options.TemplateDisplay
+	// A -jsonl listing serializes the whole info block (internal/runner), and the
+	// index only holds the fields a plain listing prints, so that listing parses.
+	// -td -jsonl prints the template body rather than json, so it stays on the
+	// index path.
+	jsonlListing := store.config.ExecutorOptions.Options.JSONL &&
+		!store.config.ExecutorOptions.Options.TemplateDisplay
+	// With -no-strict-syntax a template can take part of its info from a
+	// same-directory include (pkg/utils/yaml), and the index describes only the
+	// file it validated, so those templates parse on every listing.
+	includesExpanded := parserExpandsIncludes(store)
 	// Include conditions need the parsed template, so nothing can be answered
 	// from the index for them.
 	requiresTemplateParse := len(store.config.IncludeConditions) > 0
@@ -601,12 +620,13 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 			}
 		}
 
-		// A -jsonl listing serializes the whole info block, and the index only
-		// holds the fields a plain listing prints, so that listing parses.
-		jsonlListing := isListOrDisplay && store.config.ExecutorOptions.Options.JSONL
-
-		if isListOrDisplay && !jsonlListing && !requiresTemplateParse && cachedMetadata != nil &&
-			store.metadataValidForParser(cachedMetadata) {
+		// A listing is answered from the index only when the index describes what
+		// the listing prints: a -jsonl listing serializes the whole info block,
+		// which the index does not hold, and a template parsed with include
+		// expansion takes part of its info from a file the index does not
+		// describe.
+		if isListOrDisplay && !jsonlListing && !includesExpanded && !requiresTemplateParse &&
+			cachedMetadata != nil && store.metadataValidForParser(cachedMetadata) {
 			if template := listingTemplate(cachedMetadata); template != nil {
 				listing[templatePath] = template
 				validPaths[templatePath] = struct{}{}
