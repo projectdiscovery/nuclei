@@ -1,6 +1,7 @@
 package ssl
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net"
@@ -247,8 +248,37 @@ func (request *Request) allowedAddress(host string) (string, error) {
 }
 
 // connect grabs the tls response, retrying with the fallback backend when one
-// is configured.
-func (request *Request) connect(host, ip, port string) (*clients.Response, error) {
+// is configured, and stops waiting as soon as ctx is done.
+//
+// tlsx takes no context, so a handshake already in flight cannot be aborted from
+// here: it ends at the deadline tlsx sets on the connection. Running it on its own
+// goroutine means a cancelled scan returns at once instead of waiting that
+// deadline out, which with cipher enumeration is one deadline per cipher.
+func (request *Request) connect(ctx context.Context, host, ip, port string) (*clients.Response, error) {
+	type attempt struct {
+		response *clients.Response
+		err      error
+	}
+
+	// Buffered, so an attempt that is abandoned on cancel still exits when it
+	// finishes rather than blocking on the send.
+	done := make(chan attempt, 1)
+	go func() {
+		response, err := request.connectWithFallback(host, ip, port)
+		done <- attempt{response: response, err: err}
+	}()
+
+	select {
+	case result := <-done:
+		return result.response, result.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// connectWithFallback runs the handshake on the configured backend and retries it
+// on the fallback backend when one is configured.
+func (request *Request) connectWithFallback(host, ip, port string) (*clients.Response, error) {
 	response, err := request.tlsx.Connect(host, ip, port)
 	if err == nil || request.tlsxFallback == nil {
 		return response, err
@@ -344,15 +374,27 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		return errkit.Wrap(err, "could not take rate limit")
 	}
 
+	if ctxErr := input.Context().Err(); ctxErr != nil {
+		// A cancel ends the scan. It is not a failure of this host, and every
+		// request after it would report the same one.
+		return errors.Wrap(ctxErr, "ssl scan canceled")
+	}
+
 	timeStart := time.Now()
-	response, err := request.connect(host, hostIp, port)
+	response, err := request.connect(input.Context(), host, hostIp, port)
 	duration := time.Since(timeStart)
-	request.options.HostBackoffObserveDial(addressToDial, err)
 	if err != nil {
+		if ctxErr := input.Context().Err(); ctxErr != nil {
+			// The connect stopped because the scan was cancelled, not because the
+			// host failed, so it is not observed against the host.
+			return errors.Wrap(ctxErr, "ssl scan canceled")
+		}
+		request.options.HostBackoffObserveDial(addressToDial, err)
 		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 		return errkit.Wrap(err, "could not connect to server")
 	}
+	request.options.HostBackoffObserveDial(addressToDial, nil)
 
 	requestOptions.Output.Request(requestOptions.TemplateID, hostPort, request.Type().String(), err)
 	requestOptions.Progress.IncrementRequests()
