@@ -584,3 +584,72 @@ alias: "{{a+b}}"
 	require.Equal(t, "example.com", evaluated["a+b"])
 	require.Equal(t, "example.com", evaluated["alias"])
 }
+
+// TestScopeOverrideRetiresStaticValues covers a scope value that replaces a
+// variable. A static value was worked out from the template's own value, so it
+// has to give way to the value the request supplies, as it did before the static
+// values were introduced.
+func TestScopeOverrideRetiresStaticValues(t *testing.T) {
+	data := `
+scheme: https
+base: "{{scheme}}://api"
+`
+	variables := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte(data), &variables))
+
+	evaluated := variables.Evaluate(map[string]interface{}{"scheme": "http"})
+	require.Equal(t, "http", evaluated["scheme"])
+	require.Equal(t, "http://api", evaluated["base"], "base must follow the value the request supplies")
+}
+
+// TestSetRebuildsEvaluationOrder covers a value set after the template was
+// decoded. The order was worked out from the decoded values, so it has to be
+// rebuilt for a value the scan adds, or the new value is evaluated before what
+// it reads.
+func TestSetRebuildsEvaluationOrder(t *testing.T) {
+	// a is written before b, so the decoded order puts b first and the
+	// insertion order does not.
+	data := `
+a: "{{b}}-a"
+b: old
+`
+	variables := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte(data), &variables))
+
+	variables.Set("c", "{{a}}-c")
+
+	evaluated := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "old-a", evaluated["a"])
+	require.Equal(t, "old-a-c", evaluated["c"], "a value set afterwards must be evaluated after what it reads")
+}
+
+// TestDecodeReplacesStaticValues covers decoding replacement values into the
+// same variable: the second decode has to answer with its own values.
+func TestDecodeReplacesStaticValues(t *testing.T) {
+	variables := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte("a: old\n"), &variables))
+	require.Equal(t, "old", variables.Evaluate(map[string]interface{}{})["a"])
+
+	require.NoError(t, yaml.Unmarshal([]byte("a: new\n"), &variables))
+	require.Equal(t, "new", variables.Evaluate(map[string]interface{}{})["a"])
+}
+
+// TestDottedKeyFromRuntimeData covers a value that reads a key the template does
+// not declare: runtime data can carry a key with a dot in it, so the value is not
+// a fixed value and has to be evaluated per request.
+func TestDottedKeyFromRuntimeData(t *testing.T) {
+	variables := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte("alias: \"{{foo.bar}}\"\n"), &variables))
+
+	require.Equal(t, "value", variables.Evaluate(map[string]interface{}{"foo.bar": "value"})["alias"])
+}
+
+// TestNestedMarkerInFixedValue covers a value that nests a marker in a helper
+// argument: the marker is a runtime read, so the value is not a fixed value.
+func TestNestedMarkerInFixedValue(t *testing.T) {
+	variables := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte("digest: \"{{md5('{{Host}}')}}\"\n"), &variables))
+
+	evaluated := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.NotContains(t, evaluated["digest"], "{{", "the marker inside the helper argument must be rendered")
+}

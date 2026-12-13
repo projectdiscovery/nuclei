@@ -116,6 +116,15 @@ func (variables *Variable) EvaluateScope(scope *Scope) Evaluation {
 	templateValues := make(map[string]interface{}, variables.Len())
 	combined := scope.clone()
 
+	// A static value was worked out from the template's own values. When the
+	// scope supplies data for a variable, anything that read that variable was
+	// worked out from a value the request replaces, so the static values are not
+	// used for this evaluation.
+	staticValues := variables.staticValues
+	if len(staticValues) > 0 && scope.overridesVariable(variables) {
+		staticValues = nil
+	}
+
 	variables.forEachInOrder(func(key string, value interface{}) {
 		if existingValue, ok := combined.get(key); ok && existingValue.kind == scopeValueData {
 			result[key] = existingValue.value
@@ -127,7 +136,7 @@ func (variables *Variable) EvaluateScope(scope *Scope) Evaluation {
 		// A value that reads nothing from the scan keeps the value it was given
 		// when the template was decoded, so it cannot change from request to
 		// request because another variable reads a runtime value.
-		if staticValue, ok := variables.staticValues[key]; ok {
+		if staticValue, ok := staticValues[key]; ok {
 			result[key] = staticValue
 			templateValues[key] = staticValue
 			combined.AddTemplateValue(key, staticValue)
@@ -182,8 +191,17 @@ func (variables *Variable) CloneWith(cloneValue func(key string, value interface
 // value would otherwise keep the result it had then, and Evaluate would answer
 // with a value that no longer matches what is stored.
 func (variables *Variable) Set(key string, value interface{}) {
+	_, existed := variables.Get(key)
 	variables.InsertionOrderedStringMap.Set(key, value)
+
+	// The order and the static values were worked out from the values the
+	// template was decoded with, so a value set afterwards retires both: the
+	// order may no longer put a value after what it reads, and a variable that
+	// read the old value would keep the result it had then.
 	variables.staticValues = nil
+	if !existed {
+		variables.evalOrder = variables.orderByReference()
+	}
 }
 
 // setDecoded stores a value the template itself was decoded with. The static
@@ -216,6 +234,13 @@ func (variables *Variable) EvaluateWithInteractshScope(scope *Scope, interact re
 	templateValues := make(map[string]interface{}, variables.Len())
 	combined := scope.clone()
 
+	// A static value was worked out from the template's own values, so it is not
+	// used when the scope supplies data for a variable it may have read.
+	staticValues := variables.staticValues
+	if len(staticValues) > 0 && scope.overridesVariable(variables) {
+		staticValues = nil
+	}
+
 	var interactURLs []string
 
 	variables.forEachInOrder(func(key string, value interface{}) {
@@ -229,7 +254,7 @@ func (variables *Variable) EvaluateWithInteractshScope(scope *Scope, interact re
 		// A value that reads nothing from the scan keeps the value it was given
 		// when the template was decoded, so it cannot change from request to
 		// request because another variable reads a runtime value.
-		if staticValue, ok := variables.staticValues[key]; ok {
+		if staticValue, ok := staticValues[key]; ok {
 			result[key] = staticValue
 			templateValues[key] = staticValue
 			combined.AddTemplateValue(key, staticValue)
