@@ -13,6 +13,10 @@ import (
 	sliceutil "github.com/projectdiscovery/utils/slice"
 )
 
+// maxNumericParameterLen bounds what can be a numeric parameter: a component
+// index, not a value. It is the widest int64 written out in decimal.
+const maxNumericParameterLen = 20
+
 // executePartRule executes part rules based on type
 func (rule *Rule) executePartRule(input *ExecuteRuleInput, payload ValueOrKeyValue, component component.Component) error {
 	return rule.executePartComponent(input, payload, component)
@@ -177,7 +181,16 @@ func (rule *Rule) execWithInput(input *ExecuteRuleInput, httpReq *retryablehttp.
 	// or if the parameter is empty and the parameter value is not empty
 	// replace it with the parameter value
 	actualParameter := parameter
-	if _, err := strconv.Atoi(parameter); err == nil || (parameter == "" && parameterValue != "") {
+	// A numeric parameter is an index into the component, so it is short. The
+	// check is skipped for anything longer: for a raw body the parameter is the
+	// body itself, and Atoi on a megabyte string allocates a copy of it only to
+	// report that it is not a number.
+	numericParameter := len(parameter) <= maxNumericParameterLen
+	if numericParameter {
+		_, err := strconv.Atoi(parameter)
+		numericParameter = err == nil
+	}
+	if numericParameter || (parameter == "" && parameterValue != "") {
 		actualParameter = parameterValue
 	}
 	// If the parameter is frequent, skip it if the option is enabled.
