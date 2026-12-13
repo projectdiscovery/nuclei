@@ -179,7 +179,10 @@ func TestParseResolvesHelperImportFromRelativeTemplatePath(t *testing.T) {
 
 	template, err := templates.Parse(relativeTemplatePath, nil, executerOptions)
 	require.NoError(t, err)
-	require.Equal(t, []string{helperPath}, template.GetFileImports())
+	require.Len(t, template.GetFileImports(), 1)
+	// The reference resolves through the working directory, whose spelling can
+	// differ from the fixture's (macOS reports /private/var for /var).
+	require.Equal(t, resolveSymlinks(t, helperPath), resolveSymlinks(t, template.GetFileImports()[0]))
 	require.Equal(t, `Export("imported-code")`, template.RequestsJavascript[0].Code)
 }
 
@@ -233,4 +236,17 @@ code:
 	require.NoError(t, err)
 	require.Equal(t, []string{filepath.Join(dir, "helper.sh")}, template.GetFileImports())
 	require.Equal(t, "id", template.RequestsCode[0].Source)
+}
+
+// resolveSymlinks returns the resolved form of path, or path itself when it
+// cannot be resolved.
+func resolveSymlinks(t *testing.T, path string) string {
+	t.Helper()
+
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return path
+	}
+
+	return resolved
 }
