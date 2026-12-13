@@ -36,6 +36,9 @@ func TestCloseAndRemoveTempFileReportsFailure(t *testing.T) {
 	t.Run("already removed", func(t *testing.T) {
 		file, err := os.CreateTemp(t.TempDir(), "removed-*")
 		require.NoError(t, err)
+		// Windows refuses to remove a file that is still open, so the file is closed
+		// before it is removed: both calls in closeAndRemoveTempFile then fail.
+		require.NoError(t, file.Close())
 		require.NoError(t, os.Remove(file.Name()))
 
 		require.Error(t, closeAndRemoveTempFile(file), "removing a file that is gone should be reported")
