@@ -83,6 +83,13 @@ func lowerHost(host string) string {
 	if parsed, err := netip.ParseAddr(addr); err == nil {
 		return parsed.String() + zone
 	}
+	// A trailing dot is the fully qualified spelling of the same host, so it is
+	// dropped here: otherwise one target written two ways lands in two buckets
+	// and draws two per-host budgets. A lone "." is not a host and is kept as
+	// written rather than becoming an empty name.
+	if len(addr) > 1 {
+		addr = strings.TrimSuffix(addr, ".")
+	}
 	return strings.ToLower(addr) + zone
 }
 
