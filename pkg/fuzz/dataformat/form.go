@@ -2,8 +2,10 @@ package dataformat
 
 import (
 	"fmt"
+	"net/url"
 	"sort"
 	"strconv"
+	"strings"
 
 	mapsutil "github.com/projectdiscovery/utils/maps"
 	urlutil "github.com/projectdiscovery/utils/url"
@@ -42,12 +44,20 @@ func (f *Form) IsType(data string) bool {
 // a real parameter that merely looks like an alias (address_1 next to address)
 // keeps its own name.
 func (f *Form) Encode(data KV) (string, error) {
-	params := urlutil.NewOrderedParams()
-	// Keep the "=" of a parameter with an empty value. Without it "b=" is
-	// written as a bare key, so fuzzing another parameter of the same request
-	// changes a parameter the rule never touched.
-	params.IncludeEquals = true
-
+	var entries []string
+	// An empty value keeps the "=" only when the form it was decoded from wrote
+	// one: "b=" stays "b=", and a bare "flag" stays "flag". Writing both as a
+	// bare key, or both with an "=", changes a parameter the fuzz rule never
+	// touched.
+	add := func(key string, value any) {
+		encodedKey := urlutil.ParamEncode(key)
+		encodedValue := urlutil.ParamEncode(fmt.Sprint(value))
+		if encodedValue == "" && data.isBareKey(key) {
+			entries = append(entries, encodedKey)
+			return
+		}
+		entries = append(entries, encodedKey+"="+encodedValue)
+	}
 	// group the aliases by the base key they stand in for
 	groups := map[string][]duplicateAlias{}
 	data.Iterate(func(key string, _ any) bool {
@@ -70,10 +80,10 @@ func (f *Form) Encode(data KV) (string, error) {
 		}
 		emitted[base] = struct{}{}
 		for _, alias := range groups[base] {
-			params.Add(base, fmt.Sprint(data.Get(alias.key)))
+			add(base, data.Get(alias.key))
 		}
 		if _, ok := data.Lookup(base); ok {
-			params.Add(base, fmt.Sprint(data.Get(base)))
+			add(base, data.Get(base))
 		}
 	}
 
@@ -86,11 +96,11 @@ func (f *Form) Encode(data KV) (string, error) {
 			emitGroup(key)
 			return true
 		}
-		params.Add(key, fmt.Sprint(value))
+		add(key, value)
 		return true
 	})
 
-	return params.Encode(), nil
+	return strings.Join(entries, "&"), nil
 }
 
 // Decode decodes the data from Form format
@@ -132,6 +142,16 @@ func (f *Form) Decode(data string) (KV, error) {
 		}
 		return true
 	})
+	// Remember the parameters written without an "=" so the encoder can write
+	// them back the same way instead of turning them into "key=".
+	for _, segment := range strings.Split(data, "&") {
+		if segment == "" || strings.Contains(segment, "=") {
+			continue
+		}
+		if key, err := url.QueryUnescape(segment); err == nil && key != "" {
+			kv.setBareKey(key)
+		}
+	}
 	return kv, nil
 }
 
