@@ -72,10 +72,9 @@ func newTrackerClient(trackers ...Tracker) *ReportingClient {
 		stats[tracker.Name()] = &IssueTrackerStats{}
 	}
 	return &ReportingClient{
-		trackers:     trackers,
-		options:      &Options{},
-		stats:        stats,
-		trackerSlots: make(chan struct{}, maxConcurrentTrackerCalls),
+		trackers: trackers,
+		options:  &Options{},
+		stats:    stats,
 	}
 }
 
@@ -133,12 +132,14 @@ func TestCreateIssueSkipsFilteredTracker(t *testing.T) {
 	require.EqualValues(t, 1, working.calls.Load())
 }
 
-// The number of tracker calls in flight is bounded across results, so a scan
-// with several trackers does not open a call per tracker per executor.
-func TestCreateIssueBoundsTrackerCallsInFlight(t *testing.T) {
+// A scan that reports to one tracker is not throttled: the trackers of one
+// result run together, and nothing bounds how many results report at once, so
+// four results reported together put sixteen calls in flight rather than
+// waiting on a slot shared across the scan.
+func TestCreateIssueDoesNotBoundTrackerCallsAcrossResults(t *testing.T) {
 	load := &trackerLoad{}
-	trackerList := make([]Tracker, 0, 8)
-	for i := 0; i < 8; i++ {
+	trackerList := make([]Tracker, 0, 4)
+	for i := 0; i < 4; i++ {
 		trackerList = append(trackerList, &slowTracker{
 			name:   "tracker-" + string(rune('a'+i)),
 			delay:  20 * time.Millisecond,
@@ -146,24 +147,20 @@ func TestCreateIssueBoundsTrackerCallsInFlight(t *testing.T) {
 		})
 	}
 	client := newTrackerClient(trackerList...)
-	client.trackerSlots = make(chan struct{}, 2)
 
-	// Four results reported at once: without the bound the eight trackers of
-	// each result could put far more than two calls in flight.
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			event := &output.ResultEvent{TemplateID: "bounded", Host: "example.com"}
+			event := &output.ResultEvent{TemplateID: "unbounded", Host: "example.com"}
 			_ = client.CreateIssue(event)
 		}()
 	}
 	wg.Wait()
 
-	require.LessOrEqual(t, load.peak.Load(), int32(2), "at most two tracker calls in flight")
-	require.Greater(t, load.peak.Load(), int32(1), "the trackers do run together, so the bound is the only limit")
-	require.EqualValues(t, 32, load.calls.Load(), "every tracker of every result is called")
+	require.Greater(t, load.peak.Load(), int32(4), "the trackers of every result run together, with no scan-wide bound")
+	require.EqualValues(t, 16, load.calls.Load(), "every tracker of every result is called")
 }
 
 // A dedupe storage that cannot record a result is an error the caller must see,

@@ -74,17 +74,7 @@ type ReportingClient struct {
 
 	stats map[string]*IssueTrackerStats
 
-	// trackerSlots bounds how many tracker calls are in flight at once. The
-	// trackers of one result run in parallel, and the scan runs several results
-	// at a time, so without a bound a scan with three trackers would open three
-	// calls per executor at once. Nil means unbounded, for a client built
-	// without New.
-	trackerSlots chan struct{}
 }
-
-// maxConcurrentTrackerCalls bounds the tracker calls a reporting client keeps in
-// flight, across every result it reports.
-const maxConcurrentTrackerCalls = 16
 
 type IssueTrackerStats struct {
 	Created atomic.Int32
@@ -93,10 +83,7 @@ type IssueTrackerStats struct {
 
 // New creates a new nuclei issue tracker reporting client
 func New(options *Options, db string, doNotDedupe bool) (Client, error) {
-	client := &ReportingClient{
-		options:      options,
-		trackerSlots: make(chan struct{}, maxConcurrentTrackerCalls),
-	}
+	client := &ReportingClient{options: options}
 
 	// The caller can pass the scan client, which skips TLS verification;
 	// trackers and exporters send tokens and passwords, so they get a copy
@@ -398,9 +385,9 @@ func (c *ReportingClient) CreateIssue(event *output.ResultEvent) error {
 		// The trackers of one result are independent, and each of them is a
 		// network call to a different service. Reporting them one after the
 		// other made a result wait for the sum of every tracker's latency, in
-		// the goroutine that found it. They run together now, and the number in
-		// flight is bounded so a scan with several trackers does not open a
-		// call per tracker per executor.
+		// the goroutine that found it. They run together now, which is the
+		// whole gain: a bound shared across the scan would throttle a scan that
+		// reports to one tracker without making any single result faster.
 		var (
 			mu   sync.Mutex
 			wg   sync.WaitGroup
@@ -415,11 +402,6 @@ func (c *ReportingClient) CreateIssue(event *output.ResultEvent) error {
 			wg.Add(1)
 			go func(tracker Tracker) {
 				defer wg.Done()
-
-				if c.trackerSlots != nil {
-					c.trackerSlots <- struct{}{}
-					defer func() { <-c.trackerSlots }()
-				}
 
 				trackerName := tracker.Name()
 				reportData, trackerErr := tracker.CreateIssue(event)
