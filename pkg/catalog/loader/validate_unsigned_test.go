@@ -204,3 +204,61 @@ workflows:
 		require.NoError(t, store.ValidateTemplates())
 	})
 }
+
+const unsignedCodeTemplate = `id: unsigned-code-validate
+
+info:
+  name: Unsigned code validate
+  author: pdteam
+  severity: info
+
+code:
+  - engine:
+      - sh
+      - -c
+    source: "echo hello"
+`
+
+const unsignedJavascriptTemplate = `id: unsigned-javascript-validate
+
+info:
+  name: Unsigned javascript validate
+  author: pdteam
+  severity: info
+
+javascript:
+  - code: |
+      let value = 1;
+`
+
+// TestValidateTemplatesRejectsUnsignedCodeTemplate covers a template the scan
+// refuses whatever -disable-unsigned-templates says: code templates run
+// arbitrary commands, so an unsigned one is always skipped. Validation used to
+// call it valid, which let a -validate CI gate pass on a template no scan runs.
+func TestValidateTemplatesRejectsUnsignedCodeTemplate(t *testing.T) {
+	templatePath := filepath.Join(t.TempDir(), "unsigned-code-validate.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(unsignedCodeTemplate), 0o600))
+
+	store, output := newValidateStore(t, "loader-unsigned-code", templatePath)
+	store.config.ExecutorOptions.Options.DisableUnsignedTemplates = false
+
+	require.Error(t, store.ValidateTemplates())
+	require.Contains(t, output.String(), "unsigned-code-validate")
+	require.Contains(t, output.String(), "code")
+}
+
+// TestValidateTemplatesRejectsUnsignedJavascriptTemplate covers the second gate
+// the scan applies regardless of -disable-unsigned-templates: an unsigned
+// javascript template exposes Go-backed modules through the runtime, so it is
+// always skipped.
+func TestValidateTemplatesRejectsUnsignedJavascriptTemplate(t *testing.T) {
+	templatePath := filepath.Join(t.TempDir(), "unsigned-javascript-validate.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(unsignedJavascriptTemplate), 0o600))
+
+	store, output := newValidateStore(t, "loader-unsigned-javascript", templatePath)
+	store.config.ExecutorOptions.Options.DisableUnsignedTemplates = false
+
+	require.Error(t, store.ValidateTemplates())
+	require.Contains(t, output.String(), "unsigned-javascript-validate")
+	require.Contains(t, output.String(), "javascript")
+}

@@ -750,6 +750,28 @@ func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string
 			continue
 		}
 
+		// The scan skips an unsigned code template and an unsigned javascript
+		// template whatever -disable-unsigned-templates says: the first runs
+		// arbitrary commands, the second exposes Go-backed modules through the
+		// javascript runtime. Validation has to reach the same verdict, and say
+		// which gate fired, or a CI gate that runs -validate passes a template
+		// no scan will ever run.
+		if !isWorkflow {
+			if template.HasCodeRequest() && !template.Verified && !template.HasWorkflows() {
+				stats.Increment(templates.SkippedUnverifiedCodeTemplateStats)
+				store.logger.Warning().Msgf("Unsigned code template %s (%s) would be skipped by the scan: code templates run arbitrary commands, so only signed ones are loaded\n", templatePath, template.ID)
+				areTemplatesValid = false
+				continue
+			}
+
+			if template.IsUnsignedJavascriptTemplate() {
+				stats.Increment(templates.SkippedUnverifiedJavascriptTemplateStats)
+				store.logger.Warning().Msgf("Unsigned javascript template %s (%s) would be skipped by the scan: javascript templates expose Go-backed modules, so only signed ones are loaded\n", templatePath, template.ID)
+				areTemplatesValid = false
+				continue
+			}
+		}
+
 		if isWorkflow {
 			if !areWorkflowTemplatesValid(store, template.Workflows) {
 				areTemplatesValid = false
