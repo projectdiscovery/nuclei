@@ -485,9 +485,12 @@ func sourceDigest(filePath string, options *protocols.ExecutorOptions) ([sha256.
 }
 
 func parseCompiledTemplateFromCache(filePath string, preprocessor Preprocessor, options *protocols.ExecutorOptions, parser *Parser) (*Template, bool, error) {
-	value, _, err := parser.compiledTemplatesCache.Has(filePath)
-	if value == nil || err != nil {
-		return nil, value != nil || err != nil, err
+	// The template and the digest it was compiled from come from one lookup, so
+	// a concurrent replacement cannot validate one entry against another's
+	// digest.
+	value, digest, ok := parser.compiledTemplatesCache.HasWithDigest(filePath)
+	if !ok {
+		return nil, false, nil
 	}
 	if value.Options == nil {
 		return nil, false, nil
@@ -497,7 +500,7 @@ func parseCompiledTemplateFromCache(filePath string, preprocessor Preprocessor, 
 	// rewrite that keeps the modification time. A compiled entry holds no source
 	// bytes, so the digest it was compiled from is compared with the file: a
 	// compiled request for content the file no longer holds is not served.
-	if digest, ok := parser.compiledTemplatesCache.Digest(filePath); ok {
+	if digest != ([sha256.Size]byte{}) {
 		current, readable := sourceDigest(filePath, options)
 		if !readable || current != digest {
 			parser.compiledTemplatesCache.Delete(filePath)
