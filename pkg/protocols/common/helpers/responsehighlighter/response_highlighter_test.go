@@ -246,7 +246,9 @@ func TestHighlightColoursTheSuffixAfterAnOverlap(t *testing.T) {
 	dump := hex.Dump([]byte(body))
 	got := Highlight(op, dump, false, true)
 	require.Equal(t, dump, stripEscapeSequences(got), "the dump's own text survives")
-	// The hex path colours byte by byte, so the suffix shows as four coloured
-	// bytes in the ASCII column.
-	require.Contains(t, got, "\x1b[32ma\x1b[0m\x1b[32mb\x1b[0m\x1b[32ma\x1b[0m\x1b[32mb\x1b[0m", "the suffix after the overlap is coloured")
+	// The hex path colours byte by byte, in both columns, so the suffix shows
+	// as four coloured bytes in the ASCII column and as the two coloured hex
+	// values that end the row.
+	require.Contains(t, got, "\x1b[32ma\x1b[0m\x1b[32mb\x1b[0m\x1b[32ma\x1b[0m\x1b[32mb\x1b[0m", "the suffix after the overlap is coloured in the ASCII column")
+	require.Contains(t, got, "\x1b[32m61\x1b[0m  \x1b[32m62\x1b[0m", "the suffix after the overlap is coloured in the hex column")
 }
