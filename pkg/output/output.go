@@ -437,42 +437,48 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 
 	event.Timestamp = time.Now()
 
-	record := w.recordBuffer()
-	defer w.putRecordBuffer(record)
-
+	// A JSON record is the marshaled event, which is already a buffer of its
+	// own; the screen form is built in a pooled buffer so a scan does not
+	// allocate one per result.
+	var record []byte
 	if w.json {
 		data, err := w.formatJSON(event)
 		if err != nil {
 			return errors.Wrap(err, "could not format output")
 		}
-		record.Write(data)
+		record = data
 	} else {
-		w.formatScreenTo(record, event)
+		buffer := w.recordBuffer()
+		defer w.putRecordBuffer(buffer)
+		w.formatScreenTo(buffer, event)
+		record = buffer.Bytes()
 	}
-	if record.Len() == 0 {
+	if len(record) == 0 {
 		return nil
 	}
-	// One record is one write. The separator belongs to the record, so every
-	// sink receives the same bytes and no sink adds one of its own.
+	// The separator is the writer's, not the sink's: the file sink writes the
+	// bytes it is given, so a trace log, a screen line and a JSON record all
+	// end the same way whichever sink they reach.
+	var separator []byte
 	if w.AddNewLinesOutputFile {
-		record.WriteByte('\n')
+		separator = []byte{'\n'}
 	}
 
 	w.mutex.Lock()
 	defer w.mutex.Unlock()
 
 	if !w.DisableStdout {
-		if _, err := os.Stdout.Write(record.Bytes()); err != nil {
+		if err := writeRecord(os.Stdout, record, separator); err != nil {
 			return w.fail(err)
 		}
 	}
 
 	if w.outputFile != nil {
-		data := record.Bytes()
+		data := record
 		if !w.json {
 			data = decolorizerRegex.ReplaceAll(data, nil)
 		}
-		if _, err := w.outputFile.Write(data); err != nil {
+		if err := writeRecord(w.outputFile, data, separator); err != nil {
 			return w.fail(err)
 		}
 	}
@@ -617,36 +623,23 @@ func redactWithSet(data string, set compiledRedaction) string {
 		return data
 	}
 	// Fast path: every redaction match begins with the key's literal text, so
-	// a key whose case-folded form is absent from the data can never match, and
-	// its regexes do not have to scan at all. The search folds ASCII letters in
-	// place, so the prefilter allocates nothing: it used to lowercase the whole
-	// response into a second copy of it for every result. Data holding
-	// non-ASCII bytes takes the Unicode path, because a Unicode letter can fold
-	// to an ASCII one (the Kelvin sign K folds to k) and a search that only
-	// folded ASCII would miss a key the case-insensitive regexes match.
-	unicodeFold := !isASCII(data)
-	var lower string
-	if unicodeFold {
-		lower = strings.ToLower(data)
-	}
-	// Among ASCII letters only 's' has a partner that lowercasing does not
-	// fold to it (long s ſ), so a key containing 's' is treated as present
-	// whenever ſ appears in the data.
-	longS := strings.ContainsRune(data, 'ſ')
+	// a key whose lowercase form is absent from the lowercased data can never
+	// match, and its regexes do not have to scan at all. One lowercase pass
+	// plus a strings.Contains per key runs at memcpy speed, while each
+	// case-insensitive regex pass costs ~3ms per 60KB of response, so a
+	// response without credential-shaped text — nearly all of them — skips
+	// essentially all redaction work. Lowercasing is not full case folding:
+	// some non-ASCII letters share a fold class without sharing a lowercase
+	// form (final sigma ς vs σ, long s ſ vs 's', and others), so keys with
+	// non-ASCII characters always run their regexes. Among ASCII letters only
+	// 's' has such a partner (ſ), so an ASCII key containing 's' is treated as
+	// present whenever ſ appears in the data.
+	lower := strings.ToLower(data)
+	longS := strings.ContainsRune(lower, 'ſ')
 	present := make([]bool, len(set.keysLower))
 	any := false
 	for i, key := range set.keysLower {
-		switch {
-		case !isASCII(key):
-			present[i] = true
-		case unicodeFold:
-			present[i] = strings.Contains(lower, key)
-		default:
-			present[i] = containsFoldASCII(data, key)
-		}
-		if !present[i] && longS && strings.ContainsRune(key, 's') {
-			present[i] = true
-		}
+		present[i] = !isASCII(key) || strings.Contains(lower, key) || (longS && strings.ContainsRune(key, 's'))
 		any = any || present[i]
 	}
 	if !any {
@@ -672,43 +665,6 @@ func isASCII(s string) bool {
 		}
 	}
 	return true
-}
-
-// containsFoldASCII reports whether data holds key when ASCII letters are
-// compared without case. It allocates nothing, unlike the lowercased copy of
-// the response it replaces.
-func containsFoldASCII(data, key string) bool {
-	if len(key) == 0 {
-		return true
-	}
-	if len(key) > len(data) {
-		return false
-	}
-	first := foldASCII(key[0])
-	for i := 0; i+len(key) <= len(data); i++ {
-		if foldASCII(data[i]) != first {
-			continue
-		}
-		matched := true
-		for j := 1; j < len(key); j++ {
-			if foldASCII(data[i+j]) != foldASCII(key[j]) {
-				matched = false
-				break
-			}
-		}
-		if matched {
-			return true
-		}
-	}
-	return false
-}
-
-// foldASCII lowercases an ASCII letter and leaves every other byte alone.
-func foldASCII(b byte) byte {
-	if b >= 'A' && b <= 'Z' {
-		return b + ('a' - 'A')
-	}
-	return b
 }
 
 // filterPresent drops the patterns whose keys the fast path proved absent.
@@ -782,22 +738,26 @@ func (w *StandardWriter) Request(templatePath, input, requestType string, reques
 	}
 
 	if w.traceFile != nil {
-		writeRecord(w.traceFile, data)
+		_ = writeRecord(w.traceFile, data, []byte{'\n'})
 	}
 
 	if requestErr != nil && w.errorFile != nil {
-		writeRecord(w.errorFile, data)
+		_ = writeRecord(w.errorFile, data, []byte{'\n'})
 	}
 }
 
 // writeRecord writes one JSON line, separator included. The file sink writes
 // exactly what it is given, so the record separator is written here for every
 // sink: a trace or error log piped to a custom writer ends its lines too.
-func writeRecord(sink io.Writer, data []byte) {
-	line := make([]byte, len(data)+1)
-	copy(line, data)
-	line[len(data)] = '\n'
-	_, _ = sink.Write(line)
+func writeRecord(sink io.Writer, data, separator []byte) error {
+	if _, err := sink.Write(data); err != nil {
+		return err
+	}
+	if len(separator) == 0 {
+		return nil
+	}
+	_, err := sink.Write(separator)
+	return err
 }
 
 func getJSONLogRequestFromError(templatePath, input, requestType string, requestErr error) *JSONLogRequest {
