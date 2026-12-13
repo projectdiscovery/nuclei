@@ -57,20 +57,37 @@ func signatureLine(data []byte) ([]byte, bool) {
 	return line, true
 }
 
-// lastSignatureLine returns the last signature line anywhere in data, whether
-// or not it is the final line. Signing needs it: a comment appended after a
-// foreign signature hides that signature from the content extraction, and an
-// executable template must not be re-signed just because its signature is no
-// longer the last line.
-func lastSignatureLine(data []byte) ([]byte, bool) {
+// lastSignatureLine returns the fragment named by the last signature line
+// anywhere in data, whether or not that line is the final one, and whether such
+// a line exists at all. Signing needs it: text appended after a foreign
+// signature, on its own line or at the end of the same line, hides that
+// signature from the content extraction, and an executable template must not be
+// re-signed just because its signature no longer reads as one.
+//
+// The fragment is read the way the signer writes it, up to any appended text,
+// so an appended comment does not hide the signer a signature belongs to.
+func lastSignatureLine(data []byte) (string, bool) {
 	lines := bytes.Split(data, []byte("\n"))
 	for index := len(lines) - 1; index >= 0; index-- {
-		if line, ok := signatureLine(bytes.TrimSpace(lines[index])); ok {
-			return line, true
+		line := bytes.TrimSpace(lines[index])
+		payload, ok := bytes.CutPrefix(line, []byte(SignaturePattern))
+		if !ok {
+			continue
 		}
+
+		encoded, rest, hasFragment := bytes.Cut(payload, []byte(":"))
+		if !isGobSignature(encoded) {
+			continue
+		}
+		if !hasFragment {
+			return "", true
+		}
+
+		named, _, _ := bytes.Cut(bytes.TrimSpace(rest), []byte(" "))
+		return string(named), true
 	}
 
-	return nil, false
+	return "", false
 }
 
 // isSignaturePayload reports whether payload is what [TemplateSigner.sign]
@@ -83,6 +100,12 @@ func isSignaturePayload(payload []byte) bool {
 		return false
 	}
 
+	return isGobSignature(encoded)
+}
+
+// isGobSignature reports whether encoded is the hex-encoded gob signature the
+// signer writes, without deciding what may follow it.
+func isGobSignature(encoded []byte) bool {
 	raw, err := hex.DecodeString(string(encoded))
 	if err != nil {
 		return false
@@ -177,23 +200,20 @@ func (t *TemplateSigner) Sign(data []byte, tmpl SignableTemplate) (string, error
 	}
 
 	if tmpl.HasCodeProtocol() || hasJavascript {
-		if existingSignature, found := lastSignatureLine(data); found {
-			arr := strings.SplitN(string(existingSignature), ":", 3)
-			if len(arr) == 2 {
-				// signature has no fragment
+		if fragment, found := lastSignatureLine(data); found {
+			// A signature without a fragment cannot be attributed, so it is
+			// treated as somebody else's.
+			if fragment == "" {
 				return "", errkit.New("re-signing executable templates are not allowed for security reasons.")
 			}
 
-			if len(arr) == 3 {
-				// signature has fragment verify if it is equal to current fragment
-				fragment, err := t.userFragment()
-				if err != nil {
-					return "", err
-				}
+			own, err := t.userFragment()
+			if err != nil {
+				return "", err
+			}
 
-				if fragment != arr[2] {
-					return "", errkit.New("re-signing executable templates are not allowed for security reasons.")
-				}
+			if fragment != own {
+				return "", errkit.New("re-signing executable templates are not allowed for security reasons.")
 			}
 		}
 	}

@@ -500,12 +500,14 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 		}
 		resolved[source] = struct{}{}
 
-		// simple test to check if source is a file or a snippet
-		path, ok := helperFile(*source)
-		if !ok {
+		// simple test to check if source is a file or a snippet. The reference
+		// itself is what the loader resolves, so its own order (the templates
+		// directory, then the template's directory) still decides which file a
+		// name stands for; the probe only decides that it is a file at all.
+		if _, ok := helperFile(*source); !ok {
 			return
 		}
-		if val, ok := loadFile(path); ok {
+		if val, ok := loadFile(*source); ok {
 			*source = val
 		}
 	}
@@ -522,8 +524,8 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 	// flow code references
 	if template.IsFlowTemplate() {
 		if filepath.Ext(template.Flow) == ".js" {
-			if path, ok := helperFile(template.Flow); ok {
-				if val, ok := loadFile(path); ok {
+			if _, ok := helperFile(template.Flow); ok {
+				if val, ok := loadFile(template.Flow); ok {
 					template.Flow = val
 				}
 			}

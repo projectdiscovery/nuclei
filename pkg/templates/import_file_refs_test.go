@@ -1,11 +1,14 @@
 package templates_test
 
 import (
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/stretchr/testify/require"
@@ -67,7 +70,7 @@ func TestParseResolvesHelperImportRelativeToTemplateDirectory(t *testing.T) {
 		testutils.Cleanup(options)
 	})
 
-	templatePath, helperPath := importFixture(t, relativeImportTemplate)
+	templatePath, _ := importFixture(t, relativeImportTemplate)
 	runFromAnotherDirectory(t)
 
 	executerOptions := testutils.NewMockExecuterOptions(options, nil)
@@ -77,7 +80,7 @@ func TestParseResolvesHelperImportRelativeToTemplateDirectory(t *testing.T) {
 
 	template, err := templates.Parse(templatePath, nil, executerOptions)
 	require.NoError(t, err)
-	require.Equal(t, []string{helperPath}, template.GetFileImports(), "the import is the file next to the template")
+	require.Equal(t, []string{"helper.js"}, template.GetFileImports(), "the import is the reference the template wrote")
 	require.Equal(t, `Export("imported-code")`, template.RequestsJavascript[0].Code)
 }
 
@@ -162,7 +165,7 @@ func TestParseResolvesHelperImportFromRelativeTemplatePath(t *testing.T) {
 		testutils.Cleanup(options)
 	})
 
-	templatePath, helperPath := importFixture(t, relativeImportTemplate)
+	templatePath, _ := importFixture(t, relativeImportTemplate)
 
 	workingDir, err := os.Getwd()
 	require.NoError(t, err)
@@ -179,10 +182,7 @@ func TestParseResolvesHelperImportFromRelativeTemplatePath(t *testing.T) {
 
 	template, err := templates.Parse(relativeTemplatePath, nil, executerOptions)
 	require.NoError(t, err)
-	require.Len(t, template.GetFileImports(), 1)
-	// The reference resolves through the working directory, whose spelling can
-	// differ from the fixture's (macOS reports /private/var for /var).
-	require.Equal(t, resolveSymlinks(t, helperPath), resolveSymlinks(t, template.GetFileImports()[0]))
+	require.Equal(t, []string{"helper.js"}, template.GetFileImports())
 	require.Equal(t, `Export("imported-code")`, template.RequestsJavascript[0].Code)
 }
 
@@ -234,7 +234,7 @@ code:
 
 	template, err := templates.Parse(templatePath, nil, executerOptions)
 	require.NoError(t, err)
-	require.Equal(t, []string{filepath.Join(dir, "helper.sh")}, template.GetFileImports())
+	require.Equal(t, []string{"helper.sh"}, template.GetFileImports())
 	require.Equal(t, "id", template.RequestsCode[0].Source)
 }
 
@@ -249,4 +249,33 @@ func resolveSymlinks(t *testing.T, path string) string {
 	}
 
 	return resolved
+}
+
+// The probe decides that a reference is a file; the loader still resolves the
+// reference itself, so a name that also exists in the configured templates
+// directory keeps loading from there.
+func TestParseResolvesTheReferenceNotTheProbePath(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	templatePath, _ := importFixture(t, relativeImportTemplate)
+
+	var handedToLoader string
+	options.LoadHelperFileFunction = func(helperFile, _ string, _ catalog.Catalog) (io.ReadCloser, error) {
+		handedToLoader = helperFile
+		return io.NopCloser(strings.NewReader(`Export("loaded-import")`)), nil
+	}
+
+	executerOptions := testutils.NewMockExecuterOptions(options, nil)
+	executerOptions.TemplatePath = templatePath
+	executerOptions.Catalog = disk.NewCatalog(filepath.Dir(templatePath))
+	executerOptions.Parser = templates.NewParser()
+
+	template, err := templates.Parse(templatePath, nil, executerOptions)
+	require.NoError(t, err)
+	require.Equal(t, "helper.js", handedToLoader, "the loader resolves the reference as written")
+	require.Equal(t, `Export("loaded-import")`, template.RequestsJavascript[0].Code)
 }
