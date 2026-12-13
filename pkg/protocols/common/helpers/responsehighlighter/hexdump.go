@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 
@@ -40,7 +41,7 @@ func (hexDump HighlightableHexDump) String() string {
 	return result
 }
 
-func toHighLightedHexDump(hexDump, snippetToHighlight string) (HighlightableHexDump, error) {
+func toHighLightedHexDump(hexDump string, snippetsToHighlight []string) (HighlightableHexDump, error) {
 	hexDumpRowValues := hexDumpParsePattern.FindAllStringSubmatch(hexDump, -1)
 	if hexDumpRowValues == nil || len(hexDumpRowValues) != strings.Count(hexDump, "\n") {
 		message := "could not parse hexdump"
@@ -55,39 +56,47 @@ func toHighLightedHexDump(hexDump, snippetToHighlight string) (HighlightableHexD
 		result.hex = append(result.hex, currentHexDumpRowValues[2])
 		result.ascii = append(result.ascii, currentHexDumpRowValues[3])
 	}
-	return result.highlight(snippetToHighlight), nil
+	return result.highlight(snippetsToHighlight), nil
 }
 
-func (hexDump HighlightableHexDump) highlight(snippetToColor string) HighlightableHexDump {
-	return highlightAsciiSection(highlightHexSection(hexDump, snippetToColor), snippetToColor)
+func (hexDump HighlightableHexDump) highlight(snippetsToColor []string) HighlightableHexDump {
+	return highlightAsciiSection(highlightHexSection(hexDump, snippetsToColor), snippetsToColor)
 }
 
-func highlightHexSection(hexDump HighlightableHexDump, snippetToColor string) HighlightableHexDump {
-	var snippetHexCharactersMatchPattern string
-	for _, char := range snippetToColor {
-		snippetHexCharactersMatchPattern += fmt.Sprintf(`(%02x[ \n]+)`, char)
+func highlightHexSection(hexDump HighlightableHexDump, snippetsToColor []string) HighlightableHexDump {
+	patterns := make([]string, 0, len(snippetsToColor))
+	for _, snippetToColor := range snippetsToColor {
+		var snippetHexCharactersMatchPattern string
+		for _, char := range snippetToColor {
+			snippetHexCharactersMatchPattern += fmt.Sprintf(`(%02x[ \n]+)`, char)
+		}
+		patterns = append(patterns, snippetHexCharactersMatchPattern)
 	}
 
-	hexDump.hex = highlight(hexDump.hex, snippetHexCharactersMatchPattern, func(v string) string {
+	hexDump.hex = highlight(hexDump.hex, patterns, func(v string) string {
 		return hexValuePattern.ReplaceAllString(v, addColor("$1"))
 	})
 
 	return hexDump
 }
 
-func highlightAsciiSection(hexDump HighlightableHexDump, snippetToColor string) HighlightableHexDump {
-	var snippetCharactersMatchPattern string
-	for _, v := range snippetToColor {
-		var value string
-		if IsASCIIPrintable(v) {
-			value = regexp.QuoteMeta(string(v))
-		} else {
-			value = `\.`
+func highlightAsciiSection(hexDump HighlightableHexDump, snippetsToColor []string) HighlightableHexDump {
+	patterns := make([]string, 0, len(snippetsToColor))
+	for _, snippetToColor := range snippetsToColor {
+		var snippetCharactersMatchPattern string
+		for _, v := range snippetToColor {
+			var value string
+			if IsASCIIPrintable(v) {
+				value = regexp.QuoteMeta(string(v))
+			} else {
+				value = `\.`
+			}
+			snippetCharactersMatchPattern += fmt.Sprintf(`(%s\n*)`, value)
 		}
-		snippetCharactersMatchPattern += fmt.Sprintf(`(%s\n*)`, value)
+		patterns = append(patterns, snippetCharactersMatchPattern)
 	}
 
-	hexDump.ascii = highlight(hexDump.ascii, snippetCharactersMatchPattern, func(v string) string {
+	hexDump.ascii = highlight(hexDump.ascii, patterns, func(v string) string {
 		if len(v) > 1 {
 			return addColor(string(v[0])) + v[1:] // do not color new line characters
 		}
@@ -97,19 +106,61 @@ func highlightAsciiSection(hexDump HighlightableHexDump, snippetToColor string) 
 	return hexDump
 }
 
-func highlight(values []string, snippetCharactersMatchPattern string, replaceToFunc func(v string) string) []string {
+// highlight colours every match of every pattern in one pass over the rows.
+//
+// It used to replace one match at a time on the string it had just built, so a
+// replacement was searched again by the next match. A match of "m" or "0" hits
+// the colour codes the previous replacement wrote, splits them, and the
+// terminal prints the remains of the codes as text.
+func highlight(values []string, patterns []string, replaceToFunc func(v string) string) []string {
 	rows := strings.Join(values, "\n")
-	compiledPattern := regexp.MustCompile(snippetCharactersMatchPattern)
-	for _, submatch := range compiledPattern.FindAllStringSubmatch(rows, -1) {
-		var replaceTo string
-		var replaceFrom string
-		for _, matchedValueWithSuffix := range submatch[1:] {
-			replaceFrom += matchedValueWithSuffix
-			replaceTo += replaceToFunc(matchedValueWithSuffix)
-		}
-		rows = strings.ReplaceAll(rows, replaceFrom, replaceTo)
+
+	type span struct {
+		start, end int
+		colored    string
 	}
-	return strings.Split(rows, "\n")
+	var spans []span
+	for _, pattern := range patterns {
+		if pattern == "" {
+			continue
+		}
+		compiledPattern := regexp.MustCompile(pattern)
+		for _, match := range compiledPattern.FindAllStringSubmatchIndex(rows, -1) {
+			var colored strings.Builder
+			// One colour call per capture group, which is what keeps a byte's
+			// trailing spaces and newlines out of the colour.
+			for group := 2; group+1 < len(match); group += 2 {
+				if match[group] < 0 || match[group] == match[group+1] {
+					continue
+				}
+				colored.WriteString(replaceToFunc(rows[match[group]:match[group+1]]))
+			}
+			spans = append(spans, span{match[0], match[1], colored.String()})
+		}
+	}
+	if len(spans) == 0 {
+		return strings.Split(rows, "\n")
+	}
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].start != spans[j].start {
+			return spans[i].start < spans[j].start
+		}
+		return spans[i].end > spans[j].end
+	})
+
+	var b strings.Builder
+	b.Grow(len(rows) + 16*len(spans))
+	written := 0
+	for _, current := range spans {
+		if current.start < written {
+			continue
+		}
+		b.WriteString(rows[written:current.start])
+		b.WriteString(current.colored)
+		written = current.end
+	}
+	b.WriteString(rows[written:])
+	return strings.Split(b.String(), "\n")
 }
 
 func HasBinaryContent(input string) bool {
