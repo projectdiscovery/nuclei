@@ -35,6 +35,14 @@ const validateExitCodeJavascriptBlock = `javascript:
       let value = 1;
 `
 
+const validateExitCodeRequestSignatureBlock = `signature: aws
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+
 const validateExitCodeHTTPBlock = `http:
   - method: GET
     path:
@@ -51,6 +59,7 @@ func TestValidateExitStatusForTemplatesTheScanSkips(t *testing.T) {
 	}{
 		{"unsigned-code-validate-exit", validateExitCodeCodeBlock},
 		{"unsigned-javascript-validate-exit", validateExitCodeJavascriptBlock},
+		{"unsigned-request-signature-validate-exit", validateExitCodeRequestSignatureBlock},
 	}
 
 	for _, tc := range cases {

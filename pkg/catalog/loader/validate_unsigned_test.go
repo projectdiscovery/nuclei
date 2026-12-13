@@ -262,3 +262,33 @@ func TestValidateTemplatesRejectsUnsignedJavascriptTemplate(t *testing.T) {
 	require.Contains(t, output.String(), "unsigned-javascript-validate")
 	require.Contains(t, output.String(), "javascript")
 }
+
+const unsignedRequestSignatureTemplate = `id: unsigned-request-signature-validate
+
+info:
+  name: Unsigned request signature validate
+  author: pdteam
+  severity: info
+
+signature: aws
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+
+// TestValidateTemplatesRejectsUnsignedRequestSignatureTemplate covers the third
+// gate the scan applies regardless of -disable-unsigned-templates: a template
+// that signs its own requests is only run when it is verified.
+func TestValidateTemplatesRejectsUnsignedRequestSignatureTemplate(t *testing.T) {
+	templatePath := filepath.Join(t.TempDir(), "unsigned-request-signature-validate.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(unsignedRequestSignatureTemplate), 0o600))
+
+	store, output := newValidateStore(t, "loader-unsigned-request-signature", templatePath)
+	store.config.ExecutorOptions.Options.DisableUnsignedTemplates = false
+
+	require.Error(t, store.ValidateTemplates())
+	require.Contains(t, output.String(), "unsigned-request-signature-validate")
+	require.Contains(t, output.String(), "signs its requests")
+}

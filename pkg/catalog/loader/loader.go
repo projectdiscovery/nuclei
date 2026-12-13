@@ -770,6 +770,15 @@ func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string
 				areTemplatesValid = false
 				continue
 			}
+
+			// a template that signs its own requests (aws) is only run when it is
+			// verified, whatever -disable-unsigned-templates says
+			if template.UsesRequestSignature() && !template.Verified {
+				stats.Increment(templates.SkippedRequestSignatureTemplateStats)
+				store.logger.Warning().Msgf("Unsigned template %s (%s) would be skipped by the scan: it signs its requests, so only a signed template is loaded\n", templatePath, template.ID)
+				areTemplatesValid = false
+				continue
+			}
 		}
 
 		if isWorkflow {
