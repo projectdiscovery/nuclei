@@ -172,7 +172,7 @@ func TestHighlightIgnoresEmptyMatches(t *testing.T) {
 	require.Equal(t, "x\x1b[32mab\x1b[0m", Highlight(op, "xab", false, false))
 }
 
-var ansiEscape = regexp.MustCompile("\\x1b\\[[0-9;]*m")
+var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 func stripANSI(s string) string {
 	return ansiEscape.ReplaceAllString(s, "")
