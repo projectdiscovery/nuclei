@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"reflect"
+	"sync"
 	"sync/atomic"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
@@ -158,6 +159,11 @@ type ExecutorOptions struct {
 
 	// DoNotCache bool disables optional caching of the templates structure
 	DoNotCache bool
+
+	// optionsForRuns is the copy of Options that sharedOptions makes once and
+	// gives to every cache-hit template compiled against this run.
+	optionsForRuns *types.Options
+	optionsOnce    sync.Once
 
 	Colorizer      *aurora.Aurora
 	WorkflowLoader model.WorkflowLoader
@@ -748,6 +754,17 @@ func (e *ExecutorOptions) ResetScanState() {
 	e.StreamLimit.Reset()
 }
 
+// sharedOptions returns the one copy of the run's Options that every cache-hit
+// template compiled against n shares. parseCompiledTemplateFromCache calls
+// ApplyNewEngineOptions for each cached template, and nothing writes to the
+// copy once the run is set up.
+func (n *ExecutorOptions) sharedOptions() *types.Options {
+	n.optionsOnce.Do(func() {
+		n.optionsForRuns = n.Options.Copy()
+	})
+	return n.optionsForRuns
+}
+
 // ApplyNewEngineOptions updates an existing ExecutorOptions with options from a new engine. This
 // handles things like the ExecutionID that need to be updated.
 func (e *ExecutorOptions) ApplyNewEngineOptions(n *ExecutorOptions) {
@@ -756,7 +773,7 @@ func (e *ExecutorOptions) ApplyNewEngineOptions(n *ExecutorOptions) {
 		return
 	}
 
-	e.Options = n.Options.Copy()
+	e.Options = n.sharedOptions()
 	e.Output = n.Output
 	e.IssuesClient = n.IssuesClient
 	e.Progress = n.Progress
