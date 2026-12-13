@@ -301,6 +301,30 @@ func ReferencedNames(data string) []string {
 	return names
 }
 
+// CallsHelper reports whether any marker in data calls a helper. A helper can
+// read state that is only there while a scan runs, such as the scan's network
+// authority or the clock, so a value that calls one is not a fixed value.
+func CallsHelper(data string) bool {
+	for _, match := range findVariableMatches(data) {
+		if len(match) < 2 {
+			continue
+		}
+
+		compiled, err := compileExpression(match[1])
+		if err != nil {
+			continue
+		}
+
+		for _, token := range compiled.Tokens() {
+			if token.Kind == govaluate.FUNCTION {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
 // braceReferences returns the names read by the {{ }} markers in data.
 func braceReferences(data string) []referencedName {
 	var reads []referencedName

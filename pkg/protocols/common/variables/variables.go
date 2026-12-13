@@ -27,7 +27,12 @@ type Variable struct {
 	// evalOrder lists the variables in the order their values can be
 	// evaluated: a variable follows the variables its value reads, so a value
 	// that names a variable written after it still resolves.
-	evalOrder                       []string `yaml:"-" json:"-"`
+	evalOrder []string `yaml:"-" json:"-"`
+	// staticValues holds the values of the variables that read nothing from the
+	// scan. They are evaluated once, when the template is decoded, and reused
+	// for every request. A variable that reads a runtime value, directly or
+	// through another variable, is left out and evaluated per request.
+	staticValues                    map[string]interface{} `yaml:"-" json:"-"`
 	utils.InsertionOrderedStringMap `yaml:"-" json:"-"`
 }
 
@@ -57,6 +62,7 @@ func (variables *Variable) UnmarshalYAML(unmarshal func(interface{}) error) erro
 
 	if variables.LazyEval || variables.checkForLazyEval() {
 		variables.evalOrder = variables.orderByReference()
+		variables.staticValues = variables.evaluateStatic()
 
 		return nil
 	}
@@ -68,6 +74,7 @@ func (variables *Variable) UnmarshalYAML(unmarshal func(interface{}) error) erro
 	}
 
 	variables.evalOrder = variables.orderByReference()
+	variables.staticValues = variables.evaluateStatic()
 
 	return nil
 }
@@ -80,6 +87,7 @@ func (variables *Variable) UnmarshalJSON(data []byte) error {
 
 	if variables.LazyEval || variables.checkForLazyEval() {
 		variables.evalOrder = variables.orderByReference()
+		variables.staticValues = variables.evaluateStatic()
 
 		return nil
 	}
@@ -91,6 +99,7 @@ func (variables *Variable) UnmarshalJSON(data []byte) error {
 	}
 
 	variables.evalOrder = variables.orderByReference()
+	variables.staticValues = variables.evaluateStatic()
 
 	return nil
 }
@@ -111,6 +120,17 @@ func (variables *Variable) EvaluateScope(scope *Scope) Evaluation {
 		if existingValue, ok := combined.get(key); ok && existingValue.kind == scopeValueData {
 			result[key] = existingValue.value
 			combined.AddDataValue(key, existingValue.value)
+
+			return
+		}
+
+		// A value that reads nothing from the scan keeps the value it was given
+		// when the template was decoded, so it cannot change from request to
+		// request because another variable reads a runtime value.
+		if staticValue, ok := variables.staticValues[key]; ok {
+			result[key] = staticValue
+			templateValues[key] = staticValue
+			combined.AddTemplateValue(key, staticValue)
 
 			return
 		}
@@ -164,6 +184,17 @@ func (variables *Variable) EvaluateWithInteractshScope(scope *Scope, interact re
 		if existingValue, ok := combined.get(key); ok && existingValue.kind == scopeValueData {
 			result[key] = existingValue.value
 			combined.AddDataValue(key, existingValue.value)
+
+			return
+		}
+
+		// A value that reads nothing from the scan keeps the value it was given
+		// when the template was decoded, so it cannot change from request to
+		// request because another variable reads a runtime value.
+		if staticValue, ok := variables.staticValues[key]; ok {
+			result[key] = staticValue
+			templateValues[key] = staticValue
+			combined.AddTemplateValue(key, staticValue)
 
 			return
 		}
@@ -252,6 +283,108 @@ func (variables *Variable) forEachInOrder(fn func(key string, value interface{})
 
 		fn(key, value)
 	}
+}
+
+// evaluateStatic evaluates the variables that read nothing from the scan and
+// keeps their values.
+func (variables *Variable) evaluateStatic() map[string]interface{} {
+	runtime := variables.runtimeDependent()
+
+	static := make(map[string]interface{}, variables.Len())
+	combined := NewScope()
+
+	for _, key := range variables.evalOrder {
+		if runtime[key] {
+			continue
+		}
+
+		value, ok := variables.Get(key)
+		if !ok {
+			continue
+		}
+
+		if sliceValue, isSlice := value.([]interface{}); isSlice {
+			static[key] = sliceValue
+			combined.AddTemplateValue(key, sliceValue)
+
+			continue
+		}
+
+		evaluated := evaluateVariableValueWithMap(types.ToString(value), combined.Values(), combined.options)
+		static[key] = evaluated
+		combined.AddTemplateValue(key, evaluated)
+	}
+
+	return static
+}
+
+// runtimeDependent reports, for each variable, whether its value reads anything
+// that is not another variable: a runtime value from the scan, a payload, or a
+// variable that reads one of those.
+func (variables *Variable) runtimeDependent() map[string]bool {
+	names := make([]string, 0, variables.Len())
+	values := make(map[string]string, variables.Len())
+
+	variables.ForEach(func(key string, value interface{}) {
+		names = append(names, key)
+		values[key] = types.ToString(value)
+	})
+
+	index := make(map[string]int, len(names))
+	for i, name := range names {
+		index[name] = i
+	}
+
+	reads := make([][]int, len(names))
+	runtime := make([]bool, len(names))
+
+	for i, name := range names {
+		// A helper can read state that only exists while a scan runs, so a value
+		// that calls one is never a fixed value.
+		if expressions.CallsHelper(values[name]) {
+			runtime[i] = true
+		}
+
+		for _, reference := range expressions.ReferencedNames(values[name]) {
+			j, ok := index[reference]
+			if !ok {
+				runtime[i] = true
+
+				continue
+			}
+
+			if j != i {
+				reads[i] = append(reads[i], j)
+			}
+		}
+	}
+
+	// A variable that reads one that depends on the scan depends on it too.
+	for changed := true; changed; {
+		changed = false
+
+		for i := range names {
+			if runtime[i] {
+				continue
+			}
+
+			for _, j := range reads[i] {
+				if runtime[j] {
+					runtime[i] = true
+					changed = true
+
+					break
+				}
+			}
+		}
+	}
+
+	result := make(map[string]bool, len(names))
+	for i, name := range names {
+		result[name] = runtime[i]
+	}
+
+	return result
 }
 
 // orderByReference returns the variable names in the order their values can be
