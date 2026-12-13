@@ -1801,9 +1801,21 @@ func (request *Request) redirectRateLimitHeadroom(generatedRequest *generatedReq
 		hops = options.MaxRedirects
 	}
 	if hops <= 0 {
-		return 0
+		// the client follows this many when neither the template nor the
+		// options name a cap, and its own timeout is extended for them
+		hops = httpclientpool.DefaultMaxRedirects
 	}
 	return period * time.Duration(hops)
+}
+
+// addRedirectRateLimitHeadroom extends the send deadline by the limiter waits the
+// redirect hops will add. A request with no deadline keeps none: the client
+// timeout is then the only bound, and a headroom-only deadline would shorten it.
+func (request *Request) addRedirectRateLimitHeadroom(generatedRequest *generatedRequest) {
+	if generatedRequest == nil || generatedRequest.sendTimeout <= 0 {
+		return
+	}
+	generatedRequest.sendTimeout += request.redirectRateLimitHeadroom(generatedRequest)
 }
 
 func (request *Request) executeRequest(input *contextargs.Context, generatedRequest *generatedRequest, previousEvent output.InternalEvent, hasInteractMatchers bool, processEvent protocols.OutputEventCallback, requestCount int) (err error) {
@@ -1833,7 +1845,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	// send deadline also has to cover the queueing of the hops the client may
 	// follow. Without the headroom the wait for a slot is charged to the
 	// exchange with the host, and the destination is never reached.
-	generatedRequest.sendTimeout += request.redirectRateLimitHeadroom(generatedRequest)
+	request.addRedirectRateLimitHeadroom(generatedRequest)
 	if generatedRequest.sendTimeout > 0 && generatedRequest.request != nil {
 		ctx, cancel := context.WithTimeoutCause(
 			generatedRequest.request.Context(), generatedRequest.sendTimeout, generatedRequest.sendTimeoutCause)
