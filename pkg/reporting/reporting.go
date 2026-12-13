@@ -21,13 +21,16 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/pdf"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/sarif"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/splunk"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/tlsverify"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/trackers/filters"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/trackers/gitea"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/trackers/github"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/trackers/gitlab"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/trackers/jira"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/trackers/linear"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/trackers/servicenow"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
+	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
 	"go.uber.org/multierr"
@@ -77,6 +80,17 @@ type IssueTrackerStats struct {
 func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 	client := &ReportingClient{options: options}
 
+	// The caller can pass the scan client, which skips TLS verification;
+	// trackers and exporters send tokens and passwords, so they get a copy
+	// that verifies certificates.
+	if options.HttpClient != nil && options.HttpClient.HTTPClient != nil {
+		if hc := tlsverify.Client(options.HttpClient.HTTPClient); hc != options.HttpClient.HTTPClient {
+			opts := retryablehttp.DefaultOptionsSingle
+			opts.Timeout = hc.Timeout // keep the caller's timeout, also when it is 0
+			options.HttpClient = retryablehttp.NewWithHTTPClient(hc, opts)
+		}
+	}
+
 	if options.GitHub != nil {
 		options.GitHub.HttpClient = options.HttpClient
 		options.GitHub.OmitRaw = options.OmitRaw
@@ -122,7 +136,20 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		}
 		client.trackers = append(client.trackers, tracker)
 	}
+	if options.ServiceNow != nil {
+		options.ServiceNow.HttpClient = options.HttpClient
+		options.ServiceNow.OmitRaw = options.OmitRaw
+		tracker, err := servicenow.New(options.ServiceNow)
+		if err != nil {
+			return nil, errkit.Wrapf(err, "could not create reporting client: %v", ErrReportingClientCreation)
+		}
+		client.trackers = append(client.trackers, tracker)
+	}
 	if options.MarkdownExporter != nil {
+		// -or on the command line reaches every exporter, whether the
+		// exporter was configured on the command line or in the report
+		// config file.
+		options.MarkdownExporter.OmitRaw = options.MarkdownExporter.OmitRaw || options.OmitRaw
 		exporter, err := markdown.New(options.MarkdownExporter)
 		if err != nil {
 			return nil, errkit.Wrapf(err, "could not create export client: %v", ErrExportClientCreation)
@@ -130,6 +157,7 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		client.exporters = append(client.exporters, exporter)
 	}
 	if options.SarifExporter != nil {
+		options.SarifExporter.OmitRaw = options.SarifExporter.OmitRaw || options.OmitRaw
 		exporter, err := sarif.New(options.SarifExporter)
 		if err != nil {
 			return nil, errkit.Wrapf(err, "could not create export client: %v", ErrExportClientCreation)
@@ -137,6 +165,10 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		client.exporters = append(client.exporters, exporter)
 	}
 	if options.JSONExporter != nil {
+		// -or on the command line reaches every exporter, whether the
+		// exporter was configured on the command line or in the report
+		// config file.
+		options.JSONExporter.OmitRaw = options.JSONExporter.OmitRaw || options.OmitRaw
 		exporter, err := json_exporter.New(options.JSONExporter)
 		if err != nil {
 			return nil, errkit.Wrapf(err, "could not create export client: %v", ErrExportClientCreation)
@@ -144,6 +176,10 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		client.exporters = append(client.exporters, exporter)
 	}
 	if options.JSONLExporter != nil {
+		// -or on the command line reaches every exporter, whether the
+		// exporter was configured on the command line or in the report
+		// config file.
+		options.JSONLExporter.OmitRaw = options.JSONLExporter.OmitRaw || options.OmitRaw
 		exporter, err := jsonl.New(options.JSONLExporter)
 		if err != nil {
 			return nil, errkit.Wrapf(err, "could not create export client: %v", ErrExportClientCreation)
@@ -151,6 +187,10 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		client.exporters = append(client.exporters, exporter)
 	}
 	if options.CSVExporter != nil {
+		// -or on the command line reaches every exporter, whether the
+		// exporter was configured on the command line or in the report
+		// config file.
+		options.CSVExporter.OmitRaw = options.CSVExporter.OmitRaw || options.OmitRaw
 		exporter, err := csv.New(options.CSVExporter)
 		if err != nil {
 			return nil, errkit.Wrapf(err, "could not create export client: %v", ErrExportClientCreation)
@@ -158,6 +198,10 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		client.exporters = append(client.exporters, exporter)
 	}
 	if options.PDFExporter != nil {
+		// -or on the command line reaches every exporter, whether the
+		// exporter was configured on the command line or in the report
+		// config file.
+		options.PDFExporter.OmitRaw = options.PDFExporter.OmitRaw || options.OmitRaw
 		exporter, err := pdf.New(options.PDFExporter)
 		if err != nil {
 			return nil, errkit.Wrapf(err, "could not create export client: %v", ErrExportClientCreation)
@@ -165,6 +209,10 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		client.exporters = append(client.exporters, exporter)
 	}
 	if options.ElasticsearchExporter != nil {
+		// -or on the command line reaches every exporter, whether the
+		// exporter was configured on the command line or in the report
+		// config file.
+		options.ElasticsearchExporter.OmitRaw = options.ElasticsearchExporter.OmitRaw || options.OmitRaw
 		options.ElasticsearchExporter.HttpClient = options.HttpClient
 		options.ElasticsearchExporter.ExecutionId = options.ExecutionId
 		exporter, err := es.New(options.ElasticsearchExporter)
@@ -174,6 +222,10 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		client.exporters = append(client.exporters, exporter)
 	}
 	if options.SplunkExporter != nil {
+		// -or on the command line reaches every exporter, whether the
+		// exporter was configured on the command line or in the report
+		// config file.
+		options.SplunkExporter.OmitRaw = options.SplunkExporter.OmitRaw || options.OmitRaw
 		options.SplunkExporter.HttpClient = options.HttpClient
 		options.SplunkExporter.ExecutionId = options.ExecutionId
 		exporter, err := splunk.New(options.SplunkExporter)
@@ -183,6 +235,10 @@ func New(options *Options, db string, doNotDedupe bool) (Client, error) {
 		client.exporters = append(client.exporters, exporter)
 	}
 	if options.MongoDBExporter != nil {
+		// -or on the command line reaches every exporter, whether the
+		// exporter was configured on the command line or in the report
+		// config file.
+		options.MongoDBExporter.OmitRaw = options.MongoDBExporter.OmitRaw || options.OmitRaw
 		exporter, err := mongo.New(options.MongoDBExporter)
 		if err != nil {
 			return nil, errkit.Wrapf(err, "could not create export client: %v", ErrExportClientCreation)
@@ -231,6 +287,7 @@ func CreateConfigIfNotExists() error {
 		Gitea:                 &gitea.Options{},
 		Jira:                  &jira.Options{},
 		Linear:                &linear.Options{},
+		ServiceNow:            &servicenow.Options{},
 		MarkdownExporter:      &markdown.Options{},
 		SarifExporter:         &sarif.Options{},
 		ElasticsearchExporter: &es.Options{},
@@ -289,8 +346,12 @@ func (c *ReportingClient) Close() {
 	if c.dedupe != nil {
 		c.dedupe.Close()
 	}
+	// Several exporters (json, jsonl, sarif) write their file here, so a
+	// failure at this point is a lost report and has to reach the user.
 	for _, exporter := range c.exporters {
-		_ = exporter.Close()
+		if err := exporter.Close(); err != nil {
+			gologger.Error().Msgf("Could not finalize %T report: %s", exporter, err)
+		}
 	}
 }
 
@@ -353,15 +414,17 @@ func (c *ReportingClient) CreateIssue(event *output.ResultEvent) error {
 
 // CloseIssue closes an issue in the tracker
 func (c *ReportingClient) CloseIssue(event *output.ResultEvent) error {
+	var err error
+	// a failing tracker must not leave the issue open on the trackers after it
 	for _, tracker := range c.trackers {
 		if !tracker.ShouldFilter(event) {
 			continue
 		}
-		if err := tracker.CloseIssue(event); err != nil {
-			return err
+		if closeErr := tracker.CloseIssue(event); closeErr != nil {
+			err = multierr.Append(err, closeErr)
 		}
 	}
-	return nil
+	return err
 }
 
 func (c *ReportingClient) GetReportingOptions() *Options {

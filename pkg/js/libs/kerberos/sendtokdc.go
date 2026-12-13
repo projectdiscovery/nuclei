@@ -167,10 +167,13 @@ func sendUDP(conn *net.UDPConn, b []byte) ([]byte, error) {
 	return r, nil
 }
 
-// maxKDCResponseSize caps the per-response allocation for a KDC TCP reply.
-// RFC 4120 §7.2.2 uses a 4-byte big-endian length which could otherwise
-// be set to 4 GB by a malicious or spoofed peer causing OOM.
-const maxKDCResponseSize = 1 << 20 // 1 MiB
+// maxKDCResponseSize bounds a single TCP response from a KDC. Real replies,
+// including a PAC, are a few KiB.
+const maxKDCResponseSize = 1 << 20
+
+// minHashcatCipherLen is the shortest cipher the hashcat formats can split
+// into a 16 byte checksum and a body.
+const minHashcatCipherLen = 16
 
 // sendTCP sends bytes to connection over TCP.
 func sendTCP(conn *net.TCPConn, b []byte) ([]byte, error) {
@@ -189,16 +192,17 @@ func sendTCP(conn *net.TCPConn, b []byte) ([]byte, error) {
 	}
 
 	sh := make([]byte, 4)
-	// Use io.ReadFull to guarantee all 4 header bytes are read.
+	// A single Read may return fewer than 4 bytes when the header arrives in
+	// more than one segment, which would decode the wrong message length.
 	_, err = io.ReadFull(conn, sh)
 	if err != nil {
 		return r, fmt.Errorf("error reading response size header: %v", err)
 	}
 	s := binary.BigEndian.Uint32(sh)
-
-	// Reject unreasonably large responses before allocating.
+	// The length comes from the remote host. Without a cap a hostile
+	// "KDC" can announce 4 GiB and make us allocate it before sending anything.
 	if s > maxKDCResponseSize {
-		return r, fmt.Errorf("kdc response too large: %d bytes (max %d)", s, maxKDCResponseSize)
+		return r, fmt.Errorf("KDC %s announced a %d byte response, limit is %d", conn.RemoteAddr().String(), s, maxKDCResponseSize)
 	}
 
 	rb := make([]byte, s)
@@ -222,12 +226,10 @@ func CheckKrbError(b []byte) ([]byte, error) {
 }
 
 // TGStoHashcat converts a TGS to a hashcat format.
-// The hashcat $krb5tgs$ format splits EncPart.Cipher into a 16-byte HMAC
-// prefix and the remaining ciphertext.  A cipher shorter than 16 bytes
-// would cause a slice-bounds panic; guard against truncated KDC replies.
 func TGStoHashcat(tgs messages.Ticket, username string) (string, error) {
-	if len(tgs.EncPart.Cipher) < 16 {
-		return "", fmt.Errorf("tgs cipher too short: need at least 16 bytes, got %d", len(tgs.EncPart.Cipher))
+	// the cipher is attacker controlled, slicing it blindly panics on short input
+	if len(tgs.EncPart.Cipher) < minHashcatCipherLen {
+		return "", fmt.Errorf("ticket cipher is %d bytes, need at least %d", len(tgs.EncPart.Cipher), minHashcatCipherLen)
 	}
 	return fmt.Sprintf("$krb5tgs$%d$*%s$%s$%s*$%s$%s",
 		tgs.EncPart.EType,
@@ -239,12 +241,10 @@ func TGStoHashcat(tgs messages.Ticket, username string) (string, error) {
 	), nil
 }
 
-// ASRepToHashcat converts an AS-REP message to a hashcat format.
-// A cipher shorter than 16 bytes from a truncated KDC reply would cause
-// a slice-bounds panic on Cipher[:16]; check before indexing.
+// ASRepToHashcat converts an AS-REP message to a hashcat format
 func ASRepToHashcat(asrep messages.ASRep) (string, error) {
-	if len(asrep.EncPart.Cipher) < 16 {
-		return "", fmt.Errorf("as-rep cipher too short: need at least 16 bytes, got %d", len(asrep.EncPart.Cipher))
+	if len(asrep.EncPart.Cipher) < minHashcatCipherLen {
+		return "", fmt.Errorf("AS-REP cipher is %d bytes, need at least %d", len(asrep.EncPart.Cipher), minHashcatCipherLen)
 	}
 	return fmt.Sprintf("$krb5asrep$%d$%s@%s:%s$%s",
 		asrep.EncPart.EType,

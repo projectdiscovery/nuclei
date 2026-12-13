@@ -67,7 +67,7 @@ func TestTGStoHashcat_NoPanicOnShortCipher(t *testing.T) {
 			if err == nil {
 				t.Errorf("cipher length %d: expected error, got hashcat string %q", cipherLen, result)
 			}
-			if !strings.Contains(err.Error(), "too short") {
+			if !strings.Contains(err.Error(), "need at least 16") {
 				t.Errorf("cipher length %d: unexpected error message %q", cipherLen, err.Error())
 			}
 		})
@@ -110,7 +110,7 @@ func TestASRepToHashcat_NoPanicOnShortCipher(t *testing.T) {
 			if err == nil {
 				t.Errorf("cipher length %d: expected error, got hashcat string %q", cipherLen, result)
 			}
-			if !strings.Contains(err.Error(), "too short") {
+			if !strings.Contains(err.Error(), "need at least 16") {
 				t.Errorf("cipher length %d: unexpected error message %q", cipherLen, err.Error())
 			}
 		})

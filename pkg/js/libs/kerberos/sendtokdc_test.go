@@ -2,119 +2,126 @@ package kerberos
 
 import (
 	"encoding/binary"
+	"github.com/jcmturner/gokrb5/v8/messages"
 	"io"
 	"net"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
-// serveKDCTCP is a minimal fake KDC that:
-// 1. Reads the full framed Kerberos request from the client.
-// 2. Writes a 4-byte big-endian length header containing bodyLen.
-// 3. If bodyLen <= maxKDCResponseSize, writes exactly bodyLen bytes of body.
-//    For oversized values, only the header is sent (simulating a rogue peer).
-func serveKDCTCP(ln net.Listener, bodyLen uint32) {
-	conn, err := ln.Accept()
-	if err != nil {
-		return
-	}
-	defer func() { _ = conn.Close() }()
+// TestSendTCPReadsSplitLengthHeader checks that sendTCP reads the whole
+// 4-byte length prefix when the KDC sends it in more than one segment.
+func TestSendTCPReadsSplitLengthHeader(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() {
+		_ = listener.Close()
+	}()
 
+	reply := []byte("kerberos reply")
+	done := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer func() {
+			_ = conn.Close()
+		}()
+		_ = conn.(*net.TCPConn).SetNoDelay(true)
+
+		// Read the 4-byte request length and the request itself.
+		header := make([]byte, 4)
+		if _, err := io.ReadFull(conn, header); err != nil {
+			done <- err
+			return
+		}
+		request := make([]byte, binary.BigEndian.Uint32(header))
+		if _, err := io.ReadFull(conn, request); err != nil {
+			done <- err
+			return
+		}
+
+		size := make([]byte, 4)
+		binary.BigEndian.PutUint32(size, uint32(len(reply)))
+		// Send the length prefix in two writes so the client sees a short read.
+		if _, err := conn.Write(size[:2]); err != nil {
+			done <- err
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+		if _, err := conn.Write(append(size[2:], reply...)); err != nil {
+			done <- err
+			return
+		}
+		done <- nil
+	}()
+
+	conn, err := net.DialTCP("tcp", nil, listener.Addr().(*net.TCPAddr))
+	require.NoError(t, err)
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 
-	// Drain the client's framed Kerberos request (4-byte length + body).
-	hdr := make([]byte, 4)
-	if _, err := io.ReadFull(conn, hdr); err != nil {
-		return
-	}
-	msgLen := binary.BigEndian.Uint32(hdr)
-	if msgLen > 0 && msgLen < 65536 {
-		body := make([]byte, msgLen)
-		_, _ = io.ReadFull(conn, body)
-	}
-
-	// Send the response length header.
-	rhdr := make([]byte, 4)
-	binary.BigEndian.PutUint32(rhdr, bodyLen)
-	_, _ = conn.Write(rhdr)
-
-	// Only write the body for valid sizes; for oversized we expect the client
-	// to reject the size before reading anything.
-	if bodyLen > 0 && bodyLen <= maxKDCResponseSize {
-		respBody := make([]byte, bodyLen)
-		respBody[0] = 0x01 // non-empty sentinel
-		_, _ = conn.Write(respBody)
-	}
+	got, err := sendTCP(conn, []byte("request"))
+	require.NoError(t, err)
+	require.Equal(t, reply, got)
+	require.NoError(t, <-done)
 }
 
-// TestSendTCP_OversizedResponseRejected verifies that sendTCP returns an error
-// when a spoofed KDC advertises a response body larger than maxKDCResponseSize,
-// rather than allocating that many bytes and causing an OOM.
-//
-// Without the bounds check the code does:
-//
-//	rb := make([]byte, s)   // s == bodyLen, up to 2^32-1 bytes
-//
-// which would allocate up to 4 GiB per call.
-func TestSendTCP_OversizedResponseRejected(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("failed to listen: %v", err)
-	}
-	defer func() { _ = ln.Close() }()
+// TestSendTCPRejectsOversizedResponse checks that a length prefix far above
+// any real KDC reply is refused instead of being allocated.
+func TestSendTCPRejectsOversizedResponse(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() {
+		_ = listener.Close()
+	}()
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer func() {
+			_ = conn.Close()
+		}()
+		header := make([]byte, 4)
+		if _, err := io.ReadFull(conn, header); err != nil {
+			return
+		}
+		_, _ = io.ReadFull(conn, make([]byte, binary.BigEndian.Uint32(header)))
+		_, _ = conn.Write([]byte{0xff, 0xff, 0xff, 0xff})
+		time.Sleep(time.Second)
+	}()
 
-	oversized := uint32(maxKDCResponseSize + 1)
-	go serveKDCTCP(ln, oversized)
+	conn, err := net.DialTCP("tcp", nil, listener.Addr().(*net.TCPAddr))
+	require.NoError(t, err)
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 
-	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 3*time.Second)
-	if err != nil {
-		t.Fatalf("dial failed: %v", err)
-	}
-
-	tcpConn, ok := conn.(*net.TCPConn)
-	if !ok {
-		_ = conn.Close()
-		t.Fatalf("expected *net.TCPConn, got %T", conn)
-	}
-	// Set a generous timeout so the test does not hang.
-	_ = tcpConn.SetDeadline(time.Now().Add(10 * time.Second))
-
-	_, err = sendTCP(tcpConn, []byte{0x01})
-	if err == nil {
-		t.Fatal("expected error for oversized KDC response, got nil")
-	}
-	t.Logf("correctly rejected oversized response: %v", err)
+	start := time.Now()
+	_, err = sendTCP(conn, []byte("request"))
+	require.ErrorContains(t, err, "limit is")
+	require.Less(t, time.Since(start), 900*time.Millisecond, "should fail on the header, not wait for a body")
 }
 
-// TestSendTCP_SmallValidResponseSucceeds confirms that sendTCP succeeds when
-// the KDC returns a small, valid body.
-func TestSendTCP_SmallValidResponseSucceeds(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("failed to listen: %v", err)
-	}
-	defer func() { _ = ln.Close() }()
+func TestHashcatConvertersRejectShortCipher(t *testing.T) {
+	var ticket messages.Ticket
+	ticket.EncPart.Cipher = []byte{1, 2, 3}
+	_, err := TGStoHashcat(ticket, "user")
+	require.Error(t, err)
 
-	validLen := uint32(32)
-	go serveKDCTCP(ln, validLen)
+	var asrep messages.ASRep
+	asrep.EncPart.Cipher = []byte{1, 2, 3}
+	_, err = ASRepToHashcat(asrep)
+	require.Error(t, err)
 
-	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 3*time.Second)
-	if err != nil {
-		t.Fatalf("dial failed: %v", err)
-	}
-
-	tcpConn, ok := conn.(*net.TCPConn)
-	if !ok {
-		_ = conn.Close()
-		t.Fatalf("expected *net.TCPConn, got %T", conn)
-	}
-	_ = tcpConn.SetDeadline(time.Now().Add(10 * time.Second))
-
-	resp, err := sendTCP(tcpConn, []byte{0x01})
-	if err != nil {
-		t.Fatalf("unexpected error for valid %d-byte KDC response: %v", validLen, err)
-	}
-	if len(resp) != int(validLen) {
-		t.Errorf("expected %d bytes, got %d", validLen, len(resp))
-	}
+	ticket.EncPart.Cipher = make([]byte, 32)
+	got, err := TGStoHashcat(ticket, "user")
+	require.NoError(t, err)
+	require.Contains(t, got, "$krb5tgs$")
+	asrep.EncPart.Cipher = make([]byte, 32)
+	got, err = ASRepToHashcat(asrep)
+	require.NoError(t, err)
+	require.Contains(t, got, "$krb5asrep$")
 }
