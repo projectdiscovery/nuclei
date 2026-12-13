@@ -138,21 +138,12 @@ func newWAFCache() *wafCache {
 	}
 }
 
-// The bytes of a body a key is taken from. A WAF signature sits at the start of
-// a block page or in its tail, and the length covers the rest, so a key costs
-// the same whether the page is 2 KB or 2 MB.
-const (
-	wafCacheBodyPrefix = 8 << 10
-	wafCacheBodySuffix = 512
-)
-
 // header lines a server sets per response, which say nothing about the page: a
 // key that hashed them would miss on every request. Compared lowercase.
 var wafVolatileHeaders = []string{
 	"date",
 	"expires",
 	"age",
-	"set-cookie",
 	"last-modified",
 	"etag",
 	"x-request-id",
@@ -186,18 +177,24 @@ func (c *wafCache) key(response string) (uint64, int) {
 		if wafVolatileHeader(line) {
 			continue
 		}
+		if name := headerName(line); strings.EqualFold(name, "set-cookie") {
+			// A WAF can name itself in a cookie (CrawlProtect sets
+			// "Set-Cookie: crawlprotecttag"), so the cookie name is part of
+			// what identifies the page; its value is per-request.
+			_, _ = hash.WriteString("set-cookie:")
+			_, _ = hash.WriteString(cookieName(line))
+			_, _ = hash.WriteString("\n")
+			continue
+		}
 		_, _ = hash.WriteString(line)
 		_, _ = hash.WriteString("\n")
 	}
 
-	prefix := body
-	if len(prefix) > wafCacheBodyPrefix {
-		prefix = prefix[:wafCacheBodyPrefix]
-	}
-	_, _ = hash.WriteString(prefix)
-	if len(body) > wafCacheBodyPrefix+wafCacheBodySuffix {
-		_, _ = hash.WriteString(body[len(body)-wafCacheBodySuffix:])
-	}
+	// The whole body, not a sample of it: a signature can sit anywhere, and a
+	// page that differs only in the middle is a different verdict. The header
+	// pass above is what keeps a real page hitting, so a miss is rare and pays
+	// for its own body once.
+	_, _ = hash.WriteString(body)
 	var length [8]byte
 	binary.LittleEndian.PutUint64(length[:], uint64(len(body)))
 	_, _ = hash.Write(length[:])
@@ -214,6 +211,33 @@ func splitWAFResponse(response string) (string, string) {
 		return response[:idx], response[idx+2:]
 	}
 	return "", response
+}
+
+// headerName returns the name of a header line, without its value.
+func headerName(line string) string {
+	colon := strings.IndexByte(line, ':')
+	if colon < 0 {
+		return ""
+	}
+	return strings.TrimSpace(line[:colon])
+}
+
+// cookieName returns the name of the first cookie in a Set-Cookie line, which
+// is the part that says who set it. The value and the attributes are per
+// request.
+func cookieName(line string) string {
+	colon := strings.IndexByte(line, ':')
+	if colon < 0 {
+		return ""
+	}
+	value := strings.TrimSpace(line[colon+1:])
+	if semi := strings.IndexByte(value, ';'); semi >= 0 {
+		value = value[:semi]
+	}
+	if eq := strings.IndexByte(value, '='); eq >= 0 {
+		value = value[:eq]
+	}
+	return strings.TrimSpace(value)
 }
 
 // wafVolatileHeader reports whether a header line carries a per-request value.

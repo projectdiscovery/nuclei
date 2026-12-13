@@ -241,3 +241,32 @@ func BenchmarkWAFDetectRepeatedPageNoCache(b *testing.B) {
 		}
 	}
 }
+
+// A WAF can name itself in a cookie, so two responses that differ only in the
+// cookie name are different pages: the cookie's value is per request, its name
+// is not.
+func TestTrackWAFDetectedKeepsTheSignatureBearingCookie(t *testing.T) {
+	tracker := NewTracker()
+	crawlProtect := wafResponse("req-1", "Mon, 14 Dec 2026 00:00:00 GMT", "8f1a1", 1024)
+	crawlProtect = strings.Replace(crawlProtect, "__cf_bm=req-1", "crawlprotecttag=req-1", 1)
+
+	tracker.TrackWAFDetected(wafResponse("req-1", "Mon, 14 Dec 2026 00:00:00 GMT", "8f1a1", 1024))
+	tracker.TrackWAFDetected(crawlProtect)
+
+	require.Zero(t, tracker.GetWAFMetrics().CacheHits, "a different cookie name is a different page")
+}
+
+// Two bodies that differ only in the middle are different pages, however large
+// they are: the key covers the whole body, not a sample of it.
+func TestTrackWAFDetectedKeepsBodiesThatDifferInTheMiddle(t *testing.T) {
+	tracker := NewTracker()
+	header := "HTTP/1.1 403 Forbidden\r\nServer: cloudflare\r\n\r\n"
+	plain := header + strings.Repeat(" ", 4096) + strings.Repeat(" ", 4096)
+	withSignature := header + strings.Repeat(" ", 4096) + "Attention Required! | Cloudflare" + strings.Repeat(" ", 4096-len("Attention Required! | Cloudflare"))
+
+	require.Equal(t, len(plain), len(withSignature), "the two bodies are the same length")
+	tracker.TrackWAFDetected(plain)
+	tracker.TrackWAFDetected(withSignature)
+
+	require.Zero(t, tracker.GetWAFMetrics().CacheHits, "a body that differs in the middle is not the same page")
+}
