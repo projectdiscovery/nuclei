@@ -852,12 +852,14 @@ func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRed
 		if err := policy(req, via); err != nil {
 			return err
 		}
-		// The hop counts against the rate limit before it is paced by the
-		// backoff the host has earned, so a stopped scan ends both waits.
-		if err := waitRedirectRateLimit(req); err != nil {
+		// The host's backoff comes first, in the order request.rateLimitTake
+		// uses: a slot taken while the hop still waits for its host's backoff
+		// would be spent before the hop is admitted, and another request could
+		// take the next one and go out beside it.
+		if err := waitRedirectBackoff(req, via); err != nil {
 			return err
 		}
-		return waitRedirectBackoff(req, via)
+		return waitRedirectRateLimit(req)
 	}
 }
 
