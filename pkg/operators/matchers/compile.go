@@ -16,10 +16,21 @@ import (
 func (matcher *Matcher) CompileMatchers() error {
 	var ok bool
 
-	// Support hexadecimal encoding for matchers too.
+	// Support hexadecimal encoding for matchers too. A word that is not valid
+	// hex is a template error: leaving it undecoded made the matcher compare the
+	// hex text itself, so it silently never matched the bytes it describes.
 	if matcher.Encoding == "hex" {
 		for i, word := range matcher.Words {
-			if decoded, err := hex.DecodeString(word); err == nil && len(decoded) > 0 {
+			// A word carrying a placeholder is rendered at match time, so it is
+			// not hex yet and is left alone.
+			if hasTemplateMarkers(word) {
+				continue
+			}
+			decoded, err := hex.DecodeString(word)
+			if err != nil {
+				return fmt.Errorf("could not hex decode word %q: %w", word, err)
+			}
+			if len(decoded) > 0 {
 				matcher.Words[i] = string(decoded)
 			}
 		}

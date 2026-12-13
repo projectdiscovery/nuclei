@@ -127,3 +127,34 @@ func TestCompileMatchersRejectsUnknownEncoding(t *testing.T) {
 		require.True(t, matched)
 	})
 }
+
+// TestCompileMatchersRejectsUndecodableHexWord pins that a word which is not
+// valid hex is an error when the matcher declares hex encoding. The word used
+// to be left undecoded, so the matcher compared the hex text itself and never
+// matched the bytes it describes.
+func TestCompileMatchersRejectsUndecodableHexWord(t *testing.T) {
+	for _, word := range []string{"PING", "zz", "50494e4"} {
+		t.Run(word, func(t *testing.T) {
+			matcher := &Matcher{
+				Type:     MatcherTypeHolder{MatcherType: WordsMatcher},
+				Encoding: "hex",
+				Words:    []string{word},
+			}
+			err := matcher.CompileMatchers()
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "hex decode")
+		})
+	}
+}
+
+// TestHexEncodingLeavesMarkerWordsAlone keeps the one case where a word is not
+// hex yet: a placeholder is rendered at match time, so it must still compile.
+func TestHexEncodingLeavesMarkerWordsAlone(t *testing.T) {
+	matcher := &Matcher{
+		Type:     MatcherTypeHolder{MatcherType: WordsMatcher},
+		Encoding: "hex",
+		Words:    []string{"{{payload}}"},
+	}
+	require.NoError(t, matcher.CompileMatchers())
+	require.Equal(t, "{{payload}}", matcher.Words[0])
+}
