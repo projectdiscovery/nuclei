@@ -29,15 +29,16 @@ func (e *Engine) executeAllSelfContained(ctx context.Context, alltemplates []*te
 	// A self-contained template is a template execution like any other, so the
 	// template pools bound it too: -c and -headc limit the templates running in
 	// parallel, and without a slot every self-contained template of the scan
-	// would start at once.
-	wp := e.GetWorkPool()
+	// would start at once. The pool is the engine's, so a self-contained template
+	// and a template running on targets share one budget: a pool of their own
+	// would let -c 1 run two templates at once.
 	for _, v := range alltemplates {
 		select {
 		case <-ctx.Done():
 			return
 		default:
 		}
-		wp.RefreshWithConfigContext(ctx, e.GetWorkPoolConfig())
+		wp := e.WorkPool()
 		pool := wp.Default
 		if v.Type() == types.HeadlessProtocol {
 			pool = wp.Headless
@@ -318,11 +319,12 @@ func (e *Engine) hostSprayResumeInfo() (*generalTypes.ResumeInfo, *generalTypes.
 func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*templates.Template, target *contextargs.MetaInput, results *atomic.Bool) {
 	// all templates are executed on single target
 
-	// wp is workpool that contains different waitgroups for
-	// headless and non-headless templates
-	// global waitgroup should not be used here
-	wp := e.GetWorkPool()
-	defer wp.Wait()
+	// The pool is the engine's, so these templates share -c / -headc with the
+	// self-contained templates of the same scan. This loop waits only for the
+	// goroutines it started, never on the pool itself: another part of the scan
+	// adds to the same pool while this one runs.
+	var dispatched sync.WaitGroup
+	defer dispatched.Wait()
 
 	// reported is set once a skip event stands for the target's own address
 	var reported bool
@@ -374,7 +376,7 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 		}
 
 		// resize check point - nop if there are no changes
-		wp.RefreshWithConfigContext(ctx, e.GetWorkPoolConfig())
+		wp := e.WorkPool()
 
 		var sg *syncutil.AdaptiveWaitGroup
 		if tpl.Type() == types.HeadlessProtocol {
@@ -392,7 +394,9 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 				return
 			}
 		}
+		dispatched.Add(1)
 		go func(template *templates.Template, value *contextargs.MetaInput, wg *syncutil.AdaptiveWaitGroup, sharedBudget bool) {
+			defer dispatched.Done()
 			defer wg.Done()
 			if sharedBudget {
 				defer e.options.ReleaseTemplateThread()

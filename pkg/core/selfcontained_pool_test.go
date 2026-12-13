@@ -1,0 +1,83 @@
+package core
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
+	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+)
+
+// overlapExecuter records how many executions ran at the same time.
+type overlapExecuter struct {
+	inFlight atomic.Int32
+	max      atomic.Int32
+	hold     time.Duration
+}
+
+func (o *overlapExecuter) Compile() error { return nil }
+func (o *overlapExecuter) Requests() int  { return 1 }
+
+func (o *overlapExecuter) Execute(*scan.ScanContext) (bool, error) {
+	current := o.inFlight.Add(1)
+	defer o.inFlight.Add(-1)
+	for {
+		max := o.max.Load()
+		if current <= max || o.max.CompareAndSwap(max, current) {
+			break
+		}
+	}
+	time.Sleep(o.hold)
+	return true, nil
+}
+
+func (o *overlapExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.ResultEvent, error) {
+	_, err := o.Execute(ctx)
+	return nil, err
+}
+
+// A self-contained template and a template that runs on targets share the
+// template concurrency of the scan: -c 1 means one template at a time, whichever
+// kind it is.
+func TestSelfContainedAndTargetTemplatesShareTheTemplatePool(t *testing.T) {
+	options := &types.Options{
+		BulkSize:                1,
+		TemplateThreads:         1,
+		HeadlessBulkSize:        1,
+		HeadlessTemplateThreads: 1,
+		Logger:                  gologger.DefaultLogger,
+	}
+	engine := New(options)
+	engine.SetExecuterOptions(&protocols.ExecutorOptions{
+		Logger:    engine.Logger,
+		ResumeCfg: types.NewResumeCfg(),
+	})
+
+	executer := &overlapExecuter{hold: 150 * time.Millisecond}
+	selfContained := &templates.Template{ID: "self-contained", Path: "self-contained.yaml", SelfContained: true, Executer: executer}
+	targetBound := &templates.Template{ID: "target-bound", Path: "target-bound.yaml", Executer: executer}
+
+	targets := &fakeTargetProvider{values: []*contextargs.MetaInput{{Input: "https://example.com"}}}
+
+	ctx := context.Background()
+	var results atomic.Bool
+	var selfContainedWg sync.WaitGroup
+
+	// ExecuteScanWithOpts starts the self-contained templates and then runs the
+	// strategy for the target-bound ones, so the two overlap.
+	engine.executeAllSelfContained(ctx, []*templates.Template{selfContained}, &results, &selfContainedWg)
+	engine.executeTemplateSpray(ctx, []*templates.Template{targetBound}, targets)
+	selfContainedWg.Wait()
+
+	if got := executer.max.Load(); got > 1 {
+		t.Fatalf("%d templates ran at once with -c 1: a self-contained template takes a slot of its own pool", got)
+	}
+}
