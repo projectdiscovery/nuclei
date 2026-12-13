@@ -56,7 +56,8 @@ func TestSSLStopsOnCancel(t *testing.T) {
 	cancel()
 
 	select {
-	case <-done:
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
 		require.Less(t, time.Since(cancelled), 500*time.Millisecond, "the handshake kept running after the scan was cancelled")
 	case <-time.After(2500 * time.Millisecond):
 		t.Fatal("the handshake was still waiting 2.5s after the scan was cancelled")

@@ -103,7 +103,8 @@ func TestWhoisStopsOnCancel(t *testing.T) {
 	cancel()
 
 	select {
-	case <-done:
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
 		require.Less(t, time.Since(cancelled), 500*time.Millisecond, "the request kept running after the scan was cancelled")
 	case <-time.After(3 * time.Second):
 		t.Fatal("the request was still waiting on the server 3s after the scan was cancelled")
