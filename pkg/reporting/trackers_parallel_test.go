@@ -81,19 +81,22 @@ func newTrackerClient(trackers ...Tracker) *ReportingClient {
 // A result is reported to every tracker, and the trackers run together: three
 // trackers that take 60 ms each cost one tracker's latency, not three.
 func TestCreateIssueReportsTrackersInParallel(t *testing.T) {
+	// The overlap is asserted through a shared peak rather than elapsed time: a
+	// paused process can make correct parallel execution take longer than any
+	// threshold, and that would fail a test the code passes.
+	load := &trackerLoad{}
 	trackers := []*slowTracker{
-		{name: "github", delay: 60 * time.Millisecond},
-		{name: "gitlab", delay: 60 * time.Millisecond},
-		{name: "jira", delay: 60 * time.Millisecond},
+		{name: "github", delay: 60 * time.Millisecond, shared: load},
+		{name: "gitlab", delay: 60 * time.Millisecond, shared: load},
+		{name: "jira", delay: 60 * time.Millisecond, shared: load},
 	}
 	client := newTrackerClient(trackers[0], trackers[1], trackers[2])
 
 	event := &output.ResultEvent{TemplateID: "parallel", Host: "example.com"}
-	started := time.Now()
 	require.NoError(t, client.CreateIssue(event))
-	elapsed := time.Since(started)
 
-	require.Less(t, elapsed, 150*time.Millisecond, "three 60 ms trackers must not cost three times 60 ms, took %s", elapsed)
+	require.EqualValues(t, 3, load.peak.Load(), "the three trackers of a result run together, not one after another")
+	require.EqualValues(t, 3, load.calls.Load())
 	require.Len(t, event.IssueTrackers, 3)
 	require.Equal(t, "id-github", event.IssueTrackers["github"].IssueID)
 	require.Equal(t, "https://example.com/jira", event.IssueTrackers["jira"].IssueURL)
@@ -148,8 +151,11 @@ func TestCreateIssueDoesNotBoundTrackerCallsAcrossResults(t *testing.T) {
 	}
 	client := newTrackerClient(trackerList...)
 
+	// Eight results of four trackers, so a restored capacity-16 semaphore would
+	// show as a peak of sixteen and this test would fail.
+	const results = 8
 	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
+	for i := 0; i < results; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -159,8 +165,8 @@ func TestCreateIssueDoesNotBoundTrackerCallsAcrossResults(t *testing.T) {
 	}
 	wg.Wait()
 
-	require.Greater(t, load.peak.Load(), int32(4), "the trackers of every result run together, with no scan-wide bound")
-	require.EqualValues(t, 16, load.calls.Load(), "every tracker of every result is called")
+	require.Greater(t, load.peak.Load(), int32(16), "more than a capacity-16 semaphore would allow are in flight")
+	require.EqualValues(t, results*4, load.calls.Load(), "every tracker of every result is called")
 }
 
 // A dedupe storage that cannot record a result is an error the caller must see,
