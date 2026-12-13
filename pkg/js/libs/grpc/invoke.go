@@ -1,7 +1,6 @@
 package grpc
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"fmt"
@@ -13,11 +12,15 @@ import (
 	"github.com/fullstorydev/grpcurl"
 	"github.com/jhump/protoreflect/grpcreflect"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
+	"google.golang.org/protobuf/types/dynamicpb"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
@@ -121,36 +124,199 @@ func descriptorSource(ctx context.Context, executionID string, cc *grpc.ClientCo
 	return grpcurl.DescriptorSourceFromServer(ctx, refClient), cleanup, nil
 }
 
-// invokeUnary invokes a unary (or single-response) gRPC method described by src
-// over cc, marshaling the JSON request and formatting the JSON response.
+// invokeUnary invokes the given method over cc, marshaling the JSON request and
+// formatting the JSON response. Both messages are dynamicpb messages: they
+// implement protoreflect.ProtoMessage, so grpc's codec uses them directly and
+// never wraps them through protobuf's legacy message adapter.
 func invokeUnary(ctx context.Context, src grpcurl.DescriptorSource, cc *grpc.ClientConn, method, requestJSON string, headers []string) (string, error) {
+	md, err := methodDescriptor(src, method)
+	if err != nil {
+		return "", err
+	}
+
+	resolver := descriptorResolver{src: src}
+	in := dynamicpb.NewMessage(md.Input())
 	body := strings.TrimSpace(requestJSON)
 	if body == "" {
 		body = "{}"
 	}
-	var in io.Reader = strings.NewReader(body)
-
-	parser, formatter, err := grpcurl.RequestParserAndFormatter(grpcurl.FormatJSON, src, in, grpcurl.FormatOptions{
-		EmitJSONDefaultFields: true,
-		AllowUnknownFields:    false,
-	})
-	if err != nil {
-		return "", fmt.Errorf("failed to build request parser: %w", err)
+	if err := (protojson.UnmarshalOptions{Resolver: resolver}).Unmarshal([]byte(body), in); err != nil {
+		return "", fmt.Errorf("failed to parse request message: %w", err)
 	}
 
-	var out bytes.Buffer
-	handler := &grpcurl.DefaultEventHandler{
-		Out:       &out,
-		Formatter: formatter,
+	if len(headers) > 0 {
+		ctx = metadata.NewOutgoingContext(ctx, grpcurl.MetadataFromHeaders(headers))
 	}
 
-	if err := grpcurl.InvokeRPC(ctx, src, cc, method, headers, handler, parser.Next); err != nil {
+	name := "/" + string(md.Parent().FullName()) + "/" + string(md.Name())
+	if md.IsStreamingServer() {
+		return invokeServerStream(ctx, cc, md, name, in, resolver)
+	}
+
+	out := dynamicpb.NewMessage(md.Output())
+	if err := cc.Invoke(ctx, name, in, out); err != nil {
 		return "", err
 	}
-	if handler.Status != nil && handler.Status.Code() != codes.OK {
-		return "", fmt.Errorf("grpc status %s: %s", handler.Status.Code().String(), handler.Status.Message())
+	return formatMessage(out, resolver)
+}
+
+// methodDescriptor resolves the method descriptor for a symbol of the given
+// descriptor source. The symbol is looked up as a service so that both
+// 'package.Service/Method' and 'package.Service.Method' resolve, and the
+// result is unwrapped to the protoreflect descriptor the invoke path uses.
+func methodDescriptor(src grpcurl.DescriptorSource, method string) (protoreflect.MethodDescriptor, error) {
+	pos := strings.LastIndex(method, "/")
+	if pos < 0 {
+		pos = strings.LastIndex(method, ".")
 	}
-	return strings.TrimRight(out.String(), "\n"), nil
+	if pos < 0 {
+		return nil, fmt.Errorf("invalid method %q (expected 'package.Service/Method')", method)
+	}
+	service, name := method[:pos], method[pos+1:]
+
+	dsc, err := src.FindSymbol(service)
+	if err != nil {
+		return nil, err
+	}
+	unwrapper, ok := dsc.(interface {
+		Unwrap() protoreflect.Descriptor
+	})
+	if !ok {
+		return nil, fmt.Errorf("%q is not a service", service)
+	}
+	sd, ok := unwrapper.Unwrap().(protoreflect.ServiceDescriptor)
+	if !ok {
+		return nil, fmt.Errorf("%q is not a service", service)
+	}
+	md := sd.Methods().ByName(protoreflect.Name(name))
+	if md == nil {
+		return nil, fmt.Errorf("service %q does not include a method named %q", service, name)
+	}
+	return md, nil
+}
+
+// invokeServerStream invokes a server-streaming method and returns one JSON
+// object per response message, one per line.
+func invokeServerStream(ctx context.Context, cc *grpc.ClientConn, md protoreflect.MethodDescriptor, name string, in *dynamicpb.Message, resolver descriptorResolver) (string, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	stream, err := cc.NewStream(ctx, &grpc.StreamDesc{StreamName: string(md.Name()), ServerStreams: true}, name)
+	if err != nil {
+		return "", err
+	}
+	if err := stream.SendMsg(in); err != nil {
+		return "", err
+	}
+	if err := stream.CloseSend(); err != nil {
+		return "", err
+	}
+
+	var lines []string
+	for {
+		out := dynamicpb.NewMessage(md.Output())
+		if err := stream.RecvMsg(out); err != nil {
+			if err == io.EOF {
+				break
+			}
+			return "", err
+		}
+		line, err := formatMessage(out, resolver)
+		if err != nil {
+			return "", err
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+// formatMessage renders a response message the way the previous jsonpb path
+// did: default-valued fields included.
+func formatMessage(m proto.Message, resolver descriptorResolver) (string, error) {
+	b, err := (protojson.MarshalOptions{EmitUnpopulated: true, Resolver: resolver}).Marshal(m)
+	if err != nil {
+		return "", fmt.Errorf("failed to format response message: %w", err)
+	}
+	return string(b), nil
+}
+
+// descriptorResolver resolves message and extension types through the
+// descriptor source, so an Any payload or an extension whose type exists only
+// in server reflection or in the configured protoset still resolves, as it did
+// through grpcurl's jsonpb resolver.
+type descriptorResolver struct {
+	src grpcurl.DescriptorSource
+}
+
+func (r descriptorResolver) FindMessageByName(name protoreflect.FullName) (protoreflect.MessageType, error) {
+	return r.findMessage(string(name))
+}
+
+func (r descriptorResolver) FindMessageByURL(url string) (protoreflect.MessageType, error) {
+	if i := strings.LastIndexByte(url, '/'); i >= 0 {
+		url = url[i+1:]
+	}
+	return r.findMessage(url)
+}
+
+func (r descriptorResolver) FindExtensionByName(name protoreflect.FullName) (protoreflect.ExtensionType, error) {
+	dsc, err := r.src.FindSymbol(string(name))
+	if err != nil {
+		return nil, err
+	}
+	unwrapper, ok := dsc.(interface {
+		Unwrap() protoreflect.Descriptor
+	})
+	if !ok {
+		return nil, fmt.Errorf("%q is not an extension", name)
+	}
+	xd, ok := unwrapper.Unwrap().(protoreflect.ExtensionDescriptor)
+	if !ok {
+		return nil, fmt.Errorf("%q is not an extension", name)
+	}
+	return dynamicpb.NewExtensionType(xd), nil
+}
+
+func (r descriptorResolver) FindExtensionByNumber(message protoreflect.FullName, field protoreflect.FieldNumber) (protoreflect.ExtensionType, error) {
+	dsc, err := r.src.FindSymbol(string(message))
+	if err != nil {
+		return nil, err
+	}
+	unwrapper, ok := dsc.(interface {
+		Unwrap() protoreflect.Descriptor
+	})
+	if !ok {
+		return nil, protoregistry.NotFound
+	}
+	md, ok := unwrapper.Unwrap().(protoreflect.MessageDescriptor)
+	if !ok {
+		return nil, protoregistry.NotFound
+	}
+	extensions := md.Extensions()
+	for i := 0; i < extensions.Len(); i++ {
+		if xd := extensions.Get(i); xd.Number() == field {
+			return dynamicpb.NewExtensionType(xd), nil
+		}
+	}
+	return nil, protoregistry.NotFound
+}
+
+func (r descriptorResolver) findMessage(name string) (protoreflect.MessageType, error) {
+	dsc, err := r.src.FindSymbol(name)
+	if err != nil {
+		return nil, err
+	}
+	unwrapper, ok := dsc.(interface {
+		Unwrap() protoreflect.Descriptor
+	})
+	if !ok {
+		return nil, fmt.Errorf("%q is not a message", name)
+	}
+	md, ok := unwrapper.Unwrap().(protoreflect.MessageDescriptor)
+	if !ok {
+		return nil, fmt.Errorf("%q is not a message", name)
+	}
+	return dynamicpb.NewMessageType(md), nil
 }
 
 // describeSymbol returns the textual descriptor for a fully-qualified symbol.
