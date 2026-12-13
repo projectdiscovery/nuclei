@@ -78,3 +78,24 @@ func BenchmarkApplyExclusions(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkIterate measures one pass over the loaded input, which the engine
+// runs once per template.
+func BenchmarkIterate(b *testing.B) {
+	for _, withExclusions := range []bool{false, true} {
+		name := "no-exclusions"
+		if withExclusions {
+			name = "after-exclusions"
+		}
+		b.Run(name, func(b *testing.B) {
+			input, excludes := newExcludeBenchProvider(b, 20000, 200, 7)
+			if withExclusions {
+				input.excludeTargets(excludes)
+			}
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				input.Iterate(func(*contextargs.MetaInput) bool { return true })
+			}
+		})
+	}
+}
