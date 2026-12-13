@@ -28,7 +28,7 @@ func newPartsRule(parts ...string) *Rule {
 // no component, and the rule then fuzzes nothing at all, which looks exactly
 // like a target with no fuzz points.
 func TestCompileRejectsUnknownParts(t *testing.T) {
-	for _, part := range []string{"qurey", "boddy", "Request", "pathh", "all"} {
+	for _, part := range []string{"qry", "bdy", "Request", "pathh", "all"} {
 		t.Run(part, func(t *testing.T) {
 			err := newPartsRule(part).Compile(nil, nil)
 			require.Error(t, err, "parts entry %q should be rejected", part)
