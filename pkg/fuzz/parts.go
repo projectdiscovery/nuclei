@@ -17,8 +17,8 @@ import (
 // on this platform and the magnitude of the widest negative one. Atoi parses
 // into an int, so a 32-bit build accepts a narrower range than a 64-bit one,
 // and the release matrix ships 386 and arm targets as well as 64-bit ones.
-func numericParameterLimit() (maxDigits, minMagnitude string) {
-	if strconv.IntSize == 32 {
+func numericParameterLimit(intSize int) (maxDigits, minMagnitude string) {
+	if intSize == 32 {
 		return "2147483647", "2147483648"
 	}
 	return "9223372036854775807", "9223372036854775808"
@@ -28,7 +28,7 @@ func numericParameterLimit() (maxDigits, minMagnitude string) {
 // strconv.Atoi accepts here. A parameter with more digits than that after its
 // leading zeros does not parse as a number, which is what Atoi would answer.
 var (
-	maxInt64Digits, minInt64Magnitude = numericParameterLimit()
+	maxInt64Digits, minInt64Magnitude = numericParameterLimit(strconv.IntSize)
 	maxNumericParameterLen            = len(maxInt64Digits)
 )
 

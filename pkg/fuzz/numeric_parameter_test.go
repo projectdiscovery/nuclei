@@ -1,6 +1,7 @@
 package fuzz
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,6 +25,24 @@ func TestIsNumericParameterMatchesAtoi(t *testing.T) {
 		_, err := strconv.Atoi(c)
 		want := err == nil
 		require.Equal(t, want, isNumericParameter(c), "isNumericParameter(%q) must agree with strconv.Atoi", shortForm(c))
+	}
+}
+
+// TestNumericParameterLimitFollowsIntSize checks the bounds the check uses
+// against the ones strconv.Atoi would enforce on a 32-bit and a 64-bit build.
+// A 32-bit run of the whole test is not part of the default matrix here, so the
+// bounds are pinned for both widths instead.
+func TestNumericParameterLimitFollowsIntSize(t *testing.T) {
+	for _, tc := range []struct {
+		intSize           int
+		max, minMagnitude int64
+	}{
+		{32, math.MaxInt32, math.MinInt32},
+		{64, math.MaxInt64, math.MinInt64},
+	} {
+		maxDigits, minMagnitude := numericParameterLimit(tc.intSize)
+		require.Equal(t, strconv.FormatInt(tc.max, 10), maxDigits)
+		require.Equal(t, strings.TrimPrefix(strconv.FormatInt(tc.minMagnitude, 10), "-"), minMagnitude)
 	}
 }
 
