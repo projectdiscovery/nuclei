@@ -88,7 +88,7 @@ func (c *DiskCatalog) GetTemplatePath(target string) ([]string, error) {
 			}
 			// Part of the glob matched, so the caller gets those templates and
 			// the error for the part that could not be read.
-			return globMatches, errors.Wrap(globErr, "could not read every match of")
+			return globMatches, errors.Wrap(globErr, "could not read every glob match")
 		}
 
 		if len(globMatches) > 0 {
@@ -119,7 +119,7 @@ func (c *DiskCatalog) GetTemplatePath(target string) ([]string, error) {
 		}
 		// The templates that were read are still usable, and the caller is
 		// told which part of the tree it could not read.
-		return matches, errors.Wrap(walkErr, "could not read every template under")
+		return matches, errors.Wrap(walkErr, "could not read every template in this directory")
 	}
 
 	if len(matches) == 0 {
@@ -361,12 +361,20 @@ func (c *DiskCatalog) findDirectoryMatches(absPath string, processed map[string]
 					collectWalkError(err)
 					return nil
 				}
+				if d.IsDir() {
+					// No template comes from these, so their read errors are not
+					// the gate's business and reading them is wasted work.
+					if path != walkPath && config.IsExcludedDirectory(d.Name()) {
+						return fs.SkipDir
+					}
+					return nil
+				}
 				if resolvedRoot {
 					if rel, relErr := filepath.Rel(walkPath, path); relErr == nil {
 						path = filepath.Join(absPath, rel)
 					}
 				}
-				if !d.IsDir() && config.IsTemplateWithRoot(path, searchRoot) {
+				if config.IsTemplateWithRoot(path, searchRoot) {
 					if _, ok := processed[path]; !ok {
 						results = append(results, path)
 						processed[path] = struct{}{}
@@ -401,7 +409,13 @@ func (c *DiskCatalog) findDirectoryMatches(absPath string, processed map[string]
 				if rel, relErr := filepath.Rel(searchRoot, path); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 					checkPath = rel
 				}
-				if !d.IsDir() && config.IsTemplateWithRoot(checkPath, "") {
+				if d.IsDir() {
+					if path != absPath && config.IsExcludedDirectory(d.Name()) {
+						return fs.SkipDir
+					}
+					return nil
+				}
+				if config.IsTemplateWithRoot(checkPath, "") {
 					if _, ok := processed[path]; !ok {
 						results = append(results, path)
 						processed[path] = struct{}{}

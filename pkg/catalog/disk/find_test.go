@@ -470,3 +470,31 @@ func TestGetTemplatesPathReportsUnreadableGlobMatch(t *testing.T) {
 	require.Contains(t, paths, filepath.Join(open, "visible.yaml"))
 	require.Contains(t, errs, glob, "a glob match that could not be read is reported")
 }
+
+// TestGetTemplatesPathSkipsExcludedDirectories covers a directory templates are
+// never loaded from: its read errors are not the gate's business, so the walk
+// skips it instead of failing -validate on a tree it could read completely for
+// every template that exists.
+func TestGetTemplatesPathSkipsExcludedDirectories(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "visible.yaml"), []byte("id: visible"), 0o600))
+
+	for _, name := range []string{".git", "helpers"} {
+		excluded := filepath.Join(root, name)
+		require.NoError(t, os.MkdirAll(excluded, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(excluded, "hidden.yaml"), []byte("id: hidden"), 0o600))
+		require.NoError(t, os.Chmod(excluded, 0o000))
+		t.Cleanup(func() {
+			_ = os.Chmod(excluded, 0o755)
+		})
+	}
+	if _, err := os.ReadDir(filepath.Join(root, ".git")); err == nil {
+		t.Skip("directory permissions are not enforced for this user")
+	}
+
+	catalog := NewCatalog(root)
+	paths, errs := catalog.GetTemplatesPath([]string{root})
+
+	require.Equal(t, []string{filepath.Join(root, "visible.yaml")}, paths)
+	require.Empty(t, errs, "an unreadable excluded directory is not reported")
+}
