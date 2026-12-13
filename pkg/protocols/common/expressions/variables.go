@@ -3,7 +3,6 @@ package expressions
 import (
 	"errors"
 	"strings"
-
 )
 
 // isNumericalExpression reports whether data is made of digits and punctuation
