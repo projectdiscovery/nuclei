@@ -2,10 +2,12 @@ package templates_test
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
@@ -90,34 +92,73 @@ func TestParseDoesNotReuseACompiledTemplateForAChangedFile(t *testing.T) {
 	require.Equal(t, "/bbbb", second.RequestsHTTP[0].Path[0], "the parse must come from the file as it is now")
 }
 
-// TestCompiledCacheHitCost measures the cost of the freshness check on the
-// compiled-cache hit path.
-func TestCompiledCacheHitCost(t *testing.T) {
+// BenchmarkCompiledCacheHit measures the cost of the freshness check on the
+// compiled-cache hit path. Run it with -bench and compare with benchstat rather
+// than carrying the timing in the unit test run.
+func BenchmarkCompiledCacheHit(b *testing.B) {
 	options := testutils.DefaultOptions.Copy()
 	testutils.Init(options)
-	t.Cleanup(func() { testutils.Cleanup(options) })
+	b.Cleanup(func() { testutils.Cleanup(options) })
 
-	dir := t.TempDir()
+	dir := b.TempDir()
 	const count = 200
 	paths := make([]string, 0, count)
 	for i := 0; i < count; i++ {
 		path := filepath.Join(dir, fmt.Sprintf("t%03d.yaml", i))
-		require.NoError(t, os.WriteFile(path, []byte(compiledCacheTemplate(fmt.Sprintf("/p%03d", i))), 0o600))
+		if err := os.WriteFile(path, []byte(compiledCacheTemplate(fmt.Sprintf("/p%03d", i))), 0o600); err != nil {
+			b.Fatal(err)
+		}
 		paths = append(paths, path)
 	}
 
 	parser := templates.NewParser()
 	for _, path := range paths {
-		parseWith(t, options, path, dir, parser)
-	}
-
-	const rounds = 10
-	start := time.Now()
-	for round := 0; round < rounds; round++ {
-		for _, path := range paths {
-			parseWith(t, options, path, dir, parser)
+		if _, err := parseForBenchmark(options, path, dir, parser); err != nil {
+			b.Fatal(err)
 		}
 	}
-	elapsed := time.Since(start)
-	t.Logf("COST compiled-cache hit %v per template (%d templates, %d rounds)", elapsed/(rounds*count), count, rounds)
+
+	b.ResetTimer()
+	for i := 0; b.Loop(); i++ {
+		path := paths[i%count]
+		if _, err := parseForBenchmark(options, path, dir, parser); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func parseForBenchmark(options *types.Options, templatePath, dir string, parser *templates.Parser) (*templates.Template, error) {
+	executerOptions := testutils.NewMockExecuterOptions(options.Copy(), nil)
+	executerOptions.TemplatePath = templatePath
+	executerOptions.Catalog = disk.NewCatalog(dir)
+	executerOptions.Parser = parser
+
+	return templates.Parse(templatePath, nil, executerOptions)
+}
+
+// TestCompiledCacheHitDoesNotFetchARemoteTemplate covers a template loaded from
+// a URL: its compiled entry keeps no digest, because checking one would fetch
+// the template again on every hit. The hit has to come from the cache alone.
+func TestCompiledCacheHitDoesNotFetchARemoteTemplate(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte(compiledCacheTemplate("/remote")))
+	}))
+	t.Cleanup(server.Close)
+
+	parser := templates.NewParser()
+	templateURL := server.URL + "/remote.yaml"
+
+	for i := 0; i < 3; i++ {
+		parsed, err := parseForBenchmark(options, templateURL, "", parser)
+		require.NoError(t, err)
+		require.Equal(t, "/remote", parsed.RequestsHTTP[0].Path[0])
+	}
+
+	require.Equal(t, int64(1), requests.Load(), "a cache hit must not fetch the template again")
 }
