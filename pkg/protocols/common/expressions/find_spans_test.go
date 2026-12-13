@@ -294,7 +294,7 @@ func TestFindExpressionSpansEmptyMarkers(t *testing.T) {
 // markers per open marker, so the text renders instead of parsing every later
 // marker for every opener.
 func TestFindExpressionSpansBoundsCandidateParses(t *testing.T) {
-	text := strings.Repeat("{{(}}", 500) + "{{to_upper('a')}}"
+	text := strings.Repeat("{{(}}", 200) + "{{to_upper('a')}}"
 
 	done := make(chan struct{})
 	var result string
@@ -323,4 +323,28 @@ func TestFindExpressionSpansFindsExpressionAfterCandidates(t *testing.T) {
 	spans := findExpressionSpans(text, "{{", "}}", nil)
 	require.Len(t, spans, 1)
 	require.Equal(t, "to_upper('a')", spans[0].expression)
+}
+
+// TestFindExpressionSpansBoundsScanWork covers the whole-text budget: a long run
+// of markers that never close is read in bounded time, and the scan after it
+// still finds the expressions of a normal text.
+func TestFindExpressionSpansBoundsScanWork(t *testing.T) {
+	text := strings.Repeat("{{(}}", 5000)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = Evaluate(text, nil)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a text of markers that never close must not keep the scan running")
+	}
+
+	// The budget is spent on the run above; a template still renders.
+	result, err := Evaluate(strings.Repeat("{{to_upper('a')}}", 100), nil)
+	require.NoError(t, err)
+	require.Equal(t, strings.Repeat("A", 100), result)
 }

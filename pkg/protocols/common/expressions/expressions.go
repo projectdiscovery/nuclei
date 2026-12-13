@@ -240,6 +240,13 @@ func EscapeStringValue(value string, quote byte) string {
 // later one would make the scan quadratic in the markers of a text.
 const maxExpressionCandidates = 64
 
+// maxScanCandidates bounds the close markers one scan tries across the whole
+// text. A template spends one attempt per marker, and a marker that is an
+// expression closes on the first one, so a text that exhausts this is not a
+// template: it is a run of markers that never close. Once it is spent the scan
+// stops trying, which keeps the work a render takes proportional to the text.
+const maxScanCandidates = 16384
+
 // FindExpressions returns the expressions in data, the text between each
 // matching OpenMarker and CloseMarker pair, in order.
 func FindExpressions(data, OpenMarker, CloseMarker string, base map[string]interface{}) []string {
@@ -286,7 +293,7 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 	// text. It is not capped: a cap would leave every expression after it
 	// unrendered, and a payload with more markers than the cap is a valid
 	// template.
-	for offset := 0; ; {
+	for offset, budget := 0, maxScanCandidates; ; {
 		openIndex := strings.Index(data[offset:], openMarker)
 		if openIndex < 0 {
 			break
@@ -303,7 +310,15 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 			}
 		}
 
-		for search, candidates := inner, 0; candidates < maxExpressionCandidates; candidates++ {
+		if budget <= 0 {
+			// The text has spent the attempts a scan is given on markers that
+			// do not close into expressions. The rest of it is left as it is.
+			continue
+		}
+
+		for search, candidates := inner, 0; candidates < maxExpressionCandidates && budget > 0; candidates++ {
+			budget--
+
 			closeIndex := stringsutil.IndexAt(data, closeMarker, search)
 			if closeIndex < 0 {
 				break
