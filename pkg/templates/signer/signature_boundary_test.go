@@ -90,3 +90,31 @@ func TestSignRejectsResigningWithATrailingSameLineComment(t *testing.T) {
 	_, err = signer.Sign(signed, tmpl)
 	require.ErrorContains(t, err, "re-signing executable templates are not allowed")
 }
+
+// The legacy fragmentless form, with a comment appended to the signature line.
+// Without a colon the whole remainder of the line is the encoded token, so a
+// comment makes it undecodable unless the token is separated from the suffix
+// first. Signing still has to refuse: the fragment is a foreign signer's.
+func TestSignRejectsResigningWithAFragmentlessSignatureAndASameLineComment(t *testing.T) {
+	tmpl := &mockSignableTemplate{hasJavascript: true}
+	templateData := []byte("id: javascript-template")
+
+	foreignSignature, err := foreignSigner(t).Sign(templateData, tmpl)
+	require.NoError(t, err)
+	// The legacy form carries no fragment: the pattern, then the gob hex alone.
+	payload, ok := strings.CutPrefix(foreignSignature, "# digest: ")
+	require.True(t, ok, "the signature starts with the pattern")
+	encoded, fragment, hasFragment := strings.Cut(payload, ":")
+	require.True(t, hasFragment, "the current form carries a fragment")
+	require.NotEmpty(t, fragment)
+	legacy := "# digest: " + encoded
+
+	signed := templateData
+	signed = append(signed, []byte("\n"+legacy+" # extra comment")...)
+
+	signature, _ := ExtractSignatureAndContent(signed)
+	require.Empty(t, signature, "an appended comment keeps the line out of the content extraction")
+
+	_, err = signer.Sign(signed, tmpl)
+	require.ErrorContains(t, err, "re-signing executable templates are not allowed")
+}

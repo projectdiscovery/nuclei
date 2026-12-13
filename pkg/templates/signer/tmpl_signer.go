@@ -75,7 +75,12 @@ func lastSignatureLine(data []byte) (string, bool) {
 			continue
 		}
 
-		encoded, rest, hasFragment := bytes.Cut(payload, []byte(":"))
+		// Text appended to the line is not part of the signature, so the token
+		// is the first field of the payload. Without this cut a fragmentless
+		// signature followed by a comment decodes as neither and the guard
+		// would see no signature at all.
+		token, _, _ := bytes.Cut(bytes.TrimSpace(payload), []byte(" "))
+		encoded, fragment, hasFragment := bytes.Cut(token, []byte(":"))
 		if !isGobSignature(encoded) {
 			continue
 		}
@@ -83,8 +88,7 @@ func lastSignatureLine(data []byte) (string, bool) {
 			return "", true
 		}
 
-		named, _, _ := bytes.Cut(bytes.TrimSpace(rest), []byte(" "))
-		return string(named), true
+		return string(fragment), true
 	}
 
 	return "", false
