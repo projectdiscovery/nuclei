@@ -266,6 +266,6 @@ func TestScanStillRunsWorkflowWithUnsignedCodeSubtemplate(t *testing.T) {
 
 	loaded := store.LoadWorkflows([]string{workflowPath})
 	require.Len(t, loaded, 1, "a scan still loads the workflow rather than failing on the dropped step")
-	require.Len(t, loaded[0].Workflow.Workflows, 1)
-	require.Empty(t, loaded[0].Workflow.Workflows[0].Executers, "the unverified code step is still dropped")
+	require.Len(t, loaded[0].Workflows, 1)
+	require.Empty(t, loaded[0].Workflows[0].Executers, "the unverified code step is still dropped")
 }
