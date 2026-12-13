@@ -4,6 +4,8 @@ import (
 	"io"
 	"sync"
 
+	"go.uber.org/multierr"
+
 	"github.com/projectdiscovery/nuclei/v3/pkg/output/sink"
 )
 
@@ -72,20 +74,19 @@ func (w *StandardWriter) resolve(a *artifact, cached *io.WriteCloser) (io.WriteC
 	return closer, nil
 }
 
-// recordArtifactError keeps the first error an artifact hit, so the exit path
-// reports a lost report once instead of logging every write.
+// recordArtifactError keeps every error an artifact hit, so the exit path
+// reports each lost report instead of only the first: one artifact failing must
+// not hide another's failure behind it.
 func (w *StandardWriter) recordArtifactError(err error) {
 	if err == nil {
 		return
 	}
 	w.artifactErrMu.Lock()
 	defer w.artifactErrMu.Unlock()
-	if w.artifactErr == nil {
-		w.artifactErr = err
-	}
+	w.artifactErr = multierr.Append(w.artifactErr, err)
 }
 
-// Err returns the first error an artifact hit, or nil. The exit path reports it
+// Err returns the errors the artifacts hit, or nil. The exit path reports them
 // once, after Close.
 func (w *StandardWriter) Err() error {
 	w.artifactErrMu.Lock()

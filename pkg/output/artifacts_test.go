@@ -1,6 +1,7 @@
 package output
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -62,4 +63,18 @@ func TestNoResultsLeavesTheEmptyOutputFile(t *testing.T) {
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	require.Zero(t, info.Size())
+}
+
+// One artifact failing must not hide another's failure: the exit path reports
+// what each of them lost, not just the first.
+func TestRecordArtifactErrorKeepsEveryFailure(t *testing.T) {
+	writer := &StandardWriter{}
+	outputErr := errors.New("output file")
+	errorLogErr := errors.New("error log file")
+
+	writer.recordArtifactError(outputErr)
+	writer.recordArtifactError(errorLogErr)
+
+	require.ErrorIs(t, writer.Err(), outputErr)
+	require.ErrorIs(t, writer.Err(), errorLogErr)
 }

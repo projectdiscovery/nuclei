@@ -245,3 +245,20 @@ func TestReplaceKeepsTheModeOfAnExistingFile(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o644), info.Mode().Perm(), "the replacement took the destination's mode")
 }
+
+// A destination whose name is already at the filesystem's limit still commits:
+// the temp name repeats a bounded prefix of it instead of the whole basename,
+// which would leave no room for the suffix CreateTemp appends.
+func TestReplaceCommitsANameAtTheLengthLimit(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, strings.Repeat("n", 250))
+
+	writer, err := Open(Options{Path: path, Mode: Replace})
+	require.NoError(t, err)
+	require.NoError(t, writer.WriteLine([]byte("new")))
+	require.NoError(t, writer.Commit())
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "new\n", string(data))
+}

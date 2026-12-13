@@ -18,8 +18,10 @@
 //
 //   - Replace writes the document to a temp file next to the destination and
 //     renames it into place on Commit, so a reader sees the previous document
-//     or the new one and never half of either. The whole-document formats
-//     (json, sarif, markdown, pdf, csv) use it.
+//     or the new one and never half of either. The whole-document reports
+//     (json, sarif, pdf and each markdown report) use it; the csv report and
+//     the markdown index stream instead, because a row is readable as soon as
+//     it is written.
 //   - Stream truncates the file on Open and writes each record as it comes, so
 //     a report being followed while the scan runs is readable before it ends.
 //     -o uses it.

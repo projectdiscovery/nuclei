@@ -2,6 +2,7 @@ package sink
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -20,6 +21,9 @@ const (
 	// tempPrefix names the file Replace mode writes before it is committed. A
 	// run that is killed leaves one behind, and the next Open removes it.
 	tempPrefix = ".nuclei-"
+	// maxTempBaseName bounds the basename a temp name repeats, so the name
+	// CreateTemp builds stays under the filesystem's limit.
+	maxTempBaseName = 64
 	// renameAttempts bounds the retries of a rename over an existing file.
 	renameAttempts = 5
 )
@@ -181,7 +185,7 @@ func (s *Sink) openReplace() error {
 	// a temp file an earlier run was killed before committing
 	s.removeStaleTemps()
 
-	file, err := os.CreateTemp(filepath.Dir(s.path), tempPrefix+filepath.Base(s.path)+".tmp-")
+	file, err := os.CreateTemp(filepath.Dir(s.path), tempPattern(s.path))
 	if err != nil {
 		return fmt.Errorf("create output file: %w", err)
 	}
@@ -276,10 +280,24 @@ func (s *Sink) lastNewline(size int64) (int64, error) {
 	return -1, nil
 }
 
+// tempPattern is the name os.CreateTemp builds the replacement from. A basename
+// at the filesystem's limit leaves no room for the random suffix CreateTemp
+// appends, so a long name is cut to a bounded prefix and marked with a hash of
+// the whole name: two long names still get different patterns.
+func tempPattern(path string) string {
+	base := filepath.Base(path)
+	if len(base) <= maxTempBaseName {
+		return tempPrefix + base + ".tmp-"
+	}
+	sum := sha256.Sum256([]byte(base))
+
+	return fmt.Sprintf("%s%.8x-%s.tmp-", tempPrefix, sum[:4], base[:maxTempBaseName])
+}
+
 // removeStaleTemps removes temp files an earlier run was killed before
 // committing. Only files this sink's naming scheme produced are touched.
 func (s *Sink) removeStaleTemps() {
-	matches, err := filepath.Glob(filepath.Join(filepath.Dir(s.path), tempPrefix+filepath.Base(s.path)+".tmp-*"))
+	matches, err := filepath.Glob(filepath.Join(filepath.Dir(s.path), tempPattern(s.path)+"*"))
 	if err != nil {
 		return
 	}
