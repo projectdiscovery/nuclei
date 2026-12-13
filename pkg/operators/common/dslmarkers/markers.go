@@ -1,4 +1,4 @@
-package matchers
+package dslmarkers
 
 import (
 	"fmt"
@@ -33,7 +33,71 @@ type stringLiteralSpan struct {
 	quote byte
 }
 
-func resolveDSLStringMarkers(expression string, data map[string]interface{}, options *types.Options) (string, error) {
+// HasMarkers reports whether expression holds a template marker inside a string
+// literal, which is what Resolve can replace. A marker anywhere else belongs to
+// the expression language and is left alone, and a marker written with escaped
+// braces is not a template marker at all.
+func HasMarkers(expression string) bool {
+	if !strings.Contains(expression, "{{") {
+		return false
+	}
+
+	stringSpans := findStringLiteralSpans(expression)
+	for _, match := range dslStringMarkerRegex.FindAllStringSubmatchIndex(expression, -1) {
+		if isEscapedAt(expression, match[0]) {
+			continue
+		}
+		if _, ok := stringLiteralForSpan(stringSpans, match[0], match[1]); ok {
+			return true
+		}
+	}
+
+	// A marker whose helper arguments hold braces is not a match for the plain
+	// marker pattern, and Resolve still replaces it, so ask the resolver's
+	// question rather than answering false and letting the call run unresolved.
+	for _, expr := range expressions.FindExpressions(expression, "{{", "}}", nil) {
+		marker := "{{" + expr + "}}"
+		for start := 0; ; {
+			index := strings.Index(expression[start:], marker)
+			if index < 0 {
+				break
+			}
+
+			index += start
+			end := index + len(marker)
+			if !isEscapedAt(expression, index) {
+				if _, ok := stringLiteralForSpan(stringSpans, index, end); ok {
+					return true
+				}
+			}
+
+			start = end
+		}
+	}
+
+	return false
+}
+
+// isEscapedAt reports whether the byte at index is escaped by a backslash, so a
+// marker written with an escaped opener is left to the expression language
+// instead of being read as a template marker.
+func isEscapedAt(expression string, index int) bool {
+	backslashes := 0
+	for i := index - 1; i >= 0 && expression[i] == '\\'; i-- {
+		backslashes++
+	}
+
+	return backslashes%2 == 1
+}
+
+// Resolve replaces the template markers inside the string literals of a DSL
+// expression with the values they name, escaped for the literal they sit in, so
+// the expression can be compiled again with the values in place.
+//
+// It reports an error when a marker is not inside a string literal: a marker
+// anywhere else in the expression belongs to the expression language, not to the
+// template.
+func Resolve(expression string, data map[string]interface{}, options *types.Options) (string, error) {
 	// Resolve only marker spans already present in the compiled DSL source.
 	// Values are escaped for the surrounding string literal before recompilation.
 	stringSpans := findStringLiteralSpans(expression)
@@ -90,12 +154,17 @@ func findDSLStringMarkers(expression string, data map[string]interface{}, string
 			index += start
 			end := index + len(marker)
 
+			if isEscapedAt(expression, index) {
+				start = end
+				continue
+			}
+
 			stringSpan, ok := stringLiteralForSpan(stringSpans, index, end)
 			if !ok {
 				return nil, fmt.Errorf("unresolved DSL placeholder %q is not inside a string literal", expr)
 			}
 
-			got := dslStringMarker{start: index, end: end, expr: expr, quote: stringSpan.quote}
+			got := dslStringMarker{start: index, end: end, expr: unescapeForLiteral(expr, stringSpan.quote), quote: stringSpan.quote}
 			markers = append(markers, got)
 			occupiedSpans = append(occupiedSpans, textSpan{start: index, end: end})
 			start = end
@@ -103,7 +172,7 @@ func findDSLStringMarkers(expression string, data map[string]interface{}, string
 	}
 
 	for _, match := range dslStringMarkerRegex.FindAllStringSubmatchIndex(expression, -1) {
-		if len(match) < 4 || markerWithinSpans(match[0], match[1], occupiedSpans) {
+		if len(match) < 4 || markerWithinSpans(match[0], match[1], occupiedSpans) || isEscapedAt(expression, match[0]) {
 			continue
 		}
 
@@ -115,12 +184,23 @@ func findDSLStringMarkers(expression string, data map[string]interface{}, string
 		markers = append(markers, dslStringMarker{
 			start: match[0],
 			end:   match[1],
-			expr:  expression[match[2]:match[3]],
+			expr:  unescapeForLiteral(expression[match[2]:match[3]], stringSpan.quote),
 			quote: stringSpan.quote,
 		})
 	}
 
 	return markers, nil
+}
+
+// unescapeForLiteral undoes the escapes the marker source carries for the string
+// literal it sits in, so a marker inside a double-quoted literal renders the
+// helper expression it names rather than one holding literal backslashes.
+func unescapeForLiteral(expr string, quote byte) string {
+	if quote == 0 {
+		return expr
+	}
+
+	return strings.ReplaceAll(expr, "\\"+string(quote), string(quote))
 }
 
 func markerWithinSpans(start, end int, spans []textSpan) bool {

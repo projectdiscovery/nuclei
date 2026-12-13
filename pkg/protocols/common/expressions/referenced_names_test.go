@@ -54,3 +54,13 @@ func TestReferencedNamesNestedMarker(t *testing.T) {
 		})
 	}
 }
+
+// TestReferencedNamesExactKey covers a marker that parses as an expression and
+// also names a declared key. The renderer gives an exact key precedence over the
+// expression, so the marker text has to be reported as a dependency too, or a
+// value that reads it is classified as static and keeps the decode-time result.
+func TestReferencedNamesExactKey(t *testing.T) {
+	require.Equal(t, []string{"a+b"}, ReferencedNames("{{a+b}}")[0:1])
+	require.Contains(t, ReferencedNames("{{a+b}}"), "a")
+	require.NotContains(t, ReferencedNames("{{concat(first, second)}}"), "concat(first, second)")
+}

@@ -305,6 +305,30 @@ func ReferencedNames(data string) []string {
 	return names
 }
 
+// CallsHelper reports whether any marker in data calls a helper. A helper can
+// read state that is only there while a scan runs, such as the scan's network
+// authority or the clock, so a value that calls one is not a fixed value.
+func CallsHelper(data string) bool {
+	for _, match := range findVariableMatches(data) {
+		if len(match) < 2 {
+			continue
+		}
+
+		compiled, err := compileExpression(match[1])
+		if err != nil {
+			continue
+		}
+
+		for _, token := range compiled.Tokens() {
+			if token.Kind == govaluate.FUNCTION {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
 // braceReferences returns the names read by the {{ }} markers in data.
 func braceReferences(data string) []referencedName {
 	var reads []referencedName
@@ -344,9 +368,12 @@ func braceReferences(data string) []referencedName {
 
 		// A marker that names no variable can still name a key: a key does not
 		// have to be an identifier, so "{{123}}" reads the key "123" even
-		// though it parses as a number. The caller drops candidates that are
-		// not declared keys.
-		if err != nil || len(compiled.Vars()) == 0 {
+		// though it parses as a number. The renderer gives an exact key
+		// precedence over the expression the marker parses to, so a marker that
+		// is not a call is a candidate in its own right as well: "{{a+b}}" reads
+		// the key "a+b" when one is declared. The caller drops the candidates
+		// that are not declared keys.
+		if err != nil || len(compiled.Vars()) == 0 || !isCallMarker(match[1]) {
 			reads = append(reads, referencedName{pos: pos, name: match[1]})
 		}
 
@@ -360,6 +387,24 @@ func braceReferences(data string) []referencedName {
 	}
 
 	return reads
+}
+
+// isCallMarker reports whether a marker is a helper call, whose arguments name
+// what it reads, rather than an expression that can itself be a declared key.
+func isCallMarker(marker string) bool {
+	marker = strings.TrimSpace(marker)
+	for index := 0; index < len(marker); index++ {
+		char := marker[index]
+		switch {
+		case char == '(':
+			return index > 0
+		case char == '_' || char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9':
+		default:
+			return false
+		}
+	}
+
+	return false
 }
 
 // sectionReferences returns the names read by the § § markers in data.
