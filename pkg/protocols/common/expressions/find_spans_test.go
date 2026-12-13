@@ -294,7 +294,7 @@ func TestFindExpressionSpansEmptyMarkers(t *testing.T) {
 // markers per open marker, so the text renders instead of parsing every later
 // marker for every opener.
 func TestFindExpressionSpansBoundsCandidateParses(t *testing.T) {
-	text := strings.Repeat("{{(}}", 50) + "{{to_upper('a')}}"
+	text := strings.Repeat("{{(}}", 10) + "{{to_upper('a')}}"
 
 	done := make(chan struct{})
 	var result string

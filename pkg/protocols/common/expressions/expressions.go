@@ -240,14 +240,20 @@ func EscapeStringValue(value string, quote byte) string {
 // later one would make the scan quadratic in the markers of a text.
 const maxExpressionCandidates = 512
 
+// maxExpressionLen bounds the text of one candidate expression. A template
+// writes short expressions, and a longer candidate is a run of markers that
+// does not close: reading it costs time the scan should not spend.
+const maxExpressionLen = 2048
+
 // maxScanCandidates bounds the close markers one scan tries across the whole
 // text. A template spends one attempt per marker, and a marker that is an
 // expression closes on the first one, so a text that exhausts this is not a
 // template: it is a run of markers that never close. Once it is spent the scan
 // stops trying, which keeps the work a render takes bounded whatever the text
-// holds. The two bounds together allow a render at most this many parses,
-// about 50 ms on a laptop, against the one attempt per marker a template uses.
-const maxScanCandidates = 32768
+// holds. The two bounds together allow a render at most this many parses of a
+// bounded length, a few milliseconds on a laptop, against the one attempt per
+// marker a template uses.
+const maxScanCandidates = 8192
 
 // FindExpressions returns the expressions in data, the text between each
 // matching OpenMarker and CloseMarker pair, in order.
@@ -333,6 +339,10 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 			}
 
 			search = closeIndex + len(closeMarker)
+			if closeIndex-inner > maxExpressionLen {
+				break
+			}
+
 			if expression := data[inner:closeIndex]; isExpression(expression, base) {
 				spans = append(spans, expressionSpan{start: start, end: search, expression: expression})
 				offset = search
