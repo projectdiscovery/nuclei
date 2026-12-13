@@ -531,13 +531,7 @@ func redactWithSet(data string, set compiledRedaction) string {
 	}
 	data = applyRedact(data, filterPresent(set.headers, present))
 	if cookiePatterns := filterPresent(set.cookies, present); len(cookiePatterns) > 0 {
-		data = cookieHeaderValue.ReplaceAllStringFunc(data, func(match string) string {
-			parts := cookieHeaderValue.FindStringSubmatch(match)
-			if len(parts) != 3 {
-				return match
-			}
-			return parts[1] + applyRedact(parts[2], cookiePatterns)
-		})
+		data = redactCookieHeaderValues(data, cookiePatterns)
 	}
 	return redactOutsideCookieValues(data, filterPresent(set.queries, present))
 }
@@ -566,17 +560,16 @@ func redactOutsideCookieValues(data string, patterns []*regexp.Regexp) string {
 	if len(patterns) == 0 {
 		return data
 	}
-	locs := cookieHeaderValue.FindAllStringSubmatchIndex(data, -1)
-	if len(locs) == 0 {
+	matches := scanCookieHeaders(data)
+	if len(matches) == 0 {
 		return applyRedact(data, patterns)
 	}
 	var b strings.Builder
 	prev := 0
-	for _, loc := range locs {
-		valueStart, valueEnd := loc[4], loc[5]
-		b.WriteString(applyRedact(data[prev:valueStart], patterns))
-		b.WriteString(data[valueStart:valueEnd])
-		prev = valueEnd
+	for _, match := range matches {
+		b.WriteString(applyRedact(data[prev:match.valueStart], patterns))
+		b.WriteString(data[match.valueStart:match.valueEnd])
+		prev = match.valueEnd
 	}
 	b.WriteString(applyRedact(data[prev:], patterns))
 	return b.String()
