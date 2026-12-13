@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/projectdiscovery/gologger"
@@ -49,7 +50,10 @@ type Tracker interface {
 	CreateIssue(event *output.ResultEvent) (*filters.CreateIssueResponse, error)
 	// CloseIssue closes an issue in the tracker
 	CloseIssue(event *output.ResultEvent) error
-	// ShouldFilter determines if the event should be filtered out
+	// ShouldFilter reports whether this tracker wants the event: a tracker that
+	// returns false is skipped, and every implementation returns true to keep
+	// it. The name reads as the opposite, which is why the caller's condition
+	// is easy to get wrong.
 	ShouldFilter(event *output.ResultEvent) bool
 }
 
@@ -69,7 +73,18 @@ type ReportingClient struct {
 	dedupe    *dedupe.Storage
 
 	stats map[string]*IssueTrackerStats
+
+	// trackerSlots bounds how many tracker calls are in flight at once. The
+	// trackers of one result run in parallel, and the scan runs several results
+	// at a time, so without a bound a scan with three trackers would open three
+	// calls per executor at once. Nil means unbounded, for a client built
+	// without New.
+	trackerSlots chan struct{}
 }
+
+// maxConcurrentTrackerCalls bounds the tracker calls a reporting client keeps in
+// flight, across every result it reports.
+const maxConcurrentTrackerCalls = 16
 
 type IssueTrackerStats struct {
 	Created atomic.Int32
@@ -78,7 +93,10 @@ type IssueTrackerStats struct {
 
 // New creates a new nuclei issue tracker reporting client
 func New(options *Options, db string, doNotDedupe bool) (Client, error) {
-	client := &ReportingClient{options: options}
+	client := &ReportingClient{
+		options:      options,
+		trackerSlots: make(chan struct{}, maxConcurrentTrackerCalls),
+	}
 
 	// The caller can pass the scan client, which skips TLS verification;
 	// trackers and exporters send tokens and passwords, so they get a copy
@@ -377,32 +395,59 @@ func (c *ReportingClient) CreateIssue(event *output.ResultEvent) error {
 	if unique {
 		event.IssueTrackers = make(map[string]output.IssueTrackerMetadata)
 
+		// The trackers of one result are independent, and each of them is a
+		// network call to a different service. Reporting them one after the
+		// other made a result wait for the sum of every tracker's latency, in
+		// the goroutine that found it. They run together now, and the number in
+		// flight is bounded so a scan with several trackers does not open a
+		// call per tracker per executor.
+		var (
+			mu   sync.Mutex
+			wg   sync.WaitGroup
+			errs []error
+		)
 		for _, tracker := range c.trackers {
 			// process tracker specific allow/deny list
 			if !tracker.ShouldFilter(event) {
 				continue
 			}
 
-			trackerName := tracker.Name()
-			stats, statsOk := c.stats[trackerName]
+			wg.Add(1)
+			go func(tracker Tracker) {
+				defer wg.Done()
 
-			reportData, trackerErr := tracker.CreateIssue(event)
-			if trackerErr != nil {
-				if statsOk {
-					_ = stats.Failed.Add(1)
+				if c.trackerSlots != nil {
+					c.trackerSlots <- struct{}{}
+					defer func() { <-c.trackerSlots }()
 				}
-				err = multierr.Append(err, trackerErr)
-				continue
-			}
-			if statsOk {
-				_ = stats.Created.Add(1)
-			}
 
-			event.IssueTrackers[tracker.Name()] = output.IssueTrackerMetadata{
-				IssueID:  reportData.IssueID,
-				IssueURL: reportData.IssueURL,
-			}
+				trackerName := tracker.Name()
+				reportData, trackerErr := tracker.CreateIssue(event)
+
+				mu.Lock()
+				defer mu.Unlock()
+
+				stats, statsOk := c.stats[trackerName]
+				if trackerErr != nil {
+					if statsOk {
+						_ = stats.Failed.Add(1)
+					}
+					errs = append(errs, trackerErr)
+					return
+				}
+				if statsOk {
+					_ = stats.Created.Add(1)
+				}
+
+				event.IssueTrackers[trackerName] = output.IssueTrackerMetadata{
+					IssueID:  reportData.IssueID,
+					IssueURL: reportData.IssueURL,
+				}
+			}(tracker)
 		}
+		wg.Wait()
+		err = multierr.Combine(errs...)
+
 		for _, exporter := range c.exporters {
 			if exportErr := exporter.Export(event); exportErr != nil {
 				err = multierr.Append(err, exportErr)
