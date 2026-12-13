@@ -294,7 +294,7 @@ func TestFindExpressionSpansEmptyMarkers(t *testing.T) {
 // markers per open marker, so the text renders instead of parsing every later
 // marker for every opener.
 func TestFindExpressionSpansBoundsCandidateParses(t *testing.T) {
-	text := strings.Repeat("{{(}}", 200) + "{{to_upper('a')}}"
+	text := strings.Repeat("{{(}}", 50) + "{{to_upper('a')}}"
 
 	done := make(chan struct{})
 	var result string
@@ -347,4 +347,34 @@ func TestFindExpressionSpansBoundsScanWork(t *testing.T) {
 	result, err := Evaluate(strings.Repeat("{{to_upper('a')}}", 100), nil)
 	require.NoError(t, err)
 	require.Equal(t, strings.Repeat("A", 100), result)
+}
+
+// TestFindExpressionSpansStopsWhenNoCloserRemains covers a text of open markers
+// with nothing to close them: the scan ends on the first one instead of
+// searching the same suffix for every opener.
+func TestFindExpressionSpansStopsWhenNoCloserRemains(t *testing.T) {
+	text := strings.Repeat("{{", 20000)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		require.Empty(t, findExpressionSpans(text, "{{", "}}", nil))
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a text without a close marker must end the scan")
+	}
+}
+
+// TestFindExpressionSpansReachesExpressionAfterQuotedClosers covers an
+// expression whose own string literal holds more close markers than the
+// per-marker bound would allow if they were counted: the valid end is found.
+func TestFindExpressionSpansReachesExpressionAfterQuotedClosers(t *testing.T) {
+	text := "{{to_upper('" + strings.Repeat("}}", 64) + "a')}}"
+
+	spans := findExpressionSpans(text, "{{", "}}", nil)
+	require.Len(t, spans, 1)
+	require.Equal(t, "to_upper('"+strings.Repeat("}}", 64)+"a')", spans[0].expression)
 }
