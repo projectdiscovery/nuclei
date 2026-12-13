@@ -1776,6 +1776,36 @@ func rewindRequestBody(req *retryablehttp.Request) {
 // executeRequest executes the actual generated request and returns error if occurred.
 // It counts one progress error for each error it returns, except
 // ErrUnresponsiveHost and ErrMissingVars, so its callers count only the request.
+// redirectRateLimitHeadroom is the queueing one request can see before its last
+// redirect is sent. The limiter hands out its whole burst and refills it once
+// per period, so every hop the client may follow can wait a full period.
+func (request *Request) redirectRateLimitHeadroom(generatedRequest *generatedRequest) time.Duration {
+	if request.options == nil || request.options.Options == nil || generatedRequest == nil {
+		return 0
+	}
+	options := request.options.Options
+	follows := request.Redirects || request.HostRedirects || request.ProtocolRedirects ||
+		options.FollowRedirects || options.FollowHostRedirects
+	if !follows {
+		return 0
+	}
+	if !options.PerHostRateLimit && options.RateLimit <= 0 {
+		return 0
+	}
+	period := options.RateLimitDuration
+	if period <= 0 {
+		period = time.Second
+	}
+	hops := request.MaxRedirects
+	if hops <= 0 {
+		hops = options.MaxRedirects
+	}
+	if hops <= 0 {
+		return 0
+	}
+	return period * time.Duration(hops)
+}
+
 func (request *Request) executeRequest(input *contextargs.Context, generatedRequest *generatedRequest, previousEvent output.InternalEvent, hasInteractMatchers bool, processEvent protocols.OutputEventCallback, requestCount int) (err error) {
 	// Check if hosts keep erroring
 	if request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
@@ -1799,6 +1829,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		}
 		defer releaseBody()
 	}
+	// A followed redirect takes its rate-limit slot inside the request, so the
+	// send deadline also has to cover the queueing of the hops the client may
+	// follow. Without the headroom the wait for a slot is charged to the
+	// exchange with the host, and the destination is never reached.
+	generatedRequest.sendTimeout += request.redirectRateLimitHeadroom(generatedRequest)
 	if generatedRequest.sendTimeout > 0 && generatedRequest.request != nil {
 		ctx, cancel := context.WithTimeoutCause(
 			generatedRequest.request.Context(), generatedRequest.sendTimeout, generatedRequest.sendTimeoutCause)
