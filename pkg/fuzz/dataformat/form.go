@@ -43,6 +43,10 @@ func (f *Form) IsType(data string) bool {
 // keeps its own name.
 func (f *Form) Encode(data KV) (string, error) {
 	params := urlutil.NewOrderedParams()
+	// Keep the "=" of a parameter with an empty value. Without it "b=" is
+	// written as a bare key, so fuzzing another parameter of the same request
+	// changes a parameter the rule never touched.
+	params.IncludeEquals = true
 
 	// group the aliases by the base key they stand in for
 	groups := map[string][]duplicateAlias{}
