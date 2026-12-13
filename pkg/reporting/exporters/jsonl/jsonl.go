@@ -96,7 +96,7 @@ func (exporter *Exporter) writeRows() error {
 	}
 
 	for _, row := range exporter.rows {
-		// One line per record: the encoder adds the newline in the same write.
+		// One line per record: WriteLine adds the newline in the same write.
 		obj, err := json.Marshal(row)
 		if err != nil {
 			return errors.Wrap(err, "failed to generate row for JSONL report")

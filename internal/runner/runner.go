@@ -952,11 +952,9 @@ func (r *Runner) RunEnumeration() error {
 	inputCount := int(r.inputProvider.Count())
 
 	// initialize stats worker ( this is no-op unless nuclei is built with stats build tag)
-	// during execution a directory with 2 files will be created in the current directory
+	// during execution a directory with 2 files will be created in the nuclei state directory
 	// config.json - containing below info
 	// events.jsonl - containing all start and end times of all templates
-	// The stats directory is the nuclei state directory: a scan writes its own
-	// files there, not in whatever directory it was started from.
 	statsErr := events.InitWithConfig(&events.ScanConfig{
 		Name:                "nuclei-stats", // make this configurable
 		TargetCount:         inputCount,

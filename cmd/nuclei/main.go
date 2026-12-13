@@ -415,7 +415,7 @@ on extensive configurability, massive extensibility and ease of use.`)
 	)
 
 	flagSet.CreateGroup("output", "Output",
-		flagSet.StringVarP(&options.Output, "output", "o", "", "output file to write found issues/vulnerabilities. A new file is private (0600) and its directory is created (0700); the file is truncated when the scan starts and still created when nothing is found"),
+		flagSet.StringVarP(&options.Output, "output", "o", "", "output file to write found issues/vulnerabilities. A new file is private (0600) and its directory is created (0700); the file is truncated when the first result is written and still created when nothing is found"),
 		flagSet.BoolVarP(&options.StoreResponse, "store-resp", "sresp", false, "store all request/response passed through nuclei to output directory"),
 		flagSet.StringVarP(&options.StoreResponseDir, "store-resp-dir", "srd", runner.DefaultDumpTrafficOutputFolder, "store all request/response passed through nuclei to custom directory"),
 		flagSet.StringVar(&options.StoreEvents, "store-events", "", "store what the matchers of every request see, for any protocol, to a jsonl file for -replay (holds raw traffic, credentials included)"),
