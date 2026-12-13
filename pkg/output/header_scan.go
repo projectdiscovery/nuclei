@@ -1,5 +1,7 @@
 package output
 
+import "unicode/utf8"
+
 // redactHeaderValues masks the value of every occurrence of a redacted key that
 // appears as a header, for each key the presence check found in the body.
 //
@@ -15,9 +17,34 @@ func redactHeaderValues(data string, set compiledRedaction, present []bool) stri
 		if !ok || i >= len(set.keys) {
 			continue
 		}
-		data = redactHeaderValue(data, set.keys[i])
+		key := set.keys[i]
+		if !headerScanSafeKey(key) {
+			// A key the scan cannot resume past on its own: an empty key, or one
+			// holding a byte the scan reads as a value boundary. A key containing
+			// such a byte can itself span the byte the scan would resume after,
+			// which would hide a later occurrence, and an empty key has no text to
+			// find at all. The regexp built for this key is exact by construction,
+			// and a key like this costs nothing worth optimizing for.
+			data = set.headers[i].ReplaceAllString(data, `$1***$3`)
+			continue
+		}
+		data = redactHeaderValue(data, key)
 	}
 	return data
+}
+
+// headerScanSafeKey reports whether redactHeaderValue finds every occurrence of
+// key without the regexp fallback.
+func headerScanSafeKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		if isHeaderValueExcluded(key[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // redactHeaderValue masks the value of one key's header occurrences in data.
@@ -33,7 +60,7 @@ func redactHeaderValue(data, key string) string {
 	for i := 0; i < len(data); {
 		nameEnd := matchFoldPrefix(data[i:], key)
 		if nameEnd == 0 {
-			i++
+			i += nextRuneLen(data[i:])
 			continue
 		}
 
@@ -42,7 +69,7 @@ func redactHeaderValue(data, key string) string {
 			j++
 		}
 		if j >= len(data) || data[j] != ':' {
-			i++
+			i += nextRuneLen(data[i:])
 			continue
 		}
 
@@ -55,7 +82,7 @@ func redactHeaderValue(data, key string) string {
 			if boundary > i {
 				i = boundary
 			} else {
-				i++
+				i += nextRuneLen(data[i:])
 			}
 			continue
 		}
@@ -76,6 +103,18 @@ func redactHeaderValue(data, key string) string {
 	}
 	out = append(out, data[prev:]...)
 	return string(out)
+}
+
+// nextRuneLen returns how many bytes to skip to reach the next decoded rune. A
+// byte that is not valid UTF-8 counts as one rune of its own, so invalid input
+// can never make the scan retry inside a multi-byte sequence, where decoding a
+// continuation byte would hand back U+FFFD and match a key the regexp cannot.
+func nextRuneLen(s string) int {
+	_, size := utf8.DecodeRuneInString(s)
+	if size <= 0 {
+		return 1
+	}
+	return size
 }
 
 // headerValueRange finds the value of a header whose colon ends at colonEnd,
@@ -120,10 +159,11 @@ func headerValueRange(data string, colonEnd int) (valueStart, valueEnd, next, bo
 			continue
 		}
 		if end < len(data) && !isHeaderValueTerminator(data[end]) {
-			// The value would run into a byte that cannot close it, and every
-			// earlier start inside this whitespace run would run into the same
-			// byte, so nothing before it can match.
-			return -1, -1, -1, end
+			// This start runs into a byte that cannot close a value. An earlier
+			// start in the run can still match, because the run may hold a
+			// carriage return or line feed that ends the value first, so keep
+			// giving whitespace back before giving up.
+			continue
 		}
 		next = end
 		if end < len(data) {
