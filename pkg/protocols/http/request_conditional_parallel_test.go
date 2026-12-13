@@ -15,7 +15,6 @@ import (
 	"github.com/projectdiscovery/goleak"
 	"github.com/stretchr/testify/require"
 
-	"github.com/projectdiscovery/utils/memguardian"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
@@ -25,6 +24,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	httpprotocol "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 )
@@ -364,10 +364,10 @@ func TestPayloadThreadsDynamicExtractorStopAtFirstMatchAndNoLeaks(t *testing.T) 
 
 func disableLowMemoryWarning(t *testing.T) {
 	t.Helper()
-	if memguardian.DefaultMemGuardian != nil {
-		previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(false)
-		t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
-	}
+	// the pressure is injected: the guardian refreshes its own flag from the
+	// machine's memory on a timer, so on a loaded runner it comes back on by
+	// itself and the test measures something else
+	t.Cleanup(protocolstate.OverrideLowMemory(false))
 }
 
 // TestPayloadThreadsRetainNarrowPathParentCookies verifies that a cookie
