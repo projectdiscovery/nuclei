@@ -105,8 +105,13 @@ func (b *Body) Parse(req *retryablehttp.Request) (bool, error) {
 }
 
 // isFormContentType reports whether contentType says the body is form encoded.
+// The media type is case insensitive and parameters after it ("; charset=...")
+// are not part of it.
 func isFormContentType(contentType string) bool {
-	return strings.Contains(contentType, "application/x-www-form-urlencoded")
+	if idx := strings.IndexByte(contentType, ';'); idx >= 0 {
+		contentType = contentType[:idx]
+	}
+	return strings.EqualFold(strings.TrimSpace(contentType), "application/x-www-form-urlencoded")
 }
 
 // parseBody parses a body with a custom decoder

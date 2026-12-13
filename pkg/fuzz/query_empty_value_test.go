@@ -2,6 +2,7 @@ package fuzz
 
 import (
 	"context"
+	"sort"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -65,12 +66,26 @@ func TestQueryFuzzKeepsEmptyParameterValues(t *testing.T) {
 	require.Contains(t, urls, "http://127.0.0.1/p?a=1&a=2&b=FUZZ1")
 }
 
+// TestQueryFuzzKeepsBareParameters covers the other side of the same encoder:
+// a parameter written without an "=" has to stay bare. Writing both cases with
+// an "=" would turn "?a=1&flag" into "?a=FUZZ1&flag=".
+func TestQueryFuzzKeepsBareParameters(t *testing.T) {
+	urls := queryFuzzURLs(t, "http://127.0.0.1/p?a=1&flag", "FUZZ1")
+	sort.Strings(urls)
+	require.Equal(t, []string{
+		"http://127.0.0.1/p?a=1&flag=FUZZ1",
+		"http://127.0.0.1/p?a=FUZZ1&flag",
+	}, urls, "the bare parameter stays bare when another parameter is fuzzed")
+}
+
 // TestFormEncodeKeepsEmptyValues covers the encoder directly, since form bodies
 // go through it as well.
 func TestFormEncodeKeepsEmptyValues(t *testing.T) {
-	urls := queryFuzzURLs(t, "http://127.0.0.1/p?keep=&fuzz=1", "FUZZ1")
-	require.Len(t, urls, 2)
-	for _, u := range urls {
-		require.Contains(t, u, "keep=", "an empty parameter value keeps its equals sign: %s", u)
-	}
+	urls := queryFuzzURLs(t, "http://127.0.0.1/p?keep=&flag&fuzz=1", "FUZZ1")
+	sort.Strings(urls)
+	require.Equal(t, []string{
+		"http://127.0.0.1/p?keep=&flag&fuzz=FUZZ1",
+		"http://127.0.0.1/p?keep=&flag=FUZZ1&fuzz=1",
+		"http://127.0.0.1/p?keep=FUZZ1&flag&fuzz=1",
+	}, urls, "an empty value keeps its equals sign and a bare parameter stays bare")
 }
