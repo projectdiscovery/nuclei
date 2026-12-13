@@ -1,0 +1,76 @@
+package fuzz
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
+	"github.com/projectdiscovery/retryablehttp-go"
+)
+
+// queryFuzzURLs runs a single-payload replace rule over the query part of rawURL
+// and returns the URLs of the generated requests.
+func queryFuzzURLs(t *testing.T, rawURL, payload string) []string {
+	t.Helper()
+	templateVars := variables.Variable{
+		InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1),
+	}
+	rule := &Rule{
+		Part: "query",
+		Type: "replace",
+		Mode: "single",
+		Fuzz: SliceOrMapSlice{Value: []string{payload}},
+	}
+	require.NoError(t, rule.Compile(nil, &protocols.ExecutorOptions{
+		Variables: templateVars,
+		Constants: map[string]interface{}{},
+		Options:   &types.Options{},
+	}))
+
+	req, err := retryablehttp.NewRequest("GET", rawURL, nil)
+	require.NoError(t, err)
+
+	var urls []string
+	err = rule.Execute(&ExecuteRuleInput{
+		Input:       contextargs.NewWithInput(context.Background(), rawURL),
+		BaseRequest: req,
+		Values:      map[string]interface{}{},
+		Callback: func(gr GeneratedRequest) bool {
+			urls = append(urls, gr.Request.URL.String())
+			return true
+		},
+	})
+	require.NoError(t, err)
+	return urls
+}
+
+// TestQueryFuzzKeepsEmptyParameterValues covers a parameter with an empty value
+// next to the one being fuzzed. The form encoder wrote it as a bare key, so
+// fuzzing "a" turned "?a=1&a=2&b=" into "?a=FUZZ1&a=2&b": a parameter the rule
+// never touched lost its "=", and the request sent was not the one the template
+// described.
+func TestQueryFuzzKeepsEmptyParameterValues(t *testing.T) {
+	urls := queryFuzzURLs(t, "http://127.0.0.1/p?a=1&a=2&b=", "FUZZ1")
+	require.Len(t, urls, 3)
+	for _, u := range urls {
+		require.Contains(t, u, "b=", "an empty parameter value keeps its equals sign: %s", u)
+	}
+	require.Contains(t, urls, "http://127.0.0.1/p?a=FUZZ1&a=2&b=")
+	require.Contains(t, urls, "http://127.0.0.1/p?a=1&a=2&b=FUZZ1")
+}
+
+// TestFormEncodeKeepsEmptyValues covers the encoder directly, since form bodies
+// go through it as well.
+func TestFormEncodeKeepsEmptyValues(t *testing.T) {
+	urls := queryFuzzURLs(t, "http://127.0.0.1/p?keep=&fuzz=1", "FUZZ1")
+	require.Len(t, urls, 2)
+	for _, u := range urls {
+		require.Contains(t, u, "keep=", "an empty parameter value keeps its equals sign: %s", u)
+	}
+}
