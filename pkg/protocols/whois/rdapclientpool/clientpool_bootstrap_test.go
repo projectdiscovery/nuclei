@@ -1,0 +1,130 @@
+package rdapclientpool
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/openrdap/rdap"
+	"github.com/openrdap/rdap/bootstrap"
+	"github.com/stretchr/testify/require"
+)
+
+// A query that names no server is answered on the servers of the IANA registry
+// for its query type. The registry is fetched once and then shared by every
+// query of the scan, so concurrent queries must neither fetch it twice nor race
+// on the bootstrap client that holds it.
+func TestBootstrapIsFetchedOnceForConcurrentQueries(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(100 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/rdap+json")
+		_, _ = fmt.Fprint(w, `{"objectClassName":"domain","ldhName":"example.com"}`)
+	}))
+	t.Cleanup(server.Close)
+
+	var downloads atomic.Int32
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		downloads.Add(1)
+		time.Sleep(50 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w,
+			`{"version":"1.0","publication":"2026-12-01T00:00:00Z","services":[[["com"],["%s/rdap/"]]]}`,
+			server.URL)
+	}))
+	t.Cleanup(registry.Close)
+
+	baseURL, err := url.Parse(registry.URL + "/")
+	require.NoError(t, err)
+
+	client := &Client{
+		http: &http.Client{Timeout: 5 * time.Second},
+		bootstrap: &bootstrap.Client{
+			HTTP:    &http.Client{Timeout: 5 * time.Second},
+			BaseURL: baseURL,
+		},
+	}
+
+	const queries = 6
+	var wg sync.WaitGroup
+	start := time.Now()
+	for range queries {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			response, err := client.Do(context.Background(), rdap.NewAutoRequest("example.com"))
+			require.NoError(t, err)
+			require.NotNil(t, response)
+		}()
+	}
+	wg.Wait()
+	elapsed := time.Since(start)
+
+	require.EqualValues(t, 1, downloads.Load(), "the registry was fetched more than once")
+	require.Less(t, elapsed, 400*time.Millisecond, "%d queries of 100ms took %s, they did not run in parallel", queries, elapsed)
+}
+
+// A cancelled scan stops a query that is waiting for its server.
+func TestDoStopsOnCancel(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-release
+		w.Header().Set("Content-Type", "application/rdap+json")
+		_, _ = fmt.Fprint(w, `{"objectClassName":"domain","ldhName":"example.com"}`)
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+
+	serverURL, err := url.Parse(server.URL + "/")
+	require.NoError(t, err)
+
+	client := &Client{http: &http.Client{Timeout: 10 * time.Second}}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		request := rdap.NewAutoRequest("example.com")
+		request.Server = serverURL
+		_, err := client.Do(ctx, request)
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancelled := time.Now()
+	cancel()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+		require.Less(t, time.Since(cancelled), 500*time.Millisecond)
+	case <-time.After(3 * time.Second):
+		t.Fatal("the query was still waiting on the server 3s after the scan was cancelled")
+	}
+}
+
+// An already cancelled scan sends nothing.
+func TestDoDoesNotQueryWhenCancelled(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		hits.Add(1)
+	}))
+	t.Cleanup(server.Close)
+
+	serverURL, err := url.Parse(server.URL + "/")
+	require.NoError(t, err)
+
+	client := &Client{http: &http.Client{Timeout: time.Second}}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	request := rdap.NewAutoRequest("example.com")
+	request.Server = serverURL
+
+	_, err = client.Do(ctx, request)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Zero(t, hits.Load(), "a cancelled scan still queried the server")
+}

@@ -1,6 +1,7 @@
 package ssl
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net"
@@ -248,16 +249,42 @@ func (request *Request) allowedAddress(host string) (string, error) {
 
 // connect grabs the tls response, retrying with the fallback backend when one
 // is configured.
-func (request *Request) connect(host, ip, port string) (*clients.Response, error) {
-	response, err := request.tlsx.Connect(host, ip, port)
-	if err == nil || request.tlsxFallback == nil {
-		return response, err
+//
+// A handshake cannot be interrupted from the outside, so it runs on a goroutine
+// of its own and the request returns as soon as ctx ends. The handshake itself
+// is still bounded by the request timeout, so the goroutine outlives a
+// cancelled request by at most that long and its result is dropped.
+func (request *Request) connect(ctx context.Context, host, ip, port string) (*clients.Response, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	fallbackResponse, fallbackErr := request.tlsxFallback.Connect(host, ip, port)
-	if fallbackErr != nil {
-		return nil, fmt.Errorf("%w; fallback: %w", err, fallbackErr)
+
+	type handshake struct {
+		response *clients.Response
+		err      error
 	}
-	return fallbackResponse, nil
+	// buffered, so the goroutine never waits for a request that has returned.
+	done := make(chan handshake, 1)
+	go func() {
+		response, err := request.tlsx.Connect(host, ip, port)
+		if err == nil || request.tlsxFallback == nil {
+			done <- handshake{response: response, err: err}
+			return
+		}
+		fallbackResponse, fallbackErr := request.tlsxFallback.Connect(host, ip, port)
+		if fallbackErr != nil {
+			done <- handshake{err: fmt.Errorf("%w; fallback: %w", err, fallbackErr)}
+			return
+		}
+		done <- handshake{response: fallbackResponse}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case result := <-done:
+		return result.response, result.err
+	}
 }
 
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
@@ -345,10 +372,13 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	}
 
 	timeStart := time.Now()
-	response, err := request.connect(host, hostIp, port)
+	response, err := request.connect(input.Context(), host, hostIp, port)
 	duration := time.Since(timeStart)
 	request.options.HostBackoffObserveDial(addressToDial, err)
 	if err != nil {
+		if ctxErr := input.Context().Err(); ctxErr != nil {
+			return ctxErr
+		}
 		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 		return errkit.Wrap(err, "could not connect to server")

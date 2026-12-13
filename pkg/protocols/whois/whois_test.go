@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -143,4 +144,68 @@ func requireWhoisDurationField(t *testing.T, event output.InternalEvent, key str
 	// Local mocks can finish within one timer tick (esp. on Windows), so 0s is valid.
 	require.GreaterOrEqual(t, value, float64(0))
 	require.Less(t, value, float64(60))
+}
+
+// A query the server failed is sent again, the way every other protocol retries
+// a failed request, and the retry is not counted as an error of the scan.
+func TestWhoisRetriesAFailedQuery(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if hits.Add(1) == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/rdap+json")
+		_, _ = fmt.Fprint(w, `{"objectClassName":"domain","ldhName":"example.com"}`)
+	}))
+	t.Cleanup(server.Close)
+
+	options := testutils.DefaultOptions.Copy()
+	options.Retries = 2
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "whois-retry"})
+	progress := &countingProgress{}
+	executerOpts.Progress = progress
+
+	request := &Request{ID: "whois-retry", Query: "example.com", Server: server.URL}
+	require.NoError(t, request.Compile(executerOpts))
+
+	input := contextargs.NewWithInput(context.Background(), "example.com")
+	require.NoError(t, request.ExecuteWithResults(input, nil, nil, func(*output.InternalWrappedEvent) {}))
+
+	require.EqualValues(t, 2, hits.Load(), "the failed query was not sent again")
+	require.EqualValues(t, 1, progress.requests.Load())
+	require.EqualValues(t, 0, progress.errors.Load(), "a retried query that succeeded is not an error")
+}
+
+// Without a retry left, the failure is reported as one.
+func TestWhoisDoesNotRetryBeyondTheLimit(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+
+	options := testutils.DefaultOptions.Copy()
+	options.Retries = 1
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "whois-no-retry"})
+	progress := &countingProgress{}
+	executerOpts.Progress = progress
+
+	request := &Request{ID: "whois-no-retry", Query: "example.com", Server: server.URL}
+	require.NoError(t, request.Compile(executerOpts))
+
+	input := contextargs.NewWithInput(context.Background(), "example.com")
+	require.Error(t, request.ExecuteWithResults(input, nil, nil, func(*output.InternalWrappedEvent) {}))
+
+	require.EqualValues(t, 1, hits.Load(), "the query was sent more often than the retry limit allows")
+	require.EqualValues(t, 1, progress.errors.Load())
 }

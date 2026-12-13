@@ -1,6 +1,7 @@
 package whois
 
 import (
+	"context"
 	"net/url"
 	"strings"
 	"time"
@@ -46,6 +47,13 @@ type Request struct {
 	// 	 If present, specifies the WHOIS server to execute the Request on.
 	//   Otherwise, nil enables bootstrapping
 	Server string `yaml:"server,omitempty" json:"server,omitempty" jsonschema:"title=server url to execute the WHOIS request on,description=Server contains the server url to execute the WHOIS request on"`
+	// description: |
+	//   Retries is the number of times the query is sent again when it fails.
+	//
+	//   Defaults to the scan's retries value. A cancelled scan is not retried.
+	Retries int `yaml:"retries,omitempty" json:"retries,omitempty" jsonschema:"title=number of retries for the query,description=Retries is the number of times the query is sent again when it fails"`
+	// retries is the retry count the request compiled with.
+	retries int
 	// cache any variables that may be needed for operation.
 	client          *rdapclientpool.Client
 	options         *protocols.ExecutorOptions
@@ -63,6 +71,12 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	}
 
 	request.options = options
+	request.retries = request.Retries
+	if request.retries <= 0 {
+		request.retries = options.Options.Retries
+	}
+	// a retry count of zero still sends the query once.
+	request.retries = max(request.retries, 1)
 	request.client, _ = rdapclientpool.Get(options.Options, nil)
 
 	if len(request.Matchers) > 0 || len(request.Extractors) > 0 {
@@ -128,10 +142,34 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	if err := request.options.RateLimitTakeContext(input.Context(), query); err != nil {
 		return errors.Wrap(err, "could not take rate limit")
 	}
+	// The query is bounded by the scan and by the http timeout of the request,
+	// so a cancelled scan stops waiting for the server instead of sitting out
+	// the timeout of the query that is in flight.
+	ctx, cancel := context.WithTimeout(input.Context(), request.options.Options.GetTimeouts().HttpTimeout)
+	defer cancel()
+
 	timeStart := time.Now()
-	res, err := request.client.Do(rdapReq)
+	var res *rdap.Response
+	var err error
+	for attempt := 1; ; attempt++ {
+		res, err = request.client.Do(ctx, rdapReq)
+		if err == nil || attempt >= request.retries {
+			break
+		}
+		// a cancelled scan has no retry left to send.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		gologger.Verbose().Msgf("[%s] WHOIS query for %s failed (%s), retrying (%d/%d)", request.options.TemplateID, query, err, attempt, request.retries)
+	}
 	duration := time.Since(timeStart)
 	if err != nil {
+		// a cancelled scan is not a failed request.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		request.options.Output.Request(request.options.TemplateID, query, request.Type().String(), err)
+		request.options.Progress.IncrementFailedRequestsBy(1)
 		return errors.Wrap(err, "could not make whois request")
 	}
 	request.options.Progress.IncrementRequests()

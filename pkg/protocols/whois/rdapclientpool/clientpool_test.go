@@ -1,6 +1,7 @@
 package rdapclientpool
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -56,13 +57,13 @@ func TestClientObeysExecutionNetworkPolicy(t *testing.T) {
 
 	openClient, err := Get(open, nil)
 	require.NoError(t, err)
-	_, err = openClient.Do(domainRequest(t, server.URL))
+	_, err = openClient.Do(context.Background(), domainRequest(t, server.URL))
 	require.NoError(t, err)
 	require.Equal(t, int32(1), hits.Load())
 
 	restrictedClient, err := Get(restricted, nil)
 	require.NoError(t, err)
-	_, err = restrictedClient.Do(domainRequest(t, server.URL))
+	_, err = restrictedClient.Do(context.Background(), domainRequest(t, server.URL))
 	require.Error(t, err)
 	require.Equal(t, int32(1), hits.Load(), "rdap request reached a denied address")
 }
@@ -87,7 +88,7 @@ func TestClientDoConcurrent(t *testing.T) {
 			<-start
 			request := rdap.NewAutoRequest("example.com")
 			request.Server = serverURL
-			_, err := client.Do(request)
+			_, err := client.Do(context.Background(), request)
 			errs <- err
 		}()
 	}
