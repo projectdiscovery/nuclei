@@ -124,6 +124,19 @@ func soleCallParens(expression string) (int, int, bool) {
 		}
 	}
 
+	// Parentheses around the whole expression do not change what it checks with,
+	// so (contains(body, '{{empty}}')) is the same question as the bare call. The
+	// ones in front are counted and the ones behind have to match.
+	wrapping := 0
+	for {
+		start = skipSpaces(expression, start)
+		if start >= len(expression) || expression[start] != '(' {
+			break
+		}
+		start++
+		wrapping++
+	}
+
 	name := start
 	for name < len(expression) && isIdentifierByte(expression[name]) {
 		name++
@@ -156,10 +169,14 @@ func soleCallParens(expression string) (int, int, bool) {
 		case char == ')':
 			depth--
 			if depth == 0 {
-				for rest := index + 1; rest < len(expression); rest++ {
-					if !isSpaceByte(expression[rest]) {
-						return 0, 0, false
-					}
+				closing := 0
+				rest := skipSpaces(expression, index+1)
+				for rest < len(expression) && expression[rest] == ')' {
+					rest = skipSpaces(expression, rest+1)
+					closing++
+				}
+				if rest != len(expression) || closing != wrapping {
+					return 0, 0, false
 				}
 				return name, index, true
 			}
@@ -167,6 +184,45 @@ func soleCallParens(expression string) (int, int, bool) {
 	}
 
 	return 0, 0, false
+}
+
+// skipSpaces returns the offset of the first byte at or after start that is not
+// a space.
+func skipSpaces(expression string, start int) int {
+	for start < len(expression) && isSpaceByte(expression[start]) {
+		start++
+	}
+
+	return start
+}
+
+// matchingParen returns the offset of the parenthesis that closes the one at
+// open, or -1 when it is not closed.
+func matchingParen(expression string, open int) int {
+	depth := 0
+	var quote byte
+	for index := open; index < len(expression); index++ {
+		char := expression[index]
+		switch {
+		case quote != 0:
+			if char == '\\' {
+				index++
+			} else if char == quote {
+				quote = 0
+			}
+		case char == '\'' || char == '"':
+			quote = char
+		case char == '(':
+			depth++
+		case char == ')':
+			depth--
+			if depth == 0 {
+				return index
+			}
+		}
+	}
+
+	return -1
 }
 
 func isSpaceByte(char byte) bool {

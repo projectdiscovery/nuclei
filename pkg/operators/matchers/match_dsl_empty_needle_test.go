@@ -125,3 +125,15 @@ func TestMatchDSLEmptyValueOutsideANeedle(t *testing.T) {
 		require.False(t, matcher.MatchDSL(data), "a negated empty needle is still not a check")
 	})
 }
+
+// TestMatchDSLEmptyNeedleWrappedInParens covers the guard through redundant
+// parentheses, which do not change what the expression checks with.
+func TestMatchDSLEmptyNeedleWrappedInParens(t *testing.T) {
+	data := map[string]interface{}{"body": "nothing to see here", "empty": ""}
+
+	matcher := compileDSLMatcher(t, "or", false, `(contains(body, '{{empty}}'))`)
+	require.False(t, matcher.MatchDSL(data), "an empty needle must not match every response")
+
+	matcher = compileDSLMatcher(t, "or", false, `!(contains(body, '{{empty}}'))`)
+	require.False(t, matcher.MatchDSL(data), "a negated empty needle is still not a check")
+}
