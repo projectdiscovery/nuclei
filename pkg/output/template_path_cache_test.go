@@ -208,7 +208,16 @@ func TestWriteResolvesTemplateOncePerTemplate(t *testing.T) {
 // Resolving the path on every result costs 53 allocations per write against 19
 // when the path is resolved once, and 3.3KB of garbage with it, so the bound
 // sits between the two.
+//
+// The race detector instruments every memory access and allocates for its own
+// bookkeeping, which moves both numbers far above the bound, so this assertion
+// only runs in a build without it. TestWriteResolvesTemplateOncePerTemplate
+// guards the same contract there and does not depend on allocation counts.
 func TestWriteDoesNotAllocatePerResultForTemplatePath(t *testing.T) {
+	if raceDetectorEnabled {
+		t.Skip("allocation counts are not comparable under the race detector")
+	}
+
 	dir := t.TempDir()
 	templateFile := filepath.Join(dir, "http", "cves", "cve-2026-0001.yaml")
 	require.NoError(t, os.MkdirAll(filepath.Dir(templateFile), 0o755))

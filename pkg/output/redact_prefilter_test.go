@@ -1,6 +1,7 @@
 package output
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -122,4 +123,35 @@ func truncateForTest(body string) string {
 		return body
 	}
 	return body[:120] + "..."
+}
+
+// The presence flags are taken from a stack array when the key count fits and
+// allocated when it does not, so the boundary between the two must be exact:
+// slicing the array one element past its length panics, and a writer carrying
+// enough -redact keys to reach it would crash on the first result it wrote.
+func TestRedactPrefilterHandlesKeyCountAtStackBoundary(t *testing.T) {
+	body := "HTTP/1.1 200 OK\r\n\r\nHello World"
+
+	for _, count := range []int{0, 1, 31, 32, 33, 64} {
+		keys := make([]string, 0, count)
+		for i := 0; i < count; i++ {
+			keys = append(keys, "X-Custom-Key-"+strconv.Itoa(i))
+		}
+		set := compileRedactPatterns(keys)
+
+		require.NotPanics(t, func() { redactWithSet(body, set) }, "key count %d", count)
+		require.Equal(t, redactReference(body, set), redactWithSet(body, set), "key count %d", count)
+	}
+
+	// The last key in a set past the boundary still redacts: the flag for it
+	// lives in the allocated slice, not in the array.
+	keys := make([]string, 0, 33)
+	for i := 0; i < 32; i++ {
+		keys = append(keys, "X-Custom-Key-"+strconv.Itoa(i))
+	}
+	keys = append(keys, "X-Last-Key")
+	set := compileRedactPatterns(keys)
+	redacted := redactWithSet("HTTP/1.1 200 OK\r\nX-Last-Key: deadbeef\r\n\r\n", set)
+	require.NotContains(t, redacted, "deadbeef")
+	require.Contains(t, redacted, "***")
 }
