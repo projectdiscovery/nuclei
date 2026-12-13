@@ -55,12 +55,7 @@ func importFixture(t *testing.T, source string) (string, string) {
 func runFromAnotherDirectory(t *testing.T) {
 	t.Helper()
 
-	workingDir, err := os.Getwd()
-	require.NoError(t, err)
-	require.NoError(t, os.Chdir(t.TempDir()))
-	t.Cleanup(func() {
-		_ = os.Chdir(workingDir)
-	})
+	t.Chdir(t.TempDir())
 }
 
 func TestParseResolvesHelperImportRelativeToTemplateDirectory(t *testing.T) {
@@ -167,12 +162,7 @@ func TestParseResolvesHelperImportFromRelativeTemplatePath(t *testing.T) {
 
 	templatePath, _ := importFixture(t, relativeImportTemplate)
 
-	workingDir, err := os.Getwd()
-	require.NoError(t, err)
-	require.NoError(t, os.Chdir(filepath.Dir(filepath.Dir(templatePath))))
-	t.Cleanup(func() {
-		_ = os.Chdir(workingDir)
-	})
+	t.Chdir(filepath.Dir(filepath.Dir(templatePath)))
 
 	relativeTemplatePath := filepath.Join("templates", filepath.Base(templatePath))
 	executerOptions := testutils.NewMockExecuterOptions(options, nil)

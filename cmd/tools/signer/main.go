@@ -93,7 +93,7 @@ func main() {
 	if !tmpl.Verified {
 		gologger.Info().Msgf("------------------------")
 		gologger.Info().Msg("Template is not verified, signing template")
-		imports, err := templates.SignTemplateImports(tmplSigner, template)
+		imports, _, err := templates.SignTemplateImports(tmplSigner, template)
 		if err != nil {
 			gologger.Fatal().Msgf("Failed to sign template: %s", err)
 		}
