@@ -39,6 +39,10 @@ func TestNeedsResponseOnlyForRealResponseReads(t *testing.T) {
 			Type: MatcherTypeHolder{MatcherType: DSLMatcher},
 			DSL:  []string{`'{{host}}' != ''`},
 		}, false},
+		{"dsl quoted marker that mentions the response only as data", &Matcher{
+			Type: MatcherTypeHolder{MatcherType: DSLMatcher},
+			DSL:  []string{`'{{contains(body, "response")}}' == 'true'`},
+		}, false},
 		{"dsl variable that is not the response", &Matcher{
 			Type: MatcherTypeHolder{MatcherType: DSLMatcher},
 			DSL:  []string{`contains(all_headers, 'server')`},
@@ -47,6 +51,9 @@ func TestNeedsResponseOnlyForRealResponseReads(t *testing.T) {
 			Type:  MatcherTypeHolder{MatcherType: WordsMatcher},
 			Words: []string{"{{response}}"},
 		}, true},
+		// A numbered read is covered end to end on dev already, because the _2
+		// turns on the request condition that builds the full response. The case
+		// this change is about is the unnumbered one above.
 		{"word marker reading a numbered response", &Matcher{
 			Type:  MatcherTypeHolder{MatcherType: WordsMatcher},
 			Words: []string{"prefix {{response_2}} suffix"},

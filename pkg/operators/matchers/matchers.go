@@ -245,12 +245,13 @@ func IsResponseVar(name string) bool {
 	return name == "response" || strings.HasPrefix(name, "response_")
 }
 
-// MentionsResponse reports whether any word or regex reads the response through a
-// template marker, either the {{response}} form or the §response§ form.
+// MentionsResponse reports whether any value reads the response through a
+// template marker, either the {{response}} form or the §response§ form. It covers
+// words, regexes and llm inputs, which are templates too.
 //
-// The literal text of a pattern is matched against whatever part the matcher
-// selects, so it never needs the response itself: a word such as
-// "x-response-format" is text to find in the body. Searching the raw value for the
+// Only markers count. The literal text of a word or regex is matched against the
+// part the matcher selects, so a word such as "x-response-format" is text to find
+// in the body and never needs the response itself. Searching the raw value for the
 // substring "response" counted it as a read, which made the http protocol build the
 // full raw response for matchers that never look at it.
 func MentionsResponse(values ...[]string) bool {
@@ -325,37 +326,49 @@ func mentionsResponseIdentifier(expression string) bool {
 
 // WithoutStringLiterals returns the expression with its quoted parts removed.
 // They are data for the expression, not variable names, so a word inside one says
-// nothing about what the expression reads.
+// nothing about what the expression reads. The quoted parts come from
+// findStringLiteralSpans, so the quoting rule lives in one place.
 //
 // A template marker inside a quoted part is kept: it is substituted before the
 // expression is evaluated, so `'{{response}}' != ''` does read the response
-// through its quoted operand. The http protocol's request-condition check strips
-// the same way, because a quoted `{{body_1}}` is a numbered response read.
+// through its quoted operand. The literals inside that marker are dropped too,
+// because the marker expression is code: `'{{contains(body, "response")}}'` reads
+// body and mentions response only as data.
 func WithoutStringLiterals(expression string) string {
 	var builder strings.Builder
-	var quote byte
 
-	for index := 0; index < len(expression); index++ {
-		char := expression[index]
-		switch {
-		case quote == 0 && (char == '"' || char == '\'' || char == '`'):
-			quote = char
-		case quote != 0 && char == '\\' && quote != '`' && index+1 < len(expression):
-			index++
-		case quote != 0 && char == quote:
-			quote = 0
-		case quote != 0 && char == '{' && strings.HasPrefix(expression[index:], marker.ParenthesisOpen):
-			end := strings.Index(expression[index:], marker.ParenthesisClose)
-			closing := strings.IndexByte(expression[index:], quote)
-			if end < 0 || (closing >= 0 && closing < end) {
-				continue
-			}
-			builder.WriteString(expression[index : index+end+len(marker.ParenthesisClose)])
-			index += end + len(marker.ParenthesisClose) - 1
-		case quote == 0:
-			builder.WriteByte(char)
+	last := 0
+	for _, span := range findStringLiteralSpans(expression) {
+		builder.WriteString(expression[last : span.start-1])
+		builder.WriteString(markersWithoutLiterals(expression[span.start:span.end]))
+		last = span.end
+		if last < len(expression) {
+			last++
 		}
 	}
+	builder.WriteString(expression[last:])
 
 	return builder.String()
+}
+
+// markersWithoutLiterals returns the template markers a quoted part carries, each
+// with the literals inside it removed.
+func markersWithoutLiterals(quoted string) string {
+	var builder strings.Builder
+
+	for rest := quoted; ; {
+		open := strings.Index(rest, marker.ParenthesisOpen)
+		if open < 0 {
+			return builder.String()
+		}
+		inner := rest[open+len(marker.ParenthesisOpen):]
+		closing := strings.Index(inner, marker.ParenthesisClose)
+		if closing < 0 {
+			return builder.String()
+		}
+		builder.WriteString(marker.ParenthesisOpen)
+		builder.WriteString(WithoutStringLiterals(inner[:closing]))
+		builder.WriteString(marker.ParenthesisClose)
+		rest = inner[closing+len(marker.ParenthesisClose):]
+	}
 }
