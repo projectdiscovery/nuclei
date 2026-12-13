@@ -206,6 +206,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 	var template *Template
 	var cacheableTemplate *Template
 	var err error
+	var data []byte
 
 	if !options.DoNotCache {
 		parsed, raw, cachedErr := parser.parsedTemplatesCache.HasForSyntax(filePath, parser.NoStrictSyntax)
@@ -228,10 +229,11 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 			_ = reader.Close()
 		}()
 
-		data, readErr := io.ReadAll(reader)
+		readData, readErr := io.ReadAll(reader)
 		if readErr != nil {
 			return nil, readErr
 		}
+		data = readData
 
 		template, cacheableTemplate, err = parseTemplateFromData(data, preprocessor, options)
 	}
@@ -270,7 +272,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 
 	template.Path = filePath
 	if !options.DoNotCache && cacheableTemplate != nil {
-		parser.compiledTemplatesCache.StoreWithoutRaw(filePath, cacheSafeCompiledTemplate(cacheableTemplate), err)
+		parser.compiledTemplatesCache.StoreCompiled(filePath, cacheSafeCompiledTemplate(cacheableTemplate), sha256.Sum256(data), err)
 	}
 
 	return template, nil
@@ -451,6 +453,25 @@ func Parse(filePath string, preprocessor Preprocessor, options *protocols.Execut
 	return parseFromSource(filePath, preprocessor, options, parser)
 }
 
+// sourceDigest returns the digest of a template's current source, and whether
+// the source could be read at all.
+func sourceDigest(filePath string, options *protocols.ExecutorOptions) ([sha256.Size]byte, bool) {
+	reader, err := utils.ReaderFromPathOrURL(filePath, options.Catalog)
+	if err != nil {
+		return [sha256.Size]byte{}, false
+	}
+	defer func() {
+		_ = reader.Close()
+	}()
+
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return [sha256.Size]byte{}, false
+	}
+
+	return sha256.Sum256(data), true
+}
+
 func parseCompiledTemplateFromCache(filePath string, preprocessor Preprocessor, options *protocols.ExecutorOptions, parser *Parser) (*Template, bool, error) {
 	value, _, err := parser.compiledTemplatesCache.Has(filePath)
 	if value == nil || err != nil {
@@ -458,6 +479,19 @@ func parseCompiledTemplateFromCache(filePath string, preprocessor Preprocessor, 
 	}
 	if value.Options == nil {
 		return nil, false, nil
+	}
+
+	// The entry is keyed by path, and its stat check can be satisfied by a
+	// rewrite that keeps the size and modification time. A compiled entry holds
+	// no source bytes, so the digest it was compiled from is compared with the
+	// file: a verdict or a compiled request for content the file no longer
+	// holds is not served.
+	if digest, ok := parser.compiledTemplatesCache.Digest(filePath); ok {
+		current, readable := sourceDigest(filePath, options)
+		if !readable || current != digest {
+			parser.compiledTemplatesCache.Delete(filePath)
+			return nil, false, nil
+		}
 	}
 
 	// Copy the template, apply new options, and recompile requests
