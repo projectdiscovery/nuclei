@@ -5,15 +5,13 @@ import (
 	"context"
 	"errors"
 
-	"fmt"
-
 	utils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
 
 func memoizedisPostgres(ctx context.Context, executionId string, host string, port int) (bool, error) {
-	hash := "isPostgres" + ":" + fmt.Sprint(executionId) + ":" + fmt.Sprint(host) + ":" + fmt.Sprint(port)
+	hash := protocolstate.MemoKey("postgres.isPostgres", executionId, host, port)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return isPostgres(ctx, executionId, host, port)
@@ -29,7 +27,7 @@ func memoizedisPostgres(ctx context.Context, executionId string, host string, po
 }
 
 func memoizedexecuteQuery(ctx context.Context, executionId string, host string, port int, username string, password string, dbName string, query string) (*utils.SQLResult, error) {
-	hash := "executeQuery" + ":" + fmt.Sprint(executionId) + ":" + fmt.Sprint(host) + ":" + fmt.Sprint(port) + ":" + fmt.Sprint(username) + ":" + fmt.Sprint(password) + ":" + fmt.Sprint(dbName) + ":" + fmt.Sprint(query)
+	hash := protocolstate.MemoKey("postgres.executeQuery", executionId, host, port, username, password, dbName, query)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return executeQuery(ctx, executionId, host, port, username, password, dbName, query)
@@ -45,7 +43,7 @@ func memoizedexecuteQuery(ctx context.Context, executionId string, host string, 
 }
 
 func memoizedconnect(ctx context.Context, executionId string, host string, port int, username string, password string, dbName string) (bool, error) {
-	hash := "connect" + ":" + fmt.Sprint(executionId) + ":" + fmt.Sprint(host) + ":" + fmt.Sprint(port) + ":" + fmt.Sprint(username) + ":" + fmt.Sprint(password) + ":" + fmt.Sprint(dbName)
+	hash := protocolstate.MemoKey("postgres.connect", executionId, host, port, username, password, dbName)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return connect(ctx, executionId, host, port, username, password, dbName)

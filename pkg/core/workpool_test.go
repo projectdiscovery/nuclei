@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,8 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless"
+	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	tmpltypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -171,4 +174,194 @@ func scanTemplates(workflow bool, options *types.Options, runsMu *sync.Mutex, ru
 	}
 
 	return list
+}
+
+// A self-contained template is a template execution, so the template pools
+// bound it: -c is how many templates run at once, and without a slot every
+// self-contained template of the scan starts together.
+//
+//nolint:paralleltest,exhaustruct,exhaustruct_v5 // fixtures keep zero-value defaults
+func TestExecuteAllSelfContainedHonorsTemplateConcurrency(t *testing.T) {
+	const (
+		templateCount = 4
+		threads       = 1
+	)
+
+	executer := &adaptiveConcurrencyExecuter{delay: 20 * time.Millisecond}
+	options := &types.Options{
+		BulkSize:                1,
+		TemplateThreads:         threads,
+		HeadlessBulkSize:        1,
+		HeadlessTemplateThreads: threads,
+	}
+	engine := New(options)
+
+	templatesList := make([]*templates.Template, 0, templateCount)
+	for index := range templateCount {
+		templatesList = append(templatesList, &templates.Template{
+			ID:            fmt.Sprintf("self-contained-%d", index),
+			Path:          fmt.Sprintf("self-contained-%d.yaml", index),
+			SelfContained: true,
+			TotalRequests: 1,
+			Executer:      executer,
+		})
+	}
+
+	var results atomic.Bool
+	var waitGroup sync.WaitGroup
+	engine.executeAllSelfContained(context.Background(), templatesList, &results, &waitGroup)
+	waitGroup.Wait()
+
+	require.Equal(t, int32(templateCount), executer.completed.Load())
+	require.LessOrEqual(t, executer.maxInFlight.Load(), int32(threads),
+		"self-contained templates ran past the template concurrency")
+}
+
+//nolint:paralleltest,exhaustruct,exhaustruct_v5 // fixtures keep zero-value defaults
+func TestExecuteAllSelfContainedHonorsHeadlessConcurrency(t *testing.T) {
+	const (
+		templateCount   = 4
+		headlessThreads = 1
+	)
+
+	executer := &adaptiveConcurrencyExecuter{delay: 20 * time.Millisecond}
+	options := &types.Options{
+		BulkSize:                1,
+		TemplateThreads:         4,
+		HeadlessBulkSize:        1,
+		HeadlessTemplateThreads: headlessThreads,
+	}
+	engine := New(options)
+
+	templatesList := make([]*templates.Template, 0, templateCount)
+	for index := range templateCount {
+		templatesList = append(templatesList, &templates.Template{
+			ID:               fmt.Sprintf("self-contained-headless-%d", index),
+			Path:             fmt.Sprintf("self-contained-headless-%d.yaml", index),
+			SelfContained:    true,
+			RequestsHeadless: []*headless.Request{{}},
+			TotalRequests:    1,
+			Executer:         executer,
+		})
+	}
+
+	var results atomic.Bool
+	var waitGroup sync.WaitGroup
+	engine.executeAllSelfContained(context.Background(), templatesList, &results, &waitGroup)
+	waitGroup.Wait()
+
+	require.Equal(t, int32(templateCount), executer.completed.Load())
+	require.LessOrEqual(t, executer.maxInFlight.Load(), int32(headlessThreads),
+		"headless self-contained templates ran past -headc concurrency")
+}
+
+//nolint:paralleltest,exhaustruct,exhaustruct_v5 // fixtures keep zero-value defaults
+func TestExecuteAllSelfContainedHonorsDynamicTemplateThreadsProvider(t *testing.T) {
+	const templateCount = 4
+
+	var currentConcurrency atomic.Int32
+	currentConcurrency.Store(1)
+
+	executer := &adaptiveConcurrencyExecuter{delay: 20 * time.Millisecond}
+	options := &types.Options{
+		BulkSize:                1,
+		TemplateThreads:         4,
+		HeadlessBulkSize:        1,
+		HeadlessTemplateThreads: 1,
+	}
+	options.SetTemplateThreadsProvider(func() int { return int(currentConcurrency.Load()) })
+	engine := New(options)
+
+	templatesList := make([]*templates.Template, 0, templateCount)
+	for index := range templateCount {
+		templatesList = append(templatesList, &templates.Template{
+			ID:            fmt.Sprintf("self-contained-dynamic-%d", index),
+			Path:          fmt.Sprintf("self-contained-dynamic-%d.yaml", index),
+			SelfContained: true,
+			TotalRequests: 1,
+			Executer:      executer,
+		})
+	}
+
+	var results atomic.Bool
+	var waitGroup sync.WaitGroup
+	engine.executeAllSelfContained(context.Background(), templatesList, &results, &waitGroup)
+	waitGroup.Wait()
+
+	require.Equal(t, int32(templateCount), executer.completed.Load())
+	require.LessOrEqual(t, executer.maxInFlight.Load(), int32(1),
+		"self-contained templates must respect dynamic SetTemplateThreadsProvider limit")
+}
+
+type blockingSelfContainedExecuter struct {
+	started chan struct{}
+	release chan struct{}
+	runs    atomic.Int32
+}
+
+func (b *blockingSelfContainedExecuter) Compile() error              { return nil }
+func (b *blockingSelfContainedExecuter) Requests() int                 { return 1 }
+func (b *blockingSelfContainedExecuter) Options() *protocols.ExecutorOptions { return nil }
+func (b *blockingSelfContainedExecuter) Execute(_ *scan.ScanContext) (bool, error) {
+	if b.runs.Add(1) == 1 {
+		close(b.started)
+	}
+	<-b.release
+	return false, nil
+}
+func (b *blockingSelfContainedExecuter) ExecuteWithResults(_ *scan.ScanContext) ([]*output.ResultEvent, error) {
+	return nil, nil
+}
+
+//nolint:paralleltest,exhaustruct,exhaustruct_v5 // fixtures keep zero-value defaults
+func TestExecuteAllSelfContainedStopsOnContextCancelWhileWaiting(t *testing.T) {
+	executer := &blockingSelfContainedExecuter{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	options := &types.Options{
+		BulkSize:                1,
+		TemplateThreads:         1,
+		HeadlessBulkSize:        1,
+		HeadlessTemplateThreads: 1,
+	}
+	engine := New(options)
+
+	templatesList := make([]*templates.Template, 0, 4)
+	for index := range 4 {
+		templatesList = append(templatesList, &templates.Template{
+			ID:            fmt.Sprintf("self-contained-cancel-%d", index),
+			Path:          fmt.Sprintf("self-contained-cancel-%d.yaml", index),
+			SelfContained: true,
+			TotalRequests: 1,
+			Executer:      executer,
+		})
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var results atomic.Bool
+	var waitGroup sync.WaitGroup
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		engine.executeAllSelfContained(ctx, templatesList, &results, &waitGroup)
+	}()
+
+	<-executer.started
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		close(executer.release)
+		t.Fatal("executeAllSelfContained stayed blocked after context cancel")
+	}
+
+	close(executer.release)
+	waitGroup.Wait()
+
+	require.Equal(t, int32(1), executer.runs.Load(),
+		"cancelled executeAllSelfContained must not admit remaining templates")
 }

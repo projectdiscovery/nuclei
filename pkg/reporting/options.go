@@ -17,6 +17,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/trackers/gitlab"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/trackers/jira"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/trackers/linear"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/trackers/servicenow"
 	"github.com/projectdiscovery/retryablehttp-go"
 )
 
@@ -38,6 +39,8 @@ type Options struct {
 	Jira *jira.Options `yaml:"jira"`
 	// Linear contains configuration options for Linear Issue Tracker
 	Linear *linear.Options `yaml:"linear"`
+	// ServiceNow contains configuration options for ServiceNow Issue Tracker
+	ServiceNow *servicenow.Options `yaml:"servicenow"`
 	// MarkdownExporter contains configuration options for Markdown Exporter Module
 	MarkdownExporter *markdown.Options `yaml:"markdown"`
 	// SarifExporter contains configuration options for Sarif Exporter Module

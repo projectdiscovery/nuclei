@@ -45,7 +45,7 @@ func renderInfo(results []*output.ResultEvent, data map[string]interface{}) []*o
 // their names in the JSON output. Those win over the event's keys: in an http
 // event host is the raw input URL, while the output reports the hostname.
 func infoValues(result *output.ResultEvent, data map[string]interface{}) map[string]interface{} {
-	values := make(map[string]interface{}, len(data)+9)
+	values := make(map[string]interface{}, len(data))
 	maps.Copy(values, data)
 	for key, value := range map[string]string{
 		"host":           result.Host,

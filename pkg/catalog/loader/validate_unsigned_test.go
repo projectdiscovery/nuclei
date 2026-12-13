@@ -1,0 +1,206 @@
+package loader
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/gologger/formatter"
+	"github.com/projectdiscovery/gologger/levels"
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
+	"github.com/projectdiscovery/nuclei/v3/pkg/loader/workflow"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/globalmatchers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	templatesigner "github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
+	"github.com/stretchr/testify/require"
+)
+
+const unsignedTemplate = `id: unsigned-validate
+
+info:
+  name: Unsigned validate
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers:
+      - type: status
+        status:
+          - 200
+`
+
+// TestValidateTemplatesRejectsTemplateTheScanWouldSkip covers the two verdicts
+// a single binary used to give for one unsigned template: with
+// -disable-unsigned-templates a scan refuses to run it ("no templates provided
+// for scan") while -validate called it valid.
+func TestValidateTemplatesRejectsTemplateTheScanWouldSkip(t *testing.T) {
+	templatePath := filepath.Join(t.TempDir(), "unsigned-validate.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(unsignedTemplate), 0o600))
+
+	store, output := newValidateStore(t, "loader-unsigned-skipped", templatePath)
+	store.config.ExecutorOptions.Options.DisableUnsignedTemplates = true
+
+	require.Error(t, store.ValidateTemplates())
+	require.Contains(t, output.String(), "would be skipped by the scan")
+	require.Contains(t, output.String(), "unsigned-validate")
+}
+
+// TestValidateTemplatesAcceptsUnsignedTemplateWithoutTheFlag keeps the check
+// narrow: without -disable-unsigned-templates the scan runs the template, so
+// validation passes.
+func TestValidateTemplatesAcceptsUnsignedTemplateWithoutTheFlag(t *testing.T) {
+	templatePath := filepath.Join(t.TempDir(), "unsigned-validate.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(unsignedTemplate), 0o600))
+
+	store, _ := newValidateStore(t, "loader-unsigned-allowed", templatePath)
+	store.config.ExecutorOptions.Options.DisableUnsignedTemplates = false
+
+	require.NoError(t, store.ValidateTemplates())
+}
+
+// TestValidateTemplatesGlobalMatchersWithDisableUnsignedTemplates ensures a
+// global-matchers template (where templates.Parse returns nil, nil) does not
+// panic and validates cleanly whether -disable-unsigned-templates is false or true.
+func TestValidateTemplatesGlobalMatchersWithDisableUnsignedTemplates(t *testing.T) {
+	globalMatchersTemplate := `id: validate-global-matchers
+
+info:
+  name: Validate Global Matchers
+  author: pdteam
+  severity: info
+
+http:
+  - global-matchers: true
+    matchers:
+      - type: word
+        words:
+          - validate-global-matchers
+`
+	templatePath := filepath.Join(t.TempDir(), "global-matchers.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(globalMatchersTemplate), 0o600))
+
+	for _, dut := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dut=%v", dut), func(t *testing.T) {
+			store, _ := newValidateStore(t, fmt.Sprintf("loader-global-matchers-dut-%v", dut), templatePath)
+			store.config.ExecutorOptions.Options.EnableGlobalMatchersTemplates = true
+			store.config.ExecutorOptions.GlobalMatchers = globalmatchers.New()
+			store.config.ExecutorOptions.Options.DisableUnsignedTemplates = dut
+
+			require.NotPanics(t, func() {
+				require.NoError(t, store.ValidateTemplates())
+			})
+		})
+	}
+}
+
+// TestValidateTemplatesAcceptsSignedTemplateWithDisableUnsignedTemplates
+// verifies that a properly signed template passes validation when
+// -disable-unsigned-templates is enabled.
+func TestValidateTemplatesAcceptsSignedTemplateWithDisableUnsignedTemplates(t *testing.T) {
+	runtimeSigner, err := templatesigner.NewTemplateSignerFromFiles("../../templates/signer/testdata/ci.crt", "../../templates/signer/testdata/ci-private-key.pem")
+	require.NoError(t, err)
+
+	original := templatesigner.DefaultTemplateVerifiers
+	t.Cleanup(func() { templatesigner.DefaultTemplateVerifiers = original })
+	require.NoError(t, templatesigner.AddSignerToDefault(runtimeSigner))
+
+	source := `id: signed-validate
+
+info:
+  name: Signed validate
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers:
+      - type: status
+        status:
+          - 200
+`
+	signature, err := runtimeSigner.Sign([]byte(source), &templates.Template{})
+	require.NoError(t, err)
+
+	templatePath := filepath.Join(t.TempDir(), "signed-validate.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(source+"\n"+signature), 0o600))
+
+	store, _ := newValidateStore(t, "loader-signed-allowed", templatePath)
+	store.config.ExecutorOptions.Options.DisableUnsignedTemplates = true
+
+	require.NoError(t, store.ValidateTemplates())
+}
+
+// TestValidateTemplatesAcceptsUnsignedWorkflowWithDisableUnsignedTemplates
+// checks that an unsigned workflow passes validation with
+// -disable-unsigned-templates both when passed via -w and when passed via -t.
+func TestValidateTemplatesAcceptsUnsignedWorkflowWithDisableUnsignedTemplates(t *testing.T) {
+	dir := t.TempDir()
+	subTemplatePath := filepath.Join(dir, "sub-template.yaml")
+	require.NoError(t, os.WriteFile(subTemplatePath, []byte(unsignedTemplate), 0o600))
+
+	workflowContent := fmt.Sprintf(`id: unsigned-workflow-validate
+
+info:
+  name: Unsigned workflow validate
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: %s
+`, subTemplatePath)
+	workflowPath := filepath.Join(dir, "unsigned-workflow.yaml")
+	require.NoError(t, os.WriteFile(workflowPath, []byte(workflowContent), 0o600))
+
+	t.Run("via -t", func(t *testing.T) {
+		store, _ := newValidateStore(t, "loader-unsigned-workflow-t", workflowPath)
+		store.config.ExecutorOptions.Options.DisableUnsignedTemplates = true
+
+		require.NoError(t, store.ValidateTemplates())
+	})
+
+	t.Run("via -w", func(t *testing.T) {
+		options := testutils.DefaultOptions.Copy()
+		var output bytes.Buffer
+		logger := &gologger.Logger{}
+		logger.SetFormatter(formatter.NewCLI(false))
+		logger.SetWriter(&utils.CaptureWriter{Buffer: &output})
+		logger.SetMaxLevel(levels.LevelDebug)
+		options.Logger = logger
+		options.ExecutionId = "loader-unsigned-workflow-w"
+		options.Workflows = []string{workflowPath}
+		options.Validate = true
+		options.DisableUnsignedTemplates = true
+		options.TemplateLoadingConcurrency = 1
+		testutils.Init(options)
+		t.Cleanup(func() {
+			testutils.Cleanup(options)
+		})
+
+		catalog := disk.NewCatalog("")
+		executerOpts := testutils.NewMockExecuterOptions(options, nil)
+		executerOpts.Catalog = catalog
+		parser := templates.NewParser()
+		parser.ShouldValidate = true
+		executerOpts.Parser = parser
+		executerOpts.Logger = options.Logger
+
+		workflowLoader, err := workflow.NewLoader(executerOpts)
+		require.NoError(t, err)
+		executerOpts.WorkflowLoader = workflowLoader
+
+		store, err := New(NewConfig(options, catalog, executerOpts))
+		require.NoError(t, err)
+
+		require.NoError(t, store.ValidateTemplates())
+	})
+}

@@ -2,6 +2,7 @@ package component
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -95,12 +96,15 @@ func (q *Header) Rebuild() (*retryablehttp.Request, error) {
 			value = vx
 		}
 		if v, ok := value.([]interface{}); ok {
+			// the clone already carries the original values, drop them
+			// first so Add does not duplicate every value
+			cloned.Header.Del(key)
 			for _, vv := range v {
-				cloned.Header.Add(key, vv.(string))
+				cloned.Header.Add(key, fmt.Sprint(vv))
 			}
 			return true
 		}
-		cloned.Header.Set(key, value.(string))
+		cloned.Header.Set(key, fmt.Sprint(value))
 		return true
 	})
 	return cloned, nil
