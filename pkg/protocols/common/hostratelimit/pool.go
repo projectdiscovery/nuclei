@@ -216,6 +216,15 @@ func NewPerHostRateLimitPool(size int, maxIdleTime, maxLifetime time.Duration, o
 		cache: expirable.NewLRU[string, *rateLimitEntry](
 			size,
 			func(key string, value *rateLimitEntry) {
+				// An entry leaving the pool takes its budget with it. A request
+				// waiting on that limiter would otherwise wait out a delay that
+				// no one will ever serve, such as the rest of an -rl window for
+				// a host the pool has since forgotten, and fail as if the host
+				// had stopped answering. Stop releases those waiters, exactly as
+				// closing the pool does. Every path out of the cache goes through
+				// this hook: capacity eviction, the TTL, a maxLifetime removal,
+				// EvictHost, Resize and Purge.
+				value.limiter.Stop()
 				gologger.Debug().Msgf("[perhost-ratelimit-pool] Evicted rate limiter for %s (age: %v, accesses: %d)",
 					key, time.Since(value.createdAt), value.accessCount.Load())
 			},
@@ -352,12 +361,8 @@ func (p *PerHostRateLimitPool) EvictHost(host string) bool {
 }
 
 func (p *PerHostRateLimitPool) EvictAll() {
-	keys := p.cache.Keys()
-	for _, key := range keys {
-		if entry, ok := p.cache.Peek(key); ok && entry != nil && entry.limiter != nil {
-			entry.limiter.Stop()
-		}
-	}
+	// Purge runs the eviction hook for every entry, which stops its limiter, so
+	// the waiters of the whole pool are released here as well.
 	count := p.cache.Len()
 	p.cache.Purge()
 	p.evictions.Add(uint64(count))
