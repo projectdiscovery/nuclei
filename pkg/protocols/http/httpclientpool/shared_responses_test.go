@@ -48,6 +48,22 @@ func sharedGet(t *testing.T, transport http.RoundTripper, method, url, templateI
 	return string(body)
 }
 
+// sharedGetPickedUserAgent sends a GET whose User-Agent nuclei picked, the way
+// build_request marks it, so the key leaves that value out.
+func sharedGetPickedUserAgent(t *testing.T, transport http.RoundTripper, url, templateID, picked string) string {
+	t.Helper()
+	ctx := WithPickedUserAgent(WithSharedResponse(context.Background(), templateID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	require.NoError(t, err)
+	req.Header["User-Agent"] = []string{picked}
+	resp, err := transport.RoundTrip(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return string(body)
+}
+
 func TestSharedResponsesSendEachRequestOncePerScan(t *testing.T) {
 	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -78,9 +94,8 @@ func TestSharedResponsesSendEachRequestOncePerScan(t *testing.T) {
 	sharedGet(t, transport, http.MethodGet, server.URL+"/a", "three", http.Header{"Cookie": {"session=1"}})
 	require.EqualValues(t, 4, hits.Load(), "other cookies make another request")
 
-	picked := func(i int) http.Header { return http.Header{"User-Agent": {useragent.UserAgents[i].Raw}} }
-	sharedGet(t, transport, http.MethodGet, server.URL+"/b", "one", picked(0))
-	sharedGet(t, transport, http.MethodGet, server.URL+"/b", "two", picked(1))
+	sharedGetPickedUserAgent(t, transport, server.URL+"/b", "one", useragent.UserAgents[0].Raw)
+	sharedGetPickedUserAgent(t, transport, server.URL+"/b", "two", useragent.UserAgents[1].Raw)
 	require.EqualValues(t, 5, hits.Load(), "a User-Agent nuclei picked at random is not part of the request")
 	sharedGet(t, transport, http.MethodGet, server.URL+"/b", "three", http.Header{"User-Agent": {"custom-scanner"}})
 	require.EqualValues(t, 6, hits.Load(), "one a template sets is")
@@ -428,4 +443,26 @@ func TestSharedResponsesIsolateDialIPAndSNI(t *testing.T) {
 	// identical exact SNI still shares across templates
 	require.Equal(t, bSNIA, do(context.WithValue(context.Background(), fastdialer.SniName, "vhost-a.test"), "https://sni.test/", "tpl-sni-6"))
 	require.EqualValues(t, 10, hits.Load())
+}
+
+// TestSharedResponsesKeepDistinctExplicitUserAgents pins a reuse decision that
+// costs a result: two templates that set different User-Agent values taken
+// from nuclei's own list send different bytes, so the second one must not be
+// handed the first one's response.
+func TestSharedResponsesKeepDistinctExplicitUserAgents(t *testing.T) {
+	require.GreaterOrEqual(t, len(useragent.UserAgents), 2)
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "ua:"+r.UserAgent())
+	}))
+	defer server.Close()
+	transport := newSharingTransport(http.DefaultTransport)
+
+	first := sharedGet(t, transport, http.MethodGet, server.URL+"/a", "one", http.Header{"User-Agent": {useragent.UserAgents[0].Raw}})
+	second := sharedGet(t, transport, http.MethodGet, server.URL+"/a", "two", http.Header{"User-Agent": {useragent.UserAgents[1].Raw}})
+
+	require.Equal(t, "ua:"+useragent.UserAgents[0].Raw, first)
+	require.Equal(t, "ua:"+useragent.UserAgents[1].Raw, second)
+	require.Equal(t, int32(2), hits.Load(), "each distinct User-Agent has to reach the server")
 }

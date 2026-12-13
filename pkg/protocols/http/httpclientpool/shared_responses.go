@@ -18,7 +18,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
-	"github.com/projectdiscovery/useragent"
 )
 
 // Templates send many requests another template already sent to the same
@@ -262,17 +261,18 @@ func (s *storedResponse) copyFor(req *http.Request) *http.Response {
 	return &resp
 }
 
-// randomUserAgents are the values nuclei picks a User-Agent from for every
-// request a template does not set one for. Two templates sending the same
-// request almost never pick the same one, and either could have picked the
-// other's, so a picked User-Agent is left out of the key.
-var randomUserAgents = sync.OnceValue(func() map[string]struct{} {
-	values := make(map[string]struct{}, len(useragent.UserAgents))
-	for _, userAgent := range useragent.UserAgents {
-		values[userAgent.Raw] = struct{}{}
-	}
-	return values
-})
+// pickedUserAgentKey marks a request whose User-Agent nuclei picked at random
+// instead of the template setting one.
+type pickedUserAgentKey struct{}
+
+// WithPickedUserAgent marks the request of a template that does not set a
+// User-Agent, so the one nuclei picked for it is left out of the key: two
+// templates sending the same request almost never pick the same value, and
+// either could have picked the other's. A User-Agent a template sets is part
+// of the request, even when it is one of the values nuclei picks from.
+func WithPickedUserAgent(ctx context.Context) context.Context {
+	return context.WithValue(ctx, pickedUserAgentKey{}, true)
+}
 
 // dialIPOverride returns the canonical dial IP override for req, matching
 // fastdialer.pinnedIP precedence (fastdialer.IP over per-host ResolveOverride).
@@ -313,9 +313,10 @@ func sharedRequestKey(req *http.Request) string {
 		key.WriteByte(':')
 		key.WriteString(sni)
 	}
+	pickedUserAgent := req.Context().Value(pickedUserAgentKey{}) != nil
 	for _, name := range slices.Sorted(maps.Keys(req.Header)) {
 		values := req.Header[name]
-		if _, picked := randomUserAgents()[req.Header.Get("User-Agent")]; name == "User-Agent" && len(values) == 1 && picked {
+		if pickedUserAgent && name == "User-Agent" {
 			continue
 		}
 		for _, value := range values {
