@@ -53,6 +53,37 @@ func Replace(template string, values map[string]interface{}) string {
 	return builder.String()
 }
 
+// Finder walks the placeholders of one template.
+//
+// Replace uses it to read a template once. A caller that walks the same text for
+// another reason, such as the expression renderer, which also has to step over
+// the markers it evaluates, can drive it directly: both then share one read of
+// the text instead of scanning it twice.
+//
+// Positions asked for must not decrease, as they never do in a left-to-right
+// walk.
+type Finder struct {
+	scan scanner
+}
+
+// NewFinder returns a finder over template that resolves placeholders from values.
+func NewFinder(template string, values map[string]any) *Finder {
+	return &Finder{scan: newScanner(template, values)}
+}
+
+// Next returns the index of the next placeholder at or after from that can
+// still be closed, or -1 when there is none.
+func (f *Finder) Next(from int) int {
+	return f.scan.nextPlaceholder(from)
+}
+
+// Resolve returns the value of the placeholder that starts at pos, and the
+// index just past it. It reports false when the placeholder names no value,
+// which leaves it as text.
+func (f *Finder) Resolve(pos int) (string, int, bool) {
+	return f.scan.resolve(pos)
+}
+
 // directLookupLimit is the longest candidate key that resolve looks up in
 // values without first comparing it to the longest key there.
 const directLookupLimit = 32
