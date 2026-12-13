@@ -7,6 +7,8 @@ import (
 	"github.com/projectdiscovery/dsl"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/govaluate"
+	"strings"
+
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/useragent"
 	stringsutil "github.com/projectdiscovery/utils/strings"
@@ -64,6 +66,26 @@ func init() {
 			return nil, fmt.Errorf("%s: %w", name, ErrNetworkHelpersDisabled)
 		}
 	}
+	// compare_versions reads the operators a template author writes. The version
+	// library spells equality "=" and rejects "==", which is the operator most
+	// authors reach for first, so "==" is rewritten before the constraint is
+	// parsed. Every other operator passes through untouched.
+	if compareVersions, ok := HelperFunctions["compare_versions"]; ok {
+		HelperFunctions["compare_versions"] = func(args ...interface{}) (interface{}, error) {
+			if len(args) < 2 {
+				return nil, dsl.ErrInvalidDslFunction
+			}
+
+			normalized := make([]interface{}, 0, len(args))
+			normalized = append(normalized, args[0])
+			for _, constraint := range args[1:] {
+				normalized = append(normalized, strings.ReplaceAll(types.ToString(constraint), "==", "="))
+			}
+
+			return compareVersions(normalized...)
+		}
+	}
+
 	FunctionNames = dsl.GetFunctionNames(HelperFunctions)
 }
 
