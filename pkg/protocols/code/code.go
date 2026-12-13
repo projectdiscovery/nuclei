@@ -2,11 +2,14 @@ package code
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/alecthomas/chroma/v2/quick"
 	"github.com/ditashi/jsbeautifier-go/jsbeautifier"
@@ -36,7 +39,10 @@ import (
 )
 
 const (
-	pythonEnvRegex = `os\.getenv\(['"]([^'"]+)['"]\)`
+	// The variable name excludes "$": a $-reference inside the call is a bash
+	// reference substituted textually by the runtime, and must fall through to
+	// the bash alternative below instead of being swallowed as a python name.
+	pythonEnvRegex = `os\.getenv\(['"]([^'"$]+)['"]\)`
 )
 
 var (
@@ -457,23 +463,69 @@ func fmtStdout(data string) string {
 
 // interpretEnvVars replaces environment variables in the input string
 func interpretEnvVars(source string, vars map[string]interface{}) string {
-	// bash mode
-	if strings.Contains(source, "$") {
-		for k, v := range vars {
-			source = strings.ReplaceAll(source, "$"+k, fmt.Sprintf("%s", v))
+	if !strings.Contains(source, "$") && !strings.Contains(source, "os.getenv") {
+		return source
+	}
+	names := make([]string, 0, len(vars))
+	for k := range vars {
+		// Environment variable names are arbitrary bytes on Unix; a name that
+		// is not valid UTF-8 cannot appear in a regexp pattern (compilation
+		// fails), so it can never be matched either and is skipped.
+		if k != "" && utf8.ValidString(k) {
+			names = append(names, k)
 		}
 	}
-	// python mode
-	if strings.Contains(source, "os.getenv") {
-		matches := pythonEnvRegexCompiled.FindAllStringSubmatch(source, -1)
-		for _, match := range matches {
-			if len(match) == 0 {
-				continue
+	if len(names) == 0 {
+		return source
+	}
+	// Longer names first in the alternation, so "$HOMEDRIVE" is not corrupted
+	// by an earlier "$HOME" replacement, and in a fixed order, so repeated
+	// dumps of the same source read the same.
+	slices.SortFunc(names, func(a, b string) int { return cmp.Or(cmp.Compare(len(b), len(a)), strings.Compare(a, b)) })
+	quoted := make([]string, 0, len(names))
+	for _, k := range names {
+		quoted = append(quoted, regexp.QuoteMeta(k))
+	}
+	// Both modes substitute in a single pass over the original source: a match
+	// is replaced once and its replacement is never rescanned, so an env value
+	// that itself looks like a variable reference stays verbatim in the dump
+	// ("$HOME" as a password does not expand to the home directory).
+	combinedEnvRegex := regexp.MustCompile(pythonEnvRegex + `|\$(` + strings.Join(quoted, "|") + `)`)
+	return combinedEnvRegex.ReplaceAllStringFunc(source, func(match string) string {
+		if sub := pythonEnvRegexCompiled.FindStringSubmatch(match); sub != nil {
+			if value, ok := vars[sub[1]]; ok {
+				return pythonStringLiteral(fmt.Sprintf("%s", value))
 			}
-			source = strings.ReplaceAll(source, fmt.Sprintf("os.getenv('%s')", match), fmt.Sprintf("'%s'", vars[match[0]]))
+			return match
+		}
+		return fmt.Sprintf("%s", vars[match[1:]])
+	})
+}
+
+// pythonStringLiteral renders value as a single-quoted python string literal,
+// so the dumped source stays valid python for values containing quotes,
+// backslashes or line breaks.
+func pythonStringLiteral(value string) string {
+	var sb strings.Builder
+	sb.WriteByte('\'')
+	for _, r := range value {
+		switch r {
+		case '\\':
+			sb.WriteString(`\\`)
+		case '\'':
+			sb.WriteString(`\'`)
+		case '\n':
+			sb.WriteString(`\n`)
+		case '\r':
+			sb.WriteString(`\r`)
+		case '\t':
+			sb.WriteString(`\t`)
+		default:
+			sb.WriteRune(r)
 		}
 	}
-	return source
+	sb.WriteByte('\'')
+	return sb.String()
 }
 
 func beautifyJavascript(code string) string {

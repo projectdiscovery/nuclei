@@ -124,3 +124,11 @@ func TestFindExistingIssueCloudClosesErrorResponse(t *testing.T) {
 	require.ErrorContains(t, err, "jql rejected")
 	tracker.requireAllClosed(t)
 }
+
+func TestJiraCreateTableEscapesPipeAndNewline(t *testing.T) {
+	f := &Formatter{}
+	table, err := f.CreateTable([]string{"Key", "Value"}, [][]string{{"refs", "a|b\nc"}})
+	require.NoError(t, err)
+	require.Contains(t, table, `a\|b\\c`)
+	require.Equal(t, 2, strings.Count(strings.TrimSpace(table), "\n")+1)
+}

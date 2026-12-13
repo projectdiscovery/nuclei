@@ -85,3 +85,40 @@ func TestGetCopyIfAddressOutdated(t *testing.T) {
 		require.Same(t, ctx, GetCopyIfAddressOutdated(ctx, "https://127.0.0.1/n1"))
 	})
 }
+
+// TestPortDerivesSchemeDefault covers #8738: a portless http or https input has
+// no explicit port, so {{Port}} was empty while Address already used 80/443.
+// A template that builds an address as {{Host}}:{{Port}} then dials port 0.
+func TestPortDerivesSchemeDefault(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"https without a port", "https://example.com/", "443"},
+		{"http without a port", "http://example.com/", "80"},
+		{"https with a path and query", "https://example.com/a/b?c=d", "443"},
+		{"https with an explicit port", "https://example.com:8443/", "8443"},
+		{"http with an explicit port", "http://example.com:8080/", "8080"},
+		{"bare host with a port keeps it", "example.com:22", "22"},
+		{"bare host without a port stays empty", "example.com", ""},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			input := NewMetaInput()
+			input.Input = test.input
+			require.Equal(t, test.want, input.Port(), "MetaInput.Port()")
+
+			ctx := NewWithInput(context.Background(), test.input)
+			require.Equal(t, test.want, ctx.Port(), "Context.Port()")
+		})
+	}
+
+	t.Run("port and address agree for a portless https input", func(t *testing.T) {
+		input := NewMetaInput()
+		input.Input = "https://example.com/"
+		require.Equal(t, "443", input.Port())
+		require.Equal(t, "example.com:443", input.Address())
+	})
+}
