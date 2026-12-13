@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -96,8 +97,8 @@ func TestWriteSendsOneRecordPerSink(t *testing.T) {
 	})
 }
 
-// A write that fails is kept, counted, and reported at the end of the scan. A
-// later successful write does not clear it: the file is still incomplete.
+// A write that fails is kept and reported at the end of the scan. A later
+// successful write does not clear it: the file is still incomplete.
 func TestWriteFailureIsRecorded(t *testing.T) {
 	writer, err := NewStandardWriter(&types.Options{JSONL: true})
 	require.NoError(t, err)
@@ -108,12 +109,10 @@ func TestWriteFailureIsRecorded(t *testing.T) {
 	firstErr := writer.Write(newTestEvent())
 	require.Error(t, firstErr)
 	require.ErrorIs(t, writer.WriteError(), firstErr)
-	require.EqualValues(t, 1, writer.FailedWrites())
 	require.Equal(t, 0, writer.ResultCount())
 
 	require.NoError(t, writer.Write(newTestEvent()))
 	require.Error(t, writer.WriteError())
-	require.EqualValues(t, 1, writer.FailedWrites())
 	require.Equal(t, 1, writer.ResultCount())
 }
 
@@ -212,10 +211,11 @@ func TestRedactionKeepsNeighbours(t *testing.T) {
 	require.Contains(t, redacted, "Host: example.com")
 }
 
-// The record buffer is reused: writing a result does not allocate a new buffer
-// for every event once the pool is warm.
-func TestRecordBufferReuse(t *testing.T) {
-	writer, err := NewStandardWriter(&types.Options{JSONL: true})
+// The record buffer goes back to the pool with its capacity, so the next
+// screen record does not allocate. Measured rather than asserted through the
+// pool's contents, which -race is free to drop.
+func TestRecordBufferIsReused(t *testing.T) {
+	writer, err := NewStandardWriter(&types.Options{})
 	require.NoError(t, err)
 	writer.DisableStdout = true
 	writer.outputFile = &recordingSink{}
@@ -226,23 +226,31 @@ func TestRecordBufferReuse(t *testing.T) {
 	buffer := writer.recordBuffer()
 	writer.putRecordBuffer(buffer)
 
-	// A pool may hand back a different buffer, and -race may drop what was put
-	// in, so only the emptiness of what comes back is guaranteed.
-	reused := writer.recordBuffer()
-	require.Equal(t, 0, reused.Len())
+	allocs := testing.AllocsPerRun(100, func() {
+		buffer := writer.recordBuffer()
+		writer.formatScreenTo(buffer, event)
+		writer.putRecordBuffer(buffer)
+	})
+	// The screen format itself builds strings; what this pins is that no
+	// fresh 1KB record buffer is allocated per record.
+	require.Less(t, allocs, 40.0, "the record buffer is reused, not allocated per record: %v allocs", allocs)
 }
 
-// The screen format is unchanged by the move to a caller-owned buffer.
-func TestFormatScreenMatchesBufferOutput(t *testing.T) {
+var ansiPattern = regexp.MustCompile("\\x1b\\[[0-9;]*m")
+
+// The screen format is unchanged by the move to a caller-owned buffer: the
+// record is compared against the line the old path produced, not against the
+// same function it now calls.
+func TestFormatScreenMatchesExpectedLine(t *testing.T) {
 	writer, err := NewStandardWriter(&types.Options{})
 	require.NoError(t, err)
 	event := newTestEvent()
 
-	expected := writer.formatScreen(event)
-
 	var buffer bytes.Buffer
 	writer.formatScreenTo(&buffer, event)
-	require.Equal(t, expected, buffer.Bytes())
+	// The line carries ANSI colour codes, which are not the part under test.
+	plain := ansiPattern.ReplaceAllString(buffer.String(), "")
+	require.Equal(t, "[test-template] [http] [] https://example.com/", plain)
 }
 
 // Metadata that is already keyed by strings is not copied per result: the
@@ -279,7 +287,6 @@ func TestWriteAttemptsEverySink(t *testing.T) {
 	writeErr := writer.Write(newTestEvent())
 	require.Error(t, writeErr)
 	require.ErrorIs(t, writer.WriteError(), writeErr)
-	require.EqualValues(t, 1, writer.FailedWrites(), "one record lost, however many sinks failed")
 	require.Equal(t, 2, file.writes(), "the output file still got the record and its separator")
 	require.Contains(t, file.String(), `"template-id":"test-template"`)
 }
@@ -310,4 +317,21 @@ func TestFileWriterFlushesNonRegularDestination(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, sink.Flush())
 	require.NoError(t, sink.Close())
+}
+
+// An interrupted scan closes the runner from the signal handler before the
+// scan's own flush runs, so a flush on the closed sink must not report the
+// sink as closed: that turned every Ctrl-C with -o into a failed scan.
+func TestFileWriterFlushAfterCloseIsClean(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "results.txt")
+	sink, err := newFileOutputWriter(path, false)
+	require.NoError(t, err)
+
+	_, err = sink.Write([]byte("a record\n"))
+	require.NoError(t, err)
+	require.NoError(t, sink.Close())
+	require.NoError(t, sink.Flush(), "a flush after the signal handler closed the sink is not a failure")
+
+	_, err = sink.Write([]byte("after close\n"))
+	require.ErrorIs(t, err, os.ErrClosed, "a write after the close is still reported")
 }

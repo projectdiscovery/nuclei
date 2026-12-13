@@ -266,7 +266,9 @@ func main() {
 		os.Exit(1)
 	}()
 
-	if err := nucleiRunner.RunEnumeration(); err != nil {
+	// A signal handler closes the runner itself, so a flush after the close
+	// reports the sink as closed: that is the interrupt, not a failed output.
+	if err := nucleiRunner.RunEnumeration(); err != nil && !interrupted.Load() {
 		// Close before the process ends. fatalf exits without running deferred
 		// calls, and Close is what drains the cloud upload writer and writes the
 		// output file's last records: a scan that failed on its output must not
