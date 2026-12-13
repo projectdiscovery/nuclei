@@ -118,18 +118,34 @@ func getTemplate(templatePath string) (*Template, []byte, error) {
 	// signing depended on where nuclei was started from.
 	options := defaultOpts.Copy()
 	options.AllowLocalFileAccess = true
-	options.LoadHelperFileFunction = func(helperFile, templatePath string, _ catalog.Catalog) (io.ReadCloser, error) {
-		resolved := helperFile
-		if !filepath.IsAbs(resolved) && templatePath != "" {
-			resolved = filepath.Join(filepath.Dir(templatePath), resolved)
+	options.LoadHelperFileFunction = func(helperFile, templatePath string, catalog catalog.Catalog) (io.ReadCloser, error) {
+		// Read the import the way a scan resolves it, so a signature covers the
+		// file a scan would load. GetValidAbsPath answers that for the allowed
+		// cases (the templates directory, then the template's own directory);
+		// when the sandbox rules refuse a path that is still the right one,
+		// signing reads it from the template's directory or as written, because
+		// the sandbox keeps an untrusted template from reading local files
+		// during a scan and is not the boundary for a file the user asked to
+		// sign.
+		candidates := make([]string, 0, 3)
+		if resolved, err := options.GetValidAbsPath(helperFile, templatePath); err == nil && resolved != "" {
+			candidates = append(candidates, resolved)
+		}
+		if !filepath.IsAbs(helperFile) && templatePath != "" {
+			candidates = append(candidates, filepath.Join(filepath.Dir(templatePath), helperFile))
+		}
+		candidates = append(candidates, helperFile)
+
+		var openErr error
+		for _, resolved := range candidates {
+			file, err := os.Open(resolved)
+			if err == nil {
+				return file, nil
+			}
+			openErr = err
 		}
 
-		file, err := os.Open(resolved)
-		if err != nil {
-			return nil, errkit.Wrapf(err, "could not read the import %s", resolved)
-		}
-
-		return file, nil
+		return nil, errkit.Wrapf(openErr, "could not read the import %s", helperFile)
 	}
 
 	executerOpts := &protocols.ExecutorOptions{
