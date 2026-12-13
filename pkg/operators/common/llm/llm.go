@@ -62,7 +62,12 @@ func TruncateApproxTokens(input string, maxTokens int) string {
 	// text the response carried: the provider either rejects it or shows the model a
 	// replacement character. Back the cut up to the start of the rune it lands in,
 	// which only ever makes the prompt shorter than the budget.
-	for limit > 0 && !utf8.RuneStart(input[limit]) {
+	//
+	// Valid UTF-8 needs at most three steps, so the walk is bounded there. Without
+	// the bound a body that is not UTF-8 at all, such as a binary blob, walks the
+	// cut to 0 and sends the model an empty response instead of the bytes the
+	// budget allowed.
+	for back := 0; back < utf8.UTFMax-1 && limit > 0 && !utf8.RuneStart(input[limit]); back++ {
 		limit--
 	}
 

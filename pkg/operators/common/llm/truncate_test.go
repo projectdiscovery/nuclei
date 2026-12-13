@@ -22,7 +22,7 @@ func TestTruncateApproxTokensKeepsWholeRunes(t *testing.T) {
 	}{
 		{"cut inside a two byte rune", "aéé", 1, "aé"},
 		{"cut inside a later rune", "aaaéé", 1, "aaa"},
-		{"budget smaller than the first rune", "ééé", 1, "éé"},
+		{"cut on a rune boundary", "ééé", 1, "éé"},
 		{"ascii is unaffected", "abcdefgh", 1, "abcd"},
 		{"no truncation when the budget covers the input", "abc", 1, "abc"},
 		{"exact multiple of four bytes", "abcdabcd", 2, "abcdabcd"},
@@ -50,4 +50,15 @@ func TestTruncateApproxTokensStaysValidForEveryBudget(t *testing.T) {
 		require.True(t, utf8.ValidString(got), "budget %d produced invalid UTF-8: %q", token, got)
 		require.True(t, strings.HasPrefix(input, got), "budget %d returned text that is not a prefix: %q", token, got)
 	}
+}
+
+// A body that is not UTF-8 at all has no rune boundary to back up to. The walk
+// is bounded, so the prompt keeps most of the budget instead of emptying and
+// sending the model nothing to judge.
+func TestTruncateApproxTokensKeepsABinaryBody(t *testing.T) {
+	input := "a" + strings.Repeat("\x80", 100)
+
+	got := TruncateApproxTokens(input, 25)
+
+	require.Equal(t, "a"+strings.Repeat("\x80", 96), got)
 }
