@@ -10,6 +10,7 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
+	"github.com/projectdiscovery/utils/conversion"
 	urlutil "github.com/projectdiscovery/utils/url"
 	"github.com/segmentio/ksuid"
 )
@@ -165,7 +166,14 @@ func (metaInput *MetaInput) MustMarshalBytes() []byte {
 }
 
 func (metaInput *MetaInput) Unmarshal(data string) error {
-	return json.NewDecoder(strings.NewReader(data)).Decode(metaInput)
+	return metaInput.UnmarshalBytes(conversion.Bytes(data))
+}
+
+// UnmarshalBytes decodes a marshaled input without copying the bytes. The input
+// provider hands over the stored key or value, which is already a byte slice,
+// and decodes it once per target on every pass a template makes over the input.
+func (metaInput *MetaInput) UnmarshalBytes(data []byte) error {
+	return json.Unmarshal(data, metaInput)
 }
 
 func (metaInput *MetaInput) Clone() *MetaInput {
