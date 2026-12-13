@@ -3,6 +3,7 @@ package expressions
 import (
 	"errors"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/projectdiscovery/govaluate"
@@ -266,97 +267,126 @@ func findVariableMatches(data string) [][]string {
 	return matches
 }
 
+// sectionMarkerRegex matches the §name§ form of a template marker. The replacer
+// substitutes this form as well as {{name}}, so a marker of this form that
+// survived rendering is as unresolved as a brace one.
+var sectionMarkerRegex = regexp.MustCompile(`§([^§\n]+)§`)
+
 // ContainsUnresolvedVariables returns an error with variable names if the passed
-// input contains unresolved {{<pattern-here>}} variables.
+// input contains unresolved {{<pattern-here>}} or §<pattern-here>§ variables.
 func ContainsUnresolvedVariables(items ...string) error {
 	for _, data := range items {
-		matches := findVariableMatches(data)
-		if len(matches) == 0 {
-			continue
-		}
-		var unresolvedVariables []string
-		for _, match := range matches {
-			if len(match) < 2 {
-				continue
-			}
-			// Skip if the match is an expression
-			if numericalExpressionRegex.MatchString(match[1]) {
-				continue
-			}
-			// or if it contains only literals (can be solved from expression engine)
-			if hasLiteralsOnly(match[1]) {
-				continue
-			}
-			unresolvedVariables = append(unresolvedVariables, match[1])
-		}
-		if len(unresolvedVariables) > 0 {
-			return errors.New("unresolved variables found: " + strings.Join(unresolvedVariables, ","))
+		if names := unresolvedMarkerNames(data); len(names) > 0 {
+			return errors.New("unresolved variables found: " + strings.Join(names, ","))
 		}
 	}
 
 	return nil
 }
 
-// ContainsVariablesWithNames returns an error with variable names if the passed
-// input contains unresolved {{<pattern-here>}} variables within the provided list
-func ContainsVariablesWithNames(names map[string]interface{}, items ...string) error {
-	for _, data := range items {
-		matches := findVariableMatches(data)
-		if len(matches) == 0 {
+// decodedSectionMarkers returns data with a percent-encoded § replaced by the
+// character, so a marker that reached the request as %C2%A7name%C2%A7 is read the
+// same way as §name§. The request builder escapes the path before the guard sees
+// it, and the brace form is read through its encoded spelling for the same reason.
+func decodedSectionMarkers(data string) string {
+	if !strings.Contains(data, "%") {
+		return data
+	}
+	replacer := strings.NewReplacer(
+		"%C2%A7", "§", "%c2%a7", "§", "%C2%a7", "§", "%c2%A7", "§",
+		"%A7", "§", "%a7", "§",
+	)
+
+	return replacer.Replace(data)
+}
+
+// unresolvedMarkerNames returns the names of the markers in data that rendering
+// did not resolve, in the order they appear.
+//
+// Both marker forms count. The replacer substitutes §name§ exactly as it
+// substitutes {{name}}, so a section marker that survived rendering is unresolved
+// for the same reason a brace one is, and a guard that saw only the brace form
+// let a request carrying §missing§ go to the target.
+//
+// A brace marker that holds an expression the expression engine can still solve
+// is not unresolved, which is why those are filtered out here.
+func unresolvedMarkerNames(data string) []string {
+	type marker struct {
+		pos  int
+		name string
+	}
+
+	var markers []marker
+
+	searched := 0
+	for _, match := range findVariableMatches(data) {
+		if len(match) < 2 {
 			continue
 		}
-		var unresolvedVariables []string
-		for _, match := range matches {
-			if len(match) < 2 {
-				continue
-			}
-			matchName := match[1]
-			// Skip if the match is an expression
-			if numericalExpressionRegex.MatchString(matchName) {
-				continue
-			}
-			// or if it contains only literals (can be solved from expression engine)
-			if hasLiteralsOnly(match[1]) {
-				continue
-			}
-			if _, ok := names[matchName]; !ok {
-				unresolvedVariables = append(unresolvedVariables, matchName)
+		pos := strings.Index(data[searched:], match[0])
+		if pos < 0 {
+			continue
+		}
+		pos += searched
+		searched = pos + len(match[0])
+
+		// Skip if the match is an expression
+		if numericalExpressionRegex.MatchString(match[1]) {
+			continue
+		}
+		// or if it contains only literals (can be solved from expression engine)
+		if hasLiteralsOnly(match[1]) {
+			continue
+		}
+
+		markers = append(markers, marker{pos: pos, name: match[1]})
+	}
+	for _, section := range sectionMarkerRegex.FindAllStringSubmatchIndex(decodedSectionMarkers(data), -1) {
+		if len(section) < 4 {
+			continue
+		}
+		markers = append(markers, marker{pos: section[0], name: data[section[2]:section[3]]})
+	}
+	sort.SliceStable(markers, func(i, j int) bool { return markers[i].pos < markers[j].pos })
+
+	names := make([]string, 0, len(markers))
+	for _, m := range markers {
+		names = append(names, m.name)
+	}
+
+	return names
+}
+
+// ContainsVariablesWithNames returns an error with variable names if the passed
+// input contains unresolved {{<pattern-here>}} or §<pattern-here>§ variables within
+// the provided list
+func ContainsVariablesWithNames(names map[string]interface{}, items ...string) error {
+	var unresolvedVariables []string
+	for _, data := range items {
+		for _, name := range unresolvedMarkerNames(data) {
+			if _, ok := names[name]; !ok {
+				unresolvedVariables = append(unresolvedVariables, name)
 			}
 		}
-		if len(unresolvedVariables) > 0 {
-			return errors.New("unresolved variables with values found: " + strings.Join(unresolvedVariables, ","))
-		}
+	}
+	if len(unresolvedVariables) > 0 {
+		return errors.New("unresolved variables with values found: " + strings.Join(unresolvedVariables, ","))
 	}
 
 	return nil
 }
 
 // ContainsVariablesWithIgnoreList returns an error with variable names if the passed
-// input contains unresolved {{<pattern-here>}} other than the ones listed in the ignore list
+// input contains unresolved {{<pattern-here>}} or §<pattern-here>§ other than the ones
+// listed in the ignore list
 func ContainsVariablesWithIgnoreList(skipNames map[string]interface{}, items ...string) error {
 	var unresolvedVariables []string
 	for _, data := range items {
-		matches := findVariableMatches(data)
-		if len(matches) == 0 {
-			continue
-		}
-		for _, match := range matches {
-			if len(match) < 2 {
+		for _, name := range unresolvedMarkerNames(data) {
+			if _, ok := skipNames[name]; ok {
 				continue
 			}
-			matchName := match[1]
-			// Skip if the match is an expression
-			if numericalExpressionRegex.MatchString(matchName) {
-				continue
-			}
-			// or if it contains only literals (can be solved from expression engine)
-			if hasLiteralsOnly(match[1]) {
-				continue
-			}
-			if _, ok := skipNames[matchName]; ok {
-				continue
-			}
-			unresolvedVariables = append(unresolvedVariables, matchName)
+			unresolvedVariables = append(unresolvedVariables, name)
 		}
 	}
 
