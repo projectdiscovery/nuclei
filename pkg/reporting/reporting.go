@@ -73,7 +73,6 @@ type ReportingClient struct {
 	dedupe    *dedupe.Storage
 
 	stats map[string]*IssueTrackerStats
-
 }
 
 type IssueTrackerStats struct {
