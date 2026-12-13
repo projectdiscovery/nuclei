@@ -48,8 +48,10 @@ func TestClientPoolKeepsTheRecentlyUsedClient(t *testing.T) {
 
 	oldest, err := Get(options, &Configuration{Retries: 2, Resolvers: resolverConfig(0)})
 	require.NoError(t, err)
+	second, err := Get(options, &Configuration{Retries: 2, Resolvers: resolverConfig(1)})
+	require.NoError(t, err)
 
-	for index := 1; index < maxPooledClients; index++ {
+	for index := 2; index < maxPooledClients; index++ {
 		_, err := Get(options, &Configuration{Retries: 2, Resolvers: resolverConfig(index)})
 		require.NoError(t, err)
 	}
@@ -68,6 +70,29 @@ func TestClientPoolKeepsTheRecentlyUsedClient(t *testing.T) {
 
 	dropped, err := Get(options, &Configuration{Retries: 2, Resolvers: resolverConfig(1)})
 	require.NoError(t, err)
-	require.NotSame(t, oldest, dropped)
+	require.NotSame(t, second, dropped, "the least recently used client was not dropped")
 	require.LessOrEqual(t, cache().size(), maxPooledClients)
+}
+
+// The scan's own client is pinned, so it is never dropped, and the clients
+// around it are still dropped to keep the cache at its ceiling.
+func TestClientPoolDropsPastThePinnedClient(t *testing.T) {
+	resetPool(t)
+	options := &types.Options{}
+
+	pinnedResolvers := resolverConfig(0)
+	pinned, err := Get(options, &Configuration{Retries: 2, Resolvers: pinnedResolvers})
+	require.NoError(t, err)
+	cache().pin(appendProxyKey((&Configuration{Retries: 2, Resolvers: pinnedResolvers}).Hash()+"|"+pinnedResolvers[0]+","+pinnedResolvers[1], ""))
+
+	for index := 1; index < maxPooledClients*3; index++ {
+		_, err := Get(options, &Configuration{Retries: 2, Resolvers: resolverConfig(index)})
+		require.NoError(t, err)
+	}
+
+	require.LessOrEqual(t, cache().size(), maxPooledClients+1, "the cache grew past its ceiling next to the pinned client")
+
+	kept, err := Get(options, &Configuration{Retries: 2, Resolvers: pinnedResolvers})
+	require.NoError(t, err)
+	require.Same(t, pinned, kept, "the pinned client was dropped")
 }

@@ -87,21 +87,30 @@ func (c *clientCache) set(key string, client *Client) {
 	c.entries[key] = c.order.PushFront(&cacheEntry{key: key, client: client})
 	var dropped []*Client
 	for c.order.Len() > maxPooledClients {
-		oldest := c.order.Back()
-		if oldest == nil {
+		// walk past the pinned clients, which are the scan's own, to the oldest
+		// client that may be dropped.
+		var victim *list.Element
+		for element := c.order.Back(); element != nil; element = element.Prev() {
+			entry, ok := element.Value.(*cacheEntry)
+			if !ok {
+				victim = element
+				break
+			}
+			if _, pinned := c.pinned[entry.key]; pinned {
+				continue
+			}
+			victim = element
 			break
 		}
-		entry, ok := oldest.Value.(*cacheEntry)
+		if victim == nil {
+			// every client left is pinned, so there is nothing to drop.
+			break
+		}
+		entry, ok := victim.Value.(*cacheEntry)
+		c.order.Remove(victim)
 		if !ok {
-			c.order.Remove(oldest)
 			continue
 		}
-		if _, pinned := c.pinned[entry.key]; pinned {
-			// a pinned client is the scan's own: keep it and stop, the caller
-			// of this cache is the scan that owns it.
-			break
-		}
-		c.order.Remove(oldest)
 		delete(c.entries, entry.key)
 		dropped = append(dropped, entry.client)
 	}
