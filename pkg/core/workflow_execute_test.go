@@ -2,6 +2,9 @@ package core
 
 import (
 	"context"
+	"errors"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +15,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
@@ -441,6 +445,57 @@ func TestWorkflowSubtemplatesUnblockCancelledAcquire(t *testing.T) {
 	require.False(t, waitingStarted.Load(), "third subtemplate must not start while slots are held")
 }
 
+// errHeaderTimeout is the error of a request to a host that accepts
+// connections and never answers.
+var errHeaderTimeout = errors.New("net/http: timeout awaiting response headers")
+
+// TestWorkflowStepsKeepHostErrors runs steps whose requests time out, as they
+// do against a host that accepts connections and never answers. Each request
+// records its failure, and the step itself returns nil, as a template step can
+// when its requests fail. The step after the last allowed failure must find the
+// host unresponsive (#8177).
+//
+//nolint:exhaustruct,exhaustruct_v5 // fixtures keep zero-value defaults
+func TestWorkflowStepsKeepHostErrors(t *testing.T) {
+	t.Parallel()
+
+	const maxHostError = 3
+
+	cache := hosterrorscache.New(maxHostError, hosterrorscache.DefaultMaxHostsCount, nil)
+	t.Cleanup(cache.Close)
+
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+	stepOptions := &protocols.ExecutorOptions{Progress: progressBar}
+
+	steps := make([]*workflows.WorkflowTemplate, 0, maxHostError+1)
+	for range maxHostError {
+		steps = append(steps, &workflows.WorkflowTemplate{Executers: []*workflows.ProtocolExecuterPair{{
+			Executer: &mockExecuter{executeScanHook: func(ctx *scan.ScanContext) {
+				cache.MarkFailedOrRemove("http", ctx.Input, errHeaderTimeout)
+			}},
+			Options: stepOptions,
+		}}})
+	}
+
+	var unresponsive bool
+
+	steps = append(steps, &workflows.WorkflowTemplate{Executers: []*workflows.ProtocolExecuterPair{{
+		Executer: &mockExecuter{executeScanHook: func(ctx *scan.ScanContext) {
+			unresponsive = cache.Check("http", ctx.Input)
+		}},
+		Options: stepOptions,
+	}}})
+
+	workflow := &workflows.Workflow{
+		Options:   &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 1}, HostErrorsCache: cache},
+		Workflows: steps,
+	}
+	input := contextargs.NewWithInput(t.Context(), "http://127.0.0.1:47321")
+	(&Engine{}).executeWorkflow(scan.NewScanContext(t.Context(), input), workflow)
+
+	require.True(t, unresponsive, "the host errors recorded by earlier steps must not be reset")
+}
+
 type mockExecuter struct {
 	result          bool
 	executeHook     func(input *contextargs.MetaInput)
@@ -481,4 +536,53 @@ func (m *mockExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.Resu
 		ctx.LogEvent(output)
 	}
 	return ctx.GenerateResult(), nil
+}
+
+// A workflow step whose template runs its requests in parallel logs each result
+// on the step's context from a different goroutine, so the step's OnResult
+// callback runs on all of them at once. That callback writes the step's
+// firstMatched flag and the extracts on the shared input, which is only safe
+// while the context calls its hooks one at a time.
+func TestWorkflowStepCallbacksAreSerialized(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+
+	stepExecuter := &mockExecuter{result: true}
+	stepExecuter.executeScanHook = func(ctx *scan.ScanContext) {
+		var wg sync.WaitGroup
+		for i := 0; i < 20; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				ctx.LogEvent(&output.InternalWrappedEvent{
+					OperatorsResult: &operators.Result{
+						Matches:  map[string][]string{"tomcat": {}},
+						Extracts: map[string][]string{"whoami": {strconv.Itoa(i)}},
+					},
+					Results: []*output.ResultEvent{{}},
+				})
+			}(i)
+		}
+		wg.Wait()
+	}
+
+	workflow := &workflows.Workflow{
+		Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 10}},
+		Workflows: []*workflows.WorkflowTemplate{{
+			Executers: []*workflows.ProtocolExecuterPair{{
+				Executer: stepExecuter,
+				Options:  &protocols.ExecutorOptions{TemplateID: "step-template", Progress: progressBar},
+			}},
+			Subtemplates: []*workflows.WorkflowTemplate{{
+				Executers: []*workflows.ProtocolExecuterPair{{
+					Executer: &mockExecuter{result: true},
+					Options:  &protocols.ExecutorOptions{TemplateID: "sub-template", Progress: progressBar},
+				}},
+			}},
+		}},
+	}
+
+	engine := &Engine{}
+	input := contextargs.NewWithInput(context.Background(), "https://test.com")
+	ctx := scan.NewScanContext(context.Background(), input)
+	require.True(t, engine.executeWorkflow(ctx, workflow))
 }

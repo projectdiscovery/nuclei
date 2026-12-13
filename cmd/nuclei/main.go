@@ -13,6 +13,8 @@ import (
 	"runtime/trace"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/projectdiscovery/gologger"
@@ -55,6 +57,9 @@ var (
 	inlineSecretsTempMu  sync.Mutex
 )
 
+// defaultMaxHostError is the default of -max-host-error.
+const defaultMaxHostError = 30
+
 // normalizeHeaderValue trims a -H value and drops it when the whole line is a
 // "#" comment. The goflags default strips inline comments, which cut values
 // such as "Cookie: color=#fff" at the "#".
@@ -65,6 +70,11 @@ func normalizeHeaderValue(s string) string {
 	}
 	return s
 }
+
+// shutdownSignals are the signals that stop a scan gracefully. SIGTERM is what
+// docker stop, kubernetes and systemd send, and it must save the resume file
+// like CTRL+C does.
+var shutdownSignals = []os.Signal{os.Interrupt, syscall.SIGTERM}
 
 func main() {
 	options.Logger = gologger.DefaultLogger
@@ -196,12 +206,15 @@ func main() {
 		defer cancel()
 		stackMonitor.RegisterCallback(func(dumpID string) error {
 			resumeFileName := types.DefaultCrashResumeFilePath(dumpID)
+			// Save before Close: Close closes the input provider while the scan
+			// still runs, and templates that start then see no targets and would be
+			// saved as completed.
+			options.Logger.Info().Msgf("Creating resume file: %s\n", resumeFileName)
+			err := nucleiRunner.SaveResumeConfig(resumeFileName)
 			if options.EnableCloudUpload {
 				options.Logger.Info().Msgf("Uploading scan results to cloud...")
 			}
 			nucleiRunner.Close()
-			options.Logger.Info().Msgf("Creating resume file: %s\n", resumeFileName)
-			err := nucleiRunner.SaveResumeConfig(resumeFileName)
 			if err != nil {
 				return errkit.Wrap(err, "couldn't create crash resume file")
 			}
@@ -214,11 +227,18 @@ func main() {
 	if options.Resume != "" {
 		resumeFileName = options.Resume
 	}
+	// interrupted tells the main goroutine, which may finish the scan while the
+	// handler below saves, to leave the exit to the handler.
+	var interrupted atomic.Bool
 	c := make(chan os.Signal, 1)
-	signal.Notify(c, os.Interrupt)
+	signal.Notify(c, shutdownSignals...)
 	go func() {
-		<-c
-		options.Logger.Info().Msgf("CTRL+C pressed: Exiting\n")
+		sig := <-c
+		// Give the default action back so a second signal can end a slow
+		// shutdown, such as a cloud upload that is still running.
+		signal.Stop(c)
+		interrupted.Store(true)
+		options.Logger.Info().Msgf("%s received: Exiting\n", sig)
 		if options.DASTServer {
 			nucleiRunner.Close()
 			cleanupInlineSecretsDirs()
@@ -226,10 +246,9 @@ func main() {
 		}
 
 		options.Logger.Info().Msgf("Attempting graceful shutdown...")
-		if options.EnableCloudUpload {
-			options.Logger.Info().Msgf("Uploading scan results to cloud...")
-		}
-		nucleiRunner.Close()
+		// Save before Close: Close closes the input provider and the dialers
+		// while the scan goroutines still run, and templates that start then see
+		// no targets and would be saved as completed.
 		if options.ShouldSaveResume() {
 			options.Logger.Info().Msgf("Creating resume file: %s\n", resumeFileName)
 			err := nucleiRunner.SaveResumeConfig(resumeFileName)
@@ -237,6 +256,12 @@ func main() {
 				options.Logger.Error().Msgf("Couldn't create resume file: %s\n", err)
 			}
 		}
+
+		if options.EnableCloudUpload {
+			options.Logger.Info().Msgf("Uploading scan results to cloud...")
+		}
+
+		nucleiRunner.Close()
 		cleanupInlineSecretsDirs()
 		os.Exit(1)
 	}()
@@ -249,6 +274,12 @@ func main() {
 		}
 	}
 	nucleiRunner.Close()
+	// Returning now exits with status 0, possibly before the handler has written
+	// the resume file, and deleting the file would drop the progress it saved.
+	// The handler ends the process with status 1.
+	if interrupted.Load() {
+		select {}
+	}
 	// on successful execution remove the resume file in case it exists
 	if fileutil.FileExists(resumeFileName) {
 		_ = os.Remove(resumeFileName)
@@ -288,7 +319,7 @@ on extensive configurability, massive extensibility and ease of use.`)
 		flagSet.StringVarP(&options.TargetsFilePath, "list", "l", "", "path to file containing a list of target URLs/hosts to scan (one per line)"),
 		flagSet.StringVarP(&options.InlineTargetsList, "targets-inline", "", "", "inline multiline target list (for use in template profiles)"),
 		flagSet.StringSliceVarP(&options.ExcludeTargets, "exclude-hosts", "eh", nil, "hosts to exclude to scan from the input list (ip, cidr, hostname)", goflags.FileNormalizedOriginalStringSliceOptions),
-		flagSet.StringVar(&options.Resume, "resume", "", "resume scan from and save to specified file (clustering will be disabled)"),
+		flagSet.StringVar(&options.Resume, "resume", "", "resume scan from and save to specified file"),
 		flagSet.BoolVarP(&options.ScanAllIPs, "scan-all-ips", "sa", false, "scan all the IP's associated with dns record"),
 		flagSet.StringSliceVarP(&options.IPVersion, "ip-version", "iv", nil, "IP version to scan of hostname (4,6); default uses dialer fallback, -sa scans all addresses", goflags.CommaSeparatedStringSliceOptions),
 		flagSet.BoolVarP(&options.DisableURLNormalization, "disable-url-normalization", "dun", false, "keep targets exactly as supplied instead of collapsing urls that address the same resource"),
@@ -307,6 +338,7 @@ on extensive configurability, massive extensibility and ease of use.`)
 		flagSet.BoolVarP(&options.NewTemplates, "new-templates", "nt", false, "run only new templates added in latest nuclei-templates release"),
 		flagSet.StringSliceVarP(&options.NewTemplatesWithVersion, "new-templates-version", "ntv", nil, "run new templates added in specific version", goflags.CommaSeparatedStringSliceOptions),
 		flagSet.BoolVarP(&options.AutomaticScan, "automatic-scan", "as", false, "automatic web scan using wappalyzer technology detection to tags mapping"),
+		flagSet.BoolVar(&options.AutoTech, "auto-tech", false, "run the tech templates first, then skip templates bound to products they did not detect on the target"),
 		flagSet.StringSliceVarP(&options.Templates, "templates", "t", nil, "list of template or template directory to run (comma-separated, file)", goflags.FileCommaSeparatedStringSliceOptions),
 		flagSet.StringSliceVarP(&options.TemplateURLs, "template-url", "turl", nil, "template url or list containing template urls to run (comma-separated, file)", goflags.FileCommaSeparatedStringSliceOptions),
 		flagSet.StringVarP(&options.AITemplatePrompt, "prompt", "ai", "", "generate and run template using ai prompt"),
@@ -314,13 +346,14 @@ on extensive configurability, massive extensibility and ease of use.`)
 		flagSet.StringSliceVarP(&options.WorkflowURLs, "workflow-url", "wurl", nil, "workflow url or list containing workflow urls to run (comma-separated, file)", goflags.FileCommaSeparatedStringSliceOptions),
 		flagSet.BoolVar(&options.Validate, "validate", false, "validate the passed templates to nuclei"),
 		flagSet.StringVar(&options.PlanFile, "plan", "", "write the work a scan would do with its estimated cost to a jsonl file, then exit without sending requests to any target"),
-		flagSet.StringVar(&options.RunPlanFile, "run-plan", "", "run only the entries of a -plan file, logging finished ones to <file>.done so running it again resumes"),
+		flagSet.StringVar(&options.RunPlanFile, "run-plan", "", "run only the entries of a -plan file, logging finished ones to <file>.done so running it again resumes, and following entries appended to it and ids appended to <file>.cancel"),
 		flagSet.BoolVarP(&options.NoStrictSyntax, "no-strict-syntax", "nss", false, "disable strict syntax check on templates"),
 		flagSet.BoolVarP(&options.TemplateDisplay, "template-display", "td", false, "displays the templates content"),
 		flagSet.BoolVar(&options.TemplateList, "tl", false, "list all templates matching current filters"),
 		flagSet.BoolVar(&options.TagList, "tgl", false, "list all available tags"),
 		flagSet.StringSliceVarConfigOnly(&options.RemoteTemplateDomainList, "remote-template-domain", []string{"cloud.projectdiscovery.io"}, "allowed domain list to load remote templates from"),
-		flagSet.BoolVar(&options.SignTemplates, "sign", false, "signs the templates with the private key defined in NUCLEI_SIGNATURE_PRIVATE_KEY env variable"),
+		flagSet.BoolVar(&options.SignTemplates, "sign", false,
+			"signs the templates with the key in NUCLEI_USER_PRIVATE_KEY and NUCLEI_USER_CERTIFICATE, or in the keys folder"),
 		flagSet.BoolVar(&options.EnableCodeTemplates, "code", false, "enable loading code protocol-based templates"),
 		flagSet.BoolVarP(&options.DisableUnsignedTemplates, "disable-unsigned-templates", "dut", false, "disable running unsigned templates or templates with mismatched signature"),
 		flagSet.BoolVarP(&options.EnableSelfContainedTemplates, "enable-self-contained", "esc", false, "enable loading self-contained templates"),
@@ -476,7 +509,10 @@ on extensive configurability, massive extensibility and ease of use.`)
 		flagSet.IntVar(&options.Timeout, "timeout", 10, "time to wait in seconds before timeout"),
 		flagSet.IntVar(&options.Retries, "retries", 1, "number of times to retry a failed request"),
 		flagSet.BoolVarP(&options.LeaveDefaultPorts, "leave-default-ports", "ldp", false, "leave default HTTP/HTTPS ports (eg. host:80,host:443)"),
-		flagSet.IntVarP(&options.MaxHostError, "max-host-error", "mhe", 30, "max errors for a host before skipping from scan"),
+		flagSet.IntVarP(
+			&options.MaxHostError, "max-host-error", "mhe", defaultMaxHostError,
+			"max http errors for a host:port before skipping requests to it",
+		),
 		flagSet.StringSliceVarP(&options.TrackError, "track-error", "te", nil, "adds given error to max-host-error watchlist (standard, file)", goflags.FileStringSliceOptions),
 		flagSet.BoolVarP(&options.NoHostErrors, "no-mhe", "nmhe", false, "disable skipping host from scan based on errors"),
 		flagSet.BoolVar(&options.Project, "project", false, "use a project folder to avoid sending same request multiple times"),
@@ -487,6 +523,10 @@ on extensive configurability, massive extensibility and ease of use.`)
 			scanstrategy.Auto.String():          goflags.EnumVariable(0),
 			scanstrategy.HostSpray.String():     goflags.EnumVariable(1),
 			scanstrategy.TemplateSpray.String(): goflags.EnumVariable(2),
+		}),
+		flagSet.EnumVarP(&options.ExecutionOrder, "execution-order", "eo", goflags.EnumVariable(0), "order to run templates in (tiered/path); tiered runs clusters, tech and panels first and cves last, path runs them in template path order", goflags.AllowdTypes{
+			types.ExecutionOrderTiered: goflags.EnumVariable(0),
+			types.ExecutionOrderPath:   goflags.EnumVariable(1),
 		}),
 		flagSet.DurationVarP(&options.InputReadTimeout, "input-read-timeout", "irt", time.Duration(3*time.Minute), "timeout on input read"),
 		flagSet.BoolVarP(&options.DisableHTTPProbe, "no-httpx", "nh", false, "disable httpx probing for non-url input"),
@@ -562,7 +602,7 @@ on extensive configurability, massive extensibility and ease of use.`)
 
 	flagSet.CreateGroup("Authentication", "Authentication",
 		flagSet.StringSliceVarP(&options.SecretsFile, "secret-file", "sf", nil, "path to config file containing secrets for nuclei authenticated scan", goflags.CommaSeparatedStringSliceOptions),
-		flagSet.BoolVarP(&options.PreFetchSecrets, "prefetch-secrets", "ps", false, "prefetch secrets from the secrets file"),
+		flagSet.BoolVarP(&options.PreFetchSecrets, "prefetch-secrets", "ps", false, "no-op, secrets are always prefetched before the scan starts"),
 	)
 
 	flagSet.SetCustomHelpText(`EXAMPLES:

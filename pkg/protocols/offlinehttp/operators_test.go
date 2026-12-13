@@ -216,6 +216,26 @@ func TestHTTPMakeResult(t *testing.T) {
 	require.Equal(t, "1.1.1.1", finalEvent.Results[0].ExtractedResults[0], "could not get correct extracted results")
 }
 
+func TestCompileTwiceKeepsOperatorsOnce(t *testing.T) {
+	options := testutils.DefaultOptions
+
+	testutils.Init(options)
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "testing-http",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	executerOpts.Operators = []*operators.Operators{{}, {}}
+
+	aggregate := &Request{}
+	step := &Request{Operators: &operators.Operators{}}
+	for i := 0; i < 2; i++ {
+		require.NoError(t, aggregate.Compile(executerOpts))
+		require.NoError(t, step.Compile(executerOpts))
+	}
+	require.Len(t, aggregate.GetCompiledOperators(), 2)
+	require.Len(t, step.GetCompiledOperators(), 1)
+}
+
 const exampleRawRequest = `GET / HTTP/1.1
 Host: example.com
 Upgrade-Insecure-Requests: 1

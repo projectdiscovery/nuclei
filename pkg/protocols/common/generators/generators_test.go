@@ -326,3 +326,21 @@ func TestParsePayloadsWithAggression(t *testing.T) {
 		}
 	}
 }
+
+func TestBatteringRamOverrideRequiresSinglePayloadSet(t *testing.T) {
+	usernames := []string{"admin", "root"}
+	passwords := []string{"password1", "password2"}
+
+	catalogInstance := disk.NewCatalog("")
+	// The CLI -attack-type override replaces the template's attack type, so
+	// the batteringram single-payload-set rule must be checked against the
+	// effective (overridden) type, not the template's own type.
+	_, err := New(map[string]interface{}{"username": usernames, "password": passwords}, PitchForkAttack, "", catalogInstance, "batteringram", getOptions(false))
+	require.Error(t, err, "batteringram override with multiple payload sets must be rejected")
+	require.Contains(t, err.Error(), "batteringram must have single payload set")
+
+	// The single-set override stays valid.
+	generator, err := New(map[string]interface{}{"username": usernames}, PitchForkAttack, "", catalogInstance, "batteringram", getOptions(false))
+	require.Nil(t, err, "single payload set with batteringram override must be accepted")
+	require.Equal(t, BatteringRamAttack, generator.Type, "override must set the effective attack type")
+}
