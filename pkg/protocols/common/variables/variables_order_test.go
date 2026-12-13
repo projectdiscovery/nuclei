@@ -147,3 +147,63 @@ variables:
 		_ = variables.Evaluate(values)
 	}
 }
+
+// TestEvaluateKeepsHelperOverForwardReference covers a value that reads another
+// variable through a helper: the order is worked out from the values as
+// written, before the eager evaluation replaces them, so the helper is not lost.
+func TestEvaluateKeepsHelperOverForwardReference(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  digest: "{{md5(alias)}}"
+  alias: "{{secret}}"
+  secret: "value"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "value", got["alias"])
+	require.Equal(t, "2063c1608d6e0baf80249c42e2be5804", got["digest"], "md5 of the resolved alias")
+}
+
+// TestEvaluateKeepsComparisonOverForwardReference covers a value that compares
+// another variable: the comparison is not replaced by its unrendered result.
+func TestEvaluateKeepsComparisonOverForwardReference(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  pending: "{{last}}"
+  check: "{{pending == 'value'}}"
+  last: "value"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "value", got["pending"])
+	require.Equal(t, "true", got["check"])
+}
+
+// TestEvaluateResolvesQuotedNumericKey covers a key that is not an identifier:
+// the marker names it exactly, so the value it reads is evaluated first.
+func TestEvaluateResolvesQuotedNumericKey(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  first: "{{123}}-tail"
+  "123": "value"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "value-tail", got["first"])
+}
+
+// TestCloneKeepsEvaluationOrder covers a cloned Variable, which the template
+// cache hands out: the clone evaluates in the same order as the original.
+func TestCloneKeepsEvaluationOrder(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  first: "{{second}}-tail"
+  second: "{{Host}}"
+`)
+
+	clone := variables.CloneWith(func(_ string, value interface{}) interface{} { return value })
+	require.Equal(t, variables.evalOrder, clone.evalOrder)
+
+	got := clone.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "example.com-tail", got["first"])
+}
