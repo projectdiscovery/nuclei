@@ -2,6 +2,7 @@ package fuzz
 
 import (
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/component"
@@ -12,16 +13,23 @@ import (
 	sliceutil "github.com/projectdiscovery/utils/slice"
 )
 
-// maxNumericParameterLen is the widest int64 written out in decimal. A
-// parameter with more digits than that after its leading zeros does not parse
-// as a number, which is what strconv.Atoi would answer as well.
-const maxNumericParameterLen = 19
+// numericParameterLimit returns the widest positive number strconv.Atoi accepts
+// on this platform and the magnitude of the widest negative one. Atoi parses
+// into an int, so a 32-bit build accepts a narrower range than a 64-bit one,
+// and the release matrix ships 386 and arm targets as well as 64-bit ones.
+func numericParameterLimit() (maxDigits, minMagnitude string) {
+	if strconv.IntSize == 32 {
+		return "2147483647", "2147483648"
+	}
+	return "9223372036854775807", "9223372036854775808"
+}
 
-// maxInt64Digits and minInt64Magnitude are the widest numbers that fit in an
-// int64, as the digits strconv.Atoi accepts.
-const (
-	maxInt64Digits    = "9223372036854775807"
-	minInt64Magnitude = "9223372036854775808"
+// maxNumericParameterLen is the widest number written out in decimal that
+// strconv.Atoi accepts here. A parameter with more digits than that after its
+// leading zeros does not parse as a number, which is what Atoi would answer.
+var (
+	maxInt64Digits, minInt64Magnitude = numericParameterLimit()
+	maxNumericParameterLen            = len(maxInt64Digits)
 )
 
 // isNumericParameter reports whether parameter is a number, the way
@@ -53,7 +61,7 @@ func isNumericParameter(parameter string) bool {
 		}
 	}
 	if len(digits) == maxNumericParameterLen {
-		// A number this wide only parses when it fits in an int64.
+		// A number this wide only parses when it fits in an int.
 		limit := maxInt64Digits
 		if negative {
 			limit = minInt64Magnitude
