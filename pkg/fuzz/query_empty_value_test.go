@@ -102,6 +102,16 @@ func TestQueryFuzzKeepsRepeatedBareParameters(t *testing.T) {
 		"http://127.0.0.1/p?a=1&flag=FUZZ1&flag",
 		"http://127.0.0.1/p?a=FUZZ1&flag=&flag",
 	}, urls, "each occurrence keeps the form it was written in")
+
+	// the reverse order has to hold too: the bare one first, the empty value
+	// second
+	urls = queryFuzzURLs(t, "http://127.0.0.1/p?a=1&flag&flag=", "FUZZ1")
+	sort.Strings(urls)
+	require.Equal(t, []string{
+		"http://127.0.0.1/p?a=1&flag&flag=FUZZ1",
+		"http://127.0.0.1/p?a=1&flag=FUZZ1&flag=",
+		"http://127.0.0.1/p?a=FUZZ1&flag&flag=",
+	}, urls, "each occurrence keeps the form it was written in, in either order")
 }
 
 // TestFormEncodeKeepsAnEmptySegmentAndARawKey covers the two shapes the raw
