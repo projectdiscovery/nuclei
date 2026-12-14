@@ -1912,6 +1912,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	var formedURL string
 	var hostname string
 	var sent bool
+	// observed reports that sendWithRetryAfter already reported the answer it
+	// hands back to the host governor, so it is not counted twice.
+	observed := false
 	timeStart := time.Now()
 	if generatedRequest.original.Pipeline {
 		// if request is a pipeline request, use the pipelined client
@@ -1986,7 +1989,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			Headers: generators.ExpandMapValues(generatedRequest.rawRequest.Headers),
 			Options: &options,
 		}
-		resp, err = request.sendWithRetryAfter(input.Context(), hostname, func() (*http.Response, error) {
+		resp, err, observed = request.sendWithRetryAfter(input.Context(), hostname, func() (*http.Response, error) {
 			// duration measures the answer, not the Retry-After wait before it
 			timeStart = time.Now()
 			// the body is built per attempt, so a resend sends the whole payload
@@ -2112,7 +2115,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				generatedRequest.request.WithContext(httpclientpool.WithRedirectBackoff(generatedRequest.request.Context(), request.options.HostBackoffWait))
 			}
 			sentOnce := false
-			resp, err = request.sendWithRetryAfter(generatedRequest.request.Context(), backoffKey, func() (*http.Response, error) {
+			resp, err, observed = request.sendWithRetryAfter(generatedRequest.request.Context(), backoffKey, func() (*http.Response, error) {
 				// duration measures the answer, not the Retry-After wait before it
 				timeStart = time.Now()
 				// A resend sends the payload again, not the tail the refused
@@ -2176,7 +2179,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	// contact the origin, so neither can move the delay. Record before dump
 	// or the dialer lookup can return and drop the outcome.
 	if httpcache.ContactedOrigin(sent, resp) {
-		request.observeHostBackoff(backoffKey, resp, err)
+		// A refused attempt handed back by sendWithRetryAfter was already
+		// reported, and reporting it again would grow the delay it earned.
+		if !observed {
+			request.observeHostBackoff(backoffKey, resp, err)
+		}
 		if observer, ok := request.options.Progress.(httpRequestTimingObserver); ok {
 			statusCode := 0
 			if resp != nil {

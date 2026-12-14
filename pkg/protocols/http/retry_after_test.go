@@ -434,3 +434,66 @@ func TestRawRequestIsSentAgainWhenOptedIn(t *testing.T) {
 	require.True(t, matched, "the raw request has to be sent again after the wait")
 	require.Equal(t, int32(2), hits.Load())
 }
+
+// TestRateLimitResendWaitsTheRetryAfterPastACappedGovernor covers a governor
+// whose delay is capped below what the host asked for: admission alone would
+// let the resend out early, so the rest of the Retry-After is still waited.
+func TestRateLimitResendWaitsTheRetryAfterPastACappedGovernor(t *testing.T) {
+	var mu sync.Mutex
+	var seen []time.Time
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, time.Now())
+		first := len(seen) == 1
+		mu.Unlock()
+		if first {
+			w.Header().Set("Retry-After", "2")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_, _ = io.WriteString(w, rateLimitPage)
+	}))
+	defer server.Close()
+
+	options := testutils.DefaultOptions.Copy()
+	options.ExecutionId = t.Name()
+	testutils.Init(options)
+
+	// The governor's delay is capped at half a second, well below the two the
+	// host asked for.
+	governor := hostbackoff.New(hostbackoff.Config{Step: 500 * time.Millisecond, Max: 500 * time.Millisecond})
+
+	request := &Request{
+		ID:         "rate-limit-capped-governor",
+		Method:     HTTPMethodTypeHolder{MethodType: HTTPGet},
+		Path:       []string{"{{BaseURL}}/"},
+		RetryAfter: true,
+		Operators: operators.Operators{Matchers: []*matchers.Matcher{{
+			Part:  "body",
+			Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+			Words: []string{rateLimitPage},
+		}}},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   request.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	executerOpts.HostBackoff = governor
+	require.NoError(t, request.Compile(executerOpts))
+
+	require.NoError(t, request.ExecuteWithResults(
+		contextargs.NewWithInput(context.Background(), server.URL),
+		make(output.InternalEvent),
+		make(output.InternalEvent),
+		func(*output.InternalWrappedEvent) {},
+	))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, seen, 2, "the request has to be sent again")
+	gap := seen[1].Sub(seen[0])
+	require.GreaterOrEqual(t, gap, 1800*time.Millisecond,
+		"the resend waits the Retry-After even when the governor's delay is capped below it")
+	require.Less(t, gap, 2500*time.Millisecond,
+		"the resend does not wait the governor's delay on top of the Retry-After")
+}

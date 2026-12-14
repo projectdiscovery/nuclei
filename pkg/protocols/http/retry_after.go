@@ -51,11 +51,13 @@ func resendAfter(resp *http.Response) (time.Duration, bool) {
 //
 // Each refused attempt is reported to the per-host governor under key, the same
 // key the caller waited on, so the host still earns the delay and the resend
-// does not hide the overload from the rest of the scan.
-func (request *Request) sendWithRetryAfter(ctx context.Context, key string, send func() (*http.Response, error)) (*http.Response, error) {
+// does not hide the overload from the rest of the scan. The last return value
+// reports that the response handed back was one of those refused attempts, so
+// the caller does not report the same answer to the governor a second time.
+func (request *Request) sendWithRetryAfter(ctx context.Context, key string, send func() (*http.Response, error)) (*http.Response, error, bool) {
 	resp, err := send()
 	if err != nil || !request.RetryAfter {
-		return resp, err
+		return resp, err, false
 	}
 	budget := 0
 	if request.options != nil && request.options.Options != nil {
@@ -64,15 +66,19 @@ func (request *Request) sendWithRetryAfter(ctx context.Context, key string, send
 	for range budget {
 		wait, ok := resendAfter(resp)
 		if !ok {
-			return resp, nil
+			return resp, nil, false
 		}
 		request.observeHostBackoff(key, resp, nil)
 		gologger.Verbose().Msgf("[%s] the host asked to wait %s before this request is sent again\n", request.options.TemplateID, wait)
 		drainAndClose(resp)
-		// With -host-backoff the governor holds the resend for the delay this
-		// answer earned, which is at least the Retry-After, and rateLimitTake
-		// below waits it. Waiting here as well would hold the resend for the
-		// Retry-After twice and eat the send deadline the cap is meant to fit.
+		// The host said when it will take the request again. The governor holds
+		// the resend for the delay this answer earned, but that delay is capped by
+		// -host-backoff-max, so admission alone can let the resend out before the
+		// host said it would accept it. The not-before time is therefore checked
+		// again after admission, and only the part of it still in the future is
+		// waited: a governor that already held longer than the Retry-After is not
+		// waited on twice.
+		notBefore := time.Now().Add(wait)
 		if !request.hostBackoffOn() && !waitFor(ctx, wait) {
 			// The scan is stopping. Report the answer the host gave rather
 			// than an error the template would read as a failed request. The
@@ -80,21 +86,25 @@ func (request *Request) sendWithRetryAfter(ctx context.Context, key string, send
 			// error, so hand back an empty one: only the status reaches the
 			// template either way.
 			resp.Body = io.NopCloser(strings.NewReader(""))
-			return resp, nil
+			return resp, nil, true
 		}
 		// The resend is another request to the host, so it takes its place in
 		// the pacing the host has already earned and in the configured rate
 		// limit, instead of jumping ahead of the requests queued behind it.
 		if err := request.rateLimitTake(ctx, key); err != nil {
 			resp.Body = io.NopCloser(strings.NewReader(""))
-			return resp, nil
+			return resp, nil, true
+		}
+		if !waitFor(ctx, time.Until(notBefore)) {
+			resp.Body = io.NopCloser(strings.NewReader(""))
+			return resp, nil, true
 		}
 		resp, err = send()
 		if err != nil {
-			return resp, err
+			return resp, err, false
 		}
 	}
-	return resp, nil
+	return resp, nil, false
 }
 
 // hostBackoffOn reports whether a per-host governor is configured, which is
