@@ -255,6 +255,15 @@ func findVariableMatches(data string) [][]string {
 				break
 			}
 		}
+		// A lone raw } ends every reading above, including one inside a quoted
+		// string, so a marker whose argument holds a JSON object stops at that
+		// argument's closing brace and no reading is found at all. The renderer
+		// reads such a marker to the closing pair whose text parses as an
+		// expression, so this scan does too, or the two disagree about which
+		// names a value reads.
+		if longer, longerEnd, found := scanToParsingCloser(data, nameStart, end, ok); found {
+			name, end, ok = longer, longerEnd, true
+		}
 		if !ok {
 			i++
 			continue
@@ -266,6 +275,50 @@ func findVariableMatches(data string) [][]string {
 		i = end
 	}
 	return matches
+}
+
+// scanToParsingCloser reads a marker to a later closing pair, the way the
+// renderer does, and returns its text when that text parses as an expression.
+//
+// A raw } ends a scan wherever it sits, so {{sha256('{"a":"b"}')}} has no
+// reading that stops on its real closer, and {{concat('{{base}}', x)}} stops at
+// the } of the marker it nests. Both are one marker to the renderer: it takes
+// the first closing pair whose text is an expression. start is where the
+// marker's text begins and search is where the next closing pair is looked for,
+// the start of the marker when no reading was found and the end of the short
+// reading when one was. A reading that stops early but still parses is only
+// replaced when the longer text parses too, so an unbalanced quote keeps the
+// short reading and {{a"}}/{{b"}} stays two markers.
+func scanToParsingCloser(data string, start, search int, found bool) (string, int, bool) {
+	if !found {
+		search = start
+	} else if !strings.ContainsAny(data[start:search], `"'`) {
+		// Only a quoted string can hold the } that cut the reading short.
+		return "", 0, false
+	}
+
+	for iterations := 0; iterations < maxIterations; iterations++ {
+		closeAt, width := -1, 0
+		for i := search; i < len(data); i++ {
+			if n, _, _ := closer(data, i); n > 0 {
+				closeAt, width = i, n
+				break
+			}
+		}
+		if closeAt < 0 {
+			return "", 0, false
+		}
+
+		// The name is the text before the closing pair, and end is the index
+		// after it, as scanMarker returns them.
+		if name := data[start:closeAt]; isExpression(name, nil) {
+			return name, closeAt + width, true
+		}
+
+		search = closeAt + width
+	}
+
+	return "", 0, false
 }
 
 // referencedName is one name a value reads, at the position of the marker that

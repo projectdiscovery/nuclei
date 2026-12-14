@@ -193,3 +193,31 @@ func TestEncodedMarkerKeepsQuotedEncodedCloser(t *testing.T) {
 	require.Equal(t, `md5("%7d%7d")`, matches[0][1])
 	require.NoError(t, ContainsUnresolvedVariables(data))
 }
+
+func TestMarkerWithBracesInItsStringLiteralIsOneMarker(t *testing.T) {
+	// A JSON object inside a string argument holds a lone }, which used to end
+	// the reading before the marker's own closer, so the marker was reported
+	// truncated or not at all and the names it reads went unseen.
+	value := `{{sha256('{"method":"GET","url":"' + esc_url + '","body":"","timestamp":"' + ts + '"}')}}`
+
+	matches := findVariableMatches(value)
+	require.Len(t, matches, 1, value)
+	require.Equal(t, value[2:len(value)-2], matches[0][1], value)
+	require.Equal(t, []string{"esc_url", "ts"}, ReferencedNames(value))
+	require.True(t, CallsHelper(value))
+}
+
+func TestMarkerReadsTheCloserItsTextParsesAt(t *testing.T) {
+	for _, tc := range []struct {
+		data string
+		name string
+	}{
+		{`{{md5('{"a":"b"}')}}`, `md5('{"a":"b"}')`},
+		{`{{concat('{"a":"b"}', BaseURL)}}`, `concat('{"a":"b"}', BaseURL)`},
+		{`{{sha256('{}')}}-{{base}}`, `sha256('{}')`},
+	} {
+		matches := findVariableMatches(tc.data)
+		require.NotEmpty(t, matches, tc.data)
+		require.Equal(t, tc.name, matches[0][1], tc.data)
+	}
+}
