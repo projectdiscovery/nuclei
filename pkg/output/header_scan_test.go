@@ -255,15 +255,20 @@ func TestHeaderScanMatchesKeyAsWritten(t *testing.T) {
 // A body where many keys each run into the same ampersand must not cost a scan
 // of the remaining body per key. Every candidate for a key ends at the same
 // byte, so the scan resumes after it. Without that, 8192 keys followed by 8192
-// value bytes advance through tens of millions of value bytes.
+// value bytes advance through tens of millions of value bytes. The header after
+// the ampersand is what holds the resumption honest: every candidate before it
+// is unmasked, and that one is masked.
 func TestHeaderScanStaysLinearOnFailedCandidates(t *testing.T) {
-	body := strings.Repeat("Authorization:", 8192) + strings.Repeat("A", 8192) + "&"
+	body := strings.Repeat("Authorization:", 8192) + strings.Repeat("A", 8192) + "&\r\nAuthorization: secret\r\n"
 
 	started := time.Now()
 	got := redactHeaderValue(body, "Authorization")
 	elapsed := time.Since(started)
 
-	require.Equal(t, body, got, "no value here can be closed, so nothing is masked")
+	require.Equal(t, redactHeaderValueWithRegexp(body, "Authorization"), got,
+		"the candidates before the ampersand are unmasked and the header after it is masked")
+	require.Contains(t, got, "&\r\nAuthorization: ***\r\n", "the header past the failed candidates is still found")
+	require.NotContains(t, got, "secret", "the value behind that header is masked")
 	require.Less(t, elapsed, 200*time.Millisecond, "scanning %d bytes took %s", len(body), elapsed)
 }
 
