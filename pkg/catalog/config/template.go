@@ -2,7 +2,6 @@ package config
 
 import (
 	"encoding/csv"
-	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -189,9 +188,8 @@ func getTemplateID(filePath string) (string, error) {
 //
 // A record must hold exactly a template id and a template path. A record with
 // more fields comes from a file this package did not write, and its second
-// field is a truncated path, so the caller rebuilds the index instead of
-// dropping entries in silence. A file whose records are uniformly malformed
-// still parses as CSV, which is why the shape is checked per record.
+// field is a truncated path, so the reader rejects the file and the caller
+// rebuilds the index instead of dropping entries in silence.
 func readTemplatesIndexFile(indexFile string) (map[string]string, error) {
 	file, err := os.Open(indexFile)
 	if err != nil {
@@ -201,17 +199,17 @@ func readTemplatesIndexFile(indexFile string) (map[string]string, error) {
 		_ = file.Close()
 	}()
 
-	records, err := csv.NewReader(file).ReadAll()
+	reader := csv.NewReader(file)
+	// The reader enforces the shape, so a record that is not exactly an id and
+	// a path fails the parse with its line number instead of being dropped.
+	reader.FieldsPerRecord = 2
+	records, err := reader.ReadAll()
 	if err != nil {
 		return nil, err
 	}
 
 	index := make(map[string]string, len(records))
 	for _, record := range records {
-		if len(record) != 2 {
-			return nil, fmt.Errorf("record %q has %d fields, want 2", record, len(record))
-		}
-
 		// Normalize path for consistent comparison (handles Windows path issues)
 		normalizedPath := filepath.Clean(record[1])
 		// Validate that the file actually exists (prevents stale entries from deleted files on Windows)

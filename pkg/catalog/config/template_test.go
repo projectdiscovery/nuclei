@@ -1,7 +1,6 @@
 package config
 
 import (
-	"encoding/csv"
 	"os"
 	"path/filepath"
 	"testing"
@@ -239,31 +238,26 @@ func TestWriteTemplatesIndexRoundTripsPaths(t *testing.T) {
 				"indexed-template": filepath.Join(root, "http", "indexed.yaml"),
 				"other-template":   filepath.Join(root, "http", "other.yaml"),
 			}
+			// The reader keeps only the entries whose file exists, so the
+			// templates the index names have to be there.
+			for id, path := range index {
+				if err := os.WriteFile(path, []byte("id: "+id+"\n"), 0o600); err != nil {
+					t.Fatalf("write template %s: %v", path, err)
+				}
+			}
+
 			cfg := &Config{}
 			cfg.SetTemplatesDir(root)
 			if err := cfg.WriteTemplatesIndex(index); err != nil {
 				t.Fatalf("write templates index: %v", err)
 			}
 
-			file, err := os.Open(cfg.GetTemplateIndexFilePath())
+			// Read it back through the reader the writer is paired with, so a
+			// change to either side's settings shows up here instead of in the
+			// index a scan builds from.
+			got, err := readTemplatesIndexFile(cfg.GetTemplateIndexFilePath())
 			if err != nil {
-				t.Fatalf("open templates index: %v", err)
-			}
-			defer func() {
-				_ = file.Close()
-			}()
-
-			records, err := csv.NewReader(file).ReadAll()
-			if err != nil {
-				t.Fatalf("parse templates index: %v", err)
-			}
-
-			got := make(map[string]string, len(records))
-			for _, record := range records {
-				if len(record) != 2 {
-					t.Fatalf("index record %q has %d fields, want 2", record, len(record))
-				}
-				got[record[0]] = record[1]
+				t.Fatalf("read templates index: %v", err)
 			}
 			require.Equal(t, index, got)
 		})
