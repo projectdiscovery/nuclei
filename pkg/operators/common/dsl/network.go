@@ -167,72 +167,6 @@ func networkHost(state *protocolstate.Dialers, host string) (string, error) {
 	return canonical, nil
 }
 
-// answerHosts returns the host names an answer of recordType carries.
-//
-// retryabledns keeps these as bare names: the trailing dot is already trimmed,
-// and an MX or SRV record keeps only its target, not the preference, weight and
-// port fields that precede it on the wire.
-func answerHosts(recordType uint16, response *retryabledns.DNSData) []string {
-	switch recordType {
-	case dns.TypeCNAME:
-		return response.CNAME
-	case dns.TypeNS:
-		return response.NS
-	case dns.TypePTR:
-		return response.PTR
-	case dns.TypeMX:
-		return response.MX
-	case dns.TypeSRV:
-		return response.SRV
-	case dns.TypeSOA:
-		hosts := make([]string, 0, 2*len(response.SOA))
-		for _, record := range response.SOA {
-			hosts = append(hosts, record.NS, record.Mbox)
-		}
-		return hosts
-	default:
-		// An address answer is checked as an address, and the text records carry
-		// no host the scan would resolve or dial next.
-		return nil
-	}
-}
-
-// validateAnswerHosts applies the network policy to the host names an answer
-// carries, the same way resolve applies it to the addresses in an A or AAAA
-// answer.
-//
-// A DNS answer names hosts as well as addresses: the target of a CNAME chain, the
-// nameservers of a delegation, the exchange of an MX, the target of an SRV, the
-// name a PTR points at, and the nameserver and mailbox of an SOA. A template that
-// receives one of them resolves or dials it next, so handing back an excluded
-// host would defeat the exclusion one request later.
-//
-// Each name is checked in the three forms the policy sees elsewhere: as it
-// arrived, without a trailing dot, and canonicalized, so a rule written in another
-// case or with a trailing dot still matches the answer.
-func validateAnswerHosts(state *protocolstate.Dialers, recordType uint16, response *retryabledns.DNSData) error {
-	for _, host := range answerHosts(recordType, response) {
-		if host == "" {
-			continue
-		}
-
-		canonical, err := canonicalNetworkHost(host)
-		if err != nil {
-			return fmt.Errorf("resolve: normalize %s answer %q: %w", dns.TypeToString[recordType], host, err)
-		}
-
-		if state.NetworkPolicy.Validate(host) &&
-			state.NetworkPolicy.Validate(strings.TrimSuffix(host, ".")) &&
-			state.NetworkPolicy.Validate(canonical) {
-			continue
-		}
-
-		return fmt.Errorf("resolve: %s answer %s denied by network policy", dns.TypeToString[recordType], host)
-	}
-
-	return nil
-}
-
 func dialNetwork(ctx context.Context, state *protocolstate.Dialers, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
@@ -324,11 +258,6 @@ func resolve(options *types.Options, args ...interface{}) (interface{}, error) {
 		}
 	}
 
-	// The host names in the answer are held to the same rule.
-	if err := validateAnswerHosts(state, dnsType, rawResp); err != nil {
-		return nil, err
-	}
-
 	dnsValues := map[uint16][]string{
 		dns.TypeA:     rawResp.A,
 		dns.TypeAAAA:  rawResp.AAAA,
@@ -340,6 +269,27 @@ func resolve(options *types.Options, args ...interface{}) (interface{}, error) {
 		dns.TypeMX:    rawResp.MX,
 		dns.TypeCAA:   rawResp.CAA,
 		dns.TypeSOA:   rawResp.GetSOARecords(),
+	}
+
+	// A DNS answer names hosts as well as addresses: the target of a CNAME
+	// chain, the nameservers of a delegation, the exchange of an MX, the target
+	// of an SRV, the name a PTR points at, and both names of an SOA. A template
+	// that receives one of them resolves or dials it next, so an excluded host
+	// must not be handed back either. A and AAAA were checked above as
+	// addresses, and TXT and CAA hold record text rather than a host name; every
+	// other type is checked here, so a type added to this map is covered by
+	// default.
+	switch dnsType {
+	case dns.TypeA, dns.TypeAAAA, dns.TypeTXT, dns.TypeCAA:
+	default:
+		for _, name := range dnsValues[dnsType] {
+			if name == "" {
+				continue
+			}
+			if _, err := networkHost(state, name); err != nil {
+				return nil, fmt.Errorf("resolve: %s answer: %w", dns.TypeToString[dnsType], err)
+			}
+		}
 	}
 
 	if values, ok := dnsValues[dnsType]; ok {
