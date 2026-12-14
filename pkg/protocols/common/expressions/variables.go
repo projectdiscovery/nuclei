@@ -410,10 +410,12 @@ func sectionReferences(data string) []referencedName {
 
 		// Every span between two delimiters is a candidate name, including one
 		// holding spaces: a key does not have to look like an identifier, and the
-		// renderer looks "a b" up like any other. A span that names nothing
-		// declared is dropped by orderByReference, which is the only place that
-		// knows what is declared.
-		reads = append(reads, referencedName{pos: pos, name: rest[:end]})
+		// renderer looks "a b" up like any other. A span of nothing but space is
+		// the text between two markers, not a name, and recording it would make a
+		// declared " " key a dependency of a value that never reads it.
+		if name := rest[:end]; strings.TrimSpace(name) != "" {
+			reads = append(reads, referencedName{pos: pos, name: name})
+		}
 
 		// The delimiter that closes a marker also opens the next one, so the scan
 		// always resumes on it: §unknown§second§ is two markers, and §known§ §second§
