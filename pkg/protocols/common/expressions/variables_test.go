@@ -246,6 +246,10 @@ func TestContainsUnresolvedNestedMarker(t *testing.T) {
 	for _, expression := range []string{
 		`{{to_lower("{{")}}`,
 		`{{concat("a{{","b")}}`,
+		// The marker's match text carries the quote that follows it, so a
+		// check that read the match text lost the marker's own closing pair and
+		// counted the quote's pair as the inner marker's close.
+		`{{to_lower('{{')}}"`,
 	} {
 		t.Run(expression, func(t *testing.T) {
 			require.NoError(t, ContainsUnresolvedVariables(expression), "a literal {{ in an argument is not a nested marker")

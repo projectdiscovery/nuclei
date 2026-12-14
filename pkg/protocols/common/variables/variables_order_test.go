@@ -12,7 +12,7 @@ type orderedTemplate struct {
 	Variables Variable `yaml:"variables"`
 }
 
-func decodeVariables(t *testing.T, source string) *Variable {
+func decodeVariables(t testing.TB, source string) *Variable {
 	t.Helper()
 
 	var template orderedTemplate
@@ -134,7 +134,7 @@ variables:
 }
 
 func BenchmarkEvaluateParsedTemplate(b *testing.B) {
-	variables := decodeVariables(&testing.T{}, `
+	variables := decodeVariables(b, `
 variables:
   first: "{{second}}-tail"
   second: "value"

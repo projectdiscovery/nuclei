@@ -82,7 +82,7 @@ variables:
 }
 
 func BenchmarkEvaluateLazyTemplate(b *testing.B) {
-	variables := decodeVariables(&testing.T{}, `
+	variables := decodeVariables(b, `
 variables:
   scheme: "https"
   base: "{{scheme}}://api.example.com"
