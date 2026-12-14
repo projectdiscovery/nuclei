@@ -290,16 +290,27 @@ func findVariableMatches(data string) [][]string {
 // replaced when the longer text parses too, so an unbalanced quote keeps the
 // short reading and {{a"}}/{{b"}} stays two markers.
 func scanToParsingCloser(data string, start, search int, found bool) (string, int, bool) {
+	// The reading is only ever cut short by a brace a few bytes in, inside a
+	// quoted string, so the search stops after a window of the text: a scan that
+	// followed the marker to the end of the input would cost more than the
+	// reading it replaces on a long run of unmatched openers.
+	limit := start + markerFallbackWindow
+	if limit > len(data) {
+		limit = len(data)
+	}
+
 	if !found {
 		search = start
+		if !strings.ContainsAny(data[start:limit], `"'`) {
+			return "", 0, false
+		}
 	} else if !strings.ContainsAny(data[start:search], `"'`) {
-		// Only a quoted string can hold the } that cut the reading short.
 		return "", 0, false
 	}
 
-	for iterations := 0; iterations < maxIterations; iterations++ {
+	for iterations := 0; iterations < markerFallbackAttempts; iterations++ {
 		closeAt, width := -1, 0
-		for i := search; i < len(data); i++ {
+		for i := search; i < limit; i++ {
 			if n, _, _ := closer(data, i); n > 0 {
 				closeAt, width = i, n
 				break
@@ -320,6 +331,14 @@ func scanToParsingCloser(data string, start, search int, found bool) (string, in
 
 	return "", 0, false
 }
+
+// markerFallbackWindow is how far past a marker's opening braces the reading of
+// a marker cut short by a brace inside a string literal is looked for.
+const markerFallbackWindow = 4096
+
+// markerFallbackAttempts bounds how many closing pairs that reading tries, so a
+// run of text that never parses costs a fixed amount per marker.
+const markerFallbackAttempts = 8
 
 // referencedName is one name a value reads, at the position of the marker that
 // reads it.
