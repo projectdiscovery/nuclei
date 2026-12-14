@@ -141,6 +141,31 @@ func TestWebSocketLegalHeadersReachHandshake(t *testing.T) {
 	require.Equal(t, "a,b", got.Get("X-Odd-Case"))
 }
 
+// The handshake headers gobwas writes itself are not sent from the map: a value
+// from -H or from a template would duplicate the line or contradict it, and a
+// server that validates the handshake answers 426 instead of upgrading.
+func TestWebSocketDialerHeadersAreNotOverridden(t *testing.T) {
+	server, seen := headerRecordingServer(t)
+	address := "ws" + server.URL[len("http"):]
+	request := headerRequest(t, address,
+		map[string]string{"Upgrade": "websocket", "Sec-WebSocket-Version": "8"},
+		"Connection: close", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "X-Scan: 1")
+
+	require.NoError(t, request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), address), nil, nil, func(*output.InternalWrappedEvent) {}))
+
+	got := <-seen
+	// gobwas writes these four itself. A second line from -H or a template makes
+	// the handshake contradict itself, which is what a strict server rejects.
+	for _, name := range []string{"Upgrade", "Connection", "Sec-Websocket-Key", "Sec-Websocket-Version"} {
+		require.Len(t, got.Values(name), 1, "%s must be written once, by the dialer", name)
+	}
+	require.Equal(t, "websocket", got.Get("Upgrade"), "the dialer's Upgrade is the one that is sent")
+	require.NotEqual(t, "close", got.Get("Connection"), "-H must not add its own Connection")
+	require.NotEqual(t, "8", got.Get("Sec-WebSocket-Version"), "-H must not add its own version")
+	require.NotEqual(t, "dGhlIHNhbXBsZSBub25jZQ==", got.Get("Sec-WebSocket-Key"), "-H must not add its own key")
+	require.Equal(t, "1", got.Get("X-Scan"), "the other custom headers still reach the handshake")
+}
+
 func TestSplitCustomHeader(t *testing.T) {
 	tests := []struct {
 		line, name, value string

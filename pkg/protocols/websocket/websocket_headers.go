@@ -31,7 +31,8 @@ type headerRenderer func(text string) (string, error)
 // reject. It is returned as the dialer host instead. Sec-WebSocket-Protocol is
 // negotiated through the dialer for a related reason (gobwas validates the
 // protocol the server selects against Dialer.Protocols), so those values are
-// returned separately as well.
+// returned separately as well. The names gobwas writes itself are not sent from
+// the map either: see dialerWrittenHeaders.
 func handshakeHeaders(globalHeaders []string, templateHeaders map[string]string, render headerRenderer) (http.Header, string, []string, error) {
 	header := http.Header{}
 	dialerHost := ""
@@ -66,6 +67,9 @@ func handshakeHeaders(globalHeaders []string, templateHeaders map[string]string,
 				subprotocols = protocols
 			}
 		default:
+			if isDialerWrittenHeader(key) {
+				continue
+			}
 			if err := setHandshakeHeader(header, key, rendered); err != nil {
 				return nil, "", nil, err
 			}
@@ -95,6 +99,9 @@ func handshakeHeaders(globalHeaders []string, templateHeaders map[string]string,
 			}
 			subprotocols = protocols
 		default:
+			if isDialerWrittenHeader(name) {
+				continue
+			}
 			if err := setHandshakeHeader(header, name, rendered); err != nil {
 				return nil, "", nil, err
 			}
@@ -117,6 +124,25 @@ func splitCustomHeader(line string) (name, value string, ok bool) {
 		return "", "", false
 	}
 	return name, strings.TrimSpace(value), true
+}
+
+// dialerWrittenHeaders are the handshake headers gobwas writes itself. A value
+// from -H or a template would either duplicate the line or contradict the one
+// the dialer writes: a Python websockets server answers 426 to a hand-built
+// Upgrade header, where the dialer's own is accepted. They are left out of the
+// map rather than sent twice.
+var dialerWrittenHeaders = map[string]struct{}{
+	"Upgrade":               {},
+	"Connection":            {},
+	"Sec-Websocket-Key":     {},
+	"Sec-Websocket-Version": {},
+}
+
+// isDialerWrittenHeader reports whether the dialer writes the named header
+// itself.
+func isDialerWrittenHeader(name string) bool {
+	_, ok := dialerWrittenHeaders[http.CanonicalHeaderKey(name)]
+	return ok
 }
 
 // setHandshakeHeader checks one rendered header and sets it on the handshake
