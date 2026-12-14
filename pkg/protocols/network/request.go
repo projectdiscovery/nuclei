@@ -518,6 +518,13 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		// flight is allowed to finish, because it has already been sent, but
 		// the steps after it are not started: each of them would wait out the
 		// read timeout of a scan that is already over.
+		//
+		// The final read after this loop belongs to that step in flight, not to
+		// a step of its own: it reads the response to data that has already
+		// been sent, and a matcher reads those bytes, so it is not skipped
+		// here. A one-step request therefore still waits out the read timeout
+		// once when the scan is cancelled, which is the same bound the step in
+		// flight already has.
 		if err := scanContext.Err(); err != nil {
 			// a skipped request is a processed request, not a failure.
 			request.options.Progress.IncrementRequests()
