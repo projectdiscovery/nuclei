@@ -30,6 +30,10 @@ func BenchmarkRequestExecute(b *testing.B) {
 	options := testutils.DefaultOptions.Copy()
 	options.RateLimit = -1
 	options.RateLimitDuration = time.Second
+	// the CLI default, so the pre-send dump takes the capped path it takes in a
+	// scan; with 0 both dumps take the capacity path and the benchmark measures
+	// a path the default configuration does not use for the first dump
+	options.RequestSaveSize = 32 * 1024
 	options.SetTimeouts(&types.Timeouts{DialTimeout: time.Second, HttpTimeout: 5 * time.Second})
 	testutils.Init(options)
 
