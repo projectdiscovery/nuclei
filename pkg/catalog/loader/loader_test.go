@@ -1281,6 +1281,26 @@ workflows:
 	require.NoError(t, store.ValidateTemplates(), output.String())
 }
 
+// TestValidateTemplatesRejectsWorkflowStepWithNoTemplateOrTags covers a step
+// that names neither a template nor tags: the scan rejects it as an invalid
+// workflow, and -validate used to call the workflow valid because the step
+// named no path to resolve.
+func TestValidateTemplatesRejectsWorkflowStepWithNoTemplateOrTags(t *testing.T) {
+	workflowPath := writeValidateFile(t, filepath.Join(t.TempDir(), "empty-step.yaml"), `id: empty-step-workflow
+
+info:
+  name: Empty Step Workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - {}
+`)
+
+	store, output := newWorkflowValidateStore(t, "loader-validate-empty-step", []string{workflowPath})
+	require.Error(t, store.ValidateTemplates(), output.String())
+}
+
 func newMetadataListStore(t *testing.T, executionID string, templatePaths []string) *Store {
 	t.Helper()
 
@@ -1323,10 +1343,10 @@ func loadedTemplatePaths(store *Store) []string {
 	return pathsOf(store.Templates())
 }
 
-// TestLoadTemplatesOnlyMetadataListsTemplatesInPathOrder covers -tl / -td: the
-// listing is emitted in path order, and when two files share a template ID the
-// first in path order is the one kept, so neither depends on map iteration
-// order.
+// TestLoadTemplatesOnlyMetadataListsTemplatesInPathOrder covers which file is
+// kept when two files share a template ID: the first in path order wins, so the
+// kept file no longer depends on map iteration order. The -tl listing itself was
+// already in path order, because the runner sorts what it prints.
 func TestLoadTemplatesOnlyMetadataListsTemplatesInPathOrder(t *testing.T) {
 	dir := t.TempDir()
 	var written []string
