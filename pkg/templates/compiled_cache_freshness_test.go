@@ -3,6 +3,7 @@ package templates_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -136,6 +137,36 @@ func TestParseDoesNotReuseACompiledTemplateForAChangedFile(t *testing.T) {
 
 	second := parseWith(t, options, templatePath, dir, parser)
 	require.Equal(t, "/bbbb", second.RequestsHTTP[0].Path[0], "the parse must come from the file as it is now")
+}
+
+// TestParseIgnoresACompiledEntryThatCarriesNoTemplate covers a caller of the
+// exported compiled cache that stores an entry holding only an error: the entry
+// has no template, so the parse must fall back to the file rather than
+// dereference it.
+func TestParseIgnoresACompiledEntryThatCarriesNoTemplate(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	dir := t.TempDir()
+	templatePath := filepath.Join(dir, "no-template.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(compiledCacheTemplate("/aaaa")), 0o600))
+
+	parser := templates.NewParser()
+	parser.CompiledCache().StoreWithoutRaw(templatePath, nil, errors.New("stored by a caller"))
+
+	executerOptions := testutils.NewMockExecuterOptions(options.Copy(), nil)
+	executerOptions.TemplatePath = templatePath
+	executerOptions.Catalog = disk.NewCatalog(dir)
+	executerOptions.Parser = parser
+
+	// The stored error comes back; the entry is never dereferenced.
+	template, err := templates.Parse(templatePath, nil, executerOptions)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "stored by a caller")
+	require.Nil(t, template)
 }
 
 // BenchmarkCompiledCacheHit measures the cost of the freshness check on the
