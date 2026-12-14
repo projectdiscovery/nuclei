@@ -381,12 +381,9 @@ func (c *ReportingClient) CreateIssue(event *output.ResultEvent) error {
 	if unique {
 		event.IssueTrackers = make(map[string]output.IssueTrackerMetadata)
 
-		// The trackers of one result are independent, and each of them is a
-		// network call to a different service. Reporting them one after the
-		// other made a result wait for the sum of every tracker's latency, in
-		// the goroutine that found it. They run together now, which is the
-		// whole gain: a bound shared across the scan would throttle a scan that
-		// reports to one tracker without making any single result faster.
+		// Each tracker is a network call to a different service, so the
+		// trackers of one result run together and the result waits for the
+		// slowest one instead of their sum.
 		var (
 			mu   sync.Mutex
 			wg   sync.WaitGroup
