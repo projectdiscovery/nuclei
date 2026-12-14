@@ -65,3 +65,23 @@ func TestTemplateVerificationReusesVerdictOnlyForSameContentAndVerifier(t *testi
 	signer.DefaultTemplateVerifiers = defaultVerifiers
 	require.False(t, verify(signed))
 }
+
+// TestCanSignTemplatePathMatchesTheLoader covers a template the scan loads but
+// the -sign walk skipped: it matched ".yaml" case-sensitively, so an upper-case
+// extension stayed unsigned while the signing step reported success, and
+// -disable-unsigned-templates then dropped the template from every scan.
+func TestCanSignTemplatePathMatchesTheLoader(t *testing.T) {
+	cases := map[string]bool{
+		"template.yaml":     true,
+		"template.YAML":     true,
+		"dir/Template.Yaml": true,
+		"template.json":     false,
+		"template.yml":      false,
+		"template.txt":      false,
+		"notes.yaml.txt":    false,
+	}
+
+	for path, want := range cases {
+		require.Equal(t, want, CanSignTemplatePath(path), "path %q", path)
+	}
+}
