@@ -55,7 +55,7 @@ func stubBrowserDiscovery(t *testing.T, windowsARM64 bool, path string, found bo
 }
 
 func TestNewChromeLauncherWindowsARM64Bin(t *testing.T) {
-	const installed = `C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe`
+	const installed = `C:\Program Files\Google\Chrome\Application\chrome.exe`
 
 	t.Run("sets the installed browser when found", func(t *testing.T) {
 		stubBrowserDiscovery(t, true, installed, true)
