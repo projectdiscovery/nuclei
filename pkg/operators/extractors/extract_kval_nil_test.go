@@ -6,11 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A kval key that is present with a nil value carries nothing. It is the map
-// equivalent of a field the response never sent: types.ToString(nil) is "",
-// which would be recorded as an empty extraction. A key that is present and
-// empty is still an extraction, the same way a present but empty xpath
-// attribute is.
+// The rationale for skipping nil values lives in ExtractKval.
 func TestExtractKvalSkipsNilValues(t *testing.T) {
 	compile := func(t *testing.T) *Extractor {
 		e := &Extractor{
