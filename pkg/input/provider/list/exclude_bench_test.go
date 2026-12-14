@@ -59,8 +59,14 @@ func BenchmarkApplyExclusions(b *testing.B) {
 	for _, size := range cases {
 		b.Run(fmt.Sprintf("single-pass/targets=%d/exclusions=%d", size.targets, size.exclusions), func(b *testing.B) {
 			input, excludes := newExcludeBenchProvider(b, size.targets, size.exclusions, 7)
+			// Applying the exclusions removes the matching entries, so every
+			// iteration needs the input it started with or it measures a
+			// smaller list than the case describes.
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
+				b.StopTimer()
+				input, excludes = newExcludeBenchProvider(b, size.targets, size.exclusions, 7)
+				b.StartTimer()
 				input.excludeTargets(excludes)
 			}
 		})
@@ -71,6 +77,9 @@ func BenchmarkApplyExclusions(b *testing.B) {
 			input, excludes := newExcludeBenchProvider(b, size.targets, size.exclusions, 7)
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
+				b.StopTimer()
+				input, excludes = newExcludeBenchProvider(b, size.targets, size.exclusions, 7)
+				b.StartTimer()
 				for _, exclude := range excludes {
 					input.Del("", exclude)
 				}

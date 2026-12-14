@@ -132,3 +132,14 @@ func TestExcludeHostPortAndIPLiteral(t *testing.T) {
 		})
 	}
 }
+
+// An input added after the exclusions were applied is refused when it collapses
+// onto an excluded entry, whatever form the caller passes: the entry is gone
+// from the map, so a later insert would otherwise reach the scan.
+func TestSetWithExclusionsRefusesACollapsedExclusion(t *testing.T) {
+	input := newExcludeTestProvider(t, "https://keep.example.com/", "https://drop.example.com/")
+	input.Del("", "drop.example.com")
+
+	require.NoError(t, input.SetWithExclusions("", "https://Drop.Example.com:443/"))
+	require.Equal(t, []string{"https://keep.example.com/"}, remainingInputs(input))
+}
