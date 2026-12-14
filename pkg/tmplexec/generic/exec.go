@@ -75,6 +75,14 @@ func (g *Generic) ExecuteWithResults(ctx *scan.ScanContext) error {
 			// this template has nothing to send to this target
 			return nil
 		}
+		if err != nil {
+			// a cancelled scan is the exception: the loop returns the context
+			// error, as the multiprotocol engine does, so the cancellation is
+			// not lost when this was the template's only request
+			if ctxErr := ctx.Context().Err(); ctxErr != nil {
+				return ctxErr
+			}
+		}
 		// If a match was found and stop at first match is set, break out of the loop and return
 		if matched.Load() && (g.options.StopAtFirstMatch || g.options.Options.StopAtFirstMatch) {
 			break
