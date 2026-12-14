@@ -511,11 +511,18 @@ func sectionReferences(data string) []referencedName {
 // here names a variable nothing filled: the value was never set, and the call
 // cannot be solved from literals however well formed it looks.
 func hasUnresolvedNestedMarker(match string) bool {
-	// The match starts with the marker's own opening braces, so another raw pair
-	// inside it opens a marker of its own. An encoded pair (%7b%7b) is text the
-	// marker carries, not a marker of its own.
-	inner := strings.TrimPrefix(match, "{{")
-	return strings.Contains(inner, "{{")
+	// The match starts with the marker's own opening braces and ends with its
+	// own closing pair, so a raw pair inside it opens a marker of its own only
+	// when it is closed before the end. A bare {{ with no closing pair is text a
+	// string literal carries, and the call around it can still be solved from
+	// literals: to_lower("{{") is not a nested marker. An encoded pair (%7b%7b)
+	// is text as well.
+	inner := strings.TrimSuffix(strings.TrimPrefix(match, "{{"), "}}")
+	opening := strings.Index(inner, "{{")
+	if opening < 0 {
+		return false
+	}
+	return strings.Contains(inner[opening+len("{{"):], "}}")
 }
 
 // ContainsUnresolvedVariables returns an error with variable names if the passed

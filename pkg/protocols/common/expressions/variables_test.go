@@ -240,4 +240,15 @@ func TestContainsUnresolvedNestedMarker(t *testing.T) {
 	// The plain forms keep their answer.
 	require.Error(t, ContainsUnresolvedVariables(`{{missing}}`))
 	require.Error(t, ContainsUnresolvedVariables(`{{md5(missing)}}`))
+
+	// A bare {{ in a string literal opens nothing: it is text the literal
+	// carries, so the call around it is still solved from literals, as on dev.
+	for _, expression := range []string{
+		`{{to_lower("{{")}}`,
+		`{{concat("a{{","b")}}`,
+	} {
+		t.Run(expression, func(t *testing.T) {
+			require.NoError(t, ContainsUnresolvedVariables(expression), "a literal {{ in an argument is not a nested marker")
+		})
+	}
 }
