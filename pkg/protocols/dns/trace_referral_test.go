@@ -92,3 +92,91 @@ func TestDNSTraceFollowsReferralInAuthoritySection(t *testing.T) {
 	require.Contains(t, event["trace"], "nuclei-test", "trace did not query the root servers")
 	require.NotZero(t, authoritativeHits.Load(), "trace did not follow the referral of the root server")
 }
+
+// A response that answers the question ends the trace. An authoritative server
+// that also lists its zone's name servers in the authority section used to count
+// as a referral, so the trace asked the second name server of the same zone for a
+// name it already had.
+func TestDNSTraceStopsAtAnAnswerThatListsItsZone(t *testing.T) {
+	var authoritativeHits, secondHits atomic.Int32
+	authoritative := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+		authoritativeHits.Add(1)
+		m := new(dns.Msg)
+		m.SetReply(q)
+		rr, _ := dns.NewRR(q.Question[0].Name + ` 0 IN TXT "authoritative"`)
+		m.Answer = append(m.Answer, rr)
+		// the zone's own delegation, which is not a referral for this name
+		ns, _ := dns.NewRR("nuclei-test. 0 IN NS ns2.nuclei-test.")
+		m.Ns = append(m.Ns, ns)
+		_ = w.WriteMsg(m)
+	})
+	_, port, err := net.SplitHostPort(authoritative)
+	require.NoError(t, err)
+	previousPort := traceNameServerPort
+	traceNameServerPort = port
+	t.Cleanup(func() { traceNameServerPort = previousPort })
+
+	// The second name server of the zone, on an address the trace has not asked,
+	// so a referral to it would really be followed.
+	second := serveTraceDNS(t, "127.0.0.2:"+port, func(w dns.ResponseWriter, q *dns.Msg) {
+		secondHits.Add(1)
+		m := new(dns.Msg)
+		m.SetReply(q)
+		rr, _ := dns.NewRR(q.Question[0].Name + ` 0 IN TXT "second"`)
+		m.Answer = append(m.Answer, rr)
+		_ = w.WriteMsg(m)
+	})
+	require.Contains(t, second, "127.0.0.2")
+
+	root := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(q)
+		question := q.Question[0]
+		switch {
+		case question.Qtype == dns.TypeA && question.Name == "ns2.nuclei-test.":
+			rr, _ := dns.NewRR("ns2.nuclei-test. 0 IN A 127.0.0.2")
+			m.Answer = append(m.Answer, rr)
+		case question.Qtype == dns.TypeA:
+			rr, _ := dns.NewRR(question.Name + " 0 IN A 127.0.0.1")
+			m.Answer = append(m.Answer, rr)
+		case question.Name == "trace.nuclei-test.":
+			ns, _ := dns.NewRR("nuclei-test. 0 IN NS ns.nuclei-test.")
+			m.Ns = append(m.Ns, ns)
+			glue, _ := dns.NewRR("ns.nuclei-test. 0 IN A 127.0.0.1")
+			m.Extra = append(m.Extra, glue)
+		default:
+			rr, _ := dns.NewRR(question.Name + ` 0 IN TXT "public"`)
+			m.Answer = append(m.Answer, rr)
+		}
+		_ = w.WriteMsg(m)
+	})
+	previousRoots := retryabledns.RootDNSServersIPv4
+	retryabledns.RootDNSServersIPv4 = []string{root}
+	t.Cleanup(func() { retryabledns.RootDNSServersIPv4 = previousRoots })
+
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	options.InternalResolversList = []string{root}
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "dns-trace-answer",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Info}, Name: "test"},
+	})
+
+	request := &Request{
+		RequestType:       DNSRequestTypeHolder{DNSRequestType: TXT},
+		Class:             "INET",
+		Name:              "{{FQDN}}",
+		Retries:           1,
+		Trace:             true,
+		TraceMaxRecursion: 5,
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	input := contextargs.NewWithInput(context.Background(), "trace.nuclei-test")
+	require.NoError(t, request.ExecuteWithResults(input, nil, nil, func(*output.InternalWrappedEvent) {}))
+
+	require.EqualValues(t, 1, authoritativeHits.Load(), "the trace did not reach the authoritative server")
+	require.Zero(t, secondHits.Load(), "the trace followed the answer's own delegation to another server of the zone")
+}

@@ -72,7 +72,13 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 				continue
 			}
 			nsNames = append(nsNames, dnsData.NS...)
-			nsNames = append(nsNames, referralNameServers(dnsData.RawResp)...)
+			// A response that answers the question ends the trace. An
+			// authoritative server that also lists its zone's name servers in the
+			// authority section would otherwise count as a referral, and the trace
+			// would ask another server of the same zone for a name it already has.
+			if dnsData.RawResp != nil && len(dnsData.RawResp.Answer) == 0 {
+				nsNames = append(nsNames, referralNameServers(dnsData.RawResp)...)
+			}
 			if nextCname == "" && len(dnsData.CNAME) > 0 {
 				nextCname = dnsData.CNAME[0]
 			}
