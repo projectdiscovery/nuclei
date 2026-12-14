@@ -536,6 +536,13 @@ func (i *ListInputProvider) setItem(metaInput *contextargs.MetaInput, selection 
 		gologger.Warning().Msgf("%s\n", err)
 		return
 	}
+	// An input added after the exclusions were applied is refused here rather
+	// than on every pass: an excluded entry was removed from the map, and a
+	// later insert that collapses onto its key would otherwise reach the scan.
+	if i.isExcludedInput(metaInput) {
+		i.skippedCount++
+		return
+	}
 	// A crawled list routinely holds the same resource several times over,
 	// differing only by host case, a fragment, a default port, a trailing slash
 	// or a tracking parameter. Those collapse onto one entry, but the target
