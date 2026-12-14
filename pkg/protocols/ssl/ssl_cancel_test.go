@@ -17,19 +17,26 @@ import (
 )
 
 // silentListener accepts connections and answers nothing, so the TLS handshake
-// can only end at the deadline tlsx sets on the connection.
-func silentListener(t *testing.T) (net.Listener, *atomic.Int32) {
+// can only end at the deadline tlsx sets on the connection. The returned channel
+// is closed once the first connection is in, which is when the client is in the
+// handshake.
+func silentListener(t *testing.T) (net.Listener, <-chan struct{}, *atomic.Int32) {
 	t.Helper()
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
 	var accepted atomic.Int32
+	ready := make(chan struct{})
+	var readyOnce sync.Once
 	var mu sync.Mutex
 	var conns []net.Conn
 
-	closed := make(chan struct{})
+	// acceptDone lets cleanup wait until the loop can no longer append a
+	// connection, so no accepted connection is left open behind it.
+	acceptDone := make(chan struct{})
 	go func() {
+		defer close(acceptDone)
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
@@ -39,12 +46,13 @@ func silentListener(t *testing.T) (net.Listener, *atomic.Int32) {
 			mu.Lock()
 			conns = append(conns, conn)
 			mu.Unlock()
+			readyOnce.Do(func() { close(ready) })
 		}
 	}()
 
 	t.Cleanup(func() {
-		close(closed)
 		_ = listener.Close()
+		<-acceptDone
 		mu.Lock()
 		defer mu.Unlock()
 		for _, conn := range conns {
@@ -52,7 +60,7 @@ func silentListener(t *testing.T) (net.Listener, *atomic.Int32) {
 		}
 	})
 
-	return listener, &accepted
+	return listener, ready, &accepted
 }
 
 // TestSSLScanStopsOnCancel covers a cancelled scan against a host that accepts the
@@ -74,7 +82,7 @@ func TestSSLScanStopsOnCancel(t *testing.T) {
 
 	// Registered after the options cleanup, so the connections are closed first and
 	// the attempt the cancelled scan leaves behind ends before the dialer does.
-	listener, accepted := silentListener(t)
+	listener, ready, accepted := silentListener(t)
 
 	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "ssl-cancel"})
 	request := &Request{ID: "ssl-cancel", Address: dialedAddress}
@@ -84,16 +92,28 @@ func TestSSLScanStopsOnCancel(t *testing.T) {
 	t.Cleanup(cancel)
 	input := contextargs.NewWithInput(ctx, listener.Addr().String())
 
+	done := make(chan error, 1)
 	go func() {
-		time.Sleep(200 * time.Millisecond)
-		cancel()
+		done <- request.ExecuteWithResults(input, nil, nil, func(*output.InternalWrappedEvent) {})
 	}()
 
-	startedAt := time.Now()
-	err := request.ExecuteWithResults(input, nil, nil, func(*output.InternalWrappedEvent) {})
-	elapsed := time.Since(startedAt)
+	// Cancel only once the connection is in: a cancel before that ends the scan
+	// in the pre-connect guard, which says nothing about the handshake.
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the scan never reached the handshake, so it proves nothing about cancelling it")
+	}
 
-	require.Positive(t, accepted.Load(), "the scan never reached the handshake, so it proves nothing about cancelling it")
-	require.ErrorIs(t, err, context.Canceled)
-	require.Less(t, elapsed, 2*time.Second, "the cancelled scan waited out the handshake timeout")
+	cancel()
+	cancelledAt := time.Now()
+
+	select {
+	case err := <-done:
+		require.Positive(t, accepted.Load(), "the scan never reached the handshake, so it proves nothing about cancelling it")
+		require.ErrorIs(t, err, context.Canceled)
+		require.Less(t, time.Since(cancelledAt), 2*time.Second, "the cancelled scan waited out the handshake timeout")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the cancelled scan did not return")
+	}
 }
