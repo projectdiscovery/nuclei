@@ -372,13 +372,12 @@ func TestExecuteAllSelfContainedStopsOnContextCancelWhileWaiting(t *testing.T) {
 // dynamic template concurrency changes while the scan runs. Every target
 // goroutine refreshes the engine's pool, so the refresh and the resize run on
 // one shared pool from several goroutines at once. Run under -race, it pins
-// that the shared refresh is safe; without -race it pins that the change still
-// reaches the pool and that no work is lost.
+// that the shared refresh is safe; either way it pins that no work is lost
+// while the budget moves under the dispatch.
 func TestSharedWorkPoolResizesWhileTargetsDispatch(t *testing.T) {
 	const (
 		templateCount = 4
 		targetCount   = 8
-		finalThreads  = 6
 	)
 
 	var current atomic.Int32
@@ -437,9 +436,105 @@ func TestSharedWorkPoolResizesWhileTargetsDispatch(t *testing.T) {
 		t.Fatalf("completed %d executions, want %d", got, want)
 	}
 
-	// The last refresh has to apply the value the provider reports now.
-	current.Store(finalThreads)
-	if got := engine.WorkPool().Default.Size; got != finalThreads {
-		t.Fatalf("pool size is %d after the provider reported %d", got, finalThreads)
+}
+
+// TestWorkPoolAppliesAConfigStoredDuringAResize covers a limit stored while
+// another goroutine is already resizing: that goroutine has to apply it before
+// it finishes, because the dispatcher that stored it returned without
+// resizing and no later dispatch is guaranteed.
+func TestWorkPoolAppliesAConfigStoredDuringAResize(t *testing.T) {
+	const (
+		startThreads  = 4
+		shrunkThreads = 1
+		newerThreads  = 2
+	)
+	pool := NewWorkPool(WorkPoolConfig{
+		TypeConcurrency:          startThreads,
+		HeadlessTypeConcurrency:  1,
+		InputConcurrency:         1,
+		HeadlessInputConcurrency: 1,
+	})
+
+	// Two slots are in use, so the shrink below waits for one of them to come
+	// back and stays inside Resize while the second limit is stored.
+	require.NoError(t, pool.Default.AddWithContext(context.Background()))
+	require.NoError(t, pool.Default.AddWithContext(context.Background()))
+
+	shrinking := WorkPoolConfig{
+		TypeConcurrency:          shrunkThreads,
+		HeadlessTypeConcurrency:  1,
+		InputConcurrency:         1,
+		HeadlessInputConcurrency: 1,
 	}
+	resized := make(chan struct{})
+	go func() {
+		defer close(resized)
+		pool.RefreshWithConfigContext(context.Background(), shrinking)
+	}()
+
+	// Wait until the resizing goroutine works from the shrink it stored.
+	require.Eventually(t, func() bool {
+		pool.mu.Lock()
+		defer pool.mu.Unlock()
+		return pool.config == shrinking
+	}, 2*time.Second, time.Millisecond)
+
+	// A second dispatcher stores a newer limit while the first one resizes. It
+	// must not block, and it must not be the one that applies the change.
+	pool.RefreshWithConfigContext(context.Background(), WorkPoolConfig{
+		TypeConcurrency:          newerThreads,
+		HeadlessTypeConcurrency:  1,
+		InputConcurrency:         1,
+		HeadlessInputConcurrency: 1,
+	})
+
+	pool.Default.Done()
+	<-resized
+
+	if got := pool.Default.Size; got != newerThreads {
+		t.Fatalf("pool size is %d, want %d: the resize kept its own limit instead of the one stored during it", got, newerThreads)
+	}
+	pool.Default.Done()
+}
+
+// TestWorkPoolRefreshStopsWhenTheDispatchContextIsCancelled pins that a
+// dispatch passes its own context to the refresh: a shrink waits for in-flight
+// slots, and only that context can cut the wait short.
+func TestWorkPoolRefreshStopsWhenTheDispatchContextIsCancelled(t *testing.T) {
+	options := &types.Options{
+		BulkSize:                1,
+		TemplateThreads:         4,
+		HeadlessBulkSize:        1,
+		HeadlessTemplateThreads: 1,
+	}
+	engine := New(options)
+	pool := engine.workPool
+
+	// Two slots in use, so shrinking to one has to wait.
+	require.NoError(t, pool.Default.AddWithContext(context.Background()))
+	require.NoError(t, pool.Default.AddWithContext(context.Background()))
+	options.TemplateThreads = 1
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	refreshed := make(chan struct{})
+	go func() {
+		defer close(refreshed)
+		engine.workPoolWithContext(ctx)
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+
+	select {
+	case <-refreshed:
+	case <-time.After(2 * time.Second):
+		pool.Default.Done()
+		pool.Default.Done()
+		t.Fatal("workPoolWithContext stayed blocked after the dispatch context was cancelled")
+	}
+
+	pool.Default.Done()
+	pool.Default.Done()
 }

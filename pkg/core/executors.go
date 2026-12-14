@@ -38,7 +38,7 @@ func (e *Engine) executeAllSelfContained(ctx context.Context, alltemplates []*te
 			return
 		default:
 		}
-		wp := e.WorkPool()
+		wp := e.workPoolWithContext(ctx)
 		pool := wp.Default
 		if v.Type() == types.HeadlessProtocol {
 			pool = wp.Headless
@@ -376,7 +376,7 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 		}
 
 		// resize check point - nop if there are no changes
-		wp := e.WorkPool()
+		wp := e.workPoolWithContext(ctx)
 
 		var sg *syncutil.AdaptiveWaitGroup
 		if tpl.Type() == types.HeadlessProtocol {
