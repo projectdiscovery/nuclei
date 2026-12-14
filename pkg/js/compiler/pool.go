@@ -245,8 +245,9 @@ func registerExportHelpers(runtime *goja.Runtime, opts *ExecuteOptions, buff *by
 				panic(runtime.ToValue("ExportAsList expects an array as its second argument"))
 			}
 			elements := make([]interface{}, value.Len())
+			array := call.Argument(1).ToObject(runtime)
 			for i := range elements {
-				elements[i] = value.Index(i).Interface()
+				elements[i] = exportedListElement(array.Get(fmt.Sprintf("%d", i)), runtime)
 			}
 			opts.exports[key] = ExportedList(elements)
 			return goja.Null()
@@ -395,6 +396,44 @@ func createNewRuntime() *goja.Runtime {
 
 // stringify converts a given value to string
 // if its a struct it will be marshalled to json
+// exportedListElement is what a list export keeps for one element of the array.
+// A string and bytes are kept as they are, and a struct is encoded as the script
+// sees it, so its fields keep the names the script and ExportAs use instead of
+// the json tags json.Marshal would write.
+func exportedListElement(element goja.Value, runtime *goja.Runtime) interface{} {
+	exported := element.Export()
+	switch typed := exported.(type) {
+	case string:
+		return typed
+	case []byte:
+		return typed
+	case nil:
+		return ExportedJSON("null")
+	}
+	if !isStructValue(exported) {
+		return exported
+	}
+	jsonStringify, ok := goja.AssertFunction(runtime.Get("JSON").ToObject(runtime).Get("stringify"))
+	if !ok {
+		return exported
+	}
+	encoded, err := jsonStringify(goja.Undefined(), element)
+	if err != nil {
+		return exported
+	}
+	return ExportedJSON(encoded.String())
+}
+
+// isStructValue reports whether a value is a struct or a pointer to one, the
+// values json.Marshal writes with their json tags.
+func isStructValue(value interface{}) bool {
+	kind := reflect.TypeOf(value).Kind()
+	if kind == reflect.Struct {
+		return true
+	}
+	return kind == reflect.Pointer && reflect.ValueOf(value).Elem().Kind() == reflect.Struct
+}
+
 func stringify(gojaValue goja.Value, runtime *goja.Runtime) string {
 	value := gojaValue.Export()
 	if value == nil {
