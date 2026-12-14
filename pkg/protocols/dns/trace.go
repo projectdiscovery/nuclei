@@ -45,8 +45,7 @@ func referralGlue(msg *dns.Msg) map[string][]string {
 	glue := make(map[string][]string)
 	for _, record := range msg.Extra {
 		if a, ok := record.(*dns.A); ok {
-			name := strings.TrimSuffix(a.Hdr.Name, ".")
-			glue[name] = append(glue[name], a.A.String())
+			glue[dns.CanonicalName(a.Hdr.Name)] = append(glue[dns.CanonicalName(a.Hdr.Name)], a.A.String())
 		}
 	}
 	return glue
@@ -109,7 +108,7 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			addresses := glue[ns]
+			addresses := glue[dns.CanonicalName(ns)]
 			if len(addresses) == 0 {
 				// resolve through the scan resolvers (-r), not the system resolver
 				nsData, err := client.A(ns)

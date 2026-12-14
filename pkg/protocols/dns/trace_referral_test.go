@@ -94,11 +94,14 @@ func TestDNSTraceFollowsReferralInAuthoritySection(t *testing.T) {
 }
 
 // A response that answers the question ends the trace. An authoritative server
-// that also lists its zone's name servers in the authority section used to count
-// as a referral, so the trace asked the second name server of the same zone for a
-// name it already had.
+// that also lists its zone's name servers in the authority section would
+// otherwise count as a referral, and the trace would ask another server of the
+// same zone for a name it already has.
+//
+// Every fixture in these tests binds 127.0.0.1 on its own port: a stock macOS
+// host configures no other loopback address.
 func TestDNSTraceStopsAtAnAnswerThatListsItsZone(t *testing.T) {
-	var authoritativeHits, secondHits atomic.Int32
+	var authoritativeHits atomic.Int32
 	authoritative := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
 		authoritativeHits.Add(1)
 		m := new(dns.Msg)
@@ -106,7 +109,7 @@ func TestDNSTraceStopsAtAnAnswerThatListsItsZone(t *testing.T) {
 		rr, _ := dns.NewRR(q.Question[0].Name + ` 0 IN TXT "authoritative"`)
 		m.Answer = append(m.Answer, rr)
 		// the zone's own delegation, which is not a referral for this name
-		ns, _ := dns.NewRR("nuclei-test. 0 IN NS ns2.nuclei-test.")
+		ns, _ := dns.NewRR("nuclei-test. 0 IN NS ns.nuclei-test.")
 		m.Ns = append(m.Ns, ns)
 		_ = w.WriteMsg(m)
 	})
@@ -116,26 +119,22 @@ func TestDNSTraceStopsAtAnAnswerThatListsItsZone(t *testing.T) {
 	traceNameServerPort = port
 	t.Cleanup(func() { traceNameServerPort = previousPort })
 
-	// The second name server of the zone, on an address the trace has not asked,
-	// so a referral to it would really be followed.
-	second := serveTraceDNS(t, "127.0.0.2:"+port, func(w dns.ResponseWriter, q *dns.Msg) {
-		secondHits.Add(1)
+	// The name server the answer lists resolves back to the server that
+	// answered, so a trace that follows the answer asks it again.
+	resolver := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
 		m := new(dns.Msg)
 		m.SetReply(q)
-		rr, _ := dns.NewRR(q.Question[0].Name + ` 0 IN TXT "second"`)
-		m.Answer = append(m.Answer, rr)
+		if rr, err := dns.NewRR("ns.nuclei-test. 0 IN A 127.0.0.1"); err == nil {
+			m.Answer = append(m.Answer, rr)
+		}
 		_ = w.WriteMsg(m)
 	})
-	require.Contains(t, second, "127.0.0.2")
 
 	root := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
 		m := new(dns.Msg)
 		m.SetReply(q)
 		question := q.Question[0]
 		switch {
-		case question.Qtype == dns.TypeA && question.Name == "ns2.nuclei-test.":
-			rr, _ := dns.NewRR("ns2.nuclei-test. 0 IN A 127.0.0.2")
-			m.Answer = append(m.Answer, rr)
 		case question.Qtype == dns.TypeA:
 			rr, _ := dns.NewRR(question.Name + " 0 IN A 127.0.0.1")
 			m.Answer = append(m.Answer, rr)
@@ -156,7 +155,7 @@ func TestDNSTraceStopsAtAnAnswerThatListsItsZone(t *testing.T) {
 
 	options := testutils.DefaultOptions.Copy()
 	options.SetExecutionID(t.Name())
-	options.InternalResolversList = []string{root}
+	options.InternalResolversList = []string{resolver}
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
@@ -177,14 +176,14 @@ func TestDNSTraceStopsAtAnAnswerThatListsItsZone(t *testing.T) {
 	input := contextargs.NewWithInput(context.Background(), "trace.nuclei-test")
 	require.NoError(t, request.ExecuteWithResults(input, nil, nil, func(*output.InternalWrappedEvent) {}))
 
-	require.EqualValues(t, 1, authoritativeHits.Load(), "the trace did not reach the authoritative server")
-	require.Zero(t, secondHits.Load(), "the trace followed the answer's own delegation to another server of the zone")
+	require.EqualValues(t, 1, authoritativeHits.Load(), "the trace asked again for a name the answer already held")
 }
 
 // A referral carries the addresses of its name servers in the additional
 // section. The trace uses them instead of resolving every name server through
 // the scan resolvers, which for a root referral of a common TLD is thirteen
-// lookups for the one address the hop uses.
+// lookups for the one address the hop uses. The names are compared without
+// regard to case, as DNS names are.
 func TestDNSTraceUsesReferralGlue(t *testing.T) {
 	var authoritativeHits, resolvedHits atomic.Int32
 	authoritative := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
@@ -201,23 +200,16 @@ func TestDNSTraceUsesReferralGlue(t *testing.T) {
 	traceNameServerPort = port
 	t.Cleanup(func() { traceNameServerPort = previousPort })
 
-	// The address the scan resolvers would give for the name server, so a trace
-	// that resolves the name instead of reading the glue ends up here.
-	resolved := serveTraceDNS(t, "127.0.0.2:"+port, func(w dns.ResponseWriter, q *dns.Msg) {
-		resolvedHits.Add(1)
-		m := new(dns.Msg)
-		m.SetReply(q)
-		rr, _ := dns.NewRR(q.Question[0].Name + ` 0 IN TXT "resolved"`)
-		m.Answer = append(m.Answer, rr)
-		_ = w.WriteMsg(m)
-	})
-	require.Contains(t, resolved, "127.0.0.2")
-
+	// What the scan resolvers answer for the name server: a trace that resolves
+	// the name instead of reading the glue asks this and counts here.
 	resolver := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
 		m := new(dns.Msg)
 		m.SetReply(q)
-		if rr, err := dns.NewRR("ns.nuclei-test. 0 IN A 127.0.0.2"); err == nil {
-			m.Answer = append(m.Answer, rr)
+		if q.Question[0].Name == "ns.nuclei-test." {
+			resolvedHits.Add(1)
+			if rr, err := dns.NewRR("ns.nuclei-test. 0 IN A 127.0.0.1"); err == nil {
+				m.Answer = append(m.Answer, rr)
+			}
 		}
 		_ = w.WriteMsg(m)
 	})
@@ -233,7 +225,9 @@ func TestDNSTraceUsesReferralGlue(t *testing.T) {
 		case question.Name == "trace.nuclei-test.":
 			ns, _ := dns.NewRR("nuclei-test. 0 IN NS ns.nuclei-test.")
 			m.Ns = append(m.Ns, ns)
-			glue, _ := dns.NewRR("ns.nuclei-test. 0 IN A 127.0.0.1")
+			// the owner name of the glue record is written in another case, as a
+			// zone may write it
+			glue, _ := dns.NewRR("NS.Nuclei-Test. 0 IN A 127.0.0.1")
 			m.Extra = append(m.Extra, glue)
 		default:
 			rr, _ := dns.NewRR(question.Name + ` 0 IN TXT "public"`)
