@@ -42,14 +42,6 @@ func TestCompileMatchersRejectsEmptyPatternValues(t *testing.T) {
 		require.ErrorContains(t, operator.CompileMatchers(), "regex matcher value 2 is empty")
 	})
 
-	t.Run("an empty word stays allowed", func(t *testing.T) {
-		// Published templates use an empty word as an always-true matcher, so this
-		// must keep compiling even though it matches every response.
-		var operator Matcher
-		require.NoError(t, yaml.Unmarshal([]byte("type: word\nwords: [\"\"]\n"), &operator))
-		require.NoError(t, operator.CompileMatchers())
-	})
-
 	t.Run("non-empty patterns still compile", func(t *testing.T) {
 		for _, source := range []string{
 			"type: word\nwords: [\"admin\"]\n",

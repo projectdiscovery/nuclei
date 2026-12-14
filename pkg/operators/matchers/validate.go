@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/antchfx/xpath"
@@ -97,11 +98,9 @@ func (matcher *Matcher) Validate() error {
 // indistinguishable from a real one.
 //
 // An empty word is deliberately not rejected. It matches every response the same
-// way, but ten published templates in nuclei-templates use it on purpose as an
-// always-true matcher (nine cloud/azure templates whose finding text comes from a
-// DSL extractor, and the tcp placeholder in CVE-2018-0171 that lets its flow
-// continue), so rejecting it would stop them loading. Empty regex and binary
-// values have no published users.
+// way, but published templates use it on purpose as an always-true matcher, so
+// rejecting it would stop them loading. Empty regex and binary values have no
+// published users.
 func (matcher *Matcher) validatePatternValues() error {
 	checks := []struct {
 		field  string
@@ -112,10 +111,8 @@ func (matcher *Matcher) validatePatternValues() error {
 		{"regex", matcher.Regex, "an empty regex matches every response"},
 	}
 	for _, check := range checks {
-		for index, value := range check.values {
-			if value == "" {
-				return fmt.Errorf("%s matcher value %d is empty: %s", check.field, index+1, check.reason)
-			}
+		if index := slices.Index(check.values, ""); index >= 0 {
+			return fmt.Errorf("%s matcher value %d is empty: %s", check.field, index+1, check.reason)
 		}
 	}
 	return nil
