@@ -53,12 +53,9 @@ func Replace(template string, values map[string]interface{}) string {
 	return builder.String()
 }
 
-// Finder walks the placeholders of one template.
-//
-// Replace uses it to read a template once. A caller that walks the same text for
-// another reason, such as the expression renderer, which also has to step over
-// the markers it evaluates, can drive it directly: both then share one read of
-// the text instead of scanning it twice.
+// Finder walks the placeholders of one template the way Replace does, for a
+// caller that writes the result itself, such as the expression renderer, which
+// writes each expression's result between the placeholders it replaces.
 //
 // Positions asked for must not decrease, as they never do in a left-to-right
 // walk.
