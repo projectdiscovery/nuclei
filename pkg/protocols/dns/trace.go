@@ -34,6 +34,24 @@ func referralNameServers(msg *dns.Msg) []string {
 	return names
 }
 
+// referralGlue returns the addresses of the name servers of a referral from its
+// additional section, keyed by name server name. A referral usually carries
+// them, so the trace does not have to resolve every name server of the next zone
+// through the scan resolvers.
+func referralGlue(msg *dns.Msg) map[string][]string {
+	if msg == nil {
+		return nil
+	}
+	glue := make(map[string][]string)
+	for _, record := range msg.Extra {
+		if a, ok := record.(*dns.A); ok {
+			name := strings.TrimSuffix(a.Hdr.Name, ".")
+			glue[name] = append(glue[name], a.A.String())
+		}
+	}
+	return glue
+}
+
 // trace follows the delegation of host from the root servers in the same way
 // as retryabledns.Client.Trace, but it skips name server addresses that the
 // network policy denies. The name servers come from the responses, so the owner
@@ -67,6 +85,7 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 		var nameServers []string
 		var nextCname string
 		var nsNames []string
+		glue := make(map[string][]string)
 		for _, dnsData := range responses {
 			if dnsData == nil {
 				continue
@@ -78,6 +97,9 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 			// would ask another server of the same zone for a name it already has.
 			if dnsData.RawResp != nil && len(dnsData.RawResp.Answer) == 0 {
 				nsNames = append(nsNames, referralNameServers(dnsData.RawResp)...)
+				for name, addresses := range referralGlue(dnsData.RawResp) {
+					glue[name] = append(glue[name], addresses...)
+				}
 			}
 			if nextCname == "" && len(dnsData.CNAME) > 0 {
 				nextCname = dnsData.CNAME[0]
@@ -87,12 +109,16 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			// resolve through the scan resolvers (-r), not the system resolver
-			nsData, err := client.A(ns)
-			if err != nil || nsData == nil {
-				continue
+			addresses := glue[ns]
+			if len(addresses) == 0 {
+				// resolve through the scan resolvers (-r), not the system resolver
+				nsData, err := client.A(ns)
+				if err != nil || nsData == nil {
+					continue
+				}
+				addresses = nsData.A
 			}
-			for _, ip := range nsData.A {
+			for _, ip := range addresses {
 				if !protocolstate.IsHostAllowed(executionID, ip) {
 					continue
 				}
