@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/projectdiscovery/gologger"
+
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
@@ -364,4 +366,80 @@ func TestExecuteAllSelfContainedStopsOnContextCancelWhileWaiting(t *testing.T) {
 
 	require.Equal(t, int32(1), executer.runs.Load(),
 		"cancelled executeAllSelfContained must not admit remaining templates")
+}
+
+// TestSharedWorkPoolResizesWhileTargetsDispatch runs a host-spray scan whose
+// dynamic template concurrency changes while the scan runs. Every target
+// goroutine refreshes the engine's pool, so the refresh and the resize run on
+// one shared pool from several goroutines at once. Run under -race, it pins
+// that the shared refresh is safe; without -race it pins that the change still
+// reaches the pool and that no work is lost.
+func TestSharedWorkPoolResizesWhileTargetsDispatch(t *testing.T) {
+	const (
+		templateCount = 4
+		targetCount   = 8
+		finalThreads  = 6
+	)
+
+	var current atomic.Int32
+	current.Store(2)
+
+	options := &types.Options{
+		BulkSize:                4,
+		TemplateThreads:         2,
+		HeadlessBulkSize:        1,
+		HeadlessTemplateThreads: 1,
+		ScanStrategy:            scanstrategy.HostSpray.String(),
+		Logger:                  gologger.DefaultLogger,
+	}
+	options.SetTemplateThreadsProvider(func() int { return int(current.Load()) })
+
+	engine := New(options)
+	engine.SetExecuterOptions(&protocols.ExecutorOptions{
+		Logger:       engine.Logger,
+		Options:      options,
+		ResumeCfg:    types.NewResumeCfg(),
+		ProtocolType: tmpltypes.HTTPProtocol,
+	})
+
+	executer := &adaptiveConcurrencyExecuter{delay: 5 * time.Millisecond}
+	templatesList := make([]*templates.Template, 0, templateCount)
+	for index := range templateCount {
+		templatesList = append(templatesList, namedTemplate(fmt.Sprintf("shared-pool-%d", index), executer))
+	}
+	inputs := make([]string, 0, targetCount)
+	for index := range targetCount {
+		inputs = append(inputs, fmt.Sprintf("target-%d", index))
+	}
+
+	// Move the budget while the targets dispatch, so the refresh happens on a
+	// pool that another goroutine is resizing.
+	stop := make(chan struct{})
+	moved := make(chan struct{})
+	go func() {
+		defer close(moved)
+		for index := 0; ; index++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			current.Store(int32(2 + index%4))
+			time.Sleep(time.Millisecond)
+		}
+	}()
+
+	engine.Execute(context.Background(), templatesList, targetsOf(inputs...))
+	close(stop)
+	<-moved
+
+	if got, want := executer.completed.Load(), int32(templateCount*targetCount); got != want {
+		t.Fatalf("completed %d executions, want %d", got, want)
+	}
+
+	// The last refresh has to apply the value the provider reports now.
+	current.Store(finalThreads)
+	if got := engine.WorkPool().Default.Size; got != finalThreads {
+		t.Fatalf("pool size is %d after the provider reported %d", got, finalThreads)
+	}
 }

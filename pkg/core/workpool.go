@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
@@ -17,7 +18,16 @@ import (
 type WorkPool struct {
 	Headless *syncutil.AdaptiveWaitGroup
 	Default  *syncutil.AdaptiveWaitGroup
-	config   WorkPoolConfig
+
+	// mu guards config. One pool now serves every dispatch path of a scan, so
+	// several goroutines refresh it at the same time.
+	mu     sync.Mutex
+	config WorkPoolConfig
+	// resizing serializes a resize. A resize waits for in-flight slots to
+	// drain when the pool shrinks, so a goroutine that finds one running
+	// leaves the work to it instead of queueing behind it; the next refresh
+	// applies a change made meanwhile.
+	resizing sync.Mutex
 }
 
 // WorkPoolConfig is the configuration for work pool
@@ -65,12 +75,12 @@ func (w *WorkPool) Wait() {
 
 // InputPool returns a work pool for an input type
 func (w *WorkPool) InputPool(templateType types.ProtocolType) *syncutil.AdaptiveWaitGroup {
-	var count int
+	w.mu.Lock()
+	count := w.config.InputConcurrency
 	if templateType == types.HeadlessProtocol {
 		count = w.config.HeadlessInputConcurrency
-	} else {
-		count = w.config.InputConcurrency
 	}
+	w.mu.Unlock()
 
 	return newPool(count)
 }
@@ -80,25 +90,29 @@ func (w *WorkPool) RefreshWithConfig(config WorkPoolConfig) {
 }
 
 func (w *WorkPool) RefreshWithConfigContext(ctx context.Context, config WorkPoolConfig) {
-	if w.config.TypeConcurrency != config.TypeConcurrency {
-		w.config.TypeConcurrency = config.TypeConcurrency
-	}
-	if w.config.HeadlessTypeConcurrency != config.HeadlessTypeConcurrency {
-		w.config.HeadlessTypeConcurrency = config.HeadlessTypeConcurrency
-	}
-	if w.config.InputConcurrency != config.InputConcurrency {
-		w.config.InputConcurrency = config.InputConcurrency
-	}
-	if w.config.HeadlessInputConcurrency != config.HeadlessInputConcurrency {
-		w.config.HeadlessInputConcurrency = config.HeadlessInputConcurrency
-	}
+	w.mu.Lock()
+	w.config = config
+	w.mu.Unlock()
+
 	w.Refresh(ctx)
 }
 
 func (w *WorkPool) Refresh(ctx context.Context) {
+	// Only one goroutine resizes the pools at a time. The size is read below and
+	// written by Resize, and neither of those is safe to do from two goroutines
+	// at once.
+	if !w.resizing.TryLock() {
+		return
+	}
+	defer w.resizing.Unlock()
+
+	w.mu.Lock()
+	config := w.config
+	w.mu.Unlock()
+
 	// newPool sized the pools to at least 1, so compare against the same bound.
-	typeConcurrency := max(w.config.TypeConcurrency, 1)
-	headlessTypeConcurrency := max(w.config.HeadlessTypeConcurrency, 1)
+	typeConcurrency := max(config.TypeConcurrency, 1)
+	headlessTypeConcurrency := max(config.HeadlessTypeConcurrency, 1)
 
 	if w.Default.Size != typeConcurrency {
 		err := w.Default.Resize(ctx, typeConcurrency)
