@@ -53,3 +53,23 @@ func TestExecuteInternalExtractorsOrderIsDeterministic(t *testing.T) {
 		require.Equal(t, "tok-alpha", values["token"])
 	}
 }
+
+// A null in the response is not an extraction, so an internal extractor that
+// found nothing leaves its name unset. A later request that uses {{token}} then
+// stays unresolved and is refused, instead of being sent with an empty value.
+func TestExecuteInternalExtractorsLeavesANullUnset(t *testing.T) {
+	ops := &Operators{Extractors: []*extractors.Extractor{{
+		Name:     "token",
+		Internal: true,
+		Type:     extractors.ExtractorTypeHolder{ExtractorType: extractors.JSONExtractor},
+		JSON:     []string{".token"},
+	}}}
+	require.NoError(t, ops.Compile())
+
+	extract := func(data map[string]interface{}, e *extractors.Extractor) map[string]struct{} {
+		return e.ExtractJSON(`{"token": null}`)
+	}
+
+	values := ops.ExecuteInternalExtractors(map[string]interface{}{}, extract)
+	require.NotContains(t, values, "token")
+}
