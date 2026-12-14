@@ -257,6 +257,10 @@ type ResultEvent struct {
 // strings. Metadata can hold javascript args decoded from template YAML, and a
 // .nan or .inf there decodes to a float the encoder rejects, so those become
 // text instead of failing the whole result.
+//
+// Info.Metadata is left alone here: Info.MarshalJSON runs the same conversion,
+// and going through it keeps the key-collision check instead of collapsing 1
+// and 1.0 before it is reached.
 func (r ResultEvent) MarshalJSON() ([]byte, error) {
 	// resultEvent has the fields of ResultEvent but not this method, so marshaling it does not recurse.
 	type resultEvent ResultEvent
@@ -265,12 +269,7 @@ func (r ResultEvent) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	encoded.Metadata = sanitizeMetadataForJSON(metadata)
-	if len(r.Info.Metadata) > 0 {
-		info := r.Info
-		info.Metadata = sanitizeMetadataForJSON(r.Info.Metadata)
-		encoded.Info = info
-	}
+	encoded.Metadata = metadata
 	return json.Marshal(encoded)
 }
 

@@ -41,3 +41,18 @@ func TestFormatJSONKeepsNonFiniteMetadata(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(data), `"score":"NaN"`)
 }
+
+// Two metadata keys that collide once stringified are an error, not one value
+// picked by map order. Info.Metadata goes through Info.MarshalJSON, which runs
+// the same conversion and keeps that check.
+func TestMarshalJSONRejectsCollidingInfoMetadataKeys(t *testing.T) {
+	event := &ResultEvent{
+		TemplateID: "colliding",
+		Info: model.Info{Metadata: map[string]interface{}{
+			"nested": map[interface{}]interface{}{1: "a", 1.0: "b"},
+		}},
+	}
+
+	_, err := json.Marshal(event)
+	require.ErrorContains(t, err, "collides after string conversion")
+}
