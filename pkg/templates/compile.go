@@ -211,6 +211,11 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 	// bytes it was parsed from come from that entry instead; a digest of nothing
 	// would mark every compiled entry stale on the next parse.
 	var sourceBytes []byte
+	// sourceDigest is taken from those bytes before they are parsed: a
+	// Preprocessor may rewrite the source in place, and a digest of the
+	// rewritten bytes would miss the entry on every later parse of the
+	// unchanged file.
+	var sourceDigest [sha256.Size]byte
 
 	if !options.DoNotCache {
 		parsed, raw, cachedErr := parser.parsedTemplatesCache.HasForSyntax(filePath, parser.NoStrictSyntax)
@@ -220,6 +225,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 
 		if parsed != nil && len(raw) > 0 {
 			sourceBytes = raw
+			sourceDigest = sha256.Sum256(raw)
 			template, cacheableTemplate, err = parseCachedTemplate(parsed, raw, preprocessor, options)
 		}
 	}
@@ -239,6 +245,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 			return nil, readErr
 		}
 		sourceBytes = data
+		sourceDigest = sha256.Sum256(data)
 
 		template, cacheableTemplate, err = parseTemplateFromData(data, preprocessor, options)
 	}
@@ -280,7 +287,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 		// A zero digest leaves the entry on the modification-time check. Use one
 		// when the source was never seen, or when it is remote: checking a URL
 		// would fetch the template again on every cache hit.
-		digest := sha256.Sum256(sourceBytes)
+		digest := sourceDigest
 		if len(sourceBytes) == 0 || utils.IsURL(filePath) {
 			digest = [sha256.Size]byte{}
 		}

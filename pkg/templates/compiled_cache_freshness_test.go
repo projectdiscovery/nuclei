@@ -1,6 +1,8 @@
 package templates_test
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -65,6 +67,50 @@ func parseWith(t *testing.T, options *types.Options, templatePath, dir string, p
 	require.NoError(t, err)
 
 	return template
+}
+
+// inPlacePreprocessor rewrites a marker inside the same backing array, which a
+// custom Preprocessor is free to do.
+type inPlacePreprocessor struct{}
+
+func (inPlacePreprocessor) Exists(data []byte) bool { return bytes.Contains(data, []byte("/aaaa")) }
+
+func (inPlacePreprocessor) ProcessNReturnData(data []byte) ([]byte, map[string]interface{}) {
+	if i := bytes.Index(data, []byte("/aaaa")); i >= 0 {
+		copy(data[i:], []byte("/bbbb"))
+	}
+
+	return data, nil
+}
+
+// TestCompiledCacheDigestDescribesTheSourceAsRead covers a preprocessor that
+// rewrites the source in place: the digest has to describe the bytes as they
+// were read, or every later parse of the unchanged file finds the entry stale
+// and compiles the template again.
+func TestCompiledCacheDigestDescribesTheSourceAsRead(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	dir := t.TempDir()
+	templatePath := filepath.Join(dir, "in-place.yaml")
+	source := compiledCacheTemplate("/aaaa")
+	require.NoError(t, os.WriteFile(templatePath, []byte(source), 0o600))
+
+	parser := templates.NewParser()
+	executerOptions := testutils.NewMockExecuterOptions(options.Copy(), nil)
+	executerOptions.TemplatePath = templatePath
+	executerOptions.Catalog = disk.NewCatalog(dir)
+	executerOptions.Parser = parser
+
+	_, err := templates.Parse(templatePath, inPlacePreprocessor{}, executerOptions)
+	require.NoError(t, err)
+
+	digest, ok := parser.CompiledCache().Digest(templatePath)
+	require.True(t, ok, "no compiled entry was stored")
+	require.Equal(t, sha256.Sum256([]byte(source)), digest, "the stored digest describes the rewritten source")
 }
 
 // TestParseDoesNotReuseACompiledTemplateForAChangedFile covers the compiled
