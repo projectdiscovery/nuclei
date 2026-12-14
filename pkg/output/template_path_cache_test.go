@@ -119,25 +119,28 @@ func TestTemplatePathURLMatchesUncachedResolution(t *testing.T) {
 // cached answer taken under one directory would be wrong under another. The
 // cache has to notice the change rather than keep answering for the old one.
 func TestTemplatePathCacheFollowsTemplatesDirectoryChange(t *testing.T) {
-	first := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(first, "a.yaml"), []byte("id: a\n"), 0o644))
-	second := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(second, "sub"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(second, "sub", "a.yaml"), []byte("id: a\n"), 0o644))
+	// The same file is asked for under a directory and then under its parent, so
+	// it reports a different relative path each time. Asking for a different file
+	// each time would miss the cache on its own and hide a stale entry.
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "sub"), 0o755))
+	template := filepath.Join(root, "sub", "a.yaml")
+	require.NoError(t, os.WriteFile(template, []byte("id: a\n"), 0o644))
 
-	withTemplatesDirectory(t, first)
+	withTemplatesDirectory(t, filepath.Join(root, "sub"))
 	w := newTemplateTestWriter()
 
-	underFirst := writeTemplateEvent(t, w, filepath.Join(first, "a.yaml"), "a", "")
-	require.Equal(t, "a.yaml", underFirst.Template)
+	underSub := writeTemplateEvent(t, w, template, "a", "")
+	require.Equal(t, "a.yaml", underSub.Template)
 
-	withTemplatesDirectory(t, second)
+	withTemplatesDirectory(t, root)
 
-	underSecond := writeTemplateEvent(t, w, filepath.Join(second, "sub", "a.yaml"), "a", "")
-	require.Equal(t, filepath.Join("sub", "a.yaml"), underSecond.Template)
+	underRoot := writeTemplateEvent(t, w, template, "a", "")
+	require.Equal(t, filepath.Join("sub", "a.yaml"), underRoot.Template,
+		"the entry stored for the file under its own directory must not answer for the parent directory")
 
 	// The same path asked again under the new directory is still right.
-	again := writeTemplateEvent(t, w, filepath.Join(second, "sub", "a.yaml"), "a", "")
+	again := writeTemplateEvent(t, w, template, "a", "")
 	require.Equal(t, filepath.Join("sub", "a.yaml"), again.Template)
 }
 
