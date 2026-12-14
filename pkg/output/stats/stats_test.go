@@ -219,3 +219,27 @@ func TestWAFMetricsAreConcurrencySafe(t *testing.T) {
 	require.Equal(t, uint64(calls), metrics.Calls)
 	require.Equal(t, uint64(calls*len(response)), metrics.Bytes)
 }
+
+// The summary prints the same order for the same counters: ties are broken by
+// key, so two runs that saw the same traffic print the same top status codes.
+func TestGetTopNOrdersTiesByKey(t *testing.T) {
+	counts := map[string]int{"500": 3, "200": 3, "404": 3, "301": 1}
+	want := []kv{{Key: "200", Value: 3}, {Key: "404", Value: 3}, {Key: "500", Value: 3}, {Key: "301", Value: 1}}
+	for i := 0; i < 100; i++ {
+		require.Equal(t, want, getTopN(counts, 6), "iteration %d", i)
+	}
+
+	// the cut keeps the largest counters, and which of the tied ones survives
+	// is decided by the same rule every time
+	require.Equal(t, []kv{{Key: "200", Value: 3}, {Key: "404", Value: 3}}, getTopN(counts, 2))
+}
+
+// A tied WAF summary is ordered the same way, since it goes through the same
+// ordering rather than the map.
+func TestWAFSummaryOrderIsStable(t *testing.T) {
+	detections := map[string]int{"cloudflare": 2, "akamai": 2, "imperva": 5}
+	want := []kv{{Key: "imperva", Value: 5}, {Key: "akamai", Value: 2}, {Key: "cloudflare", Value: 2}}
+	for i := 0; i < 100; i++ {
+		require.Equal(t, want, getTopN(detections, len(detections)), "iteration %d", i)
+	}
+}
