@@ -284,8 +284,15 @@ func (exporter *Exporter) Close() error {
 	if len(exporter.rules) == 0 {
 		// no output if there are no results. The report path can still hold the
 		// file of an earlier scan, and a stale file is read as this scan's
-		// result, so it is removed rather than left in place.
-		if err := os.Remove(exporter.options.File); err != nil && !os.IsNotExist(err) {
+		// result, so it is removed rather than left in place. A symlinked path is
+		// resolved first: removing the link would leave the stale report at its
+		// target, and the next scan with findings would write a plain file in
+		// place of the link instead of reaching that target again.
+		stale := exporter.options.File
+		if resolved, err := filepath.EvalSymlinks(stale); err == nil {
+			stale = resolved
+		}
+		if err := os.Remove(stale); err != nil && !os.IsNotExist(err) {
 			return errors.Wrap(err, "failed to clear the report of an earlier scan")
 		}
 		return nil

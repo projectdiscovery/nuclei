@@ -332,6 +332,43 @@ func TestClose_NoEventsWritesNoFile(t *testing.T) {
 	require.True(t, os.IsNotExist(statErr))
 }
 
+// A scan that finds nothing writes no report, but the report path may still
+// hold the file of an earlier scan. Left in place, that stale file is uploaded
+// as the current result and reports findings that this scan did not make.
+func TestCloseWithoutFindingsRemovesStaleReport(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.sarif")
+	require.NoError(t, os.WriteFile(path, []byte(`{"version":"2.1.0","runs":[{"results":[{"ruleId":"stale-finding"}]}]}`), 0o644))
+
+	exp, err := New(&Options{File: path})
+	require.NoError(t, err)
+	require.NoError(t, exp.Close())
+
+	_, statErr := os.Stat(path)
+	require.True(t, os.IsNotExist(statErr), "the report of an earlier scan must not survive a scan with no findings")
+}
+
+// A symlinked report path has to lose the report it points at, not the link:
+// removing the link would leave the stale findings at the target and the next
+// scan with findings would never reach that target again.
+func TestCloseWithoutFindingsRemovesStaleReportBehindASymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs a privilege the Windows runner does not grant")
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "artifacts", "report.sarif")
+	require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o755))
+	require.NoError(t, os.WriteFile(target, []byte(`{"version":"2.1.0","runs":[{"results":[{"ruleId":"stale-finding"}]}]}`), 0o644))
+	link := filepath.Join(dir, "report.sarif")
+	require.NoError(t, os.Symlink(target, link))
+
+	exp, err := New(&Options{File: link})
+	require.NoError(t, err)
+	require.NoError(t, exp.Close())
+
+	_, statErr := os.Stat(target)
+	require.True(t, os.IsNotExist(statErr), "the stale report behind the link must be removed")
+}
+
 func TestClose_ReportFileURI(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("checks a unix file URI")
