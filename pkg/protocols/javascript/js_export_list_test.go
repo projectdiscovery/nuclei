@@ -97,7 +97,14 @@ func TestExportAsListDifferentLengthsFailsAsOneEvent(t *testing.T) {
 			Code: `
 				ExportAsList("users", [{name: "a"}, {name: "b"}]);
 				ExportAsList("roles", ["admin"]);
+				Export("ok");
 			`,
+			// the script succeeds, so only the failure event can keep a success
+			// matcher from reporting the mismatch as a match
+			Matchers: []*matchers.Matcher{{
+				Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher},
+				DSL:  []string{`success == true`},
+			}},
 		}
 
 		events, err := runJavascriptRequest(t, request)
@@ -108,6 +115,7 @@ func TestExportAsListDifferentLengthsFailsAsOneEvent(t *testing.T) {
 		require.Equal(t, `[{"name":"a"},{"name":"b"}]`, events[0].InternalEvent["users"])
 		// the script returned success, but a failure must not read as a match
 		require.Equal(t, false, events[0].InternalEvent["success"])
+		require.False(t, events[0].OperatorsResult != nil && events[0].OperatorsResult.Matched, "a success matcher must not match the failure")
 	})
 
 	t.Run("with payloads", func(t *testing.T) {
@@ -117,7 +125,12 @@ func TestExportAsListDifferentLengthsFailsAsOneEvent(t *testing.T) {
 			Code: `
 				ExportAsList("users", [{name: "a"}, {name: "b"}]);
 				ExportAsList("roles", ["admin"]);
+				Export("ok");
 			`,
+			Matchers: []*matchers.Matcher{{
+				Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher},
+				DSL:  []string{`success == true`},
+			}},
 		}
 
 		events, err := runJavascriptRequest(t, request)
@@ -127,6 +140,7 @@ func TestExportAsListDifferentLengthsFailsAsOneEvent(t *testing.T) {
 		// the whole list is reported once and no element row is emitted
 		require.Equal(t, `[{"name":"a"},{"name":"b"}]`, events[0].InternalEvent["users"])
 		require.Equal(t, false, events[0].InternalEvent["success"])
+		require.False(t, events[0].OperatorsResult != nil && events[0].OperatorsResult.Matched, "a success matcher must not match the failure")
 	})
 }
 
@@ -162,6 +176,7 @@ func TestExportAsListRejectsReservedKeys(t *testing.T) {
 		ID: "export-as-list-reserved-key",
 		Code: `
 			ExportAsList("template-info", ["x"]);
+			Export("ok");
 		`,
 	}
 
@@ -181,8 +196,7 @@ func TestExportAsListKeepsPayloadPrecedenceForOtherKeys(t *testing.T) {
 		Payloads: map[string]interface{}{"note": []interface{}{"from-payload"}},
 		Code: `
 			ExportAsList("users", ["a", "b"]);
-			Export("from-script");
-			Export("note", "from-script");
+			ExportAs("note", "from-script");
 		`,
 	}
 
