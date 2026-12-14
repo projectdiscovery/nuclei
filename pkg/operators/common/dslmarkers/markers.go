@@ -75,7 +75,7 @@ func HasMarkers(expression string) bool {
 		}
 	}
 
-	return false
+	return len(markersInLiterals(expression, stringSpans)) > 0
 }
 
 // isEscapedAt reports whether the byte at index is escaped by a backslash, so a
@@ -189,7 +189,86 @@ func findDSLStringMarkers(expression string, data map[string]interface{}, string
 		})
 	}
 
-	return markers, nil
+	// A marker whose text holds braces or the escapes of its literal is not a
+	// match for either pattern above, and the expression scan cannot read it raw,
+	// so the spans inside the literals are read by brace depth as well.
+	for _, marker := range markersInLiterals(expression, stringSpans) {
+		if markerWithinSpans(marker.start, marker.end, occupiedSpans) {
+			continue
+		}
+
+		markers = append(markers, marker)
+		occupiedSpans = append(occupiedSpans, textSpan{start: marker.start, end: marker.end})
+	}
+
+	// The passes can describe the same text differently, and a marker that
+	// overlaps one already accepted would shift the offsets the replacement
+	// relies on, so only the first of each overlapping run is kept.
+	sort.Slice(markers, func(i, j int) bool { return markers[i].start < markers[j].start })
+	nonOverlapping := markers[:0]
+	for _, marker := range markers {
+		if len(nonOverlapping) > 0 {
+			last := nonOverlapping[len(nonOverlapping)-1]
+			if marker.start < last.end {
+				continue
+			}
+		}
+
+		nonOverlapping = append(nonOverlapping, marker)
+	}
+
+	return nonOverlapping, nil
+}
+
+// markersInLiterals finds the markers inside the string literals by brace depth.
+// A marker that holds braces, or the escaped quotes of the literal around it, is
+// not readable by the expression scan, and its span still has to be replaced.
+func markersInLiterals(expression string, stringSpans []stringLiteralSpan) []dslStringMarker {
+	var markers []dslStringMarker
+
+	for _, span := range stringSpans {
+		for index := span.start; index+1 < span.end; index++ {
+			if expression[index] != '{' || expression[index+1] != '{' || isEscapedAt(expression, index) {
+				continue
+			}
+
+			end := markerEndIn(expression, index, span.end)
+			if end < 0 {
+				continue
+			}
+
+			markers = append(markers, dslStringMarker{
+				start: index,
+				end:   end,
+				expr:  unescapeForLiteral(expression[index+2:end-2], span.quote),
+				quote: span.quote,
+			})
+			index = end - 1
+		}
+	}
+
+	return markers
+}
+
+// markerEndIn returns the offset just past the marker that opens at start,
+// counting nested braces and stopping at the end of the literal.
+func markerEndIn(expression string, start, limit int) int {
+	depth := 0
+	for index := start; index < limit; index++ {
+		switch {
+		case index+1 < limit && expression[index] == '{' && expression[index+1] == '{':
+			depth++
+			index++
+		case index+1 < limit && expression[index] == '}' && expression[index+1] == '}':
+			depth--
+			if depth == 0 {
+				return index + 2
+			}
+			index++
+		}
+	}
+
+	return -1
 }
 
 // unescapeForLiteral undoes the escapes the marker source carries for the string
@@ -200,7 +279,10 @@ func unescapeForLiteral(expr string, quote byte) string {
 		return expr
 	}
 
-	return strings.ReplaceAll(expr, "\\"+string(quote), string(quote))
+	unescaped := strings.ReplaceAll(expr, "\\\\", "\\")
+	unescaped = strings.ReplaceAll(unescaped, "\\"+string(quote), string(quote))
+
+	return unescaped
 }
 
 func markerWithinSpans(start, end int, spans []textSpan) bool {
