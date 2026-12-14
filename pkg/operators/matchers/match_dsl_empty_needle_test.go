@@ -214,3 +214,26 @@ func TestMatchDSLEmptyNeedleIsTheWholeArgument(t *testing.T) {
 	onlyEmpty := compileDSLMatcher(t, "or", false, `contains_any(body, '{{empty}}')`)
 	require.False(t, onlyEmpty.MatchDSL(data))
 }
+
+// TestMatchDSLNegativeEmptyNeedleKeepsItsAnswer covers the negative matcher,
+// which is not skipped on an empty needle because inverting a match that was
+// never a check would turn it into one that matches everything. A call whose
+// needles all went keeps the answer it has with the empty value in place, so the
+// inverted result is the one dev gives: false.
+func TestMatchDSLNegativeEmptyNeedleKeepsItsAnswer(t *testing.T) {
+	data := map[string]interface{}{"body": "hello alice", "empty": "", "empty2": ""}
+
+	for _, expression := range []string{
+		`contains_any(body, '{{empty}}')`,
+		`contains_any(body, '{{empty}}', '{{empty2}}')`,
+		`contains_all(body, '{{empty}}')`,
+		`contains(body, '{{empty}}')`,
+		`regex('{{empty}}', body)`,
+	} {
+		t.Run(expression, func(t *testing.T) {
+			matcher := compileDSLMatcher(t, "or", true, expression)
+			require.True(t, matcher.MatchDSL(data),
+				"a call with no needle left keeps the answer the empty value gives, so the inverted result is dev's false")
+		})
+	}
+}

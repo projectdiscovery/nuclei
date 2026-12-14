@@ -161,7 +161,15 @@ func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (strin
 	}
 	builder.WriteString(resolved[resolvedClose:])
 
-	return builder.String(), kept <= 1
+	// Every needle went: the call has nothing to check, and the answer it gives
+	// with the empty value in place is the one it keeps. Rewriting it to a call
+	// without arguments would change that answer, and a negative matcher, which
+	// is not skipped, would invert the wrong one.
+	if kept <= 1 {
+		return resolved, true
+	}
+
+	return builder.String(), false
 }
 
 // needleArguments reports, per argument of a search call, whether that argument
