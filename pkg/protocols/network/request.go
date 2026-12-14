@@ -750,8 +750,9 @@ func ConnReadNWithTimeout(conn net.Conn, n int64, timeout time.Duration) ([]byte
 	case 0:
 		n = 4096 // default buffer size
 	}
-	// read-size is unvalidated template input, and a negative size other than
-	// -1 (read all) names no buffer: make panics on it and takes the scan down.
+	// Compile rejects a read-size below -1, but this function is exported, so a
+	// negative size other than -1 (read all) is refused here instead of letting
+	// make panic on it.
 	if n < 0 {
 		return nil, fmt.Errorf("invalid read size %d", n)
 	}

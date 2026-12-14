@@ -9,9 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A template's read-size is an unvalidated int, so a negative value other than
-// -1 (read-all) reaches ConnReadNWithTimeout and the slice allocation panics,
-// taking the whole scan down. It has to come back as an error instead.
+// Compile rejects a read-size below -1, but ConnReadNWithTimeout is exported, so
+// a negative size other than -1 (read all) has to come back as an error instead
+// of panicking in the slice allocation.
 func TestConnReadNWithTimeoutNegativeReadSize(t *testing.T) {
 	client, server := net.Pipe()
 	t.Cleanup(func() {

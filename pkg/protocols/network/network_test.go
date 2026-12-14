@@ -88,6 +88,35 @@ func TestCompileDeduplicatesPorts(t *testing.T) {
 	require.Equal(t, []string{"21", "22"}, request.ports)
 }
 
+// Compile refuses a read-size below -1, because any negative size other than -1
+// (read all) would panic the read allocation at scan time. -1 and a positive
+// size still compile.
+func TestCompileRejectsReadSizeBelowMinusOne(t *testing.T) {
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	templateID := "testing-network-readsize"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	newRequest := func(readSize int) *Request {
+		return &Request{
+			ID:       templateID,
+			Address:  []string{"{{Host}}"},
+			Port:     "80",
+			ReadSize: readSize,
+			Inputs:   []*Input{{Data: "test-data"}},
+		}
+	}
+
+	err := newRequest(-2).Compile(executerOpts)
+	require.ErrorContains(t, err, "invalid read-size")
+
+	require.NoError(t, newRequest(-1).Compile(executerOpts))
+	require.NoError(t, newRequest(1024).Compile(executerOpts))
+}
+
 func TestRequestsIncludesPayloadExecutions(t *testing.T) {
 	options := testutils.DefaultOptions
 	testutils.Init(options)
