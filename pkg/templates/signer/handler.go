@@ -116,6 +116,23 @@ func (k *KeyHandler) ParseUserCert() error {
 	return nil
 }
 
+// ValidateKeyPair reports whether the private key belongs to the parsed
+// certificate. Signing with a key the certificate does not carry produces a
+// signature that never verifies, so the signer refuses to be built from a
+// mismatched pair instead of writing one signature per template that reads as
+// unsigned afterwards.
+func (k *KeyHandler) ValidateKeyPair() error {
+	if k.cert == nil || k.ecdsaKey == nil {
+		return nil
+	}
+
+	if k.ecdsaPubKey == nil || !k.ecdsaPubKey.Equal(&k.ecdsaKey.PublicKey) {
+		return fmt.Errorf("the user private key does not match the certificate %q", k.cert.Subject.CommonName)
+	}
+
+	return nil
+}
+
 // ParsePrivateKey parses the private key and returns the private key
 func (k *KeyHandler) ParsePrivateKey() error {
 	block, _ := pem.Decode(k.PrivateKey)
