@@ -1,7 +1,10 @@
 package stats
 
 import (
+	"io"
+	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 
@@ -242,4 +245,39 @@ func TestWAFSummaryOrderIsStable(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		require.Equal(t, want, getTopN(detections, len(detections)), "iteration %d", i)
 	}
+}
+
+// The rendered summary prints the ordered counters, not the map: this is the
+// path a user sees, so a return to ranging over the maps fails here.
+func TestDisplayTopStatsPrintsInOrder(t *testing.T) {
+	tracker := NewTracker()
+	for _, code := range []string{"500", "500", "200", "200", "404"} {
+		tracker.TrackStatusCode(code)
+	}
+	tracker.TrackErrorKind("b error")
+	tracker.TrackErrorKind("a error")
+
+	output := captureStdout(t, func() { tracker.DisplayTopStats(true) })
+
+	// 500 and 200 are tied at two; the key breaks the tie, so 200 comes first
+	require.Less(t, strings.Index(output, " 200: 2"), strings.Index(output, " 500: 2"))
+	require.Less(t, strings.Index(output, " 500: 2"), strings.Index(output, " 404: 1"))
+	require.Less(t, strings.Index(output, " a error: 1"), strings.Index(output, " b error: 1"))
+}
+
+// captureStdout runs fn and returns everything it wrote to stdout.
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	read, write, err := os.Pipe()
+	require.NoError(t, err)
+	original := os.Stdout
+	os.Stdout = write
+	defer func() { os.Stdout = original }()
+
+	fn()
+	require.NoError(t, write.Close())
+	data, err := io.ReadAll(read)
+	require.NoError(t, err)
+	require.NoError(t, read.Close())
+	return string(data)
 }
