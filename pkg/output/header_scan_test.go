@@ -266,3 +266,20 @@ func TestHeaderScanStaysLinearOnFailedCandidates(t *testing.T) {
 	require.Equal(t, body, got, "no value here can be closed, so nothing is masked")
 	require.Less(t, elapsed, 200*time.Millisecond, "scanning %d bytes took %s", len(body), elapsed)
 }
+
+// Handing whitespace back one byte at a time used to rescan the whole suffix
+// for every byte of the run, so a colon, a long run of spaces and an ampersand
+// cost quadratic time: 32 KB took 220ms. Every start in the run ends at the same
+// byte, so that byte is found once. The body is redacted, not just scanned,
+// because this is the path a response takes.
+func TestHeaderScanStaysLinearOnWhitespaceRunsBeforeABoundary(t *testing.T) {
+	set := compileRedactPatterns([]string{"Authorization"})
+	for _, size := range []int{4096, 16384, 32768} {
+		body := "Authorization:" + strings.Repeat(" ", size) + "&"
+		started := time.Now()
+		got := redactWithSet(body, set)
+		elapsed := time.Since(started)
+		require.Equal(t, body, got, "an ampersand cannot close a value, so nothing is masked")
+		require.Less(t, elapsed, 200*time.Millisecond, "scanning %d bytes took %s", len(body), elapsed)
+	}
+}
