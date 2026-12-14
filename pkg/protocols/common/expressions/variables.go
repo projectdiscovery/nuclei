@@ -363,8 +363,18 @@ func sectionReferences(data string) []referencedName {
 			break
 		}
 
+		// Every span between two delimiters is a candidate name, including one
+		// holding spaces: a key does not have to look like an identifier, and the
+		// renderer looks "a b" up like any other. A span that names nothing
+		// declared is dropped by orderByReference, which is the only place that
+		// knows what is declared.
 		reads = append(reads, referencedName{pos: pos, name: rest[:end]})
-		offset = pos + len(marker.General) + end + len(marker.General)
+
+		// The delimiter that closes a marker also opens the next one, so the scan
+		// always resumes on it: §unknown§second§ is two markers, and §known§ §second§
+		// has one after the text between them. Skipping the shared delimiter loses
+		// whichever marker follows.
+		offset = pos + len(marker.General) + end
 	}
 
 	return reads

@@ -34,3 +34,27 @@ func TestReferencedNames(t *testing.T) {
 		})
 	}
 }
+
+// TestReferencedNamesSharedSectionDelimiter covers two section markers that share
+// a delimiter: the one that closes the first opens the second, so skipping it
+// loses the second name and the value that reads it runs in the wrong order.
+func TestReferencedNamesSharedSectionDelimiter(t *testing.T) {
+	require.Contains(t, ReferencedNames("§unknown§second§-tail"), "second")
+	require.Contains(t, ReferencedNames("§unknown§second§-tail"), "unknown")
+}
+
+// TestReferencedNamesSectionMarkerAfterText covers a section marker that follows
+// text rather than another marker. The scan resumes on the closing delimiter, so
+// the delimiter that opens the second marker is the one that closed the first,
+// and the text between them is not a reason to skip it.
+func TestReferencedNamesSectionMarkerAfterText(t *testing.T) {
+	require.Contains(t, ReferencedNames("§known§ §second§-tail"), "known")
+	require.Contains(t, ReferencedNames("§known§ §second§-tail"), "second")
+}
+
+// TestReferencedNamesSectionKeyWithSpace covers a declared key that holds a
+// space. The renderer looks it up like any other key, so the scan has to report
+// it rather than deciding for itself what a name looks like.
+func TestReferencedNamesSectionKeyWithSpace(t *testing.T) {
+	require.Contains(t, ReferencedNames("§a b§-tail"), "a b")
+}
