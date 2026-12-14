@@ -1,7 +1,9 @@
 package rdapclientpool
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -99,4 +101,30 @@ func TestClientDoConcurrent(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.Equal(t, int32(requests), hits.Load())
+}
+
+// TestBoundedBodySettlesTheExactLimit covers the read that follows a body which
+// used the whole budget. A chunked response of exactly the limit reports EOF only
+// on the read after its last data chunk, so the body has to be asked once more
+// before it is called too large.
+func TestBoundedBodySettlesTheExactLimit(t *testing.T) {
+	t.Run("a body of exactly the limit is read", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("a"), maxRDAPResponseSize)
+		transport := &boundedTransport{base: http.DefaultTransport}
+		body := &boundedBody{inner: io.NopCloser(bytes.NewReader(payload)), transport: transport, remaining: maxRDAPResponseSize}
+
+		read, err := io.ReadAll(body)
+		require.NoError(t, err)
+		require.Len(t, read, maxRDAPResponseSize)
+		require.NoError(t, transport.tooLarge)
+	})
+
+	t.Run("a body past the limit is refused", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("a"), maxRDAPResponseSize+1)
+		transport := &boundedTransport{base: http.DefaultTransport}
+		body := &boundedBody{inner: io.NopCloser(bytes.NewReader(payload)), transport: transport, remaining: maxRDAPResponseSize}
+
+		_, err := io.ReadAll(body)
+		require.ErrorIs(t, err, ErrResponseTooLarge)
+	})
 }

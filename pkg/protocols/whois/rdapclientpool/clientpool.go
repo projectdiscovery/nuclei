@@ -84,7 +84,7 @@ type boundedBody struct {
 
 func (b *boundedBody) Read(p []byte) (int, error) {
 	if b.remaining <= 0 {
-		return 0, b.refuse()
+		return 0, b.probe()
 	}
 	if int64(len(p)) > b.remaining {
 		p = p[:b.remaining]
@@ -92,6 +92,26 @@ func (b *boundedBody) Read(p []byte) (int, error) {
 	n, err := b.inner.Read(p)
 	b.remaining -= int64(n)
 	return n, err
+}
+
+// probe settles a body that used the whole budget. A chunked response of exactly
+// maxRDAPResponseSize reports EOF only on the read after its last data chunk, so
+// one more read tells a body that ends at the limit from one that goes past it,
+// and a body of exactly the limit is not refused.
+func (b *boundedBody) probe() error {
+	var extra [1]byte
+	for {
+		n, err := b.inner.Read(extra[:])
+		if n > 0 {
+			return b.refuse()
+		}
+		if err != nil {
+			if stderrors.Is(err, io.EOF) {
+				return io.EOF
+			}
+			return err
+		}
+	}
 }
 
 func (b *boundedBody) Close() error { return b.inner.Close() }
