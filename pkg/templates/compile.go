@@ -1,7 +1,6 @@
 package templates
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -389,7 +388,11 @@ func parseCachedTemplate(cached *Template, data []byte, preprocessor Preprocesso
 		return parseTemplateFromData(data, preprocessor, options)
 	}
 
-	template, err := prepareTemplate(cloneTemplate(cached), options)
+	template := cloneTemplate(cached)
+	if err := template.assignRequestIdentities(data); err != nil {
+		return nil, nil, errkit.Wrapf(err, "failed to parse request identity for %s", options.TemplatePath)
+	}
+	template, err := prepareTemplate(template, options)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -880,20 +883,8 @@ func parseTemplateNoVerify(data, requestIdentityData []byte, srcOptions *protoco
 	if err != nil {
 		return nil, errkit.Wrapf(err, "failed to parse %s", template.Path)
 	}
-	var identityDefinitions *requestIdentityDefinitionsByProtocol
-	if !bytes.Equal(data, requestIdentityData) {
-		identityDefinitions, err = parseRequestIdentityDefinitions(requestIdentityData)
-		if err != nil {
-			return nil, errkit.Wrapf(err, "failed to parse request identity for %s", template.Path)
-		}
-	}
-	if identityDefinitions != nil {
-		err = template.assignRequestBlockIDsFromDefinitions(identityDefinitions)
-	} else {
-		err = template.assignRequestBlockIDs()
-	}
-	if err != nil {
-		return nil, err
+	if err := template.assignRequestIdentities(requestIdentityData); err != nil {
+		return nil, errkit.Wrapf(err, "failed to parse request identity for %s", template.Path)
 	}
 
 	return prepareTemplate(template, srcOptions)

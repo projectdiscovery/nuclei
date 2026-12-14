@@ -2,7 +2,10 @@ package loader
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,7 +21,10 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	metadataindex "github.com/projectdiscovery/nuclei/v3/pkg/catalog/index"
 	"github.com/projectdiscovery/nuclei/v3/pkg/loader/workflow"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	templatesigner "github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
@@ -1103,4 +1109,89 @@ http:
 	require.True(t, loaded[0].Verified)
 	require.Equal(t, verifier, loaded[0].TemplateVerifier)
 	require.Equal(t, before+1, templates.SignatureStatsSnapshot()[verifier], "the runtime verifier is counted")
+}
+
+func TestStoreLoadedTemplatesCarryRequestIdentity(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(server.Close)
+
+	dir := t.TempDir()
+	member := func(id string) string {
+		return `id: ` + id + `
+info:
+  name: Identity member
+  author: test
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/x"
+      - "{{BaseURL}}/y"
+    matchers:
+      - type: word
+        words:
+          - ok
+`
+	}
+	for _, id := range []string{"identity-member-a", "identity-member-b"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, id+".yaml"), []byte(member(id)), 0o600))
+	}
+
+	options := testutils.DefaultOptions.Copy()
+	options.Logger = gologger.DefaultLogger
+	options.ExecutionId = "store-request-identity"
+	options.Templates = []string{dir}
+	options.TemplateLoadingConcurrency = 1
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+	catalog := disk.NewCatalog("")
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	t.Cleanup(executerOpts.RateLimiter.Stop)
+	executerOpts.Catalog = catalog
+	executerOpts.Parser = templates.NewParser()
+	executerOpts.Logger = options.Logger
+	workflowLoader, err := workflow.NewLoader(executerOpts)
+	require.NoError(t, err)
+	executerOpts.WorkflowLoader = workflowLoader
+
+	load := func() []*templates.Template {
+		store, err := New(NewConfig(options, catalog, executerOpts))
+		require.NoError(t, err)
+		loaded, err := store.LoadTemplates([]string{dir})
+		require.NoError(t, err)
+		require.Len(t, loaded, 2)
+		return loaded
+	}
+	blockIDs := func(loaded []*templates.Template) map[string]string {
+		ids := make(map[string]string, len(loaded))
+		for _, template := range loaded {
+			require.Len(t, template.RequestsHTTP, 1)
+			request := template.RequestsHTTP[0]
+			require.NotEmpty(t, request.RequestBlockID, template.ID)
+			require.Len(t, request.RequestProbeIDs, 2, template.ID)
+			ids[template.ID] = request.RequestBlockID
+		}
+		return ids
+	}
+
+	first := load()
+	firstIDs := blockIDs(first)
+	require.Equal(t, firstIDs, blockIDs(load()), "a compiled-cache load keeps the same identities")
+
+	clustered, _, _ := templates.ClusterTemplates(first, executerOpts)
+	require.Len(t, clustered, 1)
+	ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), server.URL))
+	ctx.OnResult = func(*output.InternalWrappedEvent) {}
+	results, err := clustered[0].Executer.ExecuteWithResults(ctx)
+	require.NoError(t, err)
+	require.Len(t, results, 4)
+	for _, result := range results {
+		require.Equal(t, "http_1", result.RequestID)
+		require.Equal(t, firstIDs[result.TemplateID], result.RequestBlockID)
+		require.NotEmpty(t, result.RequestProbeID)
+	}
 }

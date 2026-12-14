@@ -51,7 +51,7 @@ type Operators struct {
 	ExcludeMatchers *excludematchers.ExcludeMatchers `json:"-" yaml:"-" jsonschema:"-"`
 }
 
-// SetRequestID sets the stable identity of the request block owning these operators.
+// SetRequestID sets the explicit or positional request label reported for diagnostics.
 func (operators *Operators) SetRequestID(id string) {
 	operators.RequestID = id
 }

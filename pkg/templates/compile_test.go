@@ -1736,7 +1736,7 @@ http:
 	require.Equal(t, 1, sourceReads)
 	require.NotEqual(t, compiledPaths[0], compiledPaths[1])
 	require.Equal(t, compiledBlockIDs[0], compiledBlockIDs[1])
-	requireRuntimeStructuralRequestBlockID(t, "http", compiledBlockIDs[0])
+	require.True(t, strings.HasPrefix(compiledBlockIDs[0], "v1:http:sha256:"), compiledBlockIDs[0])
 }
 
 func Test_WrongTemplate(t *testing.T) {

@@ -91,41 +91,6 @@ func normalizeRequestIdentityPreprocessors(data []byte, replacements map[string]
 	return normalized
 }
 
-func (template *Template) assignRequestBlockIDs() error {
-	return template.assignRequestBlockIDsFrom(template)
-}
-
-func (template *Template) assignRequestBlockIDsFrom(source *Template) error {
-	if err := assignRequestBlockIDsFor(template.RequestsDNS, source.RequestsDNS, nil); err != nil {
-		return err
-	}
-	if err := assignRequestBlockIDsFor(template.RequestsFile, source.RequestsFile, nil); err != nil {
-		return err
-	}
-	if err := assignRequestBlockIDsFor(template.RequestsNetwork, source.RequestsNetwork, nil); err != nil {
-		return err
-	}
-	if err := assignRequestBlockIDsFor(template.RequestsHTTP, source.RequestsHTTP, nil); err != nil {
-		return err
-	}
-	if err := assignRequestBlockIDsFor(template.RequestsHeadless, source.RequestsHeadless, nil); err != nil {
-		return err
-	}
-	if err := assignRequestBlockIDsFor(template.RequestsSSL, source.RequestsSSL, nil); err != nil {
-		return err
-	}
-	if err := assignRequestBlockIDsFor(template.RequestsWebsocket, source.RequestsWebsocket, nil); err != nil {
-		return err
-	}
-	if err := assignRequestBlockIDsFor(template.RequestsWHOIS, source.RequestsWHOIS, nil); err != nil {
-		return err
-	}
-	if err := assignRequestBlockIDsFor(template.RequestsCode, source.RequestsCode, nil); err != nil {
-		return err
-	}
-	return assignRequestBlockIDsFor(template.RequestsJavascript, source.RequestsJavascript, nil)
-}
-
 type requestIdentityDefinitionsByProtocol struct {
 	http       []map[string]interface{}
 	dns        []map[string]interface{}
@@ -185,35 +150,41 @@ func parseRequestIdentityDefinitions(data []byte) (*requestIdentityDefinitionsBy
 	}, nil
 }
 
-func (template *Template) assignRequestBlockIDsFromDefinitions(source *requestIdentityDefinitionsByProtocol) error {
-	if err := assignRequestBlockIDsFor(template.RequestsDNS, template.RequestsDNS, source.dns); err != nil {
+// assignRequestIdentities sets block and probe identities from the template
+// source, so every parse path hashes the same definition encoding.
+func (template *Template) assignRequestIdentities(source []byte) error {
+	definitions, err := parseRequestIdentityDefinitions(source)
+	if err != nil {
 		return err
 	}
-	if err := assignRequestBlockIDsFor(template.RequestsFile, template.RequestsFile, source.file); err != nil {
+	if err := assignRequestBlockIDsFor(template.RequestsDNS, definitions.dns); err != nil {
 		return err
 	}
-	if err := assignRequestBlockIDsFor(template.RequestsNetwork, template.RequestsNetwork, source.network); err != nil {
+	if err := assignRequestBlockIDsFor(template.RequestsFile, definitions.file); err != nil {
 		return err
 	}
-	if err := assignRequestBlockIDsFor(template.RequestsHTTP, template.RequestsHTTP, source.http); err != nil {
+	if err := assignRequestBlockIDsFor(template.RequestsNetwork, definitions.network); err != nil {
 		return err
 	}
-	if err := assignRequestBlockIDsFor(template.RequestsHeadless, template.RequestsHeadless, source.headless); err != nil {
+	if err := assignRequestBlockIDsFor(template.RequestsHTTP, definitions.http); err != nil {
 		return err
 	}
-	if err := assignRequestBlockIDsFor(template.RequestsSSL, template.RequestsSSL, source.ssl); err != nil {
+	if err := assignRequestBlockIDsFor(template.RequestsHeadless, definitions.headless); err != nil {
 		return err
 	}
-	if err := assignRequestBlockIDsFor(template.RequestsWebsocket, template.RequestsWebsocket, source.websocket); err != nil {
+	if err := assignRequestBlockIDsFor(template.RequestsSSL, definitions.ssl); err != nil {
 		return err
 	}
-	if err := assignRequestBlockIDsFor(template.RequestsWHOIS, template.RequestsWHOIS, source.whois); err != nil {
+	if err := assignRequestBlockIDsFor(template.RequestsWebsocket, definitions.websocket); err != nil {
 		return err
 	}
-	if err := assignRequestBlockIDsFor(template.RequestsCode, template.RequestsCode, source.code); err != nil {
+	if err := assignRequestBlockIDsFor(template.RequestsWHOIS, definitions.whois); err != nil {
 		return err
 	}
-	return assignRequestBlockIDsFor(template.RequestsJavascript, template.RequestsJavascript, source.javascript)
+	if err := assignRequestBlockIDsFor(template.RequestsCode, definitions.code); err != nil {
+		return err
+	}
+	return assignRequestBlockIDsFor(template.RequestsJavascript, definitions.javascript)
 }
 
 type requestBlockIdentifiable interface {
@@ -222,41 +193,29 @@ type requestBlockIdentifiable interface {
 	SetRequestProbeIDs([]string)
 }
 
-func assignRequestBlockIDsFor[T requestBlockIdentifiable](targets, sources []T, rawDefinitions []map[string]interface{}) error {
-	if len(targets) != len(sources) {
-		return errors.New("request identity source does not match parsed template")
-	}
-	if rawDefinitions != nil && len(rawDefinitions) != len(sources) {
+func assignRequestBlockIDsFor[T requestBlockIdentifiable](targets []T, rawDefinitions []map[string]interface{}) error {
+	if len(rawDefinitions) != len(targets) {
 		return errors.New("request identity definitions do not match parsed template")
 	}
-	identityIDs := make([]string, len(sources))
+	identityIDs := make([]string, len(targets))
 	var explicitIDCounts map[string]int
-	for index, source := range sources {
-		id := source.GetID()
-		if rawDefinitions != nil {
-			id, _ = rawDefinitions[index]["id"].(string)
-		}
+	for index := range targets {
+		id, _ := rawDefinitions[index]["id"].(string)
 		identityIDs[index] = id
 		if id != "" {
 			if explicitIDCounts == nil {
-				explicitIDCounts = make(map[string]int, len(sources))
+				explicitIDCounts = make(map[string]int, len(targets))
 			}
 			explicitIDCounts[id]++
 		}
 	}
-	identities := make([]string, len(sources))
-	definitions := make([]*requestIdentityDefinitions, len(sources))
-	unnamedIdentityCounts := make(map[string]int, len(sources))
-	for index, source := range sources {
-		var definition *requestIdentityDefinitions
-		var err error
-		if rawDefinitions == nil {
-			definition, err = newRequestIdentityDefinitions(source)
-		} else {
-			definition, err = newRequestIdentityDefinitionsFromMap(rawDefinitions[index])
-		}
+	identities := make([]string, len(targets))
+	definitions := make([]*requestIdentityDefinitions, len(targets))
+	unnamedIdentityCounts := make(map[string]int, len(targets))
+	for index, target := range targets {
+		definition, err := newRequestIdentityDefinitions(rawDefinitions[index])
 		if err != nil {
-			return errors.Wrapf(err, "could not calculate %s request block identity", source.Type())
+			return errors.Wrapf(err, "could not calculate %s request block identity", target.Type())
 		}
 		identityID := identityIDs[index]
 		if identityID == "" {
@@ -264,35 +223,35 @@ func assignRequestBlockIDsFor[T requestBlockIdentifiable](targets, sources []T, 
 		}
 
 		useFullDefinition := explicitIDCounts[identityID] > 1
-		identity, err := requestBlockIDFromDefinitions(source, identityID, definition, useFullDefinition)
+		identity, err := requestBlockIDFromDefinitions(target, identityID, definition, useFullDefinition)
 		if err != nil {
-			return errors.Wrapf(err, "could not calculate %s request block identity", source.Type())
+			return errors.Wrapf(err, "could not calculate %s request block identity", target.Type())
 		}
 		probeDefinition := definition.projected
 		if useFullDefinition {
 			probeDefinition = definition.full
 		}
-		probeIDs, err := requestProbeIDsFromDefinition(source, probeDefinition)
+		probeIDs, err := requestProbeIDsFromDefinition(target, probeDefinition)
 		if err != nil {
-			return errors.Wrapf(err, "could not calculate %s request probe identities", source.Type())
+			return errors.Wrapf(err, "could not calculate %s request probe identities", target.Type())
 		}
-		targets[index].SetRequestProbeIDs(probeIDs)
+		target.SetRequestProbeIDs(probeIDs)
 		if identityID == "" {
 			unnamedIdentityCounts[identity]++
 		}
 		identities[index] = identity
 	}
-	for index, source := range sources {
+	for index, target := range targets {
 		identity := identities[index]
 		if identityIDs[index] == "" && unnamedIdentityCounts[identity] > 1 {
-			identity = fullStructuralRequestBlockIDFromDefinitions(source, definitions[index])
-			probeIDs, err := requestProbeIDsFromDefinition(source, definitions[index].full)
+			identity = fullStructuralRequestBlockIDFromDefinitions(target, definitions[index])
+			probeIDs, err := requestProbeIDsFromDefinition(target, definitions[index].full)
 			if err != nil {
-				return errors.Wrapf(err, "could not disambiguate %s request probe identities", source.Type())
+				return errors.Wrapf(err, "could not disambiguate %s request probe identities", target.Type())
 			}
-			targets[index].SetRequestProbeIDs(probeIDs)
+			target.SetRequestProbeIDs(probeIDs)
 		}
-		targets[index].SetRequestBlockID(identity)
+		target.SetRequestBlockID(identity)
 	}
 	return nil
 }
@@ -303,33 +262,45 @@ type requestIdentityDefinitions struct {
 	projected   map[string]interface{}
 }
 
-func newRequestIdentityDefinitions(request protocols.Request) (*requestIdentityDefinitions, error) {
-	encoded, err := json.Marshal(request)
-	if err != nil {
-		return nil, err
-	}
-	full := make(map[string]interface{})
-	if err := json.Unmarshal(encoded, &full); err != nil {
-		return nil, err
-	}
-	return newRequestIdentityDefinitionsFromEncodedMap(encoded, full)
-}
-
-func newRequestIdentityDefinitionsFromMap(full map[string]interface{}) (*requestIdentityDefinitions, error) {
+func newRequestIdentityDefinitions(raw map[string]interface{}) (*requestIdentityDefinitions, error) {
+	full, _ := requestIdentityJSONValue(raw).(map[string]interface{})
 	encoded, err := json.Marshal(full)
 	if err != nil {
 		return nil, err
 	}
-	return newRequestIdentityDefinitionsFromEncodedMap(encoded, full)
-}
-
-func newRequestIdentityDefinitionsFromEncodedMap(encoded []byte, full map[string]interface{}) (*requestIdentityDefinitions, error) {
 	projected := make(map[string]interface{}, len(full))
 	for key, value := range full {
 		projected[key] = value
 	}
 	projectRequestIdentityDefinition(projected)
 	return &requestIdentityDefinitions{fullEncoded: encoded, full: full, projected: projected}, nil
+}
+
+// requestIdentityJSONValue gives YAML mappings with non-string keys string keys
+// so every source definition can be JSON encoded.
+func requestIdentityJSONValue(value interface{}) interface{} {
+	switch typed := value.(type) {
+	case map[string]interface{}:
+		converted := make(map[string]interface{}, len(typed))
+		for key, item := range typed {
+			converted[key] = requestIdentityJSONValue(item)
+		}
+		return converted
+	case map[interface{}]interface{}:
+		converted := make(map[string]interface{}, len(typed))
+		for key, item := range typed {
+			converted[fmt.Sprint(key)] = requestIdentityJSONValue(item)
+		}
+		return converted
+	case []interface{}:
+		converted := make([]interface{}, len(typed))
+		for index, item := range typed {
+			converted[index] = requestIdentityJSONValue(item)
+		}
+		return converted
+	default:
+		return value
+	}
 }
 
 func requestBlockIDFromDefinitions(request protocols.Request, identityID string, definitions *requestIdentityDefinitions, useFullDefinition bool) (string, error) {
@@ -355,30 +326,6 @@ func structuralRequestBlockIDFromDefinition(request protocols.Request, definitio
 func fullStructuralRequestBlockIDFromDefinitions(request protocols.Request, definitions *requestIdentityDefinitions) string {
 	digest := sha256.Sum256(definitions.fullEncoded)
 	return fmt.Sprintf("%s:%s:sha256:%x", requestBlockIdentityVersion, request.Type().String(), digest)
-}
-
-func requestBlockID(request protocols.Request) (string, error) {
-	protocol := request.Type().String()
-	if id := request.GetID(); id != "" {
-		return fmt.Sprintf("%s:%s:explicit:%s", requestBlockIdentityVersion, protocol, id), nil
-	}
-	return structuralRequestBlockID(request)
-}
-
-func structuralRequestBlockID(request protocols.Request) (string, error) {
-	definitions, err := newRequestIdentityDefinitions(request)
-	if err != nil {
-		return "", err
-	}
-	return structuralRequestBlockIDFromDefinition(request, definitions.projected)
-}
-
-func fullStructuralRequestBlockID(request protocols.Request) (string, error) {
-	definitions, err := newRequestIdentityDefinitions(request)
-	if err != nil {
-		return "", err
-	}
-	return fullStructuralRequestBlockIDFromDefinitions(request, definitions), nil
 }
 
 func projectRequestIdentityDefinition(definition map[string]interface{}) {
