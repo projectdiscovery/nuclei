@@ -34,3 +34,18 @@ func TestCreateReportDescriptionRendersListAndMapMetadata(t *testing.T) {
 	require.NotContains(t, description, "[one two]")
 	require.NotContains(t, description, "map[")
 }
+
+// The metadata carries the request's payload values, so a blank one is the
+// payload the finding was made with. Dropping it hid the empty path of a
+// payload list, and a finding whose values were all blank wrote the heading with
+// nothing under it.
+func TestCreateReportDescriptionKeepsABlankMetadataValue(t *testing.T) {
+	event := &output.ResultEvent{
+		TemplateID: "t", Host: "h", Type: "http", Timestamp: time.Now(),
+		Metadata: map[string]interface{}{"path": ""},
+	}
+
+	description := CreateReportDescription(event, &util.MarkdownFormatter{}, true)
+	require.Contains(t, description, "Metadata:")
+	require.Contains(t, description, "- path:")
+}
