@@ -154,9 +154,17 @@ func (h *Helper) convertInputToType(input string, inputType inputType, defaultPo
 		}
 	case typeHostWithPort, typeHostWithOptionalPort:
 		if hasHost && hasPort {
+			// The network request replaces a reserved port that the scheme
+			// implied, and keeps one the operator typed after a bare host. It
+			// can tell them apart only while the URL keeps its scheme.
+			if isURL && inputType == typeHostWithOptionalPort {
+				return input
+			}
 			return net.JoinHostPort(host, port)
 		}
-		if uri != nil && !hasPort && uri.Scheme == "https" {
+		// An optional port is left to the request, which knows the template
+		// port and applies the scheme default only when the template has none.
+		if uri != nil && !hasPort && uri.Scheme == "https" && inputType == typeHostWithPort {
 			// uri.Host keeps the brackets of an IPv6 literal, while
 			// JoinHostPort adds them again, yielding "[[::1]]:443".
 			return net.JoinHostPort(uri.Hostname(), "443")
@@ -175,11 +183,34 @@ func (h *Helper) convertInputToType(input string, inputType inputType, defaultPo
 			return input
 		}
 	case typeWebsocket:
-		if uri != nil && stringsutil.EqualFoldAny(uri.Scheme, "ws", "wss") {
-			return input
+		trimmed := strings.TrimSpace(input)
+		if trimmed == "" {
+			return ""
 		}
-		// empty if prefix is not given
-		return ""
+		// Every other protocol derives a usable target from a bare host or an
+		// http(s) URL; a websocket template used to get an empty target here,
+		// so the request never ran and the scan still reported success. Derive
+		// the scheme by rewriting only the scheme prefix so raw path escapes
+		// (such as %2F) and uppercase schemes survive intact.
+		if scheme, rest, ok := strings.Cut(trimmed, "://"); ok {
+			if rest == "" {
+				return ""
+			}
+			switch strings.ToLower(scheme) {
+			case "ws", "wss":
+				return strings.ToLower(scheme) + "://" + rest
+			case "http":
+				return "ws://" + rest
+			case "https":
+				return "wss://" + rest
+			default:
+				return ""
+			}
+		}
+		if net.ParseIP(trimmed) != nil && strings.Contains(trimmed, ":") {
+			return "ws://[" + trimmed + "]"
+		}
+		return "ws://" + trimmed
 	}
 	// do not return empty
 	return input

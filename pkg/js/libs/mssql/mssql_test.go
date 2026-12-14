@@ -153,3 +153,21 @@ func TestExecuteQueryUsesFastdialer(t *testing.T) {
 	_, err = client.ExecuteQuery(ctx, "127.0.0.1", 65530, "user", "pass", "master", "SELECT 1")
 	require.Error(t, err)
 }
+
+func TestConnectionStringKeepsCredentialsIntact(t *testing.T) {
+	for _, c := range []struct{ user, pass string }{
+		{"sa", `p@ss:w/ord?#%+ `},
+		{"a:b", "pw"},
+		{`DOM\user`, "pw"},
+		{"u@corp", "x:y"},
+		{"a b+c", "x"},
+	} {
+		cfg, err := msdsn.Parse(mssqlConnString("127.0.0.1:1433", c.user, c.pass, "db"))
+		require.NoError(t, err, c.user)
+		require.Equal(t, c.user, cfg.User)
+		require.Equal(t, c.pass, cfg.Password)
+		require.Equal(t, "db", cfg.Database)
+		require.Equal(t, uint64(1433), uint64(cfg.Port))
+		require.Equal(t, "127.0.0.1", cfg.Host)
+	}
+}

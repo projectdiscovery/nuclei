@@ -88,7 +88,7 @@ func ResolveLLMInputs(inputs []string, data map[string]interface{}) ([]string, b
 // further substitutions.
 func resolveLLMInput(input string, data map[string]interface{}) (string, bool) {
 	values := make(map[string]interface{})
-	for _, key := range llmInputPlaceholders(input) {
+	for _, key := range LLMInputPlaceholders(input) {
 		value, ok := data[key]
 		if !ok {
 			return "", false
@@ -98,7 +98,9 @@ func resolveLLMInput(input string, data map[string]interface{}) (string, bool) {
 	return replacer.Replace(input, values), true
 }
 
-func llmInputPlaceholders(input string) []string {
+// LLMInputPlaceholders returns the {{...}} and §...§ placeholder names an
+// llm input template references.
+func LLMInputPlaceholders(input string) []string {
 	keys := collectMarkers(input, marker.ParenthesisOpen, marker.ParenthesisClose)
 	return append(keys, collectMarkers(input, marker.General, marker.General)...)
 }
@@ -134,9 +136,12 @@ func BindLLMOperators(compiled *operators.Operators, e *ExecutorOptions) bool {
 		return false
 	}
 	var found bool
-	for _, matcher := range compiled.Matchers {
+	for index, matcher := range compiled.Matchers {
 		if matcher != nil && matcher.GetType() == matchers.LLMMatcher {
 			matcher.SetLLMClient(e.LLMClient)
+			// The index never changes after compile, so the display name the
+			// result carries is fixed here.
+			matcher.SetLLMAuditKey(operators.GetMatcherName(matcher, index))
 			found = true
 		}
 	}
@@ -149,10 +154,11 @@ func BindLLMOperators(compiled *operators.Operators, e *ExecutorOptions) bool {
 	return found
 }
 
-// RecordLLMAudit stores an audit under the matcher's name, so a response with
-// several llm matchers keeps them apart. It creates the map on first use as a
-// fallback; operators.Execute seeds it before MergeMaps so the caller's
-// InternalEvent still sees audits when dynamic extractors ran.
+// RecordLLMAudit stores an audit under the matcher's display name (llm-1,
+// llm-2 for unnamed matchers), so a response with several llm matchers keeps
+// them apart. It creates the map on first use as a fallback; operators.Execute
+// seeds it before MergeMaps so the caller's InternalEvent still sees audits
+// when dynamic extractors ran.
 func RecordLLMAudit(data map[string]interface{}, matcher *matchers.Matcher, audit *matchers.LLMAudit) {
 	if data == nil {
 		return
@@ -162,7 +168,7 @@ func RecordLLMAudit(data map[string]interface{}, matcher *matchers.Matcher, audi
 		audits = make(map[string]*matchers.LLMAudit)
 		data[LLMAuditKey] = audits
 	}
-	audits[matcher.Name] = audit
+	audits[matcher.LLMAuditKey()] = audit
 }
 
 // LLMAuditFor returns the audit belonging to the named matcher, falling back to
@@ -183,7 +189,10 @@ func LLMAuditFor(data map[string]interface{}, matcherName string) *matchers.LLMA
 	return nil
 }
 
-// AttachLLMAudits copies the audit each result's matcher produced onto it. It
+// AttachLLMAudits copies the audit each result's matcher produced onto it. In
+// the default (non-debug) mode an AND result has no matcher name and no single
+// audit describes it, so it carries no llm audit, as named AND matchers never
+// did. An unnamed OR result carries the audit of the matcher that decided it. It
 // runs after the default builder has split the results, since that is when the
 // matcher name a result belongs to is assigned.
 func AttachLLMAudits(results []*output.ResultEvent, data map[string]interface{}) []*output.ResultEvent {

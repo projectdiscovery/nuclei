@@ -151,8 +151,18 @@ func (jiraFormatter *Formatter) CreateCodeBlock(title string, content string, _ 
 	return fmt.Sprintf("\n%s\n{code}\n%s\n{code}\n", jiraFormatter.MakeBold(title), escapedContent)
 }
 
+// escapeJiraTableCell keeps a value inside one Jira table cell: a pipe would end
+// the cell, and a line break is written as Jira's "\\\\" line break so the row
+// stays on one line.
+func escapeJiraTableCell(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	text = strings.ReplaceAll(text, "|", "\\|")
+	return strings.ReplaceAll(text, "\n", "\\\\")
+}
+
 func (jiraFormatter *Formatter) CreateTable(headers []string, rows [][]string) (string, error) {
-	table, err := jiraFormatter.MarkdownFormatter.CreateTable(headers, rows)
+	table, err := util.CreateTableEscaped(headers, rows, escapeJiraTableCell)
 	if err != nil {
 		return "", err
 	}
@@ -337,12 +347,7 @@ func (i *Integration) CreateNewIssue(event *output.ResultEvent) (*filters.Create
 	}
 	createdIssue, resp, err := i.jira.Issue.Create(issueData)
 	if err != nil {
-		var data string
-		if resp != nil && resp.Body != nil {
-			d, _ := io.ReadAll(resp.Body)
-			data = string(d)
-		}
-		return nil, fmt.Errorf("%w => %s", err, data)
+		return nil, fmt.Errorf("%w => %s", err, readAndCloseBody(resp))
 	}
 	return i.getIssueResponseFromJira(createdIssue)
 }
@@ -426,9 +431,12 @@ func (i *Integration) CloseIssueByID(issueID string) error {
 		if transition.To.Name != i.options.StatusNot {
 			continue
 		}
-		_, err = i.jira.Issue.DoTransitionWithPayload(issueID, jira.CreateTransitionPayload{
+		resp, err := i.jira.Issue.DoTransitionWithPayload(issueID, jira.CreateTransitionPayload{
 			Transition: jira.TransitionPayload{ID: transition.ID},
 		})
+		// go-jira does not decode the transition response, so it leaves the
+		// body open on success. Close it so the connection can be reused.
+		closeBody(resp)
 		if err != nil {
 			return fmt.Errorf("transition Jira issue %s: %w", issueID, err)
 		}
@@ -445,6 +453,13 @@ func (i *Integration) CloseIssueByID(issueID string) error {
 	return fmt.Errorf("jira issue %s has no transition to %q", issueID, i.options.StatusNot)
 }
 
+// escapeJQLString escapes a value for use inside a double-quoted JQL string.
+// A quote or backslash in a template name or host would end the string early
+// and make the whole query invalid, so no duplicate would be found.
+func escapeJQLString(value string) string {
+	return strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(value)
+}
+
 // FindExistingIssue checks if the issue already exists and returns its ID
 func (i *Integration) FindExistingIssue(event *output.ResultEvent, useStatus bool) (jira.Issue, error) {
 	template := format.GetMatchedTemplateName(event)
@@ -452,9 +467,9 @@ func (i *Integration) FindExistingIssue(event *output.ResultEvent, useStatus boo
 	if i.options.ProjectID != "" {
 		project = i.options.ProjectID
 	}
-	jql := fmt.Sprintf("summary ~ \"%s\" AND summary ~ \"%s\" AND project = \"%s\"", template, event.Host, project)
+	jql := fmt.Sprintf("summary ~ \"%s\" AND summary ~ \"%s\" AND project = \"%s\"", escapeJQLString(template), escapeJQLString(event.Host), escapeJQLString(project))
 	if useStatus {
-		jql = fmt.Sprintf("%s AND status != \"%s\"", jql, i.options.StatusNot)
+		jql = fmt.Sprintf("%s AND status != \"%s\"", jql, escapeJQLString(i.options.StatusNot))
 	}
 
 	// Hotfix for Jira Cloud: use Enhanced Search API (v3) to avoid deprecated v2 path
@@ -480,12 +495,7 @@ func (i *Integration) FindExistingIssue(event *output.ResultEvent, useStatus boo
 
 		resp, err := i.jira.Do(req, &searchResult)
 		if err != nil {
-			var data string
-			if resp != nil && resp.Body != nil {
-				d, _ := io.ReadAll(resp.Body)
-				data = string(d)
-			}
-			return jira.Issue{}, fmt.Errorf("%w => %s", err, data)
+			return jira.Issue{}, fmt.Errorf("%w => %s", err, readAndCloseBody(resp))
 		}
 
 		if len(searchResult.Issues) == 0 {
@@ -537,4 +547,26 @@ func (i *Integration) ShouldFilter(event *output.ResultEvent) bool {
 	}
 
 	return true
+}
+
+// readAndCloseBody returns the body of a failed go-jira response and closes it.
+// go-jira hands the response back unread on some error paths, so the caller
+// has to close it.
+func readAndCloseBody(resp *jira.Response) string {
+	if resp == nil || resp.Response == nil || resp.Body == nil {
+		return ""
+	}
+	defer closeBody(resp)
+	data, _ := io.ReadAll(resp.Body)
+	return string(data)
+}
+
+// closeBody closes a go-jira response body. It does not drain it: a server
+// that stalls mid-body would otherwise block the caller, and an empty
+// response, which is what go-jira leaves open, returns to the pool on close.
+func closeBody(resp *jira.Response) {
+	if resp == nil || resp.Response == nil || resp.Body == nil {
+		return
+	}
+	_ = resp.Body.Close()
 }

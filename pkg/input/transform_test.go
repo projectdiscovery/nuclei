@@ -97,16 +97,22 @@ func TestConvertInputToType(t *testing.T) {
 		// host with optional port
 		{"google.com", typeHostWithOptionalPort, "google.com", ""},
 		{"google.com:443", typeHostWithOptionalPort, "google.com:443", ""},
-		{"https://google.com", typeHostWithOptionalPort, "google.com:443", ""},
-		{"https://google.com:443", typeHostWithOptionalPort, "google.com:443", ""},
+		// no port of its own: the request has the template port to take
+		{"https://google.com", typeHostWithOptionalPort, "https://google.com", ""},
+		// a URL with a port keeps its scheme: the request replaces a reserved
+		// port that the scheme implied, and keeps one typed after a bare host
+		{"https://google.com:443", typeHostWithOptionalPort, "https://google.com:443", ""},
+		{"http://google.com:8080", typeHostWithOptionalPort, "http://google.com:8080", ""},
+		{"http://[::1]:8080", typeHostWithOptionalPort, "http://[::1]:8080", ""},
 		// host with optional port and default port
 		{"google.com", typeHostWithOptionalPort, "google.com:443", "443"},
 		{"http://google.com", typeHostWithOptionalPort, "google.com:443", "443"},
 
-		// websocket
-		{"google.com", typeWebsocket, "", ""},
-		{"google.com:443", typeWebsocket, "", ""},
-		{"https://google.com:443", typeWebsocket, "", ""},
+		// websocket derives the scheme like the other protocols derive the rest
+		// of the target, so a bare host or an http(s) URL still runs
+		{"google.com", typeWebsocket, "ws://google.com", ""},
+		{"google.com:443", typeWebsocket, "ws://google.com:443", ""},
+		{"https://google.com:443", typeWebsocket, "wss://google.com:443", ""},
 		{"wss://google.com", typeWebsocket, "wss://google.com", ""},
 	}
 

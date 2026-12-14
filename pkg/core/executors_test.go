@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/logrusorgru/aurora/v4"
 	"github.com/projectdiscovery/gologger"
 	inputtypes "github.com/projectdiscovery/nuclei/v3/pkg/input/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
@@ -764,5 +765,53 @@ func TestExecuteTemplatesOnTargetUnblocksCancelledAcquire(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("executeTemplatesOnTarget stayed blocked after cancel")
+	}
+}
+
+type selfContainedExecuter struct {
+	events []*output.ResultEvent
+	err    error
+}
+
+func (r *selfContainedExecuter) Compile() error { return nil }
+func (r *selfContainedExecuter) Requests() int  { return 1 }
+func (r *selfContainedExecuter) Execute(*scan.ScanContext) (bool, error) {
+	return len(r.events) > 0, r.err
+}
+func (r *selfContainedExecuter) ExecuteWithResults(*scan.ScanContext) ([]*output.ResultEvent, error) {
+	return r.events, r.err
+}
+
+func TestExecuteAllSelfContainedCallbackReportsMatchOnlyWithResults(t *testing.T) {
+	tests := []struct {
+		name          string
+		executer      *selfContainedExecuter
+		wantMatch     bool
+		wantCallbacks int
+	}{
+		{"no results", &selfContainedExecuter{}, false, 0},
+		{"failed run", &selfContainedExecuter{err: errors.New("boom")}, false, 0},
+		{"one result", &selfContainedExecuter{events: []*output.ResultEvent{{TemplateID: "self"}}}, true, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			engine := newCancelTestEngine()
+			engine.executerOpts.Colorizer = aurora.New(aurora.WithColors(false))
+			var callbacks atomic.Int32
+			engine.Callback = func(*output.ResultEvent) { callbacks.Add(1) }
+			template := &templates.Template{ID: "self", Executer: tt.executer}
+
+			var results atomic.Bool
+			var waitGroup sync.WaitGroup
+			engine.executeAllSelfContained(context.Background(), []*templates.Template{template}, &results, &waitGroup)
+			waitGroup.Wait()
+
+			if got := results.Load(); got != tt.wantMatch {
+				t.Fatalf("match = %v, want %v", got, tt.wantMatch)
+			}
+			if got := int(callbacks.Load()); got != tt.wantCallbacks {
+				t.Fatalf("callbacks = %d, want %d", got, tt.wantCallbacks)
+			}
+		})
 	}
 }

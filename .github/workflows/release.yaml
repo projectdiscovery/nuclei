@@ -18,7 +18,7 @@ jobs:
   release:
     name: "Release"
     needs: ["pgo"]
-    runs-on: ubuntu-latest-16-cores
+    runs-on: ubuntu-latest
     permissions:
       contents: write # create the GitHub release and upload assets
       id-token: write # mint the OIDC token for the Sigstore signing certificate
@@ -39,7 +39,7 @@ jobs:
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_TOKEN }}
-      - uses: projectdiscovery/actions/goreleaser@3037fcdc8e8ea0807b5bce596eabc6f919d9e3c5 # v1
+      - uses: projectdiscovery/actions/goreleaser@d1bc0b92f7dac97ebcd5761fbd0e85586cd4fd5e # v1
         with: 
           release: true
         env: 
