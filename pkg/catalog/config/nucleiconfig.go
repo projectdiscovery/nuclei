@@ -291,9 +291,9 @@ func (c *Config) setTemplatesDir(dirPath string) {
 	}
 
 	// The recorded version describes the templates installed at the previous
-	// root, so a different root cannot inherit it: the installer reads a
-	// non-empty version as "templates are installed here" and skips both the
-	// fresh install and the update, leaving the new root empty. A symlink and
+	// root, so a different root cannot inherit it: for a root that already
+	// exists, the installer reads a non-empty version as "this root is up to
+	// date" and skips the update, so the new root stays empty. A symlink and
 	// its target are the same root, so the comparison uses their identity. A
 	// config that has no root yet records no version to invalidate.
 	if c.TemplatesDirectory != "" && CanonicalTemplatesPath(c.TemplatesDirectory) != CanonicalTemplatesPath(dirPath) {

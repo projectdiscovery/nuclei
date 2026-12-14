@@ -132,8 +132,8 @@ func TestNeedsIgnoreFileUpdateUsesActiveFile(t *testing.T) {
 
 // TestSetTemplatesDirVersionFollowsRoot pins the templates version recorded in
 // state to the directory it was recorded for. Pointing the config at another
-// root must drop it: the installer reads a non-empty version as "templates are
-// installed here", so it skips both the fresh install and the update, and the
+// root must drop it: for a root that already exists, the installer reads a
+// non-empty version as "this root is up to date" and skips the update, so the
 // new root stays empty.
 func TestSetTemplatesDirVersionFollowsRoot(t *testing.T) {
 	dir := t.TempDir()
