@@ -739,6 +739,16 @@ func (request *Request) executeRequestWithPayloads(
 		}
 	}
 
+	// A rejected list key is a list failure, and it has to be caught before the
+	// error branch below: a list exported under "error" puts its own string in
+	// data, and that branch keeps the script's success, so a success matcher
+	// would report the rejected export as a match.
+	if len(listExports) > 0 {
+		if rejectErr := validateListExportKeys(listExports); rejectErr != nil {
+			return request.emitListFailure(data, payload, rejectErr, callback)
+		}
+	}
+
 	if _, ok := data["error"]; ok {
 		event := eventcreator.CreateEventWithAdditionalOptions(request, generators.MergeMaps(data, payloadValues), request.options.Options.Debug || request.options.Options.DebugResponse, func(wrappedEvent *output.InternalWrappedEvent) {
 			wrappedEvent.OperatorsResult.PayloadValues = payload
