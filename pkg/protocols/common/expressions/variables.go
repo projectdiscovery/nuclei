@@ -321,18 +321,14 @@ func braceReferences(data string) []referencedName {
 		pos += searched
 		searched = pos + len(match[0])
 
-		// A plain name and an expression that reads names both parse to the
-		// names they read, so one parse covers both.
+		// The text between the braces is a candidate key whatever it parses
+		// as: "{{123}}" parses as a number and "{{user-token}}" as a
+		// subtraction, yet each names a key. The caller drops candidates that
+		// are not declared keys.
+		reads = append(reads, referencedName{pos: pos, name: match[1]})
+
+		// An expression also reads the names of its variables.
 		compiled, err := compileExpression(match[1])
-
-		// A marker that names no variable can still name a key: a key does not
-		// have to be an identifier, so "{{123}}" reads the key "123" even
-		// though it parses as a number. The caller drops candidates that are
-		// not declared keys.
-		if err != nil || len(compiled.Vars()) == 0 {
-			reads = append(reads, referencedName{pos: pos, name: match[1]})
-		}
-
 		if err != nil {
 			continue
 		}

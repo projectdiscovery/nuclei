@@ -192,6 +192,20 @@ variables:
 	require.Equal(t, "value-tail", got["first"])
 }
 
+// TestEvaluateResolvesHyphenatedKey covers a declared key that holds a hyphen:
+// the marker names the key exactly, even though the expression parser reads the
+// hyphen as a subtraction.
+func TestEvaluateResolvesHyphenatedKey(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  first: "{{user-token}}-tail"
+  "user-token": "{{Host}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "example.com-tail", got["first"])
+}
+
 // TestCloneKeepsEvaluationOrder covers a cloned Variable, which the template
 // cache hands out: the clone evaluates in the same order as the original.
 func TestCloneKeepsEvaluationOrder(t *testing.T) {
