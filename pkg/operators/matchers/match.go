@@ -65,11 +65,7 @@ func (matcher *Matcher) MatchWords(corpus string, data map[string]interface{}) (
 func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]interface{}, options *types.Options) (bool, []string) {
 	if matcher.CaseInsensitive {
 		if matcher.Encoding == "hex" {
-			// A hex-encoded word is a byte pattern, so the corpus is folded byte
-			// by byte. strings.ToLower reads the bytes as UTF-8: it replaces every
-			// byte above 0x7F that is not part of a valid sequence with U+FFFD and
-			// remaps the ones that are, so the pattern and the corpus no longer
-			// describe the bytes the response carries.
+			// The corpus is folded the way the hex words are; see asciiLowerBytes.
 			corpus = asciiLowerBytes(corpus)
 		} else if len(corpus) < 64 {
 			// On a short corpus, the scan below costs more than it saves.
@@ -106,8 +102,7 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 		}
 		if matcher.CaseInsensitive {
 			if matcher.Encoding == "hex" {
-				// Fold the decoded bytes, never strings.ToLower: the word is a byte
-				// pattern and must keep every byte above 0x7F as it was decoded.
+				// Fold the decoded bytes, never strings.ToLower; see asciiLowerBytes.
 				word = asciiLowerBytes(word)
 			} else {
 				word = strings.ToLower(word)

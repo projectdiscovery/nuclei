@@ -99,11 +99,10 @@ func (matcher *Matcher) CompileMatchers() error {
 			return fmt.Errorf("case-insensitive flag is supported only for 'word' matchers (not '%s')", matcher.Type)
 		}
 		for i, word := range matcher.Words {
-			if hexDecoded[i] {
-				// A decoded hex word is a byte pattern, so only its ASCII letters are
-				// folded. strings.ToLower would decode the bytes as UTF-8 and replace
-				// every byte above 0x7F that is not part of a valid sequence with
-				// U+FFFD, which is a different pattern than the one the template wrote.
+			if hexDecoded[i] && !hasTemplateMarkers(word) {
+				// A hex word is a byte pattern; see asciiLowerBytes. A word carrying
+				// a marker is left as written: folding it would fold the marker's own
+				// argument, so it renders a different value.
 				matcher.Words[i] = asciiLowerBytes(word)
 				continue
 			}

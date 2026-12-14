@@ -59,6 +59,17 @@ func TestMatchWordsCaseInsensitiveHexKeepsBytesAboveASCII(t *testing.T) {
 		ok, _ = compile(t, "c389").MatchWords("\xc3\xa9", nil) // "é" is other bytes
 		require.False(t, ok)
 	})
+	t.Run("a hex word carrying a marker keeps its case", func(t *testing.T) {
+		// The word decodes to {{base64('Admin')}}, which renders QWRtaW4=. Folding
+		// it at compile time folded the marker's argument, so it rendered the
+		// base64 of "admin" and stopped matching a body that carries the real one.
+		const word = "7b7b626173653634282741646d696e27297d7d"
+		ok, _ := compile(t, word).MatchWords("body QWRtaW4= end", nil)
+		require.True(t, ok)
+
+		ok, _ = compile(t, word).MatchWords("body YWRtaW4= end", nil)
+		require.False(t, ok)
+	})
 	t.Run("a plain word matcher still folds unicode", func(t *testing.T) {
 		m := &Matcher{
 			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
