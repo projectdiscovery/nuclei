@@ -52,7 +52,7 @@ func sharedGet(t *testing.T, transport http.RoundTripper, method, url, templateI
 // build_request marks it, so the key leaves that value out.
 func sharedGetPickedUserAgent(t *testing.T, transport http.RoundTripper, url, templateID, picked string) string {
 	t.Helper()
-	ctx := WithPickedUserAgent(WithSharedResponse(context.Background(), templateID))
+	ctx := WithPickedUserAgent(WithSharedResponse(context.Background(), templateID), picked)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	require.NoError(t, err)
 	req.Header["User-Agent"] = []string{picked}
@@ -465,4 +465,36 @@ func TestSharedResponsesKeepDistinctExplicitUserAgents(t *testing.T) {
 	require.Equal(t, "ua:"+useragent.UserAgents[0].Raw, first)
 	require.Equal(t, "ua:"+useragent.UserAgents[1].Raw, second)
 	require.Equal(t, int32(2), hits.Load(), "each distinct User-Agent has to reach the server")
+}
+
+// TestSharedResponsesKeepAReplacedPickedUserAgent covers the marker being
+// stale: a custom header or a payload can replace the User-Agent nuclei
+// picked, and the value that goes on the wire is the template's, so two
+// different replacements must not share a response.
+func TestSharedResponsesKeepAReplacedPickedUserAgent(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "ua:"+r.UserAgent())
+	}))
+	defer server.Close()
+	transport := newSharingTransport(http.DefaultTransport)
+
+	picked := useragent.UserAgents[0].Raw
+	send := func(templateID, value string) string {
+		ctx := WithPickedUserAgent(WithSharedResponse(context.Background(), templateID), picked)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/a", nil)
+		require.NoError(t, err)
+		req.Header["User-Agent"] = []string{value}
+		resp, err := transport.RoundTrip(req)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return string(body)
+	}
+
+	require.Equal(t, "ua:"+picked+" myprop/one", send("one", picked+" myprop/one"))
+	require.Equal(t, "ua:"+picked+" myprop/two", send("two", picked+" myprop/two"))
+	require.Equal(t, int32(2), hits.Load(), "a replaced pick is the template's User-Agent")
 }

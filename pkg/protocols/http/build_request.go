@@ -769,7 +769,7 @@ func (r *requestGenerator) fillRequest(req *retryablehttp.Request, values map[st
 			// nuclei picked this one, so it is not part of what the template
 			// asks for: another template sending the same request with a
 			// different pick is the same request on the wire.
-			req.WithContext(httpclientpool.WithPickedUserAgent(req.Context()))
+			req.WithContext(httpclientpool.WithPickedUserAgent(req.Context(), userAgent.Raw))
 		}
 	}
 

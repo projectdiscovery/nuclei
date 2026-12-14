@@ -261,17 +261,17 @@ func (s *storedResponse) copyFor(req *http.Request) *http.Response {
 	return &resp
 }
 
-// pickedUserAgentKey marks a request whose User-Agent nuclei picked at random
-// instead of the template setting one.
+// pickedUserAgentKey carries the User-Agent nuclei picked for a request.
 type pickedUserAgentKey struct{}
 
 // WithPickedUserAgent marks the request of a template that does not set a
 // User-Agent, so the one nuclei picked for it is left out of the key: two
 // templates sending the same request almost never pick the same value, and
-// either could have picked the other's. A User-Agent a template sets is part
-// of the request, even when it is one of the values nuclei picks from.
-func WithPickedUserAgent(ctx context.Context) context.Context {
-	return context.WithValue(ctx, pickedUserAgentKey{}, true)
+// either could have picked the other's. Only that exact value is left out, so
+// a User-Agent the template sets, or a custom header or a payload that
+// replaces the pick, is part of the request as usual.
+func WithPickedUserAgent(ctx context.Context, value string) context.Context {
+	return context.WithValue(ctx, pickedUserAgentKey{}, value)
 }
 
 // dialIPOverride returns the canonical dial IP override for req, matching
@@ -313,10 +313,10 @@ func sharedRequestKey(req *http.Request) string {
 		key.WriteByte(':')
 		key.WriteString(sni)
 	}
-	pickedUserAgent := req.Context().Value(pickedUserAgentKey{}) != nil
+	pickedUserAgent, _ := req.Context().Value(pickedUserAgentKey{}).(string)
 	for _, name := range slices.Sorted(maps.Keys(req.Header)) {
 		values := req.Header[name]
-		if pickedUserAgent && name == "User-Agent" {
+		if name == "User-Agent" && pickedUserAgent != "" && len(values) == 1 && values[0] == pickedUserAgent {
 			continue
 		}
 		for _, value := range values {
