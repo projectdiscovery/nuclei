@@ -1258,6 +1258,27 @@ workflows:
 // its templates by tag: it names no path, and an empty path resolved to the
 // working directory, which was then walked and had to contain templates for
 // validation to pass.
+// A step with neither a template nor tags is rejected by the scan, so -validate
+// rejects it too, whatever the working directory holds.
+func TestValidateTemplatesRejectsWorkflowStepWithNeitherTemplateNorTags(t *testing.T) {
+	workflowPath := writeValidateFile(t, filepath.Join(t.TempDir(), "empty-step.yaml"), `id: empty-step-workflow
+
+info:
+  name: Empty Step Workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - matchers:
+      - name: never
+`)
+
+	t.Chdir(t.TempDir())
+
+	store, output := newWorkflowValidateStore(t, "loader-validate-empty-step", []string{workflowPath})
+	require.Error(t, store.ValidateTemplates(), output.String())
+}
+
 func TestValidateTemplatesAcceptsTagsOnlyWorkflowStep(t *testing.T) {
 	workflowPath := writeValidateFile(t, filepath.Join(t.TempDir(), "tags-step.yaml"), `id: tags-step-workflow
 

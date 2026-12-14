@@ -773,10 +773,14 @@ func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemp
 		}
 
 		// A step that selects its templates by tag names no path. The tags are
-		// resolved against the templates directory when the workflow loads, and
-		// an empty path would otherwise resolve to the working directory, which
-		// then has to hold templates for validation to pass.
+		// resolved against the templates directory when the workflow loads.
+		// A step with neither is one the scan rejects, so it fails validation
+		// here as well.
 		if workflow.Template == "" {
+			if workflow.Tags.IsEmpty() {
+				store.logger.Error().Msgf("Workflow step has neither a template nor tags\n")
+				return false
+			}
 			continue
 		}
 
