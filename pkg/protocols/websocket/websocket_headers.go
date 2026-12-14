@@ -8,13 +8,13 @@ import (
 	"golang.org/x/net/http/httpguts"
 )
 
-// The upgrade request is written to the connection header by header: gobwas/ws
-// puts the header map into the request bytes verbatim, without the validation
-// net/http applies to a request it writes itself. A rendered header can carry
-// data from the target (a previous response, the host, a payload), so a CR, an
-// LF or another control character in a name or a value would append handshake
-// lines nobody declared. Every header the protocol sends is composed and checked
-// here, so a new caller cannot reach the dialer without the check.
+// The upgrade request's headers are written by gobwas/ws through
+// http.Header.Write, which turns a CR or an LF in a value into a space and drops
+// a name it cannot write. A rendered header can carry data from the target (a
+// previous response, the host, a payload), so a bad name or value would be
+// silently dropped or rewritten rather than failing the request. Every header
+// the protocol sends is composed and checked here, so a new caller cannot reach
+// the dialer without the check.
 
 // headerRenderer renders one template expression. The protocol passes its own
 // renderer so header values see the same variables as the rest of the request.
@@ -50,7 +50,7 @@ func handshakeHeaders(globalHeaders []string, templateHeaders map[string]string,
 		switch {
 		case strings.EqualFold(key, "Host"):
 			// the template's own Host becomes the dialer host; other spellings of
-			// the name are left alone, as they were
+			// the name are not sent
 			if key == templateHostKey {
 				if err := validateHandshakeHeaderValue("Host", rendered); err != nil {
 					return nil, "", nil, err
@@ -147,7 +147,7 @@ func validateHandshakeHeaderValue(name, value string) error {
 // which would negotiate nothing without saying so.
 func handshakeSubprotocols(value string) ([]string, error) {
 	var protocols []string
-	for _, protocol := range strings.Split(value, ",") {
+	for protocol := range strings.SplitSeq(value, ",") {
 		trimmed := strings.TrimSpace(protocol)
 		if trimmed == "" {
 			continue
