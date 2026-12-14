@@ -83,6 +83,9 @@ func TestScanWritesItsReportToAFileAndToADirectory(t *testing.T) {
 	t.Run("file", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "report.jsonl")
 		require.NoError(t, os.WriteFile(path, []byte("previous\n"), 0o644))
+		// The mode the fixture actually got: umask decides it, not the argument.
+		fixture, statErr := os.Stat(path)
+		require.NoError(t, statErr)
 
 		nucleiRunner, err := newReportScan(t, server, path)
 		require.NoError(t, err)
@@ -96,7 +99,7 @@ func TestScanWritesItsReportToAFileAndToADirectory(t *testing.T) {
 		file, err := os.Stat(path)
 		require.NoError(t, err)
 		if runtime.GOOS != "windows" {
-			require.Equal(t, os.FileMode(0o644), file.Mode().Perm(), "a file that already exists keeps its mode")
+			require.Equal(t, fixture.Mode().Perm(), file.Mode().Perm(), "a file that already exists keeps its mode")
 		}
 	})
 
