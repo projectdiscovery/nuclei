@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -27,6 +28,9 @@ import (
 
 var (
 	dialers *mapsutil.SyncLockMap[string, *Dialers]
+	// dialerAttempts tracks, per execution id, the work that is using the shared
+	// dialer and can outlive the request that started it.
+	dialerAttempts sync.Map
 )
 
 func init() {
@@ -350,8 +354,30 @@ func interfaceAddresses(interfaceName string) ([]net.Addr, error) {
 	return addrs, nil
 }
 
+// TrackDialerAttempt registers a use of the shared dialer of executionId that can
+// outlive the request that started it, and returns the function that ends it.
+// Close waits for the tracked attempts before it closes the dialer, so work a
+// cancelled request left behind cannot dial through a closed dialer.
+func TrackDialerAttempt(executionId string) (done func()) {
+	tracker, _ := dialerAttempts.LoadOrStore(executionId, new(sync.WaitGroup))
+	wg := tracker.(*sync.WaitGroup)
+	wg.Add(1)
+	return wg.Done
+}
+
+// waitForDialerAttempts waits for the tracked attempts of executionId to end.
+func waitForDialerAttempts(executionId string) {
+	if tracker, ok := dialerAttempts.LoadAndDelete(executionId); ok {
+		tracker.(*sync.WaitGroup).Wait()
+	}
+}
+
 // Close closes the global shared fastdialer
 func Close(executionId string) {
+	// An attempt a cancelled request left behind still uses the dialer, so it
+	// ends before the dialer does.
+	waitForDialerAttempts(executionId)
+
 	dialersInstance, ok := dialers.Get(executionId)
 	if !ok {
 		return

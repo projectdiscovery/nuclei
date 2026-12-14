@@ -253,7 +253,9 @@ func (request *Request) allowedAddress(host string) (string, error) {
 // tlsx takes no context, so a handshake already in flight cannot be aborted from
 // here: it ends at the deadline tlsx sets on the connection. Running it on its own
 // goroutine means a cancelled scan returns at once instead of waiting that
-// deadline out, which with cipher enumeration is one deadline per cipher.
+// deadline out, which with cipher enumeration is one deadline per cipher. The
+// attempt is registered with the dialer it uses, so closing the engine waits for
+// it instead of closing the dialer under it.
 func (request *Request) connect(ctx context.Context, host, ip, port string) (*clients.Response, error) {
 	type attempt struct {
 		response *clients.Response
@@ -263,7 +265,9 @@ func (request *Request) connect(ctx context.Context, host, ip, port string) (*cl
 	// Buffered, so an attempt that is abandoned on cancel still exits when it
 	// finishes rather than blocking on the send.
 	done := make(chan attempt, 1)
+	finish := protocolstate.TrackDialerAttempt(request.options.Options.ExecutionId)
 	go func() {
+		defer finish()
 		response, err := request.connectWithFallback(host, ip, port)
 		done <- attempt{response: response, err: err}
 	}()
