@@ -887,6 +887,8 @@ func listElementString(element interface{}) string {
 		return value
 	case []byte:
 		return string(value)
+	case compiler.ExportedJSON:
+		return string(value)
 	}
 	encoded, err := encodeListJSON(element)
 	if err != nil {

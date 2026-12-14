@@ -85,6 +85,10 @@ type ExecuteResult map[string]interface{}
 // that can emit more than one event per execution emits one per element.
 type ExportedList []interface{}
 
+// ExportedJSON is a list element the script already encoded, kept as that string
+// so the protocol emits it as it is instead of encoding the Go value again.
+type ExportedJSON string
+
 // ExportedLists returns the lists a script exported with ExportAsList, keyed by
 // export name. Everything else a script exported is left out.
 func (e ExecuteResult) ExportedLists() map[string][]interface{} {
