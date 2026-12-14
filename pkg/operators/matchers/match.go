@@ -311,7 +311,7 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, options
 				continue
 			}
 			// An empty needle is not a check. A marker that rendered to the empty
-			// string leaves contains(body, '') or re(''), which is true for every
+			// string leaves contains(body, '') or regex(''), which is true for every
 			// response, so the expression cannot decide a match: it is skipped
 			// under or and fails under and. A negative matcher keeps the old path,
 			// because inverting a match that was never a check would turn it into

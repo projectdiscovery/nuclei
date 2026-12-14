@@ -90,7 +90,7 @@ func resolveDSLStringMarkers(expression string, data map[string]interface{}, opt
 // the empty literals. Only a call that is the whole expression, under at most one
 // leading "!", checks with its arguments: there an empty needle makes the call
 // true for every response. Everywhere else the empty value is a value like any
-// other, so '{{empty}}' == ” is an intentional empty-value comparison and the
+// other, so '{{empty}}' == "" is an intentional empty-value comparison and the
 // other terms of a compound expression still decide the match.
 func checksWithEmptyNeedle(expression string, emptySpans []textSpan) bool {
 	if len(emptySpans) == 0 {

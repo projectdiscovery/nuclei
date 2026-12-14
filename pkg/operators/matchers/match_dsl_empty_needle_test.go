@@ -24,7 +24,7 @@ func compileDSLMatcher(t *testing.T, condition string, negative bool, expression
 }
 
 // TestMatchDSLEmptyNeedleDoesNotMatch covers a marker inside a DSL string
-// literal that rendered to the empty string. contains(body, ”) and re(”) are
+// literal that rendered to the empty string. contains(body, "") and regex("") are
 // true for every response, so such an expression cannot decide a match: before
 // this guard it turned a real check into an always-true one whenever the value
 // it read happened to be empty.
@@ -60,9 +60,9 @@ func TestMatchDSLEmptyNeedleCondition(t *testing.T) {
 }
 
 // TestMatchDSLEmptyNeedleNegatedExpressionKeepsOldMeaning covers the negative
-// form written in the expression itself. !contains(body, ”) is false for every
-// response, and the guard leaves that answer alone rather than skipping into a
-// match.
+// form written in the expression itself. The guard skips the expression instead
+// of evaluating it, and the matcher still does not match: !contains(body, "") is
+// false for every response, so the answer is the one it had before the guard.
 func TestMatchDSLEmptyNeedleNegatedExpressionKeepsOldMeaning(t *testing.T) {
 	data := map[string]interface{}{"body": "nothing to see here", "empty": ""}
 
