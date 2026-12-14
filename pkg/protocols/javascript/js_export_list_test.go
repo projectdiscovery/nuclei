@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
@@ -105,6 +106,8 @@ func TestExportAsListDifferentLengthsFailsAsOneEvent(t *testing.T) {
 		require.Contains(t, events[0].InternalEvent["error"], "different lengths")
 		// the whole list is reported once and no element row is emitted
 		require.Equal(t, `[{"name":"a"},{"name":"b"}]`, events[0].InternalEvent["users"])
+		// the script returned success, but a failure must not read as a match
+		require.Equal(t, false, events[0].InternalEvent["success"])
 	})
 
 	t.Run("with payloads", func(t *testing.T) {
@@ -123,7 +126,73 @@ func TestExportAsListDifferentLengthsFailsAsOneEvent(t *testing.T) {
 		require.Contains(t, events[0].InternalEvent["error"], "different lengths")
 		// the whole list is reported once and no element row is emitted
 		require.Equal(t, `[{"name":"a"},{"name":"b"}]`, events[0].InternalEvent["users"])
+		require.Equal(t, false, events[0].InternalEvent["success"])
 	})
+}
+
+// A structured element is JSON, and the characters a query string carries have
+// to survive it: an escaped "&" makes a word matcher and a json extractor miss
+// the value they are looking for.
+func TestExportAsListKeepsMarkupCharacters(t *testing.T) {
+	request := &javascript.Request{
+		ID: "export-as-list-markup",
+		Code: `
+			ExportAsList("urls", [{u: "/?a=1&b=2"}, {u: "/<x>"}]);
+		`,
+		Matchers: []*matchers.Matcher{{
+			Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher},
+			DSL:  []string{`contains(urls, "a=1&b=2")`},
+		}},
+	}
+
+	events, err := runJavascriptRequest(t, request)
+	require.NoError(t, err)
+	require.Len(t, events, 2)
+	require.Equal(t, `{"u":"/?a=1&b=2"}`, events[0].InternalEvent["urls"])
+	require.Equal(t, `{"u":"/<x>"}`, events[1].InternalEvent["urls"])
+	require.NotNil(t, events[0].OperatorsResult)
+	require.True(t, events[0].OperatorsResult.Matched, "the matcher has to read the value as written")
+}
+
+// An exported list named after a key the event path owns would replace the
+// value the result is built from, and template-info is read with a type
+// assertion, so the template fails as one event instead of panicking.
+func TestExportAsListRejectsReservedKeys(t *testing.T) {
+	request := &javascript.Request{
+		ID: "export-as-list-reserved-key",
+		Code: `
+			ExportAsList("template-info", ["x"]);
+		`,
+	}
+
+	events, err := runJavascriptRequest(t, request)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Contains(t, events[0].InternalEvent["error"], "cannot use the reserved key")
+	require.Contains(t, events[0].InternalEvent["error"], "template-info")
+	require.IsType(t, model.Info{}, events[0].InternalEvent["template-info"])
+}
+
+// The payload keeps the precedence it has on the single-event path for a key
+// that is not an exported list, while the element still wins for its own key.
+func TestExportAsListKeepsPayloadPrecedenceForOtherKeys(t *testing.T) {
+	request := &javascript.Request{
+		ID:       "export-as-list-payload-precedence",
+		Payloads: map[string]interface{}{"note": []interface{}{"from-payload"}},
+		Code: `
+			ExportAsList("users", ["a", "b"]);
+			Export("from-script");
+			Export("note", "from-script");
+		`,
+	}
+
+	events, err := runJavascriptRequest(t, request)
+	require.NoError(t, err)
+	require.Len(t, events, 2)
+	for i, event := range events {
+		require.Equal(t, "from-payload", event.InternalEvent["note"])
+		require.Equal(t, []string{"a", "b"}[i], event.InternalEvent["users"])
+	}
 }
 
 // A null element is not an empty string: a matcher or a json extractor has to
