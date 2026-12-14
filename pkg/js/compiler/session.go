@@ -149,7 +149,13 @@ func defineExecutionGlobal(runtime *goja.Runtime, name string, value any) {
 	if global == nil {
 		return
 	}
-	_ = global.DefineDataProperty(name, runtime.ToValue(value), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE)
+	if err := global.DefineDataProperty(name, runtime.ToValue(value), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE); err == nil {
+		return
+	}
+	// A name the runtime's own scripts declared with var or function is not
+	// configurable, so it cannot be redefined. Set writes it, which is how an
+	// argument shadows such a built-in on a runtime that is not pooled.
+	_ = runtime.Set(name, value)
 }
 
 func (s *session) prepareCommon() {
