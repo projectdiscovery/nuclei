@@ -114,10 +114,8 @@ func (e *Extractor) ExtractHTML(corpus string) map[string]struct{} {
 
 			if e.Attribute != "" {
 				// A node without the attribute is not an extraction, but an
-				// attribute that is present and empty (value="") is. The name is
-				// compared without case because the HTML parser lowercases
-				// attribute names in the document, so a template that writes
-				// `attribute: HREF` or `attribute: Href` used to match nothing.
+				// attribute that is present and empty (value="") is. The HTML parser
+				// lowercases attribute names, so the name is compared without case.
 				attrValue, ok := htmlAttrValue(node, e.Attribute)
 				if !ok {
 					continue
@@ -201,13 +199,14 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 			if !ok {
 				break
 			}
-			// gojq yields an error as a value when the query fails for one
-			// element, as `.items[] | .id` does for an element that is not an
-			// object. The error is not a value to extract, but it does not end the
-			// query either: breaking here dropped every value after it, so one
-			// malformed element cost the response the rest of its values.
+			// gojq yields an error as a value when the query fails. It is not a
+			// value to extract, and the query did not finish either: gojq resumes
+			// from the outermost fork, so reading on turns an aggregate such as
+			// `[.items[] | .id]` into a truncated array that looks complete, and
+			// runs past a `halt`. The query failed, so none of its values is
+			// trusted and the next compiled query starts from the top.
 			if _, ok := v.(error); ok {
-				continue
+				break
 			}
 			var result string
 			if res, err := types.JSONScalarToString(v); err == nil {

@@ -12,23 +12,34 @@ func compileExtractor(t *testing.T, extractor *Extractor) *Extractor {
 	return extractor
 }
 
-// gojq yields an error as a value when a query fails for one element, as
-// `.items[] | .id` does for an element that is not an object. The error is not a
-// value to extract, but it must not end the query either: breaking there dropped
-// every value after it, so one malformed entry cost the response the rest of its
-// ids.
-func TestExtractJSONKeepsValuesAfterAFailingElement(t *testing.T) {
+// gojq yields an error as a value when a query fails. The error is not a value
+// to extract, and the query did not finish either: gojq resumes from the
+// outermost fork, so reading on turns an aggregate into a truncated array that
+// looks complete. The query stops at the error, the values it already produced
+// stay, and an aggregate yields nothing rather than a partial result.
+func TestExtractJSONStopsAtAFailingElement(t *testing.T) {
 	e := compileExtractor(t, &Extractor{
 		Type: ExtractorTypeHolder{ExtractorType: JSONExtractor},
 		JSON: []string{".items[] | .id"},
 	})
 
+	// Values produced before the failing element are kept.
 	got := e.ExtractJSON(`{"items":[{"id":1},"oops",{"id":2}]}`)
-	require.Equal(t, map[string]struct{}{"1": {}, "2": {}}, got)
+	require.Equal(t, map[string]struct{}{"1": {}}, got)
 
 	// The failing element itself contributes nothing.
 	got = e.ExtractJSON(`{"items":["oops"]}`)
 	require.Empty(t, got)
+
+	// An aggregate that hits the error is not a partial array: it extracts
+	// nothing at all, so a truncated list is never reported as complete.
+	for _, query := range []string{`[.items[] | .id]`, `.items | map(.id)`, `[.items[] | .id] | length`} {
+		e := compileExtractor(t, &Extractor{
+			Type: ExtractorTypeHolder{ExtractorType: JSONExtractor},
+			JSON: []string{query},
+		})
+		require.Empty(t, e.ExtractJSON(`{"items":[{"id":1},"oops",{"id":2}]}`), query)
+	}
 }
 
 // The HTML parser lowercases attribute names in the document, so a template that
