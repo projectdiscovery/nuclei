@@ -191,17 +191,16 @@ func (variables *Variable) CloneWith(cloneValue func(key string, value interface
 // value would otherwise keep the result it had then, and Evaluate would answer
 // with a value that no longer matches what is stored.
 func (variables *Variable) Set(key string, value interface{}) {
-	_, existed := variables.Get(key)
 	variables.InsertionOrderedStringMap.Set(key, value)
 
 	// The order and the static values were worked out from the values the
 	// template was decoded with, so a value set afterwards retires both: the
 	// order may no longer put a value after what it reads, and a variable that
-	// read the old value would keep the result it had then.
+	// read the old value would keep the result it had then. The order is rebuilt
+	// for a value that was already there too, because the replacement can name a
+	// variable the value it replaces did not read.
 	variables.staticValues = nil
-	if !existed {
-		variables.evalOrder = variables.orderByReference()
-	}
+	variables.evalOrder = variables.orderByReference()
 }
 
 // setDecoded stores a value the template itself was decoded with. The static

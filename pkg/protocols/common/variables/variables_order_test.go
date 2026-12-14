@@ -252,3 +252,29 @@ variables:
 	require.Equal(t, "example.com example.com", got["first"])
 	require.Equal(t, "example.com example.com", got["alias"])
 }
+
+// TestSetRebuildsOrderForAValueThatWasAlreadyThere covers a value set over one
+// the template declared. The replacement can name a variable the value it
+// replaces did not read, so the order has to be rebuilt for it as well: with the
+// order recorded from the decoded values, b is visited before the a it now reads
+// and stays as written.
+func TestSetRebuildsOrderForAValueThatWasAlreadyThere(t *testing.T) {
+	data := `
+a: "{{b}}"
+b: old
+runtime: "{{Host}}"
+`
+	variables := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte(data), &variables))
+
+	// A scan reads the values before anything sets one, which is where the order
+	// is recorded.
+	variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+
+	variables.Set("a", "new")
+	variables.Set("b", "{{a}}-b")
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "new", got["a"])
+	require.Equal(t, "new-b", got["b"], "a value set afterwards is evaluated after what it reads")
+}

@@ -334,6 +334,13 @@ func scanToParsingCloser(data string, start, search int, found bool) (string, in
 
 // markerFallbackWindow is how far past a marker's opening braces the reading of
 // a marker cut short by a brace inside a string literal is looked for.
+//
+// A string literal with a brace longer than this window keeps the short reading,
+// so a marker whose argument holds one is left as written: with a 4096 window,
+// {{len('{' + 4100 x's + '}' + u)}} does not render. The longest literal of that
+// shape in nuclei-templates is 1676 characters, so the window covers every
+// template that ships, and a longer one costs a marker that stays raw rather
+// than a scan that follows the marker to the end of the input.
 const markerFallbackWindow = 4096
 
 // markerFallbackAttempts bounds how many closing pairs that reading tries, so a
@@ -499,6 +506,18 @@ func sectionReferences(data string) []referencedName {
 	return reads
 }
 
+// hasUnresolvedNestedMarker reports whether a marker's own text still holds a
+// marker. The renderer resolves the inner marker first, so one that is still
+// here names a variable nothing filled: the value was never set, and the call
+// cannot be solved from literals however well formed it looks.
+func hasUnresolvedNestedMarker(match string) bool {
+	// The match starts with the marker's own opening braces, so another raw pair
+	// inside it opens a marker of its own. An encoded pair (%7b%7b) is text the
+	// marker carries, not a marker of its own.
+	inner := strings.TrimPrefix(match, "{{")
+	return strings.Contains(inner, "{{")
+}
+
 // ContainsUnresolvedVariables returns an error with variable names if the passed
 // input contains unresolved {{<pattern-here>}} variables.
 func ContainsUnresolvedVariables(items ...string) error {
@@ -510,6 +529,14 @@ func ContainsUnresolvedVariables(items ...string) error {
 		var unresolvedVariables []string
 		for _, match := range matches {
 			if len(match) < 2 {
+				continue
+			}
+			// A marker that still holds another marker was read to its real end,
+			// and the value inside it was never set: the request that carries it
+			// has to be skipped like any other unresolved one. Without this, a
+			// call like md5('{{missing}}') parses as a literal and is let through.
+			if hasUnresolvedNestedMarker(match[0]) {
+				unresolvedVariables = append(unresolvedVariables, match[1])
 				continue
 			}
 			// Skip if the match is an expression
@@ -544,6 +571,12 @@ func ContainsVariablesWithNames(names map[string]interface{}, items ...string) e
 				continue
 			}
 			matchName := match[1]
+			// A marker that still holds another marker names no declared variable,
+			// and the value inside it was never set.
+			if hasUnresolvedNestedMarker(match[0]) {
+				unresolvedVariables = append(unresolvedVariables, matchName)
+				continue
+			}
 			// Skip if the match is an expression
 			if numericalExpressionRegex.MatchString(matchName) {
 				continue

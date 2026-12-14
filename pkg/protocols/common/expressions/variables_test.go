@@ -221,3 +221,23 @@ func TestMarkerReadsTheCloserItsTextParsesAt(t *testing.T) {
 		require.Equal(t, tc.name, matches[0][1], tc.data)
 	}
 }
+
+// TestContainsUnresolvedNestedMarker covers a marker that nests another one: the
+// outer marker reads to its real closing pair, and the inner value was never
+// set, so the request that carries it has to be skipped as unresolved. The call
+// parses as a literal once the inner marker is read as text, which is why it was
+// let through.
+func TestContainsUnresolvedNestedMarker(t *testing.T) {
+	for _, expression := range []string{
+		`{{md5('{{missing}}')}}`,
+		`GET /?a={{to_upper('{{missing}}')}}`,
+	} {
+		t.Run(expression, func(t *testing.T) {
+			require.Error(t, ContainsUnresolvedVariables(expression), "a nested marker whose value was never set is unresolved")
+		})
+	}
+
+	// The plain forms keep their answer.
+	require.Error(t, ContainsUnresolvedVariables(`{{missing}}`))
+	require.Error(t, ContainsUnresolvedVariables(`{{md5(missing)}}`))
+}
