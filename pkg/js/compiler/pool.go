@@ -280,11 +280,19 @@ var freezeSharedIntrinsicsProgram = goja.MustCompile("freeze_intrinsics.js", `(f
 		// and everything it holds: freezing Date does not freeze the function
 		// stored in Date.now, and a script could leave a property on that one.
 		var held;
-		try { held = Object.getOwnPropertyNames(o); } catch (e) { return; }
+		try { held = Object.getOwnPropertyNames(o).concat(Object.getOwnPropertySymbols(o)); } catch (e) { return; }
 		for (var i = 0; i < held.length; i++) {
-			var v;
-			try { v = o[held[i]]; } catch (e) { continue; }
-			freezeObj(v);
+			var desc;
+			try { desc = Object.getOwnPropertyDescriptor(o, held[i]); } catch (e) { continue; }
+			if (!desc) continue;
+			if ('value' in desc) {
+				freezeObj(desc.value);
+				continue;
+			}
+			// an accessor is a function of its own: freezing the object does not
+			// freeze it, and reading o[key] would run the getter instead.
+			freezeObj(desc.get);
+			freezeObj(desc.set);
 		}
 	}
 	var skip = { globalThis: true, exports: true, require: true };

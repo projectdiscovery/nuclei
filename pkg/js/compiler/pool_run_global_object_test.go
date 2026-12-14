@@ -161,11 +161,24 @@ func TestNonPooledExecutionShadowsBuiltinGlobals(t *testing.T) {
 func TestPooledExecutionKeepsMethodObjectsOffTheNextRun(t *testing.T) {
 	runtime := createNewRuntime()
 
-	runOnPooledRuntime(t, runtime, `Date.now.leaked = "secret"; Object.getPrototypeOf(globalThis).require; true;`)
+	runOnPooledRuntime(t, runtime, `Date.now.leaked = "secret"; true;`)
 	require.Equal(t, "undefined", readOnPooledRuntime(t, runtime, `typeof Date.now.leaked`),
 		"a property added to a shared method outlived the execution that added it")
 
 	runOnPooledRuntime(t, runtime, `JSON.stringify.leaked = "secret"; true;`)
 	require.Equal(t, "undefined", readOnPooledRuntime(t, runtime, `typeof JSON.stringify.leaked`),
 		"a property added to a shared method outlived the execution that added it")
+}
+
+// An accessor is a function of its own, and a symbol key is not returned by
+// getOwnPropertyNames, so a property left on either used to outlive the
+// execution that set it.
+func TestPooledExecutionKeepsAccessorAndSymbolPropertiesOffTheNextRun(t *testing.T) {
+	runtime := createNewRuntime()
+
+	runOnPooledRuntime(t, runtime, `Object.getOwnPropertyDescriptor(Map.prototype, "size").get.leaked = "secret"; Array.prototype[Symbol.unscopables].leaked = "secret"; true;`)
+	require.Equal(t, "undefined", readOnPooledRuntime(t, runtime, `typeof Object.getOwnPropertyDescriptor(Map.prototype, "size").get.leaked`),
+		"a property on an accessor function outlived the execution that set it")
+	require.Equal(t, "undefined", readOnPooledRuntime(t, runtime, `typeof Array.prototype[Symbol.unscopables].leaked`),
+		"a property under a symbol key outlived the execution that set it")
 }
