@@ -104,16 +104,12 @@ func addMinorVersionToRequestLine(data string) string {
 	if lineEnd < 0 {
 		lineEnd = len(data)
 	}
-	// the protocol is the last field of the request line
+	// the protocol is the last field of the request line, and it is one digit:
+	// the same rule the status line uses, so HTTP/10 and HTTP/2.0 are left alone
 	line := strings.TrimSuffix(data[:lineEnd], "\r")
-	version, ok := strings.CutPrefix(line[strings.LastIndexByte(line, ' ')+1:], "HTTP/")
-	if !ok || version == "" || strings.ContainsRune(version, '.') {
+	_, proto, _ := strings.CutLast(line, " ")
+	if len(proto) != len("HTTP/X") || !strings.HasPrefix(proto, "HTTP/") || proto[5] < '0' || proto[5] > '9' {
 		return data
-	}
-	for _, r := range version {
-		if r < '0' || r > '9' {
-			return data
-		}
 	}
 	return data[:len(line)] + ".0" + data[len(line):]
 }
