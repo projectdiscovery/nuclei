@@ -4,9 +4,7 @@
 package integration_test
 
 import (
-	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -73,8 +71,10 @@ func TestValidateExitStatusForTemplatesTheScanSkips(t *testing.T) {
 
 			results, err := suite.runner.ArgsErrors(debug, nil, "-validate", "-t", templatePath)
 
-			var exitErr *exec.ExitError
-			require.False(t, errors.As(err, &exitErr), "expected a zero exit, got err=%v output=%v", err, results)
+			// NoError rather than a look for an exec.ExitError: a run that
+			// timed out reports its exit error wrapped with %v, which As does
+			// not see, so a timeout would pass the weaker check.
+			require.NoError(t, err, "expected a zero exit, output=%v", results)
 			output := strings.Join(results, "\n")
 			require.Contains(t, output, "would be skipped by the scan")
 			require.Contains(t, output, tc.id)
