@@ -61,9 +61,9 @@ http:
 	t.Run("sdk option without a lax parser", func(t *testing.T) {
 		sdkOpts := executerOpts.Copy()
 		sdkOpts.Parser = templates.NewParser()
-		options := *sdkOpts.Options
+		options := sdkOpts.Options.Copy()
 		options.NoStrictSyntax = true
-		sdkOpts.Options = &options
+		sdkOpts.Options = options
 
 		parsed, err := templates.ParseTemplateFromReader(strings.NewReader(base), nil, sdkOpts)
 		require.NoError(t, err, "NoStrictSyntax on the options must be honoured")
