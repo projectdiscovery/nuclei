@@ -210,15 +210,44 @@ func checkResults(t *testing.T, mapSet interface{}, mapSubset interface{}) {
 // A template builds its request from {{BaseURL}}, so an escape dropped there
 // sends the scan to a target that was never asked for.
 func TestBaseURLKeepsTheEscapedPath(t *testing.T) {
-	for _, raw := range []string{
-		"http://127.0.0.1:8000/a%2Fb",
-		"http://127.0.0.1:8000/a%3Fb",
-		"http://127.0.0.1:8000/a%20b",
-		"http://127.0.0.1:8000/50%25/x",
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"http://127.0.0.1:8000/a%2Fb", "http://127.0.0.1:8000/a%2Fb"},
+		{"http://127.0.0.1:8000/a%3Fb", "http://127.0.0.1:8000/a%3Fb"},
+		{"http://127.0.0.1:8000/a%20b", "http://127.0.0.1:8000/a%20b"},
+		{"http://127.0.0.1:8000/50%25/x", "http://127.0.0.1:8000/50%25/x"},
+		// The query is {{Query}}'s, not {{BaseURL}}'s: rendering the escaped
+		// path through net/url appended it a second time.
+		{"http://127.0.0.1:8000/p?q=%2F&r=1", "http://127.0.0.1:8000/p"},
 	} {
-		parsed, err := urlutil.Parse(raw)
+		parsed, err := urlutil.Parse(tc.raw)
 		require.NoError(t, err)
 
-		require.Equal(t, raw, GenerateVariables(parsed, false, nil)["BaseURL"], raw)
+		vars := GenerateVariables(parsed, false, nil)
+		require.Equal(t, tc.want, vars["BaseURL"], tc.raw)
+		require.Equal(t, tc.want, vars["Input"], tc.raw)
+	}
+}
+
+// The http protocol enables removeTrailingSlash for templates that build on
+// {{BaseURL}}. The slash comes off the decoded path there, so it has to come off
+// the escaped path too, or EscapedPath falls back to the decoded path and
+// /a%2Fb/ and /a/b/ end up as the same request.
+func TestBaseURLKeepsTheEscapedPathWithoutTrailingSlash(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"http://127.0.0.1:8000/a%2Fb/", "http://127.0.0.1:8000/a%2Fb"},
+		{"http://127.0.0.1:8000/a%3Fb/", "http://127.0.0.1:8000/a%3Fb"},
+		{"http://127.0.0.1:8000/a/b/", "http://127.0.0.1:8000/a/b"},
+		{"http://127.0.0.1:8000/", "http://127.0.0.1:8000"},
+	} {
+		parsed, err := urlutil.Parse(tc.raw)
+		require.NoError(t, err)
+
+		require.Equal(t, tc.want, GenerateVariables(parsed, true, nil)["BaseURL"], tc.raw)
 	}
 }

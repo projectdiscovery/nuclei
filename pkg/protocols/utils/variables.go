@@ -2,7 +2,6 @@ package utils
 
 import (
 	"fmt"
-	"net/url"
 	"path"
 	"strings"
 
@@ -149,8 +148,13 @@ func generateVariables(inputURL *urlutil.URL, removeTrailingSlash bool) map[stri
 	}
 	if removeTrailingSlash {
 		parsed.Path = strings.TrimSuffix(parsed.Path, "/")
+		// RawPath loses the slash with Path: EscapedPath only uses RawPath while
+		// it still decodes to Path, so a slash left on it drops the escape and
+		// /a%2Fb/ goes out as /a/b.
+		parsed.RawPath = strings.TrimSuffix(parsed.RawPath, "/")
 	}
 	escapedPath := parsed.EscapedPath()
+	escapedURL := escapedPathURL(parsed, escapedPath)
 	requestPath := path.Dir(escapedPath)
 	if requestPath == "." {
 		requestPath = ""
@@ -170,7 +174,7 @@ func generateVariables(inputURL *urlutil.URL, removeTrailingSlash bool) map[stri
 	for k, v := range KnownVariables {
 		switch k {
 		case BaseURL:
-			knownVariables[v] = escapedPathURL(parsed, escapedPath)
+			knownVariables[v] = escapedURL
 		case RootURL:
 			if parsed.Scheme != "" {
 				knownVariables[v] = fmt.Sprintf("%s://%s", parsed.Scheme, parsed.Host)
@@ -196,52 +200,23 @@ func generateVariables(inputURL *urlutil.URL, removeTrailingSlash bool) map[stri
 		case Scheme:
 			knownVariables[v] = parsed.Scheme
 		case Input:
-			knownVariables[v] = escapedPathURL(parsed, escapedPath)
+			knownVariables[v] = escapedURL
 		}
 	}
 	return generators.MergeMaps(knownVariables, GenerateDNSVariables(parsed.Hostname()))
 }
 
-// escapedPathURL returns u as a string with path as its escaped path. The
-// parser decodes a percent escape into Path, and the string is built from the
-// decoded path, so a target written with %2F would go out as a segment
-// separator and %3F as the start of a query: the request would not be the one
-// the target names. {{BaseURL}} is what a template builds its request from, so
-// the escape has to survive here.
+// escapedPathURL returns u as a string with escapedPath as its path. The parser
+// decodes a percent escape into Path, and the string is built from the decoded
+// path, so a target written with %2F would go out as a segment separator and %3F
+// as the start of a query: the request would not be the one the target names.
+// {{BaseURL}} is what a template builds its request from, so the escape has to
+// survive here.
 func escapedPathURL(u *urlutil.URL, escapedPath string) string {
-	if _, err := url.PathUnescape(escapedPath); err != nil {
-		return u.String()
-	}
-
-	// Render exactly what urlutil renders, and swap only the path segment for its
-	// escaped form. Rendering the copy with net/url instead would add the raw query
-	// string, which urlutil leaves out of this string, and would change what a
-	// template built on {{BaseURL}} sends.
-	rendered := u.String()
-	rel := u.GetRelativePath()
-	if rel == "" || !strings.HasSuffix(rendered, rel) {
-		return rendered
-	}
-
-	pathOnly := rel
-	if i := strings.IndexAny(rel, "?#"); i >= 0 {
-		pathOnly = rel[:i]
-	}
-
-	// Only a real fragment is carried over. A "?" inside rel comes from the decoded
-	// path, not from a query: generateVariables clears Params before rendering, so the
-	// query is never part of this string.
-	rest := ""
-	if u.Fragment != "" {
-		rest = "#" + u.Fragment
-	}
-
-	escapedPart := escapedPath
-	if escapedPart == "" {
-		escapedPart = pathOnly
-	} else if !strings.HasPrefix(escapedPart, "/") && pathOnly != "" {
-		escapedPart = "/" + escapedPart
-	}
-
-	return strings.TrimSuffix(rendered, rel) + escapedPart + rest
+	// urlutil writes Path verbatim and appends only a non-empty Params and the
+	// fragment, so the copy carries the escape and nothing else.
+	withPath := u.Clone()
+	withPath.Path = escapedPath
+	withPath.RawPath = ""
+	return withPath.String()
 }
