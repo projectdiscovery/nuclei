@@ -14,20 +14,34 @@ import (
 // a value cannot pull in another value, alone or together with the template
 // text around it. Text that does not form a known placeholder is kept as is.
 func Replace(template string, values map[string]interface{}) string {
-	if len(values) == 0 {
+	var builder strings.Builder
+
+	builder.Grow(len(template))
+
+	if !AppendReplace(&builder, template, values) {
 		return template
+	}
+
+	return builder.String()
+}
+
+// AppendReplace writes template to builder, substituting each {{key}} and §key§
+// placeholder whose key is in values, and reports whether it replaced anything.
+// It is Replace without the copy: a caller that writes a longer text around the
+// placeholders appends the parts between them into the builder it already has.
+func AppendReplace(builder *strings.Builder, template string, values map[string]interface{}) bool {
+	if len(values) == 0 {
+		builder.WriteString(template)
+		return false
 	}
 
 	scan := newScanner(template, values)
 
 	start := scan.nextPlaceholder(0)
 	if start < 0 {
-		return template
+		builder.WriteString(template)
+		return false
 	}
-
-	var builder strings.Builder
-
-	builder.Grow(len(template))
 
 	written := 0 // template[:written] is already in builder
 
@@ -50,35 +64,7 @@ func Replace(template string, values map[string]interface{}) string {
 
 	builder.WriteString(template[written:])
 
-	return builder.String()
-}
-
-// Finder walks the placeholders of one template the way Replace does, for a
-// caller that writes the result itself, such as the expression renderer, which
-// writes each expression's result between the placeholders it replaces.
-//
-// Positions asked for must not decrease, as they never do in a left-to-right
-// walk.
-type Finder struct {
-	scan scanner
-}
-
-// NewFinder returns a finder over template that resolves placeholders from values.
-func NewFinder(template string, values map[string]any) *Finder {
-	return &Finder{scan: newScanner(template, values)}
-}
-
-// Next returns the index of the next placeholder at or after from that can
-// still be closed, or -1 when there is none.
-func (f *Finder) Next(from int) int {
-	return f.scan.nextPlaceholder(from)
-}
-
-// Resolve returns the value of the placeholder that starts at pos, and the
-// index just past it. It reports false when the placeholder names no value,
-// which leaves it as text.
-func (f *Finder) Resolve(pos int) (string, int, bool) {
-	return f.scan.resolve(pos)
+	return true
 }
 
 // directLookupLimit is the longest candidate key that resolve looks up in

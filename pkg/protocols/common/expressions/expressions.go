@@ -66,69 +66,28 @@ func evaluate(data string, base map[string]interface{}, options *types.Options) 
 		return replacer.Replace(data, base), nil
 	}
 
-	// One read of the text: the placeholders come from the same scanner the
-	// replacement pass uses, so the parts between expressions are not walked a
-	// second time.
-	var finder *replacer.Finder
-	if len(base) > 0 {
-		finder = replacer.NewFinder(data, base)
-	}
-
 	var (
-		builder  strings.Builder
-		written  int // data[:written] is in builder
-		position = -1
+		builder strings.Builder
+		last    int
 	)
 
 	builder.Grow(len(data))
 
-	if finder != nil {
-		position = finder.Next(0)
-	}
-
-	for next := 0; next < len(spans) || position >= 0; {
-		// An expression wins over a placeholder that starts at the same place,
-		// and over one that would run past it: the scan decided the expression
-		// first, so the text between markers belongs to it.
-		if next < len(spans) && (position < 0 || spans[next].start <= position) {
-			span := spans[next]
-			result, err := evaluateExpression(span.expression, base, options)
-			if err != nil {
-				return data, err
-			}
-
-			builder.WriteString(data[written:span.start])
-			builder.WriteString(result)
-
-			written = span.end
-			next++
-
-			// A placeholder inside the expression was part of the text that
-			// was just evaluated.
-			if finder != nil && position >= 0 && position < span.end {
-				position = finder.Next(span.end)
-			}
-
-			continue
+	for _, span := range spans {
+		result, err := evaluateExpression(span.expression, base, options)
+		if err != nil {
+			return data, err
 		}
 
-		value, end, ok := finder.Resolve(position)
-		if !ok || (next < len(spans) && end > spans[next].start) {
-			// Not a known placeholder, or one the expression that starts here
-			// takes over: keep it as text and look again one byte later.
-			position = finder.Next(position + 1)
+		// The part between two expressions is replaced into the same builder, so
+		// it is read once and copied once: no intermediate string per gap.
+		replacer.AppendReplace(&builder, data[last:span.start], base)
+		builder.WriteString(result)
 
-			continue
-		}
-
-		builder.WriteString(data[written:position])
-		builder.WriteString(value)
-
-		written = end
-		position = finder.Next(end)
+		last = span.end
 	}
 
-	builder.WriteString(data[written:])
+	replacer.AppendReplace(&builder, data[last:], base)
 
 	return builder.String(), nil
 }

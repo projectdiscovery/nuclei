@@ -76,8 +76,8 @@ func renderCorpus() []string {
 		"§randstr§{{to_upper('a')}}",
 		"{{contains(body, 'a}}b')}}",
 		// A key in the values can start inside the text and run past an
-		// expression that starts there too. The expression wins: it renders as
-		// §x USER y§, and the key is not resolved over it.
+		// expression that starts there too. Each gap is replaced on its own, so
+		// the key never reaches over the expression: it renders as §x USER y§.
 		"§x {{to_upper(username)}} y§",
 	}
 }
