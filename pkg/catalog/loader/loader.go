@@ -750,34 +750,21 @@ func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string
 			continue
 		}
 
-		// The scan skips an unsigned code template and an unsigned javascript
-		// template whatever -disable-unsigned-templates says: the first runs
-		// arbitrary commands, the second exposes Go-backed modules through the
-		// javascript runtime. Validation has to reach the same verdict, and say
-		// which gate fired, or a CI gate that runs -validate passes a template
-		// no scan will ever run.
+		// A scan skips an unsigned code template, an unsigned javascript template
+		// and a template that signs its own requests whatever
+		// -disable-unsigned-templates says. Validation says so, because a template
+		// no scan runs is worth knowing about, but it does not fail: -validate
+		// answers whether a template is well formed, and signing is a separate step
+		// that happens later. nuclei-templates signs on merge to main and validates
+		// unsigned templates in its own PR check, so failing here would reject
+		// every new template before it can be signed.
 		if !isWorkflow {
 			if template.HasCodeRequest() && !template.Verified && !template.HasWorkflows() {
-				stats.Increment(templates.SkippedUnverifiedCodeTemplateStats)
 				store.logger.Warning().Msgf("Unsigned code template %s (%s) would be skipped by the scan: code templates run arbitrary commands, so only signed ones are loaded\n", templatePath, template.ID)
-				areTemplatesValid = false
-				continue
-			}
-
-			if template.IsUnsignedJavascriptTemplate() {
-				stats.Increment(templates.SkippedUnverifiedJavascriptTemplateStats)
+			} else if template.IsUnsignedJavascriptTemplate() {
 				store.logger.Warning().Msgf("Unsigned javascript template %s (%s) would be skipped by the scan: javascript templates expose Go-backed modules, so only signed ones are loaded\n", templatePath, template.ID)
-				areTemplatesValid = false
-				continue
-			}
-
-			// a template that signs its own requests (aws) is only run when it is
-			// verified, whatever -disable-unsigned-templates says
-			if template.UsesRequestSignature() && !template.Verified {
-				stats.Increment(templates.SkippedRequestSignatureTemplateStats)
+			} else if template.UsesRequestSignature() && !template.Verified {
 				store.logger.Warning().Msgf("Unsigned template %s (%s) would be skipped by the scan: it signs its requests, so only a signed template is loaded\n", templatePath, template.ID)
-				areTemplatesValid = false
-				continue
 			}
 		}
 

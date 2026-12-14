@@ -50,8 +50,10 @@ const validateExitCodeHTTPBlock = `http:
 `
 
 // TestValidateExitStatusForTemplatesTheScanSkips asserts the exit status, not
-// just the message: a CI gate reads the code. -validate used to exit 0 for an
-// unsigned code or javascript template while a scan refuses to load it at all.
+// just the message: a CI gate reads the code. A scan refuses to load an unsigned
+// code, javascript or request-signing template, and -validate says so, but it
+// exits 0: signing happens after validation, and nuclei-templates validates its
+// templates in CI before they are signed on merge.
 func TestValidateExitStatusForTemplatesTheScanSkips(t *testing.T) {
 	cases := []struct {
 		id    string
@@ -72,9 +74,10 @@ func TestValidateExitStatusForTemplatesTheScanSkips(t *testing.T) {
 			results, err := suite.runner.ArgsErrors(debug, nil, "-validate", "-t", templatePath)
 
 			var exitErr *exec.ExitError
-			require.True(t, errors.As(err, &exitErr), "expected a non-zero exit, got err=%v output=%v", err, results)
-			require.NotEqual(t, 0, exitErr.ExitCode())
-			require.Contains(t, strings.Join(results, "\n"), tc.id)
+			require.False(t, errors.As(err, &exitErr), "expected a zero exit, got err=%v output=%v", err, results)
+			output := strings.Join(results, "\n")
+			require.Contains(t, output, "would be skipped by the scan")
+			require.Contains(t, output, tc.id)
 		})
 	}
 }
