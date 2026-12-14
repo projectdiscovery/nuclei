@@ -256,11 +256,9 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 // be matched without regard to case while the values stay exactly as the response
 // carried them.
 //
-// Two keys that differ only in case fold to the same key. Copying the map in range
-// order let the last write win, so the same response extracted a different value
-// from run to run. Instead a key that is already lower case wins, and two
-// spellings that are not lower case are settled by their byte order, which makes
-// the extraction the same on every run.
+// Two keys that differ only in case fold to the same key. A key that is already
+// lower case wins, and two spellings that are not lower case are settled by their
+// byte order, so the extraction is the same on every run.
 func foldDataKeys(data map[string]interface{}) map[string]interface{} {
 	folded := make(map[string]interface{}, len(data))
 	chosen := make(map[string]string, len(data))
