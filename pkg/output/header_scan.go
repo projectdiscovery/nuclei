@@ -156,37 +156,38 @@ func headerValueRange(data string, colonEnd int) (valueStart, valueEnd, next, bo
 		return vs, ve, nx, ve
 	}
 
-	for c := spaceEnd - 1; c >= colonEnd; c-- {
-		if isHeaderValueExcluded(data[c]) {
-			// A carriage return or line feed cannot begin a value.
-			continue
+	// Giving whitespace back one byte at a time only moves where the value
+	// starts: every start in the run ends at the same byte, the first one after
+	// the colon that a value cannot hold. Find that byte once. The regexp's
+	// whitespace run is greedy, so the start it settles on is the first byte
+	// after the colon, and only a quote, a carriage return, a line feed or the
+	// end of the body there can close the value. Rescanning the suffix per
+	// whitespace byte is what made a body of a colon, a long run of spaces and
+	// an ampersand cost quadratic time.
+	firstExcluded := colonEnd
+	for firstExcluded < len(data) && !isHeaderValueExcluded(data[firstExcluded]) {
+		firstExcluded++
+	}
+	if firstExcluded > colonEnd && (firstExcluded == len(data) || isHeaderValueTerminator(data[firstExcluded])) {
+		// The start is the last byte the whitespace run can give back: the one
+		// before the byte that closes the value, or the last byte of the run
+		// when the body ends instead. The value class holds whitespace, so the
+		// regexp leaves the final whitespace byte as the value rather than
+		// handing it to the run.
+		start := spaceEnd - 1
+		if firstExcluded < spaceEnd {
+			start = firstExcluded - 1
 		}
-		end := c
-		for end < len(data) && !isHeaderValueExcluded(data[end]) {
-			end++
+		if start >= colonEnd {
+			next = firstExcluded
+			if firstExcluded < len(data) {
+				next = firstExcluded + 1
+			}
+			return start, firstExcluded, next, firstExcluded
 		}
-		if end == c {
-			continue
-		}
-		if end < len(data) && !isHeaderValueTerminator(data[end]) {
-			// This start runs into a byte that cannot close a value. An earlier
-			// start in the run can still match, because the run may hold a
-			// carriage return or line feed that ends the value first, so keep
-			// giving whitespace back before giving up.
-			continue
-		}
-		next = end
-		if end < len(data) {
-			next = end + 1
-		}
-		return c, end, next, end
 	}
 
-	boundary = spaceEnd
-	for boundary < len(data) && !isHeaderValueExcluded(data[boundary]) {
-		boundary++
-	}
-	return -1, -1, -1, boundary
+	return -1, -1, -1, firstExcluded
 }
 
 // headerValueFrom reads a value starting at start and reports whether it is a
