@@ -499,7 +499,10 @@ func parseCompiledTemplateFromCache(filePath string, preprocessor Preprocessor, 
 	if !ok {
 		return nil, false, nil
 	}
-	if value.Options == nil {
+	// The cache is exported, and a caller can store an entry that carries only
+	// an error. Such an entry has no template to serve, so it is skipped here
+	// instead of being dereferenced.
+	if value == nil || value.Options == nil {
 		return nil, false, nil
 	}
 
