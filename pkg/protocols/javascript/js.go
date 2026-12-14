@@ -787,11 +787,8 @@ func (request *Request) generateEventData(input *contextargs.Context, values map
 		data["ip"] = input.MetaInput.CustomIP
 	} else {
 		// context: https://github.com/projectdiscovery/nuclei/issues/5021
-		// The dialer keys a dial by host, so the input is reduced to its host
-		// without the port or the URL around it. Reading the raw input left a
-		// URL target as "https://host:443/path", which never matched a dial and
-		// reported no ip at all, and the port split cut a bare IPv6 literal at
-		// its last group.
+		// Dialer history is keyed by bare hostname, so drop the scheme, port,
+		// path, and IPv6 brackets before the lookup.
 		hostname := input.MetaInput.Input
 		if parsed, parseErr := urlutil.Parse(hostname); parseErr == nil && parsed.Hostname() != "" {
 			hostname = parsed.Hostname()
