@@ -77,6 +77,25 @@ func TestWebSocketHeaderValueControlCharacterIsRejected(t *testing.T) {
 	}
 }
 
+// A header the dialer writes itself is not sent from the map, but a value the
+// writer would have to reject is still a mistake in the template: it fails the
+// request instead of being dropped without a word.
+func TestWebSocketDialerHeaderValueIsValidated(t *testing.T) {
+	server, seen := headerRecordingServer(t)
+	address := "ws" + server.URL[len("http"):]
+	request := headerRequest(t, address, map[string]string{"Upgrade": "websocket\r\nX-Injected: yes"})
+
+	err := request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), address), nil, nil, func(*output.InternalWrappedEvent) {})
+	require.Error(t, err, "a dialer-owned header with CR or LF must be rejected")
+	require.Contains(t, err.Error(), "Upgrade")
+
+	select {
+	case got := <-seen:
+		require.Empty(t, got.Get("X-Injected"), "the handshake carried the injected header")
+	default:
+	}
+}
+
 // A header name with a control character does not even reach the server: the
 // writer drops the whole header, again without an error anywhere.
 func TestWebSocketHeaderNameControlCharacterIsRejected(t *testing.T) {

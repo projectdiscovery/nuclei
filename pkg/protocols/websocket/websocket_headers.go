@@ -68,6 +68,11 @@ func handshakeHeaders(globalHeaders []string, templateHeaders map[string]string,
 			}
 		default:
 			if isDialerWrittenHeader(key) {
+				// Not sent, but a value the writer would have to reject is still a
+				// mistake in the template: report it instead of dropping it.
+				if err := validateHandshakeHeaderValue(key, rendered); err != nil {
+					return nil, "", nil, err
+				}
 				continue
 			}
 			if err := setHandshakeHeader(header, key, rendered); err != nil {
@@ -100,6 +105,9 @@ func handshakeHeaders(globalHeaders []string, templateHeaders map[string]string,
 			subprotocols = protocols
 		default:
 			if isDialerWrittenHeader(name) {
+				if err := validateHandshakeHeaderValue(name, rendered); err != nil {
+					return nil, "", nil, err
+				}
 				continue
 			}
 			if err := setHandshakeHeader(header, name, rendered); err != nil {
