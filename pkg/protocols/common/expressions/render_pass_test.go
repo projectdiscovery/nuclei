@@ -75,6 +75,10 @@ func renderCorpus() []string {
 		"{{hostname}}§randstr§",
 		"§randstr§{{to_upper('a')}}",
 		"{{contains(body, 'a}}b')}}",
+		// A key in the values can start inside the text and run past an
+		// expression that starts there too. The expression wins: it renders as
+		// §x USER y§, and the key is not resolved over it.
+		"§x {{to_upper(username)}} y§",
 	}
 }
 
@@ -83,15 +87,16 @@ func renderBases() []map[string]interface{} {
 		nil,
 		{},
 		{
-			"hostname":    "example.com",
-			"BaseURL":     "https://example.com",
-			"randstr":     "abc",
-			"username":    "user",
-			"status_code": 200,
-			"body":        "a}}b",
-			"a":           "A",
-			"b":           "B",
-			"c":           "C",
+			"hostname":                   "example.com",
+			"BaseURL":                    "https://example.com",
+			"randstr":                    "abc",
+			"username":                   "user",
+			"status_code":                200,
+			"body":                       "a}}b",
+			"a":                          "A",
+			"b":                          "B",
+			"c":                          "C",
+			"x {{to_upper(username)}} y": "V",
 		},
 		{
 			"hostname": "example.com",
