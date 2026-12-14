@@ -1,19 +1,52 @@
 package jsonexporter
 
 import (
+	"io"
 	"os"
 	"sync"
 
 	"github.com/pkg/errors"
+	"go.uber.org/multierr"
+
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/exportfile"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
 
+// Exporter writes the results to one JSON array as they arrive.
+//
+// The array is kept valid on disk after every result: the file holds
+// "[" results "]", and appending a result overwrites the closing bracket with
+// "," result "]" (or replaces the empty array's bracket for the first result).
+// Two things follow from that. A scan that is stopped or killed keeps every
+// finding whose append finished, because the results are in the file and not in
+// the exporter, and only an append that was in flight when the process died can
+// leave the array needing repair. And memory does not grow with the number of
+// findings, since a result is written and dropped instead of being held until
+// the scan ends.
+//
+// A target that cannot be written at an offset, such as a pipe behind
+// "-je /dev/stdout", is written in order instead: "[" and the results as they
+// arrive, then "]" at Close, which a reader parses once it reaches the end.
 type Exporter struct {
 	options *Options
 	mutex   *sync.Mutex
-	rows    []output.ResultEvent
+
+	// file is opened when the first result arrives, so a scan that finds
+	// nothing leaves the path alone until Close writes the empty report.
+	file *os.File
+	// seekable is false for a pipe or a device, where the closing bracket
+	// cannot be overwritten and the array is written in order instead.
+	seekable bool
+	// size is the length of the file, which always ends with the array's
+	// closing bracket.
+	size int64
+	// rows is the number of results already written to the file.
+	rows int
+	// writeErr is the first failure to append a result. A failed exporter
+	// reports it again instead of appending to a file it could not keep valid.
+	writeErr error
+	closed   bool
 }
 
 // Options contains the configuration options for JSON exporter client
@@ -25,6 +58,16 @@ type Options struct {
 
 // defaultFile is used when no file is configured.
 const defaultFile = "nuclei-results.json"
+
+// errClosed is returned when a result arrives after the exporter was closed.
+var errClosed = errors.New("JSON report is already closed")
+
+// openReport and closeReport are the two document states of the array. The
+// file always ends with closeReport, which the next append overwrites.
+const (
+	openReport  = "["
+	closeReport = "]"
+)
 
 // New creates a new JSON exporter integration client based on options.
 func New(options *Options) (*Exporter, error) {
@@ -41,20 +84,25 @@ func New(options *Options) (*Exporter, error) {
 	if err := exportfile.CheckWritable(opts.File); err != nil {
 		return nil, err
 	}
-	options = opts
 	exporter := &Exporter{
 		mutex:   &sync.Mutex{},
-		options: options,
-		rows:    []output.ResultEvent{},
+		options: opts,
 	}
 	return exporter, nil
 }
 
-// Export appends the passed result event to the list of objects to be exported to
-// the resulting JSON file
+// Export appends the passed result event to the JSON report. The result is on
+// disk when this returns, and the file parses as a JSON array that contains it.
 func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	exporter.mutex.Lock()
 	defer exporter.mutex.Unlock()
+
+	if exporter.closed {
+		return errClosed
+	}
+	if exporter.writeErr != nil {
+		return exporter.writeErr
+	}
 
 	// Work on a copy: every exporter is handed the same event.
 	row := *event
@@ -64,28 +112,155 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 		row.CURLCommand = ""
 	}
 
-	// Add the event to the rows
-	exporter.rows = append(exporter.rows, row)
+	obj, err := json.Marshal(row)
+	if err != nil {
+		return errors.Wrap(err, "failed to generate row for JSON report")
+	}
 
+	if exporter.file == nil {
+		if err := exporter.openLocked(); err != nil {
+			exporter.writeErr = err
+			return err
+		}
+	}
+
+	if !exporter.seekable {
+		return exporter.appendSequentialLocked(obj)
+	}
+
+	// Overwrite the closing bracket with the separator this result needs, the
+	// result itself and a fresh closing bracket.
+	payload := make([]byte, 0, len(obj)+2)
+	if exporter.rows > 0 {
+		payload = append(payload, ',')
+	}
+	payload = append(payload, obj...)
+	payload = append(payload, closeReport...)
+
+	offset := exporter.size - int64(len(closeReport))
+	written, err := exporter.file.WriteAt(payload, offset)
+	if err != nil {
+		exporter.writeErr = errors.Wrap(err, "failed to append to JSON report")
+		if written == 0 {
+			// Nothing reached the file, so the array is still whole and there is
+			// nothing to restore. Trying anyway would remove its bracket on a
+			// full disk that refuses the write that puts the bracket back.
+			return exporter.writeErr
+		}
+		// Put the array back the way it was before the failed append, so the
+		// report keeps parsing instead of ending in half a result.
+		if rollbackErr := exporter.restoreLocked(); rollbackErr != nil {
+			return multierr.Combine(exporter.writeErr, rollbackErr)
+		}
+		return exporter.writeErr
+	}
+	exporter.size = offset + int64(len(payload))
+	exporter.rows++
 	return nil
 }
 
-// Close writes the in-memory data to the JSON file specified by options.JSONExport
-// and closes the exporter after operation
+// appendSequentialLocked adds a result to a target that cannot be written at
+// an offset. The closing bracket is written at Close instead, since there is no
+// way to put it back afterwards.
+func (exporter *Exporter) appendSequentialLocked(obj []byte) error {
+	payload := make([]byte, 0, len(obj)+1)
+	if exporter.rows > 0 {
+		payload = append(payload, ',')
+	}
+	payload = append(payload, obj...)
+	if _, err := exporter.file.Write(payload); err != nil {
+		exporter.writeErr = errors.Wrap(err, "failed to append to JSON report")
+		return exporter.writeErr
+	}
+	exporter.rows++
+	return nil
+}
+
+// openLocked creates the report file and writes the empty array it starts from.
+func (exporter *Exporter) openLocked() error {
+	// Write only: the exporter never reads the handle, and a report file that
+	// is write-only is still a report file it can keep.
+	file, err := os.OpenFile(exporter.options.File, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return errors.Wrap(err, "failed to create JSON report")
+	}
+	exporter.file = file
+	exporter.size = 0
+	exporter.seekable = isSeekable(file)
+	if !exporter.seekable {
+		if _, err := file.Write([]byte(openReport)); err != nil {
+			_ = file.Close()
+			exporter.file = nil
+			return errors.Wrap(err, "failed to create JSON report")
+		}
+		return nil
+	}
+	empty := openReport + closeReport
+	if _, err := file.WriteAt([]byte(empty), 0); err != nil {
+		_ = file.Close()
+		exporter.file = nil
+		return errors.Wrap(err, "failed to create JSON report")
+	}
+	exporter.size = int64(len(empty))
+	return nil
+}
+
+// isSeekable reports whether writes can be placed at an offset. A pipe or a
+// device cannot, and writing to one has to stay in order.
+func isSeekable(file *os.File) bool {
+	_, err := file.Seek(0, io.SeekCurrent)
+	return err == nil
+}
+
+// restoreLocked returns the file to the last complete array after a partial
+// append: put the closing bracket back first, which the write overwrote, and
+// only then drop the bytes of the result that did not finish. Doing it in this
+// order means a disk that refuses the bracket leaves the bytes alone instead of
+// removing the bracket and then failing to put it back.
+func (exporter *Exporter) restoreLocked() error {
+	bracketAt := exporter.size - int64(len(closeReport))
+	if _, err := exporter.file.WriteAt([]byte(closeReport), bracketAt); err != nil {
+		return errors.Wrap(err, "failed to restore JSON report")
+	}
+	if err := exporter.file.Truncate(exporter.size); err != nil {
+		return errors.Wrap(err, "failed to restore JSON report")
+	}
+	return nil
+}
+
+// Close closes the report. It is safe to call more than once, and it reports a
+// write failure that happened while the scan was running, since that is a lost
+// report the user has to hear about.
 func (exporter *Exporter) Close() error {
 	exporter.mutex.Lock()
 	defer exporter.mutex.Unlock()
 
-	// Convert the rows to JSON byte array
-	obj, err := json.Marshal(exporter.rows)
-	if err != nil {
-		return errors.Wrap(err, "failed to generate JSON report")
+	if exporter.closed {
+		return nil
 	}
+	exporter.closed = true
 
-	// Attempt to write the JSON to file specified in options.JSONExport
-	if err := os.WriteFile(exporter.options.File, obj, 0644); err != nil {
-		return errors.Wrap(err, "failed to create JSON file")
+	var errs []error
+	if exporter.file == nil {
+		// A scan that found nothing still leaves an empty report, as it did
+		// when the whole array was written at the end.
+		if err := exporter.openLocked(); err != nil {
+			errs = append(errs, err)
+		}
 	}
-
-	return nil
+	if exporter.file != nil && !exporter.seekable && exporter.writeErr == nil {
+		// Nothing can be rewritten on this target, so the array is closed here.
+		if _, err := exporter.file.Write([]byte(closeReport)); err != nil {
+			errs = append(errs, errors.Wrap(err, "failed to close JSON report"))
+		}
+	}
+	if exporter.file != nil {
+		if err := exporter.file.Close(); err != nil {
+			errs = append(errs, errors.Wrap(err, "failed to close JSON report"))
+		}
+	}
+	if exporter.writeErr != nil {
+		errs = append(errs, exporter.writeErr)
+	}
+	return multierr.Combine(errs...)
 }
