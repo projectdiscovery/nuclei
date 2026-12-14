@@ -186,8 +186,10 @@ func resolveDialAddress(rendered, inputEscapedPath string) (string, error) {
 	if parsedAddress.Path == "" || parsedAddress.Path == "/" {
 		decodedPath, unescapeErr := url.PathUnescape(inputEscapedPath)
 		if unescapeErr != nil {
-			// an escape net/url cannot decode is dialed as written, as before
-			decodedPath = inputEscapedPath
+			// EscapedPath only returns a path it escaped or a valid RawPath, so
+			// this does not happen for a parsed input; report it rather than
+			// dial a path that differs from the one asked for.
+			return "", unescapeErr
 		}
 		parsedAddress.Path = decodedPath
 		parsedAddress.RawPath = inputEscapedPath
