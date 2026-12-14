@@ -207,10 +207,12 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 		}
 	}()
 
-	// done is signalled once, after the final flush
+	// done is signalled once, after the final flush and after the lines that
+	// say what the scan lost. Close waits on it, so a warning about dropped
+	// results is written before the process is allowed to exit: a scan that
+	// ends right after Close would otherwise cut it off, and the only sign of
+	// lost results would be gone.
 	defer func() {
-		u.done <- struct{}{}
-		close(u.done)
 		dropped := u.dropped.Load()
 		if dropped > 0 {
 			u.Logger.Warning().Msgf("Dropped %d scan result(s) the cloud uploader could not keep up with", dropped)
@@ -224,6 +226,8 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 		} else {
 			u.Logger.Info().Msgf("%v Scan results uploaded to cloud, you can view scan results at %v", uploaded, getScanDashBoardURL(scanID, u.getTeamID()))
 		}
+		u.done <- struct{}{}
+		close(u.done)
 	}()
 	// temporary buffer to store the results
 	buff := &bytes.Buffer{}
