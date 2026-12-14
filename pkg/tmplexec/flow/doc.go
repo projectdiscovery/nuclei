@@ -12,18 +12,18 @@
 // Values move between requests through the template context. A request's
 // internal extractors write their values there, set() writes one from the
 // script, and every request sees the context as it stands when it starts. An
-// extractor that produced several values keeps the list in the context, while a
-// request that renders such a value uses the first one; a script that wants all
-// of them iterates the list itself. The
-// `template` object mirrors the same context, refreshed after every request, so
-// a script reads what an earlier request produced or set.
+// extractor that produced several values keeps the list in the context, and a
+// request that renders such a value renders the list as it stands, so a script
+// that wants one value at a time iterates the list itself. The `template`
+// object mirrors the same context, refreshed after every request, so a script
+// reads what an earlier request produced or set.
 //
 // A failed request is reported once for the whole flow. When the script finishes
 // without an error of its own, the executor collects the errors of the requests
 // it ran and returns them together, and the engine logs that one error and warns
-// about it; a script that throws returns that error instead. It does not warn per request, unlike
-// the generic and multiprotocol engines, which run a template's blocks in order
-// and report each block that fails on its own. A script that wants to react to a
-// failure does so itself: the protocol function of a request that failed returns
-// false.
+// about it; a script that throws returns that error instead. It does not warn
+// per request, unlike the generic and multiprotocol engines, which run a
+// template's blocks in order and report each block that fails on its own. A
+// script that wants to react to a failure does so itself: a call returns the
+// match status of what it ran, not whether every request succeeded.
 package flow
