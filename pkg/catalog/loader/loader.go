@@ -760,6 +760,22 @@ func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string
 
 func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemplate) bool {
 	for _, workflow := range workflows {
+		// A workflow file can carry an empty entry, which the scan cannot run.
+		// Validation reports it rather than dereferencing it.
+		if workflow == nil {
+			store.logger.Error().Msgf("Workflow step is empty\n")
+			return false
+		}
+
+		// A step that selects its templates by tag names no path. The tags are
+		// resolved against the templates directory when the workflow loads.
+		// A step with neither is one the scan rejects, so it fails validation
+		// here as well, before anything below reads the step.
+		if workflow.Template == "" && workflow.Tags.IsEmpty() {
+			store.logger.Error().Msgf("Workflow step has neither a template nor tags\n")
+			return false
+		}
+
 		if !areWorkflowTemplatesValid(store, workflow.Subtemplates) {
 			return false
 		}
@@ -767,20 +783,24 @@ func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemp
 		// A matcher's subtemplates run once the step matched, so they are part
 		// of the workflow and are resolved like the step's own subtemplates.
 		for _, matcher := range workflow.Matchers {
+			if matcher == nil {
+				store.logger.Error().Msgf("Workflow matcher is empty\n")
+				return false
+			}
 			if !areWorkflowTemplatesValid(store, matcher.Subtemplates) {
 				return false
 			}
 		}
 
-		// A step that selects its templates by tag names no path. The tags are
-		// resolved against the templates directory when the workflow loads.
-		// A step with neither is one the scan rejects, so it fails validation
-		// here as well.
-		if workflow.Template == "" {
-			if workflow.Tags.IsEmpty() {
-				store.logger.Error().Msgf("Workflow step has neither a template nor tags\n")
-				return false
-			}
+		// A step that names its templates by tag runs those templates, and the
+		// path it also carries is not used, so there is nothing to resolve.
+		if workflow.Template == "" || !workflow.Tags.IsEmpty() {
+			continue
+		}
+
+		// A step can name its template by URL, which the workflow loader fetches
+		// when it loads the workflow, so there is no path to resolve here.
+		if stringsutil.HasPrefixAny(workflow.Template, httpPrefix, httpsPrefix) {
 			continue
 		}
 
