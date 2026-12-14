@@ -357,8 +357,8 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	}()
 
 	// The write and read below block on the connection, which the scan context
-	// cannot interrupt by itself: a stopped scan (-sa, an SDK context, Ctrl-C)
-	// would otherwise wait out -timeout for every message in flight. Closing the
+	// cannot interrupt by itself: a canceled or expired SDK scan context would
+	// otherwise wait out -timeout for every message in flight. Closing the
 	// connection unblocks the pending read, and the context error is reported
 	// below in place of the read error it produces.
 	stopCancelWatch := context.AfterFunc(target.Context(), func() {
