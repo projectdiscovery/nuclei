@@ -3,7 +3,6 @@ package expressions
 import (
 	"errors"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/projectdiscovery/govaluate"
@@ -268,42 +267,33 @@ func findVariableMatches(data string) [][]string {
 	return matches
 }
 
-// referencedName is one name a value reads, at the position of the marker that
-// reads it.
-type referencedName struct {
-	pos  int
-	name string
-}
-
 // ReferencedNames returns the names data reads: the name of every plain
-// placeholder, and every variable of every expression marker. Names are
-// returned in the order their markers appear, without repeats.
+// placeholder, and every variable of every expression marker. Names come back as
+// the scanners find them, without repeats; the callers use them as a set.
 //
 // It reads a template value and reports what that value depends on, so a
 // caller can work out which values have to be evaluated before it.
 func ReferencedNames(data string) []string {
-	reads := braceReferences(data)
-	reads = append(reads, sectionReferences(data)...)
-	slices.SortStableFunc(reads, func(a, b referencedName) int { return a.pos - b.pos })
+	reads := append(braceReferences(data), sectionReferences(data)...)
 
 	var names []string
 	seen := make(map[string]struct{}, len(reads))
 
-	for _, read := range reads {
-		if _, ok := seen[read.name]; ok {
+	for _, name := range reads {
+		if _, ok := seen[name]; ok {
 			continue
 		}
 
-		seen[read.name] = struct{}{}
-		names = append(names, read.name)
+		seen[name] = struct{}{}
+		names = append(names, name)
 	}
 
 	return names
 }
 
 // braceReferences returns the names read by the {{ }} markers in data.
-func braceReferences(data string) []referencedName {
-	var reads []referencedName
+func braceReferences(data string) []string {
+	var reads []string
 
 	// Markers are returned in order, so each one is found after the last.
 	searched := 0
@@ -325,7 +315,7 @@ func braceReferences(data string) []referencedName {
 		// as: "{{123}}" parses as a number and "{{user-token}}" as a
 		// subtraction, yet each names a key. The caller drops candidates that
 		// are not declared keys.
-		reads = append(reads, referencedName{pos: pos, name: match[1]})
+		reads = append(reads, match[1])
 
 		// An expression also reads the names of its variables.
 		compiled, err := compileExpression(match[1])
@@ -334,7 +324,7 @@ func braceReferences(data string) []referencedName {
 		}
 
 		for _, name := range compiled.Vars() {
-			reads = append(reads, referencedName{pos: pos, name: name})
+			reads = append(reads, name)
 		}
 	}
 
@@ -342,8 +332,8 @@ func braceReferences(data string) []referencedName {
 }
 
 // sectionReferences returns the names read by the § § markers in data.
-func sectionReferences(data string) []referencedName {
-	var reads []referencedName
+func sectionReferences(data string) []string {
+	var reads []string
 
 	for offset := 0; offset < len(data); {
 		open := strings.Index(data[offset:], marker.General)
@@ -365,7 +355,7 @@ func sectionReferences(data string) []referencedName {
 		// the text between two markers, not a name, and recording it would make a
 		// declared " " key a dependency of a value that never reads it.
 		if name := rest[:end]; strings.TrimSpace(name) != "" {
-			reads = append(reads, referencedName{pos: pos, name: name})
+			reads = append(reads, name)
 		}
 
 		// The delimiter that closes a marker also opens the next one, so the scan

@@ -25,7 +25,9 @@ func TestReferencedNames(t *testing.T) {
 		{value: "{{123}}", want: []string{"123"}},
 		{value: "{{hostname}}{{hostname}}", want: []string{"hostname"}},
 		{value: "§hostname§", want: []string{"hostname"}},
-		{value: "§hostname§-{{path}}", want: []string{"hostname", "path"}},
+		// The names come back as the scanners find them, not in marker order: the
+		// callers use them as a set.
+		{value: "§hostname§-{{path}}", want: []string{"path", "hostname"}},
 		{value: "%7B%7Bhostname%7D%7D", want: []string{"hostname"}},
 		{value: "{{hostname", want: nil},
 		{value: "no markers § here", want: nil},
