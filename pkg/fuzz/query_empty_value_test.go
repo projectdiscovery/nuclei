@@ -89,3 +89,36 @@ func TestFormEncodeKeepsEmptyValues(t *testing.T) {
 		"http://127.0.0.1/p?keep=FUZZ1&flag&fuzz=1",
 	}, urls, "an empty value keeps its equals sign and a bare parameter stays bare")
 }
+
+// TestQueryFuzzKeepsRepeatedBareParameters covers the bare marker of a repeated
+// parameter: "flag=&flag" writes one empty value and one bare parameter, and
+// fuzzing another parameter has to leave both as they were. The marker is per
+// occurrence, not per name.
+func TestQueryFuzzKeepsRepeatedBareParameters(t *testing.T) {
+	urls := queryFuzzURLs(t, "http://127.0.0.1/p?a=1&flag=&flag", "FUZZ1")
+	sort.Strings(urls)
+	require.Equal(t, []string{
+		"http://127.0.0.1/p?a=1&flag=&flag=FUZZ1",
+		"http://127.0.0.1/p?a=1&flag=FUZZ1&flag",
+		"http://127.0.0.1/p?a=FUZZ1&flag=&flag",
+	}, urls, "each occurrence keeps the form it was written in")
+}
+
+// TestFormEncodeKeepsAnEmptySegmentAndARawKey covers the two shapes the raw
+// query keeps and the encoder must not invent an equals sign for: the empty
+// segment of "x=1&&b=2", and a key written with a percent escape.
+func TestFormEncodeKeepsAnEmptySegmentAndARawKey(t *testing.T) {
+	urls := queryFuzzURLs(t, "http://127.0.0.1/p?x=1&&b=2", "FUZZ1")
+	sort.Strings(urls)
+	require.Equal(t, []string{
+		"http://127.0.0.1/p?x=1&&b=FUZZ1",
+		"http://127.0.0.1/p?x=FUZZ1&&b=2",
+	}, urls, "the empty segment stays empty")
+
+	urls = queryFuzzURLs(t, "http://127.0.0.1/p?x=1&%66lag", "FUZZ1")
+	sort.Strings(urls)
+	require.Equal(t, []string{
+		"http://127.0.0.1/p?x=1&%66lag=FUZZ1",
+		"http://127.0.0.1/p?x=FUZZ1&%66lag",
+	}, urls, "a bare key written with an escape stays bare")
+}

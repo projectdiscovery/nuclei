@@ -2,7 +2,6 @@ package dataformat
 
 import (
 	"fmt"
-	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,10 +48,10 @@ func (f *Form) Encode(data KV) (string, error) {
 	// one: "b=" stays "b=", and a bare "flag" stays "flag". Writing both as a
 	// bare key, or both with an "=", changes a parameter the fuzz rule never
 	// touched.
-	add := func(key string, value any) {
-		encodedKey := urlutil.ParamEncode(key)
+	add := func(name, kvKey string, value any) {
+		encodedKey := urlutil.ParamEncode(name)
 		encodedValue := urlutil.ParamEncode(fmt.Sprint(value))
-		if encodedValue == "" && data.isBareKey(key) {
+		if encodedValue == "" && data.isBareKey(kvKey) {
 			entries = append(entries, encodedKey)
 			return
 		}
@@ -80,10 +79,10 @@ func (f *Form) Encode(data KV) (string, error) {
 		}
 		emitted[base] = struct{}{}
 		for _, alias := range groups[base] {
-			add(base, data.Get(alias.key))
+			add(base, alias.key, data.Get(alias.key))
 		}
 		if _, ok := data.Lookup(base); ok {
-			add(base, data.Get(base))
+			add(base, base, data.Get(base))
 		}
 	}
 
@@ -96,7 +95,7 @@ func (f *Form) Encode(data KV) (string, error) {
 			emitGroup(key)
 			return true
 		}
-		add(key, value)
+		add(key, key, value)
 		return true
 	})
 
@@ -115,11 +114,31 @@ func (f *Form) Decode(data string) (KV, error) {
 		return true
 	})
 
+	// Which occurrences were written without an "=", in the order they were
+	// written. OrderedParams keeps a key as it was written, so a bare "%66lag"
+	// is recorded under "%66lag", and the values of a repeated parameter keep
+	// their order, so the first of them is the one the first alias stands in
+	// for.
+	bare := map[string][]bool{}
+	for _, segment := range strings.Split(data, "&") {
+		key := segment
+		if eq := strings.Index(segment, "="); eq >= 0 {
+			key = segment[:eq]
+		}
+		bare[key] = append(bare[key], key == segment)
+	}
+	isBare := func(key string, occurrence int) bool {
+		return occurrence < len(bare[key]) && bare[key][occurrence]
+	}
+
 	values := mapsutil.NewOrderedMap[string, any]()
 	kv := KVOrderedMap(&values)
 	ordered_params.Iterate(func(key string, value []string) bool {
 		if len(value) == 1 {
 			values.Set(key, value[0])
+			if isBare(key, 0) {
+				kv.setBareKey(key)
+			}
 		} else {
 			// in case of multiple query params in form data
 			// last value is considered and previous values are exposed with _1, _2, _3 etc.
@@ -137,21 +156,17 @@ func (f *Form) Decode(data string) (KV, error) {
 				taken[aliasKey] = struct{}{}
 				values.Set(aliasKey, value[i])
 				kv.setDuplicateAlias(aliasKey, key, i)
+				if isBare(key, i) {
+					kv.setBareKey(aliasKey)
+				}
 			}
 			values.Set(key, value[len(value)-1])
+			if isBare(key, len(value)-1) {
+				kv.setBareKey(key)
+			}
 		}
 		return true
 	})
-	// Remember the parameters written without an "=" so the encoder can write
-	// them back the same way instead of turning them into "key=".
-	for _, segment := range strings.Split(data, "&") {
-		if segment == "" || strings.Contains(segment, "=") {
-			continue
-		}
-		if key, err := url.QueryUnescape(segment); err == nil && key != "" {
-			kv.setBareKey(key)
-		}
-	}
 	return kv, nil
 }
 
