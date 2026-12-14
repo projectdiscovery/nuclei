@@ -417,15 +417,12 @@ func braceReferences(data string) []referencedName {
 		pos += searched
 		searched = pos + len(match[0])
 
-		// A marker can hold another marker in a helper's string argument, and the
-		// scan stops at the first closing brace: {{to_upper('{{second}}')}} reads
-		// to_upper('{{second, which names nothing. Read the outer marker to its
-		// real end and take the names from the markers inside it instead.
+		// A marker can hold another marker in a helper's string argument, as in
+		// {{to_upper('{{second}}')}}. The parser reads that argument as a string
+		// literal, so the names come from the markers inside it.
 		if strings.Contains(match[1], "{{") {
-			// Read this marker to its real end once. Scanning the remaining text
-			// for every nested marker reads the same bytes again for each of them,
-			// and a marker whose helper arguments hold a single brace is not a
-			// match for a pattern that excludes braces at all.
+			// Read the outer marker to its real end by brace depth, so a single
+			// brace in a helper argument is text, and resume the scan after it.
 			end := outerMarkerEnd(data, pos)
 			if end < 0 {
 				end = pos + len(match[0])
