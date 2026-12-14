@@ -870,6 +870,13 @@ func parseTemplateNoVerify(data []byte, format config.TemplateFormat, srcOptions
 		return nil, errkit.Wrapf(err, "failed to parse %s", template.Path)
 	}
 
+	// The JSON decoder has no UnmarshalYAML to reject an ID the file path would
+	// refuse, and prepareTemplate copies template.ID into options.TemplateID, so
+	// the mandatory fields are checked here for both decoders.
+	if err := validateTemplateMandatoryFields(template); err != nil {
+		return nil, errkit.Wrapf(err, "failed to parse %s", template.Path)
+	}
+
 	return prepareTemplate(template, srcOptions)
 }
 

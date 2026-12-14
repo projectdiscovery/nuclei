@@ -10,20 +10,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// requireTrailingDataError matches the JSON decoder's rejection of a payload
-// that holds more than one document. The wording depends on the decoder behind
-// it: the strict template decoder says "trailing data", encoding/json says
-// "after top-level value", and the sonic-backed fast path says "Syntax error at
-// index". All three mean the second document was not ignored.
+// requireTrailingDataError matches the strict JSON decoder's rejection of a
+// payload that holds more than one document.
 func requireTrailingDataError(t *testing.T, err error) {
 	t.Helper()
-	require.Error(t, err)
-	message := err.Error()
-	require.True(t,
-		strings.Contains(message, "trailing data") ||
-			strings.Contains(message, "after top-level value") ||
-			strings.Contains(message, "Syntax error at index"),
-		"expected a trailing-data error, got: %v", err)
+	require.ErrorContains(t, err, "trailing data")
 }
 
 // A template supplied as bytes has no extension to take its format from, so the
@@ -65,6 +56,43 @@ func TestParseTemplateFromReaderDecodesJSONWithByteOrderMark(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "reader-json-bom", parsed.ID)
 	require.Len(t, parsed.RequestsHTTP, 1)
+}
+
+// The JSON route has no UnmarshalYAML to reject an ID the file path refuses, so
+// an empty or malformed id has to fail before it reaches the template options.
+func TestParseTemplateFromReaderRejectsInvalidID(t *testing.T) {
+	setup()
+
+	for _, tc := range []struct {
+		name   string
+		source string
+		want   string
+	}{
+		{
+			name: "missing",
+			source: `{
+  "info": {"name": "reader json no id", "author": "pdteam", "severity": "info"},
+  "http": [{"method": "GET", "path": ["{{BaseURL}}"], "matchers": [{"type": "word", "words": ["HTTP"]}]}]
+}`,
+			want: "mandatory 'id' field is missing",
+		},
+		{
+			name: "malformed",
+			source: `{
+  "id": "bad id!",
+  "info": {"name": "reader json bad id", "author": "pdteam", "severity": "info"},
+  "http": [{"method": "GET", "path": ["{{BaseURL}}"], "matchers": [{"type": "word", "words": ["HTTP"]}]}]
+}`,
+			want: "invalid field format for 'id'",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := executerOpts.Copy()
+			opts.Parser = templates.NewParser()
+			_, err := templates.ParseTemplateFromReader(strings.NewReader(tc.source), nil, opts)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
 }
 
 // YAML flow mappings also open with '{', so detection must not claim them for
