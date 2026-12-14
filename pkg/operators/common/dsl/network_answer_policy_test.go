@@ -110,9 +110,11 @@ func TestResolveAnswerHostPolicy(t *testing.T) {
 
 	for _, set := range sets {
 		set := set
-		t.Run(set.name+" answer denied by name", func(t *testing.T) {
+		// The allowed record comes first, so a check that only looks at the value
+		// resolve returns, or one that skips a record's own names, stays green.
+		t.Run(set.name+" answer denied by name after an allowed one", func(t *testing.T) {
 			resolver, queries := networkTestAnswers(t, func(question dns.Question) []dns.RR {
-				return []dns.RR{set.rr(question, "excluded.example.")}
+				return []dns.RR{set.rr(question, "allowed.example."), set.rr(question, "excluded.example.")}
 			})
 			options := networkTestOptions(t, &types.Options{
 				ExcludeTargets:        []string{"excluded.example"},
@@ -138,6 +140,30 @@ func TestResolveAnswerHostPolicy(t *testing.T) {
 			require.Equal(t, "allowed.example", result)
 		})
 	}
+
+	// An SOA carries two host names, so the mailbox needs its own denied case:
+	// the fixture above fixes it to hostmaster.example., which is allowed.
+	t.Run("soa mailbox denied by name", func(t *testing.T) {
+		resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
+			return []dns.RR{&dns.SOA{
+				Hdr:     dns.RR_Header{Name: question.Name, Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: 60},
+				Ns:      "allowed.example.",
+				Mbox:    "excluded.example.",
+				Serial:  1,
+				Refresh: 3600,
+				Retry:   600,
+				Expire:  86400,
+				Minttl:  60,
+			}}
+		})
+		options := networkTestOptions(t, &types.Options{
+			ExcludeTargets:        []string{"excluded.example"},
+			InternalResolversList: []string{resolver},
+		})
+
+		_, err := evalNetworkTest(t, `resolve("fixture.example", "soa")`, options)
+		require.ErrorContains(t, err, "denied by network policy")
+	})
 
 	t.Run("the exclusion is matched in its canonical form", func(t *testing.T) {
 		// The rule is written with upper case and a trailing dot; the answer is
