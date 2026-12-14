@@ -65,6 +65,24 @@ func TestSignExitStatusForPathThatDoesNotExist(t *testing.T) {
 	require.NotEqual(t, 0, exitErr.ExitCode())
 }
 
+// TestSignAcceptsTheExtensionTheLoaderAccepts covers a template the scan loads
+// but the -sign walk skipped: the walk matched ".yaml" case-sensitively, so an
+// upper-case extension stayed unsigned while the step reported success, and
+// -disable-unsigned-templates then dropped the template from every scan.
+func TestSignAcceptsTheExtensionTheLoaderAccepts(t *testing.T) {
+	dir := t.TempDir()
+	templatePath := filepath.Join(dir, "upper.YAML")
+	require.NoError(t, os.WriteFile(templatePath, []byte(signExitGoodTemplate), 0o600))
+
+	output, err := runSign(t, dir)
+	require.NoError(t, err, "output=%s", output)
+	require.Contains(t, string(output), "success=1 failed=0")
+
+	signed, readErr := os.ReadFile(templatePath)
+	require.NoError(t, readErr)
+	require.Contains(t, string(signed), "# digest: ", "the template a scan loads was left unsigned")
+}
+
 func runSign(t *testing.T, templatePath string) ([]byte, error) {
 	t.Helper()
 
