@@ -137,3 +137,48 @@ func TestMatchDSLEmptyNeedleWrappedInParens(t *testing.T) {
 	matcher = compileDSLMatcher(t, "or", false, `!(contains(body, '{{empty}}'))`)
 	require.False(t, matcher.MatchDSL(data), "a negated empty needle is still not a check")
 }
+
+// TestMatchDSLEmptyValueOutsideTheNeedleKeepsItsAnswer covers the empty value in
+// an argument that is not the needle. The text being searched and the other
+// needles of a call are real checks, so an empty value there keeps the answer it
+// had before the guard.
+func TestMatchDSLEmptyValueOutsideTheNeedleKeepsItsAnswer(t *testing.T) {
+	data := map[string]interface{}{"body": "hello admin tmp_name", "empty": ""}
+
+	for _, expression := range []string{
+		`!contains('{{empty}}', 'patched')`,
+		`regex('^$', '{{empty}}')`,
+		`!regex('admin', '{{empty}}')`,
+	} {
+		t.Run(expression, func(t *testing.T) {
+			matcher := compileDSLMatcher(t, "or", false, expression)
+			require.True(t, matcher.MatchDSL(data), "the empty value is not the needle here")
+		})
+	}
+}
+
+// TestMatchDSLContainsAllDropsEmptyNeedle covers the other needles of a call.
+// One empty needle used to skip the whole call, so a template could never match
+// on the needles it does have. CVE-2020-36728 has this shape.
+func TestMatchDSLContainsAllDropsEmptyNeedle(t *testing.T) {
+	data := map[string]interface{}{"body": "hello admin tmp_name", "empty": ""}
+
+	for _, expression := range []string{
+		`contains_all(body, '{{empty}}', 'admin', 'tmp_name')`,
+		`contains_all(body, '{{empty}}', 'admin')`,
+		`contains_all(body, 'admin', '{{empty}}', 'tmp_name')`,
+	} {
+		t.Run(expression, func(t *testing.T) {
+			matcher := compileDSLMatcher(t, "or", false, expression)
+			require.True(t, matcher.MatchDSL(data), "the needles that are there still decide the call")
+		})
+	}
+
+	// Every needle went, so the call has nothing to check and is skipped.
+	onlyEmpty := compileDSLMatcher(t, "or", false, `contains_all(body, '{{empty}}')`)
+	require.False(t, onlyEmpty.MatchDSL(data))
+
+	// A needle that is not empty and not in the body still decides it.
+	missing := compileDSLMatcher(t, "or", false, `contains_all(body, '{{empty}}', 'absent')`)
+	require.False(t, missing.MatchDSL(data))
+}

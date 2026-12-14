@@ -81,7 +81,9 @@ func resolveDSLStringMarkers(expression string, data map[string]interface{}, opt
 		resolved = resolved[:marker.start] + replacement + resolved[marker.end:]
 	}
 
-	return resolved, checksWithEmptyNeedle(expression, emptySpans), nil
+	rewritten, emptyNeedle := dropEmptyNeedles(expression, resolved, emptySpans)
+
+	return rewritten, emptyNeedle, nil
 }
 
 // checksWithEmptyNeedle reports whether the expression does its check with one of
@@ -95,24 +97,159 @@ func checksWithEmptyNeedle(expression string, emptySpans []textSpan) bool {
 		return false
 	}
 
-	open, close, ok := soleCallParens(expression)
+	function, open, close, ok := soleCallParens(expression)
 	if !ok {
 		return false
 	}
 
+	arguments := callArguments(expression, open, close)
+	needles := needleArguments(function)
+	if len(needles) == 0 {
+		return false
+	}
+
 	for _, span := range emptySpans {
-		if span.start > open && span.end < close {
-			return true
+		for _, index := range argumentIndexes(arguments, span) {
+			if needles[index] {
+				return true
+			}
 		}
 	}
 
 	return false
 }
 
+// dropEmptyNeedles removes the arguments of a contains_all call that rendered
+// empty, so the needles that are still there decide the call, and reports
+// whether the expression is left with nothing to check.
+func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (string, bool) {
+	if len(emptySpans) == 0 {
+		return resolved, false
+	}
+
+	function, open, close, ok := soleCallParens(expression)
+	if !ok || function != "contains_all" {
+		return resolved, checksWithEmptyNeedle(expression, emptySpans)
+	}
+
+	drop := make(map[int]struct{})
+	for _, span := range emptySpans {
+		for _, index := range argumentIndexes(callArguments(expression, open, close), span) {
+			if index > 0 {
+				drop[index] = struct{}{}
+			}
+		}
+	}
+	if len(drop) == 0 {
+		return resolved, false
+	}
+
+	_, resolvedOpen, resolvedClose, ok := soleCallParens(resolved)
+	if !ok {
+		return resolved, false
+	}
+
+	kept := 0
+	var builder strings.Builder
+	builder.WriteString(resolved[:resolvedOpen+1])
+	for index, argument := range callArguments(resolved, resolvedOpen, resolvedClose) {
+		if _, dropped := drop[index]; dropped {
+			continue
+		}
+		if kept > 0 {
+			builder.WriteString(", ")
+		}
+		builder.WriteString(strings.TrimSpace(resolved[argument.start:argument.end]))
+		kept++
+	}
+	builder.WriteString(resolved[resolvedClose:])
+
+	return builder.String(), kept <= 1
+}
+
+// needleArguments reports, per argument of a search call, whether that argument
+// is a needle: the text the call looks for. Only a needle that rendered empty
+// makes a call true for every response. The same empty value in another
+// argument is a value like any other, so contains('{{empty}}', 'patched') and
+// regex('^$', '{{empty}}') are real checks and keep their answer.
+func needleArguments(function string) []bool {
+	switch function {
+	case "contains", "starts_with", "ends_with":
+		return needlesAt(1)
+	case "contains_any":
+		return needlesAt(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+	case "contains_all":
+		return needlesAt(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+	case "regex":
+		return needlesAt(0)
+	}
+
+	return nil
+}
+
+// needlesAt marks the given argument positions as needles, and every position
+// after the first one for a call that takes any number of needles.
+func needlesAt(positions ...int) []bool {
+	needles := make([]bool, positions[len(positions)-1]+2)
+	for _, position := range positions {
+		needles[position] = true
+	}
+
+	return needles
+}
+
+// callArguments returns the text spans of the arguments of the call whose
+// parentheses are at open and close, split on the commas outside string
+// literals and nested parentheses.
+func callArguments(expression string, open, close int) []textSpan {
+	var (
+		arguments []textSpan
+		depth     int
+		quote     byte
+		start     = open + 1
+	)
+
+	for index := open + 1; index < close; index++ {
+		char := expression[index]
+		switch {
+		case char == '\\' && quote != 0:
+			index++
+		case char == '\'' || char == '"':
+			if quote == 0 {
+				quote = char
+			} else if char == quote {
+				quote = 0
+			}
+		case quote != 0:
+		case char == '(':
+			depth++
+		case char == ')':
+			depth--
+		case char == ',' && depth == 0:
+			arguments = append(arguments, textSpan{start: start, end: index})
+			start = index + 1
+		}
+	}
+
+	return append(arguments, textSpan{start: start, end: close})
+}
+
+// argumentIndexes returns the indexes of the arguments that hold a span.
+func argumentIndexes(arguments []textSpan, span textSpan) []int {
+	var indexes []int
+	for index, argument := range arguments {
+		if span.start >= argument.start && span.end <= argument.end {
+			indexes = append(indexes, index)
+		}
+	}
+
+	return indexes
+}
+
 // soleCallParens returns the offsets of the parentheses of the one call the
 // expression makes, when the expression is that call under at most one leading
 // "!".
-func soleCallParens(expression string) (int, int, bool) {
+func soleCallParens(expression string) (string, int, int, bool) {
 	start := 0
 	for start < len(expression) && isSpaceByte(expression[start]) {
 		start++
@@ -137,18 +274,20 @@ func soleCallParens(expression string) (int, int, bool) {
 		wrapping++
 	}
 
+	callName := start
 	name := start
 	for name < len(expression) && isIdentifierByte(expression[name]) {
 		name++
 	}
 	if name == start {
-		return 0, 0, false
+		return "", 0, 0, false
 	}
+	function := expression[callName:name]
 	for name < len(expression) && isSpaceByte(expression[name]) {
 		name++
 	}
 	if name >= len(expression) || expression[name] != '(' {
-		return 0, 0, false
+		return "", 0, 0, false
 	}
 
 	depth := 0
@@ -183,14 +322,14 @@ func soleCallParens(expression string) (int, int, bool) {
 					closing++
 				}
 				if rest != len(expression) || closing != wrapping {
-					return 0, 0, false
+					return "", 0, 0, false
 				}
-				return name, index, true
+				return function, name, index, true
 			}
 		}
 	}
 
-	return 0, 0, false
+	return "", 0, 0, false
 }
 
 // skipSpaces returns the offset of the first byte at or after start that is not
