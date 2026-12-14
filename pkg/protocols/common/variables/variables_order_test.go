@@ -250,3 +250,20 @@ variables:
 	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
 	require.Equal(t, "example.com-tail", got["first"])
 }
+
+// TestEvaluateSectionMarkersSeparatedBySpace covers two markers separated by a
+// space with a declared " " key. The space is text between the markers, not a
+// name, so reading it as one would close a cycle that does not exist.
+func TestEvaluateSectionMarkersSeparatedBySpace(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  alias: "{{first}}"
+  first: "§known§ §known§"
+  known: "{{Host}}"
+  " ": "{{alias}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "example.com example.com", got["first"])
+	require.Equal(t, "example.com example.com", got["alias"])
+}

@@ -104,3 +104,13 @@ func TestReferencedNamesSectionMarkerAfterText(t *testing.T) {
 func TestReferencedNamesSectionKeyWithSpace(t *testing.T) {
 	require.Contains(t, ReferencedNames("§a b§-tail"), "a b")
 }
+
+// TestReferencedNamesSectionMarkerPairNotASpaceName covers two markers separated
+// by a space. The space is the text between them, not a name: recording it would
+// make a declared " " key a dependency of a value that never reads it, and can
+// close a cycle that does not exist.
+func TestReferencedNamesSectionMarkerPairNotASpaceName(t *testing.T) {
+	names := ReferencedNames("§known§ §known§")
+	require.Contains(t, names, "known")
+	require.NotContains(t, names, " ")
+}
