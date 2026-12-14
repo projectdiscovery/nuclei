@@ -193,11 +193,11 @@ func (t *Tracker) DisplayTopStats(noColor bool) {
 
 	if len(stats.WAFStats) > 0 {
 		fmt.Printf("\n%s\n", aurora.Bold(aurora.Yellow("WAF Detections:")))
-		for name, count := range stats.WAFStats {
+		for _, item := range getTopN(stats.WAFStats, len(stats.WAFStats)) {
 			if noColor {
-				fmt.Printf("  %s: %d\n", name, count)
+				fmt.Printf("  %s: %d\n", item.Key, item.Value)
 			} else {
-				fmt.Printf("  %s: %d\n", aurora.Yellow(name), count)
+				fmt.Printf("  %s: %d\n", aurora.Yellow(item.Key), item.Value)
 			}
 		}
 	}
@@ -209,15 +209,22 @@ type kv struct {
 	Value int
 }
 
-// getTopN returns top N items from a map, sorted by value
+// getTopN returns top N items from a map, sorted by value and then by key.
+//
+// The key breaks ties so a scan prints the same summary every run: two counters
+// with the same count would otherwise come out in map order, and the top status
+// codes of one scan would differ between runs that saw the same traffic.
 func getTopN(m map[string]int, n int) []kv {
-	var items []kv
+	items := make([]kv, 0, len(m))
 	for k, v := range m {
 		items = append(items, kv{k, v})
 	}
 
 	sort.Slice(items, func(i, j int) bool {
-		return items[i].Value > items[j].Value
+		if items[i].Value != items[j].Value {
+			return items[i].Value > items[j].Value
+		}
+		return items[i].Key < items[j].Key
 	})
 
 	if len(items) > n {
