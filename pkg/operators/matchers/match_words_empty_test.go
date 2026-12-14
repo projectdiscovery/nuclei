@@ -69,10 +69,13 @@ func TestMatchWordsSkipsWordsThatRenderEmpty(t *testing.T) {
 	})
 
 	t.Run("case insensitive matcher skips the empty word", func(t *testing.T) {
+		// Two words over this corpus keep the matcher on the folded path: the
+		// fold runs only when the words are few enough for it (match.go), and a
+		// longer list would take the plain loop and never reach the guard.
 		matcher := &Matcher{
 			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
 			CaseInsensitive: true,
-			Words:           []string{"{{token}}", "Needle", "hay", "stack", "more", "words", "here"},
+			Words:           []string{"{{token}}", "Needle"},
 		}
 		require.NoError(t, matcher.CompileMatchers())
 

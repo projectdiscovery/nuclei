@@ -16,11 +16,7 @@ import (
 func (matcher *Matcher) CompileMatchers() error {
 	var ok bool
 
-	// Support hexadecimal encoding for matchers too. A word that does not decode
-	// is left as written: published templates set encoding: hex next to plain
-	// words ("xfiles", "SQLDB2RA") and next to odd-length byte prefixes
-	// ("030000130ed"), so refusing them fails real templates at load. The hex
-	// text then matches as text, which is what those templates already rely on.
+	// Support hexadecimal encoding for matchers too.
 	if matcher.Encoding == "hex" {
 		for i, word := range matcher.Words {
 			// A word that does not decode is left as written. Published templates
