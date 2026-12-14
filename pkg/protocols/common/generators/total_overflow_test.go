@@ -96,3 +96,30 @@ func TestClusterbombGeneratorTotalDoesNotWrap(t *testing.T) {
 	_, ok := iterator.Value()
 	require.True(t, ok, "the first combination has to be sent")
 }
+
+// An empty payload set makes a clusterbomb have no combinations. The sets arrive
+// in map order, so the emptiness has to be checked before the product can
+// saturate: a saturated count over a zero-size set divides by zero on the first
+// combination.
+func TestClusterbombEmptyPayloadSetCountsZero(t *testing.T) {
+	iterator := newTestIterator(ClusterBombAttack, 1_000_000, 1_000_000, 1_000_000, 1_000_000, 0)
+
+	require.Equal(t, uint64(0), iterator.totalExact)
+	require.Equal(t, 0, iterator.Total())
+	_, ok := iterator.Value()
+	require.False(t, ok)
+}
+
+// A random order is a permutation of every combination, which needs an index per
+// combination. Above an int the iterator has to stay sequential rather than
+// shuffle a clamped subset and repeat combinations.
+func TestClusterbombRandomOrderStaysSequentialAboveInt(t *testing.T) {
+	values := make([]string, 2_100_000)
+	generator, err := New(map[string]interface{}{"a": values, "b": values, "c": values}, ClusterBombAttack, "", nil, "", &types.Options{PayloadRandomOrder: true})
+	require.NoError(t, err)
+
+	iterator := generator.NewIterator()
+	require.Nil(t, iterator.perm, "a permutation cannot cover a count that does not fit an int")
+	_, ok := iterator.Value()
+	require.True(t, ok)
+}

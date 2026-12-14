@@ -160,7 +160,10 @@ func (g *PayloadGenerator) NewIterator() *Iterator {
 	}
 	iterator.totalExact = exactTotal(g.Type, payloads)
 	iterator.total = iterator.Total()
-	if g.options != nil && g.options.PayloadRandomOrder && iterator.total > 1 {
+	// A random order needs one index per combination, so it is only possible while
+	// the count fits an int. Above that the iterator stays sequential: shuffling a
+	// clamped subset would leave combinations unreachable and repeat others.
+	if g.options != nil && g.options.PayloadRandomOrder && iterator.total > 1 && iterator.totalExact <= uint64(maxInt) {
 		iterator.perm = newRandomPermutation(iterator.total)
 	}
 	return iterator
@@ -233,12 +236,18 @@ func exactTotal(attackType AttackType, payloads []*payloadIterator) uint64 {
 		}
 		return total
 	case ClusterBombAttack:
+		// An empty set makes the count zero, and that has to be decided before the
+		// product can saturate: the sets arrive in map order, so a saturated result
+		// returned first would make the count depend on that order, and a zero-size
+		// set with a non-zero count panics on the first combination.
+		for _, p := range payloads {
+			if len(p.values) == 0 {
+				return 0
+			}
+		}
 		total := uint64(1)
 		for _, p := range payloads {
 			size := uint64(len(p.values))
-			if size == 0 {
-				return 0
-			}
 			if total > math.MaxUint64/size {
 				return math.MaxUint64
 			}
