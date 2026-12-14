@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 )
 
@@ -103,4 +105,50 @@ func TestWebSocketContextDeadlineInterruptsBlockedRead(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("a request whose scan deadline passed is still waiting on the server")
 	}
+}
+
+// countingProgress records what the exchange reports to the scan's progress, so a
+// test can tell a request apart from a failed one.
+type countingProgress struct {
+	progress.Progress
+	requests atomic.Int64
+	failed   atomic.Int64
+}
+
+func (p *countingProgress) IncrementRequests() { p.requests.Add(1) }
+
+func (p *countingProgress) IncrementFailedRequestsBy(count int64) { p.failed.Add(count) }
+
+// A canceled exchange is not a failed request: the scan was stopped, the server
+// did not fail, so the cancel is reported without counting one or the other.
+func TestWebSocketCancelDoesNotCountAFailedRequest(t *testing.T) {
+	server, release := silentWebsocketServer(t)
+	defer server.Close()
+	defer release()
+
+	target := strings.ReplaceAll(server.URL, "http", "ws")
+	request := newCancelRequest(t, target)
+	counter := &countingProgress{Progress: request.options.Progress}
+	request.options.Progress = counter
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- request.ExecuteWithResults(contextargs.NewWithInput(ctx, target), nil, nil, func(*output.InternalWrappedEvent) {})
+	}()
+
+	// let the request reach the blocked read before the cancel
+	time.Sleep(500 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(3 * time.Second):
+		t.Fatal("a canceled scan is still waiting on the server")
+	}
+	require.Zero(t, counter.failed.Load(), "a canceled exchange counted as a failed request")
+	require.Zero(t, counter.requests.Load(), "a canceled exchange counted as a sent request")
 }
