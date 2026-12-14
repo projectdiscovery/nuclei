@@ -114,3 +114,15 @@ func TestReferencedNamesSectionMarkerPairNotASpaceName(t *testing.T) {
 	require.Contains(t, names, "known")
 	require.NotContains(t, names, " ")
 }
+
+// TestCallsHelperBesideANestedMarker covers a helper call next to a nested
+// marker. The reading stopped at the nested marker's closing braces, so the
+// outer call was not a call and the value looked fixed: it was evaluated once at
+// decode and every input reused that one result.
+func TestCallsHelperBesideANestedMarker(t *testing.T) {
+	require.True(t, CallsHelper(`{{concat('{{base}}', rand_int(1, 1000000))}}`))
+	require.True(t, CallsHelper(`{{to_upper('{{second}}')}}`))
+	require.True(t, CallsHelper(`{{sha256('{"method":"GET","url":"' + esc_url + '"}')}}`))
+	require.False(t, CallsHelper(`{{base}}`))
+	require.False(t, CallsHelper(`{{first + second}}`))
+}
