@@ -71,10 +71,11 @@ run();`, port)
 		{name: "url target is not resolved", input: "http://localhost:8080/", want: ""},
 		// the ip of a URL target is the address the script dialed, not the
 		// name it dialed by
-		{name: "url target reports the dialed address", input: dialTarget, want: "127.0.0.1", script: dialScript},
-		// a bare host keeps the dns fallback this block was written for. The
-		// windows runner answers localhost through neither its hosts file nor
-		// its resolvers, so the fallback has nothing to report there.
+		{name: "url target reports the dialed address", input: dialTarget, want: "127.0.0.1", script: dialScript, skipWin: true},
+		// a bare host keeps the dns fallback this block was written for, and the
+		// dial above names localhost too. The windows runner answers localhost
+		// through neither its hosts file nor its resolvers, so neither the
+		// fallback nor the dial has anything to report there.
 		{name: "bare host is resolved", input: "localhost", wantIP: true, skipWin: true},
 	}
 	for _, tt := range tests {
