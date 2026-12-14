@@ -174,10 +174,11 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		if scanErr := scanContext.Err(); scanErr != nil {
 			return scanErr
 		}
-		// a 404 is the server's answer, not a failed send: sending it again asks
-		// the same server the same question and doubles the requests of every
-		// whois template on an unregistered domain.
-		if rdapclientpool.ObjectDoesNotExist(err) {
+		// a 404, a body the client refused and a bootstrap answer are the
+		// server's answer, not a failed send: sending them again asks the same
+		// server the same question and doubles the requests of every whois
+		// template that gets one.
+		if rdapclientpool.ObjectDoesNotExist(err) || rdapclientpool.AnswerIsFinal(err) {
 			break
 		}
 		if attempt < request.retries {

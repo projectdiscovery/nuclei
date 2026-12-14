@@ -1,6 +1,7 @@
 package whois
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -214,6 +215,37 @@ func TestWhoisDoesNotRetryBeyondTheLimit(t *testing.T) {
 // A 404 is the server's answer that the domain is not registered, not a failed
 // send, so the query is not sent again: with the default single retry every
 // whois template used to double its requests on an unregistered domain.
+// A body past the client's limit is refused, and a resend streams the same body
+// again for the same answer. With -retries 1 the server saw the request twice
+// before this change.
+func TestWhoisDoesNotRetryAnOversizedResponse(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/rdap+json")
+		_, _ = w.Write(bytes.Repeat([]byte("a"), 11<<20))
+	}))
+	t.Cleanup(server.Close)
+
+	options := testutils.DefaultOptions.Copy()
+	options.Retries = 1
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "whois-oversized"})
+	progress := &countingProgress{}
+	executerOpts.Progress = progress
+
+	request := &Request{ID: "whois-oversized", Query: "oversized.example", Server: server.URL}
+	require.NoError(t, request.Compile(executerOpts))
+
+	input := contextargs.NewWithInput(context.Background(), "oversized.example")
+	require.Error(t, request.ExecuteWithResults(input, nil, nil, func(*output.InternalWrappedEvent) {}))
+
+	require.EqualValues(t, 1, hits.Load(), "an oversized response was sent again")
+}
+
 func TestWhoisDoesNotRetryANotFoundQuery(t *testing.T) {
 	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

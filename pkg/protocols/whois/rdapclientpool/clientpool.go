@@ -130,6 +130,20 @@ func ObjectDoesNotExist(err error) bool {
 	return stderrors.As(err, &clientErr) && clientErr.Type == rdap.ObjectDoesNotExist
 }
 
+// AnswerIsFinal reports whether a resend would ask the same server the same
+// question and get the same answer: a body the client refused, or a bootstrap
+// that has no server for the query or does not serve its type.
+func AnswerIsFinal(err error) bool {
+	if stderrors.Is(err, ErrResponseTooLarge) {
+		return true
+	}
+	var clientErr *rdap.ClientError
+	if !stderrors.As(err, &clientErr) {
+		return false
+	}
+	return clientErr.Type == rdap.BootstrapNoMatch || clientErr.Type == rdap.BootstrapNotSupported
+}
+
 // Do runs the RDAP query, answering it on the server the request names or, when
 // it names none, on the servers the IANA bootstrap registry lists for the query.
 //
