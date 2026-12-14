@@ -63,7 +63,7 @@ func TestTrackWAFDetectedRemembersOrdinaryPages(t *testing.T) {
 func TestWAFCacheStaysBounded(t *testing.T) {
 	tracker := NewTracker()
 	for i := 0; i < wafCacheSize+50; i++ {
-		tracker.TrackWAFDetected("page-" + strings.Repeat("x", i%17) + "-" + itoa(i))
+		tracker.TrackWAFDetected("page-" + strings.Repeat("x", i%17) + "-" + strconv.Itoa(i))
 	}
 
 	tracker.wafCache.mu.Lock()
@@ -77,18 +77,6 @@ func TestWAFCacheStaysBounded(t *testing.T) {
 	hitsBefore := tracker.GetWAFMetrics().CacheHits
 	tracker.TrackWAFDetected(page)
 	require.Equal(t, hitsBefore+1, tracker.GetWAFMetrics().CacheHits)
-}
-
-func itoa(v int) string {
-	if v == 0 {
-		return "0"
-	}
-	var digits []byte
-	for v > 0 {
-		digits = append([]byte{byte('0' + v%10)}, digits...)
-		v /= 10
-	}
-	return string(digits)
 }
 
 // BenchmarkTrackWAFDetectedIdenticalBody repeats one byte-identical string,

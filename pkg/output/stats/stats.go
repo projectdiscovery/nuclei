@@ -105,10 +105,17 @@ func (t *Tracker) TrackWAFDetected(httpResponse string) {
 	t.incrementCounter(t.wafDetected, id)
 }
 
-// wafCacheSize bounds how many response fingerprints a tracker remembers. A
-// scan talks to a handful of hosts and a WAF answers each of them with one
-// page, so a few hundred entries cover the repeated pages of a scan.
-const wafCacheSize = 512
+// wafCacheSize bounds how many response fingerprints a tracker remembers.
+//
+// The default scan strategy runs one template over every target before the next
+// template starts, so a host is answered again only after a full pass over the
+// target list: a cache smaller than the list evicts a host's page before that
+// host is seen again and it hits nothing. There is one of these per scan
+// (internal/runner creates a single tracker), and a full 4096-entry cache with
+// a distinct id string per entry measures about 480 KB, so the size buys hits
+// on lists of that length for under half a megabyte. A miss only costs one
+// detector pass; it never reports a wrong answer.
+const wafCacheSize = 4096
 
 // wafCacheEntry is the verdict for one response.
 type wafCacheEntry struct {
