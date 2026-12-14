@@ -128,3 +128,47 @@ func TestDoDoesNotQueryWhenCancelled(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.Zero(t, hits.Load(), "a cancelled scan still queried the server")
 }
+
+// A server that answers 404 has answered: the registry's next server is not
+// asked, the way openrdap stops on the first server that says the object does
+// not exist.
+func TestBootstrapStopsOnANotFoundAnswer(t *testing.T) {
+	var notFoundHits, secondHits atomic.Int32
+
+	notFound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		notFoundHits.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(notFound.Close)
+
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		secondHits.Add(1)
+		w.Header().Set("Content-Type", "application/rdap+json")
+		_, _ = fmt.Fprint(w, `{"objectClassName":"domain","ldhName":"unregistered.example"}`)
+	}))
+	t.Cleanup(second.Close)
+
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w,
+			`{"version":"1.0","publication":"2026-12-01T00:00:00Z","services":[[["example"],["%s/rdap/","%s/rdap/"]]]}`,
+			notFound.URL, second.URL)
+	}))
+	t.Cleanup(registry.Close)
+
+	baseURL, err := url.Parse(registry.URL + "/")
+	require.NoError(t, err)
+
+	client := &Client{
+		http: &http.Client{Timeout: 5 * time.Second},
+		bootstrap: &bootstrap.Client{
+			HTTP:    &http.Client{Timeout: 5 * time.Second},
+			BaseURL: baseURL,
+		},
+	}
+
+	_, err = client.Do(context.Background(), rdap.NewAutoRequest("unregistered.example"))
+	require.True(t, ObjectDoesNotExist(err), "the not-found answer is not reported as one: %v", err)
+	require.EqualValues(t, 1, notFoundHits.Load(), "the first server was not asked once")
+	require.EqualValues(t, 0, secondHits.Load(), "the next server of the registry was asked after a 404")
+}

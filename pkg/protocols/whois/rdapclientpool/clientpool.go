@@ -121,6 +121,15 @@ func (b *boundedBody) refuse() error {
 	return ErrResponseTooLarge
 }
 
+// ObjectDoesNotExist reports whether err is the server's answer that the object
+// is not registered. openrdap keeps its own predicate unexported, so the error
+// type is read here the way openrdap reads it: a 404 is a final answer, not a
+// failed send, and neither retrying it nor asking another server changes it.
+func ObjectDoesNotExist(err error) bool {
+	var clientErr *rdap.ClientError
+	return stderrors.As(err, &clientErr) && clientErr.Type == rdap.ObjectDoesNotExist
+}
+
 // Do runs the RDAP query, answering it on the server the request names or, when
 // it names none, on the servers the IANA bootstrap registry lists for the query.
 //
@@ -160,6 +169,11 @@ func (c *Client) Do(ctx context.Context, request *rdap.Request) (*rdap.Response,
 		response, err := c.query(request.WithServer(cloneServer(server)))
 		if err == nil {
 			return response, nil
+		}
+		if ObjectDoesNotExist(err) {
+			// the server answered: the object is not registered. openrdap stops
+			// here too instead of asking the next server of the registry.
+			return response, err
 		}
 		lastErr = err
 		if ctxErr := ctx.Err(); ctxErr != nil {

@@ -174,6 +174,12 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		if scanErr := scanContext.Err(); scanErr != nil {
 			return scanErr
 		}
+		// a 404 is the server's answer, not a failed send: sending it again asks
+		// the same server the same question and doubles the requests of every
+		// whois template on an unregistered domain.
+		if rdapclientpool.ObjectDoesNotExist(err) {
+			break
+		}
 		if attempt < request.retries {
 			gologger.Verbose().Msgf("[%s] WHOIS query for %s failed (%s), sending it again (%d/%d)", request.options.TemplateID, query, err, attempt+1, request.retries)
 		}

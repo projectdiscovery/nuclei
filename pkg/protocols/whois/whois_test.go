@@ -210,3 +210,34 @@ func TestWhoisDoesNotRetryBeyondTheLimit(t *testing.T) {
 	require.EqualValues(t, 2, hits.Load(), "one send and one resend, no more")
 	require.EqualValues(t, 1, progress.errors.Load())
 }
+
+// A 404 is the server's answer that the domain is not registered, not a failed
+// send, so the query is not sent again: with the default single retry every
+// whois template used to double its requests on an unregistered domain.
+func TestWhoisDoesNotRetryANotFoundQuery(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(server.Close)
+
+	options := testutils.DefaultOptions.Copy()
+	options.Retries = 1
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "whois-not-found"})
+	progress := &countingProgress{}
+	executerOpts.Progress = progress
+
+	request := &Request{ID: "whois-not-found", Query: "unregistered.example", Server: server.URL}
+	require.NoError(t, request.Compile(executerOpts))
+
+	input := contextargs.NewWithInput(context.Background(), "unregistered.example")
+	require.Error(t, request.ExecuteWithResults(input, nil, nil, func(*output.InternalWrappedEvent) {}))
+
+	require.EqualValues(t, 1, hits.Load(), "a 404 was sent again")
+	require.EqualValues(t, 1, progress.errors.Load(), "the not-found answer is reported once")
+}
