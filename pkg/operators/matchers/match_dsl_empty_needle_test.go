@@ -182,3 +182,35 @@ func TestMatchDSLContainsAllDropsEmptyNeedle(t *testing.T) {
 	missing := compileDSLMatcher(t, "or", false, `contains_all(body, '{{empty}}', 'absent')`)
 	require.False(t, missing.MatchDSL(data))
 }
+
+// TestMatchDSLEmptyNeedleIsTheWholeArgument covers an argument that holds an
+// empty marker next to text of its own, and a call that keeps the needles it has
+// left. Only an argument that is exactly the empty literal is an empty needle:
+// '{{empty}}' + 'admin' is the value 'admin', so the call is evaluated as it was
+// written, and one empty needle among several no longer takes the whole call
+// with it.
+func TestMatchDSLEmptyNeedleIsTheWholeArgument(t *testing.T) {
+	data := map[string]interface{}{"body": "hello alice", "empty": ""}
+
+	for _, tc := range []struct {
+		expression string
+		want       bool
+	}{
+		{expression: `contains_all(body, '{{empty}}' + 'admin', 'hello')`, want: false},
+		{expression: `contains_all(body, concat('{{empty}}', 'admin'), 'hello')`, want: false},
+		{expression: `contains(body, '{{empty}}' + 'alice')`, want: true},
+		{expression: `contains(body, concat('{{empty}}', 'alice'))`, want: true},
+		{expression: `contains_any(body, '{{empty}}', 'alice')`, want: true},
+		{expression: `contains_any(body, 'alice', '{{empty}}')`, want: true},
+		{expression: `contains_any(body, '{{empty}}', 'absent')`, want: false},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			matcher := compileDSLMatcher(t, "or", false, tc.expression)
+			require.Equal(t, tc.want, matcher.MatchDSL(data), "the call decides with the needles it has left")
+		})
+	}
+
+	// Every needle went, so the call has nothing to check and is skipped.
+	onlyEmpty := compileDSLMatcher(t, "or", false, `contains_any(body, '{{empty}}')`)
+	require.False(t, onlyEmpty.MatchDSL(data))
+}

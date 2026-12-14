@@ -108,36 +108,33 @@ func checksWithEmptyNeedle(expression string, emptySpans []textSpan) bool {
 		return false
 	}
 
-	for _, span := range emptySpans {
-		for _, index := range argumentIndexes(arguments, span) {
-			if needles[index] {
-				return true
-			}
+	for _, index := range emptyLiteralArguments(expression, arguments, emptySpans) {
+		if needles[index] {
+			return true
 		}
 	}
 
 	return false
 }
 
-// dropEmptyNeedles removes the arguments of a contains_all call that rendered
-// empty, so the needles that are still there decide the call, and reports
-// whether the expression is left with nothing to check.
+// dropEmptyNeedles removes the arguments of a contains_all or contains_any call
+// that rendered empty, so the needles that are still there decide the call, and
+// reports whether the expression is left with nothing to check. A call that still
+// has one needle left is a real check and is evaluated as written.
 func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (string, bool) {
 	if len(emptySpans) == 0 {
 		return resolved, false
 	}
 
 	function, open, close, ok := soleCallParens(expression)
-	if !ok || function != "contains_all" {
+	if !ok || (function != "contains_all" && function != "contains_any") {
 		return resolved, checksWithEmptyNeedle(expression, emptySpans)
 	}
 
 	drop := make(map[int]struct{})
-	for _, span := range emptySpans {
-		for _, index := range argumentIndexes(callArguments(expression, open, close), span) {
-			if index > 0 {
-				drop[index] = struct{}{}
-			}
+	for _, index := range emptyLiteralArguments(expression, callArguments(expression, open, close), emptySpans) {
+		if index > 0 {
+			drop[index] = struct{}{}
 		}
 	}
 	if len(drop) == 0 {
@@ -234,12 +231,26 @@ func callArguments(expression string, open, close int) []textSpan {
 	return append(arguments, textSpan{start: start, end: close})
 }
 
-// argumentIndexes returns the indexes of the arguments that hold a span.
-func argumentIndexes(arguments []textSpan, span textSpan) []int {
+// emptyLiteralArguments returns the indexes of the arguments that are exactly a
+// string literal which rendered empty. A literal that holds the empty marker next
+// to text of its own, or inside a call of its own, is a value like any other:
+// '{{e}}' is an empty needle, '{{e}}' + 'admin' and to_upper('{{e}}') are not.
+func emptyLiteralArguments(expression string, arguments []textSpan, emptySpans []textSpan) []int {
 	var indexes []int
-	for index, argument := range arguments {
-		if span.start >= argument.start && span.end <= argument.end {
-			indexes = append(indexes, index)
+	for _, span := range emptySpans {
+		literal := expression[span.start:span.end]
+		for index, argument := range arguments {
+			trimmed := strings.TrimSpace(expression[argument.start:argument.end])
+			if len(trimmed) < 2 {
+				continue
+			}
+			quote := trimmed[0]
+			if quote != '\'' && quote != '"' {
+				continue
+			}
+			if trimmed == string(quote)+literal+string(quote) {
+				indexes = append(indexes, index)
+			}
 		}
 	}
 
