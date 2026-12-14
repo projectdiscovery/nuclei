@@ -148,7 +148,7 @@ func (c *Client) Do(ctx context.Context, request *rdap.Request) (*rdap.Response,
 	}
 	request = request.WithContext(ctx)
 	if request.Server != nil {
-		response, err := c.query(request.WithServer(cloneServer(request.Server)))
+		response, err := c.query(request.WithServer(request.Server.Clone()))
 		if err != nil {
 			// rdap reports a cancelled request as a server that did not answer,
 			// so the cancellation is read from the context.
@@ -166,7 +166,7 @@ func (c *Client) Do(ctx context.Context, request *rdap.Request) (*rdap.Response,
 
 	var lastErr error
 	for _, server := range servers {
-		response, err := c.query(request.WithServer(cloneServer(server)))
+		response, err := c.query(request.WithServer(server.Clone()))
 		if err == nil {
 			return response, nil
 		}
@@ -187,19 +187,6 @@ func (c *Client) Do(ctx context.Context, request *rdap.Request) (*rdap.Response,
 		}
 	}
 	return nil, lastErr
-}
-
-// cloneServer returns a copy of the server url.
-//
-// rdap.Request.URL builds the request url by writing to the server it was
-// given, and the queries of one scan share the server of the template, so each
-// query gets a copy of its own.
-func cloneServer(server *url.URL) *url.URL {
-	if server == nil {
-		return nil
-	}
-	cloned := *server
-	return &cloned
 }
 
 // query runs one RDAP request against the server the request names.
@@ -322,10 +309,6 @@ func newClient(options *types.Options) *Client {
 				}
 				return dialers.Fastdialer.Dial(ctx, network, address)
 			},
-			// one connection per host is enough for a bootstrap download, and
-			// the queries keep the same reuse the plain transport gives them.
-			MaxIdleConnsPerHost: 2,
-			IdleConnTimeout:     timeout,
 		},
 		Timeout: timeout,
 	}
