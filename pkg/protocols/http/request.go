@@ -2111,12 +2111,18 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			if request.options != nil && request.options.HostBackoff != nil {
 				generatedRequest.request.WithContext(httpclientpool.WithRedirectBackoff(generatedRequest.request.Context(), request.options.HostBackoffWait))
 			}
+			sentOnce := false
 			resp, err = request.sendWithRetryAfter(generatedRequest.request.Context(), backoffKey, func() (*http.Response, error) {
 				// duration measures the answer, not the Retry-After wait before it
 				timeStart = time.Now()
-				// a resend sends the payload again, not the tail the refused
-				// attempt left unread
-				rewindRequestBody(generatedRequest.request)
+				// A resend sends the payload again, not the tail the refused
+				// attempt left unread. The first attempt keeps the body it was
+				// built with: for a race request that is the gated reader the
+				// copies are held on, and replacing it would send them at once.
+				if sentOnce {
+					rewindRequestBody(generatedRequest.request)
+				}
+				sentOnce = true
 				return executingClient.Do(generatedRequest.request)
 			})
 			sent = true
