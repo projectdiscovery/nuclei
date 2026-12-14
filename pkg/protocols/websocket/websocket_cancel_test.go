@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gobwas/ws"
+	"github.com/gobwas/ws/wsutil"
 	"github.com/stretchr/testify/require"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
@@ -17,19 +18,28 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 )
 
-// silentWebsocketServer completes the upgrade and then answers nothing, so the
-// client's read can only end at the deadline it sets on the connection.
-func silentWebsocketServer(t *testing.T) (string, *atomic.Int32) {
+// silentWebsocketServer completes the upgrade, reads the client's first frame and
+// then answers nothing, so the client's next read can only end at the deadline it
+// sets on the connection. The returned channel is closed once that first frame is
+// in, which is the state the cancellation has to end.
+func silentWebsocketServer(t *testing.T) (string, <-chan struct{}, *atomic.Int32) {
 	t.Helper()
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
 	upgraded := &atomic.Int32{}
+	ready := make(chan struct{})
+	var readyOnce sync.Once
 	var mu sync.Mutex
 	var conns []net.Conn
+	var readers sync.WaitGroup
 
+	// acceptDone lets cleanup wait until the loop can no longer append a
+	// connection, so no accepted connection is left open behind it.
+	acceptDone := make(chan struct{})
 	go func() {
+		defer close(acceptDone)
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
@@ -43,19 +53,30 @@ func silentWebsocketServer(t *testing.T) (string, *atomic.Int32) {
 			mu.Lock()
 			conns = append(conns, conn)
 			mu.Unlock()
+
+			readers.Add(1)
+			go func() {
+				defer readers.Done()
+				if _, _, err := wsutil.ReadClientData(conn); err != nil {
+					return
+				}
+				readyOnce.Do(func() { close(ready) })
+			}()
 		}
 	}()
 
 	t.Cleanup(func() {
 		_ = listener.Close()
+		<-acceptDone
 		mu.Lock()
-		defer mu.Unlock()
 		for _, conn := range conns {
 			_ = conn.Close()
 		}
+		mu.Unlock()
+		readers.Wait()
 	})
 
-	return "ws://" + listener.Addr().String() + "/", upgraded
+	return "ws://" + listener.Addr().String() + "/", ready, upgraded
 }
 
 // TestWebsocketScanStopsOnCancel covers a cancelled scan that is waiting for a
@@ -74,7 +95,7 @@ func TestWebsocketScanStopsOnCancel(t *testing.T) {
 	t.Cleanup(func() { testutils.Cleanup(options) })
 
 	// Registered after the options cleanup, so the connections are closed first.
-	address, upgraded := silentWebsocketServer(t)
+	address, ready, upgraded := silentWebsocketServer(t)
 
 	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "websocket-cancel"})
 	request := &Request{ID: "websocket-cancel", Address: address, Inputs: []*Input{{Data: "hello"}}}
@@ -84,16 +105,28 @@ func TestWebsocketScanStopsOnCancel(t *testing.T) {
 	t.Cleanup(cancel)
 	input := contextargs.NewWithInput(ctx, address)
 
+	done := make(chan error, 1)
 	go func() {
-		time.Sleep(200 * time.Millisecond)
-		cancel()
+		done <- request.ExecuteWithResults(input, nil, nil, func(*output.InternalWrappedEvent) {})
 	}()
 
-	startedAt := time.Now()
-	err := request.ExecuteWithResults(input, nil, nil, func(*output.InternalWrappedEvent) {})
-	elapsed := time.Since(startedAt)
+	// Cancel only once the server holds the client's frame: from there the
+	// client is blocked reading, which is the state the cancel has to end.
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server never received the client's first frame, so the test proves nothing about cancelling the read")
+	}
 
-	require.Positive(t, upgraded.Load(), "the upgrade never completed, so the test proves nothing about cancelling the read")
-	require.ErrorIs(t, err, context.Canceled)
-	require.Less(t, elapsed, 2*time.Second, "the cancelled scan waited out the read deadline")
+	cancel()
+	cancelledAt := time.Now()
+
+	select {
+	case err := <-done:
+		require.Positive(t, upgraded.Load(), "the upgrade never completed, so the test proves nothing about cancelling the read")
+		require.ErrorIs(t, err, context.Canceled)
+		require.Less(t, time.Since(cancelledAt), 2*time.Second, "the cancelled scan waited out the read deadline")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the cancelled scan did not return")
+	}
 }

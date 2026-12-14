@@ -369,7 +369,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		_, _ = io.Copy(responseBuilder, readBuffer) // Copy initial response
 	}
 
-	events, requestOutput, stepDurations, err := request.readWriteInputWebsocket(conn, payloadValues, input, responseBuilder)
+	events, requestOutput, stepDurations, err := request.readWriteInputWebsocket(target.Context(), conn, payloadValues, input, responseBuilder)
 	if err != nil {
 		if ctxErr := target.Context().Err(); ctxErr != nil {
 			// The read ended because the scan was cancelled, not because the
@@ -432,7 +432,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	return nil
 }
 
-func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map[string]interface{}, input string, respBuilder *strings.Builder) (events map[string]interface{}, req string, durations []time.Duration, err error) {
+func (request *Request) readWriteInputWebsocket(ctx context.Context, conn net.Conn, payloadValues map[string]interface{}, input string, respBuilder *strings.Builder) (events map[string]interface{}, req string, durations []time.Duration, err error) {
 	reqBuilder := &strings.Builder{}
 	inputEvents := make(map[string]interface{})
 
@@ -457,6 +457,11 @@ func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map
 		timeStart := time.Now()
 		err = wsutil.WriteClientMessage(conn, ws.OpText, []byte(result.Text))
 		if err != nil {
+			// A cancelled scan closes the connection, so the write ends here
+			// with an error that is the cancel, not a failed request.
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, "", nil, errors.Wrap(ctxErr, "websocket scan canceled")
+			}
 			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 			requestOptions.Progress.IncrementFailedRequestsBy(1)
 			return nil, "", nil, errors.Wrap(err, "could not write request to server")
@@ -464,6 +469,11 @@ func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map
 
 		msg, opCode, err := readServerMessage(conn, maxMessageSize)
 		if err != nil {
+			// Same for the read: the cancel closes the connection under it, so
+			// it must not be reported as a failed request.
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, "", nil, errors.Wrap(ctxErr, "websocket scan canceled")
+			}
 			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 			requestOptions.Progress.IncrementFailedRequestsBy(1)
 			return nil, "", nil, errors.Wrap(err, "could not read response from server")
