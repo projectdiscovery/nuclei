@@ -17,6 +17,23 @@ import (
 // traceNameServerPort is the port of the name servers that a trace queries.
 var traceNameServerPort = "53"
 
+// isReferral reports whether a response delegates the name to another zone. A
+// referral answers nothing and carries no SOA. A response that answers the
+// question ends the trace even when it also lists its zone's name servers, and a
+// negative answer lists the SOA of the zone that answered together with those
+// name servers, so neither of them sends the trace anywhere.
+func isReferral(msg *dns.Msg) bool {
+	if msg == nil || msg.Rcode != dns.RcodeSuccess || len(msg.Answer) > 0 {
+		return false
+	}
+	for _, record := range msg.Ns {
+		if _, ok := record.(*dns.SOA); ok {
+			return false
+		}
+	}
+	return true
+}
+
 // referralNameServers returns the name servers of a delegation. A root or
 // parent server answers with a referral that lists the name servers of the
 // next zone in the authority section, and retryabledns parses only the answer
@@ -90,11 +107,7 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 				continue
 			}
 			nsNames = append(nsNames, dnsData.NS...)
-			// A response that answers the question ends the trace. An
-			// authoritative server that also lists its zone's name servers in the
-			// authority section would otherwise count as a referral, and the trace
-			// would ask another server of the same zone for a name it already has.
-			if dnsData.RawResp != nil && len(dnsData.RawResp.Answer) == 0 {
+			if isReferral(dnsData.RawResp) {
 				nsNames = append(nsNames, referralNameServers(dnsData.RawResp)...)
 				for name, addresses := range referralGlue(dnsData.RawResp) {
 					glue[name] = append(glue[name], addresses...)
