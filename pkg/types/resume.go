@@ -202,15 +202,6 @@ func (resumeCfg *ResumeCfg) SetInputsDigest(digest string) {
 	resumeCfg.InputsDigest = digest
 }
 
-// MatchesInputs reports whether the saved positions were written for the input
-// list with this digest. A checkpoint that carries no digest was written before
-// the field existed and cannot be checked, so it is trusted.
-func (resumeCfg *ResumeCfg) MatchesInputs(digest string) bool {
-	resumeCfg.RLock()
-	defer resumeCfg.RUnlock()
-	return resumeCfg.InputsDigest == "" || resumeCfg.InputsDigest == digest
-}
-
 // ApplyInputsDigest records the digest of the input list this run iterates and
 // reports whether the saved positions were written for it. A checkpoint that
 // carries no digest cannot be checked and is trusted. When the digests differ
@@ -228,16 +219,4 @@ func (resumeCfg *ResumeCfg) ApplyInputsDigest(digest string) (dropped int, misma
 	resumeCfg.InputsDigest = digest
 
 	return dropped, mismatch
-}
-
-// DropProgress forgets the saved positions, so every target of every template
-// runs again. Current is left alone: it is this scan's own progress and is not
-// saved. It returns the number of templates whose saved progress was dropped,
-// which is the work the caller is repeating.
-func (resumeCfg *ResumeCfg) DropProgress() int {
-	resumeCfg.Lock()
-	defer resumeCfg.Unlock()
-	dropped := len(resumeCfg.ResumeFrom)
-	resumeCfg.ResumeFrom = make(map[string]*ResumeInfo)
-	return dropped
 }

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -125,8 +126,13 @@ type Runner struct {
 
 	// resumeInputsDigest identifies the ordered input list of this run. The
 	// resume positions are indexes into the list the checkpoint was written for,
-	// so this is what tells whether a loaded checkpoint still describes it.
+	// so this is what tells whether a loaded checkpoint still describes it. It
+	// is taken once the list is final, because the provider still changes after
+	// New.
 	resumeInputsDigest string
+	// resumeInputsDigestMu guards the digest: an interrupt saves the checkpoint
+	// from another goroutine while the scan still runs.
+	resumeInputsDigestMu sync.Mutex
 }
 
 // New creates a new client for running the enumeration process.
@@ -338,9 +344,9 @@ func New(options *types.Options) (*Runner, error) {
 		return nil, errors.Wrap(err, "could not create input provider")
 	}
 	runner.inputProvider = inputProvider
-	// The digest is taken here, once: the provider is iterated for the whole
-	// scan and the list does not change after this point.
-	runner.resumeInputsDigest = inputsDigest(inputProvider)
+	// The digest of the list is not taken here: -uncover adds hosts to this
+	// provider and preflight replaces it with a filtered view, so the list is
+	// not final until the scan starts. See applyInputsDigest.
 
 	// Create the output file if asked
 	outputWriter, err := output.NewStandardWriter(options)
@@ -400,13 +406,9 @@ func New(options *types.Options) (*Runner, error) {
 		}
 
 		// The positions in the file are indexes into the list it was written
-		// for. When this run's list is another one they point at other targets,
-		// so they are dropped and every target runs: repeating work is safe,
-		// skipping targets this run never ran loses findings.
-		if dropped, mismatch := resumeCfg.ApplyInputsDigest(runner.resumeInputsDigest); mismatch {
-			runner.Logger.Warning().Msgf("The input list changed since the resume file was written: running every target, and dropping the saved progress of %d template(s)", dropped)
-		}
-
+		// for, and this run's list is not known yet: -uncover and preflight
+		// change the provider before the scan starts. The checkpoint is checked
+		// against the final list in applyInputsDigest.
 		resumeCfg.Compile()
 	}
 
@@ -915,6 +917,11 @@ func (r *Runner) RunEnumeration() error {
 			gologger.Warning().Msgf("preflight resolve/portscan failed, continuing without input filtering: %s", err)
 		}
 	}
+	// The input list is final now: the hosts -uncover added and the targets
+	// preflight kept are in it. A checkpoint that describes another list has its
+	// positions dropped before the engine applies them.
+	r.applyInputsDigest()
+
 	// display execution info like version , templates used etc
 	r.displayExecutionInfo(store)
 
@@ -1212,7 +1219,7 @@ func (r *Runner) SaveResumeConfig(path string) error {
 
 	// The checkpoint says which input list its positions describe, so a resumed
 	// scan can tell whether they still apply.
-	r.resumeCfg.SetInputsDigest(r.resumeInputsDigest)
+	r.resumeCfg.SetInputsDigest(r.savedInputsDigest())
 
 	data, err := json.MarshalIndent(r.resumeCfg.Snapshot(), "", "\t")
 	if err != nil {

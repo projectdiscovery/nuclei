@@ -23,6 +23,21 @@ func inputsDigest(target provider.InputProvider) string {
 	target.Iterate(func(value *contextargs.MetaInput) bool {
 		writeDigestField(digest, value.Input)
 		writeDigestField(digest, value.CustomIP)
+		// A raw request is more than its URL: -im openapi and burp inputs carry
+		// the method, body and raw request, and the engine runs those, not the
+		// bare URL. Two lists that differ only in a method are two lists.
+		//
+		// RequestResponse.ID is not enough here: it hashes Request.Raw alone
+		// (pkg/input/types/http.go:216), so a request built from a method and a
+		// body with no raw form hashes the same as any other.
+		if value.ReqResp != nil {
+			writeDigestField(digest, value.ReqResp.URL.String())
+			if request := value.ReqResp.Request; request != nil {
+				writeDigestField(digest, request.Method)
+				writeDigestField(digest, request.Body)
+				writeDigestField(digest, request.Raw)
+			}
+		}
 
 		return true
 	})
@@ -37,4 +52,61 @@ func writeDigestField(digest hash.Hash, value string) {
 	binary.BigEndian.PutUint64(length[:], uint64(len(value)))
 	_, _ = digest.Write(length[:])
 	_, _ = digest.Write([]byte(value))
+}
+
+// applyInputsDigest records the input list this run iterates and drops the
+// saved positions of a checkpoint that describes another list.
+//
+// It runs once the list is final, which is not the case in New: -uncover adds
+// the hosts the loaded templates ask for, and preflight replaces the provider
+// with a view that keeps only the targets with the ports a template needs. A
+// digest taken before those changes describes a list the engine never iterates,
+// so the positions it guards are applied to other targets.
+func (r *Runner) applyInputsDigest() {
+	if r.resumeCfg == nil {
+		return
+	}
+	// There is nothing to compare a checkpoint against when none was loaded, and
+	// a scan that saves one takes the digest when it saves it. The pass is not
+	// free on a large list, so a scan that does not resume does not pay for it.
+	if r.options != nil && !r.options.ShouldLoadResume() {
+		return
+	}
+
+	dropped, mismatch := r.resumeCfg.ApplyInputsDigest(r.recordInputsDigest())
+	if !mismatch {
+		return
+	}
+
+	// The dropped positions took the skip ranges with them. Without this the
+	// scan would still skip the targets of a list it no longer iterates.
+	r.resumeCfg.Compile()
+	if r.Logger != nil {
+		r.Logger.Warning().Msgf("The input list changed since the resume file was written: running every target, and dropping the saved progress of %d template(s)", dropped)
+	}
+}
+
+// recordInputsDigest takes the digest of the current input list and stores it
+// for the checkpoint this run writes.
+func (r *Runner) recordInputsDigest() string {
+	r.resumeInputsDigestMu.Lock()
+	defer r.resumeInputsDigestMu.Unlock()
+
+	r.resumeInputsDigest = inputsDigest(r.inputProvider)
+
+	return r.resumeInputsDigest
+}
+
+// savedInputsDigest returns the digest of this run's input list, taking it now
+// if the checkpoint is saved before the scan took it, as an interrupt that
+// arrives early does.
+func (r *Runner) savedInputsDigest() string {
+	r.resumeInputsDigestMu.Lock()
+	defer r.resumeInputsDigestMu.Unlock()
+
+	if r.resumeInputsDigest == "" && r.inputProvider != nil {
+		r.resumeInputsDigest = inputsDigest(r.inputProvider)
+	}
+
+	return r.resumeInputsDigest
 }

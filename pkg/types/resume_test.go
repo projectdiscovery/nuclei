@@ -175,11 +175,11 @@ func TestResumeCfgInputsDigest(t *testing.T) {
 	cfg.Current["probe"] = &ResumeInfo{}
 	cfg.SetInputsDigest("abc")
 
-	require.True(t, cfg.MatchesInputs("abc"))
-	require.False(t, cfg.MatchesInputs("def"))
+	require.Equal(t, "abc", cfg.InputsDigest)
 
-	// written before the field existed: it cannot be checked, so it is trusted
-	require.True(t, NewResumeCfg().MatchesInputs("def"))
+	// written before the field existed: it carries no digest, so it cannot be
+	// checked and is trusted
+	require.Empty(t, NewResumeCfg().InputsDigest)
 
 	// the digest is saved and loaded with the rest of the checkpoint
 	data, err := json.Marshal(cfg.Snapshot())
@@ -187,12 +187,13 @@ func TestResumeCfgInputsDigest(t *testing.T) {
 
 	var loaded ResumeCfg
 	require.NoError(t, json.Unmarshal(data, &loaded))
-	require.True(t, loaded.MatchesInputs("abc"))
-	require.False(t, loaded.MatchesInputs("def"))
+	require.Equal(t, "abc", loaded.InputsDigest)
 
-	// dropping the saved positions reports the work that is repeated, and leaves
-	// this scan's own progress alone
-	require.Equal(t, 1, cfg.DropProgress())
+	// another list drops the saved positions, reports the work that is repeated,
+	// and leaves this scan's own progress alone
+	dropped, mismatch := cfg.ApplyInputsDigest("def")
+	require.True(t, mismatch)
+	require.Equal(t, 1, dropped)
 	require.Empty(t, cfg.ResumeFrom)
 	require.NotEmpty(t, cfg.Current)
 }
@@ -226,5 +227,5 @@ func TestResumeCfgApplyInputsDigest(t *testing.T) {
 	require.True(t, mismatch)
 	require.Equal(t, 2, dropped)
 	require.Empty(t, cfg.ResumeFrom)
-	require.True(t, cfg.MatchesInputs("list-2"))
+	require.Equal(t, "list-2", cfg.InputsDigest)
 }
