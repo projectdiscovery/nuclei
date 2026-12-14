@@ -1,8 +1,9 @@
 package protocolstate
 
 import (
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidateDialAddress(t *testing.T) {
@@ -26,22 +27,14 @@ func TestValidateDialAddress(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			err := ValidateDialAddress(tt.address)
 			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("ValidateDialAddress(%q) = nil, want error", tt.address)
-				}
-				if tt.wantMsg != "" && !strings.Contains(err.Error(), tt.wantMsg) {
-					t.Fatalf("ValidateDialAddress(%q) = %v, want message containing %q", tt.address, err, tt.wantMsg)
-				}
+				require.ErrorContains(t, err, tt.wantMsg)
 				return
 			}
-			if err != nil {
-				t.Fatalf("ValidateDialAddress(%q) = %v, want nil", tt.address, err)
-			}
+			require.NoError(t, err)
 		})
 	}
 }
