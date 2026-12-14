@@ -2,6 +2,7 @@ package output
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -389,6 +390,17 @@ func TestDuplicateArtifactPathsAreRefused(t *testing.T) {
 	require.ErrorContains(t, err, "cannot be the same path")
 
 	options = &types.Options{Output: path, TraceLogFile: path}
+	_, err = NewStandardWriter(options)
+	require.ErrorContains(t, err, "cannot be the same path")
+
+	// A link to the report is the same file, whatever its path says.
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	link := filepath.Join(t.TempDir(), "report-link.jsonl")
+	if err := os.Symlink(path, link); err != nil {
+		t.Skipf("this platform does not create symlinks here: %s", err)
+	}
+
+	options = &types.Options{Output: path, ErrorLogFile: link}
 	_, err = NewStandardWriter(options)
 	require.ErrorContains(t, err, "cannot be the same path")
 }

@@ -634,9 +634,16 @@ func (w *StandardWriter) logFilesConfigured() bool {
 }
 
 // checkDistinctArtifactPaths refuses two artifacts that name the same file, since
-// the one opened last truncates what the other has written.
+// the one opened last truncates what the other has written. A path that exists is
+// compared by the file it resolves to, so a symlink or a hard link to the report
+// is refused as well as the report's own path.
 func checkDistinctArtifactPaths(artifacts ...*artifact) error {
-	seen := make(map[string]struct{}, len(artifacts))
+	type known struct {
+		path string
+		info os.FileInfo
+	}
+
+	seen := make([]known, 0, len(artifacts))
 	for _, artifact := range artifacts {
 		if !artifact.configured() {
 			continue
@@ -645,10 +652,20 @@ func checkDistinctArtifactPaths(artifacts ...*artifact) error {
 		if err != nil {
 			path = filepath.Clean(artifact.opts.Path)
 		}
-		if _, ok := seen[path]; ok {
-			return fmt.Errorf("the output file and a log file cannot be the same path: %s", artifact.opts.Path)
+		// Stat follows a symlink, so info is the file the path resolves to.
+		info, statErr := os.Stat(path)
+		for _, other := range seen {
+			samePath := other.path == path
+			sameFile := statErr == nil && other.info != nil && os.SameFile(other.info, info)
+			if samePath || sameFile {
+				return fmt.Errorf("the output file and a log file cannot be the same path: %s", artifact.opts.Path)
+			}
 		}
-		seen[path] = struct{}{}
+		entry := known{path: path}
+		if statErr == nil {
+			entry.info = info
+		}
+		seen = append(seen, entry)
 	}
 
 	return nil
