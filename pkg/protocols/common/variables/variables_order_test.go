@@ -222,3 +222,31 @@ variables:
 	got := variables.Evaluate(map[string]interface{}{})
 	require.Equal(t, "VALUE", got["outer"], "the helper reads the value of second")
 }
+
+// TestEvaluateResolvesSectionMarkerAfterText covers a section marker that follows
+// text: the delimiter that opens the second marker is the one that closed the
+// first, so the text between them must not make the scan skip it.
+func TestEvaluateResolvesSectionMarkerAfterText(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  first: "§known§ §second§-tail"
+  known: prefix
+  second: "{{Host}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "prefix example.com-tail", got["first"])
+}
+
+// TestEvaluateResolvesSectionKeyWithSpace covers a declared key that holds a
+// space: the renderer looks it up like any other key.
+func TestEvaluateResolvesSectionKeyWithSpace(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  first: "§a b§-tail"
+  "a b": "{{Host}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "example.com-tail", got["first"])
+}

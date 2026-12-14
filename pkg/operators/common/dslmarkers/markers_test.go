@@ -128,3 +128,27 @@ func TestResolveDecodesLiteralEscapes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, `to_upper("alice")`, resolved)
 }
+
+// TestResolveDoubleQuotedMarkerWithBraces covers a marker inside a double-quoted
+// literal whose text holds braces and the literal's escaped quotes. The
+// expression scan cannot read that raw, so the span is read by brace depth.
+func TestResolveDoubleQuotedMarkerWithBraces(t *testing.T) {
+	data := map[string]interface{}{"name": "alice", "body": "{alice"}
+
+	require.True(t, HasMarkers(`contains(body, "{{concat(\"{\", name)}}")`))
+
+	resolved, err := Resolve(`contains(body, "{{concat(\"{\", name)}}")`, data, nil)
+	require.NoError(t, err)
+	require.Equal(t, `contains(body, "{alice")`, resolved)
+}
+
+// TestResolveDecodesBackslashEscapes covers a marker whose text holds an escaped
+// backslash. Decoding the literal's escapes first keeps one backslash in the
+// value, rather than doubling it on the way through.
+func TestResolveDecodesBackslashEscapes(t *testing.T) {
+	data := map[string]interface{}{"x": "x"}
+
+	resolved, err := Resolve(`to_upper("{{concat(\"a\\\\b\", x)}}")`, data, nil)
+	require.NoError(t, err)
+	require.Equal(t, `to_upper("a\\bx")`, resolved)
+}
