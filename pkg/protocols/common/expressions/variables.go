@@ -323,9 +323,7 @@ func braceReferences(data string) []string {
 			continue
 		}
 
-		for _, name := range compiled.Vars() {
-			reads = append(reads, name)
-		}
+		reads = append(reads, compiled.Vars()...)
 	}
 
 	return reads
