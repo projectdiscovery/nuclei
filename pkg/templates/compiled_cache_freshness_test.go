@@ -179,7 +179,15 @@ func parseForBenchmark(options *types.Options, templatePath, dir string, parser 
 	executerOptions.Catalog = disk.NewCatalog(dir)
 	executerOptions.Parser = parser
 
-	return templates.Parse(templatePath, nil, executerOptions)
+	template, err := templates.Parse(templatePath, nil, executerOptions)
+	// The mock options own a limiter that starts a worker goroutine and a
+	// ticker, and nothing else stops it: a benchmark that builds one per
+	// iteration would keep every one of them alive and measure its own growth.
+	if executerOptions.RateLimiter != nil {
+		executerOptions.RateLimiter.Stop()
+	}
+
+	return template, err
 }
 
 // TestCompiledCacheHitDoesNotFetchARemoteTemplate covers a template loaded from
