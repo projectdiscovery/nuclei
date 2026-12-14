@@ -3,7 +3,6 @@ package configuration
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -445,22 +444,28 @@ func TestResolveProfilePath(t *testing.T) {
 		}
 	})
 
+	t.Run("unknown id is not read as a path", func(t *testing.T) {
+		dir := t.TempDir()
+		writeConfigFile(t, filepath.Join(dir, "Makefile"), "severity: [high]\n")
+		t.Chdir(dir)
+
+		// a bare name is an ID, so a target line naming a file that happens to
+		// sit in the working directory must not load it as a profile
+		if _, err := ResolveProfilePath("Makefile", templatesDir); err == nil {
+			t.Fatal("unknown profile ID resolved to a file in the working directory")
+		}
+	})
+
 	t.Run("unknown path", func(t *testing.T) {
 		missing := filepath.Join(profilesDir, "nested", "missing.yaml")
 		_, err := ResolveProfilePath(filepath.Join("nested", "missing.yaml"), templatesDir)
 		if err == nil {
 			t.Fatal("missing profile file resolved")
 		}
-		// The error quotes the path it tried. Compare the two paths rather than
-		// the message text: on Windows the temp directory comes back as a short
-		// path (RUNNER~1) in one place and not the other, and the separator and
-		// case differences that follow made an identical-looking message fail.
-		got, ok := quotedPath(err.Error())
-		if !ok {
-			t.Fatalf("error = %q, want it to name %q", err.Error(), missing)
-		}
-		if !samePath(got, missing) {
-			t.Fatalf("error names %q, want it to name %q", got, missing)
+		// The error quotes the path it tried, and %q doubles a Windows
+		// separator, so the comparison quotes the path the same way.
+		if want := strconv.Quote(missing); !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %v, want it to name %s", err, want)
 		}
 	})
 
@@ -490,38 +495,21 @@ func TestResolveProfilePath(t *testing.T) {
 			t.Fatalf("profile resolved to %q, want %q", got, local)
 		}
 	})
-}
 
-// quotedPath returns the path an error message quotes, and whether it quotes one.
-// The profile resolver reports the file it tried with %q, so the path can be
-// compared as a path instead of as message text.
-func quotedPath(message string) (string, bool) {
-	start := strings.Index(message, "\"")
-	end := strings.LastIndex(message, "\"")
-	if start < 0 || end <= start {
-		return "", false
-	}
+	t.Run("profiles path in the working directory", func(t *testing.T) {
+		dir := t.TempDir()
+		local := filepath.Join(dir, "profiles", "custom.yaml")
+		writeConfigFile(t, local, "severity: [high]\n")
+		// the templates root holds a profile of the same name, which must not win
+		writeConfigFile(t, filepath.Join(profilesDir, "custom.yaml"), "severity: [low]\n")
+		t.Chdir(dir)
 
-	// The resolver reports the path with %q, which escapes a Windows separator:
-	// the message carries a doubled backslash where the path has one. Unquote it
-	// so the comparison is between paths and not between an escaped rendering
-	// and a raw path.
-	if unquoted, err := strconv.Unquote(message[start : end+1]); err == nil {
-		return unquoted, true
-	}
-
-	return message[start+1 : end], true
-}
-
-// samePath reports whether two paths name the same file. Windows reports a
-// temporary directory as a short path in one place and not the other, and its
-// filesystem is case insensitive, so the comparison there ignores case and
-// compares cleaned paths.
-func samePath(a, b string) bool {
-	a, b = filepath.Clean(a), filepath.Clean(b)
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(a, b)
-	}
-
-	return a == b
+		got, err := ResolveProfilePath(filepath.Join("profiles", "custom.yaml"), templatesDir)
+		if err != nil {
+			t.Fatalf("resolve working directory profile: %v", err)
+		}
+		if got != local {
+			t.Fatalf("profile resolved to %q, want %q", got, local)
+		}
+	})
 }

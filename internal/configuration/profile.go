@@ -50,13 +50,14 @@ func TemplatesDirectoryOverride(options *types.Options) (string, bool) {
 // owns:
 //
 //  1. an ID, a bare name with no directory part and no extension, is looked up
-//     by file name anywhere under <templates>/profiles;
-//  2. a path that starts with the profiles directory is relative to the
+//     by file name anywhere under <templates>/profiles, and never as a path;
+//  2. an absolute path is used as written;
+//  3. a relative path is taken from the working directory when the file is
+//     there, including one that starts with the profiles directory;
+//  4. a path that starts with the profiles directory is relative to the
 //     templates root, at any depth: profiles/x.yaml and
 //     profiles/nested/x.yaml both name a file inside <templates>/profiles;
-//  3. any other relative path is taken from the working directory when the
-//     file is there, and from <templates>/profiles otherwise;
-//  4. an absolute path is used as written.
+//  5. any other relative path is taken from <templates>/profiles.
 //
 // A value that matches no ID and no file reports which form was tried.
 func ResolveProfilePath(profilePath, templatesDir string) (string, error) {
@@ -72,19 +73,20 @@ func ResolveProfilePath(profilePath, templatesDir string) (string, error) {
 			return "", err
 		}
 
-		if path != "" {
-			return path, nil
-		}
-	}
-
-	resolved := resolveProfileFilePath(profilePath, templatesDir, profilesDir)
-
-	info, err := os.Stat(resolved)
-	if err != nil || info.IsDir() {
-		if isProfileID(profilePath) {
+		// A bare name is an ID and never a path, so an ID that matches no
+		// profile does not fall through to the working directory: a target line
+		// reads "Makefile" as a profile ID, not as ./Makefile. FileExists
+		// follows a symlink, so a link to a regular file still resolves and a
+		// link to a directory does not.
+		if path == "" || !fileutil.FileExists(path) {
 			return "", fmt.Errorf("%q is not a profile ID or profile path", profilePath)
 		}
 
+		return path, nil
+	}
+
+	resolved := resolveProfileFilePath(profilePath, templatesDir, profilesDir)
+	if !fileutil.FileExists(resolved) {
 		return "", fmt.Errorf("given template profile file %q does not exist", resolved)
 	}
 
@@ -111,18 +113,20 @@ func resolveProfileFilePath(profilePath, templatesDir, profilesDir string) strin
 
 	cleanPath := filepath.Clean(profilePath)
 
+	// The working directory comes first, so a run from a directory with its own
+	// profiles/ folder reads that copy and not the one in the templates root.
+	if currentDir, err := os.Getwd(); err == nil {
+		if candidate := filepath.Join(currentDir, cleanPath); fileutil.FileExists(candidate) {
+			return candidate
+		}
+	}
+
 	// A path that starts with the profiles directory is relative to the
 	// templates root at any depth. Comparing the first element rather than the
 	// whole parent directory is what keeps profiles/nested/x.yaml from
 	// resolving to <templates>/profiles/profiles/nested/x.yaml.
 	if first, _, _ := strings.Cut(filepath.ToSlash(cleanPath), "/"); first == filepath.Base(profilesDir) {
 		return filepath.Join(templatesDir, cleanPath)
-	}
-
-	if currentDir, err := os.Getwd(); err == nil {
-		if candidate := filepath.Join(currentDir, cleanPath); fileutil.FileExists(candidate) {
-			return candidate
-		}
 	}
 
 	return filepath.Join(profilesDir, cleanPath)
