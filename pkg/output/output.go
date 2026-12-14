@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -303,6 +304,13 @@ func NewStandardWriter(options *types.Options) (*StandardWriter, error) {
 	outputArtifact := &artifact{opts: sink.Options{Path: options.Output, Mode: lineMode, Logf: logf}, registry: registry}
 	traceArtifact := &artifact{opts: sink.Options{Path: options.TraceLogFile, Mode: lineMode, Logf: logf}, registry: registry}
 	errorArtifact := &artifact{opts: sink.Options{Path: options.ErrorLogFile, Mode: lineMode, Logf: logf}, registry: registry}
+
+	// Two artifacts on one path would truncate each other: the results are
+	// written as the scan runs, and Close opens a log that was never used over
+	// them. Refuse the combination at startup.
+	if err := checkDistinctArtifactPaths(outputArtifact, traceArtifact, errorArtifact); err != nil {
+		return nil, err
+	}
 
 	// A path that cannot be written has to fail here, at startup, the way the
 	// files did when this constructor opened them: a scan that discovers it at
@@ -615,9 +623,40 @@ type JSONLogRequest struct {
 	Attrs     interface{} `json:"attrs,omitempty"`
 }
 
+// logFilesConfigured reports whether a log file is already open. The handles are
+// set by resolve under openMu, so they are read under the same lock here: the
+// first log write of a scan can open one while another request reads this.
+func (w *StandardWriter) logFilesConfigured() bool {
+	w.openMu.Lock()
+	defer w.openMu.Unlock()
+
+	return w.traceFile != nil || w.errorFile != nil
+}
+
+// checkDistinctArtifactPaths refuses two artifacts that name the same file, since
+// the one opened last truncates what the other has written.
+func checkDistinctArtifactPaths(artifacts ...*artifact) error {
+	seen := make(map[string]struct{}, len(artifacts))
+	for _, artifact := range artifacts {
+		if !artifact.configured() {
+			continue
+		}
+		path, err := filepath.Abs(artifact.opts.Path)
+		if err != nil {
+			path = filepath.Clean(artifact.opts.Path)
+		}
+		if _, ok := seen[path]; ok {
+			return fmt.Errorf("the output file and a log file cannot be the same path: %s", artifact.opts.Path)
+		}
+		seen[path] = struct{}{}
+	}
+
+	return nil
+}
+
 // Request writes a log the requests trace log
 func (w *StandardWriter) Request(templatePath, input, requestType string, requestErr error) {
-	if w.traceFile == nil && w.errorFile == nil && !w.traceArtifact.configured() && !w.errorArtifact.configured() && w.JSONLogRequestHook == nil {
+	if !w.logFilesConfigured() && !w.traceArtifact.configured() && !w.errorArtifact.configured() && w.JSONLogRequestHook == nil {
 		return
 	}
 
