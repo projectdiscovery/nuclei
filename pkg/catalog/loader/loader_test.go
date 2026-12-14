@@ -246,6 +246,15 @@ func TestLoadTemplatesOnlyMetadataLogsCachedTemplateParseErrors(t *testing.T) {
 func newValidateStore(t *testing.T, executionID, templatePath string) (*Store, *bytes.Buffer) {
 	t.Helper()
 
+	return newValidateStoreFor(t, executionID, []string{templatePath}, nil)
+}
+
+// newValidateStoreFor builds the validating store both helpers need. A template
+// path and a workflow path reach it the same way; only the option they land in
+// differs.
+func newValidateStoreFor(t *testing.T, executionID string, templatePaths, workflowPaths []string) (*Store, *bytes.Buffer) {
+	t.Helper()
+
 	options := testutils.DefaultOptions.Copy()
 	var output bytes.Buffer
 	logger := &gologger.Logger{}
@@ -254,7 +263,8 @@ func newValidateStore(t *testing.T, executionID, templatePath string) (*Store, *
 	logger.SetMaxLevel(levels.LevelDebug)
 	options.Logger = logger
 	options.ExecutionId = executionID
-	options.Templates = []string{templatePath}
+	options.Templates = templatePaths
+	options.Workflows = workflowPaths
 	options.Validate = true
 	options.TemplateLoadingConcurrency = 1
 	testutils.Init(options)
@@ -1111,37 +1121,7 @@ http:
 func newWorkflowValidateStore(t *testing.T, executionID string, workflowPaths []string) (*Store, *bytes.Buffer) {
 	t.Helper()
 
-	options := testutils.DefaultOptions.Copy()
-	var output bytes.Buffer
-	logger := &gologger.Logger{}
-	logger.SetFormatter(formatter.NewCLI(false))
-	logger.SetWriter(&utils.CaptureWriter{Buffer: &output})
-	logger.SetMaxLevel(levels.LevelDebug)
-	options.Logger = logger
-	options.ExecutionId = executionID
-	options.Workflows = workflowPaths
-	options.Validate = true
-	options.TemplateLoadingConcurrency = 1
-	testutils.Init(options)
-	t.Cleanup(func() {
-		testutils.Cleanup(options)
-	})
-
-	catalog := disk.NewCatalog("")
-	executerOpts := testutils.NewMockExecuterOptions(options, nil)
-	executerOpts.Catalog = catalog
-	parser := templates.NewParser()
-	parser.ShouldValidate = true
-	executerOpts.Parser = parser
-	executerOpts.Logger = options.Logger
-
-	workflowLoader, err := workflow.NewLoader(executerOpts)
-	require.NoError(t, err)
-	executerOpts.WorkflowLoader = workflowLoader
-
-	store, err := New(NewConfig(options, catalog, executerOpts))
-	require.NoError(t, err)
-	return store, &output
+	return newValidateStoreFor(t, executionID, nil, workflowPaths)
 }
 
 const validateWorkflowBaseTemplate = `id: base-template
