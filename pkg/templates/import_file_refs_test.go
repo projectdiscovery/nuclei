@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -149,6 +150,33 @@ func TestSignedHelperImportVerifiesFromAnotherWorkingDirectory(t *testing.T) {
 	// verdict even though the template file itself is untouched.
 	require.NoError(t, os.WriteFile(helperPath, []byte(`Export("tampered-code")`), 0o600))
 	require.False(t, parse().Verified)
+}
+
+// TestSigningRefusesAnImportThatExistsButCannotBeRead covers a helper that is
+// there and unreadable while a file of the same name sits in the working
+// directory: signing has to fail instead of covering the working-directory
+// copy, which is not the file the template references.
+func TestSigningRefusesAnImportThatExistsButCannotBeRead(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a file with no permission bits is still readable here")
+	}
+
+	templateSigner := ciTemplateSigner(t)
+	templatePath, helperPath := importFixture(t, relativeImportTemplate)
+	require.NoError(t, os.Chmod(helperPath, 0o000))
+	t.Cleanup(func() {
+		_ = os.Chmod(helperPath, 0o600)
+	})
+
+	// a readable helper under the name the template references, in a directory
+	// that is not the template's
+	otherDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(otherDir, "helper.js"), []byte(`Export("elsewhere")`), 0o600))
+	t.Chdir(otherDir)
+
+	err := templates.SignTemplate(templateSigner, templatePath)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "could not read the import")
 }
 
 // A template path may be relative: the reference has to resolve against it
