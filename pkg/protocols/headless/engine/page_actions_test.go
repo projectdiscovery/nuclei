@@ -1246,11 +1246,9 @@ func TestHeadlessRunHonorsParentCancellation(t *testing.T) {
 
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, page)
-	// What this asserts is that a cancelled scan returns before the page timeout
-	// is waited out, not that a browser tears down in a fixed number of seconds.
-	// The bound is therefore the timeout it has to beat, minus a second: a scan
-	// that ignores the cancellation and waits the timeout out cannot pass it, and
-	// a loaded runner has room to close the page.
+	// The bound is the page timeout minus a second: a scan that ignores the
+	// cancellation and waits out the timeout can't pass it, and a loaded runner
+	// still has time to close the page inside Run.
 	require.Less(t, time.Since(startedAt), pageTimeout-time.Second, "cancellation waited out the page timeout")
 }
 
