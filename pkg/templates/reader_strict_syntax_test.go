@@ -55,4 +55,18 @@ http:
 			require.Equal(t, "reader-strict", parsed.ID)
 		})
 	}
+
+	// An SDK caller sets the option on its own Options and leaves the engine's
+	// parser strict, so the option has to be honoured on this path too.
+	t.Run("sdk option without a lax parser", func(t *testing.T) {
+		sdkOpts := executerOpts.Copy()
+		sdkOpts.Parser = templates.NewParser()
+		options := *sdkOpts.Options
+		options.NoStrictSyntax = true
+		sdkOpts.Options = &options
+
+		parsed, err := templates.ParseTemplateFromReader(strings.NewReader(base), nil, sdkOpts)
+		require.NoError(t, err, "NoStrictSyntax on the options must be honoured")
+		require.Equal(t, "reader-strict", parsed.ID)
+	})
 }

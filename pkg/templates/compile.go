@@ -27,7 +27,6 @@ import (
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
-	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 	"github.com/projectdiscovery/utils/errkit"
 	stringsutil "github.com/projectdiscovery/utils/strings"
@@ -843,22 +842,14 @@ func parseTemplateNoVerify(data []byte, srcOptions *protocols.ExecutorOptions) (
 
 	var err error
 
-	// template.Path is empty here, so the format resolves to the YAML default;
-	// the format-specific branches are kept in step with the strictness anyway
-	// so a future format hint cannot reintroduce a lax parse.
+	// template.Path is empty here, so the format resolves to the YAML default
+	// and only the default arm runs. The JSON and YAML arms keep their strict
+	// decoders, as before.
 	switch config.GetTemplateFormatFromExt(template.Path) {
 	case config.JSON:
-		if noStrictSyntax {
-			err = json.Unmarshal(data, template)
-		} else {
-			err = template.unmarshalJSONStrict(data)
-		}
+		err = template.unmarshalJSONStrict(data)
 	case config.YAML:
-		if noStrictSyntax {
-			err = yaml.Unmarshal(data, template)
-		} else {
-			err = yaml.UnmarshalStrict(data, template)
-		}
+		err = yaml.UnmarshalStrict(data, template)
 	default:
 		// assume its yaml
 		if noStrictSyntax {
@@ -878,11 +869,16 @@ func parseTemplateNoVerify(data []byte, srcOptions *protocols.ExecutorOptions) (
 	return prepareTemplate(template, srcOptions)
 }
 
-// templateNoStrictSyntax reports the strictness of the parser driving a parse.
-// Options without a [Parser] (hand-built ExecutorOptions, tests) keep the
-// historical lax behaviour rather than guessing a setting.
+// templateNoStrictSyntax reports the strictness of a parse. An SDK caller sets
+// [types.Options.NoStrictSyntax] on its own options and leaves the engine's
+// parser strict, so that setting is honoured first. Options without a [Parser]
+// (hand-built ExecutorOptions, tests) keep the historical lax behaviour rather
+// than guessing a setting.
 func templateNoStrictSyntax(options *protocols.ExecutorOptions) bool {
 	if options == nil {
+		return true
+	}
+	if options.Options != nil && options.Options.NoStrictSyntax {
 		return true
 	}
 	parser, ok := options.Parser.(*Parser)
