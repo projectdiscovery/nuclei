@@ -7,6 +7,7 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
 	"github.com/projectdiscovery/nuclei/v3/pkg/keys"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
@@ -83,6 +84,14 @@ func stepPathFromWorkflow(workflowPath, stepPath string) string {
 	return filepath.Join(filepath.Dir(workflowPath), stepPath)
 }
 
+// catalogFindsTemplate reports whether the catalog resolves a template path to
+// at least one file. The scan filters are not applied here: a template they drop
+// still counts as found.
+func catalogFindsTemplate(cat catalog.Catalog, templatePath string) bool {
+	matches, err := cat.GetTemplatePath(templatePath)
+	return err == nil && len(matches) > 0
+}
+
 // describeWorkflowStep names a workflow step by the templates it selects.
 func describeWorkflowStep(workflow *workflows.WorkflowTemplate) string {
 	if !workflow.Tags.IsEmpty() {
@@ -99,16 +108,19 @@ func parseWorkflowTemplate(workflowPath string, workflow *workflows.WorkflowTemp
 	if !subTemplateTags.IsEmpty() {
 		paths = loader.GetTemplatePathsByTags(subTemplateTags.ToSlice(), noValidate)
 	} else {
-		paths = loader.GetTemplatePaths([]string{workflow.Template}, noValidate)
-		if len(paths) == 0 {
-			// A step names its template relative to the workflow that holds it,
-			// and a workflow and its subtemplates usually sit in one directory.
-			// The path used to resolve against the working directory only, so a
-			// workflow run from anywhere else loaded no subtemplates at all.
-			if resolved := stepPathFromWorkflow(workflowPath, workflow.Template); resolved != workflow.Template {
-				paths = loader.GetTemplatePaths([]string{resolved}, noValidate)
-			}
+		// A step names its template relative to the workflow that holds it, and
+		// a workflow and its subtemplates usually sit in one directory. The path
+		// resolved against the working directory and the templates directory
+		// only, so a workflow run from anywhere else loaded no subtemplates at
+		// all. Resolve against the workflow only when the catalog cannot find
+		// the step's own path: a step that the filters drop is still found, and
+		// looking it up again under the workflow would load a template the
+		// filters excluded, or log an error for a path that never existed.
+		stepPath := workflow.Template
+		if options.Catalog == nil || !catalogFindsTemplate(options.Catalog, stepPath) {
+			stepPath = stepPathFromWorkflow(workflowPath, stepPath)
 		}
+		paths = loader.GetTemplatePaths([]string{stepPath}, noValidate)
 	}
 	if len(paths) == 0 {
 		return nil
