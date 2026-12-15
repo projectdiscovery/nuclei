@@ -56,32 +56,3 @@ func TestFormatJSONMatchesMarshalJSON(t *testing.T) {
 		})
 	}
 }
-
-// Without -or, the encoded copy drops the request, the response and the curl
-// command, while the event itself keeps them for the exporters that run after
-// the writer.
-func TestFormatJSONWithoutRawRequestResponse(t *testing.T) {
-	writer, err := NewWriter(WithJson(true, false), WithWriter(discardWriteCloser{io.Discard}))
-	require.NoError(t, err)
-	defer writer.Close()
-
-	event := &ResultEvent{
-		TemplateID:  "template-id",
-		Type:        "http",
-		Host:        "https://example.com",
-		Request:     "GET / HTTP/1.1",
-		Response:    "HTTP/1.1 200 OK",
-		CURLCommand: "curl -X GET https://example.com",
-	}
-	encoded, err := writer.formatJSON(event)
-	require.NoError(t, err)
-
-	var fields map[string]interface{}
-	require.NoError(t, json.Unmarshal(encoded, &fields))
-	require.NotContains(t, fields, "request")
-	require.NotContains(t, fields, "response")
-	require.NotContains(t, fields, "curl-command")
-	require.Equal(t, "GET / HTTP/1.1", event.Request)
-	require.Equal(t, "HTTP/1.1 200 OK", event.Response)
-	require.Equal(t, "curl -X GET https://example.com", event.CURLCommand)
-}

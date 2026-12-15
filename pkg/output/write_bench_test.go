@@ -8,7 +8,6 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
-	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
 
 type discardWriteCloser struct{ io.Writer }
@@ -54,8 +53,7 @@ func BenchmarkStandardWriterWrite(b *testing.B) {
 
 			b.ReportAllocs()
 			b.SetBytes(int64(len(response.body)))
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
+			for b.Loop() {
 				event := benchResultEvent(response.body)
 				event.Timestamp = time.Now()
 				if err := writer.Write(event); err != nil {
@@ -64,32 +62,4 @@ func BenchmarkStandardWriterWrite(b *testing.B) {
 			}
 		})
 	}
-}
-
-// BenchmarkMarshalNesting compares encoding the event through its
-// MarshalJSON method, which encodes the metadata copy into its own buffer, with
-// encoding the same fields directly.
-func BenchmarkMarshalNesting(b *testing.B) {
-	body := "HTTP/1.1 200 OK\r\nServer: nginx\r\n\r\n" + strings.Repeat("<div>lorem ipsum</div>", 4500)
-	event := benchResultEvent(body)
-
-	b.Run("through-marshaljson", func(b *testing.B) {
-		b.ReportAllocs()
-		b.SetBytes(int64(len(body)))
-		for i := 0; i < b.N; i++ {
-			if _, err := json.Marshal(event); err != nil {
-				b.Fatal(err)
-			}
-		}
-	})
-	b.Run("direct-fields", func(b *testing.B) {
-		type plainResultEvent ResultEvent
-		b.ReportAllocs()
-		b.SetBytes(int64(len(body)))
-		for i := 0; i < b.N; i++ {
-			if _, err := json.Marshal((*plainResultEvent)(event)); err != nil {
-				b.Fatal(err)
-			}
-		}
-	})
 }
