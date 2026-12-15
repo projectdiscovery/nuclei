@@ -269,8 +269,9 @@ func findVariableMatches(data string) [][]string {
 
 // sectionMarkerRegex matches the §name§ form of a template marker. The replacer
 // substitutes this form as well as {{name}}, so a marker of this form that
-// survived rendering is as unresolved as a brace one.
-var sectionMarkerRegex = regexp.MustCompile(`§([^§\n]+)§`)
+// survived rendering is as unresolved as a brace one. A name runs up to the next
+// section character, newlines included, as the replacer reads it.
+var sectionMarkerRegex = regexp.MustCompile(`§([^§]+)§`)
 
 // ContainsUnresolvedVariables returns an error with variable names if the passed
 // input contains unresolved {{<pattern-here>}} or §<pattern-here>§ variables.
