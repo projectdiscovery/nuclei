@@ -118,7 +118,7 @@ func (e *Engine) runWorkflowStep(
 			} else {
 				// The extracts of a step belong to the workflow, not only to the
 				// step's subtemplates: a later step referencing one of them reads
-				// it from the step input, which this step never filled before.
+				// it from the step input.
 				ctx.OnResult = func(result *output.InternalWrappedEvent) {
 					if result == nil || result.OperatorsResult == nil || result.OperatorsResult.Extracts == nil {
 						return

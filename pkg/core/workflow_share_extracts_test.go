@@ -20,8 +20,30 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 )
+
+// newStepExecuter writes source to a template file in dir, parses it, compiles
+// it, and returns the template with the options it was compiled with.
+func newStepExecuter(t *testing.T, options *types.Options, dir, id, source string) (*templates.Template, *protocols.ExecutorOptions) {
+	t.Helper()
+	path := filepath.Join(dir, id+".yaml")
+	require.NoError(t, os.WriteFile(path, []byte(source), 0o600))
+
+	executerOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   id,
+		Info: model.Info{Name: id, SeverityHolder: severity.Holder{Severity: severity.Info}},
+	})
+	executerOptions.Parser = templates.NewParser()
+	executerOptions.Catalog = disk.NewCatalog("")
+	t.Cleanup(executerOptions.RateLimiter.Stop)
+
+	template, err := templates.Parse(path, nil, executerOptions)
+	require.NoError(t, err, "could not parse the step template")
+	require.NoError(t, template.Executer.Compile(), "could not compile the step template")
+	return template, executerOptions
+}
 
 const extractingStepSource = `id: share-extracting
 
@@ -82,40 +104,18 @@ func TestWorkflowStepExtractsReachTheNextStep(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	dir := t.TempDir()
-	extractingPath := filepath.Join(dir, "extracting.yaml")
-	usingPath := filepath.Join(dir, "using.yaml")
-	require.NoError(t, os.WriteFile(extractingPath, []byte(extractingStepSource), 0o600))
-	require.NoError(t, os.WriteFile(usingPath, []byte(usingStepSource), 0o600))
-
 	// each template of a scan runs with its own options
-	stepExecuter := func(id, path string) (*workflows.ProtocolExecuterPair, *protocols.ExecutorOptions) {
-		executerOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
-			ID:   id,
-			Info: model.Info{Name: id, SeverityHolder: severity.Holder{Severity: severity.Info}},
-		})
-		executerOptions.Parser = templates.NewParser()
-		executerOptions.Catalog = disk.NewCatalog("")
-		t.Cleanup(executerOptions.RateLimiter.Stop)
-
-		template, err := templates.Parse(path, nil, executerOptions)
-		require.NoError(t, err, "could not parse the step template")
-		require.NoError(t, template.Executer.Compile(), "could not compile the step template")
-
-		return &workflows.ProtocolExecuterPair{Executer: template.Executer, Options: executerOptions}, executerOptions
-	}
-
-	extracting, extractingOptions := stepExecuter("share-extracting", extractingPath)
-	using, usingOptions := stepExecuter("share-using", usingPath)
+	dir := t.TempDir()
+	extractingTemplate, extractingOptions := newStepExecuter(t, options, dir, "share-extracting", extractingStepSource)
+	usingTemplate, usingOptions := newStepExecuter(t, options, dir, "share-using", usingStepSource)
 
 	workflow := &workflows.Workflow{
 		Options: extractingOptions,
 		Workflows: []*workflows.WorkflowTemplate{
-			{Executers: []*workflows.ProtocolExecuterPair{extracting}},
-			{Executers: []*workflows.ProtocolExecuterPair{using}},
+			{Executers: []*workflows.ProtocolExecuterPair{{Executer: extractingTemplate.Executer, Options: extractingOptions}}},
+			{Executers: []*workflows.ProtocolExecuterPair{{Executer: usingTemplate.Executer, Options: usingOptions}}},
 		},
 	}
-	_ = usingOptions
 
 	engine := &Engine{}
 	input := contextargs.NewWithInput(context.Background(), server.URL)
@@ -218,35 +218,16 @@ func TestWorkflowStepDropsAliasesOfAReplacedExtract(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	dir := t.TempDir()
-	stepExecuter := func(id, source string) (*workflows.ProtocolExecuterPair, *protocols.ExecutorOptions) {
-		path := filepath.Join(dir, id+".yaml")
-		require.NoError(t, os.WriteFile(path, []byte(source), 0o600))
-
-		executerOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
-			ID:   id,
-			Info: model.Info{Name: id, SeverityHolder: severity.Holder{Severity: severity.Info}},
-		})
-		executerOptions.Parser = templates.NewParser()
-		executerOptions.Catalog = disk.NewCatalog("")
-		t.Cleanup(executerOptions.RateLimiter.Stop)
-
-		template, err := templates.Parse(path, nil, executerOptions)
-		require.NoError(t, err, "could not parse the step template")
-		require.NoError(t, template.Executer.Compile(), "could not compile the step template")
-
-		return &workflows.ProtocolExecuterPair{Executer: template.Executer, Options: executerOptions}, executerOptions
-	}
-
-	twoValues, twoOptions := stepExecuter("share-alias-two", twoValueExtractingStepSource)
-	oneValue, _ := stepExecuter("share-alias-one", oneValueExtractingStepSource)
-	using, _ := stepExecuter("share-alias-using", aliasUsingStepSource)
+	twoValuesTemplate, twoOptions := newStepExecuter(t, options, dir, "share-alias-two", twoValueExtractingStepSource)
+	oneValueTemplate, oneValueOptions := newStepExecuter(t, options, dir, "share-alias-one", oneValueExtractingStepSource)
+	usingTemplate, usingOptions := newStepExecuter(t, options, dir, "share-alias-using", aliasUsingStepSource)
 
 	workflow := &workflows.Workflow{
 		Options: twoOptions,
 		Workflows: []*workflows.WorkflowTemplate{
-			{Executers: []*workflows.ProtocolExecuterPair{twoValues}},
-			{Executers: []*workflows.ProtocolExecuterPair{oneValue}},
-			{Executers: []*workflows.ProtocolExecuterPair{using}},
+			{Executers: []*workflows.ProtocolExecuterPair{{Executer: twoValuesTemplate.Executer, Options: twoOptions}}},
+			{Executers: []*workflows.ProtocolExecuterPair{{Executer: oneValueTemplate.Executer, Options: oneValueOptions}}},
+			{Executers: []*workflows.ProtocolExecuterPair{{Executer: usingTemplate.Executer, Options: usingOptions}}},
 		},
 	}
 
@@ -332,32 +313,14 @@ func TestWorkflowClusteredStepExtractsReachTheNextStep(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	dir := t.TempDir()
-	parse := func(id, source string) (*templates.Template, *protocols.ExecutorOptions) {
-		path := filepath.Join(dir, id+".yaml")
-		require.NoError(t, os.WriteFile(path, []byte(source), 0o600))
-
-		executerOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
-			ID:   id,
-			Info: model.Info{Name: id, SeverityHolder: severity.Holder{Severity: severity.Info}},
-		})
-		executerOptions.Parser = templates.NewParser()
-		executerOptions.Catalog = disk.NewCatalog("")
-		t.Cleanup(executerOptions.RateLimiter.Stop)
-
-		template, err := templates.Parse(path, nil, executerOptions)
-		require.NoError(t, err, "could not parse %s", id)
-		require.NoError(t, template.Executer.Compile(), "could not compile %s", id)
-		return template, executerOptions
-	}
-
-	extracting, extractingOptions := parse("share-cluster-extracting", clusteredExtractingStepSource)
-	twin, _ := parse("share-cluster-twin", clusteredTwinStepSource)
+	extracting, extractingOptions := newStepExecuter(t, options, dir, "share-cluster-extracting", clusteredExtractingStepSource)
+	twin, _ := newStepExecuter(t, options, dir, "share-cluster-twin", clusteredTwinStepSource)
 
 	clustered, clusterCount, _ := templates.ClusterTemplates([]*templates.Template{extracting, twin}, extractingOptions)
 	require.Equal(t, 2, clusterCount, "the step's two templates send the same request, so they cluster")
 	require.Len(t, clustered, 1)
 
-	using, usingOptions := parse("share-cluster-using", usingStepSource)
+	using, usingOptions := newStepExecuter(t, options, dir, "share-cluster-using", usingStepSource)
 
 	workflow := &workflows.Workflow{
 		Options: extractingOptions,
