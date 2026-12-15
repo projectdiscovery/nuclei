@@ -246,7 +246,7 @@ func TestValidateTemplatesWarnsOnUnsignedCodeTemplate(t *testing.T) {
 	require.NoError(t, store.ValidateTemplates(), "an unsigned template is well formed, and signing is a later step")
 	require.Contains(t, output.String(), "would be skipped by the scan")
 	require.Contains(t, output.String(), "unsigned-code-validate")
-	require.Contains(t, output.String(), "code")
+	require.Contains(t, output.String(), "Unsigned code template")
 }
 
 // TestValidateTemplatesWarnsOnUnsignedJavascriptTemplate covers the second gate
@@ -263,7 +263,7 @@ func TestValidateTemplatesWarnsOnUnsignedJavascriptTemplate(t *testing.T) {
 	require.NoError(t, store.ValidateTemplates())
 	require.Contains(t, output.String(), "would be skipped by the scan")
 	require.Contains(t, output.String(), "unsigned-javascript-validate")
-	require.Contains(t, output.String(), "javascript")
+	require.Contains(t, output.String(), "Unsigned javascript template")
 }
 
 const unsignedRequestSignatureTemplate = `id: unsigned-request-signature-validate

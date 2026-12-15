@@ -114,17 +114,15 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 			continue
 		}
 
-		if template.HasCodeRequest() && !template.Verified {
-			// unverified code templates are not allowed in workflows
-			stats.Increment(SkippedUnverifiedCodeTemplateStats)
-			gologger.Warning().Msgf("Skipping unverified code template(s) from workflow: %v\n", path)
-			continue
-		}
-
-		if template.IsUnsignedJavascriptTemplate() {
-			// unverified javascript templates are not allowed in workflows
-			stats.Increment(SkippedUnverifiedJavascriptTemplateStats)
-			gologger.Warning().Msgf("Skipping unverified javascript template(s) from workflow: %v\n", path)
+		// The scan's own unsigned gates decide which templates a workflow may run,
+		// so a gate that changes there changes here too.
+		if reason := template.UnsignedSkipReason(); reason == UnsignedSkipCode || reason == UnsignedSkipJavascript {
+			if reason == UnsignedSkipCode {
+				stats.Increment(SkippedUnverifiedCodeTemplateStats)
+			} else {
+				stats.Increment(SkippedUnverifiedJavascriptTemplateStats)
+			}
+			gologger.Warning().Msgf("Skipping unverified %s template(s) from workflow: %v\n", reason, path)
 			continue
 		}
 
@@ -136,7 +134,7 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 			continue
 		}
 
-		if template.UsesRequestSignature() && !template.Verified {
+		if template.UnsignedSkipReason() == UnsignedSkipRequestSignature {
 			stats.Increment(SkippedRequestSignatureTemplateStats)
 			continue
 		}
