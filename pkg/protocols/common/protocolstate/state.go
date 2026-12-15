@@ -254,6 +254,12 @@ func initDialers(options *types.Options) error {
 
 	_ = dialers.Set(options.ExecutionId, dialersInstance)
 
+	// The id has a dialer again, so the tracker that Close marked as closing is
+	// dropped: an id that is initialized again starts from a clean tracker, and
+	// its next Close waits for the attempts it counts. A registration that
+	// arrives after Close and before this point is still refused.
+	dialerAttempts.Delete(options.ExecutionId)
+
 	// Set a custom dialer for the "nucleitcp" protocol.  This is just plain TCP, but it's registered
 	// with a different name so that we do not clobber the "tcp" dialer in the event that nuclei is
 	// being included as a package in another application.
