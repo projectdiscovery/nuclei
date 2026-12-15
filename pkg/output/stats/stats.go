@@ -5,10 +5,12 @@
 package stats
 
 import (
+	"cmp"
 	_ "embed"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -220,11 +222,8 @@ func getTopN(m map[string]int, n int) []kv {
 		items = append(items, kv{k, v})
 	}
 
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].Value != items[j].Value {
-			return items[i].Value > items[j].Value
-		}
-		return items[i].Key < items[j].Key
+	slices.SortFunc(items, func(a, b kv) int {
+		return cmp.Or(cmp.Compare(b.Value, a.Value), strings.Compare(a.Key, b.Key))
 	})
 
 	if len(items) > n {
