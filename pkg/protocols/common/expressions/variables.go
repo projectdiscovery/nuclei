@@ -305,22 +305,50 @@ func ContainsUnresolvedBraceVariables(items ...string) error {
 
 // decodedSectionMarkers returns data with a percent-encoded § replaced by the
 // character, so a marker that reached the request as %C2%A7name%C2%A7 is read the
-// same way as §name§. The request builder escapes the path before the guard sees
-// it, and the brace form is read through its encoded spelling for the same reason.
-func decodedSectionMarkers(data string) string {
+// same way as §name§, and the offset in data each byte of the result came from,
+// so a decoded marker stays ordered against the ones read from the text as it is.
+//
+// Only the UTF-8 escape is decoded. A bare %A7 is left alone: it is also the last
+// byte of other escaped characters, so 大 (%E5%A4%A7) and Ч (%D0%A7) would turn
+// into markers.
+func decodedSectionMarkers(data string) (string, []int) {
 	if !strings.Contains(data, "%") {
-		return data
+		return data, nil
 	}
 
-	return sectionMarkerDecoder.Replace(data)
+	var decoded strings.Builder
+	decoded.Grow(len(data))
+	origin := make([]int, 0, len(data))
+	for i := 0; i < len(data); {
+		size := escapedSectionMarkerLen(data[i:])
+		if size == 0 {
+			origin = append(origin, i)
+			decoded.WriteByte(data[i])
+			i++
+
+			continue
+		}
+		for range len("§") {
+			origin = append(origin, i)
+		}
+		decoded.WriteString("§")
+		i += size
+	}
+
+	return decoded.String(), origin
 }
 
-// sectionMarkerDecoder decodes %C2%A7, the UTF-8 escape of §, in either case.
-// A bare %A7 is left alone: it is also the last byte of other escaped
-// characters, so 大 (%E5%A4%A7) and Ч (%D0%A7) would turn into markers.
-var sectionMarkerDecoder = strings.NewReplacer(
-	"%C2%A7", "§", "%c2%a7", "§", "%C2%a7", "§", "%c2%A7", "§",
-)
+// escapedSectionMarkerLen returns the length of the escaped § at the start of
+// data, in either case, or zero when there is none.
+func escapedSectionMarkerLen(data string) int {
+	for _, escaped := range []string{"%C2%A7", "%c2%a7", "%C2%A7", "%c2%A7"} {
+		if strings.HasPrefix(data, escaped) {
+			return len(escaped)
+		}
+	}
+
+	return 0
+}
 
 // unresolvedMarkerNames returns the names of the markers in data that rendering
 // did not resolve, in the order they appear.
@@ -349,17 +377,15 @@ func unresolvedMarkerNamesIn(data string, includeSections bool) []string {
 
 	var markers []foundMarker
 
-	scanned := data
-	if includeSections {
-		scanned = decodedSectionMarkers(data)
-	}
-
+	// The brace form is read from the text as it is: the key the replacer looks
+	// up is the text between the braces, so reading it through the decoded copy
+	// would reject a key that carries an escaped section character.
 	searched := 0
-	for _, match := range findVariableMatches(scanned) {
+	for _, match := range findVariableMatches(data) {
 		if len(match) < 2 {
 			continue
 		}
-		pos := strings.Index(scanned[searched:], match[0])
+		pos := strings.Index(data[searched:], match[0])
 		if pos < 0 {
 			continue
 		}
@@ -367,9 +393,8 @@ func unresolvedMarkerNamesIn(data string, includeSections bool) []string {
 		searched = pos + len(match[0])
 
 		// A name that holds a section marker is a name, not an expression the
-		// engine can solve: the section form is decoded for this scan, so its
-		// encoded spelling would otherwise read as an operator and the marker
-		// would be reported as resolved while the request still carries it.
+		// engine can solve: it is what the request carries, so the marker is
+		// reported instead of being read as an operator.
 		if strings.Contains(match[1], "§") {
 			markers = append(markers, foundMarker{pos: pos, name: match[1]})
 
@@ -388,11 +413,16 @@ func unresolvedMarkerNamesIn(data string, includeSections bool) []string {
 		markers = append(markers, foundMarker{pos: pos, name: match[1]})
 	}
 	if includeSections {
-		for _, section := range sectionMarkerRegex.FindAllStringSubmatchIndex(scanned, -1) {
+		decoded, origin := decodedSectionMarkers(data)
+		for _, section := range sectionMarkerRegex.FindAllStringSubmatchIndex(decoded, -1) {
 			if len(section) < 4 {
 				continue
 			}
-			markers = append(markers, foundMarker{pos: section[0], name: scanned[section[2]:section[3]]})
+			pos := section[0]
+			if len(origin) > 0 && pos < len(origin) {
+				pos = origin[pos]
+			}
+			markers = append(markers, foundMarker{pos: pos, name: decoded[section[2]:section[3]]})
 		}
 	}
 	sort.SliceStable(markers, func(i, j int) bool { return markers[i].pos < markers[j].pos })

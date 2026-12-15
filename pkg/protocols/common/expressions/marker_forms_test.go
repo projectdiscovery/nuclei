@@ -169,3 +169,14 @@ func TestEncodedSectionNameMatchesKnownNames(t *testing.T) {
 	require.EqualError(t, ContainsVariablesWithNames(known, "/api/%C2%A7missing%C2%A7/x"),
 		"unresolved variables with values found: missing")
 }
+
+// A brace name is read from the text as it is: the replacer looks up the key
+// between the braces, so a name that carries an escaped section character is
+// still that key, and the guard must not reject a name the template declares.
+func TestVariablesWithNamesKeepsAnEscapedSectionCharacterInABraceName(t *testing.T) {
+	names := map[string]interface{}{"a%C2%A7b": "value"}
+
+	require.NoError(t, ContainsVariablesWithNames(names, "{{a%C2%A7b}}"))
+	require.EqualError(t, ContainsVariablesWithNames(names, "{{a%C2%A7c}}"),
+		"unresolved variables with values found: a%C2%A7c")
+}
