@@ -191,11 +191,10 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 
 	var jsonObj interface{}
 
-	// Numbers are decoded as json.Number instead of float64. A JSON integer
-	// wider than 2^53 loses its last digits as a float64, so an id like
-	// 741234567890123456 came back as 741234567890123500 and a template that
-	// extracted it reported a value the target never sent. gojq turns a
-	// json.Number into an int64 or a big.Int, which keeps every digit.
+	// Decode numbers as json.Number, not float64: a float64 holds integers
+	// exactly only up to 2^53, so an id like 741234567890123456 would read back
+	// as 741234567890123500. gojq turns a json.Number into an int or a
+	// *big.Int, which keeps every digit.
 	if err := json.UnmarshalUseNumber([]byte(corpus), &jsonObj); err != nil {
 		return results
 	}
@@ -210,11 +209,9 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 			if _, ok := v.(error); ok {
 				break
 			}
-			// A decimal or exponent literal too large for a float64 becomes an
-			// infinity. The plain decoder refused the whole document for such a
-			// number, so the value was never extracted; skip the value so a
-			// document with one does not report "+Inf", and the rest of the
-			// document still extracts.
+			// gojq turns a decimal or exponent literal too large for a float64,
+			// such as 1e400, into an infinity. Skip any result that carries one
+			// instead of reporting "+Inf"; the other results still extract.
 			if hasNonFinite(v) {
 				continue
 			}
