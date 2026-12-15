@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -77,4 +78,50 @@ func TestRequestWithUnresolvedSectionMarkerIsNotSent(t *testing.T) {
 func TestRequestWithUnresolvedBraceMarkerIsNotSent(t *testing.T) {
 	hits, _ := executePathRequest(t, "/api/{{missing}}", "http://127.0.0.1")
 	require.Zero(t, hits)
+}
+
+// TestRequestWithSectionMarkerInATruncatedBodyIsNotSent covers the part of the
+// body a truncated dump leaves out: a section marker there has to stop the
+// request like one in the dumped bytes does.
+func TestRequestWithSectionMarkerInATruncatedBodyIsNotSent(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(server.Close)
+
+	options := testutils.DefaultOptions.Copy()
+	options.RequestSaveSize = 32
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "section-marker-body",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "section-marker-body"},
+	})
+
+	request := &httpprotocol.Request{
+		Path:   []string{server.URL + "/api"},
+		Method: httpprotocol.HTTPMethodTypeHolder{MethodType: httpprotocol.HTTPPost},
+		Body:   strings.Repeat("A", 200) + "=§missing§",
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Part:  "body",
+				Words: []string{"ok"},
+			}},
+		},
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	err := request.ExecuteWithResults(
+		contextargs.NewWithInput(context.Background(), server.URL),
+		nil,
+		nil,
+		func(event *output.InternalWrappedEvent) {},
+	)
+
+	require.NoError(t, err)
+	require.Zero(t, hits.Load(), "a request whose body carries an unresolved section marker must not reach the target")
 }

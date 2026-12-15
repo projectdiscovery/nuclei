@@ -1880,9 +1880,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		// checks stop at the first item without variables.
 		checked := []string{convUtil.String(dumpedRequest.data)}
 		if dumpedRequest.truncated > 0 {
-			if body := convUtil.String(generatedRequest.body()); strings.Contains(body, "{{") {
-				checked = append(checked, body)
-			}
+			checked = append(checked, convUtil.String(generatedRequest.body()))
 		}
 		for _, item := range checked {
 			var varErr error

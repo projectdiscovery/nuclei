@@ -41,6 +41,21 @@ func TestUnresolvedVariablesCheckCoversSectionMarkers(t *testing.T) {
 	}
 }
 
+// TestUnresolvedVariablesCheckLeavesOtherEscapedBytes covers text whose escape
+// sequences end in A7 without being an escaped §. The request builder writes §
+// as %C2%A7, so only that spelling can carry a section marker, and decoding a
+// bare %A7 turns ordinary escaped text into one.
+func TestUnresolvedVariablesCheckLeavesOtherEscapedBytes(t *testing.T) {
+	for _, data := range []string{
+		"/%E5%A4%A7%E5%A4%A7", // 大大
+		"/%D0%A7",             // Ч
+		"/%E3%81%A7",          // で
+		"/api/%A7missing%A7/x",
+	} {
+		require.NoError(t, ContainsUnresolvedVariables(data), "guard refused %q", data)
+	}
+}
+
 // TestMarkerFormsAgreeWithReplacer pins the property that makes the guard worth
 // having: if the replacer leaves a complete marker in the text, the guard reports
 // it. The two forms are checked side by side so they cannot drift apart, and the
@@ -132,7 +147,6 @@ func TestSectionMarkerNamesFromEncodedSpelling(t *testing.T) {
 	}{
 		{data: "/api/%C2%A7missing%C2%A7/x", want: "unresolved variables found: missing"},
 		{data: "/api/%c2%a7missing%c2%a7/x", want: "unresolved variables found: missing"},
-		{data: "/api/%A7missing%A7/x", want: "unresolved variables found: missing"},
 		// Encoded and brace markers in one string keep their document order.
 		{data: "/%C2%A7a%C2%A7/{{b}}/%C2%A7c%C2%A7", want: "unresolved variables found: a,b,c"},
 	} {

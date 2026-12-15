@@ -310,13 +310,16 @@ func decodedSectionMarkers(data string) string {
 	if !strings.Contains(data, "%") {
 		return data
 	}
-	replacer := strings.NewReplacer(
-		"%C2%A7", "§", "%c2%a7", "§", "%C2%a7", "§", "%c2%A7", "§",
-		"%A7", "§", "%a7", "§",
-	)
 
-	return replacer.Replace(data)
+	return sectionMarkerDecoder.Replace(data)
 }
+
+// sectionMarkerDecoder decodes %C2%A7, the UTF-8 escape of §, in either case.
+// A bare %A7 is left alone: it is also the last byte of other escaped
+// characters, so 大 (%E5%A4%A7) and Ч (%D0%A7) would turn into markers.
+var sectionMarkerDecoder = strings.NewReplacer(
+	"%C2%A7", "§", "%c2%a7", "§", "%C2%a7", "§", "%c2%A7", "§",
+)
 
 // unresolvedMarkerNames returns the names of the markers in data that rendering
 // did not resolve, in the order they appear.
