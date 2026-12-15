@@ -833,24 +833,19 @@ func sanitizeFileName(fileName string) string {
 	// A name that had characters replaced carries a digest of the name it came
 	// from: example.com:8080 and example.com_8080 are two hosts, and replacing
 	// the colon with an underscore would otherwise write the responses of both
-	// into one file. A name that needed no replacement keeps its plain form, so
-	// stored responses stay where they were.
-	digest := ""
-	if replaced {
-		digest = "_" + shortDigest(original)
-	}
-	if len(name)+len(digest) > maxStoredNameBytes {
-		cut := maxStoredNameBytes - len(digest)
-		if cut < 0 {
-			cut = 0
-		}
+	// into one file. A name that needed no replacement keeps its plain,
+	// readable form.
+	if len(name) > maxStoredNameBytes {
+		cut := maxStoredNameBytes
 		for cut > 0 && !utf8.RuneStart(name[cut]) {
 			cut--
 		}
-		name = name[:cut]
-		digest = "_" + shortDigest(original)
+		return name[:cut] + "_" + shortDigest(original)
 	}
-	return name + digest
+	if replaced {
+		return name + "_" + shortDigest(original)
+	}
+	return name
 }
 
 // shortDigest returns eight hexadecimal characters of the sha256 of value.
