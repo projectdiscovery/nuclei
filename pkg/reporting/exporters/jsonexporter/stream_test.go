@@ -276,13 +276,11 @@ func BenchmarkExportResult(b *testing.B) {
 	}
 	event := reportEvent(1, strings.Repeat("A", 2048))
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		if err := exporter.Export(event); err != nil {
 			b.Fatal(err)
 		}
 	}
-	b.StopTimer()
 	if err := exporter.Close(); err != nil {
 		b.Fatal(err)
 	}

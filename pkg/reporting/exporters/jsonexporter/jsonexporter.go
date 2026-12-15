@@ -1,7 +1,6 @@
 package jsonexporter
 
 import (
-	"io"
 	"os"
 	"sync"
 
@@ -43,10 +42,13 @@ type Exporter struct {
 	size int64
 	// rows is the number of results already written to the file.
 	rows int
-	// writeErr is the first failure to append a result. A failed exporter
-	// reports it again instead of appending to a file it could not keep valid.
+	// writeErr is the first failure to append a result. Close reports it, so a
+	// finding that did not reach the report is not lost silently.
 	writeErr error
-	closed   bool
+	// broken is set when a failure left the report invalid. Later results are
+	// refused from then on: there is no whole array left to append to.
+	broken error
+	closed bool
 }
 
 // Options contains the configuration options for JSON exporter client
@@ -100,8 +102,8 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	if exporter.closed {
 		return errClosed
 	}
-	if exporter.writeErr != nil {
-		return exporter.writeErr
+	if exporter.broken != nil {
+		return exporter.broken
 	}
 
 	// Work on a copy: every exporter is handed the same event.
@@ -119,8 +121,9 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 
 	if exporter.file == nil {
 		if err := exporter.openLocked(); err != nil {
-			exporter.writeErr = err
-			return err
+			// Nothing to append to at all, so every later result would fail the
+			// same way.
+			return exporter.failLocked(err, true)
 		}
 	}
 
@@ -140,19 +143,19 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	offset := exporter.size - int64(len(closeReport))
 	written, err := exporter.file.WriteAt(payload, offset)
 	if err != nil {
-		exporter.writeErr = errors.Wrap(err, "failed to append to JSON report")
+		appendErr := errors.Wrap(err, "failed to append to JSON report")
 		if written == 0 {
 			// Nothing reached the file, so the array is still whole and there is
 			// nothing to restore. Trying anyway would remove its bracket on a
 			// full disk that refuses the write that puts the bracket back.
-			return exporter.writeErr
+			return exporter.failLocked(appendErr, false)
 		}
 		// Put the array back the way it was before the failed append, so the
 		// report keeps parsing instead of ending in half a result.
 		if rollbackErr := exporter.restoreLocked(); rollbackErr != nil {
-			return multierr.Combine(exporter.writeErr, rollbackErr)
+			return exporter.failLocked(multierr.Combine(appendErr, rollbackErr), true)
 		}
-		return exporter.writeErr
+		return exporter.failLocked(appendErr, false)
 	}
 	exporter.size = offset + int64(len(payload))
 	exporter.rows++
@@ -169,8 +172,9 @@ func (exporter *Exporter) appendSequentialLocked(obj []byte) error {
 	}
 	payload = append(payload, obj...)
 	if _, err := exporter.file.Write(payload); err != nil {
-		exporter.writeErr = errors.Wrap(err, "failed to append to JSON report")
-		return exporter.writeErr
+		// A target written in order cannot be rolled back, so half a result
+		// stays where it is and the array cannot be closed.
+		return exporter.failLocked(errors.Wrap(err, "failed to append to JSON report"), true)
 	}
 	exporter.rows++
 	return nil
@@ -186,7 +190,7 @@ func (exporter *Exporter) openLocked() error {
 	}
 	exporter.file = file
 	exporter.size = 0
-	exporter.seekable = isSeekable(file)
+	exporter.seekable = exportfile.IsSeekable(file)
 	if !exporter.seekable {
 		if _, err := file.Write([]byte(openReport)); err != nil {
 			_ = file.Close()
@@ -205,13 +209,6 @@ func (exporter *Exporter) openLocked() error {
 	return nil
 }
 
-// isSeekable reports whether writes can be placed at an offset. A pipe or a
-// device cannot, and writing to one has to stay in order.
-func isSeekable(file *os.File) bool {
-	_, err := file.Seek(0, io.SeekCurrent)
-	return err == nil
-}
-
 // restoreLocked returns the file to the last complete array after a partial
 // append: put the closing bracket back first, which the write overwrote, and
 // only then drop the bytes of the result that did not finish. Doing it in this
@@ -226,6 +223,20 @@ func (exporter *Exporter) restoreLocked() error {
 		return errors.Wrap(err, "failed to restore JSON report")
 	}
 	return nil
+}
+
+// failLocked records the first failure to write a result and returns it. A
+// later result is refused only when the failure left the report invalid: a
+// failure that kept the array whole leaves the next result something to append
+// to, and the finding it lost still reaches the user through Close.
+func (exporter *Exporter) failLocked(err error, broken bool) error {
+	if exporter.writeErr == nil {
+		exporter.writeErr = err
+	}
+	if broken && exporter.broken == nil {
+		exporter.broken = err
+	}
+	return err
 }
 
 // Close closes the report. It is safe to call more than once, and it reports a

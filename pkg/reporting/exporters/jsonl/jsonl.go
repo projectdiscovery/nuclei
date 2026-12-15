@@ -1,7 +1,6 @@
 package jsonl
 
 import (
-	"io"
 	"os"
 	"sync"
 
@@ -145,17 +144,12 @@ func (exporter *Exporter) openLocked() error {
 	}
 	exporter.outputFile = file
 	exporter.written = 0
-	exporter.seekable = isSeekable(file)
+	exporter.seekable = exportfile.IsSeekable(file)
 	return nil
 }
 
 // isSeekable reports whether writes can be placed at an offset. A pipe or a
 // device cannot, and writing to one has to stay in order.
-func isSeekable(file *os.File) bool {
-	_, err := file.Seek(0, io.SeekCurrent)
-	return err == nil
-}
-
 // writeRowLocked appends one marshaled line to the file, opening it first when
 // this is the first row.
 func (exporter *Exporter) writeRowLocked(obj []byte) error {
