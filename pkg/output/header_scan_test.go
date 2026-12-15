@@ -157,8 +157,6 @@ func TestHeaderScanMasksWhereTheRegexpMasks(t *testing.T) {
 	}
 }
 
-// Every present key is masked in one pass over the body, and a key the presence
-// check ruled out is not looked for.
 // A key made of whitespace matches at almost every byte of a whitespace-heavy
 // body, and every match used to walk the whitespace run after it, so the scan
 // retried the same run once per byte: 4KB took 7ms, 16KB 88ms and 64KB 1.5s.
@@ -174,6 +172,8 @@ func TestHeaderScanStaysLinearOnWhitespaceKeys(t *testing.T) {
 	}
 }
 
+// Every present key is masked in one pass over the body, and a key the presence
+// check ruled out is not looked for.
 func TestRedactHeaderValuesMasksEveryPresentKey(t *testing.T) {
 	set := compileRedactPatterns(defaultRedactKeys)
 	present := make([]bool, len(set.keysLower))
