@@ -28,8 +28,8 @@ func numericParameterLimit(intSize int) (maxDigits, minMagnitude string) {
 // strconv.Atoi accepts here. A parameter with more digits than that after its
 // leading zeros does not parse as a number, which is what Atoi would answer.
 var (
-	maxInt64Digits, minInt64Magnitude = numericParameterLimit(strconv.IntSize)
-	maxNumericParameterLen            = len(maxInt64Digits)
+	maxIntDigits, minIntMagnitude = numericParameterLimit(strconv.IntSize)
+	maxNumericParameterLen        = len(maxIntDigits)
 )
 
 // isNumericParameter reports whether parameter is a number, the way
@@ -62,9 +62,9 @@ func isNumericParameter(parameter string) bool {
 	}
 	if len(digits) == maxNumericParameterLen {
 		// A number this wide only parses when it fits in an int.
-		limit := maxInt64Digits
+		limit := maxIntDigits
 		if negative {
-			limit = minInt64Magnitude
+			limit = minIntMagnitude
 		}
 		if digits > limit {
 			return false

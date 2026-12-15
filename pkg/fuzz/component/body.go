@@ -42,11 +42,9 @@ func (b *Body) Parse(req *retryablehttp.Request) (bool, error) {
 
 	contentType := req.Header.Get("Content-Type")
 
-	// The body of a built request is already in memory as an httpbody.Body, so
-	// View hands back those bytes instead of reading and copying the whole body
-	// again; it restores the request body in the cases where it has to read.
-	// The string aliases the same bytes, which the request body never mutates
-	// in place, so the parsed component does not hold a second copy either.
+	// View returns the bytes of an httpbody.Body without copying them; any
+	// other body is read once through GetBody. The string aliases those bytes,
+	// which nothing mutates, so the parse does not make a second copy.
 	data, err := httpbody.View(req)
 	if err != nil {
 		return false, errors.Wrap(err, "could not read body")

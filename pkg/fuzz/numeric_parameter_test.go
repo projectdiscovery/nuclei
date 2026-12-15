@@ -50,16 +50,13 @@ func TestNumericParameterLimitFollowsIntSize(t *testing.T) {
 // long parameter must not be copied to decide that it is not a number.
 func TestNumericParameterDetectionDoesNotCopy(t *testing.T) {
 	body := strings.Repeat("a", 1<<20)
-	result := testing.Benchmark(func(b *testing.B) {
-		for i := 0; i < b.N; i++ {
-			if isNumericParameter(body) {
-				b.Fatal("a body of letters is not a number")
-			}
+	allocs := testing.AllocsPerRun(10, func() {
+		if isNumericParameter(body) {
+			t.Fatal("a body of letters is not a number")
 		}
 	})
-	t.Logf("%d B/op for a %d byte parameter", result.AllocedBytesPerOp(), len(body))
-	if result.AllocedBytesPerOp() > 0 {
-		t.Fatalf("deciding that a parameter is not a number allocated %d bytes", result.AllocedBytesPerOp())
+	if allocs > 0 {
+		t.Fatalf("deciding that a parameter is not a number allocated %v times", allocs)
 	}
 }
 
