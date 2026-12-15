@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,20 +81,7 @@ func subValueServer(t *testing.T) (*httptest.Server, func() []string) {
 		paths = append(paths, r.URL.Path)
 		pathsMu.Unlock()
 
-		body := "ok"
-		switch r.URL.Path {
-		case "/sub":
-			body = "token=abc"
-		case "/parent":
-			body = "shared=first"
-		case "/sub-shared":
-			body = "shared=second"
-		case "/sib-a":
-			body = "val=a"
-		case "/sib-b":
-			body = "val=b"
-		}
-		_, _ = io.WriteString(w, body)
+		_, _ = io.WriteString(w, "ok")
 	}))
 	t.Cleanup(server.Close)
 
@@ -164,12 +152,15 @@ func TestWorkflowNestedSubtemplatesFinishWithOneThread(t *testing.T) {
 		Subtemplates: []*workflows.WorkflowTemplate{{Executers: []*workflows.ProtocolExecuterPair{leaf}}},
 	}
 	require.NoError(t, innerMatcher.Compile())
+	// Two nested steps take both pool slots (one template thread becomes two),
+	// so a step that kept its slot while waiting for its leaf would hang.
+	nestedStep := &workflows.WorkflowTemplate{
+		Executers: []*workflows.ProtocolExecuterPair{nested},
+		Matchers:  []*workflows.Matcher{innerMatcher},
+	}
 	outerMatcher := &workflows.Matcher{
-		Name: stringslice.New([]string{"ok-matcher"}),
-		Subtemplates: []*workflows.WorkflowTemplate{{
-			Executers: []*workflows.ProtocolExecuterPair{nested},
-			Matchers:  []*workflows.Matcher{innerMatcher},
-		}},
+		Name:         stringslice.New([]string{"ok-matcher"}),
+		Subtemplates: []*workflows.WorkflowTemplate{nestedStep, nestedStep},
 	}
 	require.NoError(t, outerMatcher.Compile())
 
@@ -197,4 +188,101 @@ func TestWorkflowNestedSubtemplatesFinishWithOneThread(t *testing.T) {
 	}
 
 	require.Contains(t, requestedPaths(), "/leaf", "the subtemplate of a subtemplate ran")
+}
+
+const slowBranchSource = `id: sub-slow-branch
+
+info:
+  name: sub slow branch
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/sub"
+
+    matchers:
+      - type: word
+        words:
+          - "ok"
+`
+
+const afterStepSource = `id: sub-after-step
+
+info:
+  name: sub after step
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/after"
+
+    matchers:
+      - type: word
+        words:
+          - "ok"
+`
+
+// A later step runs after the branch of an earlier one, not beside it. The
+// branch here takes long enough that a step which did not wait would reach the
+// server first, and the server records what it saw.
+//
+//nolint:paralleltest // testutils.Init state is shared
+func TestWorkflowNextStepStartsAfterTheBranchFinishes(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+
+	var branchDone, ordered atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sub":
+			time.Sleep(200 * time.Millisecond)
+			branchDone.Store(true)
+		case "/after":
+			ordered.Store(branchDone.Load())
+		}
+		_, _ = io.WriteString(w, "ok")
+	}))
+	t.Cleanup(server.Close)
+
+	dir := t.TempDir()
+	step, stepOptions := newWorkflowStepExecuter(t, options, dir, "sub-matcher-step", matcherStepSource)
+	branch, _ := newWorkflowStepExecuter(t, options, dir, "sub-slow-branch", slowBranchSource)
+	after, _ := newWorkflowStepExecuter(t, options, dir, "sub-after-step", afterStepSource)
+
+	matcher := &workflows.Matcher{
+		Name:         stringslice.New([]string{"ok-matcher"}),
+		Subtemplates: []*workflows.WorkflowTemplate{{Executers: []*workflows.ProtocolExecuterPair{branch}}},
+	}
+	require.NoError(t, matcher.Compile())
+
+	workflow := &workflows.Workflow{
+		Options: stepOptions,
+		Workflows: []*workflows.WorkflowTemplate{
+			{Executers: []*workflows.ProtocolExecuterPair{step}, Matchers: []*workflows.Matcher{matcher}},
+			{Executers: []*workflows.ProtocolExecuterPair{after}},
+		},
+	}
+
+	engine := &Engine{}
+	input := contextargs.NewWithInput(context.Background(), server.URL)
+	ctx := scan.NewScanContext(context.Background(), input)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		engine.executeWorkflow(ctx, workflow)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the workflow did not finish")
+	}
+
+	require.True(t, ordered.Load(),
+		"the step after the branch reached the server before the branch finished")
 }
