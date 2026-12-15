@@ -2445,7 +2445,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			interimEvent[ReqURLPatternKey] = generatedRequest.requestURLPattern
 		}
 		isDebug := request.options.Options.Debug || request.options.Options.DebugResponse
-		if hasInteractMatchers {
+		if hasInteractMatchers || request.requireCurlCommand {
 			// A template that matches on an interactsh callback builds its
 			// Result from this event when the callback arrives, and that path
 			// never runs the matched-event callback below, so the command has
@@ -2879,6 +2879,17 @@ func (request *Request) RequireFullResponse() {
 		return
 	}
 	request.requireFullResponse = true
+}
+
+// RequireCurlCommand makes the request build the curl command with its event
+// instead of only for an event it matched itself. A clustered request's event is
+// matched by every member's operators and their results are built from it
+// directly, so the command has to be there before those operators run.
+func (request *Request) RequireCurlCommand() {
+	if request == nil {
+		return
+	}
+	request.requireCurlCommand = true
 }
 
 // FullResponseRequired reports whether RequireFullResponse has been set.

@@ -319,16 +319,16 @@ func (g *generatedRequest) body() []byte {
 	return nil
 }
 
-// curlCommandBuilds counts the curl commands built for reporting. The command
-// is only built for an event that produced a result, so this is the number of
-// reported matches, not the number of requests sent. Tests in this package read
-// it to prove the work is skipped for requests that match nothing.
+// curlCommandBuilds counts the curl commands built for reporting. Tests in
+// this package read it to prove the work is skipped for requests that cannot
+// produce a result.
 var curlCommandBuilds atomic.Int64
 
-// curlCommandFor builds the curl command a reported result carries. It is called
-// only for an event that matched: the command is a reporting field, read when a
-// Result is built (operators.go, MakeResultEvent) and exported by the JSON and
-// CSV writers, and a scan sends far more requests than it reports.
+// curlCommandFor builds the curl command a reported result carries. It is
+// called only for an event that can produce a result: one that matched, or one
+// kept for a later interactsh callback. The command is a reporting field, read
+// when a Result is built (operators.go, MakeResultEvent) and exported by the
+// JSON and CSV writers, and a scan sends far more requests than it reports.
 func (request *Request) curlCommandFor(generatedRequest *generatedRequest, resp *http.Response) string {
 	if request == nil || generatedRequest == nil || generatedRequest.request == nil ||
 		resp == nil || resp.Request == nil || request.Unsafe || request.Race {

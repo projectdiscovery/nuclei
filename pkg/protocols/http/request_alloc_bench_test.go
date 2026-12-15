@@ -105,10 +105,8 @@ func BenchmarkRequestExecuteWithResults(b *testing.B) {
 	}
 }
 
-// BenchmarkCurlCommandPerRequest measures the curl command that
-// executeRequest builds for every request it sends (request.go:2248-2267),
-// before the matchers have run and without knowing whether the request will
-// produce a result.
+// BenchmarkCurlCommandPerRequest measures the cost of building one curl
+// command, the work executeRequest used to do for every request it sent.
 func BenchmarkCurlCommandPerRequest(b *testing.B) {
 	req, err := http.NewRequest(http.MethodGet, "https://example.com/api/v1/items?limit=10&page=2", nil)
 	if err != nil {
