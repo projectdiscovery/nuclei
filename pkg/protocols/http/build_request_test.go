@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
@@ -21,6 +22,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
 	urlutil "github.com/projectdiscovery/utils/url"
@@ -793,4 +795,48 @@ func TestMakeRequestHostHeaderCaseVariantsAreDeterministic(t *testing.T) {
 			"host": "only.example.com",
 		}), "a single case variant is used as-is")
 	}
+}
+
+// fillRequest picks a User-Agent for a template that sets none, and marks the
+// request with the value it picked, which is what keeps the pick out of the
+// shared request key. A template that sets its own keeps it, and no pick is
+// marked.
+func TestFillRequestMarksTheUserAgentItPicked(t *testing.T) {
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	makeRequest := func(t *testing.T, templateID string, headers map[string]string) *retryablehttp.Request {
+		t.Helper()
+		request := &Request{
+			ID:      templateID,
+			Name:    templateID,
+			Path:    []string{"{{BaseURL}}/"},
+			Method:  HTTPMethodTypeHolder{MethodType: HTTPGet},
+			Headers: headers,
+		}
+		executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+			ID:   templateID,
+			Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: templateID},
+		})
+		require.NoError(t, request.Compile(executerOpts))
+
+		generator := request.newGenerator(false)
+		inputData, payloads, _ := generator.nextValue()
+		generated, err := generator.Make(context.Background(), contextargs.NewWithInput(context.Background(), "https://example.com"), inputData, payloads, map[string]interface{}{})
+		require.NoError(t, err)
+		return generated.request
+	}
+
+	t.Run("picked", func(t *testing.T) {
+		req := makeRequest(t, "testing-http-picked-user-agent", nil)
+		sent := req.Header.Get("User-Agent")
+		require.NotEmpty(t, sent, "a template that sets no User-Agent gets one from nuclei")
+		require.Equal(t, sent, httpclientpool.PickedUserAgent(req.Context()), "the pick is marked on the request")
+	})
+
+	t.Run("set by the template", func(t *testing.T) {
+		req := makeRequest(t, "testing-http-own-user-agent", map[string]string{"User-Agent": "myprop/1.0"})
+		require.Equal(t, "myprop/1.0", req.Header.Get("User-Agent"))
+		require.Empty(t, httpclientpool.PickedUserAgent(req.Context()), "a User-Agent the template set is not a pick")
+	})
 }

@@ -50,12 +50,12 @@ func sharedGet(t *testing.T, transport http.RoundTripper, method, url, templateI
 
 // sharedGetPickedUserAgent sends a GET whose User-Agent nuclei picked, the way
 // build_request marks it, so the key leaves that value out.
-func sharedGetPickedUserAgent(t *testing.T, transport http.RoundTripper, url, templateID, picked string) string {
+func sharedGetPickedUserAgent(t *testing.T, transport http.RoundTripper, url, templateID, picked, sent string) string {
 	t.Helper()
 	ctx := WithPickedUserAgent(WithSharedResponse(context.Background(), templateID), picked)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	require.NoError(t, err)
-	req.Header["User-Agent"] = []string{picked}
+	req.Header["User-Agent"] = []string{sent}
 	resp, err := transport.RoundTrip(req)
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
@@ -94,8 +94,8 @@ func TestSharedResponsesSendEachRequestOncePerScan(t *testing.T) {
 	sharedGet(t, transport, http.MethodGet, server.URL+"/a", "three", http.Header{"Cookie": {"session=1"}})
 	require.EqualValues(t, 4, hits.Load(), "other cookies make another request")
 
-	sharedGetPickedUserAgent(t, transport, server.URL+"/b", "one", useragent.UserAgents[0].Raw)
-	sharedGetPickedUserAgent(t, transport, server.URL+"/b", "two", useragent.UserAgents[1].Raw)
+	sharedGetPickedUserAgent(t, transport, server.URL+"/b", "one", useragent.UserAgents[0].Raw, useragent.UserAgents[0].Raw)
+	sharedGetPickedUserAgent(t, transport, server.URL+"/b", "two", useragent.UserAgents[1].Raw, useragent.UserAgents[1].Raw)
 	require.EqualValues(t, 5, hits.Load(), "a User-Agent nuclei picked at random is not part of the request")
 	sharedGet(t, transport, http.MethodGet, server.URL+"/b", "three", http.Header{"User-Agent": {"custom-scanner"}})
 	require.EqualValues(t, 6, hits.Load(), "one a template sets is")
@@ -482,16 +482,7 @@ func TestSharedResponsesKeepAReplacedPickedUserAgent(t *testing.T) {
 
 	picked := useragent.UserAgents[0].Raw
 	send := func(templateID, value string) string {
-		ctx := WithPickedUserAgent(WithSharedResponse(context.Background(), templateID), picked)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/a", nil)
-		require.NoError(t, err)
-		req.Header["User-Agent"] = []string{value}
-		resp, err := transport.RoundTrip(req)
-		require.NoError(t, err)
-		defer func() { _ = resp.Body.Close() }()
-		body, err := io.ReadAll(resp.Body)
-		require.NoError(t, err)
-		return string(body)
+		return sharedGetPickedUserAgent(t, transport, server.URL+"/a", templateID, picked, value)
 	}
 
 	require.Equal(t, "ua:"+picked+" myprop/one", send("one", picked+" myprop/one"))

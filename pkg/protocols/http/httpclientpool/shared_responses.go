@@ -274,6 +274,14 @@ func WithPickedUserAgent(ctx context.Context, value string) context.Context {
 	return context.WithValue(ctx, pickedUserAgentKey{}, value)
 }
 
+// PickedUserAgent returns the User-Agent nuclei picked for this request, or ""
+// when the template set its own. Only a picked value is left out of the shared
+// request key.
+func PickedUserAgent(ctx context.Context) string {
+	picked, _ := ctx.Value(pickedUserAgentKey{}).(string)
+	return picked
+}
+
 // dialIPOverride returns the canonical dial IP override for req, matching
 // fastdialer.pinnedIP precedence (fastdialer.IP over per-host ResolveOverride).
 func dialIPOverride(req *http.Request) string {
