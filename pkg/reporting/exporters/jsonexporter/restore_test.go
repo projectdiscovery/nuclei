@@ -24,7 +24,7 @@ func TestFailedAppendKeepsTheReportValidAndIsReported(t *testing.T) {
 	err = exporter.Export(reportEvent(3, "third"))
 	require.ErrorContains(t, err, "failed to append to JSON report")
 	require.ErrorContains(t, exporter.Export(reportEvent(4, "fourth")), "failed to append to JSON report",
-		"a failed exporter keeps reporting the failure instead of writing past it")
+		"a target that keeps refusing the write keeps failing, and the report is left alone")
 
 	rows := readReport(t, path)
 	require.Len(t, rows, 2, "the results written before the failure are still in the report")
@@ -65,4 +65,36 @@ func TestCloseReportsCreateFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(dir))
 	require.ErrorContains(t, exporter.Close(), "failed to create JSON report")
+}
+
+// A failure that leaves the array whole, such as a full disk that frees space
+// again, must not drop the rest of the findings: the later results are appended
+// as usual, and the one that was lost still reaches the user at the end of the
+// scan.
+func TestFailedAppendThatKeptTheReportValidDoesNotStopLaterResults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "results.json")
+	exporter, err := New(&Options{File: path})
+	require.NoError(t, err)
+	require.NoError(t, exporter.Export(reportEvent(1, "first")))
+
+	// The descriptor is gone, so the append writes nothing and the array keeps
+	// its bracket.
+	require.NoError(t, exporter.file.Close())
+	require.ErrorContains(t, exporter.Export(reportEvent(2, "second")), "failed to append to JSON report")
+
+	// The target takes writes again, as a disk that frees space does.
+	reopened, err := os.OpenFile(path, os.O_WRONLY, 0o644)
+	require.NoError(t, err)
+	exporter.file = reopened
+
+	require.NoError(t, exporter.Export(reportEvent(3, "third")),
+		"a failure that left the report valid must not refuse every later result")
+
+	rows := readReport(t, path)
+	require.Len(t, rows, 2)
+	require.Equal(t, "host-1.example.com", rows[0].Host)
+	require.Equal(t, "host-3.example.com", rows[1].Host)
+
+	require.ErrorContains(t, exporter.Close(), "failed to append to JSON report",
+		"the result that did not reach the report still reaches the user at the end of the scan")
 }
