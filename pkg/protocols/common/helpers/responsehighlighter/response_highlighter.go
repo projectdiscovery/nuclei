@@ -24,8 +24,9 @@ func Highlight(operatorResult *operators.Result, response string, noColor, hexDu
 		return highlightASCII(matches, response)
 	}
 
-	// The dump is parsed and built once for every match, so a match is never
-	// searched in the colour codes written for another one.
+	// One parse and one build for every match: re-parsing the dump once per
+	// match meant the next match was searched in the colour codes the previous
+	// one had written.
 	highlightedHexDump, err := toHighLightedHexDump(response, matches)
 	if err != nil {
 		return response
@@ -35,14 +36,62 @@ func Highlight(operatorResult *operators.Result, response string, noColor, hexDu
 
 // highlightASCII colours every occurrence of every match in one pass over the
 // response. A single pass never scans a colour code it wrote, so a match such
-// as "m" or "0" cannot split one. strings.Replacer takes the first pair that
-// matches at a position, and the matches arrive longest first.
+// as "m" or "0" cannot split one.
+//
+// Overlapping matches colour their union: with matches "bcd" and "ab" on
+// "abcd" every one of the four bytes is coloured, once. A byte that any match
+// covers is never left plain, and a run of matched bytes is coloured in one
+// call instead of one call per match.
 func highlightASCII(matches []string, response string) string {
-	pairs := make([]string, 0, 2*len(matches))
+	type span struct{ start, end int }
+	var spans []span
 	for _, match := range matches {
-		pairs = append(pairs, match, addColor(match))
+		for offset := 0; offset < len(response); {
+			i := strings.Index(response[offset:], match)
+			if i < 0 {
+				break
+			}
+			start := offset + i
+			spans = append(spans, span{start, start + len(match)})
+			// resume one byte in, so an occurrence that starts inside this one
+			// is found as well: its bytes join the union below
+			offset = start + 1
+		}
 	}
-	return strings.NewReplacer(pairs...).Replace(response)
+	if len(spans) == 0 {
+		return response
+	}
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].start != spans[j].start {
+			return spans[i].start < spans[j].start
+		}
+		return spans[i].end > spans[j].end
+	})
+
+	// merge the spans that overlap or touch, so each run of matched bytes is
+	// coloured once
+	merged := spans[:1]
+	for _, current := range spans[1:] {
+		last := &merged[len(merged)-1]
+		if current.start <= last.end {
+			if current.end > last.end {
+				last.end = current.end
+			}
+			continue
+		}
+		merged = append(merged, current)
+	}
+
+	var b strings.Builder
+	b.Grow(len(response) + 16*len(merged))
+	written := 0
+	for _, current := range merged {
+		b.WriteString(response[written:current.start])
+		b.WriteString(addColor(response[current.start:current.end]))
+		written = current.end
+	}
+	b.WriteString(response[written:])
+	return b.String()
 }
 
 func getSortedMatches(operatorResult *operators.Result) []string {

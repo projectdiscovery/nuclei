@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"sort"
 	"strings"
 	"unicode"
 
@@ -108,25 +107,24 @@ func highlightAsciiSection(hexDump HighlightableHexDump, snippetsToColor []strin
 
 // highlight colours every match of every pattern in one pass over the rows.
 //
-// One pass never scans a colour code it wrote, so a match such as "m" or "0"
-// cannot split one.
+// It used to replace one match at a time on the string it had just built, so a
+// replacement was searched again by the next match. A match of "m" or "0" hits
+// the colour codes the previous replacement wrote, splits them, and the
+// terminal prints the remains of the codes as text.
+//
+// Overlapping matches colour their union: a byte that any match covers is
+// marked, and each run of marked bytes is coloured once.
 func highlight(values []string, patterns []string, replaceToFunc func(v string) string) []string {
 	rows := strings.Join(values, "\n")
-
-	type span struct {
-		start, end int
-		colored    string
-	}
-	var spans []span
+	matched := make([]bool, len(rows))
 	for _, pattern := range patterns {
 		if pattern == "" {
 			continue
 		}
 		compiledPattern := regexp.MustCompile(pattern)
 		// Every occurrence, including one that starts inside a previous match:
-		// the accept pass below drops the overlap, and the occurrence after it
-		// has to stay eligible, so the search resumes one byte past each start
-		// rather than past each end.
+		// the byte it adds to the union may be one no earlier match covered, so
+		// the search resumes one byte past each start rather than past each end.
 		for offset := 0; offset < len(rows); {
 			match := compiledPattern.FindStringSubmatchIndex(rows[offset:])
 			if match == nil {
@@ -138,40 +136,32 @@ func highlight(values []string, patterns []string, replaceToFunc func(v string) 
 				}
 			}
 			offset = match[0] + 1
-			var colored strings.Builder
-			// One colour call per capture group, which is what keeps a byte's
-			// trailing spaces and newlines out of the colour.
+			// One mark per capture group, which is what keeps a byte's trailing
+			// spaces and newlines out of the colour.
 			for group := 2; group+1 < len(match); group += 2 {
 				if match[group] < 0 || match[group] == match[group+1] {
 					continue
 				}
-				colored.WriteString(replaceToFunc(rows[match[group]:match[group+1]]))
+				matched[match[group]] = true
 			}
-			spans = append(spans, span{match[0], match[1], colored.String()})
 		}
 	}
-	if len(spans) == 0 {
-		return strings.Split(rows, "\n")
-	}
-	sort.Slice(spans, func(i, j int) bool {
-		if spans[i].start != spans[j].start {
-			return spans[i].start < spans[j].start
-		}
-		return spans[i].end > spans[j].end
-	})
 
 	var b strings.Builder
-	b.Grow(len(rows) + 16*len(spans))
-	written := 0
-	for _, current := range spans {
-		if current.start < written {
+	b.Grow(len(rows) + 16)
+	for i := 0; i < len(rows); i++ {
+		if !matched[i] {
+			b.WriteByte(rows[i])
 			continue
 		}
-		b.WriteString(rows[written:current.start])
-		b.WriteString(current.colored)
-		written = current.end
+		// A run of matched bytes is coloured byte by byte: a colour call on a
+		// multi-byte value colours only its first byte.
+		for i < len(rows) && matched[i] {
+			b.WriteString(replaceToFunc(rows[i : i+1]))
+			i++
+		}
+		i--
 	}
-	b.WriteString(rows[written:])
 	return strings.Split(b.String(), "\n")
 }
 
