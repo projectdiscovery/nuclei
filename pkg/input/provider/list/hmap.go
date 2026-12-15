@@ -379,9 +379,9 @@ func (i *ListInputProvider) initializeInputSources(opts *Options) error {
 	}
 
 	if len(options.ExcludeTargets) > 0 {
-		// Every exclusion is applied in one pass over the input. Applying one
-		// value at a time walked the whole input for each of them, which made a
-		// large exclusion list quadratic in the size of the input.
+		// All values go into one index so the input is walked once. Walking it
+		// once per value costs the number of inputs times the number of
+		// exclusions.
 		values := make([]string, 0, len(options.ExcludeTargets))
 		for _, target := range options.ExcludeTargets {
 			switch {
