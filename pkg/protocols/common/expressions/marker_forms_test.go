@@ -20,6 +20,9 @@ func TestUnresolvedVariablesCheckCoversSectionMarkers(t *testing.T) {
 		{data: "/api/§test§/x", want: "unresolved variables found: test"},
 		{data: "§test§/{{another}}", want: "unresolved variables found: test,another"},
 		{data: "§first§§second§", want: "unresolved variables found: first,second"},
+		// A name runs to the next section character: the replacer reads one that
+		// spans a line break the same way, so the guard has to as well.
+		{data: "body=§missing\r\nname§", want: "unresolved variables found: missing\r\nname"},
 		// Not markers: an unclosed §, an empty pair, and text without markers.
 		{data: "§test", want: ""},
 		{data: "§§", want: ""},
