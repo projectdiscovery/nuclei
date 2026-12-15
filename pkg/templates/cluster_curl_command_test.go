@@ -74,9 +74,9 @@ func TestClusterKeepsCurlCommandWhenALaterMemberMatches(t *testing.T) {
 	second := newTemplate("curl-second", "BODY-SECOND")
 
 	callerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "caller", Info: info})
-	final, count, _ := ClusterTemplates([]*Template{first, second}, callerOpts)
-	require.Equal(t, 1, count, "the two templates send the same request and must cluster")
-	require.Len(t, final, 1)
+	final, clustered, _ := ClusterTemplates([]*Template{first, second}, callerOpts)
+	require.Equal(t, 2, clustered, "the two templates send the same request and must cluster")
+	require.Len(t, final, 1, "the cluster runs as one executer")
 
 	in := contextargs.NewWithInput(t.Context(), ts.URL)
 	_, err := final[0].Executer.Execute(scan.NewScanContext(t.Context(), in))
