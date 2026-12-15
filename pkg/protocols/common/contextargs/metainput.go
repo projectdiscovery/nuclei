@@ -169,9 +169,8 @@ func (metaInput *MetaInput) Unmarshal(data string) error {
 	return metaInput.UnmarshalBytes(conversion.Bytes(data))
 }
 
-// UnmarshalBytes decodes a marshaled input without copying the bytes. The input
-// provider hands over the stored key or value, which is already a byte slice,
-// and decodes it once per target on every pass a template makes over the input.
+// UnmarshalBytes decodes a marshaled input from data. It does not retain data,
+// so the caller may reuse the buffer after the call returns.
 func (metaInput *MetaInput) UnmarshalBytes(data []byte) error {
 	return json.Unmarshal(data, metaInput)
 }

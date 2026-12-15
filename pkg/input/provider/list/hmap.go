@@ -144,9 +144,7 @@ func (i *ListInputProvider) Iterate(callback func(value *contextargs.MetaInput) 
 	}
 	callbackFunc := func(k, v []byte) error {
 		metaInput := contextargs.NewMetaInput()
-		// v holds the target as supplied when the key is a collapsed form. Both
-		// are already bytes: decoding them without a copy of either saves two
-		// allocations per target on a pass the engine makes once per template.
+		// v holds the target as supplied when the key is a collapsed form
 		raw := k
 		if len(v) > 0 {
 			raw = v
