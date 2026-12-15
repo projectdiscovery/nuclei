@@ -96,3 +96,23 @@ func runSign(t *testing.T, templatePath string) ([]byte, error) {
 	)
 	return cmd.CombinedOutput()
 }
+
+// TestSignIgnoresFilesTheLoaderDoesNotLoad covers a template repository that
+// keeps YAML next to its templates. The walk filters by extension, so it tried to
+// sign .github/workflows/ci.yaml, could not parse it as a template, and with the
+// exit status now set by the counters the run failed even though every template
+// signed.
+func TestSignIgnoresFilesTheLoaderDoesNotLoad(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "good.yaml"), []byte(signExitGoodTemplate), 0o600))
+	workflows := filepath.Join(dir, ".github", "workflows")
+	require.NoError(t, os.MkdirAll(workflows, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(workflows, "ci.yaml"), []byte("name: CI\non: push\njobs: {}\n"), 0o600))
+	helpers := filepath.Join(dir, "helpers")
+	require.NoError(t, os.MkdirAll(helpers, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(helpers, "payload.yaml"), []byte("id: helper\n"), 0o600))
+
+	output, err := runSign(t, dir)
+	require.NoError(t, err, "output=%s", output)
+	require.Contains(t, string(output), "success=1 failed=0")
+}

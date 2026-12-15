@@ -54,12 +54,10 @@ func VerifyTemplateSignature(templatePath string) (bool, error) {
 	return template.Verified, nil
 }
 
-// CanSignTemplatePath reports whether -sign can sign the file at templatePath.
-// The extension is matched the way the loader matches it, so a template a scan
-// loads is a template -sign signs: an upper-case ".YAML" is a template, and
-// skipping it left the file unsigned while the signing step reported success.
-// JSON templates cannot carry the digest line, and workflows are rejected once
-// they are loaded.
+// CanSignTemplatePath reports whether -sign can sign the file at templatePath:
+// a YAML template, with the extension matched case-insensitively as the loader
+// matches it. JSON templates cannot carry the digest line, and workflows are
+// rejected once they are loaded.
 func CanSignTemplatePath(templatePath string) bool {
 	return config.GetTemplateFormatFromExt(templatePath) == config.YAML
 }
