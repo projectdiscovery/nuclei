@@ -11,6 +11,7 @@ import (
 // so closing the engine waits for it instead of closing the dialer under it.
 func TestCloseWaitsForTrackedDialerAttempt(t *testing.T) {
 	executionID := t.Name()
+	t.Cleanup(func() { dialerAttempts.Delete(executionID) })
 	finish, tracked := TrackDialerAttempt(executionID)
 	require.True(t, tracked)
 
@@ -40,6 +41,7 @@ func TestCloseWaitsForTrackedDialerAttempt(t *testing.T) {
 // and an attempt that registered before Close still keeps the dialer open.
 func TestDialerAttemptRegisteredAfterCloseIsRefused(t *testing.T) {
 	executionID := t.Name()
+	t.Cleanup(func() { dialerAttempts.Delete(executionID) })
 
 	finish, tracked := TrackDialerAttempt(executionID)
 	require.True(t, tracked)
