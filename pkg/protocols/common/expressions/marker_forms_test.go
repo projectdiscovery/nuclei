@@ -180,3 +180,11 @@ func TestVariablesWithNamesKeepsAnEscapedSectionCharacterInABraceName(t *testing
 	require.EqualError(t, ContainsVariablesWithNames(names, "{{a%C2%A7c}}"),
 		"unresolved variables with values found: a%C2%A7c")
 }
+
+// A section character inside an expression the engine can solve is part of that
+// expression, not a marker: a matcher that compares a body with the literal text
+// md5('§') must keep matching it.
+func TestUnresolvedVariablesCheckKeepsAQuotedSectionCharacter(t *testing.T) {
+	require.NoError(t, ContainsUnresolvedVariables("{{md5('§')}}"))
+	require.EqualError(t, ContainsUnresolvedVariables("§x§ {{md5('§')}}"), "unresolved variables found: x")
+}

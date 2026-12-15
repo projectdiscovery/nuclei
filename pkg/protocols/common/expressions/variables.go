@@ -392,21 +392,23 @@ func unresolvedMarkerNamesIn(data string, includeSections bool) []string {
 		pos += searched
 		searched = pos + len(match[0])
 
-		// A name that holds a section marker is a name, not an expression the
-		// engine can solve: it is what the request carries, so the marker is
-		// reported instead of being read as an operator.
-		if strings.Contains(match[1], "§") {
-			markers = append(markers, foundMarker{pos: pos, name: match[1]})
-
-			continue
-		}
-
 		// Skip if the match is an expression
 		if numericalExpressionRegex.MatchString(match[1]) {
 			continue
 		}
 		// or if it contains only literals (can be solved from expression engine)
 		if hasLiteralsOnly(match[1]) {
+			continue
+		}
+
+		// A name that holds a section marker is a name, not an expression the
+		// engine can solve: it is what the request carries, so the marker is
+		// reported instead of being read as an operator. An expression the engine
+		// can solve is skipped above, so a quoted section character inside one,
+		// such as md5('§'), is left alone.
+		if strings.Contains(match[1], "§") {
+			markers = append(markers, foundMarker{pos: pos, name: match[1]})
+
 			continue
 		}
 
