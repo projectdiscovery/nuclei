@@ -108,12 +108,14 @@ http:
 func TestWorkflowStepFilteredOutIsNotResolvedAgainstTheWorkflow(t *testing.T) {
 	// the working directory holds the template the workflow names
 	cwd := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(cwd, "leaf.yaml"), []byte(stepPathTemplateSource), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(cwd, "tpl"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(cwd, "tpl", "leaf.yaml"), []byte(stepPathTemplateSource), 0o600))
 
 	// the workflow directory holds a different template under the same name,
 	// which the fallback would load even though the filters dropped the step
 	root := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(root, "leaf.yaml"), []byte(stepPathHighSeverityTemplateSource), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "tpl"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "tpl", "leaf.yaml"), []byte(stepPathHighSeverityTemplateSource), 0o600))
 	workflowPath := filepath.Join(root, "workflow.yaml")
 	require.NoError(t, os.WriteFile(workflowPath, []byte(stepPathWorkflowSource), 0o600))
 
