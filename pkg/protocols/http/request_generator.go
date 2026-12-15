@@ -2,7 +2,6 @@ package http
 
 import (
 	"maps"
-	"sync"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
@@ -27,23 +26,18 @@ type requestGenerator struct {
 	interactshURLs   []string
 	onceFlow         map[string]struct{}
 	// defaultVars caches the per-target variables ({{BaseURL}}, {{Hostname}},
-	// {{Path}} and the rest) keyed by the target they were built for. A template
+	// {{Path}} and the rest), keyed by the target they were built for. A template
 	// with payloads builds one request per payload combination from the same
 	// target, and the map is the same for every one of them.
-	// defaultVars caches the per-target variables. It is a plain map behind
-	// defaultVarsMu rather than a sync.Map: a sync.Map boxes its key on every
-	// lookup, which is an allocation per request for a map that almost always
-	// holds one entry.
 	defaultVars map[defaultVarsKey]map[string]interface{}
 	// lastDefaultVarsKey is the key of the previous call, so the cache is
 	// populated only once a target is asked for a second time.
-	defaultVarsMu      sync.Mutex
 	lastDefaultVarsKey defaultVarsKey
 }
 
-// maxCachedDefaultVars bounds the per-generator cache. A fuzzing template can
-// build a different URL for every iteration, and the cache must not grow with
-// the number of iterations; past the bound the variables are computed as before.
+// maxCachedDefaultVars caps the per-generator cache. A generator serves one
+// input, so its keys differ only by the literal port and trailing slash of each
+// path; past the bound the variables are computed as before.
 const maxCachedDefaultVars = 32
 
 // defaultVarsKey identifies the variables built for one target. It holds the
@@ -70,9 +64,7 @@ func (r *requestGenerator) defaultRequestVars(parsed *urlutil.URL, hasTrailingSl
 		ip:     input.MetaInput.CustomIP,
 	}
 
-	r.defaultVarsMu.Lock()
 	cached, ok := r.defaultVars[key]
-	r.defaultVarsMu.Unlock()
 	if ok {
 		// Hand out a copy: the caller merges and renders from this map, and a
 		// shared one would carry one iteration's writes into the next.
@@ -85,7 +77,6 @@ func (r *requestGenerator) defaultRequestVars(parsed *urlutil.URL, hasTrailingSl
 	// one request per target, which is most of them, would otherwise pay for a
 	// copy it never uses; a template that sends one request per payload value
 	// pays one extra build and then reads the map for every iteration after it.
-	r.defaultVarsMu.Lock()
 	seen := r.lastDefaultVarsKey == key
 	r.lastDefaultVarsKey = key
 	if seen && len(r.defaultVars) < maxCachedDefaultVars {
@@ -96,7 +87,6 @@ func (r *requestGenerator) defaultRequestVars(parsed *urlutil.URL, hasTrailingSl
 			r.defaultVars[key] = maps.Clone(vars)
 		}
 	}
-	r.defaultVarsMu.Unlock()
 	return vars
 }
 

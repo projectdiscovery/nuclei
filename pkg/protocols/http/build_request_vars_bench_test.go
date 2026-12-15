@@ -63,8 +63,7 @@ func BenchmarkRequestExecutePayloadLoop(b *testing.B) {
 	input := contextargs.NewWithInput(context.Background(), server.URL)
 
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		if err := request.ExecuteWithResults(input, make(output.InternalEvent), make(output.InternalEvent), func(*output.InternalWrappedEvent) {}); err != nil {
 			b.Fatal(err)
 		}
@@ -111,8 +110,7 @@ func BenchmarkRequestExecuteNoMatch(b *testing.B) {
 	input := contextargs.NewWithInput(context.Background(), server.URL)
 
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		if err := request.ExecuteWithResults(input, make(output.InternalEvent), make(output.InternalEvent), func(*output.InternalWrappedEvent) {}); err != nil {
 			b.Fatal(err)
 		}
