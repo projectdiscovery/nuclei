@@ -45,15 +45,10 @@ var perHostConnStats sync.Map // map[string]*hostConnStat
 
 // maxPerHostStatBuckets bounds the per-host breakdown.
 //
-// The breakdown exists to answer "which host is churning connections" when a
-// scan reports its stats, and it is only read at the end of a run (under -v).
-// A bucket is allocated for every host a scan touches, so an unbounded map
-// keeps one for every target: measured at 166 bytes retained per host, a
-// 100,000-target scan holds 17 MB, and a million-target scan 166 MB, for a
-// report that prints twenty lines. Past the cap the global counters keep
-// counting; only the per-host attribution stops, and the number of connection
-// events that could not be attributed is reported instead of being silently
-// dropped.
+// The breakdown answers "which host is churning connections" at the end of a
+// run. Past the cap the global counters keep counting; only per-host
+// attribution stops, and GetFoldedHostConnCount reports the connection events
+// left unattributed instead of dropping them silently.
 const maxPerHostStatBuckets = 10000
 
 // perHostStatBuckets counts the buckets stored in perHostConnStats, so the cap

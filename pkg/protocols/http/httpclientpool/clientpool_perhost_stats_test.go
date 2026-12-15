@@ -31,8 +31,8 @@ func TestPerHostConnectionStatsStayBounded(t *testing.T) {
 // the map to one slot below the cap, then has two goroutines race for that slot,
 // which is the interleaving the sequential test cannot reach.
 func TestPerHostConnectionStatsCapIsExactUnderConcurrency(t *testing.T) {
-	runtime.GOMAXPROCS(4)
-	t.Cleanup(func() { runtime.GOMAXPROCS(0) })
+	previous := runtime.GOMAXPROCS(4)
+	t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
 
 	const rounds = 200
 	for round := 0; round < rounds; round++ {

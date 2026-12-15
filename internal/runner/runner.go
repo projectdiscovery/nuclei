@@ -525,7 +525,7 @@ func (r *Runner) Close() {
 			// Hosts past the breakdown cap have no bucket; say how many of their
 			// connection events the per-host view does not account for.
 			if folded := httpclientpool.GetFoldedHostConnCount(); folded > 0 {
-				gologger.Info().Msgf("HTTP connections: %d connection(s) on hosts past the per-host breakdown limit (%d hosts shown)", folded, len(perHost))
+				gologger.Info().Msgf("HTTP connections: %d connection(s) on hosts past the per-host breakdown limit (only the first %d hosts are tracked)", folded, len(perHost))
 			}
 		}
 	}
