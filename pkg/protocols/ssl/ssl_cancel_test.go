@@ -14,6 +14,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
 
 // silentListener accepts connections and answers nothing, so the TLS handshake
@@ -116,4 +117,45 @@ func TestSSLScanStopsOnCancel(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the cancelled scan did not return")
 	}
+}
+
+// TestSSLDialerCloseDoesNotWaitForAnAnsweredConnect covers the other half of the
+// cancel path: closing the engine while a scan runs on a context that never
+// cancels, as the CLI's signal handler does. The connect of such a scan ends with
+// its request, so closing the dialer must not sit out its handshake.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestSSLDialerCloseDoesNotWaitForAnAnsweredConnect(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	// The handshake is only bounded by this timeout: a close that waits it out
+	// cannot pass the bound below.
+	options.Timeout = 10
+	options.Retries = 1
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	listener, ready, accepted := silentListener(t)
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "ssl-close"})
+	request := &Request{ID: "ssl-close", Address: dialedAddress}
+	require.NoError(t, request.Compile(executerOpts))
+
+	// No cancel: the scan keeps running while the engine closes, as a scan does
+	// when the CLI receives its signal.
+	done := make(chan error, 1)
+	go func() {
+		done <- request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), listener.Addr().String()), nil, nil, func(*output.InternalWrappedEvent) {})
+	}()
+
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the scan never reached the handshake, so it proves nothing about closing")
+	}
+
+	closedAt := time.Now()
+	protocolstate.Close(options.ExecutionId)
+	require.Less(t, time.Since(closedAt), 2*time.Second, "closing the engine waited out the handshake of a scan that was not cancelled")
+	require.Positive(t, accepted.Load(), "the scan never reached the handshake, so it proves nothing about closing")
 }
