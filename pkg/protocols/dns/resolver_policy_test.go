@@ -57,18 +57,26 @@ func startDNSServer(t *testing.T, name string, addrs []string, hits *atomic.Int3
 }
 
 // listenUDPAndTCP binds UDP and TCP on the same port. The TCP twin of a free
-// UDP port can be taken, or reserved on Windows, so it tries a few ports.
+// UDP port can be taken, or reserved on Windows, so it tries a few ports. When
+// every try fails, it returns a UDP socket alone, a nil listener, and the last
+// TCP error.
 func listenUDPAndTCP(t *testing.T) (net.PacketConn, net.Listener, error) {
 	t.Helper()
 	var tcpErr error
 	for range 10 {
-		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-		require.NoError(t, err)
-		l, err := net.Listen("tcp", pc.LocalAddr().String())
+		// The TCP port is picked first. A Windows excluded port range keeps
+		// TCP off a span of ports but not UDP, so a UDP port chosen first can
+		// land in one and its TCP twin is then refused.
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			tcpErr = err
+			continue
+		}
+		pc, err := net.ListenPacket("udp", l.Addr().String())
 		if err == nil {
 			return pc, l, nil
 		}
-		_ = pc.Close()
+		_ = l.Close()
 		tcpErr = err
 	}
 	// the UDP half is what the queries of these tests use, so it is kept even
