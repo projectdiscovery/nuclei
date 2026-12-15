@@ -24,42 +24,30 @@ func newTestIterator(attackType AttackType, sizes ...int) *Iterator {
 	}
 	iterator := &Iterator{Type: attackType, payloads: payloads}
 	iterator.totalExact = exactTotal(attackType, payloads)
-	iterator.total = iterator.Total()
 	return iterator
 }
 
-// A clusterbomb of three 2,100,000-line payloads has 9,261,000,000,000,000,000
-// combinations. Multiplying those lengths into an int wrapped into a wrong
-// number, and on a 32-bit build it wrapped into a negative one, which the
-// iterator's position check reads as "finished": the template sent nothing and
-// reported nothing.
+// A clusterbomb of four 60,000-line payloads has 12,960,000,000,000,000,000
+// combinations, more than an int64 holds. Multiplying those lengths into an int
+// wrapped into a wrong number, and on a 32-bit build it wrapped into a negative
+// one, which the iterator's position check reads as "finished": the template
+// sent nothing and reported nothing.
 func TestClusterbombTotalDoesNotWrap(t *testing.T) {
-	iterator := newTestIterator(ClusterBombAttack, 2_100_000, 2_100_000, 2_100_000)
+	iterator := newTestIterator(ClusterBombAttack, 60_000, 60_000, 60_000, 60_000)
 
-	require.Equal(t, uint64(9_261_000_000_000_000_000), iterator.totalExact)
-	require.Equal(t, maxInt, iterator.Total())
-	require.Equal(t, maxInt, iterator.Remaining())
-}
-
-// The same arithmetic has to hold on a 32-bit build, where the count overflows
-// far earlier. The bound is a parameter so both paths run on either build.
-func TestClusterbombTotalClampsAtTheBuildLimit(t *testing.T) {
-	// 1300^3 = 2,197,000,000, which a 32-bit int cannot hold.
-	iterator := newTestIterator(ClusterBombAttack, 1300, 1300, 1300)
-
-	require.Equal(t, uint64(2_197_000_000), iterator.totalExact)
-	require.Equal(t, uint64(math.MaxInt32), clampTotal(iterator.totalExact, math.MaxInt32))
-	require.Equal(t, uint64(2_197_000_000), clampTotal(iterator.totalExact, math.MaxInt64))
+	require.Equal(t, uint64(12_960_000_000_000_000_000), iterator.totalExact)
+	require.Equal(t, math.MaxInt, iterator.Total())
+	require.Equal(t, math.MaxInt, iterator.Remaining())
 }
 
 // A total too large for an int must not stop the iterator: it still has to send
 // its real combinations, and the count it reports is only clamped for display.
 func TestClusterbombWithAClamppedTotalStillIterates(t *testing.T) {
-	iterator := newTestIterator(ClusterBombAttack, 2_100_000, 2_100_000, 2_100_000)
+	iterator := newTestIterator(ClusterBombAttack, 60_000, 60_000, 60_000, 60_000)
 
 	values, ok := iterator.Value()
 	require.True(t, ok, "a clamped total must not stop the first combination")
-	require.Len(t, values, 3)
+	require.Len(t, values, 4)
 }
 
 // Every combination is visited exactly once, which is what the exact count is
@@ -83,16 +71,16 @@ func TestClusterbombVisitsEveryCombination(t *testing.T) {
 	require.Equal(t, 0, iterator.Remaining())
 }
 
-// The same defect through the public path: a template with three 2,100,000-line
+// The same defect through the public path: a template with four 60,000-line
 // payload sets builds a generator whose total wrapped negative, so the iterator
 // stopped before its first combination.
 func TestClusterbombGeneratorTotalDoesNotWrap(t *testing.T) {
-	values := make([]string, 2_100_000)
-	generator, err := New(map[string]interface{}{"a": values, "b": values, "c": values}, ClusterBombAttack, "", nil, "", &types.Options{})
+	values := make([]string, 60_000)
+	generator, err := New(map[string]interface{}{"a": values, "b": values, "c": values, "d": values}, ClusterBombAttack, "", nil, "", &types.Options{})
 	require.NoError(t, err)
 
 	iterator := generator.NewIterator()
-	require.Equal(t, maxInt, iterator.Total())
+	require.Equal(t, math.MaxInt, iterator.Total())
 	_, ok := iterator.Value()
 	require.True(t, ok, "the first combination has to be sent")
 }
@@ -102,7 +90,7 @@ func TestClusterbombGeneratorTotalDoesNotWrap(t *testing.T) {
 // saturate: a saturated count over a zero-size set divides by zero on the first
 // combination.
 func TestClusterbombEmptyPayloadSetCountsZero(t *testing.T) {
-	iterator := newTestIterator(ClusterBombAttack, 1_000_000, 1_000_000, 1_000_000, 1_000_000, 0)
+	iterator := newTestIterator(ClusterBombAttack, 60_000, 60_000, 60_000, 60_000, 0)
 
 	require.Equal(t, uint64(0), iterator.totalExact)
 	require.Equal(t, 0, iterator.Total())
@@ -114,8 +102,8 @@ func TestClusterbombEmptyPayloadSetCountsZero(t *testing.T) {
 // combination. Above an int the iterator has to stay sequential rather than
 // shuffle a clamped subset and repeat combinations.
 func TestClusterbombRandomOrderStaysSequentialAboveInt(t *testing.T) {
-	values := make([]string, 2_100_000)
-	generator, err := New(map[string]interface{}{"a": values, "b": values, "c": values}, ClusterBombAttack, "", nil, "", &types.Options{PayloadRandomOrder: true})
+	values := make([]string, 60_000)
+	generator, err := New(map[string]interface{}{"a": values, "b": values, "c": values, "d": values}, ClusterBombAttack, "", nil, "", &types.Options{PayloadRandomOrder: true})
 	require.NoError(t, err)
 
 	iterator := generator.NewIterator()

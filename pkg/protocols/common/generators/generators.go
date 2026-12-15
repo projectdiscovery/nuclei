@@ -133,11 +133,10 @@ type Iterator struct {
 	Type        AttackType
 	position    uint64
 	msbIterator int
-	total       int
 	// totalExact is the number of combinations as an exact count, saturated at
-	// the largest uint64 so that it cannot wrap. total is that count clamped to
-	// an int, which is what a progress display can show; the iterator stops on
-	// totalExact, so a count too large for an int still runs every combination.
+	// the largest uint64 so that it cannot wrap. Total clamps it to an int for
+	// display, and the iterator stops on totalExact, so a count too large for
+	// an int still runs every combination.
 	totalExact uint64
 	payloads   []*payloadIterator
 	// perm, when non-nil, maps the visit position to a shuffled combination
@@ -159,12 +158,12 @@ func (g *PayloadGenerator) NewIterator() *Iterator {
 		payloads: payloads,
 	}
 	iterator.totalExact = exactTotal(g.Type, payloads)
-	iterator.total = iterator.Total()
+	total := iterator.Total()
 	// A random order needs one index per combination, so it is only possible while
 	// the count fits an int. Above that the iterator stays sequential: shuffling a
 	// clamped subset would leave combinations unreachable and repeat others.
-	if g.options != nil && g.options.PayloadRandomOrder && iterator.total > 1 && iterator.totalExact <= uint64(maxInt) {
-		iterator.perm = newRandomPermutation(iterator.total)
+	if g.options != nil && g.options.PayloadRandomOrder && total > 1 && iterator.totalExact <= math.MaxInt {
+		iterator.perm = newRandomPermutation(total)
 	}
 	return iterator
 }
@@ -184,29 +183,15 @@ func (i *Iterator) Remaining() int {
 	if i.position >= i.totalExact {
 		return 0
 	}
-	return int(clampTotal(i.totalExact-i.position, uint64(maxInt)))
+	return int(min(i.totalExact-i.position, math.MaxInt))
 }
 
 // Total returns the amount of input combinations available, clamped to the
-// largest int. A clusterbomb of three 2,100,000-line payloads has more
-// combinations than an int can hold, and multiplying into an int wrapped it into
-// a wrong number, which on a 32-bit build is a negative one: the iterator then
-// stopped before its first combination and the template sent nothing.
+// largest int. Iteration runs on the exact count, so a clamped Total still
+// visits every combination.
 func (i *Iterator) Total() int {
-	return int(clampTotal(exactTotal(i.Type, i.payloads), uint64(maxInt)))
+	return int(min(i.totalExact, math.MaxInt))
 }
-
-// clampTotal returns total, or limit when total is larger. It takes the limit as
-// an argument so the 32-bit bound can be exercised on any build.
-func clampTotal(total, limit uint64) uint64 {
-	if total > limit {
-		return limit
-	}
-	return total
-}
-
-// maxInt is the largest value an int can hold on this build.
-const maxInt = int(^uint(0) >> 1)
 
 // exactTotal returns the number of combinations without wrapping, saturating at
 // the largest uint64. Multiplication and addition happen in uint64 so that the
