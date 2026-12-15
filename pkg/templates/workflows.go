@@ -46,6 +46,12 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 	shouldNotValidate := false
 	for _, subtemplates := range workflow.Subtemplates {
 		if err := parseWorkflow(path, preprocessor, subtemplates, options, loader); err != nil {
+			// A nested step is as much a part of the workflow as the step that
+			// holds it, so validation reports what a scan would drop there too
+			// instead of warning and carrying on.
+			if options.Options.Validate {
+				return err
+			}
 			gologger.Warning().Msgf("Could not parse workflow: %v\n", err)
 			continue
 		}
@@ -61,6 +67,9 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 		}
 		for _, subtemplates := range matcher.Subtemplates {
 			if err := parseWorkflow(path, preprocessor, subtemplates, options, loader); err != nil {
+				if options.Options.Validate {
+					return err
+				}
 				gologger.Warning().Msgf("Could not parse workflow: %v\n", err)
 				continue
 			}
@@ -176,7 +185,7 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 	}
 
 	if options.Options.Validate && len(skippedSubtemplates) > 0 {
-		return fmt.Errorf("workflow %s selects templates a scan would skip: %s", workflow.Template, strings.Join(skippedSubtemplates, "; "))
+		return fmt.Errorf("workflow step %s selects templates a scan would skip: %s", describeWorkflowStep(workflow), strings.Join(skippedSubtemplates, "; "))
 	}
 
 	finalTemplates, _, _ := ClusterTemplates(workflowTemplates, options.Copy())
