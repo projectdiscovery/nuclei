@@ -301,8 +301,8 @@ type blockingSelfContainedExecuter struct {
 	runs    atomic.Int32
 }
 
-func (b *blockingSelfContainedExecuter) Compile() error              { return nil }
-func (b *blockingSelfContainedExecuter) Requests() int                 { return 1 }
+func (b *blockingSelfContainedExecuter) Compile() error                      { return nil }
+func (b *blockingSelfContainedExecuter) Requests() int                       { return 1 }
 func (b *blockingSelfContainedExecuter) Options() *protocols.ExecutorOptions { return nil }
 func (b *blockingSelfContainedExecuter) Execute(_ *scan.ScanContext) (bool, error) {
 	if b.runs.Add(1) == 1 {
@@ -369,11 +369,10 @@ func TestExecuteAllSelfContainedStopsOnContextCancelWhileWaiting(t *testing.T) {
 }
 
 // TestSharedWorkPoolResizesWhileTargetsDispatch runs a host-spray scan whose
-// dynamic template concurrency changes while the scan runs. Every target
-// goroutine refreshes the engine's pool, so the refresh and the resize run on
-// one shared pool from several goroutines at once. Run under -race, it pins
-// that the shared refresh is safe; either way it pins that no work is lost
-// while the budget moves under the dispatch.
+// dynamic template concurrency changes while the scan runs. Host spray keeps a
+// pool per target, so the refresh and the resize run on this target's pool
+// while the budget moves under the dispatch; the test pins that no work is lost
+// when it does.
 func TestSharedWorkPoolResizesWhileTargetsDispatch(t *testing.T) {
 	const (
 		templateCount = 4

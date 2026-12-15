@@ -19,14 +19,14 @@ type WorkPool struct {
 	Headless *syncutil.AdaptiveWaitGroup
 	Default  *syncutil.AdaptiveWaitGroup
 
-	// mu guards config. One pool now serves every dispatch path of a scan, so
+	// mu guards config. One pool serves every dispatch path of a scan, so
 	// several goroutines refresh it at the same time.
 	mu     sync.Mutex
 	config WorkPoolConfig
 	// resizing serializes a resize. A resize waits for in-flight slots to
 	// drain when the pool shrinks, so a goroutine that finds one running
-	// leaves the work to it instead of queueing behind it; the next refresh
-	// applies a change made meanwhile.
+	// stores its config and returns, and the goroutine already resizing
+	// applies it.
 	resizing sync.Mutex
 }
 

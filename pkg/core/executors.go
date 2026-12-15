@@ -319,12 +319,12 @@ func (e *Engine) hostSprayResumeInfo() (*generalTypes.ResumeInfo, *generalTypes.
 func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*templates.Template, target *contextargs.MetaInput, results *atomic.Bool) {
 	// all templates are executed on single target
 
-	// The pool is the engine's, so these templates share -c / -headc with the
-	// self-contained templates of the same scan. This loop waits only for the
-	// goroutines it started, never on the pool itself: another part of the scan
-	// adds to the same pool while this one runs.
-	var dispatched sync.WaitGroup
-	defer dispatched.Wait()
+	// Host spray keeps a pool of its own: -c is per host in this mode, as
+	// lib/config.go documents TemplateConcurrency and HeadlessTemplateConcurrency,
+	// so these templates take slots of this target's pool. Self-contained
+	// templates and template spray share the engine's pool instead.
+	wp := NewWorkPool(e.GetWorkPoolConfig())
+	defer wp.Wait()
 
 	// reported is set once a skip event stands for the target's own address
 	var reported bool
@@ -376,7 +376,7 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 		}
 
 		// resize check point - nop if there are no changes
-		wp := e.workPoolWithContext(ctx)
+		wp.RefreshWithConfigContext(ctx, e.GetWorkPoolConfig())
 
 		var sg *syncutil.AdaptiveWaitGroup
 		if tpl.Type() == types.HeadlessProtocol {
@@ -394,9 +394,7 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 				return
 			}
 		}
-		dispatched.Add(1)
 		go func(template *templates.Template, value *contextargs.MetaInput, wg *syncutil.AdaptiveWaitGroup, sharedBudget bool) {
-			defer dispatched.Done()
 			defer wg.Done()
 			if sharedBudget {
 				defer e.options.ReleaseTemplateThread()
