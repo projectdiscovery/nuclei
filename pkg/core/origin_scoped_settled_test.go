@@ -9,9 +9,8 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 )
 
-// A settled origin only has to be remembered. Keeping one attempt per origin
-// costs 310 bytes over 100k origins, the shared marker 174, and a scan keeps an
-// entry for every origin it ever visited.
+// A settled origin only has to be remembered, so one shared marker stands for
+// all of them instead of an attempt per origin.
 func TestSettledOriginsShareOneMarker(t *testing.T) {
 	const origins = 500
 

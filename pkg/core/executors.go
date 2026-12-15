@@ -586,8 +586,7 @@ func newOriginAttempt() *originAttempt {
 
 // settledOrigin stands for an origin whose template already ran. A settled origin
 // only has to be remembered, so every one of them shares this marker instead of
-// keeping an attempt with its mutex and its channel: over 100k origins the map
-// holds 174 bytes per origin this way and 310 with a per-origin attempt.
+// keeping an attempt with its mutex and its channel.
 var settledOrigin = &originAttempt{done: true}
 
 // release ends the attempt in flight. A successful one settles the origin; a
@@ -634,6 +633,11 @@ func (e *Engine) claimOriginScoped(ctx context.Context, template *templates.Temp
 	}
 	actual, _ := e.originScoped.LoadOrStore(key, newOriginAttempt())
 	slot := actual.(*originAttempt)
+	// A settled origin answers without taking the shared marker's lock, which
+	// every settled origin in the process would otherwise contend on.
+	if slot == settledOrigin {
+		return noop, false
+	}
 
 	for {
 		slot.mu.Lock()
