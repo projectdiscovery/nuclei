@@ -80,12 +80,10 @@ func (e *Engine) runWorkflowStep(
 	swg *syncutil.AdaptiveWaitGroup, pending *sync.WaitGroup, releaseSlot func(),
 ) error {
 	var firstMatched bool
-	// parentMatched records that the step's own template matched, and
-	// matcherMatched that a workflow matcher the step names matched. Either one
+	// parentMatched records that the step's own template matched, which is what
 	// runs the step's own subtemplates; firstMatched stays what the workflow
 	// reports as its result.
 	var parentMatched bool
-	var matcherMatched bool
 	var err error
 	var mainErr error
 
@@ -153,7 +151,6 @@ func (e *Engine) runWorkflowStep(
 					if !matcher.Match(event.OperatorsResult) {
 						continue
 					}
-					matcherMatched = true
 
 					// Free this step's slot before blocking on child acquires.
 					if releaseSlot != nil {
@@ -192,12 +189,15 @@ func (e *Engine) runWorkflowStep(
 				continue
 			}
 		}
+		// A step whose template errored stops here, so its own subtemplates do
+		// not run on a failed step.
+		if mainErr != nil {
+			return mainErr
+		}
 	}
-	// A step's own subtemplates run when the step matched, whether that match
-	// came from the template's own result or from a workflow matcher the step
-	// names: both fields are part of the same step, and a step that declares
-	// both used to run only the matcher's subtemplates.
-	if len(template.Subtemplates) > 0 && (firstMatched || parentMatched || matcherMatched) {
+	// A step's own subtemplates run when its template matched. Workflow
+	// matchers only add their own subtemplates; they don't gate these.
+	if len(template.Subtemplates) > 0 && (firstMatched || parentMatched) {
 		// Free this step's slot before blocking on child acquires so nested
 		// matching steps cannot exhaust TemplateThreads and deadlock (#8074).
 		if releaseSlot != nil {
