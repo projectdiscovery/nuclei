@@ -113,8 +113,9 @@ func main() {
 					errorCounter++
 					return nil
 				}
-				if d.IsDir() || !templates.CanSignTemplatePath(iterItem) {
-					// skip what -sign cannot sign, by the same rule the loader uses
+				if d.IsDir() || !config.IsTemplateWithRoot(iterItem, item) || !templates.CanSignTemplatePath(iterItem) {
+					// skip what the loader skips (.git, .github, helpers) and what
+					// -sign cannot sign
 					return nil
 				}
 
