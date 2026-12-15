@@ -450,10 +450,6 @@ var defaultRedactKeys = []string{
 	"X-Api-Key",
 }
 
-// cookieHeaderValue is the value of one Cookie or Set-Cookie header, stopping
-// at a quote so a curl -H 'Cookie: ...' does not swallow the rest of the line.
-var cookieHeaderValue = regexp.MustCompile(`(?i)((?:Cookie|Set-Cookie)\s*:\s*)([^"'\r\n]*)`)
-
 // compiledRedaction holds the three shapes a key can take. A header value is
 // masked to the end of the line. Inside a cookie header, key=value stops at
 // the next cookie delimiter so neighbouring cookies stay. A query value keeps

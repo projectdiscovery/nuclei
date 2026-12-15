@@ -8,6 +8,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// cookieHeaderValue is the value of one Cookie or Set-Cookie header, stopping
+// at a quote so a curl -H 'Cookie: ...' does not swallow the rest of the line.
+// It is the matcher the oracle below and the corpus tests compare against; the
+// writer no longer uses it.
+var cookieHeaderValue = regexp.MustCompile(`(?i)((?:Cookie|Set-Cookie)\s*:\s*)([^"'\r\n]*)`)
+
 // redactCookieHeadersWithRegexp is the implementation scanCookieHeaders
 // replaces: it redacts the value of every Cookie and Set-Cookie header with the
 // regexp the writer used before. It is kept as the oracle the scanner must
