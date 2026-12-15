@@ -78,8 +78,8 @@ func TestQueryFuzzKeepsBareParameters(t *testing.T) {
 	}, urls, "the bare parameter stays bare when another parameter is fuzzed")
 }
 
-// TestFormEncodeKeepsEmptyValues covers the encoder directly, since form bodies
-// go through it as well.
+// TestFormEncodeKeepsEmptyValues covers the encoder through the query path; a
+// form body goes through the same encoder.
 func TestFormEncodeKeepsEmptyValues(t *testing.T) {
 	urls := queryFuzzURLs(t, "http://127.0.0.1/p?keep=&flag&fuzz=1", "FUZZ1")
 	sort.Strings(urls)

@@ -84,9 +84,6 @@ func (b *Body) Parse(req *retryablehttp.Request) (bool, error) {
 	// body, so a body with no content type is a form only when it carries a
 	// key and a value ("a=1&b=2"); "hello world" is a value, not a form.
 	formBody := isFormContentType(contentType) || (contentType == "" && strings.Contains(dataStr, "="))
-	if b.value.dataFormat == dataformat.FormDataFormat && !formBody {
-		return b.parseBody(dataformat.RawDataFormat, req)
-	}
 
 	if !tmp.IsNIL() {
 		return true, nil
