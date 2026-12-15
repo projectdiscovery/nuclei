@@ -1,8 +1,10 @@
 package grpc
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -165,28 +167,17 @@ func invokeUnary(ctx context.Context, src grpcurl.DescriptorSource, cc *grpc.Cli
 // 'package.Service/Method' and 'package.Service.Method' resolve, and the
 // result is unwrapped to the protoreflect descriptor the invoke path uses.
 func methodDescriptor(src grpcurl.DescriptorSource, method string) (protoreflect.MethodDescriptor, error) {
-	pos := strings.LastIndex(method, "/")
-	if pos < 0 {
-		pos = strings.LastIndex(method, ".")
+	service, name, ok := strings.CutLast(method, "/")
+	if !ok {
+		service, name, ok = strings.CutLast(method, ".")
 	}
-	if pos < 0 {
+	if !ok {
 		return nil, fmt.Errorf("invalid method %q (expected 'package.Service/Method')", method)
 	}
-	service, name := method[:pos], method[pos+1:]
 
-	dsc, err := src.FindSymbol(service)
+	sd, err := findDescriptor[protoreflect.ServiceDescriptor](src, service)
 	if err != nil {
 		return nil, err
-	}
-	unwrapper, ok := dsc.(interface {
-		Unwrap() protoreflect.Descriptor
-	})
-	if !ok {
-		return nil, fmt.Errorf("%q is not a service", service)
-	}
-	sd, ok := unwrapper.Unwrap().(protoreflect.ServiceDescriptor)
-	if !ok {
-		return nil, fmt.Errorf("%q is not a service", service)
 	}
 	md := sd.Methods().ByName(protoreflect.Name(name))
 	if md == nil {
@@ -195,8 +186,37 @@ func methodDescriptor(src grpcurl.DescriptorSource, method string) (protoreflect
 	return md, nil
 }
 
-// invokeServerStream invokes a server-streaming method and returns one JSON
-// object per response message, one per line.
+// findDescriptor resolves a symbol of src and unwraps it to the protoreflect
+// descriptor of type T.
+func findDescriptor[T protoreflect.Descriptor](src grpcurl.DescriptorSource, name string) (T, error) {
+	var zero T
+	dsc, err := src.FindSymbol(name)
+	if err != nil {
+		return zero, err
+	}
+	return unwrapDescriptor[T](dsc, name)
+}
+
+// unwrapDescriptor returns the protoreflect descriptor of type T that a
+// grpcurl descriptor wraps.
+func unwrapDescriptor[T protoreflect.Descriptor](dsc any, name string) (T, error) {
+	var zero T
+	unwrapper, ok := dsc.(interface {
+		Unwrap() protoreflect.Descriptor
+	})
+	if !ok {
+		return zero, fmt.Errorf("%q has no protoreflect descriptor", name)
+	}
+	d, ok := unwrapper.Unwrap().(T)
+	if !ok {
+		return zero, fmt.Errorf("%q is a %T", name, unwrapper.Unwrap())
+	}
+	return d, nil
+}
+
+// invokeServerStream invokes a server-streaming method and returns the JSON of
+// every response message, each formatted like a unary response and separated by
+// a newline.
 func invokeServerStream(ctx context.Context, cc *grpc.ClientConn, md protoreflect.MethodDescriptor, name string, in *dynamicpb.Message, resolver descriptorResolver) (string, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -231,13 +251,20 @@ func invokeServerStream(ctx context.Context, cc *grpc.ClientConn, md protoreflec
 }
 
 // formatMessage renders a response message the way the previous jsonpb path
-// did: default-valued fields included.
+// did: default-valued fields included, indented with two spaces. protojson puts
+// a space after a comma only some of the time, and picks which times from a
+// hash of the binary, so the bytes are re-indented to keep the output stable
+// from one build to the next.
 func formatMessage(m proto.Message, resolver descriptorResolver) (string, error) {
 	b, err := (protojson.MarshalOptions{EmitUnpopulated: true, Resolver: resolver}).Marshal(m)
 	if err != nil {
 		return "", fmt.Errorf("failed to format response message: %w", err)
 	}
-	return string(b), nil
+	var buf bytes.Buffer
+	if err := json.Indent(&buf, b, "", "  "); err != nil {
+		return "", fmt.Errorf("failed to format response message: %w", err)
+	}
+	return buf.String(), nil
 }
 
 // descriptorResolver resolves message and extension types through the
@@ -260,19 +287,9 @@ func (r descriptorResolver) FindMessageByURL(url string) (protoreflect.MessageTy
 }
 
 func (r descriptorResolver) FindExtensionByName(name protoreflect.FullName) (protoreflect.ExtensionType, error) {
-	dsc, err := r.src.FindSymbol(string(name))
+	xd, err := findDescriptor[protoreflect.ExtensionDescriptor](r.src, string(name))
 	if err != nil {
 		return nil, err
-	}
-	unwrapper, ok := dsc.(interface {
-		Unwrap() protoreflect.Descriptor
-	})
-	if !ok {
-		return nil, fmt.Errorf("%q is not an extension", name)
-	}
-	xd, ok := unwrapper.Unwrap().(protoreflect.ExtensionDescriptor)
-	if !ok {
-		return nil, fmt.Errorf("%q is not an extension", name)
 	}
 	return dynamicpb.NewExtensionType(xd), nil
 }
@@ -282,14 +299,8 @@ func (r descriptorResolver) FindExtensionByNumber(message protoreflect.FullName,
 	if err != nil {
 		return nil, err
 	}
-	unwrapper, ok := dsc.(interface {
-		Unwrap() protoreflect.Descriptor
-	})
-	if !ok {
-		return nil, protoregistry.NotFound
-	}
-	md, ok := unwrapper.Unwrap().(protoreflect.MessageDescriptor)
-	if !ok {
+	md, err := unwrapDescriptor[protoreflect.MessageDescriptor](dsc, string(message))
+	if err != nil {
 		return nil, protoregistry.NotFound
 	}
 	extensions := md.Extensions()
@@ -302,19 +313,9 @@ func (r descriptorResolver) FindExtensionByNumber(message protoreflect.FullName,
 }
 
 func (r descriptorResolver) findMessage(name string) (protoreflect.MessageType, error) {
-	dsc, err := r.src.FindSymbol(name)
+	md, err := findDescriptor[protoreflect.MessageDescriptor](r.src, name)
 	if err != nil {
 		return nil, err
-	}
-	unwrapper, ok := dsc.(interface {
-		Unwrap() protoreflect.Descriptor
-	})
-	if !ok {
-		return nil, fmt.Errorf("%q is not a message", name)
-	}
-	md, ok := unwrapper.Unwrap().(protoreflect.MessageDescriptor)
-	if !ok {
-		return nil, fmt.Errorf("%q is not a message", name)
 	}
 	return dynamicpb.NewMessageType(md), nil
 }
