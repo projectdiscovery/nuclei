@@ -354,22 +354,65 @@ func interfaceAddresses(interfaceName string) ([]net.Addr, error) {
 	return addrs, nil
 }
 
+// dialerAttemptTracker counts the uses of the shared dialer of one execution that
+// can outlive the request that started them, and remembers when the dialer is
+// closing so no attempt can register after the wait.
+type dialerAttemptTracker struct {
+	mu      sync.Mutex
+	cond    *sync.Cond
+	active  int
+	closing bool
+}
+
+func newDialerAttemptTracker() *dialerAttemptTracker {
+	tracker := &dialerAttemptTracker{}
+	tracker.cond = sync.NewCond(&tracker.mu)
+	return tracker
+}
+
 // TrackDialerAttempt registers a use of the shared dialer of executionId that can
 // outlive the request that started it, and returns the function that ends it.
 // Close waits for the tracked attempts before it closes the dialer, so work a
 // cancelled request left behind cannot dial through a closed dialer.
-func TrackDialerAttempt(executionId string) (done func()) {
-	tracker, _ := dialerAttempts.LoadOrStore(executionId, new(sync.WaitGroup))
-	wg := tracker.(*sync.WaitGroup)
-	wg.Add(1)
-	return wg.Done
+//
+// It reports false when the dialer of executionId is already closing. An attempt
+// registered then would not be waited for, so the caller must not use the dialer.
+// Registration and the start of the wait take the same lock, so an attempt is
+// either counted or refused, never missed.
+func TrackDialerAttempt(executionId string) (done func(), ok bool) {
+	value, _ := dialerAttempts.LoadOrStore(executionId, newDialerAttemptTracker())
+	tracker := value.(*dialerAttemptTracker)
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	if tracker.closing {
+		return nil, false
+	}
+	tracker.active++
+	return func() {
+		tracker.mu.Lock()
+		defer tracker.mu.Unlock()
+		tracker.active--
+		if tracker.active == 0 {
+			tracker.cond.Broadcast()
+		}
+	}, true
 }
 
-// waitForDialerAttempts waits for the tracked attempts of executionId to end.
+// waitForDialerAttempts marks the tracker of executionId as closing and waits for
+// the tracked attempts to end. The tracker is left in place, so a registration
+// that arrives afterwards is refused instead of slipping past this wait.
 func waitForDialerAttempts(executionId string) {
-	if tracker, ok := dialerAttempts.LoadAndDelete(executionId); ok {
-		tracker.(*sync.WaitGroup).Wait()
+	value, ok := dialerAttempts.Load(executionId)
+	if !ok {
+		return
 	}
+	tracker := value.(*dialerAttemptTracker)
+	tracker.mu.Lock()
+	tracker.closing = true
+	for tracker.active > 0 {
+		tracker.cond.Wait()
+	}
+	tracker.mu.Unlock()
 }
 
 // Close closes the global shared fastdialer

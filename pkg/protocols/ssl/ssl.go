@@ -277,11 +277,13 @@ func (request *Request) connect(ctx context.Context, host, ip, port string) (*cl
 		// Only the attempt this cancel abandons outlives the request, so only
 		// it holds up closing the dialer. A connect the request waits for ends
 		// with it.
-		finish := protocolstate.TrackDialerAttempt(request.options.Options.ExecutionId)
-		go func() {
-			<-done
-			finish()
-		}()
+		finish, tracked := protocolstate.TrackDialerAttempt(request.options.Options.ExecutionId)
+		if tracked {
+			go func() {
+				<-done
+				finish()
+			}()
+		}
 		return nil, ctx.Err()
 	}
 }
