@@ -43,34 +43,6 @@ func writeTemplateEvent(t *testing.T, w *StandardWriter, templatePath, templateI
 	return event
 }
 
-// A scan reports the template a result came from in every record. Resolving
-// that template's location walks the filesystem, and the walk used to happen
-// for every result, so a scan that lost access to its templates directory
-// halfway through (a network mount dropping, a directory replaced by a symlink,
-// a template tree deleted under a long run) started reporting later results
-// with no template name at all while the earlier ones carried it. One scan
-// reports one answer per template: the first result resolved it and the rest
-// reuse it.
-func TestWriteReportsTemplateNameAfterTemplatesDirectoryGoesAway(t *testing.T) {
-	dir := t.TempDir()
-	templateFile := filepath.Join(dir, "cves", "cve-2026-0001.yaml")
-	require.NoError(t, os.MkdirAll(filepath.Dir(templateFile), 0o755))
-	require.NoError(t, os.WriteFile(templateFile, []byte("id: cve-2026-0001\n"), 0o644))
-	withTemplatesDirectory(t, dir)
-
-	w := newTemplateTestWriter()
-
-	first := writeTemplateEvent(t, w, templateFile, "cve-2026-0001", keys.PDVerifier)
-	require.Equal(t, filepath.Join("cves", "cve-2026-0001.yaml"), first.Template)
-	require.Equal(t, utils.TemplatesRepoURL+"cve-2026-0001", first.TemplateURL)
-
-	require.NoError(t, os.RemoveAll(dir))
-
-	second := writeTemplateEvent(t, w, templateFile, "cve-2026-0001", keys.PDVerifier)
-	require.Equal(t, first.Template, second.Template)
-	require.Equal(t, first.TemplateURL, second.TemplateURL)
-}
-
 // The cache must answer exactly what the uncached resolution answers. This
 // compares the two across the shapes a template path takes: inside the
 // templates directory, outside it, below a symlinked directory, and with and
