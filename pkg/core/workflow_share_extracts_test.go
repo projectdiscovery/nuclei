@@ -341,3 +341,40 @@ func TestWorkflowClusteredStepExtractsReachTheNextStep(t *testing.T) {
 	require.Contains(t, got, "/use-token=abc",
 		"the step after a clustered step sends its request with the value the cluster extracted")
 }
+
+// The workflow store gets what a step extracted, not every key the step's input
+// carries: a protocol writes values such as the resolved base URL into the input
+// of the request it sends, and those belong to that step.
+func TestWorkflowStoreReceivesOnlyTheStepExtracts(t *testing.T) {
+	workflowInput := contextargs.New(context.Background())
+	stepInput := workflowInput.Clone()
+
+	extracted := newStepExtracts()
+	extracted.record(setWorkflowExtracts(stepInput, map[string][]string{
+		"token": {"abc"},
+		"paths": {"one", "two"},
+	}))
+	// a value the step's own input carries that the step did not extract
+	stepInput.Set("BaseURL", "https://example.com")
+
+	written := extracted.snapshot()
+	var stale []string
+	for key, value := range written {
+		stale = append(stale, staleExtractAliases(workflowInput, key, value)...)
+	}
+	workflowInput.ReplaceValues(written, stale)
+
+	require.Equal(t, "abc", mustWorkflowValue(t, workflowInput, "token"))
+	require.Equal(t, "two", mustWorkflowValue(t, workflowInput, "paths1"))
+
+	_, ok := workflowInput.Get("BaseURL")
+	require.False(t, ok,
+		"a value the step's input carries but did not extract must not reach the workflow store")
+}
+
+func mustWorkflowValue(t *testing.T, input *contextargs.Context, key string) interface{} {
+	t.Helper()
+	value, ok := input.Get(key)
+	require.True(t, ok, "the workflow store has no %s", key)
+	return value
+}
