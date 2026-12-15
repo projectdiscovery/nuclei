@@ -122,11 +122,11 @@ func (k *KeyHandler) ParseUserCert() error {
 // mismatched pair instead of writing one signature per template that reads as
 // unsigned afterwards.
 func (k *KeyHandler) ValidateKeyPair() error {
-	if k.cert == nil || k.ecdsaKey == nil {
-		return nil
+	if k.cert == nil || k.ecdsaPubKey == nil || k.ecdsaKey == nil {
+		return errors.New("certificate and private key must be parsed before validating the key pair")
 	}
 
-	if k.ecdsaPubKey == nil || !k.ecdsaPubKey.Equal(&k.ecdsaKey.PublicKey) {
+	if !k.ecdsaPubKey.Equal(&k.ecdsaKey.PublicKey) {
 		return fmt.Errorf("the user private key does not match the certificate %q", k.cert.Subject.CommonName)
 	}
 

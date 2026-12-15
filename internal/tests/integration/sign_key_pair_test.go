@@ -8,15 +8,12 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
-	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -35,9 +32,8 @@ http:
 `
 
 // TestSignRefusesAKeyThatDoesNotMatchTheCertificate covers a keys folder that
-// holds one certificate and another key: the signer was built anyway, so -sign
-// rewrote the template with a signature that never verifies and reported the
-// template as signed.
+// holds one certificate and another key: -sign must fail, and the template must
+// not be rewritten with a signature that cannot verify.
 func TestSignRefusesAKeyThatDoesNotMatchTheCertificate(t *testing.T) {
 	dir := t.TempDir()
 	templatePath := filepath.Join(dir, "template.yaml")
@@ -58,9 +54,9 @@ func TestSignRefusesAKeyThatDoesNotMatchTheCertificate(t *testing.T) {
 	require.NotContains(t, string(signed), "# digest: ", "the template was rewritten with a signature that cannot verify")
 }
 
-// TestSignWritesASignatureThatVerifies keeps the guard from blocking the
+// TestSignAcceptsTheMatchingKeyPair keeps the guard from blocking the
 // key-pair that does belong together.
-func TestSignWritesASignatureThatVerifies(t *testing.T) {
+func TestSignAcceptsTheMatchingKeyPair(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "template.yaml"), []byte(keyPairMismatchTemplate), 0o600))
 
@@ -79,19 +75,6 @@ func newForeignPrivateKey(t *testing.T) []byte {
 
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-
-	certTemplate := x509.Certificate{
-		SerialNumber:          big.NewInt(time.Now().UnixNano()),
-		Subject:               pkix.Name{CommonName: "another-user"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		BasicConstraintsValid: true,
-	}
-
-	der, err := x509.CreateCertificate(rand.Reader, &certTemplate, &certTemplate, &privateKey.PublicKey, privateKey)
-	require.NoError(t, err)
-	require.NotEmpty(t, der)
 
 	keyDER, err := x509.MarshalECPrivateKey(privateKey)
 	require.NoError(t, err)

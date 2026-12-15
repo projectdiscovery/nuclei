@@ -5,12 +5,9 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/pem"
-	"math/big"
 	"os"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -27,40 +24,26 @@ func readTestSigningPair(t *testing.T) (cert, key []byte) {
 	return cert, key
 }
 
-// newTestKeyPair returns a self-signed certificate and the matching private
-// key, both PEM encoded, standing in for a second user's key-pair.
-func newTestKeyPair(t *testing.T, commonName string) (certPEM, keyPEM []byte) {
+// newForeignPrivateKey returns a PEM encoded private key that belongs to no
+// certificate in the fixtures, standing in for a second user's key.
+func newForeignPrivateKey(t *testing.T) []byte {
 	t.Helper()
 
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 
-	certTemplate := x509.Certificate{
-		SerialNumber:          big.NewInt(time.Now().UnixNano()),
-		Subject:               pkix.Name{CommonName: commonName},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		BasicConstraintsValid: true,
-	}
-
-	der, err := x509.CreateCertificate(rand.Reader, &certTemplate, &certTemplate, &privateKey.PublicKey, privateKey)
-	require.NoError(t, err)
-
 	keyDER, err := x509.MarshalECPrivateKey(privateKey)
 	require.NoError(t, err)
 
-	return pem.EncodeToMemory(&pem.Block{Type: CertType, Bytes: der}),
-		pem.EncodeToMemory(&pem.Block{Type: PrivateKeyType, Bytes: keyDER})
+	return pem.EncodeToMemory(&pem.Block{Type: PrivateKeyType, Bytes: keyDER})
 }
 
 // TestNewTemplateSignerRejectsAKeyThatDoesNotMatchTheCertificate covers a keys
-// folder that holds one certificate and another key: the signer is built
-// anyway, writes a signature the certificate cannot verify, and -sign reports
-// success for every template it rewrote.
+// folder that holds one certificate and another key: building a signer from it
+// must fail, or -sign writes signatures the certificate cannot verify.
 func TestNewTemplateSignerRejectsAKeyThatDoesNotMatchTheCertificate(t *testing.T) {
 	cert, _ := readTestSigningPair(t)
-	_, otherKey := newTestKeyPair(t, "another-user")
+	otherKey := newForeignPrivateKey(t)
 
 	_, err := NewTemplateSigner(cert, otherKey)
 	require.Error(t, err)
@@ -82,7 +65,7 @@ func TestNewTemplateSignerAcceptsTheMatchingPair(t *testing.T) {
 // certificate never verifies, so every template it touched reads as unsigned.
 func TestSignatureFromAMismatchedKeyDoesNotVerify(t *testing.T) {
 	cert, _ := readTestSigningPair(t)
-	_, otherKey := newTestKeyPair(t, "another-user")
+	otherKey := newForeignPrivateKey(t)
 
 	handler := &KeyHandler{UserCert: cert, PrivateKey: otherKey}
 	require.NoError(t, handler.ParseUserCert())
