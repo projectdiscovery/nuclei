@@ -430,6 +430,16 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		}
 	}
 
+	// A redirect takes its rate-limit slot inside the request, and that queueing
+	// is the limiter's time, not the host's. A client clock would charge it to
+	// the exchange, and reserving room for hops that may never wait would hold
+	// the request longer than it needs. Leave the chain to the request's own
+	// deadline instead, which moves out by the wait that actually happened.
+	if connectionConfiguration.RedirectFlow != httpclientpool.DontFollowRedirect &&
+		(options.Options.RateLimit > 0 || options.Options.PerHostRateLimit) {
+		connectionConfiguration.NoChainTimeout = true
+	}
+
 	// If we have request level timeout, ignore http client timeouts
 	for _, req := range request.Raw {
 		if hasTimeoutAnnotation(req) {
