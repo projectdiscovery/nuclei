@@ -4,23 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
-	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
-	"github.com/projectdiscovery/nuclei/v3/pkg/types"
-	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 )
-
-func newRuleExecutorOptions() *protocols.ExecutorOptions {
-	templateVars := variables.Variable{
-		InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1),
-	}
-	return &protocols.ExecutorOptions{
-		Variables: templateVars,
-		Constants: map[string]interface{}{},
-		Options:   &types.Options{},
-	}
-}
 
 // TestPartsRejectsUnknownPart covers the parts list. Every name in it has to be
 // a part nuclei knows: the rule is applied by comparing the names against the
@@ -33,7 +17,7 @@ func TestPartsRejectsUnknownPart(t *testing.T) {
 			Type:  "replace",
 			Parts: []string{"query", "header", "body", "cookie", "path", "request"},
 		}
-		require.NoError(t, rule.Compile(nil, newRuleExecutorOptions()), "every name in parts is a real part")
+		require.NoError(t, rule.Compile(nil, nil), "every name in parts is a real part")
 	})
 
 	t.Run("a name that is not a part fails compilation", func(t *testing.T) {
@@ -41,7 +25,7 @@ func TestPartsRejectsUnknownPart(t *testing.T) {
 			Type:  "replace",
 			Parts: []string{"query", "queries"},
 		}
-		err := rule.Compile(nil, newRuleExecutorOptions())
+		err := rule.Compile(nil, nil)
 		require.Error(t, err, "a parts entry that names no part must fail compilation instead of being skipped")
 		require.Contains(t, err.Error(), "queries", "the error names the entry that is not a part")
 	})
@@ -51,8 +35,17 @@ func TestPartsRejectsUnknownPart(t *testing.T) {
 			Type:  "replace",
 			Parts: []string{"url"},
 		}
-		err := rule.Compile(nil, newRuleExecutorOptions())
+		err := rule.Compile(nil, nil)
 		require.Error(t, err, "a rule whose only part is not a part would fuzz nothing")
 		require.Contains(t, err.Error(), "url", "the error names the entry that is not a part")
 	})
+}
+
+// A parts list that names the request sets the part type the way the singular
+// field does, so the rule fuzzes the whole request instead of matching no
+// component and fuzzing nothing.
+func TestPartsListNamingTheRequestSetsThePartType(t *testing.T) {
+	rule := &Rule{Type: "replace", Parts: []string{"request"}}
+	require.NoError(t, rule.Compile(nil, nil))
+	require.Equal(t, requestPartType, rule.partType)
 }
