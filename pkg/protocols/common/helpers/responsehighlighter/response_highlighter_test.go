@@ -184,8 +184,7 @@ func BenchmarkHighlightASCII(b *testing.B) {
 	op := &operators.Result{Matches: map[string][]string{"word": {"secret-token-abc123", "row", "page", "div"}}}
 	b.SetBytes(int64(len(body)))
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		_ = Highlight(op, body, false, false)
 	}
 }
@@ -196,10 +195,19 @@ func BenchmarkHighlightASCIIFewMatches(b *testing.B) {
 	op := &operators.Result{Matches: map[string][]string{"word": {"secret-token-abc123"}}}
 	b.SetBytes(int64(len(body)))
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		_ = Highlight(op, body, false, false)
 	}
+}
+
+// Overlapping matches: strings.Replacer takes the leftmost match at a position,
+// so "ab" wins over "bcd" on "abcd" and "cd" stays plain. This pins that choice
+// so a later change to merging spans is a decision, not a silent drift.
+func TestHighlightColoursTheLeftmostOfOverlappingMatches(t *testing.T) {
+	op := &operators.Result{Matches: map[string][]string{"word": {"bcd", "ab"}}}
+	got := Highlight(op, "abcd", false, false)
+	require.Equal(t, "\x1b[32mab\x1b[0mcd", got)
+	require.Equal(t, "abcd", stripANSI(got))
 }
 
 // The hex-dump path had the same hazard: it re-parsed the dump once per match,

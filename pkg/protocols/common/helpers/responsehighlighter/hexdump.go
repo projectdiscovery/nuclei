@@ -108,10 +108,8 @@ func highlightAsciiSection(hexDump HighlightableHexDump, snippetsToColor []strin
 
 // highlight colours every match of every pattern in one pass over the rows.
 //
-// It used to replace one match at a time on the string it had just built, so a
-// replacement was searched again by the next match. A match of "m" or "0" hits
-// the colour codes the previous replacement wrote, splits them, and the
-// terminal prints the remains of the codes as text.
+// One pass never scans a colour code it wrote, so a match such as "m" or "0"
+// cannot split one.
 func highlight(values []string, patterns []string, replaceToFunc func(v string) string) []string {
 	rows := strings.Join(values, "\n")
 
