@@ -72,7 +72,7 @@ func highlightHexSection(hexDump HighlightableHexDump, snippetsToColor []string)
 		patterns = append(patterns, snippetHexCharactersMatchPattern)
 	}
 
-	hexDump.hex = highlight(hexDump.hex, patterns, func(v string) string {
+	hexDump.hex = highlight(hexDump.hex, patterns, true, func(v string) string {
 		return hexValuePattern.ReplaceAllString(v, addColor("$1"))
 	})
 
@@ -95,11 +95,14 @@ func highlightAsciiSection(hexDump HighlightableHexDump, snippetsToColor []strin
 		patterns = append(patterns, snippetCharactersMatchPattern)
 	}
 
-	hexDump.ascii = highlight(hexDump.ascii, patterns, func(v string) string {
-		if len(v) > 1 {
-			return addColor(string(v[0])) + v[1:] // do not color new line characters
+	// one colour per character: a run of matched characters is not a single
+	// value, and the newlines a pattern can capture are never marked
+	hexDump.ascii = highlight(hexDump.ascii, patterns, false, func(v string) string {
+		var b strings.Builder
+		for i := 0; i < len(v); i++ {
+			b.WriteString(addColor(v[i : i+1]))
 		}
-		return addColor(v)
+		return b.String()
 	})
 
 	return hexDump
@@ -112,9 +115,12 @@ func highlightAsciiSection(hexDump HighlightableHexDump, snippetsToColor []strin
 // the colour codes the previous replacement wrote, splits them, and the
 // terminal prints the remains of the codes as text.
 //
-// Overlapping matches colour their union: a byte that any match covers is
-// marked, and each run of marked bytes is coloured once.
-func highlight(values []string, patterns []string, replaceToFunc func(v string) string) []string {
+// Overlapping matches colour their union: every byte a match covers is marked,
+// and each run of marked bytes is handed to replaceToFunc once, so a byte is
+// never coloured twice and never left plain. wholeGroup marks a whole capture
+// group rather than its first byte, which is what the hex column needs: a value
+// there is two characters plus its trailing spaces.
+func highlight(values []string, patterns []string, wholeGroup bool, replaceToFunc func(v string) string) []string {
 	rows := strings.Join(values, "\n")
 	matched := make([]bool, len(rows))
 	for _, pattern := range patterns {
@@ -136,10 +142,14 @@ func highlight(values []string, patterns []string, replaceToFunc func(v string) 
 				}
 			}
 			offset = match[0] + 1
-			// One mark per capture group, which is what keeps a byte's trailing
-			// spaces and newlines out of the colour.
 			for group := 2; group+1 < len(match); group += 2 {
 				if match[group] < 0 || match[group] == match[group+1] {
+					continue
+				}
+				if wholeGroup {
+					for i := match[group]; i < match[group+1]; i++ {
+						matched[i] = true
+					}
 					continue
 				}
 				matched[match[group]] = true
@@ -149,19 +159,22 @@ func highlight(values []string, patterns []string, replaceToFunc func(v string) 
 
 	var b strings.Builder
 	b.Grow(len(rows) + 16)
-	for i := 0; i < len(rows); i++ {
+	written := 0
+	for i := 0; i < len(rows); {
 		if !matched[i] {
-			b.WriteByte(rows[i])
+			i++
 			continue
 		}
-		// A run of matched bytes is coloured byte by byte: a colour call on a
-		// multi-byte value colours only its first byte.
-		for i < len(rows) && matched[i] {
-			b.WriteString(replaceToFunc(rows[i : i+1]))
-			i++
+		end := i
+		for end < len(rows) && matched[end] {
+			end++
 		}
-		i--
+		b.WriteString(rows[written:i])
+		b.WriteString(replaceToFunc(rows[i:end]))
+		written = end
+		i = end
 	}
+	b.WriteString(rows[written:])
 	return strings.Split(b.String(), "\n")
 }
 
