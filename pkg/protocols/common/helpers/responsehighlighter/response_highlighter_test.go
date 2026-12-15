@@ -160,10 +160,25 @@ func TestHighlightPrefersTheLongestMatch(t *testing.T) {
 	require.Equal(t, "\x1b[32mabcdef\x1b[0m", Highlight(op, "abcdef", false, false))
 }
 
-// Every occurrence is coloured, not only the first.
+// Every occurrence is coloured, not only the first, and occurrences that
+// overlap are coloured once as one run.
 func TestHighlightColoursEveryOccurrence(t *testing.T) {
 	op := &operators.Result{Matches: map[string][]string{"word": {"aa"}}}
-	require.Equal(t, "\x1b[32maa\x1b[0m\x1b[32maa\x1b[0m", Highlight(op, "aaaa", false, false))
+	require.Equal(t, "\x1b[32maaaa\x1b[0m", Highlight(op, "aaaa", false, false))
+}
+
+// Overlapping matches colour their union, on both paths: every byte a match
+// covers stays visible, and a run of matched bytes is coloured once.
+func TestHighlightColoursTheUnionOfOverlappingMatches(t *testing.T) {
+	op := &operators.Result{Matches: map[string][]string{"long": {"bcd"}, "short": {"ab"}}}
+	const body = "abcd"
+
+	require.Equal(t, "\x1b[32mabcd\x1b[0m", Highlight(op, body, false, false))
+
+	dump := hex.Dump([]byte(body))
+	got := Highlight(op, dump, false, true)
+	require.Equal(t, dump, stripEscapeSequences(got), "the dump's own text survives")
+	require.Contains(t, got, "\x1b[32ma\x1b[0m\x1b[32mb\x1b[0m\x1b[32mc\x1b[0m\x1b[32md\x1b[0m", "all four bytes are coloured in the ASCII column")
 }
 
 // An empty match is dropped rather than matching at every position.
@@ -200,16 +215,6 @@ func BenchmarkHighlightASCIIFewMatches(b *testing.B) {
 	}
 }
 
-// Overlapping matches: strings.Replacer takes the leftmost match at a position,
-// so "ab" wins over "bcd" on "abcd" and "cd" stays plain. This pins that choice
-// so a later change to merging spans is a decision, not a silent drift.
-func TestHighlightColoursTheLeftmostOfOverlappingMatches(t *testing.T) {
-	op := &operators.Result{Matches: map[string][]string{"word": {"bcd", "ab"}}}
-	got := Highlight(op, "abcd", false, false)
-	require.Equal(t, "\x1b[32mab\x1b[0mcd", got)
-	require.Equal(t, "abcd", stripANSI(got))
-}
-
 // The hex-dump path had the same hazard: it re-parsed the dump once per match,
 // so a match of "m" or "0" rewrote the colour codes the previous match had
 // written. The dump's own text has to survive, and the ASCII column keeps its
@@ -242,14 +247,14 @@ func stripEscapeSequences(s string) string {
 	return b.String()
 }
 
-// An occurrence that starts inside a longer match is dropped, but the part
-// after it is not: the search resumes one byte past each start, so the suffix
-// that the longer match did not cover is still coloured. Both paths agree.
+// An occurrence that starts inside a longer match extends the run instead of
+// being dropped: the search resumes one byte past each start, so the bytes the
+// longer match did not cover join the union. Both paths agree.
 func TestHighlightColoursTheSuffixAfterAnOverlap(t *testing.T) {
 	op := &operators.Result{Matches: map[string][]string{"long": {"XXXab"}, "short": {"abab"}}}
 	const body = "XXXababab"
 
-	require.Equal(t, "\x1b[32mXXXab\x1b[0m\x1b[32mabab\x1b[0m", Highlight(op, body, false, false))
+	require.Equal(t, "\x1b[32mXXXababab\x1b[0m", Highlight(op, body, false, false))
 
 	dump := hex.Dump([]byte(body))
 	got := Highlight(op, dump, false, true)
