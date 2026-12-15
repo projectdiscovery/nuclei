@@ -123,10 +123,10 @@ func (request *Request) responseToDSLMap(resp *http.Response, host, matched, raw
 	data := make(output.InternalEvent, 12+len(extra)+len(resp.Header)+len(resp.Cookies()))
 	maps.Copy(data, extra)
 	for _, cookie := range resp.Cookies() {
-		request.setHashOrDefault(data, dslHeaderName(cookie.Name), cookie.Value)
+		request.setHashOrDefault(data, strings.ToLower(cookie.Name), cookie.Value)
 	}
 	for k, v := range resp.Header {
-		request.setHashOrDefault(data, dslHeaderName(k), headerValue(v))
+		request.setHashOrDefault(data, dslHeaderName(k), strings.Join(v, " "))
 	}
 	data["host"] = host
 	data["type"] = request.Type().String()
@@ -248,35 +248,35 @@ func (request *Request) truncateResponse(response interface{}) string {
 	return responseString
 }
 
-// dslHeaderNames caches the name a header or cookie takes in the DSL map: the
-// lowercased name with dashes as underscores. A response repeats the same few
-// dozen names, and rebuilding each one per response costs two allocations per
-// header. The cache is bounded so a server that invents a name per response
-// cannot grow it.
+// dslHeaderNames caches the name a header takes in the DSL map: the lowercased
+// name with dashes as underscores. A response repeats the same few dozen names,
+// and rebuilding each one per response costs two allocations per header. The
+// cache is bounded by count and by name length, and it copies each name, so a
+// server that invents long names cannot pin memory here.
 var dslHeaderNames sync.Map
 
 var dslHeaderNamesCount atomic.Int64
 
-// dslHeaderNamesMax bounds the cache; the names of real responses fit in it.
-const dslHeaderNamesMax = 4096
+const (
+	// dslHeaderNamesMax bounds the number of cached names; the names of real
+	// responses fit in it.
+	dslHeaderNamesMax = 4096
+	// dslHeaderNameMaxLen is the longest name kept. Longer names are still
+	// normalised, just not cached: the transport allows header names up to
+	// several megabytes, and a cached key would hold one for the life of the
+	// process.
+	dslHeaderNameMaxLen = 64
+)
 
 func dslHeaderName(name string) string {
 	if cached, ok := dslHeaderNames.Load(name); ok {
 		return cached.(string)
 	}
 	normalized := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(name), "-", "_"))
-	if dslHeaderNamesCount.Load() < dslHeaderNamesMax {
-		dslHeaderNames.Store(name, normalized)
-		dslHeaderNamesCount.Add(1)
+	if len(name) <= dslHeaderNameMaxLen && dslHeaderNamesCount.Load() < dslHeaderNamesMax {
+		if _, loaded := dslHeaderNames.LoadOrStore(strings.Clone(name), strings.Clone(normalized)); !loaded {
+			dslHeaderNamesCount.Add(1)
+		}
 	}
 	return normalized
-}
-
-// headerValue joins the values of one header the way the DSL map always has,
-// without copying the single value most headers carry.
-func headerValue(values []string) string {
-	if len(values) == 1 {
-		return values[0]
-	}
-	return strings.Join(values, " ")
 }

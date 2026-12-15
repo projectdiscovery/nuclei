@@ -70,7 +70,7 @@ func TestDSLMapHeaderNames(t *testing.T) {
 		Header: http.Header{
 			"X-Custom-Header":        []string{"one"},
 			"Cache-Control":          []string{"no-cache", "no-store"},
-			"Set-Cookie":             []string{"SID=abc; Path=/"},
+			"Set-Cookie":             []string{"SID=abc; Path=/", "csrf-token=xyz; Path=/"},
 			"X-Content-Type-Options": []string{"nosniff"},
 		},
 		Body: http.NoBody,
@@ -85,7 +85,25 @@ func TestDSLMapHeaderNames(t *testing.T) {
 		require.Equal(t, "no-cache no-store", data["cache_control"])
 		require.Equal(t, "nosniff", data["x_content_type_options"])
 		require.Equal(t, "abc", data["sid"], "a cookie name is lowercased")
+		require.Equal(t, "xyz", data["csrf-token"], "a cookie name keeps its dashes")
+		require.NotContains(t, data, "csrf_token", "a cookie name is not rewritten like a header name")
 	}
+}
+
+// TestDSLHeaderNameCacheKeepsOnlyShortNames covers the cache bound: the
+// transport accepts a header name of several megabytes, and a cached key would
+// hold it for the life of the process.
+func TestDSLHeaderNameCacheKeepsOnlyShortNames(t *testing.T) {
+	long := strings.Repeat("a", dslHeaderNameMaxLen+1)
+	require.Equal(t, long, dslHeaderName(long))
+	_, cached := dslHeaderNames.Load(long)
+	require.False(t, cached, "a long header name is normalised but not cached")
+
+	short := "X-Short-Name"
+	require.Equal(t, "x_short_name", dslHeaderName(short))
+	cachedValue, cached := dslHeaderNames.Load(short)
+	require.True(t, cached, "a short header name is cached")
+	require.Equal(t, "x_short_name", cachedValue)
 }
 
 func BenchmarkResponseToDSLMap(b *testing.B) {
@@ -95,8 +113,7 @@ func BenchmarkResponseToDSLMap(b *testing.B) {
 	headers := "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
 	rawResp := headers + body
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		request.responseToDSLMap(resp, "https://example.com", "https://example.com", "GET / HTTP/1.1", rawResp, body, headers, 10*time.Millisecond, nil)
 	}
 }
