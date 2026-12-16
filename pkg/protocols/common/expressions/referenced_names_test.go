@@ -1,6 +1,7 @@
 package expressions
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -77,4 +78,38 @@ func TestReferencedNamesSectionMarkerPairNotASpaceName(t *testing.T) {
 	names := ReferencedNames("§known§ §known§")
 	require.Contains(t, names, "known")
 	require.NotContains(t, names, " ")
+}
+
+// TestAnalyzeValueIncompleteScan covers a value whose marker the bounded scan
+// stops short of. The renderer evaluates the whole marker, so the scan reports
+// an incomplete reading instead of a value that reads nothing.
+func TestAnalyzeValueIncompleteScan(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+	}{
+		{
+			name:  "closing pairs beyond the attempts",
+			value: `{{concat('}a}}b}}c}}d}}e}}f}}g}}h}}i}}', unix_time())}}`,
+		},
+		{
+			name:  "closer beyond the window",
+			value: `{{concat('` + strings.Repeat("a", markerFallbackWindow) + `}', unix_time())}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			analysis := AnalyzeValue(tc.value)
+
+			require.False(t, analysis.Complete, "the scan stopped before the marker's own closer")
+			require.False(t, analysis.CallsHelper, "no marker was read at all")
+			require.Empty(t, analysis.Names, "no marker was read at all")
+		})
+	}
+
+	// A value the scan reads to the end is complete, whether it calls a helper
+	// or reads nothing.
+	require.True(t, AnalyzeValue("{{md5(secret)}}").Complete)
+	require.True(t, AnalyzeValue("{{md5(secret)}}").CallsHelper)
+	require.True(t, AnalyzeValue("{{hostname}}/{{path}}").Complete)
+	require.True(t, AnalyzeValue("plain text").Complete)
 }

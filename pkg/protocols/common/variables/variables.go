@@ -402,12 +402,15 @@ func (variables *Variable) runtimeDependent() map[string]bool {
 
 	for i, name := range names {
 		// A helper can read state that only exists while a scan runs, so a value
-		// that calls one is never a fixed value.
-		if expressions.CallsHelper(values[name]) {
+		// that calls one is never a fixed value. A value the marker scan could not
+		// read to the end is treated the same way: the marker it stopped short of
+		// may call one, and a value kept here is never evaluated again.
+		analysis := expressions.AnalyzeValue(values[name])
+		if analysis.CallsHelper || !analysis.Complete {
 			runtime[i] = true
 		}
 
-		for _, reference := range expressions.ReferencedNames(values[name]) {
+		for _, reference := range analysis.Names {
 			j, ok := index[reference]
 			if !ok {
 				runtime[i] = true

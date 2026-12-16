@@ -114,3 +114,27 @@ variables:
 	require.Equal(t, variables.staticValues, clone.staticValues)
 	require.Contains(t, clone.staticValues, "label")
 }
+
+// TestUnreadableMarkerIsNotStatic covers a value that holds a marker the marker
+// scan stops short of. The renderer still evaluates the whole marker, so the
+// value is not proof of a fixed value: keeping it would freeze the helper call
+// in it at decode time and every request would reuse that one answer.
+func TestUnreadableMarkerIsNotStatic(t *testing.T) {
+	const value = `{{concat('}a}}b}}c}}d}}e}}f}}g}}h}}i}}', unix_time())}}`
+
+	variables := decodeVariables(t, `
+variables:
+  stamp: "{{concat('}a}}b}}c}}d}}e}}f}}g}}h}}i}}', unix_time())}}"
+  target: "{{Host}}/api"
+`)
+
+	require.True(t, variables.LazyEval, "a value that reads the scan is evaluated for every request")
+
+	runtime := variables.runtimeDependent()
+	require.True(t, runtime["stamp"], "a marker the scan cannot read is not a fixed value")
+	require.NotContains(t, variables.staticValues, "stamp")
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.NotEqual(t, value, got["stamp"], "the renderer evaluates the whole marker")
+	require.Equal(t, "example.com/api", got["target"])
+}

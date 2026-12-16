@@ -226,12 +226,25 @@ func scanMarker(data string, start int, quoteAware, rawOpen bool, memo *scanMemo
 // are matched one at a time, so a marker never swallows the next one, and the
 // trailing quotes and brackets after a marker belong to its match.
 func findVariableMatches(data string) [][]string {
+	matches, _ := scanVariableMatches(data)
+
+	return matches
+}
+
+// scanVariableMatches returns the markers in data, and whether the scan read
+// every marker the renderer would evaluate.
+//
+// The scan is bounded in two places, markerFallbackAttempts closing pairs and
+// markerFallbackWindow bytes, so on some values it gives up before it knows
+// which marker the renderer reads. complete is false for those: the markers it
+// returned are the ones it could read, not all of them.
+func scanVariableMatches(data string) (matches [][]string, complete bool) {
 	// An opening marker starts with two raw braces or includes a %7 escape.
 	// The latter also covers markers that mix raw and encoded braces.
 	if !strings.Contains(data, "{{") && !strings.Contains(data, "%7") {
-		return nil
+		return nil, true
 	}
-	var matches [][]string
+	complete = true
 	var memo scanMemo
 	for i := 0; i < len(data); {
 		a, ea := brace(data, i, true)
@@ -261,8 +274,12 @@ func findVariableMatches(data string) [][]string {
 		// reads such a marker to the closing pair whose text parses as an
 		// expression, so this scan does too, or the two disagree about which
 		// names a value reads.
-		if longer, longerEnd, found := scanToParsingCloser(data, nameStart, end, ok); found {
+		longer, longerEnd, found, searched := scanToParsingCloser(data, nameStart, end, ok)
+		if found {
 			name, end, ok = longer, longerEnd, true
+		}
+		if !searched {
+			complete = false
 		}
 		if !ok {
 			i++
@@ -274,7 +291,7 @@ func findVariableMatches(data string) [][]string {
 		matches = append(matches, []string{data[i:end], name})
 		i = end
 	}
-	return matches
+	return matches, complete
 }
 
 // scanToParsingCloser reads a marker to a later closing pair, the way the
@@ -289,7 +306,11 @@ func findVariableMatches(data string) [][]string {
 // reading when one was. A reading that stops early but still parses is only
 // replaced when the longer text parses too, so an unbalanced quote keeps the
 // short reading and {{a"}}/{{b"}} stays two markers.
-func scanToParsingCloser(data string, start, search int, found bool) (string, int, bool) {
+//
+// searched reports whether the search reached a closing pair or the end of the
+// text. It is false when a bound stopped it before either, so a marker it did
+// not find is one the scan could not read rather than one that is not there.
+func scanToParsingCloser(data string, start, search int, found bool) (name string, end int, ok bool, searched bool) {
 	// The reading is only ever cut short by a brace a few bytes in, inside a
 	// quoted string, so the search stops after a window of the text: a scan that
 	// followed the marker to the end of the input would cost more than the
@@ -302,10 +323,10 @@ func scanToParsingCloser(data string, start, search int, found bool) (string, in
 	if !found {
 		search = start
 		if !strings.ContainsAny(data[start:limit], `"'`) {
-			return "", 0, false
+			return "", 0, false, limit == len(data)
 		}
 	} else if !strings.ContainsAny(data[start:search], `"'`) {
-		return "", 0, false
+		return "", 0, false, true
 	}
 
 	for iterations := 0; iterations < markerFallbackAttempts; iterations++ {
@@ -317,19 +338,24 @@ func scanToParsingCloser(data string, start, search int, found bool) (string, in
 			}
 		}
 		if closeAt < 0 {
-			return "", 0, false
+			// No closing pair inside the window. A marker that closes past it is
+			// read here as if it closed nowhere, so the search only finished when
+			// the window reached the end of the value.
+			return "", 0, false, limit == len(data)
 		}
 
 		// The name is the text before the closing pair, and end is the index
 		// after it, as scanMarker returns them.
 		if name := data[start:closeAt]; isExpression(name, nil) {
-			return name, closeAt + width, true
+			return name, closeAt + width, true, true
 		}
 
 		search = closeAt + width
 	}
 
-	return "", 0, false
+	// Every attempt went on a closing pair that does not parse. A later one might,
+	// and the renderer reads to it, so this scan did not finish either.
+	return "", 0, false, false
 }
 
 // markerFallbackWindow is how far past a marker's opening braces the reading of
@@ -354,6 +380,38 @@ type referencedName struct {
 	name string
 }
 
+// ValueAnalysis is what one scan of a template value found.
+type ValueAnalysis struct {
+	// Names are the names the value reads: the name of every plain placeholder,
+	// and every variable of every expression marker, in the order their markers
+	// appear and without repeats.
+	Names []string
+	// CallsHelper reports whether a marker in the value calls a helper. A helper
+	// can read state that is only there while a scan runs, such as the scan's
+	// network authority or the clock, so a value that calls one is not a fixed
+	// value.
+	CallsHelper bool
+	// Complete reports whether the scan read every marker the renderer would
+	// evaluate. The scan is bounded, so a value can hold a marker it stopped
+	// short of: Complete is false then, and "reads nothing" from an incomplete
+	// scan is not proof that the value cannot change.
+	Complete bool
+}
+
+// AnalyzeValue reads a template value once and reports what it depends on.
+//
+// It reads the value the way the renderer does, so a caller can work out which
+// values have to be evaluated before it, and which of them can be kept.
+func AnalyzeValue(data string) ValueAnalysis {
+	matches, complete := scanVariableMatches(data)
+
+	return ValueAnalysis{
+		Names:       referencedNames(data, matches),
+		CallsHelper: callsHelper(matches),
+		Complete:    complete,
+	}
+}
+
 // ReferencedNames returns the names data reads: the name of every plain
 // placeholder, and every variable of every expression marker. Names are
 // returned in the order their markers appear, without repeats.
@@ -361,7 +419,19 @@ type referencedName struct {
 // It reads a template value and reports what that value depends on, so a
 // caller can work out which values have to be evaluated before it.
 func ReferencedNames(data string) []string {
-	reads := braceReferences(data)
+	return AnalyzeValue(data).Names
+}
+
+// CallsHelper reports whether any marker in data calls a helper. A helper can
+// read state that is only there while a scan runs, such as the scan's network
+// authority or the clock, so a value that calls one is not a fixed value.
+func CallsHelper(data string) bool {
+	return AnalyzeValue(data).CallsHelper
+}
+
+// referencedNames returns the names the markers in matches read.
+func referencedNames(data string, matches [][]string) []string {
+	reads := braceReferences(data, matches)
 	reads = append(reads, sectionReferences(data)...)
 	slices.SortStableFunc(reads, func(a, b referencedName) int { return a.pos - b.pos })
 
@@ -380,11 +450,9 @@ func ReferencedNames(data string) []string {
 	return names
 }
 
-// CallsHelper reports whether any marker in data calls a helper. A helper can
-// read state that is only there while a scan runs, such as the scan's network
-// authority or the clock, so a value that calls one is not a fixed value.
-func CallsHelper(data string) bool {
-	for _, match := range findVariableMatches(data) {
+// callsHelper reports whether a marker in matches calls a helper.
+func callsHelper(matches [][]string) bool {
+	for _, match := range matches {
 		if len(match) < 2 {
 			continue
 		}
@@ -404,14 +472,15 @@ func CallsHelper(data string) bool {
 	return false
 }
 
-// braceReferences returns the names read by the {{ }} markers in data.
-func braceReferences(data string) []referencedName {
+// braceReferences returns the names read by the {{ }} markers in data, whose
+// matches are the ones scanVariableMatches found.
+func braceReferences(data string, matches [][]string) []referencedName {
 	var reads []referencedName
 
 	// Markers are returned in order, so each one is found after the last.
 	searched := 0
 
-	for _, match := range findVariableMatches(data) {
+	for _, match := range matches {
 		if len(match) < 2 {
 			continue
 		}
