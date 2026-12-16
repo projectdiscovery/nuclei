@@ -84,6 +84,20 @@ func TestMatchWordsSkipsWordsThatRenderEmpty(t *testing.T) {
 		require.True(t, matched)
 		require.NotContains(t, values, "")
 	})
+
+	t.Run("case insensitive and condition fails on the empty word", func(t *testing.T) {
+		matcher := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			Condition:       "and",
+			CaseInsensitive: true,
+			Words:           []string{"{{token}}", "Needle"},
+		}
+		require.NoError(t, matcher.CompileMatchers())
+
+		corpus := "A NEEDLE IN A LARGE HAYSTACK WITH MORE WORDS HERE AND THERE AND EVERYWHERE ELSE TOO"
+		matched, _ := matcher.MatchWords(corpus, map[string]interface{}{"token": ""})
+		require.False(t, matched, "an empty word cannot be satisfied under and on the folded path")
+	})
 }
 
 // TestCompileMatchersRejectsNegativeSize pins that a size value that can never
@@ -131,15 +145,88 @@ func TestCompileMatchersRejectsUnknownEncoding(t *testing.T) {
 	})
 }
 
-// TestMatchWordsEmptyWordWithNegativeMatcher pins that the guard does not flip
-// a negative matcher. A negative matcher inverts whatever the word search
-// returns, so skipping the word there would turn "never matches" into "matches
-// everything", which is the unconditional finding the guard removes for
-// positive matchers.
+// TestMatchWordsEmptyWordWithNegativeMatcher pins that a negative matcher
+// ignores a word that rendered empty so the remaining words decide the
+// condition, while a matcher with only empty words keeps returning false after
+// negation instead of matching every response.
 func TestMatchWordsEmptyWordWithNegativeMatcher(t *testing.T) {
-	matcher := newWordsMatcher(t, "or", "{{token}}")
-	matcher.Negative = true
+	t.Run("single empty word does not match every response", func(t *testing.T) {
+		matcher := newWordsMatcher(t, "or", "{{token}}")
+		matcher.Negative = true
 
-	matched, _ := matcher.MatchWords("anything at all", map[string]interface{}{"token": ""})
-	require.False(t, matcher.Result(matched), "a negative matcher on an empty word must not match every response")
+		matched, _ := matcher.MatchWords("anything at all", map[string]interface{}{"token": ""})
+		require.False(t, matcher.Result(matched), "a negative matcher on an empty word must not match every response")
+	})
+
+	t.Run("or condition ignores the empty word", func(t *testing.T) {
+		matcher := newWordsMatcher(t, "or", "error", "{{token}}")
+		matcher.Negative = true
+
+		matched, _ := matcher.MatchWords("ok", map[string]interface{}{"token": ""})
+		require.False(t, matched, "the empty word must not satisfy the positive condition")
+		require.True(t, matcher.Result(matched), "a response without error must satisfy the negative matcher")
+
+		matched, _ = matcher.MatchWords("an error response", map[string]interface{}{"token": ""})
+		require.True(t, matched)
+		require.False(t, matcher.Result(matched))
+	})
+
+	t.Run("and condition ignores the empty word", func(t *testing.T) {
+		matcher := newWordsMatcher(t, "and", "error", "{{token}}")
+		matcher.Negative = true
+
+		matched, _ := matcher.MatchWords("ok", map[string]interface{}{"token": ""})
+		require.False(t, matched)
+		require.True(t, matcher.Result(matched), "a response without error must satisfy the negative matcher")
+
+		matched, _ = matcher.MatchWords("an error response", map[string]interface{}{"token": ""})
+		require.True(t, matched, "the remaining word still satisfies the and condition")
+		require.False(t, matcher.Result(matched))
+	})
+
+	t.Run("case insensitive empty word does not match every response", func(t *testing.T) {
+		matcher := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			Negative:        true,
+			CaseInsensitive: true,
+			Words:           []string{"{{token}}"},
+		}
+		require.NoError(t, matcher.CompileMatchers())
+
+		corpus := "A NEEDLE IN A LARGE HAYSTACK WITH MORE WORDS HERE AND THERE AND EVERYWHERE ELSE TOO"
+		matched, _ := matcher.MatchWords(corpus, map[string]interface{}{"token": ""})
+		require.False(t, matcher.Result(matched), "a negative matcher on an empty word must not match every response on the folded path")
+	})
+
+	t.Run("case insensitive or condition ignores the empty word", func(t *testing.T) {
+		matcher := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			Condition:       "or",
+			Negative:        true,
+			CaseInsensitive: true,
+			Words:           []string{"error", "{{token}}"},
+		}
+		require.NoError(t, matcher.CompileMatchers())
+
+		corpus := "A NEEDLE IN A LARGE HAYSTACK WITH MORE WORDS HERE AND THERE AND EVERYWHERE ELSE TOO"
+		matched, _ := matcher.MatchWords(corpus, map[string]interface{}{"token": ""})
+		require.False(t, matched, "the folded path must skip the empty word for a negative matcher")
+		require.True(t, matcher.Result(matched))
+	})
+
+	t.Run("case insensitive and condition ignores the empty word", func(t *testing.T) {
+		matcher := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			Condition:       "and",
+			Negative:        true,
+			CaseInsensitive: true,
+			Words:           []string{"error", "{{token}}"},
+		}
+		require.NoError(t, matcher.CompileMatchers())
+
+		corpus := "AN ERROR IN A LARGE HAYSTACK WITH MORE WORDS HERE AND THERE AND EVERYWHERE ELSE TOO"
+		matched, _ := matcher.MatchWords(corpus, map[string]interface{}{"token": ""})
+		require.True(t, matched, "the folded path must evaluate the remaining word under and")
+		require.False(t, matcher.Result(matched))
+	})
 }
