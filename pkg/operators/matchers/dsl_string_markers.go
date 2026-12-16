@@ -57,7 +57,11 @@ func resolveDSLStringMarkers(expression string, data map[string]interface{}, opt
 	})
 
 	resolved := expression
-	var emptySpans []textSpan
+	type literalState struct {
+		covered  int
+		nonEmpty bool
+	}
+	literalStates := make(map[textSpan]*literalState)
 	for _, marker := range markers {
 		result, err := render.Render(render.Input{
 			Text:    "{{" + marker.expr + "}}",
@@ -68,17 +72,33 @@ func resolveDSLStringMarkers(expression string, data map[string]interface{}, opt
 			return "", false, err
 		}
 
-		// A literal that is nothing but this marker renders to nothing when the
-		// value is empty, which leaves an empty needle behind. A literal with text
-		// of its own keeps that text as the needle, so it is still a real check.
-		if result.Text == "" {
-			if span, ok := stringLiteralForSpan(stringSpans, marker.start, marker.end); ok && span.start == marker.start && span.end == marker.end {
-				emptySpans = append(emptySpans, textSpan{start: marker.start, end: marker.end})
+		// A literal whose markers are its whole content renders to nothing when
+		// every marker is empty, which leaves an empty needle behind. A literal
+		// with text of its own keeps that text as the needle, so it is still a
+		// real check.
+		if span, ok := stringLiteralForSpan(stringSpans, marker.start, marker.end); ok {
+			key := textSpan{start: span.start, end: span.end}
+			state := literalStates[key]
+			if state == nil {
+				state = &literalState{}
+				literalStates[key] = state
+			}
+			state.covered += marker.end - marker.start
+			if result.Text != "" {
+				state.nonEmpty = true
 			}
 		}
 
 		replacement := expressions.EscapeStringValue(result.Text, marker.quote)
 		resolved = resolved[:marker.start] + replacement + resolved[marker.end:]
+	}
+
+	var emptySpans []textSpan
+	for _, span := range stringSpans {
+		key := textSpan{start: span.start, end: span.end}
+		if state := literalStates[key]; state != nil && state.covered == span.end-span.start && !state.nonEmpty {
+			emptySpans = append(emptySpans, key)
+		}
 	}
 
 	rewritten, emptyNeedle := dropEmptyNeedles(expression, resolved, emptySpans)
@@ -109,7 +129,7 @@ func checksWithEmptyNeedle(expression string, emptySpans []textSpan) bool {
 	}
 
 	for _, index := range emptyLiteralArguments(expression, arguments, emptySpans) {
-		if needles[index] {
+		if index < len(needles) && needles[index] {
 			return true
 		}
 	}
@@ -117,17 +137,17 @@ func checksWithEmptyNeedle(expression string, emptySpans []textSpan) bool {
 	return false
 }
 
-// dropEmptyNeedles removes the arguments of a contains_all or contains_any call
-// that rendered empty, so the needles that are still there decide the call, and
-// reports whether the expression is left with nothing to check. A call that still
-// has one needle left is a real check and is evaluated as written.
+// dropEmptyNeedles removes the arguments of a variadic needle call that rendered
+// empty, so the needles that are still there decide the call, and reports whether
+// the expression is left with nothing to check. A call that still has one needle
+// left is a real check and is evaluated as written.
 func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (string, bool) {
 	if len(emptySpans) == 0 {
 		return resolved, false
 	}
 
 	function, open, close, ok := soleCallParens(expression)
-	if !ok || (function != "contains_all" && function != "contains_any") {
+	if !ok || !hasVariadicNeedles(function) {
 		return resolved, checksWithEmptyNeedle(expression, emptySpans)
 	}
 
@@ -172,6 +192,17 @@ func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (strin
 	return builder.String(), false
 }
 
+// hasVariadicNeedles reports whether the call searches with every argument
+// after the first one, each of which is a needle.
+func hasVariadicNeedles(function string) bool {
+	switch function {
+	case "contains_all", "contains_any", "starts_with", "ends_with", "line_starts_with", "line_ends_with":
+		return true
+	}
+
+	return false
+}
+
 // needleArguments reports, per argument of a search call, whether that argument
 // is a needle: the text the call looks for. Only a needle that rendered empty
 // makes a call true for every response. The same empty value in another
@@ -179,13 +210,9 @@ func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (strin
 // regex('^$', '{{empty}}') are real checks and keep their answer.
 func needleArguments(function string) []bool {
 	switch function {
-	case "contains", "starts_with", "ends_with":
+	case "contains":
 		return needlesAt(1)
-	case "contains_any":
-		return needlesAt(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
-	case "contains_all":
-		return needlesAt(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
-	case "regex":
+	case "regex", "regex_all", "regex_any":
 		return needlesAt(0)
 	}
 
@@ -240,29 +267,88 @@ func callArguments(expression string, open, close int) []textSpan {
 }
 
 // emptyLiteralArguments returns the indexes of the arguments that are exactly a
-// string literal which rendered empty. A literal that holds the empty marker next
-// to text of its own, or inside a call of its own, is a value like any other:
-// '{{e}}' is an empty needle, '{{e}}' + 'admin' and to_upper('{{e}}') are not.
+// string literal which rendered empty, or a helper call around one that renders
+// empty. A literal that holds the empty marker next to text of its own is a value
+// like any other: '{{e}}' is an empty needle, '{{e}}' + 'admin' is not.
 func emptyLiteralArguments(expression string, arguments []textSpan, emptySpans []textSpan) []int {
 	var indexes []int
-	for _, span := range emptySpans {
-		literal := expression[span.start:span.end]
-		for index, argument := range arguments {
-			trimmed := strings.TrimSpace(expression[argument.start:argument.end])
-			if len(trimmed) < 2 {
-				continue
-			}
-			quote := trimmed[0]
-			if quote != '\'' && quote != '"' {
-				continue
-			}
-			if trimmed == string(quote)+literal+string(quote) {
-				indexes = append(indexes, index)
-			}
+	for index, argument := range arguments {
+		if isEmptyLiteralArgument(expression, argument, emptySpans) {
+			indexes = append(indexes, index)
 		}
 	}
 
 	return indexes
+}
+
+func isEmptyLiteralArgument(expression string, argument textSpan, emptySpans []textSpan) bool {
+	start, end := trimSpan(expression, argument.start, argument.end)
+	if start >= end {
+		return false
+	}
+
+	first := expression[start]
+	if (first == '\'' || first == '"') && end-start >= 2 && expression[end-1] == first {
+		return hasSpan(emptySpans, start+1, end-1)
+	}
+
+	return isEmptyHelperCall(expression, start, end, emptySpans)
+}
+
+func trimSpan(expression string, start, end int) (int, int) {
+	for start < end && isSpaceByte(expression[start]) {
+		start++
+	}
+	for end > start && isSpaceByte(expression[end-1]) {
+		end--
+	}
+
+	return start, end
+}
+
+func hasSpan(spans []textSpan, start, end int) bool {
+	for _, span := range spans {
+		if span.start == start && span.end == end {
+			return true
+		}
+	}
+
+	return false
+}
+
+func isEmptyHelperCall(expression string, start, end int, emptySpans []textSpan) bool {
+	function, open, close, ok := soleCallParens(expression[start:end])
+	if !ok {
+		return false
+	}
+	arguments := callArguments(expression[start:end], open, close)
+	switch function {
+	case "to_lower", "tolower", "to_upper", "toupper",
+		"trim_space", "trimspace", "reverse":
+		if len(arguments) != 1 {
+			return false
+		}
+		return isEmptyLiteralArgument(expression, absoluteSpan(start, arguments[0]), emptySpans)
+	case "trim", "trim_left", "trimleft", "trim_right", "trimright",
+		"trim_prefix", "trimprefix", "trim_suffix", "trimsuffix":
+		if len(arguments) < 1 {
+			return false
+		}
+		return isEmptyLiteralArgument(expression, absoluteSpan(start, arguments[0]), emptySpans)
+	case "concat":
+		for _, argument := range arguments {
+			if !isEmptyLiteralArgument(expression, absoluteSpan(start, argument), emptySpans) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func absoluteSpan(offset int, span textSpan) textSpan {
+	return textSpan{start: offset + span.start, end: offset + span.end}
 }
 
 // soleCallParens returns the offsets of the parentheses of the one call the

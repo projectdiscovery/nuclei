@@ -237,3 +237,147 @@ func TestMatchDSLNegativeEmptyNeedleKeepsItsAnswer(t *testing.T) {
 		})
 	}
 }
+
+// TestMatchDSLVariadicPrefixSuffixEmptyNeedles covers starts_with and ends_with,
+// which take any number of needles. Every argument after the text is a needle, so
+// an empty one is dropped and the others decide. Before this, the fixed needle
+// table panicked on three or more arguments and an empty first alternative
+// skipped a call that still had a real prefix to check.
+func TestMatchDSLVariadicPrefixSuffixEmptyNeedles(t *testing.T) {
+	data := map[string]interface{}{"body": "hello alice", "empty": "", "empty2": ""}
+
+	for _, tc := range []struct {
+		expression string
+		want       bool
+	}{
+		{expression: `starts_with(body, '{{empty}}', 'hello')`, want: true},
+		{expression: `starts_with(body, 'hello', '{{empty}}')`, want: true},
+		{expression: `starts_with(body, '{{empty}}', 'hello', '{{empty2}}')`, want: true},
+		{expression: `starts_with(body, '{{empty}}', 'absent')`, want: false},
+		{expression: `starts_with(body, 'a', 'b', '{{empty}}')`, want: false},
+		{expression: `ends_with(body, '{{empty}}', 'alice')`, want: true},
+		{expression: `ends_with(body, 'alice', '{{empty}}')`, want: true},
+		{expression: `ends_with(body, '{{empty}}', 'alice', '{{empty2}}')`, want: true},
+		{expression: `ends_with(body, '{{empty}}', 'absent')`, want: false},
+		{expression: `ends_with(body, 'a', 'b', '{{empty}}')`, want: false},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			matcher := compileDSLMatcher(t, "or", false, tc.expression)
+			require.Equal(t, tc.want, matcher.MatchDSL(data), "the prefix or suffix that is left decides the call")
+		})
+	}
+}
+
+// TestMatchDSLLinePrefixSuffixEmptyNeedles covers the line variants of the
+// prefix and suffix calls, which search every line and share the same variadic
+// needle shape.
+func TestMatchDSLLinePrefixSuffixEmptyNeedles(t *testing.T) {
+	data := map[string]interface{}{"body": "first line\nsecond line", "empty": "", "empty2": ""}
+
+	for _, tc := range []struct {
+		expression string
+		want       bool
+	}{
+		{expression: `line_starts_with(body, '{{empty}}')`, want: false},
+		{expression: `line_starts_with(body, '{{empty}}', 'second')`, want: true},
+		{expression: `line_starts_with(body, 'second', '{{empty}}')`, want: true},
+		{expression: `line_starts_with(body, '{{empty}}', 'absent')`, want: false},
+		{expression: `line_starts_with(body, 'a', 'b', '{{empty}}')`, want: false},
+		{expression: `line_ends_with(body, '{{empty}}')`, want: false},
+		{expression: `line_ends_with(body, '{{empty}}', 'line')`, want: true},
+		{expression: `line_ends_with(body, 'line', '{{empty}}')`, want: true},
+		{expression: `line_ends_with(body, '{{empty}}', 'absent')`, want: false},
+		{expression: `line_ends_with(body, 'a', 'b', '{{empty}}')`, want: false},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			matcher := compileDSLMatcher(t, "or", false, tc.expression)
+			require.Equal(t, tc.want, matcher.MatchDSL(data), "the line prefix or suffix that is left decides the call")
+		})
+	}
+}
+
+// TestMatchDSLRegexAllAnyEmptyPattern covers the multi-input regex calls. The
+// pattern is the first argument and the only needle, so an empty pattern is not
+// a check while an empty input is a value like any other.
+func TestMatchDSLRegexAllAnyEmptyPattern(t *testing.T) {
+	data := map[string]interface{}{"body": "hello alice", "empty": ""}
+
+	for _, tc := range []struct {
+		expression string
+		want       bool
+	}{
+		{expression: `regex_all('{{empty}}', body)`, want: false},
+		{expression: `regex_all('{{empty}}', body, 'second')`, want: false},
+		{expression: `regex_any('{{empty}}', body)`, want: false},
+		{expression: `regex_any('{{empty}}', body, 'second')`, want: false},
+		{expression: `regex_all('^hello', body)`, want: true},
+		{expression: `regex_all('^hello', '{{empty}}')`, want: false},
+		{expression: `regex_any('^hello', '{{empty}}')`, want: false},
+		{expression: `regex_all('^hello', body, '{{empty}}')`, want: false},
+		{expression: `regex_any('^hello', body, '{{empty}}')`, want: true},
+		{expression: `!regex_all('^hello', '{{empty}}')`, want: true},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			matcher := compileDSLMatcher(t, "or", false, tc.expression)
+			require.Equal(t, tc.want, matcher.MatchDSL(data), "only an empty pattern makes the call true for every response")
+		})
+	}
+}
+
+// TestMatchDSLAdjacentEmptyMarkers covers a literal filled by more than one
+// marker. When all of them render empty the literal is an empty needle just as
+// a single marker is.
+func TestMatchDSLAdjacentEmptyMarkers(t *testing.T) {
+	data := map[string]interface{}{"body": "hello alice", "empty": "", "empty2": ""}
+
+	for _, tc := range []struct {
+		expression string
+		want       bool
+	}{
+		{expression: `contains(body, '{{empty}}{{empty2}}')`, want: false},
+		{expression: `contains_any(body, '{{empty}}{{empty2}}', 'absent')`, want: false},
+		{expression: `contains_all(body, '{{empty}}{{empty2}}', 'hello')`, want: true},
+		{expression: `contains_all(body, '{{empty}}{{empty2}}', 'absent')`, want: false},
+		{expression: `starts_with(body, '{{empty}}{{empty2}}', 'hello')`, want: true},
+		{expression: `starts_with(body, '{{empty}}{{empty2}}', 'absent')`, want: false},
+		{expression: `ends_with(body, '{{empty}}{{empty2}}', 'alice')`, want: true},
+		{expression: `contains(body, 'hello {{empty}}{{empty2}}')`, want: true},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			matcher := compileDSLMatcher(t, "or", false, tc.expression)
+			require.Equal(t, tc.want, matcher.MatchDSL(data), "a literal that renders empty is an empty needle")
+		})
+	}
+}
+
+// TestMatchDSLHelperWrappedEmptyNeedles covers a marker passed through a helper
+// that keeps the empty string. The rendered argument is still an empty needle,
+// while a helper that adds text of its own is a real needle.
+func TestMatchDSLHelperWrappedEmptyNeedles(t *testing.T) {
+	data := map[string]interface{}{"body": "hello alice", "empty": "", "empty2": "", "token": ""}
+
+	for _, tc := range []struct {
+		expression string
+		want       bool
+	}{
+		{expression: `contains(body, tolower('{{token}}'))`, want: false},
+		{expression: `contains(body, to_lower('{{token}}'))`, want: false},
+		{expression: `contains(body, to_upper('{{token}}'))`, want: false},
+		{expression: `contains(body, toupper('{{token}}'))`, want: false},
+		{expression: `contains(body, trim_space('{{token}}'))`, want: false},
+		{expression: `contains(body, trimspace('{{token}}'))`, want: false},
+		{expression: `contains(body, concat('{{token}}'))`, want: false},
+		{expression: `contains(body, trim('{{token}}', 'x'))`, want: false},
+		{expression: `contains(body, trim_space(tolower('{{token}}')))`, want: false},
+		{expression: `contains(body, concat('{{empty}}', '{{empty2}}'))`, want: false},
+		{expression: `contains_any(body, tolower('{{token}}'), 'absent')`, want: false},
+		{expression: `starts_with(body, tolower('{{token}}'), 'absent')`, want: false},
+		{expression: `contains(body, concat('{{empty}}', 'alice'))`, want: true},
+		{expression: `contains(body, tolower('{{empty}}alice'))`, want: true},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			matcher := compileDSLMatcher(t, "or", false, tc.expression)
+			require.Equal(t, tc.want, matcher.MatchDSL(data), "the rendered helper argument decides whether it is empty")
+		})
+	}
+}
