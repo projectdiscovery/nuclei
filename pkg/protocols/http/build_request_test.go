@@ -23,6 +23,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
 	urlutil "github.com/projectdiscovery/utils/url"
@@ -362,10 +363,16 @@ func TestMakeRequestFromModelUniqueInteractsh(t *testing.T) {
 }
 
 func TestMakeSelfContainedRequestRendersPayloadInteractshMarker(t *testing.T) {
-	options := *testutils.DefaultOptions
+	options := types.DefaultOptions()
 	options.ExecutionId = t.Name()
+	options.Timeout = testutils.DefaultOptions.Timeout
+	options.Retries = testutils.DefaultOptions.Retries
+	options.InteractionsCacheSize = testutils.DefaultOptions.InteractionsCacheSize
+	options.InteractionsEviction = testutils.DefaultOptions.InteractionsEviction
+	options.InteractionsCoolDownPeriod = testutils.DefaultOptions.InteractionsCoolDownPeriod
+	options.InteractionsPollDuration = testutils.DefaultOptions.InteractionsPollDuration
 
-	testutils.Init(&options)
+	testutils.Init(options)
 	t.Cleanup(func() {
 		protocolstate.Close(options.ExecutionId)
 	})
@@ -392,7 +399,7 @@ func TestMakeSelfContainedRequestRendersPayloadInteractshMarker(t *testing.T) {
 			"payload": []string{"{{interactsh-url}}"},
 		},
 	}
-	executerOpts := testutils.NewMockExecuterOptions(&options, &testutils.TemplateInfo{
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
 		ID:   templateID,
 		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
 	})
