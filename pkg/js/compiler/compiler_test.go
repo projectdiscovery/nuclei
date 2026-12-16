@@ -461,7 +461,7 @@ func TestPooledRuntimeAbandonedWhenInterruptStuck(t *testing.T) {
 	p, err := SourceAutoMode(src, false)
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	// The native Go function blocks until release is closed. We close it
@@ -469,6 +469,7 @@ func TestPooledRuntimeAbandonedWhenInterruptStuck(t *testing.T) {
 	// goroutine eventually unwinds and the abandoned runtime is GC-able.
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
+	entered := make(chan struct{})
 
 	done := make(chan error, 1)
 	go func() {
@@ -476,6 +477,7 @@ func TestPooledRuntimeAbandonedWhenInterruptStuck(t *testing.T) {
 			Source: &src,
 			Callback: func(rt *goja.Runtime) error {
 				return rt.Set("block", func() {
+					close(entered)
 					<-release
 				})
 			},
@@ -483,13 +485,26 @@ func TestPooledRuntimeAbandonedWhenInterruptStuck(t *testing.T) {
 		done <- err
 	}()
 
-	// 100ms ctx + 1s goja interrupt grace period + slack
+	// The interrupt has to be raised while the goroutine sits inside block():
+	// the call cannot return before release is closed, so the runtime is
+	// abandoned. Raised earlier, before the goroutine reaches the call, the
+	// program unwinds at its first instruction instead and the runtime goes
+	// back to the pool, which is a different case and is covered by
+	// TestPooledRuntimeTerminatesOnContextExpiry.
+	select {
+	case <-entered:
+		cancel()
+	case <-time.After(10 * time.Second):
+		t.Fatal("script never reached the blocking native call")
+	}
+
+	// 1s goja interrupt grace period + slack
 	select {
 	case err := <-done:
 		require.Error(t, err)
 		require.ErrorIs(t, err, errRuntimeTerminationTimeout,
 			"runtime should be flagged as abandoned when its goroutine outlives the interrupt grace period")
-		require.ErrorIs(t, err, context.DeadlineExceeded,
+		require.ErrorIs(t, err, context.Canceled,
 			"the underlying context cancellation cause should still be reachable for callers using errors.Is")
 	case <-time.After(5 * time.Second):
 		t.Fatal("executeWithPoolingProgram did not return within the grace period")
