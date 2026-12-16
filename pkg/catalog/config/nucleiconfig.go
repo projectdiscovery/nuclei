@@ -327,6 +327,9 @@ func (c *Config) SetTemplatesVersion(version string) error {
 // index while this one rewrites it, and a half-written file sends that process
 // back to walking the whole templates tree.
 func (c *Config) WriteTemplatesIndex(index map[string]string) error {
+	c.m.Lock()
+	defer c.m.Unlock()
+
 	indexFile := c.GetTemplateIndexFilePath()
 
 	var buff bytes.Buffer

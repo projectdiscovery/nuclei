@@ -224,14 +224,18 @@ func readTemplatesIndexFile(indexFile string) (map[string]string, error) {
 // GetTemplatesIndexFile returns map[template-id]: template-file-path
 func GetNucleiTemplatesIndex() (map[string]string, error) {
 	indexFile := DefaultConfig.GetTemplateIndexFilePath()
+	malformed := false
 	if fileutil.FileExists(indexFile) {
+		DefaultConfig.m.Lock()
 		index, err := readTemplatesIndexFile(indexFile)
+		DefaultConfig.m.Unlock()
 		if err == nil {
 			return index, nil
 		}
 
 		// The index is derived data, so a file this reader cannot trust is
 		// rebuilt from the templates on disk rather than used in part.
+		malformed = true
 		DefaultConfig.Logger.Error().Msgf("failed to read index file %q, rebuilding it: %v", indexFile, err)
 	}
 
@@ -262,5 +266,13 @@ func GetNucleiTemplatesIndex() (map[string]string, error) {
 		index[id] = normalizedPath
 		return nil
 	})
-	return index, err
+	if err != nil {
+		return index, err
+	}
+	if malformed {
+		if writeErr := DefaultConfig.WriteTemplatesIndex(index); writeErr != nil {
+			DefaultConfig.Logger.Error().Msgf("failed to write rebuilt templates index %q: %v", indexFile, writeErr)
+		}
+	}
+	return index, nil
 }

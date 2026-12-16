@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	osutils "github.com/projectdiscovery/utils/os"
 	"github.com/stretchr/testify/require"
@@ -298,4 +299,60 @@ info:
 	index, err := GetNucleiTemplatesIndex()
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"indexed-template": templatePath}, index)
+
+	rebuilt, err := readTemplatesIndexFile(DefaultConfig.GetTemplateIndexFilePath())
+	require.NoError(t, err)
+	require.Equal(t, index, rebuilt)
+}
+
+func TestTemplatesIndexReadAndWriteUseConfigLock(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgDir := t.TempDir()
+
+	oldConfigDir := DefaultConfig.GetConfigDir()
+	oldTemplatesDir := DefaultConfig.TemplatesDirectory
+	DefaultConfig.SetConfigDir(cfgDir)
+	DefaultConfig.SetTemplatesDir(tmpDir)
+	t.Cleanup(func() {
+		DefaultConfig.SetConfigDir(oldConfigDir)
+		DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	DefaultConfig.m.Lock()
+	writeDone := make(chan struct{})
+	go func() {
+		defer close(writeDone)
+		_ = DefaultConfig.WriteTemplatesIndex(map[string]string{"id": filepath.Join(tmpDir, "x.yaml")})
+	}()
+	select {
+	case <-writeDone:
+		DefaultConfig.m.Unlock()
+		t.Fatal("WriteTemplatesIndex did not wait for the config lock")
+	case <-time.After(100 * time.Millisecond):
+	}
+	DefaultConfig.m.Unlock()
+	select {
+	case <-writeDone:
+	case <-time.After(time.Second):
+		t.Fatal("WriteTemplatesIndex did not finish after the lock was released")
+	}
+
+	DefaultConfig.m.Lock()
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		_, _ = GetNucleiTemplatesIndex()
+	}()
+	select {
+	case <-readDone:
+		DefaultConfig.m.Unlock()
+		t.Fatal("GetNucleiTemplatesIndex did not wait for the config lock")
+	case <-time.After(100 * time.Millisecond):
+	}
+	DefaultConfig.m.Unlock()
+	select {
+	case <-readDone:
+	case <-time.After(time.Second):
+		t.Fatal("GetNucleiTemplatesIndex did not finish after the lock was released")
+	}
 }

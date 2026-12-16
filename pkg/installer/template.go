@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/rand"
+	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
@@ -867,6 +868,17 @@ func (t *TemplateManager) getChecksumFromDir(dir string) (map[string]string, err
 		if err == nil {
 			allChecksums := make(map[string]string)
 			checksumStr := string(checksums)
+			if !strings.HasSuffix(checksumStr, ";") {
+				reader := csv.NewReader(strings.NewReader(checksumStr))
+				reader.FieldsPerRecord = 2
+				records, err := reader.ReadAll()
+				if err == nil {
+					for _, record := range records {
+						allChecksums[record[0]] = record[1]
+					}
+				}
+				return allChecksums, nil
+			}
 			for v := range strings.SplitSeq(checksumStr, ";") {
 				v = strings.TrimSpace(v)
 				// Strict two-field parse: paths may contain commas (Cut would parse wrong).
@@ -899,11 +911,31 @@ func (t *TemplateManager) writeChecksumFileInDir(dir string) error {
 func writeChecksumMap(cfg *config.Config, checksumMap map[string]string) error {
 	var buff bytes.Buffer
 
-	for k, v := range checksumMap {
-		buff.WriteString(k)
-		buff.WriteString(",")
-		buff.WriteString(v)
-		buff.WriteString(";")
+	useCSV := false
+	for k := range checksumMap {
+		if strings.ContainsAny(k, ",;\"\r\n") {
+			useCSV = true
+			break
+		}
+	}
+	if useCSV {
+		writer := csv.NewWriter(&buff)
+		for k, v := range checksumMap {
+			if err := writer.Write([]string{k, v}); err != nil {
+				return err
+			}
+		}
+		writer.Flush()
+		if err := writer.Error(); err != nil {
+			return err
+		}
+	} else {
+		for k, v := range checksumMap {
+			buff.WriteString(k)
+			buff.WriteString(",")
+			buff.WriteString(v)
+			buff.WriteString(";")
+		}
 	}
 
 	return os.WriteFile(cfg.GetChecksumFilePath(), buff.Bytes(), checkSumFilePerm)

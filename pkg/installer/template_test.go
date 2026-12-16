@@ -433,6 +433,32 @@ func TestFinalizeTemplateReleaseCommitsVersionLast(t *testing.T) {
 	})
 }
 
+func TestChecksumMapRoundTripsCommaTemplatesRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "templates, backup")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
+	templatePath := filepath.Join(root, "http", "indexed.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte("id: indexed\n"), 0o644))
+
+	oldConfigDir := config.DefaultConfig.GetConfigDir()
+	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.SetConfigDir(t.TempDir())
+	config.DefaultConfig.SetTemplatesDir(root)
+	t.Cleanup(func() {
+		config.DefaultConfig.SetConfigDir(oldConfigDir)
+		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	tm := &TemplateManager{}
+	checksumMap, err := tm.calculateChecksumMap(root)
+	require.NoError(t, err)
+	require.Contains(t, checksumMap, templatePath)
+	require.NoError(t, writeChecksumMap(config.DefaultConfig, checksumMap))
+
+	loaded, err := tm.getChecksumFromDir(root)
+	require.NoError(t, err)
+	require.Equal(t, checksumMap, loaded)
+}
+
 func TestCalculateChecksumMap(t *testing.T) {
 	tm := &TemplateManager{}
 	previousTemplatesDir := config.DefaultConfig.TemplatesDirectory
