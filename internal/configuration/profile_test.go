@@ -512,4 +512,91 @@ func TestResolveProfilePath(t *testing.T) {
 			t.Fatalf("profile resolved to %q, want %q", got, local)
 		}
 	})
+
+	t.Run("missing profiles directory", func(t *testing.T) {
+		_, err := ResolveProfilePath("missing", t.TempDir())
+		if err == nil {
+			t.Fatal("profile ID resolved without a profiles directory")
+		}
+		if !strings.Contains(err.Error(), "is not a profile ID or profile path") {
+			t.Fatalf("error = %v, want it to name the unknown profile ID", err)
+		}
+	})
+
+	t.Run("directory path is not a profile", func(t *testing.T) {
+		_, err := ResolveProfilePath(filepath.Join("profiles", "nested"), templatesDir)
+		if err == nil {
+			t.Fatal("nested profiles directory resolved as a profile file")
+		}
+	})
+
+	t.Run("id resolves a symlink to a file", func(t *testing.T) {
+		target := filepath.Join(templatesDir, "linked-target.yaml")
+		writeConfigFile(t, target, "severity: [high]\n")
+		link := filepath.Join(profilesDir, "linked.yaml")
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("create symlink: %v", err)
+		}
+
+		got, err := ResolveProfilePath("linked", templatesDir)
+		if err != nil {
+			t.Fatalf("resolve linked profile: %v", err)
+		}
+		if got != link {
+			t.Fatalf("profile resolved to %q, want %q", got, link)
+		}
+	})
+
+	t.Run("id rejects a symlink to a directory", func(t *testing.T) {
+		target := filepath.Join(templatesDir, "linked-dir")
+		if err := os.Mkdir(target, 0o755); err != nil {
+			t.Fatalf("create directory: %v", err)
+		}
+		if err := os.Symlink(target, filepath.Join(profilesDir, "dirlink.yaml")); err != nil {
+			t.Skipf("create symlink: %v", err)
+		}
+
+		if _, err := ResolveProfilePath("dirlink", templatesDir); err == nil {
+			t.Fatal("profile ID resolved to a symlink to a directory")
+		}
+	})
+
+	t.Run("id skips an invalid symlink for a deeper profile", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			setup func(t *testing.T) string
+		}{
+			{
+				name: "dangling symlink",
+				setup: func(t *testing.T) string {
+					return filepath.Join(t.TempDir(), "missing.yaml")
+				},
+			},
+			{
+				name: "symlink to a directory",
+				setup: func(t *testing.T) string {
+					return t.TempDir()
+				},
+			},
+		}
+		for _, test := range cases {
+			t.Run(test.name, func(t *testing.T) {
+				dir := t.TempDir()
+				profilesDir := filepath.Join(dir, "profiles")
+				valid := filepath.Join(profilesDir, "archive", "foo.yaml")
+				writeConfigFile(t, valid, "severity: [high]\n")
+				if err := os.Symlink(test.setup(t), filepath.Join(profilesDir, "foo.yaml")); err != nil {
+					t.Skipf("create symlink: %v", err)
+				}
+
+				got, err := ResolveProfilePath("foo", dir)
+				if err != nil {
+					t.Fatalf("resolve profile ID: %v", err)
+				}
+				if got != valid {
+					t.Fatalf("profile resolved to %q, want %q", got, valid)
+				}
+			})
+		}
+	})
 }

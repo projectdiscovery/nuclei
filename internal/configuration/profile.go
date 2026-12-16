@@ -167,6 +167,12 @@ func findProfilePathByID(profileID, profilesDir string) (string, error) {
 			return nil
 		}
 
+		// A matching entry that does not resolve to a file is skipped so a
+		// dangling or directory symlink cannot shadow a deeper profile.
+		if !fileutil.FileExists(path) {
+			return nil
+		}
+
 		relative, err := filepath.Rel(profilesDir, path)
 		if err != nil {
 			return err
