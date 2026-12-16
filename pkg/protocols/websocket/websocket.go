@@ -193,17 +193,29 @@ func resolveDialAddress(rendered, inputEscapedPath string) (string, error) {
 		}
 		parsedAddress.Path = decodedPath
 		parsedAddress.RawPath = inputEscapedPath
-	} else if parsedAddress.RawPath == "" {
-		// BaseURL and Input render through urlutil.URL.String, which writes the
-		// decoded input path. When that path is the rendered path, keep the
-		// escapes the input spelled.
-		if decodedPath, unescapeErr := url.PathUnescape(inputEscapedPath); unescapeErr == nil && parsedAddress.Path == decodedPath {
-			parsedAddress.RawPath = inputEscapedPath
-		}
 	}
 	parsedAddress.Fragment = ""
 	parsedAddress.RawFragment = ""
 	return parsedAddress.String(), nil
+}
+
+// addressVariables keeps the input path's escapes when a template address uses
+// BaseURL or Input: urlutil.URL.String writes the decoded path, which loses
+// escapes such as %2F, %25, %3F and %23 before the address is parsed.
+func addressVariables(values map[string]interface{}, parsed *urlutil.URL) map[string]interface{} {
+	escapedPath := parsed.EscapedPath()
+	if escapedPath == parsed.Path {
+		return values
+	}
+	escaped := parsed.Clone()
+	escaped.Path = escapedPath
+	escaped.RawPath = ""
+	escaped.Params = urlutil.NewOrderedParams()
+	escapedURL := escaped.String()
+	addressValues := maps.Clone(values)
+	addressValues[protocolutils.KnownVariables[protocolutils.BaseURL]] = escapedURL
+	addressValues[protocolutils.KnownVariables[protocolutils.Input]] = escapedURL
+	return addressValues
 }
 
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
@@ -319,7 +331,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		gologger.Debug().Msgf("WebSocket Protocol request variables: %s\n", vardump.DumpVariables(payloadValues))
 	}
 
-	addressResult, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: request.Address, Values: payloadValues})
+	addressResult, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: request.Address, Values: addressVariables(payloadValues, parsed)})
 	if dataErr != nil {
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), dataErr)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
