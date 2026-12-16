@@ -85,31 +85,41 @@ func (e *Engine) runWorkflowStep(
 
 	if len(template.Matchers) == 0 {
 		for _, executer := range template.Executers {
-			e.syncWorkflowInputToTemplateCtx(executer, ctx.Input)
-			executer.Options.Progress.AddToTotal(int64(executer.Executer.Requests()))
+			finishOrigin, runOrigin := e.claimOriginScopedKey(executer.TemplateID, executer.OriginScoped, ctx.Input.MetaInput)
+			if !runOrigin {
+				continue
+			}
 
-			// Don't print results with subtemplates, only print results on template.
-			if len(template.Subtemplates) > 0 {
-				ctx.OnResult = func(result *output.InternalWrappedEvent) {
-					if result.OperatorsResult == nil {
-						return
+			err = func() (execErr error) {
+				defer func() { finishOrigin(execErr == nil) }()
+
+				e.syncWorkflowInputToTemplateCtx(executer, ctx.Input)
+				executer.Options.Progress.AddToTotal(int64(executer.Executer.Requests()))
+
+				// Don't print results with subtemplates, only print results on template.
+				if len(template.Subtemplates) > 0 {
+					ctx.OnResult = func(result *output.InternalWrappedEvent) {
+						if result.OperatorsResult == nil {
+							return
+						}
+						if len(result.Results) > 0 {
+							firstMatched = true
+						}
+
+						if result.OperatorsResult != nil && result.OperatorsResult.Extracts != nil {
+							setWorkflowExtracts(ctx.Input, result.OperatorsResult.Extracts)
+						}
 					}
-					if len(result.Results) > 0 {
+					_, execErr = executer.Executer.ExecuteWithResults(ctx)
+				} else {
+					var matched bool
+					matched, execErr = executer.Executer.Execute(ctx)
+					if matched {
 						firstMatched = true
 					}
-
-					if result.OperatorsResult != nil && result.OperatorsResult.Extracts != nil {
-						setWorkflowExtracts(ctx.Input, result.OperatorsResult.Extracts)
-					}
 				}
-				_, err = executer.Executer.ExecuteWithResults(ctx)
-			} else {
-				var matched bool
-				matched, err = executer.Executer.Execute(ctx)
-				if matched {
-					firstMatched = true
-				}
-			}
+				return execErr
+			}()
 			// Each request records its own result in the host errors cache. A
 			// step can return nil when all its requests failed, and recording
 			// that nil would clear the host after every step (#8177).
@@ -128,51 +138,61 @@ func (e *Engine) runWorkflowStep(
 	}
 	if len(template.Matchers) > 0 {
 		for _, executer := range template.Executers {
-			e.syncWorkflowInputToTemplateCtx(executer, ctx.Input)
-			executer.Options.Progress.AddToTotal(int64(executer.Executer.Requests()))
-
-			ctx.OnResult = func(event *output.InternalWrappedEvent) {
-				if event.OperatorsResult == nil {
-					return
-				}
-
-				if event.OperatorsResult.Extracts != nil {
-					setWorkflowExtracts(ctx.Input, event.OperatorsResult.Extracts)
-				}
-
-				for _, matcher := range template.Matchers {
-					if !matcher.Match(event.OperatorsResult) {
-						continue
-					}
-
-					// Free this step's slot before blocking on child acquires.
-					if releaseSlot != nil {
-						releaseSlot()
-					}
-					for _, subtemplate := range matcher.Subtemplates {
-						if err := swg.AddWithContext(ctx.Context()); err != nil {
-							return
-						}
-						pending.Add(1)
-
-						go func(subtemplate *workflows.WorkflowTemplate) {
-							defer pending.Done()
-							release := slotRelease(swg)
-							defer release()
-
-							// create a new context with the same input but with unset callbacks
-							// clone the Input so that other parallel executions won't overwrite the shared variables when subsequent templates are running
-							subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
-
-							stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, pending, release)
-							if stepErr != nil {
-								gologger.Warning().Msgf(workflowStepExecutionError, subtemplate.Template, stepErr)
-							}
-						}(subtemplate)
-					}
-				}
+			finishOrigin, runOrigin := e.claimOriginScopedKey(executer.TemplateID, executer.OriginScoped, ctx.Input.MetaInput)
+			if !runOrigin {
+				continue
 			}
-			_, err := executer.Executer.ExecuteWithResults(ctx)
+
+			err := func() (execErr error) {
+				defer func() { finishOrigin(execErr == nil) }()
+
+				e.syncWorkflowInputToTemplateCtx(executer, ctx.Input)
+				executer.Options.Progress.AddToTotal(int64(executer.Executer.Requests()))
+
+				ctx.OnResult = func(event *output.InternalWrappedEvent) {
+					if event.OperatorsResult == nil {
+						return
+					}
+
+					if event.OperatorsResult.Extracts != nil {
+						setWorkflowExtracts(ctx.Input, event.OperatorsResult.Extracts)
+					}
+
+					for _, matcher := range template.Matchers {
+						if !matcher.Match(event.OperatorsResult) {
+							continue
+						}
+
+						// Free this step's slot before blocking on child acquires.
+						if releaseSlot != nil {
+							releaseSlot()
+						}
+						for _, subtemplate := range matcher.Subtemplates {
+							if err := swg.AddWithContext(ctx.Context()); err != nil {
+								return
+							}
+							pending.Add(1)
+
+							go func(subtemplate *workflows.WorkflowTemplate) {
+								defer pending.Done()
+								release := slotRelease(swg)
+								defer release()
+
+								// create a new context with the same input but with unset callbacks
+								// clone the Input so that other parallel executions won't overwrite the shared variables when subsequent templates are running
+								subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
+
+								stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, pending, release)
+								if stepErr != nil {
+									gologger.Warning().Msgf(workflowStepExecutionError, subtemplate.Template, stepErr)
+								}
+							}(subtemplate)
+						}
+					}
+				}
+				_, execErr = executer.Executer.ExecuteWithResults(ctx)
+				return execErr
+			}()
 			if err != nil {
 				if len(template.Executers) == 1 {
 					mainErr = err

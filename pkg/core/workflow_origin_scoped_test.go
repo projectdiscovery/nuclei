@@ -1,0 +1,188 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/stringslice"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
+	"github.com/stretchr/testify/require"
+)
+
+type countingWorkflowExecuter struct {
+	calls   atomic.Int32
+	outputs []*output.InternalWrappedEvent
+	result  bool
+	errFn   func(call int32) error
+}
+
+func (c *countingWorkflowExecuter) Compile() error { return nil }
+func (c *countingWorkflowExecuter) Requests() int  { return 1 }
+
+func (c *countingWorkflowExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
+	n := c.calls.Add(1)
+	if c.errFn != nil {
+		if err := c.errFn(n); err != nil {
+			return false, err
+		}
+	}
+	return c.result, nil
+}
+
+func (c *countingWorkflowExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.ResultEvent, error) {
+	n := c.calls.Add(1)
+	if c.errFn != nil {
+		if err := c.errFn(n); err != nil {
+			return nil, err
+		}
+	}
+	for _, out := range c.outputs {
+		if ctx.OnResult != nil {
+			ctx.OnResult(out)
+		}
+	}
+	return nil, nil
+}
+
+func TestWorkflowOriginScopedStepRunsOncePerOrigin(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+	leaf := &countingWorkflowExecuter{result: true}
+
+	workflow := &workflows.Workflow{
+		Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 4}},
+		Workflows: []*workflows.WorkflowTemplate{
+			{
+				Template: "leaf.yaml",
+				Executers: []*workflows.ProtocolExecuterPair{{
+					TemplateID:   "leaf",
+					OriginScoped: true,
+					Executer:     leaf,
+					Options:      &protocols.ExecutorOptions{Progress: progressBar},
+				}},
+			},
+		},
+	}
+
+	engine := &Engine{}
+	targets := []string{
+		"https://example.com/p1",
+		"https://example.com/p2",
+		"https://example.com/p3",
+		"https://other.example.com/p1",
+	}
+	for _, target := range targets {
+		ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), target))
+		engine.executeWorkflow(ctx, workflow)
+	}
+
+	require.Equal(t, int32(2), leaf.calls.Load(), "origin-scoped workflow step should execute once per origin")
+}
+
+func TestWorkflowOriginScopedMatcherSubtemplateRunsOncePerOrigin(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+	parent := &countingWorkflowExecuter{
+		result: true,
+		outputs: []*output.InternalWrappedEvent{
+			{
+				OperatorsResult: &operators.Result{
+					Matched: true,
+					Matches: map[string][]string{"tech": {"matched"}},
+				},
+			},
+		},
+	}
+	sub := &countingWorkflowExecuter{result: true}
+
+	workflow := &workflows.Workflow{
+		Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 4}},
+		Workflows: []*workflows.WorkflowTemplate{
+			{
+				Template: "parent.yaml",
+				Executers: []*workflows.ProtocolExecuterPair{{
+					TemplateID:   "parent",
+					OriginScoped: false,
+					Executer:     parent,
+					Options:      &protocols.ExecutorOptions{Progress: progressBar},
+				}},
+				Matchers: []*workflows.Matcher{
+					{
+						Name: stringslice.StringSlice{"tech"},
+						Subtemplates: []*workflows.WorkflowTemplate{
+							{
+								Template: "leaf-sub.yaml",
+								Executers: []*workflows.ProtocolExecuterPair{{
+									TemplateID:   "leaf-sub",
+									OriginScoped: true,
+									Executer:     sub,
+									Options:      &protocols.ExecutorOptions{Progress: progressBar},
+								}},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	engine := &Engine{}
+	for _, target := range []string{
+		"https://example.com/p1",
+		"https://example.com/p2",
+		"https://example.com/p3",
+	} {
+		ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), target))
+		engine.executeWorkflow(ctx, workflow)
+	}
+
+	require.Equal(t, int32(3), parent.calls.Load(), "path-scoped parent step should run for every target")
+	require.Equal(t, int32(1), sub.calls.Load(), "origin-scoped subtemplate should execute once per origin")
+}
+
+func TestWorkflowOriginScopedRetryAfterError(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+	leaf := &countingWorkflowExecuter{
+		result: true,
+		errFn: func(call int32) error {
+			if call == 1 {
+				return errors.New("transient failure")
+			}
+			return nil
+		},
+	}
+
+	workflow := &workflows.Workflow{
+		Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 4}},
+		Workflows: []*workflows.WorkflowTemplate{
+			{
+				Template: "leaf.yaml",
+				Executers: []*workflows.ProtocolExecuterPair{{
+					TemplateID:   "leaf",
+					OriginScoped: true,
+					Executer:     leaf,
+					Options:      &protocols.ExecutorOptions{Progress: progressBar},
+				}},
+			},
+		},
+	}
+
+	engine := &Engine{}
+	for _, target := range []string{
+		"https://example.com/p1",
+		"https://example.com/p2",
+		"https://example.com/p3",
+	} {
+		ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), target))
+		engine.executeWorkflow(ctx, workflow)
+	}
+
+	require.Equal(t, int32(2), leaf.calls.Load(), "failed origin-scoped step should release its claim for retry, then settle after succeeding")
+}
