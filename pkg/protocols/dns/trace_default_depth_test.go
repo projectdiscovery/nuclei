@@ -48,7 +48,7 @@ func TestDNSTraceDefaultsRecursionDepth(t *testing.T) {
 		Trace:       true,
 	}
 	require.NoError(t, request.Compile(executerOpts))
-	require.NotZero(t, request.TraceMaxRecursion, "trace-max-recursion has no default")
+	require.Equal(t, 100, request.TraceMaxRecursion, "trace-max-recursion default is not 100")
 
 	var event output.InternalEvent
 	input := contextargs.NewWithInput(context.Background(), "trace.nuclei-test")
@@ -56,4 +56,26 @@ func TestDNSTraceDefaultsRecursionDepth(t *testing.T) {
 		event = e.InternalEvent
 	}))
 	require.NotEmpty(t, event["trace"], "the trace ran no queries")
+}
+
+func TestDNSTraceDefaultsNegativeRecursionDepth(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "dns-trace-negative-depth",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Info}, Name: "test"},
+	})
+
+	request := &Request{
+		RequestType:       DNSRequestTypeHolder{DNSRequestType: TXT},
+		Class:             "INET",
+		Name:              "{{FQDN}}",
+		Retries:           1,
+		Trace:             true,
+		TraceMaxRecursion: -1,
+	}
+	require.NoError(t, request.Compile(executerOpts))
+	require.Equal(t, 100, request.TraceMaxRecursion, "negative trace-max-recursion is not treated as unset")
 }

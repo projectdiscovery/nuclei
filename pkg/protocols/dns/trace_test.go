@@ -152,3 +152,78 @@ func TestDNSTraceStopsWhenContextIsDone(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.Zero(t, hits.Load(), "a canceled trace still queried name servers")
 }
+
+func TestTraceReferralNameServersIncludesAuthorityNS(t *testing.T) {
+	m := new(dns.Msg)
+	m.SetQuestion("trace.nuclei-test.", dns.TypeTXT)
+	rr, err := dns.NewRR("trace.nuclei-test. 0 IN NS ns.nuclei-test.")
+	require.NoError(t, err)
+	m.Ns = append(m.Ns, rr)
+
+	names := traceReferralNameServers(&retryabledns.DNSData{RawResp: m})
+	require.Equal(t, []string{"ns.nuclei-test"}, names)
+}
+
+func TestDNSTraceDepthOneQueriesOnce(t *testing.T) {
+	var hits atomic.Int32
+	server := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+		hits.Add(1)
+		m := new(dns.Msg)
+		m.SetReply(q)
+		rr, _ := dns.NewRR(q.Question[0].Name + ` 0 IN TXT "answer"`)
+		m.Answer = append(m.Answer, rr)
+		_ = w.WriteMsg(m)
+	})
+	previousRoots := retryabledns.RootDNSServersIPv4
+	retryabledns.RootDNSServersIPv4 = []string{server}
+	t.Cleanup(func() { retryabledns.RootDNSServersIPv4 = previousRoots })
+	client, err := retryabledns.New([]string{server}, 1)
+	require.NoError(t, err)
+
+	traceData, err := trace(context.Background(), t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 1)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), hits.Load(), "a depth of 1 did not send a query")
+	require.Len(t, traceData.DNSData, 1)
+}
+
+func TestDNSTraceFollowsAuthorityReferral(t *testing.T) {
+	var internalHits atomic.Int32
+	internal := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+		internalHits.Add(1)
+		m := new(dns.Msg)
+		m.SetReply(q)
+		rr, _ := dns.NewRR(q.Question[0].Name + ` 0 IN TXT "internal"`)
+		m.Answer = append(m.Answer, rr)
+		_ = w.WriteMsg(m)
+	})
+	_, port, err := net.SplitHostPort(internal)
+	require.NoError(t, err)
+	previousPort := traceNameServerPort
+	traceNameServerPort = port
+	t.Cleanup(func() { traceNameServerPort = previousPort })
+
+	public := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(q)
+		question := q.Question[0]
+		switch {
+		case question.Name == "ns.nuclei-test." && question.Qtype == dns.TypeA:
+			rr, _ := dns.NewRR("ns.nuclei-test. 0 IN A 127.0.0.1")
+			m.Answer = append(m.Answer, rr)
+		case question.Name == "trace.nuclei-test.":
+			rr, _ := dns.NewRR("trace.nuclei-test. 0 IN NS ns.nuclei-test.")
+			m.Ns = append(m.Ns, rr)
+		}
+		_ = w.WriteMsg(m)
+	})
+	previousRoots := retryabledns.RootDNSServersIPv4
+	retryabledns.RootDNSServersIPv4 = []string{public}
+	t.Cleanup(func() { retryabledns.RootDNSServersIPv4 = previousRoots })
+	client, err := retryabledns.New([]string{public}, 1)
+	require.NoError(t, err)
+
+	traceData, err := trace(context.Background(), t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 2)
+	require.NoError(t, err)
+	require.NotZero(t, internalHits.Load(), "trace did not follow the authority referral")
+	require.Len(t, traceData.DNSData, 2)
+}

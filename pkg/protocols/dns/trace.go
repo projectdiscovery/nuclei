@@ -4,6 +4,7 @@ import (
 	"context"
 	"math/rand"
 	"net"
+	"strings"
 
 	"github.com/miekg/dns"
 
@@ -15,6 +16,21 @@ import (
 
 // traceNameServerPort is the port of the name servers that a trace queries.
 var traceNameServerPort = "53"
+
+// traceReferralNameServers returns the name servers from a response, including
+// the ones in the authority section of a referral that retryabledns leaves out
+// of DNSData.NS.
+func traceReferralNameServers(dnsData *retryabledns.DNSData) []string {
+	names := append([]string(nil), dnsData.NS...)
+	if dnsData.RawResp != nil {
+		for _, rr := range dnsData.RawResp.Ns {
+			if ns, ok := rr.(*dns.NS); ok {
+				names = append(names, strings.TrimSuffix(ns.Ns, "."))
+			}
+		}
+	}
+	return sliceutil.Dedupe(names)
+}
 
 // trace follows the delegation of host from the root servers in the same way
 // as retryabledns.Client.Trace, but it skips name server addresses that the
@@ -54,7 +70,7 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 			if dnsData == nil {
 				continue
 			}
-			for _, ns := range dnsData.NS {
+			for _, ns := range traceReferralNameServers(dnsData) {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
