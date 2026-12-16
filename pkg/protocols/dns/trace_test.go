@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -35,15 +36,46 @@ func TestDNSTraceObeysNetworkPolicy(t *testing.T) {
 	// test can see a trace that ignores the policy, and must skip it when the
 	// policy denies the address.
 	t.Run("allowed", func(t *testing.T) {
-		require.NotZero(t, runTraceAgainstLoopbackNameServer(t, nil, false), "trace did not query the allowed name server")
+		require.NotZero(t, runTraceAgainstLoopbackNameServer(t, traceSetup{}).delegatedHits, "trace did not query the allowed name server")
 	})
 	t.Run("denied", func(t *testing.T) {
-		require.Zero(t, runTraceAgainstLoopbackNameServer(t, []string{"127.0.0.1"}, false), "trace queried a denied name server")
+		require.Zero(t, runTraceAgainstLoopbackNameServer(t, traceSetup{excludeTargets: []string{"127.0.0.1"}}).delegatedHits, "trace queried a denied name server")
 	})
 }
 
-func runTraceAgainstLoopbackNameServer(t *testing.T, excludeTargets []string, brokenSystemResolver bool) int32 {
+// traceRun is what a test can see of one trace run through the loopback name
+// servers: how often the delegated name server was queried, and the event the
+// request produced.
+type traceRun struct {
+	delegatedHits int32
+	event         output.InternalEvent
+}
+
+// traceSetup describes the trace a test runs. The zero value asks for {{FQDN}}
+// on the input trace.nuclei-test, whose zone delegates to a name server on
+// 127.0.0.1.
+type traceSetup struct {
+	// excludeTargets and brokenSystemResolver are the conditions the trace runs
+	// under.
+	excludeTargets       []string
+	brokenSystemResolver bool
+	// delegatedName is the name the public servers delegate to the loopback
+	// name server, with its trailing dot. Empty means trace.nuclei-test.
+	delegatedName string
+	// requestName is the name the template asks for. Empty means {{FQDN}}.
+	requestName string
+}
+
+func runTraceAgainstLoopbackNameServer(t *testing.T, setup traceSetup) traceRun {
 	t.Helper()
+	delegatedName := setup.delegatedName
+	if delegatedName == "" {
+		delegatedName = "trace.nuclei-test."
+	}
+	requestName := setup.requestName
+	if requestName == "" {
+		requestName = "{{FQDN}}"
+	}
 	var internalHits atomic.Int32
 	internal := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
 		internalHits.Add(1)
@@ -69,8 +101,8 @@ func runTraceAgainstLoopbackNameServer(t *testing.T, excludeTargets []string, br
 		case question.Name == "ns.nuclei-test." && question.Qtype == dns.TypeA:
 			rr, _ = dns.NewRR("ns.nuclei-test. 0 IN A 127.0.0.1")
 		case question.Name == "ns.nuclei-test.":
-		case question.Name == "trace.nuclei-test.":
-			rr, _ = dns.NewRR("trace.nuclei-test. 0 IN NS ns.nuclei-test.")
+		case question.Name == delegatedName:
+			rr, _ = dns.NewRR(delegatedName + " 0 IN NS ns.nuclei-test.")
 		default:
 			rr, _ = dns.NewRR(question.Name + ` 0 IN TXT "public"`)
 		}
@@ -86,7 +118,7 @@ func runTraceAgainstLoopbackNameServer(t *testing.T, excludeTargets []string, br
 	net.DefaultResolver = &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			if brokenSystemResolver {
+			if setup.brokenSystemResolver {
 				return nil, errors.New("system resolver must not be used by a trace")
 			}
 			var d net.Dialer
@@ -97,7 +129,7 @@ func runTraceAgainstLoopbackNameServer(t *testing.T, excludeTargets []string, br
 
 	options := testutils.DefaultOptions.Copy()
 	options.SetExecutionID(t.Name())
-	options.ExcludeTargets = excludeTargets
+	options.ExcludeTargets = setup.excludeTargets
 	options.InternalResolversList = []string{public}
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
@@ -109,7 +141,7 @@ func runTraceAgainstLoopbackNameServer(t *testing.T, excludeTargets []string, br
 	request := &Request{
 		RequestType: DNSRequestTypeHolder{DNSRequestType: TXT},
 		Class:       "INET",
-		Name:        "{{FQDN}}",
+		Name:        requestName,
 		// One retry keeps the client keyed by this test's resolvers, so a
 		// client cached by an earlier run cannot point at a closed server.
 		Retries:           1,
@@ -124,14 +156,27 @@ func runTraceAgainstLoopbackNameServer(t *testing.T, excludeTargets []string, br
 		event = e.InternalEvent
 	})
 	require.NoError(t, err)
-	require.Contains(t, event["trace"], "ns.nuclei-test", "trace did not query the root servers")
-	return internalHits.Load()
+	require.Contains(t, event["trace"], strings.TrimSuffix(delegatedName, "."), "trace did not query the root servers")
+	return traceRun{delegatedHits: internalHits.Load(), event: event}
 }
 
 // The name servers of a trace are looked up through the scan resolvers, so a
 // trace works when the system resolver is unusable or not the one in -r.
 func TestDNSTraceResolvesNameServersThroughScanResolvers(t *testing.T) {
-	require.NotZero(t, runTraceAgainstLoopbackNameServer(t, nil, true), "trace did not query the name server resolved by the scan resolvers")
+	require.NotZero(t, runTraceAgainstLoopbackNameServer(t, traceSetup{brokenSystemResolver: true}).delegatedHits, "trace did not query the name server resolved by the scan resolvers")
+}
+
+// A template can query a name other than the input it runs on. The trace has
+// to follow the name the request asks for, the same name its response and its
+// question field describe, not the input host.
+func TestDNSTraceFollowsTheQueriedName(t *testing.T) {
+	run := runTraceAgainstLoopbackNameServer(t, traceSetup{
+		delegatedName: "_dmarc.nuclei-test.",
+		requestName:   "_dmarc.nuclei-test",
+	})
+	require.Contains(t, run.event["question"], "_dmarc.nuclei-test", "the request did not query the name of the template")
+	require.Contains(t, run.event["trace"], "_dmarc.nuclei-test", "the trace followed the input host instead of the queried name")
+	require.NotZero(t, run.delegatedHits, "the trace did not follow the delegation of the queried name")
 }
 
 func TestDNSTraceStopsWhenContextIsDone(t *testing.T) {
