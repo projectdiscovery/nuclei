@@ -130,7 +130,7 @@ func getPolicyClient(options *types.Options, configuration *Configuration) (*Cli
 		networkResolvers = defaultResolvers
 	}
 	dnsClient, err := retryabledns.NewWithOptions(retryabledns.Options{
-		BaseResolvers: networkResolvers,
+		BaseResolvers: startAtFirstResolver(networkResolvers),
 		MaxRetries:    1,
 		Timeout:       retryabledns.DefaultOptions.Timeout,
 		Proxy:         proxy,
