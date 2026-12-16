@@ -124,3 +124,13 @@ func TestURLDoesNotMergeEscapedAndPlainPaths(t *testing.T) {
 	require.NotEqual(t, URL("https://example.com/x?y"), URL("https://example.com/x%3Fy"),
 		"an encoded question mark is part of the path, not a query")
 }
+
+// Two spellings of the same escape name the same target: hex digits are case
+// insensitive, and escaping an unreserved character is the character itself.
+func TestURLCollapsesEquivalentEscapes(t *testing.T) {
+	require.Equal(t, "https://example.com/a%2Fb", URL("https://example.com/a%2fb"))
+	require.Equal(t, "https://example.com/~user", URL("https://example.com/%7Euser"))
+	require.Equal(t, "https://example.com/~user", URL("https://example.com/%7euser"))
+	require.Equal(t, "https://example.com/AB", URL("https://example.com/%41B"))
+	require.Equal(t, "https://example.com/AB", URL("https://example.com/A%42"))
+}

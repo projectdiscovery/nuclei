@@ -146,15 +146,23 @@ func generateVariables(inputURL *urlutil.URL, removeTrailingSlash bool) map[stri
 			port = "80"
 		}
 	}
-	if removeTrailingSlash {
-		parsed.Path = strings.TrimSuffix(parsed.Path, "/")
-		// RawPath loses the slash with Path: EscapedPath only uses RawPath while
-		// it still decodes to Path, so a slash left on it drops the escape and
-		// /a%2Fb/ goes out as /a/b.
-		parsed.RawPath = strings.TrimSuffix(parsed.RawPath, "/")
-	}
 	escapedPath := parsed.EscapedPath()
-	escapedURL := escapedPathURL(parsed, escapedPath)
+	// A relative path keeps its escapes in Path, and RawPath is stale there, so
+	// EscapedPath would escape the percent signs a second time.
+	escapedURLPath := escapedPath
+	if parsed.IsRelative {
+		escapedURLPath = parsed.Path
+		if escapedURLPath != "" && !strings.HasPrefix(escapedURLPath, "/") {
+			escapedURLPath = "/" + escapedURLPath
+		}
+	}
+	if removeTrailingSlash {
+		// Trim the slash on the escaped path: the decoded path treats an
+		// encoded %2F at the end as a trailing slash too and drops the escape.
+		escapedPath = strings.TrimSuffix(escapedPath, "/")
+		escapedURLPath = strings.TrimSuffix(escapedURLPath, "/")
+	}
+	escapedURL := escapedPathURL(parsed, escapedURLPath)
 	requestPath := path.Dir(escapedPath)
 	if requestPath == "." {
 		requestPath = ""

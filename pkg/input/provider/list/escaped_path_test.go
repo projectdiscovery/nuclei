@@ -46,3 +46,29 @@ func TestSetItemKeepsEscapedPathsApart(t *testing.T) {
 		"https://acme.test/x%3Fy",
 	}, got)
 }
+
+// Equivalent spellings of the same path still collapse onto one target.
+func TestSetItemCollapsesEquivalentEscapes(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+	input := &ListInputProvider{
+		hostMap:       hm,
+		normalizeURLs: true,
+		patterns:      normalize.NewFingerprinter(0),
+	}
+	t.Cleanup(input.Close)
+	add := func(raw string) {
+		meta := contextargs.NewMetaInput()
+		meta.Input = raw
+		input.setItem(meta, nil)
+	}
+	add("https://acme.test/a%2Fb")
+	add("https://acme.test/a%2fb")
+	add("https://acme.test/~user")
+	add("https://acme.test/%7Euser")
+	add("https://acme.test/xAy")
+	add("https://acme.test/x%41y")
+
+	require.Equal(t, int64(3), input.dupeCount)
+	require.Equal(t, int64(3), input.inputCount)
+}
