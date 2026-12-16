@@ -149,13 +149,18 @@ func defineExecutionGlobal(runtime *goja.Runtime, name string, value any) {
 	if global == nil {
 		return
 	}
-	if err := global.DefineDataProperty(name, runtime.ToValue(value), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE); err == nil {
+	// Set first, as on a runtime without pooled executions: it updates a
+	// top-level let binding a previous execution left in the runtime's stash, so
+	// an argument still wins over that stale binding.
+	if err := runtime.Set(name, value); err == nil {
 		return
 	}
-	// A name the runtime's own scripts declared with var or function is not
-	// configurable, so it cannot be redefined. Set writes it, which is how an
-	// argument shadows such a built-in on a runtime that is not pooled.
-	_ = runtime.Set(name, value)
+	// A name the runtime's globals already carry is frozen on a pooled runtime,
+	// so Set cannot assign to the inherited property. An own property on the
+	// execution's global object shadows it instead; a name the runtime's own
+	// scripts declared with var or function is not configurable, so it cannot be
+	// redefined the other way round.
+	_ = global.DefineDataProperty(name, runtime.ToValue(value), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE)
 }
 
 func (s *session) prepareCommon() {

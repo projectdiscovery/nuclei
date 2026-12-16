@@ -182,3 +182,31 @@ func TestPooledExecutionKeepsAccessorAndSymbolPropertiesOffTheNextRun(t *testing
 	require.Equal(t, "undefined", readOnPooledRuntime(t, runtime, `typeof Array.prototype[Symbol.unscopables].leaked`),
 		"a property under a symbol key outlived the execution that set it")
 }
+
+// Prototypes shared through a prototype chain or created lazily on first use
+// are reachable from a pooled execution too, so writes to them have to stop at
+// the execution that made them.
+func TestPooledExecutionKeepsSharedPrototypesOffTheNextRun(t *testing.T) {
+	cases := map[string]string{
+		"typed array":        `Object.getPrototypeOf(Uint8Array.prototype)`,
+		"array iterator":     `Object.getPrototypeOf([][Symbol.iterator]())`,
+		"map iterator":       `Object.getPrototypeOf((new Map()).entries())`,
+		"set iterator":       `Object.getPrototypeOf((new Set()).values())`,
+		"string iterator":    `Object.getPrototypeOf(""[Symbol.iterator]())`,
+		"regexp matchAll":    `Object.getPrototypeOf("".matchAll(/x/g))`,
+		"iterator helper":    `Object.getPrototypeOf([].values().map(function(x) { return x; }))`,
+		"wrapped iterator":   `Object.getPrototypeOf(Iterator.from({ next: function() { return { done: true }; } }))`,
+		"iterator prototype": `Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()))`,
+		"async function":     `Object.getPrototypeOf(async function() {})`,
+		"generator function": `Object.getPrototypeOf(function*() {})`,
+		"generator instance": `Object.getPrototypeOf((function*() {}).prototype)`,
+	}
+	for name, proto := range cases {
+		t.Run(name, func(t *testing.T) {
+			runtime := createNewRuntime()
+			runOnPooledRuntime(t, runtime, proto+`.leaked = "secret"; true;`)
+			require.Equal(t, "undefined", readOnPooledRuntime(t, runtime, `typeof `+proto+`.leaked`),
+				"a write to a shared prototype reached the next execution")
+		})
+	}
+}

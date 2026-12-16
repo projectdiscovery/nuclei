@@ -277,6 +277,10 @@ var freezeSharedIntrinsicsProgram = goja.MustCompile("freeze_intrinsics.js", `(f
 		if (!o || (typeof o !== 'object' && typeof o !== 'function') || seen.has(o)) return;
 		seen.add(o);
 		try { Object.freeze(o); } catch (e) {}
+		// the prototype is shared as well: freezing an object does not freeze
+		// what it inherits, and Object.prototype is not the only prototype in
+		// the chain.
+		try { freezeObj(Object.getPrototypeOf(o)); } catch (e) {}
 		// and everything it holds: freezing Date does not freeze the function
 		// stored in Date.now, and a script could leave a property on that one.
 		var held;
@@ -295,6 +299,21 @@ var freezeSharedIntrinsicsProgram = goja.MustCompile("freeze_intrinsics.js", `(f
 			freezeObj(desc.set);
 		}
 	}
+	// goja creates some intrinsic prototypes only when first used. Create them
+	// now, before the walk, so they are frozen with the rest of the intrinsics.
+	var lazy = [];
+	function created(o) {
+		if (o && (typeof o === 'object' || typeof o === 'function')) lazy.push(o);
+	}
+	try { created(Object.getPrototypeOf([][Symbol.iterator]())); } catch (e) {}
+	try { created(Object.getPrototypeOf((new Map()).entries())); } catch (e) {}
+	try { created(Object.getPrototypeOf((new Set()).values())); } catch (e) {}
+	try { created(Object.getPrototypeOf(""[Symbol.iterator]())); } catch (e) {}
+	try { created(Object.getPrototypeOf("".matchAll(/x/g))); } catch (e) {}
+	try { created(Object.getPrototypeOf([].values().map(function(x) { return x; }))); } catch (e) {}
+	try { created(Object.getPrototypeOf(Iterator.from({ next: function() { return { done: true }; } }))); } catch (e) {}
+	try { created(async function() {}); } catch (e) {}
+	try { created(function*() {}); } catch (e) {}
 	var skip = { globalThis: true, exports: true, require: true };
 	var names = Object.getOwnPropertyNames(globalThis);
 	for (var i = 0; i < names.length; i++) {
@@ -312,6 +331,7 @@ var freezeSharedIntrinsicsProgram = goja.MustCompile("freeze_intrinsics.js", `(f
 	}
 	freezeObj(Object.prototype);
 	freezeObj(Function.prototype);
+	for (var i = 0; i < lazy.length; i++) freezeObj(lazy[i]);
 	// exports holds the helpers the native scripts registered, and an execution
 	// reads them through the prototype of its global object, so it is frozen like
 	// the globals are.
