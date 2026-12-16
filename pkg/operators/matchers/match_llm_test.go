@@ -177,7 +177,7 @@ func TestMatchLLMWithAuditRecordsVerdict(t *testing.T) {
 	require.NotNil(t, audit)
 	require.Equal(t, "qwen2.5:7b", audit.Model)
 	require.Equal(t, "yes", audit.Verdict)
-	require.InDelta(t, 0.94, audit.Confidence, 0.0001)
+	require.InDelta(t, 0.94, *audit.Confidence, 0.0001)
 	require.Len(t, audit.PromptHash, 16)
 }
 
@@ -191,7 +191,7 @@ func TestMatchLLMWithAuditRecordsRejectedVerdict(t *testing.T) {
 	ok, _, audit := m.MatchLLMWithAudit("<form ...>", nil, nil)
 	require.False(t, ok)
 	require.NotNil(t, audit)
-	require.InDelta(t, 0.4, audit.Confidence, 0.0001)
+	require.InDelta(t, 0.4, *audit.Confidence, 0.0001)
 }
 
 func TestMatchLLMWithAuditReportsNothingOnFailure(t *testing.T) {
@@ -307,7 +307,7 @@ func TestMatchLLMPrefersJudgeAndKeepsResponseOutOfQuestion(t *testing.T) {
 	require.Nil(t, judge.labels, "no options means a yes or no question")
 	require.Equal(t, []string{"<form>"}, judge.inputs)
 	require.Equal(t, "jev-1.14.0", audit.Model)
-	require.InDelta(t, 0.97, audit.Confidence, 1e-9)
+	require.InDelta(t, 0.97, *audit.Confidence, 1e-9)
 }
 
 func TestMatchLLMJudgeAppliesExpectOptionsAndConfidence(t *testing.T) {

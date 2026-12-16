@@ -1,6 +1,7 @@
 package matchers
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -61,9 +62,30 @@ func TestMatchLLMConfidenceMustBeStated(t *testing.T) {
 
 			ok, _, audit := m.MatchLLMWithAudit("<form ...>", nil, nil)
 			require.False(t, ok)
-			require.Nil(t, audit)
+			require.NotNil(t, audit, "a verdict that states no confidence is still worth recording")
+			require.Equal(t, "yes", audit.Verdict)
+			require.Nil(t, audit.Confidence, "a missing confidence is not a stated zero")
 		})
 	}
+}
+
+// A stated confidence of 0 is a number, so it must reach the emitted audit
+// instead of being dropped by omitempty the way an absent value is.
+func TestMatchLLMWithAuditKeepsStatedZeroConfidence(t *testing.T) {
+	m := llmMatcher("admin login form?")
+	m.MinConfidence = minConfidencePtr(0)
+	m.SetLLMClient(&stubLLM{answer: `{"verdict":"yes","confidence":0}`})
+
+	ok, _, audit := m.MatchLLMWithAudit("<form ...>", nil, nil)
+	require.True(t, ok)
+	require.NotNil(t, audit)
+
+	payload, err := json.Marshal(audit)
+	require.NoError(t, err)
+	var emitted map[string]interface{}
+	require.NoError(t, json.Unmarshal(payload, &emitted))
+	require.Contains(t, emitted, "confidence", "a stated zero must reach the emitted audit")
+	require.Equal(t, float64(0), emitted["confidence"])
 }
 
 // A native judge reports a confidence as a number, so it always states one, and
@@ -76,13 +98,13 @@ func TestMatchLLMJudgeUsesTheDocumentedFloor(t *testing.T) {
 	ok, _, audit := m.MatchLLMWithAudit("<form ...>", nil, nil)
 	require.False(t, ok, "a judge verdict below the default floor must not fire")
 	require.NotNil(t, audit)
-	require.InDelta(t, 0.1, audit.Confidence, 1e-9)
+	require.InDelta(t, 0.1, *audit.Confidence, 1e-9)
 
 	judge.verdict.Confidence = 0.6
 	ok, _, audit = m.MatchLLMWithAudit("<form ...>", nil, nil)
 	require.True(t, ok)
 	require.NotNil(t, audit)
-	require.InDelta(t, 0.6, audit.Confidence, 1e-9)
+	require.InDelta(t, 0.6, *audit.Confidence, 1e-9)
 }
 
 // The default is the documented 0.5, kept in one place.

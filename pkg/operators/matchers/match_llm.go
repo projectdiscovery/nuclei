@@ -109,8 +109,9 @@ func (matcher *Matcher) MatchLLMWithAudit(corpus string, inputs []string, values
 	// A verdict that states no confidence carries no number at all, which is not
 	// the same as a stated 0: it cannot meet any floor, so it never matches. The
 	// default floor below therefore only ever covers a verdict that states one.
+	// The audit still records the verdict, so the answer stays visible.
 	if verdict.Confidence == nil {
-		return false, nil, nil
+		return false, nil, audit
 	}
 	confidence := *verdict.Confidence
 	// A confidence outside the contract means the model ignored it, so the
@@ -153,9 +154,7 @@ func (matcher *Matcher) completeLLM(client LLMClient, inputs []string, values ma
 	audit := &LLMAudit{
 		PromptHash: hashPrompt(prompt),
 		Verdict:    strings.TrimSpace(verdict.Verdict),
-	}
-	if verdict.Confidence != nil {
-		audit.Confidence = *verdict.Confidence
+		Confidence: verdict.Confidence,
 	}
 	if namer, ok := client.(modelNamer); ok {
 		audit.Model = namer.Model()
@@ -173,13 +172,13 @@ func (matcher *Matcher) judgeLLM(judge llmclient.Judge, inputs []string, values 
 		return llmVerdict{}, nil, false
 	}
 
+	confidence := answer.Confidence
 	audit := &LLMAudit{
 		Model:      answer.Model,
 		PromptHash: hashPrompt(strings.Join(append([]string{question, strings.Join(matcher.Options, ",")}, inputs...), "\x00")),
 		Verdict:    answer.Label,
-		Confidence: answer.Confidence,
+		Confidence: &confidence,
 	}
-	confidence := answer.Confidence
 	return llmVerdict{Verdict: answer.Label, Confidence: &confidence}, audit, true
 }
 
