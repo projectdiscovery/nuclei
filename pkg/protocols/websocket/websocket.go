@@ -1,6 +1,7 @@
 package websocket
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"fmt"
@@ -319,9 +320,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	}()
 
 	responseBuilder := &strings.Builder{}
-	if readBuffer != nil {
-		_, _ = io.Copy(responseBuilder, readBuffer) // Copy initial response
-	}
+	readBufferedResponse(readBuffer, responseBuilder)
 
 	events, requestOutput, stepDurations, err := request.readWriteInputWebsocket(conn, payloadValues, input, responseBuilder)
 	if err != nil {
@@ -379,6 +378,25 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	callback(event)
 
 	return nil
+}
+
+// readBufferedResponse copies the bytes already buffered after the upgrade
+// handshake without reading until EOF. io.Copy would keep reading from the
+// connection, which has no deadline until the request is written.
+func readBufferedResponse(readBuffer *bufio.Reader, responseBuilder *strings.Builder) {
+	if readBuffer == nil {
+		return
+	}
+	n := readBuffer.Buffered()
+	if n == 0 {
+		return
+	}
+	buffered, err := readBuffer.Peek(n)
+	if err != nil {
+		return
+	}
+	responseBuilder.Write(buffered)
+	_, _ = readBuffer.Discard(n)
 }
 
 func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map[string]interface{}, input string, respBuilder *strings.Builder) (events map[string]interface{}, req string, durations []time.Duration, err error) {
