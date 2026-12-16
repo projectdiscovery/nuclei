@@ -172,3 +172,63 @@ func TestRedirectChainFitsTheSendTimeout(t *testing.T) {
 	mu.Unlock()
 	require.Equal(t, 4, got, "the chain stopped before its destination, so the queueing was charged to the send timeout")
 }
+
+// A host that accepts the connection and never answers must not hold the worker
+// for longer than -timeout. The queueing a redirect does for its rate-limit slot
+// is the limiter's time, not the host's, so it cannot be reserved up front: at
+// the default -rl 150 that reserved a full period for every hop the client may
+// follow, ten seconds for a chain that never waited.
+//
+//nolint:paralleltest // testutils.Init state is shared
+func TestRedirectToSilentHostKeepsTheExchangeTimeout(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/0" {
+			http.Redirect(w, r, "/1", http.StatusFound)
+			return
+		}
+		// the destination is reached and then says nothing
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(release); server.Close() })
+
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	options.RateLimit = 150 // the default limit, one second period
+	options.RateLimitDuration = time.Second
+	options.Timeout = 1
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	//nolint:exhaustruct,exhaustruct_v5 // fixtures keep zero-value defaults
+	request := &httpprotocol.Request{
+		ID:        "redirect-silent-host",
+		Path:      []string{"{{BaseURL}}/0"},
+		Redirects: true,
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Type:   matchers.MatcherTypeHolder{MatcherType: matchers.StatusMatcher},
+				Status: []int{http.StatusOK},
+			}},
+		},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   request.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "redirect-silent-host"},
+	})
+	t.Cleanup(executerOpts.RateLimiter.Stop)
+	executerOpts.HostErrorsCache = newDownHostErrorsCache(false)
+	require.NoError(t, request.Compile(executerOpts))
+
+	started := time.Now()
+	_ = request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), server.URL),
+		make(output.InternalEvent), make(output.InternalEvent),
+		func(_ *output.InternalWrappedEvent) {})
+	elapsed := time.Since(started)
+
+	require.Less(t, elapsed, 3*time.Second,
+		"the request held its worker for %s under a one-second timeout, so a redirect reserved time for hops that never waited", elapsed)
+}
