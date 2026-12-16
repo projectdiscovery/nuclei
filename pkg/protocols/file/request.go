@@ -159,7 +159,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 					if fileStat, statErr := fi.Stat(); statErr == nil {
 						totalBytes = fileStat.Size()
 					}
-					event, fileMatches, err := request.processReader(reader, filePath, input, totalBytes, previous)
+					event, fileMatches, readErr, err := request.processReaderWithReadErr(reader, filePath, input, totalBytes, previous)
 					if err != nil {
 						if errors.Is(err, errEmptyResult) {
 							// no matches but one file elaborated
@@ -173,6 +173,10 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 					}
 					dumpResponse(event, request.options, fileMatches, filePath)
 					callback(event)
+					if readErr != nil {
+						request.options.Progress.IncrementFailedRequestsBy(1)
+						return
+					}
 					// file elaborated and matched
 					request.options.Progress.IncrementRequests()
 				}
@@ -234,6 +238,11 @@ func (request *Request) processFile(filePath string, input *contextargs.Context,
 }
 
 func (request *Request) processReader(reader io.Reader, filePath string, input *contextargs.Context, totalBytes int64, previousInternalEvent output.InternalEvent) (*output.InternalWrappedEvent, []FileMatch, error) {
+	event, fileMatches, _, err := request.processReaderWithReadErr(reader, filePath, input, totalBytes, previousInternalEvent)
+	return event, fileMatches, err
+}
+
+func (request *Request) processReaderWithReadErr(reader io.Reader, filePath string, input *contextargs.Context, totalBytes int64, previousInternalEvent output.InternalEvent) (*output.InternalWrappedEvent, []FileMatch, error, error) {
 	fileReader := reader
 	if request.maxSize >= 0 { // max-size: no (-1) reads the whole file
 		fileReader = io.LimitReader(reader, request.maxSize)
@@ -241,9 +250,9 @@ func (request *Request) processReader(reader io.Reader, filePath string, input *
 	fileMatches, opResult, readErr := request.findMatchesWithReader(fileReader, input, filePath, totalBytes, previousInternalEvent)
 	if opResult == nil && len(fileMatches) == 0 {
 		if readErr != nil {
-			return nil, nil, readErr
+			return nil, nil, readErr, readErr
 		}
-		return nil, nil, errEmptyResult
+		return nil, nil, nil, errEmptyResult
 	}
 	if readErr != nil {
 		// Matches found before the read failed are real findings: report them
@@ -252,7 +261,7 @@ func (request *Request) processReader(reader io.Reader, filePath string, input *
 	}
 
 	// build event structure to interface with internal logic
-	return request.buildEvent(input.MetaInput.Input, filePath, totalBytes, fileMatches, opResult, previousInternalEvent), fileMatches, nil
+	return request.buildEvent(input.MetaInput.Input, filePath, totalBytes, fileMatches, opResult, previousInternalEvent), fileMatches, readErr, nil
 }
 
 func (request *Request) findMatchesWithReader(reader io.Reader, input *contextargs.Context, filePath string, totalBytes int64, previous output.InternalEvent) ([]FileMatch, *operators.Result, error) {
