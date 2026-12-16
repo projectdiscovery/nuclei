@@ -286,6 +286,17 @@ type Selection struct {
 
 var _ protocols.TemplateSelection = (*Selection)(nil)
 
+// SkipsForVersion reports whether the template loaded from templatePath is
+// left out only because the detected version of its product is outside its
+// affected-versions.
+func (s *Selection) SkipsForVersion(templatePath string) bool {
+	s.registry.mu.RLock()
+	m := s.registry.metadata[templatePath]
+	s.registry.mu.RUnlock()
+
+	return m != nil && !s.Allows(templatePath) && slices.ContainsFunc(s.rules, func(r *rule) bool { return r.outsideAffectedVersions(m) })
+}
+
 // Allows reports whether the template loaded from templatePath is selected.
 // Templates unknown to Prepare are allowed rather than silently dropped.
 func (s *Selection) Allows(templatePath string) bool {

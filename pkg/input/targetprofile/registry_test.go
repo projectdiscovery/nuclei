@@ -37,9 +37,14 @@ var (
 
 func selected(t *testing.T, r *Registry, input string) []string {
 	t.Helper()
+	return selectedFrom(t, r, input, allTemplates)
+}
+
+func selectedFrom(t *testing.T, r *Registry, input string, tpls []*templates.Template) []string {
+	t.Helper()
 	selection := r.For(&contextargs.MetaInput{Input: input})
 	var ids []string
-	for _, tpl := range allTemplates {
+	for _, tpl := range tpls {
 		if selection == nil || selection.Allows(tpl.Path) {
 			ids = append(ids, tpl.ID)
 		}
@@ -309,4 +314,42 @@ func TestTargetLineCannotSetTechVersion(t *testing.T) {
 	r := NewRegistry(templatesDir)
 	_, err := r.ParseLine(`{"target": "https://a.example", "tech": ["tomcat"], "tech-version": ["tomcat=1.0"]}`)
 	require.ErrorContains(t, err, "unknown keys tech-version")
+}
+
+func withAffectedVersions(tpl *templates.Template, constraints ...any) *templates.Template {
+	clone := *tpl
+	clone.Info.Metadata = map[string]any{"product": tpl.Info.Metadata["product"], "affected-versions": constraints}
+	return &clone
+}
+
+func TestBindTechSkipsTemplatesOutsideAffectedVersions(t *testing.T) {
+	tomcatCVE := withAffectedVersions(newTemplate("http/cves/tomcat-cve.yaml", "tomcat-cve", severity.High, "tomcat", "cve", "tomcat"), ">= 9.0.0, < 9.0.31", "< 8.5.51")
+	badRange := withAffectedVersions(newTemplate("http/cves/tomcat-bad.yaml", "tomcat-bad", severity.High, "tomcat", "cve", "tomcat"), "not a range")
+	// bound to tomcat through its tags only, so its product's version is unknown
+	ghostcatRanged := withAffectedVersions(ghostcat, "< 9.0.31")
+	tpls := []*templates.Template{tomcatCVE, badRange, ghostcatRanged, tomcatPanel}
+
+	r := NewRegistry(templatesDir)
+	for target, versions := range map[string]map[string]string{
+		"https://vulnerable.example": {"tomcat": "9.0.30"},
+		"https://old.example":        {"tomcat": "8.5.0"},
+		"https://patched.example":    {"tomcat": "10.1.0"},
+		"https://garbled.example":    {"tomcat": "not-a-version"},
+		"https://unknown.example":    nil,
+	} {
+		require.NoError(t, r.BindTech(input(target), []string{"tomcat"}, versions))
+	}
+	r.Prepare(tpls)
+
+	all := []string{"tomcat-cve", "tomcat-bad", "CVE-2020-1938", "tomcat-panel"}
+	require.Equal(t, all, selectedFrom(t, r, "https://vulnerable.example", tpls))
+	require.Equal(t, all, selectedFrom(t, r, "https://old.example", tpls), "any one range is enough")
+	require.Equal(t, []string{"tomcat-bad", "CVE-2020-1938", "tomcat-panel"}, selectedFrom(t, r, "https://patched.example", tpls), "only the template whose ranges exclude 10.1.0 is skipped")
+	require.Equal(t, all, selectedFrom(t, r, "https://garbled.example", tpls), "a version that does not parse skips nothing")
+	require.Equal(t, all, selectedFrom(t, r, "https://unknown.example", tpls))
+
+	patched := r.For(input("https://patched.example")).(*Selection)
+	require.True(t, patched.SkipsForVersion(tomcatCVE.Path))
+	require.False(t, patched.SkipsForVersion(tomcatPanel.Path))
+	require.False(t, patched.SkipsForVersion(thinkphpRCE.Path), "unknown to Prepare")
 }
