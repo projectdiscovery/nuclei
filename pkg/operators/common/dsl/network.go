@@ -111,6 +111,7 @@ func canonicalNetworkHost(host string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		host = decodeDNSByteEscapes(host)
 	}
 
 	host = strings.TrimSuffix(host, ".")
@@ -122,24 +123,57 @@ func canonicalNetworkHost(host string) (string, error) {
 	return idna.ToASCII(strings.ToLower(host))
 }
 
+// decodeDNSByteEscapes turns decimal byte escapes left by DNS unpacking for
+// non-ASCII UTF-8 bytes back into raw UTF-8 before IDNA conversion.
+func decodeDNSByteEscapes(host string) string {
+	var builder strings.Builder
+	builder.Grow(len(host))
+
+	for i := 0; i < len(host); i++ {
+		if host[i] == '\\' && i+3 < len(host) {
+			d0, d1, d2 := host[i+1], host[i+2], host[i+3]
+			if d0 >= '0' && d0 <= '9' && d1 >= '0' && d1 <= '9' && d2 >= '0' && d2 <= '9' {
+				value := int(d0-'0')*100 + int(d1-'0')*10 + int(d2-'0')
+				if value >= 0x80 && value <= 0xff {
+					builder.WriteByte(byte(value))
+					i += 3
+					continue
+				}
+			}
+		}
+		builder.WriteByte(host[i])
+	}
+
+	return builder.String()
+}
+
 func networkHost(state *protocolstate.Dialers, host string) (string, error) {
+	return networkHostFallback(state, host, false)
+}
+
+func networkHostFallback(state *protocolstate.Dialers, host string, allowNormalizeError bool) (string, error) {
 	canonical, err := canonicalNetworkHost(host)
 	if err != nil {
-		return "", fmt.Errorf("normalize network DSL host %q: %w", host, err)
+		if !allowNormalizeError {
+			return "", fmt.Errorf("normalize network DSL host %q: %w", host, err)
+		}
+		canonical = strings.ToLower(strings.TrimSuffix(host, "."))
 	}
 
 	allowed := state.NetworkPolicy.Validate(host) &&
 		state.NetworkPolicy.Validate(strings.TrimSuffix(host, ".")) &&
 		state.NetworkPolicy.Validate(canonical)
 
-	// Also canonicalize plain hostname exclusions. Keep explicit regex rules
-	// intact and check them against both the original and canonical host above.
 	for excluded := range state.NetworkPolicy.DenyRules {
 		if !allowed {
 			break
 		}
 
 		if strings.ContainsAny(excluded, `\^$*+?()[]{}|`) {
+			rule := state.NetworkPolicy.DenyRules[excluded]
+			if rule.MatchString(canonical + ".") {
+				allowed = false
+			}
 			continue
 		}
 
@@ -271,22 +305,64 @@ func resolve(options *types.Options, args ...interface{}) (interface{}, error) {
 		dns.TypeSOA:   rawResp.GetSOARecords(),
 	}
 
+	// A CNAME answer can appear with any queried type, including A and AAAA.
+	for _, name := range rawResp.CNAME {
+		if name == "" {
+			continue
+		}
+		if _, err := networkHost(state, dns.Fqdn(name)); err != nil {
+			return nil, fmt.Errorf("resolve: %s answer: %w", dns.TypeToString[dns.TypeCNAME], err)
+		}
+	}
+
 	// A DNS answer names hosts as well as addresses: the target of a CNAME
 	// chain, the nameservers of a delegation, the exchange of an MX, the target
 	// of an SRV, the name a PTR points at, and both names of an SOA. A template
 	// that receives one of them resolves or dials it next, so an excluded host
 	// must not be handed back either. A and AAAA were checked above as
-	// addresses, and TXT and CAA hold record text rather than a host name; every
-	// other type is checked here, so a type added to this map is covered by
-	// default.
+	// addresses, TXT holds record text, and CAA issuer values are checked below;
+	// every other type is checked here, so a type added to this map is covered
+	// by default.
 	switch dnsType {
-	case dns.TypeA, dns.TypeAAAA, dns.TypeTXT, dns.TypeCAA:
+	case dns.TypeA, dns.TypeAAAA, dns.TypeTXT, dns.TypeCNAME:
+	case dns.TypeCAA:
+		if rawResp.RawResp == nil {
+			break
+		}
+		for _, record := range rawResp.RawResp.Answer {
+			caa, ok := record.(*dns.CAA)
+			if !ok {
+				continue
+			}
+			tag := strings.ToLower(caa.Tag)
+			if tag != "issue" && tag != "issuewild" {
+				continue
+			}
+			value := caa.Value
+			if i := strings.IndexByte(value, ';'); i >= 0 {
+				value = value[:i]
+			}
+			value = strings.TrimSpace(value)
+			if value == "" {
+				continue
+			}
+			if _, err := networkHost(state, dns.Fqdn(value)); err != nil {
+				return nil, fmt.Errorf("resolve: %s answer: %w", dns.TypeToString[dns.TypeCAA], err)
+			}
+		}
 	default:
-		for _, name := range dnsValues[dnsType] {
+		for i, name := range dnsValues[dnsType] {
 			if name == "" {
 				continue
 			}
-			if _, err := networkHost(state, name); err != nil {
+			host := dns.Fqdn(name)
+			var err error
+			if dnsType == dns.TypeSOA && i%2 == 1 {
+				_, err = networkHostFallback(state, host, true)
+			} else {
+				_, err = networkHost(state, host)
+			}
+			if err != nil {
 				return nil, fmt.Errorf("resolve: %s answer: %w", dns.TypeToString[dnsType], err)
 			}
 		}

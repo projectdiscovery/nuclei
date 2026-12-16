@@ -166,18 +166,167 @@ func TestResolveAnswerHostPolicy(t *testing.T) {
 	})
 
 	t.Run("the exclusion is matched in its canonical form", func(t *testing.T) {
-		// The rule is written with upper case and a trailing dot; the answer is
-		// plain lower case, and the two still have to meet.
+		// The exclusion is a lower case regex and the answer carries upper case,
+		// so only the canonical form can match.
 		resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
-			return []dns.RR{&dns.CNAME{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: 60}, Target: "excluded.example."}}
+			return []dns.RR{&dns.CNAME{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: 60}, Target: "EXCLUDED.example."}}
 		})
 		options := networkTestOptions(t, &types.Options{
-			ExcludeTargets:        []string{"EXCLUDED.example."},
+			ExcludeTargets:        []string{`^excluded\.example$`},
 			InternalResolversList: []string{resolver},
 		})
 
 		_, err := evalNetworkTest(t, `resolve("fixture.example", "cname")`, options)
 		require.ErrorContains(t, err, "denied by network policy")
+	})
+
+	t.Run("an exclusion anchored to the trailing dot matches", func(t *testing.T) {
+		resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
+			return []dns.RR{&dns.CNAME{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: 60}, Target: "EXCLUDED.example."}}
+		})
+		options := networkTestOptions(t, &types.Options{
+			ExcludeTargets:        []string{`^excluded\.example\.$`},
+			InternalResolversList: []string{resolver},
+		})
+
+		_, err := evalNetworkTest(t, `resolve("fixture.example", "cname")`, options)
+		require.ErrorContains(t, err, "denied by network policy")
+	})
+
+	t.Run("soa mailbox with an xn-- local part is allowed", func(t *testing.T) {
+		resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
+			return []dns.RR{&dns.SOA{
+				Hdr:     dns.RR_Header{Name: question.Name, Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: 60},
+				Ns:      "allowed.example.",
+				Mbox:    "xn--ab-.allowed.example.",
+				Serial:  1,
+				Refresh: 3600,
+				Retry:   600,
+				Expire:  86400,
+				Minttl:  60,
+			}}
+		})
+		options := networkTestOptions(t, &types.Options{
+			ExcludeTargets:        []string{"excluded.example"},
+			InternalResolversList: []string{resolver},
+		})
+
+		result, err := evalNetworkTest(t, `resolve("fixture.example", "soa")`, options)
+		require.NoError(t, err)
+		require.Equal(t, "allowed.example", result)
+	})
+
+	for _, exclude := range []string{"bücher.example", "xn--bcher-kva.example"} {
+		t.Run("utf8 answer name denied by "+exclude, func(t *testing.T) {
+			resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
+				return []dns.RR{&dns.MX{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeMX, Class: dns.ClassINET, Ttl: 60}, Preference: 10, Mx: "bücher.example."}}
+			})
+			options := networkTestOptions(t, &types.Options{
+				ExcludeTargets:        []string{exclude},
+				InternalResolversList: []string{resolver},
+			})
+
+			_, err := evalNetworkTest(t, `resolve("fixture.example", "mx")`, options)
+			require.ErrorContains(t, err, "denied by network policy")
+		})
+	}
+
+	t.Run("caa issuer denied by name", func(t *testing.T) {
+		for _, tag := range []string{"issue", "issuewild"} {
+			t.Run(tag, func(t *testing.T) {
+				resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
+					return []dns.RR{&dns.CAA{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCAA, Class: dns.ClassINET, Ttl: 60}, Tag: tag, Value: "excluded.example"}}
+				})
+				options := networkTestOptions(t, &types.Options{
+					ExcludeTargets:        []string{"excluded.example"},
+					InternalResolversList: []string{resolver},
+				})
+
+				_, err := evalNetworkTest(t, `resolve("fixture.example", "caa")`, options)
+				require.ErrorContains(t, err, "denied by network policy")
+			})
+		}
+	})
+
+	t.Run("allowed caa issuer and txt text are returned", func(t *testing.T) {
+		resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
+			switch question.Qtype {
+			case dns.TypeCAA:
+				return []dns.RR{&dns.CAA{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCAA, Class: dns.ClassINET, Ttl: 60}, Tag: "issue", Value: "allowed.example"}}
+			default:
+				return []dns.RR{&dns.TXT{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 60}, Txt: []string{"excluded.example"}}}
+			}
+		})
+		options := networkTestOptions(t, &types.Options{
+			ExcludeTargets:        []string{"excluded.example"},
+			InternalResolversList: []string{resolver},
+		})
+
+		result, err := evalNetworkTest(t, `resolve("fixture.example", "caa")`, options)
+		require.NoError(t, err)
+		require.Equal(t, "allowed.example", result)
+
+		result, err = evalNetworkTest(t, `resolve("fixture.example", "txt")`, options)
+		require.NoError(t, err)
+		require.Equal(t, "excluded.example", result)
+	})
+
+	t.Run("non-issuer caa value is not checked as a host", func(t *testing.T) {
+		resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
+			return []dns.RR{&dns.CAA{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCAA, Class: dns.ClassINET, Ttl: 60}, Tag: "iodef", Value: "excluded.example"}}
+		})
+		options := networkTestOptions(t, &types.Options{
+			ExcludeTargets:        []string{"excluded.example"},
+			InternalResolversList: []string{resolver},
+		})
+
+		result, err := evalNetworkTest(t, `resolve("fixture.example", "caa")`, options)
+		require.NoError(t, err)
+		require.Equal(t, "excluded.example", result)
+	})
+
+	t.Run("cname target denied on a and aaaa answers", func(t *testing.T) {
+		for _, item := range []struct {
+			name  string
+			query string
+			rr    dns.RR
+		}{
+			{name: "a", query: "4", rr: &dns.A{Hdr: dns.RR_Header{Name: "excluded.example.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: net.ParseIP("8.8.8.8")}},
+			{name: "aaaa", query: "6", rr: &dns.AAAA{Hdr: dns.RR_Header{Name: "excluded.example.", Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: 60}, AAAA: net.ParseIP("2001:4860:4860::8888")}},
+		} {
+			t.Run(item.name, func(t *testing.T) {
+				resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
+					return []dns.RR{
+						&dns.CNAME{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: 60}, Target: "excluded.example."},
+						item.rr,
+					}
+				})
+				options := networkTestOptions(t, &types.Options{
+					ExcludeTargets:        []string{"excluded.example"},
+					InternalResolversList: []string{resolver},
+				})
+
+				_, err := evalNetworkTest(t, fmt.Sprintf("resolve(%q, %q)", "fixture.example", item.query), options)
+				require.ErrorContains(t, err, "denied by network policy")
+			})
+		}
+	})
+
+	t.Run("allowed cname target on an a answer returns the address", func(t *testing.T) {
+		resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
+			return []dns.RR{
+				&dns.CNAME{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: 60}, Target: "allowed.example."},
+				&dns.A{Hdr: dns.RR_Header{Name: "allowed.example.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}, A: net.ParseIP("8.8.8.8")},
+			}
+		})
+		options := networkTestOptions(t, &types.Options{
+			ExcludeTargets:        []string{"excluded.example"},
+			InternalResolversList: []string{resolver},
+		})
+
+		result, err := evalNetworkTest(t, `resolve("fixture.example")`, options)
+		require.NoError(t, err)
+		require.Equal(t, "8.8.8.8", result)
 	})
 
 	t.Run("an address exclusion does not reject a name answer", func(t *testing.T) {
