@@ -347,6 +347,24 @@ func TestCloseWithoutFindingsRemovesStaleReport(t *testing.T) {
 	require.True(t, os.IsNotExist(statErr), "the report of an earlier scan must not survive a scan with no findings")
 }
 
+func TestCloseWithoutFindingsKeepsDevicePath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses /dev/null")
+	}
+	before, err := os.Lstat("/dev/null")
+	if err != nil {
+		t.Skip("/dev/null is not available")
+	}
+
+	exp, err := New(&Options{File: "/dev/null"})
+	require.NoError(t, err)
+	require.NoError(t, exp.Close())
+
+	after, err := os.Lstat("/dev/null")
+	require.NoError(t, err, "the device node must not be removed")
+	require.True(t, os.SameFile(before, after))
+}
+
 // A symlinked report path has to lose the report it points at, not the link:
 // removing the link would leave the stale findings at the target and the next
 // scan with findings would never reach that target again.
@@ -367,6 +385,11 @@ func TestCloseWithoutFindingsRemovesStaleReportBehindASymlink(t *testing.T) {
 
 	_, statErr := os.Stat(target)
 	require.True(t, os.IsNotExist(statErr), "the stale report behind the link must be removed")
+	_, linkErr := os.Lstat(link)
+	require.NoError(t, linkErr, "the link itself must stay in place")
+	dest, err := os.Readlink(link)
+	require.NoError(t, err)
+	require.Equal(t, target, dest)
 }
 
 func TestClose_ReportFileURI(t *testing.T) {

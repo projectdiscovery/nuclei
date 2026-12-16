@@ -292,6 +292,10 @@ func (exporter *Exporter) Close() error {
 		if resolved, err := filepath.EvalSymlinks(stale); err == nil {
 			stale = resolved
 		}
+		if info, err := os.Stat(stale); err == nil && !info.Mode().IsRegular() {
+			// device paths such as /dev/null are not stale reports
+			return nil
+		}
 		if err := os.Remove(stale); err != nil && !os.IsNotExist(err) {
 			return errors.Wrap(err, "failed to clear the report of an earlier scan")
 		}
