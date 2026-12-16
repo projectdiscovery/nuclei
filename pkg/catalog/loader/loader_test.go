@@ -22,8 +22,10 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	templatesigner "github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
+	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/stats"
+	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1148,6 +1150,20 @@ func writeValidateFile(t *testing.T, path, contents string) string {
 	return path
 }
 
+func writeValidateTaggedTemplate(t *testing.T, dir, tag string) string {
+	t.Helper()
+	contents := strings.Replace(validateWorkflowBaseTemplate, "  severity: info\n", "  severity: info\n  tags: "+tag+"\n", 1)
+	return writeValidateFile(t, filepath.Join(dir, "tagged.yaml"), contents)
+}
+
+func setValidateTemplatesDirectory(t *testing.T, dir string) {
+	t.Helper()
+	cfg := config.DefaultConfig
+	oldRoot := cfg.TemplatesDirectory
+	t.Cleanup(func() { cfg.SetTemplatesDir(oldRoot) })
+	cfg.SetTemplatesDir(dir)
+}
+
 // TestValidateTemplatesRejectsMissingMatcherSubtemplate covers a subtemplate
 // nested under a matcher: the step's own subtemplates were validated, the
 // matcher's were not, so a workflow that names a template that does not exist
@@ -1260,6 +1276,10 @@ workflows:
 }
 
 func TestValidateTemplatesAcceptsTagsOnlyWorkflowStep(t *testing.T) {
+	templatesDir := t.TempDir()
+	writeValidateTaggedTemplate(t, templatesDir, "probe-tag")
+	setValidateTemplatesDirectory(t, templatesDir)
+
 	workflowPath := writeValidateFile(t, filepath.Join(t.TempDir(), "tags-step.yaml"), `id: tags-step-workflow
 
 info:
@@ -1271,13 +1291,42 @@ workflows:
   - tags: probe-tag
 `)
 
-	// an empty directory: any template found here would have to come from the
-	// working directory rather than the workflow
+	// an empty working directory: the tag is resolved against the templates
+	// directory rather than the working directory
 	empty := t.TempDir()
 	t.Chdir(empty)
 
 	store, output := newWorkflowValidateStore(t, "loader-validate-tags-step", []string{workflowPath})
 	require.NoError(t, store.ValidateTemplates(), output.String())
+}
+
+func TestValidateTemplatesRejectsTagsOnlyWorkflowStepMatchingNoTemplate(t *testing.T) {
+	templatesDir := t.TempDir()
+	writeValidateTaggedTemplate(t, templatesDir, "probe-tag")
+	setValidateTemplatesDirectory(t, templatesDir)
+
+	workflowPath := writeValidateFile(t, filepath.Join(t.TempDir(), "tags-step.yaml"), `id: tags-step-workflow
+
+info:
+  name: Tags Step Workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - tags: typo-tag
+`)
+
+	t.Run("workflows-flag", func(t *testing.T) {
+		store, output := newWorkflowValidateStore(t, "loader-validate-unknown-tag-w", []string{workflowPath})
+		require.Error(t, store.ValidateTemplates(), output.String())
+		require.Contains(t, output.String(), "typo-tag")
+	})
+
+	t.Run("templates-flag", func(t *testing.T) {
+		store, output := newValidateStore(t, "loader-validate-unknown-tag-t", workflowPath)
+		require.Error(t, store.ValidateTemplates(), output.String())
+		require.Contains(t, output.String(), "typo-tag")
+	})
 }
 
 // TestValidateTemplatesRejectsEmptyWorkflowEntries covers a workflow file that
@@ -1341,6 +1390,38 @@ info:
 // workflow loads, so there is no path to resolve and validation accepts it,
 // whichever flag hands the workflow over.
 func TestValidateTemplatesAcceptsWorkflowStepNamingATemplateByURL(t *testing.T) {
+	cases := map[string]string{
+		"lowercase-scheme": "https://example.com/templates/base.yaml",
+		"uppercase-scheme": "HTTPS://example.com/templates/base.yaml",
+	}
+	for name, stepTemplate := range cases {
+		t.Run(name, func(t *testing.T) {
+			workflowPath := writeValidateFile(t, filepath.Join(t.TempDir(), "url-step.yaml"), `id: url-step-workflow
+
+info:
+  name: URL Step Workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: `+stepTemplate+`
+`)
+
+			t.Run("workflows-flag", func(t *testing.T) {
+				store, output := newWorkflowValidateStore(t, "loader-validate-url-step-w", []string{workflowPath})
+				require.NoError(t, store.ValidateTemplates(), output.String())
+			})
+
+			t.Run("templates-flag", func(t *testing.T) {
+				store, output := newValidateStore(t, "loader-validate-url-step-t", workflowPath)
+				require.NoError(t, store.ValidateTemplates(), output.String())
+			})
+		})
+	}
+}
+
+func TestValidateTemplatesRejectsWorkflowStepNamingURLWithoutTemplateExtension(t *testing.T) {
+	stepTemplate := "https://example.com/templates/base"
 	workflowPath := writeValidateFile(t, filepath.Join(t.TempDir(), "url-step.yaml"), `id: url-step-workflow
 
 info:
@@ -1349,17 +1430,44 @@ info:
   severity: info
 
 workflows:
-  - template: https://example.com/templates/base.yaml
+  - template: `+stepTemplate+`
 `)
 
 	t.Run("workflows-flag", func(t *testing.T) {
-		store, output := newWorkflowValidateStore(t, "loader-validate-url-step-w", []string{workflowPath})
-		require.NoError(t, store.ValidateTemplates(), output.String())
+		store, output := newWorkflowValidateStore(t, "loader-validate-url-no-ext-w", []string{workflowPath})
+		require.Error(t, store.ValidateTemplates(), output.String())
+		require.Contains(t, output.String(), stepTemplate)
 	})
 
 	t.Run("templates-flag", func(t *testing.T) {
-		store, output := newValidateStore(t, "loader-validate-url-step-t", workflowPath)
-		require.NoError(t, store.ValidateTemplates(), output.String())
+		store, output := newValidateStore(t, "loader-validate-url-no-ext-t", workflowPath)
+		require.Error(t, store.ValidateTemplates(), output.String())
+		require.Contains(t, output.String(), stepTemplate)
+	})
+}
+
+// TestWorkflowContainsProtocolSkipsEmptyEntries covers a workflow that carries
+// an empty step, an empty matcher or an empty subtemplate: a scan asked whether
+// the workflow uses HTTP dereferenced them and panicked.
+func TestWorkflowContainsProtocolSkipsEmptyEntries(t *testing.T) {
+	emptyEntries := []*workflows.WorkflowTemplate{
+		nil,
+		{Matchers: []*workflows.Matcher{nil}},
+		{Subtemplates: []*workflows.WorkflowTemplate{nil}},
+		{Matchers: []*workflows.Matcher{{Subtemplates: []*workflows.WorkflowTemplate{nil}}}},
+		{Subtemplates: []*workflows.WorkflowTemplate{{Matchers: []*workflows.Matcher{nil}}}},
+	}
+	require.NotPanics(t, func() {
+		require.False(t, workflowContainsProtocol(emptyEntries))
+	})
+
+	httpWorkflow := []*workflows.WorkflowTemplate{
+		nil,
+		{Matchers: []*workflows.Matcher{nil}, Subtemplates: []*workflows.WorkflowTemplate{nil}},
+		{Executers: []*workflows.ProtocolExecuterPair{{TemplateType: templateTypes.HTTPProtocol}}},
+	}
+	require.NotPanics(t, func() {
+		require.True(t, workflowContainsProtocol(httpWorkflow))
 	})
 }
 
@@ -1368,6 +1476,10 @@ workflows:
 // tags select and never resolves the path, so validation does not resolve it
 // either.
 func TestValidateTemplatesAcceptsStepWithTagsAndUnusedTemplatePath(t *testing.T) {
+	templatesDir := t.TempDir()
+	writeValidateTaggedTemplate(t, templatesDir, "probe-tag")
+	setValidateTemplatesDirectory(t, templatesDir)
+
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "does-not-exist.yaml")
 	workflowPath := writeValidateFile(t, filepath.Join(dir, "tags-and-path.yaml"), `id: tags-and-path-workflow

@@ -794,13 +794,23 @@ func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemp
 
 		// A step that names its templates by tag runs those templates, and the
 		// path it also carries is not used, so there is nothing to resolve.
-		if workflow.Template == "" || !workflow.Tags.IsEmpty() {
+		// Resolve the tags as the workflow loader does, so a tag that selects
+		// no template fails validation instead of running nothing.
+		if !workflow.Tags.IsEmpty() {
+			tagLoader := store.config.ExecutorOptions.WorkflowLoader
+			if tagLoader != nil && len(tagLoader.GetTemplatePathsByTags(workflow.Tags.ToSlice(), false)) == 0 {
+				store.logger.Error().Msgf("Workflow step tags %s matched no templates\n", workflow.Tags.String())
+				return false
+			}
+			continue
+		}
+		if workflow.Template == "" {
 			continue
 		}
 
 		// A step can name its template by URL, which the workflow loader fetches
 		// when it loads the workflow, so there is no path to resolve here.
-		if stringsutil.HasPrefixAny(workflow.Template, httpPrefix, httpsPrefix) {
+		if strings.Contains(workflow.Template, urlutil.SchemeSeparator) && config.IsTemplateURL(workflow.Template) {
 			continue
 		}
 
@@ -1118,12 +1128,21 @@ func IsHTTPBasedProtocolUsed(store *Store) bool {
 
 func workflowContainsProtocol(workflow []*workflows.WorkflowTemplate) bool {
 	for _, workflow := range workflow {
+		if workflow == nil {
+			continue
+		}
 		for _, template := range workflow.Matchers {
+			if template == nil {
+				continue
+			}
 			if workflowContainsProtocol(template.Subtemplates) {
 				return true
 			}
 		}
 		for _, template := range workflow.Subtemplates {
+			if template == nil {
+				continue
+			}
 			if workflowContainsProtocol(template.Subtemplates) {
 				return true
 			}
