@@ -193,6 +193,13 @@ func resolveDialAddress(rendered, inputEscapedPath string) (string, error) {
 		}
 		parsedAddress.Path = decodedPath
 		parsedAddress.RawPath = inputEscapedPath
+	} else if parsedAddress.RawPath == "" {
+		// BaseURL and Input render through urlutil.URL.String, which writes the
+		// decoded input path. When that path is the rendered path, keep the
+		// escapes the input spelled.
+		if decodedPath, unescapeErr := url.PathUnescape(inputEscapedPath); unescapeErr == nil && parsedAddress.Path == decodedPath {
+			parsedAddress.RawPath = inputEscapedPath
+		}
 	}
 	parsedAddress.Fragment = ""
 	parsedAddress.RawFragment = ""
