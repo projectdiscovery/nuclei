@@ -2,6 +2,7 @@ package websocket
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -214,6 +215,18 @@ func TestSetHandshakeHeader(t *testing.T) {
 	require.ErrorContains(t, setHandshakeHeader(http.Header{}, "X-Bad\r\nName", "v"), "not a valid HTTP header name")
 	require.ErrorContains(t, setHandshakeHeader(http.Header{}, "X-Test", "a\r\nb"), "control character")
 	require.ErrorContains(t, setHandshakeHeader(http.Header{}, "X-Test", "a\x00b"), "control character")
+}
+
+func TestHandshakeHeadersGlobalRenderErrorKeepsLiteral(t *testing.T) {
+	errBadExpression := errors.New("bad expression")
+	fail := func(string) (string, error) { return "", errBadExpression }
+
+	header, _, _, err := handshakeHeaders([]string{"Authorization: Bearer {{base64(token)}}"}, nil, fail)
+	require.NoError(t, err, "a bad expression in a global header must not fail the request")
+	require.Equal(t, "Bearer {{base64(token)}}", header.Get("Authorization"))
+
+	_, _, _, err = handshakeHeaders(nil, map[string]string{"X-Template": "{{base64(token)}}"}, fail)
+	require.ErrorIs(t, err, errBadExpression, "a bad expression in a template header still fails the request")
 }
 
 func TestHandshakeSubprotocols(t *testing.T) {

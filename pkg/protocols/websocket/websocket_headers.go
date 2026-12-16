@@ -88,7 +88,9 @@ func handshakeHeaders(globalHeaders []string, templateHeaders map[string]string,
 		}
 		rendered, err := render(value)
 		if err != nil {
-			return nil, "", nil, err
+			// a bad expression in a global -H line degrades to the literal value,
+			// as it does for http.
+			rendered = value
 		}
 		switch {
 		case strings.EqualFold(name, "Host"):
