@@ -115,7 +115,7 @@ func TestWorkflowOriginScopedMatcherSubtemplateRunsOncePerOrigin(t *testing.T) {
 				}},
 				Matchers: []*workflows.Matcher{
 					{
-						Name: stringslice.StringSlice{"tech"},
+						Name: stringslice.StringSlice{Value: "tech"},
 						Subtemplates: []*workflows.WorkflowTemplate{
 							{
 								Template: "leaf-sub.yaml",
