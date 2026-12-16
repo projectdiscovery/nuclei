@@ -160,13 +160,13 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 			if !ok {
 				break
 			}
-			if err := request.executeRequestWithPayloads(input, hostname, value, previous, callback); err != nil {
+			if err := request.executeRequestWithPayloads(input, hostname, dynamicValues, value, previous, callback); err != nil {
 				return err
 			}
 		}
 	} else {
 		value := make(map[string]interface{})
-		if err := request.executeRequestWithPayloads(input, hostname, value, previous, callback); err != nil {
+		if err := request.executeRequestWithPayloads(input, hostname, dynamicValues, value, previous, callback); err != nil {
 			return err
 		}
 	}
@@ -190,7 +190,7 @@ func resolveDialAddress(rendered, inputPath string) (string, error) {
 }
 
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
-func (request *Request) executeRequestWithPayloads(target *contextargs.Context, hostname string, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
+func (request *Request) executeRequestWithPayloads(target *contextargs.Context, hostname string, flowValues, payloads, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
 	header := http.Header{}
 	input := target.MetaInput.Input
 
@@ -206,15 +206,21 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	defaultVars := protocolutils.GenerateVariables(parsed, false, nil)
 	optionVars := generators.BuildPayloadFromOptions(request.options.Options)
 	// add templatecontext variables to varMap
-	scope := request.options.NewVariablesScope(defaultVars, optionVars, dynamicValues, previous)
+	scope := request.options.NewVariablesScope(defaultVars, optionVars, payloads, previous)
 
 	request.options.AddTemplateCtxToVariablesScope(target.MetaInput, scope)
+	if request.options.Flow != "" {
+		scope.AddData(flowValues, payloads)
+	}
 	scope.AddData(request.options.Constants)
 
 	variables := request.options.Variables.EvaluateScope(scope).Values
-	payloadValues := generators.MergeMaps(variables, defaultVars, optionVars, dynamicValues, previous)
+	payloadValues := generators.MergeMaps(variables, defaultVars, optionVars, payloads, previous)
 	if request.options.HasTemplateCtx(target.MetaInput) {
 		payloadValues = generators.MergeMaps(payloadValues, request.options.GetTemplateCtx(target.MetaInput).GetAll())
+	}
+	if request.options.Flow != "" {
+		payloadValues = generators.MergeMaps(payloadValues, flowValues, payloads)
 	}
 	payloadValues = generators.MergeMaps(payloadValues, request.options.Constants)
 

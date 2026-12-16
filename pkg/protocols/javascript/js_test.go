@@ -338,3 +338,49 @@ func TestMatchedCountsEachPayloadResultOnce(t *testing.T) {
 		})
 	}
 }
+
+// A flow request receives the first match of a multi-value extract for its
+// args, while the template context keeps the whole list for the flow script to
+// read later. The JavaScript request must not overwrite that list with the
+// reduced value it was handed.
+//
+//nolint:paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestFlowJavaScriptKeepsMultiValueExtractInTemplateContext(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID: "javascript-flow-multi-value",
+	})
+	executorOptions.JsCompiler = templates.GetJsCompiler()
+	executorOptions.Verified = true
+	executorOptions.Flow = "javascript();"
+
+	request := &javascript.Request{
+		ID:   "javascript-flow-multi-value",
+		Args: map[string]interface{}{"arg": "{{token}}"},
+		Code: `function run() {
+			const token = template["token"];
+			const list = Array.isArray(token) ? token.join(",") : String(token);
+			return { success: true, response: list + "|" + template["arg"] };
+		}
+		run();`,
+	}
+	require.NoError(t, request.Compile(executorOptions))
+
+	target := contextargs.NewWithInput(context.Background(), "https://example.com:443")
+	executorOptions.GetTemplateCtx(target.MetaInput).Set("token", []string{"alpha", "beta"})
+
+	var response interface{}
+	err := request.ExecuteWithResults(target, map[string]interface{}{"token": "alpha"}, nil, func(event *output.InternalWrappedEvent) {
+		response = event.InternalEvent["response"]
+	})
+	require.NoError(t, err)
+	returned, ok := response.(map[string]interface{})
+	require.True(t, ok)
+	require.Equal(t, "alpha,beta|alpha", fmt.Sprint(returned["response"]),
+		"the arg renders the first value and the template context keeps the list")
+	require.Equal(t, []string{"alpha", "beta"}, executorOptions.GetTemplateCtx(target.MetaInput).GetAll()["token"])
+}

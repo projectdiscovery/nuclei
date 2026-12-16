@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -272,6 +273,17 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	return nil
 }
 
+func isFirstValueOfList(existing, reduced interface{}) bool {
+	switch values := existing.(type) {
+	case []string:
+		return len(values) > 0 && reflect.DeepEqual(values[0], reduced)
+	case []interface{}:
+		return len(values) > 0 && reflect.DeepEqual(values[0], reduced)
+	default:
+		return false
+	}
+}
+
 // Options returns executer options for http request
 func (r *Request) Options() *protocols.ExecutorOptions {
 	return r.options
@@ -375,7 +387,21 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 	payloadValues = generators.MergeMaps(variablesMap, payloadValues, request.options.Constants, hostnameVariables)
 
 	// export all variables to template context
-	templateCtx.Merge(payloadValues)
+	valuesForTemplateCtx := payloadValues
+	if request.options.Flow != "" {
+		// A flow request receives flattened scalars in dynamicValues while the
+		// template context keeps a multi-value extract as a list for the flow
+		// script. Keep that list in the shared context while the scalar is
+		// still rendered into the request args.
+		valuesForTemplateCtx = generators.CopyMap(payloadValues)
+		for key, value := range dynamicValues {
+			existing, ok := templateCtx.Get(key)
+			if ok && isFirstValueOfList(existing, value) {
+				valuesForTemplateCtx[key] = existing
+			}
+		}
+	}
+	templateCtx.Merge(valuesForTemplateCtx)
 	templateCtx.MergeTemplateVariables(templateVariables)
 
 	if vardump.EnableVarDump {
