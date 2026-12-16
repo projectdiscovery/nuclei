@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -60,21 +61,24 @@ func (r *Runner) executeWithDetectedTech(executorOpts *protocols.ExecutorOptions
 	engine.SetResultHook(nil)
 
 	profiles := provider.TargetProfiles()
-	var bound int
+	var bound, versioned int
 	var bindErr error
 	r.inputProvider.Iterate(func(input *contextargs.MetaInput) bool {
-		tech := detected.of(input)
+		tech, versions := detected.of(input)
 		if len(tech) == 0 {
 			return true
 		}
 		bound++
-		bindErr = profiles.BindTech(input, tech)
+		if len(versions) > 0 {
+			versioned++
+		}
+		bindErr = profiles.BindTech(input, tech, versions)
 		return bindErr == nil
 	})
 	if bindErr != nil {
 		return nil, bindErr
 	}
-	r.Logger.Info().Msgf("Detected tech on %d targets, skipping templates bound to other products there", bound)
+	r.Logger.Info().Msgf("Detected tech on %d targets (a version on %d), skipping templates bound to other products there", bound, versioned)
 	if len(rest) == 0 {
 		return results, nil
 	}
@@ -88,19 +92,39 @@ func (r *Runner) executeWithDetectedTech(executorOpts *protocols.ExecutorOptions
 // detectedTech collects, per target, the names the tech templates matched:
 // matcher names (tech-detect reports products that way), declared products,
 // and template ids without -detect. Extra names only select more templates.
+// A result of an extractor named "version" also records that version for its
+// names.
 //
 // An origin-scoped template runs once per origin, so what it detects is kept
 // for the origin and applies to every target there.
 type detectedTech struct {
 	originScoped map[string]struct{}
 	mu           sync.Mutex
-	byTarget     map[detectedKey][]string
-	byOrigin     map[detectedKey][]string
+	byTarget     map[detectedKey]*techFacts
+	byOrigin     map[detectedKey]*techFacts
 }
 
 type detectedKey struct {
 	input string
 	ip    string
+}
+
+// techFacts are the names and versions detected on one target or origin. A
+// name detected with two different versions keeps an empty one, so a version
+// the tech templates disagree on is treated as unknown.
+type techFacts struct {
+	names    []string
+	versions map[string]string
+}
+
+func (f *techFacts) addVersion(name, version string) {
+	if f.versions == nil {
+		f.versions = make(map[string]string)
+	}
+	if known, ok := f.versions[name]; ok && known != version {
+		version = ""
+	}
+	f.versions[name] = version
 }
 
 func newDetectedTech(fingerprints []*templates.Template) *detectedTech {
@@ -112,8 +136,8 @@ func newDetectedTech(fingerprints []*templates.Template) *detectedTech {
 	}
 	return &detectedTech{
 		originScoped: originScoped,
-		byTarget:     make(map[detectedKey][]string),
-		byOrigin:     make(map[detectedKey][]string),
+		byTarget:     make(map[detectedKey]*techFacts),
+		byOrigin:     make(map[detectedKey]*techFacts),
 	}
 }
 
@@ -139,21 +163,64 @@ func (d *detectedTech) add(input *contextargs.MetaInput, results []*output.Resul
 		if product, ok := result.Info.Metadata["product"].(string); ok && product != "" {
 			tech = append(tech, product)
 		}
+		byKey, key := d.byTarget, targetKey(input)
 		if _, ok := d.originScoped[result.TemplateID]; ok {
-			d.byOrigin[originKey(input)] = append(d.byOrigin[originKey(input)], tech...)
-		} else {
-			d.byTarget[targetKey(input)] = append(d.byTarget[targetKey(input)], tech...)
+			byKey, key = d.byOrigin, originKey(input)
+		}
+		facts := byKey[key]
+		if facts == nil {
+			facts = &techFacts{}
+			byKey[key] = facts
+		}
+		facts.names = append(facts.names, tech...)
+		if version := detectedVersion(result); version != "" {
+			for _, name := range tech {
+				facts.addVersion(name, version)
+			}
 		}
 	}
 }
 
-// of returns what was detected on input and on its origin.
-func (d *detectedTech) of(input *contextargs.MetaInput) []string {
+// detectedVersion is the version a result reports, or "" when it reports
+// none or several. Only an extractor named "version" counts: a template with
+// named matchers writes one result per matcher with every extractor's values
+// mixed, so its version cannot be told apart.
+func detectedVersion(result *output.ResultEvent) string {
+	if result.ExtractorName != "version" {
+		return ""
+	}
+	var version string
+	for _, value := range result.ExtractedResults {
+		value = strings.TrimSpace(value)
+		switch {
+		case value == "" || value == version:
+		case version == "":
+			version = value
+		default:
+			return ""
+		}
+	}
+	return version
+}
+
+// of returns what was detected on input and on its origin: the names, and the
+// versions known for some of them.
+func (d *detectedTech) of(input *contextargs.MetaInput) ([]string, map[string]string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	tech := slices.Concat(d.byTarget[targetKey(input)], d.byOrigin[originKey(input)])
-	slices.Sort(tech)
-	return slices.Compact(tech)
+	merged := &techFacts{}
+	for _, facts := range []*techFacts{d.byTarget[targetKey(input)], d.byOrigin[originKey(input)]} {
+		if facts == nil {
+			continue
+		}
+		merged.names = append(merged.names, facts.names...)
+		for name, version := range facts.versions {
+			merged.addVersion(name, version)
+		}
+	}
+	slices.Sort(merged.names)
+	maps.DeleteFunc(merged.versions, func(_, version string) bool { return version == "" })
+	return slices.Compact(merged.names), merged.versions
 }
 
 // sharedRunProgress is started by the first run with the templates of all
