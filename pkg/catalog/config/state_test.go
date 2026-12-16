@@ -318,8 +318,8 @@ func TestTemplateVersionConcurrentReloadAndRead(t *testing.T) {
 func TestVersionCheckDataConcurrentWithUpdateChecks(t *testing.T) {
 	dir := t.TempDir()
 	cfg := &Config{stateDir: filepath.Join(dir, "state"), configDir: filepath.Join(dir, "config")}
-	cfg.SetTemplatesDir(filepath.Join(dir, "templates"))
-	cfg.TemplateVersion = "v1.0.0"
+	cfg.SetTemplatesDir(t.TempDir())
+	cfg.TemplateVersion = "v10.2.0"
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
@@ -354,8 +354,18 @@ func TestVersionCheckDataConcurrentWithUpdateChecks(t *testing.T) {
 				case <-stop:
 					return
 				default:
-					_ = cfg.NeedsTemplateUpdate()
-					_ = cfg.GetTemplateVersion()
+					if cfg.NeedsTemplateUpdate() {
+						t.Error("unexpected template update decision for installed v10.2.0 and latest v10.1.x")
+						return
+					}
+					if version := cfg.GetTemplateVersion(); version != "v10.2.0" {
+						t.Errorf("template version = %q, want v10.2.0", version)
+						return
+					}
+					if latest := cfg.GetLatestNucleiTemplatesVersion(); latest != "" && latest != "v10.1.0" && latest != "v10.1.1" {
+						t.Errorf("latest template version = %q, want v10.1.0 or v10.1.1", latest)
+						return
+					}
 				}
 			}
 		}()
@@ -364,4 +374,64 @@ func TestVersionCheckDataConcurrentWithUpdateChecks(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	close(stop)
 	wg.Wait()
+}
+
+func TestWriteVersionCheckDataPersistsState(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &Config{stateDir: filepath.Join(dir, "state"), configDir: filepath.Join(dir, "config")}
+	templatesDir := filepath.Join(dir, "templates")
+	cfg.SetTemplatesDir(templatesDir)
+	cfg.TemplateVersion = "v1.2.3"
+
+	if err := cfg.WriteVersionCheckData("hash-1", "v3.0.0", "v2.0.0"); err != nil {
+		t.Fatalf("write version check data: %v", err)
+	}
+	statePath := filepath.Join(cfg.stateDir, TemplatesStateFileName)
+	data, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read persisted templates state: %v", err)
+	}
+	var state templatesState
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatalf("decode persisted templates state: %v", err)
+	}
+	if state.TemplatesDirectory != templatesDir {
+		t.Fatalf("templates directory = %q, want %q", state.TemplatesDirectory, templatesDir)
+	}
+	if state.TemplateVersion != "v1.2.3" {
+		t.Fatalf("template version = %q, want v1.2.3", state.TemplateVersion)
+	}
+	if state.LatestNucleiVersion != "v3.0.0" {
+		t.Fatalf("latest nuclei version = %q, want v3.0.0", state.LatestNucleiVersion)
+	}
+	if state.LatestNucleiTemplatesVersion != "v2.0.0" {
+		t.Fatalf("latest templates version = %q, want v2.0.0", state.LatestNucleiTemplatesVersion)
+	}
+	if cfg.LatestNucleiIgnoreHash != "hash-1" {
+		t.Fatalf("latest ignore hash = %q, want hash-1", cfg.LatestNucleiIgnoreHash)
+	}
+
+	// unchanged versions must not rewrite the state file; the ignore hash is
+	// only kept in memory
+	if err := os.Remove(statePath); err != nil {
+		t.Fatalf("remove state file: %v", err)
+	}
+	if err := cfg.WriteVersionCheckData("hash-2", "v3.0.0", "v2.0.0"); err != nil {
+		t.Fatalf("write unchanged version check data: %v", err)
+	}
+	if _, err := os.Stat(statePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unchanged version check rewrote state file: stat error = %v", err)
+	}
+	if cfg.LatestNucleiIgnoreHash != "hash-2" {
+		t.Fatalf("latest ignore hash = %q, want hash-2", cfg.LatestNucleiIgnoreHash)
+	}
+
+	// empty inputs must not create a state file
+	empty := &Config{stateDir: filepath.Join(dir, "empty-state"), configDir: filepath.Join(dir, "empty-config")}
+	if err := empty.WriteVersionCheckData("", "", ""); err != nil {
+		t.Fatalf("write empty version check data: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(empty.stateDir, TemplatesStateFileName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("empty version check wrote state file: stat error = %v", err)
+	}
 }

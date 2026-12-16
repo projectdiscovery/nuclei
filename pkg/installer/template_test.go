@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -875,9 +876,23 @@ func TestUpdateIfOutdatedConcurrentWithVersionCheck(t *testing.T) {
 	}
 	cfg.SetStateDir(t.TempDir())
 	cfg.SetTemplatesDir(t.TempDir())
+	require.NoError(t, cfg.WriteTemplatesConfig())
 	previousConfig := config.DefaultConfig
 	config.DefaultConfig = cfg
 	t.Cleanup(func() { config.DefaultConfig = previousConfig })
+
+	var fetches atomic.Int64
+	tm := &TemplateManager{fetchLatestRelease: func() (templateRelease, error) {
+		fetches.Add(1)
+		return fakeTemplateRelease{version: "v10.2.0"}, nil
+	}}
+
+	// With no latest version recorded yet, the update check falls back to the
+	// GitHub release.
+	cfg.LatestNucleiTemplatesVersion = ""
+	require.NoError(t, tm.updateIfOutdatedLocked())
+	require.Equal(t, int64(1), fetches.Load())
+	cfg.LatestNucleiTemplatesVersion = "v10.1.0"
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
@@ -902,27 +917,97 @@ func TestUpdateIfOutdatedConcurrentWithVersionCheck(t *testing.T) {
 		}
 	}()
 
+	wg.Add(8)
+	for i := 0; i < 8; i++ {
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					if err := tm.updateIfOutdatedLocked(); err != nil {
+						t.Errorf("update if outdated: %v", err)
+						return
+					}
+					if version := cfg.GetTemplateVersion(); version != "v10.2.0" {
+						t.Errorf("template version = %q, want v10.2.0", version)
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	time.Sleep(200 * time.Millisecond)
+	close(stop)
+	wg.Wait()
+
+	require.Positive(t, fetches.Load(), "the fallback to the GitHub release was not exercised")
+	require.Equal(t, "v10.2.0", cfg.GetTemplateVersion())
+	require.Contains(t, []string{"v10.1.0", "v10.1.1"}, cfg.GetLatestNucleiTemplatesVersion())
+}
+
+// TestUpdateIfOutdatedConcurrentWithTemplateVersionChange is a regression test
+// for the fallback update decision reading the installed templates version
+// while another process records a new one. Run with -race.
+func TestUpdateIfOutdatedConcurrentWithTemplateVersionChange(t *testing.T) {
+	cfg := &config.Config{TemplateVersion: "v10.2.0", Logger: gologger.DefaultLogger}
+	cfg.SetStateDir(t.TempDir())
+	cfg.SetTemplatesDir(t.TempDir())
+	require.NoError(t, cfg.WriteTemplatesConfig())
+	previousConfig := config.DefaultConfig
+	config.DefaultConfig = cfg
+	t.Cleanup(func() { config.DefaultConfig = previousConfig })
+
+	tm := &TemplateManager{fetchLatestRelease: func() (templateRelease, error) {
+		return fakeTemplateRelease{version: "v10.2.0"}, nil
+	}}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		tm := &TemplateManager{}
-		for {
+		for i := 0; ; i++ {
 			select {
 			case <-stop:
 				return
 			default:
-				if err := tm.UpdateIfOutdated(); err != nil {
-					t.Errorf("update if outdated: %v", err)
+				version := "v10.2.0"
+				if i%2 == 1 {
+					version = "v10.2.1"
+				}
+				if err := cfg.SetTemplatesVersion(version); err != nil {
+					t.Errorf("set templates version: %v", err)
 					return
 				}
 			}
 		}
 	}()
 
+	wg.Add(8)
+	for i := 0; i < 8; i++ {
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					if err := tm.updateIfOutdatedLocked(); err != nil {
+						t.Errorf("update if outdated: %v", err)
+						return
+					}
+				}
+			}
+		}()
+	}
+
 	time.Sleep(200 * time.Millisecond)
 	close(stop)
 	wg.Wait()
 
-	require.Equal(t, "v10.2.0", cfg.GetTemplateVersion())
-	require.Contains(t, []string{"v10.1.0", "v10.1.1"}, cfg.GetLatestNucleiTemplatesVersion())
+	require.Contains(t, []string{"v10.2.0", "v10.2.1"}, cfg.GetTemplateVersion())
 }
