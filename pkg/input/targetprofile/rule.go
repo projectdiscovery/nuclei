@@ -128,7 +128,8 @@ func (r *rule) outsideAffectedVersions(m *index.Metadata) bool {
 		return false
 	}
 	for _, affected := range m.AffectedVersions {
-		constraints, err := version.NewConstraint(affected)
+		// the version library spells equality "=", template authors also write "=="
+		constraints, err := version.NewConstraint(strings.ReplaceAll(affected, "==", "="))
 		if err != nil || constraints.Check(parsed) {
 			return false
 		}
