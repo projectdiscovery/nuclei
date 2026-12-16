@@ -124,3 +124,45 @@ func TestSelfContainedAndTargetHeadlessTemplatesShareTheHeadlessPool(t *testing.
 		t.Fatalf("%d headless templates ran at once with -headc 1: the headless pool is not shared", got)
 	}
 }
+
+// Host spray keeps a pool of its own per target, so -c bounds the templates
+// running on one host and two hosts still send their templates at the same
+// time. Sharing the engine's pool here would make -c a cap on the whole scan,
+// which is not what lib/config.go documents for TemplateConcurrency.
+func TestHostSprayKeepsTemplateConcurrencyPerHost(t *testing.T) {
+	options := &types.Options{
+		BulkSize:                1,
+		TemplateThreads:         1,
+		HeadlessBulkSize:        1,
+		HeadlessTemplateThreads: 1,
+		Logger:                  gologger.DefaultLogger,
+	}
+	engine := New(options)
+	engine.SetExecuterOptions(&protocols.ExecutorOptions{
+		Logger:    engine.Logger,
+		ResumeCfg: types.NewResumeCfg(),
+	})
+
+	executer := &overlapExecuter{hold: 200 * time.Millisecond}
+	template := &templates.Template{ID: "host-spray", Path: "host-spray.yaml", Executer: executer}
+
+	targets := []*contextargs.MetaInput{
+		{Input: "https://one.example.com"},
+		{Input: "https://two.example.com"},
+	}
+	ctx := context.Background()
+	var results atomic.Bool
+	var wg sync.WaitGroup
+	for _, target := range targets {
+		wg.Add(1)
+		go func(target *contextargs.MetaInput) {
+			defer wg.Done()
+			engine.executeTemplatesOnTarget(ctx, []*templates.Template{template}, target, &results)
+		}(target)
+	}
+	wg.Wait()
+
+	if got := executer.max.Load(); got < int32(len(targets)) {
+		t.Fatalf("%d templates ran at once on %d hosts with -c 1: host spray took the engine's scan-wide pool instead of one per target", got, len(targets))
+	}
+}
