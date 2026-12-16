@@ -265,8 +265,8 @@ func TestTechTokens(t *testing.T) {
 func TestBindTechNarrowsOnlyTargetsWithoutASelection(t *testing.T) {
 	r := NewRegistry(templatesDir)
 	profiled := bindLine(t, r, `{"target": "https://a.example", "tags": ["thinkphp"]}`)
-	require.NoError(t, r.BindTech(input(profiled), []string{"tomcat"}))
-	require.NoError(t, r.BindTech(input("https://b.example"), []string{"tomcat-detect", "Apache Tomcat"}))
+	require.NoError(t, r.BindTech(input(profiled), []string{"tomcat"}, nil))
+	require.NoError(t, r.BindTech(input("https://b.example"), []string{"tomcat-detect", "Apache Tomcat"}, nil))
 	r.Prepare(allTemplates)
 
 	require.Equal(t, []string{"thinkphp-rce"}, selected(t, r, profiled), "its own selection is kept")
@@ -278,8 +278,35 @@ func TestBindTechKeepsALineWidenedByAPlainDuplicate(t *testing.T) {
 	r := NewRegistry(templatesDir)
 	target := bindLine(t, r, `{"target": "https://a.example", "tags": ["thinkphp"]}`)
 	r.Merge(input(target), nil)
-	require.NoError(t, r.BindTech(input(target), []string{"tomcat"}))
+	require.NoError(t, r.BindTech(input(target), []string{"tomcat"}, nil))
 	r.Prepare(allTemplates)
 
 	require.Len(t, selected(t, r, target), len(allTemplates), "the union runs everything, thinkphp-rce included")
+}
+
+func TestTechVersionsKeepWholeNames(t *testing.T) {
+	require.Equal(t, map[string]string{"apache-tomcat": "9.0.1", "apache": "2.4.1", "jenkins": "2.150.1"},
+		techVersions([]string{"Apache Tomcat=9.0.1", "jenkins=2.150.1", "apache=2.4.1", "broken", "empty="}),
+		"a version belongs to the whole name, not its words")
+	require.Equal(t, map[string]string{"jenkins": "2.150.1"}, techVersions([]string{"jenkins=2.150.1", "tomcat=9.0.1", "Tomcat=10.1.0"}), "a name two pairs disagree on is dropped")
+}
+
+func TestBindTechKeepsVersionsPerTarget(t *testing.T) {
+	r := NewRegistry(templatesDir)
+	require.NoError(t, r.BindTech(input("https://a.example"), []string{"tomcat"}, map[string]string{"tomcat": "9.0.1"}))
+	require.NoError(t, r.BindTech(input("https://b.example"), []string{"tomcat"}, map[string]string{"tomcat": "10.1.0"}))
+	require.NoError(t, r.BindTech(input("https://c.example"), []string{"tomcat"}, nil))
+
+	versionOf := func(target string) map[string]string {
+		return r.For(input(target)).(*Selection).rules[0].versions
+	}
+	require.Equal(t, map[string]string{"tomcat": "9.0.1"}, versionOf("https://a.example"))
+	require.Equal(t, map[string]string{"tomcat": "10.1.0"}, versionOf("https://b.example"))
+	require.Nil(t, versionOf("https://c.example"))
+}
+
+func TestTargetLineCannotSetTechVersion(t *testing.T) {
+	r := NewRegistry(templatesDir)
+	_, err := r.ParseLine(`{"target": "https://a.example", "tech": ["tomcat"], "tech-version": ["tomcat=1.0"]}`)
+	require.ErrorContains(t, err, "unknown keys tech-version")
 }
