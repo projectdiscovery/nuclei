@@ -69,14 +69,15 @@ run();`, port)
 		// a URL target is not resolved: the ip comes from a dial the script
 		// made, so a target it never dialed has none
 		{name: "url target is not resolved", input: "http://localhost:8080/", want: ""},
+		// a bare host keeps the dns fallback this block was written for. The
+		// windows runner answers localhost through neither its hosts file nor
+		// its resolvers, so neither the fallback nor the dial has anything to
+		// report there.
+		{name: "bare host is resolved", input: "localhost", wantIP: true, skipWin: true},
 		// the ip of a URL target is the address the script dialed, not the
 		// name it dialed by
 		{name: "url target reports the dialed address", input: dialTarget, want: "127.0.0.1", script: dialScript, skipWin: true},
-		// a bare host keeps the dns fallback this block was written for, and the
-		// dial above names localhost too. The windows runner answers localhost
-		// through neither its hosts file nor its resolvers, so neither the
-		// fallback nor the dial has anything to report there.
-		{name: "bare host is resolved", input: "localhost", wantIP: true, skipWin: true},
+		{name: "non-http scheme reports the dialed address", input: "ldap://localhost:8080/", want: "127.0.0.1", script: dialScript, skipWin: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -108,4 +109,108 @@ run();`, port)
 			require.Equal(t, tt.want, got["ip"])
 		})
 	}
+}
+
+func TestIPForBareHostAndURLTargets(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    string
+		wantIP  bool
+		args    map[string]interface{}
+		skipWin bool
+	}{
+		// scheme-less targets with a path keep the dns fallback they had before
+		{name: "host with port and path is resolved", input: "localhost:8080/path", wantIP: true, skipWin: true},
+		{name: "host with port and slash is resolved", input: "localhost:8080/", wantIP: true, skipWin: true},
+		{name: "bare host is resolved", input: "localhost", wantIP: true, skipWin: true},
+		// a URL target is not resolved even after a template port rewrites it
+		{name: "url target with template port is not resolved", input: "https://localhost:8080/", want: "", args: map[string]interface{}{"Port": "443"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.skipWin && runtime.GOOS == "windows" {
+				t.Skip("the windows runner does not resolve localhost")
+			}
+
+			options := testutils.DefaultOptions.Copy()
+			options.SetExecutionID(t.Name())
+			testutils.Init(options)
+			t.Cleanup(func() {
+				testutils.Cleanup(options)
+			})
+
+			executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "javascript-ip"})
+			executorOptions.JsCompiler = templates.GetJsCompiler()
+			executorOptions.Verified = true
+
+			request := &javascript.Request{
+				Code: "function run() { return { success: true, response: \"ok\" }; }\nrun();",
+				Args: tt.args,
+			}
+			require.NoError(t, request.Compile(executorOptions))
+
+			var got output.InternalEvent
+			target := contextargs.NewWithInput(context.Background(), tt.input)
+			require.NoError(t, request.ExecuteWithResults(target, nil, nil, func(event *output.InternalWrappedEvent) {
+				got = event.InternalEvent
+			}))
+			if tt.wantIP {
+				require.NotEmpty(t, got["ip"])
+				return
+			}
+			require.Equal(t, tt.want, got["ip"])
+		})
+	}
+}
+
+// TestIPKeepsDialedIP checks that the dns fallback does not replace an ip the
+// script already dialed.
+func TestIPKeepsDialedIP(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("127.0.0.2 is not available on windows")
+	}
+
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	listener, err := net.Listen("tcp", "127.0.0.2:0")
+	if err != nil {
+		t.Skipf("127.0.0.2 is not available: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	port := listener.Addr().(*net.TCPAddr).Port
+	dialScript := fmt.Sprintf(`const net = require('nuclei/net');
+function run() {
+  const conn = net.Open('tcp', 'localhost:%d:127.0.0.2');
+  conn.Close();
+  return { success: true, response: "ok" };
+}
+run();`, port)
+
+	executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "javascript-ip"})
+	executorOptions.JsCompiler = templates.GetJsCompiler()
+	executorOptions.Verified = true
+	request := &javascript.Request{Code: dialScript}
+	require.NoError(t, request.Compile(executorOptions))
+
+	var got output.InternalEvent
+	target := contextargs.NewWithInput(context.Background(), "localhost")
+	require.NoError(t, request.ExecuteWithResults(target, nil, nil, func(event *output.InternalWrappedEvent) {
+		got = event.InternalEvent
+	}))
+	require.Equal(t, "127.0.0.2", got["ip"])
 }

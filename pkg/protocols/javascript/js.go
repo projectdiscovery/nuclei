@@ -323,6 +323,7 @@ func (request *Request) ExecuteWithResults(target *contextargs.Context, dynamicV
 // executeWithResults executes the request
 func (request *Request) executeWithResults(port string, target *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
 	input := target.Clone()
+	targetIsURL := strings.Contains(input.MetaInput.Input, "://")
 	// use network port updates input with new port requested in template file
 	// and it is ignored if input port is not standard http(s) ports like 80,8080,8081 etc
 	// idea is to reduce redundant dials to http ports
@@ -450,7 +451,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 			results["error"] = outError.Error()
 
 			// generate and return failed event
-			data, genErr := request.generateEventData(input, results, hostPort)
+			data, genErr := request.generateEventData(input, targetIsURL, results, hostPort)
 			if genErr != nil {
 				return genErr
 			}
@@ -468,7 +469,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 	}
 
 	if request.generator != nil && request.Threads > 1 {
-		return request.executeRequestParallel(target.Context(), hostPort, hostname, input, payloadValues, callback, interactshURLs)
+		return request.executeRequestParallel(target.Context(), hostPort, hostname, input, targetIsURL, payloadValues, callback, interactshURLs)
 	}
 
 	var gotMatches bool
@@ -499,7 +500,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 				return errors.Wrap(err, "could not evaluate payload helper expressions")
 			}
 
-			if err := request.executeRequestWithPayloads(hostPort, input, hostname, renderedValue.Values, nil, func(result *output.InternalWrappedEvent) {
+			if err := request.executeRequestWithPayloads(hostPort, input, targetIsURL, hostname, renderedValue.Values, nil, func(result *output.InternalWrappedEvent) {
 				if result.OperatorsResult != nil && result.OperatorsResult.Matched {
 					gotMatches = true
 				}
@@ -518,10 +519,10 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 			}
 		}
 	}
-	return request.executeRequestWithPayloads(hostPort, input, hostname, nil, payloadValues, callback, requestOptions, interactshURLs)
+	return request.executeRequestWithPayloads(hostPort, input, targetIsURL, hostname, nil, payloadValues, callback, requestOptions, interactshURLs)
 }
 
-func (request *Request) executeRequestParallel(ctxParent context.Context, hostPort, hostname string, input *contextargs.Context, payloadValues map[string]interface{}, callback protocols.OutputEventCallback, interactshURLs []string) error {
+func (request *Request) executeRequestParallel(ctxParent context.Context, hostPort, hostname string, input *contextargs.Context, targetIsURL bool, payloadValues map[string]interface{}, callback protocols.OutputEventCallback, interactshURLs []string) error {
 	threads := request.Threads
 	if threads == 0 {
 		threads = 1
@@ -606,7 +607,7 @@ func (request *Request) executeRequestParallel(ctxParent context.Context, hostPo
 				}
 
 				shouldStopAtFirstMatch := request.options.Options.StopAtFirstMatch || request.StopAtFirstMatch
-				if err := request.executeRequestWithPayloads(hostPort, input, hostname, value, nil, func(result *output.InternalWrappedEvent) {
+				if err := request.executeRequestWithPayloads(hostPort, input, targetIsURL, hostname, value, nil, func(result *output.InternalWrappedEvent) {
 					if result.OperatorsResult != nil && result.OperatorsResult.Matched {
 						gotmatches.Store(true)
 					}
@@ -639,6 +640,7 @@ func (request *Request) executeRequestParallel(ctxParent context.Context, hostPo
 func (request *Request) executeRequestWithPayloads(
 	hostPort string,
 	input *contextargs.Context,
+	targetIsURL bool,
 	_ string,
 	payload map[string]interface{},
 	previous output.InternalEvent,
@@ -712,7 +714,7 @@ func (request *Request) executeRequestWithPayloads(
 
 	values := mapsutil.Merge(payloadValues, results)
 	// generate event data
-	data, genErr := request.generateEventData(input, values, hostPort)
+	data, genErr := request.generateEventData(input, targetIsURL, values, hostPort)
 	if genErr != nil {
 		return genErr
 	}
@@ -762,8 +764,26 @@ func (request *Request) executeRequestWithPayloads(
 	return nil
 }
 
+// rawHostname extracts the host from inputs urlutil.Parse treats as relative
+// or rejects, such as single-label URLs and non-http schemes.
+func rawHostname(input string) string {
+	if _, rest, ok := strings.Cut(input, "://"); ok {
+		input = rest
+	}
+	if i := strings.IndexAny(input, "/?#"); i >= 0 {
+		input = input[:i]
+	}
+	if i := strings.LastIndex(input, "@"); i >= 0 {
+		input = input[i+1:]
+	}
+	if host, _, err := net.SplitHostPort(input); err == nil {
+		return host
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(input, "["), "]")
+}
+
 // generateEventData generates event data for the request
-func (request *Request) generateEventData(input *contextargs.Context, values map[string]interface{}, matched string) (map[string]interface{}, error) {
+func (request *Request) generateEventData(input *contextargs.Context, targetIsURL bool, values map[string]interface{}, matched string) (map[string]interface{}, error) {
 	dialers := protocolstate.GetDialersWithId(request.options.Options.ExecutionId)
 	if dialers == nil {
 		return nil, fmt.Errorf("dialers not initialized for %s", request.options.Options.ExecutionId)
@@ -792,6 +812,8 @@ func (request *Request) generateEventData(input *contextargs.Context, values map
 		hostname := input.MetaInput.Input
 		if parsed, parseErr := urlutil.Parse(hostname); parseErr == nil && parsed.Hostname() != "" {
 			hostname = parsed.Hostname()
+		} else if host := rawHostname(hostname); host != "" {
+			hostname = host
 		}
 		data["ip"] = dialers.Fastdialer.GetDialedIP(hostname)
 		// if input itself was an ip, use it
@@ -805,7 +827,7 @@ func (request *Request) generateEventData(input *contextargs.Context, values map
 		// Resolving the host is a live lookup, so it stays on the input this
 		// fallback was written for: a bare host, optionally with a port. A URL
 		// target gets its ip from the dial the script made, if it made one.
-		if !strings.Contains(input.MetaInput.Input, "/") {
+		if data["ip"] == "" && !targetIsURL {
 			dnsData, err := dialers.Fastdialer.GetDNSData(hostname)
 			if err == nil {
 				for _, v := range dnsData.A {
