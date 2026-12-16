@@ -40,13 +40,8 @@ http:
       - "{{BaseURL}}/b"
 `
 
-// Two blocks of a protocol cannot share a request id in any template: the id
-// names the values a block hands to the blocks after it, so the second block
-// silently replaces the first. The flow engine rejected it already; a
-// multiprotocol template used to parse and run with one block's values lost.
-//
-//nolint:paralleltest // protocolstate is initialized through the global options
-func TestDuplicateRequestIDRejectedWithoutFlow(t *testing.T) {
+func parseDuplicateIDTemplate(t *testing.T, content string) error {
+	t.Helper()
 	options := testutils.DefaultOptions.Copy()
 	options.SetExecutionID(t.Name())
 	testutils.Init(options)
@@ -65,9 +60,76 @@ func TestDuplicateRequestIDRejectedWithoutFlow(t *testing.T) {
 	}
 
 	path := filepath.Join(t.TempDir(), "template.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(duplicateIDsTemplate), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 
 	_, err = templates.Parse(path, nil, executerOpts)
+	return err
+}
+
+// Two blocks of a protocol cannot share a request id in any template: the id
+// names the values a block hands to the blocks after it, so the second block
+// silently replaces the first. The flow engine rejected it already; a
+// multiprotocol template used to parse and run with one block's values lost.
+//
+//nolint:paralleltest // protocolstate is initialized through the global options
+func TestDuplicateRequestIDRejectedWithoutFlow(t *testing.T) {
+	err := parseDuplicateIDTemplate(t, duplicateIDsTemplate)
 	require.Error(t, err, "a duplicate request id must be rejected at parse time")
 	require.Contains(t, err.Error(), `duplicate http request id "login" at blocks 1 and 2`)
+}
+
+const crossProtocolDuplicateIDTemplate = `id: multiproto-cross-proto-duplicate-id
+
+info:
+  name: multiproto cross protocol duplicate request id
+  author: test
+  severity: info
+
+http:
+  - id: auth
+    method: GET
+    path:
+      - "{{BaseURL}}/a"
+
+dns:
+  - id: auth
+    name: "{{FQDN}}"
+    type: A
+`
+
+// A request id shared by two protocols names the same template context prefix
+// for both blocks outside flow, so the later block replaces the earlier one.
+//
+//nolint:paralleltest // protocolstate is initialized through the global options
+func TestDuplicateRequestIDRejectedAcrossProtocolsWithoutFlow(t *testing.T) {
+	err := parseDuplicateIDTemplate(t, crossProtocolDuplicateIDTemplate)
+	require.Error(t, err, "an id shared across protocols must be rejected without flow")
+	require.Contains(t, err.Error(), `duplicate request id "auth" at http block 1 and dns block 1`)
+}
+
+const numericIDWithoutFlowTemplate = `id: multiproto-numeric-id-without-flow
+
+info:
+  name: multiproto numeric request id without flow
+  author: test
+  severity: info
+
+http:
+  - id: "2"
+    method: GET
+    path:
+      - "{{BaseURL}}/a"
+  - id: login
+    method: GET
+    path:
+      - "{{BaseURL}}/b"
+`
+
+// Without flow the executor does not fall back to request positions, so a
+// numeric id that happens to equal another block's position is not ambiguous.
+//
+//nolint:paralleltest // protocolstate is initialized through the global options
+func TestNumericRequestIDAllowedWithoutFlow(t *testing.T) {
+	err := parseDuplicateIDTemplate(t, numericIDWithoutFlowTemplate)
+	require.NoError(t, err, "a numeric request id must not collide with a position without flow")
 }

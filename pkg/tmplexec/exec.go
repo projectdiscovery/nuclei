@@ -357,13 +357,14 @@ func (e *TemplateExecuter) getTemplateType() string {
 	return e.requests[0].Type().String()
 }
 
-// checkDuplicateRequestIDs rejects a template in which two requests of the
-// same protocol share an id, or one request carries a numeric id that
-// collides with another request's position. Every engine names the values a
-// request hands to later requests by its id, so a shared id lets the second
-// request's values replace the first's. The flow executor also keys requests
-// by id, falling back to the 1-based position, so either shape makes one
-// request unreachable from the flow.
+// checkDuplicateRequestIDs rejects a template in which two requests share an
+// id outside flow, or two requests of one protocol share an id in a flow
+// template, or a flow template has a request with a numeric id that collides
+// with another request's position. Every engine names the values a request
+// hands to later requests by its id, so a shared id lets the second request's
+// values replace the first's. The flow executor also keys requests by id,
+// falling back to the 1-based position, so a numeric collision makes one
+// request unreachable.
 func checkDuplicateRequestIDs(requests []protocols.Request, flow bool) error {
 	kind := "template"
 	if flow {
@@ -374,7 +375,11 @@ func checkDuplicateRequestIDs(requests []protocols.Request, flow bool) error {
 	for _, request := range requests {
 		counts[request.Type().String()]++
 	}
-	seen := make(map[string]int, len(requests))
+	type seenRequest struct {
+		proto string
+		block int
+	}
+	seen := make(map[string]seenRequest, len(requests))
 	positions := make(map[string]int, len(requests))
 	for _, request := range requests {
 		proto := request.Type().String()
@@ -384,10 +389,19 @@ func checkDuplicateRequestIDs(requests []protocols.Request, flow bool) error {
 			continue
 		}
 		key := proto + ":" + id
-		if first, dup := seen[key]; dup {
-			return fmt.Errorf("duplicate %s request id %q at blocks %d and %d in %s", proto, id, first, positions[proto], kind)
+		if !flow {
+			key = id
 		}
-		seen[key] = positions[proto]
+		if first, dup := seen[key]; dup {
+			if first.proto != proto {
+				return fmt.Errorf("duplicate request id %q at %s block %d and %s block %d in %s", id, first.proto, first.block, proto, positions[proto], kind)
+			}
+			return fmt.Errorf("duplicate %s request id %q at blocks %d and %d in %s", proto, id, first.block, positions[proto], kind)
+		}
+		seen[key] = seenRequest{proto: proto, block: positions[proto]}
+		if !flow {
+			continue
+		}
 		// A numeric id equal to another request's position shadows it: an
 		// earlier position is overwritten when the id is registered, a later
 		// one overwrites the id when the position is registered.
