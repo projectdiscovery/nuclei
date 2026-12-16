@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -122,6 +123,95 @@ func TestHeadlessUserAgentIsPerTemplate(t *testing.T) {
 	// for, not the one of a template that ran before it
 	runHeadless(t, headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Off}, ""), server.URL+"/off")
 	require.NotContains(t, []string{"agent-a", "agent-b"}, userAgentFor(t, seen, "/off"), "the off template inherited a previous user agent")
+}
+
+// A template with the default setting names no agent of its own, so it keeps
+// the browser's own agent even after a template with no user_agent has run.
+func TestHeadlessDefaultUserAgentAfterRandom(t *testing.T) {
+	server, seen := userAgentServer(t)
+
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	options.PageTimeout = 10
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	browser, err := engine.New(options)
+	require.NoError(t, err)
+	t.Cleanup(browser.Close)
+
+	random := headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Random}, "")
+	runHeadless(t, random, server.URL+"/random")
+	require.Equal(t, random.compiledUserAgent, userAgentFor(t, seen, "/random"))
+
+	runHeadless(t, headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Default}, ""), server.URL+"/default")
+	defaultAgent := userAgentFor(t, seen, "/default")
+	require.NotEqual(t, random.compiledUserAgent, defaultAgent, "the default template inherited the random agent")
+	require.True(t, strings.Contains(defaultAgent, "Chrome") || strings.Contains(defaultAgent, "chrome"), "expected the browser's own user agent, got %q", defaultAgent)
+}
+
+// Two templates with no user_agent run at once each send their own agent and
+// leave the shared browser value empty, so no request writes it concurrently.
+func TestHeadlessRandomUserAgentsConcurrent(t *testing.T) {
+	server, seen := userAgentServer(t)
+
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	options.PageTimeout = 10
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	browser, err := engine.New(options)
+	require.NoError(t, err)
+	t.Cleanup(browser.Close)
+
+	first := headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Random}, "")
+	second := headlessRequest(t, browser, options, userAgent.UserAgentHolder{Value: userAgent.Random}, "")
+	first.compiledUserAgent = "agent-random-one"
+	second.compiledUserAgent = "agent-random-two"
+
+	start := make(chan struct{})
+	errCh := make(chan error, 2)
+	var wg sync.WaitGroup
+	for _, run := range []struct {
+		request *Request
+		target  string
+	}{
+		{first, server.URL + "/random-one"},
+		{second, server.URL + "/random-two"},
+	} {
+		wg.Add(1)
+		go func(run struct {
+			request *Request
+			target  string
+		}) {
+			defer wg.Done()
+			<-start
+			errCh <- run.request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), run.target), nil, nil, func(*output.InternalWrappedEvent) {})
+		}(run)
+	}
+	close(start)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		require.NoError(t, err)
+	}
+
+	got := make(map[string]string, 2)
+	timeout := time.After(30 * time.Second)
+	for len(got) < 2 {
+		select {
+		case request := <-seen:
+			if request.path == "/random-one" || request.path == "/random-two" {
+				got[request.path] = request.userAgent
+			}
+		case <-timeout:
+			t.Fatalf("no requests for both templates, got %v", got)
+		}
+	}
+	require.Equal(t, "agent-random-one", got["/random-one"])
+	require.Equal(t, "agent-random-two", got["/random-two"])
+	require.Empty(t, browser.UserAgent(), "a template without user_agent wrote the shared browser value")
 }
 
 // A user agent set with -H is the scan's decision for every request, so it wins

@@ -145,18 +145,15 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 	backoffKey := hostratelimit.NormalizeHostPort(input.MetaInput.Input)
 	// User agent precedence, the same as in the http and websocket protocols: a
 	// user agent set with -H wins, then the template's own user_agent, then the
-	// browser's own agent. A template's agent belongs to that template's page; a
-	// template that names none and a scan started with no -H seed the shared
-	// browser with the template's compiled agent, the headless default (a random
-	// one), as before.
+	// browser's own agent. A template's agent belongs to that request's page, so
+	// concurrent templates never share or overwrite it. A template with the
+	// default setting names none and keeps the browser's own agent.
 	requestAgent := ""
 	switch {
 	case request.options.Browser.HasHeaderUserAgent():
 		// -H decided for the whole scan, so nothing a template says replaces it
-	case request.UserAgent.Value == useragent.Custom, request.UserAgent.Value == useragent.Off:
+	case request.UserAgent.Value == useragent.Random, request.UserAgent.Value == useragent.Custom, request.UserAgent.Value == useragent.Off:
 		requestAgent = request.compiledUserAgent
-	case request.options.Browser.UserAgent() == "":
-		request.options.Browser.SetUserAgent(request.compiledUserAgent)
 	}
 
 	options := &engine.Options{
