@@ -30,17 +30,21 @@ type parsedTemplate struct {
 	err      error
 	filePath string
 	modTime  time.Time
+	size     int64
 }
 
-// setModTime sets the modification time of the file if it exists.
-func (p *parsedTemplate) setModTime(id string) {
+// setStat records the size and modification time of the file if it exists.
+func (p *parsedTemplate) setStat(id string) {
 	if stat, err := os.Stat(id); err == nil {
 		p.modTime = stat.ModTime()
+		p.size = stat.Size()
 	}
 }
 
 // isValid checks if the cached template is still valid based on the file's
-// modification time.
+// size and modification time, the same stat data the metadata index compares.
+// A rewrite that keeps both is still caught for a parsed entry, which is
+// checked against the bytes that were parsed.
 func (p *parsedTemplate) isValid(templatePath string) bool {
 	if p.modTime.IsZero() {
 		return true
@@ -51,7 +55,7 @@ func (p *parsedTemplate) isValid(templatePath string) bool {
 		return false
 	}
 
-	return stat.ModTime().Equal(p.modTime)
+	return stat.ModTime().Equal(p.modTime) && stat.Size() == p.size
 }
 
 func lookupValid(store *mapsutil.SyncLockMap[string, parsedTemplate], template string) (*Template, []byte, error, bool) {
@@ -93,6 +97,14 @@ func (t *Cache) StoreWithoutRaw(id string, tpl *Template, err error) {
 	t.storeIn(t.items, id, tpl, nil, err)
 }
 
+// Delete drops an entry from both stores, for content that no longer matches
+// the file it is keyed by. Without it the stat-based lookups keep serving a
+// parse of the bytes that are gone.
+func (t *Cache) Delete(id string) {
+	t.items.Delete(id)
+	t.laxItems.Delete(id)
+}
+
 // StoreForSyntax stores a template with the parser strictness it was parsed
 // under, so strict and lax entries do not evict each other or leak across
 // strictness boundaries.
@@ -112,7 +124,7 @@ func (t *Cache) storeIn(store *mapsutil.SyncLockMap[string, parsedTemplate], id 
 		filePath: id,
 	}
 
-	entry.setModTime(id)
+	entry.setStat(id)
 	_ = store.Set(id, entry)
 }
 

@@ -1,0 +1,176 @@
+package templates_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
+	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/stretchr/testify/require"
+)
+
+// templateWithPath returns an http template whose only request path is path.
+func templateWithPath(path string) string {
+	return `id: stale-cache
+
+info:
+  name: Stale Cache
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "` + path + `"
+    matchers:
+      - type: status
+        status:
+          - 200
+`
+}
+
+// rewriteKeepingStamp replaces path with content and restores its modification
+// time, which is what an unpacked archive or a copy that preserves times does.
+func rewriteKeepingStamp(t *testing.T, path, content string) {
+	t.Helper()
+
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	require.NoError(t, os.Chtimes(path, info.ModTime(), info.ModTime()))
+
+	after, err := os.Stat(path)
+	require.NoError(t, err)
+	require.True(t, after.ModTime().Equal(info.ModTime()), "the rewrite keeps the modification time")
+	require.Equal(t, int64(len(content)), after.Size())
+}
+
+// TestParseDoesNotReuseAParsedTemplateForAChangedFile covers a file replaced
+// without changing its size or modification time: the parsed cache is shared
+// between executions, so it must not hand the new file's parse the old bytes
+// and the old verification verdict.
+func TestParseDoesNotReuseAParsedTemplateForAChangedFile(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	dir := t.TempDir()
+	templatePath := filepath.Join(dir, "stale-cache.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(templateWithPath("/aaaa")), 0o600))
+
+	// The first execution loads, parses and caches the template, which is the
+	// order the loader uses.
+	parent := templates.NewParser()
+	tagFilter, err := templates.NewTagFilter(&templates.TagFilterConfig{})
+	require.NoError(t, err)
+	loaded, err := parent.LoadTemplate(templatePath, tagFilter, nil, disk.NewCatalog(dir))
+	require.NoError(t, err)
+	require.True(t, loaded)
+
+	first := parseWithParser(t, options, templatePath, dir, parent)
+	require.Equal(t, "/aaaa", first.RequestsHTTP[0].Path[0])
+
+	// The file is replaced with different content of the same size, keeping its
+	// modification time.
+	rewriteKeepingStamp(t, templatePath, templateWithPath("/bbbb"))
+
+	// A second execution shares the parsed cache with the first.
+	second := parseWithParser(t, options, templatePath, dir, templates.NewExecutionParser(parent))
+	require.Equal(t, "/bbbb", second.RequestsHTTP[0].Path[0], "the parse must come from the file as it is now")
+}
+
+func parseWithParser(t *testing.T, options *types.Options, templatePath, dir string, parser *templates.Parser) *templates.Template {
+	t.Helper()
+
+	executerOptions := testutils.NewMockExecuterOptions(options.Copy(), nil)
+	executerOptions.TemplatePath = templatePath
+	executerOptions.Catalog = disk.NewCatalog(dir)
+	executerOptions.Parser = parser
+
+	template, err := templates.Parse(templatePath, nil, executerOptions)
+	require.NoError(t, err)
+
+	return template
+}
+
+// TestParseDoesNotReuseAVerifiedVerdictForChangedContent covers the verdict
+// itself: the signature verdict belongs to the bytes that were signed, so a
+// file replaced with unsigned content of the same size and modification time
+// must not keep it.
+func TestParseDoesNotReuseAVerifiedVerdictForChangedContent(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	templateSigner := ciTemplateSigner(t)
+	withDefaultTemplateSigner(t, templateSigner)
+
+	dir := t.TempDir()
+	templatePath := filepath.Join(dir, "stale-verdict.yaml")
+	signed := signTemplateForTest(t, templateSigner, templateWithPath("/aaaa"))
+	require.NoError(t, os.WriteFile(templatePath, []byte(signed), 0o600))
+
+	parent := templates.NewParser()
+	tagFilter, err := templates.NewTagFilter(&templates.TagFilterConfig{})
+	require.NoError(t, err)
+	loaded, err := parent.LoadTemplate(templatePath, tagFilter, nil, disk.NewCatalog(dir))
+	require.NoError(t, err)
+	require.True(t, loaded)
+	require.True(t, parseWithParser(t, options, templatePath, dir, parent).Verified)
+
+	// The replacement is unsigned, the same length as the signed file, and
+	// keeps its modification time.
+	replacement := templateWithPath("/bbbb")
+	padding := len(signed) - len(replacement) - len("\n# ")
+	require.Positive(t, padding)
+	rewriteKeepingStamp(t, templatePath, replacement+"\n# "+strings.Repeat("x", padding))
+
+	second := parseWithParser(t, options, templatePath, dir, templates.NewExecutionParser(parent))
+	require.Equal(t, "/bbbb", second.RequestsHTTP[0].Path[0], "the parse must come from the file as it is now")
+	require.False(t, second.Verified, "the verdict belongs to the bytes that were signed")
+}
+
+// TestParseTemplateDoesNotServeAStaleEntryAfterAMismatch covers the stat-based
+// lookup the loader uses for filters. Once the bytes on disk stop matching the
+// parse, that entry has to go: otherwise tag, severity and ID filters run
+// against the old content and can drop a file whose new content matches.
+func TestParseTemplateDoesNotServeAStaleEntryAfterAMismatch(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	dir := t.TempDir()
+	templatePath := filepath.Join(dir, "stale-entry.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(templateWithPath("/aaaa")), 0o600))
+
+	parser := templates.NewParser()
+	executerOptions := testutils.NewMockExecuterOptions(options.Copy(), nil)
+	executerOptions.TemplatePath = templatePath
+	executerOptions.Catalog = disk.NewCatalog(dir)
+	executerOptions.Parser = parser
+
+	cached, err := parser.ParseTemplate(templatePath, disk.NewCatalog(dir))
+	require.NoError(t, err)
+	require.Equal(t, "/aaaa", cached.(*templates.Template).RequestsHTTP[0].Path[0])
+
+	rewriteKeepingStamp(t, templatePath, templateWithPath("/bbbb"))
+
+	// Parse sees the mismatch and drops the entry it cannot trust.
+	fresh := parseWithParser(t, options, templatePath, dir, parser)
+	require.Equal(t, "/bbbb", fresh.RequestsHTTP[0].Path[0])
+
+	// The stat-based lookup must not bring the old content back.
+	after, err := parser.ParseTemplate(templatePath, disk.NewCatalog(dir))
+	require.NoError(t, err)
+	require.Equal(t, "/bbbb", after.(*templates.Template).RequestsHTTP[0].Path[0], "the stale entry is gone, not just bypassed once")
+}
