@@ -15,8 +15,8 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/interactsh/pkg/client"
-	"github.com/projectdiscovery/interactsh/pkg/server"
 	"github.com/projectdiscovery/interactsh/pkg/settings"
+	interactshTypes "github.com/projectdiscovery/interactsh/pkg/types"
 	"github.com/projectdiscovery/utils/errkit"
 )
 
@@ -84,13 +84,38 @@ func newFeedSource(path, correlationID, domain string) (*feedSource, error) {
 	if err != nil {
 		return nil, errkit.Wrap(err, "could not open interactsh feed")
 	}
-	_ = file.Close()
-	return &feedSource{
+	defer func() { _ = file.Close() }()
+
+	s := &feedSource{
 		path:          path,
 		correlationID: strings.ToLower(correlationID),
 		domain:        strings.ToLower(strings.TrimSuffix(domain, ".")),
 		nonceLength:   settings.CorrelationIdNonceLengthDefault,
-	}, nil
+	}
+	if err := s.skipExisting(file); err != nil {
+		return nil, errkit.Wrap(err, "could not read interactsh feed")
+	}
+	return s, nil
+}
+
+// skipExisting starts reading at the feed's current end. Every URL is issued
+// after this, so no line already in the feed can match one: reading the
+// registration's history would only fill the interaction cache. A line the
+// owner is still writing is skipped up to its newline.
+func (s *feedSource) skipExisting(file *os.File) error {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	// A feed truncated since Stat leaves a tail that no longer matches, so
+	// the first read starts over, as for any other truncation.
+	tail := make([]byte, min(info.Size(), feedTailSize))
+	if _, err := file.ReadAt(tail, info.Size()-int64(len(tail))); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	s.offset, s.tail, s.fileInfo = info.Size(), tail, info
+	s.discarding = len(tail) > 0 && tail[len(tail)-1] != '\n'
+	return nil
 }
 
 // URL returns a new host name under the registration: the correlation id and a
@@ -297,7 +322,7 @@ func (s *feedSource) processLine(line []byte, callback client.InteractionCallbac
 		gologger.Warning().Msgf("Dropping an interactsh feed line longer than %d bytes", maxFeedLine)
 		return
 	}
-	interaction := &server.Interaction{}
+	interaction := &interactshTypes.Interaction{}
 	if err := json.Unmarshal(line, interaction); err != nil {
 		gologger.Verbose().Msgf("Skipping an unreadable interactsh feed line: %s", err)
 		return
@@ -323,6 +348,25 @@ func ValidateFeedOptions(correlationID, domain, path string) error {
 	if !validFeedDomain(domain) {
 		return fmt.Errorf("-interactsh-domain must be a bare domain without scheme, port or path: %q", domain)
 	}
+	return nil
+}
+
+// CheckFeedFile checks that path is a feed that can be read: a regular file,
+// since the feed is read by size and offset, that opens. A FIFO is rejected
+// before the open, which would block until a writer appeared.
+func CheckFeedFile(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return errkit.Wrap(err, "could not open interactsh feed")
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("interactsh feed %s is not a regular file", path)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return errkit.Wrap(err, "could not open interactsh feed")
+	}
+	_ = file.Close()
 	return nil
 }
 

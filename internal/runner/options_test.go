@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -113,11 +115,13 @@ func TestValidateOptionsAutoTech(t *testing.T) {
 // TestValidateOptionsInteractshFeed checks that feed mode needs all three of
 // its flags and rejects the flags that pick or disable an interactsh server.
 func TestValidateOptionsInteractshFeed(t *testing.T) {
+	feedPath := filepath.Join(t.TempDir(), "feed.jsonl")
+	require.NoError(t, os.WriteFile(feedPath, nil, 0o600))
 	feed := func() *types.Options {
 		return &types.Options{
 			InteractshCorrelationID: "c0ffee00c0ffee00c0ff",
 			InteractshDomain:        "oob.example",
-			InteractshFeed:          "feed.jsonl",
+			InteractshFeed:          feedPath,
 		}
 	}
 	require.NoError(t, ValidateOptions(feed()))
@@ -151,6 +155,14 @@ func TestValidateOptionsInteractshFeed(t *testing.T) {
 	options = feed()
 	options.InteractshDomain = "https://oob.example"
 	require.ErrorContains(t, ValidateOptions(options), "-interactsh-domain must be")
+
+	options = feed()
+	options.InteractshFeed = filepath.Join(t.TempDir(), "missing.jsonl")
+	require.ErrorContains(t, ValidateOptions(options), "could not open interactsh feed", "a mistyped path stops the run at startup")
+
+	options = feed()
+	options.InteractshFeed = t.TempDir()
+	require.ErrorContains(t, ValidateOptions(options), "is not a regular file", "a directory is rejected")
 
 	// Server flags alone are untouched by feed validation.
 	require.NoError(t, ValidateOptions(&types.Options{InteractshURL: "https://oast.example", InteractshToken: "token"}))

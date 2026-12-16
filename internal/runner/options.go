@@ -605,7 +605,12 @@ func validateInteractshFeedOptions(options *types.Options) error {
 	if options.InteractshURL != "" || options.InteractshToken != "" {
 		return errors.New("-interactsh-server and -interactsh-token cannot be used with -interactsh-feed")
 	}
-	return interactsh.ValidateFeedOptions(options.InteractshCorrelationID, options.InteractshDomain, options.InteractshFeed)
+	if err := interactsh.ValidateFeedOptions(options.InteractshCorrelationID, options.InteractshDomain, options.InteractshFeed); err != nil {
+		return err
+	}
+	// interactsh.New checks the feed too, but the runner only logs its error
+	// and goes on without interactsh: stop the run here instead.
+	return interactsh.CheckFeedFile(options.InteractshFeed)
 }
 
 // validatePlanOptions rejects options that change the templates or targets

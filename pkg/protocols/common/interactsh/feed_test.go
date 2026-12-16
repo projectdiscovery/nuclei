@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	serverint "github.com/projectdiscovery/interactsh/pkg/server"
+	interactshTypes "github.com/projectdiscovery/interactsh/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
@@ -35,7 +35,7 @@ func appendFeed(t *testing.T, path string, text string) {
 	require.NoError(t, file.Close())
 }
 
-func feedLine(t *testing.T, interaction serverint.Interaction) string {
+func feedLine(t *testing.T, interaction interactshTypes.Interaction) string {
 	t.Helper()
 	data, err := json.Marshal(interaction)
 	require.NoError(t, err)
@@ -44,10 +44,10 @@ func feedLine(t *testing.T, interaction serverint.Interaction) string {
 
 type collected struct {
 	mu   sync.Mutex
-	hits []*serverint.Interaction
+	hits []*interactshTypes.Interaction
 }
 
-func (c *collected) add(i *serverint.Interaction) {
+func (c *collected) add(i *interactshTypes.Interaction) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.hits = append(c.hits, i)
@@ -94,8 +94,8 @@ func TestFeedReadsCompleteLinesOfItsRegistration(t *testing.T) {
 	require.NoError(t, err)
 	got := &collected{}
 
-	mine := feedLine(t, serverint.Interaction{Protocol: "dns", UniqueID: feedTestID + "AAAAAAAAAAAAA"})
-	other := feedLine(t, serverint.Interaction{Protocol: "http", UniqueID: "ffffffffffffffffffffbbbbbbbbbbbbb"})
+	mine := feedLine(t, interactshTypes.Interaction{Protocol: "dns", UniqueID: feedTestID + "AAAAAAAAAAAAA"})
+	other := feedLine(t, interactshTypes.Interaction{Protocol: "http", UniqueID: "ffffffffffffffffffffbbbbbbbbbbbbb"})
 	appendFeed(t, path, other+"not json\n\n"+mine[:20])
 	require.NoError(t, feed.read(got.add))
 	require.Empty(t, got.ids(), "other registrations, garbage and a half-written line are skipped")
@@ -108,17 +108,55 @@ func TestFeedReadsCompleteLinesOfItsRegistration(t *testing.T) {
 	require.Len(t, got.ids(), 1, "nothing new, nothing passed on")
 }
 
+// TestFeedSkipsWhatItHeldAtTheStart checks that the history of a shared
+// registration, which no URL of this run can match, is never read.
+func TestFeedSkipsWhatItHeldAtTheStart(t *testing.T) {
+	path := newFeedFile(t)
+	old := feedLine(t, interactshTypes.Interaction{Protocol: "dns", UniqueID: feedTestID + "aaaaaaaaaaaaa"})
+	appendFeed(t, path, strings.Repeat(old, 2))
+
+	feed, err := newFeedSource(path, feedTestID, "oob.example")
+	require.NoError(t, err)
+	got := &collected{}
+	require.NoError(t, feed.read(got.add))
+	require.Empty(t, got.ids(), "lines already in the feed are skipped")
+
+	appendFeed(t, path, feedLine(t, interactshTypes.Interaction{Protocol: "dns", UniqueID: feedTestID + "ccccccccccccc"}))
+	require.NoError(t, feed.read(got.add))
+	require.Equal(t, []string{feedTestID + "ccccccccccccc"}, got.ids(), "lines appended later are read")
+}
+
+// TestFeedSkipsTheLineBeingWrittenAtTheStart checks that a line the owner had
+// begun before the feed was opened is skipped up to its newline. Its start
+// here is only indentation, so the rest would parse as a matching interaction
+// of its own if it were not skipped.
+func TestFeedSkipsTheLineBeingWrittenAtTheStart(t *testing.T) {
+	path := newFeedFile(t)
+	appendFeed(t, path, feedLine(t, interactshTypes.Interaction{Protocol: "dns", UniqueID: feedTestID + "aaaaaaaaaaaaa"})+"  ")
+
+	feed, err := newFeedSource(path, feedTestID, "oob.example")
+	require.NoError(t, err)
+	got := &collected{}
+	appendFeed(t, path, feedLine(t, interactshTypes.Interaction{Protocol: "dns", UniqueID: feedTestID + "bbbbbbbbbbbbb"}))
+	require.NoError(t, feed.read(got.add))
+	require.Empty(t, got.ids(), "the rest of the line begun before the start is skipped")
+
+	appendFeed(t, path, feedLine(t, interactshTypes.Interaction{Protocol: "dns", UniqueID: feedTestID + "ccccccccccccc"}))
+	require.NoError(t, feed.read(got.add))
+	require.Equal(t, []string{feedTestID + "ccccccccccccc"}, got.ids(), "the lines after it are read")
+}
+
 // TestFeedReadStopsAtTheSizeItStartedWith checks that a feed the owner keeps
 // appending to while it is read does not keep one read going forever.
 func TestFeedReadStopsAtTheSizeItStartedWith(t *testing.T) {
 	path := newFeedFile(t)
 	feed, err := newFeedSource(path, feedTestID, "oob.example")
 	require.NoError(t, err)
-	line := feedLine(t, serverint.Interaction{Protocol: "dns", UniqueID: feedTestID + "aaaaaaaaaaaaa"})
+	line := feedLine(t, interactshTypes.Interaction{Protocol: "dns", UniqueID: feedTestID + "aaaaaaaaaaaaa"})
 	appendFeed(t, path, line)
 
 	got := &collected{}
-	appendEach := func(i *serverint.Interaction) {
+	appendEach := func(i *interactshTypes.Interaction) {
 		got.add(i)
 		appendFeed(t, path, line)
 	}
@@ -142,7 +180,7 @@ func TestFeedSkipsIDsWithAMalformedNonce(t *testing.T) {
 		feedTestID + "bbbbbbbbbbbb.",  // so is a dot
 		"",
 	} {
-		appendFeed(t, path, feedLine(t, serverint.Interaction{Protocol: "dns", UniqueID: id}))
+		appendFeed(t, path, feedLine(t, interactshTypes.Interaction{Protocol: "dns", UniqueID: id}))
 	}
 	require.NoError(t, feed.read(got.add))
 	require.Empty(t, got.ids())
@@ -157,11 +195,11 @@ func TestFeedReadsLinesLongerThanTheReadBuffer(t *testing.T) {
 	got := &collected{}
 
 	raw := strings.Repeat("x", 100*1024)
-	line := feedLine(t, serverint.Interaction{Protocol: "http", UniqueID: feedTestID + "bbbbbbbbbbbbb", RawRequest: raw})
+	line := feedLine(t, interactshTypes.Interaction{Protocol: "http", UniqueID: feedTestID + "bbbbbbbbbbbbb", RawRequest: raw})
 	appendFeed(t, path, line)
 	require.NoError(t, feed.read(got.add))
 
-	line = feedLine(t, serverint.Interaction{Protocol: "http", UniqueID: feedTestID + "ccccccccccccc", RawRequest: raw})
+	line = feedLine(t, interactshTypes.Interaction{Protocol: "http", UniqueID: feedTestID + "ccccccccccccc", RawRequest: raw})
 	appendFeed(t, path, line[:70*1024])
 	require.NoError(t, feed.read(got.add))
 	require.Len(t, got.ids(), 1, "the second line is not finished yet")
@@ -178,11 +216,11 @@ func TestFeedReadsLinesLongerThanTheReadBuffer(t *testing.T) {
 // is still unfinished when it crosses the limit, and the lines after it are read.
 func TestFeedDropsLinesOverTheLimit(t *testing.T) {
 	bigLine := func(extra int) string {
-		return feedLine(t, serverint.Interaction{Protocol: "http", UniqueID: feedTestID + "bbbbbbbbbbbbb", RawRequest: strings.Repeat("x", maxFeedLine+extra)})
+		return feedLine(t, interactshTypes.Interaction{Protocol: "http", UniqueID: feedTestID + "bbbbbbbbbbbbb", RawRequest: strings.Repeat("x", maxFeedLine+extra)})
 	}
 	big := bigLine(0)
 	require.Greater(t, len(big), maxFeedLine+1)
-	next := feedLine(t, serverint.Interaction{Protocol: "dns", UniqueID: feedTestID + "ccccccccccccc"})
+	next := feedLine(t, interactshTypes.Interaction{Protocol: "dns", UniqueID: feedTestID + "ccccccccccccc"})
 
 	for name, line := range map[string]string{
 		// Ends in the chunk after the one that reaches the limit.
@@ -226,9 +264,9 @@ func TestFeedStartsOverWhenTheFileShrinks(t *testing.T) {
 	require.NoError(t, err)
 	got := &collected{}
 
-	appendFeed(t, path, feedLine(t, serverint.Interaction{Protocol: "dns", UniqueID: feedTestID + "bbbbbbbbbbbbb", RawRequest: strings.Repeat("x", 200)}))
+	appendFeed(t, path, feedLine(t, interactshTypes.Interaction{Protocol: "dns", UniqueID: feedTestID + "bbbbbbbbbbbbb", RawRequest: strings.Repeat("x", 200)}))
 	require.NoError(t, feed.read(got.add))
-	require.NoError(t, os.WriteFile(path, []byte(feedLine(t, serverint.Interaction{Protocol: "dns", UniqueID: feedTestID + "ccccccccccccc"})), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(feedLine(t, interactshTypes.Interaction{Protocol: "dns", UniqueID: feedTestID + "ccccccccccccc"})), 0o600))
 	require.NoError(t, feed.read(got.add))
 	require.Equal(t, []string{feedTestID + "bbbbbbbbbbbbb", feedTestID + "ccccccccccccc"}, got.ids())
 }
@@ -239,11 +277,11 @@ func TestFeedStartsOverWhenTheFileIsReplaced(t *testing.T) {
 	require.NoError(t, err)
 	got := &collected{}
 
-	appendFeed(t, path, feedLine(t, serverint.Interaction{UniqueID: feedTestID + "bbbbbbbbbbbbb"}))
+	appendFeed(t, path, feedLine(t, interactshTypes.Interaction{UniqueID: feedTestID + "bbbbbbbbbbbbb"}))
 	require.NoError(t, feed.read(got.add))
 
 	replacement := filepath.Join(t.TempDir(), "replacement.jsonl")
-	require.NoError(t, os.WriteFile(replacement, []byte(feedLine(t, serverint.Interaction{UniqueID: feedTestID + "ccccccccccccc"})), 0o600))
+	require.NoError(t, os.WriteFile(replacement, []byte(feedLine(t, interactshTypes.Interaction{UniqueID: feedTestID + "ccccccccccccc"})), 0o600))
 	require.NoError(t, os.Rename(replacement, path))
 	require.NoError(t, feed.read(got.add))
 	require.Equal(t, []string{feedTestID + "bbbbbbbbbbbbb", feedTestID + "ccccccccccccc"}, got.ids())
@@ -257,15 +295,49 @@ func TestFeedStartsOverWhenTheFileIsRewrittenInPlace(t *testing.T) {
 	require.NoError(t, err)
 	got := &collected{}
 
-	first := feedLine(t, serverint.Interaction{UniqueID: feedTestID + "bbbbbbbbbbbbb", Timestamp: time.Unix(1, 0).UTC()})
+	first := feedLine(t, interactshTypes.Interaction{UniqueID: feedTestID + "bbbbbbbbbbbbb", Timestamp: time.Unix(1, 0).UTC()})
 	appendFeed(t, path, first)
 	require.NoError(t, feed.read(got.add))
 
-	second := feedLine(t, serverint.Interaction{UniqueID: feedTestID + "ccccccccccccc", Timestamp: time.Unix(2, 0).UTC()})
+	second := feedLine(t, interactshTypes.Interaction{UniqueID: feedTestID + "ccccccccccccc", Timestamp: time.Unix(2, 0).UTC()})
 	require.Len(t, second, len(first))
 	require.NoError(t, os.WriteFile(path, []byte(second), 0o600)) // O_TRUNC keeps the inode
 	require.NoError(t, feed.read(got.add))
 	require.Equal(t, []string{feedTestID + "bbbbbbbbbbbbb", feedTestID + "ccccccccccccc"}, got.ids())
+}
+
+// A feed replaced by a smaller file between being opened and its first read
+// is read from the start of the new file.
+func TestFeedStartsOverWhenTheFileIsReplacedBeforeTheFirstRead(t *testing.T) {
+	path := newFeedFile(t)
+	appendFeed(t, path, feedLine(t, interactshTypes.Interaction{UniqueID: feedTestID + "aaaaaaaaaaaaa", RawRequest: strings.Repeat("x", 500)}))
+	feed, err := newFeedSource(path, feedTestID, "oob.example")
+	require.NoError(t, err)
+
+	replacement := filepath.Join(t.TempDir(), "replacement.jsonl")
+	require.NoError(t, os.WriteFile(replacement, []byte(feedLine(t, interactshTypes.Interaction{UniqueID: feedTestID + "ccccccccccccc"})), 0o600))
+	require.NoError(t, os.Rename(replacement, path))
+	got := &collected{}
+	require.NoError(t, feed.read(got.add))
+	require.Equal(t, []string{feedTestID + "ccccccccccccc"}, got.ids())
+}
+
+// A feed truncated in place and refilled to the same size between being
+// opened and its first read is read from the start: same inode, same size,
+// other lines.
+func TestFeedStartsOverWhenTheFileIsRewrittenInPlaceBeforeTheFirstRead(t *testing.T) {
+	path := newFeedFile(t)
+	first := feedLine(t, interactshTypes.Interaction{UniqueID: feedTestID + "bbbbbbbbbbbbb", Timestamp: time.Unix(1, 0).UTC()})
+	appendFeed(t, path, first)
+	feed, err := newFeedSource(path, feedTestID, "oob.example")
+	require.NoError(t, err)
+
+	second := feedLine(t, interactshTypes.Interaction{UniqueID: feedTestID + "ccccccccccccc", Timestamp: time.Unix(2, 0).UTC()})
+	require.Len(t, second, len(first))
+	require.NoError(t, os.WriteFile(path, []byte(second), 0o600)) // O_TRUNC keeps the inode
+	got := &collected{}
+	require.NoError(t, feed.read(got.add))
+	require.Equal(t, []string{feedTestID + "ccccccccccccc"}, got.ids())
 }
 
 // A feed that goes missing mid-scan is reported and read again from the start
@@ -276,14 +348,14 @@ func TestFeedRecoversWhenTheFileReappears(t *testing.T) {
 	require.NoError(t, err)
 	got := &collected{}
 
-	appendFeed(t, path, feedLine(t, serverint.Interaction{UniqueID: feedTestID + "bbbbbbbbbbbbb"}))
+	appendFeed(t, path, feedLine(t, interactshTypes.Interaction{UniqueID: feedTestID + "bbbbbbbbbbbbb"}))
 	require.NoError(t, feed.read(got.add))
 
 	require.NoError(t, os.Remove(path))
 	require.Error(t, feed.read(got.add))
 	feed.readLogged(got.add) // logs instead of failing the poll loop
 
-	require.NoError(t, os.WriteFile(path, []byte(feedLine(t, serverint.Interaction{UniqueID: feedTestID + "ccccccccccccc"})), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(feedLine(t, interactshTypes.Interaction{UniqueID: feedTestID + "ccccccccccccc"})), 0o600))
 	require.NoError(t, feed.read(got.add))
 	require.Equal(t, []string{feedTestID + "bbbbbbbbbbbbb", feedTestID + "ccccccccccccc"}, got.ids())
 }
@@ -291,7 +363,7 @@ func TestFeedRecoversWhenTheFileReappears(t *testing.T) {
 func TestFeedStartPollingRejectsBadArguments(t *testing.T) {
 	feed, err := newFeedSource(newFeedFile(t), feedTestID, "oob.example")
 	require.NoError(t, err)
-	require.Error(t, feed.StartPolling(0, func(*serverint.Interaction) {}))
+	require.Error(t, feed.StartPolling(0, func(*interactshTypes.Interaction) {}))
 	require.Error(t, feed.StartPolling(time.Second, nil))
 	require.Error(t, feed.StopPolling(), "rejected starts leave the feed idle")
 }
@@ -306,7 +378,7 @@ func TestFeedStopPollingReadsWhatArrivedLast(t *testing.T) {
 	require.Error(t, feed.StartPolling(time.Hour, got.add), "already polling")
 	require.Error(t, feed.Close(), "must stop polling first")
 
-	appendFeed(t, path, feedLine(t, serverint.Interaction{Protocol: "http", UniqueID: feedTestID + "bbbbbbbbbbbbb"}))
+	appendFeed(t, path, feedLine(t, interactshTypes.Interaction{Protocol: "http", UniqueID: feedTestID + "bbbbbbbbbbbbb"}))
 	require.NoError(t, feed.StopPolling())
 	require.Equal(t, []string{feedTestID + "bbbbbbbbbbbbb"}, got.ids())
 
@@ -331,6 +403,36 @@ func TestValidateFeedOptions(t *testing.T) {
 	require.Error(t, ValidateFeedOptions(feedTestID, strings.Repeat("a", 64)+".example", "feed.jsonl"), "labels stop at 63")
 	require.NoError(t, ValidateFeedOptions(feedTestID, strings.Repeat("a", 63)+".example", "feed.jsonl"))
 	require.NoError(t, ValidateFeedOptions(strings.ToUpper(feedTestID), "OOB.Example.", "feed.jsonl"))
+}
+
+// TestNewChecksTheFeed checks that a client in feed mode, made by the SDK
+// without the CLI's option checks, fails when it is made, not silently when
+// the first template asks for a URL.
+func TestNewChecksTheFeed(t *testing.T) {
+	feedOptions := func(path string) *Options {
+		options := DefaultOptions(&requestRoutingWriter{}, nil, &requestRoutingProgress{})
+		options.FeedPath = path
+		options.CorrelationID = feedTestID
+		options.Domain = "oob.example"
+		return options
+	}
+
+	_, err := New(feedOptions(newFeedFile(t)))
+	require.NoError(t, err)
+
+	_, err = New(feedOptions(filepath.Join(t.TempDir(), "missing.jsonl")))
+	require.ErrorContains(t, err, "could not open interactsh feed")
+
+	_, err = New(feedOptions(t.TempDir()))
+	require.ErrorContains(t, err, "is not a regular file")
+
+	options := feedOptions(newFeedFile(t))
+	options.Domain = ""
+	_, err = New(options)
+	require.ErrorContains(t, err, "must be set together")
+
+	_, err = New(DefaultOptions(&requestRoutingWriter{}, nil, &requestRoutingProgress{}))
+	require.NoError(t, err, "without a feed nothing is checked")
 }
 
 // A template's interaction URL comes from the feed registration and the
@@ -375,7 +477,7 @@ func TestClientMatchesAnInteractionFromTheFeed(t *testing.T) {
 	})
 
 	label := strings.TrimSuffix(url, ".oob.example")
-	appendFeed(t, path, feedLine(t, serverint.Interaction{
+	appendFeed(t, path, feedLine(t, interactshTypes.Interaction{
 		Protocol:      "dns",
 		UniqueID:      label,
 		FullId:        label,

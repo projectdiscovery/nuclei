@@ -161,6 +161,17 @@ func (s *RequestScope) Close() {
 
 // New returns a new interactsh server client
 func New(options *Options) (*Client, error) {
+	// The source is first made when a template asks for a URL, where a
+	// failure only leaves each OOB template with unresolved variables: in
+	// feed mode, check the feed now.
+	if options.FeedPath != "" {
+		if err := ValidateFeedOptions(options.CorrelationID, options.Domain, options.FeedPath); err != nil {
+			return nil, err
+		}
+		if err := CheckFeedFile(options.FeedPath); err != nil {
+			return nil, err
+		}
+	}
 	interactClient := &Client{
 		eviction:         options.Eviction,
 		options:          options,
