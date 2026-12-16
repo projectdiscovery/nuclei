@@ -404,6 +404,7 @@ func parseTemplate(catalog catalog.Catalog, templatePath string) (*templates.Tem
 	executorOpts := &protocols.ExecutorOptions{
 		Catalog: catalog,
 		Options: defaultOpts,
+		Parser:  templates.NewParser(),
 	}
 	reader, err := executorOpts.Catalog.OpenFile(templatePath)
 	if err != nil {

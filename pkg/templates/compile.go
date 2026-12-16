@@ -232,7 +232,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 			return nil, readErr
 		}
 
-		template, cacheableTemplate, err = parseTemplateFromData(data, preprocessor, options)
+		template, cacheableTemplate, err = parseTemplateFromData(data, preprocessor, options, false)
 	}
 
 	if err != nil {
@@ -383,7 +383,7 @@ func cloneWorkflowMatchers(items []*workflows.Matcher) []*workflows.Matcher {
 
 func parseCachedTemplate(cached *Template, data []byte, preprocessor Preprocessor, options *protocols.ExecutorOptions) (*Template, *Template, error) {
 	if hasTemplatePreprocessor(data, preprocessor) {
-		return parseTemplateFromData(data, preprocessor, options)
+		return parseTemplateFromData(data, preprocessor, options, false)
 	}
 
 	template, err := prepareTemplate(cloneTemplate(cached), options)
@@ -745,13 +745,15 @@ func ParseTemplateFromReader(reader io.Reader, preprocessor Preprocessor, option
 		return nil, err
 	}
 
-	template, _, err := parseTemplateFromData(data, preprocessor, options)
+	template, _, err := parseTemplateFromData(data, preprocessor, options, true)
 	return template, err
 }
 
 // parseTemplateFromData parses and compiles template data while also returning
 // the prepared pre-compilation template definition that is safe to cache.
-func parseTemplateFromData(data []byte, preprocessor Preprocessor, options *protocols.ExecutorOptions) (*Template, *Template, error) {
+// honourParserStrictness is true for [ParseTemplateFromReader]; file parsing
+// keeps its historical lax decoding.
+func parseTemplateFromData(data []byte, preprocessor Preprocessor, options *protocols.ExecutorOptions, honourParserStrictness bool) (*Template, *Template, error) {
 	// a preprocessor is a variable like
 	// {{randstr}} which is replaced before unmarshalling
 	// as it is known to be a random static value per template
@@ -760,7 +762,7 @@ func parseTemplateFromData(data []byte, preprocessor Preprocessor, options *prot
 
 	if !hasPreprocessor {
 		// if no preprocessors exists parse template and exit
-		template, err := parseTemplateNoVerify(data, options)
+		template, err := parseTemplateNoVerify(data, options, honourParserStrictness)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -790,7 +792,7 @@ func parseTemplateFromData(data []byte, preprocessor Preprocessor, options *prot
 		generatedConstants = generators.MergeMaps(generatedConstants, replaced)
 	}
 
-	template, err := parseTemplateNoVerify(processedData, options)
+	template, err := parseTemplateNoVerify(processedData, options, honourParserStrictness)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -832,13 +834,18 @@ func verifyAndCompileTemplate(template *Template, data []byte) error {
 }
 
 // parseTemplateNoVerify parses the template without applying any verification.
-// Decoding still follows the driving parser's strictness: templates arriving
-// through [ParseTemplateFromReader] must be rejected for unknown fields the
-// same way the file path rejects them, and a template holding a preprocessor is
-// decoded here rather than by [Parser.parseTemplate].
-func parseTemplateNoVerify(data []byte, srcOptions *protocols.ExecutorOptions) (*Template, error) {
+// When honourParserStrictness is true, as on the [ParseTemplateFromReader]
+// path, decoding follows the driving parser's strictness so reader templates
+// reject unknown fields and duplicate keys the same way the strict file parser
+// does. A template holding a preprocessor is decoded here rather than by
+// [Parser.parseTemplate]. File parsing passes false to keep its historical lax
+// decoding.
+func parseTemplateNoVerify(data []byte, srcOptions *protocols.ExecutorOptions, honourParserStrictness bool) (*Template, error) {
 	template := &Template{}
-	noStrictSyntax := templateNoStrictSyntax(srcOptions)
+	noStrictSyntax := true
+	if honourParserStrictness {
+		noStrictSyntax = templateNoStrictSyntax(srcOptions)
+	}
 
 	var err error
 

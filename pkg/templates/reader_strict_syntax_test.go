@@ -1,6 +1,8 @@
 package templates_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -69,4 +71,84 @@ http:
 		require.NoError(t, err, "NoStrictSyntax on the options must be honoured")
 		require.Equal(t, "reader-strict", parsed.ID)
 	})
+}
+
+func TestParseTemplateFromReaderWithoutParserStaysLax(t *testing.T) {
+	setup()
+
+	source := `id: reader-no-parser
+info:
+  name: reader no parser
+  author: pdteam
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    bogus_field: typo
+    matchers:
+      - type: word
+        words:
+          - HTTP
+`
+	opts := executerOpts.Copy()
+	opts.Parser = nil
+
+	parsed, err := templates.ParseTemplateFromReader(strings.NewReader(source), nil, opts)
+	require.NoError(t, err, "options without a parser keep the historical lax behaviour")
+	require.Equal(t, "reader-no-parser", parsed.ID)
+}
+
+func TestParseTemplateFromReaderStrictRejectsDuplicateKeys(t *testing.T) {
+	setup()
+
+	source := `id: reader-duplicate
+id: reader-duplicate-overwrite
+info:
+  name: reader duplicate
+  author: pdteam
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers:
+      - type: word
+        words:
+          - HTTP
+`
+	opts := executerOpts.Copy()
+	opts.Parser = templates.NewParser()
+
+	_, err := templates.ParseTemplateFromReader(strings.NewReader(source), nil, opts)
+	require.ErrorContains(t, err, "already", "strict reader must reject duplicate keys")
+}
+
+func TestParseFileKeepsLaxDecodingForStrictParser(t *testing.T) {
+	setup()
+
+	source := `id: file-lax
+info:
+  name: file lax
+  author: pdteam
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    bogus_field: typo
+    matchers:
+      - type: word
+        words:
+          - HTTP
+`
+	path := filepath.Join(t.TempDir(), "lax-file.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(source), 0o600))
+
+	opts := executerOpts.Copy()
+	opts.Parser = templates.NewParser()
+
+	parsed, err := templates.Parse(path, nil, opts)
+	require.NoError(t, err, "direct file parsing keeps its historical lax decoding")
+	require.Equal(t, "file-lax", parsed.ID)
 }
