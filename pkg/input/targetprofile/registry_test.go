@@ -325,9 +325,10 @@ func withAffectedVersions(tpl *templates.Template, constraints ...any) *template
 func TestBindTechSkipsTemplatesOutsideAffectedVersions(t *testing.T) {
 	tomcatCVE := withAffectedVersions(newTemplate("http/cves/tomcat-cve.yaml", "tomcat-cve", severity.High, "tomcat", "cve", "tomcat"), ">= 9.0.0, < 9.0.31", "< 8.5.51")
 	badRange := withAffectedVersions(newTemplate("http/cves/tomcat-bad.yaml", "tomcat-bad", severity.High, "tomcat", "cve", "tomcat"), "not a range")
+	exact := withAffectedVersions(newTemplate("http/cves/tomcat-exact.yaml", "tomcat-exact", severity.High, "tomcat", "cve", "tomcat"), "== 9.0.30")
 	// bound to tomcat through its tags only, so its product's version is unknown
 	ghostcatRanged := withAffectedVersions(ghostcat, "< 9.0.31")
-	tpls := []*templates.Template{tomcatCVE, badRange, ghostcatRanged, tomcatPanel}
+	tpls := []*templates.Template{tomcatCVE, badRange, exact, ghostcatRanged, tomcatPanel}
 
 	r := NewRegistry(templatesDir)
 	for target, versions := range map[string]map[string]string{
@@ -341,10 +342,10 @@ func TestBindTechSkipsTemplatesOutsideAffectedVersions(t *testing.T) {
 	}
 	r.Prepare(tpls)
 
-	all := []string{"tomcat-cve", "tomcat-bad", "CVE-2020-1938", "tomcat-panel"}
-	require.Equal(t, all, selectedFrom(t, r, "https://vulnerable.example", tpls))
-	require.Equal(t, all, selectedFrom(t, r, "https://old.example", tpls), "any one range is enough")
-	require.Equal(t, []string{"tomcat-bad", "CVE-2020-1938", "tomcat-panel"}, selectedFrom(t, r, "https://patched.example", tpls), "only the template whose ranges exclude 10.1.0 is skipped")
+	all := []string{"tomcat-cve", "tomcat-bad", "tomcat-exact", "CVE-2020-1938", "tomcat-panel"}
+	require.Equal(t, all, selectedFrom(t, r, "https://vulnerable.example", tpls), "== is equality, as in compare_versions")
+	require.Equal(t, []string{"tomcat-cve", "tomcat-bad", "CVE-2020-1938", "tomcat-panel"}, selectedFrom(t, r, "https://old.example", tpls), "any one range is enough")
+	require.Equal(t, []string{"tomcat-bad", "CVE-2020-1938", "tomcat-panel"}, selectedFrom(t, r, "https://patched.example", tpls), "only templates whose ranges exclude 10.1.0 are skipped")
 	require.Equal(t, all, selectedFrom(t, r, "https://garbled.example", tpls), "a version that does not parse skips nothing")
 	require.Equal(t, all, selectedFrom(t, r, "https://unknown.example", tpls))
 
