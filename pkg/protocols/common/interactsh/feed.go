@@ -38,12 +38,15 @@ const idAlphabet = "0123456789abcdefghijklmnopqrstuv"
 // nonceAlphabet is z-base-32, the alphabet interactsh nonces are drawn from.
 const nonceAlphabet = "ybndrfg8ejkmcpqxot1uwisza345h769"
 
+// maxHostnameLength is the longest host name DNS allows, without the root dot.
+const maxHostnameLength = 253
+
 // maxFeedLine bounds one interaction line; a longer one is dropped.
 const maxFeedLine = 4 << 20
 
-// feedTailSize is how many bytes before the read offset are remembered to tell
-// the file read before from one that took its place under the same inode: the
-// last lines read, which a rewritten feed does not repeat at the same offset.
+// feedTailSize is how many of the last bytes read are kept. If the bytes just
+// before the read offset no longer match them, the file was rewritten or
+// replaced under the same inode, and reading starts over.
 const feedTailSize = 4 << 10
 
 type feedState uint8
@@ -55,7 +58,7 @@ const (
 	feedClosed
 )
 
-// feedSource serves a registration that another program made and polls: it
+// feedSource serves a registration that another program owns and polls. It
 // builds interaction URLs from that registration's correlation id and domain,
 // and reads the interactions the owner appends to a file, one JSON object per
 // line in interactsh's format. Nuclei never talks to the interactsh server, so
@@ -227,12 +230,12 @@ func (s *feedSource) read(callback client.InteractionCallback) error {
 	if err != nil {
 		return err
 	}
-	// A new inode is a new file, but the old inode is no proof of the old
-	// file: one deleted and recreated can get it back, and one truncated in
-	// place keeps it, both possibly refilled past the offset by now. The bytes
-	// before the offset tell those apart.
+	// Start over if the file was replaced or rewritten. A different inode
+	// means a new file, but the same inode does not prove it is the same file:
+	// a file deleted and recreated can reuse the inode, one truncated in place
+	// keeps it, and either may have grown past the offset since. Comparing the
+	// bytes just before the offset with the ones read there catches both.
 	if s.fileInfo != nil && (!os.SameFile(s.fileInfo, info) || info.Size() < s.offset || !s.tailMatches(file)) {
-		// Replaced or rewritten: start over.
 		s.offset, s.tail, s.partial, s.discarding = 0, nil, nil, false
 	}
 	s.fileInfo = info
@@ -240,9 +243,9 @@ func (s *feedSource) read(callback client.InteractionCallback) error {
 		return err
 	}
 
-	// Read only what the file held when this read began: a feed that grows as
-	// fast as it is read would otherwise keep the read, and StopPolling, from
-	// ever returning. Later lines wait for the next read.
+	// Read only up to the size the file had when this read began. Otherwise a
+	// feed that grows as fast as it is read would keep this read, and so
+	// StopPolling, from ever returning. Later lines are read next time.
 	reader := bufio.NewReaderSize(io.LimitReader(file, info.Size()-s.offset), 32*1024)
 	for {
 		data, readErr := reader.ReadSlice('\n')
@@ -348,12 +351,17 @@ func ValidateFeedOptions(correlationID, domain, path string) error {
 	if !validFeedDomain(domain) {
 		return fmt.Errorf("-interactsh-domain must be a bare domain without scheme, port or path: %q", domain)
 	}
+	// URL puts one label (correlation id plus nonce) and a dot in front of
+	// the domain, and the whole host name must fit in DNS's 253 bytes.
+	if maxDomain := maxHostnameLength - settings.CorrelationIdLengthDefault - settings.CorrelationIdNonceLengthDefault - 1; len(strings.TrimSuffix(domain, ".")) > maxDomain {
+		return fmt.Errorf("-interactsh-domain must be at most %d bytes, so the interaction host names stay within %d: %q", maxDomain, maxHostnameLength, domain)
+	}
 	return nil
 }
 
-// CheckFeedFile checks that path is a feed that can be read: a regular file,
-// since the feed is read by size and offset, that opens. A FIFO is rejected
-// before the open, which would block until a writer appeared.
+// CheckFeedFile checks that path is a regular file that can be opened. The
+// feed is read by size and offset, which only a regular file has. The type is
+// checked before opening, because opening a FIFO blocks until a writer appears.
 func CheckFeedFile(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {

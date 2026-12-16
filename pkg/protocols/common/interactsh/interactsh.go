@@ -161,15 +161,18 @@ func (s *RequestScope) Close() {
 
 // New returns a new interactsh server client
 func New(options *Options) (*Client, error) {
-	// The source is first made when a template asks for a URL, where a
-	// failure only leaves each OOB template with unresolved variables: in
-	// feed mode, check the feed now.
+	// In feed mode, check the feed now. The source is otherwise only created
+	// when the first template asks for a URL, and a failure there just leaves
+	// every OOB template with unresolved variables.
 	if options.FeedPath != "" {
 		if err := ValidateFeedOptions(options.CorrelationID, options.Domain, options.FeedPath); err != nil {
 			return nil, err
 		}
 		if err := CheckFeedFile(options.FeedPath); err != nil {
 			return nil, err
+		}
+		if options.PollDuration <= 0 {
+			return nil, errors.New("interactsh feed poll duration must be positive")
 		}
 	}
 	interactClient := &Client{
@@ -222,8 +225,6 @@ func (c *Client) poll() error {
 		return err
 	}
 
-	c.interactsh = interactsh
-
 	interactURL := interactsh.URL()
 	interactDomain := interactURL[strings.Index(interactURL, ".")+1:]
 	if c.options.FeedPath != "" {
@@ -271,8 +272,13 @@ func (c *Client) poll() error {
 	})
 
 	if err != nil {
+		_ = interactsh.Close()
 		return errkit.Wrap(err, "could not perform interactsh polling")
 	}
+	// Store the source only once polling has started. URL calls after the
+	// first use the stored source without retrying setup, so a source that is
+	// not polling must never be stored: its URLs would never be read.
+	c.interactsh = interactsh
 	return nil
 }
 

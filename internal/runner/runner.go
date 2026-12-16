@@ -456,6 +456,11 @@ func New(options *types.Options) (*Runner, error) {
 
 	interactshClient, err := interactsh.New(opts)
 	if err != nil {
+		// In feed mode the user explicitly asked for OOB testing, so stop instead
+		// of scanning without an interactsh client and skipping every OOB template.
+		if opts.FeedPath != "" {
+			return nil, errors.Wrap(err, "could not create interactsh client")
+		}
 		runner.Logger.Error().Msgf("Could not create interactsh client: %s", err)
 	} else {
 		runner.interactsh = interactshClient

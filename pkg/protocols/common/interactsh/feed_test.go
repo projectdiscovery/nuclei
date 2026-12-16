@@ -223,9 +223,9 @@ func TestFeedDropsLinesOverTheLimit(t *testing.T) {
 	next := feedLine(t, interactshTypes.Interaction{Protocol: "dns", UniqueID: feedTestID + "ccccccccccccc"})
 
 	for name, line := range map[string]string{
-		// Ends in the chunk after the one that reaches the limit.
+		// Ends in the read chunk after the one that crosses the limit.
 		"complete just over the limit": big,
-		// Crosses the limit chunks before its end, which are skipped.
+		// Crosses the limit several chunks before its end; those are skipped.
 		"complete far over the limit": bigLine(100 * 1024),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -287,8 +287,8 @@ func TestFeedStartsOverWhenTheFileIsReplaced(t *testing.T) {
 	require.Equal(t, []string{feedTestID + "bbbbbbbbbbbbb", feedTestID + "ccccccccccccc"}, got.ids())
 }
 
-// Truncated in place and refilled to where it was read up to between two
-// reads: same inode, same size, other lines.
+// A feed truncated in place between two reads, and refilled to the size
+// already read, is read from the start: same inode, same size, other lines.
 func TestFeedStartsOverWhenTheFileIsRewrittenInPlace(t *testing.T) {
 	path := newFeedFile(t)
 	feed, err := newFeedSource(path, feedTestID, "oob.example")
@@ -322,8 +322,8 @@ func TestFeedStartsOverWhenTheFileIsReplacedBeforeTheFirstRead(t *testing.T) {
 	require.Equal(t, []string{feedTestID + "ccccccccccccc"}, got.ids())
 }
 
-// A feed truncated in place and refilled to the same size between being
-// opened and its first read is read from the start: same inode, same size,
+// A feed truncated in place between being opened and its first read, and
+// refilled to the same size, is read from the start: same inode, same size,
 // other lines.
 func TestFeedStartsOverWhenTheFileIsRewrittenInPlaceBeforeTheFirstRead(t *testing.T) {
 	path := newFeedFile(t)
@@ -405,6 +405,22 @@ func TestValidateFeedOptions(t *testing.T) {
 	require.NoError(t, ValidateFeedOptions(strings.ToUpper(feedTestID), "OOB.Example.", "feed.jsonl"))
 }
 
+// TestValidateFeedOptionsBoundsTheHostName checks that a domain is accepted
+// only as long as the URLs built under it stay within DNS's 253 bytes.
+func TestValidateFeedOptionsBoundsTheHostName(t *testing.T) {
+	label := strings.Repeat("a", 63)
+	longest := label + "." + label + "." + label + "." + strings.Repeat("a", 27)
+	require.Len(t, longest, 219)
+
+	require.NoError(t, ValidateFeedOptions(feedTestID, longest, "feed.jsonl"))
+	require.NoError(t, ValidateFeedOptions(feedTestID, longest+".", "feed.jsonl"), "the root dot does not count")
+	require.ErrorContains(t, ValidateFeedOptions(feedTestID, longest+"a", "feed.jsonl"), "at most 219 bytes")
+
+	feed, err := newFeedSource(newFeedFile(t), feedTestID, longest+".")
+	require.NoError(t, err)
+	require.Len(t, feed.URL(), maxHostnameLength, "the longest domain gives the longest host name")
+}
+
 // TestNewChecksTheFeed checks that a client in feed mode, made by the SDK
 // without the CLI's option checks, fails when it is made, not silently when
 // the first template asks for a URL.
@@ -431,8 +447,31 @@ func TestNewChecksTheFeed(t *testing.T) {
 	_, err = New(options)
 	require.ErrorContains(t, err, "must be set together")
 
+	options = feedOptions(newFeedFile(t))
+	options.PollDuration = 0
+	_, err = New(options)
+	require.ErrorContains(t, err, "poll duration must be positive")
+
 	_, err = New(DefaultOptions(&requestRoutingWriter{}, nil, &requestRoutingProgress{}))
 	require.NoError(t, err, "without a feed nothing is checked")
+}
+
+// TestClientIssuesNoURLsWhenPollingFails checks that a source whose polling
+// failed to start is never used: every URL call fails, not only the first.
+func TestClientIssuesNoURLsWhenPollingFails(t *testing.T) {
+	options := DefaultOptions(&requestRoutingWriter{}, nil, &requestRoutingProgress{})
+	options.FeedPath = newFeedFile(t)
+	options.CorrelationID = feedTestID
+	options.Domain = "oob.example"
+	client, err := New(options)
+	require.NoError(t, err)
+	client.pollDuration = 0 // the feed refuses to poll at this duration
+
+	_, err = client.URL()
+	require.Error(t, err)
+	url, err := client.URL()
+	require.Error(t, err, "the second call has no source either")
+	require.Empty(t, url)
 }
 
 // A template's interaction URL comes from the feed registration and the
