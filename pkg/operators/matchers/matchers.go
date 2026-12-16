@@ -178,6 +178,7 @@ type Matcher struct {
 	condition     ConditionType // todo: this field should be the one used for overridden marshal ops
 	matcherType   MatcherType
 	binaryDecoded []string
+	hexWords      []bool
 	regexCompiled []*regexp.Regexp
 	dslCompiled   []*govaluate.EvaluableExpression
 	llmClient     LLMClient

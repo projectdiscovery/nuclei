@@ -63,6 +63,12 @@ func (matcher *Matcher) MatchWords(corpus string, data map[string]interface{}) (
 
 // MatchWordsWithOptions matches words with the current scan's DSL network policy.
 func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]interface{}, options *types.Options) (bool, []string) {
+	// A hex matcher holds two kinds of word. One that decoded is a byte pattern,
+	// folded on its ASCII letters only (see asciiLowerBytes). One that did not
+	// decode is text, folded the way a plain word matcher folds it. So the corpus
+	// is folded for the byte patterns first, and for the text words on first use.
+	var textCorpus string
+	textCorpusFolded := false
 	if matcher.CaseInsensitive {
 		if matcher.Encoding == "hex" {
 			// The corpus is folded the way the hex words are; see asciiLowerBytes.
@@ -100,16 +106,26 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 		} else {
 			word = result.Text
 		}
+		corpusForWord := corpus
 		if matcher.CaseInsensitive {
-			if matcher.Encoding == "hex" {
+			if matcher.Encoding == "hex" && matcher.isHexWord(i) {
 				// Fold the decoded bytes, never strings.ToLower; see asciiLowerBytes.
 				word = asciiLowerBytes(word)
 			} else {
 				word = strings.ToLower(word)
+				if matcher.Encoding == "hex" {
+					// A word that did not decode is text, so it is compared with the
+					// corpus folded the way a plain word matcher folds it.
+					if !textCorpusFolded {
+						textCorpus = strings.ToLower(corpus)
+						textCorpusFolded = true
+					}
+					corpusForWord = textCorpus
+				}
 			}
 		}
 		// Continue if the word doesn't match
-		if !strings.Contains(corpus, word) {
+		if !strings.Contains(corpusForWord, word) {
 			// If we are in an AND request and a match failed,
 			// return false as the AND condition fails on any single mismatch.
 			switch matcher.condition {
@@ -565,6 +581,12 @@ func toLowerFrom(s string, n int, upper bool) string {
 		b.WriteRune(unicode.ToLower(r))
 	}
 	return b.String()
+}
+
+// isHexWord reports whether the word at i decoded from hex, so it is a byte
+// pattern rather than text.
+func (matcher *Matcher) isHexWord(i int) bool {
+	return i < len(matcher.hexWords) && matcher.hexWords[i]
 }
 
 // asciiLowerBytes returns s with its ASCII upper case letters folded to lower
