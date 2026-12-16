@@ -40,6 +40,8 @@ func TestExecuteXMLBodyEscapesOriginalAndKeepsPayload(t *testing.T) {
 		{name: "replace-regex matching original", body: `<r><a>&amp;amp;p</a><b>1</b></r>`, ruleType: "replace-regex", replaceRegex: "amp;p", payload: "p", expected: `<r><a>&amp;p</a><b>1</b></r>`},
 		{name: "replace xinclude", ruleType: "replace", payload: xinclude, expected: `<r><a>` + xinclude + `</a><b>1</b></r>`},
 		{name: "postfix xxe", ruleType: "postfix", payload: xxe, expected: `<r><a>x &amp; y` + xxe + `</a><b>1</b></r>`},
+		{name: "replace plain ampersand", ruleType: "replace", payload: "a & b", expected: `<r><a>a &amp; b</a><b>1</b></r>`},
+		{name: "replace linked issue payload", ruleType: "replace", payload: `"><x>&`, expected: `<r><a>"&gt;&lt;x&gt;&amp;</a><b>1</b></r>`},
 	}
 
 	for _, item := range items {
@@ -81,4 +83,77 @@ func TestExecuteXMLBodyEscapesOriginalAndKeepsPayload(t *testing.T) {
 			require.Equal(t, []string{item.expected}, got)
 		})
 	}
+}
+
+type orderedBodyComponent struct {
+	*component.Body
+	keys []string
+}
+
+func (c *orderedBodyComponent) Iterate(callback func(key string, value interface{}) error) error {
+	values := make(map[string]interface{})
+	if err := c.Body.Iterate(func(key string, value interface{}) error {
+		values[key] = value
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, key := range c.keys {
+		value, ok := values[key]
+		if !ok {
+			continue
+		}
+		if err := callback(key, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestExecuteXMLBodyRestoresRepeatedElement(t *testing.T) {
+	const (
+		target = "http://127.0.0.1/xml"
+		body   = `<r><a>x &amp; y</a><a>z</a><c>1</c></r>`
+	)
+	rule := &Rule{
+		Part: component.RequestBodyComponent,
+		Type: "replace",
+		Mode: "single",
+		Keys: []string{"r~a", "r~c"},
+		Fuzz: SliceOrMapSlice{Value: []string{"'"}},
+	}
+	require.NoError(t, rule.Compile(nil, &protocols.ExecutorOptions{
+		Variables:  newFuzzTestVariables(),
+		Options:    &types.Options{},
+		Interactsh: &interactsh.Client{},
+	}))
+
+	req, err := retryablehttp.NewRequest(http.MethodPost, target, strings.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/xml")
+
+	bodyComponent := component.NewBody()
+	parsed, err := bodyComponent.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	var got []string
+	input := &ExecuteRuleInput{
+		Input: contextargs.NewWithInput(context.Background(), target),
+		Callback: func(gr GeneratedRequest) bool {
+			data, err := io.ReadAll(gr.Request.Body)
+			require.NoError(t, err)
+			got = append(got, string(data))
+			return true
+		},
+	}
+	err = rule.executePartComponentOnValues(input, "'", "'", &orderedBodyComponent{
+		Body: bodyComponent,
+		keys: []string{"r~a", "r~c"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		`<r><a>x &amp; y</a><a>'</a><c>1</c></r>`,
+		`<r><a>x &amp; y</a><a>z</a><c>'</c></r>`,
+	}, got)
 }

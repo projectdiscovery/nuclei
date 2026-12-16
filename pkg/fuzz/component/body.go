@@ -22,8 +22,9 @@ type Body struct {
 }
 
 var (
-	_ Component    = &Body{}
-	_ ValueEscaper = &Body{}
+	_ Component      = &Body{}
+	_ ValueEscaper   = &Body{}
+	_ PayloadEscaper = &Body{}
 )
 
 // NewBody creates a new body component
@@ -149,6 +150,15 @@ func (b *Body) EscapeValue(key, value string) string {
 		return value
 	}
 	return b.value.Escape(key, value)
+}
+
+// EscapePayload escapes a plain payload of key the way the body encoder writes
+// it, while markup payloads are kept as is
+func (b *Body) EscapePayload(key, value string) string {
+	if b.value == nil {
+		return value
+	}
+	return b.value.EscapePayload(key, value)
 }
 
 // Delete deletes a key from the component

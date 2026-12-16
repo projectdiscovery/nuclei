@@ -1,7 +1,9 @@
 package dataformat
 
 import (
+	"encoding/xml"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 
@@ -63,6 +65,50 @@ func EscapeXML(value string, attribute bool) string {
 		return xmlAttrEscaper.Replace(value)
 	}
 	return xmlTextEscaper.Replace(value)
+}
+
+// IsXMLMarkup reports whether value is complete XML markup that Encode should
+// write as is rather than escape. Plain text with stray angle brackets, an
+// incomplete tag, or bare ampersands is not markup.
+func IsXMLMarkup(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return false
+	}
+	if strings.HasPrefix(trimmed, "<!DOCTYPE") {
+		return true
+	}
+	if strings.Contains(value, "<![CDATA[") && strings.HasSuffix(trimmed, "]]>") {
+		return true
+	}
+	decoder := xml.NewDecoder(strings.NewReader(value))
+	depth := 0
+	sawMarkup := false
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return false
+		}
+		switch token.(type) {
+		case xml.StartElement:
+			depth++
+			sawMarkup = true
+		case xml.EndElement:
+			depth--
+		case xml.Directive, xml.ProcInst, xml.Comment:
+			sawMarkup = true
+		}
+	}
+	if depth != 0 {
+		return false
+	}
+	if sawMarkup {
+		return true
+	}
+	return strings.Contains(value, "&") && strings.Contains(value, ";")
 }
 
 // escapeXMLValues returns a copy of value with its strings escaped for XML.

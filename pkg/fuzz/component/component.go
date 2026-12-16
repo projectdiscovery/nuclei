@@ -59,6 +59,12 @@ type ValueEscaper interface {
 	SetRawValue(key, value string) error
 }
 
+// PayloadEscaper is implemented by components that escape plain payloads while
+// keeping markup payloads as they are.
+type PayloadEscaper interface {
+	EscapePayload(key, value string) string
+}
+
 const (
 	// RequestBodyComponent is the name of the request body component
 	RequestBodyComponent = "body"

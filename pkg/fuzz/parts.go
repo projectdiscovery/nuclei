@@ -92,7 +92,7 @@ func (rule *Rule) executePartComponentOnValues(input *ExecuteRuleInput, payloadS
 				return qerr
 			}
 
-			err = ruleComponent.SetValue(key, valueStr) // change back to previous value for temp
+			err = ruleComponent.SetValue(key, restoreComponentValue(ruleComponent, value, valueStr)) // change back to previous value for temp
 			if err != nil {
 				return err
 			}
@@ -159,7 +159,7 @@ func (rule *Rule) executePartComponentOnKV(input *ExecuteRuleInput, payload Valu
 
 			// after building change back to original value to avoid repeating it in further requests
 			if origKey != "" {
-				err = ruleComponent.SetValue(origKey, types.ToString(origValue)) // change back to previous value for temp
+				err = ruleComponent.SetValue(origKey, restoreComponentValue(ruleComponent, origValue, types.ToString(origValue))) // change back to previous value for temp
 				if err != nil {
 					return err
 				}
@@ -222,7 +222,7 @@ func (rule *Rule) executeEvaluate(input *ExecuteRuleInput, key, value, payload s
 
 // executeEvaluateOn is executeEvaluate for a value of ruleComponent. When the
 // component escapes the values it decoded, the parts of value joined with the
-// payload are escaped and the payload is kept as it is.
+// payload are escaped and a plain payload is escaped while markup is kept.
 func (rule *Rule) executeEvaluateOn(input *ExecuteRuleInput, ruleComponent component.Component, key, value, payload string, interactshURLs []string) (string, []string, error) {
 	values := generators.MergeMaps(rule.options.Variables.GetAll(), map[string]interface{}{
 		"value": value,
@@ -243,9 +243,26 @@ func (rule *Rule) executeEvaluateOn(input *ExecuteRuleInput, ruleComponent compo
 	if escaper, ok := ruleComponent.(component.ValueEscaper); ok {
 		escape = func(s string) string { return escaper.EscapeValue(key, s) }
 	}
-	replaced := rule.executeRuleTypes(input, value, result.Text, escape)
+	replacement := result.Text
+	if escaper, ok := ruleComponent.(component.PayloadEscaper); ok {
+		replacement = escaper.EscapePayload(key, replacement)
+	}
+	replaced := rule.executeRuleTypes(input, value, replacement, escape)
 
 	return replaced, result.InteractURLs, nil
+}
+
+// restoreComponentValue returns the value to set to restore a component value.
+// Components that escape decoded values keep repeated elements as a slice whose
+// last element is the one SetValue changes, so restore that element instead of
+// the string form of the whole slice.
+func restoreComponentValue(ruleComponent component.Component, value interface{}, fallback string) string {
+	if _, ok := ruleComponent.(component.ValueEscaper); ok {
+		if list, ok := value.([]interface{}); ok && len(list) > 0 {
+			return types.ToString(list[len(list)-1])
+		}
+	}
+	return fallback
 }
 
 // setEvaluatedValue sets a value returned by executeEvaluateOn for

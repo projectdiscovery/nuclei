@@ -86,9 +86,10 @@ func (v *Value) SetParsed(data dataformat.KV, dataFormat string) {
 }
 
 // storedValue returns value in the form it is kept for key. The XML encoder
-// escapes the values it decoded, so a value that differs from the decoded
-// one, such as a fuzz payload carrying markup, is kept as raw XML. Setting the
-// decoded value back restores the escaped form.
+// escapes plain string values and writes RawXML as is. Markup payloads, and
+// markup appended to the decoded value such as an analyzer probe, are kept as
+// RawXML with the decoded part escaped. Setting the decoded value back restores
+// the escaped form.
 func (v *Value) storedValue(key, value string) interface{} {
 	if v.dataFormat != dataformat.XMLDataFormat {
 		return value
@@ -100,7 +101,15 @@ func (v *Value) storedValue(key, value string) interface{} {
 	if decoded == value {
 		return value
 	}
-	return dataformat.RawXML(value)
+	if original, ok := decoded.(string); ok && strings.HasPrefix(value, original) {
+		if suffix := value[len(original):]; dataformat.IsXMLMarkup(suffix) {
+			return dataformat.RawXML(v.Escape(key, original) + suffix)
+		}
+	}
+	if dataformat.IsXMLMarkup(value) {
+		return dataformat.RawXML(value)
+	}
+	return value
 }
 
 // Escape returns value, decoded from key, in the form the encoder writes it,
@@ -111,6 +120,15 @@ func (v *Value) Escape(key, value string) string {
 	}
 	name := key[strings.LastIndex(key, flatOpts.Delimiter)+1:]
 	return dataformat.EscapeXML(value, strings.HasPrefix(name, "-"))
+}
+
+// EscapePayload escapes a payload joined with decoded values unless the payload
+// is markup, which is kept as is.
+func (v *Value) EscapePayload(key, value string) string {
+	if v.dataFormat != dataformat.XMLDataFormat || dataformat.IsXMLMarkup(value) {
+		return value
+	}
+	return v.Escape(key, value)
 }
 
 // SetParsedValue sets the parsed value for a key

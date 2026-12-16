@@ -111,6 +111,15 @@ func TestBodyXMLComponentKeepsPayloadMarkup(t *testing.T) {
 	require.NoError(t, bodyComponent.SetValue("r~b", "x & y"))
 	require.Equal(t, `<r id="a&amp;b"><a>1</a><b>x &amp; y</b></r>`, rebuild())
 
+	require.NoError(t, bodyComponent.SetValue("r~a", `"><x>&`))
+	require.Equal(t, `<r id="a&amp;b"><a>"&gt;&lt;x&gt;&amp;</a><b>x &amp; y</b></r>`, rebuild())
+
+	require.NoError(t, bodyComponent.SetValue("r~a", "a & b"))
+	require.Equal(t, `<r id="a&amp;b"><a>a &amp; b</a><b>x &amp; y</b></r>`, rebuild())
+
+	require.NoError(t, bodyComponent.SetValue("r~-id", `a"&b`))
+	require.Equal(t, `<r id="a&quot;&amp;b"><a>a &amp; b</a><b>x &amp; y</b></r>`, rebuild())
+
 	escaper, ok := bodyComponent.(ValueEscaper)
 	require.True(t, ok)
 	require.Equal(t, "x &amp; y", escaper.EscapeValue("r~b", "x & y"))
