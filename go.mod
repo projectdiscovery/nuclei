@@ -75,38 +75,38 @@ require (
 	github.com/ory/dockertest/v3 v3.12.0
 	github.com/pkg/errors v0.9.1
 	github.com/praetorian-inc/fingerprintx v1.1.15
-	github.com/projectdiscovery/clistats v0.1.11
-	github.com/projectdiscovery/dsl v0.9.6
-	github.com/projectdiscovery/fastdialer v0.6.6
+	github.com/projectdiscovery/clistats v0.1.12
+	github.com/projectdiscovery/dsl v0.9.7
+	github.com/projectdiscovery/fastdialer v0.6.7
 	github.com/projectdiscovery/gcache v0.0.0-20241015120333-12546c6e3f4c
 	github.com/projectdiscovery/go-rsync v0.0.0-20261209213721-efaf0bfaaaef
-	github.com/projectdiscovery/goflags v0.2.4
+	github.com/projectdiscovery/goflags v0.2.5
 	github.com/projectdiscovery/goimpacket v0.1.1-0.20261104085503-b980638a906e
 	github.com/projectdiscovery/goja v0.0.0-20261209214201-1bd432ee394c
 	github.com/projectdiscovery/goja_nodejs v0.0.0-20261209214636-40b9af86834e
 	github.com/projectdiscovery/goleak v0.0.0-20261209214748-9c67456d68da
-	github.com/projectdiscovery/gologger v1.1.78
+	github.com/projectdiscovery/gologger v1.1.79
 	github.com/projectdiscovery/gostruct v0.0.2
 	github.com/projectdiscovery/govaluate v0.0.0-20261208164851-3660bd5ec956
 	github.com/projectdiscovery/gozero v0.1.1
 	github.com/projectdiscovery/hmap v0.0.108
-	github.com/projectdiscovery/httpx v1.13.0
+	github.com/projectdiscovery/httpx v1.13.1
 	github.com/projectdiscovery/interactsh v1.4.2-0.20261211162655-52d9b9af7b41
 	github.com/projectdiscovery/jarm-go v0.0.0-20261024230946-287503242a0b
 	github.com/projectdiscovery/mapcidr v1.1.97
-	github.com/projectdiscovery/networkpolicy v0.1.61
-	github.com/projectdiscovery/ratelimit v0.1.2
-	github.com/projectdiscovery/rawhttp v0.3.5-0.20261209033004-9c266127abc8
-	github.com/projectdiscovery/retryabledns v1.0.122
-	github.com/projectdiscovery/retryablehttp-go v1.3.38
+	github.com/projectdiscovery/networkpolicy v0.1.62
+	github.com/projectdiscovery/ratelimit v0.1.3
+	github.com/projectdiscovery/rawhttp v0.3.5
+	github.com/projectdiscovery/retryabledns v1.1.0
+	github.com/projectdiscovery/retryablehttp-go v1.3.39
 	github.com/projectdiscovery/rod v0.117.0
 	github.com/projectdiscovery/sarif v0.1.0
 	github.com/projectdiscovery/tlsx v1.5.2
 	github.com/projectdiscovery/uncover v1.2.1
 	github.com/projectdiscovery/useragent v0.0.110
-	github.com/projectdiscovery/utils v0.12.0
+	github.com/projectdiscovery/utils v0.12.1
 	github.com/projectdiscovery/wappalyzergo v0.3.13
-	github.com/projectdiscovery/yamldoc-go v1.0.9
+	github.com/projectdiscovery/yamldoc-go v1.0.10
 	github.com/redis/go-redis/v9 v9.19.0
 	github.com/remeh/sizedwaitgroup v1.0.0
 	github.com/rs/xid v1.6.0
@@ -135,7 +135,7 @@ require (
 	golang.org/x/term v0.48.0
 	golang.org/x/text v0.44.0
 	golang.org/x/time v0.15.0
-	golang.org/x/tools v0.52.0
+	golang.org/x/tools v0.53.0
 	google.golang.org/grpc v1.83.2
 	google.golang.org/protobuf v1.36.11
 	gopkg.in/yaml.v3 v3.0.1
@@ -166,7 +166,6 @@ require (
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.53.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.53.0 // indirect
 	github.com/Microsoft/go-winio v0.6.2 // indirect
-	github.com/Mzack9999/gcache v0.0.0-20230410081825-519e28eab057 // indirect
 	github.com/Nvveen/Gotty v0.0.0-20120604004816-cd527374f1e5 // indirect
 	github.com/ProtonMail/go-crypto v1.1.6 // indirect
 	github.com/PuerkitoBio/goquery v1.14.0 // indirect
@@ -448,7 +447,7 @@ require (
 	go4.org v0.0.0-20230225012048-214862532bf5 // indirect
 	golang.org/x/arch v0.3.0 // indirect
 	golang.org/x/crypto v0.60.0 // indirect
-	golang.org/x/mod v0.42.0 // indirect
+	golang.org/x/mod v0.43.0 // indirect
 	google.golang.org/api v0.264.0 // indirect
 	google.golang.org/genproto v0.0.0-20260128011058-8636f8732409 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20260526163538-3dc84a4a5aaa // indirect
