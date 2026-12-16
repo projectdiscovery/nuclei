@@ -73,7 +73,9 @@ func (r *Runner) applyInputsDigest() {
 		return
 	}
 
+	r.resumeInputsDigestMu.Lock()
 	dropped, mismatch := r.resumeCfg.ApplyInputsDigest(r.recordInputsDigest())
+	r.resumeInputsDigestMu.Unlock()
 	if !mismatch {
 		return
 	}
@@ -87,11 +89,8 @@ func (r *Runner) applyInputsDigest() {
 }
 
 // recordInputsDigest takes the digest of the current input list and stores it
-// for the checkpoint this run writes.
+// for the checkpoint this run writes. The caller holds resumeInputsDigestMu.
 func (r *Runner) recordInputsDigest() string {
-	r.resumeInputsDigestMu.Lock()
-	defer r.resumeInputsDigestMu.Unlock()
-
 	r.resumeInputsDigest = inputsDigest(r.inputProvider)
 
 	return r.resumeInputsDigest
@@ -99,12 +98,14 @@ func (r *Runner) recordInputsDigest() string {
 
 // savedInputsDigest returns the digest of this run's input list, taking it now
 // if the checkpoint is saved before the scan took it, as an interrupt that
-// arrives early does.
+// arrives early does. A loaded checkpoint keeps its own digest until the final
+// list is applied, so its saved positions are not paired with another list's
+// digest.
 func (r *Runner) savedInputsDigest() string {
 	r.resumeInputsDigestMu.Lock()
 	defer r.resumeInputsDigestMu.Unlock()
 
-	if r.resumeInputsDigest == "" && r.inputProvider != nil {
+	if r.resumeInputsDigest == "" && !r.resumeCfgLoaded && !r.inputProviderClosed && r.inputProvider != nil {
 		r.resumeInputsDigest = inputsDigest(r.inputProvider)
 	}
 

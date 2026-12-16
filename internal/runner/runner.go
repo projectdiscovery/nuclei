@@ -130,8 +130,15 @@ type Runner struct {
 	// is taken once the list is final, because the provider still changes after
 	// New.
 	resumeInputsDigest string
-	// resumeInputsDigestMu guards the digest: an interrupt saves the checkpoint
-	// from another goroutine while the scan still runs.
+	// resumeCfgLoaded records that New loaded an existing checkpoint, whose
+	// positions and digest must stay together until the final list is known.
+	resumeCfgLoaded bool
+	// inputProviderClosed records that Close has closed inputProvider, so the
+	// save path does not iterate it after it is closed.
+	inputProviderClosed bool
+	// resumeInputsDigestMu guards the digest and the input provider swap and
+	// close: an interrupt saves the checkpoint from another goroutine while the
+	// scan still runs.
 	resumeInputsDigestMu sync.Mutex
 }
 
@@ -343,7 +350,7 @@ func New(options *types.Options) (*Runner, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "could not create input provider")
 	}
-	runner.inputProvider = inputProvider
+	runner.setInputProvider(inputProvider)
 	// The digest of the list is not taken here: -uncover adds hosts to this
 	// provider and preflight replaces it with a filtered view, so the list is
 	// not final until the scan starts. See applyInputsDigest.
@@ -410,6 +417,7 @@ func New(options *types.Options) (*Runner, error) {
 		// change the provider before the scan starts. The checkpoint is checked
 		// against the final list in applyInputsDigest.
 		resumeCfg.Compile()
+		runner.resumeCfgLoaded = true
 	}
 
 	runner.resumeCfg = resumeCfg
@@ -511,6 +519,14 @@ func (r *Runner) runStandardEnumeration(executerOpts *protocols.ExecutorOptions,
 	return r.executeTemplatesInput(store, engine)
 }
 
+// setInputProvider replaces the input provider under the lock that guards its
+// digest, so an interrupt hashing the current list sees one complete provider.
+func (r *Runner) setInputProvider(inputProvider provider.InputProvider) {
+	r.resumeInputsDigestMu.Lock()
+	r.inputProvider = inputProvider
+	r.resumeInputsDigestMu.Unlock()
+}
+
 // Close releases all the resources and cleans up
 func (r *Runner) Close() {
 	if r.dastServer != nil {
@@ -559,9 +575,12 @@ func (r *Runner) Close() {
 	if r.projectFile != nil {
 		r.projectFile.Close()
 	}
+	r.resumeInputsDigestMu.Lock()
 	if r.inputProvider != nil {
 		r.inputProvider.Close()
 	}
+	r.inputProviderClosed = true
+	r.resumeInputsDigestMu.Unlock()
 	protocolinit.Close(r.options.ExecutionId)
 	if r.pprofServer != nil {
 		r.pprofServer.Stop()
@@ -1218,8 +1237,12 @@ func (r *Runner) SaveResumeConfig(path string) error {
 	}
 
 	// The checkpoint says which input list its positions describe, so a resumed
-	// scan can tell whether they still apply.
-	r.resumeCfg.SetInputsDigest(r.savedInputsDigest())
+	// scan can tell whether they still apply. A loaded checkpoint keeps its
+	// digest until the final list is applied, so an early interrupt cannot pair
+	// its positions with the digest of another list.
+	if digest := r.savedInputsDigest(); digest != "" {
+		r.resumeCfg.SetInputsDigest(digest)
+	}
 
 	data, err := json.MarshalIndent(r.resumeCfg.Snapshot(), "", "\t")
 	if err != nil {

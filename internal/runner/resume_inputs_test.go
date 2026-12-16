@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
 	inputtypes "github.com/projectdiscovery/nuclei/v3/pkg/input/types"
@@ -152,6 +153,165 @@ func TestInputsDigestIncludesTheRequestIdentity(t *testing.T) {
 
 	require.NotEqual(t, inputsDigest(withMethod(t, "GET")), inputsDigest(withMethod(t, "POST")))
 	require.Equal(t, inputsDigest(withMethod(t, "GET")), inputsDigest(withMethod(t, "GET")))
+}
+
+// An early interrupt keeps the loaded checkpoint's own digest until the final
+// input list is applied, so its positions are never paired with a new list's
+// digest.
+func TestEarlySaveKeepsLoadedDigest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "resume.cfg")
+	loadedList := &inputsProvider{inputs: []string{"a", "b", "c"}}
+	newList := &inputsProvider{inputs: []string{"x", "y", "z"}}
+
+	loaded := types.NewResumeCfg()
+	//nolint:exhaustruct,exhaustruct_v5 // zero values are the defaults
+	loaded.ResumeFrom["template"] = &types.ResumeInfo{InFlight: map[uint32]struct{}{0: {}}}
+	loaded.SetInputsDigest(inputsDigest(loadedList))
+
+	// the scan is interrupted before applyInputsDigest sees the new list
+	runner := &Runner{resumeCfg: loaded, inputProvider: newList, resumeCfgLoaded: true}
+	require.NoError(t, runner.SaveResumeConfig(path))
+
+	next := types.NewResumeCfg()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &next))
+	next.Compile()
+
+	dropped, mismatch := next.ApplyInputsDigest(inputsDigest(newList))
+	require.True(t, mismatch)
+	require.Equal(t, 1, dropped)
+	require.Empty(t, next.ResumeFrom)
+}
+
+// An early interrupt before preflight or uncover changes the list keeps a
+// valid checkpoint's digest, so resuming the same list keeps its progress.
+func TestEarlySaveKeepsCheckpointDigestBeforeFiltering(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "resume.cfg")
+	filtered := &inputsProvider{inputs: []string{"a"}}
+	unfiltered := &inputsProvider{inputs: []string{"a", "b"}}
+
+	loaded := types.NewResumeCfg()
+	//nolint:exhaustruct,exhaustruct_v5 // zero values are the defaults
+	loaded.ResumeFrom["template"] = &types.ResumeInfo{InFlight: map[uint32]struct{}{0: {}}}
+	loaded.SetInputsDigest(inputsDigest(filtered))
+
+	// the scan is interrupted before preflight replaces the provider
+	runner := &Runner{resumeCfg: loaded, inputProvider: unfiltered, resumeCfgLoaded: true}
+	require.NoError(t, runner.SaveResumeConfig(path))
+
+	next := types.NewResumeCfg()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &next))
+	next.Compile()
+
+	dropped, mismatch := next.ApplyInputsDigest(inputsDigest(filtered))
+	require.False(t, mismatch)
+	require.Zero(t, dropped)
+	require.Contains(t, next.ResumeFrom, "template")
+}
+
+// blockingInputsProvider holds Iterate open until released and records a
+// close, so a test can tell whether another caller waited for the digest.
+type blockingInputsProvider struct {
+	provider.InputProvider
+
+	inputs  []string
+	started chan struct{}
+	release chan struct{}
+	closed  bool
+}
+
+func (p *blockingInputsProvider) Count() int64 { return int64(len(p.inputs)) }
+func (p *blockingInputsProvider) Iterate(callback func(value *contextargs.MetaInput) bool) {
+	close(p.started)
+	<-p.release
+	for _, input := range p.inputs {
+		if p.closed {
+			break
+		}
+		value := contextargs.NewMetaInput()
+		value.Input = input
+		if !callback(value) {
+			return
+		}
+	}
+}
+func (p *blockingInputsProvider) Close() { p.closed = true }
+
+type noopProgress struct{}
+
+func (noopProgress) Stop()                           {}
+func (noopProgress) Init(int64, int, int64)          {}
+func (noopProgress) AddToTotal(int64)                {}
+func (noopProgress) IncrementRequests()              {}
+func (noopProgress) SetRequests(uint64)              {}
+func (noopProgress) IncrementMatched()               {}
+func (noopProgress) IncrementErrorsBy(int64)         {}
+func (noopProgress) IncrementFailedRequestsBy(int64) {}
+
+// An interrupt hashing the input list must not race with Close closing it.
+func TestSavedInputsDigestDoesNotRaceWithClose(t *testing.T) {
+	target := &blockingInputsProvider{inputs: []string{"a"}, started: make(chan struct{}), release: make(chan struct{})}
+	//nolint:exhaustruct,exhaustruct_v5 // only the fields under test are set
+	runner := &Runner{inputProvider: target, options: types.DefaultOptions(), progress: noopProgress{}}
+
+	digest := make(chan string, 1)
+	go func() {
+		digest <- runner.savedInputsDigest()
+	}()
+
+	<-target.started
+	closed := make(chan struct{})
+	go func() {
+		runner.Close()
+		close(closed)
+	}()
+
+	select {
+	case <-closed:
+		t.Fatal("Close closed the input provider while its digest was still being taken")
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	close(target.release)
+	require.Equal(t, inputsDigest(&inputsProvider{inputs: []string{"a"}}), <-digest)
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("Close did not finish after the digest was taken")
+	}
+}
+
+// An interrupt hashing the input list must not race with preflight replacing
+// the provider it hashes.
+func TestSavedInputsDigestDoesNotRaceWithProviderSwap(t *testing.T) {
+	target := &blockingInputsProvider{inputs: []string{"a"}, started: make(chan struct{}), release: make(chan struct{})}
+	runner := &Runner{inputProvider: target}
+
+	digest := make(chan string, 1)
+	go func() {
+		digest <- runner.savedInputsDigest()
+	}()
+
+	<-target.started
+	swapped := make(chan struct{})
+	go func() {
+		runner.setInputProvider(&inputsProvider{inputs: []string{"b"}})
+		close(swapped)
+	}()
+
+	select {
+	case <-swapped:
+		t.Fatal("the input provider was replaced while its digest was still being taken")
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	close(target.release)
+	require.Equal(t, inputsDigest(&inputsProvider{inputs: []string{"a"}}), <-digest)
+	<-swapped
+	require.Equal(t, []string{"b"}, runner.inputProvider.(*inputsProvider).inputs)
 }
 
 // metaInputProvider is a fixed list of inputs, raw requests included.
