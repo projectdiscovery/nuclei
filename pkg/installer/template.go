@@ -156,7 +156,7 @@ func (t *TemplateManager) updateIfOutdatedLocked() error {
 	// NOTE(dwisiswant0): if PDTM API data is not available
 	// (LatestNucleiTemplatesVersion is empty) but we have a current template
 	// version, so we MUST verify against GitHub directly.
-	if !needsUpdate && config.DefaultConfig.LatestNucleiTemplatesVersion == "" && config.DefaultConfig.TemplateVersion != "" {
+	if !needsUpdate && config.DefaultConfig.GetLatestNucleiTemplatesVersion() == "" && config.DefaultConfig.TemplateVersion != "" {
 		release, err := t.latestRelease()
 		if err == nil {
 			latestVersion := release.Version()

@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
@@ -860,4 +862,67 @@ info:
 		require.False(t, fileutil.FolderExists(emptyDir2), "empty directory should be purged")
 		require.True(t, fileutil.FolderExists(filepath.Dir(templateFile)), "directory with template should not be purged")
 	})
+}
+
+// TestUpdateIfOutdatedConcurrentWithVersionCheck is a regression test for a data
+// race between the version check recording the latest templates version
+// (WriteVersionCheckData) and the update decision reading it. Run with -race.
+func TestUpdateIfOutdatedConcurrentWithVersionCheck(t *testing.T) {
+	cfg := &config.Config{
+		TemplateVersion:              "v10.2.0",
+		LatestNucleiTemplatesVersion: "v10.1.0",
+		Logger:                       gologger.DefaultLogger,
+	}
+	cfg.SetStateDir(t.TempDir())
+	cfg.SetTemplatesDir(t.TempDir())
+	previousConfig := config.DefaultConfig
+	config.DefaultConfig = cfg
+	t.Cleanup(func() { config.DefaultConfig = previousConfig })
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+				version := "v10.1.0"
+				if i%2 == 1 {
+					version = "v10.1.1"
+				}
+				if err := cfg.WriteVersionCheckData("", "v3.0.0", version); err != nil {
+					t.Errorf("write version check data: %v", err)
+					return
+				}
+			}
+		}
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		tm := &TemplateManager{}
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				if err := tm.UpdateIfOutdated(); err != nil {
+					t.Errorf("update if outdated: %v", err)
+					return
+				}
+			}
+		}
+	}()
+
+	time.Sleep(200 * time.Millisecond)
+	close(stop)
+	wg.Wait()
+
+	require.Equal(t, "v10.2.0", cfg.GetTemplateVersion())
+	require.Contains(t, []string{"v10.1.0", "v10.1.1"}, cfg.GetLatestNucleiTemplatesVersion())
 }
