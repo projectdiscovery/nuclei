@@ -1412,6 +1412,27 @@ func TestLoadTemplatesWithTagsKeepsFirstDuplicateIDByPath(t *testing.T) {
 	}
 }
 
+// TestLoadTemplatesWithTagsKeepsFirstDuplicateIDByPathOnCachedLoad loads the
+// same duplicate paths twice through one parser. Compiled cache hits used to
+// lose the template path, so the second load sorted empty paths and kept the
+// arrival order instead of the first path.
+func TestLoadTemplatesWithTagsKeepsFirstDuplicateIDByPathOnCachedLoad(t *testing.T) {
+	dir := t.TempDir()
+	first := writeValidateFile(t, filepath.Join(dir, "a-shared.yaml"),
+		fmt.Sprintf(duplicateIDTemplate, "shared-cached-template", "first"))
+	second := writeValidateFile(t, filepath.Join(dir, "b-shared.yaml"),
+		fmt.Sprintf(duplicateIDTemplate, "shared-cached-template", "second"))
+
+	store, _ := newValidateStore(t, "loader-scan-cached-duplicate", dir)
+	store.config.ExecutorOptions.Options.Validate = false
+
+	for run := range 2 {
+		loaded, err := store.LoadTemplates([]string{second, first})
+		require.NoError(t, err)
+		require.Equal(t, []string{first}, pathsOf(loaded), "run %d", run)
+	}
+}
+
 func pathsOf(loaded []*templates.Template) []string {
 	paths := make([]string, 0, len(loaded))
 	for _, template := range loaded {
