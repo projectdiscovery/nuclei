@@ -56,3 +56,27 @@ func TestMarshalJSONRejectsCollidingInfoMetadataKeys(t *testing.T) {
 	_, err := json.Marshal(event)
 	require.ErrorContains(t, err, "collides after string conversion")
 }
+
+// The -jsonl writer normalizes metadata before marshaling, so it must reject
+// the same colliding keys instead of letting one overwrite the other.
+func TestFormatJSONRejectsCollidingMetadataKeys(t *testing.T) {
+	writer := &StandardWriter{json: true, jsonReqResp: true}
+
+	infoEvent := &ResultEvent{
+		TemplateID: "colliding",
+		Info: model.Info{Metadata: map[string]interface{}{
+			"nested": map[interface{}]interface{}{1: "a", 1.0: "b"},
+		}},
+	}
+	_, err := writer.formatJSON(infoEvent)
+	require.ErrorContains(t, err, "collides after string conversion")
+
+	metaEvent := &ResultEvent{
+		TemplateID: "colliding",
+		Metadata: map[string]interface{}{
+			"nested": map[interface{}]interface{}{1: "a", 1.0: "b"},
+		},
+	}
+	_, err = writer.formatJSON(metaEvent)
+	require.ErrorContains(t, err, "collides after string conversion")
+}
