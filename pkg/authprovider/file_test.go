@@ -484,3 +484,92 @@ dynamic:
 		require.Equal(t, int32(1), fetchCalls.Load())
 	})
 }
+
+func TestFileAuthProviderDeduplicatesNormalizedEntries(t *testing.T) {
+	t.Run("static secret deduplicates normalized domains and regexes", func(t *testing.T) {
+		secretFile := filepath.Join(t.TempDir(), "secret.yaml")
+		secretData := []byte(`id: static-dedupe
+info:
+  name: static-dedupe
+  author: test
+  severity: info
+static:
+  - type: Header
+    domains:
+      - api.example.com
+      - API.example.com
+      - api.example.com:80
+      - api.example.com:443
+    domains-regex:
+      - '^regex\.example\.com$'
+      - '^regex\.example\.com$'
+    headers:
+      - key: X-API-Key
+        value: static-key
+`)
+		require.NoError(t, os.WriteFile(secretFile, secretData, 0o600))
+
+		provider, err := NewFileAuthProvider(secretFile, nil)
+		require.NoError(t, err)
+
+		require.Len(t, provider.LookupAddr("api.example.com"), 1, "normalized duplicate domains should register once")
+		require.Len(t, provider.LookupAddr("API.EXAMPLE.COM"), 1, "case-folded lookup should return one strategy")
+		require.Len(t, provider.LookupAddr("regex.example.com"), 1, "duplicate regexes should register once")
+		require.Len(t, provider.(*FileAuthProvider).compiled, 1, "duplicate regexes should compile once")
+	})
+
+	t.Run("dynamic secrets sharing a regex compile it once and apply each once", func(t *testing.T) {
+		secretFile := filepath.Join(t.TempDir(), "secret.yaml")
+		secretData := []byte(`id: dynamic-regex-dedupe
+info:
+  name: dynamic-regex-dedupe
+  author: test
+  severity: info
+dynamic:
+  - template: login.yaml
+    variables:
+      - key: username
+        value: alice
+    secrets:
+      - type: Header
+        domains-regex:
+          - '^api\.example\.com$'
+          - '^api\.example\.com$'
+        headers:
+          - key: X-API-Key
+            value: "{{api_key}}"
+      - type: Cookie
+        domains-regex:
+          - '^api\.example\.com$'
+        cookies:
+          - key: session
+            value: "{{sess}}"
+`)
+		require.NoError(t, os.WriteFile(secretFile, secretData, 0o600))
+
+		provider, err := NewFileAuthProvider(secretFile, func(dynamic *authx.Dynamic) error {
+			dynamic.Extracted = map[string]interface{}{
+				"api_key": "key-value",
+				"sess":    "session-value",
+			}
+			return nil
+		})
+		require.NoError(t, err)
+		require.Len(t, provider.(*FileAuthProvider).compiled, 1, "shared regex should compile once")
+
+		strategies := provider.LookupAddr("api.example.com")
+		require.Len(t, strategies, 2, "each secret should be applied once")
+
+		req, err := http.NewRequest(http.MethodGet, "https://api.example.com/", nil)
+		require.NoError(t, err)
+		for _, s := range strategies {
+			s.Apply(req)
+		}
+		if vals := req.Header["X-API-Key"]; len(vals) > 0 {
+			require.Equal(t, "key-value", vals[0])
+		} else {
+			require.Equal(t, "key-value", req.Header.Get("X-API-Key"))
+		}
+		require.Equal(t, "session=session-value", req.Header.Get("Cookie"))
+	})
+}
