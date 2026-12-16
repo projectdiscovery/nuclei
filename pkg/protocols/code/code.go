@@ -206,7 +206,11 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	if err != nil {
 		return err
 	}
+	cleanupMetaInWorker := false
 	defer func() {
+		if cleanupMetaInWorker {
+			return
+		}
 		if err := metaSrc.Cleanup(); err != nil {
 			gologger.Warning().Msgf("%s\n", err)
 		}
@@ -282,22 +286,27 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	if err != nil {
 		return err
 	}
-	defer func() {
-		// gozero closes this descriptor before it runs the source
-		// (EarlyCloseFileDescriptor), and its Cleanup stops at that failed Close
-		// without removing the file, so both steps are done here. Close is a
-		// no-op when gozero already closed it, and a run that never reached the
-		// engine still releases the descriptor.
-		_ = src.Close()
-		if removeErr := os.Remove(src.Filename); removeErr != nil && !os.IsNotExist(removeErr) {
-			gologger.Warning().Msgf("could not remove code source %s: %s\n", src.Filename, removeErr)
-		}
-	}()
-
+	cleanupMetaInWorker = true
+	runMetaSrc := metaSrc
 	ctx, cancel := context.WithTimeoutCause(input.Context(), request.options.Options.GetTimeouts().CodeExecutionTimeout, ErrCodeExecutionDeadline)
 	defer cancel()
 	// Note: we use contextutil despite the fact that gozero accepts context as argument
 	gOutput, err := contextutil.ExecFuncWithTwoReturns(ctx, func() (*gozerotypes.Result, error) {
+		// Cleanup runs in the worker so a timed-out run still owns its source
+		// until the engine returns. gozero closes this descriptor before it runs
+		// the source (EarlyCloseFileDescriptor), and its Cleanup stops at that
+		// failed Close without removing the file, so both steps are done here.
+		// Close is a no-op when gozero already closed it, and a run that never
+		// reached the engine still releases the descriptor.
+		defer func() {
+			if err := runMetaSrc.Cleanup(); err != nil {
+				gologger.Warning().Msgf("%s\n", err)
+			}
+			_ = src.Close()
+			if removeErr := os.Remove(src.Filename); removeErr != nil && !os.IsNotExist(removeErr) {
+				gologger.Warning().Msgf("could not remove code source %s: %s\n", src.Filename, removeErr)
+			}
+		}()
 		if request.useSandbox() {
 			return request.gozero.EvalWithVirtualEnv(
 				ctx, gozero.VirtualEnvDocker,

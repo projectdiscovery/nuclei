@@ -6,12 +6,14 @@ import (
 	"context"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
 // TestCodeProtocolReleasesItsSourceFile checks that compiling a code request
@@ -51,4 +53,46 @@ func TestCodeProtocolReleasesItsSourceFile(t *testing.T) {
 		names = append(names, entry.Name())
 	}
 	require.Empty(t, names, "compiling and running a code request must not leave its source file behind")
+}
+
+// TestCodeProtocolKeepsSourceUntilTimedOutRunEnds checks that a timed-out run
+// still owns its source file until the worker exits, and that the file is
+// removed once the run ends.
+func TestCodeProtocolKeepsSourceUntilTimedOutRunEnds(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.EnableCodeTemplates = true
+	options.SetTimeouts(&types.Timeouts{CodeExecutionTimeout: 100 * time.Millisecond})
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	dir := t.TempDir()
+	request, info := newTestRequest(t, []string{"sh"}, "sleep 2 & wait")
+	executerOpts := testutils.NewMockExecuterOptions(options, info)
+	executerOpts.Verified = true
+	executerOpts.TemporaryDirectory = dir
+
+	require.NoError(t, request.Compile(executerOpts))
+
+	err := request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), ""), nil, nil,
+		func(event *output.InternalWrappedEvent) {})
+	require.NoError(t, err)
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	hasSource := false
+	for _, entry := range entries {
+		content, err := os.ReadFile(dir + "/" + entry.Name())
+		require.NoError(t, err)
+		if string(content) == request.Source {
+			hasSource = true
+		}
+	}
+	require.True(t, hasSource, "the source file must stay until the timed-out run finishes")
+
+	require.Eventually(t, func() bool {
+		entries, err := os.ReadDir(dir)
+		return err == nil && len(entries) == 0
+	}, 5*time.Second, 20*time.Millisecond, "the source file must be removed once the run ends")
 }
