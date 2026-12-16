@@ -182,11 +182,13 @@ func (d *detectedTech) add(input *contextargs.MetaInput, results []*output.Resul
 }
 
 // detectedVersion is the version a result reports, or "" when it reports
-// none or several. Only an extractor named "version" counts: a template with
-// named matchers writes one result per matcher with every extractor's values
-// mixed, so its version cannot be told apart.
+// none or several. Only a version extractor counts, named as the tech
+// templates name them: version, detected_version, or version_ and a suffix
+// (version_by_generator). A template with named matchers writes one result
+// per matcher with every extractor's values mixed, so its version cannot be
+// told apart.
 func detectedVersion(result *output.ResultEvent) string {
-	if result.ExtractorName != "version" {
+	if !isVersionExtractor(result.ExtractorName) {
 		return ""
 	}
 	var version string
@@ -201,6 +203,10 @@ func detectedVersion(result *output.ResultEvent) string {
 		}
 	}
 	return version
+}
+
+func isVersionExtractor(name string) bool {
+	return name == "version" || name == "detected_version" || strings.HasPrefix(name, "version_")
 }
 
 // of returns what was detected on input and on its origin: the names, and the

@@ -36,6 +36,10 @@ func TestDetectedTechRecordsVersions(t *testing.T) {
 	detected.add(metaInput("https://a.example/app"), []*output.ResultEvent{
 		{TemplateID: "jenkins-detect", MatcherStatus: true, Info: jenkins, ExtractorName: "version", ExtractedResults: []string{" 2.150.1 ", "2.150.1"}},
 		{TemplateID: "tomcat-detect", MatcherStatus: true, ExtractorName: "build", ExtractedResults: []string{"9.0.1"}},
+		{TemplateID: "wordpress-detect", MatcherStatus: true, ExtractorName: "version_by_generator", ExtractedResults: []string{"6.4.2"}},
+		{TemplateID: "wordpress-detect", MatcherStatus: true, ExtractorName: "version_by_js", ExtractedResults: []string{"6.4.2"}},
+		{TemplateID: "akismet-detect", MatcherStatus: true, ExtractorName: "detected_version", ExtractedResults: []string{"5.3"}},
+		{TemplateID: "grafana-detect", MatcherStatus: true, ExtractorName: "versionless", ExtractedResults: []string{"10.0.0"}},
 		{TemplateID: "tech-detect", MatcherName: "nginx", MatcherStatus: true, ExtractedResults: []string{"1.25.3"}},
 		{TemplateID: "php-detect", MatcherStatus: true, ExtractorName: "version", ExtractedResults: []string{"8.1.0", "8.2.0"}},
 		{TemplateID: "gitlab-detect", MatcherStatus: false, ExtractorName: "version", ExtractedResults: []string{"16.0.0"}},
@@ -45,7 +49,7 @@ func TestDetectedTechRecordsVersions(t *testing.T) {
 	detected.add(metaInput("https://a.example/app"), []*output.ResultEvent{{TemplateID: "root-detect", MatcherName: "jetty", MatcherStatus: true, ExtractorName: "version", ExtractedResults: []string{"10.0.0"}}})
 
 	_, versions := detected.of(metaInput("https://a.example/app"))
-	require.Equal(t, map[string]string{"jenkins": "2.150.1", "root": "10.0.0"}, versions)
+	require.Equal(t, map[string]string{"jenkins": "2.150.1", "wordpress": "6.4.2", "akismet": "5.3", "root": "10.0.0"}, versions)
 	_, versions = detected.of(metaInput("https://a.example/other"))
 	require.Equal(t, map[string]string{"root": "10.0.0", "jetty": "10.0.0"}, versions, "a sibling gets what its origin showed")
 }
