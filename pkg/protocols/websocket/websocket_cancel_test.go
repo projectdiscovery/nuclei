@@ -152,3 +152,36 @@ func TestWebSocketCancelDoesNotCountAFailedRequest(t *testing.T) {
 	require.Zero(t, counter.failed.Load(), "a canceled exchange counted as a failed request")
 	require.Zero(t, counter.requests.Load(), "a canceled exchange counted as a sent request")
 }
+
+// A scan already cancelled when the request reaches rate limit admission is not
+// a failed request, even though no exchange started.
+func TestWebSocketCancelAtRateLimitDoesNotCountAFailedRequest(t *testing.T) {
+	request := newCancelRequest(t, "ws://127.0.0.1:1")
+	counter := &countingProgress{Progress: request.options.Progress}
+	request.options.Progress = counter
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := request.ExecuteWithResults(contextargs.NewWithInput(ctx, "ws://127.0.0.1:1"), nil, nil, func(*output.InternalWrappedEvent) {})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Zero(t, counter.failed.Load(), "a canceled admission counted as a failed request")
+	require.Zero(t, counter.requests.Load(), "a canceled admission counted as a sent request")
+}
+
+// A scan cancelled while the request dials is not a failed request either.
+func TestWebSocketCancelAtDialDoesNotCountAFailedRequest(t *testing.T) {
+	request := newCancelRequest(t, "ws://127.0.0.1:1")
+	// With no rate limiter the request reaches the dial while cancelled.
+	request.options.RateLimiter = nil
+	counter := &countingProgress{Progress: request.options.Progress}
+	request.options.Progress = counter
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := request.ExecuteWithResults(contextargs.NewWithInput(ctx, "ws://127.0.0.1:1"), nil, nil, func(*output.InternalWrappedEvent) {})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Zero(t, counter.failed.Load(), "a canceled dial counted as a failed request")
+	require.Zero(t, counter.requests.Load(), "a canceled dial counted as a sent request")
+}

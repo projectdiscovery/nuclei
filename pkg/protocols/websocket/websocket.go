@@ -322,6 +322,10 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		return err
 	}
 	if err := requestOptions.RateLimitTakeContext(target.Context(), addressToDial); err != nil {
+		// A canceled scan stops at admission too, not a failed request.
+		if ctxErr := target.Context().Err(); ctxErr != nil {
+			return errors.Wrap(ctxErr, "websocket request interrupted")
+		}
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 
@@ -346,6 +350,10 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		requestOptions.HostBackoffObserveDial(addressToDial, dialErr)
 	}
 	if err != nil {
+		// The scan ending during the handshake is not a failed request.
+		if ctxErr := target.Context().Err(); ctxErr != nil {
+			return errors.Wrap(ctxErr, "websocket request interrupted")
+		}
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 
