@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -153,33 +152,14 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 						request.options.Progress.IncrementFailedRequestsBy(1)
 						return
 					}
-					tmpFileOut, err := os.CreateTemp("", "")
-					if err != nil {
-						gologger.Error().Msgf("%s\n", err)
-						// error while elaborating the file
-						request.options.Progress.IncrementFailedRequestsBy(1)
-						return
-					}
 					defer func() {
-						if err := tmpFileOut.Close(); err != nil {
-							panic(fmt.Errorf("could not close: %+v", err))
-						}
-
-						if err := os.Remove(tmpFileOut.Name()); err != nil {
-							panic(fmt.Errorf("could not remove: %+v", err))
-						}
+						_ = reader.Close()
 					}()
-					written, err := io.Copy(tmpFileOut, reader)
-					if err != nil {
-						gologger.Error().Msgf("%s\n", err)
-						// error while elaborating the file
-						request.options.Progress.IncrementFailedRequestsBy(1)
-						return
+					var totalBytes int64
+					if fileStat, statErr := fi.Stat(); statErr == nil {
+						totalBytes = fileStat.Size()
 					}
-					_ = tmpFileOut.Sync()
-					// rewind the file
-					_, _ = tmpFileOut.Seek(0, 0)
-					event, fileMatches, err := request.processReader(tmpFileOut, filePath, input, written, previous)
+					event, fileMatches, err := request.processReader(reader, filePath, input, totalBytes, previous)
 					if err != nil {
 						if errors.Is(err, errEmptyResult) {
 							// no matches but one file elaborated
