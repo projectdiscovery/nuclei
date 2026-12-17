@@ -97,7 +97,9 @@ func TestCodeProtocolKeepsSourceUntilTimedOutRunEnds(t *testing.T) {
 	require.True(t, hasSource, "the source file must stay until the timed-out run finishes")
 
 	// Opening the gate is what ends the run, so the removal below is the
-	// worker's own cleanup and not a race with it.
+	// worker's own cleanup and not a race with it. It is opened on the way out
+	// as well, so a failed assertion above cannot leave the worker blocked.
+	t.Cleanup(func() { _ = os.WriteFile(gate, nil, 0o600) })
 	require.NoError(t, os.WriteFile(gate, nil, 0o600))
 
 	require.Eventually(t, func() bool {
