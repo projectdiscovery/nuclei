@@ -426,3 +426,50 @@ func TestDNSTraceHonorsContextCancellation(t *testing.T) {
 		}
 	})
 }
+
+// A failed name server lookup is remembered across rounds, so a broken name
+// server listed again does not repeat its full timeout every round.
+func TestDNSTraceCachesFailedNameServerLookup(t *testing.T) {
+	var rounds atomic.Int32
+	var brokenLookups atomic.Int32
+	server := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(q)
+		question := q.Question[0]
+		if question.Qtype == dns.TypeA {
+			if question.Name == "broken.nuclei-test." {
+				brokenLookups.Add(1)
+				return
+			}
+			rr, _ := dns.NewRR(question.Name + " 0 IN A 127.0.0.1")
+			m.Answer = append(m.Answer, rr)
+			_ = w.WriteMsg(m)
+			return
+		}
+		round := rounds.Add(1)
+		cname, _ := dns.NewRR(fmt.Sprintf("%s 0 IN CNAME alias%d.nuclei-test.", question.Name, round))
+		broken, _ := dns.NewRR("trace.nuclei-test. 0 IN NS broken.nuclei-test.")
+		good, _ := dns.NewRR("trace.nuclei-test. 0 IN NS good.nuclei-test.")
+		m.Answer = append(m.Answer, cname, broken, good)
+		_ = w.WriteMsg(m)
+	})
+	_, port, err := net.SplitHostPort(server)
+	require.NoError(t, err)
+	previousPort := traceNameServerPort
+	traceNameServerPort = port
+	t.Cleanup(func() { traceNameServerPort = previousPort })
+	previousRoots := retryabledns.RootDNSServersIPv4
+	retryabledns.RootDNSServersIPv4 = []string{server}
+	t.Cleanup(func() { retryabledns.RootDNSServersIPv4 = previousRoots })
+	client, err := retryabledns.NewWithOptions(retryabledns.Options{
+		BaseResolvers: []string{server},
+		MaxRetries:    1,
+		Timeout:       200 * time.Millisecond,
+	})
+	require.NoError(t, err)
+
+	_, err = trace(context.Background(), t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 3)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, rounds.Load())
+	require.EqualValues(t, 1, brokenLookups.Load(), "the failed name server was looked up again in a later round")
+}
