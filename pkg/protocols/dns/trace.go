@@ -17,24 +17,60 @@ import (
 // traceNameServerPort is the port of the name servers that a trace queries.
 var traceNameServerPort = "53"
 
-// traceReferralNameServers returns the name servers from a response, including
-// the ones in the authority section of a referral that retryabledns leaves out
-// of DNSData.NS.
-func traceReferralNameServers(dnsData *retryabledns.DNSData) []string {
-	names := append([]string(nil), dnsData.NS...)
-	if dnsData.RawResp != nil {
-		for _, rr := range dnsData.RawResp.Ns {
-			if ns, ok := rr.(*dns.NS); ok {
-				names = append(names, strings.TrimSuffix(ns.Ns, "."))
-			}
+// isReferral reports whether a response delegates the name to another zone. A
+// referral answers nothing and carries no SOA. A response that answers the
+// question ends the trace even when it also lists its zone's name servers, and a
+// negative answer lists the SOA of the zone that answered together with those
+// name servers, so neither of them sends the trace anywhere.
+func isReferral(msg *dns.Msg) bool {
+	if msg == nil || msg.Rcode != dns.RcodeSuccess || len(msg.Answer) > 0 {
+		return false
+	}
+	for _, record := range msg.Ns {
+		if _, ok := record.(*dns.SOA); ok {
+			return false
 		}
 	}
-	return sliceutil.Dedupe(names)
+	return true
+}
+
+// referralNameServers returns the name servers of a delegation. A root or
+// parent server answers with a referral that lists the name servers of the
+// next zone in the authority section, and retryabledns parses only the answer
+// section, so DNSData.NS is empty for it.
+func referralNameServers(msg *dns.Msg) []string {
+	if msg == nil {
+		return nil
+	}
+	var names []string
+	for _, record := range msg.Ns {
+		if ns, ok := record.(*dns.NS); ok {
+			names = append(names, strings.TrimSuffix(ns.Ns, "."))
+		}
+	}
+	return names
+}
+
+// referralGlue returns the addresses of the name servers of a referral from its
+// additional section, keyed by name server name. A referral usually carries
+// them, so the trace does not have to resolve every name server of the next zone
+// through the scan resolvers.
+func referralGlue(msg *dns.Msg) map[string][]string {
+	if msg == nil {
+		return nil
+	}
+	glue := make(map[string][]string)
+	for _, record := range msg.Extra {
+		if a, ok := record.(*dns.A); ok {
+			glue[dns.CanonicalName(a.Hdr.Name)] = append(glue[dns.CanonicalName(a.Hdr.Name)], a.A.String())
+		}
+	}
+	return glue
 }
 
 // trace follows the delegation of host from the root servers in the same way
 // as retryabledns.Client.Trace, but it skips name server addresses that the
-// network policy denies. The name servers come from the answers, so the owner
+// network policy denies. The name servers come from the responses, so the owner
 // of a zone could otherwise send the queries of a trace to internal addresses.
 func trace(ctx context.Context, executionID string, client *dnsclientpool.Client, host string, requestType uint16, maxRecursion int) (*retryabledns.TraceData, error) {
 	var traceData retryabledns.TraceData
@@ -42,9 +78,7 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 	servers := retryabledns.RootDNSServersIPv4
 	seenNS := make(map[string]struct{})
 	seenCName := make(map[string]int)
-	// every round is one query to the root servers, so a depth of N runs N
-	// rounds; the depth the request sets is the number of queries
-	for range maxRecursion {
+	for i := 1; i < maxRecursion; i++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -64,33 +98,39 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 			}
 		}
 
-		// Every server of a zone answers with the same delegation, so the same
-		// name server arrives once per response. Collect the names first and look
-		// each one up once: a referral repeated by N servers otherwise costs N*N
-		// lookups through the scan resolvers.
-		var referralNames []string
+		var nameServers []string
 		var nextCname string
+		var nsNames []string
+		glue := make(map[string][]string)
 		for _, dnsData := range responses {
 			if dnsData == nil {
 				continue
 			}
-			referralNames = append(referralNames, traceReferralNameServers(dnsData)...)
+			nsNames = append(nsNames, dnsData.NS...)
+			if isReferral(dnsData.RawResp) {
+				nsNames = append(nsNames, referralNameServers(dnsData.RawResp)...)
+				for name, addresses := range referralGlue(dnsData.RawResp) {
+					glue[name] = append(glue[name], addresses...)
+				}
+			}
 			if nextCname == "" && len(dnsData.CNAME) > 0 {
 				nextCname = dnsData.CNAME[0]
 			}
 		}
-
-		var nameServers []string
-		for _, ns := range sliceutil.Dedupe(referralNames) {
+		for _, ns := range sliceutil.Dedupe(nsNames) {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			// resolve through the scan resolvers (-r), not the system resolver
-			nsData, err := client.A(ns)
-			if err != nil || nsData == nil {
-				continue
+			addresses := glue[dns.CanonicalName(ns)]
+			if len(addresses) == 0 {
+				// resolve through the scan resolvers (-r), not the system resolver
+				nsData, err := client.A(ns)
+				if err != nil || nsData == nil {
+					continue
+				}
+				addresses = nsData.A
 			}
-			for _, ip := range nsData.A {
+			for _, ip := range addresses {
 				if !protocolstate.IsHostAllowed(executionID, ip) {
 					continue
 				}

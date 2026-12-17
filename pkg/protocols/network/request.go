@@ -732,11 +732,17 @@ func getAddress(toTest string) (string, error) {
 		}
 		toTest = parsed.Host
 
-		if parsed.Scheme == "https" && parsed.Port() == "" {
-			// With no template port, an https URL reaches here without one,
-			// since Transform leaves the port to UseNetworkPort. Dial the
-			// scheme's default port.
-			toTest = net.JoinHostPort(parsed.Hostname(), "443")
+		if parsed.Port() == "" {
+			// With no template port, an http(s) URL reaches here without one,
+			// since Transform leaves the port to UseNetworkPort. Use the
+			// scheme's default port, so a template that builds {{Host}}:{{Port}}
+			// never sends to port 0.
+			switch parsed.Scheme {
+			case "https":
+				toTest = net.JoinHostPort(parsed.Hostname(), "443")
+			case "http":
+				toTest = net.JoinHostPort(parsed.Hostname(), "80")
+			}
 		}
 	}
 	return toTest, nil
