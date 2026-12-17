@@ -1227,12 +1227,10 @@ func TestHeadlessRunHonorsParentCancellation(t *testing.T) {
 	}))
 	defer server.Close()
 
-	cancelledAt := make(chan time.Time, 1)
 	parent, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
 		<-requestStarted
-		cancelledAt <- time.Now()
 		cancel()
 	}()
 
@@ -1242,16 +1240,12 @@ func TestHeadlessRunHonorsParentCancellation(t *testing.T) {
 		Data:       map[string]string{"url": "{{BaseURL}}"},
 	}}
 
+	startedAt := time.Now()
 	_, page, err := instance.Run(input, actions, nil, &Options{Timeout: 5 * time.Second, Options: opts})
 
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, page)
-	select {
-	case at := <-cancelledAt:
-		require.Less(t, time.Since(at), 2*time.Second)
-	default:
-		t.Fatal("the test server did not receive the navigation request")
-	}
+	require.Less(t, time.Since(startedAt), 2*time.Second)
 }
 
 func TestContainsAnyModificationActionType(t *testing.T) {
