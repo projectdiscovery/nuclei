@@ -96,7 +96,20 @@ func (c *Config) IsCustomTemplate(templatePath string) bool {
 	// is the resolved one when the spelling holds a .. that a symlink renames. A
 	// public template under that root is not custom, and a custom one has its
 	// body written into the output.
-	return !filepathutil.IsPathWithinDirectory(templatePath, c.GetTemplateDir())
+	return !filepathutil.IsPathWithinDirectory(containmentPath(templatePath), c.GetTemplateDir())
+}
+
+// containmentPath resolves a template path the way GetTemplateDir resolves the
+// root. A path holding a .. is resolved component by component, because the
+// symlink in front of it names a different directory once it is followed and
+// filepath.Abs cleans the .. before that happens. A plain path keeps its
+// spelling so both operands stay comparable.
+func containmentPath(path string) string {
+	if !hasParentComponent(path) {
+		return path
+	}
+
+	return CanonicalTemplatesPath(path)
 }
 
 // WriteVersionCheckData writes version check data to config file.

@@ -238,4 +238,18 @@ func TestIsCustomTemplateUsesTheResolvedRoot(t *testing.T) {
 	if !config.IsCustomTemplate(outside) {
 		t.Fatalf("a template at %s is not reported as custom", outside)
 	}
+
+	// The same file spelled the way the root is configured, with the symlink and
+	// the .. still in it, is public too: the check has to resolve it the way the
+	// root is resolved, or the spelling decides the classification.
+	sep := string(filepath.Separator)
+	rawPublic := root + sep + "a" + sep + "jump" + sep + ".." + sep + "x" + sep + "http" + sep + "test.yaml"
+	if config.IsCustomTemplate(rawPublic) {
+		t.Fatalf("a public template spelled as %s is reported as custom", rawPublic)
+	}
+
+	rawOutside := root + sep + "a" + sep + "jump" + sep + ".." + sep + "elsewhere" + sep + "test.yaml"
+	if !config.IsCustomTemplate(rawOutside) {
+		t.Fatalf("a template spelled as %s is not reported as custom", rawOutside)
+	}
 }
