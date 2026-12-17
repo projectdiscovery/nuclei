@@ -352,18 +352,9 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	}
 
 	timeStart := time.Now()
-	// ws.Dialer.Timeout only bounds the TCP connect when the context is not
-	// context.Background: the upgrade exchange then runs under the context
-	// alone, so a server that accepts the connection and never answers the
-	// upgrade held the request until the scan context ended (-sa, SDK
-	// contexts). Bound the whole handshake by -timeout.
-	dialCtx := target.Context()
-	if timeout := time.Duration(requestOptions.Options.Timeout) * time.Second; timeout > 0 {
-		var cancel context.CancelFunc
-		dialCtx, cancel = context.WithTimeout(dialCtx, timeout)
-		defer cancel()
-	}
-	conn, readBuffer, _, err := websocketDialer.Dial(dialCtx, addressToDial)
+	// websocketDialer.Timeout (-timeout) bounds the whole handshake, the
+	// upgrade exchange included, since gobwas/ws v1.5.0.
+	conn, readBuffer, _, err := websocketDialer.Dial(target.Context(), addressToDial)
 	handshakeDuration := time.Since(timeStart)
 	if dialed {
 		requestOptions.HostBackoffObserveDial(addressToDial, dialErr)
