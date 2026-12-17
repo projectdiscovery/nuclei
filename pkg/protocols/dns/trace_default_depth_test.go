@@ -79,3 +79,34 @@ func TestDNSTraceDefaultsNegativeRecursionDepth(t *testing.T) {
 	require.NoError(t, request.Compile(executerOpts))
 	require.Equal(t, 100, request.TraceMaxRecursion, "negative trace-max-recursion is not treated as unset")
 }
+
+func TestDNSTraceKeepsPositiveRecursionDepth(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "dns-trace-positive-depth",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Info}, Name: "test"},
+	})
+
+	request := &Request{
+		RequestType:       DNSRequestTypeHolder{DNSRequestType: TXT},
+		Class:             "INET",
+		Name:              "{{FQDN}}",
+		Retries:           1,
+		Trace:             true,
+		TraceMaxRecursion: 5,
+	}
+	require.NoError(t, request.Compile(executerOpts))
+	require.Equal(t, 5, request.TraceMaxRecursion, "positive trace-max-recursion was overwritten")
+
+	untraced := &Request{
+		RequestType: DNSRequestTypeHolder{DNSRequestType: TXT},
+		Class:       "INET",
+		Name:        "{{FQDN}}",
+		Retries:     1,
+	}
+	require.NoError(t, untraced.Compile(executerOpts))
+	require.Zero(t, untraced.TraceMaxRecursion, "the depth changed when tracing is off")
+}
