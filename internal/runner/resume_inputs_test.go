@@ -344,3 +344,30 @@ func BenchmarkInputsDigest(b *testing.B) {
 		_ = inputsDigest(target)
 	}
 }
+
+// A checkpoint deleted or renamed after New loaded it must still be compared
+// against the final list: its positions are compiled, so skipping the check
+// applies them to a list they do not describe.
+func TestDigestComparedWhenCheckpointFileDisappears(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "resume.cfg")
+	loadedList := &inputsProvider{inputs: []string{"a", "b", "c"}}
+	newList := &inputsProvider{inputs: []string{"x", "y", "z"}}
+
+	loaded := types.NewResumeCfg()
+	//nolint:exhaustruct,exhaustruct_v5 // zero values are the defaults
+	loaded.ResumeFrom["template"] = &types.ResumeInfo{InFlight: map[uint32]struct{}{0: {}}}
+	loaded.SetInputsDigest(inputsDigest(loadedList))
+	loaded.Compile()
+
+	// the file was there when New loaded it, and is gone once the list is final
+	require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
+	options := &types.Options{Resume: path}
+	require.True(t, options.ShouldLoadResume())
+	require.NoError(t, os.Remove(path))
+	require.False(t, options.ShouldLoadResume())
+
+	runner := &Runner{options: options, resumeCfg: loaded, inputProvider: newList, resumeCfgLoaded: true}
+	runner.applyInputsDigest()
+
+	require.Empty(t, loaded.ResumeFrom, "the saved positions index a list this run does not iterate")
+}

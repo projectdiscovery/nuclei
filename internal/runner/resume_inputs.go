@@ -66,10 +66,12 @@ func (r *Runner) applyInputsDigest() {
 	if r.resumeCfg == nil {
 		return
 	}
-	// There is nothing to compare a checkpoint against when none was loaded, and
-	// a scan that saves one takes the digest when it saves it. The pass is not
-	// free on a large list, so a scan that does not resume does not pay for it.
-	if r.options != nil && !r.options.ShouldLoadResume() {
+	// The question is whether New loaded a checkpoint, not whether the file is
+	// still on disk: ShouldLoadResume reads the path, so a checkpoint deleted or
+	// renamed after it was loaded would skip the comparison and leave positions
+	// compiled that index into a list this run does not iterate. A scan that
+	// loaded nothing pays nothing: the pass is not free on a large list.
+	if !r.resumeCfgLoaded {
 		return
 	}
 
