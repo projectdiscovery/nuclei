@@ -41,14 +41,29 @@ func TestFindVariableMatchesLinearOnUnmatchedOpeners(t *testing.T) {
 // TestFindVariableMatchesDoesNotRescanWithoutCloser covers target text holding
 // many unmatched openers: with no closing pair in the window, each marker can
 // reuse the search of the one before it instead of scanning its own window.
+// The two sizes are timed on the same machine and compared with each other, so a
+// loaded runner moves both: four times the text costs about four times the work
+// when the search is reused and sixteen times when every marker rescans its own
+// window. An absolute budget measured 670ms and 807ms on a shared runner for
+// work that takes 44ms and 83ms here, which says nothing about the scan.
 func TestFindVariableMatchesDoesNotRescanWithoutCloser(t *testing.T) {
-	for _, in := range []string{
-		strings.Repeat(`{{"`, 128*1024),
-		strings.Repeat("{{", 256*1024),
-	} {
-		start := time.Now()
-		require.Empty(t, findVariableMatches(in))
-		require.Less(t, time.Since(start), 300*time.Millisecond, len(in))
+	scan := func(in string) time.Duration {
+		best := time.Duration(1<<62 - 1)
+		for range 3 {
+			start := time.Now()
+			require.Empty(t, findVariableMatches(in))
+			if elapsed := time.Since(start); elapsed < best {
+				best = elapsed
+			}
+		}
+
+		return best
+	}
+
+	for _, unit := range []string{`{{"`, "{{"} {
+		small := scan(strings.Repeat(unit, 64*1024))
+		large := scan(strings.Repeat(unit, 256*1024))
+		require.Less(t, large, 8*small+50*time.Millisecond, "unit %q: %v for 64Ki, %v for 256Ki", unit, small, large)
 	}
 }
 
