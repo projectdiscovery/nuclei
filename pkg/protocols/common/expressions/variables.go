@@ -884,7 +884,7 @@ func ReferencesVariables(data string, names map[string]interface{}) bool {
 }
 
 // parsesAsExpression reports whether data is a valid DSL expression, such as
-// replace(host, '}}', ''). Such a marker is evaluated at runtime, so it is a
+// replace(host, "}}", ""). Such a marker is evaluated at runtime, so it is a
 // variable to resolve and never target-side templating, even when it holds a
 // closing brace and a space or a parenthesis.
 func parsesAsExpression(data string) bool {

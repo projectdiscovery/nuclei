@@ -357,7 +357,7 @@ func TestContainsUnresolvedVariablesIgnoresTargetExpressions(t *testing.T) {
 }
 
 // TestUnresolvedKeepsADSLExpressionThatHoldsABrace pins the exemption to text
-// that is not an expression: a call such as replace(myresolver, '}}', '') holds
+// that is not an expression: a call such as replace(myresolver, "}}", "") holds
 // a closing brace and a parenthesis, and it still has to be deferred for
 // evaluation.
 func TestUnresolvedKeepsADSLExpressionThatHoldsABrace(t *testing.T) {
