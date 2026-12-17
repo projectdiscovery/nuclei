@@ -288,10 +288,19 @@ func findVariableMatches(data string) [][]string {
 // which marker the renderer reads. complete is false for those: the markers it
 // returned are the ones it could read, not all of them.
 func scanVariableMatches(data string) (matches [][]string, complete bool) {
+	matches, complete, _ = scanVariableMatchesCounting(data)
+
+	return matches, complete
+}
+
+// scanVariableMatchesCounting is scanVariableMatches with the number of markers
+// that needed a reading after the strictest one, so a caller can tell a complete
+// marker from one that fell back to a looser closer.
+func scanVariableMatchesCounting(data string) (matches [][]string, complete bool, fallbacks int) {
 	// An opening marker starts with two raw braces or includes a %7 escape.
 	// The latter also covers markers that mix raw and encoded braces.
 	if !strings.Contains(data, "{{") && !strings.Contains(data, "%7") {
-		return nil, true
+		return nil, true, 0
 	}
 	complete = true
 	var memo scanMemo
@@ -312,7 +321,13 @@ func scanVariableMatches(data string) (matches [][]string, complete bool) {
 		var name string
 		var end int
 		var ok bool
-		for _, attempt := range [][2]bool{{true, rawOpen}, {false, rawOpen}, {true, false}, {false, false}} {
+		loosest := [2]bool{false, false}
+		for _, attempt := range [][2]bool{{true, rawOpen}, {false, rawOpen}, {true, false}, loosest} {
+			// Reaching the loosest reading means every stricter one failed, so
+			// the marker did not close where its text says.
+			if attempt == loosest {
+				fallbacks++
+			}
 			if name, end, ok = scanMarker(data, nameStart, attempt[0], attempt[1], &memo); ok {
 				break
 			}
@@ -353,7 +368,8 @@ func scanVariableMatches(data string) (matches [][]string, complete bool) {
 		matches = append(matches, []string{data[i:end], name})
 		i = end
 	}
-	return matches, complete
+
+	return matches, complete, fallbacks
 }
 
 // scanPlainName reads a marker whose name holds a lone } the way the renderer

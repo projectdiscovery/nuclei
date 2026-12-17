@@ -245,16 +245,37 @@ func TestMarkerReadsFunctionlessExpressionWithBraceInString(t *testing.T) {
 // when the scan reads each marker once and far more when it rescans. An absolute
 // budget measured 603ms on a shared runner for work that takes 96ms here, which
 // says nothing about the scan.
+// TestFindVariableMatchesSkipsFallbackForCompleteMarkers covers a body of
+// complete markers: each one closes where its text says, so the scan reads it on
+// the strictest attempt and never takes a looser one. That count is the property
+// the name claims, and it does not depend on how fast the machine is. The size
+// comparison after it keeps a quadratic scan from passing.
 func TestFindVariableMatchesSkipsFallbackForCompleteMarkers(t *testing.T) {
-	const unit = "{{md5('abc')}}"
+	in := strings.Repeat("{{md5('abc')}}", 128*1024)
+	matches, complete, fallbacks := scanVariableMatchesCounting(in)
+	require.Len(t, matches, 128*1024)
+	require.True(t, complete)
+	require.Zero(t, fallbacks, "a complete marker must not take a looser reading")
 
+	// The count has to see the fallback when there is one: a marker whose
+	// argument holds a brace fails every stricter reading, so the loosest is
+	// taken.
+	_, _, fallbacks = scanVariableMatchesCounting(`{{sha256('{"method":"GET"}')}}`)
+	require.NotZero(t, fallbacks, "an argument holding a brace must reach the loosest reading")
+
+	// An opener with no closing pair reaches it too.
+	_, _, fallbacks = scanVariableMatchesCounting(`{{md5('abc')`)
+	require.NotZero(t, fallbacks, "an unclosed marker must reach the loosest reading")
+
+	// Four times the text costs about four times the work. Both sizes are timed
+	// on the same machine, so a loaded runner moves both.
+	const unit = "{{md5('abc')}}"
 	scan := func(count int) time.Duration {
-		in := strings.Repeat(unit, count)
+		text := strings.Repeat(unit, count)
 		best := time.Duration(1<<62 - 1)
 		for range 3 {
 			start := time.Now()
-			matches := findVariableMatches(in)
-			require.Len(t, matches, count)
+			require.Len(t, findVariableMatches(text), count)
 			if elapsed := time.Since(start); elapsed < best {
 				best = elapsed
 			}
