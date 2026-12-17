@@ -136,9 +136,9 @@ type Runner struct {
 	// inputProviderClosed records that Close has closed inputProvider, so the
 	// save path does not iterate it after it is closed.
 	inputProviderClosed bool
-	// resumeInputsDigestMu guards the digest and the input provider swap and
-	// close: an interrupt saves the checkpoint from another goroutine while the
-	// scan still runs.
+	// resumeInputsDigestMu guards the digest and changes to the input provider:
+	// an interrupt saves the checkpoint from another goroutine while the scan
+	// still runs.
 	resumeInputsDigestMu sync.Mutex
 }
 
@@ -527,6 +527,17 @@ func (r *Runner) setInputProvider(inputProvider provider.InputProvider) {
 	r.resumeInputsDigestMu.Unlock()
 }
 
+// setInputWithExclusions adds one input under the digest lock, so an interrupt
+// hashing the list does not run while the provider is being written.
+func (r *Runner) setInputWithExclusions(executionId, value string) {
+	r.resumeInputsDigestMu.Lock()
+	defer r.resumeInputsDigestMu.Unlock()
+
+	if r.inputProvider != nil {
+		_ = r.inputProvider.SetWithExclusions(executionId, value)
+	}
+}
+
 // Close releases all the resources and cleans up
 func (r *Runner) Close() {
 	if r.dastServer != nil {
@@ -576,6 +587,11 @@ func (r *Runner) Close() {
 		r.projectFile.Close()
 	}
 	r.resumeInputsDigestMu.Lock()
+	// A fresh scan whose interrupt saves after Close still needs the digest, so
+	// take it before the provider is closed.
+	if r.resumeCfg != nil && r.resumeInputsDigest == "" && !r.resumeCfgLoaded && r.inputProvider != nil {
+		r.resumeInputsDigest = inputsDigest(r.inputProvider)
+	}
 	if r.inputProvider != nil {
 		r.inputProvider.Close()
 	}
@@ -924,7 +940,7 @@ func (r *Runner) RunEnumeration() error {
 		}
 		ret := uncover.GetUncoverTargetsFromMetadata(context.TODO(), store.Templates(), r.options.UncoverField, uncoverOpts)
 		for host := range ret {
-			_ = r.inputProvider.SetWithExclusions(r.options.ExecutionId, host)
+			r.setInputWithExclusions(r.options.ExecutionId, host)
 		}
 	}
 
