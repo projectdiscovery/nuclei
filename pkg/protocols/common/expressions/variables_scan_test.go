@@ -89,8 +89,10 @@ func findVariableMatchesNoMemo(data string) [][]string {
 				break
 			}
 		}
-		if longer, longerEnd, found, _ := scanToParsingCloser(data, nameStart, end, ok); found {
-			name, end, ok = longer, longerEnd, true
+		if !ok || !isScanExpression(name) {
+			if longer, longerEnd, found, _ := scanToParsingCloser(data, nameStart, end, ok); found {
+				name, end, ok = longer, longerEnd, true
+			}
 		}
 		if !ok {
 			i++

@@ -2,7 +2,9 @@ package expressions
 
 import (
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
@@ -236,6 +238,14 @@ func TestMarkerReadsFunctionlessExpressionWithBraceInString(t *testing.T) {
 		require.Equal(t, tc.name, matches[0][1], tc.data)
 		require.Contains(t, ReferencedNames(tc.data), tc.read, tc.data)
 	}
+}
+
+func TestFindVariableMatchesSkipsFallbackForCompleteMarkers(t *testing.T) {
+	in := strings.Repeat("{{md5('abc')}}", 128*1024)
+	start := time.Now()
+	matches := findVariableMatches(in)
+	require.Len(t, matches, 128*1024)
+	require.Less(t, time.Since(start), 300*time.Millisecond)
 }
 
 // TestContainsUnresolvedNestedMarker covers a marker that nests another one: the

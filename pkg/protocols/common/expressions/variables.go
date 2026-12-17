@@ -268,18 +268,18 @@ func scanVariableMatches(data string) (matches [][]string, complete bool) {
 				break
 			}
 		}
-		// A lone raw } ends every reading above, including one inside a quoted
-		// string, so a marker whose argument holds a JSON object stops at that
-		// argument's closing brace and no reading is found at all. The renderer
-		// reads such a marker to the closing pair whose text parses as an
-		// expression, so this scan does too, or the two disagree about which
-		// names a value reads.
-		longer, longerEnd, found, searched := scanToParsingCloser(data, nameStart, end, ok)
-		if found {
-			name, end, ok = longer, longerEnd, true
-		}
-		if !searched {
-			complete = false
+		// A marker that stopped early on a brace in a string literal is read to
+		// the closing pair whose text parses as an expression. A short reading
+		// that already parses is complete, so looking past its closer can only
+		// cost time.
+		if !ok || !isScanExpression(name) {
+			longer, longerEnd, found, searched := scanToParsingCloser(data, nameStart, end, ok)
+			if found {
+				name, end, ok = longer, longerEnd, true
+			}
+			if !searched {
+				complete = false
+			}
 		}
 		if !ok {
 			i++
