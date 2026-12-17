@@ -125,8 +125,12 @@ func (c *Config) WriteTemplatesConfig() error {
 // state-file readers, which Windows requires (a rename over a file another
 // goroutine holds open fails with a sharing violation).
 func (c *Config) writeTemplatesConfigLocked(version string) error {
-	canonicalRoot := ""
-	if c.TemplatesDirectory != "" {
+	// The recorded root is the one the version belongs to, not whatever the
+	// path resolves to now: a symlink retargeted while this process runs would
+	// otherwise pair the old version with the new target, and the next start
+	// would keep it and skip the update.
+	canonicalRoot := c.templatesDirCanonical
+	if canonicalRoot == "" && c.TemplatesDirectory != "" {
 		canonicalRoot = CanonicalTemplatesPath(c.TemplatesDirectory)
 	}
 	state := templatesState{

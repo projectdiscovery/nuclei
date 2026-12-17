@@ -308,3 +308,55 @@ func TestTemplateVersionConcurrentReloadAndRead(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+// TestWriteTemplatesConfigKeepsTheRecordedRoot covers a templates symlink that is
+// retargeted while the process runs: the version belongs to the root it was
+// installed for, so the metadata has to record that root rather than the target
+// the path resolves to at write time. Otherwise the next start keeps the old
+// version for the new target and the installer skips the update.
+func TestWriteTemplatesConfigKeepsTheRecordedRoot(t *testing.T) {
+	root := t.TempDir()
+	first := filepath.Join(root, "first")
+	second := filepath.Join(root, "second")
+	for _, dir := range []string{first, second} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("create %s: %v", dir, err)
+		}
+	}
+
+	link := filepath.Join(root, "templates")
+	if err := os.Symlink(first, link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+
+	cfg := &Config{stateDir: root, configDir: root}
+	cfg.setTemplatesDir(link)
+	if err := cfg.SetTemplatesVersion("v1"); err != nil {
+		t.Fatalf("set version: %v", err)
+	}
+
+	// The symlink is retargeted while the process runs, and the version is
+	// written again for the root it was installed for.
+	if err := os.Remove(link); err != nil {
+		t.Fatalf("remove link: %v", err)
+	}
+	if err := os.Symlink(second, link); err != nil {
+		t.Fatalf("relink: %v", err)
+	}
+	if err := cfg.SetTemplatesVersion("v1"); err != nil {
+		t.Fatalf("set version again: %v", err)
+	}
+
+	data, err := os.ReadFile(cfg.getTemplatesConfigFilePath())
+	if err != nil {
+		t.Fatalf("read state: %v", err)
+	}
+
+	var state templatesState
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatalf("decode state: %v", err)
+	}
+	if got, want := state.TemplatesDirectoryCanonical, CanonicalTemplatesPath(first); got != want {
+		t.Fatalf("recorded root = %q, want the root the version belongs to %q", got, want)
+	}
+}
