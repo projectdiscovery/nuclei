@@ -320,10 +320,33 @@ func (request *Request) ExecuteWithResults(target *contextargs.Context, dynamicV
 	return errkit.Join(errs...)
 }
 
+// targetHasScheme reports whether the input starts with a scheme, as in
+// https://host/path. A scheme further in, such as the one in
+// intranet/redirect?url=http://host, belongs to the path or the query: the
+// target itself is still a bare host that the dns fallback can resolve.
+func targetHasScheme(input string) bool {
+	scheme, _, found := strings.Cut(input, "://")
+	if !found || scheme == "" {
+		return false
+	}
+
+	for index := 0; index < len(scheme); index++ {
+		char := scheme[index]
+		switch {
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z':
+		case index > 0 && (char >= '0' && char <= '9' || char == '+' || char == '-' || char == '.'):
+		default:
+			return false
+		}
+	}
+
+	return true
+}
+
 // executeWithResults executes the request
 func (request *Request) executeWithResults(port string, target *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
 	input := target.Clone()
-	targetIsURL := strings.Contains(input.MetaInput.Input, "://")
+	targetIsURL := targetHasScheme(input.MetaInput.Input)
 	// use network port updates input with new port requested in template file
 	// and it is ignored if input port is not standard http(s) ports like 80,8080,8081 etc
 	// idea is to reduce redundant dials to http ports

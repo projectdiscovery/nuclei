@@ -124,6 +124,9 @@ func TestIPForBareHostAndURLTargets(t *testing.T) {
 		{name: "host with port and path is resolved", input: "localhost:8080/path", wantIP: true, skipWin: true},
 		{name: "host with port and slash is resolved", input: "localhost:8080/", wantIP: true, skipWin: true},
 		{name: "bare host is resolved", input: "localhost", wantIP: true, skipWin: true},
+		// a scheme inside the path or query does not make the target a URL, so
+		// the dns fallback still runs for the host the input names
+		{name: "scheme in a query is not a url target", input: "localhost/redirect?url=http://example.com", wantIP: true, skipWin: true},
 		// a URL target is not resolved even after a template port rewrites it
 		{name: "url target with template port is not resolved", input: "https://localhost:8080/", want: "", args: map[string]interface{}{"Port": "443"}},
 	}
