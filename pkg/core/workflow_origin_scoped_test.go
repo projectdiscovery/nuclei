@@ -186,3 +186,96 @@ func TestWorkflowOriginScopedRetryAfterError(t *testing.T) {
 
 	require.Equal(t, int32(2), leaf.calls.Load(), "failed origin-scoped step should release its claim for retry, then settle after succeeding")
 }
+
+func TestWorkflowOriginScopedParentWithSubtemplateRunsEveryTarget(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+	parent := &countingWorkflowExecuter{
+		result: true,
+		outputs: []*output.InternalWrappedEvent{
+			{
+				OperatorsResult: &operators.Result{Matched: true},
+				Results:         []*output.ResultEvent{{}},
+			},
+		},
+	}
+	child := &countingWorkflowExecuter{result: true}
+
+	workflow := &workflows.Workflow{
+		Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 4}},
+		Workflows: []*workflows.WorkflowTemplate{
+			{
+				Template: "origin-parent.yaml",
+				Executers: []*workflows.ProtocolExecuterPair{{
+					TemplateID:   "origin-parent",
+					OriginScoped: true,
+					Executer:     parent,
+					Options:      &protocols.ExecutorOptions{Progress: progressBar},
+				}},
+				Subtemplates: []*workflows.WorkflowTemplate{
+					{
+						Template: "path-child.yaml",
+						Executers: []*workflows.ProtocolExecuterPair{{
+							TemplateID:   "path-child",
+							OriginScoped: false,
+							Executer:     child,
+							Options:      &protocols.ExecutorOptions{Progress: progressBar},
+						}},
+					},
+				},
+			},
+		},
+	}
+
+	engine := &Engine{}
+	for _, target := range []string{
+		"https://example.com/p1",
+		"https://example.com/p2",
+		"https://example.com/p3",
+	} {
+		ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), target))
+		engine.executeWorkflow(ctx, workflow)
+	}
+
+	require.Equal(t, int32(3), parent.calls.Load(), "origin-scoped parent with subtemplates must run for every target")
+	require.Equal(t, int32(3), child.calls.Load(), "path-scoped child must be scheduled for every target")
+	// Verify the parent step did not settle the shared origin claim for standalone runs.
+	finish, run := engine.claimOriginScopedKey("origin-parent", true, &contextargs.MetaInput{Input: "https://example.com/p1"})
+	require.True(t, run, "non-leaf workflow step must not settle the shared origin claim")
+	finish(true)
+}
+
+func TestWorkflowOriginScopedLeafWithWorkflowArgsRunsEveryTarget(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+	leaf := &countingWorkflowExecuter{result: true}
+
+	workflow := &workflows.Workflow{
+		Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 4}},
+		Workflows: []*workflows.WorkflowTemplate{
+			{
+				Template: "leaf.yaml",
+				Executers: []*workflows.ProtocolExecuterPair{{
+					TemplateID:   "leaf",
+					OriginScoped: true,
+					Executer:     leaf,
+					Options:      &protocols.ExecutorOptions{Progress: progressBar},
+				}},
+			},
+		},
+	}
+
+	engine := &Engine{}
+	for _, tc := range []struct {
+		target string
+		token  string
+	}{
+		{target: "https://example.com/p1", token: "tok-1"},
+		{target: "https://example.com/p2", token: "tok-2"},
+	} {
+		in := contextargs.NewWithInput(context.Background(), tc.target)
+		in.Set("token", tc.token)
+		ctx := scan.NewScanContext(context.Background(), in)
+		engine.executeWorkflow(ctx, workflow)
+	}
+
+	require.Equal(t, int32(2), leaf.calls.Load(), "origin-scoped leaf with workflow-provided variables should run for each target")
+}
