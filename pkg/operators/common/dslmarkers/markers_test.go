@@ -152,3 +152,15 @@ func TestResolveDecodesBackslashEscapes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, `to_upper("a\\bx")`, resolved)
 }
+
+// TestResolveLeavesAnEscapedOpenerAlone covers a span whose inner opener is
+// escaped. Substituting the name inside it would change the literal the author
+// wrote, so the span is not a marker: HasMarkers says no and the caller runs the
+// expression as it stands.
+func TestResolveLeavesAnEscapedOpenerAlone(t *testing.T) {
+	expression := `contains(body, '{{prefix \{{name}} suffix}}')`
+	require.False(t, HasMarkers(expression))
+
+	_, err := Resolve(expression, map[string]interface{}{"name": "alice"}, nil)
+	require.Error(t, err)
+}

@@ -237,6 +237,14 @@ func markersInLiterals(expression string, stringSpans []stringLiteralSpan) []dsl
 				continue
 			}
 
+			// An opening pair escaped inside the span is not a marker of this
+			// template. The renderer would substitute the name it encloses and
+			// the literal the author wrote would stop matching, so the span is
+			// left to the expression language.
+			if hasEscapedOpener(expression, index+2, end-2) {
+				continue
+			}
+
 			markers = append(markers, dslStringMarker{
 				start: index,
 				end:   end,
@@ -342,4 +350,16 @@ func stringLiteralForSpan(spans []stringLiteralSpan, start, end int) (stringLite
 	}
 
 	return stringLiteralSpan{}, false
+}
+
+// hasEscapedOpener reports whether data[start:end] holds an opening pair escaped
+// by a backslash, which makes the span around it a literal rather than a marker.
+func hasEscapedOpener(data string, start, end int) bool {
+	for index := start; index+1 < end; index++ {
+		if data[index] == '{' && data[index+1] == '{' && isEscapedAt(data, index) {
+			return true
+		}
+	}
+
+	return false
 }
