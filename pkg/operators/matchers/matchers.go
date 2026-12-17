@@ -293,7 +293,7 @@ func templateMarkers(value string) []string {
 			break
 		}
 		inner := rest[open+len(marker.ParenthesisOpen):]
-		closing := strings.Index(inner, marker.ParenthesisClose)
+		closing := markerCloseIndex(inner)
 		if closing < 0 {
 			break
 		}
@@ -362,7 +362,7 @@ func markersWithoutLiterals(quoted string) string {
 			return builder.String()
 		}
 		inner := rest[open+len(marker.ParenthesisOpen):]
-		closing := strings.Index(inner, marker.ParenthesisClose)
+		closing := markerCloseIndex(inner)
 		if closing < 0 {
 			return builder.String()
 		}
@@ -371,4 +371,36 @@ func markersWithoutLiterals(quoted string) string {
 		builder.WriteString(marker.ParenthesisClose)
 		rest = inner[closing+len(marker.ParenthesisClose):]
 	}
+}
+
+// markerCloseIndex returns the index of the closing "}}" for a marker body,
+// skipping closing braces that appear inside quoted string arguments.
+func markerCloseIndex(inner string) int {
+	var quote byte
+	escaped := false
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if quote != 0 {
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			continue
+		}
+		if strings.HasPrefix(inner[i:], marker.ParenthesisClose) {
+			return i
+		}
+	}
+	return strings.Index(inner, marker.ParenthesisClose)
 }

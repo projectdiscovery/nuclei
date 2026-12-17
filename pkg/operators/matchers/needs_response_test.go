@@ -43,6 +43,10 @@ func TestNeedsResponseOnlyForRealResponseReads(t *testing.T) {
 			Type: MatcherTypeHolder{MatcherType: DSLMatcher},
 			DSL:  []string{`'{{contains(body, "response")}}' == 'true'`},
 		}, false},
+		{"dsl quoted marker with nested response placeholder", &Matcher{
+			Type: MatcherTypeHolder{MatcherType: DSLMatcher},
+			DSL:  []string{`'{{contains("{{response}}", "HTTP")}}' == 'true'`},
+		}, true},
 		{"dsl variable that is not the response", &Matcher{
 			Type: MatcherTypeHolder{MatcherType: DSLMatcher},
 			DSL:  []string{`contains(all_headers, 'server')`},
@@ -70,6 +74,14 @@ func TestNeedsResponseOnlyForRealResponseReads(t *testing.T) {
 			Type:  MatcherTypeHolder{MatcherType: WordsMatcher},
 			Words: []string{"{{base64('response')}}"},
 		}, false},
+		{"word marker with nested response placeholder", &Matcher{
+			Type:  MatcherTypeHolder{MatcherType: WordsMatcher},
+			Words: []string{"{{base64('{{response}}')}}"},
+		}, true},
+		{"word marker with closing braces inside quoted argument", &Matcher{
+			Type:  MatcherTypeHolder{MatcherType: WordsMatcher},
+			Words: []string{"{{len('}}') < len(response)}}"},
+		}, true},
 		{"dsl variable", &Matcher{
 			Type: MatcherTypeHolder{MatcherType: DSLMatcher},
 			DSL:  []string{`len(response) > 0`},
