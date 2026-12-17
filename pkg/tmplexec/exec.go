@@ -253,6 +253,7 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		defer lastMatcherEvent.Unlock()
 
 		lastMatcherEvent.InternalEvent["error"] = getErrorCause(ctx.GenerateErrorMessage())
+		lastMatcherEvent.InternalEvent["template-verifier"] = e.options.TemplateVerifier
 
 		writeFailureCallback(lastMatcherEvent, e.options.Options.MatcherStatus)
 	}
@@ -269,17 +270,18 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		fakeEvent := &output.InternalWrappedEvent{
 			Results: []*output.ResultEvent{
 				{
-					TemplateID:   e.options.TemplateID,
-					TemplatePath: e.options.TemplatePath,
-					Info:         e.options.TemplateInfo,
-					Type:         e.getTemplateType(),
-					Host:         fields.Host,
-					Port:         fields.Port,
-					Scheme:       fields.Scheme,
-					URL:          fields.URL,
-					Path:         fields.Path,
-					Timestamp:    time.Now(),
-					Error:        getErrorCause(ctx.GenerateErrorMessage()),
+					TemplateID:       e.options.TemplateID,
+					TemplatePath:     e.options.TemplatePath,
+					TemplateVerifier: e.options.TemplateVerifier,
+					Info:             e.options.TemplateInfo,
+					Type:             e.getTemplateType(),
+					Host:             fields.Host,
+					Port:             fields.Port,
+					Scheme:           fields.Scheme,
+					URL:              fields.URL,
+					Path:             fields.Path,
+					Timestamp:        time.Now(),
+					Error:            getErrorCause(ctx.GenerateErrorMessage()),
 				},
 			},
 			OperatorsResult: &operators.Result{
