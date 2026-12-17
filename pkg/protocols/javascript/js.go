@@ -329,6 +329,62 @@ func dialedAddressHost(address string) string {
 	return address
 }
 
+// dialScope records the dials a script makes to the input's host. A url target
+// reports the address its own script reached, so a dial to another host, or a
+// dial another script left in the history, must not become its address.
+type dialScope struct {
+	mu     sync.Mutex
+	host   string
+	dialed string
+}
+
+func newDialScope(input string) *dialScope {
+	return &dialScope{host: inputDialHost(input)}
+}
+
+// observe is installed as the dial observer of the execution it belongs to.
+func (scope *dialScope) observe(address string, err error) {
+	if err != nil {
+		return
+	}
+	host := dialedAddressHost(address)
+	if scope.host != "" && host != scope.host {
+		return
+	}
+	scope.mu.Lock()
+	if scope.dialed == "" {
+		scope.dialed = host
+	}
+	scope.mu.Unlock()
+}
+
+// dialedIP returns the address recorded for the input's host, or the host
+// itself when the dialer recorded no address for it. A script that dialed no
+// such host reports nothing.
+func (scope *dialScope) dialedIP(executionId string) string {
+	scope.mu.Lock()
+	host := scope.dialed
+	scope.mu.Unlock()
+	if host == "" {
+		return ""
+	}
+	if dialers := protocolstate.GetDialersWithId(executionId); dialers != nil {
+		if ip := dialers.Fastdialer.GetDialedIP(host); ip != "" {
+			return ip
+		}
+	}
+	return host
+}
+
+// inputDialHost returns the host an event looks its address up by: the input's
+// hostname, or the bare host of a scheme-less input.
+func inputDialHost(input string) string {
+	if parsed, parseErr := urlutil.Parse(input); parseErr == nil && parsed.Hostname() != "" {
+		return parsed.Hostname()
+	}
+	return rawHostname(input)
+}
+
 // targetHasScheme reports whether the input starts with a scheme, as in
 // https://host/path. A scheme further in, such as the one in
 // intranet/redirect?url=http://host, belongs to the path or the query: the
@@ -440,7 +496,11 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 		interactshURLs = append(interactshURLs, argURLs...)
 		argsCopy.TemplateCtx = templateCtx.GetAll()
 
-		result, err := request.options.JsCompiler.ExecuteWithOptions(target.Context(), request.preConditionCompiled, argsCopy,
+		// A precondition that fails still produces an event, and its dials are the
+		// only address that event can report.
+		preConditionDials := newDialScope(input.MetaInput.Input)
+		preConditionCtx := protocolstate.WithDialObserver(target.Context(), preConditionDials.observe)
+		result, err := request.options.JsCompiler.ExecuteWithOptions(preConditionCtx, request.preConditionCompiled, argsCopy,
 			&compiler.ExecuteOptions{
 				ExecutionId:     requestOptions.Options.ExecutionId,
 				TimeoutVariants: requestOptions.Options.GetTimeouts(),
@@ -483,7 +543,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 			results["error"] = outError.Error()
 
 			// generate and return failed event
-			data, genErr := request.generateEventData(input, targetIsURL, results, hostPort, "")
+			data, genErr := request.generateEventData(input, targetIsURL, results, hostPort, preConditionDials.dialedIP(requestOptions.Options.ExecutionId))
 			if genErr != nil {
 				return genErr
 			}
@@ -708,20 +768,12 @@ func (request *Request) executeRequestWithPayloads(
 	// A url target reports the address this script dialed, so record the dials
 	// it makes here: the dialer history is keyed by hostname and shared across
 	// the execution, so an entry for the same host can come from another script.
-	var dialedMu sync.Mutex
-	scriptDialed := ""
+	scriptDials := newDialScope(input.MetaInput.Input)
 	ctx = protocolstate.WithDialObserver(ctx, func(address string, err error) {
-		if err == nil {
-			// The observer reports the address as dialed, which is the host the
-			// event looks its address up by; the lookup itself happens after the
-			// script, when the dialer has recorded it.
-			host := dialedAddressHost(address)
-			dialedMu.Lock()
-			if scriptDialed == "" {
-				scriptDialed = host
-			}
-			dialedMu.Unlock()
-		}
+		// The observer reports the address as dialed, which is the host the event
+		// looks its address up by; the lookup itself happens after the script,
+		// when the dialer has recorded it.
+		scriptDials.observe(address, err)
 		if request.options.HostBackoff != nil {
 			// the script's own dials are the only signal: report them as they happen
 			request.options.HostBackoffObserveDial(address, err)
@@ -763,20 +815,9 @@ func (request *Request) executeRequestWithPayloads(
 	}
 
 	values := mapsutil.Merge(payloadValues, results)
-	dialedMu.Lock()
-	scriptDialedHost := scriptDialed
-	dialedMu.Unlock()
-	scriptDialedIP := ""
-	if scriptDialedHost != "" {
-		// Only the host this script dialed is looked up, so an entry another
-		// script left for the same host does not become this event's address.
-		if dialers := protocolstate.GetDialersWithId(request.options.Options.ExecutionId); dialers != nil {
-			scriptDialedIP = dialers.Fastdialer.GetDialedIP(scriptDialedHost)
-		}
-		if scriptDialedIP == "" {
-			scriptDialedIP = scriptDialedHost
-		}
-	}
+	// Only the host this script dialed is looked up, so an entry another script
+	// left for the same host does not become this event's address.
+	scriptDialedIP := scriptDials.dialedIP(request.options.Options.ExecutionId)
 	// generate event data
 	data, genErr := request.generateEventData(input, targetIsURL, values, hostPort, scriptDialedIP)
 	if genErr != nil {
@@ -874,9 +915,7 @@ func (request *Request) generateEventData(input *contextargs.Context, targetIsUR
 		// Dialer history is keyed by bare hostname, so drop the scheme, port,
 		// path, and IPv6 brackets before the lookup.
 		hostname := input.MetaInput.Input
-		if parsed, parseErr := urlutil.Parse(hostname); parseErr == nil && parsed.Hostname() != "" {
-			hostname = parsed.Hostname()
-		} else if host := rawHostname(hostname); host != "" {
+		if host := inputDialHost(hostname); host != "" {
 			hostname = host
 		}
 		if targetIsURL {

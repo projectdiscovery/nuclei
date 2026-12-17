@@ -280,3 +280,120 @@ run();`
 	}))
 	require.Empty(t, got["ip"], "a url target reports only the address its own script dialed")
 }
+
+// TestURLTargetIgnoresADialToAnotherHost covers a url target whose script dials
+// an unrelated address before the host the input names: the event reports the
+// address of the input's own host, not the first dial the script made.
+func TestURLTargetIgnoresADialToAnotherHost(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("127.0.0.2 is not available on windows")
+	}
+
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	other, err := net.Listen("tcp", "127.0.0.2:0")
+	if err != nil {
+		t.Skipf("127.0.0.2 is not available: %v", err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+	go func() {
+		for {
+			conn, acceptErr := other.Accept()
+			if acceptErr != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	target, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = target.Close() })
+	go func() {
+		for {
+			conn, acceptErr := target.Accept()
+			if acceptErr != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	otherPort := other.Addr().(*net.TCPAddr).Port
+	targetPort := target.Addr().(*net.TCPAddr).Port
+
+	executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "javascript-ip"})
+	executorOptions.JsCompiler = templates.GetJsCompiler()
+	executorOptions.Verified = true
+	script := fmt.Sprintf(`const net = require('nuclei/net');
+function run() {
+  const unrelated = net.Open('tcp', '127.0.0.2:%d');
+  unrelated.Close();
+  const own = net.Open('tcp', 'localhost:%d');
+  own.Close();
+  return { success: true, response: "ok" };
+}
+run();`, otherPort, targetPort)
+	request := &javascript.Request{Code: script}
+	require.NoError(t, request.Compile(executorOptions))
+
+	var got output.InternalEvent
+	input := fmt.Sprintf("http://localhost:%d/", targetPort)
+	require.NoError(t, request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), input), nil, nil, func(event *output.InternalWrappedEvent) {
+		got = event.InternalEvent
+	}))
+	require.Equal(t, "127.0.0.1", got["ip"], "the event reports the input host's own dialed address")
+}
+
+// TestPreConditionReportsItsOwnDial covers a precondition that dials the target
+// and then returns false: the failed event it produces reports the address the
+// precondition reached instead of an empty ip.
+func TestPreConditionReportsItsOwnDial(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the windows runner does not resolve localhost")
+	}
+
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	port := listener.Addr().(*net.TCPAddr).Port
+
+	executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "javascript-ip"})
+	executorOptions.JsCompiler = templates.GetJsCompiler()
+	executorOptions.Verified = true
+	request := &javascript.Request{
+		PreCondition: fmt.Sprintf(`const net = require('nuclei/net');
+const conn = net.Open('tcp', 'localhost:%d');
+conn.Close();
+false;`, port),
+		Code: "function run() { return { success: true, response: \"ok\" }; }\nrun();",
+	}
+	require.NoError(t, request.Compile(executorOptions))
+
+	var got output.InternalEvent
+	input := fmt.Sprintf("http://localhost:%d/", port)
+	require.NoError(t, request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), input), nil, nil, func(event *output.InternalWrappedEvent) {
+		got = event.InternalEvent
+	}))
+	require.NotNil(t, got, "the failed precondition still produces an event")
+	require.Equal(t, "127.0.0.1", got["ip"], "the failed event reports the address the precondition dialed")
+}
