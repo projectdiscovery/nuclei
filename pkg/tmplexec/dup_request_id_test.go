@@ -133,3 +133,34 @@ func TestNumericRequestIDAllowedWithoutFlow(t *testing.T) {
 	err := parseDuplicateIDTemplate(t, numericIDWithoutFlowTemplate)
 	require.NoError(t, err, "a numeric request id must not collide with a position without flow")
 }
+
+const crossProtocolDuplicateIDFlowTemplate = `id: flow-cross-proto-duplicate-id
+
+info:
+  name: flow cross protocol duplicate request id
+  author: test
+  severity: info
+
+flow: http("auth") && dns("auth")
+
+http:
+  - id: auth
+    method: GET
+    path:
+      - "{{BaseURL}}/a"
+
+dns:
+  - id: auth
+    name: "{{FQDN}}"
+    type: A
+`
+
+// Flow stores a block's values under the same id-only prefix, so an id shared
+// by two protocols replaces one block's values with the other's there too.
+//
+//nolint:paralleltest // protocolstate is initialized through the global options
+func TestDuplicateRequestIDRejectedAcrossProtocolsWithFlow(t *testing.T) {
+	err := parseDuplicateIDTemplate(t, crossProtocolDuplicateIDFlowTemplate)
+	require.Error(t, err, "an id shared across protocols must be rejected in a flow template")
+	require.Contains(t, err.Error(), `duplicate request id "auth" at http block 1 and dns block 1`)
+}
