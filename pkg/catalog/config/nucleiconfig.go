@@ -290,6 +290,9 @@ func (c *Config) setTemplatesDir(dirPath string) {
 		dirPath = filepath.Join(cwd, dirPath)
 	}
 
+	c.m.Lock()
+	defer c.m.Unlock()
+
 	// The recorded version describes the templates installed at the previous
 	// root, so a different root cannot inherit it: for a root that already
 	// exists, the installer reads a non-empty version as "this root is up to
@@ -297,9 +300,7 @@ func (c *Config) setTemplatesDir(dirPath string) {
 	// its target are the same root, so the comparison uses their identity. A
 	// config that has no root yet records no version to invalidate.
 	if c.TemplatesDirectory != "" && CanonicalTemplatesPath(c.TemplatesDirectory) != CanonicalTemplatesPath(dirPath) {
-		c.m.Lock()
 		c.TemplateVersion = ""
-		c.m.Unlock()
 	}
 
 	c.TemplatesDirectory = dirPath

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestIsCustomTemplateUsesPathBoundaries(t *testing.T) {
@@ -201,4 +203,50 @@ func TestSetTemplatesDirVersionFollowsRoot(t *testing.T) {
 			t.Fatalf("version = %q after selecting a symlink to the recorded root, want v10.1.0", cfg.TemplateVersion)
 		}
 	})
+}
+
+// TestSetTemplatesDirConcurrentRootSwitch guards the config lock around the
+// templates root switch. Run with -race.
+func TestSetTemplatesDirConcurrentRootSwitch(t *testing.T) {
+	root := t.TempDir()
+	firstAlias := root
+	secondAlias := root + string(os.PathSeparator)
+
+	cfg := &Config{
+		TemplateVersion:              "v10.1.0",
+		LatestNucleiTemplatesVersion: "v10.1.0",
+	}
+	cfg.SetTemplatesDir(firstAlias)
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				cfg.SetTemplatesDir(secondAlias)
+				cfg.SetTemplatesDir(firstAlias)
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = cfg.NeedsTemplateUpdate()
+				_ = cfg.GetTemplateVersion()
+			}
+		}
+	}()
+
+	time.Sleep(100 * time.Millisecond)
+	close(stop)
+	wg.Wait()
 }
