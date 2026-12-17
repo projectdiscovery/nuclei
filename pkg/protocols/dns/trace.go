@@ -78,7 +78,9 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 	servers := retryabledns.RootDNSServersIPv4
 	seenNS := make(map[string]struct{})
 	seenCName := make(map[string]int)
-	for i := 1; i < maxRecursion; i++ {
+	// every round is one query to the root servers, so a depth of N runs N
+	// rounds; the depth the request sets is the number of queries
+	for range maxRecursion {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}

@@ -305,7 +305,7 @@ func TestDNSTraceResolvesARepeatedReferralOnce(t *testing.T) {
 	require.NoError(t, err)
 
 	// one round: both servers answer, each with the same delegation
-	_, err = trace(context.Background(), t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 2)
+	_, err = trace(context.Background(), t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 1)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, nsLookups.Load(), "the repeated referral name was looked up once per round")
 }
