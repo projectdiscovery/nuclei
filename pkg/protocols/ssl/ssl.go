@@ -302,6 +302,12 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 
 	addressToDial := result.Text
 
+	if err := protocolstate.ValidateDialAddress(addressToDial); err != nil {
+		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), err)
+		requestOptions.Progress.IncrementFailedRequestsBy(1)
+		return err
+	}
+
 	if request.isUnresponsiveAddress(input, addressToDial) {
 		return hosterrorscache.ErrUnresponsiveHost
 	}
