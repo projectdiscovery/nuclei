@@ -19,6 +19,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/index"
 	"github.com/projectdiscovery/nuclei/v3/pkg/keys"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -779,7 +780,7 @@ func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string
 		// A workflow is validated through the templates it names, whichever
 		// flag handed it over: a workflow step runs the same way whether the
 		// file came from -w or from a directory given to -t.
-		if !areWorkflowTemplatesValid(store, template.Workflows) {
+		if !areWorkflowTemplatesValid(store, template.Workflows, false) {
 			areTemplatesValid = false
 			continue
 		}
@@ -788,33 +789,77 @@ func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string
 	return areTemplatesValid
 }
 
-func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemplate) bool {
+func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemplate, nested bool) bool {
 	for _, workflow := range workflows {
-		if !areWorkflowTemplatesValid(store, workflow.Subtemplates) {
+		// A workflow file can carry an empty entry, which the scan cannot run.
+		// Validation reports it rather than dereferencing it.
+		if workflow == nil {
+			store.logger.Error().Msgf("Workflow step is empty\n")
+			return false
+		}
+
+		// A step that selects its templates by tag names no path. The tags are
+		// resolved against the templates directory when the workflow loads.
+		// A step with neither is one the scan rejects, so it fails validation
+		// here as well, before anything below reads the step.
+		if workflow.Template == "" && workflow.Tags.IsEmpty() {
+			store.logger.Error().Msgf("Workflow step has neither a template nor tags\n")
+			return false
+		}
+
+		if !areWorkflowTemplatesValid(store, workflow.Subtemplates, true) {
 			return false
 		}
 
 		// A matcher's subtemplates run once the step matched, so they are part
 		// of the workflow and are resolved like the step's own subtemplates.
 		for _, matcher := range workflow.Matchers {
-			if !areWorkflowTemplatesValid(store, matcher.Subtemplates) {
+			if matcher == nil {
+				store.logger.Error().Msgf("Workflow matcher is empty\n")
+				return false
+			}
+			if !areWorkflowTemplatesValid(store, matcher.Subtemplates, true) {
 				return false
 			}
 		}
 
-		// A step that selects its templates by tag names no path. The tags are
-		// resolved against the templates directory when the workflow loads, and
-		// an empty path would otherwise resolve to the working directory, which
-		// then has to hold templates for validation to pass.
-		if workflow.Template == "" {
-			// The scan rejects a step with neither a template nor tags
-			// (parseWorkflow) and only logs it, so validation has to fail here
-			// or it calls a workflow valid that the scan drops.
-			if workflow.Tags.IsEmpty() {
-				store.logger.Error().Msgf("Error occurred loading workflow step with no templates or tags\n")
+		// A step that names its templates by tag runs those templates, and the
+		// path it also carries is not used, so there is nothing to resolve.
+		// Resolve the tags as the workflow loader does, so a tag that selects
+		// no template fails validation instead of running nothing.
+		if !workflow.Tags.IsEmpty() {
+			tagLoader := store.config.ExecutorOptions.WorkflowLoader
+			// A step whose children run is selected by exclusion only, the way
+			// compilation treats it: the child runs whatever the parent's tags
+			// select, so the parent's tags must not drop it. Compilation grants
+			// that only when a child actually has executers, so validation
+			// resolves the children through the same filters rather than reading
+			// their names: a child the filters drop leaves the step with nothing
+			// to run, and its own tags then have to match.
+			noValidate := tagLoader != nil && workflowHasLoadableSubtemplates(tagLoader, workflow)
+			if tagLoader != nil && len(tagLoader.GetTemplatePathsByTags(workflow.Tags.ToSlice(), noValidate)) == 0 {
+				// Compilation skips a nested step whose tags select nothing: the
+				// workflow still runs the templates its own step loaded, and only
+				// this step's children are lost, which compilation reports as a
+				// warning. Validation says the same rather than failing a workflow
+				// the scan would run. The workflow's own step is still an error,
+				// because nothing in that file would run.
+				if nested {
+					store.logger.Warning().Msgf("Workflow step tags %s matched no templates\n", workflow.Tags.String())
+					continue
+				}
+				store.logger.Error().Msgf("Workflow step tags %s matched no templates\n", workflow.Tags.String())
 				return false
 			}
+			continue
+		}
+		if workflow.Template == "" {
+			continue
+		}
 
+		// A step can name its template by URL, which the workflow loader fetches
+		// when it loads the workflow, so there is no path to resolve here.
+		if strings.Contains(workflow.Template, urlutil.SchemeSeparator) && config.IsTemplateURL(workflow.Template) {
 			continue
 		}
 
@@ -1136,12 +1181,21 @@ func IsHTTPBasedProtocolUsed(store *Store) bool {
 
 func workflowContainsProtocol(workflow []*workflows.WorkflowTemplate) bool {
 	for _, workflow := range workflow {
+		if workflow == nil {
+			continue
+		}
 		for _, template := range workflow.Matchers {
+			if template == nil {
+				continue
+			}
 			if workflowContainsProtocol(template.Subtemplates) {
 				return true
 			}
 		}
 		for _, template := range workflow.Subtemplates {
+			if template == nil {
+				continue
+			}
 			if workflowContainsProtocol(template.Subtemplates) {
 				return true
 			}
@@ -1166,4 +1220,55 @@ func (s *Store) logErroredTemplates(erred map[string]error) int {
 		}
 	}
 	return notFound
+}
+
+// workflowHasLoadableSubtemplates reports whether a step names a child the
+// filters keep. Compilation lets a step through only when one of its children
+// loaded, so a child the filters drop does not give the step the exclusion-only
+// mode; the child is resolved here the way the workflow loader resolves it.
+func workflowHasLoadableSubtemplates(loader model.WorkflowLoader, workflow *workflows.WorkflowTemplate) bool {
+	for _, child := range workflowChildren(workflow) {
+		if workflowChildLoads(loader, child) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// workflowChildren lists the steps a workflow step runs after it: its own
+// subtemplates and the subtemplates of each of its matchers.
+func workflowChildren(workflow *workflows.WorkflowTemplate) []*workflows.WorkflowTemplate {
+	children := make([]*workflows.WorkflowTemplate, 0, len(workflow.Subtemplates))
+	children = append(children, workflow.Subtemplates...)
+	for _, matcher := range workflow.Matchers {
+		if matcher != nil {
+			children = append(children, matcher.Subtemplates...)
+		}
+	}
+	return children
+}
+
+// workflowChildLoads reports whether a child step loads under the filters.
+// Compilation gives a child the exclusion-only mode when one of its own
+// children loaded, so the child's tags or path are resolved with the mode its
+// own children give it: a leaf child stays under the full filters, which is
+// what rejects a child the filters drop.
+func workflowChildLoads(loader model.WorkflowLoader, child *workflows.WorkflowTemplate) bool {
+	if child == nil {
+		return false
+	}
+	noValidate := workflowHasLoadableSubtemplates(loader, child)
+	if !child.Tags.IsEmpty() {
+		return len(loader.GetTemplatePathsByTags(child.Tags.ToSlice(), noValidate)) > 0
+	}
+	if child.Template == "" {
+		return false
+	}
+	// A URL is fetched when the workflow loads, so there is no path to resolve
+	// here; it is kept as a child that runs.
+	if strings.Contains(child.Template, urlutil.SchemeSeparator) && config.IsTemplateURL(child.Template) {
+		return true
+	}
+	return len(loader.GetTemplatePaths([]string{child.Template}, noValidate)) > 0
 }

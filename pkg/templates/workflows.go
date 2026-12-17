@@ -24,6 +24,12 @@ func compileWorkflow(path string, preprocessor Preprocessor, options *protocols.
 // parseWorkflow parses and compiles all templates of the workflow at path
 // recursively.
 func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.WorkflowTemplate, options *protocols.ExecutorOptions, loader model.WorkflowLoader) error {
+	// A workflow file can carry an empty step or an empty subtemplate, which
+	// the scan cannot run. Report it rather than dereferencing it.
+	if workflow == nil {
+		return errors.New("invalid empty workflow step")
+	}
+
 	if workflow.Template == "" && workflow.Tags.IsEmpty() {
 		return errors.New("invalid workflow with no templates or tags")
 	}
@@ -41,6 +47,10 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 	}
 	var matcherErr error
 	for _, matcher := range workflow.Matchers {
+		if matcher == nil {
+			matcherErr = errors.New("invalid empty workflow matcher")
+			break
+		}
 		if len(matcher.Name.ToSlice()) > 0 {
 			if err := matcher.Compile(); err != nil {
 				matcherErr = errors.Wrap(err, "could not compile workflow matcher")

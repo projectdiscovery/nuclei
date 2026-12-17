@@ -21,11 +21,14 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	metadataindex "github.com/projectdiscovery/nuclei/v3/pkg/catalog/index"
 	"github.com/projectdiscovery/nuclei/v3/pkg/loader/workflow"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	templatesigner "github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
+	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/stats"
+	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 	"github.com/stretchr/testify/require"
 )
 
@@ -248,6 +251,15 @@ func TestLoadTemplatesOnlyMetadataLogsCachedTemplateParseErrors(t *testing.T) {
 func newValidateStore(t *testing.T, executionID, templatePath string) (*Store, *bytes.Buffer) {
 	t.Helper()
 
+	return newValidateStoreFor(t, executionID, []string{templatePath}, nil)
+}
+
+// newValidateStoreFor builds the validating store both helpers need. A template
+// path and a workflow path reach it the same way; only the option they land in
+// differs.
+func newValidateStoreFor(t *testing.T, executionID string, templatePaths, workflowPaths []string) (*Store, *bytes.Buffer) {
+	t.Helper()
+
 	options := testutils.DefaultOptions.Copy()
 	var output bytes.Buffer
 	logger := &gologger.Logger{}
@@ -256,7 +268,8 @@ func newValidateStore(t *testing.T, executionID, templatePath string) (*Store, *
 	logger.SetMaxLevel(levels.LevelDebug)
 	options.Logger = logger
 	options.ExecutionId = executionID
-	options.Templates = []string{templatePath}
+	options.Templates = templatePaths
+	options.Workflows = workflowPaths
 	options.Validate = true
 	options.TemplateLoadingConcurrency = 1
 	testutils.Init(options)
@@ -1113,37 +1126,7 @@ http:
 func newWorkflowValidateStore(t *testing.T, executionID string, workflowPaths []string) (*Store, *bytes.Buffer) {
 	t.Helper()
 
-	options := testutils.DefaultOptions.Copy()
-	var output bytes.Buffer
-	logger := &gologger.Logger{}
-	logger.SetFormatter(formatter.NewCLI(false))
-	logger.SetWriter(&utils.CaptureWriter{Buffer: &output})
-	logger.SetMaxLevel(levels.LevelDebug)
-	options.Logger = logger
-	options.ExecutionId = executionID
-	options.Workflows = workflowPaths
-	options.Validate = true
-	options.TemplateLoadingConcurrency = 1
-	testutils.Init(options)
-	t.Cleanup(func() {
-		testutils.Cleanup(options)
-	})
-
-	catalog := disk.NewCatalog("")
-	executerOpts := testutils.NewMockExecuterOptions(options, nil)
-	executerOpts.Catalog = catalog
-	parser := templates.NewParser()
-	parser.ShouldValidate = true
-	executerOpts.Parser = parser
-	executerOpts.Logger = options.Logger
-
-	workflowLoader, err := workflow.NewLoader(executerOpts)
-	require.NoError(t, err)
-	executerOpts.WorkflowLoader = workflowLoader
-
-	store, err := New(NewConfig(options, catalog, executerOpts))
-	require.NoError(t, err)
-	return store, &output
+	return newValidateStoreFor(t, executionID, nil, workflowPaths)
 }
 
 const validateWorkflowBaseTemplate = `id: base-template
@@ -1168,6 +1151,20 @@ func writeValidateFile(t *testing.T, path, contents string) string {
 	t.Helper()
 	require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
 	return path
+}
+
+func writeValidateTaggedTemplate(t *testing.T, dir, tag string) string {
+	t.Helper()
+	contents := strings.Replace(validateWorkflowBaseTemplate, "  severity: info\n", "  severity: info\n  tags: "+tag+"\n", 1)
+	return writeValidateFile(t, filepath.Join(dir, "tagged.yaml"), contents)
+}
+
+func setValidateTemplatesDirectory(t *testing.T, dir string) {
+	t.Helper()
+	cfg := config.DefaultConfig
+	oldRoot := cfg.TemplatesDirectory
+	t.Cleanup(func() { cfg.SetTemplatesDir(oldRoot) })
+	cfg.SetTemplatesDir(dir)
 }
 
 // TestValidateTemplatesRejectsMissingMatcherSubtemplate covers a subtemplate
@@ -1260,7 +1257,32 @@ workflows:
 // its templates by tag: it names no path, and an empty path resolved to the
 // working directory, which was then walked and had to contain templates for
 // validation to pass.
+// A step with neither a template nor tags is rejected by the scan, so -validate
+// rejects it too, whatever the working directory holds.
+func TestValidateTemplatesRejectsWorkflowStepWithNeitherTemplateNorTags(t *testing.T) {
+	workflowPath := writeValidateFile(t, filepath.Join(t.TempDir(), "empty-step.yaml"), `id: empty-step-workflow
+
+info:
+  name: Empty Step Workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - matchers:
+      - name: never
+`)
+
+	t.Chdir(t.TempDir())
+
+	store, output := newWorkflowValidateStore(t, "loader-validate-empty-step", []string{workflowPath})
+	require.Error(t, store.ValidateTemplates(), output.String())
+}
+
 func TestValidateTemplatesAcceptsTagsOnlyWorkflowStep(t *testing.T) {
+	templatesDir := t.TempDir()
+	writeValidateTaggedTemplate(t, templatesDir, "probe-tag")
+	setValidateTemplatesDirectory(t, templatesDir)
+
 	workflowPath := writeValidateFile(t, filepath.Join(t.TempDir(), "tags-step.yaml"), `id: tags-step-workflow
 
 info:
@@ -1272,8 +1294,8 @@ workflows:
   - tags: probe-tag
 `)
 
-	// an empty directory: any template found here would have to come from the
-	// working directory rather than the workflow
+	// an empty working directory: the tag is resolved against the templates
+	// directory rather than the working directory
 	empty := t.TempDir()
 	t.Chdir(empty)
 
@@ -1281,26 +1303,210 @@ workflows:
 	require.NoError(t, store.ValidateTemplates(), output.String())
 }
 
-// TestValidateTemplatesRejectsWorkflowStepWithNoTemplateOrTags covers a step
-// that names neither a template nor tags: the scan rejects it as an invalid
-// workflow, and -validate used to call the workflow valid because the step
-// named no path to resolve.
-func TestValidateTemplatesRejectsWorkflowStepWithNoTemplateOrTags(t *testing.T) {
-	workflowPath := writeValidateFile(t, filepath.Join(t.TempDir(), "empty-step.yaml"), `id: empty-step-workflow
+func TestValidateTemplatesRejectsTagsOnlyWorkflowStepMatchingNoTemplate(t *testing.T) {
+	templatesDir := t.TempDir()
+	writeValidateTaggedTemplate(t, templatesDir, "probe-tag")
+	setValidateTemplatesDirectory(t, templatesDir)
+
+	workflowPath := writeValidateFile(t, filepath.Join(t.TempDir(), "tags-step.yaml"), `id: tags-step-workflow
 
 info:
-  name: Empty Step Workflow
+  name: Tags Step Workflow
   author: pdteam
   severity: info
 
 workflows:
-  - {}
+  - tags: typo-tag
 `)
 
-	store, output := newWorkflowValidateStore(t, "loader-validate-empty-step", []string{workflowPath})
-	require.Error(t, store.ValidateTemplates(), output.String())
+	t.Run("workflows-flag", func(t *testing.T) {
+		store, output := newWorkflowValidateStore(t, "loader-validate-unknown-tag-w", []string{workflowPath})
+		require.Error(t, store.ValidateTemplates(), output.String())
+		require.Contains(t, output.String(), "typo-tag")
+	})
+
+	t.Run("templates-flag", func(t *testing.T) {
+		store, output := newValidateStore(t, "loader-validate-unknown-tag-t", workflowPath)
+		require.Error(t, store.ValidateTemplates(), output.String())
+		require.Contains(t, output.String(), "typo-tag")
+	})
 }
 
+// TestValidateTemplatesRejectsEmptyWorkflowEntries covers a workflow file that
+// carries an empty step, an empty matcher or an empty subtemplate. The scan
+// cannot run any of them, so validation reports them instead of dereferencing
+// them, whichever flag hands the workflow over.
+func TestValidateTemplatesRejectsEmptyWorkflowEntries(t *testing.T) {
+	dir := t.TempDir()
+	base := writeValidateFile(t, filepath.Join(dir, "base.yaml"), validateWorkflowBaseTemplate)
+
+	cases := map[string]string{
+		"empty step": `workflows:
+  -
+`,
+		"empty matcher": `workflows:
+  - template: ` + base + `
+    matchers:
+      - null
+`,
+		"empty step with no template": `workflows:
+  - matchers:
+      - null
+`,
+		"empty subtemplate": `workflows:
+  - template: ` + base + `
+    subtemplates:
+      - null
+`,
+	}
+
+	for name, steps := range cases {
+		t.Run(name, func(t *testing.T) {
+			workflowPath := writeValidateFile(t, filepath.Join(t.TempDir(), "empty-entries.yaml"), `id: empty-entries-workflow
+
+info:
+  name: Empty Entries Workflow
+  author: pdteam
+  severity: info
+
+`+steps)
+
+			t.Run("workflows-flag", func(t *testing.T) {
+				store, output := newWorkflowValidateStore(t, "loader-validate-empty-entries-w", []string{workflowPath})
+				require.NotPanics(t, func() {
+					require.Error(t, store.ValidateTemplates(), output.String())
+				})
+			})
+
+			t.Run("templates-flag", func(t *testing.T) {
+				store, output := newValidateStore(t, "loader-validate-empty-entries-t", workflowPath)
+				require.NotPanics(t, func() {
+					require.Error(t, store.ValidateTemplates(), output.String())
+				})
+			})
+		})
+	}
+}
+
+// TestValidateTemplatesAcceptsWorkflowStepNamingATemplateByURL covers a step
+// that names its template by URL. The workflow loader fetches it when the
+// workflow loads, so there is no path to resolve and validation accepts it,
+// whichever flag hands the workflow over.
+func TestValidateTemplatesAcceptsWorkflowStepNamingATemplateByURL(t *testing.T) {
+	cases := map[string]string{
+		"lowercase-scheme": "https://example.com/templates/base.yaml",
+		"uppercase-scheme": "HTTPS://example.com/templates/base.yaml",
+	}
+	for name, stepTemplate := range cases {
+		t.Run(name, func(t *testing.T) {
+			workflowPath := writeValidateFile(t, filepath.Join(t.TempDir(), "url-step.yaml"), `id: url-step-workflow
+
+info:
+  name: URL Step Workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: `+stepTemplate+`
+`)
+
+			t.Run("workflows-flag", func(t *testing.T) {
+				store, output := newWorkflowValidateStore(t, "loader-validate-url-step-w", []string{workflowPath})
+				require.NoError(t, store.ValidateTemplates(), output.String())
+			})
+
+			t.Run("templates-flag", func(t *testing.T) {
+				store, output := newValidateStore(t, "loader-validate-url-step-t", workflowPath)
+				require.NoError(t, store.ValidateTemplates(), output.String())
+			})
+		})
+	}
+}
+
+func TestValidateTemplatesRejectsWorkflowStepNamingURLWithoutTemplateExtension(t *testing.T) {
+	stepTemplate := "https://example.com/templates/base"
+	workflowPath := writeValidateFile(t, filepath.Join(t.TempDir(), "url-step.yaml"), `id: url-step-workflow
+
+info:
+  name: URL Step Workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: `+stepTemplate+`
+`)
+
+	t.Run("workflows-flag", func(t *testing.T) {
+		store, output := newWorkflowValidateStore(t, "loader-validate-url-no-ext-w", []string{workflowPath})
+		require.Error(t, store.ValidateTemplates(), output.String())
+		require.Contains(t, output.String(), stepTemplate)
+	})
+
+	t.Run("templates-flag", func(t *testing.T) {
+		store, output := newValidateStore(t, "loader-validate-url-no-ext-t", workflowPath)
+		require.Error(t, store.ValidateTemplates(), output.String())
+		require.Contains(t, output.String(), stepTemplate)
+	})
+}
+
+// TestWorkflowContainsProtocolSkipsEmptyEntries covers a workflow that carries
+// an empty step, an empty matcher or an empty subtemplate: a scan asked whether
+// the workflow uses HTTP dereferenced them and panicked.
+func TestWorkflowContainsProtocolSkipsEmptyEntries(t *testing.T) {
+	emptyEntries := []*workflows.WorkflowTemplate{
+		nil,
+		{Matchers: []*workflows.Matcher{nil}},
+		{Subtemplates: []*workflows.WorkflowTemplate{nil}},
+		{Matchers: []*workflows.Matcher{{Subtemplates: []*workflows.WorkflowTemplate{nil}}}},
+		{Subtemplates: []*workflows.WorkflowTemplate{{Matchers: []*workflows.Matcher{nil}}}},
+	}
+	require.NotPanics(t, func() {
+		require.False(t, workflowContainsProtocol(emptyEntries))
+	})
+
+	httpWorkflow := []*workflows.WorkflowTemplate{
+		nil,
+		{Matchers: []*workflows.Matcher{nil}, Subtemplates: []*workflows.WorkflowTemplate{nil}},
+		{Executers: []*workflows.ProtocolExecuterPair{{TemplateType: templateTypes.HTTPProtocol}}},
+	}
+	require.NotPanics(t, func() {
+		require.True(t, workflowContainsProtocol(httpWorkflow))
+	})
+}
+
+// TestValidateTemplatesAcceptsStepWithTagsAndUnusedTemplatePath covers a step
+// that carries both tags and a template path. The scan runs the templates the
+// tags select and never resolves the path, so validation does not resolve it
+// either.
+func TestValidateTemplatesAcceptsStepWithTagsAndUnusedTemplatePath(t *testing.T) {
+	templatesDir := t.TempDir()
+	writeValidateTaggedTemplate(t, templatesDir, "probe-tag")
+	setValidateTemplatesDirectory(t, templatesDir)
+
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "does-not-exist.yaml")
+	workflowPath := writeValidateFile(t, filepath.Join(dir, "tags-and-path.yaml"), `id: tags-and-path-workflow
+
+info:
+  name: Tags And Path Workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - tags: probe-tag
+    template: `+missing+`
+`)
+
+	t.Run("workflows-flag", func(t *testing.T) {
+		store, output := newWorkflowValidateStore(t, "loader-validate-tags-and-path-w", []string{workflowPath})
+		require.NoError(t, store.ValidateTemplates(), output.String())
+	})
+
+	t.Run("templates-flag", func(t *testing.T) {
+		store, output := newValidateStore(t, "loader-validate-tags-and-path-t", workflowPath)
+		require.NoError(t, store.ValidateTemplates(), output.String())
+	})
+}
 func newMetadataListStore(t *testing.T, executionID string, templatePaths []string) *Store {
 	t.Helper()
 
@@ -1439,4 +1645,211 @@ func pathsOf(loaded []*templates.Template) []string {
 		paths = append(paths, template.Path)
 	}
 	return paths
+}
+
+// TestValidateTemplatesRejectsTaggedStepWhoseChildrenAreFiltered covers a step
+// that selects its templates by tag and names a child the filters drop. The
+// child runs whatever the parent's tags select, so the parent is selected by
+// exclusion only when a child actually loads; with every child filtered out the
+// step loads nothing and validation has to say so.
+func TestValidateTemplatesRejectsTaggedStepWhoseChildrenAreFiltered(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("NUCLEI_TEMPLATES_DIR", dir)
+	config.DefaultConfig.TemplatesDirectory = dir
+	childPath := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(childPath, []byte(`id: filtered-child
+
+info:
+  name: Filtered Child
+  author: pdteam
+  severity: info
+  tags: flowtag
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`), 0o600))
+
+	workflowPath := filepath.Join(dir, "step.yaml")
+	workflowYAML := fmt.Sprintf(`id: filtered-step
+
+info:
+  name: Filtered Step
+  author: pdteam
+  severity: info
+
+workflows:
+  - tags: flowtag
+    subtemplates:
+      - template: %q
+`, childPath)
+	require.NoError(t, os.WriteFile(workflowPath, []byte(workflowYAML), 0o600))
+
+	options := testutils.DefaultOptions.Copy()
+	var output bytes.Buffer
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetWriter(&utils.CaptureWriter{Buffer: &output})
+	logger.SetMaxLevel(levels.LevelDebug)
+	options.Logger = logger
+	options.ExecutionId = "loader-filtered-children"
+	options.Templates = []string{dir}
+	options.Workflows = []string{workflowPath}
+	options.Validate = true
+	options.Severities = severity.Severities{severity.High}
+	options.TemplateLoadingConcurrency = 1
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	catalog := disk.NewCatalog("")
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	executerOpts.Catalog = catalog
+	parser := templates.NewParser()
+	parser.ShouldValidate = true
+	executerOpts.Parser = parser
+	executerOpts.Logger = options.Logger
+
+	workflowLoader, err := workflow.NewLoader(executerOpts)
+	require.NoError(t, err)
+	executerOpts.WorkflowLoader = workflowLoader
+
+	store, err := New(NewConfig(options, catalog, executerOpts))
+	require.NoError(t, err)
+
+	require.Error(t, store.ValidateTemplates())
+	require.Contains(t, output.String(), "matched no templates")
+}
+
+// validateWorkflowFixture runs -validate over a templates directory and one
+// workflow in it, with the severities given, and returns the log the run wrote
+// and the verdict.
+func validateWorkflowFixture(t *testing.T, files map[string]string, workflowName string, severities severity.Severities) (string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("NUCLEI_TEMPLATES_DIR", dir)
+	config.DefaultConfig.TemplatesDirectory = dir
+	for name, body := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600))
+	}
+	workflowPath := filepath.Join(dir, workflowName)
+
+	options := testutils.DefaultOptions.Copy()
+	var output bytes.Buffer
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetWriter(&utils.CaptureWriter{Buffer: &output})
+	logger.SetMaxLevel(levels.LevelDebug)
+	options.Logger = logger
+	options.ExecutionId = "loader-nested-steps"
+	options.Templates = []string{dir}
+	options.Workflows = []string{workflowPath}
+	options.Validate = true
+	options.Severities = severities
+	options.TemplateLoadingConcurrency = 1
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	catalog := disk.NewCatalog("")
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	executerOpts.Catalog = catalog
+	parser := templates.NewParser()
+	parser.ShouldValidate = true
+	executerOpts.Parser = parser
+	executerOpts.Logger = options.Logger
+
+	workflowLoader, err := workflow.NewLoader(executerOpts)
+	require.NoError(t, err)
+	executerOpts.WorkflowLoader = workflowLoader
+
+	store, err := New(NewConfig(options, catalog, executerOpts))
+	require.NoError(t, err)
+
+	verdict := store.ValidateTemplates()
+
+	return output.String(), verdict
+}
+
+const infoTemplateYAML = `id: info-template
+
+info:
+  name: Info Template
+  author: pdteam
+  severity: info
+  tags: infotag
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+
+const highTemplateYAML = `id: high-template
+
+info:
+  name: High Template
+  author: pdteam
+  severity: high
+  tags: hightag
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+
+// TestValidateTemplatesAcceptsNestedStepWhoseTagsAreFiltered covers a nested
+// step whose tags select only templates the filters drop. Compilation runs the
+// workflow's own step and loses only that step's children, which it reports as
+// a warning, so validation accepts the workflow instead of failing one the scan
+// would run.
+func TestValidateTemplatesAcceptsNestedStepWhoseTagsAreFiltered(t *testing.T) {
+	log, err := validateWorkflowFixture(t, map[string]string{
+		"info.yaml": infoTemplateYAML,
+		"high.yaml": highTemplateYAML,
+		"nested.yaml": `id: nested-steps
+
+info:
+  name: Nested Steps
+  author: pdteam
+  severity: info
+
+workflows:
+  - tags: hightag
+    subtemplates:
+      - tags: infotag
+        subtemplates:
+          - tags: infotag
+`,
+	}, "nested.yaml", severity.Severities{severity.High})
+
+	require.NoError(t, err)
+	require.Contains(t, log, "Workflow step tags infotag matched no templates")
+}
+
+// TestValidateTemplatesGivesAChildTheModeItsOwnChildrenGive covers a step whose
+// tags the filters drop and whose child loads. Compilation gives the child the
+// exclusion-only mode because its own child loaded, and the parent gets it from
+// the child, so validation has to resolve the child the same way.
+func TestValidateTemplatesGivesAChildTheModeItsOwnChildrenGive(t *testing.T) {
+	_, err := validateWorkflowFixture(t, map[string]string{
+		"info.yaml": infoTemplateYAML,
+		"high.yaml": highTemplateYAML,
+		"chained.yaml": `id: chained-steps
+
+info:
+  name: Chained Steps
+  author: pdteam
+  severity: info
+
+workflows:
+  - tags: infotag
+    subtemplates:
+      - tags: infotag
+        subtemplates:
+          - tags: hightag
+`,
+	}, "chained.yaml", severity.Severities{severity.High})
+
+	require.NoError(t, err)
 }
