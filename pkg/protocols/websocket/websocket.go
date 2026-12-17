@@ -284,6 +284,11 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	// the port already accepted the connection.
 	var dialed bool
 	var dialErr error
+	// rawConn is the connection the dialer opened, under the TLS layer the
+	// dialer wraps around it. A cancel closes this one: closing the TLS
+	// connection sends a close_notify alert first, which a peer that stopped
+	// reading can hold for seconds before the read unblocks.
+	var rawConn net.Conn
 	websocketDialer := ws.Dialer{
 		Host:      dialerHost,
 		Header:    ws.HandshakeHeaderHTTP(header),
@@ -293,6 +298,9 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 			dialed = true
 			conn, err := request.dialer.Dial(ctx, network, address)
 			dialErr = err
+			if err == nil {
+				rawConn = conn
+			}
 			return conn, err
 		},
 		TLSConfig: tlsConfig,
@@ -370,6 +378,13 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	// connection unblocks the pending read, and the context error is reported
 	// below in place of the read error it produces.
 	stopCancelWatch := context.AfterFunc(target.Context(), func() {
+		// Close the transport under TLS. conn.Close sends close_notify first,
+		// and a peer that stopped draining its receive side can hold that write
+		// for seconds, so the pending read would return the context error only
+		// after it. The alert still goes out on the normal path below.
+		if rawConn != nil {
+			_ = rawConn.Close()
+		}
 		_ = conn.Close()
 	})
 	defer stopCancelWatch()
