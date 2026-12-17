@@ -258,7 +258,7 @@ func MentionsResponse(values ...[]string) bool {
 	for _, list := range values {
 		for _, value := range list {
 			for _, expression := range templateMarkers(value) {
-				if mentionsResponseIdentifier(expression) {
+				if mentionsResponseIdentifier(WithoutStringLiterals(expression)) {
 					return true
 				}
 			}

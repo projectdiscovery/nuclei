@@ -66,6 +66,10 @@ func TestNeedsResponseOnlyForRealResponseReads(t *testing.T) {
 			Type:  MatcherTypeHolder{MatcherType: WordsMatcher},
 			Words: []string{"{{host}}/responses"},
 		}, false},
+		{"word marker that mentions the response only as data", &Matcher{
+			Type:  MatcherTypeHolder{MatcherType: WordsMatcher},
+			Words: []string{"{{base64('response')}}"},
+		}, false},
 		{"dsl variable", &Matcher{
 			Type: MatcherTypeHolder{MatcherType: DSLMatcher},
 			DSL:  []string{`len(response) > 0`},
