@@ -363,6 +363,14 @@ func (c *Config) SetTemplatesVersion(version string) error {
 	c.m.Lock()
 	defer c.m.Unlock()
 
+	// The version describes what was just installed, and an install writes to
+	// the templates path as it resolves now, so the version belongs to that root
+	// even when a symlink was retargeted since the last one was recorded. A
+	// metadata write that carries the same version leaves the root alone.
+	if c.TemplatesDirectory != "" {
+		c.templatesDirCanonical = CanonicalTemplatesPath(c.TemplatesDirectory)
+	}
+
 	// write config to disk
 	if err := c.writeTemplatesConfigLocked(version); err != nil {
 		return errkit.Newf("could not write nuclei config file at %s: %v", c.getTemplatesConfigFilePath(), err)
