@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	gojarm "github.com/hdm/jarm-go"
 	"github.com/miekg/dns"
@@ -124,27 +125,55 @@ func canonicalNetworkHost(host string) (string, error) {
 }
 
 // decodeDNSByteEscapes turns decimal byte escapes left by DNS unpacking for
-// non-ASCII UTF-8 bytes back into raw UTF-8 before IDNA conversion.
+// non-ASCII bytes back into raw UTF-8 before IDNA conversion. A run of escapes
+// that is not valid UTF-8 stays escaped: a label can hold a byte that is not
+// part of any UTF-8 sequence, and writing that byte raw would make the IDNA
+// conversion fail on a name whose escaped presentation it accepted.
 func decodeDNSByteEscapes(host string) string {
 	var builder strings.Builder
 	builder.Grow(len(host))
 
-	for i := 0; i < len(host); i++ {
-		if host[i] == '\\' && i+3 < len(host) {
-			d0, d1, d2 := host[i+1], host[i+2], host[i+3]
-			if d0 >= '0' && d0 <= '9' && d1 >= '0' && d1 <= '9' && d2 >= '0' && d2 <= '9' {
-				value := int(d0-'0')*100 + int(d1-'0')*10 + int(d2-'0')
-				if value >= 0x80 && value <= 0xff {
-					builder.WriteByte(byte(value))
-					i += 3
-					continue
-				}
-			}
+	for i := 0; i < len(host); {
+		if host[i] != '\\' || i+3 >= len(host) || !isDecimalByteEscape(host[i+1:i+4]) {
+			builder.WriteByte(host[i])
+			i++
+			continue
 		}
-		builder.WriteByte(host[i])
+
+		// A UTF-8 sequence arrives as a run of escaped bytes, so decode the
+		// whole run at once and keep it only when it forms valid UTF-8.
+		start := i
+		escaped := make([]byte, 0, 4)
+		for i+3 < len(host) && host[i] == '\\' && isDecimalByteEscape(host[i+1:i+4]) {
+			value := int(host[i+1]-'0')*100 + int(host[i+2]-'0')*10 + int(host[i+3]-'0')
+			if value < 0x80 || value > 0xff {
+				break
+			}
+			escaped = append(escaped, byte(value))
+			i += 4
+		}
+		if len(escaped) == 0 {
+			builder.WriteByte(host[i])
+			i++
+			continue
+		}
+		if utf8.Valid(escaped) {
+			builder.Write(escaped)
+			continue
+		}
+		builder.WriteString(host[start:i])
 	}
 
 	return builder.String()
+}
+
+// isDecimalByteEscape reports whether s is a three-digit decimal byte escape
+// body, the form DNS unpacking leaves behind.
+func isDecimalByteEscape(s string) bool {
+	return len(s) == 3 &&
+		s[0] >= '0' && s[0] <= '9' &&
+		s[1] >= '0' && s[1] <= '9' &&
+		s[2] >= '0' && s[2] <= '9'
 }
 
 func networkHost(state *protocolstate.Dialers, host string) (string, error) {

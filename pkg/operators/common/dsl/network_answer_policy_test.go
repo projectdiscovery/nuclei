@@ -343,3 +343,19 @@ func TestResolveAnswerHostPolicy(t *testing.T) {
 		require.Equal(t, "allowed.example", result)
 	})
 }
+
+// A DNS answer can present a label byte that is not valid UTF-8. IDNA cannot
+// convert such a byte, so it has to stay in its escaped presentation instead of
+// becoming a raw byte that makes the conversion fail on an answer that used to
+// pass the policy.
+func TestCanonicalNetworkHostKeepsInvalidUTF8Escaped(t *testing.T) {
+	host, err := canonicalNetworkHost(`foo\255.example.`)
+	require.NoError(t, err, "an escaped non-UTF-8 label must not fail normalization")
+	require.Equal(t, `foo\255.example`, host)
+
+	// A run that does form UTF-8 is still decoded, so a name a resolver presents
+	// as escaped UTF-8 keeps converting to its IDNA form.
+	host, err = canonicalNetworkHost(`caf\195\169.example.`)
+	require.NoError(t, err)
+	require.Equal(t, "xn--caf-dma.example", host)
+}
