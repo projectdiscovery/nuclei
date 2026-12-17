@@ -110,3 +110,27 @@ func TestCanonicalTemplatesPathResolvesSymlinkBeforeParent(t *testing.T) {
 		t.Fatalf("a path through the symlink resolved to the symlink's own directory")
 	}
 }
+
+// TestGetTemplateDirMatchesCanonicalRoot covers the root the catalog searches
+// against the root the recorded version belongs to. A symlink in the path makes
+// filepath.Abs name a different directory from the one the filesystem opens, so
+// the two have to resolve the same way.
+func TestGetTemplateDirMatchesCanonicalRoot(t *testing.T) {
+	root := t.TempDir()
+	linkDir := filepath.Join(root, "a")
+	target := filepath.Join(root, "b", "deep")
+	for _, dir := range []string{linkDir, target} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("create %s: %v", dir, err)
+		}
+	}
+	if err := os.Symlink(target, filepath.Join(linkDir, "jump")); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+
+	// Built by hand: filepath.Join cleans the .. before it is seen.
+	config := &Config{TemplatesDirectory: linkDir + string(filepath.Separator) + "jump" + string(filepath.Separator) + ".." + string(filepath.Separator) + "x"}
+	if got, want := config.GetTemplateDir(), CanonicalTemplatesPath(config.TemplatesDirectory); got != want {
+		t.Fatalf("GetTemplateDir = %q, want the canonical root %q", got, want)
+	}
+}

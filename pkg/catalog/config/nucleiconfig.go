@@ -125,9 +125,17 @@ func (c *Config) WriteVersionCheckData(ignoreHash, nucleiVersion, templatesVersi
 
 // GetTemplateDir returns the nuclei templates directory absolute path
 func (c *Config) GetTemplateDir() string {
-	val, _ := filepath.Abs(c.TemplatesDirectory)
+	if strings.TrimSpace(c.TemplatesDirectory) == "" {
+		val, _ := filepath.Abs(c.TemplatesDirectory)
 
-	return val
+		return val
+	}
+
+	// The catalog has to search the root the recorded version belongs to, so the
+	// path resolves the way CanonicalTemplatesPath does: a symlink in it is
+	// followed before a .. after it is collapsed. filepath.Abs would clean the
+	// path first and hand back a different directory.
+	return CanonicalTemplatesPath(c.TemplatesDirectory)
 }
 
 // DisableUpdateCheck disables update check and template updates
