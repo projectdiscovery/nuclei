@@ -355,3 +355,12 @@ func TestContainsUnresolvedVariablesIgnoresTargetExpressions(t *testing.T) {
 	// A placeholder the renderer would look up is still reported.
 	require.Error(t, ContainsUnresolvedVariables("prefix {{missing}} suffix"))
 }
+
+// TestUnresolvedKeepsADSLExpressionThatHoldsABrace pins the exemption to text
+// that is not an expression: a call such as replace(myresolver, '}}', '') holds
+// a closing brace and a parenthesis, and it still has to be deferred for
+// evaluation.
+func TestUnresolvedKeepsADSLExpressionThatHoldsABrace(t *testing.T) {
+	require.Error(t, ContainsUnresolvedVariables("myresolver: {{replace(myresolver, '}}', '')}}"))
+	require.NoError(t, ContainsUnresolvedVariables("body: {{foo} bar}}"))
+}

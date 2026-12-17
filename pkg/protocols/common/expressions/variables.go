@@ -764,7 +764,7 @@ func ContainsUnresolvedVariables(items ...string) error {
 			// keeps reporting such text as a reference, so a declared key of that
 			// shape keeps its ordering; only the decision to skip the request is
 			// made here.
-			if strings.Contains(match[1], "}") && strings.ContainsAny(match[1], " \t()") {
+			if strings.Contains(match[1], "}") && strings.ContainsAny(match[1], " \t()") && !parsesAsExpression(match[1]) {
 				continue
 			}
 			// or if it contains only literals (can be solved from expression engine)
@@ -881,6 +881,15 @@ func ReferencesVariables(data string, names map[string]interface{}) bool {
 	}
 
 	return false
+}
+
+// parsesAsExpression reports whether data is a valid DSL expression, such as
+// replace(host, '}}', ''). Such a marker is evaluated at runtime, so it is a
+// variable to resolve and never target-side templating, even when it holds a
+// closing brace and a space or a parenthesis.
+func parsesAsExpression(data string) bool {
+	expr, err := govaluate.NewEvaluableExpressionWithFunctions(data, dsl.HelperFunctions)
+	return err == nil && expr != nil
 }
 
 func hasLiteralsOnly(data string) bool {
