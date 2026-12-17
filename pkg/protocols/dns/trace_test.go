@@ -198,15 +198,16 @@ func TestDNSTraceStopsWhenContextIsDone(t *testing.T) {
 	require.Zero(t, hits.Load(), "a canceled trace still queried name servers")
 }
 
-func TestTraceReferralNameServersIncludesAuthorityNS(t *testing.T) {
+func TestReferralNameServersIncludesAuthorityNS(t *testing.T) {
 	m := new(dns.Msg)
 	m.SetQuestion("trace.nuclei-test.", dns.TypeTXT)
 	rr, err := dns.NewRR("trace.nuclei-test. 0 IN NS ns.nuclei-test.")
 	require.NoError(t, err)
 	m.Ns = append(m.Ns, rr)
 
-	names := traceReferralNameServers(&retryabledns.DNSData{RawResp: m})
-	require.Equal(t, []string{"ns.nuclei-test"}, names)
+	// dev reads the delegation from the authority section, so the name server
+	// of a referral is found there and the trailing dot is trimmed.
+	require.Equal(t, []string{"ns.nuclei-test"}, referralNameServers(m))
 }
 
 func TestDNSTraceDepthOneQueriesOnce(t *testing.T) {
