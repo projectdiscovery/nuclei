@@ -5,6 +5,7 @@ package code
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -68,7 +69,11 @@ func TestCodeProtocolKeepsSourceUntilTimedOutRunEnds(t *testing.T) {
 	})
 
 	dir := t.TempDir()
-	request, info := newTestRequest(t, []string{"sh"}, "sleep 2 & wait")
+	// The worker blocks on a gate the test opens, so the source is checked while
+	// the run is provably still alive rather than after a fixed sleep that a
+	// slow goroutine can outlast.
+	gate := filepath.Join(t.TempDir(), "gate")
+	request, info := newTestRequest(t, []string{"sh"}, "until [ -e '"+gate+"' ]; do sleep 0.05; done")
 	executerOpts := testutils.NewMockExecuterOptions(options, info)
 	executerOpts.Verified = true
 	executerOpts.TemporaryDirectory = dir
@@ -90,6 +95,10 @@ func TestCodeProtocolKeepsSourceUntilTimedOutRunEnds(t *testing.T) {
 		}
 	}
 	require.True(t, hasSource, "the source file must stay until the timed-out run finishes")
+
+	// Opening the gate is what ends the run, so the removal below is the
+	// worker's own cleanup and not a race with it.
+	require.NoError(t, os.WriteFile(gate, nil, 0o600))
 
 	require.Eventually(t, func() bool {
 		entries, err := os.ReadDir(dir)
