@@ -123,6 +123,19 @@ func (c *Config) WriteVersionCheckData(ignoreHash, nucleiVersion, templatesVersi
 	return nil
 }
 
+// hasParentComponent reports whether path holds a .. component. A name such as
+// templates..backup holds the characters but is an ordinary directory, and
+// resolving it would change the spelling the callers report their paths against.
+func hasParentComponent(path string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
+		if part == ".." {
+			return true
+		}
+	}
+
+	return false
+}
+
 // GetTemplateDir returns the nuclei templates directory absolute path
 func (c *Config) GetTemplateDir() string {
 	if strings.TrimSpace(c.TemplatesDirectory) == "" {
@@ -136,7 +149,7 @@ func (c *Config) GetTemplateDir() string {
 	// then is the path resolved the way CanonicalTemplatesPath does: a plain path
 	// keeps its spelling, because callers report template paths relative to this
 	// one and a resolved temp directory would not match theirs.
-	if !strings.Contains(c.TemplatesDirectory, "..") {
+	if !hasParentComponent(c.TemplatesDirectory) {
 		val, _ := filepath.Abs(c.TemplatesDirectory)
 
 		return val
@@ -216,16 +229,16 @@ func (c *Config) GetIgnoreFilePath() string {
 // GetActiveIgnoreFilePath returns the ignore file in the active public template
 // root.
 func (c *Config) GetActiveIgnoreFilePath() string {
-	return filepath.Join(c.TemplatesDirectory, NucleiIgnoreFileName)
+	return filepath.Join(c.GetTemplateDir(), NucleiIgnoreFileName)
 }
 
 func (c *Config) GetTemplateIndexFilePath() string {
-	return filepath.Join(c.TemplatesDirectory, NucleiTemplatesIndexFileName)
+	return filepath.Join(c.GetTemplateDir(), NucleiTemplatesIndexFileName)
 }
 
 // GetChecksumFilePath returns checksum file path of nuclei templates
 func (c *Config) GetChecksumFilePath() string {
-	return filepath.Join(c.TemplatesDirectory, NucleiTemplatesCheckSumFileName)
+	return filepath.Join(c.GetTemplateDir(), NucleiTemplatesCheckSumFileName)
 }
 
 // GetFlagsConfigFilePath returns the nuclei cli config file path
@@ -238,7 +251,7 @@ func (c *Config) GetFlagsConfigFilePath() string {
 func (c *Config) GetNewAdditions() []string {
 	arr := []string{}
 
-	newAdditionsPath := filepath.Join(c.TemplatesDirectory, NewTemplateAdditionsFileName)
+	newAdditionsPath := filepath.Join(c.GetTemplateDir(), NewTemplateAdditionsFileName)
 	if !fileutil.FileExists(newAdditionsPath) {
 		return arr
 	}
@@ -330,11 +343,17 @@ func (c *Config) setTemplatesDir(dirPath string) {
 
 	c.TemplatesDirectory = dirPath
 	c.templatesDirCanonical = newCanonical
-	// Update the custom templates directory
-	c.CustomGitHubTemplatesDirectory = filepath.Join(dirPath, CustomGitHubTemplatesDirName)
-	c.CustomS3TemplatesDirectory = filepath.Join(dirPath, CustomS3TemplatesDirName)
-	c.CustomGitLabTemplatesDirectory = filepath.Join(dirPath, CustomGitLabTemplatesDirName)
-	c.CustomAzureTemplatesDirectory = filepath.Join(dirPath, CustomAzureTemplatesDirName)
+	// The custom provider directories sit in the root the catalog opens, which
+	// is the resolved one when the spelling holds a .. that a symlink in front
+	// of it renames.
+	customRoot := dirPath
+	if hasParentComponent(dirPath) {
+		customRoot = newCanonical
+	}
+	c.CustomGitHubTemplatesDirectory = filepath.Join(customRoot, CustomGitHubTemplatesDirName)
+	c.CustomS3TemplatesDirectory = filepath.Join(customRoot, CustomS3TemplatesDirName)
+	c.CustomGitLabTemplatesDirectory = filepath.Join(customRoot, CustomGitLabTemplatesDirName)
+	c.CustomAzureTemplatesDirectory = filepath.Join(customRoot, CustomAzureTemplatesDirName)
 }
 
 // SetTemplatesVersion sets the new nuclei templates version. The state is

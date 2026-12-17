@@ -165,4 +165,42 @@ func TestSetTemplatesDirResolvesRelativeSymlink(t *testing.T) {
 	if got := config.GetTemplateDir(); got != want {
 		t.Fatalf("GetTemplateDir = %q, want %q", got, want)
 	}
+
+	// The files the catalog writes and reads sit in the root it opens, not in
+	// the spelling the path was written with, which names a directory the
+	// symlink does not lead to.
+	for name, path := range map[string]string{
+		"index":            config.GetTemplateIndexFilePath(),
+		"ignore":           config.GetActiveIgnoreFilePath(),
+		"checksum":         config.GetChecksumFilePath(),
+		"github providers": config.CustomGitHubTemplatesDirectory,
+		"azure providers":  config.CustomAzureTemplatesDirectory,
+	} {
+		if got := filepath.Dir(path); got != want {
+			t.Fatalf("%s path %q is under %q, want %q", name, path, got, want)
+		}
+	}
+}
+
+// TestGetTemplateDirKeepsADotDotName covers a directory whose name merely holds
+// two dots. It is an ordinary name, so the root keeps the spelling the callers
+// report their template paths against instead of being resolved as if the path
+// held a parent component.
+func TestGetTemplateDirKeepsADotDotName(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	if err := os.MkdirAll(real, 0o700); err != nil {
+		t.Fatalf("create %s: %v", real, err)
+	}
+	link := filepath.Join(root, "templates..backup")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+
+	config := &Config{}
+	config.setTemplatesDir(link)
+
+	if got := config.GetTemplateDir(); got != link {
+		t.Fatalf("GetTemplateDir = %q, want the name as written %q", got, link)
+	}
 }
