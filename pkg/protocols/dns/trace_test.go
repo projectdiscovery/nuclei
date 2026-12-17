@@ -227,3 +227,38 @@ func TestDNSTraceFollowsAuthorityReferral(t *testing.T) {
 	require.NotZero(t, internalHits.Load(), "trace did not follow the authority referral")
 	require.Len(t, traceData.DNSData, 2)
 }
+
+// Every server of a zone answers with the same delegation, so the referral
+// arrives once per response. Each name server name must be looked up once, not
+// once per response: N servers repeating one referral used to cost N lookups.
+func TestDNSTraceResolvesARepeatedReferralOnce(t *testing.T) {
+	var nsLookups atomic.Int32
+	server := func(w dns.ResponseWriter, q *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(q)
+		question := q.Question[0]
+		switch {
+		case question.Name == "ns.nuclei-test." && question.Qtype == dns.TypeA:
+			nsLookups.Add(1)
+			rr, _ := dns.NewRR("ns.nuclei-test. 0 IN A 127.0.0.1")
+			m.Answer = append(m.Answer, rr)
+		case question.Name == "trace.nuclei-test.":
+			rr, _ := dns.NewRR("trace.nuclei-test. 0 IN NS ns.nuclei-test.")
+			m.Ns = append(m.Ns, rr)
+		}
+		_ = w.WriteMsg(m)
+	}
+	first := serveTraceDNS(t, "127.0.0.1:0", server)
+	second := serveTraceDNS(t, "127.0.0.1:0", server)
+
+	previousRoots := retryabledns.RootDNSServersIPv4
+	retryabledns.RootDNSServersIPv4 = []string{first, second}
+	t.Cleanup(func() { retryabledns.RootDNSServersIPv4 = previousRoots })
+
+	client, err := retryabledns.New([]string{first, second}, 1)
+	require.NoError(t, err)
+
+	_, err = trace(context.Background(), t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, nsLookups.Load(), "the repeated referral name was looked up once per response")
+}

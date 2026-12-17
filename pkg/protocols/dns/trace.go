@@ -64,30 +64,37 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 			}
 		}
 
-		var nameServers []string
+		// Every server of a zone answers with the same delegation, so the same
+		// name server arrives once per response. Collect the names first and look
+		// each one up once: a referral repeated by N servers otherwise costs N*N
+		// lookups through the scan resolvers.
+		var referralNames []string
 		var nextCname string
 		for _, dnsData := range responses {
 			if dnsData == nil {
 				continue
 			}
-			for _, ns := range traceReferralNameServers(dnsData) {
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
-				}
-				// resolve through the scan resolvers (-r), not the system resolver
-				nsData, err := client.A(ns)
-				if err != nil || nsData == nil {
-					continue
-				}
-				for _, ip := range nsData.A {
-					if !protocolstate.IsHostAllowed(executionID, ip) {
-						continue
-					}
-					nameServers = append(nameServers, net.JoinHostPort(ip, traceNameServerPort))
-				}
-			}
+			referralNames = append(referralNames, traceReferralNameServers(dnsData)...)
 			if nextCname == "" && len(dnsData.CNAME) > 0 {
 				nextCname = dnsData.CNAME[0]
+			}
+		}
+
+		var nameServers []string
+		for _, ns := range sliceutil.Dedupe(referralNames) {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			// resolve through the scan resolvers (-r), not the system resolver
+			nsData, err := client.A(ns)
+			if err != nil || nsData == nil {
+				continue
+			}
+			for _, ip := range nsData.A {
+				if !protocolstate.IsHostAllowed(executionID, ip) {
+					continue
+				}
+				nameServers = append(nameServers, net.JoinHostPort(ip, traceNameServerPort))
 			}
 		}
 		nameServers = sliceutil.Dedupe(nameServers)
