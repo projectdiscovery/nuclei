@@ -14,8 +14,11 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	urlutil "github.com/projectdiscovery/utils/url"
 )
 
@@ -49,10 +52,14 @@ func TestWebSocketInputEscapedPathIsDialed(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
 		templateAddress string
+		varName         string
+		varValue        string
 	}{
-		{"no path", address},
-		{"base url", "{{BaseURL}}"},
-		{"input", "{{Input}}"},
+		{"no path", address, "", ""},
+		{"base url", "{{BaseURL}}", "", ""},
+		{"input", "{{Input}}", "", ""},
+		{"base url template variable", "{{target}}", "target", "{{BaseURL}}"},
+		{"input template variable", "{{target}}", "target", "{{Input}}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			options := testutils.DefaultOptions.Copy()
@@ -62,6 +69,11 @@ func TestWebSocketInputEscapedPathIsDialed(t *testing.T) {
 
 			request := &Request{ID: "escaped-path-ws", Address: tc.templateAddress, Inputs: []*Input{{Data: "ping", Name: "first"}}}
 			executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "escaped-path-ws"})
+			if tc.varName != "" {
+				requestVars := variables.Variable{InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1)}
+				requestVars.Set(tc.varName, tc.varValue)
+				executerOpts.Variables = requestVars
+			}
 			require.NoError(t, request.Compile(executerOpts))
 
 			require.NoError(t, request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), input), nil, nil, func(*output.InternalWrappedEvent) {}))
@@ -93,35 +105,63 @@ func TestResolveDialAddressEscapedInputPath(t *testing.T) {
 	}
 }
 
-func TestAddressVariablesKeepEscapedInputPath(t *testing.T) {
+func renderAndResolveAddress(t *testing.T, input, address string, requestVars map[string]interface{}, overrides ...map[string]interface{}) string {
+	t.Helper()
+	parsed, err := urlutil.ParseAbsoluteURL(input, false)
+	require.NoError(t, err)
+	parsed.Fragment = ""
+	parsed.RawFragment = ""
+	defaultVars := escapedInputVariables(protocolutils.GenerateVariables(parsed, false, nil), parsed)
+	executerOpts := testutils.NewMockExecuterOptions(testutils.DefaultOptions.Copy(), &testutils.TemplateInfo{ID: "escaped-address"})
+	scope := executerOpts.NewVariablesScope(defaultVars)
+	for _, override := range overrides {
+		scope.AddData(override)
+	}
+	vars := variables.Variable{InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(len(requestVars))}
+	for key, value := range requestVars {
+		vars.Set(key, value)
+	}
+	evaluated := vars.EvaluateScope(scope).Values
+	payloadValues := generators.MergeMaps(evaluated, defaultVars)
+	for _, override := range overrides {
+		payloadValues = generators.MergeMaps(payloadValues, override)
+	}
+	rendered, err := render.Render(render.Input{Text: address, Values: payloadValues})
+	require.NoError(t, err)
+	dial, err := resolveDialAddress(rendered.Text, parsed.EscapedPath())
+	require.NoError(t, err)
+	return dial
+}
+
+func TestEscapedInputVariablesReachDialAddress(t *testing.T) {
 	tests := []struct {
-		name     string
-		address  string
-		input    string
-		expected string
+		name      string
+		address   string
+		input     string
+		variables map[string]interface{}
+		overrides []map[string]interface{}
+		expected  string
 	}{
-		{"BaseURL escaped slash", "{{BaseURL}}", "ws://host/a%2Fb", "ws://host/a%2Fb"},
-		{"Input escaped slash", "{{Input}}", "ws://host/a%2Fb", "ws://host/a%2Fb"},
-		{"BaseURL escaped percent", "{{BaseURL}}", "ws://host/100%25", "ws://host/100%25"},
-		{"BaseURL escaped hash", "{{BaseURL}}", "ws://host/a%23b", "ws://host/a%23b"},
-		{"BaseURL escaped question mark", "{{BaseURL}}", "ws://host/a%3Fb", "ws://host/a%3Fb"},
-		{"BaseURL escaped slash and space", "{{BaseURL}}", "ws://host/a%2Fb%20c", "ws://host/a%2Fb%20c"},
-		{"BaseURL query stays out of path", "{{BaseURL}}", "ws://host/a%2Fb?x=1", "ws://host/a%2Fb"},
-		{"BaseURL escaped path with query", "{{BaseURL}}?y=2", "ws://host/a%2Fb?x=1", "ws://host/a%2Fb?y=2"},
-		{"literal template path kept", "ws://host/a/b", "ws://host/a%2Fb", "ws://host/a/b"},
+		{name: "BaseURL escaped slash", address: "{{BaseURL}}", input: "ws://host/a%2Fb", expected: "ws://host/a%2Fb"},
+		{name: "Input escaped slash", address: "{{Input}}", input: "ws://host/a%2Fb", expected: "ws://host/a%2Fb"},
+		{name: "BaseURL escaped percent", address: "{{BaseURL}}", input: "ws://host/100%25", expected: "ws://host/100%25"},
+		{name: "BaseURL escaped hash", address: "{{BaseURL}}", input: "ws://host/a%23b", expected: "ws://host/a%23b"},
+		{name: "BaseURL escaped question mark", address: "{{BaseURL}}", input: "ws://host/a%3Fb", expected: "ws://host/a%3Fb"},
+		{name: "BaseURL escaped slash and space", address: "{{BaseURL}}", input: "ws://host/a%2Fb%20c", expected: "ws://host/a%2Fb%20c"},
+		{name: "BaseURL query stays out of path", address: "{{BaseURL}}", input: "ws://host/a%2Fb?x=1", expected: "ws://host/a%2Fb"},
+		{name: "BaseURL escaped path with query", address: "{{BaseURL}}?y=2", input: "ws://host/a%2Fb?x=1", expected: "ws://host/a%2Fb?y=2"},
+		{name: "literal template path kept", address: "ws://host/a/b", input: "ws://host/a%2Fb", expected: "ws://host/a/b"},
+		{name: "BaseURL template variable", address: "{{target}}", input: "ws://host/a%2Fb", variables: map[string]interface{}{"target": "{{BaseURL}}"}, expected: "ws://host/a%2Fb"},
+		{name: "Input template variable", address: "{{target}}", input: "ws://host/a%2Fb", variables: map[string]interface{}{"target": "{{Input}}"}, expected: "ws://host/a%2Fb"},
+		{name: "BaseURL template variable with suffix", address: "{{target}}/ws", input: "ws://host/a%2Fb", variables: map[string]interface{}{"target": "{{BaseURL}}"}, expected: "ws://host/a%2Fb/ws"},
+		{name: "BaseURL template variable escaped slash and space", address: "{{target}}", input: "ws://host/a%2Fb%20c", variables: map[string]interface{}{"target": "{{BaseURL}}"}, expected: "ws://host/a%2Fb%20c"},
+		{name: "constant BaseURL override", address: "{{BaseURL}}", input: "ws://host/a%2Fb", overrides: []map[string]interface{}{{"BaseURL": "ws://other.example/ws"}}, expected: "ws://other.example/ws"},
+		{name: "constant Input override", address: "{{Input}}", input: "ws://host/a%2Fb", overrides: []map[string]interface{}{{"Input": "ws://other.example/input"}}, expected: "ws://other.example/input"},
+		{name: "template variable with constant BaseURL override", address: "{{target}}", input: "ws://host/a%2Fb", variables: map[string]interface{}{"target": "{{BaseURL}}"}, overrides: []map[string]interface{}{{"BaseURL": "ws://other.example/ws"}}, expected: "ws://other.example/ws"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			parsed, err := urlutil.ParseAbsoluteURL(tt.input, false)
-			require.NoError(t, err)
-			parsed.Fragment = ""
-			parsed.RawFragment = ""
-			values := protocolutils.GenerateVariables(parsed, false, nil)
-			rendered, err := render.Render(render.Input{Text: tt.address, Values: addressVariables(values, parsed)})
-			require.NoError(t, err)
-			dial, err := resolveDialAddress(rendered.Text, parsed.EscapedPath())
-			require.NoError(t, err)
-			require.Equal(t, tt.expected, dial)
+			require.Equal(t, tt.expected, renderAndResolveAddress(t, tt.input, tt.address, tt.variables, tt.overrides...))
 		})
 	}
 }

@@ -199,23 +199,26 @@ func resolveDialAddress(rendered, inputEscapedPath string) (string, error) {
 	return parsedAddress.String(), nil
 }
 
-// addressVariables keeps the input path's escapes when a template address uses
-// BaseURL or Input: urlutil.URL.String writes the decoded path, which loses
-// escapes such as %2F, %25, %3F and %23 before the address is parsed.
-func addressVariables(values map[string]interface{}, parsed *urlutil.URL) map[string]interface{} {
+// escapedInputVariables returns defaultVars with BaseURL and Input keeping the
+// input path's escapes. urlutil.URL.String writes the decoded path, so either
+// variable or a template variable built from it would otherwise lose escapes
+// such as %2F, %25, %3F and %23 before the address is parsed.
+func escapedInputVariables(defaultVars map[string]interface{}, parsed *urlutil.URL) map[string]interface{} {
 	escapedPath := parsed.EscapedPath()
 	if escapedPath == parsed.Path {
-		return values
+		return defaultVars
 	}
 	escaped := parsed.Clone()
 	escaped.Path = escapedPath
 	escaped.RawPath = ""
 	escaped.Params = urlutil.NewOrderedParams()
+	escaped.Fragment = ""
+	escaped.RawFragment = ""
 	escapedURL := escaped.String()
-	addressValues := maps.Clone(values)
-	addressValues[protocolutils.KnownVariables[protocolutils.BaseURL]] = escapedURL
-	addressValues[protocolutils.KnownVariables[protocolutils.Input]] = escapedURL
-	return addressValues
+	escapedVars := maps.Clone(defaultVars)
+	escapedVars[protocolutils.KnownVariables[protocolutils.BaseURL]] = escapedURL
+	escapedVars[protocolutils.KnownVariables[protocolutils.Input]] = escapedURL
+	return escapedVars
 }
 
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
@@ -232,7 +235,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	parsed.Fragment = ""
 	parsed.RawFragment = ""
 
-	defaultVars := protocolutils.GenerateVariables(parsed, false, nil)
+	defaultVars := escapedInputVariables(protocolutils.GenerateVariables(parsed, false, nil), parsed)
 	optionVars := generators.BuildPayloadFromOptions(request.options.Options)
 	// add templatecontext variables to varMap
 	scope := request.options.NewVariablesScope(defaultVars, optionVars, dynamicValues, previous)
@@ -331,7 +334,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		gologger.Debug().Msgf("WebSocket Protocol request variables: %s\n", vardump.DumpVariables(payloadValues))
 	}
 
-	addressResult, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: request.Address, Values: addressVariables(payloadValues, parsed)})
+	addressResult, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: request.Address, Values: payloadValues})
 	if dataErr != nil {
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), dataErr)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
