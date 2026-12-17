@@ -21,7 +21,10 @@ func TestReferencedNames(t *testing.T) {
 		{value: "{{concat(first, second)}}", want: []string{"concat(first, second)", "first", "second"}},
 		{value: "{{md5('literal')}}", want: []string{"md5('literal')"}},
 		{value: "{{2+2}}", want: []string{"2+2"}},
-		{value: "{{user-token}}", want: []string{"user-token", "user", "token"}},
+		// A name is read as the key it spells. The expression parser reads the
+		// hyphen as a subtraction, and those extra names would make a declared
+		// key of the same spelling a dependency of a value that never reads it.
+		{value: "{{user-token}}", want: []string{"user-token"}},
 		{value: "{{123}}", want: []string{"123"}},
 		{value: "{{hostname}}{{hostname}}", want: []string{"hostname"}},
 		{value: "§hostname§", want: []string{"hostname"}},

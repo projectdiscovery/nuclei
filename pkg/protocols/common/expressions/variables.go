@@ -335,6 +335,15 @@ func braceReferences(data string, declared map[string]struct{}) []string {
 			continue
 		}
 
+		// A marker that is a single name reads that name alone. The expression
+		// parser reads the hyphens in "{{x-csrf-token}}" as a subtraction and
+		// would report "token" as a dependency, which closes a cycle when a
+		// declared key of that spelling exists, even though the renderer
+		// substitutes the whole name by exact lookup.
+		if markerNameOnly(match[1]) {
+			continue
+		}
+
 		// An expression also reads the names of its variables.
 		compiled, err := compileExpression(match[1])
 		if err != nil {
@@ -345,6 +354,27 @@ func braceReferences(data string, declared map[string]struct{}) []string {
 	}
 
 	return reads
+}
+
+// markerNameOnly reports whether the text between two braces is a single name
+// rather than an expression: letters, digits, underscores, hyphens and dots. A
+// name can hold a hyphen or a dot, which the expression parser reads as an
+// operator or a field, and the renderer still substitutes the whole name.
+func markerNameOnly(text string) bool {
+	if text == "" {
+		return false
+	}
+
+	for index := 0; index < len(text); index++ {
+		switch char := text[index]; {
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9':
+		case char == '_' || char == '-' || char == '.':
+		default:
+			return false
+		}
+	}
+
+	return true
 }
 
 // sectionReferences returns the names read by the § § markers in data.

@@ -223,6 +223,23 @@ variables:
 	require.Equal(t, "example.com-tail", got["first"])
 }
 
+// TestEvaluateResolvesRuntimeHyphenatedKey covers a key that is not declared in
+// the template but arrives with the runtime data, such as an extracted
+// x-csrf-token. The marker names that key, so the expression parser reading the
+// hyphens as subtraction must not make a declared key of the same spelling a
+// dependency: that closes a cycle and leaves the value unresolved.
+func TestEvaluateResolvesRuntimeHyphenatedKey(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  alias: "{{header}}"
+  header: "{{x-csrf-token}}-{{Host}}"
+  token: "{{alias}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com", "x-csrf-token": "value"})
+	require.Equal(t, "value-example.com", got["alias"])
+}
+
 // TestCloneKeepsEvaluationOrder covers a cloned Variable, which the template
 // cache hands out: the clone evaluates in the same order as the original.
 func TestCloneKeepsEvaluationOrder(t *testing.T) {
