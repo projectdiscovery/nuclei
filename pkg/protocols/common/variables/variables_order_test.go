@@ -77,38 +77,6 @@ variables:
 	require.Equal(t, "value-tail", got["first"])
 }
 
-// TestEvaluateResolvesQuotedBraceForwardReference covers an expression whose
-// quoted string contains a raw closing brace: the value still reads the
-// variable written after it.
-func TestEvaluateResolvesQuotedBraceForwardReference(t *testing.T) {
-	variables := decodeVariables(t, `
-variables:
-  digest: "{{concat('{\"a\":1}', secret)}}"
-  secret: "S"
-`)
-
-	got := variables.Evaluate(map[string]interface{}{})
-	require.Equal(t, `{"a":1}S`, got["digest"])
-	require.Equal(t, "S", got["secret"])
-}
-
-// TestEvaluateResolvesHyphenatedReferenceWithTokenNames covers a declared
-// hyphenated key whose pieces are also declared keys: the full key is the
-// dependency, not a false cycle through the piece names.
-func TestEvaluateResolvesHyphenatedReferenceWithTokenNames(t *testing.T) {
-	variables := decodeVariables(t, `
-variables:
-  token: "{{header}}"
-  header: "{{x-csrf-token}}"
-  "x-csrf-token": "value"
-`)
-
-	got := variables.Evaluate(map[string]interface{}{})
-	require.Equal(t, "value", got["token"])
-	require.Equal(t, "value", got["header"])
-	require.Equal(t, "value", got["x-csrf-token"])
-}
-
 // TestEvaluateKeepsCycle covers values that read each other: the evaluation
 // ends, and every value stays as written.
 func TestEvaluateKeepsCycle(t *testing.T) {

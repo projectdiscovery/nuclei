@@ -38,15 +38,6 @@ func TestReferencedNames(t *testing.T) {
 	}
 }
 
-// TestReferencedNamesQuotedBrace covers an expression whose quoted string
-// contains a raw closing brace. The brace belongs to the string, so the
-// variables read after it are still references.
-func TestReferencedNamesQuotedBrace(t *testing.T) {
-	names := ReferencedNames(`{{concat('{"a":1}', secret)}}`)
-	require.Contains(t, names, "secret")
-	require.Contains(t, names, `concat('{"a":1}', secret)`)
-}
-
 // TestReferencedNamesSharedSectionDelimiter covers two section markers that share
 // a delimiter: the one that closes the first opens the second, so skipping it
 // loses the second name and the value that reads it runs in the wrong order.

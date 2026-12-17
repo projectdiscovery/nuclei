@@ -141,22 +141,22 @@ func stateSlot(quote byte, skipped bool) int {
 }
 
 // advance moves a scan past data[i]. It returns the next position, quote and
-// skipped flag, and stop when data[i] is a lone raw } outside a quoted string
-// that ends the scan with no name. skipped is set when the scan steps over a
-// closer inside the open quote and is reset when that quote ends.
+// skipped flag, and stop when data[i] is a lone raw } that ends the scan with
+// no name. skipped is set when the scan steps over an encoded closer inside
+// the open quote and is reset when that quote ends.
 func advance(data string, i int, quote byte, skipped, quoteAware bool) (next int, nextQuote byte, nextSkipped, stop bool) {
 	c := data[i]
 	switch {
 	case quoteAware && quote != 0 && c == '\\' && i+1 < len(data):
 		return i + 2, quote, skipped, false
-	case (quote == 0 || !quoteAware) && c == '}':
+	case c == '}':
 		return i, quote, skipped, true
 	case quoteAware && quote == 0 && (c == '"' || c == '\''):
 		quote = c
 	case quoteAware && c == quote:
 		quote, skipped = 0, false
 	case quoteAware && quote != 0:
-		if n, _, _ := closer(data, i); n > 0 {
+		if n, enc, _ := closer(data, i); n > 0 && enc {
 			skipped = true
 		}
 	}
@@ -164,12 +164,11 @@ func advance(data string, i int, quote byte, skipped, quoteAware bool) (next int
 }
 
 // scanMarker reads one marker whose name starts at data[start:]. The name ends at
-// the first closing pair outside a quoted string. With quoteAware, a closer
-// inside a quoted string belongs to the expression (md5("%7d%7d") or
-// concat('{"a":1}', secret)), and a backslash inside a quoted string escapes the
-// next character, so an escaped quote does not end the string. A lone raw }
-// cannot be part of a name. It returns the name and the index after the closing
-// pair.
+// the first closing pair. With quoteAware, an encoded closer inside a quoted
+// string belongs to the expression (md5("%7d%7d")); a raw }} always ends it, and
+// a backslash inside a quoted string escapes the next character, so an escaped
+// quote does not end the string. A lone raw } cannot be part of a name. It
+// returns the name and the index after the closing pair.
 //
 // Every state the scan visits is marked as failed while it runs. When the scan
 // finds a closing pair, the marks of that walk are cleared again.
@@ -189,9 +188,8 @@ func scanMarker(data string, start int, quoteAware, rawOpen bool, memo *scanMemo
 			failed.set(k)
 		}
 		// A marker opened with two raw braces closes on }} or on two encoded
-		// braces, not on a mix of both, and a closer inside a quote belongs to
-		// the expression.
-		if n, _, mixed := closer(data, i); n > 0 && i > start && quote == 0 && (!rawOpen || !mixed) {
+		// braces, not on a mix of both.
+		if n, enc, mixed := closer(data, i); n > 0 && i > start && (quote == 0 || !enc) && (!rawOpen || !mixed) {
 			var q byte
 			var sk bool
 			for j := start; ; {
@@ -276,19 +274,7 @@ func findVariableMatches(data string) [][]string {
 // It reads a template value and reports what that value depends on, so a
 // caller can work out which values have to be evaluated before it.
 func ReferencedNames(data string) []string {
-	return referencedNames(data, nil)
-}
-
-// ReferencedNamesWithDeclared returns the names data reads when declared holds
-// the keys a plain placeholder can name. A marker whose whole text is a
-// declared key reads only that key, so the expression tokens of a hyphenated
-// key such as {{x-csrf-token}} are not reported as separate reads.
-func ReferencedNamesWithDeclared(data string, declared map[string]struct{}) []string {
-	return referencedNames(data, declared)
-}
-
-func referencedNames(data string, declared map[string]struct{}) []string {
-	reads := append(braceReferences(data, declared), sectionReferences(data)...)
+	reads := append(braceReferences(data), sectionReferences(data)...)
 
 	var names []string
 	seen := make(map[string]struct{}, len(reads))
@@ -306,7 +292,7 @@ func referencedNames(data string, declared map[string]struct{}) []string {
 }
 
 // braceReferences returns the names read by the {{ }} markers in data.
-func braceReferences(data string, declared map[string]struct{}) []string {
+func braceReferences(data string) []string {
 	var reads []string
 
 	// Markers are returned in order, so each one is found after the last.
@@ -330,12 +316,6 @@ func braceReferences(data string, declared map[string]struct{}) []string {
 		// subtraction, yet each names a key. The caller drops candidates that
 		// are not declared keys.
 		reads = append(reads, match[1])
-
-		// A marker that names a declared key is a plain placeholder, even when
-		// the key also parses as an expression.
-		if _, ok := declared[match[1]]; ok {
-			continue
-		}
 
 		// An expression also reads the names of its variables.
 		compiled, err := compileExpression(match[1])
