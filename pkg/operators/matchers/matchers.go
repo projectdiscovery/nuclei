@@ -427,21 +427,23 @@ func markersWithoutLiterals(quoted string) string {
 
 	// The general form is a marker too, and it is substituted inside the quoted
 	// part before the expression is evaluated, so the reads it names are reads of
-	// the value. Dropping it here loses them.
-	for {
-		open := strings.Index(rest, marker.General)
+	// the value. Dropping it here loses them. They are paired across the whole
+	// part, skipping the curly markers, because one can sit before a curly marker
+	// as easily as after the last one.
+	masked := curlyMarkerMask(quoted)
+	for index := 0; index < len(quoted); {
+		open := nextGeneralMarker(quoted, index, masked)
 		if open < 0 {
 			break
 		}
-		after := rest[open+len(marker.General):]
-		closing := strings.Index(after, marker.General)
-		if closing < 0 {
+		close := nextGeneralMarker(quoted, open+len(marker.General), masked)
+		if close < 0 {
 			break
 		}
 		builder.WriteString(" ")
-		builder.WriteString(WithoutStringLiterals(after[:closing]))
+		builder.WriteString(WithoutStringLiterals(quoted[open+len(marker.General) : close]))
 		builder.WriteString(" ")
-		rest = after[closing+len(marker.General):]
+		index = close + len(marker.General)
 	}
 
 	return builder.String()

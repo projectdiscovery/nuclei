@@ -124,6 +124,12 @@ func TestNeedsResponseOnlyForRealResponseReads(t *testing.T) {
 			Type: MatcherTypeHolder{MatcherType: DSLMatcher},
 			DSL:  []string{`'{{contains(body, "§response§")}}' == 'false'`},
 		}, true},
+		// The general marker sits before a curly marker in the same quoted part,
+		// so a scan of the tail after the last curly marker misses it.
+		{"general marker before a curly marker in the same literal", &Matcher{
+			Type: MatcherTypeHolder{MatcherType: DSLMatcher},
+			DSL:  []string{`'{{len("§response§ {{host}}")}}' == '{{len(" {{host}}")}}'`},
+		}, true},
 	}
 
 	for _, test := range tests {
