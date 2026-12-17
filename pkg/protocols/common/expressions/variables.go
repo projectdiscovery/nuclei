@@ -68,6 +68,55 @@ func opener(data string, i int) bool {
 // the length of data.
 type scanMemo struct {
 	failed [4]stateBits
+	// noQuoteFrom and noQuoteTo bound a range with no quote, and
+	// noCloserFrom and noCloserTo a range with no closing pair. A fallback
+	// scan that starts inside one of them skips to its end, so a run of
+	// unmatched openers does not scan the same window for every marker.
+	noQuoteFrom  int
+	noQuoteTo    int
+	noCloserFrom int
+	noCloserTo   int
+}
+
+// hasQuote reports whether data[start:limit] holds a quote, reusing any
+// earlier search over the same range.
+func (m *scanMemo) hasQuote(data string, start, limit int) bool {
+	from := start
+	if m.noQuoteTo > m.noQuoteFrom && from >= m.noQuoteFrom && from < m.noQuoteTo {
+		from = m.noQuoteTo
+	}
+	if from >= limit {
+		return false
+	}
+	if strings.ContainsAny(data[from:limit], `"'`) {
+		return true
+	}
+	if m.noQuoteTo > m.noQuoteFrom && from == m.noQuoteTo {
+		m.noQuoteTo = limit
+	} else {
+		m.noQuoteFrom = from
+		m.noQuoteTo = limit
+	}
+	return false
+}
+
+// skipNoCloser returns start, or the end of the range already known to hold no
+// closing pair when start falls inside it.
+func (m *scanMemo) skipNoCloser(start int) int {
+	if m.noCloserTo > m.noCloserFrom && start >= m.noCloserFrom && start < m.noCloserTo {
+		return m.noCloserTo
+	}
+	return start
+}
+
+// recordNoCloser remembers that data[from:limit] holds no closing pair.
+func (m *scanMemo) recordNoCloser(from, limit int) {
+	if m.noCloserTo > m.noCloserFrom && from == m.noCloserTo {
+		m.noCloserTo = limit
+	} else {
+		m.noCloserFrom = from
+		m.noCloserTo = limit
+	}
 }
 
 type stateBits struct {
@@ -273,7 +322,7 @@ func scanVariableMatches(data string) (matches [][]string, complete bool) {
 		// that already parses is complete, so looking past its closer can only
 		// cost time.
 		if !ok || !isScanExpression(name) {
-			longer, longerEnd, found, searched := scanToParsingCloser(data, nameStart, end, ok)
+			longer, longerEnd, found, searched := scanToParsingCloser(data, nameStart, end, ok, &memo)
 			if found {
 				name, end, ok = longer, longerEnd, true
 			}
@@ -310,7 +359,7 @@ func scanVariableMatches(data string) (matches [][]string, complete bool) {
 // searched reports whether the search reached a closing pair or the end of the
 // text. It is false when a bound stopped it before either, so a marker it did
 // not find is one the scan could not read rather than one that is not there.
-func scanToParsingCloser(data string, start, search int, found bool) (name string, end int, ok bool, searched bool) {
+func scanToParsingCloser(data string, start, search int, found bool, memo *scanMemo) (name string, end int, ok bool, searched bool) {
 	// The reading is only ever cut short by a brace a few bytes in, inside a
 	// quoted string, so the search stops after a window of the text: a scan that
 	// followed the marker to the end of the input would cost more than the
@@ -322,16 +371,17 @@ func scanToParsingCloser(data string, start, search int, found bool) (name strin
 
 	if !found {
 		search = start
-		if !strings.ContainsAny(data[start:limit], `"'`) {
+		if !memo.hasQuote(data, start, limit) {
 			return "", 0, false, limit == len(data)
 		}
-	} else if !strings.ContainsAny(data[start:search], `"'`) {
+	} else if !memo.hasQuote(data, start, search) {
 		return "", 0, false, true
 	}
 
 	for iterations := 0; iterations < markerFallbackAttempts; iterations++ {
+		from := memo.skipNoCloser(search)
 		closeAt, width := -1, 0
-		for i := search; i < limit; i++ {
+		for i := from; i < limit; i++ {
 			if n, _, _ := closer(data, i); n > 0 {
 				closeAt, width = i, n
 				break
@@ -341,6 +391,9 @@ func scanToParsingCloser(data string, start, search int, found bool) (name strin
 			// No closing pair inside the window. A marker that closes past it is
 			// read here as if it closed nowhere, so the search only finished when
 			// the window reached the end of the value.
+			if from < limit {
+				memo.recordNoCloser(from, limit)
+			}
 			return "", 0, false, limit == len(data)
 		}
 

@@ -38,6 +38,20 @@ func TestFindVariableMatchesLinearOnUnmatchedOpeners(t *testing.T) {
 	require.Equal(t, "a", m[len(m)-1][1])
 }
 
+// TestFindVariableMatchesDoesNotRescanWithoutCloser covers target text holding
+// many unmatched openers: with no closing pair in the window, each marker can
+// reuse the search of the one before it instead of scanning its own window.
+func TestFindVariableMatchesDoesNotRescanWithoutCloser(t *testing.T) {
+	for _, in := range []string{
+		strings.Repeat(`{{"`, 128*1024),
+		strings.Repeat("{{", 256*1024),
+	} {
+		start := time.Now()
+		require.Empty(t, findVariableMatches(in))
+		require.Less(t, time.Since(start), 300*time.Millisecond, len(in))
+	}
+}
+
 func TestFindVariableMatchesMemoryFollowsScannedText(t *testing.T) {
 	for _, tail := range []string{"{{x", "{{a}}"} {
 		in := strings.Repeat("a", 4<<20) + tail
@@ -90,7 +104,7 @@ func findVariableMatchesNoMemo(data string) [][]string {
 			}
 		}
 		if !ok || !isScanExpression(name) {
-			if longer, longerEnd, found, _ := scanToParsingCloser(data, nameStart, end, ok); found {
+			if longer, longerEnd, found, _ := scanToParsingCloser(data, nameStart, end, ok, &scanMemo{}); found {
 				name, end, ok = longer, longerEnd, true
 			}
 		}
