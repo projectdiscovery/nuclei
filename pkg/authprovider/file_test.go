@@ -86,14 +86,14 @@ dynamic:
 	require.Equal(t, int32(1), fetchCalls.Load(), "dynamic secret fetch should execute once")
 }
 
-func TestFileAuthProviderDynamicMultiSecretDomainScoping(t *testing.T) {
-	headerVal := func(h http.Header, key string) string {
-		if vals := h[key]; len(vals) > 0 {
-			return vals[0]
-		}
-		return h.Get(key)
+func headerVal(h http.Header, key string) string {
+	if vals := h[key]; len(vals) > 0 {
+		return vals[0]
 	}
+	return h.Get(key)
+}
 
+func TestFileAuthProviderDynamicMultiSecretDomainScoping(t *testing.T) {
 	t.Run("distinct domains do not leak credentials across hosts", func(t *testing.T) {
 		secretFile := filepath.Join(t.TempDir(), "secret.yaml")
 		secretData := []byte(`id: multi-domain-dynamic
@@ -565,11 +565,7 @@ dynamic:
 		for _, s := range strategies {
 			s.Apply(req)
 		}
-		if vals := req.Header["X-API-Key"]; len(vals) > 0 {
-			require.Equal(t, "key-value", vals[0])
-		} else {
-			require.Equal(t, "key-value", req.Header.Get("X-API-Key"))
-		}
+		require.Equal(t, "key-value", headerVal(req.Header, "X-API-Key"))
 		require.Equal(t, "session=session-value", req.Header.Get("Cookie"))
 	})
 }
