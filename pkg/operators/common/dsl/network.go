@@ -262,7 +262,10 @@ func networkHostFallback(state *protocolstate.Dialers, host string, allowNormali
 		state.NetworkPolicy.Validate(encodeEscapedDots(strings.TrimSuffix(host, "."))) &&
 		state.NetworkPolicy.Validate(encodeEscapedDots(canonical))
 
-	unicodeHost, _ := idna.ToUnicode(canonical)
+	unicodeHost, err := idna.ToUnicode(canonical)
+	if err != nil {
+		unicodeHost = ""
+	}
 
 	for excluded := range state.NetworkPolicy.DenyRules {
 		if !allowed {

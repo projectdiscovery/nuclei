@@ -253,6 +253,20 @@ func TestResolveAnswerHostPolicy(t *testing.T) {
 		require.Equal(t, "xn--ab-.allowed.example", result)
 	})
 
+	t.Run("invalid idna label is not denied by its partial unicode form", func(t *testing.T) {
+		resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
+			return []dns.RR{&dns.CNAME{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: 60}, Target: "xn--ab-.allowed.example."}}
+		})
+		options := networkTestOptions(t, &types.Options{
+			ExcludeTargets:        []string{"ab.allowed.example"},
+			InternalResolversList: []string{resolver},
+		})
+
+		result, err := evalNetworkTest(t, `resolve("fixture.example", "cname")`, options)
+		require.NoError(t, err)
+		require.Equal(t, "xn--ab-.allowed.example", result)
+	})
+
 	t.Run("mx answer with an xn-- label that is not punycode is allowed", func(t *testing.T) {
 		resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
 			return []dns.RR{&dns.MX{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeMX, Class: dns.ClassINET, Ttl: 60}, Preference: 10, Mx: "xn--abc1.example."}}
