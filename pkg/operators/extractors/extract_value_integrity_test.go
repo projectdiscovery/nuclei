@@ -42,6 +42,16 @@ func TestExtractJSONStopsAtAFailingElement(t *testing.T) {
 	}
 }
 
+// A `halt` yields a HaltError as a value. Reading on past it extracted values
+// after the halt, so the query stops there as it did before the change.
+func TestExtractJSONStopsAtHalt(t *testing.T) {
+	e := compileExtractor(t, &Extractor{
+		Type: ExtractorTypeHolder{ExtractorType: JSONExtractor},
+		JSON: []string{"1, halt, 2"},
+	})
+	require.Equal(t, map[string]struct{}{"1": {}}, e.ExtractJSON(`{}`))
+}
+
 // The HTML parser lowercases attribute names in the document, so a template that
 // writes `attribute: HREF` or `attribute: Href` used to match nothing at all.
 func TestExtractHTMLAttributeNameIsCaseInsensitive(t *testing.T) {
