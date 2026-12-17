@@ -320,6 +320,15 @@ func (request *Request) ExecuteWithResults(target *contextargs.Context, dynamicV
 	return errkit.Join(errs...)
 }
 
+// dialedAddressHost returns the host of a dialed address, without its port.
+func dialedAddressHost(address string) string {
+	if host, _, err := net.SplitHostPort(address); err == nil {
+		return host
+	}
+
+	return address
+}
+
 // targetHasScheme reports whether the input starts with a scheme, as in
 // https://host/path. A scheme further in, such as the one in
 // intranet/redirect?url=http://host, belongs to the path or the query: the
@@ -474,7 +483,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 			results["error"] = outError.Error()
 
 			// generate and return failed event
-			data, genErr := request.generateEventData(input, targetIsURL, results, hostPort)
+			data, genErr := request.generateEventData(input, targetIsURL, results, hostPort, "")
 			if genErr != nil {
 				return genErr
 			}
@@ -696,10 +705,28 @@ func (request *Request) executeRequestWithPayloads(
 	}
 
 	ctx := input.Context()
-	if request.options.HostBackoff != nil {
-		// the script's own dials are the only signal: report them as they happen
-		ctx = protocolstate.WithDialObserver(ctx, request.options.HostBackoffObserveDial)
-	}
+	// A url target reports the address this script dialed, so record the dials
+	// it makes here: the dialer history is keyed by hostname and shared across
+	// the execution, so an entry for the same host can come from another script.
+	var dialedMu sync.Mutex
+	scriptDialed := ""
+	ctx = protocolstate.WithDialObserver(ctx, func(address string, err error) {
+		if err == nil {
+			// The observer reports the address as dialed, which is the host the
+			// event looks its address up by; the lookup itself happens after the
+			// script, when the dialer has recorded it.
+			host := dialedAddressHost(address)
+			dialedMu.Lock()
+			if scriptDialed == "" {
+				scriptDialed = host
+			}
+			dialedMu.Unlock()
+		}
+		if request.options.HostBackoff != nil {
+			// the script's own dials are the only signal: report them as they happen
+			request.options.HostBackoffObserveDial(address, err)
+		}
+	})
 	results, err := request.options.JsCompiler.ExecuteWithOptions(ctx, request.scriptCompiled, argsCopy,
 		&compiler.ExecuteOptions{
 			ExecutionId:     requestOptions.Options.ExecutionId,
@@ -736,8 +763,22 @@ func (request *Request) executeRequestWithPayloads(
 	}
 
 	values := mapsutil.Merge(payloadValues, results)
+	dialedMu.Lock()
+	scriptDialedHost := scriptDialed
+	dialedMu.Unlock()
+	scriptDialedIP := ""
+	if scriptDialedHost != "" {
+		// Only the host this script dialed is looked up, so an entry another
+		// script left for the same host does not become this event's address.
+		if dialers := protocolstate.GetDialersWithId(request.options.Options.ExecutionId); dialers != nil {
+			scriptDialedIP = dialers.Fastdialer.GetDialedIP(scriptDialedHost)
+		}
+		if scriptDialedIP == "" {
+			scriptDialedIP = scriptDialedHost
+		}
+	}
 	// generate event data
-	data, genErr := request.generateEventData(input, targetIsURL, values, hostPort)
+	data, genErr := request.generateEventData(input, targetIsURL, values, hostPort, scriptDialedIP)
 	if genErr != nil {
 		return genErr
 	}
@@ -806,7 +847,7 @@ func rawHostname(input string) string {
 }
 
 // generateEventData generates event data for the request
-func (request *Request) generateEventData(input *contextargs.Context, targetIsURL bool, values map[string]interface{}, matched string) (map[string]interface{}, error) {
+func (request *Request) generateEventData(input *contextargs.Context, targetIsURL bool, values map[string]interface{}, matched string, scriptDialedIP string) (map[string]interface{}, error) {
 	dialers := protocolstate.GetDialersWithId(request.options.Options.ExecutionId)
 	if dialers == nil {
 		return nil, fmt.Errorf("dialers not initialized for %s", request.options.Options.ExecutionId)
@@ -838,10 +879,22 @@ func (request *Request) generateEventData(input *contextargs.Context, targetIsUR
 		} else if host := rawHostname(hostname); host != "" {
 			hostname = host
 		}
-		data["ip"] = dialers.Fastdialer.GetDialedIP(hostname)
-		// if input itself was an ip, use it
-		if iputil.IsIP(hostname) {
-			data["ip"] = hostname
+		if targetIsURL {
+			// A url target reports the address this script dialed, and nothing
+			// when it dialed nothing: an entry in the history for the same host
+			// can come from another script under the same execution. An input
+			// that is an address reports itself.
+			if iputil.IsIP(hostname) {
+				data["ip"] = hostname
+			} else {
+				data["ip"] = scriptDialedIP
+			}
+		} else {
+			data["ip"] = dialers.Fastdialer.GetDialedIP(hostname)
+			// if input itself was an ip, use it
+			if iputil.IsIP(hostname) {
+				data["ip"] = hostname
+			}
 		}
 
 		// if ip is not found,this is because ssh and other protocols do not use fastdialer

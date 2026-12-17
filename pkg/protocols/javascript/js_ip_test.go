@@ -217,3 +217,66 @@ run();`, port)
 	}))
 	require.Equal(t, "127.0.0.2", got["ip"])
 }
+
+// TestURLTargetReportsOnlyItsOwnDial covers a url target whose script makes no
+// dial. The dialer history is keyed by hostname and shared across the execution,
+// so an address another script recorded for the same host must not become this
+// event's ip.
+func TestURLTargetReportsOnlyItsOwnDial(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("127.0.0.2 is not available on windows")
+	}
+
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	listener, err := net.Listen("tcp", "127.0.0.2:0")
+	if err != nil {
+		t.Skipf("127.0.0.2 is not available: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	port := listener.Addr().(*net.TCPAddr).Port
+
+	executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "javascript-ip"})
+	executorOptions.JsCompiler = templates.GetJsCompiler()
+	executorOptions.Verified = true
+
+	// The first script dials localhost, which records its address in the history
+	// the whole execution shares.
+	dialScript := fmt.Sprintf(`const net = require('nuclei/net');
+function run() {
+  const conn = net.Open('tcp', 'localhost:%d:127.0.0.2');
+  conn.Close();
+  return { success: true, response: "ok" };
+}
+run();`, port)
+	dialRequest := &javascript.Request{Code: dialScript}
+	require.NoError(t, dialRequest.Compile(executorOptions))
+	require.NoError(t, dialRequest.ExecuteWithResults(contextargs.NewWithInput(context.Background(), "localhost"), nil, nil, func(*output.InternalWrappedEvent) {}))
+
+	// The second script dials nothing, so its url target has no address of its
+	// own to report.
+	quietScript := `function run() { return { success: true, response: "ok" }; }
+run();`
+	quietRequest := &javascript.Request{Code: quietScript}
+	require.NoError(t, quietRequest.Compile(executorOptions))
+
+	var got output.InternalEvent
+	require.NoError(t, quietRequest.ExecuteWithResults(contextargs.NewWithInput(context.Background(), fmt.Sprintf("http://localhost:%d/", port)), nil, nil, func(event *output.InternalWrappedEvent) {
+		got = event.InternalEvent
+	}))
+	require.Empty(t, got["ip"], "a url target reports only the address its own script dialed")
+}
