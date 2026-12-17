@@ -235,7 +235,8 @@ func (request *Request) validatePath(absPath, item string, inArchive bool) bool 
 	// the list holds extensions and mime types, so a file whose extension is
 	// not listed can still match a listed mime type below.
 	extensionGateActive := false
-	if len(request.extensions) > 0 && !extensionListed && !request.allExtensions {
+	allowlistActive := len(request.extensions) > 0 || (!inArchive && request.MimeType && len(request.mimeTypesChecks) > 0)
+	if allowlistActive && !extensionListed && !request.allExtensions {
 		if !request.MimeType || len(request.mimeTypesChecks) == 0 || inArchive {
 			return false
 		}
