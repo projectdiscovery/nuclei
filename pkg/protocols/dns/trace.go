@@ -17,12 +17,6 @@ import (
 // traceNameServerPort is the port of the name servers that a trace queries.
 var traceNameServerPort = "53"
 
-// maxTraceNameServerLookups bounds the glueless name server names a trace
-// resolves through the scan resolvers. A response can list many name servers
-// controlled by the target, and a trace with a large recursion depth would
-// otherwise turn them into thousands of sequential lookups.
-const maxTraceNameServerLookups = 32
-
 // isReferral reports whether a response delegates the name to another zone. A
 // referral answers nothing and carries no SOA. A response that answers the
 // question ends the trace even when it also lists its zone's name servers, and a
@@ -74,27 +68,6 @@ func referralGlue(msg *dns.Msg) map[string][]string {
 	return glue
 }
 
-// traceCallWithContext runs a call that takes no context and returns early
-// when the context is done. The call's own timeout bounds the goroutine.
-func traceCallWithContext[T any](ctx context.Context, call func() (T, error)) (T, error) {
-	type result struct {
-		value T
-		err   error
-	}
-	done := make(chan result, 1)
-	go func() {
-		value, err := call()
-		done <- result{value: value, err: err}
-	}()
-	select {
-	case <-ctx.Done():
-		var zero T
-		return zero, ctx.Err()
-	case res := <-done:
-		return res.value, res.err
-	}
-}
-
 // trace follows the delegation of host from the root servers in the same way
 // as retryabledns.Client.Trace, but it skips name server addresses that the
 // network policy denies. The name servers come from the responses, so the owner
@@ -105,17 +78,13 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 	servers := retryabledns.RootDNSServersIPv4
 	seenNS := make(map[string]struct{})
 	seenCName := make(map[string]int)
-	resolvedNS := make(map[string][]string)
-	nsLookups := 0
 	// every round is one query to the root servers, so a depth of N runs N
 	// rounds; the depth the request sets is the number of queries
 	for range maxRecursion {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		responses, err := traceCallWithContext(ctx, func() ([]*retryabledns.DNSData, error) {
-			return client.QueryParallel(host, requestType, servers)
-		})
+		responses, err := client.QueryParallel(host, requestType, servers)
 		if err != nil {
 			return nil, err
 		}
@@ -154,31 +123,14 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			key := dns.CanonicalName(ns)
-			addresses := glue[key]
+			addresses := glue[dns.CanonicalName(ns)]
 			if len(addresses) == 0 {
-				if cached, ok := resolvedNS[key]; ok {
-					addresses = cached
-				} else {
-					if nsLookups >= maxTraceNameServerLookups {
-						continue
-					}
-					nsLookups++
-					// resolve through the scan resolvers (-r), not the system resolver
-					nsData, err := traceCallWithContext(ctx, func() (*retryabledns.DNSData, error) {
-						return client.A(ns)
-					})
-					if err != nil {
-						if ctx.Err() != nil {
-							return nil, ctx.Err()
-						}
-						continue
-					}
-					if nsData != nil {
-						addresses = nsData.A
-					}
-					resolvedNS[key] = addresses
+				// resolve through the scan resolvers (-r), not the system resolver
+				nsData, err := client.A(ns)
+				if err != nil || nsData == nil {
+					continue
 				}
+				addresses = nsData.A
 			}
 			for _, ip := range addresses {
 				if !protocolstate.IsHostAllowed(executionID, ip) {
