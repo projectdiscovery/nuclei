@@ -346,7 +346,7 @@ func scanToParsingCloser(data string, start, search int, found bool) (name strin
 
 		// The name is the text before the closing pair, and end is the index
 		// after it, as scanMarker returns them.
-		if name := data[start:closeAt]; isExpression(name, nil) {
+		if name := data[start:closeAt]; isScanExpression(name) {
 			return name, closeAt + width, true, true
 		}
 
@@ -356,6 +356,19 @@ func scanToParsingCloser(data string, start, search int, found bool) (name strin
 	// Every attempt went on a closing pair that does not parse. A later one might,
 	// and the renderer reads to it, so this scan did not finish either.
 	return "", 0, false, false
+}
+
+// isScanExpression reports whether a marker's text is an expression this scan
+// can read. The renderer accepts helper calls and expressions that read a base
+// value. No base is known here, so a functionless expression that reads a
+// variable counts as one as well.
+func isScanExpression(name string) bool {
+	if isExpression(name, nil) {
+		return true
+	}
+
+	compiled, err := compileExpression(name)
+	return err == nil && len(compiled.Vars()) > 0
 }
 
 // markerFallbackWindow is how far past a marker's opening braces the reading of

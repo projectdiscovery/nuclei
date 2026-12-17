@@ -222,6 +222,22 @@ func TestMarkerReadsTheCloserItsTextParsesAt(t *testing.T) {
 	}
 }
 
+func TestMarkerReadsFunctionlessExpressionWithBraceInString(t *testing.T) {
+	for _, tc := range []struct {
+		data string
+		name string
+		read string
+	}{
+		{`{{host + '/?q={}'}}`, `host + '/?q={}'`, "host"},
+		{`{{a == '}'}}`, `a == '}'`, "a"},
+	} {
+		matches := findVariableMatches(tc.data)
+		require.Len(t, matches, 1, tc.data)
+		require.Equal(t, tc.name, matches[0][1], tc.data)
+		require.Contains(t, ReferencedNames(tc.data), tc.read, tc.data)
+	}
+}
+
 // TestContainsUnresolvedNestedMarker covers a marker that nests another one: the
 // outer marker reads to its real closing pair, and the inner value was never
 // set, so the request that carries it has to be skipped as unresolved. The call

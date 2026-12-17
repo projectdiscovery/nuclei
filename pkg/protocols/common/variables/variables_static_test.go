@@ -81,6 +81,29 @@ variables:
 	require.False(t, runtime["label"])
 }
 
+// TestFunctionlessExpressionWithBraceInStringIsRuntime covers a value whose
+// expression has no helper call and holds a brace in a string literal. It reads
+// a runtime value, so it is evaluated per request instead of kept as written.
+func TestFunctionlessExpressionWithBraceInStringIsRuntime(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  host: "{{Host}}"
+  url: "{{host + '/?q={}'}}"
+  a: "{{Host}}"
+  flag: "{{a == '}'}}"
+`)
+
+	runtime := variables.runtimeDependent()
+	require.True(t, runtime["url"])
+	require.True(t, runtime["flag"])
+	require.NotContains(t, variables.staticValues, "url")
+	require.NotContains(t, variables.staticValues, "flag")
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "example.com/?q={}", got["url"])
+	require.Equal(t, "false", got["flag"])
+}
+
 func BenchmarkEvaluateLazyTemplate(b *testing.B) {
 	variables := decodeVariables(b, `
 variables:
