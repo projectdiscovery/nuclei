@@ -757,6 +757,25 @@ func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string
 			continue
 		}
 
+		// A scan skips an unsigned code template, an unsigned javascript template
+		// and a template that signs its own requests whatever
+		// -disable-unsigned-templates says. Validation says so, because a template
+		// no scan runs is worth knowing about, but it does not fail: -validate
+		// answers whether a template is well formed, and signing is a separate step
+		// that happens later. nuclei-templates signs on merge to main and validates
+		// unsigned templates in its own PR check, so failing here would reject
+		// every new template before it can be signed.
+		if !template.HasWorkflows() {
+			switch template.UnsignedSkipReason() {
+			case templates.UnsignedSkipCode:
+				store.logger.Warning().Msgf("Unsigned code template %s (%s) would be skipped by the scan: code templates run arbitrary commands, so only signed ones are loaded\n", templatePath, template.ID)
+			case templates.UnsignedSkipJavascript:
+				store.logger.Warning().Msgf("Unsigned javascript template %s (%s) would be skipped by the scan: javascript templates expose Go-backed modules, so only signed ones are loaded\n", templatePath, template.ID)
+			case templates.UnsignedSkipRequestSignature:
+				store.logger.Warning().Msgf("Unsigned template %s (%s) would be skipped by the scan: it signs its requests, so only a signed template is loaded\n", templatePath, template.ID)
+			}
+		}
+
 		// A workflow is validated through the templates it names, whichever
 		// flag handed it over: a workflow step runs the same way whether the
 		// file came from -w or from a directory given to -t.
@@ -1004,21 +1023,17 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 						return
 					}
 
-					// code-protocol-based templates run arbitrary commands, so an
-					// unsigned one must be reported as an unverified code template
-					// before the generic missing-capability gate can classify it as
-					// just missing -code.
-					if parsed.HasCodeRequest() && !parsed.Verified && !parsed.HasWorkflows() {
+					// A gate that skips an unsigned template is applied before the
+					// missing-capability one, so an unsigned code template is counted
+					// as such instead of as a template that only lacks -code.
+					switch parsed.UnsignedSkipReason() {
+					case templates.UnsignedSkipCode:
 						stats.Increment(templates.SkippedUnverifiedCodeTemplateStats)
 						if config.DefaultConfig.LogAllEvents {
 							store.logger.Warning().Msgf("Unverified code template at %q", templatePath)
 						}
 						return
-					}
-
-					// javascript-protocol templates expose Go-backed modules through
-					// the JS runtime, so unsigned ones are rejected before execution.
-					if parsed.IsUnsignedJavascriptTemplate() {
+					case templates.UnsignedSkipJavascript:
 						stats.Increment(templates.SkippedUnverifiedJavascriptTemplateStats)
 						if config.DefaultConfig.LogAllEvents {
 							store.logger.Warning().Msgf("Unverified javascript template at %q", templatePath)
@@ -1032,7 +1047,7 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 					}
 
 					// if template has request signature like aws then only signed and verified templates are allowed
-					if parsed.UsesRequestSignature() && !parsed.Verified {
+					if parsed.UnsignedSkipReason() == templates.UnsignedSkipRequestSignature {
 						stats.Increment(templates.SkippedRequestSignatureTemplateStats)
 						return
 					}
