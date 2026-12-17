@@ -1,14 +1,16 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpcache"
 )
 
 // maxRetryAfterResend bounds the wait a server can ask for with Retry-After and
@@ -23,8 +25,8 @@ const maxRetryAfterResend = 10 * time.Second
 // long it asked for. Only a 429 or a 503 that names a Retry-After counts: the
 // header is the server saying the request itself is fine and should be sent
 // again, while the same status without it is the answer the template asked for.
-// A wait that does not fit the request timeout, or a zero wait that cannot be
-// told apart from a missing one, is not an ask to resend.
+// A zero-second Retry-After is a valid ask to resend immediately. A wait that
+// does not fit the request timeout is not an ask to resend.
 func resendAfter(resp *http.Response) (time.Duration, bool) {
 	if resp == nil {
 		return 0, false
@@ -32,11 +34,24 @@ func resendAfter(resp *http.Response) (time.Duration, bool) {
 	if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable {
 		return 0, false
 	}
-	wait := hostbackoff.RetryAfter(resp.Header.Get("Retry-After"))
-	if wait <= 0 || wait > maxRetryAfterResend {
+	wait, ok := hostbackoff.RetryAfterValue(resp.Header.Get("Retry-After"))
+	if !ok || wait > maxRetryAfterResend {
 		return 0, false
 	}
 	return wait, true
+}
+
+// retryBudget is the configured number of retries shared by inner transport
+// retries and Retry-After resends.
+func (request *Request) retryBudget() int {
+	if request.options == nil || request.options.Options == nil {
+		return 0
+	}
+	budget := request.options.Options.Retries
+	if budget < 0 {
+		budget = 0
+	}
+	return budget
 }
 
 // sendWithRetryAfter sends a request through send and, when the host answers a
@@ -46,65 +61,88 @@ func resendAfter(resp *http.Response) (time.Duration, bool) {
 // every request to a rate-limiting host twice and hand the template the second
 // answer instead of the one it matched before.
 //
-// send is called once per attempt and builds the request it sends, so a payload
-// goes out whole every time rather than the tail a refused attempt left unread.
+// send is called once per attempt with the retries still available and builds
+// the request it sends, so a payload goes out whole every time rather than the
+// tail a refused attempt left unread. It returns the number of inner transport
+// retries it used, which share the same budget as the resends.
 //
 // Each refused attempt is reported to the per-host governor under key, the same
 // key the caller waited on, so the host still earns the delay and the resend
-// does not hide the overload from the rest of the scan. The last return value
-// reports that the response handed back was one of those refused attempts, so
-// the caller does not report the same answer to the governor a second time.
-func (request *Request) sendWithRetryAfter(ctx context.Context, key string, send func() (*http.Response, error)) (*http.Response, error, bool) {
-	resp, err := send()
-	if err != nil || !request.RetryAfter {
-		return resp, err, false
-	}
-	budget := 0
-	if request.options != nil && request.options.Options != nil {
-		budget = request.options.Options.Retries
-	}
-	for range budget {
+// does not hide the overload from the rest of the scan. A response served from
+// the HTTP cache did not reach the origin, so it is not reported. The last
+// return value reports that the response handed back was one of those refused
+// attempts, so the caller does not report the same answer to the governor a
+// second time.
+func (request *Request) sendWithRetryAfter(ctx context.Context, key string, send func(retryBudget int) (*http.Response, int, error)) (*http.Response, error, bool) {
+	budget := request.retryBudget()
+	resp, used, err := send(budget)
+	remaining := max(budget-used, 0)
+	for {
+		if err != nil || !request.RetryAfter {
+			return resp, err, false
+		}
 		wait, ok := resendAfter(resp)
 		if !ok {
 			return resp, nil, false
 		}
-		request.observeHostBackoff(key, resp, nil)
-		gologger.Verbose().Msgf("[%s] the host asked to wait %s before this request is sent again\n", request.options.TemplateID, wait)
-		drainAndClose(resp)
+		if remaining <= 0 {
+			return resp, nil, false
+		}
+		// A resend that cannot finish within the request deadline is not an
+		// ask to resend. Hand back the refused response intact so the caller
+		// sees and reports it once.
+		if deadline, hasDeadline := ctx.Deadline(); hasDeadline && time.Until(deadline) <= wait {
+			return resp, nil, false
+		}
+		observed := false
+		if !httpcache.ServedFromCache(resp) {
+			request.observeHostBackoff(key, resp, nil)
+			observed = true
+		}
+		if request.options != nil {
+			gologger.Verbose().Msgf("[%s] the host asked to wait %s before this request is sent again\n", request.options.TemplateID, wait)
+		}
+		saved := drainPreservingBody(resp)
 		// The host said when it will take the request again. The governor holds
 		// the resend for the delay this answer earned, but that delay is capped by
 		// -host-backoff-max, so admission alone can let the resend out before the
-		// host said it would accept it. The not-before time is therefore checked
-		// again after admission, and only the part of it still in the future is
-		// waited: a governor that already held longer than the Retry-After is not
-		// waited on twice.
+		// host said it would accept it. The not-before time is the slot's
+		// earliest start, so a governor capped below the Retry-After still holds
+		// the resend for the full ask and later callers queue behind it.
 		notBefore := time.Now().Add(wait)
-		if !request.hostBackoffOn() && !waitFor(ctx, wait) {
+		var waitErr error
+		if request.hostBackoffOn() {
+			waitErr = request.options.HostBackoff.WaitUntil(ctx, hostratelimit.NormalizeHostPort(key), notBefore)
+		} else if !waitFor(ctx, wait) {
+			waitErr = ctx.Err()
+			if waitErr == nil {
+				waitErr = context.Canceled
+			}
+		}
+		if waitErr == nil {
+			waitErr = ctx.Err()
+		}
+		if waitErr != nil {
 			// The scan is stopping. Report the answer the host gave rather
 			// than an error the template would read as a failed request. The
-			// body was drained above, and a drained body reads back as an
-			// error, so hand back an empty one: only the status reaches the
-			// template either way.
-			resp.Body = io.NopCloser(strings.NewReader(""))
-			return resp, nil, true
+			// body was drained above, so put back the bytes read from it so
+			// the response is still readable.
+			restoreRetryAfterBody(resp, saved)
+			return resp, nil, observed
 		}
 		// The resend is another request to the host, so it takes its place in
-		// the pacing the host has already earned and in the configured rate
-		// limit, instead of jumping ahead of the requests queued behind it.
-		if err := request.rateLimitTake(ctx, key); err != nil {
-			resp.Body = io.NopCloser(strings.NewReader(""))
-			return resp, nil, true
+		// the configured rate limit instead of jumping ahead of queued requests.
+		if err := request.rateLimitToken(ctx, key); err != nil {
+			restoreRetryAfterBody(resp, saved)
+			return resp, nil, observed
 		}
-		if !waitFor(ctx, time.Until(notBefore)) {
-			resp.Body = io.NopCloser(strings.NewReader(""))
-			return resp, nil, true
-		}
-		resp, err = send()
+		remaining--
+		resp, used, err = send(remaining)
 		if err != nil {
 			return resp, err, false
 		}
+		remaining = max(remaining-max(used, 0), 0)
 	}
-	return resp, nil, false
 }
 
 // hostBackoffOn reports whether a per-host governor is configured, which is
@@ -129,12 +167,26 @@ func waitFor(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// drainAndClose consumes a bounded amount of a response the scan is discarding
-// so the connection can be reused, then closes it.
-func drainAndClose(resp *http.Response) {
+// drainPreservingBody consumes a bounded amount of a response the scan is
+// discarding so the connection can be reused, then closes it. It returns the
+// bytes read so a cancelled wait can put back the prefix the template reads.
+func drainPreservingBody(resp *http.Response) []byte {
 	if resp == nil || resp.Body == nil {
+		return nil
+	}
+	saved, _ := io.ReadAll(io.LimitReader(resp.Body, drainReqSize))
+	_ = resp.Body.Close()
+	return saved
+}
+
+// restoreRetryAfterBody puts the drained body back on a refused response
+// returned because the scan stopped waiting.
+func restoreRetryAfterBody(resp *http.Response, saved []byte) {
+	if resp == nil {
 		return
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, drainReqSize))
-	_ = resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(saved))
+	if resp.ContentLength >= 0 {
+		resp.ContentLength = int64(len(saved))
+	}
 }

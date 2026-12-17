@@ -184,6 +184,11 @@ func (request *Request) rateLimitTake(ctx context.Context, hostname string) erro
 	if err := request.waitHostBackoff(ctx, hostname); err != nil {
 		return err
 	}
+	return request.rateLimitToken(ctx, hostname)
+}
+
+// rateLimitToken takes one slot from the configured rate limit.
+func (request *Request) rateLimitToken(ctx context.Context, hostname string) error {
 	started := time.Now()
 	err := request.options.RateLimitTakeContext(ctx, hostname)
 	if observer, ok := request.options.Progress.(httpRateLimitWaitObserver); ok {
@@ -1915,7 +1920,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	// observed reports that sendWithRetryAfter already reported the answer it
 	// hands back to the host governor, so it is not counted twice.
 	observed := false
-	timeStart := time.Now()
+	// exchangeDuration measures the last exchange, not the Retry-After waits
+	// between attempts.
+	var exchangeDuration time.Duration
 	if generatedRequest.original.Pipeline {
 		// if request is a pipeline request, use the pipelined client
 		if generatedRequest.rawRequest != nil {
@@ -1931,16 +1938,31 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				rawURL = formedURL
 			}
 
-			resp, err = generatedRequest.pipelinedClient.DoRaw(
-				generatedRequest.rawRequest.Method, rawURL, generatedRequest.rawRequest.Path,
-				generators.ExpandMapValues(generatedRequest.rawRequest.Headers),
-				io.NopCloser(strings.NewReader(generatedRequest.rawRequest.Data)))
+			resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
+				exchangeStart := time.Now()
+				resp, err := generatedRequest.pipelinedClient.DoRaw(
+					generatedRequest.rawRequest.Method, rawURL, generatedRequest.rawRequest.Path,
+					generators.ExpandMapValues(generatedRequest.rawRequest.Headers),
+					io.NopCloser(strings.NewReader(generatedRequest.rawRequest.Data)))
+				exchangeDuration = time.Since(exchangeStart)
+				return resp, 0, err
+			})
 			sent = true
 		} else if generatedRequest.request != nil {
 			if generatedRequest.request.URL != nil {
 				hostname = generatedRequest.request.URL.Host
 			}
-			resp, err = generatedRequest.pipelinedClient.Dor(generatedRequest.request)
+			sentOnce := false
+			resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
+				exchangeStart := time.Now()
+				if sentOnce {
+					rewindRequestBody(generatedRequest.request)
+				}
+				sentOnce = true
+				resp, err := generatedRequest.pipelinedClient.Dor(generatedRequest.request)
+				exchangeDuration = time.Since(exchangeStart)
+				return resp, 0, err
+			})
 			sent = true
 		}
 	} else if generatedRequest.original.Unsafe && generatedRequest.rawRequest != nil {
@@ -1989,14 +2011,15 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			Headers: generators.ExpandMapValues(generatedRequest.rawRequest.Headers),
 			Options: &options,
 		}
-		resp, err, observed = request.sendWithRetryAfter(input.Context(), hostname, func() (*http.Response, error) {
-			// duration measures the answer, not the Retry-After wait before it
-			timeStart = time.Now()
+		resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
+			exchangeStart := time.Now()
 			// the body is built per attempt, so a resend sends the whole payload
 			// rather than the reader the refused attempt exhausted
 			attempt := *rawOpts
 			attempt.Body = strings.NewReader(generatedRequest.rawRequest.Data)
-			return httpclientpool.SendRawRequest(generatedRequest.original.rawhttpClient, &attempt)
+			resp, err := httpclientpool.SendRawRequest(generatedRequest.original.rawhttpClient, &attempt)
+			exchangeDuration = time.Since(exchangeStart)
+			return resp, 0, err
 		})
 		sent = true
 	} else {
@@ -2114,20 +2137,32 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			if request.options != nil && request.options.HostBackoff != nil {
 				generatedRequest.request.WithContext(httpclientpool.WithRedirectBackoff(generatedRequest.request.Context(), request.options.HostBackoffWait))
 			}
-			sentOnce := false
-			resp, err, observed = request.sendWithRetryAfter(generatedRequest.request.Context(), backoffKey, func() (*http.Response, error) {
-				// duration measures the answer, not the Retry-After wait before it
-				timeStart = time.Now()
+			baseContext := generatedRequest.request.Context()
+			attempt := 0
+			sendNormal := func(retryBudget int) (*http.Response, int, error) {
+				attemptContext := baseContext
+				if attempt > 0 {
+					attemptContext = httpcache.WithCacheBypass(attemptContext)
+				}
+				attemptContext = context.WithValue(attemptContext, retryablehttp.RETRY_MAX, retryBudget)
+				generatedRequest.request.WithContext(attemptContext)
 				// A resend sends the payload again, not the tail the refused
 				// attempt left unread. The first attempt keeps the body it was
 				// built with: for a race request that is the gated reader the
 				// copies are held on, and replacing it would send them at once.
-				if sentOnce {
+				if attempt > 0 {
 					rewindRequestBody(generatedRequest.request)
 				}
-				sentOnce = true
-				return executingClient.Do(generatedRequest.request)
-			})
+				attempt++
+				retriesBefore := generatedRequest.request.Metrics.Retries
+				exchangeStart := time.Now()
+				resp, err := executingClient.Do(generatedRequest.request)
+				exchangeDuration = time.Since(exchangeStart)
+				used := max(generatedRequest.request.Metrics.Retries-retriesBefore, 0)
+				generatedRequest.request.WithContext(baseContext)
+				return resp, used, err
+			}
+			resp, err, observed = request.sendWithRetryAfter(generatedRequest.request.Context(), backoffKey, sendNormal)
 			sent = true
 
 			// Self-heal: if this is the request that *first* discovers the
@@ -2156,8 +2191,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					httpsCorrectionURL = requestURL
 				}
 
-				rewindRequestBody(generatedRequest.request)
-				resp, err = executingClient.Do(generatedRequest.request)
+				resp, err, observed = request.sendWithRetryAfter(generatedRequest.request.Context(), backoffKey, sendNormal)
 			}
 
 			// If we forced http->https (either from a previous detection or the
@@ -2189,7 +2223,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			if resp != nil {
 				statusCode = resp.StatusCode
 			}
-			observer.ObserveHTTPRequest(time.Since(timeStart), statusCode, err)
+			observer.ObserveHTTPRequest(exchangeDuration, statusCode, err)
 		}
 	}
 	// use request url as matched url if empty
@@ -2298,7 +2332,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	gologger.Verbose().Msgf("[%s] Sent HTTP request to %s", request.options.TemplateID, formedURL)
 	request.options.Output.Request(request.options.TemplatePath, formedURL, request.Type().String(), err)
 
-	duration := time.Since(timeStart)
+	duration := exchangeDuration
 
 	// define max body read limit
 	maxBodylimit := request.getEffectiveReadLimit()
