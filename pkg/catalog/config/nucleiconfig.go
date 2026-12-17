@@ -131,10 +131,17 @@ func (c *Config) GetTemplateDir() string {
 		return val
 	}
 
-	// The catalog has to search the root the recorded version belongs to, so the
-	// path resolves the way CanonicalTemplatesPath does: a symlink in it is
-	// followed before a .. after it is collapsed. filepath.Abs would clean the
-	// path first and hand back a different directory.
+	// A .. in the path can name a different directory once the symlink in front
+	// of it is followed, and filepath.Abs cleans it before that happens. Only
+	// then is the path resolved the way CanonicalTemplatesPath does: a plain path
+	// keeps its spelling, because callers report template paths relative to this
+	// one and a resolved temp directory would not match theirs.
+	if !strings.Contains(c.TemplatesDirectory, "..") {
+		val, _ := filepath.Abs(c.TemplatesDirectory)
+
+		return val
+	}
+
 	return CanonicalTemplatesPath(c.TemplatesDirectory)
 }
 
