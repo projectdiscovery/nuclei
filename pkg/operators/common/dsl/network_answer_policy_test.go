@@ -365,10 +365,10 @@ func TestCanonicalNetworkHostKeepsInvalidUTF8Escaped(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, `foo\\195.example`, host)
 
-	// The same pair in front of a run that would otherwise decode: the escaped
-	// backslash stays a backslash, so the run after it is text as well and the
-	// label keeps every escape it was presented with.
-	host, err = canonicalNetworkHost(`foo\\195\\188.example.`)
+	// A doubled backslash in front of a single-backslash run: without the pair
+	// handling the second backslash starts the run, the two bytes decode as one
+	// UTF-8 character, and the label loses the escapes it was presented with.
+	host, err = canonicalNetworkHost(`foo\\195\188.example.`)
 	require.NoError(t, err)
-	require.Equal(t, `foo\\195\\188.example`, host)
+	require.Equal(t, `foo\\195\188.example`, host)
 }
