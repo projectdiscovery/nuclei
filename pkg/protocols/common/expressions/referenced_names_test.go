@@ -80,6 +80,23 @@ func TestReferencedNamesSectionMarkerPairNotASpaceName(t *testing.T) {
 	require.NotContains(t, names, " ")
 }
 
+// TestReferencedNamesLoneClosingBrace covers a declared key that holds a lone
+// closing brace. The scan stops on that brace, but the renderer reads the key up
+// to the next closing pair, so a value that reads such a key has to be reported
+// as reading it rather than as a fixed value.
+func TestReferencedNamesLoneClosingBrace(t *testing.T) {
+	require.Contains(t, ReferencedNames("{{foo}bar}}"), "foo}bar")
+}
+
+// TestReferencedNamesStandaloneSpaceKey covers a section marker whose key is a
+// single space. It is a marker of its own, so the renderer looks the space up and
+// the value that reads it has to stay runtime-dependent. The space between two
+// markers is still not a name.
+func TestReferencedNamesStandaloneSpaceKey(t *testing.T) {
+	require.Contains(t, ReferencedNames("§ §"), " ")
+	require.NotContains(t, ReferencedNames("§known§ §known§"), " ")
+}
+
 // TestAnalyzeValueIncompleteScan covers a value whose marker the bounded scan
 // stops short of. The renderer evaluates the whole marker, so the scan reports
 // an incomplete reading instead of a value that reads nothing.

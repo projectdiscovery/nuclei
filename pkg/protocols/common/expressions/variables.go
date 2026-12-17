@@ -321,13 +321,26 @@ func scanVariableMatches(data string) (matches [][]string, complete bool) {
 		// the closing pair whose text parses as an expression. A short reading
 		// that already parses is complete, so looking past its closer can only
 		// cost time.
+		searched := true
 		if !ok || !isScanExpression(name) {
-			longer, longerEnd, found, searched := scanToParsingCloser(data, nameStart, end, ok, &memo)
+			longer, longerEnd, found, reached := scanToParsingCloser(data, nameStart, end, ok, &memo)
 			if found {
 				name, end, ok = longer, longerEnd, true
 			}
+			searched = reached
 			if !searched {
 				complete = false
+			}
+		}
+		// A name that holds a lone } stops the scan, but the renderer still
+		// reads it: it takes the text up to the next closing pair as the key, so
+		// {{foo}bar}} reads the key foo}bar. Record that reading, or a value that
+		// reads such a key is classified as static and keeps the decode-time
+		// result. A search the bound cut short says nothing about the marker, so
+		// it is left unread rather than guessed at.
+		if !ok && searched {
+			if plainName, plainEnd, found := scanPlainName(data, nameStart); found {
+				name, end, ok = plainName, plainEnd, true
 			}
 		}
 		if !ok {
@@ -341,6 +354,31 @@ func scanVariableMatches(data string) (matches [][]string, complete bool) {
 		i = end
 	}
 	return matches, complete
+}
+
+// scanPlainName reads a marker whose name holds a lone } the way the renderer
+// does: the key is the text up to the next closing pair, so {{foo}bar}} reads
+// the key foo}bar. A later opening pair ends the reading, because a placeholder
+// the renderer cannot resolve does not swallow the one that follows it: it looks
+// again one byte later instead. It reports false when no closing pair follows.
+func scanPlainName(data string, start int) (name string, end int, ok bool) {
+	for i := start; i < len(data); i++ {
+		if opener(data, i) {
+			return "", 0, false
+		}
+
+		if n, _, _ := closer(data, i); n > 0 {
+			// A key this reads holds the lone } the scan stopped on; an empty
+			// name is the closer of an empty marker, which no reading finds.
+			if name = data[start:i]; name == "" || !strings.Contains(name, "}") {
+				return "", 0, false
+			}
+
+			return name, i + n, true
+		}
+	}
+
+	return "", 0, false
 }
 
 // scanToParsingCloser reads a marker to a later closing pair, the way the
@@ -606,8 +644,15 @@ func isCallMarker(marker string) bool {
 
 // sectionReferences returns the names read by the § § markers in data.
 func sectionReferences(data string) []referencedName {
-	var reads []referencedName
+	type section struct {
+		pos, close int
+		name       string
+	}
 
+	// Every span between two delimiters is a candidate name, including one
+	// holding spaces: a key does not have to look like an identifier, and the
+	// renderer looks "a b" up like any other.
+	var sections []section
 	for offset := 0; offset < len(data); {
 		open := strings.Index(data[offset:], marker.General)
 		if open < 0 {
@@ -622,20 +667,37 @@ func sectionReferences(data string) []referencedName {
 			break
 		}
 
-		// Every span between two delimiters is a candidate name, including one
-		// holding spaces: a key does not have to look like an identifier, and the
-		// renderer looks "a b" up like any other. A span of nothing but space is
-		// the text between two markers, not a name, and recording it would make a
-		// declared " " key a dependency of a value that never reads it.
-		if name := rest[:end]; strings.TrimSpace(name) != "" {
-			reads = append(reads, referencedName{pos: pos, name: name})
-		}
+		sections = append(sections, section{pos: pos, close: pos + len(marker.General) + end, name: rest[:end]})
 
 		// The delimiter that closes a marker also opens the next one, so the scan
 		// always resumes on it: §unknown§second§ is two markers, and §known§ §second§
 		// has one after the text between them. Skipping the shared delimiter loses
 		// whichever marker follows.
 		offset = pos + len(marker.General) + end
+	}
+
+	var reads []referencedName
+
+	for index, current := range sections {
+		if strings.TrimSpace(current.name) != "" {
+			reads = append(reads, referencedName{pos: current.pos, name: current.name})
+
+			continue
+		}
+
+		// A span of nothing but space is normally the text between two markers,
+		// and recording it would make a declared " " key a dependency of a value
+		// that never reads it. A standalone § § is a marker of its own, though: the
+		// renderer looks the space up like any other key, so it is kept unless a
+		// non-empty marker shares both of its delimiters.
+		betweenMarkers := index > 0 && index+1 < len(sections) &&
+			sections[index-1].close == current.pos && strings.TrimSpace(sections[index-1].name) != "" &&
+			sections[index+1].pos == current.close && strings.TrimSpace(sections[index+1].name) != ""
+		if betweenMarkers {
+			continue
+		}
+
+		reads = append(reads, referencedName{pos: current.pos, name: current.name})
 	}
 
 	return reads

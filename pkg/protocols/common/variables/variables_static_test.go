@@ -161,3 +161,27 @@ variables:
 	require.NotEqual(t, value, got["stamp"], "the renderer evaluates the whole marker")
 	require.Equal(t, "example.com/api", got["target"])
 }
+
+// TestLoneBraceAndSpaceKeysAreNotStatic covers two keys the renderer resolves
+// although they do not look like identifiers: one holding a lone closing brace,
+// and a standalone space. A value that reads either is not a fixed value, so
+// keeping the decode-time result would freeze what the renderer still resolves.
+func TestLoneBraceAndSpaceKeysAreNotStatic(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  "foo}bar": "{{Host}}"
+  alias: "{{foo}bar}}"
+  " ": "{{Host}}"
+  spaced: "§ §"
+`)
+
+	runtime := variables.runtimeDependent()
+	require.True(t, runtime["alias"], "a key holding a lone } is still read by the renderer")
+	require.True(t, runtime["spaced"], "a standalone space key is still read by the renderer")
+	require.NotContains(t, variables.staticValues, "alias")
+	require.NotContains(t, variables.staticValues, "spaced")
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "example.com", got["alias"])
+	require.Equal(t, "example.com", got["spaced"])
+}
