@@ -798,7 +798,13 @@ func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemp
 		// no template fails validation instead of running nothing.
 		if !workflow.Tags.IsEmpty() {
 			tagLoader := store.config.ExecutorOptions.WorkflowLoader
-			if tagLoader != nil && len(tagLoader.GetTemplatePathsByTags(workflow.Tags.ToSlice(), false)) == 0 {
+			// A step whose children run is selected by exclusion only, the way
+			// compilation treats it: the child runs whatever the parent's tags
+			// select, so the parent's tags must not drop it. Validation has no
+			// loaded children to check, so a step that names subtemplates of its
+			// own or under a matcher gets the same mode, and a leaf step keeps
+			// the full filter.
+			if tagLoader != nil && len(tagLoader.GetTemplatePathsByTags(workflow.Tags.ToSlice(), hasWorkflowSubtemplates(workflow))) == 0 {
 				store.logger.Error().Msgf("Workflow step tags %s matched no templates\n", workflow.Tags.String())
 				return false
 			}
@@ -1167,4 +1173,21 @@ func (s *Store) logErroredTemplates(erred map[string]error) int {
 		}
 	}
 	return notFound
+}
+
+// hasWorkflowSubtemplates reports whether a step names subtemplates of its own or
+// under one of its matchers. Compilation lets such a step through when its
+// children loaded, so tag selection applies exclusions only for it.
+func hasWorkflowSubtemplates(workflow *workflows.WorkflowTemplate) bool {
+	if len(workflow.Subtemplates) > 0 {
+		return true
+	}
+
+	for _, matcher := range workflow.Matchers {
+		if matcher != nil && len(matcher.Subtemplates) > 0 {
+			return true
+		}
+	}
+
+	return false
 }
