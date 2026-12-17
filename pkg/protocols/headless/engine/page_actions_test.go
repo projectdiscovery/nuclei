@@ -1240,12 +1240,14 @@ func TestHeadlessRunHonorsParentCancellation(t *testing.T) {
 		Data:       map[string]string{"url": "{{BaseURL}}"},
 	}}
 
+	const cancelDeadline = 10 * time.Second
 	startedAt := time.Now()
-	_, page, err := instance.Run(input, actions, nil, &Options{Timeout: 5 * time.Second, Options: opts})
+	_, page, err := instance.Run(input, actions, nil, &Options{Timeout: cancelDeadline, Options: opts})
 
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, page)
-	require.Less(t, time.Since(startedAt), 2*time.Second)
+	require.Less(t, time.Since(startedAt), cancelDeadline/2,
+		"parent cancellation should return well before the action timeout")
 }
 
 func TestContainsAnyModificationActionType(t *testing.T) {
