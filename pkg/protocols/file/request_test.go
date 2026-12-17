@@ -891,6 +891,11 @@ func TestProcessReaderKeepsMatchesOnReadError(t *testing.T) {
 	// With nothing found, the read error is still reported.
 	_, _, err = request.processReader(&failingReader{data: []byte("nothing\n"), err: readErr}, "file.txt", input, 0, nil)
 	require.ErrorIs(t, err, readErr)
+
+	// processReaderWithReadErr preserves matches while also surfacing readErr for failure accounting.
+	_, _, gotReadErr, err := request.processReaderWithReadErr(&failingReader{data: []byte("needle\nmore"), err: readErr}, "file.txt", input, 0, nil)
+	require.NoError(t, err)
+	require.ErrorIs(t, gotReadErr, readErr)
 }
 
 // A line split by the cap is still one line: matches after it report the

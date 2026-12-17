@@ -242,7 +242,11 @@ func (request *Request) processReader(reader io.Reader, filePath string, input *
 	return event, fileMatches, err
 }
 
-func (request *Request) processReaderWithReadErr(reader io.Reader, filePath string, input *contextargs.Context, totalBytes int64, previousInternalEvent output.InternalEvent) (*output.InternalWrappedEvent, []FileMatch, error, error) {
+// processReaderWithReadErr scans reader like processReader and also returns
+// readErr, the read failure that ended the scan after matches were found, so
+// the caller can count the request as failed. If nothing matched, err carries
+// that failure too.
+func (request *Request) processReaderWithReadErr(reader io.Reader, filePath string, input *contextargs.Context, totalBytes int64, previousInternalEvent output.InternalEvent) (event *output.InternalWrappedEvent, fileMatches []FileMatch, readErr, err error) {
 	fileReader := reader
 	if request.maxSize >= 0 { // max-size: no (-1) reads the whole file
 		fileReader = io.LimitReader(reader, request.maxSize)
