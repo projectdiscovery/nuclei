@@ -240,8 +240,10 @@ func markersInLiterals(expression string, stringSpans []stringLiteralSpan) []dsl
 			// An opening pair escaped inside the span is not a marker of this
 			// template. The renderer would substitute the name it encloses and
 			// the literal the author wrote would stop matching, so the span is
-			// left to the expression language.
-			if hasEscapedOpener(expression, index+2, end-2) {
+			// left to the expression language. An escaped pair inside one of the
+			// helper's quoted arguments is a literal the helper reads, not text
+			// the expression owns, so the marker still resolves.
+			if escapedOpenerOutsideLiteral(unescapeForLiteral(expression[index+2:end-2], span.quote)) {
 				continue
 			}
 
@@ -352,12 +354,29 @@ func stringLiteralForSpan(spans []stringLiteralSpan, start, end int) (stringLite
 	return stringLiteralSpan{}, false
 }
 
-// hasEscapedOpener reports whether data[start:end] holds an opening pair escaped
-// by a backslash, which makes the span around it a literal rather than a marker.
-func hasEscapedOpener(data string, start, end int) bool {
-	for index := start; index+1 < end; index++ {
-		if data[index] == '{' && data[index+1] == '{' && isEscapedAt(data, index) {
-			return true
+// escapedOpenerOutsideLiteral reports whether the expression holds an opening
+// pair escaped outside its quoted arguments. A pair inside one of them is an
+// argument value the helper reads as text; outside them it is text the
+// expression language owns.
+func escapedOpenerOutsideLiteral(expression string) bool {
+	var quote byte
+	for index := 0; index < len(expression); index++ {
+		char := expression[index]
+		if char == '\\' && index+1 < len(expression) {
+			if quote == 0 && expression[index+1] == '{' && index+2 < len(expression) && expression[index+2] == '{' {
+				return true
+			}
+			index++
+			continue
+		}
+		if quote == 0 {
+			if char == '"' || char == '\'' {
+				quote = char
+			}
+			continue
+		}
+		if char == quote {
+			quote = 0
 		}
 	}
 

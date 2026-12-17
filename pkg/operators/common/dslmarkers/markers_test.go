@@ -110,6 +110,21 @@ func TestEscapedMarkerOpenerIsNotAMarker(t *testing.T) {
 	require.Equal(t, `concat('\{{name}}', 'alice')`, resolved)
 }
 
+// TestEscapedOpenerInsideAQuotedArgumentIsALiteral covers a helper argument that
+// holds an escaped opener: the pair is a literal the helper reads, so the marker
+// around it still resolves. An escaped pair outside the quoted arguments stays
+// with the expression language, as the fixture below it keeps checking.
+func TestEscapedOpenerInsideAQuotedArgumentIsALiteral(t *testing.T) {
+	expression := `contains(body, "{{concat(name, \"\{{missing}}\")}}")`
+	require.True(t, HasMarkers(expression), expression)
+
+	resolved, err := Resolve(expression, map[string]interface{}{"name": "alice"}, nil)
+	require.NoError(t, err)
+	require.Equal(t, `contains(body, "alice{{missing}}")`, resolved)
+
+	require.False(t, HasMarkers(`contains(body, "{{prefix \{{name}} suffix}}")`))
+}
+
 // TestResolveReplacesMarkerWithBracesInArguments covers the resolution side of a
 // marker whose arguments hold braces: the value replaces the whole marker, not
 // the inner braces.
