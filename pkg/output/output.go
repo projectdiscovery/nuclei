@@ -639,7 +639,11 @@ func getJSONLogRequestFromError(templatePath, input, requestType string, request
 
 	parsed, _ := urlutil.ParseAbsoluteURL(input, false)
 	if parsed != nil {
-		request.Address = parsed.Hostname()
+		host := parsed.Hostname()
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		request.Address = host
 		port := parsed.Port()
 		if port == "" {
 			switch parsed.Scheme {
