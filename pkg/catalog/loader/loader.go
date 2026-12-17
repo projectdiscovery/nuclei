@@ -19,6 +19,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/index"
 	"github.com/projectdiscovery/nuclei/v3/pkg/keys"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -811,11 +812,13 @@ func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemp
 			tagLoader := store.config.ExecutorOptions.WorkflowLoader
 			// A step whose children run is selected by exclusion only, the way
 			// compilation treats it: the child runs whatever the parent's tags
-			// select, so the parent's tags must not drop it. Validation has no
-			// loaded children to check, so a step that names subtemplates of its
-			// own or under a matcher gets the same mode, and a leaf step keeps
-			// the full filter.
-			if tagLoader != nil && len(tagLoader.GetTemplatePathsByTags(workflow.Tags.ToSlice(), hasWorkflowSubtemplates(workflow))) == 0 {
+			// select, so the parent's tags must not drop it. Compilation grants
+			// that only when a child actually has executers, so validation
+			// resolves the children through the same filters rather than reading
+			// their names: a child the filters drop leaves the step with nothing
+			// to run, and its own tags then have to match.
+			noValidate := tagLoader != nil && workflowHasLoadableSubtemplates(tagLoader, workflow)
+			if tagLoader != nil && len(tagLoader.GetTemplatePathsByTags(workflow.Tags.ToSlice(), noValidate)) == 0 {
 				store.logger.Error().Msgf("Workflow step tags %s matched no templates\n", workflow.Tags.String())
 				return false
 			}
@@ -1194,16 +1197,38 @@ func (s *Store) logErroredTemplates(erred map[string]error) int {
 	return notFound
 }
 
-// hasWorkflowSubtemplates reports whether a step names subtemplates of its own or
-// under one of its matchers. Compilation lets such a step through when its
-// children loaded, so tag selection applies exclusions only for it.
-func hasWorkflowSubtemplates(workflow *workflows.WorkflowTemplate) bool {
-	if len(workflow.Subtemplates) > 0 {
-		return true
+// workflowHasLoadableSubtemplates reports whether a step names a child the
+// filters keep. Compilation lets a step through only when one of its children
+// loaded, so a child the filters drop does not give the step the exclusion-only
+// mode; the child is resolved here the way the workflow loader resolves it.
+func workflowHasLoadableSubtemplates(loader model.WorkflowLoader, workflow *workflows.WorkflowTemplate) bool {
+	children := make([]*workflows.WorkflowTemplate, 0, len(workflow.Subtemplates))
+	children = append(children, workflow.Subtemplates...)
+	for _, matcher := range workflow.Matchers {
+		if matcher != nil {
+			children = append(children, matcher.Subtemplates...)
+		}
 	}
 
-	for _, matcher := range workflow.Matchers {
-		if matcher != nil && len(matcher.Subtemplates) > 0 {
+	for _, child := range children {
+		if child == nil {
+			continue
+		}
+		if !child.Tags.IsEmpty() {
+			if len(loader.GetTemplatePathsByTags(child.Tags.ToSlice(), false)) > 0 {
+				return true
+			}
+			continue
+		}
+		if child.Template == "" {
+			continue
+		}
+		// A URL is fetched when the workflow loads, so there is no path to
+		// resolve here; it is kept as a child that runs.
+		if strings.Contains(child.Template, urlutil.SchemeSeparator) && config.IsTemplateURL(child.Template) {
+			return true
+		}
+		if len(loader.GetTemplatePaths([]string{child.Template}, false)) > 0 {
 			return true
 		}
 	}

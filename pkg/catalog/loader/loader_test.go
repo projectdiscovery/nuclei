@@ -21,6 +21,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	metadataindex "github.com/projectdiscovery/nuclei/v3/pkg/catalog/index"
 	"github.com/projectdiscovery/nuclei/v3/pkg/loader/workflow"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	templatesigner "github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
@@ -1644,4 +1645,78 @@ func pathsOf(loaded []*templates.Template) []string {
 		paths = append(paths, template.Path)
 	}
 	return paths
+}
+
+// TestValidateTemplatesRejectsTaggedStepWhoseChildrenAreFiltered covers a step
+// that selects its templates by tag and names a child the filters drop. The
+// child runs whatever the parent's tags select, so the parent is selected by
+// exclusion only when a child actually loads; with every child filtered out the
+// step loads nothing and validation has to say so.
+func TestValidateTemplatesRejectsTaggedStepWhoseChildrenAreFiltered(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("NUCLEI_TEMPLATES_DIR", dir)
+	config.DefaultConfig.TemplatesDirectory = dir
+	childPath := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(childPath, []byte(`id: filtered-child
+
+info:
+  name: Filtered Child
+  author: pdteam
+  severity: info
+  tags: flowtag
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`), 0o600))
+
+	workflowPath := filepath.Join(dir, "step.yaml")
+	workflowYAML := fmt.Sprintf(`id: filtered-step
+
+info:
+  name: Filtered Step
+  author: pdteam
+  severity: info
+
+workflows:
+  - tags: flowtag
+    subtemplates:
+      - template: %q
+`, childPath)
+	require.NoError(t, os.WriteFile(workflowPath, []byte(workflowYAML), 0o600))
+
+	options := testutils.DefaultOptions.Copy()
+	var output bytes.Buffer
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetWriter(&utils.CaptureWriter{Buffer: &output})
+	logger.SetMaxLevel(levels.LevelDebug)
+	options.Logger = logger
+	options.ExecutionId = "loader-filtered-children"
+	options.Templates = []string{dir}
+	options.Workflows = []string{workflowPath}
+	options.Validate = true
+	options.Severities = severity.Severities{severity.High}
+	options.TemplateLoadingConcurrency = 1
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	catalog := disk.NewCatalog("")
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	executerOpts.Catalog = catalog
+	parser := templates.NewParser()
+	parser.ShouldValidate = true
+	executerOpts.Parser = parser
+	executerOpts.Logger = options.Logger
+
+	workflowLoader, err := workflow.NewLoader(executerOpts)
+	require.NoError(t, err)
+	executerOpts.WorkflowLoader = workflowLoader
+
+	store, err := New(NewConfig(options, catalog, executerOpts))
+	require.NoError(t, err)
+
+	require.Error(t, store.ValidateTemplates())
+	require.Contains(t, output.String(), "matched no templates")
 }
