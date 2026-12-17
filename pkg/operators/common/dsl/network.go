@@ -13,10 +13,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	gojarm "github.com/hdm/jarm-go"
 	"github.com/miekg/dns"
 	"github.com/projectdiscovery/dsl"
 	"github.com/projectdiscovery/govaluate"
+	gojarm "github.com/projectdiscovery/jarm-go"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/retryabledns"

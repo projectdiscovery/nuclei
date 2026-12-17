@@ -3,7 +3,7 @@ package interactsh
 import (
 	"regexp"
 
-	"github.com/projectdiscovery/interactsh/pkg/server"
+	interactshTypes "github.com/projectdiscovery/interactsh/pkg/types"
 )
 
 type IClient interface {
@@ -17,6 +17,6 @@ type IClient interface {
 	MakePlaceholders(urls []string, data map[string]interface{})
 	RequestEvent(interactshURLs []string, data *RequestData)
 	GetHostname() string
-	SetInteractionCallback(cb func(interaction *server.Interaction, foundRequest *RequestData))
+	SetInteractionCallback(cb func(interaction *interactshTypes.Interaction, foundRequest *RequestData))
 	NewRequestScope() *RequestScope
 }
