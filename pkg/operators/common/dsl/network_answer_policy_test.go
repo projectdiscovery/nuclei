@@ -355,9 +355,9 @@ func TestCanonicalNetworkHostKeepsInvalidUTF8Escaped(t *testing.T) {
 
 	// A run that does form UTF-8 is still decoded, so a name a resolver presents
 	// as escaped UTF-8 keeps converting to its IDNA form.
-	host, err = canonicalNetworkHost(`b\195\188cher.example.`)
+	host, err = canonicalNetworkHost(`caf\195\169.example.`)
 	require.NoError(t, err)
-	require.Equal(t, "xn--bcher-kva.example", host)
+	require.Equal(t, "xn--caf-dma.example", host)
 
 	// A backslash that is itself escaped is not the start of a byte escape: the
 	// label holds a literal backslash, and the digits after it are text.

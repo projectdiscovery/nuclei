@@ -134,6 +134,13 @@ func decodeDNSByteEscapes(host string) string {
 	builder.Grow(len(host))
 
 	for i := 0; i < len(host); {
+		// An escaped backslash is a literal backslash, not the start of a byte
+		// escape, so the pair is consumed together and kept as written.
+		if host[i] == '\\' && i+1 < len(host) && host[i+1] == '\\' {
+			builder.WriteString(`\\`)
+			i += 2
+			continue
+		}
 		if host[i] != '\\' || i+3 >= len(host) || !isDecimalByteEscape(host[i+1:i+4]) {
 			builder.WriteByte(host[i])
 			i++
