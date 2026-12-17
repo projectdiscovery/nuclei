@@ -1722,9 +1722,9 @@ workflows:
 }
 
 // validateWorkflowFixture runs -validate over a templates directory and one
-// workflow in it, with the severities given, and returns the verdict and the
-// log the run wrote.
-func validateWorkflowFixture(t *testing.T, files map[string]string, workflowName string, severities severity.Severities) (error, string) {
+// workflow in it, with the severities given, and returns the log the run wrote
+// and the verdict.
+func validateWorkflowFixture(t *testing.T, files map[string]string, workflowName string, severities severity.Severities) (string, error) {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("NUCLEI_TEMPLATES_DIR", dir)
@@ -1765,7 +1765,9 @@ func validateWorkflowFixture(t *testing.T, files map[string]string, workflowName
 	store, err := New(NewConfig(options, catalog, executerOpts))
 	require.NoError(t, err)
 
-	return store.ValidateTemplates(), output.String()
+	verdict := store.ValidateTemplates()
+
+	return output.String(), verdict
 }
 
 const infoTemplateYAML = `id: info-template
@@ -1802,7 +1804,7 @@ http:
 // a warning, so validation accepts the workflow instead of failing one the scan
 // would run.
 func TestValidateTemplatesAcceptsNestedStepWhoseTagsAreFiltered(t *testing.T) {
-	err, log := validateWorkflowFixture(t, map[string]string{
+	log, err := validateWorkflowFixture(t, map[string]string{
 		"info.yaml": infoTemplateYAML,
 		"high.yaml": highTemplateYAML,
 		"nested.yaml": `id: nested-steps
@@ -1830,7 +1832,7 @@ workflows:
 // exclusion-only mode because its own child loaded, and the parent gets it from
 // the child, so validation has to resolve the child the same way.
 func TestValidateTemplatesGivesAChildTheModeItsOwnChildrenGive(t *testing.T) {
-	err, _ := validateWorkflowFixture(t, map[string]string{
+	_, err := validateWorkflowFixture(t, map[string]string{
 		"info.yaml": infoTemplateYAML,
 		"high.yaml": highTemplateYAML,
 		"chained.yaml": `id: chained-steps
