@@ -399,14 +399,19 @@ func emptyHelperCallValue(expression string, start, end int, emptySpans []textSp
 			return false, false
 		}
 		return emptyArgumentValue(expression, argument(0), emptySpans)
-	case "urlencode", "hexencode", "htmlescape":
+	case "urlencode", "hexencode", "htmlescape", "trim", "trimleft", "trimright",
+		"trimprefix", "trimsuffix", "removebadchars":
 		if len(arguments) < 1 {
 			return false, false
 		}
-		return emptyArgumentValue(expression, argument(0), emptySpans)
-	case "trim", "trimleft", "trimright", "trimprefix", "trimsuffix", "removebadchars":
-		if len(arguments) < 1 {
-			return false, false
+		// A helper whose other arguments name something the expression has to
+		// resolve is an error when that name is missing, not an empty value:
+		// dropping it would turn a matcher that failed into one that matches.
+		// A literal or a nested call is fine, a bare name is not.
+		for index := 1; index < len(arguments); index++ {
+			if isBareIdentifier(expression, argument(index)) {
+				return false, false
+			}
 		}
 		return emptyArgumentValue(expression, argument(0), emptySpans)
 	case "concat":
@@ -760,4 +765,30 @@ func stringLiteralForSpan(spans []stringLiteralSpan, start, end int) (stringLite
 	}
 
 	return stringLiteralSpan{}, false
+}
+
+// isBareIdentifier reports whether the argument is a single name, such as the
+// cutset in trim('{{empty}}', cutset). A name the expression cannot resolve is
+// what makes the call fail rather than render empty.
+func isBareIdentifier(expression string, argument textSpan) bool {
+	start, end := trimSpan(expression, argument.start, argument.end)
+	if start >= end {
+		return false
+	}
+
+	// A number is a literal the call can use, not a name it has to resolve.
+	if expression[start] >= '0' && expression[start] <= '9' {
+		return false
+	}
+
+	for index := start; index < end; index++ {
+		char := expression[index]
+		switch {
+		case char == '_' || char == '.' || char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9':
+		default:
+			return false
+		}
+	}
+
+	return true
 }

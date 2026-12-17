@@ -391,6 +391,12 @@ func TestMatchDSLHelperWrappedEmptyNeedles(t *testing.T) {
 		{expression: `contains(body, trimprefix('{{token}}', 'x'))`, want: false},
 		{expression: `contains(body, trim_suffix('{{token}}', 'x'))`, want: false},
 		{expression: `contains(body, trimsuffix('{{token}}', 'x'))`, want: false},
+		// A helper whose other argument is a name the expression has to resolve
+		// is an error when that name is missing, not an empty needle, so the
+		// expression fails rather than matching on what is left of it.
+		{expression: `contains_all(body, trim('{{empty}}', cutset), 'hello')`, want: false},
+		{expression: `contains_all(body, trim('{{empty}}', 'x'), 'hello')`, want: true},
+		{expression: `contains_all(body, trim_left('{{empty}}', cutset), 'hello')`, want: false},
 		{expression: `contains(body, reverse('{{olleh}}'))`, want: true},
 		{expression: `contains(body, trim_left('{{xhello}}', 'x'))`, want: true},
 		{expression: `contains(body, trimleft('{{xhello}}', 'x'))`, want: true},
