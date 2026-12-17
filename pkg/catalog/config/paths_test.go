@@ -82,3 +82,31 @@ func TestSelectXDGTemplateRoot(t *testing.T) {
 		}
 	})
 }
+
+// TestCanonicalTemplatesPathResolvesSymlinkBeforeParent covers a .. that follows
+// a symlink. The kernel follows the symlink before the .., so the path names the
+// target's parent, not the symlink's: cleaning the path first would make two
+// different directories look like one root.
+func TestCanonicalTemplatesPathResolvesSymlinkBeforeParent(t *testing.T) {
+	root := t.TempDir()
+	linkDir := filepath.Join(root, "a")
+	target := filepath.Join(root, "b", "deep")
+	for _, dir := range []string{linkDir, target} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("create %s: %v", dir, err)
+		}
+	}
+	if err := os.Symlink(target, filepath.Join(linkDir, "jump")); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+
+	// Built by hand: filepath.Join cleans the .. before it is seen.
+	got := CanonicalTemplatesPath(linkDir + string(filepath.Separator) + "jump" + string(filepath.Separator) + ".." + string(filepath.Separator) + "x")
+	want := CanonicalTemplatesPath(filepath.Join(root, "b", "x"))
+	if got != want {
+		t.Fatalf("path through the symlink = %q, want %q", got, want)
+	}
+	if other := CanonicalTemplatesPath(filepath.Join(linkDir, "x")); got == other {
+		t.Fatalf("a path through the symlink resolved to the symlink's own directory")
+	}
+}
