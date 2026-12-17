@@ -73,6 +73,10 @@ func (request *Request) Extract(data map[string]interface{}, extractor *extracto
 		return extractor.ExtractRegex(item)
 	case extractors.KValExtractor:
 		return extractor.ExtractKval(data)
+	case extractors.JSONExtractor:
+		return extractor.ExtractJSON(item)
+	case extractors.XPathExtractor:
+		return extractor.ExtractXPath(item)
 	case extractors.DSLExtractor:
 		return extractor.ExtractDSLWithOptions(data, request.options.GetOptions())
 	case extractors.LLMExtractor:
