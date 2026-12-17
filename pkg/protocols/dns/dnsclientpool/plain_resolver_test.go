@@ -7,9 +7,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// isolatePool gives a test its own client pool and normal client, so a second
+// run in the same process (go test -count=2) builds its client fresh instead of
+// reusing the cached one, whose resolver counter has already advanced.
+func isolatePool(t *testing.T) {
+	t.Helper()
+
+	previousClient := normalClient
+	previousPool := clientPool
+	t.Cleanup(func() {
+		normalClient = previousClient
+		clientPool = previousPool
+	})
+	normalClient = nil
+	clientPool = nil
+}
+
 // A plain resolver list has to start at the first entry, like the DoH and DoT
 // path, instead of delegating to retryabledns's shifted first attempt.
 func TestPlainResolverListStartsWithTheFirstResolver(t *testing.T) {
+	isolatePool(t)
+
 	options := &types.Options{}
 	require.NoError(t, Init(options))
 
@@ -28,6 +46,8 @@ func TestPlainResolverListStartsWithTheFirstResolver(t *testing.T) {
 // A plain resolver configuration with no retry count still builds and sends
 // its query once instead of failing validation.
 func TestPlainClientQueriesWithoutExplicitRetries(t *testing.T) {
+	isolatePool(t)
+
 	options := &types.Options{}
 	require.NoError(t, Init(options))
 
