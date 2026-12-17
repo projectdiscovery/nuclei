@@ -201,6 +201,28 @@ func fallbackNetworkHost(host string) string {
 	return strings.Join(labels, ".")
 }
 
+// unicodeNetworkHost returns the host with each label that decodes written in
+// Unicode. A name is converted label by label because one label the converter
+// rejects, such as an invalid Punycode label, would otherwise hide the rest of
+// the name from a policy rule written in Unicode.
+func unicodeNetworkHost(host string) string {
+	labels := strings.Split(host, ".")
+	changed := false
+	for index, label := range labels {
+		unicode, err := idna.ToUnicode(label)
+		if err != nil || unicode == "" || unicode == label {
+			continue
+		}
+		labels[index] = unicode
+		changed = true
+	}
+	if !changed {
+		return ""
+	}
+
+	return strings.Join(labels, ".")
+}
+
 // encodeEscapedDots rewrites a dot escaped in DNS presentation as a decimal
 // byte escape, so hostname exclusions do not match it as a label separator.
 func encodeEscapedDots(host string) string {
@@ -262,10 +284,7 @@ func networkHostFallback(state *protocolstate.Dialers, host string, allowNormali
 		state.NetworkPolicy.Validate(encodeEscapedDots(strings.TrimSuffix(host, "."))) &&
 		state.NetworkPolicy.Validate(encodeEscapedDots(canonical))
 
-	unicodeHost, err := idna.ToUnicode(canonical)
-	if err != nil {
-		unicodeHost = ""
-	}
+	unicodeHost := unicodeNetworkHost(canonical)
 
 	for excluded := range state.NetworkPolicy.DenyRules {
 		if !allowed {

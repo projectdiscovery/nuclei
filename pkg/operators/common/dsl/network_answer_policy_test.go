@@ -476,6 +476,19 @@ func TestResolveAnswerHostPolicy(t *testing.T) {
 		require.Equal(t, "8.8.8.8", result)
 	})
 
+	t.Run("a label that does not decode does not hide the unicode form of the rest", func(t *testing.T) {
+		resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
+			return []dns.RR{&dns.CNAME{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: 60}, Target: "xn--ab-.xn--bcher-kva.example."}}
+		})
+		options := networkTestOptions(t, &types.Options{
+			ExcludeTargets:        []string{`(?i)bücher\.example$`},
+			InternalResolversList: []string{resolver},
+		})
+
+		_, err := evalNetworkTest(t, `resolve("fixture.example", "cname")`, options)
+		require.ErrorContains(t, err, "denied by network policy")
+	})
+
 	t.Run("an address exclusion does not reject a name answer", func(t *testing.T) {
 		resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
 			return []dns.RR{&dns.CNAME{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: 60}, Target: "allowed.example."}}
