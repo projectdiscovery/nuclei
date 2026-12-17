@@ -250,3 +250,90 @@ func TestSetTemplatesDirConcurrentRootSwitch(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+// TestSetTemplatesDirDropsVersionAfterSymlinkRetarget pins the recorded root
+// to the directory the symlink pointed at when the version was written. A link
+// repointed to another existing directory loses the version recorded for its
+// previous target.
+func TestSetTemplatesDirDropsVersionAfterSymlinkRetarget(t *testing.T) {
+	setupLink := func(t *testing.T) (string, func()) {
+		t.Helper()
+		dir := t.TempDir()
+		oldRoot := filepath.Join(dir, "templates-v1")
+		newRoot := filepath.Join(dir, "templates-v2")
+		for _, root := range []string{oldRoot, newRoot} {
+			if err := os.MkdirAll(root, 0o755); err != nil {
+				t.Fatalf("create templates root: %v", err)
+			}
+		}
+		link := filepath.Join(dir, "templates-link")
+		if err := os.Symlink(oldRoot, link); err != nil {
+			t.Skipf("symlinks are unavailable: %v", err)
+		}
+		return link, func() {
+			if err := os.Remove(link); err != nil {
+				t.Fatalf("remove templates link: %v", err)
+			}
+			if err := os.Symlink(newRoot, link); err != nil {
+				t.Fatalf("retarget templates link: %v", err)
+			}
+		}
+	}
+
+	t.Run("selected root after retarget", func(t *testing.T) {
+		link, retarget := setupLink(t)
+		cfg := &Config{stateDir: t.TempDir()}
+		cfg.SetTemplatesDir(link)
+		if err := cfg.SetTemplatesVersion("v10.1.0"); err != nil {
+			t.Fatalf("set templates version: %v", err)
+		}
+
+		retarget()
+		cfg.SetTemplatesDir(link)
+		if cfg.TemplateVersion != "" {
+			t.Fatalf("version = %q after retargeting the recorded root, want empty", cfg.TemplateVersion)
+		}
+	})
+
+	t.Run("state loaded after retarget", func(t *testing.T) {
+		link, retarget := setupLink(t)
+		stateDir := t.TempDir()
+		writer := &Config{stateDir: stateDir}
+		writer.SetTemplatesDir(link)
+		if err := writer.SetTemplatesVersion("v10.1.0"); err != nil {
+			t.Fatalf("set templates version: %v", err)
+		}
+
+		retarget()
+		cfg := &Config{stateDir: stateDir}
+		if err := cfg.ReadTemplatesConfig(); err != nil {
+			t.Fatalf("read templates state: %v", err)
+		}
+		if cfg.TemplateVersion != "" {
+			t.Fatalf("version = %q after loading retargeted state, want empty", cfg.TemplateVersion)
+		}
+		if !cfg.NeedsTemplateUpdate() {
+			t.Fatal("retargeted root inherited the version of the previous target and requested no update")
+		}
+	})
+
+	t.Run("reload ignores retargeted state", func(t *testing.T) {
+		link, retarget := setupLink(t)
+		stateDir := t.TempDir()
+		writer := &Config{stateDir: stateDir}
+		writer.SetTemplatesDir(link)
+		if err := writer.SetTemplatesVersion("v10.1.0"); err != nil {
+			t.Fatalf("set templates version: %v", err)
+		}
+
+		retarget()
+		cfg := &Config{stateDir: stateDir}
+		cfg.setTemplatesDir(link)
+		if err := cfg.ReloadTemplateVersion(); err != nil {
+			t.Fatalf("reload templates version: %v", err)
+		}
+		if cfg.TemplateVersion != "" {
+			t.Fatalf("reloaded version = %q from retargeted state, want empty", cfg.TemplateVersion)
+		}
+	})
+}

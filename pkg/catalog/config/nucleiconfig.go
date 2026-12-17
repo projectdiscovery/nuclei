@@ -55,14 +55,15 @@ type Config struct {
 	Logger                 *gologger.Logger `json:"-"` // logger
 
 	// internal / unexported fields
-	disableUpdates    bool     `json:"-"` // disable updates both version check and template updates
-	configDir         string   `json:"-"` //  Nuclei Global Config Directory
-	stateDir          string   `json:"-"` // Restart-persistent operational state
-	cacheDir          string   `json:"-"` // Regenerable cached data
-	dataHome          string   `json:"-"` // User template data
-	dataDirs          []string `json:"-"` // Template data, in preference order
-	debugArgs         []string `json:"-"` // debug args
-	initializationErr error    `json:"-"`
+	disableUpdates        bool     `json:"-"` // disable updates both version check and template updates
+	templatesDirCanonical string   `json:"-"` // resolved active templates root
+	configDir             string   `json:"-"` //  Nuclei Global Config Directory
+	stateDir              string   `json:"-"` // Restart-persistent operational state
+	cacheDir              string   `json:"-"` // Regenerable cached data
+	dataHome              string   `json:"-"` // User template data
+	dataDirs              []string `json:"-"` // Template data, in preference order
+	debugArgs             []string `json:"-"` // debug args
+	initializationErr     error    `json:"-"`
 
 	m sync.Mutex
 }
@@ -293,17 +294,24 @@ func (c *Config) setTemplatesDir(dirPath string) {
 	c.m.Lock()
 	defer c.m.Unlock()
 
+	previousCanonical := c.templatesDirCanonical
+	if previousCanonical == "" {
+		previousCanonical = CanonicalTemplatesPath(c.TemplatesDirectory)
+	}
+	newCanonical := CanonicalTemplatesPath(dirPath)
+
 	// The recorded version describes the templates installed at the previous
 	// root, so a different root cannot inherit it: for a root that already
 	// exists, the installer reads a non-empty version as "this root is up to
 	// date" and skips the update, so the new root stays empty. A symlink and
 	// its target are the same root, so the comparison uses their identity. A
 	// config that has no root yet records no version to invalidate.
-	if c.TemplatesDirectory != "" && CanonicalTemplatesPath(c.TemplatesDirectory) != CanonicalTemplatesPath(dirPath) {
+	if c.TemplatesDirectory != "" && previousCanonical != newCanonical {
 		c.TemplateVersion = ""
 	}
 
 	c.TemplatesDirectory = dirPath
+	c.templatesDirCanonical = newCanonical
 	// Update the custom templates directory
 	c.CustomGitHubTemplatesDirectory = filepath.Join(dirPath, CustomGitHubTemplatesDirName)
 	c.CustomS3TemplatesDirectory = filepath.Join(dirPath, CustomS3TemplatesDirName)
