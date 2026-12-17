@@ -204,3 +204,38 @@ func TestGetTemplateDirKeepsADotDotName(t *testing.T) {
 		t.Fatalf("GetTemplateDir = %q, want the name as written %q", got, link)
 	}
 }
+
+// TestIsCustomTemplateUsesTheResolvedRoot covers a public template under a root
+// whose spelling holds a .. that a symlink in front of it renames. The
+// containment check has to use the root the catalog opens: comparing against the
+// cleaned spelling reports a public template as custom, and a custom template's
+// body can end up in the output.
+func TestIsCustomTemplateUsesTheResolvedRoot(t *testing.T) {
+	root := t.TempDir()
+	linkDir := filepath.Join(root, "a")
+	target := filepath.Join(root, "b", "deep")
+	for _, dir := range []string{linkDir, target} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("create %s: %v", dir, err)
+		}
+	}
+	if err := os.Symlink(target, filepath.Join(linkDir, "jump")); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+
+	t.Chdir(root)
+
+	config := &Config{}
+	config.setTemplatesDir("a" + string(filepath.Separator) + "jump" + string(filepath.Separator) + ".." + string(filepath.Separator) + "x")
+
+	publicTemplate := filepath.Join(CanonicalTemplatesPath(filepath.Join(root, "b", "x")), "http", "test.yaml")
+	if config.IsCustomTemplate(publicTemplate) {
+		t.Fatalf("a public template at %s is reported as custom", publicTemplate)
+	}
+
+	// A template outside the root is still custom.
+	outside := filepath.Join(root, "elsewhere", "test.yaml")
+	if !config.IsCustomTemplate(outside) {
+		t.Fatalf("a template at %s is not reported as custom", outside)
+	}
+}

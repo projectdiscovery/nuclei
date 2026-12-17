@@ -92,7 +92,11 @@ func (c *Config) IsCustomTemplate(templatePath string) bool {
 		return false
 	}
 
-	return !filepathutil.IsPathWithinDirectory(templatePath, c.TemplatesDirectory)
+	// The containment check compares against the root the catalog opens, which
+	// is the resolved one when the spelling holds a .. that a symlink renames. A
+	// public template under that root is not custom, and a custom one has its
+	// body written into the output.
+	return !filepathutil.IsPathWithinDirectory(templatePath, c.GetTemplateDir())
 }
 
 // WriteVersionCheckData writes version check data to config file.
