@@ -110,7 +110,7 @@ func TestInputsDigestIsTakenAfterTheListChanges(t *testing.T) {
 	loaded.SetInputsDigest(inputsDigest(base))
 
 	//nolint:exhaustruct,exhaustruct_v5 // only the fields under test are set
-	runner := &Runner{inputProvider: base, resumeCfg: loaded}
+	runner := &Runner{inputProvider: base, resumeCfg: loaded, resumeCfgLoaded: true}
 
 	// -uncover adds the host a loaded template asked for
 	base.inputs = append(base.inputs, "d")
