@@ -74,6 +74,7 @@ func Init(options *types.Options) error {
 			!slices.Equal(existingDialers.ExcludeTargets, options.ExcludeTargets)
 		existingDialers.Unlock()
 		if policyChanged {
+			waitForDialerAttempts(options.ExecutionId)
 			if existingDialers.Fastdialer != nil {
 				existingDialers.Fastdialer.Close()
 			}
@@ -408,10 +409,7 @@ func TrackDialerAttempt(executionId string) (done func(), ok bool) {
 // the tracked attempts to end. The tracker is left in place, so a registration
 // that arrives afterwards is refused instead of slipping past this wait.
 func waitForDialerAttempts(executionId string) {
-	value, ok := dialerAttempts.Load(executionId)
-	if !ok {
-		return
-	}
+	value, _ := dialerAttempts.LoadOrStore(executionId, newDialerAttemptTracker())
 	tracker := value.(*dialerAttemptTracker)
 	tracker.mu.Lock()
 	tracker.closing = true

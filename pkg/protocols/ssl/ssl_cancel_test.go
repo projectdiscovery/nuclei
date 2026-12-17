@@ -15,6 +15,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+	"github.com/projectdiscovery/ratelimit"
 )
 
 // silentListener accepts connections and answers nothing, so the TLS handshake
@@ -158,4 +159,66 @@ func TestSSLDialerCloseDoesNotWaitForAnAnsweredConnect(t *testing.T) {
 	protocolstate.Close(options.ExecutionId)
 	require.Less(t, time.Since(closedAt), 2*time.Second, "closing the engine waited out the handshake of a scan that was not cancelled")
 	require.Positive(t, accepted.Load(), "the scan never reached the handshake, so it proves nothing about closing")
+}
+
+// TestSSLCancelDuringRateLimitIsNotAFailedRequest covers a cancel while the scan
+// waits for a rate-limit token before the connect. It ends as a cancellation,
+// not as a failed request against the host.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestSSLCancelDuringRateLimitIsNotAFailedRequest(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.Timeout = 10
+	options.Retries = 1
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "ssl-rate-cancel"})
+	executerOpts.IsMultiProtocol = true
+	progress := &countingProgress{}
+	executerOpts.Progress = progress
+	executerOpts.RateLimiter.Stop()
+	executerOpts.RateLimiter = ratelimit.New(context.Background(), 1, time.Hour)
+	t.Cleanup(executerOpts.RateLimiter.Stop)
+
+	var requestErrors atomic.Int32
+	executerOpts.Output.(*testutils.MockOutputWriter).RequestCallback = func(string, string, string, error) {
+		requestErrors.Add(1)
+	}
+
+	request := &Request{ID: "ssl-rate-cancel", Address: dialedAddress}
+	require.NoError(t, request.Compile(executerOpts))
+
+	const address = "192.0.2.1:443"
+	require.NoError(t, executerOpts.RateLimitTakeContext(context.Background(), address))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	input := contextargs.NewWithInput(ctx, address)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- request.ExecuteWithResults(input, nil, nil, func(*output.InternalWrappedEvent) {})
+	}()
+
+	// The token is spent, so the scan is waiting in RateLimitTakeContext by now.
+	select {
+	case err := <-done:
+		t.Fatalf("the scan returned without waiting for a rate-limit token: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotContains(t, err.Error(), "could not take rate limit")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the cancelled scan did not return from the rate-limit wait")
+	}
+
+	require.Zero(t, requestErrors.Load(), "a cancelled scan must not report a failed request")
+	require.Zero(t, progress.requests.Load())
+	require.Zero(t, progress.errors.Load())
 }

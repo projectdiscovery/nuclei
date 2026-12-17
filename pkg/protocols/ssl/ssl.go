@@ -381,6 +381,9 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		return err
 	}
 	if err := request.options.RateLimitTakeContext(input.Context(), addressToDial); err != nil {
+		if ctxErr := input.Context().Err(); ctxErr != nil {
+			return errors.Wrap(ctxErr, "ssl scan canceled")
+		}
 		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 		return errkit.Wrap(err, "could not take rate limit")
