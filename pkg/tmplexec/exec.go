@@ -45,7 +45,7 @@ func NewTemplateExecuter(requests []protocols.Request, options *protocols.Execut
 	// a request id is how a flow addresses a request and how the values of one
 	// block are named for the blocks after it, so two blocks of a protocol
 	// cannot share one: the second would silently replace or lose the first
-	if err := checkDuplicateRequestIDs(requests, options.Flow != ""); err != nil {
+	if err := CheckDuplicateRequestIDs(requests, options.Flow != ""); err != nil {
 		return nil, err
 	}
 	if options.Flow != "" {
@@ -357,14 +357,14 @@ func (e *TemplateExecuter) getTemplateType() string {
 	return e.requests[0].Type().String()
 }
 
-// checkDuplicateRequestIDs rejects a template in which two requests share an
+// CheckDuplicateRequestIDs rejects a template in which two requests share an
 // id, or a flow template has a request with a numeric id that collides with
 // another request's position. Every engine names the values a request hands to
 // later requests by its id alone, so a shared id, including one shared across
 // protocols, lets the second request's values replace the first's. The flow
 // executor also keys requests by id, falling back to the 1-based position, so a
 // numeric collision makes one request unreachable.
-func checkDuplicateRequestIDs(requests []protocols.Request, flow bool) error {
+func CheckDuplicateRequestIDs(requests []protocols.Request, flow bool) error {
 	kind := "template"
 	if flow {
 		kind = "flow template"

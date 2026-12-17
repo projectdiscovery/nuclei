@@ -40,10 +40,11 @@ http:
       - "{{BaseURL}}/b"
 `
 
-func parseDuplicateIDTemplate(t *testing.T, content string) error {
+func parseDuplicateIDTemplate(t *testing.T, content string, offline bool) error {
 	t.Helper()
 	options := testutils.DefaultOptions.Copy()
 	options.SetExecutionID(t.Name())
+	options.OfflineHTTP = offline
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 
@@ -73,7 +74,7 @@ func parseDuplicateIDTemplate(t *testing.T, content string) error {
 //
 //nolint:paralleltest // protocolstate is initialized through the global options
 func TestDuplicateRequestIDRejectedWithoutFlow(t *testing.T) {
-	err := parseDuplicateIDTemplate(t, duplicateIDsTemplate)
+	err := parseDuplicateIDTemplate(t, duplicateIDsTemplate, false)
 	require.Error(t, err, "a duplicate request id must be rejected at parse time")
 	require.Contains(t, err.Error(), `duplicate http request id "login" at blocks 1 and 2`)
 }
@@ -102,7 +103,7 @@ dns:
 //
 //nolint:paralleltest // protocolstate is initialized through the global options
 func TestDuplicateRequestIDRejectedAcrossProtocolsWithoutFlow(t *testing.T) {
-	err := parseDuplicateIDTemplate(t, crossProtocolDuplicateIDTemplate)
+	err := parseDuplicateIDTemplate(t, crossProtocolDuplicateIDTemplate, false)
 	require.Error(t, err, "an id shared across protocols must be rejected without flow")
 	require.Contains(t, err.Error(), `duplicate request id "auth" at http block 1 and dns block 1`)
 }
@@ -130,7 +131,7 @@ http:
 //
 //nolint:paralleltest // protocolstate is initialized through the global options
 func TestNumericRequestIDAllowedWithoutFlow(t *testing.T) {
-	err := parseDuplicateIDTemplate(t, numericIDWithoutFlowTemplate)
+	err := parseDuplicateIDTemplate(t, numericIDWithoutFlowTemplate, false)
 	require.NoError(t, err, "a numeric request id must not collide with a position without flow")
 }
 
@@ -160,7 +161,35 @@ dns:
 //
 //nolint:paralleltest // protocolstate is initialized through the global options
 func TestDuplicateRequestIDRejectedAcrossProtocolsWithFlow(t *testing.T) {
-	err := parseDuplicateIDTemplate(t, crossProtocolDuplicateIDFlowTemplate)
+	err := parseDuplicateIDTemplate(t, crossProtocolDuplicateIDFlowTemplate, false)
 	require.Error(t, err, "an id shared across protocols must be rejected in a flow template")
 	require.Contains(t, err.Error(), `duplicate request id "auth" at http block 1 and dns block 1`)
+}
+
+const offlineDuplicateIDTemplate = `id: offline-dup-request-id
+
+info:
+  name: offline dup request id
+  author: test
+  severity: info
+
+http:
+  - id: login
+    method: GET
+    path:
+      - "{{BaseURL}}"
+  - id: login
+    method: GET
+    path:
+      - "{{BaseURL}}"
+`
+
+// Offline HTTP replaces the original blocks with one request that has no id,
+// so the duplicate must be rejected before that conversion.
+//
+//nolint:paralleltest // protocolstate is initialized through the global options
+func TestDuplicateRequestIDRejectedWithOfflineHTTP(t *testing.T) {
+	err := parseDuplicateIDTemplate(t, offlineDuplicateIDTemplate, true)
+	require.Error(t, err, "a duplicate request id must be rejected in passive mode")
+	require.Contains(t, err.Error(), `duplicate http request id "login" at blocks 1 and 2`)
 }
