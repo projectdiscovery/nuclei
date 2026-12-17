@@ -358,4 +358,10 @@ func TestCanonicalNetworkHostKeepsInvalidUTF8Escaped(t *testing.T) {
 	host, err = canonicalNetworkHost(`caf\195\169.example.`)
 	require.NoError(t, err)
 	require.Equal(t, "xn--caf-dma.example", host)
+
+	// A backslash that is itself escaped is not the start of a byte escape: the
+	// label holds a literal backslash, and the digits after it are text.
+	host, err = canonicalNetworkHost(`foo\\195.example.`)
+	require.NoError(t, err)
+	require.Equal(t, `foo\\195.example`, host)
 }
