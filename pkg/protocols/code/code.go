@@ -345,8 +345,12 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	// code request, and both are the target this request ran on, as they are in
 	// the javascript protocol. Without them a matcher on either part found
 	// nothing and silently never matched.
-	data["host"] = input.MetaInput.Input
-	data["matched"] = input.MetaInput.Input
+	if _, ok := data["host"]; !ok {
+		data["host"] = input.MetaInput.Input
+	}
+	if _, ok := data["matched"]; !ok {
+		data["matched"] = input.MetaInput.Input
+	}
 	data["template-path"] = request.options.TemplatePath
 	data["template-id"] = request.options.TemplateID
 	data["template-info"] = request.options.TemplateInfo
