@@ -122,7 +122,44 @@ func (request *Request) observeHostBackoff(host string, resp *http.Response, err
 		statusCode = resp.StatusCode
 		retryAfter = hostbackoff.RetryAfter(resp.Header.Get("Retry-After"))
 	}
-	request.options.HostBackoff.Observe(hostratelimit.NormalizeHostPort(host), statusCode, retryAfter, err)
+	answered := answeredHost(host, resp)
+	originKey := hostratelimit.NormalizeHostPort(host)
+	answeredKey := hostratelimit.NormalizeHostPort(answered)
+	if answeredKey != originKey {
+		// The origin answered with a redirect to another host. Record a healthy
+		// observation on the origin so any delay it previously earned can decay.
+		request.options.HostBackoff.Observe(originKey, http.StatusFound, 0, nil)
+	}
+	request.options.HostBackoff.Observe(answeredKey, statusCode, retryAfter, err)
+}
+
+// answeredHost returns the address the response came from. A redirect to
+// another host is answered by that host, so its 429 or 503 belongs to it;
+// charging the origin would slow a host that only pointed elsewhere and leave
+// the host actually limiting the scan unpaced. A rewrite of the same host, such
+// as the http-to-https correction, keeps the original key, which is the one the
+// wait before the request was taken on.
+func answeredHost(key string, resp *http.Response) string {
+	if resp == nil || resp.Request == nil || resp.Request.URL == nil {
+		return key
+	}
+	answered := resp.Request.URL.String()
+	if answered == "" || sameHost(key, answered) {
+		return key
+	}
+	return answered
+}
+
+// sameHost reports whether two addresses name the same host, whatever scheme
+// or port they were written with. Both are normalized first, so two spellings
+// of one address are not mistaken for a redirect to another host.
+func sameHost(a, b string) bool {
+	aHost, _, aErr := net.SplitHostPort(hostratelimit.NormalizeHostPort(a))
+	bHost, _, bErr := net.SplitHostPort(hostratelimit.NormalizeHostPort(b))
+	if aErr != nil || bErr != nil || aHost == "" {
+		return false
+	}
+	return aHost == bHost
 }
 
 // waitHostBackoff pauses for the delay this host has already earned.
@@ -2062,6 +2099,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			}
 			if request.sharesResponse {
 				generatedRequest.request.WithContext(httpclientpool.WithSharedResponse(generatedRequest.request.Context(), request.options.TemplateID))
+			}
+			if request.options != nil && request.options.HostBackoff != nil {
+				generatedRequest.request.WithContext(httpclientpool.WithRedirectBackoff(generatedRequest.request.Context(), request.options.HostBackoffWait))
 			}
 			resp, err = executingClient.Do(generatedRequest.request)
 			sent = true
