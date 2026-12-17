@@ -240,12 +240,32 @@ func TestMarkerReadsFunctionlessExpressionWithBraceInString(t *testing.T) {
 	}
 }
 
+// The two sizes are timed on the same machine and compared with each other, so a
+// loaded runner moves both: four times the text costs about four times the work
+// when the scan reads each marker once and far more when it rescans. An absolute
+// budget measured 603ms on a shared runner for work that takes 96ms here, which
+// says nothing about the scan.
 func TestFindVariableMatchesSkipsFallbackForCompleteMarkers(t *testing.T) {
-	in := strings.Repeat("{{md5('abc')}}", 128*1024)
-	start := time.Now()
-	matches := findVariableMatches(in)
-	require.Len(t, matches, 128*1024)
-	require.Less(t, time.Since(start), 300*time.Millisecond)
+	const unit = "{{md5('abc')}}"
+
+	scan := func(count int) time.Duration {
+		in := strings.Repeat(unit, count)
+		best := time.Duration(1<<62 - 1)
+		for range 3 {
+			start := time.Now()
+			matches := findVariableMatches(in)
+			require.Len(t, matches, count)
+			if elapsed := time.Since(start); elapsed < best {
+				best = elapsed
+			}
+		}
+
+		return best
+	}
+
+	small := scan(32 * 1024)
+	large := scan(128 * 1024)
+	require.Less(t, large, 8*small+50*time.Millisecond, "%v for 32Ki markers, %v for 128Ki markers", small, large)
 }
 
 // TestContainsUnresolvedNestedMarkerWithIgnoreList covers the check HTTP
