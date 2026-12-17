@@ -2583,7 +2583,8 @@ matcher. Defaults to yes/no.
 <div class="dt">
 
 MinConfidence is the minimum confidence (0-1) an llm verdict needs to
-count as a match. Defaults to 0.
+count as a match. Defaults to 0.5. Set it to 0 to accept any stated
+confidence. A verdict that states no confidence never matches.
 
 </div>
 
