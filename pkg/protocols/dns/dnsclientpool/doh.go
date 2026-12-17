@@ -20,6 +20,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/retryabledns"
 	"github.com/projectdiscovery/retryabledns/doh"
+	sliceutil "github.com/projectdiscovery/utils/slice"
 	xproxy "golang.org/x/net/proxy"
 )
 
@@ -113,7 +114,7 @@ func getPolicyClient(options *types.Options, configuration *Configuration) (*Cli
 
 	client := &Client{retries: configuration.Retries}
 	var networkResolvers []string
-	for _, r := range configuration.Resolvers {
+	for _, r := range sliceutil.Dedupe(configuration.Resolvers) {
 		if parsed, ok := parseDohResolver(r); ok {
 			client.resolvers = append(client.resolvers, parsed)
 			continue
