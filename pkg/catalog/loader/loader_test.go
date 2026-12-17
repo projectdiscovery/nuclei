@@ -1720,3 +1720,134 @@ workflows:
 	require.Error(t, store.ValidateTemplates())
 	require.Contains(t, output.String(), "matched no templates")
 }
+
+// validateWorkflowFixture runs -validate over a templates directory and one
+// workflow in it, with the severities given, and returns the verdict and the
+// log the run wrote.
+func validateWorkflowFixture(t *testing.T, files map[string]string, workflowName string, severities severity.Severities) (error, string) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("NUCLEI_TEMPLATES_DIR", dir)
+	config.DefaultConfig.TemplatesDirectory = dir
+	for name, body := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600))
+	}
+	workflowPath := filepath.Join(dir, workflowName)
+
+	options := testutils.DefaultOptions.Copy()
+	var output bytes.Buffer
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetWriter(&utils.CaptureWriter{Buffer: &output})
+	logger.SetMaxLevel(levels.LevelDebug)
+	options.Logger = logger
+	options.ExecutionId = "loader-nested-steps"
+	options.Templates = []string{dir}
+	options.Workflows = []string{workflowPath}
+	options.Validate = true
+	options.Severities = severities
+	options.TemplateLoadingConcurrency = 1
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	catalog := disk.NewCatalog("")
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	executerOpts.Catalog = catalog
+	parser := templates.NewParser()
+	parser.ShouldValidate = true
+	executerOpts.Parser = parser
+	executerOpts.Logger = options.Logger
+
+	workflowLoader, err := workflow.NewLoader(executerOpts)
+	require.NoError(t, err)
+	executerOpts.WorkflowLoader = workflowLoader
+
+	store, err := New(NewConfig(options, catalog, executerOpts))
+	require.NoError(t, err)
+
+	return store.ValidateTemplates(), output.String()
+}
+
+const infoTemplateYAML = `id: info-template
+
+info:
+  name: Info Template
+  author: pdteam
+  severity: info
+  tags: infotag
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+
+const highTemplateYAML = `id: high-template
+
+info:
+  name: High Template
+  author: pdteam
+  severity: high
+  tags: hightag
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+
+// TestValidateTemplatesAcceptsNestedStepWhoseTagsAreFiltered covers a nested
+// step whose tags select only templates the filters drop. Compilation runs the
+// workflow's own step and loses only that step's children, which it reports as
+// a warning, so validation accepts the workflow instead of failing one the scan
+// would run.
+func TestValidateTemplatesAcceptsNestedStepWhoseTagsAreFiltered(t *testing.T) {
+	err, log := validateWorkflowFixture(t, map[string]string{
+		"info.yaml": infoTemplateYAML,
+		"high.yaml": highTemplateYAML,
+		"nested.yaml": `id: nested-steps
+
+info:
+  name: Nested Steps
+  author: pdteam
+  severity: info
+
+workflows:
+  - tags: hightag
+    subtemplates:
+      - tags: infotag
+        subtemplates:
+          - tags: infotag
+`,
+	}, "nested.yaml", severity.Severities{severity.High})
+
+	require.NoError(t, err)
+	require.Contains(t, log, "Workflow step tags infotag matched no templates")
+}
+
+// TestValidateTemplatesGivesAChildTheModeItsOwnChildrenGive covers a step whose
+// tags the filters drop and whose child loads. Compilation gives the child the
+// exclusion-only mode because its own child loaded, and the parent gets it from
+// the child, so validation has to resolve the child the same way.
+func TestValidateTemplatesGivesAChildTheModeItsOwnChildrenGive(t *testing.T) {
+	err, _ := validateWorkflowFixture(t, map[string]string{
+		"info.yaml": infoTemplateYAML,
+		"high.yaml": highTemplateYAML,
+		"chained.yaml": `id: chained-steps
+
+info:
+  name: Chained Steps
+  author: pdteam
+  severity: info
+
+workflows:
+  - tags: infotag
+    subtemplates:
+      - tags: infotag
+        subtemplates:
+          - tags: hightag
+`,
+	}, "chained.yaml", severity.Severities{severity.High})
+
+	require.NoError(t, err)
+}
