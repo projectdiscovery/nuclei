@@ -756,6 +756,9 @@ func ConnReadNWithTimeout(conn net.Conn, n int64, timeout time.Duration) ([]byte
 	if n < 0 {
 		return nil, fmt.Errorf("invalid read size %d", n)
 	}
+	if n > reader.MaxReadSize {
+		return nil, fmt.Errorf("invalid read size %d: maximum is %d bytes", n, reader.MaxReadSize)
+	}
 	b := make([]byte, n)
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 	count, err := conn.Read(b)

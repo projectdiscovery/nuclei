@@ -12,6 +12,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/portutil"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
+	"github.com/projectdiscovery/utils/reader"
 )
 
 func TestResolvePort(t *testing.T) {
@@ -115,6 +116,34 @@ func TestCompileRejectsReadSizeBelowMinusOne(t *testing.T) {
 
 	require.NoError(t, newRequest(-1).Compile(executerOpts))
 	require.NoError(t, newRequest(1024).Compile(executerOpts))
+}
+
+// Compile refuses a positive read-size or per-input read above the reader cap,
+// which would otherwise allocate that many bytes or panic on a huge value.
+func TestCompileRejectsReadSizeAboveMax(t *testing.T) {
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	templateID := "testing-network-readsize-max"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	newRequest := func(readSize, inputRead int) *Request {
+		return &Request{
+			ID:       templateID,
+			Address:  []string{"{{Host}}"},
+			Port:     "80",
+			ReadSize: readSize,
+			Inputs:   []*Input{{Data: "test-data", Read: inputRead}},
+		}
+	}
+
+	maxReadSize := int(reader.MaxReadSize)
+	require.NoError(t, newRequest(maxReadSize, 0).Compile(executerOpts))
+	require.ErrorContains(t, newRequest(maxReadSize+1, 0).Compile(executerOpts), "invalid read-size")
+	require.NoError(t, newRequest(0, maxReadSize).Compile(executerOpts))
+	require.ErrorContains(t, newRequest(0, maxReadSize+1).Compile(executerOpts), "invalid read")
 }
 
 func TestRequestsIncludesPayloadExecutions(t *testing.T) {

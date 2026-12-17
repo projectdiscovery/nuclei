@@ -16,6 +16,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network/networkclientpool"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
+	"github.com/projectdiscovery/utils/reader"
 )
 
 // Request contains a Network protocol request to be made from a template
@@ -176,6 +177,14 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	// time, so the template is refused here instead.
 	if request.ReadSize < -1 {
 		return errors.Errorf("invalid read-size %d: use -1 to read all, or a positive size", request.ReadSize)
+	}
+	if request.ReadSize > int(reader.MaxReadSize) {
+		return errors.Errorf("invalid read-size %d: maximum is %d bytes", request.ReadSize, reader.MaxReadSize)
+	}
+	for _, input := range request.Inputs {
+		if input.Read > int(reader.MaxReadSize) {
+			return errors.Errorf("invalid read %d for input: maximum is %d bytes", input.Read, reader.MaxReadSize)
+		}
 	}
 
 	request.options = options
