@@ -252,4 +252,17 @@ func TestIsCustomTemplateUsesTheResolvedRoot(t *testing.T) {
 	if !config.IsCustomTemplate(rawOutside) {
 		t.Fatalf("a template spelled as %s is not reported as custom", rawOutside)
 	}
+
+	// A provider directory sits inside the root, so the same file is public to
+	// the containment check and custom to the provider check. The provider check
+	// has to see the resolved form too, or the spelling makes the decision.
+	providerResolved := filepath.Join(config.CustomGitHubTemplatesDirectory, "owner", "repo", "test.yaml")
+	if !config.IsCustomTemplate(providerResolved) {
+		t.Fatalf("a provider template at %s is not reported as custom", providerResolved)
+	}
+
+	providerRaw := root + sep + "a" + sep + "jump" + sep + ".." + sep + "x" + sep + filepath.Base(config.CustomGitHubTemplatesDirectory) + sep + "owner" + sep + "repo" + sep + "test.yaml"
+	if !config.IsCustomTemplate(providerRaw) {
+		t.Fatalf("a provider template spelled as %s is not reported as custom", providerRaw)
+	}
 }

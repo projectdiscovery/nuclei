@@ -82,8 +82,10 @@ func (c *Config) IsCustomTemplate(templatePath string) bool {
 		c.CustomAzureTemplatesDirectory,
 	}
 
+	resolvedPath := containmentPath(templatePath)
+
 	for _, dir := range customDirs {
-		if dir != "" && filepathutil.IsPathWithinDirectory(templatePath, dir) {
+		if dir != "" && filepathutil.IsPathWithinDirectory(resolvedPath, dir) {
 			return true
 		}
 	}
@@ -96,7 +98,7 @@ func (c *Config) IsCustomTemplate(templatePath string) bool {
 	// is the resolved one when the spelling holds a .. that a symlink renames. A
 	// public template under that root is not custom, and a custom one has its
 	// body written into the output.
-	return !filepathutil.IsPathWithinDirectory(containmentPath(templatePath), c.GetTemplateDir())
+	return !filepathutil.IsPathWithinDirectory(resolvedPath, c.GetTemplateDir())
 }
 
 // containmentPath resolves a template path the way GetTemplateDir resolves the
