@@ -397,6 +397,11 @@ func TestMatchDSLHelperWrappedEmptyNeedles(t *testing.T) {
 		{expression: `contains_all(body, trim('{{empty}}', cutset), 'hello')`, want: false},
 		{expression: `contains_all(body, trim('{{empty}}', 'x'), 'hello')`, want: true},
 		{expression: `contains_all(body, trim_left('{{empty}}', cutset), 'hello')`, want: false},
+		// The name can sit inside a nested call rather than directly in the
+		// helper's argument list; the call still fails to resolve.
+		{expression: `contains_all(body, trim('{{empty}}', trim(cutset)), 'hello')`, want: false},
+		{expression: `contains_all(body, trim('{{empty}}', tolower(cutset)), 'hello')`, want: false},
+		{expression: `contains_all(body, trim('{{empty}}', tolower('X')), 'hello')`, want: true},
 		{expression: `contains(body, reverse('{{olleh}}'))`, want: true},
 		{expression: `contains(body, trim_left('{{xhello}}', 'x'))`, want: true},
 		{expression: `contains(body, trimleft('{{xhello}}', 'x'))`, want: true},

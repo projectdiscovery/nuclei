@@ -407,9 +407,10 @@ func emptyHelperCallValue(expression string, start, end int, emptySpans []textSp
 		// A helper whose other arguments name something the expression has to
 		// resolve is an error when that name is missing, not an empty value:
 		// dropping it would turn a matcher that failed into one that matches.
-		// A literal or a nested call is fine, a bare name is not.
+		// A literal, a number or a call built only from those is fine, a name at
+		// any depth is not.
 		for index := 1; index < len(arguments); index++ {
-			if isBareIdentifier(expression, argument(index)) {
+			if argumentNamesMissingValue(expression, argument(index)) {
 				return false, false
 			}
 		}
@@ -767,12 +768,19 @@ func stringLiteralForSpan(spans []stringLiteralSpan, start, end int) (stringLite
 	return stringLiteralSpan{}, false
 }
 
-// isBareIdentifier reports whether the argument is a single name, such as the
-// cutset in trim('{{empty}}', cutset). A name the expression cannot resolve is
-// what makes the call fail rather than render empty.
-func isBareIdentifier(expression string, argument textSpan) bool {
+// argumentNamesMissingValue reports whether the argument names something the
+// expression has to resolve, at any depth: a bare name such as the cutset in
+// trim('{{empty}}', cutset), or a nested call that holds one, such as the cutset
+// in trim('{{empty}}', trim(cutset)). A name the expression cannot resolve is
+// what makes the call fail rather than render empty. Quoted literals and numbers
+// are values the helper can use as they stand, so they do not count.
+func argumentNamesMissingValue(expression string, argument textSpan) bool {
 	start, end := trimSpan(expression, argument.start, argument.end)
 	if start >= end {
+		return false
+	}
+
+	if quote := expression[start]; quote == '\'' || quote == '"' {
 		return false
 	}
 
@@ -783,12 +791,39 @@ func isBareIdentifier(expression string, argument textSpan) bool {
 
 	for index := start; index < end; index++ {
 		char := expression[index]
-		switch {
-		case char == '_' || char == '.' || char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9':
-		default:
-			return false
+		if char == '\'' || char == '"' {
+			for index++; index < end && expression[index] != char; index++ {
+				if expression[index] == '\\' {
+					index++
+				}
+			}
+			continue
 		}
+		if !isIdentifierByte(char) {
+			continue
+		}
+
+		nameStart := index
+		for index < end && isIdentifierByte(expression[index]) {
+			index++
+		}
+		name := expression[nameStart:index]
+		index--
+		if name == "true" || name == "false" {
+			continue
+		}
+
+		// A name the call itself uses is the helper, not a value it resolves.
+		next := index + 1
+		for next < end && isSpaceByte(expression[next]) {
+			next++
+		}
+		if next < end && expression[next] == '(' {
+			continue
+		}
+
+		return true
 	}
 
-	return true
+	return false
 }
