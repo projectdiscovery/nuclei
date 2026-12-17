@@ -110,6 +110,20 @@ func TestNeedsResponseOnlyForRealResponseReads(t *testing.T) {
 			Part:  "body",
 			Words: []string{"admin"},
 		}, false},
+		// A general marker after a curly one is still a read: the brace inside the
+		// curly expression is an argument, and pairing the general markers across
+		// it puts this one at the wrong end of the pair.
+		{"general marker after a curly expression holding a brace", &Matcher{
+			Type:  MatcherTypeHolder{MatcherType: WordsMatcher},
+			Words: []string{"{{base64('§')}} §response§"},
+		}, true},
+		// The general marker is substituted inside the quoted part before the
+		// expression runs, so it reads the response even though it sits in a
+		// literal.
+		{"general marker inside a nested dsl literal", &Matcher{
+			Type: MatcherTypeHolder{MatcherType: DSLMatcher},
+			DSL:  []string{`'{{contains(body, "§response§")}}' == 'false'`},
+		}, true},
 	}
 
 	for _, test := range tests {

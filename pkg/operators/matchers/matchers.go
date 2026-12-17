@@ -301,13 +301,65 @@ func templateMarkers(value string) []string {
 		rest = inner[closing+len(marker.ParenthesisClose):]
 	}
 
-	// The general form pairs two markers around the expression.
-	parts := strings.Split(value, marker.General)
-	for index := 1; index < len(parts); index += 2 {
-		markers = append(markers, parts[index])
+	// The general form pairs two markers around the expression. They are paired
+	// in the text outside the curly markers: a brace inside one, as in
+	// {{base64('§')}}, is an argument rather than the opening of a general
+	// marker, and letting it shift the pairing hides the reads that follow it.
+	masked := curlyMarkerMask(value)
+	for index := 0; index < len(value); {
+		open := nextGeneralMarker(value, index, masked)
+		if open < 0 {
+			break
+		}
+		close := nextGeneralMarker(value, open+len(marker.General), masked)
+		if close < 0 {
+			break
+		}
+		markers = append(markers, value[open+len(marker.General):close])
+		index = close + len(marker.General)
 	}
 
 	return markers
+}
+
+// curlyMarkerMask marks the bytes that sit inside a {{...}} marker, so a scan for
+// another kind of marker can skip them.
+func curlyMarkerMask(value string) []bool {
+	masked := make([]bool, len(value))
+
+	for rest := value; ; {
+		open := strings.Index(rest, marker.ParenthesisOpen)
+		if open < 0 {
+			break
+		}
+		start := len(value) - len(rest) + open
+		inner := value[start+len(marker.ParenthesisOpen):]
+		closing := markerCloseIndex(inner)
+		if closing < 0 {
+			break
+		}
+		end := start + len(marker.ParenthesisOpen) + closing + len(marker.ParenthesisClose)
+		for i := start; i < end && i < len(masked); i++ {
+			masked[i] = true
+		}
+		rest = value[end:]
+	}
+
+	return masked
+}
+
+// nextGeneralMarker returns the index of the next general marker at or after
+// from, skipping the bytes marked in masked, or -1 when there is none.
+func nextGeneralMarker(value string, from int, masked []bool) int {
+	for i := from; i+len(marker.General) <= len(value); i++ {
+		if masked[i] {
+			continue
+		}
+		if strings.HasPrefix(value[i:], marker.General) {
+			return i
+		}
+	}
+	return -1
 }
 
 // mentionsResponseIdentifier reports whether an expression reads the response as a
@@ -330,7 +382,7 @@ func mentionsResponseIdentifier(expression string) bool {
 // findStringLiteralSpans, so the quoting rule lives in one place.
 //
 // A template marker inside a quoted part is kept: it is substituted before the
-// expression is evaluated, so `'{{response}}' != ''` does read the response
+// expression is evaluated, so `'{{response}}' != ”` does read the response
 // through its quoted operand. The literals inside that marker are dropped too,
 // because the marker expression is code: `'{{contains(body, "response")}}'` reads
 // body and mentions response only as data.
@@ -356,21 +408,43 @@ func WithoutStringLiterals(expression string) string {
 func markersWithoutLiterals(quoted string) string {
 	var builder strings.Builder
 
-	for rest := quoted; ; {
+	rest := quoted
+	for {
 		open := strings.Index(rest, marker.ParenthesisOpen)
 		if open < 0 {
-			return builder.String()
+			break
 		}
 		inner := rest[open+len(marker.ParenthesisOpen):]
 		closing := markerCloseIndex(inner)
 		if closing < 0 {
-			return builder.String()
+			break
 		}
 		builder.WriteString(marker.ParenthesisOpen)
 		builder.WriteString(WithoutStringLiterals(inner[:closing]))
 		builder.WriteString(marker.ParenthesisClose)
 		rest = inner[closing+len(marker.ParenthesisClose):]
 	}
+
+	// The general form is a marker too, and it is substituted inside the quoted
+	// part before the expression is evaluated, so the reads it names are reads of
+	// the value. Dropping it here loses them.
+	for {
+		open := strings.Index(rest, marker.General)
+		if open < 0 {
+			break
+		}
+		after := rest[open+len(marker.General):]
+		closing := strings.Index(after, marker.General)
+		if closing < 0 {
+			break
+		}
+		builder.WriteString(" ")
+		builder.WriteString(WithoutStringLiterals(after[:closing]))
+		builder.WriteString(" ")
+		rest = after[closing+len(marker.General):]
+	}
+
+	return builder.String()
 }
 
 // markerCloseIndex returns the index of the closing "}}" for a marker body,
