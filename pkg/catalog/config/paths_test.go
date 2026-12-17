@@ -266,3 +266,49 @@ func TestIsCustomTemplateUsesTheResolvedRoot(t *testing.T) {
 		t.Fatalf("a provider template spelled as %s is not reported as custom", providerRaw)
 	}
 }
+
+// TestIsCustomTemplateFollowsARetargetedSymlink covers a symlink retargeted
+// after the root was configured. The provider directories are cached when the
+// root is set, so a retarget leaves them under the old target; a provider
+// template under the new one still has to be classified as custom.
+func TestIsCustomTemplateFollowsARetargetedSymlink(t *testing.T) {
+	root := t.TempDir()
+	linkDir := filepath.Join(root, "a")
+	first := filepath.Join(root, "b", "deep")
+	second := filepath.Join(root, "c", "deep")
+	for _, dir := range []string{linkDir, first, second} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("create %s: %v", dir, err)
+		}
+	}
+	link := filepath.Join(linkDir, "jump")
+	if err := os.Symlink(first, link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(link) })
+
+	t.Chdir(root)
+
+	config := &Config{}
+	config.setTemplatesDir("a" + string(filepath.Separator) + "jump" + string(filepath.Separator) + ".." + string(filepath.Separator) + "x")
+
+	// The symlink is retargeted after the root was configured.
+	if err := os.Remove(link); err != nil {
+		t.Fatalf("remove %s: %v", link, err)
+	}
+	if err := os.Symlink(second, link); err != nil {
+		t.Fatalf("retarget %s: %v", link, err)
+	}
+
+	// The configured root resolves to R/c/x once the symlink points at R/c/deep.
+	newRoot := filepath.Join(root, "c", "x")
+	providerTemplate := filepath.Join(newRoot, CustomGitHubTemplatesDirName, "owner", "repo", "test.yaml")
+	if !config.IsCustomTemplate(providerTemplate) {
+		t.Fatalf("a provider template at %s is not reported as custom after the retarget", providerTemplate)
+	}
+
+	publicTemplate := filepath.Join(newRoot, "http", "test.yaml")
+	if config.IsCustomTemplate(publicTemplate) {
+		t.Fatalf("a public template at %s is reported as custom after the retarget", publicTemplate)
+	}
+}

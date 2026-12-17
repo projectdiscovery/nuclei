@@ -75,30 +75,30 @@ type Config struct {
 // it is also considered custom. This function assumes that template paths are either absolute
 // or relative to the same base as the paths configured in DefaultConfig.
 func (c *Config) IsCustomTemplate(templatePath string) bool {
-	customDirs := []string{
-		c.CustomS3TemplatesDirectory,
-		c.CustomGitHubTemplatesDirectory,
-		c.CustomGitLabTemplatesDirectory,
-		c.CustomAzureTemplatesDirectory,
-	}
-
 	resolvedPath := containmentPath(templatePath)
 
-	for _, dir := range customDirs {
-		if dir != "" && filepathutil.IsPathWithinDirectory(resolvedPath, dir) {
-			return true
-		}
+	if strings.TrimSpace(c.TemplatesDirectory) == "" {
+		// The provider directories only exist under a root, so there is nothing
+		// to classify a template against.
+		return false
 	}
 
-	if c.TemplatesDirectory == "" {
-		return false
+	// The provider directories sit under the root the catalog opens. The cached
+	// fields are written when the root is configured, so a symlink retargeted
+	// since then would leave them pointing at the old target: the root is asked
+	// again here, the same way the containment check asks it.
+	root := c.GetTemplateDir()
+	for _, name := range []string{CustomS3TemplatesDirName, CustomGitHubTemplatesDirName, CustomGitLabTemplatesDirName, CustomAzureTemplatesDirName} {
+		if filepathutil.IsPathWithinDirectory(resolvedPath, filepath.Join(root, name)) {
+			return true
+		}
 	}
 
 	// The containment check compares against the root the catalog opens, which
 	// is the resolved one when the spelling holds a .. that a symlink renames. A
 	// public template under that root is not custom, and a custom one has its
 	// body written into the output.
-	return !filepathutil.IsPathWithinDirectory(resolvedPath, c.GetTemplateDir())
+	return !filepathutil.IsPathWithinDirectory(resolvedPath, root)
 }
 
 // containmentPath resolves a template path the way GetTemplateDir resolves the
