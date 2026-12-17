@@ -278,3 +278,19 @@ runtime: "{{Host}}"
 	require.Equal(t, "new", got["a"])
 	require.Equal(t, "new-b", got["b"], "a value set afterwards is evaluated after what it reads")
 }
+
+// TestEvaluateResolvesKeyWithABraceAndASpace covers a declared key that holds a
+// lone closing brace and a space. The plain-name reading keeps such a key as a
+// dependency, so the value that reads it is ordered after it rather than cached
+// with the literal text.
+func TestEvaluateResolvesKeyWithABraceAndASpace(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  alias: "{{header}}"
+  header: "{{foo} bar}}"
+  "foo} bar": "{{Host}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "example.com", got["alias"])
+}

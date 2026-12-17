@@ -390,13 +390,6 @@ func scanPlainName(data string, start int) (name string, end int, ok bool) {
 				return "", 0, false
 			}
 
-			// Only a name the renderer would look up is a key. Text holding a
-			// space or a parenthesis is an expression the target application
-			// evaluates, such as an n8n body, and is not ours to resolve.
-			if strings.ContainsAny(name, " \t()") {
-				return "", 0, false
-			}
-
 			return name, i + n, true
 		}
 	}
@@ -762,6 +755,16 @@ func ContainsUnresolvedVariables(items ...string) error {
 			}
 			// Skip if the match is an expression
 			if numericalExpressionRegex.MatchString(match[1]) {
+				continue
+			}
+			// Text that holds a lone } and a space or a parenthesis is the
+			// target's own templating, such as an n8n expression in a request
+			// body, not a name the renderer looks up. A call such as
+			// {{md5(missing)}} holds no lone } and is still reported. The scan
+			// keeps reporting such text as a reference, so a declared key of that
+			// shape keeps its ordering; only the decision to skip the request is
+			// made here.
+			if strings.Contains(match[1], "}") && strings.ContainsAny(match[1], " \t()") {
 				continue
 			}
 			// or if it contains only literals (can be solved from expression engine)
