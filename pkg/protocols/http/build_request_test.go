@@ -11,7 +11,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/projectdiscovery/networkpolicy"
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
@@ -23,7 +22,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
-	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
 	urlutil "github.com/projectdiscovery/utils/url"
@@ -363,30 +361,13 @@ func TestMakeRequestFromModelUniqueInteractsh(t *testing.T) {
 }
 
 func TestMakeSelfContainedRequestRendersPayloadInteractshMarker(t *testing.T) {
-	options := types.DefaultOptions()
+	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = t.Name()
-	options.Timeout = testutils.DefaultOptions.Timeout
-	options.Retries = testutils.DefaultOptions.Retries
-	options.InteractionsCacheSize = testutils.DefaultOptions.InteractionsCacheSize
-	options.InteractionsEviction = testutils.DefaultOptions.InteractionsEviction
-	options.InteractionsCoolDownPeriod = testutils.DefaultOptions.InteractionsCoolDownPeriod
-	options.InteractionsPollDuration = testutils.DefaultOptions.InteractionsPollDuration
 
 	testutils.Init(options)
 	t.Cleanup(func() {
 		protocolstate.Close(options.ExecutionId)
 	})
-	// Use a hostname-only policy for this test's isolated execution ID so
-	// IsHostAllowed validates the local interactsh domain without a public DNS lookup.
-	np, err := networkpolicy.New(networkpolicy.Options{
-		AllowList: []string{`\.oast\.test$`},
-	})
-	require.NoError(t, err)
-	dialers := protocolstate.GetDialersWithId(options.ExecutionId)
-	require.NotNil(t, dialers)
-	dialers.Lock()
-	dialers.NetworkPolicy = np
-	dialers.Unlock()
 
 	templateID := "testing-self-contained-payload-interactsh"
 	request := &Request{
