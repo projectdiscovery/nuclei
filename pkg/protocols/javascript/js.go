@@ -767,7 +767,7 @@ func (request *Request) executeRequestWithPayloads(
 // rawHostname extracts the host from inputs urlutil.Parse treats as relative
 // or rejects, such as single-label URLs and non-http schemes.
 func rawHostname(input string) string {
-	if _, rest, ok := strings.Cut(input, "://"); ok {
+	if scheme, rest, ok := strings.Cut(input, "://"); ok && !strings.ContainsAny(scheme, "/?#") {
 		input = rest
 	}
 	if i := strings.IndexAny(input, "/?#"); i >= 0 {
