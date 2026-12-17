@@ -216,7 +216,82 @@ func TestResolveAnswerHostPolicy(t *testing.T) {
 		require.Equal(t, "allowed.example", result)
 	})
 
+	t.Run("soa mailbox with an escaped dot local part is not a subdomain", func(t *testing.T) {
+		resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
+			return []dns.RR{&dns.SOA{
+				Hdr:     dns.RR_Header{Name: question.Name, Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: 60},
+				Ns:      "allowed.example.",
+				Mbox:    `first\.admin.example.com.`,
+				Serial:  1,
+				Refresh: 3600,
+				Retry:   600,
+				Expire:  86400,
+				Minttl:  60,
+			}}
+		})
+		options := networkTestOptions(t, &types.Options{
+			ExcludeTargets:        []string{"admin.example.com"},
+			InternalResolversList: []string{resolver},
+		})
+
+		result, err := evalNetworkTest(t, `resolve("fixture.example", "soa")`, options)
+		require.NoError(t, err)
+		require.Equal(t, "allowed.example", result)
+	})
+
+	t.Run("cname answer with an invalid idna label is allowed", func(t *testing.T) {
+		resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
+			return []dns.RR{&dns.CNAME{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCNAME, Class: dns.ClassINET, Ttl: 60}, Target: "xn--ab-.allowed.example."}}
+		})
+		options := networkTestOptions(t, &types.Options{
+			ExcludeTargets:        []string{"excluded.example"},
+			InternalResolversList: []string{resolver},
+		})
+
+		result, err := evalNetworkTest(t, `resolve("fixture.example", "cname")`, options)
+		require.NoError(t, err)
+		require.Equal(t, "xn--ab-.allowed.example", result)
+	})
+
+	t.Run("mx answer with an xn-- label that is not punycode is allowed", func(t *testing.T) {
+		resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
+			return []dns.RR{&dns.MX{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeMX, Class: dns.ClassINET, Ttl: 60}, Preference: 10, Mx: "xn--abc1.example."}}
+		})
+		options := networkTestOptions(t, &types.Options{
+			ExcludeTargets:        []string{"excluded.example"},
+			InternalResolversList: []string{resolver},
+		})
+
+		result, err := evalNetworkTest(t, `resolve("fixture.example", "mx")`, options)
+		require.NoError(t, err)
+		require.Equal(t, "xn--abc1.example", result)
+	})
+
 	for _, exclude := range []string{"bücher.example", "xn--bcher-kva.example"} {
+		t.Run("soa mailbox fallback keeps decoded idn labels for "+exclude, func(t *testing.T) {
+			resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
+				return []dns.RR{&dns.SOA{
+					Hdr:     dns.RR_Header{Name: question.Name, Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: 60},
+					Ns:      "allowed.example.",
+					Mbox:    "xn--ab-.bücher.example.",
+					Serial:  1,
+					Refresh: 3600,
+					Retry:   600,
+					Expire:  86400,
+					Minttl:  60,
+				}}
+			})
+			options := networkTestOptions(t, &types.Options{
+				ExcludeTargets:        []string{exclude},
+				InternalResolversList: []string{resolver},
+			})
+
+			_, err := evalNetworkTest(t, `resolve("fixture.example", "soa")`, options)
+			require.ErrorContains(t, err, "denied by network policy")
+		})
+	}
+
+	for _, exclude := range []string{"bücher.example", "xn--bcher-kva.example", `^bücher\.example$`} {
 		t.Run("utf8 answer name denied by "+exclude, func(t *testing.T) {
 			resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
 				return []dns.RR{&dns.MX{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeMX, Class: dns.ClassINET, Ttl: 60}, Preference: 10, Mx: "bücher.example."}}
@@ -231,8 +306,21 @@ func TestResolveAnswerHostPolicy(t *testing.T) {
 		})
 	}
 
+	t.Run("idna answer name denied by unicode regex exclusion", func(t *testing.T) {
+		resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
+			return []dns.RR{&dns.MX{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeMX, Class: dns.ClassINET, Ttl: 60}, Preference: 10, Mx: "xn--bcher-kva.example."}}
+		})
+		options := networkTestOptions(t, &types.Options{
+			ExcludeTargets:        []string{`(?i)^bücher\.example$`},
+			InternalResolversList: []string{resolver},
+		})
+
+		_, err := evalNetworkTest(t, `resolve("fixture.example", "mx")`, options)
+		require.ErrorContains(t, err, "denied by network policy")
+	})
+
 	t.Run("caa issuer denied by name", func(t *testing.T) {
-		for _, tag := range []string{"issue", "issuewild"} {
+		for _, tag := range []string{"issue", "issuewild", "issuemail"} {
 			t.Run(tag, func(t *testing.T) {
 				resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
 					return []dns.RR{&dns.CAA{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCAA, Class: dns.ClassINET, Ttl: 60}, Tag: tag, Value: "excluded.example"}}
@@ -241,6 +329,51 @@ func TestResolveAnswerHostPolicy(t *testing.T) {
 					ExcludeTargets:        []string{"excluded.example"},
 					InternalResolversList: []string{resolver},
 				})
+
+				_, err := evalNetworkTest(t, `resolve("fixture.example", "caa")`, options)
+				require.ErrorContains(t, err, "denied by network policy")
+			})
+		}
+	})
+
+	t.Run("caa issuer parameters are stripped and every record is checked", func(t *testing.T) {
+		resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
+			return []dns.RR{
+				&dns.CAA{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCAA, Class: dns.ClassINET, Ttl: 60}, Tag: "issue", Value: "allowed.example; validationmethods=dns-01"},
+				&dns.CAA{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCAA, Class: dns.ClassINET, Ttl: 60}, Tag: "issuemail", Value: "excluded.example; validationmethods=dns-01"},
+			}
+		})
+		options := networkTestOptions(t, &types.Options{
+			ExcludeTargets:        []string{"excluded.example"},
+			InternalResolversList: []string{resolver},
+		})
+
+		_, err := evalNetworkTest(t, `resolve("fixture.example", "caa")`, options)
+		require.ErrorContains(t, err, "denied by network policy")
+	})
+
+	t.Run("caa issuer with repeated trailing dots is denied", func(t *testing.T) {
+		for _, item := range []struct {
+			name       string
+			value      string
+			exclude    string
+			restricted bool
+		}{
+			{name: "excluded host", value: "excluded.example...", exclude: `^excluded\.example$`},
+			{name: "local address under lna", value: "127.0.0.1...", restricted: true},
+		} {
+			t.Run(item.name, func(t *testing.T) {
+				resolver, _ := networkTestAnswers(t, func(question dns.Question) []dns.RR {
+					return []dns.RR{&dns.CAA{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeCAA, Class: dns.ClassINET, Ttl: 60}, Tag: "issue", Value: item.value}}
+				})
+				opts := &types.Options{
+					RestrictLocalNetworkAccess: item.restricted,
+					InternalResolversList:      []string{resolver},
+				}
+				if item.exclude != "" {
+					opts.ExcludeTargets = []string{item.exclude}
+				}
+				options := networkTestOptions(t, opts)
 
 				_, err := evalNetworkTest(t, `resolve("fixture.example", "caa")`, options)
 				require.ErrorContains(t, err, "denied by network policy")

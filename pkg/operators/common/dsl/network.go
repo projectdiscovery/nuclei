@@ -190,18 +190,79 @@ func networkHost(state *protocolstate.Dialers, host string) (string, error) {
 	return networkHostFallback(state, host, false)
 }
 
+func fallbackNetworkHost(host string) string {
+	decoded := strings.ToLower(strings.TrimSuffix(decodeDNSByteEscapes(host), "."))
+	labels := strings.Split(decoded, ".")
+	for i, label := range labels {
+		if ascii, err := idna.ToASCII(label); err == nil {
+			labels[i] = ascii
+		}
+	}
+	return strings.Join(labels, ".")
+}
+
+// encodeEscapedDots rewrites a dot escaped in DNS presentation as a decimal
+// byte escape, so hostname exclusions do not match it as a label separator.
+func encodeEscapedDots(host string) string {
+	if !strings.Contains(host, `\.`) {
+		return host
+	}
+
+	var builder strings.Builder
+	builder.Grow(len(host))
+
+	for i := 0; i < len(host); {
+		if host[i] == '\\' && i+1 < len(host) {
+			switch host[i+1] {
+			case '\\':
+				builder.WriteString(`\\`)
+				i += 2
+				continue
+			case '.':
+				builder.WriteString(`\046`)
+				i += 2
+				continue
+			}
+		}
+		builder.WriteByte(host[i])
+		i++
+	}
+
+	return builder.String()
+}
+
+// networkRuleMatches reports whether rule matches host at a dot that is a
+// label separator, not a dot escaped inside a DNS label.
+func networkRuleMatches(rule *regexp.Regexp, host string) bool {
+	for _, loc := range rule.FindAllStringIndex(host, -1) {
+		if loc[0] == loc[1] || host[loc[0]] != '.' {
+			return true
+		}
+		backslashes := 0
+		for i := loc[0] - 1; i >= 0 && host[i] == '\\'; i-- {
+			backslashes++
+		}
+		if backslashes%2 == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func networkHostFallback(state *protocolstate.Dialers, host string, allowNormalizeError bool) (string, error) {
 	canonical, err := canonicalNetworkHost(host)
 	if err != nil {
 		if !allowNormalizeError {
 			return "", fmt.Errorf("normalize network DSL host %q: %w", host, err)
 		}
-		canonical = strings.ToLower(strings.TrimSuffix(host, "."))
+		canonical = fallbackNetworkHost(host)
 	}
 
-	allowed := state.NetworkPolicy.Validate(host) &&
-		state.NetworkPolicy.Validate(strings.TrimSuffix(host, ".")) &&
-		state.NetworkPolicy.Validate(canonical)
+	allowed := state.NetworkPolicy.Validate(encodeEscapedDots(host)) &&
+		state.NetworkPolicy.Validate(encodeEscapedDots(strings.TrimSuffix(host, "."))) &&
+		state.NetworkPolicy.Validate(encodeEscapedDots(canonical))
+
+	unicodeHost, _ := idna.ToUnicode(canonical)
 
 	for excluded := range state.NetworkPolicy.DenyRules {
 		if !allowed {
@@ -210,7 +271,10 @@ func networkHostFallback(state *protocolstate.Dialers, host string, allowNormali
 
 		if strings.ContainsAny(excluded, `\^$*+?()[]{}|`) {
 			rule := state.NetworkPolicy.DenyRules[excluded]
-			if rule.MatchString(canonical + ".") {
+			if networkRuleMatches(rule, canonical+".") ||
+				networkRuleMatches(rule, canonical) ||
+				(unicodeHost != "" && unicodeHost != canonical &&
+					(networkRuleMatches(rule, unicodeHost) || networkRuleMatches(rule, unicodeHost+"."))) {
 				allowed = false
 			}
 			continue
@@ -349,7 +413,7 @@ func resolve(options *types.Options, args ...interface{}) (interface{}, error) {
 		if name == "" {
 			continue
 		}
-		if _, err := networkHost(state, dns.Fqdn(name)); err != nil {
+		if _, err := networkHostFallback(state, dns.Fqdn(name), true); err != nil {
 			return nil, fmt.Errorf("resolve: %s answer: %w", dns.TypeToString[dns.TypeCNAME], err)
 		}
 	}
@@ -374,34 +438,27 @@ func resolve(options *types.Options, args ...interface{}) (interface{}, error) {
 				continue
 			}
 			tag := strings.ToLower(caa.Tag)
-			if tag != "issue" && tag != "issuewild" {
+			if tag != "issue" && tag != "issuewild" && tag != "issuemail" {
 				continue
 			}
 			value := caa.Value
 			if i := strings.IndexByte(value, ';'); i >= 0 {
 				value = value[:i]
 			}
-			value = strings.TrimSpace(value)
+			value = strings.TrimRight(strings.TrimSpace(value), ".")
 			if value == "" {
 				continue
 			}
-			if _, err := networkHost(state, dns.Fqdn(value)); err != nil {
+			if _, err := networkHostFallback(state, dns.Fqdn(value), true); err != nil {
 				return nil, fmt.Errorf("resolve: %s answer: %w", dns.TypeToString[dns.TypeCAA], err)
 			}
 		}
 	default:
-		for i, name := range dnsValues[dnsType] {
+		for _, name := range dnsValues[dnsType] {
 			if name == "" {
 				continue
 			}
-			host := dns.Fqdn(name)
-			var err error
-			if dnsType == dns.TypeSOA && i%2 == 1 {
-				_, err = networkHostFallback(state, host, true)
-			} else {
-				_, err = networkHost(state, host)
-			}
-			if err != nil {
+			if _, err := networkHostFallback(state, dns.Fqdn(name), true); err != nil {
 				return nil, fmt.Errorf("resolve: %s answer: %w", dns.TypeToString[dnsType], err)
 			}
 		}
