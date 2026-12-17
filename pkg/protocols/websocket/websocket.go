@@ -28,6 +28,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network/networkclientpool"
@@ -194,7 +195,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	header := http.Header{}
 	input := target.MetaInput.Input
 
-	parsed, err := urlutil.Parse(input)
+	parsed, err := urlutil.ParseAbsoluteURL(input, false)
 	if err != nil {
 		return errors.Wrap(err, parseUrlErrorMessage)
 	}
@@ -316,6 +317,16 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 
 		return errors.Wrap(err, parseUrlErrorMessage)
+	}
+
+	// Reject empty/zero ports in the dial URL host (e.g. ws://host:/path from
+	// a portless {{Port}}) before gobwas dials TCP port 0.
+	if dialURL, parseErr := url.Parse(addressToDial); parseErr == nil && dialURL.Host != "" {
+		if err := protocolstate.ValidateDialAddress(dialURL.Host); err != nil {
+			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
+			requestOptions.Progress.IncrementFailedRequestsBy(1)
+			return err
+		}
 	}
 
 	if err := requestOptions.HostBackoffWait(target.Context(), addressToDial); err != nil {
