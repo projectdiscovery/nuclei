@@ -694,6 +694,12 @@ func ContainsVariablesWithIgnoreList(skipNames map[string]interface{}, items ...
 				continue
 			}
 			matchName := match[1]
+			// A marker that still holds another marker names no declared
+			// variable, and the value inside it was never set.
+			if hasUnresolvedNestedMarker(matchName) {
+				unresolvedVariables = append(unresolvedVariables, matchName)
+				continue
+			}
 			// Skip if the match is an expression
 			if numericalExpressionRegex.MatchString(matchName) {
 				continue

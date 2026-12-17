@@ -248,6 +248,22 @@ func TestFindVariableMatchesSkipsFallbackForCompleteMarkers(t *testing.T) {
 	require.Less(t, time.Since(start), 300*time.Millisecond)
 }
 
+// TestContainsUnresolvedNestedMarkerWithIgnoreList covers the check HTTP
+// requests apply with their variable ignore list: a nested marker that was
+// never filled has to be unresolved there too.
+func TestContainsUnresolvedNestedMarkerWithIgnoreList(t *testing.T) {
+	skip := map[string]interface{}{"region": struct{}{}}
+	for _, expression := range []string{
+		`{{md5('{{missing}}')}}`,
+		`GET /?a={{md5('{{missing}}')}}`,
+	} {
+		t.Run(expression, func(t *testing.T) {
+			require.Error(t, ContainsVariablesWithIgnoreList(skip, expression))
+			require.Error(t, ContainsVariablesWithNames(skip, expression))
+		})
+	}
+}
+
 // TestContainsUnresolvedNestedMarker covers a marker that nests another one: the
 // outer marker reads to its real closing pair, and the inner value was never
 // set, so the request that carries it has to be skipped as unresolved. The call
