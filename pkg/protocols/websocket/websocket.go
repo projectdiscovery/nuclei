@@ -285,6 +285,11 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	// the port already accepted the connection.
 	var dialed bool
 	var dialErr error
+	// rawConn is the connection the dialer opened, under the TLS layer the
+	// dialer wraps around it. A cancel closes this one: closing the TLS
+	// connection sends a close_notify alert first, which a peer that stopped
+	// reading can hold for seconds before the read unblocks.
+	var rawConn net.Conn
 	websocketDialer := ws.Dialer{
 		Host:      dialerHost,
 		Header:    ws.HandshakeHeaderHTTP(header),
@@ -294,6 +299,9 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 			dialed = true
 			conn, err := request.dialer.Dial(ctx, network, address)
 			dialErr = err
+			if err == nil {
+				rawConn = conn
+			}
 			return conn, err
 		},
 		TLSConfig: tlsConfig,
@@ -333,6 +341,10 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		return err
 	}
 	if err := requestOptions.RateLimitTakeContext(target.Context(), addressToDial); err != nil {
+		// A canceled scan stops at admission too, not a failed request.
+		if ctxErr := target.Context().Err(); ctxErr != nil {
+			return errors.Wrap(ctxErr, "websocket request interrupted")
+		}
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 
@@ -357,6 +369,10 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		requestOptions.HostBackoffObserveDial(addressToDial, dialErr)
 	}
 	if err != nil {
+		// The scan ending during the handshake is not a failed request.
+		if ctxErr := target.Context().Err(); ctxErr != nil {
+			return errors.Wrap(ctxErr, "websocket request interrupted")
+		}
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 
@@ -367,13 +383,36 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		_ = conn.Close()
 	}()
 
+	// The write and read below block on the connection, which the scan context
+	// cannot interrupt by itself: a canceled or expired SDK scan context would
+	// otherwise wait out -timeout for every message in flight. Closing the
+	// connection unblocks the pending read, and the context error is reported
+	// below in place of the read error it produces.
+	stopCancelWatch := context.AfterFunc(target.Context(), func() {
+		// Close the transport under TLS. conn.Close sends close_notify first,
+		// and a peer that stopped draining its receive side can hold that write
+		// for seconds, so the pending read would return the context error only
+		// after it. The alert still goes out on the normal path below.
+		if rawConn != nil {
+			_ = rawConn.Close()
+		}
+		_ = conn.Close()
+	})
+	defer stopCancelWatch()
+
 	responseBuilder := &strings.Builder{}
 	if readBuffer != nil {
 		_, _ = io.Copy(responseBuilder, readBuffer) // Copy initial response
 	}
 
-	events, requestOutput, stepDurations, err := request.readWriteInputWebsocket(conn, payloadValues, input, responseBuilder)
+	events, requestOutput, stepDurations, err := request.readWriteInputWebsocket(target.Context(), conn, payloadValues, input, responseBuilder)
 	if err != nil {
+		// A cancel or a passed scan deadline ends the exchange. The read/write
+		// loop reports it as the context error without counting a failed
+		// request, so it is not reported as one here either.
+		if ctxErr := target.Context().Err(); ctxErr != nil {
+			return errors.Wrap(ctxErr, "websocket request interrupted")
+		}
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 
@@ -430,7 +469,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	return nil
 }
 
-func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map[string]interface{}, input string, respBuilder *strings.Builder) (events map[string]interface{}, req string, durations []time.Duration, err error) {
+func (request *Request) readWriteInputWebsocket(ctx context.Context, conn net.Conn, payloadValues map[string]interface{}, input string, respBuilder *strings.Builder) (events map[string]interface{}, req string, durations []time.Duration, err error) {
 	reqBuilder := &strings.Builder{}
 	inputEvents := make(map[string]interface{})
 
@@ -455,6 +494,11 @@ func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map
 		timeStart := time.Now()
 		err = wsutil.WriteClientMessage(conn, ws.OpText, []byte(result.Text))
 		if err != nil {
+			// A canceled scan closes the connection, so the write ends here with
+			// an error that is the cancel, not a failed request.
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, "", nil, errors.Wrap(ctxErr, "websocket scan canceled")
+			}
 			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 			requestOptions.Progress.IncrementFailedRequestsBy(1)
 			return nil, "", nil, errors.Wrap(err, "could not write request to server")
@@ -462,6 +506,11 @@ func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map
 
 		msg, opCode, err := readServerMessage(conn, maxMessageSize)
 		if err != nil {
+			// Same for the read: the cancel closed the connection under it, so
+			// it is not a failed request.
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, "", nil, errors.Wrap(ctxErr, "websocket scan canceled")
+			}
 			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 			requestOptions.Progress.IncrementFailedRequestsBy(1)
 			return nil, "", nil, errors.Wrap(err, "could not read response from server")
