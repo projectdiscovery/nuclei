@@ -82,7 +82,12 @@ func (c *templatePathCache) store(fullPath string, location templateLocation) {
 		c.entries = make(map[string]templateLocation, 16)
 	}
 	if len(c.entries) >= maxTemplatePathEntries {
-		c.entries = make(map[string]templateLocation, 16)
+		if _, ok := c.entries[fullPath]; !ok {
+			for entry := range c.entries {
+				delete(c.entries, entry)
+				break
+			}
+		}
 	}
 	c.entries[fullPath] = location
 }

@@ -156,6 +156,33 @@ func TestTemplatePathCacheIsBounded(t *testing.T) {
 	require.LessOrEqual(t, w.templatePaths.size(), maxTemplatePathEntries)
 }
 
+// Reaching the bound evicts one entry, not the whole cache: the templates
+// that ran before the overflow stay remembered and do not have to resolve
+// their paths again.
+func TestTemplatePathCacheEvictsOneEntryAtBound(t *testing.T) {
+	c := &templatePathCache{}
+	for i := 0; i < maxTemplatePathEntries; i++ {
+		key := "template-" + strconv.Itoa(i) + ".yaml"
+		c.store(key, templateLocation{path: key})
+	}
+	require.Equal(t, maxTemplatePathEntries, c.size())
+
+	c.store("overflow.yaml", templateLocation{path: "overflow.yaml"})
+	require.Equal(t, maxTemplatePathEntries, c.size())
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	require.Contains(t, c.entries, "overflow.yaml")
+	evicted := 0
+	for i := 0; i < maxTemplatePathEntries; i++ {
+		key := "template-" + strconv.Itoa(i) + ".yaml"
+		if _, ok := c.entries[key]; !ok {
+			evicted++
+		}
+	}
+	require.Equal(t, 1, evicted)
+}
+
 // A failure event with a verifier resolves its template path once and keeps
 // the verifier on the event it writes, so the write that follows hits the
 // entry the failure already stored instead of resolving again with no verifier.
