@@ -410,3 +410,55 @@ func TestSetTemplatesVersionRecordsTheInstalledRoot(t *testing.T) {
 		t.Fatalf("recorded root = %q, want the root the install wrote into %q", got, want)
 	}
 }
+
+// TestSetTemplatesVersionRestoresTheRootWhenTheWriteFails covers a failed install
+// commit after a retarget: the version stays the one installed for the previous
+// root, so the recorded root has to go back with it rather than stay on the
+// target the link now points at.
+func TestSetTemplatesVersionRestoresTheRootWhenTheWriteFails(t *testing.T) {
+	root := t.TempDir()
+	first := filepath.Join(root, "first")
+	second := filepath.Join(root, "second")
+	for _, dir := range []string{first, second} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("create %s: %v", dir, err)
+		}
+	}
+
+	link := filepath.Join(root, "templates")
+	if err := os.Symlink(first, link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+
+	cfg := &Config{stateDir: root, configDir: root}
+	cfg.setTemplatesDir(link)
+	if err := cfg.SetTemplatesVersion("v1"); err != nil {
+		t.Fatalf("set version: %v", err)
+	}
+	recorded := cfg.templatesDirCanonical
+
+	if err := os.Remove(link); err != nil {
+		t.Fatalf("remove link: %v", err)
+	}
+	if err := os.Symlink(second, link); err != nil {
+		t.Fatalf("relink: %v", err)
+	}
+
+	// A directory where the state file belongs makes the replace fail, which is
+	// how a commit that cannot persist looks to the caller.
+	statePath := cfg.getTemplatesConfigFilePath()
+	if err := os.Remove(statePath); err != nil {
+		t.Fatalf("remove state: %v", err)
+	}
+	if err := os.MkdirAll(statePath, 0o700); err != nil {
+		t.Fatalf("block state path: %v", err)
+	}
+
+	if err := cfg.SetTemplatesVersion("v2"); err == nil {
+		t.Fatal("the state write succeeded with a directory in place of the state file")
+	}
+
+	if cfg.templatesDirCanonical != recorded {
+		t.Fatalf("recorded root = %q after a failed write, want the previous root %q", cfg.templatesDirCanonical, recorded)
+	}
+}
