@@ -21,6 +21,9 @@ func TestRequestLogAddressHasNoEmptyPort(t *testing.T) {
 		{"https://[::1]/x", "[::1]:443"},
 		{"https://[2001:db8::1]:8443/x", "[2001:db8::1]:8443"},
 		{"[::1]:443", "[::1]:443"},
+		{"ftp://[::1]/file", "::1"},
+		{"ws://[::1]/ws", "::1"},
+		{"[::1]", "::1"},
 	} {
 		request := getJSONLogRequestFromError("tpl.yaml", tc.input, "http", errors.New("boom"))
 		require.Equal(t, tc.want, request.Address, "input %s", tc.input)
