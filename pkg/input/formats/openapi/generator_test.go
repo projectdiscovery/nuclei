@@ -349,6 +349,33 @@ func TestGenerateParameterUnsupportedSecurityScheme(t *testing.T) {
 	require.ErrorContains(t, err, "unsupported security scheme type (mutualTLS)")
 }
 
+func TestGenerateRequestsUsesStableOrder(t *testing.T) {
+	document := `{
+		"openapi": "3.0.3",
+		"info": {"title": "Stable order", "version": "1.0"},
+		"servers": [{"url": "https://example.com"}],
+		"paths": {
+			"/c": {"get": {"responses": {"200": {"description": "OK"}}}, "post": {"responses": {"200": {"description": "OK"}}}},
+			"/a": {"post": {"responses": {"200": {"description": "OK"}}}, "get": {"responses": {"200": {"description": "OK"}}}},
+			"/b": {"get": {"responses": {"200": {"description": "OK"}}}, "post": {"responses": {"200": {"description": "OK"}}}}
+		}
+	}`
+
+	schema, err := openapi3.NewLoader().LoadFromData([]byte(document))
+	require.NoError(t, err)
+
+	want := []string{"GET /a", "POST /a", "GET /b", "POST /b", "GET /c", "POST /c"}
+	for range 20 {
+		var got []string
+		err = GenerateRequestsFromSchema(schema, formats.InputFormatOptions{}, func(rr *httpTypes.RequestResponse) bool {
+			got = append(got, strings.ToUpper(rr.Request.Method)+" "+rr.URL.Path)
+			return true
+		})
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+}
+
 func TestGenerateRequestsRecordsPathParams(t *testing.T) {
 	document := `{
 		"openapi": "3.0.3",

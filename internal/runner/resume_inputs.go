@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"hash"
+	"slices"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
@@ -36,6 +37,22 @@ func inputsDigest(target provider.InputProvider) string {
 				writeDigestField(digest, request.Method)
 				writeDigestField(digest, request.Body)
 				writeDigestField(digest, request.Raw)
+			}
+			// Passive scans run the response a capture entry carries, and path
+			// params drive fuzzing, so both are part of the target too.
+			if response := value.ReqResp.Response; response != nil {
+				writeDigestField(digest, response.Raw)
+			}
+			if len(value.ReqResp.PathParams) > 0 {
+				keys := make([]string, 0, len(value.ReqResp.PathParams))
+				for key := range value.ReqResp.PathParams {
+					keys = append(keys, key)
+				}
+				slices.Sort(keys)
+				for _, key := range keys {
+					writeDigestField(digest, key)
+					writeDigestField(digest, value.ReqResp.PathParams[key])
+				}
 			}
 		}
 

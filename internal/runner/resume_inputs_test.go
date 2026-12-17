@@ -26,6 +26,7 @@ type inputsProvider struct {
 }
 
 func (p *inputsProvider) Count() int64 { return int64(len(p.inputs)) }
+func (p *inputsProvider) Close()       {}
 func (p *inputsProvider) Iterate(callback func(value *contextargs.MetaInput) bool) {
 	for _, input := range p.inputs {
 		value := contextargs.NewMetaInput()
@@ -34,6 +35,26 @@ func (p *inputsProvider) Iterate(callback func(value *contextargs.MetaInput) boo
 			return
 		}
 	}
+}
+
+func requestDigest(t *testing.T, change func(*contextargs.MetaInput)) string {
+	t.Helper()
+
+	target, err := urlutil.ParseURL("https://example.com/users", false)
+	require.NoError(t, err)
+
+	value := contextargs.NewMetaInput()
+	value.Input = "https://example.com/users"
+	//nolint:exhaustruct,exhaustruct_v5 // only the fields under test are set
+	value.ReqResp = &inputtypes.RequestResponse{
+		URL:     *target,
+		Request: &inputtypes.HttpRequest{Method: "GET"},
+	}
+	if change != nil {
+		change(value)
+	}
+
+	return inputsDigest(&metaInputProvider{values: []*contextargs.MetaInput{value}})
 }
 
 // The digest follows the list: the same inputs in the same order are the same
@@ -134,25 +155,80 @@ func TestInputsDigestIsTakenAfterTheListChanges(t *testing.T) {
 // A raw request is more than its URL: two inputs that share a URL but differ in
 // method are different requests, so a list that swaps them is another list.
 func TestInputsDigestIncludesTheRequestIdentity(t *testing.T) {
-	withMethod := func(t *testing.T, method string) provider.InputProvider {
-		t.Helper()
-
-		target, err := urlutil.ParseURL("https://example.com/users", false)
-		require.NoError(t, err)
-
-		value := contextargs.NewMetaInput()
-		value.Input = "https://example.com/users"
-		//nolint:exhaustruct,exhaustruct_v5 // only the fields under test are set
-		value.ReqResp = &inputtypes.RequestResponse{
-			URL:     *target,
-			Request: &inputtypes.HttpRequest{Method: method},
-		}
-
-		return &metaInputProvider{values: []*contextargs.MetaInput{value}}
+	withMethod := func(method string) string {
+		return requestDigest(t, func(value *contextargs.MetaInput) {
+			value.ReqResp.Request.Method = method
+		})
 	}
 
-	require.NotEqual(t, inputsDigest(withMethod(t, "GET")), inputsDigest(withMethod(t, "POST")))
-	require.Equal(t, inputsDigest(withMethod(t, "GET")), inputsDigest(withMethod(t, "GET")))
+	require.NotEqual(t, withMethod("GET"), withMethod("POST"))
+	require.Equal(t, withMethod("GET"), withMethod("GET"))
+
+	withURL := func(rawURL string) string {
+		return requestDigest(t, func(value *contextargs.MetaInput) {
+			parsed, err := urlutil.ParseURL(rawURL, false)
+			require.NoError(t, err)
+			value.ReqResp.URL = *parsed
+		})
+	}
+	require.NotEqual(t, withURL("https://example.com/users"), withURL("https://example.com/admins"))
+
+	withBody := func(body string) string {
+		return requestDigest(t, func(value *contextargs.MetaInput) {
+			value.ReqResp.Request.Body = body
+		})
+	}
+	require.NotEqual(t, withBody("one"), withBody("two"))
+
+	withRaw := func(raw string) string {
+		return requestDigest(t, func(value *contextargs.MetaInput) {
+			value.ReqResp.Request.Raw = raw
+		})
+	}
+	require.NotEqual(t, withRaw("GET /users HTTP/1.1\r\n\r\n1"), withRaw("GET /users HTTP/1.1\r\n\r\n2"))
+
+	withCustomIP := func(ip string) string {
+		return requestDigest(t, func(value *contextargs.MetaInput) {
+			value.CustomIP = ip
+		})
+	}
+	require.NotEqual(t, withCustomIP("192.0.2.1"), withCustomIP("192.0.2.2"))
+}
+
+// Passive scans run a capture entry's response, and fuzzing uses its path
+// params, so both are part of the target identity.
+func TestInputsDigestIncludesResponseAndPathParams(t *testing.T) {
+	withResponse := func(raw string) string {
+		return requestDigest(t, func(value *contextargs.MetaInput) {
+			//nolint:exhaustruct,exhaustruct_v5 // only the fields under test are set
+			value.ReqResp.Response = &inputtypes.HttpResponse{Raw: raw}
+		})
+	}
+	require.NotEqual(t,
+		withResponse("HTTP/1.1 200 OK\r\n\r\none"),
+		withResponse("HTTP/1.1 200 OK\r\n\r\ntwo"),
+	)
+	require.Equal(t,
+		withResponse("HTTP/1.1 200 OK\r\n\r\none"),
+		withResponse("HTTP/1.1 200 OK\r\n\r\none"),
+	)
+
+	withPathParams := func(params map[string]string) string {
+		return requestDigest(t, func(value *contextargs.MetaInput) {
+			value.ReqResp.PathParams = params
+		})
+	}
+	first := withPathParams(map[string]string{"3": "book_title"})
+	second := withPathParams(map[string]string{"3": "author"})
+	require.NotEqual(t, first, second)
+
+	same := map[string]string{"1": "tenant", "2": "user", "3": "book_title", "4": "chapter", "5": "page"}
+	expected := withPathParams(same)
+	for range 20 {
+		require.Equal(t, expected, withPathParams(map[string]string{
+			"1": "tenant", "2": "user", "3": "book_title", "4": "chapter", "5": "page",
+		}))
+	}
 }
 
 // An early interrupt keeps the loaded checkpoint's own digest until the final
@@ -217,10 +293,11 @@ func TestEarlySaveKeepsCheckpointDigestBeforeFiltering(t *testing.T) {
 type blockingInputsProvider struct {
 	provider.InputProvider
 
-	inputs  []string
-	started chan struct{}
-	release chan struct{}
-	closed  bool
+	inputs   []string
+	started  chan struct{}
+	release  chan struct{}
+	setValue string
+	closed   bool
 }
 
 func (p *blockingInputsProvider) Count() int64 { return int64(len(p.inputs)) }
@@ -239,6 +316,10 @@ func (p *blockingInputsProvider) Iterate(callback func(value *contextargs.MetaIn
 	}
 }
 func (p *blockingInputsProvider) Close() { p.closed = true }
+func (p *blockingInputsProvider) SetWithExclusions(_ string, value string) error {
+	p.setValue = value
+	return nil
+}
 
 type noopProgress struct{}
 
@@ -312,6 +393,67 @@ func TestSavedInputsDigestDoesNotRaceWithProviderSwap(t *testing.T) {
 	require.Equal(t, inputsDigest(&inputsProvider{inputs: []string{"a"}}), <-digest)
 	<-swapped
 	require.Equal(t, []string{"b"}, runner.inputProvider.(*inputsProvider).inputs)
+}
+
+// An interrupt hashing the input list must not race with -uncover adding a
+// host to the provider.
+func TestSavedInputsDigestWaitsForUncoveredInput(t *testing.T) {
+	target := &blockingInputsProvider{
+		inputs:  []string{"a"},
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	runner := &Runner{inputProvider: target}
+
+	digest := make(chan string, 1)
+	go func() {
+		digest <- runner.savedInputsDigest()
+	}()
+
+	<-target.started
+	added := make(chan struct{})
+	go func() {
+		runner.setInputWithExclusions("exec", "b")
+		close(added)
+	}()
+
+	select {
+	case <-added:
+		close(target.release)
+		<-digest
+		t.Fatal("the input provider was changed while its digest was still being taken")
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	close(target.release)
+	require.Equal(t, inputsDigest(&inputsProvider{inputs: []string{"a"}}), <-digest)
+	<-added
+	require.Equal(t, "b", target.setValue)
+}
+
+// A fresh scan closed before the interrupt saves its checkpoint still records
+// the digest of the list its positions index.
+func TestFreshScanSaveAfterCloseKeepsDigest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "resume.cfg")
+	inputs := []string{"a", "b"}
+
+	resumeCfg := types.NewResumeCfg()
+	//nolint:exhaustruct,exhaustruct_v5 // zero values are the defaults
+	resumeCfg.ResumeFrom["template"] = &types.ResumeInfo{InFlight: map[uint32]struct{}{0: {}}}
+	//nolint:exhaustruct,exhaustruct_v5 // only the fields under test are set
+	runner := &Runner{
+		inputProvider: &inputsProvider{inputs: inputs},
+		resumeCfg:     resumeCfg,
+		options:       types.DefaultOptions(),
+		progress:      noopProgress{},
+	}
+
+	runner.Close()
+	require.NoError(t, runner.SaveResumeConfig(path))
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(data), inputsDigest(&inputsProvider{inputs: inputs}))
 }
 
 // metaInputProvider is a fixed list of inputs, raw requests included.

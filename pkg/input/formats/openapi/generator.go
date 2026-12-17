@@ -69,13 +69,16 @@ func GenerateRequestsFromSchema(schema *openapi3.T, opts formats.InputFormatOpti
 		// A trailing slash, as in "https://host/", would double the slash in front of every path.
 		serverPath := strings.TrimSuffix(u.Path, "/")
 
-		for path, v := range schema.Paths.Map() {
+		paths := schema.Paths.Map()
+		for _, path := range slices.Sorted(maps.Keys(paths)) {
+			v := paths[path]
 			// a path item can have parameters
 			ops := v.Operations()
 			// Exactly one slash joins the server path and the operation path,
 			// whether or not the path key has a leading slash.
 			requestPath := serverPath + "/" + strings.TrimPrefix(path, "/")
-			for method, ov := range ops {
+			for _, method := range slices.Sorted(maps.Keys(ops)) {
+				ov := ops[method]
 				// An override need not use an unsupported global security scheme.
 				if ov.Security == nil && globalSecurityErr != nil {
 					return globalSecurityErr
