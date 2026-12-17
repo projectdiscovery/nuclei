@@ -354,7 +354,15 @@ func TestMatchDSLAdjacentEmptyMarkers(t *testing.T) {
 // that keeps the empty string. The rendered argument is still an empty needle,
 // while a helper that adds text of its own is a real needle.
 func TestMatchDSLHelperWrappedEmptyNeedles(t *testing.T) {
-	data := map[string]interface{}{"body": "hello alice", "empty": "", "empty2": "", "token": ""}
+	data := map[string]interface{}{
+		"body":   "hello alice",
+		"empty":  "",
+		"empty2": "",
+		"token":  "",
+		"olleh":  "olleh",
+		"xhello": "xhello",
+		"hellox": "hellox",
+	}
 
 	for _, tc := range []struct {
 		expression string
@@ -374,10 +382,156 @@ func TestMatchDSLHelperWrappedEmptyNeedles(t *testing.T) {
 		{expression: `starts_with(body, tolower('{{token}}'), 'absent')`, want: false},
 		{expression: `contains(body, concat('{{empty}}', 'alice'))`, want: true},
 		{expression: `contains(body, tolower('{{empty}}alice'))`, want: true},
+		{expression: `contains(body, reverse('{{token}}'))`, want: false},
+		{expression: `contains(body, trim_left('{{token}}', 'x'))`, want: false},
+		{expression: `contains(body, trimleft('{{token}}', 'x'))`, want: false},
+		{expression: `contains(body, trim_right('{{token}}', 'x'))`, want: false},
+		{expression: `contains(body, trimright('{{token}}', 'x'))`, want: false},
+		{expression: `contains(body, trim_prefix('{{token}}', 'x'))`, want: false},
+		{expression: `contains(body, trimprefix('{{token}}', 'x'))`, want: false},
+		{expression: `contains(body, trim_suffix('{{token}}', 'x'))`, want: false},
+		{expression: `contains(body, trimsuffix('{{token}}', 'x'))`, want: false},
+		{expression: `contains(body, reverse('{{olleh}}'))`, want: true},
+		{expression: `contains(body, trim_left('{{xhello}}', 'x'))`, want: true},
+		{expression: `contains(body, trimleft('{{xhello}}', 'x'))`, want: true},
+		{expression: `contains(body, trim_right('{{hellox}}', 'x'))`, want: true},
+		{expression: `contains(body, trimright('{{hellox}}', 'x'))`, want: true},
+		{expression: `contains(body, trim_prefix('{{xhello}}', 'x'))`, want: true},
+		{expression: `contains(body, trimprefix('{{xhello}}', 'x'))`, want: true},
+		{expression: `contains(body, trim_suffix('{{hellox}}', 'x'))`, want: true},
+		{expression: `contains(body, trimsuffix('{{hellox}}', 'x'))`, want: true},
+		{expression: `contains(body, replace('{{token}}', '-', '_'))`, want: false},
+		{expression: `contains(body, replace('{{token}}', '', 'hello'))`, want: true},
+		{expression: `contains(body, replace('hello', 'hello', '{{token}}'))`, want: false},
+		{expression: `contains(body, replace('hello', 'x', '{{token}}'))`, want: true},
+		{expression: `contains(body, url_encode('{{token}}'))`, want: false},
+		{expression: `contains(body, url_encode('{{token}}', 1))`, want: false},
+		{expression: `contains(body, url_decode('{{token}}'))`, want: false},
+		{expression: `contains(body, base64('{{token}}'))`, want: false},
+		{expression: `contains(body, base64_decode('{{token}}'))`, want: false},
+		{expression: `contains(body, to_slug('{{token}}'))`, want: false},
+		{expression: `contains(body, hex_encode('{{token}}'))`, want: false},
+		{expression: `contains(body, hex_decode('{{token}}'))`, want: false},
+		{expression: `contains(body, unicode_encode('{{token}}'))`, want: false},
+		{expression: `contains(body, unicode_decode('{{token}}'))`, want: false},
+		{expression: `contains(body, html_escape('{{token}}'))`, want: false},
+		{expression: `contains(body, html_escape('{{token}}', 1))`, want: false},
+		{expression: `contains(body, html_unescape('{{token}}'))`, want: false},
+		{expression: `contains(body, remove_bad_chars('{{token}}', 'x'))`, want: false},
+		{expression: `contains(body, concat('', '{{token}}'))`, want: false},
+		{expression: `contains(body, concat('{{token}}', ''))`, want: false},
+		{expression: `contains(body, concat('', '{{token}}', 'hello'))`, want: true},
+		{expression: `contains(body, trim('hello alice', '{{token}}'))`, want: true},
+		{expression: `contains(body, '{{empty}}' + '{{empty2}}')`, want: false},
+		{expression: `contains(body, ('{{empty}}' + '{{empty2}}'))`, want: false},
+		{expression: `contains_all(body, '{{empty}}' + '{{empty2}}', 'hello')`, want: true},
+		{expression: `contains_any(body, '{{empty}}' + '{{empty2}}', 'absent')`, want: false},
+		{expression: `starts_with(body, '{{empty}}' + '{{empty2}}', 'hello')`, want: true},
+		{expression: `contains(body, 'hello' + '{{empty}}')`, want: true},
 	} {
 		t.Run(tc.expression, func(t *testing.T) {
 			matcher := compileDSLMatcher(t, "or", false, tc.expression)
 			require.Equal(t, tc.want, matcher.MatchDSL(data), "the rendered helper argument decides whether it is empty")
 		})
 	}
+
+	newline := map[string]interface{}{"body": "hello alice\n", "token": ""}
+	matcher := compileDSLMatcher(t, "or", false, `contains(body, base64_py('{{token}}'))`)
+	require.True(t, matcher.MatchDSL(newline), "base64_py of the empty string is a newline, not an empty needle")
+}
+
+// TestMatchDSLUnderscoreFreeAliasEmptyNeedles covers the aliases dsl registers
+// without underscores for every search and helper call.
+func TestMatchDSLUnderscoreFreeAliasEmptyNeedles(t *testing.T) {
+	data := map[string]interface{}{
+		"body":   "hello alice\nsecond line",
+		"empty":  "",
+		"empty2": "",
+	}
+
+	for _, tc := range []struct {
+		expression string
+		want       bool
+	}{
+		{expression: `startswith(body, '{{empty}}')`, want: false},
+		{expression: `startswith(body, '{{empty}}', 'hello')`, want: true},
+		{expression: `startswith(body, 'hello', '{{empty}}')`, want: true},
+		{expression: `startswith(body, '{{empty}}', 'absent')`, want: false},
+		{expression: `endswith(body, '{{empty}}')`, want: false},
+		{expression: `endswith(body, '{{empty}}', 'line')`, want: true},
+		{expression: `endswith(body, 'line', '{{empty}}')`, want: true},
+		{expression: `endswith(body, '{{empty}}', 'absent')`, want: false},
+		{expression: `containsall(body, '{{empty}}', 'hello')`, want: true},
+		{expression: `containsall(body, '{{empty}}', 'absent')`, want: false},
+		{expression: `containsall(body, '{{empty}}')`, want: false},
+		{expression: `containsany(body, '{{empty}}', 'alice')`, want: true},
+		{expression: `containsany(body, '{{empty}}')`, want: false},
+		{expression: `linestartswith(body, '{{empty}}', 'second')`, want: true},
+		{expression: `linestartswith(body, '{{empty}}', 'absent')`, want: false},
+		{expression: `linestartswith(body, '{{empty}}')`, want: false},
+		{expression: `lineendswith(body, '{{empty}}', 'line')`, want: true},
+		{expression: `lineendswith(body, '{{empty}}', 'absent')`, want: false},
+		{expression: `lineendswith(body, '{{empty}}')`, want: false},
+		{expression: `regexall('{{empty}}', body)`, want: false},
+		{expression: `regexany('{{empty}}', body)`, want: false},
+		{expression: `regexall('^hello', body)`, want: true},
+		{expression: `regexany('^hello', body)`, want: true},
+		{expression: `regexall('^hello', '{{empty}}')`, want: false},
+		{expression: `regexany('^hello', '{{empty}}')`, want: false},
+		{expression: `contains(body, replace('{{empty}}', '-', '_'))`, want: false},
+		{expression: `contains(body, base64('{{empty}}'))`, want: false},
+		{expression: `contains(body, base64decode('{{empty}}'))`, want: false},
+		{expression: `contains(body, toslug('{{empty}}'))`, want: false},
+		{expression: `contains(body, urlencode('{{empty}}'))`, want: false},
+		{expression: `contains(body, htmlunescape('{{empty}}'))`, want: false},
+		{expression: `contains(body, removebadchars('{{empty}}', 'x'))`, want: false},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			matcher := compileDSLMatcher(t, "or", false, tc.expression)
+			require.Equal(t, tc.want, matcher.MatchDSL(data), "the alias behaves like the call it names")
+		})
+	}
+}
+
+// TestMatchDSLEmptyNeedleCoverageForVariants covers the condition and polarity
+// rules for the variadic, line, regex and helper paths.
+func TestMatchDSLEmptyNeedleCoverageForVariants(t *testing.T) {
+	data := map[string]interface{}{
+		"body":        "hello alice\nsecond line",
+		"empty":       "",
+		"empty2":      "",
+		"status_code": 200,
+	}
+
+	expressions := []string{
+		`starts_with(body, '{{empty}}')`,
+		`ends_with(body, '{{empty}}')`,
+		`line_starts_with(body, '{{empty}}')`,
+		`line_ends_with(body, '{{empty}}')`,
+		`contains_any(body, '{{empty}}')`,
+		`contains_all(body, '{{empty}}')`,
+		`regex_all('{{empty}}', body)`,
+		`regex_any('{{empty}}', body)`,
+		`contains(body, tolower('{{empty}}'))`,
+		`contains(body, '{{empty}}' + '{{empty2}}')`,
+	}
+
+	for _, expression := range expressions {
+		t.Run(expression, func(t *testing.T) {
+			alone := compileDSLMatcher(t, "or", false, expression)
+			require.False(t, alone.MatchDSL(data))
+
+			or := compileDSLMatcher(t, "or", false, expression, `status_code == 200`)
+			require.True(t, or.MatchDSL(data))
+
+			and := compileDSLMatcher(t, "and", false, expression, `status_code == 200`)
+			require.False(t, and.MatchDSL(data), "and cannot be satisfied by an empty needle")
+
+			negative := compileDSLMatcher(t, "or", true, expression)
+			require.True(t, negative.MatchDSL(data), "a negative matcher keeps the answer dev gives before inverting it")
+		})
+	}
+
+	kept := compileDSLMatcher(t, "and", false, `starts_with(body, '{{empty}}', 'hello')`, `status_code == 200`)
+	require.True(t, kept.MatchDSL(data), "a variadic call with a needle left is still a check")
 }

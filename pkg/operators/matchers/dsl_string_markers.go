@@ -123,7 +123,7 @@ func checksWithEmptyNeedle(expression string, emptySpans []textSpan) bool {
 	}
 
 	arguments := callArguments(expression, open, close)
-	needles := needleArguments(function)
+	needles := needleArguments(function, len(arguments))
 	if len(needles) == 0 {
 		return false
 	}
@@ -195,12 +195,18 @@ func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (strin
 // hasVariadicNeedles reports whether the call searches with every argument
 // after the first one, each of which is a needle.
 func hasVariadicNeedles(function string) bool {
-	switch function {
-	case "contains_all", "contains_any", "starts_with", "ends_with", "line_starts_with", "line_ends_with":
+	switch normalizeFunctionName(function) {
+	case "containsall", "containsany", "startswith", "endswith", "linestartswith", "lineendswith":
 		return true
 	}
 
 	return false
+}
+
+// normalizeFunctionName removes the underscores dsl allows to be left out of
+// its helper names, so contains_all and containsall name the same call.
+func normalizeFunctionName(function string) string {
+	return strings.ReplaceAll(function, "_", "")
 }
 
 // needleArguments reports, per argument of a search call, whether that argument
@@ -208,23 +214,17 @@ func hasVariadicNeedles(function string) bool {
 // makes a call true for every response. The same empty value in another
 // argument is a value like any other, so contains('{{empty}}', 'patched') and
 // regex('^$', '{{empty}}') are real checks and keep their answer.
-func needleArguments(function string) []bool {
-	switch function {
-	case "contains":
-		return needlesAt(1)
-	case "regex", "regex_all", "regex_any":
-		return needlesAt(0)
-	}
-
-	return nil
-}
-
-// needlesAt marks the given argument positions as needles, and every position
-// after the first one for a call that takes any number of needles.
-func needlesAt(positions ...int) []bool {
-	needles := make([]bool, positions[len(positions)-1]+2)
-	for _, position := range positions {
-		needles[position] = true
+func needleArguments(function string, count int) []bool {
+	needles := make([]bool, count)
+	switch normalizeFunctionName(function) {
+	case "contains", "containsall", "containsany", "startswith", "endswith", "linestartswith", "lineendswith":
+		for position := 1; position < count; position++ {
+			needles[position] = true
+		}
+	case "regex", "regexall", "regexany":
+		if count > 0 {
+			needles[0] = true
+		}
 	}
 
 	return needles
@@ -282,17 +282,39 @@ func emptyLiteralArguments(expression string, arguments []textSpan, emptySpans [
 }
 
 func isEmptyLiteralArgument(expression string, argument textSpan, emptySpans []textSpan) bool {
+	empty, marker := emptyArgumentValue(expression, argument, emptySpans)
+	return empty && marker
+}
+
+// emptyArgumentValue reports whether an argument evaluates to the empty string
+// when the marked literals rendered empty, and whether one of those markers
+// contributed to that empty value. A literal that was written empty on purpose
+// is empty without a marker, so it only counts inside a helper that still has a
+// rendered-empty marker elsewhere.
+func emptyArgumentValue(expression string, argument textSpan, emptySpans []textSpan) (bool, bool) {
 	start, end := trimSpan(expression, argument.start, argument.end)
+	start, end = stripWrappingParens(expression, start, end)
 	if start >= end {
-		return false
+		return false, false
 	}
 
-	first := expression[start]
-	if (first == '\'' || first == '"') && end-start >= 2 && expression[end-1] == first {
-		return hasSpan(emptySpans, start+1, end-1)
+	if terms, ok := splitTopLevel(expression, start, end, '+'); ok {
+		marker := false
+		for _, term := range terms {
+			empty, termMarker := emptyArgumentValue(expression, term, emptySpans)
+			if !empty {
+				return false, false
+			}
+			marker = marker || termMarker
+		}
+		return true, marker
 	}
 
-	return isEmptyHelperCall(expression, start, end, emptySpans)
+	if value, marker, ok := knownLiteralValue(expression, start, end, emptySpans); ok {
+		return value == "", marker
+	}
+
+	return emptyHelperCallValue(expression, start, end, emptySpans)
 }
 
 func trimSpan(expression string, start, end int) (int, int) {
@@ -316,35 +338,206 @@ func hasSpan(spans []textSpan, start, end int) bool {
 	return false
 }
 
-func isEmptyHelperCall(expression string, start, end int, emptySpans []textSpan) bool {
+// knownLiteralValue returns the value of a string literal when it has no
+// marker whose rendered value is unknown, and reports whether an empty marker
+// is the reason it is empty.
+func knownLiteralValue(expression string, start, end int, emptySpans []textSpan) (string, bool, bool) {
+	if end-start < 2 {
+		return "", false, false
+	}
+	first := expression[start]
+	if (first != '\'' && first != '"') || expression[end-1] != first {
+		return "", false, false
+	}
+	for index := start + 1; index < end-1; index++ {
+		if expression[index] == '\\' {
+			index++
+			continue
+		}
+		if expression[index] == first {
+			return "", false, false
+		}
+	}
+	if hasSpan(emptySpans, start+1, end-1) {
+		return "", true, true
+	}
+	content := expression[start+1 : end-1]
+	if strings.Contains(content, "{{") {
+		return "", false, false
+	}
+	return content, false, true
+}
+
+func knownStringValue(expression string, argument textSpan, emptySpans []textSpan) (string, bool, bool) {
+	start, end := trimSpan(expression, argument.start, argument.end)
+	start, end = stripWrappingParens(expression, start, end)
+	if value, marker, ok := knownLiteralValue(expression, start, end, emptySpans); ok {
+		return value, marker, true
+	}
+	if empty, marker := emptyArgumentValue(expression, textSpan{start: start, end: end}, emptySpans); empty {
+		return "", marker, true
+	}
+	return "", false, false
+}
+
+func emptyHelperCallValue(expression string, start, end int, emptySpans []textSpan) (bool, bool) {
 	function, open, close, ok := soleCallParens(expression[start:end])
 	if !ok {
-		return false
+		return false, false
 	}
+	function = normalizeFunctionName(function)
 	arguments := callArguments(expression[start:end], open, close)
+	argument := func(index int) textSpan {
+		return absoluteSpan(start, arguments[index])
+	}
+
 	switch function {
-	case "to_lower", "tolower", "to_upper", "toupper",
-		"trim_space", "trimspace", "reverse":
+	case "tolower", "toupper", "toslug", "trimspace", "reverse",
+		"tostring", "base64", "base64decode", "urldecode",
+		"hexdecode", "unicodeencode", "unicodedecode", "htmlunescape":
 		if len(arguments) != 1 {
-			return false
+			return false, false
 		}
-		return isEmptyLiteralArgument(expression, absoluteSpan(start, arguments[0]), emptySpans)
-	case "trim", "trim_left", "trimleft", "trim_right", "trimright",
-		"trim_prefix", "trimprefix", "trim_suffix", "trimsuffix":
+		return emptyArgumentValue(expression, argument(0), emptySpans)
+	case "urlencode", "hexencode", "htmlescape":
 		if len(arguments) < 1 {
-			return false
+			return false, false
 		}
-		return isEmptyLiteralArgument(expression, absoluteSpan(start, arguments[0]), emptySpans)
+		return emptyArgumentValue(expression, argument(0), emptySpans)
+	case "trim", "trimleft", "trimright", "trimprefix", "trimsuffix", "removebadchars":
+		if len(arguments) < 1 {
+			return false, false
+		}
+		return emptyArgumentValue(expression, argument(0), emptySpans)
 	case "concat":
-		for _, argument := range arguments {
-			if !isEmptyLiteralArgument(expression, absoluteSpan(start, argument), emptySpans) {
+		marker := false
+		for index := range arguments {
+			empty, argumentMarker := emptyArgumentValue(expression, argument(index), emptySpans)
+			if !empty {
+				return false, false
+			}
+			marker = marker || argumentMarker
+		}
+		return true, marker
+	case "replace":
+		if len(arguments) != 3 {
+			return false, false
+		}
+		return emptyReplaceValue(expression, argument(0), argument(1), argument(2), emptySpans)
+	default:
+		return false, false
+	}
+}
+
+// emptyReplaceValue follows strings.ReplaceAll for the cases where all three
+// arguments are known, so replace('-', '-', '{{empty}}') is empty as well as
+// replace('{{empty}}', '-', '_'). When an argument renders to something
+// unknown, an empty input stays empty unless an empty old value is replaced
+// with a non-empty string.
+func emptyReplaceValue(expression string, input, old, replacement textSpan, emptySpans []textSpan) (bool, bool) {
+	inputValue, inputMarker, inputKnown := knownStringValue(expression, input, emptySpans)
+	oldValue, oldMarker, oldKnown := knownStringValue(expression, old, emptySpans)
+	newValue, newMarker, newKnown := knownStringValue(expression, replacement, emptySpans)
+	if inputKnown && oldKnown && newKnown {
+		result := strings.ReplaceAll(inputValue, oldValue, newValue)
+		return result == "", inputMarker || oldMarker || newMarker
+	}
+
+	inputEmpty, inputEmptyMarker := emptyArgumentValue(expression, input, emptySpans)
+	if !inputEmpty {
+		return false, false
+	}
+	oldEmpty, oldEmptyMarker := emptyArgumentValue(expression, old, emptySpans)
+	newEmpty, newEmptyMarker := emptyArgumentValue(expression, replacement, emptySpans)
+	if oldEmpty && !newEmpty {
+		return false, false
+	}
+	return true, inputEmptyMarker || oldEmpty && oldEmptyMarker || newEmpty && newEmptyMarker
+}
+
+func stripWrappingParens(expression string, start, end int) (int, int) {
+	for start < end {
+		start = skipSpaces(expression, start)
+		for end > start && isSpaceByte(expression[end-1]) {
+			end--
+		}
+		if start >= end || expression[start] != '(' || expression[end-1] != ')' {
+			break
+		}
+		if !parensWrapWhole(expression, start, end) {
+			break
+		}
+		start++
+		end--
+	}
+	return start, end
+}
+
+func parensWrapWhole(expression string, start, end int) bool {
+	depth := 0
+	var quote byte
+	for index := start; index < end; index++ {
+		char := expression[index]
+		switch {
+		case char == '\\' && quote != 0:
+			index++
+		case char == '\'' || char == '"':
+			if quote == 0 {
+				quote = char
+			} else if char == quote {
+				quote = 0
+			}
+		case quote != 0:
+		case char == '(':
+			depth++
+		case char == ')':
+			depth--
+			if depth < 0 || depth == 0 && index != end-1 {
 				return false
 			}
 		}
-		return true
-	default:
-		return false
 	}
+	return depth == 0
+}
+
+// splitTopLevel splits the span on separator bytes that sit outside string
+// literals and parentheses.
+func splitTopLevel(expression string, start, end int, separator byte) ([]textSpan, bool) {
+	var (
+		spans     []textSpan
+		depth     int
+		quote     byte
+		termStart = start
+		found     bool
+	)
+	for index := start; index < end; index++ {
+		char := expression[index]
+		switch {
+		case char == '\\' && quote != 0:
+			index++
+		case char == '\'' || char == '"':
+			if quote == 0 {
+				quote = char
+			} else if char == quote {
+				quote = 0
+			}
+		case quote != 0:
+		case char == '(':
+			depth++
+		case char == ')':
+			if depth > 0 {
+				depth--
+			}
+		case char == separator && depth == 0:
+			spans = append(spans, textSpan{start: termStart, end: index})
+			termStart = index + 1
+			found = true
+		}
+	}
+	if !found {
+		return nil, false
+	}
+	return append(spans, textSpan{start: termStart, end: end}), true
 }
 
 func absoluteSpan(offset int, span textSpan) textSpan {
