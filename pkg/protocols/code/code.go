@@ -363,6 +363,16 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	data["type"] = request.Type().String()
 	data["response"] = dataOutputString // response contains filtered output (eg without trailing \n)
 	data["input"] = input.MetaInput.Input
+	// host and matched are the parts the generated template docs promise for a
+	// code request, and both are the target this request ran on, as they are in
+	// the javascript protocol. Without them a matcher on either part found
+	// nothing and silently never matched.
+	if _, ok := data["host"]; !ok {
+		data["host"] = input.MetaInput.Input
+	}
+	if _, ok := data["matched"]; !ok {
+		data["matched"] = input.MetaInput.Input
+	}
 	data["template-path"] = request.options.TemplatePath
 	data["template-id"] = request.options.TemplateID
 	data["template-info"] = request.options.TemplateInfo
