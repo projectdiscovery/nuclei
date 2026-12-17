@@ -225,8 +225,9 @@ func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (an
 
 	switch config.GetTemplateFormatFromExt(templatePath) {
 	case config.JSON:
+		data = bytes.TrimPrefix(data, utf8BOM)
 		if p.NoStrictSyntax {
-			err = json.Unmarshal(data, template)
+			err = json.NewDecoder(bytes.NewReader(data)).Decode(template)
 		} else {
 			err = template.unmarshalJSONStrict(data)
 		}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/stretchr/testify/require"
 )
@@ -199,4 +200,102 @@ func TestParseTemplateFromReaderRejectsUnknownFields(t *testing.T) {
 			require.Contains(t, err.Error(), "unknown field")
 		})
 	}
+}
+
+func TestParseTemplateFromReaderLaxAcceptsTrailingData(t *testing.T) {
+	setup()
+
+	const source = `{
+  "id": "reader-json-lax-trailing",
+  "info": {"name": "reader json lax trailing", "author": "pdteam", "severity": "info"},
+  "http": [{"method": "GET", "path": ["{{BaseURL}}"]}]
+}
+{"id": "hijack", "info": {"name": "x", "author": "y", "severity": "high"}}
+`
+	opts := executerOpts.Copy()
+	opts.Options = opts.Options.Copy()
+	opts.Options.NoStrictSyntax = true
+	opts.Parser = templates.NewParser()
+	parsed, err := templates.ParseTemplateFromReader(strings.NewReader(source), nil, opts)
+	require.NoError(t, err)
+	require.Equal(t, "reader-json-lax-trailing", parsed.ID)
+
+	const comment = `{"id":"reader-json-lax-comment","info":{"name":"n","author":"a","severity":"info"},"http":[{"method":"GET","path":["{{BaseURL}}"]}]} # trailing comment
+`
+	opts = executerOpts.Copy()
+	opts.Options = opts.Options.Copy()
+	opts.Options.NoStrictSyntax = true
+	opts.Parser = templates.NewParser()
+	parsed, err = templates.ParseTemplateFromReader(strings.NewReader(comment), nil, opts)
+	require.NoError(t, err)
+	require.Equal(t, "reader-json-lax-comment", parsed.ID)
+}
+
+func TestParseTemplateUsesParserNoStrictSyntax(t *testing.T) {
+	setup()
+
+	const source = `{"id":"parser-lax","idz":"x","info":{"name":"n","author":"a","severity":"info"},"http":[{"method":"GET","path":["{{BaseURL}}"]}]}`
+	opts := executerOpts.Copy()
+	opts.Options = opts.Options.Copy()
+	opts.Options.NoStrictSyntax = false
+	parser := templates.NewParser()
+	parser.NoStrictSyntax = true
+	opts.Parser = parser
+	parsed, err := templates.ParseTemplateFromReader(strings.NewReader(source), nil, opts)
+	require.NoError(t, err)
+	require.Equal(t, "parser-lax", parsed.ID)
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "parser-lax.json")
+	require.NoError(t, os.WriteFile(path, []byte(source), 0o600))
+	opts = executerOpts.Copy()
+	opts.Options = opts.Options.Copy()
+	opts.Options.NoStrictSyntax = false
+	freshParser := templates.NewParser()
+	freshParser.NoStrictSyntax = true
+	opts.Parser = freshParser
+	parsed, err = templates.Parse(path, nil, opts)
+	require.NoError(t, err)
+	require.Equal(t, "parser-lax", parsed.ID)
+}
+
+func TestParseTemplateLaxAcceptsTrailingJSONFile(t *testing.T) {
+	setup()
+
+	const source = `{
+  "id": "file-json-lax-trailing",
+  "info": {"name": "file json lax trailing", "author": "pdteam", "severity": "info"},
+  "http": [{"method": "GET", "path": ["{{BaseURL}}"]}]
+}
+{"id": "hijack", "info": {"name": "x", "author": "y", "severity": "high"}}
+`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lax-trailing.json")
+	require.NoError(t, os.WriteFile(path, []byte(source), 0o600))
+	parser := templates.NewParser()
+	parser.NoStrictSyntax = true
+	parsed, err := parser.ParseTemplate(path, disk.NewCatalog(""))
+	require.NoError(t, err)
+	template, ok := parsed.(*templates.Template)
+	require.True(t, ok)
+	require.Equal(t, "file-json-lax-trailing", template.ID)
+}
+
+func TestParserParseTemplateDecodesJSONWithByteOrderMark(t *testing.T) {
+	setup()
+
+	const source = "\xef\xbb\xbf" + `{
+  "id": "parser-json-bom",
+  "info": {"name": "parser json bom", "author": "pdteam", "severity": "info"},
+  "http": [{"method": "GET", "path": ["{{BaseURL}}"]}]
+}`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bom.json")
+	require.NoError(t, os.WriteFile(path, []byte(source), 0o600))
+	parsed, err := templates.NewParser().ParseTemplate(path, disk.NewCatalog(""))
+	require.NoError(t, err)
+	template, ok := parsed.(*templates.Template)
+	require.True(t, ok)
+	require.Equal(t, "parser-json-bom", template.ID)
+	require.Len(t, template.RequestsHTTP, 1)
 }

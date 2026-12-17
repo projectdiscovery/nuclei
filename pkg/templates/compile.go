@@ -851,9 +851,16 @@ func parseTemplateNoVerify(data []byte, format config.TemplateFormat, srcOptions
 		data = bytes.TrimPrefix(data, utf8BOM)
 		// The reader path is as strict as the file path: a field the template
 		// model does not know is a typo the scan would silently ignore, and the
-		// lax decoder accepts it. -no-strict-syntax turns the check off for both.
-		if srcOptions != nil && srcOptions.Options != nil && srcOptions.Options.NoStrictSyntax {
-			err = json.Unmarshal(data, template)
+		// lax decoder accepts it. -no-strict-syntax turns the check off for both,
+		// and callers that configure a parser directly set its flag instead.
+		noStrictSyntax := srcOptions != nil && srcOptions.Options != nil && srcOptions.Options.NoStrictSyntax
+		if !noStrictSyntax && srcOptions != nil {
+			if parser, ok := srcOptions.Parser.(*Parser); ok && parser != nil && parser.NoStrictSyntax {
+				noStrictSyntax = true
+			}
+		}
+		if noStrictSyntax {
+			err = json.NewDecoder(bytes.NewReader(data)).Decode(template)
 		} else {
 			err = template.unmarshalJSONStrict(data)
 		}
