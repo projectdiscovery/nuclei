@@ -3,8 +3,10 @@ package loader
 import (
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -542,6 +544,13 @@ func (store *Store) LoadTemplateTags() (map[string]int, error) {
 }
 
 // LoadTemplatesOnlyMetadata loads only the metadata of the templates
+// comparePaths orders two paths by their slash form: the separator sorts
+// differently on Windows, so comparing the native form would keep a different
+// file when two share a template ID.
+func comparePaths(a, b string) int {
+	return strings.Compare(filepath.ToSlash(a), filepath.ToSlash(b))
+}
+
 func (store *Store) LoadTemplatesOnlyMetadata() error {
 	defer store.saveMetadataIndexOnce()
 
@@ -616,7 +625,9 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 	isListOrDisplay := store.config.ExecutorOptions.Options.TemplateList ||
 		store.config.ExecutorOptions.Options.TemplateDisplay
 
-	for templatePath := range validPaths {
+	// Path order decides which file is kept when two share a template ID, so
+	// the kept file doesn't depend on map iteration order.
+	for _, templatePath := range slices.SortedFunc(maps.Keys(validPaths), comparePaths) {
 		template, _, _ := templatesCache.Has(templatePath)
 		if template == nil {
 			continue
@@ -888,29 +899,9 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 	store.logErroredTemplates(errs)
 
 	loadedTemplates := sliceutil.NewSyncSlice[*templates.Template]()
-	loadedTemplateIDs := mapsutil.NewSyncLockMap[string, struct{}]()
 
 	loadTemplate := func(tmpl *templates.Template) {
-		if loadedTemplateIDs.Has(tmpl.ID) {
-			store.logger.Debug().Msgf("Skipping duplicate template ID '%s' from path '%s'", tmpl.ID, tmpl.Path)
-			return
-		}
-
-		_ = loadedTemplateIDs.Set(tmpl.ID, struct{}{})
-
 		loadedTemplates.Append(tmpl)
-		// increment signed/unsigned counters. RecordSignature creates the
-		// counter for verifiers registered at runtime, which SignatureStats
-		// does not preallocate.
-		if tmpl.Verified {
-			verifier := tmpl.TemplateVerifier
-			if verifier == "" {
-				verifier = keys.PDVerifier
-			}
-			templates.RecordSignature(verifier)
-		} else {
-			templates.RecordSignature(templates.Unsigned)
-		}
 	}
 
 	// noteExcludedByTag surfaces a template the index filter dropped because it
@@ -1107,10 +1098,38 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 	wgLoadTemplates.Wait()
 
 	sort.SliceStable(loadedTemplates.Slice, func(i, j int) bool {
-		return loadedTemplates.Slice[i].Path < loadedTemplates.Slice[j].Path
+		return comparePaths(loadedTemplates.Slice[i].Path, loadedTemplates.Slice[j].Path) < 0
 	})
 
-	return loadedTemplates.Slice, nil
+	// Templates are deduplicated by ID here rather than as they load: the load
+	// runs on several goroutines, so deciding on arrival kept whichever file
+	// finished first, and two runs could load different files with the same ID.
+	// The first path in the sorted order above is the one kept.
+	finalTemplates := make([]*templates.Template, 0, len(loadedTemplates.Slice))
+	loadedTemplateIDs := make(map[string]struct{}, len(loadedTemplates.Slice))
+	for _, tmpl := range loadedTemplates.Slice {
+		if _, ok := loadedTemplateIDs[tmpl.ID]; ok {
+			store.logger.Debug().Msgf("Skipping duplicate template ID '%s' from path '%s'", tmpl.ID, tmpl.Path)
+			continue
+		}
+		loadedTemplateIDs[tmpl.ID] = struct{}{}
+		finalTemplates = append(finalTemplates, tmpl)
+
+		// increment signed/unsigned counters. RecordSignature creates the
+		// counter for verifiers registered at runtime, which SignatureStats
+		// does not preallocate.
+		if tmpl.Verified {
+			verifier := tmpl.TemplateVerifier
+			if verifier == "" {
+				verifier = keys.PDVerifier
+			}
+			templates.RecordSignature(verifier)
+		} else {
+			templates.RecordSignature(templates.Unsigned)
+		}
+	}
+
+	return finalTemplates, nil
 }
 
 // IsHTTPBasedProtocolUsed returns true if http/headless protocol is being used for
