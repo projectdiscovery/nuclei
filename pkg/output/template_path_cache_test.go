@@ -156,6 +156,35 @@ func TestTemplatePathCacheIsBounded(t *testing.T) {
 	require.LessOrEqual(t, w.templatePaths.size(), maxTemplatePathEntries)
 }
 
+// A failure event with a verifier resolves its template path once and keeps
+// the verifier on the event it writes, so the write that follows hits the
+// entry the failure already stored instead of resolving again with no verifier.
+func TestWriteFailureResolvesTemplatePathOnce(t *testing.T) {
+	dir := t.TempDir()
+	templateFile := filepath.Join(dir, "http", "a.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(templateFile), 0o755))
+	require.NoError(t, os.WriteFile(templateFile, []byte("id: a\n"), 0o644))
+	withTemplatesDirectory(t, dir)
+
+	w := newTemplateTestWriter()
+	w.matcherStatus = true
+	before := templatePathResolutions.Load()
+	wrapped := &InternalWrappedEvent{InternalEvent: InternalEvent{
+		"template-path":     templateFile,
+		"template-id":       "a",
+		"template-verifier": keys.PDVerifier,
+		"type":              "http",
+		"host":              "http://example.com",
+		"response":          "HTTP/1.1 200 OK\r\n\r\nbody",
+	}}
+	require.NoError(t, w.WriteFailure(wrapped))
+	require.Equal(t, int64(1), templatePathResolutions.Load()-before)
+
+	require.NoError(t, w.WriteFailure(wrapped))
+	require.Equal(t, int64(1), templatePathResolutions.Load()-before)
+	require.Equal(t, 1, w.templatePaths.size())
+}
+
 // A template that matches many times must resolve its location once. This is
 // the behaviour the walk-per-result bug broke: the cache holds one entry after
 // a hundred results for the same template.
