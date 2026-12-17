@@ -1,7 +1,6 @@
 package websocket
 
 import (
-	"bufio"
 	"context"
 	"crypto/tls"
 	"fmt"
@@ -315,13 +314,14 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		return errors.Wrap(err, "could not connect to server")
 	}
 
+	if readBuffer != nil {
+		conn = &bufferedConn{Conn: conn, reader: readBuffer}
+	}
 	defer func() {
 		_ = conn.Close()
 	}()
 
 	responseBuilder := &strings.Builder{}
-	readBufferedResponse(readBuffer, responseBuilder)
-
 	events, requestOutput, stepDurations, err := request.readWriteInputWebsocket(conn, payloadValues, input, responseBuilder)
 	if err != nil {
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
@@ -380,23 +380,17 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	return nil
 }
 
-// readBufferedResponse copies the bytes already buffered after the upgrade
-// handshake without reading until EOF. io.Copy would keep reading from the
-// connection, which has no deadline until the request is written.
-func readBufferedResponse(readBuffer *bufio.Reader, responseBuilder *strings.Builder) {
-	if readBuffer == nil {
-		return
-	}
-	n := readBuffer.Buffered()
-	if n == 0 {
-		return
-	}
-	buffered, err := readBuffer.Peek(n)
-	if err != nil {
-		return
-	}
-	responseBuilder.Write(buffered)
-	_, _ = readBuffer.Discard(n)
+// bufferedConn reads through the bytes gobwas/ws buffered after the 101
+// response before reading from the connection again. A server can send a
+// WebSocket frame right after the handshake, and those bytes belong to the
+// frame reader. Writes still go straight to the connection.
+type bufferedConn struct {
+	net.Conn
+	reader io.Reader
+}
+
+func (c *bufferedConn) Read(p []byte) (int, error) {
+	return c.reader.Read(p)
 }
 
 func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map[string]interface{}, input string, respBuilder *strings.Builder) (events map[string]interface{}, req string, durations []time.Duration, err error) {
