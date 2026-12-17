@@ -296,7 +296,10 @@ func (c *Config) SetTemplatesDir(dirPath string) {
 func (c *Config) setTemplatesDir(dirPath string) {
 	if dirPath != "" && !filepath.IsAbs(dirPath) {
 		cwd, _ := os.Getwd()
-		dirPath = filepath.Join(cwd, dirPath)
+		// Joined by hand: filepath.Join cleans the path, and a .. that follows a
+		// symlink has to be collapsed after the symlink is resolved. The root is
+		// compared canonically, so the components are kept as written here.
+		dirPath = cwd + string(filepath.Separator) + dirPath
 	}
 
 	c.m.Lock()

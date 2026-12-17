@@ -134,3 +134,35 @@ func TestGetTemplateDirMatchesCanonicalRoot(t *testing.T) {
 		t.Fatalf("GetTemplateDir = %q, want the canonical root %q", got, want)
 	}
 }
+
+// TestSetTemplatesDirResolvesRelativeSymlink covers the setter with a relative
+// path. It has to keep the components until the symlink in front of the .. is
+// resolved, or the recorded root is a directory the filesystem never opens.
+func TestSetTemplatesDirResolvesRelativeSymlink(t *testing.T) {
+	root := t.TempDir()
+	linkDir := filepath.Join(root, "a")
+	target := filepath.Join(root, "b", "deep")
+	for _, dir := range []string{linkDir, target} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("create %s: %v", dir, err)
+		}
+	}
+	if err := os.Symlink(target, filepath.Join(linkDir, "jump")); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+
+	t.Chdir(root)
+
+	config := &Config{}
+	config.setTemplatesDir("a" + string(filepath.Separator) + "jump" + string(filepath.Separator) + ".." + string(filepath.Separator) + "x")
+
+	// The recorded value keeps the components as written; what has to agree is
+	// the root it resolves to, which is what the version is compared against.
+	want := CanonicalTemplatesPath(filepath.Join(root, "b", "x"))
+	if got := CanonicalTemplatesPath(config.TemplatesDirectory); got != want {
+		t.Fatalf("recorded root resolves to %q, want %q", got, want)
+	}
+	if got := config.GetTemplateDir(); got != want {
+		t.Fatalf("GetTemplateDir = %q, want %q", got, want)
+	}
+}
