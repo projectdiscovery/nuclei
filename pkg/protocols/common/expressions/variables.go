@@ -274,7 +274,19 @@ func findVariableMatches(data string) [][]string {
 // It reads a template value and reports what that value depends on, so a
 // caller can work out which values have to be evaluated before it.
 func ReferencedNames(data string) []string {
-	reads := append(braceReferences(data), sectionReferences(data)...)
+	return referencedNames(data, nil)
+}
+
+// ReferencedNamesWithDeclared returns the names data reads when declared holds
+// the keys a plain placeholder can name. A marker whose whole text is a
+// declared key reads only that key, so the expression tokens of a hyphenated
+// key such as {{x-csrf-token}} are not reported as separate reads.
+func ReferencedNamesWithDeclared(data string, declared map[string]struct{}) []string {
+	return referencedNames(data, declared)
+}
+
+func referencedNames(data string, declared map[string]struct{}) []string {
+	reads := append(braceReferences(data, declared), sectionReferences(data)...)
 
 	var names []string
 	seen := make(map[string]struct{}, len(reads))
@@ -292,7 +304,7 @@ func ReferencedNames(data string) []string {
 }
 
 // braceReferences returns the names read by the {{ }} markers in data.
-func braceReferences(data string) []string {
+func braceReferences(data string, declared map[string]struct{}) []string {
 	var reads []string
 
 	// Markers are returned in order, so each one is found after the last.
@@ -316,6 +328,12 @@ func braceReferences(data string) []string {
 		// subtraction, yet each names a key. The caller drops candidates that
 		// are not declared keys.
 		reads = append(reads, match[1])
+
+		// A marker that names a declared key is a plain placeholder, even when
+		// the key also parses as an expression.
+		if _, ok := declared[match[1]]; ok {
+			continue
+		}
 
 		// An expression also reads the names of its variables.
 		compiled, err := compileExpression(match[1])
