@@ -390,6 +390,13 @@ func scanPlainName(data string, start int) (name string, end int, ok bool) {
 				return "", 0, false
 			}
 
+			// Only a name the renderer would look up is a key. Text holding a
+			// space or a parenthesis is an expression the target application
+			// evaluates, such as an n8n body, and is not ours to resolve.
+			if strings.ContainsAny(name, " \t()") {
+				return "", 0, false
+			}
+
 			return name, i + n, true
 		}
 	}

@@ -339,3 +339,19 @@ func TestContainsUnresolvedNestedMarker(t *testing.T) {
 		})
 	}
 }
+
+// TestContainsUnresolvedVariablesIgnoresTargetExpressions covers request bodies
+// that carry the target application's own templating. A body such as an n8n
+// expression holds a lone } inside the braces, and reading that as a key we
+// failed to resolve skips a request whose variables were all filled.
+func TestContainsUnresolvedVariablesIgnoresTargetExpressions(t *testing.T) {
+	for _, body := range []string{
+		"POST / HTTP/1.1\n\n{\"code\":\"{{ (function() { return 1; })() }}\"}",
+		`{"code":"{{ $json.items.map(i => { return i.id }) }}"}`,
+	} {
+		require.NoError(t, ContainsUnresolvedVariables(body), body)
+	}
+
+	// A placeholder the renderer would look up is still reported.
+	require.Error(t, ContainsUnresolvedVariables("prefix {{missing}} suffix"))
+}
