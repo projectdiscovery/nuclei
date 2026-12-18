@@ -448,7 +448,13 @@ func (store *Store) cacheValidatedMetadata(templatePath string, template *templa
 	// left unvalidated: only the parse can tell whether an included file changed.
 	// The source the parser caches is the preprocessed text, so the file itself
 	// is what says whether an include was merged into the parse.
-	if yamlutil.HasIncludes(source) || templateFileHasIncludes(templatePath) {
+	// The source the parser caches is the preprocessed text, so the file itself
+	// is what says whether an include was merged into the parse. A reread that
+	// fails leaves that question open, and an open question is not a validation:
+	// only the parse can answer it.
+	if yamlutil.HasIncludes(source) {
+		metadata.Validation = index.ValidationUnknown
+	} else if hasIncludes, known := templateFileHasIncludes(templatePath); !known || hasIncludes {
 		metadata.Validation = index.ValidationUnknown
 	} else if parser, ok := store.config.ExecutorOptions.Parser.(*templates.Parser); ok {
 		metadata.Validation = index.ValidationStrict
@@ -474,14 +480,15 @@ func (store *Store) cacheValidatedMetadata(templatePath string, template *templa
 // its info comes from files the index does not describe, so only the parse can
 // tell whether they changed.
 // templateFileHasIncludes reports whether the template file carries an include
-// directive, which the parse merges into the template.
-func templateFileHasIncludes(templatePath string) bool {
+// directive, which the parse merges into the template, and whether that could be
+// read at all.
+func templateFileHasIncludes(templatePath string) (hasIncludes bool, known bool) {
 	data, err := os.ReadFile(templatePath)
 	if err != nil {
-		return false
+		return false, false
 	}
 
-	return yamlutil.HasIncludes(data)
+	return yamlutil.HasIncludes(data), true
 }
 
 func (store *Store) metadataValidForParser(metadata *index.Metadata) bool {
@@ -1127,21 +1134,30 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 
 			if store.metadataIndex != nil {
 				if cachedMetadata, found := store.metadataIndex.Get(templatePath); found {
+					// An entry that does not describe the file must not decide a
+					// filter here either: a template that expands an include takes
+					// part of its info from a file the entry does not cover, so the
+					// parse below answers from what the files hold now.
+					if !store.metadataDescribesFile(cachedMetadata) {
+						cachedMetadata = nil
+					}
 					metadata = cachedMetadata
-					if !indexFilter.Matches(metadata) {
-						noteExcludedByTag(templatePath, metadata)
-						return
-					}
+					if metadata != nil {
+						if !indexFilter.Matches(metadata) {
+							noteExcludedByTag(templatePath, metadata)
+							return
+						}
 
-					if !store.selectedByTargets(metadata) {
-						return
-					}
+						if !store.selectedByTargets(metadata) {
+							return
+						}
 
-					if len(tags) > 0 && !slices.ContainsFunc(tags, metadata.HasTag) {
-						return
-					}
+						if len(tags) > 0 && !slices.ContainsFunc(tags, metadata.HasTag) {
+							return
+						}
 
-					metadataReusable = store.metadataValidForParser(metadata)
+						metadataReusable = store.metadataValidForParser(metadata)
+					}
 				}
 			}
 

@@ -362,3 +362,83 @@ func TestListingFiltersOnTheParsedTemplateWhenTheEntryIsStale(t *testing.T) {
 	require.Empty(t, listedIDs(store),
 		"a tag the file no longer carries does not list it")
 }
+
+// A reread that fails leaves it unknown whether the parse expanded an include,
+// and an open question is not a validation: the entry is not reusable.
+//
+//nolint:paralleltest // the templates directory of the default config is shared
+func TestUnreadableTemplateIsNotCachedAsValidated(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "unreadable.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(listingTemplateSource("listing-unreadable", "Listing Unreadable")), 0o600))
+
+	index, err := metadataindex.NewIndex(t.TempDir())
+	require.NoError(t, err, "could not create metadata index")
+
+	store := listingStore(t, root, index)
+	require.NoError(t, os.Chmod(path, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+
+	metadata := store.cacheValidatedMetadata(path, &templates.Template{ID: "listing-unreadable"}, nil)
+	require.Equal(t, metadataindex.ValidationUnknown, metadata.Validation,
+		"a file that cannot be reread is not evidence that the parse read it whole")
+}
+
+// The scan path applies its tag filters to the entry as well, and there the same
+// rule holds: an entry that does not describe the file cannot drop the template
+// before it is parsed.
+//
+//nolint:paralleltest // the templates directory of the default config is shared
+func TestScanFiltersOnTheParsedTemplateWhenTheEntryIsStale(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "tagged.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(listingTemplateSource("listing-scan-tagged", "Listing Scan Tagged")), 0o600))
+
+	cfg := config.DefaultConfig
+	oldRoot := cfg.TemplatesDirectory
+	t.Cleanup(func() { cfg.SetTemplatesDir(oldRoot) })
+	cfg.SetTemplatesDir(root)
+
+	info, err := os.Stat(path)
+	require.NoError(t, err, "could not stat the template")
+
+	index, err := metadataindex.NewIndex(t.TempDir())
+	require.NoError(t, err, "could not create metadata index")
+	index.Set(path, &metadataindex.Metadata{
+		ID:         "listing-scan-tagged",
+		FilePath:   path,
+		Name:       "Listing Scan Tagged",
+		Authors:    []string{"pdteam"},
+		Tags:       []string{"stale-tag"},
+		Severity:   "info",
+		Validation: metadataindex.ValidationUnknown,
+		ModTime:    info.ModTime(),
+		Size:       info.Size(),
+	})
+
+	options := testutils.DefaultOptions.Copy()
+	options.ExecutionId = "loader-scan-stale-entry"
+	options.TemplateLoadingConcurrency = 1
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	catalog := disk.NewCatalog("")
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	executerOpts.Catalog = catalog
+	parser := templates.NewParser()
+	executerOpts.Parser = parser
+	executerOpts.Logger = options.Logger
+
+	store, err := New(&Config{
+		Catalog:         catalog,
+		ExecutorOptions: executerOpts,
+		Logger:          options.Logger,
+		MetadataIndex:   index,
+		Tags:            []string{"listing"},
+	})
+	require.NoError(t, err, "could not create loader")
+
+	loaded, err := store.LoadTemplatesWithTags([]string{path}, nil)
+	require.NoError(t, err, "could not load templates")
+	require.Len(t, loaded, 1, "a tag the entry does not describe must not drop the template from a scan")
+}
