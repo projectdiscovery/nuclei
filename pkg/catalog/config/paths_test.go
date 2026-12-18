@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/adrg/xdg"
+	"github.com/stretchr/testify/require"
 )
 
 func TestXDGConfigPaths(t *testing.T) {
@@ -311,4 +312,35 @@ func TestIsCustomTemplateFollowsARetargetedSymlink(t *testing.T) {
 	if config.IsCustomTemplate(publicTemplate) {
 		t.Fatalf("a public template at %s is reported as custom after the retarget", publicTemplate)
 	}
+}
+
+// TestSetTemplatesDirCleansAPlainSpelling covers the relative spellings a user
+// passes with -ud: they name the same directory as its cleaned form, and a
+// listing reports its paths relative to the stored root.
+func TestSetTemplatesDirCleansAPlainSpelling(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+
+	want := filepath.Join(root, "templates")
+
+	config := &Config{}
+	config.setTemplatesDir("." + string(filepath.Separator) + "templates")
+	require.Equal(t, want, config.TemplatesDirectory)
+
+	config.setTemplatesDir("templates" + string(filepath.Separator))
+	require.Equal(t, want, config.TemplatesDirectory)
+
+	// A .. that follows a symlink keeps its components as written: cleaning it
+	// here would name the wrong directory.
+	linkDir := filepath.Join(root, "a")
+	target := filepath.Join(root, "b", "deep")
+	for _, dir := range []string{linkDir, target} {
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+	}
+	if err := os.Symlink(target, filepath.Join(linkDir, "jump")); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	config.setTemplatesDir("a" + string(filepath.Separator) + "jump" + string(filepath.Separator) + ".." + string(filepath.Separator) + "x")
+	require.Equal(t, root+string(filepath.Separator)+"a"+string(filepath.Separator)+"jump"+string(filepath.Separator)+".."+string(filepath.Separator)+"x", config.TemplatesDirectory)
+	require.Equal(t, filepath.Join(root, "b", "x"), config.GetTemplateDir())
 }

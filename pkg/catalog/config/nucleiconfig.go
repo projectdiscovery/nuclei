@@ -77,7 +77,7 @@ type Config struct {
 func (c *Config) IsCustomTemplate(templatePath string) bool {
 	resolvedPath := containmentPath(templatePath)
 
-	if strings.TrimSpace(c.TemplatesDirectory) == "" {
+	if strings.TrimSpace(c.templatesRoot()) == "" {
 		// The provider directories only exist under a root, so there is nothing
 		// to classify a template against.
 		return false
@@ -163,10 +163,20 @@ func hasParentComponent(path string) bool {
 	return false
 }
 
+// templatesRoot returns the configured root as it is stored. The field is
+// written under the config lock, so it is read under it too.
+func (c *Config) templatesRoot() string {
+	c.m.Lock()
+	defer c.m.Unlock()
+
+	return c.TemplatesDirectory
+}
+
 // GetTemplateDir returns the nuclei templates directory absolute path
 func (c *Config) GetTemplateDir() string {
-	if strings.TrimSpace(c.TemplatesDirectory) == "" {
-		val, _ := filepath.Abs(c.TemplatesDirectory)
+	root := c.templatesRoot()
+	if strings.TrimSpace(root) == "" {
+		val, _ := filepath.Abs(root)
 
 		return val
 	}
@@ -176,13 +186,13 @@ func (c *Config) GetTemplateDir() string {
 	// then is the path resolved the way CanonicalTemplatesPath does: a plain path
 	// keeps its spelling, because callers report template paths relative to this
 	// one and a resolved temp directory would not match theirs.
-	if !hasParentComponent(c.TemplatesDirectory) {
-		val, _ := filepath.Abs(c.TemplatesDirectory)
+	if !hasParentComponent(root) {
+		val, _ := filepath.Abs(root)
 
 		return val
 	}
 
-	return CanonicalTemplatesPath(c.TemplatesDirectory)
+	return CanonicalTemplatesPath(root)
 }
 
 // DisableUpdateCheck disables update check and template updates
@@ -341,7 +351,14 @@ func (c *Config) SetTemplatesDir(dirPath string) {
 }
 
 func (c *Config) setTemplatesDir(dirPath string) {
-	if dirPath != "" && !filepath.IsAbs(dirPath) {
+	if dirPath != "" && !hasParentComponent(dirPath) {
+		// A plain path is cleaned: -ud ./templates and -ud templates/ name the
+		// same directory, and a listing that reports its paths relative to this
+		// root needs the cleaned spelling.
+		if abs, err := filepath.Abs(dirPath); err == nil {
+			dirPath = abs
+		}
+	} else if dirPath != "" && !filepath.IsAbs(dirPath) {
 		cwd, _ := os.Getwd()
 		// Joined by hand: filepath.Join cleans the path, and a .. that follows a
 		// symlink has to be collapsed after the symlink is resolved. The root is

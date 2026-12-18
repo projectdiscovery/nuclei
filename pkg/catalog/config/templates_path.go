@@ -84,6 +84,9 @@ func absoluteTemplatesPath(path string) (string, error) {
 // comparison that cleaned the path first would read R/a/x and treat two
 // different directories as the same root.
 func resolveComponents(abs string) string {
+	// A path may be written with forward slashes on Windows; the components are
+	// split on the separator of the running system.
+	abs = filepath.FromSlash(abs)
 	volume := filepath.VolumeName(abs)
 	current := volume + string(filepath.Separator)
 	rest := strings.TrimPrefix(abs[len(volume):], string(filepath.Separator))
@@ -101,11 +104,17 @@ func resolveComponents(abs string) string {
 		}
 
 		next := filepath.Join(current, part)
-		if resolved, err := filepath.EvalSymlinks(next); err == nil {
-			current = resolved
-		} else {
-			current = next
+		// Only a component that is a symlink has to be resolved: EvalSymlinks
+		// walks the whole path it is given, and doing that for every component
+		// walks the root once per level.
+		if info, err := os.Lstat(next); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			if resolved, err := filepath.EvalSymlinks(next); err == nil {
+				current = resolved
+
+				continue
+			}
 		}
+		current = next
 	}
 
 	return current
