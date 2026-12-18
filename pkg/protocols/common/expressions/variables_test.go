@@ -364,3 +364,18 @@ func TestUnresolvedKeepsADSLExpressionThatHoldsABrace(t *testing.T) {
 	require.Error(t, ContainsUnresolvedVariables("myresolver: {{replace(myresolver, '}}', '')}}"))
 	require.NoError(t, ContainsUnresolvedVariables("body: {{foo} bar}}"))
 }
+
+// TestTargetTemplatingIsSkippedByEveryChecker pins the exemption in all three
+// checks that classify a marker: a signed request is checked with the ignore
+// list, so a body that is the target's own templating must not be reported
+// there either, while a call that has to be evaluated still is.
+func TestTargetTemplatingIsSkippedByEveryChecker(t *testing.T) {
+	n8n := `body: {{ (function() { var require = this.process.mainModule.require; return 1; })() }}`
+	call := `myresolver: {{replace(myresolver, '}}', '')}}`
+
+	require.NoError(t, ContainsVariablesWithIgnoreList(map[string]interface{}{}, n8n))
+	require.Error(t, ContainsVariablesWithIgnoreList(map[string]interface{}{}, call))
+
+	require.NoError(t, ContainsVariablesWithNames(map[string]interface{}{}, n8n))
+	require.Error(t, ContainsVariablesWithNames(map[string]interface{}{}, call))
+}

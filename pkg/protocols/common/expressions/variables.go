@@ -764,7 +764,7 @@ func ContainsUnresolvedVariables(items ...string) error {
 			// keeps reporting such text as a reference, so a declared key of that
 			// shape keeps its ordering; only the decision to skip the request is
 			// made here.
-			if strings.Contains(match[1], "}") && strings.ContainsAny(match[1], " \t()") && !parsesAsExpression(match[1]) {
+			if isTargetTemplateText(match[1]) {
 				continue
 			}
 			// or if it contains only literals (can be solved from expression engine)
@@ -803,6 +803,11 @@ func ContainsVariablesWithNames(names map[string]interface{}, items ...string) e
 			}
 			// Skip if the match is an expression
 			if numericalExpressionRegex.MatchString(matchName) {
+				continue
+			}
+			// Text that is the target's own templating names no declared
+			// variable, here as in ContainsUnresolvedVariables.
+			if isTargetTemplateText(matchName) {
 				continue
 			}
 			// or if it contains only literals (can be solved from expression engine)
@@ -845,6 +850,11 @@ func ContainsVariablesWithIgnoreList(skipNames map[string]interface{}, items ...
 			if numericalExpressionRegex.MatchString(matchName) {
 				continue
 			}
+			// Text that is the target's own templating is not a name the
+			// renderer looks up, here as in ContainsUnresolvedVariables.
+			if isTargetTemplateText(matchName) {
+				continue
+			}
 			// or if it contains only literals (can be solved from expression engine)
 			if hasLiteralsOnly(match[1]) {
 				continue
@@ -881,6 +891,13 @@ func ReferencesVariables(data string, names map[string]interface{}) bool {
 	}
 
 	return false
+}
+
+// isTargetTemplateText reports whether a marker's name is the target's own
+// templating rather than a name the renderer looks up: it holds a lone } and a
+// space or a parenthesis, and it is not an expression the DSL can evaluate.
+func isTargetTemplateText(name string) bool {
+	return strings.Contains(name, "}") && strings.ContainsAny(name, " \t()") && !parsesAsExpression(name)
 }
 
 // parsesAsExpression reports whether data is a valid DSL expression, such as
