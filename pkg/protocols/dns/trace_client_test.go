@@ -102,3 +102,28 @@ func TestDNSTraceUsesPerRequestResolverClient(t *testing.T) {
 	require.NotNil(t, event)
 	require.NotZero(t, internalHits.Load(), "trace did not look up the name servers through the resolver of the request")
 }
+
+func TestDNSTraceCancellationDoesNotEmitEvent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	resolver := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+		_ = w.WriteMsg(new(dns.Msg).SetReply(q))
+	})
+	var traceStarted atomic.Bool
+	root := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+		traceStarted.Store(true)
+		cancel()
+		_ = w.WriteMsg(new(dns.Msg).SetReply(q))
+	})
+	previousRoots := retryabledns.RootDNSServersIPv4
+	retryabledns.RootDNSServersIPv4 = []string{root}
+	t.Cleanup(func() { retryabledns.RootDNSServersIPv4 = previousRoots })
+
+	request := traceRequest(t, "dns-trace-cancel", []string{resolver})
+	input := contextargs.NewWithInput(ctx, "trace.nuclei-test")
+	var events int
+	err := request.ExecuteWithResults(input, nil, nil, func(*output.InternalWrappedEvent) { events++ })
+	require.True(t, traceStarted.Load(), "the lookup must succeed and the trace must start")
+	require.Zero(t, events, "a cancelled trace must not emit an event")
+	require.ErrorIs(t, err, context.Canceled)
+}
