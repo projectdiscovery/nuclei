@@ -697,13 +697,14 @@ func recordBoundarySuffixes(occupied map[int]struct{}, text string) {
 		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
 			digits++
 		}
-		suffix := 0
-		if digits > 0 {
-			if parsed, err := strconv.Atoi(rest[:digits]); err == nil {
-				suffix = parsed
+		// Every prefix of the digits is a candidate the text already holds:
+		// "...boundary12" collides with "...boundary1" as well as with
+		// "...boundary12".
+		for length := 1; length <= digits; length++ {
+			if parsed, err := strconv.Atoi(rest[:length]); err == nil {
+				occupied[parsed] = struct{}{}
 			}
 		}
-		occupied[suffix] = struct{}{}
 		text = rest
 	}
 }

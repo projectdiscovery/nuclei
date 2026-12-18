@@ -771,6 +771,14 @@ func TestMultipartBoundarySkipsEverySuffixAPartNames(t *testing.T) {
 	got := multipartBoundaryFor(values)
 	require.Equal(t, multipartBoundary+"4", got)
 
+	// A marker carrying several digits also holds every shorter candidate:
+	// "--<boundary>12" contains "--<boundary>1".
+	prefixed := map[string]interface{}{
+		"alpha": "--" + multipartBoundary + "12",
+	}
+	gotPrefixed := multipartBoundaryFor(prefixed)
+	require.NotContains(t, prefixed["alpha"], "--"+gotPrefixed, "a prefix of the digits still collides")
+
 	for _, value := range values {
 		require.NotContains(t, fmt.Sprint(value), "--"+got, "the chosen boundary still occurs in a part")
 	}
