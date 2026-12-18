@@ -115,7 +115,10 @@ func TestPooledExecutionIsolatesGlobalsPrototypesAndBuiltins(t *testing.T) {
 		require.NoError(t, out.err)
 		assertClean(out.rt, out.res)
 	}
-	require.Less(t, created.Load(), int64(2+concurrency), "clean pooled runtimes should be reused")
+	if !raceEnabled {
+		// sync.Pool randomly discards Put calls under -race, so reuse is only asserted without it
+		require.Less(t, created.Load(), int64(2+concurrency), "clean pooled runtimes should be reused")
+	}
 }
 
 func TestPooledExecutionDiscardsIrreversiblyMutatedRuntime(t *testing.T) {

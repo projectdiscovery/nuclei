@@ -23,6 +23,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
+	yaml "github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
 	urlutil "github.com/projectdiscovery/utils/url"
 )
 
@@ -586,11 +587,6 @@ func TestSelfContainedRawRequestSendsResponseDataLiterally(t *testing.T) {
 func makeSelfContainedRawRequest(t *testing.T, request *Request, vars [][2]string, dynamicValues map[string]interface{}) (*generatedRequest, error) {
 	t.Helper()
 
-	options := testutils.DefaultOptions
-	testutils.Init(options)
-
-	request.ID = "testing-self-contained-raw"
-	request.SelfContained = true
 	templateVars := variables.Variable{
 		InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(len(vars)),
 	}
@@ -598,6 +594,18 @@ func makeSelfContainedRawRequest(t *testing.T, request *Request, vars [][2]strin
 	for _, v := range vars {
 		templateVars.Set(v[0], v[1])
 	}
+
+	return makeSelfContainedRawRequestWithVariables(t, request, templateVars, dynamicValues)
+}
+
+func makeSelfContainedRawRequestWithVariables(t *testing.T, request *Request, templateVars variables.Variable, dynamicValues map[string]interface{}) (*generatedRequest, error) {
+	t.Helper()
+
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	request.ID = "testing-self-contained-raw"
+	request.SelfContained = true
 	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
 		ID:   request.ID,
 		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
@@ -610,6 +618,26 @@ func makeSelfContainedRawRequest(t *testing.T, request *Request, vars [][2]strin
 	require.True(t, ok)
 
 	return generator.Make(context.Background(), contextargs.NewWithInput(context.Background(), ""), inputData, payloads, dynamicValues)
+}
+
+// TestMakeSelfContainedRawRequestResolvesForwardReference covers a template
+// variable that names a later variable which reads the request URL host: both
+// are checked stale and evaluated again in dependency order.
+func TestMakeSelfContainedRawRequestResolvesForwardReference(t *testing.T) {
+	var templateVars variables.Variable
+	require.NoError(t, yaml.Unmarshal([]byte(`
+first: "{{second}}/x"
+second: "{{Hostname}}"
+`), &templateVars))
+
+	request := &Request{
+		Raw: []string{"GET http://198.51.100.7/ HTTP/1.1\nHost: {{Hostname}}\n" +
+			"X-First: {{first}}\nX-Second: {{second}}\n\n"},
+	}
+	got, err := makeSelfContainedRawRequestWithVariables(t, request, templateVars, nil)
+	require.NoError(t, err)
+	require.Equal(t, "198.51.100.7/x", got.request.Header.Get("X-First"))
+	require.Equal(t, "198.51.100.7", got.request.Header.Get("X-Second"))
 }
 
 func TestMakeSelfContainedRawRequestResolvesURLVariables(t *testing.T) {

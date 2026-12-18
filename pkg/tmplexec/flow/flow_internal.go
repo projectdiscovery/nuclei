@@ -45,6 +45,9 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 	if len(opts.reqIDS) == 0 {
 		// execution logic for http()/dns() etc
 		for index := range f.allProtocols[opts.protoName] {
+			if f.ctx.Context().Err() != nil {
+				return matcherStatus.Load()
+			}
 			req := f.allProtocols[opts.protoName][index]
 			// transform input if required
 			inputItem := f.ctx.Input.Clone()
@@ -54,7 +57,7 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 					return false
 				}
 			}
-			err := req.ExecuteWithResults(inputItem, output.InternalEvent(f.options.GetTemplateCtx(f.ctx.Input.MetaInput).GetAll()), output.InternalEvent{}, f.protocolResultCallback(req, matcherStatus, opts))
+			err := req.ExecuteWithResults(inputItem, f.requestValues(req), output.InternalEvent{}, f.protocolResultCallback(req, matcherStatus, opts))
 			f.executions[req].Add(1)
 
 			if f.logUnresponsiveSkip(err) {
@@ -70,11 +73,15 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 				if id == "" {
 					id, _ = reqMap.GetKeyWithValue(req)
 				}
-				err = f.allErrs.Set(opts.protoName+":"+id, err)
-				if err != nil {
-					f.ctx.LogError(fmt.Errorf("failed to store flow runtime errors got %v", err))
+				if storeErr := f.allErrs.Set(opts.protoName+":"+id, err); storeErr != nil {
+					f.ctx.LogError(fmt.Errorf("failed to store flow runtime errors got %v", storeErr))
 				}
-				return matcherStatus.Load()
+				if f.ctx.Context().Err() != nil {
+					return matcherStatus.Load()
+				}
+				// the remaining requests of the group still run, as they do in
+				// the id form below: a failed request is logged, and the next one
+				// may go elsewhere and emit its events (#5995)
 			}
 			if shouldStop() {
 				return true
@@ -105,7 +112,7 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 				return false
 			}
 		}
-		err := req.ExecuteWithResults(inputItem, output.InternalEvent(f.options.GetTemplateCtx(f.ctx.Input.MetaInput).GetAll()), output.InternalEvent{}, f.protocolResultCallback(req, matcherStatus, opts))
+		err := req.ExecuteWithResults(inputItem, f.requestValues(req), output.InternalEvent{}, f.protocolResultCallback(req, matcherStatus, opts))
 		f.executions[req].Add(1)
 
 		if f.logUnresponsiveSkip(err) {
@@ -161,10 +168,13 @@ func (f *FlowExecutor) protocolResultCallback(req protocols.Request, matcherStat
 				}
 				if len(result.OperatorsResult.DynamicValues) > 0 {
 					for k, v := range result.OperatorsResult.DynamicValues {
+						// the key is tracked either way: a request renders a
+						// single value, and for a list requestValues takes the
+						// first match while the context keeps the list for the
+						// script to iterate
+						f.addFlattenKey(k)
 						// if length of v is 1 then remove slice and convert it to single value
 						if len(v) == 1 {
-							// add it to flatten keys list so it will be flattened to a string later
-							f.flattenKeys = append(f.flattenKeys, k)
 							// flatten and convert it to string
 							f.options.GetTemplateCtx(f.ctx.Input.MetaInput).Set(k, v[0])
 						} else {

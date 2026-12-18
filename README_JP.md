@@ -111,7 +111,7 @@ Nuclei の完全な[**`ドキュメントはこちら`**](https://docs.projectdi
 
 ### インストール
 
-`nuclei` のインストールには **go >= 1.27.3** が必要です。以下のコマンドを実行してリポジトリを取得してください:
+`nuclei` のインストールには **go >= 1.27.5** が必要です。以下のコマンドを実行してリポジトリを取得してください:
 
 ```sh
 go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest
@@ -391,7 +391,7 @@ CLOUD:
 
 AUTHENTICATION:
    -sf, -secret-file string[]  path to config file containing secrets for nuclei authenticated scan
-   -ps, -prefetch-secrets      prefetch secrets from the secrets file
+   -ps, -prefetch-secrets      no-op, secrets are always prefetched before the scan starts
    # NOTE: Headers in secrets files preserve exact casing (useful for case-sensitive APIs)
 
 

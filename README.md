@@ -111,7 +111,7 @@ Browse the full Nuclei [**`documentation here`**](https://docs.projectdiscovery.
 
 ### Installation
 
-`nuclei` requires **go >= 1.27.3** to install successfully. Run the following command to get the repo:
+`nuclei` requires **go >= 1.27.5** to install successfully. Run the following command to get the repo:
 
 ```sh
 go install -v github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest
@@ -399,7 +399,7 @@ CLOUD:
 
 AUTHENTICATION:
    -sf, -secret-file string[]  path to config file containing secrets for nuclei authenticated scan
-   -ps, -prefetch-secrets      prefetch secrets from the secrets file
+   -ps, -prefetch-secrets      no-op, secrets are always prefetched before the scan starts
    # NOTE: Headers in secrets files preserve exact casing (useful for case-sensitive APIs)
 
 

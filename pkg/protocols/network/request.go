@@ -29,6 +29,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/replacer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
@@ -66,6 +67,12 @@ func (request *Request) getOpenPorts(target *contextargs.Context) ([]string, err
 		}
 		addr, err := getAddress(cloned.MetaInput.Input)
 		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		// The preflight dials every candidate port before executeAddress runs,
+		// so an address without a port is refused here as well.
+		if err := protocolstate.ValidateDialAddress(addr); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -234,6 +241,10 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 	scope := request.options.NewVariablesScope(variables)
 
 	request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
+	if request.options.Flow != "" {
+		scope.AddData(metadata)
+		request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	}
 	scope.AddData(request.options.Constants)
 
 	evaluation := request.options.Variables.EvaluateWithInteractshScope(scope, request.options.Interactsh)
@@ -242,6 +253,9 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 	// add template ctx variables to varMap
 	if request.options.HasTemplateCtx(input.MetaInput) {
 		variables = generators.MergeMaps(variables, request.options.GetTemplateCtx(input.MetaInput).GetAll())
+	}
+	if request.options.Flow != "" {
+		variables = generators.MergeMaps(variables, metadata, variablesMap)
 	}
 
 	variables = generators.MergeMaps(variablesMap, variables, request.options.Constants)
@@ -329,6 +343,13 @@ func (request *Request) executeAddress(variables map[string]interface{}, actualA
 		err := errors.New("no port provided in network protocol request")
 		request.options.Output.Request(request.options.TemplatePath, address, request.Type().String(), err)
 		// The deferred count counts the requests this address would have sent.
+		request.options.Progress.IncrementErrorsBy(1)
+		return err
+	}
+	// An address that ends in a colon names no port, and Go reads the empty
+	// port as port 0, so it is refused here rather than dialed.
+	if err := protocolstate.ValidateDialAddress(actualAddress); err != nil {
+		request.options.Output.Request(request.options.TemplatePath, address, request.Type().String(), err)
 		request.options.Progress.IncrementErrorsBy(1)
 		return err
 	}
@@ -730,11 +751,17 @@ func getAddress(toTest string) (string, error) {
 		}
 		toTest = parsed.Host
 
-		if parsed.Scheme == "https" && parsed.Port() == "" {
-			// With no template port, an https URL reaches here without one,
-			// since Transform leaves the port to UseNetworkPort. Dial the
-			// scheme's default port.
-			toTest = net.JoinHostPort(parsed.Hostname(), "443")
+		if parsed.Port() == "" {
+			// With no template port, an http(s) URL reaches here without one,
+			// since Transform leaves the port to UseNetworkPort. Use the
+			// scheme's default port, so a template that builds {{Host}}:{{Port}}
+			// never sends to port 0.
+			switch parsed.Scheme {
+			case "https":
+				toTest = net.JoinHostPort(parsed.Hostname(), "443")
+			case "http":
+				toTest = net.JoinHostPort(parsed.Hostname(), "80")
+			}
 		}
 	}
 	return toTest, nil

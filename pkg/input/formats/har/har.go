@@ -40,6 +40,7 @@ type entry struct {
 		Method   string   `json:"method"`
 		URL      string   `json:"url"`
 		Headers  []header `json:"headers"`
+		Cookies  []cookie `json:"cookies"`
 		PostData *struct {
 			MimeType string      `json:"mimeType"`
 			Text     *string     `json:"text"`
@@ -67,6 +68,13 @@ type postParam struct {
 }
 
 type header struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// cookie is one entry of request.cookies. HAR records the cookies sent with a
+// request both as a cookie header and as this list.
+type cookie struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
 }
@@ -120,6 +128,7 @@ func rawRequestOf(e entry) string {
 		body, contentType = postBody(e)
 		headers = withContentType(headers, contentType)
 	}
+	headers = withCookieHeader(headers, e.Request.Cookies)
 	writeHeaders(&b, headers)
 	b.WriteString(body)
 	return b.String()
@@ -135,7 +144,12 @@ const defaultBoundary = "----NucleiHARBoundary"
 func postBody(e entry) (string, string) {
 	pd := e.Request.PostData
 	if pd.Text != nil {
-		return *pd.Text, ""
+		// The text carries the body and postData.mimeType its type, so a
+		// capture that recorded no Content-Type header still gets one.
+		if headerValue(e.Request.Headers, "Content-Type") != "" {
+			return *pd.Text, ""
+		}
+		return *pd.Text, pd.MimeType
 	}
 	if len(pd.Params) == 0 {
 		return "", ""
@@ -195,6 +209,99 @@ func withContentType(headers []header, contentType string) []header {
 	return out
 }
 
+// withCookieHeader adds the cookies the capture listed in request.cookies when
+// it wrote no cookie header of its own, so a replayed request sends the
+// session it was captured with. A recorded cookie header is what went on the
+// wire and is kept as it is, even when its value is empty.
+func withCookieHeader(headers []header, cookies []cookie) []header {
+	if len(cookies) == 0 || hasHeader(headers, "Cookie") {
+		return headers
+	}
+	pairs := make([]string, 0, len(cookies))
+	for _, c := range cookies {
+		if pair := cookiePair(c); pair != "" {
+			pairs = append(pairs, pair)
+		}
+	}
+	if len(pairs) == 0 {
+		return headers
+	}
+	return append(headers, header{Name: "Cookie", Value: strings.Join(pairs, "; ")})
+}
+
+// cookiePair renders one recorded cookie as a Cookie header pair. A value that
+// already satisfies RFC 6265 cookie-value syntax is kept as recorded, surrounding
+// quotes included, so the replayed request sends the bytes that were captured.
+// A value that only needs quoting is quoted; anything else falls back to the
+// sanitizing form net/http produces, which drops the bytes it cannot send.
+func cookiePair(c cookie) string {
+	if !isCookieName(c.Name) {
+		return (&http.Cookie{Name: c.Name, Value: c.Value}).String()
+	}
+	if isCookieOctets(c.Value) || isQuotedCookieValue(c.Value) {
+		return c.Name + "=" + c.Value
+	}
+	if isQuotableCookieValue(c.Value) {
+		return c.Name + `="` + c.Value + `"`
+	}
+	return (&http.Cookie{Name: c.Name, Value: c.Value}).String()
+}
+
+// isCookieName reports whether name is a token, the only shape a cookie name
+// may take in a Cookie header.
+func isCookieName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		b := name[i]
+		if b <= 0x20 || b >= 0x7f || strings.ContainsRune("()<>@,;:\\\"/[]?={}", rune(b)) {
+			return false
+		}
+	}
+	return true
+}
+
+// isCookieOctets reports whether every byte of value is a cookie-octet, which is
+// the unquoted form RFC 6265 allows.
+func isCookieOctets(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if !isCookieOctet(value[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// isQuotedCookieValue reports whether value is a DQUOTE-wrapped run of
+// cookie-octets, the other form RFC 6265 allows.
+func isQuotedCookieValue(value string) bool {
+	return len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' &&
+		isCookieOctets(value[1:len(value)-1])
+}
+
+// isQuotableCookieValue reports whether value can be sent inside DQUOTEs without
+// changing what a parser reads. A separator or an escape stays out of it: those
+// are dropped the way net/http drops them rather than quoted into the header.
+func isQuotableCookieValue(value string) bool {
+	for i := 0; i < len(value); i++ {
+		b := value[i]
+		if b < 0x20 || b > 0x7e || b == '"' || b == '\\' || b == ';' {
+			return false
+		}
+	}
+	return true
+}
+
+// isCookieOctet reports whether b may appear in a cookie value unquoted.
+func isCookieOctet(b byte) bool {
+	switch {
+	case b == 0x21, b >= 0x23 && b <= 0x2b, b >= 0x2d && b <= 0x3a, b >= 0x3c && b <= 0x5b, b >= 0x5d && b <= 0x7e:
+		return true
+	}
+	return false
+}
+
 func multipartBody(params []postParam, boundary string) string {
 	var b strings.Builder
 	for _, p := range params {
@@ -223,6 +330,17 @@ func headerValue(headers []header, name string) string {
 		}
 	}
 	return ""
+}
+
+// hasHeader reports whether the capture recorded a header with this name,
+// whatever its value. An empty value is still a header the capture wrote.
+func hasHeader(headers []header, name string) bool {
+	for _, h := range headers {
+		if strings.EqualFold(h.Name, name) {
+			return true
+		}
+	}
+	return false
 }
 
 func rawResponseOf(e entry) string {

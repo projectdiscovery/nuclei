@@ -7,7 +7,7 @@ import (
 
 	"github.com/projectdiscovery/utils/memguardian"
 	"github.com/stretchr/testify/require"
-	"github.com/tarunKoyalwar/goleak"
+	"github.com/projectdiscovery/goleak"
 )
 
 // TestMemGuardianGoroutineLeak tests that MemGuardian properly cleans up goroutines
