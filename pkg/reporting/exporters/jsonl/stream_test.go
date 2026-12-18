@@ -301,3 +301,40 @@ func TestPartialLineIsDroppedBeforeTheNextResult(t *testing.T) {
 	require.Equal(t, "cve-2024-1234", rows[0].TemplateID)
 	require.Equal(t, "host-2.example.com", rows[1].Host)
 }
+
+func TestFailedPartialLineRollbackRefusesLaterRows(t *testing.T) {
+	for _, batchSize := range []int{0, 2} {
+		t.Run(fmt.Sprintf("batch=%d", batchSize), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "results.jsonl")
+			exporter, err := New(&Options{File: path, BatchSize: batchSize})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = exporter.Close() })
+			require.NoError(t, exporter.Export(reportEvent(1, "first")))
+			require.NoError(t, exporter.WriteRows())
+
+			partial := []byte(`{"template-id":"half`)
+			written, err := exporter.outputFile.WriteAt(partial, exporter.written)
+			require.NoError(t, err)
+			exporter.written += int64(written)
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+
+			// The partial write reached the file but the rollback cannot change it.
+			require.NoError(t, exporter.outputFile.Close())
+			exporter.outputFile, err = os.Open(path)
+			require.NoError(t, err)
+			exporter.rollbackPartialLocked(written)
+			require.NoError(t, exporter.outputFile.Close())
+
+			// Make the descriptor writable again to isolate the exporter guard.
+			exporter.outputFile, err = os.OpenFile(path, os.O_WRONLY, 0o600)
+			require.NoError(t, err)
+			require.ErrorContains(t, exporter.Export(reportEvent(2, "second")), "failed to roll back partial JSONL line")
+			require.ErrorContains(t, exporter.WriteRows(), "failed to roll back partial JSONL line")
+			require.ErrorContains(t, exporter.Close(), "failed to roll back partial JSONL line")
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, before, after, "a recovery error cannot append later results to the corrupt line")
+		})
+	}
+}
