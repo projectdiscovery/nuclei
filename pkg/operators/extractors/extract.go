@@ -264,7 +264,7 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 				continue
 			}
 
-			resolved, values = bindTimeLiterals(source, resolved, data)
+			resolved, values = bindTimeLiterals(source, resolved, data, compiledExpression.Vars())
 			recompiled, err := govaluate.NewEvaluableExpressionWithFunctions(resolved, dsl.HelperFunctions)
 			if err != nil {
 				continue
@@ -297,7 +297,7 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 // expression has to stay one instead of coming back as Unix seconds. Only
 // literals that held a marker in the source expression are bound, so a static
 // date literal keeps the TIME type the expression language gave it.
-func bindTimeLiterals(source, expression string, data map[string]interface{}) (string, map[string]interface{}) {
+func bindTimeLiterals(source, expression string, data map[string]interface{}, sourceParameters []string) (string, map[string]interface{}) {
 	var rewritten strings.Builder
 	values := data
 	last := 0
@@ -378,6 +378,12 @@ func bindTimeLiterals(source, expression string, data map[string]interface{}) (s
 
 		if usedNames == nil {
 			usedNames = resolvedStringParameterNames(expression)
+			// The expression language decodes an escaped bracketed parameter, so
+			// a name that only appears escaped in the source is still one of the
+			// expression's parameters and cannot be reused for a binding.
+			for _, name := range sourceParameters {
+				usedNames[name] = struct{}{}
+			}
 		}
 
 		name := ""

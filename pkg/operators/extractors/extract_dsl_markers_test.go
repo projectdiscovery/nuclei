@@ -146,7 +146,7 @@ func TestBindTimeLiteralsSkipsLongLiterals(t *testing.T) {
 
 	result := testing.Benchmark(func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			expression, values := bindTimeLiterals(source, resolved, data)
+			expression, values := bindTimeLiterals(source, resolved, data, nil)
 			if expression != resolved || len(values) != len(data) {
 				b.Fatal("long literal was rewritten")
 			}
@@ -171,7 +171,7 @@ func TestBindTimeLiteralsFindsFreeNameInOnePass(t *testing.T) {
 	resolved := `concat('2026-12-17', '` + body.String() + `')`
 
 	start := time.Now()
-	expression, values := bindTimeLiterals(source, resolved, data)
+	expression, values := bindTimeLiterals(source, resolved, data, nil)
 	elapsed := time.Since(start)
 
 	require.Less(t, elapsed, 2*time.Second)
@@ -200,4 +200,15 @@ func TestExtractDSLBindsAnEscapedTimeLiteral(t *testing.T) {
 
 	got := extractor.ExtractDSL(map[string]interface{}{"last": "0"})
 	require.Equal(t, map[string]struct{}{"2026-12-17 10:00:00": {}}, got)
+}
+
+// TestExtractDSLKeepsEscapedParameterNames covers a parameter that only appears
+// escaped in the source: the expression language decodes it to a real parameter,
+// so the binding for a marker's literal cannot take that name and supply the
+// missing operand.
+func TestExtractDSLKeepsEscapedParameterNames(t *testing.T) {
+	extractor := compileDSLExtractor(t, `[nucleiResolvedStrin\g0] == '{{name}}'`)
+
+	got := extractor.ExtractDSL(map[string]interface{}{"name": "2026-12-17"})
+	require.Empty(t, got, "the missing parameter has to stay missing")
 }
