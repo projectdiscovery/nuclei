@@ -259,6 +259,10 @@ func TestDisplayTopStatsPrintsInOrder(t *testing.T) {
 
 	output := captureStdout(t, func() { tracker.DisplayTopStats(true) })
 
+	for _, counter := range []string{" 200: 2", " 500: 2", " 404: 1", " a error: 1", " b error: 1"} {
+		require.Contains(t, output, counter)
+	}
+
 	// 500 and 200 are tied at two; the key breaks the tie, so 200 comes first
 	require.Less(t, strings.Index(output, " 200: 2"), strings.Index(output, " 500: 2"))
 	require.Less(t, strings.Index(output, " 500: 2"), strings.Index(output, " 404: 1"))
