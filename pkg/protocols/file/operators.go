@@ -23,6 +23,15 @@ func (request *Request) Match(data map[string]interface{}, matcher *matchers.Mat
 	// chunkStart keeps matcher offsets absolute when the file is read in chunks
 	chunkStart, _ := data[chunkStartKey].(int)
 
+	// an absolute offset outside this chunk cannot match it; skip the matcher
+	// so a negative matcher does not treat the chunk as a match
+	if matcher.Offset != nil {
+		offset := *matcher.Offset
+		if offset < chunkStart || offset >= chunkStart+len(itemStr) {
+			return false, []string{}
+		}
+	}
+
 	switch matcher.GetType() {
 	case matchers.SizeMatcher:
 		return matcher.Result(matcher.MatchSize(len(itemStr))), []string{}
