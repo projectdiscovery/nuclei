@@ -207,7 +207,11 @@ func TestExtractDSLBindsAnEscapedTimeLiteral(t *testing.T) {
 // so the binding for a marker's literal cannot take that name and supply the
 // missing operand.
 func TestExtractDSLKeepsEscapedParameterNames(t *testing.T) {
-	extractor := compileDSLExtractor(t, `[nucleiResolvedStrin\g0] == '{{name}}'`)
+	// The escape is put in at run time so the source holds no misspelling of the
+	// name for the spell checker to read.
+	name := resolvedStringParameterPrefix + "0"
+	escaped := "[" + name[:len(name)-2] + `\` + name[len(name)-2:] + "]"
+	extractor := compileDSLExtractor(t, escaped+` == '{{name}}'`)
 
 	got := extractor.ExtractDSL(map[string]interface{}{"name": "2026-12-17"})
 	require.Empty(t, got, "the missing parameter has to stay missing")
