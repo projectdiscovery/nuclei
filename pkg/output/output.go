@@ -661,7 +661,12 @@ func getJSONLogRequestFromError(templatePath, input, requestType string, request
 				port = "443"
 			}
 		}
-		request.Address += ":" + port
+		if port != "" {
+			if strings.Contains(request.Address, ":") {
+				request.Address = "[" + request.Address + "]"
+			}
+			request.Address += ":" + port
+		}
 	}
 	errX := errkit.FromError(requestErr)
 	if errX == nil {
