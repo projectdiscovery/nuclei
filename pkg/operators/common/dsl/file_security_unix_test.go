@@ -3,10 +3,10 @@
 package dsl
 
 import (
-	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -19,19 +19,27 @@ func TestFileHelperDeniesFifo(t *testing.T) {
 	fifoPath := filepath.Join(templateDir, "pipe.fifo")
 	require.NoError(t, syscall.Mkfifo(fifoPath, 0o600))
 
-	// Hold an RDWR handle so the helper's read open does not block waiting for a
-	// writer, and so rejection does not depend on a separate O_WRONLY opener.
-	keepalive, err := os.OpenFile(fifoPath, os.O_RDWR, 0)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = keepalive.Close() })
-
 	ctx := &FileLoadContext{
 		Options:      &types.Options{},
 		TemplatePath: templatePath,
 		Catalog:      disk.NewCatalog(templatesDir),
 	}
 
-	_, got := evalFile(t, ctx, `file("pipe.fifo")`, nil)
-	require.Error(t, got)
-	require.Contains(t, got.Error(), "not a regular file")
+	type evalResult struct {
+		got string
+		err error
+	}
+	done := make(chan evalResult, 1)
+	go func() {
+		got, err := evalFile(t, ctx, `file("pipe.fifo")`, nil)
+		done <- evalResult{got: got, err: err}
+	}()
+
+	select {
+	case result := <-done:
+		require.Error(t, result.err)
+		require.Contains(t, result.err.Error(), "not a regular file")
+	case <-time.After(5 * time.Second):
+		t.Fatal("file() blocked opening FIFO")
+	}
 }
