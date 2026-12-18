@@ -436,7 +436,7 @@ func TestRefusedBodyIsKeptWhole(t *testing.T) {
 	}
 
 	saved := drainPreservingBody(resp, int64(len(body)))
-	require.Len(t, saved, len(body))
+	require.Len(t, saved.data, len(body))
 
 	restoreRetryAfterBody(resp, saved)
 	restored, err := io.ReadAll(resp.Body)
@@ -447,4 +447,5 @@ func TestRefusedBodyIsKeptWhole(t *testing.T) {
 	// The limit is what the request would read from a response, not the drain
 	// prefix kept for reusing the connection.
 	require.Equal(t, int64(20_000), (&Request{MaxSize: 20_000}).retryAfterBodyLimit())
+	require.Greater(t, (&Request{}).retryAfterBodyLimit(), drainReqSize)
 }

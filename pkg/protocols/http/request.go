@@ -2169,7 +2169,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				return resp, used, err
 			}
 			var retryLeft int
-			resp, err, observed, retryLeft = request.sendWithRetryAfterBudget(generatedRequest.request.Context(), backoffKey, request.retryBudget(), sendNormal)
+			resp, observed, retryLeft, err = request.sendWithRetryAfterBudget(generatedRequest.request.Context(), backoffKey, request.retryBudget(), sendNormal)
 			sent = true
 
 			// Self-heal: if this is the request that *first* discovers the
@@ -2200,7 +2200,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 
 				// The corrected request is the same request sent again, so it spends
 				// what is left of the budget rather than starting another one.
-				resp, err, observed, retryLeft = request.sendWithRetryAfterBudget(generatedRequest.request.Context(), backoffKey, retryLeft, sendNormal)
+				resp, observed, _, err = request.sendWithRetryAfterBudget(generatedRequest.request.Context(), backoffKey, retryLeft, sendNormal)
 			}
 
 			// If we forced http->https (either from a previous detection or the

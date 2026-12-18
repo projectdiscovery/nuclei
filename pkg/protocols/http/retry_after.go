@@ -11,6 +11,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpcache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
 // maxRetryAfterResend bounds the wait a server can ask for with Retry-After and
@@ -74,7 +75,7 @@ func (request *Request) retryBudget() int {
 // attempts, so the caller does not report the same answer to the governor a
 // second time.
 func (request *Request) sendWithRetryAfter(ctx context.Context, key string, send func(retryBudget int) (*http.Response, int, error)) (*http.Response, error, bool) {
-	resp, err, observed, _ := request.sendWithRetryAfterBudget(ctx, key, request.retryBudget(), send)
+	resp, observed, _, err := request.sendWithRetryAfterBudget(ctx, key, request.retryBudget(), send)
 	return resp, err, observed
 }
 
@@ -82,25 +83,25 @@ func (request *Request) sendWithRetryAfter(ctx context.Context, key string, send
 // it returns what is left of it. A caller that sends the same request again for
 // another reason, as the https to http revert does, spends from one budget
 // rather than starting a second one.
-func (request *Request) sendWithRetryAfterBudget(ctx context.Context, key string, budget int, send func(retryBudget int) (*http.Response, int, error)) (*http.Response, error, bool, int) {
+func (request *Request) sendWithRetryAfterBudget(ctx context.Context, key string, budget int, send func(retryBudget int) (*http.Response, int, error)) (*http.Response, bool, int, error) {
 	resp, used, err := send(budget)
 	remaining := max(budget-used, 0)
 	for {
 		if err != nil || !request.RetryAfter {
-			return resp, err, false, remaining
+			return resp, false, remaining, err
 		}
 		wait, ok := resendAfter(resp)
 		if !ok {
-			return resp, nil, false, remaining
+			return resp, false, remaining, nil
 		}
 		if remaining <= 0 {
-			return resp, nil, false, remaining
+			return resp, false, remaining, nil
 		}
 		// A resend that cannot finish within the request deadline is not an
 		// ask to resend. Hand back the refused response intact so the caller
 		// sees and reports it once.
 		if deadline, hasDeadline := ctx.Deadline(); hasDeadline && time.Until(deadline) <= wait {
-			return resp, nil, false, remaining
+			return resp, false, remaining, nil
 		}
 		observed := false
 		if !httpcache.ServedFromCache(resp) {
@@ -136,18 +137,18 @@ func (request *Request) sendWithRetryAfterBudget(ctx context.Context, key string
 			// body was drained above, so put back the bytes read from it so
 			// the response is still readable.
 			restoreRetryAfterBody(resp, saved)
-			return resp, nil, observed, remaining
+			return resp, observed, remaining, nil
 		}
 		// The resend is another request to the host, so it takes its place in
 		// the configured rate limit instead of jumping ahead of queued requests.
 		if err := request.rateLimitToken(ctx, key); err != nil {
 			restoreRetryAfterBody(resp, saved)
-			return resp, nil, observed, remaining
+			return resp, observed, remaining, nil
 		}
 		remaining--
 		resp, used, err = send(remaining)
 		if err != nil {
-			return resp, err, false, remaining
+			return resp, false, remaining, err
 		}
 		remaining = max(remaining-max(used, 0), 0)
 	}
@@ -178,28 +179,57 @@ func waitFor(ctx context.Context, d time.Duration) bool {
 // drainPreservingBody consumes a bounded amount of a response the scan is
 // discarding so the connection can be reused, then closes it. It returns the
 // bytes read so a cancelled wait can put back the prefix the template reads.
-func drainPreservingBody(resp *http.Response, limit int64) []byte {
+func drainPreservingBody(resp *http.Response, limit int64) refusedBody {
 	if resp == nil || resp.Body == nil {
-		return nil
+		return refusedBody{}
 	}
 	// The whole answer is kept, up to the size this request would read anyway:
 	// the refusal may be handed back to the template, and a kept prefix would
 	// hand it a shorter body than the host sent without reporting a truncation.
-	saved, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
+	// A read that stopped early is kept with the body, so the answer handed back
+	// still says it is incomplete.
+	saved, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	_ = resp.Body.Close()
-	return saved
+	return refusedBody{data: saved, err: err}
+}
+
+// refusedBody is the answer kept from a refused attempt, with the error that
+// stopped the read when there was one.
+type refusedBody struct {
+	data []byte
+	err  error
 }
 
 // restoreRetryAfterBody puts the drained body back on a refused response
 // returned because the scan stopped waiting.
-func restoreRetryAfterBody(resp *http.Response, saved []byte) {
+func restoreRetryAfterBody(resp *http.Response, saved refusedBody) {
 	if resp == nil {
 		return
 	}
-	resp.Body = io.NopCloser(bytes.NewReader(saved))
-	if resp.ContentLength >= 0 {
-		resp.ContentLength = int64(len(saved))
+	resp.Body = io.NopCloser(&incompleteReadable{reader: bytes.NewReader(saved.data), err: saved.err})
+	switch {
+	case saved.err != nil:
+		// The kept body is short of what the host sent, so its length is unknown
+		// rather than the number of bytes kept.
+		resp.ContentLength = -1
+	case resp.ContentLength >= 0:
+		resp.ContentLength = int64(len(saved.data))
 	}
+}
+
+// incompleteReadable hands back the kept bytes and then the error the read
+// stopped on, so a body that was not read completely still reports that.
+type incompleteReadable struct {
+	reader io.Reader
+	err    error
+}
+
+func (r *incompleteReadable) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	if err == io.EOF && r.err != nil {
+		return n, r.err
+	}
+	return n, err
 }
 
 // retryAfterBodyLimit is the most of a refused answer the resend keeps: what the
@@ -212,5 +242,5 @@ func (request *Request) retryAfterBodyLimit() int64 {
 	if request.options != nil && request.options.Options != nil && request.options.Options.ResponseReadSize > 0 {
 		return int64(request.options.Options.ResponseReadSize)
 	}
-	return drainReqSize
+	return int64(types.DefaultOptions().ResponseReadSize)
 }
