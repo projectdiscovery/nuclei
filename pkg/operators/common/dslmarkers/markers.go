@@ -400,13 +400,34 @@ func unescapeForLiteral(expr string, quote byte) string {
 
 	// The expression lexer removes the backslash before any escaped character
 	// inside a string literal, including quotes that do not match the literal.
+	// A backslash before a quote inside a quoted helper string belongs to that
+	// helper string, so it has to stay for the helper expression to parse it.
 	var builder strings.Builder
 	builder.Grow(len(expr))
+	var helperQuote byte
 	for i := 0; i < len(expr); i++ {
-		if expr[i] == '\\' && i+1 < len(expr) {
+		char := expr[i]
+		if char == '\\' && i+1 < len(expr) {
+			next := expr[i+1]
+			if helperQuote != 0 && next == helperQuote {
+				builder.WriteByte(char)
+				builder.WriteByte(next)
+				i++
+				continue
+			}
 			i++
+			builder.WriteByte(expr[i])
+			continue
 		}
-		builder.WriteByte(expr[i])
+		if char == '\'' || char == '"' {
+			switch helperQuote {
+			case 0:
+				helperQuote = char
+			case char:
+				helperQuote = 0
+			}
+		}
+		builder.WriteByte(char)
 	}
 
 	return builder.String()

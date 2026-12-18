@@ -29,6 +29,8 @@ func TestResolve(t *testing.T) {
 		{expression: `md5('{{to_lower(name)}}')`, want: `md5('alice')`},
 		{expression: `contains(body, '{{quote}}')`, want: `contains(body, 'a\'b')`},
 		{expression: `concat("{{double}}", "x")`, want: `concat("a\"b", "x")`},
+		{expression: `contains(body, '{{concat("a\"b", name)}}')`, want: `contains(body, 'a"balice')`},
+		{expression: `contains(body, "{{concat('a\'b', name)}}")`, want: `contains(body, "a'balice")`},
 		{expression: `status_code == 200`, want: ``},
 	} {
 		t.Run(tc.expression, func(t *testing.T) {

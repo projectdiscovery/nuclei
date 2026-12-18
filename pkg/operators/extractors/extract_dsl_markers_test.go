@@ -1,7 +1,10 @@
 package extractors
 
 import (
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -35,6 +38,8 @@ func TestExtractDSLResolvesMarkers(t *testing.T) {
 		// call, and resolving it is what puts the helper's value in the literal.
 		{expression: `to_upper('{{to_lower("alice")}}')`, want: "ALICE"},
 		{expression: `to_upper("{{to_lower(\'alice\')}}")`, want: "ALICE"},
+		{expression: `to_upper('{{concat("a\"b", name)}}')`, want: `A"BALICE`},
+		{expression: `to_upper("{{concat('a\'b', name)}}")`, want: `A'BALICE`},
 		// A brace pair in the helper argument belongs to the argument, not to
 		// the marker's closing braces.
 		{expression: `to_upper("{{concat(\"}}\", name)}}")`, want: "}}ALICE"},
@@ -104,4 +109,84 @@ func TestExtractDSLKeepsAResolvedDateAsAStringInExpressions(t *testing.T) {
 			require.Equal(t, map[string]struct{}{tc.want: {}}, got)
 		})
 	}
+}
+
+// TestExtractDSLKeepsStaticDateLiteralsAsTimes covers a compound expression
+// that mixes a static date literal with a marker elsewhere. The static literal
+// held no marker and must stay a TIME constant so comparisons and date helpers
+// keep working.
+func TestExtractDSLKeepsStaticDateLiteralsAsTimes(t *testing.T) {
+	data := map[string]interface{}{"name": "alice", "body": "hello alice"}
+
+	for _, tc := range []struct {
+		expression string
+		want       string
+	}{
+		{expression: `unix_time() > '2025-01-01' && contains(body, '{{name}}')`, want: "true"},
+		{expression: `(unix_time() > '2025-01-01') ? '{{name}}' : 'old'`, want: "alice"},
+		{expression: `concat('{{name}}-', date_time('%Y-%M-%D', '2026-01-01'))`, want: "alice-2026-01-01"},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			extractor := compileDSLExtractor(t, tc.expression)
+
+			got := extractor.ExtractDSL(data)
+			require.Equal(t, map[string]struct{}{tc.want: {}}, got)
+		})
+	}
+}
+
+// TestBindTimeLiteralsSkipsLongLiterals covers a marker that resolves to a
+// long literal containing a hyphen. Only a short literal can parse as a TIME
+// constant, so the long one is not copied and compiled again.
+func TestBindTimeLiteralsSkipsLongLiterals(t *testing.T) {
+	source := `concat('{{body}}', '-suffix')`
+	body := strings.Repeat("a-b", 1<<16)
+	resolved := `concat('` + body + `', '-suffix')`
+	data := map[string]interface{}{"body": body}
+
+	result := testing.Benchmark(func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			expression, values := bindTimeLiterals(source, resolved, data)
+			if expression != resolved || len(values) != len(data) {
+				b.Fatal("long literal was rewritten")
+			}
+		}
+	})
+
+	require.Less(t, result.AllocedBytesPerOp(), int64(len(body)))
+}
+
+// TestBindTimeLiteralsFindsFreeNameInOnePass covers a large body that already
+// holds every sequential temporary parameter name. Picking the free name must
+// not rescan the body once per candidate.
+func TestBindTimeLiteralsFindsFreeNameInOnePass(t *testing.T) {
+	source := `concat('{{date}}', '{{body}}')`
+	data := map[string]interface{}{"date": "2026-12-17"}
+
+	var body strings.Builder
+	for i := 0; i < 100000; i++ {
+		body.WriteString(resolvedStringParameterPrefix)
+		body.WriteString(strconv.Itoa(i))
+	}
+	resolved := `concat('2026-12-17', '` + body.String() + `')`
+
+	start := time.Now()
+	expression, values := bindTimeLiterals(source, resolved, data)
+	elapsed := time.Since(start)
+
+	require.Less(t, elapsed, 2*time.Second)
+	require.Contains(t, expression, "nucleiResolvedString100000")
+	require.Equal(t, "2026-12-17", values["nucleiResolvedString100000"])
+}
+
+// TestResolvedStringParameterNamesKeepsLongDigitRun covers a body holding one
+// prefix followed by a long run of digits. Only the full run is a parameter
+// name, so collecting it does not create one map entry per prefix length.
+func TestResolvedStringParameterNamesKeepsLongDigitRun(t *testing.T) {
+	expression := resolvedStringParameterPrefix + strings.Repeat("9", 4096)
+
+	names := resolvedStringParameterNames(expression)
+
+	require.Len(t, names, 1)
+	require.Contains(t, names, expression)
 }

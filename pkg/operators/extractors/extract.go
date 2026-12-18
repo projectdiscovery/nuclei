@@ -242,11 +242,12 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 
 	for _, compiledExpression := range e.dslCompiled {
 		expression := compiledExpression
+		source := expression.String()
 		values := data
 
 		// An expression that holds template markers is resolved from the data
 		// before it is evaluated, as a matcher's expression is.
-		if resolved, marked, err := dslmarkers.ResolveIfPresent(expression.String(), data, options); marked {
+		if resolved, marked, err := dslmarkers.ResolveIfPresent(source, data, options); marked {
 			if err != nil {
 				continue
 			}
@@ -263,7 +264,7 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 				continue
 			}
 
-			resolved, values = bindTimeLiterals(resolved, data)
+			resolved, values = bindTimeLiterals(source, resolved, data)
 			recompiled, err := govaluate.NewEvaluableExpressionWithFunctions(resolved, dsl.HelperFunctions)
 			if err != nil {
 				continue
@@ -293,12 +294,22 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 // bindTimeLiterals replaces string literals that the expression language would
 // read as TIME constants with parameters holding their contents as strings. A
 // resolved marker value is a string, so a date-shaped value in a compound
-// expression has to stay one instead of coming back as Unix seconds.
-func bindTimeLiterals(expression string, data map[string]interface{}) (string, map[string]interface{}) {
+// expression has to stay one instead of coming back as Unix seconds. Only
+// literals that held a marker in the source expression are bound, so a static
+// date literal keeps the TIME type the expression language gave it.
+func bindTimeLiterals(source, expression string, data map[string]interface{}) (string, map[string]interface{}) {
 	var rewritten strings.Builder
 	values := data
 	last := 0
 	nextParameter := 0
+	literalIndex := 0
+	markedLiterals := markedStringLiterals(source)
+	var usedNames map[string]struct{}
+
+	// The longest time format govaluate parses is 35 characters, plus the two
+	// quotes around the literal. Longer literals cannot be TIME constants and
+	// do not need to be compiled to find that out.
+	const maxTimeLiteralLen = 37
 
 	for i := 0; i < len(expression); {
 		quote := expression[i]
@@ -327,6 +338,11 @@ func bindTimeLiterals(expression string, data map[string]interface{}) (string, m
 		}
 
 		literal := expression[start:i]
+		marked := literalIndex < len(markedLiterals) && markedLiterals[literalIndex]
+		literalIndex++
+		if !marked || len(literal) > maxTimeLiteralLen {
+			continue
+		}
 		if !strings.ContainsAny(literal, "-:") {
 			continue
 		}
@@ -348,11 +364,18 @@ func bindTimeLiterals(expression string, data map[string]interface{}) (string, m
 			continue
 		}
 
+		if usedNames == nil {
+			usedNames = resolvedStringParameterNames(expression)
+		}
+
 		name := ""
 		for {
-			name = fmt.Sprintf("nucleiResolvedString%d", nextParameter)
+			name = fmt.Sprintf("%s%d", resolvedStringParameterPrefix, nextParameter)
 			nextParameter++
-			if _, exists := values[name]; exists || strings.Contains(expression, name) {
+			if _, exists := values[name]; exists {
+				continue
+			}
+			if _, exists := usedNames[name]; exists {
 				continue
 			}
 			break
@@ -379,6 +402,70 @@ func bindTimeLiterals(expression string, data map[string]interface{}) (string, m
 
 	rewritten.WriteString(expression[last:])
 	return rewritten.String(), values
+}
+
+const resolvedStringParameterPrefix = "nucleiResolvedString"
+
+// markedStringLiterals reports for each string literal in the source
+// expression whether it held a template marker.
+func markedStringLiterals(expression string) []bool {
+	var marked []bool
+
+	for i := 0; i < len(expression); {
+		quote := expression[i]
+		if quote != '\'' && quote != '"' {
+			i++
+			continue
+		}
+
+		start := i
+		i++
+		closed := false
+		for i < len(expression) {
+			if expression[i] == '\\' && i+1 < len(expression) {
+				i += 2
+				continue
+			}
+			if expression[i] == quote {
+				i++
+				closed = true
+				break
+			}
+			i++
+		}
+		if !closed {
+			break
+		}
+
+		marked = append(marked, strings.Contains(expression[start:i], "{{"))
+	}
+
+	return marked
+}
+
+// resolvedStringParameterNames returns the parameter names already present in
+// the expression that share the resolved string prefix, so the name search is
+// one pass over the expression instead of one full scan per candidate.
+func resolvedStringParameterNames(expression string) map[string]struct{} {
+	names := make(map[string]struct{})
+	for start := 0; start < len(expression); {
+		index := strings.Index(expression[start:], resolvedStringParameterPrefix)
+		if index < 0 {
+			break
+		}
+
+		index += start
+		end := index + len(resolvedStringParameterPrefix)
+		for end < len(expression) && expression[end] >= '0' && expression[end] <= '9' {
+			end++
+		}
+		if end > index+len(resolvedStringParameterPrefix) {
+			names[expression[index:end]] = struct{}{}
+		}
+		start = end
+	}
+
+	return names
 }
 
 // htmlHasAttr reports whether the node carries the attribute, even when its
