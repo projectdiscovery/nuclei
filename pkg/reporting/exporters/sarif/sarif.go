@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -291,7 +292,7 @@ func (exporter *Exporter) Close() error {
 		// A device path such as /dev/stdout is left alone: following it can
 		// reach the regular file stdout was redirected to, which is not a
 		// stale report.
-		stale := exporter.options.File
+		stale := resolveReportDir(exporter.options.File)
 		if isDevicePath(stale) {
 			return nil
 		}
@@ -324,6 +325,23 @@ func (exporter *Exporter) Close() error {
 	return nil
 }
 
+// resolveReportDir resolves the directory components of path the way the
+// filesystem does, so a '..' that follows a symlinked directory names the file
+// the kernel would name rather than the one a lexical clean would. The final
+// component is left alone: it is the report itself, and a symlink there has to
+// stay visible to the device check.
+func resolveReportDir(path string) string {
+	dir, base := filepath.Split(path)
+	if dir == "" {
+		return path
+	}
+	resolvedDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return path
+	}
+	return filepath.Join(resolvedDir, base)
+}
+
 // isDevicePath reports whether path names a device or a standard stream such
 // as /dev/null or /dev/stdout, following symlinks so a link to one counts too.
 func isDevicePath(path string) bool {
@@ -332,7 +350,7 @@ func isDevicePath(path string) bool {
 		if strings.EqualFold(clean, os.DevNull) || clean == "/dev/stdin" ||
 			clean == "/dev/stdout" || clean == "/dev/stderr" ||
 			strings.HasPrefix(clean, "/dev/fd/") ||
-			strings.HasPrefix(clean, "/proc/self/fd/") {
+			isProcFdPath(clean) {
 			return true
 		}
 		info, err := os.Lstat(clean)
@@ -349,6 +367,25 @@ func isDevicePath(path string) bool {
 		path = target
 	}
 	return false
+}
+
+// isProcFdPath reports whether path names a descriptor under /proc, either
+// through the self link or through the process id the kernel resolves it to.
+// Resolving /proc/self/fd gives /proc/<pid>/fd, and both name the same stream.
+func isProcFdPath(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/proc/")
+	if !ok {
+		return false
+	}
+	owner, tail, ok := strings.Cut(rest, "/")
+	if !ok || !strings.HasPrefix(tail, "fd/") {
+		return false
+	}
+	if owner == "self" {
+		return true
+	}
+	_, err := strconv.Atoi(owner)
+	return err == nil
 }
 
 // asWritten returns the event with its info as the template wrote it. Every

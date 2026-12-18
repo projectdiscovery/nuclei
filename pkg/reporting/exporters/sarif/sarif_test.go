@@ -2,6 +2,7 @@ package sarif
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -726,4 +727,61 @@ func TestExport_Concurrency(t *testing.T) {
 	var log upstream.SarifLog
 	require.NoError(t, json.Unmarshal(bin, &log))
 	require.Len(t, log.Runs[0].Result, workers)
+}
+
+// A '..' that follows a symlinked directory names the file the kernel names, not
+// the one a lexical clean would: here the report is b/report.sarif, and
+// a/report.sarif is a link to a device that must not be mistaken for it.
+func TestCloseWithoutFindingsResolvesADirectorySymlinkBeforeDotDot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs a privilege the Windows runner does not grant")
+	}
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "a"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "b", "nested"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join("..", "b", "nested"), filepath.Join(dir, "a", "link")))
+
+	stale := filepath.Join(dir, "b", "report.sarif")
+	require.NoError(t, os.WriteFile(stale, []byte(`{"version":"2.1.0","runs":[{"results":[{"ruleId":"stale-finding"}]}]}`), 0o644))
+	unrelated := filepath.Join(dir, "a", "report.sarif")
+	require.NoError(t, os.Symlink(os.DevNull, unrelated))
+
+	// Not filepath.Join: that would collapse the '..' before the filesystem sees
+	// the symlink it follows.
+	configured := dir + string(filepath.Separator) + "a" + string(filepath.Separator) + "link" +
+		string(filepath.Separator) + ".." + string(filepath.Separator) + "report.sarif"
+
+	exp, err := New(&Options{File: configured})
+	require.NoError(t, err)
+	require.NoError(t, exp.Close())
+
+	_, statErr := os.Stat(stale)
+	require.True(t, os.IsNotExist(statErr), "the report the configured path names must be removed")
+	_, linkErr := os.Lstat(unrelated)
+	require.NoError(t, linkErr, "the unrelated link must be left in place")
+}
+
+// A descriptor reached through a symlinked directory is the same stream as the
+// descriptor itself, so it is not a stale report either.
+func TestCloseWithoutFindingsKeepsADescriptorBehindASymlinkedDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses /proc/self/fd")
+	}
+	if _, err := os.Stat("/proc/self/fd"); err != nil {
+		t.Skip("/proc/self/fd is not available")
+	}
+
+	file, err := os.Create(filepath.Join(t.TempDir(), "results.txt"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = file.Close() })
+
+	dir := t.TempDir()
+	require.NoError(t, os.Symlink("/proc/self/fd", filepath.Join(dir, "fds")))
+
+	exp, err := New(&Options{File: filepath.Join(dir, "fds", fmt.Sprintf("%d", file.Fd()))})
+	require.NoError(t, err)
+	require.NoError(t, exp.Close())
+
+	_, statErr := os.Stat(file.Name())
+	require.NoError(t, statErr, "the file the descriptor points at must stay in place")
 }
