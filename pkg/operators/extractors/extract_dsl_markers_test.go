@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/govaluate"
 	"github.com/stretchr/testify/require"
 )
 
@@ -215,4 +216,22 @@ func TestExtractDSLKeepsEscapedParameterNames(t *testing.T) {
 
 	got := extractor.ExtractDSL(map[string]interface{}{"name": "2026-12-17"})
 	require.Empty(t, got, "the missing parameter has to stay missing")
+}
+
+// TestBindTimeLiteralsKeepsTheBindingApartFromTheNextToken covers a date-shaped
+// marker that ends a literal and is followed by a keyword with no space:
+// '{{name}}'in (name, 'other') is valid DSL, and the binding must not join the
+// name to "in".
+func TestBindTimeLiteralsKeepsTheBindingApartFromTheNextToken(t *testing.T) {
+	source := `'{{name}}'in (name, 'other')`
+	resolved := `'2026-12-17'in (name, 'other')`
+	data := map[string]interface{}{"name": "2026-12-17"}
+
+	expression, values := bindTimeLiterals(source, resolved, data, nil)
+	require.Equal(t, "2026-12-17", values["nucleiResolvedString0"])
+	require.NotContains(t, expression, "nucleiResolvedString0in",
+		"the binding must not be read as part of the keyword")
+
+	_, err := govaluate.NewEvaluableExpression(expression)
+	require.NoError(t, err, "the rewritten expression still parses")
 }

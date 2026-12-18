@@ -414,7 +414,16 @@ func bindTimeLiterals(source, expression string, data map[string]interface{}, so
 			rewritten.Grow(len(expression))
 		}
 		rewritten.WriteString(expression[last:start])
+		// A binding next to another token would be read as part of it: the name in
+		// '{{name}}'in (name, 'other') joins with "in" and the parser then asks for
+		// a function nobody defined. A space keeps the two apart.
+		if start > 0 && isParameterNameByte(expression[start-1]) {
+			rewritten.WriteString(" ")
+		}
 		rewritten.WriteString(name)
+		if i < len(expression) && isParameterNameByte(expression[i]) {
+			rewritten.WriteString(" ")
+		}
 		last = i
 	}
 
@@ -427,6 +436,12 @@ func bindTimeLiterals(source, expression string, data map[string]interface{}, so
 }
 
 const resolvedStringParameterPrefix = "nucleiResolvedString"
+
+// isParameterNameByte reports whether b can continue a parameter name, so a
+// binding written next to it would be read as one longer name.
+func isParameterNameByte(b byte) bool {
+	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+}
 
 // markedStringLiterals reports for each string literal in the source
 // expression whether it held a template marker.
