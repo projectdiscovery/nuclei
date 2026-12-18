@@ -228,7 +228,7 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 		// cache private while the caller-owned parser provides the parsed cache.
 		e.compiledParser = templates.NewParserWithParsedCache(e.parser.Cache())
 		e.compiledParser.ShouldValidate = e.parser.ShouldValidate
-		e.compiledParser.NoStrictSyntax = e.parser.NoStrictSyntax
+		e.compiledParser.NoStrictSyntax = e.parser.NoStrictSyntax || e.opts.NoStrictSyntax
 	}
 
 	if protocolstate.ShouldInit(e.opts.ExecutionId) {
