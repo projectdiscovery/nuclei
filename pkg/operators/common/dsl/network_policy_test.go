@@ -22,26 +22,13 @@ import (
 
 func networkTestDNS(t *testing.T, address string) (string, *atomic.Int32) {
 	t.Helper()
-	listener, err := net.ListenPacket("udp", "127.0.0.1:0")
-	require.NoError(t, err)
-	queries := new(atomic.Int32)
-	server := &dns.Server{PacketConn: listener, Handler: dns.HandlerFunc(func(writer dns.ResponseWriter, request *dns.Msg) {
-		queries.Add(1)
-		response := new(dns.Msg).SetReply(request)
-		for _, question := range request.Question {
-			if question.Qtype == dns.TypeA {
-				response.Answer = append(response.Answer, &dns.A{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeA, Class: dns.ClassINET}, A: net.ParseIP(address)})
-			}
+
+	return networkTestAnswers(t, func(question dns.Question) []dns.RR {
+		if question.Qtype != dns.TypeA {
+			return nil
 		}
-		_ = writer.WriteMsg(response)
-	})}
-	started := make(chan struct{})
-	server.NotifyStartedFunc = func() { close(started) }
-	done := make(chan error, 1)
-	go func() { done <- server.ActivateAndServe() }()
-	<-started
-	t.Cleanup(func() { require.NoError(t, server.Shutdown()); require.NoError(t, <-done) })
-	return listener.LocalAddr().String(), queries
+		return []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeA, Class: dns.ClassINET}, A: net.ParseIP(address)}}
+	})
 }
 
 func networkTestOptions(t *testing.T, options *types.Options) *types.Options {
