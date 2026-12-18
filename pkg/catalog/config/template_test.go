@@ -305,6 +305,111 @@ info:
 	require.Equal(t, index, rebuilt)
 }
 
+func TestGetNucleiTemplatesIndexDoesNotPersistPartialRebuild(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgDir := t.TempDir()
+
+	oldConfigDir := DefaultConfig.GetConfigDir()
+	oldTemplatesDir := DefaultConfig.TemplatesDirectory
+	DefaultConfig.SetConfigDir(cfgDir)
+	DefaultConfig.SetTemplatesDir(tmpDir)
+	t.Cleanup(func() {
+		DefaultConfig.SetConfigDir(oldConfigDir)
+		DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	validPath := filepath.Join(tmpDir, "http", "valid.yaml")
+	brokenPath := filepath.Join(tmpDir, "http", "broken.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(validPath), 0o755))
+	require.NoError(t, os.WriteFile(validPath, []byte("id: valid-template\n"), 0o644))
+	require.NoError(t, os.WriteFile(brokenPath, []byte("id: [unterminated\n"), 0o644))
+
+	malformed := "indexed-template," + filepath.Join(tmpDir, "templates") + ", backup/http/indexed.yaml\n"
+	require.NoError(t, os.WriteFile(DefaultConfig.GetTemplateIndexFilePath(), []byte(malformed), 0o600))
+
+	index, err := GetNucleiTemplatesIndex()
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"valid-template": validPath}, index)
+
+	// The walk skipped the broken template, so the malformed index must stay in
+	// place for the next call to rebuild once the template is readable again.
+	require.NoError(t, os.WriteFile(brokenPath, []byte("id: repaired-template\n"), 0o644))
+	index, err = GetNucleiTemplatesIndex()
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"valid-template": validPath, "repaired-template": brokenPath}, index)
+
+	rebuilt, err := readTemplatesIndexFile(DefaultConfig.GetTemplateIndexFilePath())
+	require.NoError(t, err)
+	require.Equal(t, index, rebuilt)
+}
+
+func TestGetNucleiTemplatesIndexHoldsConfigLockWhileRebuilding(t *testing.T) {
+	if osutils.IsWindows() {
+		t.Skip("named pipes are not available on Windows")
+	}
+
+	tmpDir := t.TempDir()
+	cfgDir := t.TempDir()
+
+	oldConfigDir := DefaultConfig.GetConfigDir()
+	oldTemplatesDir := DefaultConfig.TemplatesDirectory
+	DefaultConfig.SetConfigDir(cfgDir)
+	DefaultConfig.SetTemplatesDir(tmpDir)
+	t.Cleanup(func() {
+		DefaultConfig.SetConfigDir(oldConfigDir)
+		DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	fifoPath := filepath.Join(tmpDir, "http", "blocked.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(fifoPath), 0o755))
+	require.NoError(t, mkFifo(fifoPath))
+
+	malformed := "indexed-template," + filepath.Join(tmpDir, "templates") + ", backup/http/indexed.yaml\n"
+	require.NoError(t, os.WriteFile(DefaultConfig.GetTemplateIndexFilePath(), []byte(malformed), 0o600))
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := GetNucleiTemplatesIndex()
+		done <- err
+	}()
+
+	// Wait until the walk opens the template, which blocks reading a named pipe
+	// until a writer opens it.
+	var fd int
+	var err error
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		fd, err = openFifoWriter(fifoPath)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("walk never reached the blocked template: %v", err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	writer := os.NewFile(uintptr(fd), fifoPath)
+
+	held := !DefaultConfig.m.TryLock()
+	if !held {
+		DefaultConfig.m.Unlock()
+	}
+	_, writeErr := writer.WriteString("id: blocked-template\n")
+	require.NoError(t, writeErr)
+	require.NoError(t, writer.Close())
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("GetNucleiTemplatesIndex did not finish after the walk unblocked")
+	}
+	require.True(t, held, "GetNucleiTemplatesIndex released the config lock while rebuilding")
+
+	rebuilt, err := readTemplatesIndexFile(DefaultConfig.GetTemplateIndexFilePath())
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"blocked-template": fifoPath}, rebuilt)
+}
+
 func TestTemplatesIndexReadAndWriteUseConfigLock(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfgDir := t.TempDir()
@@ -355,37 +460,4 @@ func TestTemplatesIndexReadAndWriteUseConfigLock(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("GetNucleiTemplatesIndex did not finish after the lock was released")
 	}
-}
-
-func TestRepairMalformedTemplatesIndexDoesNotClobberValidIndex(t *testing.T) {
-	tmpDir := t.TempDir()
-	cfgDir := t.TempDir()
-
-	cfg := &Config{}
-	cfg.SetConfigDir(cfgDir)
-	cfg.SetTemplatesDir(tmpDir)
-
-	oldPath := filepath.Join(tmpDir, "http", "old.yaml")
-	newPath := filepath.Join(tmpDir, "http", "new.yaml")
-	require.NoError(t, os.MkdirAll(filepath.Dir(oldPath), 0o755))
-	require.NoError(t, os.WriteFile(oldPath, []byte("id: old-template\n"), 0o644))
-	require.NoError(t, os.WriteFile(newPath, []byte("id: new-template\n"), 0o644))
-
-	indexFile := cfg.GetTemplateIndexFilePath()
-	fresh := map[string]string{"new-template": newPath}
-	require.NoError(t, cfg.WriteTemplatesIndex(fresh))
-
-	stale := map[string]string{"old-template": oldPath}
-	repairMalformedTemplatesIndex(cfg, indexFile, stale)
-
-	got, err := readTemplatesIndexFile(indexFile)
-	require.NoError(t, err)
-	require.Equal(t, fresh, got)
-
-	require.NoError(t, os.WriteFile(indexFile, []byte("bad,a,b\n"), 0o600))
-	repairMalformedTemplatesIndex(cfg, indexFile, stale)
-
-	got, err = readTemplatesIndexFile(indexFile)
-	require.NoError(t, err)
-	require.Equal(t, stale, got)
 }

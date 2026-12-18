@@ -333,6 +333,7 @@ func (c *Config) WriteTemplatesIndex(index map[string]string) error {
 	return c.writeTemplatesIndexLocked(index)
 }
 
+// writeTemplatesIndexLocked writes the index while c.m is held.
 func (c *Config) writeTemplatesIndexLocked(index map[string]string) error {
 	indexFile := c.GetTemplateIndexFilePath()
 

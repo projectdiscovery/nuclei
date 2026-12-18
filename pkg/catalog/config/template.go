@@ -223,12 +223,13 @@ func readTemplatesIndexFile(indexFile string) (map[string]string, error) {
 
 // GetTemplatesIndexFile returns map[template-id]: template-file-path
 func GetNucleiTemplatesIndex() (map[string]string, error) {
+	DefaultConfig.m.Lock()
+	defer DefaultConfig.m.Unlock()
+
 	indexFile := DefaultConfig.GetTemplateIndexFilePath()
 	malformed := false
 	if fileutil.FileExists(indexFile) {
-		DefaultConfig.m.Lock()
 		index, err := readTemplatesIndexFile(indexFile)
-		DefaultConfig.m.Unlock()
 		if err == nil {
 			return index, nil
 		}
@@ -247,8 +248,10 @@ func GetNucleiTemplatesIndex() (map[string]string, error) {
 	if !fileutil.FolderExists(DefaultConfig.TemplatesDirectory) {
 		return index, nil
 	}
+	skipped := false
 	err := filepath.WalkDir(DefaultConfig.TemplatesDirectory, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
+			skipped = true
 			DefaultConfig.Logger.Verbose().Msgf("failed to walk path=%v err=%v", path, err)
 			return nil
 		}
@@ -260,6 +263,7 @@ func GetNucleiTemplatesIndex() (map[string]string, error) {
 		// get template id from file
 		id, err := getTemplateID(normalizedPath)
 		if err != nil || id == "" {
+			skipped = true
 			DefaultConfig.Logger.Verbose().Msgf("failed to get template id from file=%v got id=%v err=%v", normalizedPath, id, err)
 			return nil
 		}
@@ -269,20 +273,12 @@ func GetNucleiTemplatesIndex() (map[string]string, error) {
 	if err != nil {
 		return index, err
 	}
-	if malformed {
-		repairMalformedTemplatesIndex(DefaultConfig, indexFile, index)
+	// Only persist a complete rebuild. A walk that skipped entries would bake
+	// the gaps into a well-formed index that later reads never rebuild.
+	if malformed && !skipped {
+		if writeErr := DefaultConfig.writeTemplatesIndexLocked(index); writeErr != nil {
+			DefaultConfig.Logger.Error().Msgf("failed to write rebuilt templates index %q: %v", indexFile, writeErr)
+		}
 	}
 	return index, nil
-}
-
-func repairMalformedTemplatesIndex(cfg *Config, indexFile string, index map[string]string) {
-	cfg.m.Lock()
-	defer cfg.m.Unlock()
-
-	if _, err := readTemplatesIndexFile(indexFile); err == nil {
-		return
-	}
-	if writeErr := cfg.writeTemplatesIndexLocked(index); writeErr != nil {
-		cfg.Logger.Error().Msgf("failed to write rebuilt templates index %q: %v", indexFile, writeErr)
-	}
 }
