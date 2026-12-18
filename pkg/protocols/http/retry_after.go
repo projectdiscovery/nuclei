@@ -83,6 +83,15 @@ func (request *Request) sendWithRetryAfter(ctx context.Context, key string, send
 // another reason, as the https to http revert does, spends from one budget
 // rather than starting a second one.
 func (request *Request) sendWithRetryAfterBudget(ctx context.Context, key string, budget int, send func(retryBudget int) (*http.Response, int, error)) (*http.Response, bool, int, error) {
+	// A raw request has no retryablehttp request, so nothing carries a send
+	// deadline for it and its context may have none: without a bound the wait
+	// outlasts the timeout the scan set for the request. The bound is the
+	// request timeout, and it keeps the caller's cancellation.
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline && request.options != nil && request.options.Options != nil && request.options.Options.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(request.options.Options.Timeout)*time.Second)
+		defer cancel()
+	}
 	resp, used, err := send(budget)
 	remaining := max(budget-used, 0)
 	for {

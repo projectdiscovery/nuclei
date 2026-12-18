@@ -66,6 +66,29 @@ func TestSendWithRetryAfterKeepsRefusedResponseWhenDeadlineIsTooShort(t *testing
 	require.Equal(t, "slow down", string(body), "the refused body is handed back intact")
 }
 
+// TestSendWithRetryAfterBoundsTheWaitByTheRequestTimeout covers the raw path: a
+// raw request has no retryablehttp request to carry a send deadline, so its
+// context has none either, and without a bound the wait outlasts the timeout
+// the scan set for the request.
+func TestSendWithRetryAfterBoundsTheWaitByTheRequestTimeout(t *testing.T) {
+	request := retryAfterTestRequest(1, nil)
+	request.options.Options.Timeout = 1
+
+	calls := 0
+	started := time.Now()
+	response := retryAfterResponse(http.StatusTooManyRequests, "5", "slow down")
+	resp, err, _ := request.sendWithRetryAfter(context.Background(), "http://example.test/", func(int) (*http.Response, int, error) {
+		calls++
+
+		return response, 0, nil
+	})
+
+	require.NoError(t, err)
+	require.Same(t, response, resp)
+	require.Equal(t, 1, calls, "a wait longer than the request timeout is not started")
+	require.Less(t, time.Since(started), time.Second, "the refusal is handed back instead of waiting it out")
+}
+
 func TestSendWithRetryAfterResendsAZeroSecondAsk(t *testing.T) {
 	request := retryAfterTestRequest(1, nil)
 	calls := 0
