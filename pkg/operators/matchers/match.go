@@ -64,15 +64,15 @@ func (matcher *Matcher) MatchWords(corpus string, data map[string]interface{}) (
 // MatchWordsWithOptions matches words with the current scan's DSL network policy.
 func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]interface{}, options *types.Options) (bool, []string) {
 	// A hex matcher holds two kinds of word. One that decoded is a byte pattern,
-	// folded on its ASCII letters only (see asciiLowerBytes). One that did not
+	// folded on its ASCII letters only (see toLowerASCII). One that did not
 	// decode is text, folded the way a plain word matcher folds it. So the corpus
 	// is folded for the byte patterns first, and for the text words on first use.
 	var textCorpus string
 	textCorpusFolded := false
 	if matcher.CaseInsensitive {
 		if matcher.Encoding == "hex" {
-			// The corpus is folded the way the hex words are; see asciiLowerBytes.
-			corpus = asciiLowerBytes(corpus)
+			// The corpus is folded the way the hex words are; see toLowerASCII.
+			corpus = toLowerASCII(corpus)
 		} else if len(corpus) < 64 {
 			// On a short corpus, the scan below costs more than it saves.
 			corpus = strings.ToLower(corpus)
@@ -109,8 +109,8 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 		corpusForWord := corpus
 		if matcher.CaseInsensitive {
 			if matcher.Encoding == "hex" && matcher.isHexWord(i) {
-				// Fold the decoded bytes, never strings.ToLower; see asciiLowerBytes.
-				word = asciiLowerBytes(word)
+				// Fold the decoded bytes, never strings.ToLower; see toLowerASCII.
+				word = toLowerASCII(word)
 			} else {
 				word = strings.ToLower(word)
 				if matcher.Encoding == "hex" {
@@ -589,33 +589,6 @@ func (matcher *Matcher) isHexWord(i int) bool {
 	return i < len(matcher.hexWords) && matcher.hexWords[i]
 }
 
-// asciiLowerBytes returns s with its ASCII upper case letters folded to lower
-// case and every other byte left as it is. A hex-encoded word is a byte pattern,
-// so it cannot be folded with strings.ToLower: that decodes the bytes as UTF-8,
-// replaces each byte above 0x7F that is not part of a valid sequence with U+FFFD,
-// and remaps the ones that are, so the pattern stops describing the bytes the
-// template encoded.
-func asciiLowerBytes(s string) string {
-	first := -1
-	for i := 0; i < len(s); i++ {
-		if c := s[i]; 'A' <= c && c <= 'Z' {
-			first = i
-			break
-		}
-	}
-	if first < 0 {
-		return s
-	}
-
-	b := []byte(s)
-	for i := first; i < len(b); i++ {
-		if c := b[i]; 'A' <= c && c <= 'Z' {
-			b[i] = c + 'a' - 'A'
-		}
-	}
-	return string(b)
-}
-
 // isASCII reports whether s has only ASCII bytes.
 func isASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
@@ -692,13 +665,20 @@ func containsFoldASCII(s, word string) (found bool, lowered string) {
 	return false, ""
 }
 
-// toLowerASCII returns s, which holds only ASCII and an upper case letter, in
-// lowercase. It converts 64 bytes at a time in a local buffer, so the cost
-// does not depend on how many letters change.
+// toLowerASCII returns s with its ASCII upper case letters folded to lower
+// case and every other byte left as it is. It converts 64 bytes at a time in a
+// local buffer, so the cost does not depend on how many letters change. A hex
+// word is a byte pattern, so it folds with this instead of strings.ToLower:
+// that decodes the bytes as UTF-8, replaces each byte above 0x7F that is not
+// part of a valid sequence with U+FFFD, and remaps the ones that are, so the
+// pattern stops describing the bytes the template encoded.
 func toLowerASCII(s string) string {
 	pos := 0
 	for pos < len(s) && (s[pos] < 'A' || s[pos] > 'Z') {
 		pos++
+	}
+	if pos == len(s) {
+		return s
 	}
 	var b strings.Builder
 	b.Grow(len(s))
