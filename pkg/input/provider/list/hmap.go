@@ -51,10 +51,13 @@ type ListInputProvider struct {
 	patternSkippedCount int64
 	hostMap             *hybrid.HybridMap
 	excludedHosts       map[string]struct{}
-	hostMapStream       *filekv.FileDB
-	hostMapStreamOnce   sync.Once
-	profiles            *targetprofile.Registry
-	pinned              bool
+	// exclusionsIncomplete is set when a removal failed, so an entry the
+	// exclusion named is still in the map and has to be filtered by key.
+	exclusionsIncomplete bool
+	hostMapStream        *filekv.FileDB
+	hostMapStreamOnce    sync.Once
+	profiles             *targetprofile.Registry
+	pinned               bool
 	// normalizeURLs collapses targets that address the same resource onto one
 	// form before they are deduplicated.
 	normalizeURLs bool
@@ -153,11 +156,12 @@ func (i *ListInputProvider) Iterate(callback func(value *contextargs.MetaInput) 
 			return err
 		}
 		// `-eh` removes entries from the hostMap, but stream mode iterates its
-		// own file, which cannot drop a single entry once written. Only stream
-		// mode needs the check: elsewhere the removed entries are already gone,
-		// and asking per entry would marshal every input on every pass, which
-		// the engine makes once per template.
-		if i.hostMapStream != nil && i.isExcludedInput(metaInput) {
+		// own file, which cannot drop a single entry once written. The same check
+		// is needed when a removal failed: that entry is still in the map, and
+		// scanning it would run the target the exclusion named. Otherwise the
+		// removed entries are already gone, and asking per entry would marshal
+		// every input on every pass, which the engine makes once per template.
+		if (i.hostMapStream != nil || i.exclusionsIncomplete) && i.isExcludedInput(metaInput) {
 			return nil
 		}
 		if !callback(metaInput) {
@@ -734,8 +738,14 @@ func (i *ListInputProvider) excludeTargets(values []string) {
 	})
 
 	for _, key := range keysToDelete {
-		_ = i.hostMap.Del(key)
 		i.excludedHosts[key] = struct{}{}
+		if err := i.hostMap.Del(key); err != nil {
+			// The entry survived the removal, so it is still part of the input:
+			// it stays in the counts and the iteration filters it by key, which
+			// keeps the zero-filtering pass for every other run.
+			i.exclusionsIncomplete = true
+			continue
+		}
 		i.excludedCount++
 		i.inputCount--
 	}
