@@ -411,6 +411,12 @@ func classifyExpression(data string, base map[string]interface{}) (isExpr, parse
 
 	compiled, err := compileExpression(data)
 	if err != nil {
+		// A marker that holds only a helper name is a bad expression, not a
+		// literal: it reaches evaluation so the error is reported, and an exact
+		// base key above still wins.
+		if _, isHelper := dsl.HelperFunctions[data]; isHelper {
+			return true, true
+		}
 		return false, false
 	}
 	if !parsesWithoutFunctions(data) {
@@ -418,6 +424,14 @@ func classifyExpression(data string, base map[string]interface{}) (isExpr, parse
 	}
 	for _, name := range compiled.Vars() {
 		if _, ok := base[name]; ok {
+			return true, true
+		}
+	}
+	// An accessor is not a variable: it is named by the root it reads from, and
+	// the render resolves the rest of the path from that value, so obj.Field is
+	// an expression when obj is one of the values the render was given.
+	for _, root := range accessorRoots(compiled) {
+		if _, ok := base[root]; ok {
 			return true, true
 		}
 	}
