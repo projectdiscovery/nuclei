@@ -333,11 +333,12 @@ func TestBindTechSkipsTemplatesOutsideAffectedVersions(t *testing.T) {
 	tpls := []*templates.Template{tomcatCVE, badRange, exact, ghostcatRanged, tomcatPanel}
 
 	r := NewRegistry(templatesDir)
-	for target, versions := range map[string]map[string]string{
-		"https://vulnerable.example": {"tomcat": "9.0.30"},
-		"https://old.example":        {"tomcat": "8.5.0"},
-		"https://patched.example":    {"tomcat": "10.1.0"},
-		"https://garbled.example":    {"tomcat": "not-a-version"},
+	for target, versions := range map[string]map[string][]string{
+		"https://vulnerable.example": {"tomcat": {"9.0.30"}},
+		"https://old.example":        {"tomcat": {"8.5.0"}},
+		"https://patched.example":    {"tomcat": {"10.1.0"}},
+		"https://garbled.example":    {"tomcat": {"not-a-version"}},
+		"https://rc.example":         {"tomcat": {"9.0.30-RC1"}},
 		"https://unknown.example":    nil,
 	} {
 		require.NoError(t, r.BindTech(input(target), []string{"tomcat"}, versions))
@@ -349,6 +350,7 @@ func TestBindTechSkipsTemplatesOutsideAffectedVersions(t *testing.T) {
 	require.Equal(t, []string{"tomcat-cve", "tomcat-bad", "CVE-2020-1938", "tomcat-panel"}, selectedFrom(t, r, "https://old.example", tpls), "any one range is enough")
 	require.Equal(t, []string{"tomcat-bad", "CVE-2020-1938", "tomcat-panel"}, selectedFrom(t, r, "https://patched.example", tpls), "only templates whose ranges exclude 10.1.0 are skipped")
 	require.Equal(t, all, selectedFrom(t, r, "https://garbled.example", tpls), "a version that does not parse skips nothing")
+	require.Equal(t, all, selectedFrom(t, r, "https://rc.example", tpls), "a pre-release skips nothing")
 	require.Equal(t, all, selectedFrom(t, r, "https://unknown.example", tpls))
 
 	patched := r.For(input("https://patched.example")).(*Selection)

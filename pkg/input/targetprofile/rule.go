@@ -124,7 +124,10 @@ func (r *rule) outsideAffectedVersions(m *index.Metadata) bool {
 		return false
 	}
 	parsed, err := version.NewVersion(detected)
-	if err != nil {
+	// go-version never matches a pre-release against a range without one,
+	// which would skip 9.0.30-RC1 for "< 9.0.31" (and reads 1.0.1e as a
+	// pre-release too); treat it as unknown
+	if err != nil || parsed.Prerelease() != "" {
 		return false
 	}
 	for _, affected := range m.AffectedVersions {
