@@ -1,6 +1,7 @@
 package dns
 
 import (
+	"context"
 	"encoding/hex"
 	"fmt"
 	"maps"
@@ -21,6 +22,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/dns/dnsclientpool"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/retryabledns"
@@ -123,6 +125,37 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 	return nil
 }
 
+// query sends the dns request and returns the answer.
+//
+// The resolver client takes no context, so the query runs on a goroutine of its
+// own and the request returns as soon as the scan ends, instead of waiting out
+// the dns timeout of a resolver that never answers. Each attempt is still
+// bounded by that timeout, so the goroutine ends within retries times the
+// timeout, and its answer is dropped.
+func (request *Request) query(ctx context.Context, client *dnsclientpool.Client, msg *dns.Msg) (*dns.Msg, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	type answer struct {
+		response *dns.Msg
+		err      error
+	}
+	// buffered, so the goroutine never waits for a request that has returned.
+	done := make(chan answer, 1)
+	go func() {
+		response, err := client.Do(msg)
+		done <- answer{response: response, err: err}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case result := <-done:
+		return result.response, result.err
+	}
+}
+
 func (request *Request) execute(input *contextargs.Context, domain string, metadata, previous output.InternalEvent, vars map[string]interface{}, callback protocols.OutputEventCallback) error {
 	var err error
 	if vardump.EnableVarDump {
@@ -184,9 +217,13 @@ func (request *Request) execute(input *contextargs.Context, domain string, metad
 
 	// Send the request to the target servers
 	timeStart := time.Now()
-	response, err := dnsClient.Do(compiledRequest)
+	response, err := request.query(input.Context(), dnsClient, compiledRequest)
 	duration := time.Since(timeStart)
 	if err != nil {
+		// a cancelled scan is not a failed request.
+		if ctxErr := input.Context().Err(); ctxErr != nil {
+			return ctxErr
+		}
 		request.options.Output.Request(request.options.TemplatePath, domain, request.Type().String(), err)
 		request.options.Progress.IncrementFailedRequestsBy(1)
 	} else {
@@ -205,6 +242,9 @@ func (request *Request) execute(input *contextargs.Context, domain string, metad
 		// trace the name the request asks for, not the input host: a template
 		// can query another name, and the response above belongs to question.
 		traceData, err = trace(input.Context(), request.options.Options.ExecutionId, dnsClient, question, request.question, request.TraceMaxRecursion)
+		if ctxErr := input.Context().Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil {
 			request.options.Output.Request(request.options.TemplatePath, domain, "dns", err)
 		}
