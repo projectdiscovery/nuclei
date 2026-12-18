@@ -140,7 +140,7 @@ func (r *Registry) Merge(input *contextargs.MetaInput, selection *Selection) {
 // input bound by a target line keeps its selection, also when a plain
 // duplicate widened it to every template: a union with tech would widen a
 // selection, replacing it would drop what the line asked for.
-func (r *Registry) BindTech(input *contextargs.MetaInput, tech []string, versions map[string]string) error {
+func (r *Registry) BindTech(input *contextargs.MetaInput, tech []string, versions map[string][]string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -149,8 +149,10 @@ func (r *Registry) BindTech(input *contextargs.MetaInput, tech []string, version
 		return nil
 	}
 	sel := selector{keyTech: tech}
-	for name, version := range versions {
-		sel[keyTechVersion] = append(sel[keyTechVersion], name+techVersionSeparator+version)
+	for name, detected := range versions {
+		for _, version := range detected {
+			sel[keyTechVersion] = append(sel[keyTechVersion], name+techVersionSeparator+version)
+		}
 	}
 	compiled, err := r.internRule(sel)
 	if err != nil {

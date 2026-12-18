@@ -293,9 +293,10 @@ func TestTechVersionsKeepWholeNames(t *testing.T) {
 
 func TestBindTechKeepsVersionsPerTarget(t *testing.T) {
 	r := NewRegistry(templatesDir)
-	require.NoError(t, r.BindTech(input("https://a.example"), []string{"tomcat"}, map[string]string{"tomcat": "9.0.1"}))
-	require.NoError(t, r.BindTech(input("https://b.example"), []string{"tomcat"}, map[string]string{"tomcat": "10.1.0"}))
+	require.NoError(t, r.BindTech(input("https://a.example"), []string{"tomcat"}, map[string][]string{"tomcat": {"9.0.1"}}))
+	require.NoError(t, r.BindTech(input("https://b.example"), []string{"tomcat"}, map[string][]string{"tomcat": {"10.1.0"}}))
 	require.NoError(t, r.BindTech(input("https://c.example"), []string{"tomcat"}, nil))
+	require.NoError(t, r.BindTech(input("https://d.example"), []string{"tomcat"}, map[string][]string{"tomcat": {"9.0.1"}, "Tomcat": {"10.1.0"}, "jenkins": {"2.150.1"}}))
 
 	versionOf := func(target string) map[string]string {
 		return r.For(input(target)).(*Selection).rules[0].versions
@@ -303,6 +304,7 @@ func TestBindTechKeepsVersionsPerTarget(t *testing.T) {
 	require.Equal(t, map[string]string{"tomcat": "9.0.1"}, versionOf("https://a.example"))
 	require.Equal(t, map[string]string{"tomcat": "10.1.0"}, versionOf("https://b.example"))
 	require.Nil(t, versionOf("https://c.example"))
+	require.Equal(t, map[string]string{"jenkins": "2.150.1"}, versionOf("https://d.example"), "spellings of one product that disagree leave its version unknown")
 }
 
 func TestTargetLineCannotSetTechVersion(t *testing.T) {

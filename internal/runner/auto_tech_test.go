@@ -4,8 +4,11 @@ import (
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	httpprotocol "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
@@ -44,17 +47,45 @@ func TestDetectedTechRecordsVersions(t *testing.T) {
 		{TemplateID: "php-detect", MatcherStatus: true, ExtractorName: "version", ExtractedResults: []string{"8.1.0", "8.2.0"}},
 		{TemplateID: "gitlab-detect", MatcherStatus: false, ExtractorName: "version", ExtractedResults: []string{"16.0.0"}},
 	})
-	// the origin shows another jetty version than the target, so neither is trusted
+	// the origin shows another jetty version than the target; both are kept
+	// for the target profile to drop
 	detected.add(metaInput("https://a.example/app"), []*output.ResultEvent{{TemplateID: "jetty-detect", MatcherStatus: true, ExtractorName: "version", ExtractedResults: []string{"9.4.0"}}})
 	detected.add(metaInput("https://a.example/app"), []*output.ResultEvent{{TemplateID: "root-detect", MatcherName: "jetty", MatcherStatus: true, ExtractorName: "version", ExtractedResults: []string{"10.0.0"}}})
 
 	_, versions := detected.of(metaInput("https://a.example/app"))
-	require.Equal(t, map[string]string{"jenkins": "2.150.1", "wordpress": "6.4.2", "akismet": "5.3", "root": "10.0.0"}, versions)
+	require.Equal(t, map[string][]string{"jenkins": {"2.150.1"}, "wordpress": {"6.4.2"}, "akismet": {"5.3"}, "root": {"10.0.0"}, "jetty": {"9.4.0", "10.0.0"}}, versions)
 	_, versions = detected.of(metaInput("https://a.example/other"))
-	require.Equal(t, map[string]string{"root": "10.0.0", "jetty": "10.0.0"}, versions, "a sibling gets what its origin showed")
+	require.Equal(t, map[string][]string{"root": {"10.0.0"}, "jetty": {"10.0.0"}}, versions, "a sibling gets what its origin showed")
 }
 
-func names(tech []string, _ map[string]string) []string {
+func TestDetectedTechReadsVersionOfVersionOnlyTemplates(t *testing.T) {
+	akismet := versionTemplate("akismet-detect", &extractors.Extractor{Name: "internal_detected_version", Internal: true}, &extractors.Extractor{Name: "detected_version"})
+	mixed := versionTemplate("mixed-detect", &extractors.Extractor{Name: "detected_version"}, &extractors.Extractor{Name: "build"})
+	detected := newDetectedTech([]*templates.Template{akismet, mixed})
+	// an outdated plugin fires the named outdated_version matcher, so the
+	// result has a matcher name and no extractor name
+	detected.add(metaInput("https://a.example"), []*output.ResultEvent{
+		{TemplateID: "akismet-detect", MatcherName: "outdated_version", MatcherStatus: true, ExtractedResults: []string{"4.0"}},
+		{TemplateID: "mixed-detect", MatcherName: "outdated_version", MatcherStatus: true, ExtractedResults: []string{"1.0", "r42"}},
+		{TemplateID: "plain-detect", MatcherName: "outdated_version", MatcherStatus: true, ExtractedResults: []string{"2.0"}},
+	})
+	_, versions := detected.of(metaInput("https://a.example"))
+	require.Equal(t, map[string][]string{"akismet": {"4.0"}, "outdated_version": {"4.0"}}, versions, "only a template whose one visible extractor is a version extractor counts")
+}
+
+type requestLister struct {
+	protocols.Executer
+	requests []protocols.Request
+}
+
+func (l requestLister) ProtocolRequests() []protocols.Request { return l.requests }
+
+func versionTemplate(id string, extractorList ...*extractors.Extractor) *templates.Template {
+	request := &httpprotocol.Request{CompiledOperators: &operators.Operators{Extractors: extractorList}}
+	return &templates.Template{ID: id, Executer: requestLister{requests: []protocols.Request{request}}}
+}
+
+func names(tech []string, _ map[string][]string) []string {
 	return tech
 }
 
