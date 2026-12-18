@@ -753,14 +753,6 @@ func (e *ExecutorOptions) ApplyNewEngineOptions(n *ExecutorOptions) {
 	e.ClusterMappings = n.ClusterMappings.Copy()
 }
 
-// GetOptions returns scan options, or nil for an unbound executor.
-func (e *ExecutorOptions) GetOptions() *types.Options {
-	if e == nil {
-		return nil
-	}
-	return e.Options
-}
-
 // EvalContext returns the DSL evaluation context for this executor: the scan
 // options plus the file() sandbox rooted at the template. It returns nil for
 // an executor without options. The context is rebuilt when Options or

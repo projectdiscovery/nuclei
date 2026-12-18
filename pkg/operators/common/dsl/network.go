@@ -24,15 +24,6 @@ import (
 	"golang.org/x/net/idna"
 )
 
-// EvalWithOptions evaluates an expression with the current scan's network policy.
-// Cached expressions remain context-free; scan authority is never stored in them.
-func EvalWithOptions(expression *govaluate.EvaluableExpression, values map[string]interface{}, options *types.Options) (interface{}, error) {
-	if options == nil {
-		return expression.Evaluate(values)
-	}
-	return EvalWithContext(expression, values, &EvalContext{Options: options})
-}
-
 // EvalWithContext evaluates an expression with the scan authority and template
 // sandbox in ctx. Network helpers are bound only when ctx carries options, and
 // file() only when ctx carries a file load context; otherwise the global
