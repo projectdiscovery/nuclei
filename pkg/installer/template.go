@@ -868,7 +868,11 @@ func (t *TemplateManager) getChecksumFromDir(dir string) (map[string]string, err
 		if err == nil {
 			allChecksums := make(map[string]string)
 			checksumStr := string(checksums)
-			if !strings.HasSuffix(checksumStr, ";") {
+			trimmed := strings.TrimSpace(checksumStr)
+			if trimmed == "" {
+				return allChecksums, nil
+			}
+			if !strings.HasSuffix(trimmed, ";") {
 				reader := csv.NewReader(strings.NewReader(checksumStr))
 				reader.FieldsPerRecord = 2
 				records, err := reader.ReadAll()
@@ -876,21 +880,33 @@ func (t *TemplateManager) getChecksumFromDir(dir string) (map[string]string, err
 					for _, record := range records {
 						allChecksums[record[0]] = record[1]
 					}
+					return allChecksums, nil
 				}
-				return allChecksums, nil
+				if !strings.Contains(checksumStr, ";") || strings.Contains(checksumStr, "\"") {
+					return t.calculateChecksumMap(dir)
+				}
 			}
 			for v := range strings.SplitSeq(checksumStr, ";") {
 				v = strings.TrimSpace(v)
 				// Strict two-field parse: paths may contain commas (Cut would parse wrong).
 				tmparr := strings.Split(v, ",")
-				if len(tmparr) != 2 {
+				if len(tmparr) == 2 {
+					allChecksums[tmparr[0]] = tmparr[1]
 					continue
 				}
-
-				allChecksums[tmparr[0]] = tmparr[1]
+				if len(tmparr) > 2 {
+					if lastComma := strings.LastIndex(v, ","); lastComma > 0 {
+						hash := v[lastComma+1:]
+						if isLowerHex(hash, 32) {
+							allChecksums[v[:lastComma]] = hash
+						}
+					}
+				}
 			}
 
-			return allChecksums, nil
+			if len(allChecksums) > 0 {
+				return allChecksums, nil
+			}
 		}
 	}
 

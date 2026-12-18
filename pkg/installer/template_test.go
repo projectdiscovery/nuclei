@@ -459,6 +459,82 @@ func TestChecksumMapRoundTripsCommaTemplatesRoot(t *testing.T) {
 	require.Equal(t, checksumMap, loaded)
 }
 
+func TestGetChecksumFromDirHandlesLegacyAndMalformedFiles(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "templates, backup")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
+	templatePath := filepath.Join(root, "http", "indexed.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte("id: indexed\n"), 0o644))
+
+	oldConfigDir := config.DefaultConfig.GetConfigDir()
+	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.SetConfigDir(t.TempDir())
+	config.DefaultConfig.SetTemplatesDir(root)
+	t.Cleanup(func() {
+		config.DefaultConfig.SetConfigDir(oldConfigDir)
+		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	tm := &TemplateManager{}
+	expected, err := tm.calculateChecksumMap(root)
+	require.NoError(t, err)
+	hash := expected[templatePath]
+	checksumFile := config.DefaultConfig.GetChecksumFilePath()
+
+	t.Run("legacy trailing newline", func(t *testing.T) {
+		raw := "/a.yaml,11111111111111111111111111111111;/b.yaml,22222222222222222222222222222222;\n"
+		require.NoError(t, os.WriteFile(checksumFile, []byte(raw), 0o600))
+		got, err := tm.getChecksumFromDir(root)
+		require.NoError(t, err)
+		require.Equal(t, map[string]string{
+			"/a.yaml": "11111111111111111111111111111111",
+			"/b.yaml": "22222222222222222222222222222222",
+		}, got)
+	})
+
+	t.Run("legacy truncated without trailing semicolon", func(t *testing.T) {
+		raw := "/a.yaml,11111111111111111111111111111111;/b.yaml,22222222222222222222222222222222"
+		require.NoError(t, os.WriteFile(checksumFile, []byte(raw), 0o600))
+		got, err := tm.getChecksumFromDir(root)
+		require.NoError(t, err)
+		require.Equal(t, map[string]string{
+			"/a.yaml": "11111111111111111111111111111111",
+			"/b.yaml": "22222222222222222222222222222222",
+		}, got)
+	})
+
+	t.Run("legacy comma templates root", func(t *testing.T) {
+		raw := templatePath + "," + hash + ";"
+		require.NoError(t, os.WriteFile(checksumFile, []byte(raw), 0o600))
+		got, err := tm.getChecksumFromDir(root)
+		require.NoError(t, err)
+		require.Equal(t, expected, got)
+	})
+
+	t.Run("malformed csv falls back to calculate", func(t *testing.T) {
+		raw := "\"" + templatePath + "\"," + hash + "\n\"truncated"
+		require.NoError(t, os.WriteFile(checksumFile, []byte(raw), 0o600))
+		got, err := tm.getChecksumFromDir(root)
+		require.NoError(t, err)
+		require.Equal(t, expected, got)
+	})
+
+	t.Run("semicolon templates root round-trip", func(t *testing.T) {
+		semiRoot := filepath.Join(t.TempDir(), "templates; backup")
+		require.NoError(t, os.MkdirAll(filepath.Join(semiRoot, "http"), 0o755))
+		semiPath := filepath.Join(semiRoot, "http", "indexed.yaml")
+		require.NoError(t, os.WriteFile(semiPath, []byte("id: indexed\n"), 0o644))
+		config.DefaultConfig.SetTemplatesDir(semiRoot)
+		t.Cleanup(func() { config.DefaultConfig.SetTemplatesDir(root) })
+
+		semiMap, err := tm.calculateChecksumMap(semiRoot)
+		require.NoError(t, err)
+		require.NoError(t, writeChecksumMap(config.DefaultConfig, semiMap))
+		got, err := tm.getChecksumFromDir(semiRoot)
+		require.NoError(t, err)
+		require.Equal(t, semiMap, got)
+	})
+}
+
 func TestCalculateChecksumMap(t *testing.T) {
 	tm := &TemplateManager{}
 	previousTemplatesDir := config.DefaultConfig.TemplatesDirectory

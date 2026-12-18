@@ -356,3 +356,36 @@ func TestTemplatesIndexReadAndWriteUseConfigLock(t *testing.T) {
 		t.Fatal("GetNucleiTemplatesIndex did not finish after the lock was released")
 	}
 }
+
+func TestRepairMalformedTemplatesIndexDoesNotClobberValidIndex(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgDir := t.TempDir()
+
+	cfg := &Config{}
+	cfg.SetConfigDir(cfgDir)
+	cfg.SetTemplatesDir(tmpDir)
+
+	oldPath := filepath.Join(tmpDir, "http", "old.yaml")
+	newPath := filepath.Join(tmpDir, "http", "new.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(oldPath), 0o755))
+	require.NoError(t, os.WriteFile(oldPath, []byte("id: old-template\n"), 0o644))
+	require.NoError(t, os.WriteFile(newPath, []byte("id: new-template\n"), 0o644))
+
+	indexFile := cfg.GetTemplateIndexFilePath()
+	fresh := map[string]string{"new-template": newPath}
+	require.NoError(t, cfg.WriteTemplatesIndex(fresh))
+
+	stale := map[string]string{"old-template": oldPath}
+	repairMalformedTemplatesIndex(cfg, indexFile, stale)
+
+	got, err := readTemplatesIndexFile(indexFile)
+	require.NoError(t, err)
+	require.Equal(t, fresh, got)
+
+	require.NoError(t, os.WriteFile(indexFile, []byte("bad,a,b\n"), 0o600))
+	repairMalformedTemplatesIndex(cfg, indexFile, stale)
+
+	got, err = readTemplatesIndexFile(indexFile)
+	require.NoError(t, err)
+	require.Equal(t, stale, got)
+}

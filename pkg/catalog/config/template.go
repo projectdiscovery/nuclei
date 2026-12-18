@@ -270,9 +270,19 @@ func GetNucleiTemplatesIndex() (map[string]string, error) {
 		return index, err
 	}
 	if malformed {
-		if writeErr := DefaultConfig.WriteTemplatesIndex(index); writeErr != nil {
-			DefaultConfig.Logger.Error().Msgf("failed to write rebuilt templates index %q: %v", indexFile, writeErr)
-		}
+		repairMalformedTemplatesIndex(DefaultConfig, indexFile, index)
 	}
 	return index, nil
+}
+
+func repairMalformedTemplatesIndex(cfg *Config, indexFile string, index map[string]string) {
+	cfg.m.Lock()
+	defer cfg.m.Unlock()
+
+	if _, err := readTemplatesIndexFile(indexFile); err == nil {
+		return
+	}
+	if writeErr := cfg.writeTemplatesIndexLocked(index); writeErr != nil {
+		cfg.Logger.Error().Msgf("failed to write rebuilt templates index %q: %v", indexFile, writeErr)
+	}
 }

@@ -330,6 +330,10 @@ func (c *Config) WriteTemplatesIndex(index map[string]string) error {
 	c.m.Lock()
 	defer c.m.Unlock()
 
+	return c.writeTemplatesIndexLocked(index)
+}
+
+func (c *Config) writeTemplatesIndexLocked(index map[string]string) error {
 	indexFile := c.GetTemplateIndexFilePath()
 
 	var buff bytes.Buffer
