@@ -153,7 +153,6 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 						request.options.Progress.IncrementFailedRequestsBy(1)
 						return
 					}
-					fileStat, _ := fi.Stat()
 					tmpFileOut, err := os.CreateTemp("", "")
 					if err != nil {
 						gologger.Error().Msgf("%s\n", err)
@@ -170,7 +169,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 							panic(fmt.Errorf("could not remove: %+v", err))
 						}
 					}()
-					_, err = io.Copy(tmpFileOut, reader)
+					written, err := io.Copy(tmpFileOut, reader)
 					if err != nil {
 						gologger.Error().Msgf("%s\n", err)
 						// error while elaborating the file
@@ -180,7 +179,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 					_ = tmpFileOut.Sync()
 					// rewind the file
 					_, _ = tmpFileOut.Seek(0, 0)
-					event, fileMatches, err := request.processReader(tmpFileOut, filePath, input, fileStat.Size(), previous)
+					event, fileMatches, err := request.processReader(tmpFileOut, filePath, input, written, previous)
 					if err != nil {
 						if errors.Is(err, errEmptyResult) {
 							// no matches but one file elaborated
@@ -273,7 +272,7 @@ func (request *Request) processReader(reader io.Reader, filePath string, input *
 	}
 
 	// build event structure to interface with internal logic
-	return request.buildEvent(input.MetaInput.Input, filePath, fileMatches, opResult, previousInternalEvent), fileMatches, nil
+	return request.buildEvent(input.MetaInput.Input, filePath, totalBytes, fileMatches, opResult, previousInternalEvent), fileMatches, nil
 }
 
 func (request *Request) findMatchesWithReader(reader io.Reader, input *contextargs.Context, filePath string, totalBytes int64, previous output.InternalEvent) ([]FileMatch, *operators.Result, error) {
@@ -284,9 +283,13 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 	// we are forced to check if the whole file needs to be elaborated
 	// - matchers-condition option set to AND
 	hasAndCondition := request.CompiledOperators.GetMatchersCondition() == matchers.ANDCondition
-	// - any matcher has AND condition
+	hasOffsetMatcher := false
+	// - any matcher has AND condition or an absolute offset
 	for _, matcher := range request.CompiledOperators.Matchers {
-		if hasAndCondition {
+		if matcher.Offset != nil {
+			hasOffsetMatcher = true
+		}
+		if hasAndCondition && hasOffsetMatcher {
 			break
 		}
 		if matcher.GetCondition() == matchers.ANDCondition {
@@ -311,14 +314,19 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 		processedBytes := units.BytesSize(float64(currentBytes))
 
 		gologger.Verbose().Msgf("[%s] Processing file %s chunk %s/%s", request.options.TemplateID, filePath, processedBytes, totalBytesString)
-		dslMap := request.responseToDSLMap(lineContent, input.MetaInput.Input, filePath)
+		dslMap := request.responseToDSLMap(lineContent, input.MetaInput.Input, filePath, totalBytes)
 		maps.Copy(dslMap, previous)
+		dslMap[chunkStartKey] = bytesCount
 		// add vars to template context
 		request.options.AddTemplateVars(input.MetaInput, request.Type(), request.ID, dslMap)
 		// add template context variables to DSL map
 		if request.options.HasTemplateCtx(input.MetaInput) {
 			dslMap = generators.MergeMaps(dslMap, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 		}
+		// the context is shared between files in flow and multi protocol
+		// templates, so keep this file's own values after the merge
+		dslMap[chunkStartKey] = bytesCount
+		dslMap["filesize"] = totalBytes
 		discardEvent := eventcreator.CreateEvent(request, dslMap, isResponseDebug)
 		newOpResult := discardEvent.OperatorsResult
 		if newOpResult != nil {
@@ -376,7 +384,7 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 		bytesCount = currentBytes
 	}
 
-	if hasAndCondition {
+	if hasAndCondition || hasOffsetMatcher {
 		failed := &failureReader{reader: reader}
 		scanner := bufio.NewScanner(failed)
 		buffer := []byte{}
@@ -523,10 +531,10 @@ func trimCR(line []byte) string {
 	return string(bytes.TrimSuffix(line, []byte("\r")))
 }
 
-func (request *Request) buildEvent(input, filePath string, fileMatches []FileMatch, operatorResult *operators.Result, previous output.InternalEvent) *output.InternalWrappedEvent {
+func (request *Request) buildEvent(input, filePath string, fileSize int64, fileMatches []FileMatch, operatorResult *operators.Result, previous output.InternalEvent) *output.InternalWrappedEvent {
 	exprLines := make(map[string][]int)
 	exprBytes := make(map[string][]int)
-	internalEvent := request.responseToDSLMap("", input, filePath)
+	internalEvent := request.responseToDSLMap("", input, filePath, fileSize)
 	maps.Copy(internalEvent, previous)
 	for _, fileMatch := range fileMatches {
 		exprLines[fileMatch.Expr] = append(exprLines[fileMatch.Expr], fileMatch.Line)
