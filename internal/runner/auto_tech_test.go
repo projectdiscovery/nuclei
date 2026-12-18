@@ -3,6 +3,8 @@ package runner
 import (
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
+	"github.com/projectdiscovery/nuclei/v3/pkg/input/targetprofile"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
@@ -142,4 +144,21 @@ func TestSharedRunProgressForwardsUnresolvedCounter(t *testing.T) {
 	plain := &sharedRunProgress{Progress: &recordedProgress{}}
 	require.NotPanics(t, func() { plain.IncrementSkippedUnresolved(1) })
 	require.Zero(t, plain.SkippedUnresolved())
+}
+
+func TestVersionSkipsCountsEveryTargetOfASelection(t *testing.T) {
+	cve := &templates.Template{ID: "tomcat-cve", Path: "/templates/http/cves/tomcat-cve.yaml", TotalRequests: 2, Info: model.Info{
+		Metadata: map[string]any{"product": "tomcat", "affected-versions": []any{"< 9.0.31"}},
+	}}
+	profiles := targetprofile.NewRegistry("/templates")
+	patched := map[string][]string{"tomcat": {"10.1.0"}}
+	require.NoError(t, profiles.BindTech(metaInput("https://a.example"), []string{"tomcat"}, patched))
+	require.NoError(t, profiles.BindTech(metaInput("https://b.example"), []string{"tomcat"}, patched))
+	require.NoError(t, profiles.BindTech(metaInput("https://c.example"), []string{"tomcat"}, map[string][]string{"tomcat": {"9.0.30"}}))
+	profiles.Prepare([]*templates.Template{cve})
+
+	r := &Runner{inputProvider: provider.NewSimpleInputProviderWithUrls("", "https://a.example", "https://b.example", "https://c.example")}
+	runs, requests := r.versionSkips(profiles, []*templates.Template{cve})
+	require.Equal(t, 2, runs, "both patched targets share one selection and both count")
+	require.Equal(t, 4, requests)
 }

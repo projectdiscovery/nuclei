@@ -92,21 +92,24 @@ func (r *Runner) executeWithDetectedTech(executorOpts *protocols.ExecutorOptions
 }
 
 // versionSkips counts the template runs, and their requests, that profiles
-// leave out only because of the detected version.
+// leave out only because of the detected version. Targets share selections,
+// so each selection is checked once and counted per target.
 func (r *Runner) versionSkips(profiles *targetprofile.Registry, tpls []*templates.Template) (runs, requests int) {
+	targets := make(map[*targetprofile.Selection]int)
 	r.inputProvider.Iterate(func(input *contextargs.MetaInput) bool {
-		selection, ok := profiles.For(input).(*targetprofile.Selection)
-		if !ok {
-			return true
-		}
-		for _, template := range tpls {
-			if selection.SkipsForVersion(template.Path) {
-				runs++
-				requests += template.TotalRequests
-			}
+		if selection, ok := profiles.For(input).(*targetprofile.Selection); ok {
+			targets[selection]++
 		}
 		return true
 	})
+	for selection, count := range targets {
+		for _, template := range tpls {
+			if selection.SkipsForVersion(template.Path) {
+				runs += count
+				requests += count * template.TotalRequests
+			}
+		}
+	}
 	return runs, requests
 }
 
