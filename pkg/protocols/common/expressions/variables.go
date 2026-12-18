@@ -453,7 +453,15 @@ func scanToParsingCloser(data string, start, search int, found bool, memo *scanM
 
 		// The name is the text before the closing pair, and end is the index
 		// after it, as scanMarker returns them.
-		if name := data[start:closeAt]; isScanExpression(name) {
+		name := data[start:closeAt]
+		if canParse, extendable := markerTextCanParse(name); !canParse {
+			// An unclosed quote can close in a longer reading, but a brace
+			// outside a string stays outside in one, so a later closing pair
+			// cannot make this text parse.
+			if !extendable {
+				return "", 0, false, true
+			}
+		} else if parsesAsScanExpression(name) {
 			return name, closeAt + width, true, true
 		}
 
@@ -470,12 +478,57 @@ func scanToParsingCloser(data string, start, search int, found bool, memo *scanM
 // value. No base is known here, so a functionless expression that reads a
 // variable counts as one as well.
 func isScanExpression(name string) bool {
+	if canParse, _ := markerTextCanParse(name); !canParse {
+		return false
+	}
+
+	return parsesAsScanExpression(name)
+}
+
+// parsesAsScanExpression reports whether marker text that holds no unclosed
+// quote or bare brace parses as an expression this scan can read.
+func parsesAsScanExpression(name string) bool {
 	if isExpression(name, nil) {
 		return true
 	}
 
 	compiled, err := compileExpression(name)
 	return err == nil && len(compiled.Vars()) > 0
+}
+
+// markerTextCanParse reports whether a marker's text can parse as an
+// expression: its quotes are closed and no brace sits outside a string.
+// extendable says whether closing an open quote in later text could still make
+// the text parse. Checking first keeps a run of quotes and braces in target
+// text from reaching the parser for every closing pair the fallback scan
+// tries.
+func markerTextCanParse(text string) (canParse, extendable bool) {
+	var quote byte
+	escaped := false
+	for index := 0; index < len(text); index++ {
+		char := text[index]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if quote != 0 {
+			switch char {
+			case '\\':
+				escaped = true
+			case quote:
+				quote = 0
+			}
+			continue
+		}
+		switch char {
+		case '"', '\'':
+			quote = char
+		case '{', '}':
+			return false, false
+		}
+	}
+
+	return quote == 0, true
 }
 
 // markerFallbackWindow is how far past a marker's opening braces the reading of
@@ -613,10 +666,6 @@ func braceReferences(data string, matches [][]string) []referencedName {
 		pos += searched
 		searched = pos + len(match[0])
 
-		// A plain name and an expression that reads names both parse to the
-		// names they read, so one parse covers both.
-		compiled, err := compileExpression(match[1])
-
 		// A marker that names no variable can still name a key: a key does not
 		// have to be an identifier, so "{{123}}" reads the key "123" even
 		// though it parses as a number. The renderer gives an exact key
@@ -624,17 +673,38 @@ func braceReferences(data string, matches [][]string) []referencedName {
 		// is not a call is a candidate in its own right as well: "{{a+b}}" reads
 		// the key "a+b" when one is declared. The caller drops the candidates
 		// that are not declared keys.
-		if err != nil || len(compiled.Vars()) == 0 || !isCallMarker(match[1]) {
+		//
+		// A marker whose text holds another marker reads that inner marker's
+		// names too: the inner marker is replaced before the outer expression is
+		// evaluated, so a value depending on it has to run after what it names.
+		var nestedReads []referencedName
+		if strings.Contains(match[1], "{{") || strings.Contains(match[1], "%7") {
+			nestedMatches, _ := scanVariableMatches(match[1])
+			if len(nestedMatches) > 0 {
+				nameOffset := strings.Index(match[0], match[1])
+				if nameOffset < 0 {
+					nameOffset = 0
+				}
+				nestedReads = braceReferences(match[1], nestedMatches)
+				for index := range nestedReads {
+					nestedReads[index].pos += pos + nameOffset
+				}
+			}
+		}
+
+		compiled, err := compileExpression(match[1])
+
+		if err != nil || (len(compiled.Vars()) == 0 && len(nestedReads) == 0) || !isCallMarker(match[1]) {
 			reads = append(reads, referencedName{pos: pos, name: match[1]})
 		}
 
-		if err != nil {
-			continue
+		if err == nil {
+			for _, name := range compiled.Vars() {
+				reads = append(reads, referencedName{pos: pos, name: name})
+			}
 		}
 
-		for _, name := range compiled.Vars() {
-			reads = append(reads, referencedName{pos: pos, name: name})
-		}
+		reads = append(reads, nestedReads...)
 	}
 
 	return reads

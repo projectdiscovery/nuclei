@@ -19,6 +19,14 @@ func TestScanMarkerEscapedQuotes(t *testing.T) {
 	require.Equal(t, `md5("c\"d")`, m[1][1])
 }
 
+func TestFindVariableMatchesQuoteHeavyTargetTextStaysCheap(t *testing.T) {
+	in := strings.Repeat(strings.Repeat("{{'}", 127)+"}}", 64)
+	allocs := testing.AllocsPerRun(1, func() {
+		_ = findVariableMatches(in)
+	})
+	require.Less(t, allocs, 5000.0, "a brace outside a string cannot parse, so the scan stops without parsing later closers")
+}
+
 func TestFindVariableMatchesLinearOnUnmatchedOpeners(t *testing.T) {
 	for _, in := range []string{
 		strings.Repeat("{", 32*1024),

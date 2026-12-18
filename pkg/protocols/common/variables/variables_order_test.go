@@ -179,6 +179,24 @@ variables:
 	require.Equal(t, "true", got["check"])
 }
 
+// TestEvaluateResolvesNestedMarkerForwardReferences covers variables read
+// through a marker nested in a helper argument: the variable written later runs
+// first so the nested marker has its value.
+func TestEvaluateResolvesNestedMarkerForwardReferences(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  digest: "{{md5('{{alias}}')}}"
+  check: "{{contains(body, '{{needle}}')}}"
+  alias: "value"
+  body: "foo bar"
+  needle: "foo"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "2063c1608d6e0baf80249c42e2be5804", got["digest"], "md5 of the nested alias")
+	require.Equal(t, "true", got["check"], "body contains the nested needle")
+}
+
 // TestEvaluateResolvesQuotedNumericKey covers a key that is not an identifier:
 // the marker names it exactly, so the value it reads is evaluated first.
 func TestEvaluateResolvesQuotedNumericKey(t *testing.T) {

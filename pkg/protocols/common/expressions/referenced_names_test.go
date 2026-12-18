@@ -46,6 +46,14 @@ func TestReferencedNamesExactKey(t *testing.T) {
 	require.NotContains(t, ReferencedNames("{{concat(first, second)}}"), "concat(first, second)")
 }
 
+// TestReferencedNamesNestedMarkers covers names read by a marker nested in an
+// expression's string argument. The inner marker is replaced before the outer
+// expression runs, so the names it reads are dependencies of the outer value.
+func TestReferencedNamesNestedMarkers(t *testing.T) {
+	require.Equal(t, []string{"alias"}, ReferencedNames("{{md5('{{alias}}')}}"))
+	require.Equal(t, []string{"body", "needle"}, ReferencedNames("{{contains(body, '{{needle}}')}}"))
+}
+
 // TestReferencedNamesSharedSectionDelimiter covers two section markers that share
 // a delimiter: the one that closes the first opens the second, so skipping it
 // loses the second name and the value that reads it runs in the wrong order.

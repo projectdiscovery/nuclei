@@ -179,3 +179,24 @@ func TestResolveLeavesAnEscapedOpenerAlone(t *testing.T) {
 	_, err := Resolve(expression, map[string]interface{}{"name": "alice"}, nil)
 	require.Error(t, err)
 }
+
+// TestResolveKeepsQuotedCloserInsideHelperArgument covers a marker whose helper
+// argument holds a closing pair in a string literal. The pair belongs to the
+// argument, so the marker ends at its own pair and Resolve replaces it.
+func TestResolveKeepsQuotedCloserInsideHelperArgument(t *testing.T) {
+	data := map[string]interface{}{"body": "alice", "name": "alice"}
+	for _, tc := range []struct {
+		expression string
+		want       string
+	}{
+		{`contains(body, '{{concat("a}}b", name)}}')`, `contains(body, 'a}}balice')`},
+		{`contains(body, '{{concat("}}", name)}}')`, `contains(body, '}}alice')`},
+		{`contains(body, "{{concat(\"a}}b\", name)}}")`, `contains(body, "a}}balice")`},
+		{`contains(body, "{{concat(\"}}\", name)}}")`, `contains(body, "}}alice")`},
+	} {
+		require.True(t, HasMarkers(tc.expression), tc.expression)
+		resolved, err := Resolve(tc.expression, data, nil)
+		require.NoError(t, err, tc.expression)
+		require.Equal(t, tc.want, resolved, tc.expression)
+	}
+}
