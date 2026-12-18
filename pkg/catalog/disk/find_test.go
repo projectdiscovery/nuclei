@@ -2,6 +2,7 @@ package disk
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -493,8 +494,32 @@ func TestGetTemplatesPathSkipsExcludedDirectories(t *testing.T) {
 	}
 
 	catalog := NewCatalog(root)
-	paths, errs := catalog.GetTemplatesPath([]string{root})
+	for _, target := range []string{root, filepath.Join(root, "*")} {
+		paths, errs := catalog.GetTemplatesPath([]string{target})
+		require.Equal(t, []string{filepath.Join(root, "visible.yaml")}, paths)
+		require.Empty(t, errs, "an unreadable excluded directory is not reported for %s", target)
+	}
+}
 
-	require.Equal(t, []string{filepath.Join(root, "visible.yaml")}, paths)
-	require.Empty(t, errs, "an unreadable excluded directory is not reported")
+// A directory can be visible to stat and glob even when it cannot be listed.
+type blockedDirFS struct{ fstest.MapFS }
+
+func (f blockedDirFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	if name == "root/helpers" {
+		return nil, &fs.PathError{Op: "readdir", Path: name, Err: fs.ErrPermission}
+	}
+	return f.MapFS.ReadDir(name)
+}
+
+func TestEmbeddedGlobSkipsExcludedMatchedDirectories(t *testing.T) {
+	catalog := NewFSCatalog(blockedDirFS{fstest.MapFS{
+		"root/helpers/hidden.yaml":   {},
+		"root/visible/template.yaml": {},
+	}}, "")
+	paths, errs := catalog.GetTemplatesPath([]string{"root/*"})
+	require.Equal(t, []string{"root/visible/template.yaml"}, paths)
+	require.Empty(t, errs)
+
+	_, errs = catalog.GetTemplatesPath([]string{"root/helpers"})
+	require.Contains(t, errs, "root/helpers", "an explicitly requested root is walked")
 }

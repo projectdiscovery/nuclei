@@ -240,6 +240,11 @@ func (c *DiskCatalog) findGlobPathMatches(absPath string, processed map[string]s
 	for _, match := range matches {
 		// A wildcard that matches a directory stands for the templates in it.
 		if c.isDirectory(match) {
+			// A glob match is not the search root. Exclude it before
+			// walking so an unreadable excluded directory is never opened.
+			if isExcludedBelowRoot(match, searchRoot) {
+				continue
+			}
 			dirMatches, dirErr := c.findDirectoryMatches(match, processed, searchRoot)
 			results = append(results, dirMatches...)
 			if dirErr != nil {
@@ -254,6 +259,20 @@ func (c *DiskCatalog) findGlobPathMatches(absPath string, processed map[string]s
 	}
 
 	return results, stderrors.Join(dirErrs...)
+}
+
+func isExcludedBelowRoot(path, root string) bool {
+	rel, err := filepath.Rel(root, path)
+	sep := string(filepath.Separator)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+sep) {
+		return false
+	}
+	for component := range strings.SplitSeq(rel, sep) {
+		if config.IsExcludedDirectory(component) {
+			return true
+		}
+	}
+	return false
 }
 
 // isDirectory reports whether path is a directory of the catalog's file system.
