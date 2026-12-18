@@ -365,6 +365,21 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 	hostnameVariables := protocolutils.GenerateDNSVariables(hostname)
 	scope := request.options.NewVariablesScope(payloadValues, hostnameVariables, request.options.Constants)
 	request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
+	if request.options.Flow != "" {
+		// A flow request receives one value per key, so a template variable that
+		// aliases a multi-value extract resolves to its first value here rather
+		// than to the whole list. The list stays in the template context, which
+		// is what the flow script reads.
+		firstValues := make(map[string]interface{}, len(dynamicValues))
+		for key, value := range dynamicValues {
+			if existing, ok := templateCtx.Get(key); ok && isFirstValueOfList(existing, value) {
+				firstValues[key] = value
+			}
+		}
+		if len(firstValues) > 0 {
+			scope.AddData(firstValues)
+		}
+	}
 
 	var interactshURLs []string
 
