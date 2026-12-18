@@ -268,7 +268,16 @@ func GetNucleiTemplatesIndex() (map[string]string, error) {
 		// Only a regular file can be a template. Reading a named pipe or a device
 		// blocks until someone opens the other end, and the config lock is held
 		// for this walk, so the walk must not open one. Stat does not open.
-		if info, statErr := os.Stat(path); statErr != nil || !info.Mode().IsRegular() {
+		// Stat does not open the file, so this cannot block on a named pipe.
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			// The file may be a template this walk cannot see, so the index
+			// built here would have a gap. Do not persist it.
+			skipped = true
+			DefaultConfig.Logger.Verbose().Msgf("failed to inspect path=%v err=%v", path, statErr)
+			return nil
+		}
+		if !info.Mode().IsRegular() {
 			return nil
 		}
 		// Normalize path for consistent comparison (handles Windows path issues)

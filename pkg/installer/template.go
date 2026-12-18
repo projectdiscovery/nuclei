@@ -872,7 +872,10 @@ func (t *TemplateManager) getChecksumFromDir(dir string) (map[string]string, err
 			if trimmed == "" {
 				return t.calculateChecksumMap(dir)
 			}
-			if !strings.HasSuffix(trimmed, ";") {
+			// A file that lost its final ';' may be legacy content whose last
+			// record was cut short, so only complete records are kept.
+			truncated := !strings.HasSuffix(trimmed, ";")
+			if truncated {
 				reader := csv.NewReader(strings.NewReader(checksumStr))
 				reader.FieldsPerRecord = 2
 				records, err := reader.ReadAll()
@@ -887,7 +890,11 @@ func (t *TemplateManager) getChecksumFromDir(dir string) (map[string]string, err
 				}
 				// A legacy file cut off before its last ';' still holds
 				// path,md5 records. Anything else unreadable is recomputed.
-				if !strings.Contains(checksumStr, ";") || strings.Contains(checksumStr, "\"") || strings.Contains(trimmed, "\n") {
+				// A CSV file quotes any field that holds a comma, a quote or a
+				// newline, so content without a quote is legacy even when a
+				// path in it holds a CRLF. Content with no separator at all is
+				// a truncated single record and is recomputed.
+				if !strings.Contains(checksumStr, ";") || strings.Contains(checksumStr, "\"") {
 					return t.calculateChecksumMap(dir)
 				}
 			}
@@ -898,6 +905,11 @@ func (t *TemplateManager) getChecksumFromDir(dir string) (map[string]string, err
 				idx := strings.LastIndex(v, ",")
 				if idx < 0 {
 					continue
+				}
+				// A record whose hash is cut short is a truncated write, not
+				// legacy content, and the rest of the file cannot be trusted.
+				if truncated && !isLowerHex(v[idx+1:], 32) {
+					return t.calculateChecksumMap(dir)
 				}
 
 				allChecksums[v[:idx]] = v[idx+1:]
@@ -1013,7 +1025,14 @@ func (t *TemplateManager) calculateChecksumMap(dir string) (map[string]string, e
 		if !d.IsDir() {
 			// Reading a named pipe or a device blocks until the other end is
 			// opened, and this walk runs while an update is in progress.
-			if info, statErr := os.Stat(path); statErr != nil || !info.Mode().IsRegular() {
+			info, statErr := os.Stat(path)
+			if statErr != nil {
+				// A file this walk cannot inspect would be missing from the
+				// map, and the metadata written from it would describe a tree
+				// that is not the one on disk.
+				return errkit.Wrapf(statErr, "failed to inspect %s", path)
+			}
+			if !info.Mode().IsRegular() {
 				return nil
 			}
 			checksum, err := getChecksum(path)

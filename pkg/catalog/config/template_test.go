@@ -498,12 +498,20 @@ func TestWriteTemplatesIndexRefusesAPathHoldingCRLF(t *testing.T) {
 	})
 
 	path := filepath.Join(tmpDir, "templates\r\nbackup", "a.yaml")
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	require.NoError(t, os.WriteFile(path, []byte("id: crlf-template\n"), 0o644))
 
+	// The writer refuses the record on every platform. Only the fixture that
+	// puts such a path on disk needs a filesystem that allows a CR or LF in a
+	// directory name.
 	err := DefaultConfig.WriteTemplatesIndex(map[string]string{"crlf-template": path})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "CRLF")
+
+	if osutils.IsWindows() {
+		t.Skip("a Windows directory name cannot hold a CR or LF, so the fixture cannot be created")
+	}
+
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte("id: crlf-template\n"), 0o644))
 
 	// The lookup still answers correctly: the write was refused, so the next
 	// read rebuilds from the templates on disk.

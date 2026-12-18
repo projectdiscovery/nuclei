@@ -1121,6 +1121,9 @@ info:
 // A path holding a CRLF cannot survive a quoted CSV field, which turns the pair
 // into a single newline, so the writer keeps such a path in the legacy format.
 func TestChecksumFileRoundTripsAPathHoldingCRLF(t *testing.T) {
+	if osutils.IsWindows() {
+		t.Skip("a Windows directory name cannot hold a CR or LF, so the fixture cannot be created")
+	}
 	root := filepath.Join(t.TempDir(), "templates\r\nbackup")
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
 	templatePath := filepath.Join(root, "http", "indexed.yaml")
@@ -1144,4 +1147,42 @@ func TestChecksumFileRoundTripsAPathHoldingCRLF(t *testing.T) {
 	got, err := tm.getChecksumFromDir(root)
 	require.NoError(t, err)
 	require.Equal(t, expected, got, "the CRLF path comes back unchanged")
+}
+
+// A legacy file cut off before its final ';' still holds path,md5 records, and
+// a path in one of them may hold a CRLF. Recovery has to keep that record
+// rather than recompute the map and change the baseline the changelog compares
+// against.
+func TestGetChecksumFromDirRecoversATruncatedLegacyRecordHoldingCRLF(t *testing.T) {
+	if osutils.IsWindows() {
+		t.Skip("a Windows directory name cannot hold a CR or LF, so the fixture cannot be created")
+	}
+	root := filepath.Join(t.TempDir(), "templates\r\nbackup")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
+	firstPath := filepath.Join(root, "http", "first.yaml")
+	secondPath := filepath.Join(root, "http", "second.yaml")
+	require.NoError(t, os.WriteFile(firstPath, []byte("id: first\n"), 0o644))
+	require.NoError(t, os.WriteFile(secondPath, []byte("id: second\n"), 0o644))
+
+	oldConfigDir := config.DefaultConfig.GetConfigDir()
+	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.SetConfigDir(t.TempDir())
+	config.DefaultConfig.SetTemplatesDir(root)
+	t.Cleanup(func() {
+		config.DefaultConfig.SetConfigDir(oldConfigDir)
+		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	// The recorded hashes are not the hashes of the files on disk, so a
+	// recovered map is distinguishable from a recomputed one. Both paths hold
+	// a CRLF, and the file is cut off before its final ';'.
+	firstRecorded := strings.Repeat("a", 32)
+	secondRecorded := strings.Repeat("b", 32)
+	legacy := firstPath + "," + firstRecorded + ";" + secondPath + "," + secondRecorded
+	require.NoError(t, os.WriteFile(config.DefaultConfig.GetChecksumFilePath(), []byte(legacy), 0o600))
+
+	tm := &TemplateManager{}
+	got, err := tm.getChecksumFromDir(root)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{firstPath: firstRecorded, secondPath: secondRecorded}, got)
 }
