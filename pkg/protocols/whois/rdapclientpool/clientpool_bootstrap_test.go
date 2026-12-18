@@ -103,13 +103,119 @@ func TestTimedOutBootstrapServerTriesTheRemainingServers(t *testing.T) {
 		},
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer cancel()
-	response, err := client.Do(ctx, rdap.NewAutoRequest("example.com"))
+	response, err := client.Do(context.Background(), rdap.NewAutoRequest("example.com"))
 	require.NoError(t, err)
 	require.NotNil(t, response)
 	require.EqualValues(t, 1, firstHits.Load())
 	require.EqualValues(t, 1, secondHits.Load(), "the remaining registry server was not tried after the first timed out")
+}
+
+// A scan deadline is the end of the scan, not a failed server attempt: when the
+// first registry server runs into it, the remaining servers are not tried and
+// the deadline is reported.
+func TestExpiredBootstrapContextStopsRemainingServers(t *testing.T) {
+	var firstHits, secondHits atomic.Int32
+
+	serverTransport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Host {
+		case "first.test":
+			firstHits.Add(1)
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		case "second.test":
+			secondHits.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Header:     http.Header{"Content-Type": []string{"application/rdap+json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"objectClassName":"domain","ldhName":"example.com"}`)),
+				Request:    req,
+			}, nil
+		default:
+			return nil, fmt.Errorf("unexpected RDAP URL %s", req.URL)
+		}
+	})
+	bootstrapTransport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(
+				`{"version":"1.0","publication":"2026-12-01T00:00:00Z","services":[[["com"],["https://first.test/","https://second.test/"]]]}`)),
+			Request: req,
+		}, nil
+	})
+
+	baseURL, err := url.Parse("https://bootstrap.test/rdap/")
+	require.NoError(t, err)
+	client := &Client{
+		http: &http.Client{Timeout: 50 * time.Millisecond, Transport: serverTransport},
+		bootstrap: &bootstrap.Client{
+			HTTP:    &http.Client{Timeout: 50 * time.Millisecond, Transport: bootstrapTransport},
+			BaseURL: baseURL,
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	_, err = client.Do(ctx, rdap.NewAutoRequest("example.com"))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.EqualValues(t, 1, firstHits.Load())
+	require.EqualValues(t, 0, secondHits.Load(), "the remaining registry server was tried after the scan deadline expired")
+}
+
+// A cancelled scan stops the bootstrap loop before the remaining servers are
+// tried.
+func TestCancelledBootstrapContextStopsRemainingServers(t *testing.T) {
+	var firstHits, secondHits atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	serverTransport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Host {
+		case "first.test":
+			firstHits.Add(1)
+			cancel()
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		case "second.test":
+			secondHits.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Header:     http.Header{"Content-Type": []string{"application/rdap+json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"objectClassName":"domain","ldhName":"example.com"}`)),
+				Request:    req,
+			}, nil
+		default:
+			return nil, fmt.Errorf("unexpected RDAP URL %s", req.URL)
+		}
+	})
+	bootstrapTransport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(
+				`{"version":"1.0","publication":"2026-12-01T00:00:00Z","services":[[["com"],["https://first.test/","https://second.test/"]]]}`)),
+			Request: req,
+		}, nil
+	})
+
+	baseURL, err := url.Parse("https://bootstrap.test/rdap/")
+	require.NoError(t, err)
+	client := &Client{
+		http: &http.Client{Timeout: 5 * time.Second, Transport: serverTransport},
+		bootstrap: &bootstrap.Client{
+			HTTP:    &http.Client{Timeout: 5 * time.Second, Transport: bootstrapTransport},
+			BaseURL: baseURL,
+		},
+	}
+
+	_, err = client.Do(ctx, rdap.NewAutoRequest("example.com"))
+	require.ErrorIs(t, err, context.Canceled)
+	require.EqualValues(t, 1, firstHits.Load())
+	require.EqualValues(t, 0, secondHits.Load(), "the remaining registry server was tried after the scan was cancelled")
 }
 
 // A query that names no server is answered on the servers of the IANA registry

@@ -147,11 +147,11 @@ func AnswerIsFinal(err error) bool {
 // Do runs the RDAP query, answering it on the server the request names or, when
 // it names none, on the servers the IANA bootstrap registry lists for the query.
 //
-// The query stops when ctx is cancelled, whether it is waiting for the bootstrap
-// registry or for the server, and it reports the cancellation as ctx's error so
-// a cancelled scan is not counted as a failed request. A server that times out
-// is a failed attempt: the remaining servers of the registry are still tried,
-// each with the request's own timeout.
+// The query stops when ctx is cancelled or its deadline expires, whether it is
+// waiting for the bootstrap registry or for the server, and it reports the
+// context error so an ended scan is not counted as a failed request. A server
+// that times out is a failed attempt: the remaining servers of the registry are
+// still tried, each with the request's own timeout.
 func (c *Client) Do(ctx context.Context, request *rdap.Request) (*rdap.Response, error) {
 	if request == nil {
 		return nil, &rdap.ClientError{
@@ -192,11 +192,6 @@ func (c *Client) Do(ctx context.Context, request *rdap.Request) (*rdap.Response,
 		}
 		lastErr = err
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			if stderrors.Is(ctxErr, context.DeadlineExceeded) {
-				// The attempt timeout expired on this server. The remaining
-				// servers still get their own timeout.
-				continue
-			}
 			return response, ctxErr
 		}
 	}
@@ -210,12 +205,8 @@ func (c *Client) Do(ctx context.Context, request *rdap.Request) (*rdap.Response,
 }
 
 // query runs one RDAP request against the server the request names. Each send
-// is bounded by the http timeout of the client, even when the attempt timeout
-// of the caller has already expired on a previous server.
+// is bounded by the http timeout of the client.
 func (c *Client) query(ctx context.Context, request *rdap.Request) (*rdap.Response, error) {
-	if stderrors.Is(ctx.Err(), context.DeadlineExceeded) {
-		ctx = context.WithoutCancel(ctx)
-	}
 	if c.http.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.http.Timeout)
