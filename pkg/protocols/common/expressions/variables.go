@@ -406,6 +406,24 @@ func braceReferences(data string, declared map[string]struct{}) []string {
 		reads = append(reads, compiled.Vars()...)
 	}
 
+	// The plain marker scan can end at a closer inside a string literal.
+	// Scan complete expressions too, and use the same literal walk as render.
+	if first := strings.Index(data, marker.ParenthesisOpen); first >= 0 && strings.ContainsAny(data[first:], `"'`) {
+		base := make(map[string]any, len(declared))
+		for key := range declared {
+			base[key] = nil
+		}
+		for _, span := range findExpressionSpans(data, marker.ParenthesisOpen, marker.ParenthesisClose, base) {
+			walkStringPlaceholders(span.expression, func(key string, _, _ int, _ byte) bool {
+				if _, ok := declared[key]; declared != nil && !ok {
+					return false
+				}
+				reads = append(reads, key)
+				return true
+			})
+		}
+	}
+
 	return reads
 }
 

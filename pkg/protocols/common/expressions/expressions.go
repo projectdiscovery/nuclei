@@ -136,85 +136,61 @@ func replaceStringPlaceholders(expression string, base map[string]interface{}) s
 	}
 
 	var builder strings.Builder
-	builder.Grow(len(expression))
-
-	var quote byte
-	escaped := false
-	for i := 0; i < len(expression); {
-		char := expression[i]
-
-		if escaped {
-			builder.WriteByte(char)
-			escaped = false
-			i++
-			continue
+	last := 0
+	walkStringPlaceholders(expression, func(key string, start, end int, quote byte) bool {
+		value, ok := base[key]
+		if !ok {
+			return false
 		}
-
-		if quote != 0 {
-			if char == '\\' {
-				builder.WriteByte(char)
-				escaped = true
-				i++
-				continue
-			}
-
-			if char == quote {
-				builder.WriteByte(char)
-				quote = 0
-				i++
-				continue
-			}
-
-			replacement, next, ok := stringPlaceholderReplacement(expression, i, quote, base, marker.ParenthesisOpen, marker.ParenthesisClose)
-			if ok {
-				builder.WriteString(replacement)
-				i = next
-				continue
-			}
-
-			replacement, next, ok = stringPlaceholderReplacement(expression, i, quote, base, marker.General, marker.General)
-			if ok {
-				builder.WriteString(replacement)
-				i = next
-				continue
-			}
-
-			builder.WriteByte(char)
-			i++
-			continue
-		}
-
-		if char == '\'' || char == '"' {
-			quote = char
-		}
-
-		builder.WriteByte(char)
-		i++
+		builder.WriteString(expression[last:start])
+		builder.WriteString(EscapeStringValue(types.ToString(value), quote))
+		last = end
+		return true
+	})
+	if last == 0 {
+		return expression
 	}
-
+	builder.WriteString(expression[last:])
 	return builder.String()
 }
 
-func stringPlaceholderReplacement(expression string, index int, quote byte, base map[string]interface{}, open, close string) (string, int, bool) {
-	if !strings.HasPrefix(expression[index:], open) {
-		return "", 0, false
+// walkStringPlaceholders scans raw expression literals, keeping escaped
+// markers literal. The visitor returns true when it consumes a marker.
+func walkStringPlaceholders(expression string, visit func(key string, start, end int, quote byte) bool) {
+	var quote byte
+	for i := 0; i < len(expression); i++ {
+		c := expression[i]
+		if quote == 0 {
+			if c == '\'' || c == '"' {
+				quote = c
+			}
+			continue
+		}
+		switch c {
+		case '\\':
+			i++
+			continue
+		case quote:
+			quote = 0
+			continue
+		}
+		start := i
+		for _, markers := range [][2]string{{marker.ParenthesisOpen, marker.ParenthesisClose}, {marker.General, marker.General}} {
+			open, close := markers[0], markers[1]
+			if !strings.HasPrefix(expression[start:], open) {
+				continue
+			}
+			keyStart := start + len(open)
+			if n := strings.Index(expression[keyStart:], close); n >= 0 {
+				keyEnd := keyStart + n
+				end := keyEnd + len(close)
+				if visit(expression[keyStart:keyEnd], start, end, quote) {
+					i = end - 1
+					break
+				}
+			}
+		}
 	}
-
-	markerStart := index + len(open)
-	markerEnd := strings.Index(expression[markerStart:], close)
-	if markerEnd < 0 {
-		return "", 0, false
-	}
-
-	key := expression[markerStart : markerStart+markerEnd]
-	value, ok := base[key]
-	if !ok {
-		return "", 0, false
-	}
-
-	replacement := EscapeStringValue(types.ToString(value), quote)
-	next := markerStart + markerEnd + len(close)
-	return replacement, next, true
 }
 
 // EscapeStringValue escapes value for insertion into a govaluate string literal
@@ -320,48 +296,80 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 			break
 		}
 
-		if name := data[inner:closeIndex]; isPlaceholderName(name) {
+		name := data[inner:closeIndex]
+		if _, known := base[name]; known || isPlaceholderName(name) {
 			offset = closeIndex + len(closeMarker)
 			continue
 		}
 
 		if budget <= 0 {
-			// The text has spent the attempts a scan is given on markers that do
-			// not close into expressions. Nothing after this point is one, and
-			// reading the rest of the text once per opener would repeat the same
-			// search for every one of them, so the scan ends here.
 			break
 		}
 
-		// A candidate that parses is an expression the scan keeps, and a template
-		// spends one of those per marker, so only a candidate that fails to parse
-		// spends the budget: a text with more expressions than the budget still
-		// renders all of them, and a text that is a run of markers that never
-		// close is what the budget is there for.
+		// Try only unquoted closers. A malformed or overlong marker still
+		// spends budget even if no unquoted closer was found.
+		startBudget := budget
+		accepted := false
+		limit := inner + min(len(data)-inner, maxExpressionLen+len(closeMarker))
 		for search, candidates := inner, 0; candidates < maxExpressionCandidates && budget > 0; candidates++ {
-			closeIndex := stringsutil.IndexAt(data, closeMarker, search)
-			if closeIndex < 0 {
+			closeAt := unquotedCloser(data[:limit], closeMarker, search)
+			if closeAt < 0 {
 				break
 			}
-
-			search = closeIndex + len(closeMarker)
-			if closeIndex-inner > maxExpressionLen {
-				break
-			}
-
-			expression := data[inner:closeIndex]
-			if isExpression(expression, base) {
+			search = closeAt + len(closeMarker)
+			expression := data[inner:closeAt]
+			isExpr, parsed := classifyExpression(expression, base)
+			if isExpr {
 				spans = append(spans, expressionSpan{start: start, end: search, expression: expression})
 				offset = search
-
+				accepted = true
 				break
 			}
-
+			if parsed && (closeMarker == marker.ParenthesisClose || closeMarker == marker.General) {
+				// Extending a complete non-expression past an unquoted marker
+				// would put that marker into the expression source.
+				offset = search
+				accepted = true
+				break
+			}
+			if !parsed {
+				budget--
+			}
+		}
+		if !accepted && budget == startBudget {
 			budget--
 		}
 	}
 
 	return spans
+}
+
+// unquotedCloser starts outside a literal or bracketed variable name.
+func unquotedCloser(data, marker string, start int) int {
+	var delimiter byte
+	for i := start; i < len(data); i++ {
+		c := data[i]
+		if c == '\\' {
+			i++
+			continue
+		}
+		if delimiter != 0 {
+			if c == delimiter {
+				delimiter = 0
+			}
+			continue
+		}
+		if strings.HasPrefix(data[i:], marker) {
+			return i
+		}
+		switch c {
+		case '\'', '"':
+			delimiter = c
+		case '[':
+			delimiter = ']'
+		}
+	}
+	return -1
 }
 
 // isPlaceholderName reports whether name is a plain placeholder name, made of
@@ -392,29 +400,28 @@ func isPlaceholderName(name string) bool {
 // it reads a value the render was given, or it calls a helper. A literal such
 // as 2+2 is not an expression.
 func isExpression(data string, base map[string]interface{}) bool {
+	isExpr, _ := classifyExpression(data, base)
+	return isExpr
+}
+
+func classifyExpression(data string, base map[string]interface{}) (isExpr, parsed bool) {
 	if _, ok := base[data]; ok {
-		return false
-	}
-
-	if !parsesWithoutFunctions(data) {
-		// It needs a helper, so it is an expression as soon as it compiles.
-		_, err := compileExpression(data)
-
-		return err == nil
+		return false, true
 	}
 
 	compiled, err := compileExpression(data)
 	if err != nil {
-		return false
+		return false, false
 	}
-
+	if !parsesWithoutFunctions(data) {
+		return true, true
+	}
 	for _, name := range compiled.Vars() {
 		if _, ok := base[name]; ok {
-			return true
+			return true, true
 		}
 	}
-
-	return false
+	return false, true
 }
 
 // unresolvedVarMarkers returns concatenated {{...}} markers found in the

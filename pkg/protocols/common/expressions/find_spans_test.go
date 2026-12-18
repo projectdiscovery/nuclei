@@ -372,11 +372,11 @@ func TestFindExpressionSpansStopsWhenNoCloserRemains(t *testing.T) {
 // expression whose own string literal holds more close markers than the
 // per-marker bound would allow if they were counted: the valid end is found.
 func TestFindExpressionSpansReachesExpressionAfterQuotedClosers(t *testing.T) {
-	text := "{{to_upper('" + strings.Repeat("}}", 64) + "a')}}"
+	text := "{{to_upper('" + strings.Repeat("}}", maxExpressionCandidates+1) + "a')}}"
 
 	spans := findExpressionSpans(text, "{{", "}}", nil)
 	require.Len(t, spans, 1)
-	require.Equal(t, "to_upper('"+strings.Repeat("}}", 64)+"a')", spans[0].expression)
+	require.Equal(t, "to_upper('"+strings.Repeat("}}", maxExpressionCandidates+1)+"a')", spans[0].expression)
 }
 
 // TestFindExpressionSpansLongExpression covers an expression longer than a
@@ -402,4 +402,19 @@ func TestFindExpressionSpansMoreExpressionsThanTheBudget(t *testing.T) {
 	result, err := Evaluate(text, nil)
 	require.NoError(t, err)
 	require.Equal(t, strings.Repeat("A", count), result)
+}
+
+func TestFindExpressionSpansDoesNotSpendBudgetOnKnownNonIdentifierKeys(t *testing.T) {
+	text := strings.Repeat("{{sample-key}}", 128) + "{{to_upper('a')}}"
+	result, err := Evaluate(text, map[string]any{"sample-key": "x"})
+	require.NoError(t, err)
+	require.Equal(t, strings.Repeat("x", 128)+"A", result)
+}
+
+func TestFindExpressionSpansRespectsQuotedAndBracketedDelimiters(t *testing.T) {
+	for _, text := range []string{`{{to_upper("x\"}}y")}}`, `{{to_upper([x'"}}y])}}`} {
+		spans := findExpressionSpans(text, "{{", "}}", nil)
+		require.Len(t, spans, 1, text)
+		require.Equal(t, text[2:len(text)-2], spans[0].expression)
+	}
 }
