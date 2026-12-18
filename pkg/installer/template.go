@@ -882,26 +882,22 @@ func (t *TemplateManager) getChecksumFromDir(dir string) (map[string]string, err
 					}
 					return allChecksums, nil
 				}
+				// A legacy file cut off before its last ';' still holds
+				// path,md5 records. Anything else unreadable is recomputed.
 				if !strings.Contains(checksumStr, ";") || strings.Contains(checksumStr, "\"") {
 					return t.calculateChecksumMap(dir)
 				}
 			}
 			for v := range strings.SplitSeq(checksumStr, ";") {
 				v = strings.TrimSpace(v)
-				// Strict two-field parse: paths may contain commas (Cut would parse wrong).
-				tmparr := strings.Split(v, ",")
-				if len(tmparr) == 2 {
-					allChecksums[tmparr[0]] = tmparr[1]
+				// Paths may contain commas, so the last comma separates the
+				// path from the md5.
+				idx := strings.LastIndex(v, ",")
+				if idx < 0 {
 					continue
 				}
-				if len(tmparr) > 2 {
-					if lastComma := strings.LastIndex(v, ","); lastComma > 0 {
-						hash := v[lastComma+1:]
-						if isLowerHex(hash, 32) {
-							allChecksums[v[:lastComma]] = hash
-						}
-					}
-				}
+
+				allChecksums[v[:idx]] = v[idx+1:]
 			}
 
 			if len(allChecksums) > 0 {

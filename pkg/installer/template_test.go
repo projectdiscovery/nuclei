@@ -11,6 +11,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	fileutil "github.com/projectdiscovery/utils/file"
+	osutils "github.com/projectdiscovery/utils/os"
 	"github.com/stretchr/testify/require"
 )
 
@@ -434,10 +435,89 @@ func TestFinalizeTemplateReleaseCommitsVersionLast(t *testing.T) {
 }
 
 func TestChecksumMapRoundTripsCommaTemplatesRoot(t *testing.T) {
+	tests := []struct {
+		name          string
+		dirName       string
+		skipOnWindows bool
+	}{
+		{name: "comma in templates root", dirName: "templates, backup"},
+		{name: "semicolon in templates root", dirName: "templates; backup"},
+		{name: "quote in templates root", dirName: `templates "backup"`, skipOnWindows: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if test.skipOnWindows && osutils.IsWindows() {
+				t.Skip("a double quote is not a legal character in a Windows file name")
+			}
+
+			root := filepath.Join(t.TempDir(), test.dirName)
+			require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
+			templatePath := filepath.Join(root, "http", "indexed.yaml")
+			require.NoError(t, os.WriteFile(templatePath, []byte("id: indexed\n"), 0o644))
+
+			oldConfigDir := config.DefaultConfig.GetConfigDir()
+			oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+			config.DefaultConfig.SetConfigDir(t.TempDir())
+			config.DefaultConfig.SetTemplatesDir(root)
+			t.Cleanup(func() {
+				config.DefaultConfig.SetConfigDir(oldConfigDir)
+				config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+			})
+
+			tm := &TemplateManager{}
+			checksumMap, err := tm.calculateChecksumMap(root)
+			require.NoError(t, err)
+			require.Contains(t, checksumMap, templatePath)
+			require.NoError(t, writeChecksumMap(config.DefaultConfig, checksumMap))
+
+			loaded, err := tm.getChecksumFromDir(root)
+			require.NoError(t, err)
+			require.Equal(t, checksumMap, loaded)
+		})
+	}
+}
+
+func TestGetChecksumFromDirPreservesLegacyCommaEntries(t *testing.T) {
+	oldConfigDir := config.DefaultConfig.GetConfigDir()
+	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.SetConfigDir(t.TempDir())
+	config.DefaultConfig.SetTemplatesDir(t.TempDir())
+	t.Cleanup(func() {
+		config.DefaultConfig.SetConfigDir(oldConfigDir)
+		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	legacyPath := filepath.Join(t.TempDir(), "templates, backup", "http", "a.yaml")
+	legacy := legacyPath + ",abc123;"
+
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{name: "plain legacy file", content: legacy},
+		{name: "trailing newline", content: legacy + "\n"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(config.DefaultConfig.GetChecksumFilePath(), []byte(test.content), 0o600))
+
+			tm := &TemplateManager{}
+			loaded, err := tm.getChecksumFromDir(config.DefaultConfig.TemplatesDirectory)
+			require.NoError(t, err)
+			require.Equal(t, map[string]string{legacyPath: "abc123"}, loaded)
+		})
+	}
+}
+
+func TestGetChecksumFromDirRecomputesOnUnreadableChecksums(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "templates, backup")
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
-	templatePath := filepath.Join(root, "http", "indexed.yaml")
-	require.NoError(t, os.WriteFile(templatePath, []byte("id: indexed\n"), 0o644))
+	firstPath := filepath.Join(root, "http", "first.yaml")
+	secondPath := filepath.Join(root, "http", "second.yaml")
+	require.NoError(t, os.WriteFile(firstPath, []byte("id: first\n"), 0o644))
+	require.NoError(t, os.WriteFile(secondPath, []byte("id: second\n"), 0o644))
 
 	oldConfigDir := config.DefaultConfig.GetConfigDir()
 	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
@@ -449,14 +529,47 @@ func TestChecksumMapRoundTripsCommaTemplatesRoot(t *testing.T) {
 	})
 
 	tm := &TemplateManager{}
-	checksumMap, err := tm.calculateChecksumMap(root)
+	expected, err := tm.calculateChecksumMap(root)
 	require.NoError(t, err)
-	require.Contains(t, checksumMap, templatePath)
-	require.NoError(t, writeChecksumMap(config.DefaultConfig, checksumMap))
 
-	loaded, err := tm.getChecksumFromDir(root)
-	require.NoError(t, err)
-	require.Equal(t, checksumMap, loaded)
+	// Two legacy records without the trailing semicolon, as an interrupted
+	// in-place write leaves them.
+	var legacy strings.Builder
+	for path, checksum := range expected {
+		if legacy.Len() > 0 {
+			legacy.WriteString(";")
+		}
+		legacy.WriteString(path)
+		legacy.WriteString(",")
+		legacy.WriteString(checksum)
+	}
+
+	tests := []struct {
+		name         string
+		content      string
+		recalculated bool
+	}{
+		{name: "truncated legacy checksum", content: legacy.String()},
+		{name: "truncated csv checksum", content: `"` + firstPath + `","` + expected[firstPath][:4], recalculated: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(config.DefaultConfig.GetChecksumFilePath(), []byte(test.content), 0o600))
+
+			loaded, err := tm.getChecksumFromDir(root)
+			require.NoError(t, err)
+			if test.recalculated {
+				expectedAfterWrite, err := tm.calculateChecksumMap(root)
+				require.NoError(t, err)
+				require.Equal(t, expectedAfterWrite, loaded)
+			} else {
+				require.Equal(t, expected, loaded)
+			}
+			require.Contains(t, loaded, firstPath)
+			require.Contains(t, loaded, secondPath)
+		})
+	}
 }
 
 func TestGetChecksumFromDirHandlesLegacyAndMalformedFiles(t *testing.T) {
@@ -513,9 +626,11 @@ func TestGetChecksumFromDirHandlesLegacyAndMalformedFiles(t *testing.T) {
 	t.Run("malformed csv falls back to calculate", func(t *testing.T) {
 		raw := "\"" + templatePath + "\"," + hash + "\n\"truncated"
 		require.NoError(t, os.WriteFile(checksumFile, []byte(raw), 0o600))
+		expectedWithChecksum, err := tm.calculateChecksumMap(root)
+		require.NoError(t, err)
 		got, err := tm.getChecksumFromDir(root)
 		require.NoError(t, err)
-		require.Equal(t, expected, got)
+		require.Equal(t, expectedWithChecksum, got)
 	})
 
 	t.Run("semicolon templates root round-trip", func(t *testing.T) {
