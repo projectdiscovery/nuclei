@@ -6,7 +6,9 @@ import (
 
 	"github.com/antchfx/htmlquery"
 	"github.com/antchfx/xmlquery"
+	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
 	"golang.org/x/net/html"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -238,7 +240,36 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 	results := make(map[string]struct{})
 
 	for _, compiledExpression := range e.dslCompiled {
-		result, err := dsl.EvalWithOptions(compiledExpression, data, options)
+		expression := compiledExpression
+
+		// An expression that holds template markers is resolved from the data
+		// before it is evaluated, as a matcher's expression is.
+		if resolved, marked, err := dslmarkers.ResolveIfPresent(expression.String(), data, options); marked {
+			if err != nil {
+				continue
+			}
+
+			// The resolved expression is the literal the marker sat in, and a
+			// literal evaluates to its own contents. Compiling it again would
+			// read those contents the way the expression language reads them,
+			// so a date-shaped value would come back as Unix seconds instead of
+			// the date the template named.
+			if literal, ok := dslmarkers.SingleLiteral(resolved); ok {
+				if literal != "" {
+					results[literal] = struct{}{}
+				}
+				continue
+			}
+
+			recompiled, err := govaluate.NewEvaluableExpressionWithFunctions(resolved, dsl.HelperFunctions)
+			if err != nil {
+				continue
+			}
+
+			expression = recompiled
+		}
+
+		result, err := dsl.EvalWithOptions(expression, data, options)
 		// An expression that cannot be evaluated (missing parameters, which
 		// dns dsl hits routinely, or any other error) only affects itself;
 		// the remaining expressions still get to extract.

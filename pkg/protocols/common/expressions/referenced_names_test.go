@@ -49,6 +49,12 @@ func TestReferencedNamesSharedSectionDelimiter(t *testing.T) {
 	require.Contains(t, ReferencedNames("§unknown§second§-tail"), "unknown")
 }
 
+// TestReferencedNamesOperatorKey covers a placeholder key that also parses as
+// an expression. The exact marker text is still the key the renderer reads.
+func TestReferencedNamesOperatorKey(t *testing.T) {
+	require.Contains(t, ReferencedNames("{{http-method}}-tail"), "http-method")
+}
+
 // TestReferencedNamesSectionMarkerAfterText covers a section marker that follows
 // text rather than another marker. The scan resumes on the closing delimiter, so
 // the delimiter that opens the second marker is the one that closed the first,
