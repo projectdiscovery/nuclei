@@ -427,7 +427,8 @@ func (rule *Rule) executeRuleValues(input *ExecuteRuleInput, ruleComponent compo
 					return false
 				}
 
-				if err := ruleComponent.SetValue(key, evaluated); err != nil {
+				evaluated = escapePayload(ruleComponent, key, evaluated)
+				if err := setEvaluatedValue(ruleComponent, key, evaluated); err != nil {
 					return true
 				}
 				fuzzedKeys = append(fuzzedKeys, key)
