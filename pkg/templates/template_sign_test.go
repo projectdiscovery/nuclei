@@ -89,3 +89,37 @@ func TestTemplateVerificationReusesVerdictOnlyForSameContentAndVerifier(t *testi
 	signer.DefaultTemplateVerifiers = defaultVerifiers
 	require.False(t, verify(signed))
 }
+
+// A template holding fields the strict reader refuses is still signable when the
+// signer is given the engine's no-strict-syntax option: that is the template the
+// engine loads then, and signing it is what cmd/tools/signer -nss asks for.
+func TestTemplateVerificationAcceptsUnknownFieldsWithNoStrictSyntax(t *testing.T) {
+	initOnce()
+	previous := defaultOpts
+	// start from the options the package already initialized the protocol state
+	// with, so the execution id the template is loaded under has its dialers.
+	opts := *previous
+	opts.NoStrictSyntax = true
+	UseOptionsForSigner(&opts)
+	t.Cleanup(func() { UseOptionsForSigner(previous) })
+
+	path := filepath.Join(t.TempDir(), "lax-field.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(`id: signer-lax-field
+info:
+  name: signer lax field
+  author: pdteam
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    bogus_field: typo
+    matchers:
+      - type: word
+        words:
+          - HTTP
+`), 0o600))
+
+	_, err := VerifyTemplateSignature(path)
+	require.NoError(t, err)
+}
