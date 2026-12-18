@@ -102,6 +102,15 @@ func (c *Config) GetTemplateVersion() string {
 	return c.TemplateVersion
 }
 
+// GetLatestNucleiTemplatesVersion returns the latest templates version from
+// the last version check, safe for concurrent use with WriteVersionCheckData.
+func (c *Config) GetLatestNucleiTemplatesVersion() string {
+	c.m.Lock()
+	defer c.m.Unlock()
+
+	return c.LatestNucleiTemplatesVersion
+}
+
 // WriteTemplatesConfig atomically writes restart-persistent templates state.
 func (c *Config) WriteTemplatesConfig() error {
 	c.m.Lock()
