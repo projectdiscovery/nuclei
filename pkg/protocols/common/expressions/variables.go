@@ -437,7 +437,7 @@ func ContainsUnresolvedVariables(items ...string) error {
 // unrunnable, so that path must not be told about the section form.
 func ContainsUnresolvedBraceVariables(items ...string) error {
 	for _, data := range items {
-		if names := unresolvedMarkerNamesIn(data, false); len(names) > 0 {
+		if names := unresolvedMarkerNamesIn(data, false, nil); len(names) > 0 {
 			return errors.New("unresolved variables found: " + strings.Join(names, ","))
 		}
 	}
@@ -529,7 +529,7 @@ func (c *braceSpanCursor) contains(start, end int) bool {
 // A brace marker that holds an expression the expression engine can still solve
 // is not unresolved, which is why those are filtered out here.
 func unresolvedMarkerNames(data string) []string {
-	return unresolvedMarkerNamesIn(data, true)
+	return unresolvedMarkerNamesIn(data, true, nil)
 }
 
 // unresolvedMarkerNamesIn reads the markers of the forms it is asked for. It
@@ -537,7 +537,7 @@ func unresolvedMarkerNames(data string) []string {
 // spelling decoded, so a name is never sliced out of a buffer whose offsets do
 // not match the one the regex ran on, and both forms are ordered against each
 // other by the same offsets.
-func unresolvedMarkerNamesIn(data string, includeSections bool) []string {
+func unresolvedMarkerNamesIn(data string, includeSections bool, known func(string) bool) []string {
 	type foundMarker struct {
 		pos  int
 		name string
@@ -594,10 +594,14 @@ func unresolvedMarkerNamesIn(data string, includeSections bool) []string {
 		decoded, origin := decodedSectionMarkers(data)
 		// A marker the braces already carry belongs to that name: the brace pass
 		// reads the name as written, so a section character inside one can neither
-		// open nor close a marker of its own. The braces are walked in order, so
-		// the delimiters are paired in one pass over the text.
+		// open nor close a marker of its own. The delimiters are collected in
+		// order, with the offset in data each one came from.
+		type sectionDelimiter struct {
+			pos    int
+			origin int
+		}
 		braces := braceSpanCursor{spans: braceSpans}
-		open := -1
+		var delimiters []sectionDelimiter
 		for i := 0; i < len(decoded); {
 			if !strings.HasPrefix(decoded[i:], "§") {
 				i++
@@ -608,24 +612,57 @@ func unresolvedMarkerNamesIn(data string, includeSections bool) []string {
 			if len(origin) > 0 && pos < len(origin) {
 				pos = origin[pos]
 			}
-			if braces.contains(pos, pos+len("§")) {
-				i += len("§")
+			if !braces.contains(pos, pos+len("§")) {
+				delimiters = append(delimiters, sectionDelimiter{pos: i, origin: pos})
+			}
+			i += len("§")
+		}
+
+		// A delimiter a resolved marker takes is not in the text the request
+		// carries, so the markers are read from the delimiters that are left.
+		// The replacer resolves a pair and continues past the delimiter that
+		// closed it, and a pair that fails leaves its opener and asks again from
+		// that delimiter, so which delimiters survive depends on the names.
+		consumed := make([]bool, len(delimiters))
+		if known != nil {
+			pending := -1
+			for index := 0; index < len(delimiters); index++ {
+				if pending < 0 {
+					pending = index
+
+					continue
+				}
+				name := decoded[delimiters[pending].pos+len("§") : delimiters[index].pos]
+				if known(name) {
+					consumed[pending] = true
+					consumed[index] = true
+					pending = -1
+
+					continue
+				}
+				pending = index
+			}
+		}
+
+		// An empty name is not a marker, and a delimiter that follows another one
+		// opens the marker instead of closing an empty one.
+		open := -1
+		for index := range delimiters {
+			if consumed[index] {
+				open = -1
 
 				continue
 			}
-			// An empty name is not a marker, so a delimiter that follows another
-			// one opens the marker instead of closing an empty one.
-			if open < 0 || i == open+len("§") {
-				open = i
-			} else {
-				start := open
-				if len(origin) > 0 && start < len(origin) {
-					start = origin[start]
-				}
-				markers = append(markers, foundMarker{pos: start, name: decoded[open+len("§") : i]})
-				open = -1
+			if open < 0 || delimiters[open].pos+len("§") == delimiters[index].pos {
+				open = index
+
+				continue
 			}
-			i += len("§")
+			markers = append(markers, foundMarker{
+				pos:  delimiters[open].origin,
+				name: decoded[delimiters[open].pos+len("§") : delimiters[index].pos],
+			})
+			open = -1
 		}
 	}
 	sort.SliceStable(markers, func(i, j int) bool { return markers[i].pos < markers[j].pos })
@@ -644,7 +681,7 @@ func unresolvedMarkerNamesIn(data string, includeSections bool) []string {
 func ContainsVariablesWithNames(names map[string]interface{}, items ...string) error {
 	var unresolvedVariables []string
 	for _, data := range items {
-		for _, name := range unresolvedMarkerNames(data) {
+		for _, name := range unresolvedMarkerNamesIn(data, true, knownName(names)) {
 			if _, ok := names[name]; !ok {
 				unresolvedVariables = append(unresolvedVariables, name)
 			}
@@ -657,13 +694,23 @@ func ContainsVariablesWithNames(names map[string]interface{}, items ...string) e
 	return nil
 }
 
+// knownName reports whether name is one the replacer would substitute, so the
+// section scan can pair the delimiters the way the replacer does.
+func knownName(names map[string]interface{}) func(string) bool {
+	return func(name string) bool {
+		_, ok := names[name]
+
+		return ok
+	}
+}
+
 // ContainsVariablesWithIgnoreList returns an error with variable names if the passed
 // input contains unresolved {{<pattern-here>}} or §<pattern-here>§ other than the ones
 // listed in the ignore list
 func ContainsVariablesWithIgnoreList(skipNames map[string]interface{}, items ...string) error {
 	var unresolvedVariables []string
 	for _, data := range items {
-		for _, name := range unresolvedMarkerNames(data) {
+		for _, name := range unresolvedMarkerNamesIn(data, true, knownName(skipNames)) {
 			if _, ok := skipNames[name]; ok {
 				continue
 			}

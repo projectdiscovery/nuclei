@@ -251,3 +251,34 @@ func TestSectionDelimiterTextBetweenMarkersIsNotAName(t *testing.T) {
 	require.EqualError(t, ContainsVariablesWithIgnoreList(skip, "/api/§missing§/x"),
 		"unresolved variables with values found: missing")
 }
+
+// TestSectionGuardBlocksNamesThatReachTheRequest covers the guard's purpose: a
+// section marker the replacer cannot resolve is left in the request, so every
+// name it would leave there is refused.
+func TestSectionGuardBlocksNamesThatReachTheRequest(t *testing.T) {
+	names := map[string]interface{}{"known": "value", "other": "value"}
+
+	require.EqualError(t, ContainsVariablesWithNames(names, "/api/§missing§/x"),
+		"unresolved variables with values found: missing")
+	require.EqualError(t, ContainsVariablesWithNames(names, "/api/§first§§second§/x"),
+		"unresolved variables with values found: first,second")
+	// A name that resolves does not hide the marker that follows it.
+	require.EqualError(t, ContainsVariablesWithNames(names, "/api/§known§missing§unknown§/x"),
+		"unresolved variables with values found: unknown")
+	require.EqualError(t, ContainsVariablesWithIgnoreList(names, "/api/§missing§/x"),
+		"unresolved variables with values found: missing")
+}
+
+// TestSectionGuardAllowsTextTheReplacerNeverLooksUp covers the other side of the
+// same rule. A pair that fails leaves its opener and the scan asks again from
+// the delimiter that would have closed it; when a later marker resolves, that
+// delimiter is taken and the earlier name no longer sits between two of them, so
+// the request carries no complete marker of its own.
+func TestSectionGuardAllowsTextTheReplacerNeverLooksUp(t *testing.T) {
+	names := map[string]interface{}{"payload": "value", "known": "value"}
+
+	require.NoError(t, ContainsVariablesWithNames(names, "literal § and §payload§"))
+	require.NoError(t, ContainsVariablesWithNames(names, "/api/§known§missing§"))
+	require.NoError(t, ContainsVariablesWithNames(names, "/api/§payload§/§payload§"))
+	require.NoError(t, ContainsVariablesWithIgnoreList(names, "literal § and §payload§"))
+}
