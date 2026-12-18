@@ -249,3 +249,116 @@ func TestTemplateTagsParseTemplatesThatExpandIncludes(t *testing.T) {
 	require.Zero(t, tags["listing"],
 		"the tags of a template whose include no longer parses are not counted from stale metadata")
 }
+
+// listingStoreWithTags is listingStore with tag filters, so a test can list only
+// the templates a tag selects.
+func listingStoreWithTags(t *testing.T, root string, index *metadataindex.Index, tags []string) *Store {
+	t.Helper()
+
+	options := testutils.DefaultOptions.Copy()
+	options.TemplateList = true
+
+	store, err := New(&Config{
+		Catalog:         disk.NewCatalog(""),
+		ExecutorOptions: &protocols.ExecutorOptions{Options: options, Parser: templates.NewParser()},
+		Logger:          options.Logger,
+		MetadataIndex:   index,
+		Tags:            tags,
+	})
+	require.NoError(t, err, "could not create loader")
+
+	store.finalTemplates = []string{root}
+
+	return store
+}
+
+// A template whose parse expanded an include takes part of its info from a file
+// the index does not describe, so its entry is not recorded as validated: a
+// listing parses it rather than answering from an entry that cannot see the
+// included file.
+//
+//nolint:paralleltest // the templates directory of the default config is shared
+func TestIncludeExpansionIsNotCachedAsValidated(t *testing.T) {
+	root := t.TempDir()
+	include := filepath.Join(root, "info.yaml")
+	parent := filepath.Join(root, "parent.yaml")
+	require.NoError(t, os.WriteFile(include, []byte("name: Parent From Include\nauthor: pdteam\nseverity: info\ntags: listing\n"), 0o600))
+	require.NoError(t, os.WriteFile(parent, []byte("id: listing-parent\n\ninfo:\n  # !include:info.yaml\n\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}\"\n    matchers:\n      - type: word\n        words:\n          - \"listing\"\n"), 0o600))
+
+	cfg := config.DefaultConfig
+	oldRoot := cfg.TemplatesDirectory
+	t.Cleanup(func() { cfg.SetTemplatesDir(oldRoot) })
+	cfg.SetTemplatesDir(root)
+
+	oldStrict := yamlutil.StrictSyntax
+	yamlutil.StrictSyntax = false
+	t.Cleanup(func() { yamlutil.StrictSyntax = oldStrict })
+
+	index, err := metadataindex.NewIndex(t.TempDir())
+	require.NoError(t, err, "could not create metadata index")
+
+	options := testutils.DefaultOptions.Copy()
+	options.TemplateList = true
+	store, err := New(&Config{
+		Catalog:         disk.NewCatalog(""),
+		ExecutorOptions: &protocols.ExecutorOptions{Options: options, Parser: templates.NewParser()},
+		Logger:          &gologger.Logger{},
+		MetadataIndex:   index,
+	})
+	require.NoError(t, err, "could not create loader")
+	store.finalTemplates = []string{root}
+
+	require.NoError(t, store.LoadTemplatesOnlyMetadata())
+	require.ElementsMatch(t, []string{"listing-parent"}, listedIDs(store))
+
+	entry, found := index.Get(parent)
+	require.True(t, found, "the listing records an entry for the template")
+	require.Equal(t, metadataindex.ValidationUnknown, entry.Validation,
+		"an entry from a parse that expanded an include is not reusable: it does not describe the included file")
+}
+
+// An entry that does not describe the file the parser reads now must not decide
+// a listing filter: the tags it holds can be stale, so the template is parsed and
+// filtered on what the file says.
+//
+//nolint:paralleltest // the templates directory of the default config is shared
+func TestListingFiltersOnTheParsedTemplateWhenTheEntryIsStale(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "tagged.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(listingTemplateSource("listing-tagged", "Listing Tagged")), 0o600))
+
+	cfg := config.DefaultConfig
+	oldRoot := cfg.TemplatesDirectory
+	t.Cleanup(func() { cfg.SetTemplatesDir(oldRoot) })
+	cfg.SetTemplatesDir(root)
+
+	info, err := os.Stat(path)
+	require.NoError(t, err, "could not stat the template")
+
+	index, err := metadataindex.NewIndex(t.TempDir())
+	require.NoError(t, err, "could not create metadata index")
+	// an entry written under a lax parser, carrying the tag the file used to
+	// have: it describes the file's path, size and modification time, but not the
+	// parse a strict listing makes of it
+	index.Set(path, &metadataindex.Metadata{
+		ID:         "listing-tagged",
+		FilePath:   path,
+		Name:       "Listing Tagged",
+		Authors:    []string{"pdteam"},
+		Tags:       []string{"stale-tag"},
+		Severity:   "info",
+		Validation: metadataindex.ValidationLax,
+		ModTime:    info.ModTime(),
+		Size:       info.Size(),
+	})
+
+	store := listingStoreWithTags(t, root, index, []string{"listing"})
+	require.NoError(t, store.LoadTemplatesOnlyMetadata())
+	require.ElementsMatch(t, []string{"listing-tagged"}, listedIDs(store),
+		"the template is filtered on the tags it carries now, not the stale ones")
+
+	store = listingStoreWithTags(t, root, index, []string{"stale-tag"})
+	require.NoError(t, store.LoadTemplatesOnlyMetadata())
+	require.Empty(t, listedIDs(store),
+		"a tag the file no longer carries does not list it")
+}
