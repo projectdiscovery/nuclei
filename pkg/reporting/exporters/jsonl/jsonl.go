@@ -33,6 +33,8 @@ type Exporter struct {
 	// line cannot swallow the next result.
 	written int64
 	closed  bool
+	// broken records a partial line that could not be removed.
+	broken error
 }
 
 // Options contains the configuration options for JSONL exporter client
@@ -83,6 +85,9 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	if exporter.closed {
 		return errClosed
 	}
+	if exporter.broken != nil {
+		return exporter.broken
+	}
 
 	// Work on a copy: every exporter is handed the same event.
 	row := *event
@@ -123,6 +128,9 @@ func (exporter *Exporter) WriteRows() error {
 // stays queued with the ones after it, so a failure does not silently drop the
 // rest of the batch.
 func (exporter *Exporter) flushLocked() error {
+	if exporter.broken != nil {
+		return exporter.broken
+	}
 	for len(exporter.rows) > 0 {
 		if err := exporter.writeRowLocked(exporter.rows[0]); err != nil {
 			return err
@@ -148,8 +156,6 @@ func (exporter *Exporter) openLocked() error {
 	return nil
 }
 
-// isSeekable reports whether writes can be placed at an offset. A pipe or a
-// device cannot, and writing to one has to stay in order.
 // writeRowLocked appends one marshaled line to the file, opening it first when
 // this is the first row.
 func (exporter *Exporter) writeRowLocked(obj []byte) error {
@@ -170,7 +176,7 @@ func (exporter *Exporter) writeRowLocked(obj []byte) error {
 	if err != nil {
 		// Drop a partial line: the next result must start on a line of its own.
 		exporter.rollbackPartialLocked(n)
-		return errors.Wrap(err, "failed to append JSONL line")
+		return multierr.Combine(errors.Wrap(err, "failed to append JSONL line"), exporter.broken)
 	}
 	return nil
 }
@@ -183,6 +189,7 @@ func (exporter *Exporter) rollbackPartialLocked(n int) {
 		return
 	}
 	if err := exporter.outputFile.Truncate(exporter.written - int64(n)); err != nil {
+		exporter.broken = errors.Wrap(err, "failed to roll back partial JSONL line")
 		return
 	}
 	exporter.written -= int64(n)
