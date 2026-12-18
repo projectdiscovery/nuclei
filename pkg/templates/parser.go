@@ -173,40 +173,50 @@ func MatchLoadFilters(template *Template, templatePath string, tagFilter *TagFil
 
 // ParseTemplate parses a template and returns a *templates.Template structure
 func (p *Parser) ParseTemplate(templatePath string, catalog catalog.Catalog) (any, error) {
-	value, _, err := p.parsedTemplatesCache.HasForSyntax(templatePath, p.NoStrictSyntax)
-	if value != nil {
-		return value, err
+	cached, raw, err := p.parsedTemplatesCache.HasForSyntax(templatePath, p.NoStrictSyntax)
+	if cached != nil && !hasComparableLocalSource(templatePath, raw) {
+		return cached, err
 	}
 
-	// Multiple engine executions can share the parsed cache. Coalesce their
-	// concurrent first access so an immutable template is read and parsed once.
-	// Recheck inside the flight because another caller may have populated the
-	// cache between the optimistic lookup above and becoming the flight leader.
+	// Coalesce concurrent reads and parses of the same source. For local files
+	// with cached bytes, stat data alone cannot justify reusing parsed metadata:
+	// the loader applies tag and severity filters before compilation checks it.
 	key := fmt.Sprintf("%t:%s", p.NoStrictSyntax, templatePath)
 	loaded, loadErr, _ := p.parsedTemplatesCache.loads.Do(key, func() (any, error) {
-		cached, _, cachedErr := p.parsedTemplatesCache.HasForSyntax(templatePath, p.NoStrictSyntax)
-		if cached != nil {
+		cached, raw, cachedErr := p.parsedTemplatesCache.HasForSyntax(templatePath, p.NoStrictSyntax)
+		if cached != nil && !hasComparableLocalSource(templatePath, raw) {
 			return cached, cachedErr
 		}
-		return p.parseTemplate(templatePath, catalog)
+
+		source, err := readTemplateSource(templatePath, catalog)
+		if err != nil {
+			return nil, err
+		}
+		if cached != nil && bytes.Equal(source, raw) {
+			return cached, cachedErr
+		}
+		return p.parseTemplateData(templatePath, source)
 	})
 	return loaded, loadErr
 }
 
-func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (any, error) {
+// Only a local parse that retained its exact source can be compared this way.
+// Remote and preprocessed entries keep their existing cache behavior.
+func hasComparableLocalSource(templatePath string, raw []byte) bool {
+	return len(raw) > 0 && fileutil.FileExists(templatePath)
+}
 
+func readTemplateSource(templatePath string, catalog catalog.Catalog) ([]byte, error) {
 	reader, err := utils.ReaderFromPathOrURL(templatePath, catalog)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		_ = reader.Close()
-	}()
+	defer func() { _ = reader.Close() }()
+	return io.ReadAll(reader)
+}
 
-	sourceData, err := io.ReadAll(reader)
-	if err != nil {
-		return nil, err
-	}
+func (p *Parser) parseTemplateData(templatePath string, sourceData []byte) (any, error) {
+	var err error
 
 	data := sourceData
 	cacheSource := true

@@ -174,3 +174,33 @@ func TestParseTemplateDoesNotServeAStaleEntryAfterAMismatch(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "/bbbb", after.(*templates.Template).RequestsHTTP[0].Path[0], "the stale entry is gone, not just bypassed once")
 }
+
+func TestLoadTemplateFiltersOnTheCurrentBytesBeforeCompilation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "metadata.yaml")
+	addTag := func(tag string) string {
+		return strings.Replace(templateWithPath("/status"), "  severity: info\n", "  severity: info\n  tags: "+tag+"\n", 1)
+	}
+	original, replacement := addTag("old"), addTag("new")
+	require.Len(t, replacement, len(original))
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+
+	catalog := disk.NewCatalog(dir)
+	parser := templates.NewParser()
+	originalFilter, err := templates.NewTagFilter(&templates.TagFilterConfig{Tags: []string{"old"}})
+	require.NoError(t, err)
+	loaded, err := parser.LoadTemplate(path, originalFilter, nil, catalog)
+	require.NoError(t, err)
+	require.True(t, loaded)
+
+	rewriteKeepingStamp(t, path, replacement)
+	newFilter, err := templates.NewTagFilter(&templates.TagFilterConfig{Tags: []string{"new"}})
+	require.NoError(t, err)
+	loaded, err = parser.LoadTemplate(path, newFilter, nil, catalog)
+	require.NoError(t, err)
+	require.True(t, loaded, "the new tag must be seen even if no compile has checked the source yet")
+
+	loaded, err = parser.LoadTemplate(path, originalFilter, nil, catalog)
+	require.NoError(t, err)
+	require.False(t, loaded, "the old tag must not match the rewritten template")
+}
