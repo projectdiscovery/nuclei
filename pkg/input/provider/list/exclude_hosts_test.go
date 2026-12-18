@@ -132,3 +132,85 @@ func TestExcludeHostPortAndIPLiteral(t *testing.T) {
 		})
 	}
 }
+
+// An input added after the exclusions were applied is refused when it collapses
+// onto an excluded entry, whatever form the caller passes: the entry is gone
+// from the map, so a later insert would otherwise reach the scan.
+func TestSetWithExclusionsRefusesACollapsedExclusion(t *testing.T) {
+	input := newExcludeTestProvider(t, "https://keep.example.com/", "https://drop.example.com/")
+	input.Del("", "drop.example.com")
+
+	require.NoError(t, input.SetWithExclusions("", "https://Drop.Example.com:443/"))
+	require.Equal(t, []string{"https://keep.example.com/"}, remainingInputs(input))
+}
+
+// TestIterateFiltersWhenAnExclusionRemovalFails covers the state a failed
+// removal leaves behind: the key is recorded as excluded but its entry is still
+// in the map, so the iteration has to filter it by key instead of trusting that
+// the entry is gone. A store cannot be made to fail one delete while still
+// scanning its entries, so the state is set here rather than provoked.
+func TestIterateFiltersWhenAnExclusionRemovalFails(t *testing.T) {
+	input := newExcludeTestProvider(t, "https://excluded.test/", "https://kept.test/")
+
+	meta := contextargs.NewMetaInput()
+	meta.Input = "https://excluded.test/"
+	key, err := meta.MarshalString()
+	require.NoError(t, err)
+
+	input.excludedHosts[key] = struct{}{}
+
+	// Without a failed removal the entry would have been deleted, so the fast
+	// path is what answers when the map still holds it.
+	require.Equal(t, []string{"https://excluded.test/", "https://kept.test/"}, remainingInputs(input))
+
+	input.exclusionsIncomplete = true
+	require.Equal(t, []string{"https://kept.test/"}, remainingInputs(input),
+		"an entry whose removal failed is still excluded from the scan")
+}
+
+// TestRecordExclusionCountsATargetItCouldNotRemove covers the count a failed
+// removal leaves behind. The target is excluded from the scan either way, so it
+// has to leave the loaded count too, or Count reports more targets than the
+// iteration yields.
+func TestRecordExclusionCountsATargetItCouldNotRemove(t *testing.T) {
+	input := newExcludeTestProvider(t, "https://excluded.test/")
+
+	meta := contextargs.NewMetaInput()
+	meta.Input = "https://excluded.test/"
+	key, err := meta.MarshalString()
+	require.NoError(t, err)
+
+	// Closing the store makes the removal fail, which is what a write that
+	// cannot reach the disk looks like to the provider.
+	require.NoError(t, input.hostMap.Close())
+
+	input.recordExclusion(key)
+
+	require.True(t, input.exclusionsIncomplete, "the removal failed and the entry is still there")
+	require.EqualValues(t, 0, input.Count(), "an excluded target is not loaded work")
+	require.EqualValues(t, 1, input.excludedCount)
+}
+
+// TestExclusionsCoverTargetsAddedLater covers a target that arrives after the
+// exclusions were applied, which is what the Uncover metadata path does. It
+// matches an exclusion by subdomain, so its key is not one that was removed,
+// and it still has to be refused rather than stored and scanned.
+func TestExclusionsCoverTargetsAddedLater(t *testing.T) {
+	input := newExcludeTestProvider(t, "https://kept.test/")
+
+	excluded := contextargs.NewMetaInput()
+	excluded.Input = "https://example.com/"
+	key, err := excluded.MarshalString()
+	require.NoError(t, err)
+
+	// Apply the exclusion the way the provider does, with the entry present.
+	input.excludedHosts[key] = struct{}{}
+	input.excludeTargets([]string{"example.com"})
+
+	later := contextargs.NewMetaInput()
+	later.Input = "https://api.example.com/"
+	input.setItem(later, nil)
+
+	require.EqualValues(t, 1, input.skippedCount, "the subdomain falls under the exclusion")
+	require.Equal(t, []string{"https://kept.test/"}, remainingInputs(input))
+}
