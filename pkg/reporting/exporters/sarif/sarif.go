@@ -298,6 +298,12 @@ func (exporter *Exporter) Close() error {
 		}
 		if resolved, err := filepath.EvalSymlinks(stale); err == nil {
 			stale = resolved
+		} else if info, lstatErr := os.Lstat(stale); lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			// A link whose target cannot be resolved, because the target is
+			// gone or the directory holding it is unreadable, is the configured
+			// report path. Removing the link would drop that configuration and
+			// leave the next scan writing a plain file in its place.
+			return nil
 		}
 		if info, err := os.Stat(stale); err == nil && !info.Mode().IsRegular() {
 			// device paths such as /dev/null are not stale reports
@@ -366,7 +372,9 @@ func isDevicePath(path string) bool {
 		}
 		path = target
 	}
-	return false
+	// A chain this long is not a report path this check can classify, so the
+	// path is preserved rather than cleaned.
+	return true
 }
 
 // isProcFdPath reports whether path names a descriptor under /proc, either
@@ -377,11 +385,30 @@ func isProcFdPath(path string) bool {
 	if !ok {
 		return false
 	}
+	// /proc/<owner>/task/<tid>/fd/<n> names the same stream as
+	// /proc/<owner>/fd/<n>: a thread's descriptors are the process's.
+	if owner, after, ok := strings.Cut(rest, "/task/"); ok {
+		if !isProcOwner(owner) {
+			return false
+		}
+		tid, tail, ok := strings.Cut(after, "/")
+		if !ok || !strings.HasPrefix(tail, "fd/") {
+			return false
+		}
+		_, err := strconv.Atoi(tid)
+		return err == nil
+	}
 	owner, tail, ok := strings.Cut(rest, "/")
 	if !ok || !strings.HasPrefix(tail, "fd/") {
 		return false
 	}
-	if owner == "self" {
+	return isProcOwner(owner)
+}
+
+// isProcOwner reports whether the /proc entry belongs to this process: the self
+// and thread-self links, or a process id.
+func isProcOwner(owner string) bool {
+	if owner == "self" || owner == "thread-self" {
 		return true
 	}
 	_, err := strconv.Atoi(owner)

@@ -785,3 +785,56 @@ func TestCloseWithoutFindingsKeepsADescriptorBehindASymlinkedDirectory(t *testin
 	_, statErr := os.Stat(file.Name())
 	require.NoError(t, statErr, "the file the descriptor points at must stay in place")
 }
+
+func TestIsDevicePathRecognizesEveryDescriptorName(t *testing.T) {
+	pid := os.Getpid()
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{path: "/proc/self/fd/1", want: true},
+		{path: fmt.Sprintf("/proc/%d/fd/1", pid), want: true},
+		{path: "/proc/thread-self/fd/1", want: true},
+		{path: "/proc/self/task/1234/fd/1", want: true},
+		{path: fmt.Sprintf("/proc/%d/task/1234/fd/1", pid), want: true},
+		{path: "/proc/self/status", want: false},
+		{path: "/proc/self/task/1234/status", want: false},
+		{path: "/proc/self/task/notanumber/fd/1", want: false},
+	}
+	for _, test := range cases {
+		require.Equal(t, test.want, isDevicePath(test.path), "isDevicePath(%q)", test.path)
+	}
+}
+
+func TestIsDevicePathPreservesAChainPastItsHopLimit(t *testing.T) {
+	dir := t.TempDir()
+	last := filepath.Join(dir, "link-0")
+	require.NoError(t, os.Symlink(os.DevNull, last))
+	for i := 1; i <= 41; i++ {
+		link := filepath.Join(dir, fmt.Sprintf("link-%d", i))
+		require.NoError(t, os.Symlink(last, link))
+		last = link
+	}
+	require.True(t, isDevicePath(last), "a chain the check cannot classify is preserved, not cleaned")
+}
+
+func TestCloseWithoutFindingsKeepsALinkWhoseTargetIsGone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs a privilege the Windows runner does not grant")
+	}
+	dir := t.TempDir()
+	link := filepath.Join(dir, "report.sarif")
+	require.NoError(t, os.Symlink(filepath.Join(dir, "missing", "report.sarif"), link))
+
+	// New refuses a path it cannot write, so it is given a writable one and
+	// the configured path is swapped in afterwards: Close is what this case is
+	// about.
+	exp, err := New(&Options{File: filepath.Join(dir, "writable.sarif")})
+	require.NoError(t, err)
+	exp.options.File = link
+	require.NoError(t, exp.Close())
+
+	dest, err := os.Readlink(link)
+	require.NoError(t, err, "the configured link must survive cleanup")
+	require.Equal(t, filepath.Join(dir, "missing", "report.sarif"), dest)
+}
