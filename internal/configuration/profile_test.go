@@ -625,3 +625,48 @@ func TestResolveProfileIDStopsAfterRootMatch(t *testing.T) {
 		t.Fatalf("ResolveProfilePath(flat) = %q, %v; want %q", got, err, flat)
 	}
 }
+
+func TestResolveProfileIDPrunesDirectoriesThatCannotBeatNestedMatch(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		blocked string
+		rootWin bool
+	}{
+		{name: "deeper descendant", blocked: filepath.Join("a", "zzz")},
+		{name: "equally deep sibling", blocked: "b"},
+		{name: "later root match still wins", blocked: "b", rootWin: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			profiles := filepath.Join(root, "profiles")
+			nested := filepath.Join(profiles, "a", "flat.yaml")
+			blocked := filepath.Join(profiles, tc.blocked)
+			for _, dir := range []string{filepath.Dir(nested), blocked} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := nested
+			if tc.rootWin {
+				want = filepath.Join(profiles, "flat.yaml")
+			}
+			for _, path := range []string{nested, want} {
+				if err := os.WriteFile(path, []byte("tags: test\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Chmod(blocked, 0); err != nil {
+				t.Skipf("could not set restrictive directory permissions: %v", err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(blocked, 0o700) })
+			if _, err := os.ReadDir(blocked); err == nil {
+				t.Skip("directory permissions are not enforced for this user")
+			}
+
+			got, err := ResolveProfilePath("flat", root)
+			if err != nil || got != want {
+				t.Fatalf("ResolveProfilePath(flat) = %q, %v; want %q", got, err, want)
+			}
+		})
+	}
+}

@@ -155,6 +155,17 @@ func findProfilePathByID(profileID, profilesDir string) (string, error) {
 		}
 
 		if entry.IsDir() {
+			if bestDepth != -1 {
+				relative, err := filepath.Rel(profilesDir, path)
+				if err != nil {
+					return err
+				}
+				// Even a file directly inside this directory would be as
+				// deep as the match we already found, or deeper.
+				if relative != "." && strings.Count(filepath.ToSlash(relative), "/")+1 >= bestDepth {
+					return fs.SkipDir
+				}
+			}
 			return nil
 		}
 
