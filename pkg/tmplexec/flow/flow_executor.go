@@ -281,7 +281,12 @@ func (f *FlowExecutor) ExecuteWithResults(ctx *scan.ScanContext) error {
 	if err := runtime.Set("set", func(call goja.FunctionCall) goja.Value {
 		varName := call.Argument(0).Export()
 		varValue := call.Argument(1).Export()
-		f.options.GetTemplateCtx(f.ctx.Input.MetaInput).Set(types.ToString(varName), varValue)
+		templateCtx := f.options.GetTemplateCtx(f.ctx.Input.MetaInput)
+		templateCtx.Set(types.ToString(varName), varValue)
+		// `template` mirrors the template context and is refreshed after every
+		// protocol call; refresh it here too, so a flow can read back a value
+		// it just set instead of only from the next request on
+		_ = runtime.Set("template", templateCtx.GetAll())
 		return goja.Null()
 	}); err != nil {
 		return err
