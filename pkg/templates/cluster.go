@@ -26,6 +26,26 @@ import (
 	cryptoutil "github.com/projectdiscovery/utils/crypto"
 )
 
+// CanCluster reports whether the template itself is eligible for request
+// clustering before checking its protocol request. Flow, multiprotocol,
+// info-placeholder, variable/constant, self-contained, and signed templates
+// run on their own because a cluster executes only its first member's request
+// and template-level options.
+func (template *Template) CanCluster() bool {
+	if template == nil {
+		return false
+	}
+	hasVars := template.Variables.Len() > 0 || (template.Options != nil && template.Options.Variables.Len() > 0)
+	hasConstants := len(template.Constants) > 0 || (template.Options != nil && len(template.Options.Constants) > 0)
+	return template.Flow == "" &&
+		!template.SelfContained &&
+		!template.UsesRequestSignature() &&
+		(template.Options == nil || !template.Options.IsMultiProtocol) &&
+		!template.Info.HasPlaceholders() &&
+		!hasVars &&
+		!hasConstants
+}
+
 // Cluster clusters a list of templates into a lesser number if possible based
 // on the similarity between the sent requests.
 //
@@ -63,11 +83,7 @@ func Cluster(list []*Template) [][]*Template {
 
 	// Split up templates that might be clusterable
 	for _, template := range list {
-		// it is not possible to cluster flow and multiprotocol due to dependent execution.
-		// Info placeholders are filled from the event a finding came from, and a
-		// cluster shares one event that already holds the first template's variables
-		// and extracted values, so a template with them runs on its own.
-		if template.Flow != "" || template.Options.IsMultiProtocol || template.Info.HasPlaceholders() {
+		if !template.CanCluster() {
 			final = append(final, []*Template{template})
 			continue
 		}
@@ -194,10 +210,11 @@ func ClusterTemplates(templatesList []*Template, options *protocols.ExecutorOpti
 // request. It is different from normal executers since the original
 // operators are all combined and post processed after making the request.
 type ClusterExecuter struct {
-	requests     protocols.Request
-	operators    []*clusteredOperator
-	templateType types.ProtocolType
-	options      *protocols.ExecutorOptions
+	requests         protocols.Request
+	operators        []*clusteredOperator
+	templateType     types.ProtocolType
+	options          *protocols.ExecutorOptions
+	templateVerifier string
 }
 
 type clusteredOperator struct {
@@ -211,7 +228,7 @@ var _ protocols.Executer = &ClusterExecuter{}
 
 // NewClusterExecuter creates a new request executer for list of requests
 func NewClusterExecuter(requests []*Template, options *protocols.ExecutorOptions) *ClusterExecuter {
-	executer := &ClusterExecuter{options: options}
+	executer := &ClusterExecuter{options: options, templateVerifier: requests[0].TemplateVerifier}
 	if len(requests[0].RequestsDNS) == 1 {
 		executer.templateType = types.DNSProtocol
 		executer.requests = requests[0].RequestsDNS[0]
@@ -388,6 +405,7 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 			clonedEvent.InternalEvent["template-id"] = operator.templateID
 			clonedEvent.InternalEvent["template-path"] = operator.templatePath
 			clonedEvent.InternalEvent["template-info"] = operator.templateInfo
+			clonedEvent.InternalEvent["template-verifier"] = e.templateVerifier
 
 			if matched && result != nil && onCatchAllPage(event, operator, ctx.Input.MetaInput.Input) {
 				continue
@@ -419,17 +437,18 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 			fakeEvent := &output.InternalWrappedEvent{
 				Results: []*output.ResultEvent{
 					{
-						TemplateID:   operator.templateID,
-						TemplatePath: operator.templatePath,
-						Info:         operator.templateInfo,
-						Type:         e.templateType.String(),
-						Host:         fields.Host,
-						Port:         fields.Port,
-						Scheme:       fields.Scheme,
-						URL:          fields.URL,
-						Path:         fields.Path,
-						Timestamp:    time.Now(),
-						Error:        errMsg,
+						TemplateID:       operator.templateID,
+						TemplatePath:     operator.templatePath,
+						TemplateVerifier: e.templateVerifier,
+						Info:             operator.templateInfo,
+						Type:             e.templateType.String(),
+						Host:             fields.Host,
+						Port:             fields.Port,
+						Scheme:           fields.Scheme,
+						URL:              fields.URL,
+						Path:             fields.Path,
+						Timestamp:        time.Now(),
+						Error:            errMsg,
 					},
 				},
 				OperatorsResult: &operators.Result{

@@ -1,6 +1,8 @@
 package list
 
 import (
+	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -10,6 +12,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	readerutil "github.com/projectdiscovery/utils/reader"
 	"github.com/stretchr/testify/require"
 )
 
@@ -107,4 +110,36 @@ func TestPinnedTargetLinesFollowNetworkPolicy(t *testing.T) {
 
 	require.EqualValues(t, 1, input.Count())
 	require.EqualValues(t, 1, input.skippedCount, "the excluded ip is skipped")
+}
+
+func TestScanInputFromReaderLongLine(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+	input := &ListInputProvider{hostMap: hm, ipOptions: &ipOptions{IPV4: true}, profiles: targetprofile.NewRegistry(t.TempDir())}
+	defer input.Close()
+
+	// a line longer than bufio.Scanner's default 64 KiB token limit must not
+	// stop the scan and drop it and every target after it
+	long := "http://192.0.2.1/?q=" + strings.Repeat("a", 70*1024)
+	lines := strings.Join([]string{"192.0.2.20", long, "192.0.2.21"}, "\n")
+	require.NoError(t, input.scanInputFromReader("", strings.NewReader(lines)))
+	require.EqualValues(t, 3, input.Count())
+}
+
+type failingReader struct{ err error }
+
+func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestScanInputFromReaderReadError(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+	input := &ListInputProvider{hostMap: hm, ipOptions: &ipOptions{IPV4: true}, profiles: targetprofile.NewRegistry(t.TempDir())}
+	defer input.Close()
+
+	readErr := errors.New("input/output error")
+	reader := io.MultiReader(strings.NewReader("192.0.2.20\n"), failingReader{err: readErr})
+	require.ErrorIs(t, input.scanInputFromReader("", reader), readErr, "a failed read must not look like the end of the list")
+
+	// the stdin read timeout keeps ending the input without an error
+	require.NoError(t, input.scanInputFromReader("", failingReader{err: readerutil.ErrTimeout}))
 }

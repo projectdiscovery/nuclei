@@ -7,7 +7,6 @@ import (
 	"io"
 	"maps"
 	"net"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -28,6 +27,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network/networkclientpool"
@@ -173,17 +173,68 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	return nil
 }
 
+// resolveDialAddress turns the rendered template address into the address that
+// is dialed. A template address without a path takes the input's path, raw
+// escapes included: %2F addresses a different resource than /, and the path is
+// dialed as the input spelled it. A fragment is dropped: it addresses
+// client-side state, never a server path.
+func resolveDialAddress(rendered, inputEscapedPath string) (string, error) {
+	parsedAddress, err := url.Parse(rendered)
+	if err != nil {
+		return "", err
+	}
+	if parsedAddress.Path == "" || parsedAddress.Path == "/" {
+		decodedPath, unescapeErr := url.PathUnescape(inputEscapedPath)
+		if unescapeErr != nil {
+			// EscapedPath only returns a path it escaped or a valid RawPath, so
+			// this does not happen for a parsed input; report it rather than
+			// dial a path that differs from the one asked for.
+			return "", unescapeErr
+		}
+		parsedAddress.Path = decodedPath
+		parsedAddress.RawPath = inputEscapedPath
+	}
+	parsedAddress.Fragment = ""
+	parsedAddress.RawFragment = ""
+	return parsedAddress.String(), nil
+}
+
+// escapedInputVariables returns defaultVars with BaseURL and Input keeping the
+// input path's escapes. urlutil.URL.String writes the decoded path, so either
+// variable or a template variable built from it would otherwise lose escapes
+// such as %2F, %25, %3F and %23 before the address is parsed.
+func escapedInputVariables(defaultVars map[string]interface{}, parsed *urlutil.URL) map[string]interface{} {
+	escapedPath := parsed.EscapedPath()
+	if escapedPath == parsed.Path {
+		return defaultVars
+	}
+	escaped := parsed.Clone()
+	escaped.Path = escapedPath
+	escaped.RawPath = ""
+	escaped.Params = urlutil.NewOrderedParams()
+	escaped.Fragment = ""
+	escaped.RawFragment = ""
+	escapedURL := escaped.String()
+	escapedVars := maps.Clone(defaultVars)
+	escapedVars[protocolutils.KnownVariables[protocolutils.BaseURL]] = escapedURL
+	escapedVars[protocolutils.KnownVariables[protocolutils.Input]] = escapedURL
+	return escapedVars
+}
+
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
 func (request *Request) executeRequestWithPayloads(target *contextargs.Context, hostname string, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
-	header := http.Header{}
 	input := target.MetaInput.Input
 
-	parsed, err := urlutil.Parse(input)
+	parsed, err := urlutil.ParseAbsoluteURL(input, false)
 	if err != nil {
 		return errors.Wrap(err, parseUrlErrorMessage)
 	}
+	// A fragment addresses client-side state, never a server path. It stays on
+	// the stored input, but is stripped before it reaches the dial address.
+	parsed.Fragment = ""
+	parsed.RawFragment = ""
 
-	defaultVars := protocolutils.GenerateVariables(parsed, false, nil)
+	defaultVars := escapedInputVariables(protocolutils.GenerateVariables(parsed, false, nil), parsed)
 	optionVars := generators.BuildPayloadFromOptions(request.options.Options)
 	// add templatecontext variables to varMap
 	scope := request.options.NewVariablesScope(defaultVars, optionVars, dynamicValues, previous)
@@ -199,54 +250,18 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	payloadValues = generators.MergeMaps(payloadValues, request.options.Constants)
 
 	requestOptions := request.options
-	// subprotocols requested via a Sec-WebSocket-Protocol header are negotiated
-	// through the dialer rather than sent as a raw header: gobwas/ws validates the
-	// server-selected protocol against Dialer.Protocols and rejects one that was
-	// only set as a header, so a server that echoes the requested subprotocol
-	// (e.g. Vite's "vite-hmr") would otherwise fail the handshake.
-	var subprotocols []string
-	// A template may spell the Host header in several cases; hostHeaderKey
-	// picks the one that supplies the dialer host.
-	hostKey := hostHeaderKey(request.Headers)
-	dialerHost := ""
-	for key, value := range request.Headers {
-		result, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: value, Values: payloadValues})
+	header, dialerHost, subprotocols, err := handshakeHeaders(request.options.Options.CustomHeaders, request.Headers, func(text string) (string, error) {
+		result, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: text, Values: payloadValues})
 		if dataErr != nil {
-			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), dataErr)
-			requestOptions.Progress.IncrementFailedRequestsBy(1)
-
-			return errors.Wrap(dataErr, evaluateTemplateExpressionErrorMessage)
+			return "", errors.Wrap(dataErr, evaluateTemplateExpressionErrorMessage)
 		}
+		return result.Text, nil
+	})
+	if err != nil {
+		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
+		requestOptions.Progress.IncrementFailedRequestsBy(1)
 
-		if http.CanonicalHeaderKey(key) == "Sec-Websocket-Protocol" {
-			for _, proto := range strings.Split(result.Text, ",") {
-				// Subprotocol values are written into the handshake request line by
-				// gobwas/ws, so a CR or LF would smuggle extra handshake headers;
-				// reject any such value instead of negotiating it.
-				if trimmed := strings.TrimSpace(proto); trimmed != "" && !strings.ContainsAny(trimmed, "\r\n") {
-					subprotocols = append(subprotocols, trimmed)
-				}
-			}
-			continue
-		}
-
-		if strings.EqualFold(key, "Host") {
-			// gobwas writes Host from the dial URL before the custom headers,
-			// so a Host left in the header map would send two Host lines, which
-			// servers reject; set it as the dialer host instead. The value is
-			// written into the handshake request line verbatim, so a CR or LF
-			// would smuggle extra handshake lines; reject it like a smuggled
-			// subprotocol value.
-			if key == hostKey {
-				if strings.ContainsAny(result.Text, "\r\n") {
-					return errors.New("websocket: Host header value must not contain CR or LF")
-				}
-				dialerHost = result.Text
-			}
-			continue
-		}
-
-		header.Set(key, result.Text)
+		return err
 	}
 
 	tlsConfig := &tls.Config{
@@ -264,6 +279,11 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	// the port already accepted the connection.
 	var dialed bool
 	var dialErr error
+	// rawConn is the connection the dialer opened, under the TLS layer the
+	// dialer wraps around it. A cancel closes this one: closing the TLS
+	// connection sends a close_notify alert first, which a peer that stopped
+	// reading can hold for seconds before the read unblocks.
+	var rawConn net.Conn
 	websocketDialer := ws.Dialer{
 		Host:      dialerHost,
 		Header:    ws.HandshakeHeaderHTTP(header),
@@ -273,6 +293,9 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 			dialed = true
 			conn, err := request.dialer.Dial(ctx, network, address)
 			dialErr = err
+			if err == nil {
+				rawConn = conn
+			}
 			return conn, err
 		},
 		TLSConfig: tlsConfig,
@@ -290,9 +313,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		return errors.Wrap(dataErr, evaluateTemplateExpressionErrorMessage)
 	}
 
-	addressToDial := addressResult.Text
-
-	parsedAddress, err := url.Parse(addressToDial)
+	addressToDial, err := resolveDialAddress(addressResult.Text, parsed.EscapedPath())
 	if err != nil {
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
@@ -300,16 +321,24 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		return errors.Wrap(err, parseUrlErrorMessage)
 	}
 
-	if parsedAddress.Path == "" || parsedAddress.Path == "/" {
-		parsedAddress.Path = parsed.Path
+	// Reject empty/zero ports in the dial URL host (e.g. ws://host:/path from
+	// a portless {{Port}}) before gobwas dials TCP port 0.
+	if dialURL, parseErr := url.Parse(addressToDial); parseErr == nil && dialURL.Host != "" {
+		if err := protocolstate.ValidateDialAddress(dialURL.Host); err != nil {
+			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
+			requestOptions.Progress.IncrementFailedRequestsBy(1)
+			return err
+		}
 	}
-
-	addressToDial = parsedAddress.String()
 
 	if err := requestOptions.HostBackoffWait(target.Context(), addressToDial); err != nil {
 		return err
 	}
 	if err := requestOptions.RateLimitTakeContext(target.Context(), addressToDial); err != nil {
+		// A canceled scan stops at admission too, not a failed request.
+		if ctxErr := target.Context().Err(); ctxErr != nil {
+			return errors.Wrap(ctxErr, "websocket request interrupted")
+		}
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 
@@ -317,40 +346,57 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	}
 
 	timeStart := time.Now()
-	// ws.Dialer.Timeout only bounds the TCP connect when the context is not
-	// context.Background: the upgrade exchange then runs under the context
-	// alone, so a server that accepts the connection and never answers the
-	// upgrade held the request until the scan context ended (-sa, SDK
-	// contexts). Bound the whole handshake by -timeout.
-	dialCtx := target.Context()
-	if timeout := time.Duration(requestOptions.Options.Timeout) * time.Second; timeout > 0 {
-		var cancel context.CancelFunc
-		dialCtx, cancel = context.WithTimeout(dialCtx, timeout)
-		defer cancel()
-	}
-	conn, readBuffer, _, err := websocketDialer.Dial(dialCtx, addressToDial)
+	// websocketDialer.Timeout (-timeout) bounds the whole handshake, the
+	// upgrade exchange included, since gobwas/ws v1.5.0.
+	conn, readBuffer, _, err := websocketDialer.Dial(target.Context(), addressToDial)
 	handshakeDuration := time.Since(timeStart)
 	if dialed {
 		requestOptions.HostBackoffObserveDial(addressToDial, dialErr)
 	}
 	if err != nil {
+		// The scan ending during the handshake is not a failed request.
+		if ctxErr := target.Context().Err(); ctxErr != nil {
+			return errors.Wrap(ctxErr, "websocket request interrupted")
+		}
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 
 		return errors.Wrap(err, "could not connect to server")
 	}
 
+	if readBuffer != nil {
+		conn = &bufferedConn{Conn: conn, reader: readBuffer}
+	}
 	defer func() {
 		_ = conn.Close()
 	}()
 
-	responseBuilder := &strings.Builder{}
-	if readBuffer != nil {
-		_, _ = io.Copy(responseBuilder, readBuffer) // Copy initial response
-	}
+	// The write and read below block on the connection, which the scan context
+	// cannot interrupt by itself: a canceled or expired SDK scan context would
+	// otherwise wait out -timeout for every message in flight. Closing the
+	// connection unblocks the pending read, and the context error is reported
+	// below in place of the read error it produces.
+	stopCancelWatch := context.AfterFunc(target.Context(), func() {
+		// Close the transport under TLS. conn.Close sends close_notify first,
+		// and a peer that stopped draining its receive side can hold that write
+		// for seconds, so the pending read would return the context error only
+		// after it. The alert still goes out on the normal path below.
+		if rawConn != nil {
+			_ = rawConn.Close()
+		}
+		_ = conn.Close()
+	})
+	defer stopCancelWatch()
 
-	events, requestOutput, stepDurations, err := request.readWriteInputWebsocket(conn, payloadValues, input, responseBuilder)
+	responseBuilder := &strings.Builder{}
+	events, requestOutput, stepDurations, err := request.readWriteInputWebsocket(target.Context(), conn, payloadValues, input, responseBuilder)
 	if err != nil {
+		// A cancel or a passed scan deadline ends the exchange. The read/write
+		// loop reports it as the context error without counting a failed
+		// request, so it is not reported as one here either.
+		if ctxErr := target.Context().Err(); ctxErr != nil {
+			return errors.Wrap(ctxErr, "websocket request interrupted")
+		}
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 
@@ -407,7 +453,20 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	return nil
 }
 
-func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map[string]interface{}, input string, respBuilder *strings.Builder) (events map[string]interface{}, req string, durations []time.Duration, err error) {
+// bufferedConn reads through the bytes gobwas/ws buffered after the 101
+// response before reading from the connection again. A server can send a
+// WebSocket frame right after the handshake, and those bytes belong to the
+// frame reader. Writes still go straight to the connection.
+type bufferedConn struct {
+	net.Conn
+	reader io.Reader
+}
+
+func (c *bufferedConn) Read(p []byte) (int, error) {
+	return c.reader.Read(p)
+}
+
+func (request *Request) readWriteInputWebsocket(ctx context.Context, conn net.Conn, payloadValues map[string]interface{}, input string, respBuilder *strings.Builder) (events map[string]interface{}, req string, durations []time.Duration, err error) {
 	reqBuilder := &strings.Builder{}
 	inputEvents := make(map[string]interface{})
 
@@ -432,6 +491,11 @@ func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map
 		timeStart := time.Now()
 		err = wsutil.WriteClientMessage(conn, ws.OpText, []byte(result.Text))
 		if err != nil {
+			// A canceled scan closes the connection, so the write ends here with
+			// an error that is the cancel, not a failed request.
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, "", nil, errors.Wrap(ctxErr, "websocket scan canceled")
+			}
 			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 			requestOptions.Progress.IncrementFailedRequestsBy(1)
 			return nil, "", nil, errors.Wrap(err, "could not write request to server")
@@ -439,6 +503,11 @@ func (request *Request) readWriteInputWebsocket(conn net.Conn, payloadValues map
 
 		msg, opCode, err := readServerMessage(conn, maxMessageSize)
 		if err != nil {
+			// Same for the read: the cancel closed the connection under it, so
+			// it is not a failed request.
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, "", nil, errors.Wrap(ctxErr, "websocket scan canceled")
+			}
 			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 			requestOptions.Progress.IncrementFailedRequestsBy(1)
 			return nil, "", nil, errors.Wrap(err, "could not read response from server")

@@ -196,6 +196,13 @@ func (r *requestGenerator) Make(ctx context.Context, input *contextargs.Context,
 		hasTrailingSlash = httputil.HasTrailingSlash(reqData)
 	}
 
+	// A fragment addresses client-side state (an SPA route), never a server
+	// path. It stays on the stored input for headless, but left in {{BaseURL}}
+	// it would swallow the template path: "https://host/app#/login" would
+	// build "https://host/app#/login/path" and the request would go to "/app".
+	parsed.Fragment = ""
+	parsed.RawFragment = ""
+
 	// defaultreqvars are vars generated from request/input ex: {{baseURL}}, {{Host}} etc
 	// contextargs generate extra vars that may/may not be available always (ex: "ip")
 	defaultReqVars := protocolutils.GenerateVariables(parsed, hasTrailingSlash, contextargs.GenerateVariables(input))
@@ -420,7 +427,7 @@ func (r *requestGenerator) staleValues(authored, payloadText, urlValues map[stri
 		}
 	}
 
-	r.request.options.Variables.ForEach(mark)
+	r.request.options.Variables.ForEachInOrder(mark)
 
 	for name, text := range payloadText {
 		mark(name, text)

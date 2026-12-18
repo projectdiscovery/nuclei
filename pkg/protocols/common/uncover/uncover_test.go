@@ -11,7 +11,7 @@ import (
 	"github.com/projectdiscovery/uncover"
 	"github.com/projectdiscovery/uncover/sources"
 	"github.com/stretchr/testify/require"
-	"github.com/tarunKoyalwar/goleak"
+	"github.com/projectdiscovery/goleak"
 )
 
 // endlessSource stands in for an uncover agent that keeps returning hits

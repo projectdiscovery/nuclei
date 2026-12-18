@@ -38,13 +38,13 @@ var noSandboxReported atomic.Bool
 // Linux, Seatbelt on macOS): fresh workspace, no network, scrubbed
 // environment, and the home directories and runtime sockets are hidden. When
 // neither works, it fails closed.
-func (request *Request) evalCode(ctx context.Context, input *gozero.Source) (*gozerotypes.Result, error) {
+func (request *Request) evalCode(ctx context.Context, src, input *gozero.Source) (*gozerotypes.Result, error) {
 	if request.options.Options.DisableSandbox {
-		return request.gozero.Eval(ctx, request.src, input)
+		return request.gozero.Eval(ctx, src, input)
 	}
 
 	if !dockerUnavailable.Load() {
-		result, err := request.gozero.EvalWithVirtualEnv(ctx, request.confinementPolicy(confine.BackendDocker), request.src, input)
+		result, err := request.gozero.EvalWithVirtualEnv(ctx, request.confinementPolicy(confine.BackendDocker), src, input)
 		if err == nil || !errors.Is(err, confine.ErrConfinementUnavailable) {
 			return result, err
 		}
@@ -53,7 +53,7 @@ func (request *Request) evalCode(ctx context.Context, input *gozero.Source) (*go
 		}
 	}
 
-	result, err := request.gozero.EvalWithVirtualEnv(ctx, request.confinementPolicy(confine.BackendAuto), request.src, input)
+	result, err := request.gozero.EvalWithVirtualEnv(ctx, request.confinementPolicy(confine.BackendAuto), src, input)
 	if err != nil && errors.Is(err, confine.ErrConfinementUnavailable) {
 		reason := err.Error()
 		if runtime.GOOS == "linux" && sandbox.Enforced() {
