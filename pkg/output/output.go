@@ -36,6 +36,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/nucleierr"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
+	filepathutil "github.com/projectdiscovery/nuclei/v3/pkg/utils/filepath"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	"github.com/projectdiscovery/utils/errkit"
 	unitutils "github.com/projectdiscovery/utils/unit"
@@ -635,8 +636,8 @@ func (w *StandardWriter) logFilesConfigured() bool {
 
 // checkDistinctArtifactPaths refuses two artifacts that name the same file, since
 // the one opened last truncates what the other has written. A path that exists is
-// compared by the file it resolves to, so a symlink or a hard link to the report
-// is refused as well as the report's own path.
+// compared by file identity to catch hard links. Resolve existing path parents
+// too, since the file itself may not have been created yet.
 func checkDistinctArtifactPaths(artifacts ...*artifact) error {
 	type known struct {
 		path string
@@ -655,7 +656,7 @@ func checkDistinctArtifactPaths(artifacts ...*artifact) error {
 		// Stat follows a symlink, so info is the file the path resolves to.
 		info, statErr := os.Stat(path)
 		for _, other := range seen {
-			samePath := other.path == path
+			samePath := filepathutil.PathsResolveToSameLocation(other.path, path)
 			sameFile := statErr == nil && other.info != nil && os.SameFile(other.info, info)
 			if samePath || sameFile {
 				return fmt.Errorf("the output file and a log file cannot be the same path: %s", artifact.opts.Path)
