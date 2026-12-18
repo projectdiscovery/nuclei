@@ -201,7 +201,7 @@ func TestCacheValidatedMetadataReturnsReplacement(t *testing.T) {
 		metadataIndex: metadataIndex,
 	}
 
-	metadata := store.cacheValidatedMetadata(templatePath, &templates.Template{ID: "replacement"})
+	metadata := store.cacheValidatedMetadata(templatePath, &templates.Template{ID: "replacement"}, nil)
 	require.Equal(t, "replacement", metadata.ID)
 	cached, found := metadataIndex.Get(templatePath)
 	require.True(t, found)

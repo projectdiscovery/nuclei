@@ -28,6 +28,7 @@ import (
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/stats"
+	yamlutil "github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
 	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/errkit"
@@ -439,9 +440,17 @@ func (store *Store) loadTemplatesIndex() *index.Index {
 	return metadataIdx
 }
 
-func (store *Store) cacheValidatedMetadata(templatePath string, template *templates.Template) *index.Metadata {
+func (store *Store) cacheValidatedMetadata(templatePath string, template *templates.Template, source []byte) *index.Metadata {
 	metadata := index.NewMetadataFromTemplate(templatePath, template)
-	if parser, ok := store.config.ExecutorOptions.Parser.(*templates.Parser); ok {
+	// An entry may only answer for a parse that reads the same text. Include
+	// expansion merges the included files into the parse, and neither this entry
+	// nor the stat below describes them, so a template that expands an include is
+	// left unvalidated: only the parse can tell whether an included file changed.
+	// The source the parser caches is the preprocessed text, so the file itself
+	// is what says whether an include was merged into the parse.
+	if yamlutil.HasIncludes(source) || templateFileHasIncludes(templatePath) {
+		metadata.Validation = index.ValidationUnknown
+	} else if parser, ok := store.config.ExecutorOptions.Parser.(*templates.Parser); ok {
 		metadata.Validation = index.ValidationStrict
 		if parser.NoStrictSyntax {
 			metadata.Validation = index.ValidationLax
@@ -464,6 +473,17 @@ func (store *Store) cacheValidatedMetadata(templatePath string, template *templa
 // not, and neither does any entry for a template parsed with include expansion:
 // its info comes from files the index does not describe, so only the parse can
 // tell whether they changed.
+// templateFileHasIncludes reports whether the template file carries an include
+// directive, which the parse merges into the template.
+func templateFileHasIncludes(templatePath string) bool {
+	data, err := os.ReadFile(templatePath)
+	if err != nil {
+		return false
+	}
+
+	return yamlutil.HasIncludes(data)
+}
+
 func (store *Store) metadataValidForParser(metadata *index.Metadata) bool {
 	parser, ok := store.config.ExecutorOptions.Parser.(*templates.Parser)
 	if !ok || parser.NoStrictSyntax {
@@ -471,6 +491,31 @@ func (store *Store) metadataValidForParser(metadata *index.Metadata) bool {
 	}
 
 	return metadata.IsValidatedFor(true)
+}
+
+// metadataDescribesFile reports whether the entry may decide anything about the
+// file for this parser: an entry validated under another syntax policy, or one
+// recorded for a parse that expanded an include, does not describe the text the
+// parser would read now, so it cannot be used to filter the template out.
+func (store *Store) metadataDescribesFile(metadata *index.Metadata) bool {
+	parser, ok := store.config.ExecutorOptions.Parser.(*templates.Parser)
+	if !ok {
+		return false
+	}
+
+	return metadata.IsValidatedFor(!parser.NoStrictSyntax)
+}
+
+// templateSource returns the source the parser cached for a template, when it is
+// still there.
+func (store *Store) templateSource(templatePath string) []byte {
+	cache := store.parserCacheOnce()
+	if cache == nil {
+		return nil
+	}
+	_, source, _ := cache.Has(templatePath)
+
+	return source
 }
 
 // LoadTemplateTags loads template tags count using metadata index when possible.
@@ -498,11 +543,17 @@ func (store *Store) LoadTemplateTags() (map[string]int, error) {
 	for _, templatePath := range templatePaths {
 		if store.metadataIndex != nil {
 			if metadata, found := store.metadataIndex.Get(templatePath); found {
-				if !indexFilter.Matches(metadata) {
+				// An entry that does not describe the file must not decide the
+				// filter either: the parse below answers both questions.
+				if !store.metadataDescribesFile(metadata) {
+					metadata = nil
+				}
+
+				if metadata != nil && !indexFilter.Matches(metadata) {
 					continue
 				}
 
-				if !requiresTemplateParse && store.metadataValidForParser(metadata) {
+				if metadata != nil && !requiresTemplateParse && store.metadataValidForParser(metadata) {
 					for _, tag := range metadata.Tags {
 						tagsMap[tag]++
 					}
@@ -529,14 +580,14 @@ func (store *Store) LoadTemplateTags() (map[string]int, error) {
 			continue
 		}
 
-		template, _, _ := templatesCache.Has(templatePath)
+		template, source, _ := templatesCache.Has(templatePath)
 		if template == nil {
 			continue
 		}
 
 		var metadata *index.Metadata
 		if store.metadataIndex != nil {
-			metadata = store.cacheValidatedMetadata(templatePath, template)
+			metadata = store.cacheValidatedMetadata(templatePath, template, source)
 		} else {
 			metadata = index.NewMetadataFromTemplate(templatePath, template)
 		}
@@ -616,7 +667,14 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 
 		if store.metadataIndex != nil {
 			if metadata, found := store.metadataIndex.Get(templatePath); found {
-				if !indexFilter.Matches(metadata) {
+				// An entry that does not describe the file must not decide the
+				// filter: the parse below answers both questions from what the file
+				// holds now.
+				if !store.metadataDescribesFile(metadata) {
+					metadata = nil
+				}
+
+				if metadata != nil && !indexFilter.Matches(metadata) {
 					continue
 				}
 
@@ -658,21 +716,19 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 			continue
 		}
 
-		if cachedMetadata == nil {
-			templatesCache := store.parserCacheOnce()
-			if templatesCache != nil {
-				if template, _, _ := templatesCache.Has(templatePath); template != nil {
-					var metadata *index.Metadata
+		templatesCache := store.parserCacheOnce()
+		if templatesCache != nil {
+			if template, source, _ := templatesCache.Has(templatePath); template != nil {
+				var metadata *index.Metadata
 
-					if store.metadataIndex != nil {
-						metadata = store.cacheValidatedMetadata(templatePath, template)
-					} else {
-						metadata = index.NewMetadataFromTemplate(templatePath, template)
-					}
+				if store.metadataIndex != nil {
+					metadata = store.cacheValidatedMetadata(templatePath, template, source)
+				} else {
+					metadata = index.NewMetadataFromTemplate(templatePath, template)
+				}
 
-					if !indexFilter.Matches(metadata) {
-						continue
-					}
+				if !indexFilter.Matches(metadata) {
+					continue
 				}
 			}
 		}
@@ -1106,7 +1162,7 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 					metadata.ContentDigest != parsed.ContentDigest())
 				if parsed != nil && (!metadataReusable || verificationChanged) {
 					if store.metadataIndex != nil {
-						metadata = store.cacheValidatedMetadata(templatePath, parsed)
+						metadata = store.cacheValidatedMetadata(templatePath, parsed, store.templateSource(templatePath))
 					} else {
 						metadata = index.NewMetadataFromTemplate(templatePath, parsed)
 					}

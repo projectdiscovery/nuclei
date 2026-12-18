@@ -34,6 +34,12 @@ var AllowLocalFileAccess bool
 // cycle between this low-level utility package and catalog/config.
 var TemplateBaseDirProvider func() string
 
+// HasIncludes reports whether data carries an include directive, which merges
+// another file into the parse.
+func HasIncludes(data []byte) bool {
+	return reImportsPattern.Match(data)
+}
+
 // PreProcess all include directives. templatePath is the path of the template
 // currently being processed and is used to resolve relative include paths and
 // to validate them.
