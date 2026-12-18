@@ -305,7 +305,7 @@ func (variables *Variable) orderByReference() []string {
 
 	reads := make([][]int, len(names))
 	for i, name := range names {
-		for _, reference := range expressions.ReferencedNamesWithDeclared(values[name], declared) {
+		for _, reference := range expressions.ReferencedNamesForValue(values[name], declared, name) {
 			if j, ok := index[reference]; ok && j != i {
 				reads[i] = append(reads[i], j)
 			}

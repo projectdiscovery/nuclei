@@ -274,7 +274,7 @@ func findVariableMatches(data string) [][]string {
 // It reads a template value and reports what that value depends on, so a
 // caller can work out which values have to be evaluated before it.
 func ReferencedNames(data string) []string {
-	return referencedNames(data, nil)
+	return referencedNames(data, nil, "")
 }
 
 // ReferencedNamesWithDeclared returns the names data reads when declared holds
@@ -282,11 +282,19 @@ func ReferencedNames(data string) []string {
 // declared key reads only that key, so the expression tokens of a hyphenated
 // key such as {{x-csrf-token}} are not reported as separate reads.
 func ReferencedNamesWithDeclared(data string, declared map[string]struct{}) []string {
-	return referencedNames(data, declared)
+	return referencedNames(data, declared, "")
 }
 
-func referencedNames(data string, declared map[string]struct{}) []string {
-	reads := append(braceReferences(data, declared), sectionReferences(data)...)
+// ReferencedNamesForValue is ReferencedNamesWithDeclared for one variable's
+// value. A marker whose whole text is self names the variable itself, so it is
+// not a plain placeholder: the names its expression reads are reported, or the
+// value would be evaluated before the variables it needs.
+func ReferencedNamesForValue(data string, declared map[string]struct{}, self string) []string {
+	return referencedNames(data, declared, self)
+}
+
+func referencedNames(data string, declared map[string]struct{}, self string) []string {
+	reads := append(braceReferences(data, declared, self), sectionReferences(data)...)
 
 	var names []string
 	seen := make(map[string]struct{}, len(reads))
@@ -304,7 +312,7 @@ func referencedNames(data string, declared map[string]struct{}) []string {
 }
 
 // braceReferences returns the names read by the {{ }} markers in data.
-func braceReferences(data string, declared map[string]struct{}) []string {
+func braceReferences(data string, declared map[string]struct{}, self string) []string {
 	var reads []string
 
 	// Markers are returned in order, so each one is found after the last.
@@ -330,8 +338,10 @@ func braceReferences(data string, declared map[string]struct{}) []string {
 		reads = append(reads, match[1])
 
 		// A marker that names a declared key is a plain placeholder, even when
-		// the key also parses as an expression.
-		if _, ok := declared[match[1]]; ok {
+		// the key also parses as an expression. A marker that names the value
+		// being read is the exception: it holds an expression whose operands are
+		// still dependencies.
+		if _, ok := declared[match[1]]; ok && match[1] != self {
 			continue
 		}
 

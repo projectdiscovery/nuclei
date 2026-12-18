@@ -316,3 +316,17 @@ variables:
 	got := variables.Evaluate(map[string]interface{}{})
 	require.Equal(t, "1", got["alias"])
 }
+
+// TestEvaluateOrdersOnAnExpressionThatNamesItsOwnVariable covers a variable whose
+// key is the expression its value holds: the marker names the variable itself, so
+// it is not a plain placeholder, and the names the expression reads still order it.
+func TestEvaluateOrdersOnAnExpressionThatNamesItsOwnVariable(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  "to_upper(name)": "{{to_upper(name)}}"
+  name: alice
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "ALICE", got["to_upper(name)"])
+}
