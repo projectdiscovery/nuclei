@@ -190,3 +190,27 @@ func TestRecordExclusionCountsATargetItCouldNotRemove(t *testing.T) {
 	require.EqualValues(t, 0, input.Count(), "an excluded target is not loaded work")
 	require.EqualValues(t, 1, input.excludedCount)
 }
+
+// TestExclusionsCoverTargetsAddedLater covers a target that arrives after the
+// exclusions were applied, which is what the Uncover metadata path does. It
+// matches an exclusion by subdomain, so its key is not one that was removed,
+// and it still has to be refused rather than stored and scanned.
+func TestExclusionsCoverTargetsAddedLater(t *testing.T) {
+	input := newExcludeTestProvider(t, "https://kept.test/")
+
+	excluded := contextargs.NewMetaInput()
+	excluded.Input = "https://example.com/"
+	key, err := excluded.MarshalString()
+	require.NoError(t, err)
+
+	// Apply the exclusion the way the provider does, with the entry present.
+	input.excludedHosts[key] = struct{}{}
+	input.excludeTargets([]string{"example.com"})
+
+	later := contextargs.NewMetaInput()
+	later.Input = "https://api.example.com/"
+	input.setItem(later, nil)
+
+	require.EqualValues(t, 1, input.skippedCount, "the subdomain falls under the exclusion")
+	require.Equal(t, []string{"https://kept.test/"}, remainingInputs(input))
+}

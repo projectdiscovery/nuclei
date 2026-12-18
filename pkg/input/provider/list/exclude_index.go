@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	urlutil "github.com/projectdiscovery/utils/url"
 )
 
@@ -123,6 +124,25 @@ func (x *excludeIndex) empty() bool {
 // the input effectively uses, hostWithPort its Host as written, which regex
 // values match against as before, and customIP the address the input is pinned
 // to, if any.
+// matchInput reports whether an input falls under the exclusion values, with
+// the same host, port and pinned-address reading the stored entries are matched
+// with.
+func (x *excludeIndex) matchInput(metaInput *contextargs.MetaInput) bool {
+	if x == nil || x.empty() || metaInput == nil {
+		return false
+	}
+	parsed, err := urlutil.ParseURL(metaInput.Input, true)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	if host == "" {
+		host = strings.ToLower(parsed.Host)
+	}
+
+	return x.matches(host, effectivePort(parsed), parsed.Host, metaInput.CustomIP)
+}
+
 func (x *excludeIndex) matches(host, port, hostWithPort, customIP string) bool {
 	for _, pattern := range x.regexes {
 		if pattern.MatchString(hostWithPort) {
