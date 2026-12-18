@@ -108,6 +108,24 @@ func mayNameHelper(source string) bool {
 	return strings.ContainsRune(source, '(')
 }
 
+// accessorRoots returns the root name of each accessor an expression reads,
+// such as obj for obj.Field. The accessor's full path is kept by the parser, so
+// the root is the value the render has to hold for the accessor to resolve.
+func accessorRoots(compiled *govaluate.EvaluableExpression) []string {
+	var roots []string
+	for _, token := range compiled.Tokens() {
+		if token.Kind != govaluate.ACCESSOR {
+			continue
+		}
+		path, ok := token.Value.([]string)
+		if !ok || len(path) == 0 {
+			continue
+		}
+		roots = append(roots, path[0])
+	}
+	return roots
+}
+
 // parsesWithoutFunctions reports whether source is a valid expression that
 // needs no helper functions.
 func parsesWithoutFunctions(source string) bool {
