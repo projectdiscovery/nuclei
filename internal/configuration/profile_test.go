@@ -728,3 +728,39 @@ func TestResolveProfileIDFindsShallowerSiblingAfterDeepMatch(t *testing.T) {
 		t.Fatalf("ResolveProfilePath(foo) = %q, %v; want %q", got, err, shallow)
 	}
 }
+
+func TestResolveProfileIDFindsShallowerMatchAfterUnreadableSibling(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		locked  string
+		shallow string
+	}{
+		{name: "later root sibling", locked: "private", shallow: "z"},
+		{name: "next sibling", locked: "b", shallow: "c"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			profiles := filepath.Join(root, "profiles")
+			deep := filepath.Join(profiles, "a", "deep", "foo.yaml")
+			writeConfigFile(t, deep, "tags: test\n")
+			shallow := filepath.Join(profiles, tc.shallow, "foo.yaml")
+			writeConfigFile(t, shallow, "tags: test\n")
+			locked := filepath.Join(profiles, tc.locked)
+			if err := os.MkdirAll(locked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(locked, 0); err != nil {
+				t.Skipf("could not set restrictive directory permissions: %v", err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+			if _, err := os.ReadDir(locked); err == nil {
+				t.Skip("directory permissions are not enforced for this user")
+			}
+
+			got, err := ResolveProfilePath("foo", root)
+			if err != nil || got != shallow {
+				t.Fatalf("ResolveProfilePath(foo) = %q, %v; want %q", got, err, shallow)
+			}
+		})
+	}
+}

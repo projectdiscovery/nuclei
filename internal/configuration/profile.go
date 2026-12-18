@@ -158,10 +158,10 @@ func findProfilePathByID(profileID, profilesDir string) (string, error) {
 
 	err := filepath.WalkDir(walkRoot, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
-			// Keep the best match already found rather than fail on a later
-			// directory the walk does not need, as the first match did before.
-			if profilePath != "" {
-				return fs.SkipAll
+			// Keep walking past an unreadable directory so a later sibling can
+			// still supply a shallower match.
+			if profilePath != "" && entry != nil && entry.IsDir() {
+				return fs.SkipDir
 			}
 			return err
 		}
