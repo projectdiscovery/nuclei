@@ -31,11 +31,6 @@ var (
 	// dialerAttempts tracks, per execution id, the work that is using the shared
 	// dialer and can outlive the request that started it.
 	dialerAttempts sync.Map
-
-	// dialerAttemptsGate orders a registration against the wait that Close
-	// starts, so an attempt is either counted before the wait or refused: it
-	// cannot land between the check for an open dialer and the tracker.
-	dialerAttemptsGate sync.RWMutex
 )
 
 func init() {
@@ -79,10 +74,6 @@ func Init(options *types.Options) error {
 			!slices.Equal(existingDialers.ExcludeTargets, options.ExcludeTargets)
 		existingDialers.Unlock()
 		if policyChanged {
-			// The old dialers are closed and replaced, so no registration may
-			// start until the new ones are in place.
-			dialerAttemptsGate.Lock()
-			defer dialerAttemptsGate.Unlock()
 			waitForDialerAttempts(options.ExecutionId)
 			if existingDialers.Fastdialer != nil {
 				existingDialers.Fastdialer.Close()
@@ -401,8 +392,6 @@ func TrackDialerAttempt(executionId string) (done func(), ok bool) {
 	// the wait that ended and run on a closed dialer. Close removes the dialer
 	// only after waitForDialerAttempts returns, so an attempt that registered
 	// before it is still waited for.
-	dialerAttemptsGate.RLock()
-	defer dialerAttemptsGate.RUnlock()
 	if _, present := dialers.Get(executionId); !present {
 		return nil, false
 	}
@@ -471,11 +460,6 @@ func forgetClosedDialerAttempts(keepId string) {
 
 // Close closes the global shared fastdialer
 func Close(executionId string) {
-	// No registration can start between the wait and the removal, so an attempt
-	// that found the dialer open is counted by the wait above it.
-	dialerAttemptsGate.Lock()
-	defer dialerAttemptsGate.Unlock()
-
 	// An attempt a cancelled request left behind still uses the dialer, so it
 	// ends before the dialer does.
 	waitForDialerAttempts(executionId)

@@ -41,6 +41,87 @@ func TestCloseWaitsForTrackedDialerAttempt(t *testing.T) {
 	}
 }
 
+// Closing or cancelling one execution must not wait behind an attempt left
+// running by a different execution: each execution has its own dialer and
+// tracker.
+func TestOtherExecutionDoesNotWaitForTrackedAttempt(t *testing.T) {
+	first := t.Name() + "-first"
+	second := t.Name() + "-second"
+	initExecution(t, first)
+	initExecution(t, second)
+
+	finishFirst, tracked := TrackDialerAttempt(first)
+	require.True(t, tracked)
+
+	firstClosed := make(chan struct{})
+	go func() {
+		Close(first)
+		close(firstClosed)
+	}()
+	waitForTrackerClosing(t, first)
+
+	// A cancel in another execution registers its attempt synchronously.
+	trackedSecond := make(chan func(), 1)
+	go func() {
+		finish, ok := TrackDialerAttempt(second)
+		if !ok {
+			trackedSecond <- nil
+			return
+		}
+		trackedSecond <- finish
+	}()
+	select {
+	case finishSecond := <-trackedSecond:
+		require.NotNil(t, finishSecond)
+		finishSecond()
+	case <-time.After(300 * time.Millisecond):
+		finishFirst()
+		<-firstClosed
+		if finishSecond := <-trackedSecond; finishSecond != nil {
+			finishSecond()
+		}
+		t.Fatal("TrackDialerAttempt on another execution blocked behind Close's wait")
+	}
+
+	secondClosed := make(chan struct{})
+	go func() {
+		Close(second)
+		close(secondClosed)
+	}()
+	select {
+	case <-secondClosed:
+	case <-time.After(300 * time.Millisecond):
+		finishFirst()
+		<-firstClosed
+		<-secondClosed
+		t.Fatal("Close on another execution blocked behind Close's wait")
+	}
+
+	finishFirst()
+	<-firstClosed
+}
+
+// waitForTrackerClosing waits until Close has marked the tracker of executionID
+// as closing and is waiting on its active attempts.
+func waitForTrackerClosing(t *testing.T, executionID string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		value, ok := dialerAttempts.Load(executionID)
+		if ok {
+			tracker := value.(*dialerAttemptTracker)
+			tracker.mu.Lock()
+			closing := tracker.closing
+			tracker.mu.Unlock()
+			if closing {
+				return
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("Close did not start waiting for the tracked attempt")
+}
+
 // A cancel can select after Close has taken the tracker. The registration that
 // follows must be refused rather than accepted into a wait nobody is holding,
 // and an attempt that registered before Close still keeps the dialer open.
