@@ -2188,7 +2188,7 @@ func init() {
 			Value: "Protocol operation duration in seconds",
 		},
 	}
-	WHOISRequestDoc.Fields = make([]encoder.Doc, 3)
+	WHOISRequestDoc.Fields = make([]encoder.Doc, 4)
 	WHOISRequestDoc.Fields[0].Name = "id"
 	WHOISRequestDoc.Fields[0].Type = "string"
 	WHOISRequestDoc.Fields[0].Note = ""
@@ -2204,6 +2204,11 @@ func init() {
 	WHOISRequestDoc.Fields[2].Note = ""
 	WHOISRequestDoc.Fields[2].Description = "description: |\n 	 Optional WHOIS server URL.\n\n 	 If present, specifies the WHOIS server to execute the Request on.\n   Otherwise, nil enables bootstrapping"
 	WHOISRequestDoc.Fields[2].Comments[encoder.LineComment] = " description: |"
+	WHOISRequestDoc.Fields[3].Name = "retries"
+	WHOISRequestDoc.Fields[3].Type = "whois.int"
+	WHOISRequestDoc.Fields[3].Note = ""
+	WHOISRequestDoc.Fields[3].Description = "Retries is the number of times the query is sent again when it fails.\n\nDefaults to the scan's retries value. A cancelled scan is not retried."
+	WHOISRequestDoc.Fields[3].Comments[encoder.LineComment] = "Retries is the number of times the query is sent again when it fails."
 
 	CODERequestDoc.Type = "code.Request"
 	CODERequestDoc.Comments[encoder.LineComment] = " Request is a request for the SSL protocol"
