@@ -3,6 +3,7 @@ package workflow
 import (
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/projectdiscovery/gologger"
@@ -11,6 +12,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	urlutil "github.com/projectdiscovery/utils/url"
 )
 
 type workflowLoader struct {
@@ -132,8 +134,31 @@ func selectedByTags(template *templates.Template, tags []string) bool {
 	})
 }
 
+func (w *workflowLoader) allowedRemoteDomains() []string {
+	var configured []string
+	if w != nil && w.options != nil && w.options.Options != nil {
+		configured = w.options.Options.RemoteTemplateDomainList
+	}
+	return config.EffectiveRemoteTemplateDomains(configured)
+}
+
 func (w *workflowLoader) GetTemplatePaths(templatesList []string, noValidate bool) []string {
-	includedTemplates, errs := w.options.Catalog.GetTemplatesPath(templatesList)
+	allowedDomains := w.allowedRemoteDomains()
+	filteredList := make([]string, 0, len(templatesList))
+	for _, entry := range templatesList {
+		if strings.Contains(entry, urlutil.SchemeSeparator) {
+			if err := config.ValidateRemoteTemplateStepURL(entry, allowedDomains); err != nil {
+				gologger.Error().Msgf("Could not find template '%s': %s", entry, err)
+				continue
+			}
+		}
+		filteredList = append(filteredList, entry)
+	}
+	if len(filteredList) == 0 {
+		return nil
+	}
+
+	includedTemplates, errs := w.options.Catalog.GetTemplatesPath(filteredList)
 	for template, err := range errs {
 		gologger.Error().Msgf("Could not find template '%s': %s", template, err)
 	}

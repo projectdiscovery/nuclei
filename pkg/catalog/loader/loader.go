@@ -45,7 +45,7 @@ const (
 )
 
 var (
-	TrustedTemplateDomains = []string{"cloud.projectdiscovery.io"}
+	TrustedTemplateDomains = config.TrustedTemplateDomains
 )
 
 // Config contains the configuration options for the loader
@@ -144,7 +144,7 @@ func NewConfig(options *types.Options, catalog catalog.Catalog, executerOpts *pr
 		AITemplatePrompt:         options.AITemplatePrompt,
 		Logger:                   options.Logger,
 	}
-	loaderConfig.RemoteTemplateDomainList = append(loaderConfig.RemoteTemplateDomainList, TrustedTemplateDomains...)
+	loaderConfig.RemoteTemplateDomainList = config.EffectiveRemoteTemplateDomains(options.RemoteTemplateDomainList)
 	return &loaderConfig
 }
 
@@ -836,7 +836,7 @@ func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemp
 			// resolves the children through the same filters rather than reading
 			// their names: a child the filters drop leaves the step with nothing
 			// to run, and its own tags then have to match.
-			noValidate := tagLoader != nil && workflowHasLoadableSubtemplates(tagLoader, workflow)
+			noValidate := tagLoader != nil && workflowHasLoadableSubtemplates(tagLoader, workflow, store.config.RemoteTemplateDomainList)
 			if tagLoader != nil && len(tagLoader.GetTemplatePathsByTags(workflow.Tags.ToSlice(), noValidate)) == 0 {
 				// Compilation skips a nested step whose tags select nothing: the
 				// workflow still runs the templates its own step loaded, and only
@@ -858,8 +858,12 @@ func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemp
 		}
 
 		// A step can name its template by URL, which the workflow loader fetches
-		// when it loads the workflow, so there is no path to resolve here.
-		if strings.Contains(workflow.Template, urlutil.SchemeSeparator) && config.IsTemplateURL(workflow.Template) {
+		// when it loads the workflow; verify scheme and remote-template-domain allowlist.
+		if strings.Contains(workflow.Template, urlutil.SchemeSeparator) {
+			if err := config.ValidateRemoteTemplateStepURL(workflow.Template, store.config.RemoteTemplateDomainList); err != nil {
+				store.logger.Error().Msgf("Error occurred loading template %s: %s\n", workflow.Template, err)
+				return false
+			}
 			continue
 		}
 
@@ -1226,9 +1230,9 @@ func (s *Store) logErroredTemplates(erred map[string]error) int {
 // filters keep. Compilation lets a step through only when one of its children
 // loaded, so a child the filters drop does not give the step the exclusion-only
 // mode; the child is resolved here the way the workflow loader resolves it.
-func workflowHasLoadableSubtemplates(loader model.WorkflowLoader, workflow *workflows.WorkflowTemplate) bool {
+func workflowHasLoadableSubtemplates(loader model.WorkflowLoader, workflow *workflows.WorkflowTemplate, remoteDomains []string) bool {
 	for _, child := range workflowChildren(workflow) {
-		if workflowChildLoads(loader, child) {
+		if workflowChildLoads(loader, child, remoteDomains) {
 			return true
 		}
 	}
@@ -1254,21 +1258,20 @@ func workflowChildren(workflow *workflows.WorkflowTemplate) []*workflows.Workflo
 // children loaded, so the child's tags or path are resolved with the mode its
 // own children give it: a leaf child stays under the full filters, which is
 // what rejects a child the filters drop.
-func workflowChildLoads(loader model.WorkflowLoader, child *workflows.WorkflowTemplate) bool {
+func workflowChildLoads(loader model.WorkflowLoader, child *workflows.WorkflowTemplate, remoteDomains []string) bool {
 	if child == nil {
 		return false
 	}
-	noValidate := workflowHasLoadableSubtemplates(loader, child)
+	noValidate := workflowHasLoadableSubtemplates(loader, child, remoteDomains)
 	if !child.Tags.IsEmpty() {
 		return len(loader.GetTemplatePathsByTags(child.Tags.ToSlice(), noValidate)) > 0
 	}
 	if child.Template == "" {
 		return false
 	}
-	// A URL is fetched when the workflow loads, so there is no path to resolve
-	// here; it is kept as a child that runs.
-	if strings.Contains(child.Template, urlutil.SchemeSeparator) && config.IsTemplateURL(child.Template) {
-		return true
+	// A URL is fetched when the workflow loads only if it uses http(s) and an allowlisted host.
+	if strings.Contains(child.Template, urlutil.SchemeSeparator) {
+		return config.ValidateRemoteTemplateStepURL(child.Template, remoteDomains) == nil
 	}
 	return len(loader.GetTemplatePaths([]string{child.Template}, noValidate)) > 0
 }

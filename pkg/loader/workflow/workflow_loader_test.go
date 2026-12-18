@@ -181,3 +181,51 @@ func TestGetTemplatePathsByTagsExcludeIdWildcard(t *testing.T) {
 	require.Equal(t, []string{"cve-2021-1111.yaml"}, loader.GetTemplatePathsByTags([]string{"step"}, false),
 		"a wildcard exclusion must drop the template it matches")
 }
+
+type recordingURLCatalog struct {
+	catalog.Catalog
+	requested [][]string
+}
+
+func (c *recordingURLCatalog) GetTemplatesPath(defs []string) ([]string, map[string]error) {
+	c.requested = append(c.requested, slices.Clone(defs))
+	return defs, nil
+}
+
+type stubAllowParser struct{}
+
+func (stubAllowParser) ParseTemplate(string, catalog.Catalog) (any, error) { return nil, nil }
+func (stubAllowParser) LoadTemplate(string, any, []string, catalog.Catalog) (bool, error) {
+	return true, nil
+}
+func (stubAllowParser) LoadWorkflow(string, catalog.Catalog) (bool, error) { return false, nil }
+
+func TestGetTemplatePathsEnforcesRemoteTemplateDomainAllowlist(t *testing.T) {
+	options := types.DefaultOptions()
+	options.RemoteTemplateDomainList = []string{"example.com"}
+	cat := &recordingURLCatalog{}
+	loader, err := NewLoader(&protocols.ExecutorOptions{
+		Options: options,
+		Catalog: cat,
+		Parser:  stubAllowParser{},
+	})
+	require.NoError(t, err)
+	cat.requested = nil
+
+	got := loader.GetTemplatePaths([]string{
+		"https://attacker.example/step.yaml",
+		"ftp://example.com/step.yaml",
+		"https://example.com/allowed.yaml",
+		"https://cloud.projectdiscovery.io/trusted.yaml",
+	}, false)
+
+	require.ElementsMatch(t, []string{
+		"https://example.com/allowed.yaml",
+		"https://cloud.projectdiscovery.io/trusted.yaml",
+	}, got)
+	require.Len(t, cat.requested, 1)
+	require.Equal(t, []string{
+		"https://example.com/allowed.yaml",
+		"https://cloud.projectdiscovery.io/trusted.yaml",
+	}, cat.requested[0])
+}
