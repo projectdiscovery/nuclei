@@ -1,6 +1,7 @@
 package templates
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -30,6 +31,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 	"github.com/projectdiscovery/utils/errkit"
+	fileutil "github.com/projectdiscovery/utils/file"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 )
 
@@ -206,6 +208,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 	var template *Template
 	var cacheableTemplate *Template
 	var err error
+	var data []byte
 
 	if !options.DoNotCache {
 		parsed, raw, cachedErr := parser.parsedTemplatesCache.HasForSyntax(filePath, parser.NoStrictSyntax)
@@ -214,23 +217,39 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 		}
 
 		if parsed != nil && len(raw) > 0 {
-			template, cacheableTemplate, err = parseCachedTemplate(parsed, raw, preprocessor, options)
+			// The cache is keyed by path and its freshness check compares the
+			// file's stat data, which a rewrite can keep. A local template's
+			// parse is reused only when the bytes on disk are the bytes that
+			// were parsed, so the template that runs is the file as it is now
+			// and carries the verdict for that content.
+			current, reusable := currentSourceBytes(filePath, raw, options)
+			if reusable {
+				template, cacheableTemplate, err = parseCachedTemplate(parsed, raw, preprocessor, options)
+			} else {
+				// The entry describes content the file no longer holds. Filters
+				// run on the stat-based lookup before parsing, so leaving it
+				// there would apply them to the old content and drop a file
+				// whose new content matches. Dropping it makes the next lookup
+				// read the file again.
+				parser.parsedTemplatesCache.Delete(filePath)
+				data = current
+			}
 		}
 	}
 
 	if template == nil && err == nil {
-		reader, openErr := utils.ReaderFromPathOrURL(filePath, options.Catalog)
-		if openErr != nil {
-			return nil, openErr
-		}
+		if data == nil {
+			reader, openErr := utils.ReaderFromPathOrURL(filePath, options.Catalog)
+			if openErr != nil {
+				return nil, openErr
+			}
 
-		defer func() {
+			readData, readErr := io.ReadAll(reader)
 			_ = reader.Close()
-		}()
-
-		data, readErr := io.ReadAll(reader)
-		if readErr != nil {
-			return nil, readErr
+			if readErr != nil {
+				return nil, readErr
+			}
+			data = readData
 		}
 
 		template, cacheableTemplate, err = parseTemplateFromData(data, preprocessor, options)
@@ -382,6 +401,8 @@ func cloneWorkflowMatchers(items []*workflows.Matcher) []*workflows.Matcher {
 	return cloned
 }
 
+// parseCachedTemplate reuses the parse of a template whose bytes are still
+// the bytes that were parsed.
 func parseCachedTemplate(cached *Template, data []byte, preprocessor Preprocessor, options *protocols.ExecutorOptions) (*Template, *Template, error) {
 	if hasTemplatePreprocessor(data, preprocessor) {
 		return parseTemplateFromData(data, preprocessor, options)
@@ -402,6 +423,34 @@ func parseCachedTemplate(cached *Template, data []byte, preprocessor Preprocesso
 		gologger.DefaultLogger.Print().Msgf("[%v] Template %s is not signed or tampered\n", aurora.Yellow("WRN").String(), template.ID)
 	}
 	return template, cacheableTemplate, nil
+}
+
+// currentSourceBytes returns the bytes a cached parse has to be checked
+// against, and whether the parse can be reused. A local template is compared
+// with the bytes that were parsed, so a file replaced without changing its
+// size or modification time cannot be served with the old parse and the old
+// verification verdict. A source that is not on disk keeps the previous
+// behaviour: it has no local bytes to compare, and its cache entry has no stat
+// data either.
+func currentSourceBytes(filePath string, cached []byte, options *protocols.ExecutorOptions) ([]byte, bool) {
+	if !fileutil.FileExists(filePath) {
+		return nil, true
+	}
+
+	reader, err := utils.ReaderFromPathOrURL(filePath, options.Catalog)
+	if err != nil {
+		return nil, false
+	}
+	defer func() {
+		_ = reader.Close()
+	}()
+
+	current, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, false
+	}
+
+	return current, bytes.Equal(current, cached)
 }
 
 // getParser returns a cached parser instance
