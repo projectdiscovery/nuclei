@@ -300,3 +300,12 @@ variables:
 	require.Equal(t, "example.com example.com", got["first"])
 	require.Equal(t, "example.com example.com", got["alias"])
 }
+
+func TestEvaluateOrdersQuotedPlaceholderRead(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  result: "{{concat('{{sample-key}}', '')}}"
+  "sample-key": "value"
+`)
+	require.Equal(t, "value", variables.Evaluate(nil)["result"])
+}
