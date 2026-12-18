@@ -376,6 +376,123 @@ func TestGenerateRequestsUsesStableOrder(t *testing.T) {
 	}
 }
 
+func TestGenerateRequestsSortsRequestBodyMediaTypes(t *testing.T) {
+	document := `{
+		"openapi": "3.0.3",
+		"info": {"title": "Body order", "version": "1.0"},
+		"servers": [{"url": "https://example.com"}],
+		"paths": {
+			"/body": {
+				"post": {
+					"requestBody": {
+						"content": {
+							"text/plain": {"schema": {"type": "string", "example": "hello"}},
+							"application/x-www-form-urlencoded": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"alpha": {"type": "string", "example": "one"},
+										"zeta": {"type": "string", "example": "two"}
+									}
+								}
+							},
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {"alpha": {"type": "string", "example": "one"}}
+								}
+							}
+						}
+					},
+					"responses": {"200": {"description": "OK"}}
+				}
+			}
+		}
+	}`
+
+	schema, err := openapi3.NewLoader().LoadFromData([]byte(document))
+	require.NoError(t, err)
+
+	want := []string{"application/json", "application/x-www-form-urlencoded", "text/plain"}
+	for range 20 {
+		var got []string
+		err = GenerateRequestsFromSchema(schema, formats.InputFormatOptions{}, func(rr *httpTypes.RequestResponse) bool {
+			contentType, _ := rr.Request.Headers.Get("Content-Type")
+			mediaType, _, _ := strings.Cut(contentType, ";")
+			got = append(got, mediaType)
+			return true
+		})
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+}
+
+func TestGenerateRequestsStableMultipartBody(t *testing.T) {
+	document := `{
+		"openapi": "3.0.3",
+		"info": {"title": "Multipart order", "version": "1.0"},
+		"servers": [{"url": "https://example.com"}],
+		"paths": {
+			"/upload": {
+				"post": {
+					"requestBody": {
+						"content": {
+							"multipart/form-data": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"zeta": {"type": "string", "example": "last"},
+										"upload": {"type": "string", "format": "binary", "example": "filedata"},
+										"alpha": {"type": "string", "example": "first"},
+										"middle": {"type": "string", "example": "middle"}
+									}
+								}
+							}
+						}
+					},
+					"responses": {"200": {"description": "OK"}}
+				}
+			}
+		}
+	}`
+
+	schema, err := openapi3.NewLoader().LoadFromData([]byte(document))
+	require.NoError(t, err)
+
+	wantOrder := []string{`name="alpha"`, `name="middle"`, `name="upload"`, `name="zeta"`}
+	var expectedRaw, expectedContentType, expectedBody string
+	for iteration := range 20 {
+		var got *httpTypes.RequestResponse
+		err = GenerateRequestsFromSchema(schema, formats.InputFormatOptions{}, func(rr *httpTypes.RequestResponse) bool {
+			got = rr
+			return false
+		})
+		require.NoError(t, err)
+		require.NotNil(t, got)
+
+		contentType, _ := got.Request.Headers.Get("Content-Type")
+		body := got.Request.Body
+		require.Equal(t, "multipart/form-data; boundary="+multipartBoundary, contentType)
+
+		positions := make([]int, len(wantOrder))
+		for index, marker := range wantOrder {
+			positions[index] = strings.Index(body, marker)
+			require.GreaterOrEqual(t, positions[index], 0, "missing part %s", marker)
+			if index > 0 {
+				require.Less(t, positions[index-1], positions[index], "parts are not in sorted order")
+			}
+		}
+
+		if iteration == 0 {
+			expectedRaw, expectedContentType, expectedBody = got.Request.Raw, contentType, body
+			continue
+		}
+		require.Equal(t, expectedContentType, contentType)
+		require.Equal(t, expectedBody, body)
+		require.Equal(t, expectedRaw, got.Request.Raw)
+	}
+}
+
 func TestGenerateRequestsRecordsPathParams(t *testing.T) {
 	document := `{
 		"openapi": "3.0.3",

@@ -32,6 +32,8 @@ import (
 const (
 	globalAuth                 = "globalAuth"
 	DEFAULT_HTTP_SCHEME_HEADER = "Authorization"
+	// multipartBoundary keeps generated multipart bodies stable across runs.
+	multipartBoundary = "nucleiopenapiboundary"
 )
 
 // GenerateRequestsFromSchema generates http requests from an OpenAPI 3.0 document object
@@ -502,7 +504,9 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	pathParams := extractPathParams(templatePath, substitutedPathParams)
 
 	if opts.op.RequestBody != nil {
-		for content, value := range opts.op.RequestBody.Value.Content {
+		bodyContent := opts.op.RequestBody.Value.Content
+		for _, content := range slices.Sorted(maps.Keys(bodyContent)) {
+			value := bodyContent[content]
 			// A null media-type entry (e.g. `content: {application/json: }`)
 			// decodes to a nil *MediaType, so skip it before dereferencing.
 			if value == nil {
@@ -569,7 +573,9 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				if values, ok := val.(map[string]interface{}); ok {
 					buffer := &bytes.Buffer{}
 					multipartWriter := multipart.NewWriter(buffer)
-					for k, v := range values {
+					_ = multipartWriter.SetBoundary(multipartBoundary)
+					for _, k := range objectPropertyKeys(values) {
+						v := values[k]
 						// This is a file if format is binary, otherwise field
 						if property, ok := value.Schema.Value.Properties[k]; ok && property.Value.Format == "binary" {
 							if writer, err := multipartWriter.CreateFormFile(k, k); err == nil {

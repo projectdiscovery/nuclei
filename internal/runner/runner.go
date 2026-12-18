@@ -137,8 +137,8 @@ type Runner struct {
 	// save path does not iterate it after it is closed.
 	inputProviderClosed bool
 	// resumeInputsDigestMu guards the digest and changes to the input provider:
-	// an interrupt saves the checkpoint from another goroutine while the scan
-	// still runs.
+	// preflight replaces it, -uncover adds to it, and Close closes it while an
+	// interrupt may save the checkpoint from another goroutine.
 	resumeInputsDigestMu sync.Mutex
 }
 
@@ -587,11 +587,6 @@ func (r *Runner) Close() {
 		r.projectFile.Close()
 	}
 	r.resumeInputsDigestMu.Lock()
-	// A fresh scan whose interrupt saves after Close still needs the digest, so
-	// take it before the provider is closed.
-	if r.resumeCfg != nil && r.resumeInputsDigest == "" && !r.resumeCfgLoaded && r.inputProvider != nil {
-		r.resumeInputsDigest = inputsDigest(r.inputProvider)
-	}
 	if r.inputProvider != nil {
 		r.inputProvider.Close()
 	}

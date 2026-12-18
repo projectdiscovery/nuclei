@@ -22,12 +22,14 @@ import (
 type inputsProvider struct {
 	provider.InputProvider
 
-	inputs []string
+	inputs     []string
+	iterations int
 }
 
 func (p *inputsProvider) Count() int64 { return int64(len(p.inputs)) }
 func (p *inputsProvider) Close()       {}
 func (p *inputsProvider) Iterate(callback func(value *contextargs.MetaInput) bool) {
+	p.iterations++
 	for _, input := range p.inputs {
 		value := contextargs.NewMetaInput()
 		value.Input = input
@@ -431,9 +433,9 @@ func TestSavedInputsDigestWaitsForUncoveredInput(t *testing.T) {
 	require.Equal(t, "b", target.setValue)
 }
 
-// A fresh scan closed before the interrupt saves its checkpoint still records
-// the digest of the list its positions index.
-func TestFreshScanSaveAfterCloseKeepsDigest(t *testing.T) {
+// A fresh scan that saved a checkpoint before Close records the digest of the
+// list its positions index.
+func TestFreshScanSaveBeforeCloseKeepsDigest(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "resume.cfg")
 	inputs := []string{"a", "b"}
 
@@ -448,12 +450,28 @@ func TestFreshScanSaveAfterCloseKeepsDigest(t *testing.T) {
 		progress:      noopProgress{},
 	}
 
-	runner.Close()
 	require.NoError(t, runner.SaveResumeConfig(path))
+	runner.Close()
 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Contains(t, string(data), inputsDigest(&inputsProvider{inputs: inputs}))
+}
+
+// Close of a fresh scan that saved no checkpoint does not pay for another walk
+// of the input list.
+func TestFreshScanCloseDoesNotDigestInputs(t *testing.T) {
+	target := &inputsProvider{inputs: []string{"a", "b"}}
+	//nolint:exhaustruct,exhaustruct_v5 // only the fields under test are set
+	runner := &Runner{
+		inputProvider: target,
+		resumeCfg:     types.NewResumeCfg(),
+		options:       types.DefaultOptions(),
+		progress:      noopProgress{},
+	}
+
+	runner.Close()
+	require.Zero(t, target.iterations, "Close walks the input list only when a checkpoint took its digest")
 }
 
 // metaInputProvider is a fixed list of inputs, raw requests included.
