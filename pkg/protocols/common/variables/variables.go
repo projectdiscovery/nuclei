@@ -23,7 +23,11 @@ import (
 type Variable struct {
 	// LazyEval is used to evaluate variables lazily if it using any expression
 	// or global variables.
-	LazyEval                        bool `yaml:"-" json:"-"`
+	LazyEval bool `yaml:"-" json:"-"`
+	// evalOrder lists the variables in the order their values can be
+	// evaluated: a variable follows the variables its value reads, so a value
+	// that names a variable written after it still resolves.
+	evalOrder                       []string `yaml:"-" json:"-"`
 	utils.InsertionOrderedStringMap `yaml:"-" json:"-"`
 }
 
@@ -51,6 +55,11 @@ func (variables *Variable) UnmarshalYAML(unmarshal func(interface{}) error) erro
 		return err
 	}
 
+	// The order is worked out from the values as written: the eager evaluation
+	// below replaces them, and a value that named a variable written after it
+	// would keep the marker instead of the value.
+	variables.evalOrder = variables.orderByReference()
+
 	if variables.LazyEval || variables.checkForLazyEval() {
 		return nil
 	}
@@ -60,6 +69,7 @@ func (variables *Variable) UnmarshalYAML(unmarshal func(interface{}) error) erro
 	for k, v := range evaluated {
 		variables.Set(k, v)
 	}
+
 	return nil
 }
 
@@ -69,6 +79,11 @@ func (variables *Variable) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
+	// The order is worked out from the values as written: the eager evaluation
+	// below replaces them, and a value that named a variable written after it
+	// would keep the marker instead of the value.
+	variables.evalOrder = variables.orderByReference()
+
 	if variables.LazyEval || variables.checkForLazyEval() {
 		return nil
 	}
@@ -78,6 +93,7 @@ func (variables *Variable) UnmarshalJSON(data []byte) error {
 	for k, v := range evaluated {
 		variables.Set(k, v)
 	}
+
 	return nil
 }
 
@@ -93,7 +109,7 @@ func (variables *Variable) EvaluateScope(scope *Scope) Evaluation {
 	templateValues := make(map[string]interface{}, variables.Len())
 	combined := scope.clone()
 
-	variables.ForEach(func(key string, value interface{}) {
+	variables.ForEachInOrder(func(key string, value interface{}) {
 		if existingValue, ok := combined.get(key); ok && existingValue.kind == scopeValueData {
 			result[key] = existingValue.value
 			combined.AddDataValue(key, existingValue.value)
@@ -118,6 +134,22 @@ func (variables *Variable) EvaluateScope(scope *Scope) Evaluation {
 	})
 
 	return Evaluation{Values: result, TemplateValues: templateValues}
+}
+
+// CloneWith returns a copy of the variables with the same entries, flags and
+// recorded evaluation order. cloneValue is called for each entry so the caller
+// can deep-copy the value it holds.
+func (variables *Variable) CloneWith(cloneValue func(key string, value interface{}) interface{}) Variable {
+	clone := Variable{LazyEval: variables.LazyEval}
+	clone.InsertionOrderedStringMap = *utils.NewEmptyInsertionOrderedStringMap(variables.Len())
+
+	variables.ForEach(func(key string, value interface{}) {
+		clone.Set(key, cloneValue(key, value))
+	})
+
+	clone.evalOrder = append([]string(nil), variables.evalOrder...)
+
+	return clone
 }
 
 // GetAll returns all variables as a map
@@ -146,7 +178,7 @@ func (variables *Variable) EvaluateWithInteractshScope(scope *Scope, interact re
 
 	var interactURLs []string
 
-	variables.ForEach(func(key string, value interface{}) {
+	variables.ForEachInOrder(func(key string, value interface{}) {
 		if existingValue, ok := combined.get(key); ok && existingValue.kind == scopeValueData {
 			result[key] = existingValue.value
 			combined.AddDataValue(key, existingValue.value)
@@ -218,6 +250,101 @@ func renderVariableValueWithInteractsh(expression string, combinedMap map[string
 	}
 
 	return result.Text, result.InteractURLs
+}
+
+// ForEachInOrder visits the variables in the order their values can be
+// evaluated. A variable added after the order was recorded leaves it
+// incomplete, and the insertion order is used instead.
+func (variables *Variable) ForEachInOrder(fn func(key string, value interface{})) {
+	if len(variables.evalOrder) != variables.Len() {
+		variables.ForEach(fn)
+
+		return
+	}
+
+	for _, key := range variables.evalOrder {
+		value, ok := variables.Get(key)
+		if !ok {
+			continue
+		}
+
+		fn(key, value)
+	}
+}
+
+// orderByReference returns the variable names in the order their values can be
+// evaluated: a variable follows every variable its value reads, wherever it was
+// written. Variables that read each other keep the order they were written in,
+// so a cycle is left as it is instead of resolved.
+func (variables *Variable) orderByReference() []string {
+	names := make([]string, 0, variables.Len())
+	values := make(map[string]string, variables.Len())
+
+	variables.ForEach(func(key string, value interface{}) {
+		names = append(names, key)
+
+		values[key] = types.ToString(value)
+	})
+
+	index := make(map[string]int, len(names))
+	declared := make(map[string]struct{}, len(names))
+	for i, name := range names {
+		index[name] = i
+		declared[name] = struct{}{}
+	}
+
+	reads := make([][]int, len(names))
+	for i, name := range names {
+		for _, reference := range expressions.ReferencedNamesWithDeclared(values[name], declared) {
+			if j, ok := index[reference]; ok && j != i {
+				reads[i] = append(reads[i], j)
+			}
+		}
+	}
+
+	order := make([]string, 0, len(names))
+	done := make([]bool, len(names))
+
+	for len(order) < len(names) {
+		progressed := false
+
+		for i, name := range names {
+			if done[i] || !readsResolved(reads[i], done) {
+				continue
+			}
+
+			done[i] = true
+			order = append(order, name)
+			progressed = true
+		}
+
+		if progressed {
+			continue
+		}
+
+		// What is left reads itself in a cycle: keep the written order.
+		for i, name := range names {
+			if done[i] {
+				continue
+			}
+
+			done[i] = true
+			order = append(order, name)
+		}
+	}
+
+	return order
+}
+
+// readsResolved reports whether every variable a value reads has been evaluated.
+func readsResolved(reads []int, done []bool) bool {
+	for _, i := range reads {
+		if !done[i] {
+			return false
+		}
+	}
+
+	return true
 }
 
 // checkForLazyEval checks if the variables have any lazy evaluation i.e any dsl function
