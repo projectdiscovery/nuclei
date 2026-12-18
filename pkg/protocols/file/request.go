@@ -323,6 +323,10 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 		if request.options.HasTemplateCtx(input.MetaInput) {
 			dslMap = generators.MergeMaps(dslMap, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 		}
+		// the context is shared between files in flow and multi protocol
+		// templates, so keep this file's own values after the merge
+		dslMap[chunkStartKey] = bytesCount
+		dslMap["filesize"] = totalBytes
 		discardEvent := eventcreator.CreateEvent(request, dslMap, isResponseDebug)
 		newOpResult := discardEvent.OperatorsResult
 		if newOpResult != nil {

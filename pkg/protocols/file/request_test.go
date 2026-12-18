@@ -361,6 +361,57 @@ func TestFileFilesizeDecompressed(t *testing.T) {
 	require.True(t, matched)
 }
 
+func TestFileCurrentValuesBeatTemplateContext(t *testing.T) {
+	tempDir := t.TempDir()
+	content := []byte("MZ")
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "sample.bin"), content, permissionutil.TempFilePermission))
+
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+	templateID := "testing-file-context-values"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+
+	offset0 := 0
+	request := &Request{
+		ID:         templateID,
+		MaxSize:    "1Gb",
+		Extensions: []string{"all"},
+		Operators: operators.Operators{
+			MatchersCondition: "and",
+			Matchers: []*matchers.Matcher{
+				{
+					Type:   matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+					Part:   "raw",
+					Words:  []string{"MZ"},
+					Offset: &offset0,
+				},
+				{
+					Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher},
+					DSL:  []string{"filesize == 2"},
+				},
+			},
+		},
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	ctxArgs := contextargs.NewWithInput(context.Background(), tempDir)
+	templateCtx := executerOpts.GetTemplateCtx(ctxArgs.MetaInput)
+	templateCtx.Set("filesize", 999)
+	templateCtx.Set(chunkStartKey, 100)
+
+	var matched bool
+	err := request.ExecuteWithResults(ctxArgs, nil, nil, func(event *output.InternalWrappedEvent) {
+		if event.OperatorsResult != nil && event.OperatorsResult.Matched {
+			matched = true
+		}
+	})
+	require.NoError(t, err)
+	require.True(t, matched)
+}
+
 func TestFileOffsetUsesAbsolutePosition(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "nuclei-offset-*")
 	require.NoError(t, err)
