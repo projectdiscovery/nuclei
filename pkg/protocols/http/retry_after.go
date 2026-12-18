@@ -247,15 +247,13 @@ func (r *incompleteReadable) Read(p []byte) (int, error) {
 // request would read from the response anyway, so the bytes kept are the bytes
 // the template could have seen.
 func (request *Request) retryAfterBodyLimit() int64 {
-	limit := MaxBodyRead
+	// The kept answer is held to the size the scan would read from the same
+	// response, which is one rule: a request without options reads the default.
+	if request.options != nil && request.options.Options != nil {
+		return int64(request.getEffectiveReadLimit())
+	}
 	if request.MaxSize > 0 {
-		limit = request.MaxSize
+		return int64(request.MaxSize)
 	}
-	// A configured read size caps the request's own size rather than replacing
-	// it, so the kept answer is held to the smaller of the two, which is what
-	// the scan would have read.
-	if request.options != nil && request.options.Options != nil && request.options.Options.ResponseReadSize > 0 {
-		limit = min(limit, request.options.Options.ResponseReadSize)
-	}
-	return int64(limit)
+	return int64(MaxBodyRead)
 }

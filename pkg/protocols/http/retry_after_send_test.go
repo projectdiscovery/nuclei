@@ -2,12 +2,14 @@ package http
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
@@ -101,6 +103,74 @@ func TestSendWithRetryAfterRestoresBodyOnCancelledWait(t *testing.T) {
 	require.NoError(t, readErr)
 	require.Equal(t, "slow down", string(body), "the drained prefix is put back for the template")
 	require.Equal(t, int64(len("slow down")), resp.ContentLength)
+}
+
+// TestSendWithRetryAfterKeepsALargeBodyWhole covers the size the fallback keeps
+// through the path a cancelled wait takes: the answer is read as far as the scan
+// would read it, and the length handed back is the one the host announced.
+func TestSendWithRetryAfterKeepsALargeBodyWhole(t *testing.T) {
+	request := retryAfterTestRequest(1, nil)
+	body := strings.Repeat("w", 20_000)
+	ctx, cancel := context.WithCancel(context.Background())
+	resp, err, observed := request.sendWithRetryAfter(ctx, "http://example.test/", func(int) (*http.Response, int, error) {
+		cancel()
+		return retryAfterResponse(http.StatusTooManyRequests, "2", body), 0, nil
+	})
+
+	require.NoError(t, err)
+	require.True(t, observed)
+	restored, readErr := io.ReadAll(resp.Body)
+	require.NoError(t, readErr)
+	require.Equal(t, body, string(restored), "the refused answer is kept whole, not to the drain prefix")
+	require.Equal(t, int64(len(body)), resp.ContentLength)
+}
+
+// TestSendWithRetryAfterKeepsAReadSizeAboveTheDefault covers a configured read
+// size larger than the default: the scan reads that much from the response, so
+// the kept answer is held to the same size rather than to the default.
+func TestSendWithRetryAfterKeepsAReadSizeAboveTheDefault(t *testing.T) {
+	previous := MaxBodyRead
+	MaxBodyRead = 1_000
+	t.Cleanup(func() { MaxBodyRead = previous })
+
+	request := retryAfterTestRequest(1, nil)
+	request.options.Options.ResponseReadSize = 5_000
+	body := strings.Repeat("r", 5_000)
+	ctx, cancel := context.WithCancel(context.Background())
+	resp, err, observed := request.sendWithRetryAfter(ctx, "http://example.test/", func(int) (*http.Response, int, error) {
+		cancel()
+		return retryAfterResponse(http.StatusTooManyRequests, "2", body), 0, nil
+	})
+
+	require.NoError(t, err)
+	require.True(t, observed)
+	restored, readErr := io.ReadAll(resp.Body)
+	require.NoError(t, readErr)
+	require.Equal(t, body, string(restored), "the configured read size is above the default and is what the scan reads")
+	require.Equal(t, int64(len(body)), resp.ContentLength)
+}
+
+// TestSendWithRetryAfterKeepsAReadError covers a read that stops on an error
+// through the fallback: the bytes read are kept with the error and the length is
+// unknown rather than the bytes kept.
+func TestSendWithRetryAfterKeepsAReadError(t *testing.T) {
+	readErr := errors.New("connection reset")
+	body := strings.Repeat("e", 2_000)
+	request := retryAfterTestRequest(1, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	resp, err, observed := request.sendWithRetryAfter(ctx, "http://example.test/", func(int) (*http.Response, int, error) {
+		cancel()
+		response := retryAfterResponse(http.StatusTooManyRequests, "2", body)
+		response.Body = io.NopCloser(io.MultiReader(strings.NewReader(body), iotest.ErrReader(readErr)))
+		return response, 0, nil
+	})
+
+	require.NoError(t, err)
+	require.True(t, observed)
+	require.Equal(t, int64(-1), resp.ContentLength)
+	restored, readErrGot := io.ReadAll(resp.Body)
+	require.ErrorIs(t, readErrGot, readErr)
+	require.Equal(t, body, string(restored))
 }
 
 func TestSendWithRetryAfterSharesRetryBudgetWithInnerRetries(t *testing.T) {
