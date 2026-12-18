@@ -138,14 +138,15 @@ func TestRequestScopeRemovesOnlyItsRegistrations(t *testing.T) {
 
 	first := client.NewRequestScope()
 	second := client.NewRequestScope()
-	newData := func(scope *RequestScope) *RequestData {
+	newData := func(scope *RequestScope, eviction time.Duration) *RequestData {
 		return &RequestData{
-			Event: &output.InternalWrappedEvent{InternalEvent: output.InternalEvent{}},
-			Scope: scope,
+			Event:    &output.InternalWrappedEvent{InternalEvent: output.InternalEvent{}},
+			Scope:    scope,
+			Eviction: eviction,
 		}
 	}
-	client.RequestEvent([]string{"first.oast.test"}, newData(first))
-	client.RequestEvent([]string{"second.oast.test"}, newData(second))
+	client.RequestEvent([]string{"first.oast.test"}, newData(first, 50*time.Millisecond))
+	client.RequestEvent([]string{"second.oast.test"}, newData(second, 500*time.Millisecond))
 	require.True(t, client.requests.Has("first"))
 	require.True(t, client.requests.Has("second"))
 

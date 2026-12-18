@@ -59,3 +59,99 @@ func TestRequestEventStoresWithPerRequestEviction(t *testing.T) {
 		return err != nil
 	}, time.Second, 10*time.Millisecond)
 }
+
+func TestClientCloseWaitsForPendingEvictionDeadline(t *testing.T) {
+	t.Parallel()
+
+	options := DefaultOptions(nil, nil, nil)
+	options.CooldownPeriod = 0
+	options.Eviction = 60 * time.Second
+	client, err := New(options)
+	require.NoError(t, err)
+	client.setHostname("oast.example")
+
+	client.RequestEvent([]string{"pending.oast.example"}, &RequestData{
+		Event:    &output.InternalWrappedEvent{InternalEvent: output.InternalEvent{}},
+		Eviction: 75 * time.Millisecond,
+	})
+
+	start := time.Now()
+	client.Close()
+	elapsed := time.Since(start)
+	require.GreaterOrEqual(t, elapsed, 50*time.Millisecond)
+	require.Less(t, elapsed, 2*time.Second)
+}
+
+func TestClientCloseWaitsForDefaultEvictionDeadline(t *testing.T) {
+	t.Parallel()
+
+	options := DefaultOptions(nil, nil, nil)
+	options.CooldownPeriod = 0
+	options.Eviction = 75 * time.Millisecond
+	client, err := New(options)
+	require.NoError(t, err)
+	client.setHostname("oast.example")
+
+	client.RequestEvent([]string{"pending.oast.example"}, &RequestData{
+		Event: &output.InternalWrappedEvent{InternalEvent: output.InternalEvent{}},
+	})
+
+	start := time.Now()
+	client.Close()
+	elapsed := time.Since(start)
+	require.GreaterOrEqual(t, elapsed, 50*time.Millisecond)
+	require.Less(t, elapsed, 2*time.Second)
+}
+
+func TestRequestScopeCloseWaitsForItsEvictionDeadline(t *testing.T) {
+	t.Parallel()
+
+	options := DefaultOptions(nil, nil, nil)
+	options.CooldownPeriod = 0
+	options.Eviction = 60 * time.Second
+	client, err := New(options)
+	require.NoError(t, err)
+	client.setHostname("oast.example")
+
+	closing := client.NewRequestScope()
+	other := client.NewRequestScope()
+	client.RequestEvent([]string{"closing.oast.example"}, &RequestData{
+		Event:    &output.InternalWrappedEvent{InternalEvent: output.InternalEvent{}},
+		Scope:    closing,
+		Eviction: 75 * time.Millisecond,
+	})
+	client.RequestEvent([]string{"other.oast.example"}, &RequestData{
+		Event:    &output.InternalWrappedEvent{InternalEvent: output.InternalEvent{}},
+		Scope:    other,
+		Eviction: 60 * time.Second,
+	})
+
+	start := time.Now()
+	closing.Close()
+	elapsed := time.Since(start)
+	require.GreaterOrEqual(t, elapsed, 50*time.Millisecond)
+	require.Less(t, elapsed, 2*time.Second)
+	require.True(t, client.requests.Has("other"), "closing one scope must wait only for its own registrations")
+}
+
+func TestRequestScopeCloseSkipsRemovedRegistrations(t *testing.T) {
+	t.Parallel()
+
+	options := DefaultOptions(nil, nil, nil)
+	options.CooldownPeriod = 0
+	options.Eviction = 60 * time.Second
+	client, err := New(options)
+	require.NoError(t, err)
+	client.setHostname("oast.example")
+
+	scope := client.NewRequestScope()
+	client.RequestEvent([]string{"matched.oast.example"}, &RequestData{
+		Event: &output.InternalWrappedEvent{InternalEvent: output.InternalEvent{}},
+		Scope: scope,
+	})
+	client.requests.Remove("matched")
+
+	start := time.Now()
+	scope.Close()
+	require.Less(t, time.Since(start), time.Second)
+}
