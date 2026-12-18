@@ -470,6 +470,10 @@ func TestDNSTraceCachesFailedNameServerLookup(t *testing.T) {
 
 	_, err = trace(context.Background(), t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 3)
 	require.NoError(t, err)
-	require.EqualValues(t, 1, rounds.Load())
+	// Every round answers with a new CNAME, so the repeated-server break does not
+	// fire and the trace runs all three rounds it was given. That is what makes
+	// this a cross-round check: the broken name server is listed in each round,
+	// and the assertion below is that its lookup happened once.
+	require.EqualValues(t, 3, rounds.Load())
 	require.EqualValues(t, 1, brokenLookups.Load(), "the failed name server was looked up again in a later round")
 }
