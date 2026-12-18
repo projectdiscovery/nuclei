@@ -113,13 +113,6 @@ func sandboxDSN(executionId, dsn string) (string, error) {
 		netName = "tcp"
 	}
 	switch netName {
-	case "unix":
-		// IP-based policy never sees a socket path; gate on loopback like ldapi.
-		const unixPolicyHost = "127.0.0.1"
-		if !protocolstate.IsHostAllowed(executionId, unixPolicyHost) {
-			return "", protocolstate.ErrHostDenied.Msgf(unixPolicyHost)
-		}
-		return "", fmt.Errorf("unsupported mysql protocol %q (only tcp is allowed)", netName)
 	case "tcp", "tcp4", "tcp6", "nucleitcp":
 		// Only nucleitcp has a registered dialer; the others would use the
 		// driver's plain net.Dialer and skip the dial-time policy check.

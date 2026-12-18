@@ -52,7 +52,7 @@ func TestSandboxDSNForcesNucleiTCP(t *testing.T) {
 func TestSandboxDSNRejectsUnixSocket(t *testing.T) {
 	_, err := sandboxDSN("", "root:x@unix(/var/run/mysqld.sock)/")
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "unsupported mysql protocol")
+	require.Contains(t, err.Error(), `unsupported mysql network "unix"`)
 }
 
 func TestOpenDBDeniesRestrictedLocalHost(t *testing.T) {
@@ -178,7 +178,7 @@ func TestSandboxDSN(t *testing.T) {
 
 		_, err := sandboxDSN(executionID, "vuser:vpass@unix(/tmp/nuclei-mysql-lna.sock)/vdb")
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "127.0.0.1")
+		require.Contains(t, err.Error(), `unsupported mysql network "unix"`)
 	})
 }
 
