@@ -572,8 +572,10 @@ func unresolvedMarkerNamesIn(data string, includeSections bool) []string {
 		searched = pos + len(match[0])
 		braceSpans = append(braceSpans, markerSpan{start: pos, end: pos + len(match[0])})
 
-		// Skip if the match is an expression
-		if numericalExpressionRegex.MatchString(match[1]) {
+		// Skip if the match is an expression. A name carrying a section marker is
+		// not one, even when the rest of it is digits and operators: § is not a
+		// character the expression engine reads, so §1§2§3§ must be reported.
+		if numericalExpressionRegex.MatchString(match[1]) && !strings.Contains(match[1], "§") {
 			continue
 		}
 		// or if it contains only literals (can be solved from expression engine)

@@ -221,3 +221,11 @@ func TestSectionCharacterInsideBracesCannotPairOutside(t *testing.T) {
 		"unresolved variables found: missing",
 		"the marker outside the braces is still read")
 }
+
+// A brace name that holds section characters is not an arithmetic expression:
+// the section sign is not something the expression engine reads, so the text is
+// reported instead of being skipped as digits and operators.
+func TestSectionSignInsideABraceNameIsNotNumeric(t *testing.T) {
+	require.EqualError(t, ContainsUnresolvedVariables("{{1§2§3}}"), "unresolved variables found: 1§2§3",
+		"a name the expression engine cannot read is a marker, not an expression")
+}
