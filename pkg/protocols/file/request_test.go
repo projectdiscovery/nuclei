@@ -310,6 +310,57 @@ func TestFileFilesizeAndOffset(t *testing.T) {
 	require.True(t, matched)
 }
 
+func TestFileFilesizeDecompressed(t *testing.T) {
+	tempDir := t.TempDir()
+	content := []byte("MZ" + strings.Repeat("A", 4000))
+	gzData := gzipFile(t, content)
+	require.Less(t, len(gzData), len(content))
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "sample.bin.gz"), gzData, permissionutil.TempFilePermission))
+
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+	templateID := "testing-file-filesize-gz"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+
+	offset0 := 0
+	request := &Request{
+		ID:         templateID,
+		MaxSize:    "1Gb",
+		Extensions: []string{"all"},
+		Archive:    true,
+		Operators: operators.Operators{
+			MatchersCondition: "and",
+			Matchers: []*matchers.Matcher{
+				{
+					Type:   matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+					Part:   "raw",
+					Words:  []string{"MZ"},
+					Offset: &offset0,
+				},
+				{
+					Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher},
+					DSL:  []string{"filesize == " + strconv.Itoa(len(content))},
+				},
+			},
+		},
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	var matched bool
+	ctxArgs := contextargs.NewWithInput(context.Background(), tempDir)
+	err := request.ExecuteWithResults(ctxArgs, nil, nil, func(event *output.InternalWrappedEvent) {
+		if event.OperatorsResult != nil && event.OperatorsResult.Matched {
+			matched = true
+			require.Equal(t, int64(len(content)), event.InternalEvent["filesize"])
+		}
+	})
+	require.NoError(t, err)
+	require.True(t, matched)
+}
+
 func TestFileOffsetUsesAbsolutePosition(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "nuclei-offset-*")
 	require.NoError(t, err)
