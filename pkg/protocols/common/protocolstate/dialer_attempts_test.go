@@ -16,7 +16,7 @@ import (
 // so closing the engine waits for it instead of closing the dialer under it.
 func TestCloseWaitsForTrackedDialerAttempt(t *testing.T) {
 	executionID := t.Name()
-	t.Cleanup(func() { dialerAttempts.Delete(executionID) })
+	initExecution(t, executionID)
 	finish, tracked := TrackDialerAttempt(executionID)
 	require.True(t, tracked)
 
@@ -46,7 +46,7 @@ func TestCloseWaitsForTrackedDialerAttempt(t *testing.T) {
 // and an attempt that registered before Close still keeps the dialer open.
 func TestDialerAttemptRegisteredAfterCloseIsRefused(t *testing.T) {
 	executionID := t.Name()
-	t.Cleanup(func() { dialerAttempts.Delete(executionID) })
+	initExecution(t, executionID)
 
 	finish, tracked := TrackDialerAttempt(executionID)
 	require.True(t, tracked)
@@ -186,4 +186,34 @@ func hasGoroutine(marker string) bool {
 	buf := make([]byte, 1<<20)
 	n := runtime.Stack(buf, true)
 	return strings.Contains(string(buf[:n]), marker)
+}
+
+// initExecution gives the id an open dialer, which TrackDialerAttempt requires:
+// an attempt is counted only for an execution whose dialer is still open.
+func initExecution(t *testing.T, executionID string) {
+	t.Helper()
+	opts := types.DefaultOptions()
+	opts.ExecutionId = executionID
+	require.NoError(t, Init(opts))
+	t.Cleanup(func() {
+		Close(executionID)
+		waitForLevelDBDrain(t)
+	})
+}
+
+// Another execution closing forgets the tracker of an execution that is already
+// closed. A registration that arrives afterwards has no dialer to run on, so it
+// is refused instead of being counted against a wait that already ended.
+func TestDialerAttemptAfterTrackerForgottenIsRefused(t *testing.T) {
+	first := t.Name() + "-first"
+	initExecution(t, first)
+	Close(first)
+
+	second := t.Name() + "-second"
+	initExecution(t, second)
+	Close(second)
+
+	finish, tracked := TrackDialerAttempt(first)
+	require.False(t, tracked, "an attempt cannot be counted for an execution whose dialer is closed")
+	require.Nil(t, finish)
 }

@@ -387,6 +387,14 @@ func newDialerAttemptTracker() *dialerAttemptTracker {
 // Registration and the start of the wait take the same lock, so an attempt is
 // either counted or refused, never missed.
 func TrackDialerAttempt(executionId string) (done func(), ok bool) {
+	// An id with no open dialer has nothing for this attempt to use: its Close
+	// has already returned, so counting the attempt here would let it slip past
+	// the wait that ended and run on a closed dialer. Close removes the dialer
+	// only after waitForDialerAttempts returns, so an attempt that registered
+	// before it is still waited for.
+	if _, present := dialers.Get(executionId); !present {
+		return nil, false
+	}
 	value, _ := dialerAttempts.LoadOrStore(executionId, newDialerAttemptTracker())
 	tracker := value.(*dialerAttemptTracker)
 	tracker.mu.Lock()
