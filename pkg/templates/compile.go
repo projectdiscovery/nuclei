@@ -473,6 +473,7 @@ func parseCompiledTemplateFromCache(filePath string, preprocessor Preprocessor, 
 	newBase.RawTemplate = tplCopy.Options.RawTemplate
 	newBase.Flow = tplCopy.Options.Flow
 	newBase.StopAtFirstMatch = tplCopy.Options.StopAtFirstMatch
+	newBase.InteractshEviction = tplCopy.Options.InteractshEviction
 	newBase.ProtocolType = tplCopy.Options.ProtocolType
 	newBase.IsMultiProtocol = tplCopy.Options.IsMultiProtocol
 	newBase.Operators = tplCopy.Options.Operators
