@@ -427,7 +427,7 @@ func (r *requestGenerator) staleValues(authored, payloadText, urlValues map[stri
 		}
 	}
 
-	r.request.options.Variables.ForEach(mark)
+	r.request.options.Variables.ForEachInOrder(mark)
 
 	for name, text := range payloadText {
 		mark(name, text)
