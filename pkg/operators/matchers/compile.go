@@ -100,10 +100,10 @@ func (matcher *Matcher) CompileMatchers() error {
 		}
 		for i, word := range matcher.Words {
 			if matcher.isHexWord(i) && !hasTemplateMarkers(word) {
-				// A word that decoded is a byte pattern; see asciiLowerBytes. A word
+				// A word that decoded is a byte pattern; see toLowerASCII. A word
 				// carrying a marker is left as written: folding it would fold the
 				// marker's own argument, so it renders a different value.
-				matcher.Words[i] = asciiLowerBytes(word)
+				matcher.Words[i] = toLowerASCII(word)
 				continue
 			}
 			// A word that did not decode is text, so it keeps the plain word fold.
