@@ -54,10 +54,14 @@ type ListInputProvider struct {
 	// exclusionsIncomplete is set when a removal failed, so an entry the
 	// exclusion named is still in the map and has to be filtered by key.
 	exclusionsIncomplete bool
-	hostMapStream        *filekv.FileDB
-	hostMapStreamOnce    sync.Once
-	profiles             *targetprofile.Registry
-	pinned               bool
+	// exclusions holds the -exclude-targets values that were applied, so a
+	// target added after them is refused by the same rule the stored ones were
+	// matched with, not only when its key was removed.
+	exclusions        *excludeIndex
+	hostMapStream     *filekv.FileDB
+	hostMapStreamOnce sync.Once
+	profiles          *targetprofile.Registry
+	pinned            bool
 	// normalizeURLs collapses targets that address the same resource onto one
 	// form before they are deduplicated.
 	normalizeURLs bool
@@ -504,6 +508,9 @@ func (i *ListInputProvider) isExcluded(URL string) bool {
 // recorded under their deduplication key, while stream mode stores the target
 // as supplied, so both forms are checked.
 func (i *ListInputProvider) isExcludedInput(metaInput *contextargs.MetaInput) bool {
+	if i.exclusions != nil && i.exclusions.matchInput(metaInput) {
+		return true
+	}
 	if len(i.excludedHosts) == 0 {
 		return false
 	}
@@ -705,10 +712,13 @@ func hostExcludeTarget(host, port string) excludeTarget {
 // excludeTargets removes every stored input that falls under any of the given
 // exclusion values, in a single pass over the input.
 func (i *ListInputProvider) excludeTargets(values []string) {
-	index := newExcludeIndex()
-	for _, value := range values {
-		index.addValue(value)
+	if i.exclusions == nil {
+		i.exclusions = newExcludeIndex()
 	}
+	for _, value := range values {
+		i.exclusions.addValue(value)
+	}
+	index := i.exclusions
 	if index.empty() {
 		return
 	}
