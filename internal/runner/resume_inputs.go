@@ -9,6 +9,7 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
 // inputsDigest identifies the ordered list of inputs a scan iterates, which is
@@ -129,4 +130,39 @@ func (r *Runner) savedInputsDigest() string {
 	}
 
 	return r.resumeInputsDigest
+}
+
+// hasPendingResumeProgress reports whether the scan has progress that a
+// checkpoint would save. A scan that finished every template has none, so
+// Close does not walk the input list for a digest no checkpoint will use.
+func hasPendingResumeProgress(cfg *types.ResumeCfg) bool {
+	if cfg == nil {
+		return false
+	}
+	cfg.RLock()
+	defer cfg.RUnlock()
+
+	for _, info := range cfg.Current {
+		if info == nil {
+			continue
+		}
+		info.RLock()
+		pending := !info.Completed || len(info.InFlight) > 0
+		info.RUnlock()
+		if pending {
+			return true
+		}
+	}
+	for _, info := range cfg.ResumeFrom {
+		if info == nil {
+			continue
+		}
+		info.RLock()
+		pending := len(info.InFlight) > 0
+		info.RUnlock()
+		if pending {
+			return true
+		}
+	}
+	return false
 }

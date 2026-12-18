@@ -573,7 +573,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 				if values, ok := val.(map[string]interface{}); ok {
 					buffer := &bytes.Buffer{}
 					multipartWriter := multipart.NewWriter(buffer)
-					_ = multipartWriter.SetBoundary(multipartBoundary)
+					_ = multipartWriter.SetBoundary(multipartBoundaryFor(values))
 					for _, k := range objectPropertyKeys(values) {
 						v := values[k]
 						// This is a file if format is binary, otherwise field
@@ -653,6 +653,27 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 	}
 	opts.callback(rr)
 	return nil
+}
+
+// multipartBoundaryFor returns a deterministic boundary that does not occur
+// in any part name or content, so a field value cannot end the body early.
+func multipartBoundaryFor(values map[string]interface{}) string {
+	boundary := multipartBoundary
+	for suffix := 0; ; suffix++ {
+		if suffix > 0 {
+			boundary = multipartBoundary + strconv.Itoa(suffix)
+		}
+		collides := false
+		for key, value := range values {
+			if strings.Contains(key, "--"+boundary) || strings.Contains(types.ToString(value), "--"+boundary) {
+				collides = true
+				break
+			}
+		}
+		if !collides {
+			return boundary
+		}
+	}
 }
 
 // extractPathParams maps 1-based non-empty path segment indices in the

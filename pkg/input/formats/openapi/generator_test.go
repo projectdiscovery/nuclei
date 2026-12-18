@@ -3,7 +3,11 @@ package openapi
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"os/exec"
@@ -491,6 +495,77 @@ func TestGenerateRequestsStableMultipartBody(t *testing.T) {
 		require.Equal(t, expectedBody, body)
 		require.Equal(t, expectedRaw, got.Request.Raw)
 	}
+}
+
+func TestGenerateRequestsMultipartBoundaryAvoidsContent(t *testing.T) {
+	colliding := "first\r\n--" + multipartBoundary + "--\r\nlast"
+	document := fmt.Sprintf(`{
+		"openapi": "3.0.3",
+		"info": {"title": "Multipart collision", "version": "1.0"},
+		"servers": [{"url": "https://example.com"}],
+		"paths": {
+			"/upload": {
+				"post": {
+					"requestBody": {
+						"content": {
+							"multipart/form-data": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"alpha": {"type": "string", "example": %q},
+										"zeta": {"type": "string", "example": "after"}
+									}
+								}
+							}
+						}
+					},
+					"responses": {"200": {"description": "OK"}}
+				}
+			}
+		}
+	}`, colliding)
+
+	schema, err := openapi3.NewLoader().LoadFromData([]byte(document))
+	require.NoError(t, err)
+
+	var got *httpTypes.RequestResponse
+	err = GenerateRequestsFromSchema(schema, formats.InputFormatOptions{}, func(rr *httpTypes.RequestResponse) bool {
+		got = rr
+		return false
+	})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+
+	contentType, _ := got.Request.Headers.Get("Content-Type")
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	require.NoError(t, err)
+	require.Equal(t, "multipart/form-data", mediaType)
+	boundary := params["boundary"]
+	require.NotEqual(t, multipartBoundary, boundary)
+
+	reader := multipart.NewReader(strings.NewReader(got.Request.Body), boundary)
+	parts := make(map[string]string)
+	for {
+		part, err := reader.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		body, err := io.ReadAll(part)
+		require.NoError(t, err)
+		parts[part.FormName()] = string(body)
+	}
+	require.Equal(t, colliding, parts["alpha"])
+	require.Equal(t, "after", parts["zeta"])
+
+	var again *httpTypes.RequestResponse
+	err = GenerateRequestsFromSchema(schema, formats.InputFormatOptions{}, func(rr *httpTypes.RequestResponse) bool {
+		again = rr
+		return false
+	})
+	require.NoError(t, err)
+	require.NotNil(t, again)
+	require.Equal(t, got.Request.Raw, again.Request.Raw)
 }
 
 func TestGenerateRequestsRecordsPathParams(t *testing.T) {

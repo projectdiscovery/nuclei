@@ -200,12 +200,26 @@ func main() {
 		return
 	}
 
+	var shutdownMu sync.Mutex
+	runnerClosed := false
+	closeRunner := func() {
+		if !runnerClosed {
+			runnerClosed = true
+			nucleiRunner.Close()
+		}
+	}
+
 	if options.HangMonitor {
 		stackMonitor := monitor.NewStackMonitor()
 		cancel := stackMonitor.Start(10 * time.Second)
 		defer cancel()
 		stackMonitor.RegisterCallback(func(dumpID string) error {
 			resumeFileName := types.DefaultCrashResumeFilePath(dumpID)
+			shutdownMu.Lock()
+			if runnerClosed {
+				shutdownMu.Unlock()
+				return nil
+			}
 			// Save before Close: Close closes the input provider while the scan
 			// still runs, and templates that start then see no targets and would be
 			// saved as completed.
@@ -214,7 +228,8 @@ func main() {
 			if options.EnableCloudUpload {
 				options.Logger.Info().Msgf("Uploading scan results to cloud...")
 			}
-			nucleiRunner.Close()
+			closeRunner()
+			shutdownMu.Unlock()
 			if err != nil {
 				return errkit.Wrap(err, "couldn't create crash resume file")
 			}
@@ -227,8 +242,8 @@ func main() {
 	if options.Resume != "" {
 		resumeFileName = options.Resume
 	}
-	// interrupted tells the main goroutine, which may finish the scan while the
-	// handler below saves, to leave the exit to the handler.
+	// interrupted tells the main goroutine that a signal handler is doing the
+	// shutdown, so it waits for the handler to save the checkpoint first.
 	var interrupted atomic.Bool
 	c := make(chan os.Signal, 1)
 	signal.Notify(c, shutdownSignals...)
@@ -240,28 +255,34 @@ func main() {
 		interrupted.Store(true)
 		options.Logger.Info().Msgf("%s received: Exiting\n", sig)
 		if options.DASTServer {
-			nucleiRunner.Close()
+			shutdownMu.Lock()
+			closeRunner()
+			shutdownMu.Unlock()
 			cleanupInlineSecretsDirs()
 			os.Exit(1)
 		}
 
 		options.Logger.Info().Msgf("Attempting graceful shutdown...")
-		// Save before Close: Close closes the input provider and the dialers
-		// while the scan goroutines still run, and templates that start then see
-		// no targets and would be saved as completed.
-		if options.ShouldSaveResume() {
-			options.Logger.Info().Msgf("Creating resume file: %s\n", resumeFileName)
-			err := nucleiRunner.SaveResumeConfig(resumeFileName)
-			if err != nil {
-				options.Logger.Error().Msgf("Couldn't create resume file: %s\n", err)
+		shutdownMu.Lock()
+		if !runnerClosed {
+			// Save before Close: Close closes the input provider and the dialers
+			// while the scan goroutines still run, and templates that start then see
+			// no targets and would be saved as completed.
+			if options.ShouldSaveResume() {
+				options.Logger.Info().Msgf("Creating resume file: %s\n", resumeFileName)
+				err := nucleiRunner.SaveResumeConfig(resumeFileName)
+				if err != nil {
+					options.Logger.Error().Msgf("Couldn't create resume file: %s\n", err)
+				}
 			}
-		}
 
-		if options.EnableCloudUpload {
-			options.Logger.Info().Msgf("Uploading scan results to cloud...")
-		}
+			if options.EnableCloudUpload {
+				options.Logger.Info().Msgf("Uploading scan results to cloud...")
+			}
 
-		nucleiRunner.Close()
+			closeRunner()
+		}
+		shutdownMu.Unlock()
 		cleanupInlineSecretsDirs()
 		os.Exit(1)
 	}()
@@ -273,7 +294,15 @@ func main() {
 			fatalf("Could not run nuclei: %s\n", err)
 		}
 	}
-	nucleiRunner.Close()
+	shutdownMu.Lock()
+	// When an interrupt already arrived, let its handler save the checkpoint
+	// before this goroutine closes the input provider.
+	if interrupted.Load() {
+		shutdownMu.Unlock()
+		select {}
+	}
+	closeRunner()
+	shutdownMu.Unlock()
 	// Returning now exits with status 0, possibly before the handler has written
 	// the resume file, and deleting the file would drop the progress it saved.
 	// The handler ends the process with status 1.

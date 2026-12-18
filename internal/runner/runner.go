@@ -587,6 +587,12 @@ func (r *Runner) Close() {
 		r.projectFile.Close()
 	}
 	r.resumeInputsDigestMu.Lock()
+	// A fresh scan whose interrupt saves after Close still needs the digest, so
+	// take it before the provider is closed. A finished scan has no progress
+	// left to describe, so Close skips the pass.
+	if r.resumeCfg != nil && r.resumeInputsDigest == "" && !r.resumeCfgLoaded && r.inputProvider != nil && hasPendingResumeProgress(r.resumeCfg) {
+		r.resumeInputsDigest = inputsDigest(r.inputProvider)
+	}
 	if r.inputProvider != nil {
 		r.inputProvider.Close()
 	}
