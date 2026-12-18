@@ -117,7 +117,7 @@ func TestInfixKeepsRunesWhole(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.value, func(t *testing.T) {
-			got := rule.executeRuleTypes(nil, test.value, "X")
+			got := rule.executeRuleTypes(nil, test.value, "X", nil)
 			require.True(t, utf8.ValidString(got), "fuzzed value must stay valid UTF-8")
 			require.Equal(t, test.want, got)
 		})
