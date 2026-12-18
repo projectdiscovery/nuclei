@@ -89,11 +89,14 @@ func SessionGenerationFromRequest(req *http.Request) uint64 {
 type DynamicAuthStrategy struct {
 	// Dynamic is the dynamic secret to use
 	Dynamic Dynamic
+	// Secret optionally scopes Apply/ApplyOnRR to a single secret entry
+	// belonging to Dynamic. When nil, all strategies of Dynamic are applied.
+	Secret *Secret
 }
 
 // Apply applies the strategy to the request
 func (d *DynamicAuthStrategy) Apply(req *http.Request) {
-	gen := d.Dynamic.ApplyStrategies(func(s AuthStrategy) {
+	gen := d.Dynamic.applyStrategies(d.Secret, func(s AuthStrategy) {
 		s.Apply(req)
 	})
 	if req != nil && gen != 0 {
@@ -106,7 +109,7 @@ func (d *DynamicAuthStrategy) ApplyOnRR(req *retryablehttp.Request) {
 	if req == nil {
 		return
 	}
-	gen := d.Dynamic.ApplyStrategies(func(s AuthStrategy) {
+	gen := d.Dynamic.applyStrategies(d.Secret, func(s AuthStrategy) {
 		s.ApplyOnRR(req)
 	})
 	if gen != 0 && req.Request != nil {

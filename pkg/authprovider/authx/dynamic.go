@@ -122,6 +122,12 @@ type Dynamic struct {
 	origSecrets []*Secret `json:"-" yaml:"-"`
 }
 
+// GetDomainAndDomainRegex returns the union of domains and domain regexes
+// across all secrets belonging to this dynamic entry.
+//
+// Deprecated: Merging domains across child secrets loses per-secret scoping.
+// Inspect each secret's Domains and DomainsRegex individually and pair it with
+// DynamicAuthStrategy{Dynamic: ..., Secret: secret} instead.
 func (d *Dynamic) GetDomainAndDomainRegex() ([]string, []string) {
 	var domains []string
 	var domainRegex []string
@@ -368,55 +374,18 @@ func (d *Dynamic) applyValuesToSecret(secret *Secret) error {
 	return nil
 }
 
-// GetStrategies returns the auth strategies for the dynamic secret
-func (d *Dynamic) GetStrategies() []AuthStrategy {
-	// Nested lookup from inside the fetch callback (login template ApplyAuth)
-	// must not wait on Fetch and must not apply still-unresolved secrets.
-	if d.fetchingOnThisGoroutine() {
-		return nil
-	}
-	// Ensure fetch has completed before returning strategies.
-	// Fetch errors are treated as non-fatal here so a failed dynamic auth fetch
-	// does not terminate the entire scan process.
-	_ = d.Fetch(false)
-
-	if d.fetchState == nil {
-		return nil
-	}
-	d.fetchState.mu.RLock()
-	defer d.fetchState.mu.RUnlock()
-	if d.fetchState.err != nil {
-		return nil
-	}
-	var strategies []AuthStrategy
-	if d.Secret != nil {
-		if s := d.GetStrategy(); s != nil {
-			strategies = append(strategies, s)
-		}
-	}
-	for _, secret := range d.Secrets {
-		if s := secret.GetStrategy(); s != nil {
-			strategies = append(strategies, s)
-		}
-	}
-	for _, secret := range d.fetchState.autoLoginSecrets {
-		if s := secret.GetStrategy(); s != nil {
-			strategies = append(strategies, s)
-		}
-	}
-	return strategies
-}
-
-// ApplyStrategies fetches (or re-authenticates) the session if needed and then
-// applies each resolved auth strategy via the provided apply func while holding
-// the read lock. This guarantees the rendered secret is never read at request
-// time while a concurrent re-authentication is rewriting it.
-// The returned generation identifies the session that was applied (0 if none).
-func (d *Dynamic) ApplyStrategies(apply func(AuthStrategy)) uint64 {
-	// A login callback can issue requests that pass through auth lookup again.
-	// Do not apply this still-unresolved dynamic secret or try to take its read
-	// lock while the same goroutine owns the fetch write lock.
-	if d.fetchingOnThisGoroutine() {
+// withResolved fetches the dynamic secret if needed and, when its values can
+// be applied, runs fn while holding the fetch state's read lock. This
+// guarantees the rendered secrets are never read while a concurrent
+// re-authentication is rewriting them. It returns the generation of the session
+// fn saw, or 0 if fn did not run.
+//
+// A nested lookup from inside the fetch callback (the login template's
+// ApplyAuth) must not wait on Fetch or its read lock, nor apply unresolved
+// placeholders, so fn does not run there. Fetch errors are treated as
+// non-fatal so a failed login does not terminate the entire scan.
+func (d *Dynamic) withResolved(fn func()) uint64 {
+	if d == nil || d.fetchingOnThisGoroutine() {
 		return 0
 	}
 	// Fetch (re)authenticates under the write lock if the session is missing or stale.
@@ -429,22 +398,78 @@ func (d *Dynamic) ApplyStrategies(apply func(AuthStrategy)) uint64 {
 	if d.fetchState.err != nil {
 		return 0
 	}
-	if d.Secret != nil {
-		if s := d.GetStrategy(); s != nil {
+	fn()
+	return d.fetchState.generation
+}
+
+// applyLocked calls apply for each strategy of the dynamic secret. A non-nil
+// scope limits it to that one secret entry belonging to d; the strategies
+// derived from an auto-login session belong to d.Secret, so they follow it.
+// The caller must hold the read lock.
+func (d *Dynamic) applyLocked(scope *Secret, apply func(AuthStrategy)) {
+	applySecret := func(secret *Secret) {
+		if s := secret.GetStrategy(); s != nil {
 			apply(s)
 		}
+	}
+	if scope != nil {
+		applySecret(scope)
+		if scope == d.Secret {
+			for _, secret := range d.fetchState.autoLoginSecrets {
+				applySecret(secret)
+			}
+		}
+		return
+	}
+	if d.Secret != nil {
+		applySecret(d.Secret)
 	}
 	for _, secret := range d.Secrets {
-		if s := secret.GetStrategy(); s != nil {
-			apply(s)
-		}
+		applySecret(secret)
 	}
 	for _, secret := range d.fetchState.autoLoginSecrets {
-		if s := secret.GetStrategy(); s != nil {
-			apply(s)
-		}
+		applySecret(secret)
 	}
-	return d.fetchState.generation
+}
+
+// GetStrategies returns the auth strategies for the dynamic secret
+func (d *Dynamic) GetStrategies() []AuthStrategy {
+	var strategies []AuthStrategy
+	d.withResolved(func() {
+		d.applyLocked(nil, func(s AuthStrategy) {
+			strategies = append(strategies, s)
+		})
+	})
+	return strategies
+}
+
+// GetStrategyFor fetches the dynamic secret if needed and returns the auth
+// strategy for a single secret entry belonging to it.
+func (d *Dynamic) GetStrategyFor(secret *Secret) AuthStrategy {
+	if secret == nil {
+		return nil
+	}
+	var strategy AuthStrategy
+	d.withResolved(func() {
+		strategy = secret.GetStrategy()
+	})
+	return strategy
+}
+
+// ApplyStrategies fetches (or re-authenticates) the session if needed and then
+// applies each resolved auth strategy via the provided apply func while holding
+// the read lock. This guarantees the rendered secret is never read at request
+// time while a concurrent re-authentication is rewriting it.
+// The returned generation identifies the session that was applied (0 if none).
+func (d *Dynamic) ApplyStrategies(apply func(AuthStrategy)) uint64 {
+	return d.applyStrategies(nil, apply)
+}
+
+// applyStrategies is ApplyStrategies limited to scope when it is non-nil.
+func (d *Dynamic) applyStrategies(scope *Secret, apply func(AuthStrategy)) uint64 {
+	return d.withResolved(func() {
+		d.applyLocked(scope, apply)
+	})
 }
 
 // SessionGeneration returns the current successful-login generation, or 0.
