@@ -228,13 +228,17 @@ func rawInputHost(input string) string {
 	return input
 }
 
-// Port returns the port of the target
+// Port returns the port of the target. A portless http or https input takes the
+// port its scheme implies, matching MetaInput.Port.
 func (ctx *Context) Port() string {
 	target, err := urlutil.Parse(ctx.MetaInput.Input)
 	if err != nil {
 		return ""
 	}
-	return target.Port()
+	if port := target.Port(); port != "" {
+		return port
+	}
+	return defaultPortForScheme(target.Scheme)
 }
 
 // Get the value with specific key if exists
