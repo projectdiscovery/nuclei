@@ -17,6 +17,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
+	useragent "github.com/projectdiscovery/nuclei/v3/pkg/model/types/userAgent"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
@@ -52,10 +53,6 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 			return err
 		}
 		input = contextargs.NewWithInput(input.Context(), url)
-	}
-
-	if request.options.Browser.UserAgent() == "" {
-		request.options.Browser.SetUserAgent(request.compiledUserAgent)
 	}
 
 	vars := protocolutils.GenerateVariablesWithContextArgs(input, false)
@@ -147,10 +144,26 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		return errors.Wrap(err, errCouldNotGetHtmlElement)
 	}
 	backoffKey := hostratelimit.NormalizeHostPort(input.MetaInput.Input)
+	// User agent precedence, the same as in the http and websocket protocols: a
+	// user agent set with -H wins, then the template's own user_agent, then the
+	// browser's own agent. A template's agent belongs to that request's page, so
+	// concurrent templates never share or overwrite it. A template with the
+	// default setting names none and keeps the browser's own agent.
+	requestAgent := ""
+	switch {
+	case request.options.Browser.HasHeaderUserAgent():
+		// -H decided for the whole scan, so nothing a template says replaces it
+	case request.UserAgent.Value == useragent.Random, request.UserAgent.Value == useragent.Custom, request.UserAgent.Value == useragent.Off:
+		requestAgent = request.compiledUserAgent
+	}
+
 	options := &engine.Options{
 		Timeout:       pageTimeout,
 		DisableCookie: request.DisableCookie,
 		Options:       request.options.Options,
+		// the user agent belongs to this request, so it travels with the page
+		// rather than through the shared browser
+		UserAgent: requestAgent,
 		// only the navigation's status speaks for the host: a failed step or
 		// a subresource from another origin does not
 		OnNavigationResponse: func(resp *http.Response) {
@@ -383,7 +396,8 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, payloads 
 		newInput := input.Clone()
 		newInput.MetaInput.Input = gr.Request.String()
 
-		if err := request.executeRequestWithPayloads(newInput, gr.DynamicValues, previous, gr.InteractURLs, callback); err != nil {
+		values := valuesForFuzzedRequest(gr.DynamicValues, newInput)
+		if err := request.executeRequestWithPayloads(newInput, values, previous, gr.InteractURLs, callback); err != nil {
 			return false
 		}
 
@@ -414,6 +428,28 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, payloads 
 		}
 	}
 	return nil
+}
+
+// valuesForFuzzedRequest returns the dynamic values for one fuzzed request.
+//
+// DynamicValues carries the URL variables (BaseURL, Path, Query, ...) that
+// were generated from the original input. The engine merges payloads over
+// the variables it generates from the fuzzed input, so those stale values
+// win and a navigate step using {{BaseURL}} goes to the original URL: a
+// part: path payload never reaches the page. Regenerate the known URL
+// variables from the fuzzed input so they override the original ones.
+// Non-URL values (payloads, template variables, constants) are preserved,
+// and header/cookie fuzzing leaves the URL unchanged, so the regenerated
+// values are identical to the original ones in that case.
+func valuesForFuzzedRequest(dynamicValues map[string]interface{}, fuzzedInput *contextargs.Context) map[string]interface{} {
+	values := generators.MergeMaps(dynamicValues)
+	urlVariables := protocolutils.GenerateVariablesWithContextArgs(fuzzedInput, false)
+	for _, name := range protocolutils.KnownVariables {
+		if value, ok := urlVariables[name]; ok {
+			values[name] = value
+		}
+	}
+	return values
 }
 
 // getLastNavigationURLWithLog returns last successfully navigated URL

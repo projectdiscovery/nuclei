@@ -371,7 +371,7 @@ func New(options *types.Options) (*Runner, error) {
 	// create project file if requested or load the existing one
 	if options.Project {
 		var projectFileErr error
-		runner.projectFile, projectFileErr = projectfile.New(&projectfile.Options{Path: options.ProjectPath, Cleanup: utils.IsBlank(options.ProjectPath)})
+		runner.projectFile, projectFileErr = projectfile.New(&projectfile.Options{Path: options.ProjectPath, Cleanup: utils.IsBlank(options.ProjectPath), InteractshURL: options.InteractshURL})
 		if projectFileErr != nil {
 			return nil, projectFileErr
 		}

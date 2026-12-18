@@ -49,12 +49,19 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 	optionVars := generators.BuildPayloadFromOptions(request.options.Options)
 	scope := request.options.NewVariablesScope(vars, metadata, optionVars)
 	request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
+	if request.options.Flow != "" {
+		scope.AddData(metadata)
+		request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	}
 	scope.AddData(request.options.Constants)
 	variablesMap := request.options.Variables.EvaluateScope(scope).Values
 	if request.options.HasTemplateCtx(input.MetaInput) {
 		vars = generators.MergeMaps(vars, metadata, optionVars, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 	} else {
 		vars = generators.MergeMaps(vars, metadata, optionVars)
+	}
+	if request.options.Flow != "" {
+		vars = generators.MergeMaps(vars, metadata)
 	}
 	vars = generators.MergeMaps(vars, variablesMap, request.options.Constants)
 
@@ -213,7 +220,9 @@ func (request *Request) execute(input *contextargs.Context, domain string, metad
 	// perform trace if necessary (excluded from duration — only the query RTT is measured)
 	var traceData *retryabledns.TraceData
 	if request.Trace {
-		traceData, err = trace(input.Context(), request.options.Options.ExecutionId, request.dnsClient, domain, request.question, request.TraceMaxRecursion)
+		// trace the name the request asks for, not the input host: a template
+		// can query another name, and the response above belongs to question.
+		traceData, err = trace(input.Context(), request.options.Options.ExecutionId, dnsClient, question, request.question, request.TraceMaxRecursion)
 		if err != nil {
 			request.options.Output.Request(request.options.TemplatePath, domain, "dns", err)
 		}

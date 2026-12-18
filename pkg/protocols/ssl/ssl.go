@@ -135,6 +135,9 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		return errkit.Wrap(err, "could not get network client")
 	}
 	request.dialer = client
+	// the scan-mode check below ignores case, and tlsx and the checks after it
+	// know only the lower case names
+	request.ScanMode = strings.ToLower(strings.TrimSpace(request.ScanMode))
 	switch {
 	//validate scanmode
 	case request.ScanMode == "":
@@ -191,14 +194,14 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		tlsxOptions.ScanMode = "ctls"
 		fallbackService, err := tlsx.New(&fallbackOptions)
 		if err != nil {
-			return errkit.New("could not create tlsx service")
+			return errkit.Wrap(err, "could not create tlsx service")
 		}
 		request.tlsxFallback = fallbackService
 	}
 
 	tlsxService, err := tlsx.New(tlsxOptions)
 	if err != nil {
-		return errkit.New("could not create tlsx service")
+		return errkit.Wrap(err, "could not create tlsx service")
 	}
 	request.tlsx = tlsxService
 
@@ -280,12 +283,19 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	if request.options.HasTemplateCtx(input.MetaInput) {
 		request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
 	}
+	if request.options.Flow != "" {
+		scope.AddData(dynamicValues)
+		request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	}
 
 	scope.AddData(request.options.Constants)
 	variablesMap := request.options.Variables.EvaluateScope(scope).Values
 	payloadValues = generators.MergeMaps(variablesMap, payloadValues, previous)
 	if request.options.HasTemplateCtx(input.MetaInput) {
 		payloadValues = generators.MergeMaps(payloadValues, request.options.GetTemplateCtx(input.MetaInput).GetAll())
+	}
+	if request.options.Flow != "" {
+		payloadValues = generators.MergeMaps(payloadValues, dynamicValues, variablesMap)
 	}
 	payloadValues = generators.MergeMaps(payloadValues, request.options.Constants)
 
@@ -302,6 +312,12 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	}
 
 	addressToDial := result.Text
+
+	if err := protocolstate.ValidateDialAddress(addressToDial); err != nil {
+		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), err)
+		requestOptions.Progress.IncrementFailedRequestsBy(1)
+		return err
+	}
 
 	if request.isUnresponsiveAddress(input, addressToDial) {
 		return hosterrorscache.ErrUnresponsiveHost
@@ -373,6 +389,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	}
 
 	requestOptions.Output.Request(requestOptions.TemplateID, hostPort, request.Type().String(), err)
+	requestOptions.Progress.IncrementRequests()
 	gologger.Verbose().Msgf("[%s] Sent SSL request to %s", request.options.TemplateID, hostPort)
 
 	if requestOptions.Options.Debug || requestOptions.Options.DebugRequests || requestOptions.Options.StoreResponse {

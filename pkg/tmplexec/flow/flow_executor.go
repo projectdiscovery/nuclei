@@ -4,11 +4,14 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/projectdiscovery/goja"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
@@ -55,7 +58,9 @@ type FlowExecutor struct {
 	allErrs mapsutil.SyncLockMap[string, error]
 	// these are keys whose values are meant to be flatten before executing
 	// a request ex: if dynamic extractor returns ["value"] it will be converted to "value"
-	flattenKeys []string
+	// the result callback of a parallel request writes it from several goroutines
+	flattenKeys   []string
+	flattenKeysMu sync.Mutex
 
 	// executions counts how many times the flow ran each request
 	executions map[protocols.Request]*atomic.Int64
@@ -204,9 +209,9 @@ func (f *FlowExecutor) Compile() error {
 			}
 
 			// before executing any protocol function flatten tracked values
-			if len(f.flattenKeys) > 0 {
+			if flattenKeys := f.flattenKeysSnapshot(); len(flattenKeys) > 0 {
 				ctx := f.options.GetTemplateCtx(f.ctx.Input.MetaInput)
-				for _, key := range f.flattenKeys {
+				for _, key := range flattenKeys {
 					if value, ok := ctx.Get(key); ok {
 						ctx.Set(key, flatten(value))
 					}
@@ -276,7 +281,12 @@ func (f *FlowExecutor) ExecuteWithResults(ctx *scan.ScanContext) error {
 	if err := runtime.Set("set", func(call goja.FunctionCall) goja.Value {
 		varName := call.Argument(0).Export()
 		varValue := call.Argument(1).Export()
-		f.options.GetTemplateCtx(f.ctx.Input.MetaInput).Set(types.ToString(varName), varValue)
+		templateCtx := f.options.GetTemplateCtx(f.ctx.Input.MetaInput)
+		templateCtx.Set(types.ToString(varName), varValue)
+		// `template` mirrors the template context and is refreshed after every
+		// protocol call; refresh it here too, so a flow can read back a value
+		// it just set instead of only from the next request on
+		_ = runtime.Set("template", templateCtx.GetAll())
 		return goja.Null()
 	}); err != nil {
 		return err
@@ -364,6 +374,65 @@ func (f *FlowExecutor) ReadDataFromFile(payload string) ([]string, error) {
 		}
 	}
 	return values, nil
+}
+
+// requestValues returns the values a request is handed: the template context,
+// with a value an extractor produced more than once reduced to its first match.
+//
+// The context itself keeps the whole list, because a flow reads it as an array
+// (iterate(template["imports"])), while a request renders {{name}} into a URL or
+// a body, where a list has no meaning: without this a multi-value extract sent
+// the next request to a path holding the whole list, "[a b]", where the other
+// engines send the first value.
+//
+// A request that iterates all values is the exception: it sends one request per
+// value of the list, so it is handed the whole list and expands it itself.
+func (f *FlowExecutor) requestValues(req protocols.Request) output.InternalEvent {
+	values := f.options.GetTemplateCtx(f.ctx.Input.MetaInput).GetAll()
+
+	if iterating, ok := req.(iteratingRequest); ok && iterating.IteratesAllValues() {
+		return output.InternalEvent(values)
+	}
+
+	for _, key := range f.flattenKeysSnapshot() {
+		switch value := values[key].(type) {
+		case []string:
+			if len(value) > 0 {
+				values[key] = value[0]
+			}
+		case []any:
+			if len(value) > 0 {
+				values[key] = value[0]
+			}
+		}
+	}
+
+	return output.InternalEvent(values)
+}
+
+// iteratingRequest is a request that sends one request per value of a value an
+// extractor produced more than once, so it needs the list rather than its first
+// match.
+type iteratingRequest interface {
+	IteratesAllValues() bool
+}
+
+// addFlattenKey records a key to flatten before the next request. A key is
+// recorded once, however many results export it.
+func (f *FlowExecutor) addFlattenKey(key string) {
+	f.flattenKeysMu.Lock()
+	defer f.flattenKeysMu.Unlock()
+	if slices.Contains(f.flattenKeys, key) {
+		return
+	}
+	f.flattenKeys = append(f.flattenKeys, key)
+}
+
+// flattenKeysSnapshot returns a copy of the keys to flatten.
+func (f *FlowExecutor) flattenKeysSnapshot() []string {
+	f.flattenKeysMu.Lock()
+	defer f.flattenKeysMu.Unlock()
+	return slices.Clone(f.flattenKeys)
 }
 
 // Name returns the type of engine

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	rsynclib "github.com/Mzack9999/go-rsync/rsync"
+	rsynclib "github.com/projectdiscovery/go-rsync/rsync"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )

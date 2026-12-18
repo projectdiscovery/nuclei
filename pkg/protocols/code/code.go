@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -86,12 +87,24 @@ type Request struct {
 	options              *protocols.ExecutorOptions `yaml:"-" json:"-"`
 	preConditionCompiled *goja.Program              `yaml:"-" json:"-"`
 	gozero               *gozero.Gozero             `yaml:"-" json:"-"`
-	src                  *gozero.Source             `yaml:"-" json:"-"`
 }
 
 // Compile compiles the request generators preparing any requests possible.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.options = options
+
+	// A declared sandbox is the isolation the template asked for, so a partial
+	// one is refused rather than dropped: gozero's docker sandbox needs both an
+	// image and a working directory, and a request with either one missing
+	// would otherwise run its source directly on the host.
+	if request.Sandbox != nil {
+		if request.Sandbox.Image == "" {
+			return errkit.New("code request sandbox.image is required: a sandbox without an image would run on the host")
+		}
+		if request.Sandbox.WorkingDir == "" {
+			return errkit.New("code request sandbox.working-dir is required: a sandbox without a working directory would run on the host")
+		}
+	}
 
 	gozeroOptions := &gozero.Options{
 		Engines:                  request.Engine,
@@ -132,13 +145,16 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		request.gozero = engine
 	}
 
-	var src *gozero.Source
-
-	src, err = gozero.NewSourceWithString(request.Source, request.Pattern, request.options.TemporaryDirectory)
+	// The source is written out per run, the same way the input of a run is, so
+	// nothing is left on disk or held open between runs. This one only proves
+	// the source can be written at all.
+	src, err := gozero.NewSourceWithString(request.Source, request.Pattern, request.options.TemporaryDirectory)
 	if err != nil {
 		return err
 	}
-	request.src = src
+	if cleanupErr := src.Cleanup(); cleanupErr != nil {
+		return cleanupErr
+	}
 
 	if len(request.Matchers) > 0 || len(request.Extractors) > 0 {
 		compiled := &request.Operators
@@ -200,11 +216,24 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		return errkit.New("refusing to execute unverified code template; sign it (-sign) or run a verified template")
 	}
 
+	// validate mode deliberately compiles a request without its engine, so a
+	// template can be validated on a host that does not have every engine
+	// installed. Such a request has no runner, and running it has to report the
+	// missing engine: the call below would dereference nil inside the execution
+	// goroutine and take the whole process down instead of failing the request.
+	if request.gozero == nil {
+		return errkit.Newf("[%s] engines '%s' not available on host", request.options.TemplateID, strings.Join(request.Engine, ","))
+	}
+
 	metaSrc, err := gozero.NewSourceWithString(input.MetaInput.Input, "", request.options.TemporaryDirectory)
 	if err != nil {
 		return err
 	}
+	cleanupMetaInWorker := false
 	defer func() {
+		if cleanupMetaInWorker {
+			return
+		}
 		if err := metaSrc.Cleanup(); err != nil {
 			gologger.Warning().Msgf("%s\n", err)
 		}
@@ -274,14 +303,37 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		}
 	}
 
+	// The template source and the input are written to a temporary file for this
+	// run and removed when it ends.
+	src, err := gozero.NewSourceWithString(request.Source, request.Pattern, request.options.TemporaryDirectory)
+	if err != nil {
+		return err
+	}
+	cleanupMetaInWorker = true
+	runMetaSrc := metaSrc
 	ctx, cancel := context.WithTimeoutCause(input.Context(), request.options.Options.GetTimeouts().CodeExecutionTimeout, ErrCodeExecutionDeadline)
 	defer cancel()
 	// Note: we use contextutil despite the fact that gozero accepts context as argument
 	gOutput, err := contextutil.ExecFuncWithTwoReturns(ctx, func() (*gozerotypes.Result, error) {
+		// Cleanup runs in the worker so a timed-out run still owns its source
+		// until the engine returns. gozero closes this descriptor before it runs
+		// the source (EarlyCloseFileDescriptor), and its Cleanup stops at that
+		// failed Close without removing the file, so both steps are done here.
+		// Close is a no-op when gozero already closed it, and a run that never
+		// reached the engine still releases the descriptor.
+		defer func() {
+			if err := runMetaSrc.Cleanup(); err != nil {
+				gologger.Warning().Msgf("%s\n", err)
+			}
+			_ = src.Close()
+			if removeErr := os.Remove(src.Filename); removeErr != nil && !os.IsNotExist(removeErr) {
+				gologger.Warning().Msgf("could not remove code source %s: %s\n", src.Filename, removeErr)
+			}
+		}()
 		if request.useSandbox() {
 			return request.gozero.EvalWithVirtualEnv(
 				ctx, gozero.VirtualEnvDocker,
-				request.src,
+				src,
 				metaSrc,
 				&sandbox.DockerConfiguration{
 					WorkingDir: request.Sandbox.WorkingDir,
@@ -289,7 +341,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 				},
 			)
 		}
-		return request.gozero.Eval(ctx, request.src, metaSrc)
+		return request.gozero.Eval(ctx, src, metaSrc)
 	})
 	if gOutput == nil {
 		// write error to stderr buff
@@ -342,6 +394,16 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	data["type"] = request.Type().String()
 	data["response"] = dataOutputString // response contains filtered output (eg without trailing \n)
 	data["input"] = input.MetaInput.Input
+	// host and matched are the parts the generated template docs promise for a
+	// code request, and both are the target this request ran on, as they are in
+	// the javascript protocol. Without them a matcher on either part found
+	// nothing and silently never matched.
+	if _, ok := data["host"]; !ok {
+		data["host"] = input.MetaInput.Input
+	}
+	if _, ok := data["matched"]; !ok {
+		data["matched"] = input.MetaInput.Input
+	}
 	data["template-path"] = request.options.TemplatePath
 	data["template-id"] = request.options.TemplateID
 	data["template-info"] = request.options.TemplateInfo
@@ -566,8 +628,11 @@ func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
 	r.options.ApplyNewEngineOptions(opts)
 }
 
+// useSandbox reports whether the request runs its source in a sandbox. Compile
+// refuses a sandbox without an image or a working directory, so a declared
+// sandbox is always a complete one here.
 func (r *Request) useSandbox() bool {
-	return r.Sandbox != nil && r.Sandbox.Image != ""
+	return r.Sandbox != nil
 }
 
 // proxyEnvNames are the variables common HTTP clients (curl, python, go,

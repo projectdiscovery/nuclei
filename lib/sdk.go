@@ -186,9 +186,14 @@ func (e *NucleiEngine) LoadTargets(targets []string, probeNonHttp bool) {
 	}
 }
 
+// maxTargetLineSize is the longest target line LoadTargetsFromReader reads.
+// bufio.Scanner stops at 64 KiB by default, which a long URL can exceed.
+const maxTargetLineSize = 16 * 1024 * 1024
+
 // LoadTargetsFromReader adds targets(urls/domains/ips only) from reader to the nuclei engine
 func (e *NucleiEngine) LoadTargetsFromReader(reader io.Reader, probeNonHttp bool) {
 	buff := bufio.NewScanner(reader)
+	buff.Buffer(make([]byte, 0, bufio.MaxScanTokenSize), maxTargetLineSize)
 	firstLine := true
 	for buff.Scan() {
 		line := buff.Text()
@@ -204,6 +209,11 @@ func (e *NucleiEngine) LoadTargetsFromReader(reader io.Reader, probeNonHttp bool
 		} else {
 			e.inputProvider.Set(e.opts.ExecutionId, line)
 		}
+	}
+	// the signature has no error to return, so at least say that the rest
+	// of the targets was not loaded
+	if err := buff.Err(); err != nil && e.Logger != nil {
+		e.Logger.Warning().Msgf("Could not read all targets: %s", err)
 	}
 }
 
@@ -234,7 +244,7 @@ func (e *NucleiEngine) ParseTemplate(data []byte) (*templates.Template, error) {
 	return templates.ParseTemplateFromReader(bytes.NewReader(data), nil, e.executerOpts)
 }
 
-// SignTemplate signs the tempalate using given signer
+// SignTemplate signs the template using given signer
 func (e *NucleiEngine) SignTemplate(tmplSigner *signer.TemplateSigner, data []byte) ([]byte, error) {
 	tmpl, err := e.ParseTemplate(data)
 	if err != nil {
@@ -350,32 +360,26 @@ func (e *NucleiEngine) ExecuteCallbackWithCtx(ctx context.Context, callback ...f
 
 	e.resetResumeProgress()
 
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_ = e.engine.ExecuteScanWithOpts(ctx, templatesAndWorkflows, e.inputProvider, false)
-	}()
+	_ = e.engine.ExecuteScanWithOpts(ctx, templatesAndWorkflows, e.inputProvider, false)
 
-	// wait for context to be cancelled
-	select {
-	case <-ctx.Done():
-		<-wait(&wg) // wait for scan to finish
+	// The scan ends either because it finished or because ctx was cancelled,
+	// and in a cancelled scan the two happen at almost the same instant: the
+	// cancel arrives while the scan is unwinding. Deciding on ctx.Err() after
+	// the scan returns makes the answer depend on the context's state, not on
+	// which of the two landed first.
 
+	if err := ctx.Err(); err != nil {
 		// Only a cancelled scan saves its progress; a finished scan has nothing
 		// to resume.
 		if e.opts.Resume != "" {
-			err := e.saveResumeCfg()
-			if err != nil {
+			if saveErr := e.saveResumeCfg(); saveErr != nil {
 				// Join the save error so the caller learns the file was not
 				// written, while errors.Is still matches the context error.
-				return errors.Join(ctx.Err(), err)
+				return errors.Join(err, saveErr)
 			}
 		}
 
-		return ctx.Err()
-	case <-wait(&wg):
-		// scan finished
+		return err
 	}
 	return nil
 }
@@ -438,16 +442,6 @@ func NewNucleiEngine(options ...NucleiSDKOptions) (*NucleiEngine, error) {
 // GetParser returns the template parser with cache
 func (e *NucleiEngine) GetParser() *templates.Parser {
 	return e.parser
-}
-
-// wait for a waitgroup to finish
-func wait(wg *sync.WaitGroup) <-chan struct{} {
-	ch := make(chan struct{})
-	go func() {
-		defer close(ch)
-		wg.Wait()
-	}()
-	return ch
 }
 
 // GetClusterTemplateIDs returns the template IDs for a given cluster ID

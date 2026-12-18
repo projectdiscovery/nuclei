@@ -15,6 +15,7 @@ func TestSwaggerAPIParser(t *testing.T) {
 	proxifyInputFile := "../testdata/swagger.yaml"
 
 	var gotMethodsToURLs []string
+	pathParamsByURL := make(map[string]map[string]string)
 
 	file, err := os.Open(proxifyInputFile)
 	require.Nilf(t, err, "error opening proxify input file: %v", err)
@@ -24,6 +25,7 @@ func TestSwaggerAPIParser(t *testing.T) {
 
 	err = format.Parse(file, func(request *types.RequestResponse) bool {
 		gotMethodsToURLs = append(gotMethodsToURLs, request.URL.String())
+		pathParamsByURL[request.URL.String()] = request.PathParams
 		return false
 	}, proxifyInputFile)
 	if err != nil {
@@ -39,6 +41,8 @@ func TestSwaggerAPIParser(t *testing.T) {
 		"https://localhost/v1/users/1?test=asc",
 	}
 	require.ElementsMatch(t, gotMethodsToURLs, expectedURLs, "could not get swagger urls")
+	require.Empty(t, pathParamsByURL["https://localhost/v1/users"])
+	require.Equal(t, map[string]string{"3": "userId"}, pathParamsByURL["https://localhost/v1/users/1?test=asc"])
 }
 
 func TestSwaggerParseSkipsByteOrderMark(t *testing.T) {
