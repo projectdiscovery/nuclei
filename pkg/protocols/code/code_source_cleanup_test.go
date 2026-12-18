@@ -71,34 +71,42 @@ func TestCodeProtocolKeepsSourceUntilTimedOutRunEnds(t *testing.T) {
 	dir := t.TempDir()
 	// The worker blocks on a gate the test opens, so the source is checked while
 	// the run is provably still alive rather than after a fixed sleep that a
-	// slow goroutine can outlast.
+	// slow goroutine can outlast. gozero runs the source under exec.CommandContext
+	// and kills the shell when the timeout fires, so the gate loop runs in a
+	// child shell that keeps the pipes open until the gate appears.
 	gate := filepath.Join(t.TempDir(), "gate")
 	// Registered before anything can fail: a worker blocked on the gate would
 	// outlive the assertion that failed and hold the source file until the
 	// binary exits.
 	t.Cleanup(func() { _ = os.WriteFile(gate, nil, 0o600) })
-	request, info := newTestRequest(t, []string{"sh"}, "until [ -e '"+gate+"' ]; do sleep 0.05; done")
+	request, info := newTestRequest(t, []string{"sh"}, "sh -c 'until [ -e \""+gate+"\" ]; do sleep 0.05; done' & wait")
 	executerOpts := testutils.NewMockExecuterOptions(options, info)
 	executerOpts.Verified = true
 	executerOpts.TemporaryDirectory = dir
 
 	require.NoError(t, request.Compile(executerOpts))
 
-	err := request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), ""), nil, nil,
+	const inputValue = "timed-out-run-input"
+	err := request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), inputValue), nil, nil,
 		func(event *output.InternalWrappedEvent) {})
 	require.NoError(t, err)
 
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	hasSource := false
+	hasInput := false
 	for _, entry := range entries {
 		content, err := os.ReadFile(dir + "/" + entry.Name())
 		require.NoError(t, err)
-		if string(content) == request.Source {
+		switch string(content) {
+		case request.Source:
 			hasSource = true
+		case inputValue:
+			hasInput = true
 		}
 	}
 	require.True(t, hasSource, "the source file must stay until the timed-out run finishes")
+	require.True(t, hasInput, "the input file must stay until the timed-out run finishes")
 
 	// Opening the gate is what ends the run, so the removal below is the
 	// worker's own cleanup and not a race with it.
