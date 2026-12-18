@@ -268,8 +268,10 @@ func TestMakeReservedBuildsRequestWithWaitContext(t *testing.T) {
 	reservation.done()
 
 	require.NotNil(t, generated.request)
-	require.Equal(t, "wait", generated.request.Context().Value(contextKey("stage")),
-		"the built request carries the context its waits ran on")
-	require.Equal(t, context.Background(), input.Context(),
-		"the input context is not the wait context")
+	require.Nil(t, generated.request.Context().Value(contextKey("stage")),
+		"the built request keeps the input context, not the one its waits ran on")
+	require.Equal(t, context.Background(), generated.request.Context(),
+		"the request is built on the input's context")
+	// The wait context still governs the wait itself; see
+	// TestReserveBodyQueuesBuildsOnLearnedSize for the timeout that proves it.
 }
