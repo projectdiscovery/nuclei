@@ -268,12 +268,6 @@ func findVariableMatches(data string) [][]string {
 	return matches
 }
 
-// sectionMarkerRegex matches the §name§ form of a template marker. The replacer
-// substitutes this form as well as {{name}}, so a marker of this form that
-// survived rendering is as unresolved as a brace one. A name runs up to the next
-// section character, newlines included, as the replacer reads it.
-var sectionMarkerRegex = regexp.MustCompile(`§([^§]+)§`)
-
 // ReferencedNames returns the names data reads: the name of every plain
 // placeholder, and every variable of every expression marker. Names come back as
 // the scanners find them, without repeats; the callers use them as a set.
