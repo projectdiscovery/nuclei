@@ -157,6 +157,13 @@ func (insertionOrderedStringMap *InsertionOrderedStringMap) ForEach(fn func(key 
 	}
 }
 
+// Get returns the value stored under key, and whether it is present.
+func (insertionOrderedStringMap *InsertionOrderedStringMap) Get(key string) (interface{}, bool) {
+	value, ok := insertionOrderedStringMap.values[key]
+
+	return value, ok
+}
+
 func (insertionOrderedStringMap *InsertionOrderedStringMap) Set(key string, value interface{}) {
 	_, present := insertionOrderedStringMap.values[key]
 	insertionOrderedStringMap.values[key] = value
