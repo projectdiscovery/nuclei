@@ -110,6 +110,18 @@ func IsTemplate(fpath string) bool {
 	return IsTemplateWithRoot(fpath, "")
 }
 
+// IsExcludedDirectory reports whether a directory name is one templates are
+// never loaded from. A walk can skip such a directory instead of reporting the
+// errors it hits inside it, since no template can come from there.
+func IsExcludedDirectory(name string) bool {
+	for _, excluded := range knownMiscDirectories {
+		if strings.EqualFold(name, excluded) {
+			return true
+		}
+	}
+	return false
+}
+
 // IsTemplateWithRoot returns true if the file is a template based on its path
 // and root directory. If rootDir is provided, it checks for excluded
 // directories relative to the root.
