@@ -377,3 +377,74 @@ func TestUnsafeRawRequestReportsRefusalUnderHTTPSDefaultPort(t *testing.T) {
 		"both refusals are reported under the https default port")
 	require.Zero(t, governor.Delay("127.0.0.1:80"))
 }
+
+// TestCorrectedRequestSpendsTheSameRetryBudget covers the https correction: the
+// corrected request is the same request sent again, so it spends what is left of
+// the budget rather than starting another one. With one retry, the refused first
+// attempt spends it, and the corrected request has none left to resend.
+func TestCorrectedRequestSpendsTheSameRetryBudget(t *testing.T) {
+	request := normalRetryAfterRequest("corrected-budget", "")
+	var mu sync.Mutex
+	hits := 0
+	var schemes []string
+	transport := retryAfterRoundTripper(func(req *http.Request) (*http.Response, error) {
+		mu.Lock()
+		hits++
+		hit := hits
+		schemes = append(schemes, req.URL.Scheme)
+		mu.Unlock()
+		switch hit {
+		case 1:
+			resp := retryAfterResponse(http.StatusTooManyRequests, "0", "slow down")
+			resp.Request = req
+			return resp, nil
+		case 2:
+			resp := retryAfterResponse(http.StatusBadRequest, "", "The plain HTTP request was sent to HTTPS port")
+			resp.Request = req
+			return resp, nil
+		case 3:
+			resp := retryAfterResponse(http.StatusTooManyRequests, "0", "slow down")
+			resp.Request = req
+			return resp, nil
+		default:
+			resp := retryAfterResponse(http.StatusOK, "", rateLimitPage)
+			resp.Request = req
+			return resp, nil
+		}
+	})
+
+	generated, input, request := runNormalRetryAfterRequest(t, request, 1, "http://corrected-budget.test", transport, nil)
+	// The corrected request is left holding the 429 it was given, so the matcher
+	// does not fire; what this test is about is how many times it was sent.
+	executeRetryAfterRequest(t, request, input, generated)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"http", "http", "https"}, schemes)
+	require.Equal(t, 3, hits, "the corrected request does not get a second budget to resend with")
+}
+
+// TestRefusedBodyIsKeptWhole covers the refusal a resend hands back when it
+// cannot wait: the body kept has to be the one the host sent, not the drained
+// prefix, or the template reads a shorter answer than arrived and no truncation
+// is reported.
+func TestRefusedBodyIsKeptWhole(t *testing.T) {
+	body := strings.Repeat("x", 20_000)
+	resp := &http.Response{
+		Body:          io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body)),
+	}
+
+	saved := drainPreservingBody(resp, int64(len(body)))
+	require.Len(t, saved, len(body))
+
+	restoreRetryAfterBody(resp, saved)
+	restored, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, body, string(restored))
+	require.Equal(t, int64(len(body)), resp.ContentLength)
+
+	// The limit is what the request would read from a response, not the drain
+	// prefix kept for reusing the connection.
+	require.Equal(t, int64(20_000), (&Request{MaxSize: 20_000}).retryAfterBodyLimit())
+}

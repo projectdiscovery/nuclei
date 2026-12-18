@@ -74,25 +74,33 @@ func (request *Request) retryBudget() int {
 // attempts, so the caller does not report the same answer to the governor a
 // second time.
 func (request *Request) sendWithRetryAfter(ctx context.Context, key string, send func(retryBudget int) (*http.Response, int, error)) (*http.Response, error, bool) {
-	budget := request.retryBudget()
+	resp, err, observed, _ := request.sendWithRetryAfterBudget(ctx, key, request.retryBudget(), send)
+	return resp, err, observed
+}
+
+// sendWithRetryAfterBudget is sendWithRetryAfter with the budget handed in, and
+// it returns what is left of it. A caller that sends the same request again for
+// another reason, as the https to http revert does, spends from one budget
+// rather than starting a second one.
+func (request *Request) sendWithRetryAfterBudget(ctx context.Context, key string, budget int, send func(retryBudget int) (*http.Response, int, error)) (*http.Response, error, bool, int) {
 	resp, used, err := send(budget)
 	remaining := max(budget-used, 0)
 	for {
 		if err != nil || !request.RetryAfter {
-			return resp, err, false
+			return resp, err, false, remaining
 		}
 		wait, ok := resendAfter(resp)
 		if !ok {
-			return resp, nil, false
+			return resp, nil, false, remaining
 		}
 		if remaining <= 0 {
-			return resp, nil, false
+			return resp, nil, false, remaining
 		}
 		// A resend that cannot finish within the request deadline is not an
 		// ask to resend. Hand back the refused response intact so the caller
 		// sees and reports it once.
 		if deadline, hasDeadline := ctx.Deadline(); hasDeadline && time.Until(deadline) <= wait {
-			return resp, nil, false
+			return resp, nil, false, remaining
 		}
 		observed := false
 		if !httpcache.ServedFromCache(resp) {
@@ -102,7 +110,7 @@ func (request *Request) sendWithRetryAfter(ctx context.Context, key string, send
 		if request.options != nil {
 			gologger.Verbose().Msgf("[%s] the host asked to wait %s before this request is sent again\n", request.options.TemplateID, wait)
 		}
-		saved := drainPreservingBody(resp)
+		saved := drainPreservingBody(resp, request.retryAfterBodyLimit())
 		// The host said when it will take the request again. The governor holds
 		// the resend for the delay this answer earned, but that delay is capped by
 		// -host-backoff-max, so admission alone can let the resend out before the
@@ -128,18 +136,18 @@ func (request *Request) sendWithRetryAfter(ctx context.Context, key string, send
 			// body was drained above, so put back the bytes read from it so
 			// the response is still readable.
 			restoreRetryAfterBody(resp, saved)
-			return resp, nil, observed
+			return resp, nil, observed, remaining
 		}
 		// The resend is another request to the host, so it takes its place in
 		// the configured rate limit instead of jumping ahead of queued requests.
 		if err := request.rateLimitToken(ctx, key); err != nil {
 			restoreRetryAfterBody(resp, saved)
-			return resp, nil, observed
+			return resp, nil, observed, remaining
 		}
 		remaining--
 		resp, used, err = send(remaining)
 		if err != nil {
-			return resp, err, false
+			return resp, err, false, remaining
 		}
 		remaining = max(remaining-max(used, 0), 0)
 	}
@@ -170,11 +178,14 @@ func waitFor(ctx context.Context, d time.Duration) bool {
 // drainPreservingBody consumes a bounded amount of a response the scan is
 // discarding so the connection can be reused, then closes it. It returns the
 // bytes read so a cancelled wait can put back the prefix the template reads.
-func drainPreservingBody(resp *http.Response) []byte {
+func drainPreservingBody(resp *http.Response, limit int64) []byte {
 	if resp == nil || resp.Body == nil {
 		return nil
 	}
-	saved, _ := io.ReadAll(io.LimitReader(resp.Body, drainReqSize))
+	// The whole answer is kept, up to the size this request would read anyway:
+	// the refusal may be handed back to the template, and a kept prefix would
+	// hand it a shorter body than the host sent without reporting a truncation.
+	saved, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
 	_ = resp.Body.Close()
 	return saved
 }
@@ -189,4 +200,17 @@ func restoreRetryAfterBody(resp *http.Response, saved []byte) {
 	if resp.ContentLength >= 0 {
 		resp.ContentLength = int64(len(saved))
 	}
+}
+
+// retryAfterBodyLimit is the most of a refused answer the resend keeps: what the
+// request would read from the response anyway, so the bytes kept are the bytes
+// the template could have seen.
+func (request *Request) retryAfterBodyLimit() int64 {
+	if request.MaxSize > 0 {
+		return int64(request.MaxSize)
+	}
+	if request.options != nil && request.options.Options != nil && request.options.Options.ResponseReadSize > 0 {
+		return int64(request.options.Options.ResponseReadSize)
+	}
+	return drainReqSize
 }
