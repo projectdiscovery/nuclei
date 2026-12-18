@@ -27,6 +27,7 @@ func NewCache() *Cache {
 type parsedTemplate struct {
 	template *Template
 	raw      string
+	source   string
 	err      error
 	filePath string
 	modTime  time.Time
@@ -95,6 +96,39 @@ func (t *Cache) Store(id string, tpl *Template, raw []byte, err error) {
 // StoreWithoutRaw stores a template without raw data for memory efficiency
 func (t *Cache) StoreWithoutRaw(id string, tpl *Template, err error) {
 	t.storeIn(t.items, id, tpl, nil, err)
+}
+
+// StoreSource records the bytes an entry was read from, for a local entry whose
+// parse cannot be rebuilt from its raw bytes (a YAML file whose includes were
+// expanded before parsing). They are only compared against the file, so the
+// entry can still be checked for freshness.
+func (t *Cache) StoreSource(id string, source []byte, noStrictSyntax bool) {
+	store := t.items
+	if noStrictSyntax {
+		store = t.laxItems
+	}
+
+	value, ok := store.Get(id)
+	if !ok {
+		return
+	}
+	value.source = conversion.String(source)
+	_ = store.Set(id, value)
+}
+
+// SourceForSyntax returns the source bytes recorded with the entry that would
+// serve this lookup, when it recorded them.
+func (t *Cache) SourceForSyntax(template string, noStrictSyntax bool) []byte {
+	if noStrictSyntax {
+		if value, ok := t.laxItems.Get(template); ok && len(value.source) > 0 {
+			return conversion.Bytes(value.source)
+		}
+	}
+	if value, ok := t.items.Get(template); ok && len(value.source) > 0 {
+		return conversion.Bytes(value.source)
+	}
+
+	return nil
 }
 
 // Delete drops an entry from both stores, for content that no longer matches

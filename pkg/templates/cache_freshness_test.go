@@ -204,3 +204,46 @@ func TestLoadTemplateFiltersOnTheCurrentBytesBeforeCompilation(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, loaded, "the old tag must not match the rewritten template")
 }
+
+// TestParseTemplateChecksAnExpandedIncludeAgainstTheFile covers a YAML template
+// whose include directive is expanded before parsing. That entry keeps no raw
+// bytes, because they cannot rebuild the parse, so it records the source it was
+// read from and the file is compared against those instead.
+func TestParseTemplateChecksAnExpandedIncludeAgainstTheFile(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	dir := t.TempDir()
+	writeInclude := func(name, path string) string {
+		full := filepath.Join(dir, name)
+		body := "http:\n  - method: GET\n    path:\n      - \"" + path + "\"\n    matchers:\n      - type: status\n        status:\n          - 200\n"
+		require.NoError(t, os.WriteFile(full, []byte(body), 0o600))
+
+		return full
+	}
+	first, second := writeInclude("aaaa.yaml", "/aaaa"), writeInclude("bbbb.yaml", "/bbbb")
+
+	sourceFor := func(include string) string {
+		return "id: included-cache\n\ninfo:\n  name: Included Cache\n  author: pdteam\n  severity: info\n# !include:" + include + "\n"
+	}
+	root := filepath.Join(dir, "root.yaml")
+	require.NoError(t, os.WriteFile(root, []byte(sourceFor(first)), 0o600))
+
+	catalog := disk.NewCatalog(dir)
+	parser := templates.NewParser()
+
+	cached, err := parser.ParseTemplate(root, catalog)
+	require.NoError(t, err)
+	require.Equal(t, "/aaaa", cached.(*templates.Template).RequestsHTTP[0].Path[0])
+
+	// The file is replaced with one that includes the other partial, keeping its
+	// size and modification time.
+	rewriteKeepingStamp(t, root, sourceFor(second))
+
+	fresh, err := parser.ParseTemplate(root, catalog)
+	require.NoError(t, err)
+	require.Equal(t, "/bbbb", fresh.(*templates.Template).RequestsHTTP[0].Path[0], "the parse must come from the file as it is now")
+}
