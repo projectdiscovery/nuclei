@@ -143,3 +143,27 @@ func TestSetWithExclusionsRefusesACollapsedExclusion(t *testing.T) {
 	require.NoError(t, input.SetWithExclusions("", "https://Drop.Example.com:443/"))
 	require.Equal(t, []string{"https://keep.example.com/"}, remainingInputs(input))
 }
+
+// TestIterateFiltersWhenAnExclusionRemovalFails covers the state a failed
+// removal leaves behind: the key is recorded as excluded but its entry is still
+// in the map, so the iteration has to filter it by key instead of trusting that
+// the entry is gone. A store cannot be made to fail one delete while still
+// scanning its entries, so the state is set here rather than provoked.
+func TestIterateFiltersWhenAnExclusionRemovalFails(t *testing.T) {
+	input := newExcludeTestProvider(t, "https://excluded.test/", "https://kept.test/")
+
+	meta := contextargs.NewMetaInput()
+	meta.Input = "https://excluded.test/"
+	key, err := meta.MarshalString()
+	require.NoError(t, err)
+
+	input.excludedHosts[key] = struct{}{}
+
+	// Without a failed removal the entry would have been deleted, so the fast
+	// path is what answers when the map still holds it.
+	require.Equal(t, []string{"https://excluded.test/", "https://kept.test/"}, remainingInputs(input))
+
+	input.exclusionsIncomplete = true
+	require.Equal(t, []string{"https://kept.test/"}, remainingInputs(input),
+		"an entry whose removal failed is still excluded from the scan")
+}
