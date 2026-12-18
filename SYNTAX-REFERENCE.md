@@ -4606,6 +4606,21 @@ description: |
 
 <hr />
 
+<div class="dd">
+
+<code>retries</code>  <i>whois.int</i>
+
+</div>
+<div class="dt">
+
+Retries is the number of times the query is sent again when it fails.
+
+Defaults to the scan's retries value. A cancelled scan is not retried.
+
+</div>
+
+<hr />
+
 
 
 
