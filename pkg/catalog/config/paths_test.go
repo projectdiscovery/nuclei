@@ -342,5 +342,8 @@ func TestSetTemplatesDirCleansAPlainSpelling(t *testing.T) {
 	}
 	config.setTemplatesDir("a" + string(filepath.Separator) + "jump" + string(filepath.Separator) + ".." + string(filepath.Separator) + "x")
 	require.Equal(t, root+string(filepath.Separator)+"a"+string(filepath.Separator)+"jump"+string(filepath.Separator)+".."+string(filepath.Separator)+"x", config.TemplatesDirectory)
-	require.Equal(t, filepath.Join(root, "b", "x"), config.GetTemplateDir())
+	// The resolved root is compared in its own spelling: a temp directory is a
+	// symlinked one on macOS, and a short name on Windows, and the resolution
+	// follows both.
+	require.Equal(t, CanonicalTemplatesPath(filepath.Join(root, "b", "x")), config.GetTemplateDir())
 }
