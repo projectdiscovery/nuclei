@@ -44,12 +44,17 @@ type sessionConfig struct {
 	onAbandon            func(error)
 }
 
+type savedGlobal struct {
+	previous goja.Value
+	bound    goja.Value
+}
+
 // session encapsulates the execution of a single JavaScript program, managing
 // its lifecycle, including preparation, execution, and cleanup.
 type session struct {
 	config sessionConfig
 
-	previousGlobals map[string]goja.Value
+	previousGlobals map[string]savedGlobal
 
 	resultChan chan gojaRunResult
 	state      sessionState
@@ -141,32 +146,41 @@ func (s *session) run() (goja.Value, error) {
 	return result.result, nil
 }
 
-// defineExecutionGlobal binds a name the execution reads as a global and returns
-// the value the runtime resolved for it before the binding, when there was one.
-// The binding is an own property of the execution's global object rather than a
-// plain Set, which refuses a name the runtime's globals already carry and are
-// frozen: that is how an argument shadows a built-in such as to_json, and how a
-// pooled runtime keeps its globals while an execution overrides one of them.
-func defineExecutionGlobal(runtime *goja.Runtime, name string, value any) goja.Value {
+// defineExecutionGlobal binds a name the execution reads as a global. It returns
+// the stale lexical binding the binding overwrote, when there was one, and the
+// bound value. The binding is an own property of the execution's global object
+// rather than a plain Set, which refuses a name the runtime's globals already
+// carry and are frozen: that is how an argument shadows a built-in such as
+// to_json, and how a pooled runtime keeps its globals while an execution
+// overrides one of them.
+func defineExecutionGlobal(runtime *goja.Runtime, name string, value any) (savedGlobal, bool) {
 	global := runtime.GlobalObject()
 	if global == nil {
-		return nil
+		return savedGlobal{}, false
 	}
-	previous := readExecutionGlobal(runtime, name)
 	jsValue := runtime.ToValue(value)
-	if err := global.DefineDataProperty(name, jsValue, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE); err != nil {
+	enumerable := goja.FLAG_TRUE
+	if name == globalThisName {
+		enumerable = goja.FLAG_FALSE
+	}
+	if err := global.DefineDataProperty(name, jsValue, goja.FLAG_TRUE, goja.FLAG_TRUE, enumerable); err != nil {
 		// A name the runtime's own scripts declared with var or function is not
 		// configurable, so it cannot be redefined. Set writes it, which is how an
 		// argument shadows such a built-in on a runtime that is not pooled.
 		_ = runtime.Set(name, jsValue)
-		return previous
+		return savedGlobal{}, false
 	}
-	// Set updates a top-level let binding a previous execution left in the
-	// runtime's stash, so an argument still wins over that stale binding. The own
-	// property above keeps Set on the execution's object, off a __proto__ setter
-	// and a frozen inherited global.
-	_ = runtime.Set(name, jsValue)
-	return previous
+	// A top-level let binding a previous execution left in the runtime's stash
+	// shadows the own property just defined. Set writes the stash binding, so it
+	// still wins over that stale value and has to be restored in cleanup.
+	resolved := readExecutionGlobal(runtime, name)
+	if resolved == nil || resolved.StrictEquals(jsValue) {
+		return savedGlobal{}, false
+	}
+	if err := runtime.Set(name, jsValue); err != nil {
+		return savedGlobal{}, false
+	}
+	return savedGlobal{previous: resolved, bound: jsValue}, true
 }
 
 // readExecutionGlobal returns the value the runtime resolves name to, including
@@ -181,15 +195,15 @@ func readExecutionGlobal(runtime *goja.Runtime, name string) (value goja.Value) 
 	return value
 }
 
-func (s *session) rememberPreviousGlobal(name string, previous goja.Value) {
-	if previous == nil {
+func (s *session) rememberPreviousGlobal(name string, saved savedGlobal, ok bool) {
+	if !ok {
 		return
 	}
 	if s.previousGlobals == nil {
-		s.previousGlobals = make(map[string]goja.Value)
+		s.previousGlobals = make(map[string]savedGlobal)
 	}
-	if _, ok := s.previousGlobals[name]; !ok {
-		s.previousGlobals[name] = previous
+	if _, exists := s.previousGlobals[name]; !exists {
+		s.previousGlobals[name] = saved
 	}
 }
 
@@ -197,9 +211,11 @@ func (s *session) prepareCommon() {
 	s.commonPrepared = true
 
 	s.config.runtime.ClearInterrupt()
-	s.rememberPreviousGlobal("template", defineExecutionGlobal(s.config.runtime, "template", s.config.args.TemplateCtx))
+	saved, ok := defineExecutionGlobal(s.config.runtime, "template", s.config.args.TemplateCtx)
+	s.rememberPreviousGlobal("template", saved, ok)
 	for k, v := range s.config.args.Args {
-		s.rememberPreviousGlobal(k, defineExecutionGlobal(s.config.runtime, k, v))
+		saved, ok := defineExecutionGlobal(s.config.runtime, k, v)
+		s.rememberPreviousGlobal(k, saved, ok)
 	}
 
 	executionCtx := s.config.ctx
@@ -280,8 +296,15 @@ func (s *session) cleanupCommon() {
 	}
 	s.commonCleaned = true
 
-	for name, previous := range s.previousGlobals {
-		_ = s.config.runtime.Set(name, previous)
+	for name, saved := range s.previousGlobals {
+		// restore only a stale lexical binding the argument still holds: a
+		// binding the script wrote keeps its value, and the argument value is
+		// compared instead of Set on a script-defined property so no setter runs.
+		current := readExecutionGlobal(s.config.runtime, name)
+		if current == nil || !current.StrictEquals(saved.bound) {
+			continue
+		}
+		_ = s.config.runtime.Set(name, saved.previous)
 	}
 	_ = s.config.runtime.GlobalObject().Delete("template")
 	for k := range s.config.args.Args {
