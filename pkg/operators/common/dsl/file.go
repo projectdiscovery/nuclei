@@ -40,10 +40,6 @@ type EvalContext struct {
 // fileHelperCall matches a file() invocation outside quoted strings.
 var fileHelperCall = regexp.MustCompile(`\bfile\s*\(`)
 
-func hasFileHelper(expression string) bool {
-	return fileHelperCall.MatchString(stripQuotedStrings(expression))
-}
-
 func registerFileHelper() {
 	_ = dsl.AddFunction(dsl.NewWithMultipleSignatures("file", []string{
 		"(path string) string",

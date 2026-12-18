@@ -43,8 +43,9 @@ func EvalWithContext(expression *govaluate.EvaluableExpression, values map[strin
 	}
 
 	source := expression.String()
-	bindNetwork := ctx.Options != nil && hasNetworkHelper(source)
-	bindFile := ctx.Files != nil && hasFileHelper(source)
+	stripped := stripQuotedStrings(source)
+	bindNetwork := ctx.Options != nil && networkHelperCall.MatchString(stripped)
+	bindFile := ctx.Files != nil && fileHelperCall.MatchString(stripped)
 	if !bindNetwork && !bindFile {
 		return expression.Evaluate(values)
 	}
