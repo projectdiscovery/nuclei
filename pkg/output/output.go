@@ -453,10 +453,6 @@ var defaultRedactKeys = []string{
 	"X-Api-Key",
 }
 
-// cookieHeaderValue is the value of one Cookie or Set-Cookie header, stopping
-// at a quote so a curl -H 'Cookie: ...' does not swallow the rest of the line.
-var cookieHeaderValue = regexp.MustCompile(`(?i)((?:Cookie|Set-Cookie)\s*:\s*)([^"'\r\n]*)`)
-
 // compiledRedaction holds the three shapes a key can take. A header value is
 // masked to the end of the line. Inside a cookie header, key=value stops at
 // the next cookie delimiter so neighbouring cookies stay. A query value keeps
@@ -468,6 +464,12 @@ type compiledRedaction struct {
 	// keysLower is the lowercase form of each key, parallel to the three
 	// pattern slices, for the literal-presence fast path in redactWithSet.
 	keysLower []string
+	// keys is the key as the operator wrote it. Matching is done on it rather
+	// than on keysLower, because lowercasing is not the same relation as the
+	// simple folding a case-insensitive regexp uses: a key like "\u0130" folds
+	// to itself but lowercases to "i", and matching the lowercased form would
+	// miss the header the regexp masked.
+	keys []string
 	// keysBytes is keysLower as bytes, so the fast path can search a
 	// lowercased buffer without converting a string per key per result.
 	keysBytes [][]byte
@@ -486,6 +488,7 @@ func compileRedactPatterns(keys []string) compiledRedaction {
 		set.cookies = append(set.cookies, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*=\s*["']?)([^"'&\r\n\s]*?)(;\s*[\w.-]+(?:=|;|\r|\n|$)|["'&\r\n\s]|$)`, quoted)))
 		set.queries = append(set.queries, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*=\s*["']?)([^"'&\r\n\s]*)(["'&\r\n\s]|$)`, quoted)))
 		set.keysLower = append(set.keysLower, strings.ToLower(key))
+		set.keys = append(set.keys, key)
 		set.keysBytes = append(set.keysBytes, []byte(strings.ToLower(key)))
 	}
 	return set
@@ -541,15 +544,9 @@ func redactWithSet(data string, set compiledRedaction) string {
 	if !set.markPresent(data, present) {
 		return data
 	}
-	data = applyRedact(data, filterPresent(set.headers, present))
+	data = redactHeaderValues(data, set, present)
 	if cookiePatterns := filterPresent(set.cookies, present); len(cookiePatterns) > 0 {
-		data = cookieHeaderValue.ReplaceAllStringFunc(data, func(match string) string {
-			parts := cookieHeaderValue.FindStringSubmatch(match)
-			if len(parts) != 3 {
-				return match
-			}
-			return parts[1] + applyRedact(parts[2], cookiePatterns)
-		})
+		data = redactCookieHeaderValues(data, cookiePatterns)
 	}
 	return redactOutsideCookieValues(data, filterPresent(set.queries, present))
 }
@@ -578,17 +575,16 @@ func redactOutsideCookieValues(data string, patterns []*regexp.Regexp) string {
 	if len(patterns) == 0 {
 		return data
 	}
-	locs := cookieHeaderValue.FindAllStringSubmatchIndex(data, -1)
-	if len(locs) == 0 {
+	matches := scanCookieHeaders(data)
+	if len(matches) == 0 {
 		return applyRedact(data, patterns)
 	}
 	var b strings.Builder
 	prev := 0
-	for _, loc := range locs {
-		valueStart, valueEnd := loc[4], loc[5]
-		b.WriteString(applyRedact(data[prev:valueStart], patterns))
-		b.WriteString(data[valueStart:valueEnd])
-		prev = valueEnd
+	for _, match := range matches {
+		b.WriteString(applyRedact(data[prev:match.valueStart], patterns))
+		b.WriteString(data[match.valueStart:match.valueEnd])
+		prev = match.valueEnd
 	}
 	b.WriteString(applyRedact(data[prev:], patterns))
 	return b.String()
