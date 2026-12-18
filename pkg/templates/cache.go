@@ -28,9 +28,6 @@ type parsedTemplate struct {
 	err      error
 	filePath string
 	modTime  time.Time
-	// strict records that the parse rejected unknown fields, so the entry
-	// answers a strict caller as well as a lax one.
-	strict bool
 }
 
 // setModTime sets the modification time of the file if it exists.
@@ -72,70 +69,30 @@ func (t *Cache) Has(template string) (*Template, []byte, error) {
 	return value.template, conversion.Bytes(value.raw), value.err
 }
 
-// Store stores a template with data and error. The caller hands over an
-// already-parsed template, so the entry answers a strict parser too.
+// Store stores a template with data and error
 func (t *Cache) Store(id string, tpl *Template, raw []byte, err error) {
-	t.StoreParsed(id, tpl, raw, err, true)
-}
-
-// StoreParsed stores a template along with the strictness its parse was
-// validated with. Engines can share one parsed cache, and a parse that accepted
-// unknown fields must not answer an engine that would reject them.
-func (t *Cache) StoreParsed(id string, tpl *Template, raw []byte, err error, strict bool) {
 	entry := parsedTemplate{
 		template: tpl,
 		err:      err,
 		raw:      conversion.String(raw),
 		filePath: id,
-		strict:   strict,
 	}
 
 	entry.setModTime(id)
 	_ = t.items.Set(id, entry)
 }
 
-// StoreWithoutRawParsed stores a template without raw data for memory
-// efficiency, along with the strictness its parse was validated with.
-func (t *Cache) StoreWithoutRawParsed(id string, tpl *Template, err error, strict bool) {
+// StoreWithoutRaw stores a template without raw data for memory efficiency
+func (t *Cache) StoreWithoutRaw(id string, tpl *Template, err error) {
 	entry := parsedTemplate{
 		template: tpl,
 		err:      err,
 		raw:      "",
 		filePath: id,
-		strict:   strict,
 	}
 
 	entry.setModTime(id)
 	_ = t.items.Set(id, entry)
-}
-
-// HasParsed returns a cached template only when its parse satisfies the
-// caller's strictness. A strict parse also answers a lax caller; a lax parse
-// does not answer a strict one.
-func (t *Cache) HasParsed(template string, strict bool) (*Template, []byte, error) {
-	value, ok := t.items.Get(template)
-	if !ok {
-		return nil, nil, nil
-	}
-
-	if strict && !value.strict {
-		return nil, nil, nil
-	}
-
-	if !value.isValid(template) {
-		t.items.Delete(template)
-
-		return nil, nil, nil
-	}
-
-	return value.template, conversion.Bytes(value.raw), value.err
-}
-
-// StoreWithoutRaw stores a template without raw data for memory efficiency.
-// The caller hands over an already-parsed template, so the entry answers a
-// strict parser too.
-func (t *Cache) StoreWithoutRaw(id string, tpl *Template, err error) {
-	t.StoreWithoutRawParsed(id, tpl, err, true)
 }
 
 // Get returns only the template without raw bytes
