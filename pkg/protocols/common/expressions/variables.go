@@ -489,7 +489,7 @@ func decodedSectionMarkers(data string) (string, []int) {
 // escapedSectionMarkerLen returns the length of the escaped § at the start of
 // data, in either case, or zero when there is none.
 func escapedSectionMarkerLen(data string) int {
-	for _, escaped := range []string{"%C2%A7", "%c2%a7", "%C2%A7", "%c2%A7"} {
+	for _, escaped := range []string{"%C2%A7", "%C2%a7", "%c2%A7", "%c2%a7"} {
 		if strings.HasPrefix(data, escaped) {
 			return len(escaped)
 		}
