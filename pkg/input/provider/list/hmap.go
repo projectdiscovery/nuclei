@@ -738,16 +738,22 @@ func (i *ListInputProvider) excludeTargets(values []string) {
 	})
 
 	for _, key := range keysToDelete {
-		i.excludedHosts[key] = struct{}{}
-		if err := i.hostMap.Del(key); err != nil {
-			// The entry survived the removal, so it is still part of the input:
-			// it stays in the counts and the iteration filters it by key, which
-			// keeps the zero-filtering pass for every other run.
-			i.exclusionsIncomplete = true
-			continue
-		}
-		i.excludedCount++
-		i.inputCount--
+		i.recordExclusion(key)
+	}
+}
+
+// recordExclusion counts a target as excluded and drops its entry. The count
+// follows the exclusion, not the removal: a target the map could not drop is
+// still kept out of the scan, so counting it here keeps Count in step with what
+// Iterate yields.
+func (i *ListInputProvider) recordExclusion(key string) {
+	i.excludedHosts[key] = struct{}{}
+	i.excludedCount++
+	i.inputCount--
+	if err := i.hostMap.Del(key); err != nil {
+		// The entry survived the removal, so the iteration filters it by key.
+		// The flag keeps the zero-filtering pass for every other run.
+		i.exclusionsIncomplete = true
 	}
 }
 

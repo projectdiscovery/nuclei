@@ -167,3 +167,26 @@ func TestIterateFiltersWhenAnExclusionRemovalFails(t *testing.T) {
 	require.Equal(t, []string{"https://kept.test/"}, remainingInputs(input),
 		"an entry whose removal failed is still excluded from the scan")
 }
+
+// TestRecordExclusionCountsATargetItCouldNotRemove covers the count a failed
+// removal leaves behind. The target is excluded from the scan either way, so it
+// has to leave the loaded count too, or Count reports more targets than the
+// iteration yields.
+func TestRecordExclusionCountsATargetItCouldNotRemove(t *testing.T) {
+	input := newExcludeTestProvider(t, "https://excluded.test/")
+
+	meta := contextargs.NewMetaInput()
+	meta.Input = "https://excluded.test/"
+	key, err := meta.MarshalString()
+	require.NoError(t, err)
+
+	// Closing the store makes the removal fail, which is what a write that
+	// cannot reach the disk looks like to the provider.
+	require.NoError(t, input.hostMap.Close())
+
+	input.recordExclusion(key)
+
+	require.True(t, input.exclusionsIncomplete, "the removal failed and the entry is still there")
+	require.EqualValues(t, 0, input.Count(), "an excluded target is not loaded work")
+	require.EqualValues(t, 1, input.excludedCount)
+}
