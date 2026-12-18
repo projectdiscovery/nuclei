@@ -1053,10 +1053,7 @@ func (t *TemplateManager) calculateChecksumMap(dir string) (map[string]string, e
 			// opened, and this walk runs while an update is in progress.
 			info, statErr := os.Stat(path)
 			if statErr != nil {
-				// A file this walk cannot inspect would be missing from the
-				// map, and the metadata written from it would describe a tree
-				// that is not the one on disk.
-				return errkit.Wrapf(statErr, "failed to inspect %s", path)
+				return statErr
 			}
 			if !info.Mode().IsRegular() {
 				return nil

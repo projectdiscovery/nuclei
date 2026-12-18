@@ -170,12 +170,25 @@ func (c *Config) templatesRoot() string {
 	c.m.Lock()
 	defer c.m.Unlock()
 
+	return c.templatesRootLocked()
+}
+
+// templatesRootLocked returns the configured root while c.m is held.
+func (c *Config) templatesRootLocked() string {
 	return c.TemplatesDirectory
 }
 
 // GetTemplateDir returns the nuclei templates directory absolute path
 func (c *Config) GetTemplateDir() string {
-	root := c.templatesRoot()
+	return resolveTemplateDir(c.templatesRoot())
+}
+
+// getTemplateDirLocked resolves the templates directory while c.m is held.
+func (c *Config) getTemplateDirLocked() string {
+	return resolveTemplateDir(c.templatesRootLocked())
+}
+
+func resolveTemplateDir(root string) string {
 	if strings.TrimSpace(root) == "" {
 		val, _ := filepath.Abs(root)
 
@@ -272,6 +285,11 @@ func (c *Config) GetActiveIgnoreFilePath() string {
 
 func (c *Config) GetTemplateIndexFilePath() string {
 	return filepath.Join(c.GetTemplateDir(), NucleiTemplatesIndexFileName)
+}
+
+// getTemplateIndexFilePathLocked returns the index path while c.m is held.
+func (c *Config) getTemplateIndexFilePathLocked() string {
+	return filepath.Join(c.getTemplateDirLocked(), NucleiTemplatesIndexFileName)
 }
 
 // GetChecksumFilePath returns checksum file path of nuclei templates
@@ -450,19 +468,12 @@ func (c *Config) WriteTemplatesIndex(index map[string]string) error {
 
 // writeTemplatesIndexLocked writes the index while c.m is held.
 func (c *Config) writeTemplatesIndexLocked(index map[string]string) error {
-	indexFile := c.GetTemplateIndexFilePath()
+	indexFile := c.getTemplateIndexFilePathLocked()
 
 	var buff bytes.Buffer
 
 	writer := csv.NewWriter(&buff)
 	for k, v := range index {
-		// A quoted CSV field turns a CRLF inside it into a single newline when
-		// the file is read back, so such a path would return as a different
-		// path and its record would be dropped. Refusing to persist is better
-		// than storing one that cannot round-trip: the next read rebuilds.
-		if strings.Contains(v, "\r\n") {
-			return errkit.Newf("templates index path %q holds a CRLF, which the index format cannot round-trip", v)
-		}
 		if err := writer.Write([]string{k, v}); err != nil {
 			return errkit.Newf("encode templates index entry %q: %v", k, err)
 		}

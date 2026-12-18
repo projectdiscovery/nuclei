@@ -208,6 +208,9 @@ func readTemplatesIndexFile(indexFile string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(records) == 0 {
+		return nil, fmt.Errorf("index file %q is empty", indexFile)
+	}
 
 	index := make(map[string]string, len(records))
 	for _, record := range records {
@@ -233,7 +236,7 @@ func GetNucleiTemplatesIndex() (map[string]string, error) {
 	DefaultConfig.m.Lock()
 	defer DefaultConfig.m.Unlock()
 
-	indexFile := DefaultConfig.GetTemplateIndexFilePath()
+	indexFile := DefaultConfig.getTemplateIndexFilePathLocked()
 	malformed := false
 	if fileutil.FileExists(indexFile) {
 		index, err := readTemplatesIndexFile(indexFile)
@@ -253,7 +256,7 @@ func GetNucleiTemplatesIndex() (map[string]string, error) {
 
 	// The walk runs on the root the catalog opens: a symlink retargeted since the
 	// root was configured would otherwise leave the walk reading the old target.
-	root := DefaultConfig.GetTemplateDir()
+	root := DefaultConfig.getTemplateDirLocked()
 
 	// empty index if templates are not installed
 	if !fileutil.FolderExists(root) {
@@ -272,13 +275,10 @@ func GetNucleiTemplatesIndex() (map[string]string, error) {
 		// Only a regular file can be a template. Reading a named pipe or a device
 		// blocks until someone opens the other end, and the config lock is held
 		// for this walk, so the walk must not open one. Stat does not open.
-		// Stat does not open the file, so this cannot block on a named pipe.
 		info, statErr := os.Stat(path)
 		if statErr != nil {
-			// The file may be a template this walk cannot see, so the index
-			// built here would have a gap. Do not persist it.
 			skipped = true
-			DefaultConfig.Logger.Verbose().Msgf("failed to inspect path=%v err=%v", path, statErr)
+			DefaultConfig.Logger.Verbose().Msgf("failed to stat template path=%v err=%v", path, statErr)
 			return nil
 		}
 		if !info.Mode().IsRegular() {

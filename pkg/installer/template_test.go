@@ -437,6 +437,35 @@ func TestFinalizeTemplateReleaseCommitsVersionLast(t *testing.T) {
 	})
 }
 
+func TestFinalizeTemplateReleaseCommitsVersionForCRLFTemplatesRoot(t *testing.T) {
+	if osutils.IsWindows() {
+		t.Skip("CR and LF are not legal in Windows directory names")
+	}
+
+	templatesDir := filepath.Join(t.TempDir(), "templates\r\nbackup")
+	require.NoError(t, os.MkdirAll(filepath.Join(templatesDir, "http"), 0o755))
+	templatePath := filepath.Join(templatesDir, "http", "official.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte("id: official\ninfo:\n  name: Official\n  author: test\n  severity: info\n"), 0644))
+
+	cfg := &config.Config{Logger: gologger.DefaultLogger}
+	cfg.SetConfigDir(t.TempDir())
+	cfg.SetTemplatesDir(templatesDir)
+	cfg.TemplateVersion = "v1.0.0"
+
+	previousConfig := config.DefaultConfig
+	config.DefaultConfig = cfg
+	t.Cleanup(func() { config.DefaultConfig = previousConfig })
+
+	tm := &TemplateManager{}
+	_, err := tm.finalizeTemplateRelease(cfg, newWrittenTemplates(t, templatePath), "v2.0.0")
+	require.NoError(t, err)
+	require.Equal(t, "v2.0.0", cfg.TemplateVersion)
+
+	index, err := config.GetNucleiTemplatesIndex()
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"official": templatePath}, index)
+}
+
 func TestChecksumMapRoundTripsCommaTemplatesRoot(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -690,6 +719,30 @@ func TestGetChecksumFromDirHandlesLegacyAndMalformedFiles(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, semiMap, got)
 	})
+}
+
+func TestCalculateChecksumMapReturnsStatError(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "http", "valid.yaml"), []byte("id: valid\n"), 0o644))
+
+	linkedPath := filepath.Join(root, "http", "linked.yaml")
+	if err := os.Symlink(filepath.Join(root, "http", "missing.yaml"), linkedPath); err != nil {
+		t.Skipf("symlinks are unavailable: %v", err)
+	}
+
+	oldConfigDir := config.DefaultConfig.GetConfigDir()
+	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.SetConfigDir(t.TempDir())
+	config.DefaultConfig.SetTemplatesDir(root)
+	t.Cleanup(func() {
+		config.DefaultConfig.SetConfigDir(oldConfigDir)
+		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	tm := &TemplateManager{}
+	_, err := tm.calculateChecksumMap(root)
+	require.Error(t, err)
 }
 
 func TestCalculateChecksumMap(t *testing.T) {
@@ -1125,7 +1178,7 @@ info:
 // into a single newline, so the writer keeps such a path in the legacy format.
 func TestChecksumFileRoundTripsAPathHoldingCRLF(t *testing.T) {
 	if osutils.IsWindows() {
-		t.Skip("a Windows directory name cannot hold a CR or LF, so the fixture cannot be created")
+		t.Skip("CR and LF are not legal in Windows directory names")
 	}
 	root := filepath.Join(t.TempDir(), "templates\r\nbackup")
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))

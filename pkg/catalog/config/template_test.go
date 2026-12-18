@@ -305,6 +305,33 @@ info:
 	require.Equal(t, index, rebuilt)
 }
 
+func TestGetNucleiTemplatesIndexRebuildsEmptyIndex(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgDir := t.TempDir()
+
+	oldConfigDir := DefaultConfig.GetConfigDir()
+	oldTemplatesDir := DefaultConfig.TemplatesDirectory
+	DefaultConfig.SetConfigDir(cfgDir)
+	DefaultConfig.SetTemplatesDir(tmpDir)
+	t.Cleanup(func() {
+		DefaultConfig.SetConfigDir(oldConfigDir)
+		DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	templatePath := filepath.Join(tmpDir, "http", "indexed.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(templatePath), 0o755))
+	require.NoError(t, os.WriteFile(templatePath, []byte("id: indexed-template\n"), 0o644))
+	require.NoError(t, os.WriteFile(DefaultConfig.GetTemplateIndexFilePath(), nil, 0o600))
+
+	index, err := GetNucleiTemplatesIndex()
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"indexed-template": templatePath}, index)
+
+	rebuilt, err := readTemplatesIndexFile(DefaultConfig.GetTemplateIndexFilePath())
+	require.NoError(t, err)
+	require.Equal(t, index, rebuilt)
+}
+
 func TestGetNucleiTemplatesIndexDoesNotPersistPartialRebuild(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfgDir := t.TempDir()
@@ -341,6 +368,42 @@ func TestGetNucleiTemplatesIndexDoesNotPersistPartialRebuild(t *testing.T) {
 	rebuilt, err := readTemplatesIndexFile(DefaultConfig.GetTemplateIndexFilePath())
 	require.NoError(t, err)
 	require.Equal(t, index, rebuilt)
+}
+
+func TestGetNucleiTemplatesIndexDoesNotPersistRebuildWhenStatFails(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgDir := t.TempDir()
+
+	oldConfigDir := DefaultConfig.GetConfigDir()
+	oldTemplatesDir := DefaultConfig.TemplatesDirectory
+	DefaultConfig.SetConfigDir(cfgDir)
+	DefaultConfig.SetTemplatesDir(tmpDir)
+	t.Cleanup(func() {
+		DefaultConfig.SetConfigDir(oldConfigDir)
+		DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	validPath := filepath.Join(tmpDir, "http", "valid.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(validPath), 0o755))
+	require.NoError(t, os.WriteFile(validPath, []byte("id: valid-template\n"), 0o644))
+
+	linkedPath := filepath.Join(tmpDir, "http", "linked.yaml")
+	targetPath := filepath.Join(t.TempDir(), "target.yaml")
+	if err := os.Symlink(targetPath, linkedPath); err != nil {
+		t.Skipf("symlinks are unavailable: %v", err)
+	}
+
+	malformed := "indexed-template," + filepath.Join(tmpDir, "templates") + ", backup/http/indexed.yaml\n"
+	require.NoError(t, os.WriteFile(DefaultConfig.GetTemplateIndexFilePath(), []byte(malformed), 0o600))
+
+	index, err := GetNucleiTemplatesIndex()
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"valid-template": validPath}, index)
+
+	require.NoError(t, os.WriteFile(targetPath, []byte("id: linked-template\n"), 0o644))
+	index, err = GetNucleiTemplatesIndex()
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"valid-template": validPath, "linked-template": linkedPath}, index)
 }
 
 func TestGetNucleiTemplatesIndexSkipsNonRegularEntriesWhileRebuilding(t *testing.T) {
@@ -482,9 +545,14 @@ func TestGetNucleiTemplatesIndexRebuildsWhenARecordNamesAMissingPath(t *testing.
 }
 
 // A path holding a CRLF cannot round-trip through a quoted CSV field, which
-// turns the pair into a single newline, so the writer refuses it rather than
-// storing a record that reads back as a different path.
-func TestWriteTemplatesIndexRefusesAPathHoldingCRLF(t *testing.T) {
+// turns the pair into a single newline, so the next read rebuilds it. The
+// write itself must still succeed, because template install and update fail
+// when the index cannot be written.
+func TestWriteTemplatesIndexWritesAPathHoldingCRLF(t *testing.T) {
+	if osutils.IsWindows() {
+		t.Skip("CR and LF are not legal in Windows directory names")
+	}
+
 	tmpDir := t.TempDir()
 	cfgDir := t.TempDir()
 
@@ -498,23 +566,13 @@ func TestWriteTemplatesIndexRefusesAPathHoldingCRLF(t *testing.T) {
 	})
 
 	path := filepath.Join(tmpDir, "templates\r\nbackup", "a.yaml")
-
-	// The writer refuses the record on every platform. Only the fixture that
-	// puts such a path on disk needs a filesystem that allows a CR or LF in a
-	// directory name.
-	err := DefaultConfig.WriteTemplatesIndex(map[string]string{"crlf-template": path})
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "CRLF")
-
-	if osutils.IsWindows() {
-		t.Skip("a Windows directory name cannot hold a CR or LF, so the fixture cannot be created")
-	}
-
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
 	require.NoError(t, os.WriteFile(path, []byte("id: crlf-template\n"), 0o644))
 
-	// The lookup still answers correctly: the write was refused, so the next
-	// read rebuilds from the templates on disk.
+	require.NoError(t, DefaultConfig.WriteTemplatesIndex(map[string]string{"crlf-template": path}))
+
+	// The lookup still answers correctly: the record does not survive the
+	// round trip, so the read rebuilds from the templates on disk.
 	index, readErr := GetNucleiTemplatesIndex()
 	require.NoError(t, readErr)
 	require.Equal(t, map[string]string{"crlf-template": path}, index)
