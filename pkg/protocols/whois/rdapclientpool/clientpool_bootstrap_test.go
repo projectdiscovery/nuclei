@@ -1,8 +1,10 @@
 package rdapclientpool
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,8 +15,43 @@ import (
 
 	"github.com/openrdap/rdap"
 	"github.com/openrdap/rdap/bootstrap"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestBootstrapRegistryResponseIsBounded(t *testing.T) {
+	options := types.DefaultOptions()
+	options.ExecutionId = t.Name()
+	client := newClient(options)
+
+	require.NotSame(t, client.http, client.bootstrap.HTTP)
+	transport, ok := client.bootstrap.HTTP.Transport.(*boundedTransport)
+	require.True(t, ok, "the bootstrap HTTP client is not bounded")
+	require.Equal(t, client.http.Transport, transport.base)
+
+	baseURL, err := url.Parse("https://bootstrap.test/rdap/")
+	require.NoError(t, err)
+	client.bootstrap.BaseURL = baseURL
+	transport.base = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, "https://bootstrap.test/rdap/dns.json", req.URL.String())
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(bytes.NewReader(bytes.Repeat([]byte("a"), maxRDAPResponseSize+1))),
+			Request:    req,
+		}, nil
+	})
+
+	_, err = client.servers(context.Background(), rdap.NewAutoRequest("example.com"))
+	require.ErrorIs(t, err, ErrResponseTooLarge)
+}
 
 // A query that names no server is answered on the servers of the IANA registry
 // for its query type. The registry is fetched once and then shared by every

@@ -266,8 +266,18 @@ func (c *Client) servers(ctx context.Context, request *rdap.Request) ([]*url.URL
 		return nil, ctx.Err()
 	}
 
+	var bootstrapTransport *boundedTransport
+	if c.bootstrap.HTTP != nil {
+		if transport, ok := c.bootstrap.HTTP.Transport.(*boundedTransport); ok {
+			bootstrapTransport = transport
+			bootstrapTransport.tooLarge = nil
+		}
+	}
 	answer, err := c.bootstrap.Lookup(question)
 	if err != nil {
+		if bootstrapTransport != nil && bootstrapTransport.tooLarge != nil {
+			return nil, bootstrapTransport.tooLarge
+		}
 		return nil, err
 	}
 	if len(answer.URLs) == 0 {
@@ -314,23 +324,27 @@ func Init(options *types.Options) error {
 func newClient(options *types.Options) *Client {
 	executionID := options.ExecutionId
 	timeout := options.GetTimeouts().HttpTimeout
-	httpClient := &http.Client{
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-				dialers := protocolstate.GetDialersWithId(executionID)
-				if dialers == nil || dialers.Fastdialer == nil {
-					return nil, fmt.Errorf("dialers not initialized for %s", executionID)
-				}
-				return dialers.Fastdialer.Dial(ctx, network, address)
-			},
+	baseTransport := &http.Transport{
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			dialers := protocolstate.GetDialersWithId(executionID)
+			if dialers == nil || dialers.Fastdialer == nil {
+				return nil, fmt.Errorf("dialers not initialized for %s", executionID)
+			}
+			return dialers.Fastdialer.Dial(ctx, network, address)
 		},
-		Timeout: timeout,
+	}
+	httpClient := &http.Client{
+		Transport: baseTransport,
+		Timeout:   timeout,
 	}
 
 	client := &Client{
 		http: httpClient,
 		bootstrap: &bootstrap.Client{
-			HTTP: httpClient,
+			HTTP: &http.Client{
+				Transport: &boundedTransport{base: baseTransport},
+				Timeout:   timeout,
+			},
 		},
 	}
 	if options.Verbose || options.Debug || options.DebugRequests || options.DebugResponse {
