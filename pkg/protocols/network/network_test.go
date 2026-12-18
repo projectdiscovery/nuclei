@@ -147,6 +147,12 @@ func TestCompileRejectsReadSizeAboveMax(t *testing.T) {
 	require.ErrorContains(t, newRequest(maxReadSize+1, 0).Compile(executerOpts), "invalid read-size")
 	require.NoError(t, newRequest(0, maxReadSize).Compile(executerOpts))
 	require.ErrorContains(t, newRequest(0, maxReadSize+1).Compile(executerOpts), "invalid read")
+
+	// read-all replaces the size with -1 before the read, so the size is not
+	// used and a large one is not refused.
+	readAll := newRequest(maxReadSize+1, 0)
+	readAll.ReadAll = true
+	require.NoError(t, readAll.Compile(executerOpts))
 }
 
 func TestRequestsIncludesPayloadExecutions(t *testing.T) {

@@ -182,7 +182,9 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	if request.ReadSize < -1 {
 		return errors.Errorf("invalid read-size %d: use -1 to read all, or a positive size", request.ReadSize)
 	}
-	if request.ReadSize > maxReadSize {
+	// read-all replaces the size with -1 before the read, so a size that is
+	// never used is not refused for being large.
+	if !request.ReadAll && request.ReadSize > maxReadSize {
 		return errors.Errorf("invalid read-size %d: maximum is %d bytes", request.ReadSize, maxReadSize)
 	}
 	for _, input := range request.Inputs {
