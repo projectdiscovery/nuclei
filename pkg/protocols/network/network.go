@@ -16,8 +16,12 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network/networkclientpool"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
-	"github.com/projectdiscovery/utils/reader"
 )
+
+// maxReadSize caps a single network read for read-size and per-input read so
+// a template cannot trigger an out-of-range slice panic or an unbounded
+// allocation. It is large enough for templates that read more than 8 MiB.
+const maxReadSize = 64 * 1024 * 1024
 
 // Request contains a Network protocol request to be made from a template
 type Request struct {
@@ -178,12 +182,12 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	if request.ReadSize < -1 {
 		return errors.Errorf("invalid read-size %d: use -1 to read all, or a positive size", request.ReadSize)
 	}
-	if request.ReadSize > int(reader.MaxReadSize) {
-		return errors.Errorf("invalid read-size %d: maximum is %d bytes", request.ReadSize, reader.MaxReadSize)
+	if request.ReadSize > maxReadSize {
+		return errors.Errorf("invalid read-size %d: maximum is %d bytes", request.ReadSize, maxReadSize)
 	}
 	for _, input := range request.Inputs {
-		if input.Read > int(reader.MaxReadSize) {
-			return errors.Errorf("invalid read %d for input: maximum is %d bytes", input.Read, reader.MaxReadSize)
+		if input != nil && input.Read > maxReadSize {
+			return errors.Errorf("invalid read %d for input: maximum is %d bytes", input.Read, maxReadSize)
 		}
 	}
 

@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/projectdiscovery/utils/reader"
 )
 
 // Compile rejects a read-size below -1, but ConnReadNWithTimeout is exported, so
@@ -26,8 +24,9 @@ func TestConnReadNWithTimeoutNegativeReadSize(t *testing.T) {
 	require.Error(t, err)
 }
 
-// A positive size above the reader cap has to come back as an error instead of
-// allocating that many bytes or panicking on an out-of-range length.
+// A size above maxReadSize has to come back as an error instead of allocating
+// that many bytes or panicking on an out-of-range length, while the maximum
+// itself is still accepted.
 func TestConnReadNWithTimeoutLargeReadSize(t *testing.T) {
 	client, server := net.Pipe()
 	t.Cleanup(func() {
@@ -35,7 +34,14 @@ func TestConnReadNWithTimeoutLargeReadSize(t *testing.T) {
 		_ = server.Close()
 	})
 
-	for _, n := range []int64{reader.MaxReadSize + 1, math.MaxInt64} {
+	go func() {
+		_, _ = server.Write([]byte("x"))
+	}()
+	data, err := ConnReadNWithTimeout(client, maxReadSize, time.Second)
+	require.NoError(t, err)
+	require.Equal(t, "x", string(data))
+
+	for _, n := range []int64{maxReadSize + 1, math.MaxInt64} {
 		_, err := ConnReadNWithTimeout(client, n, 50*time.Millisecond)
 		require.ErrorContains(t, err, "invalid read size")
 	}
