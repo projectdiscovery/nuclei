@@ -34,8 +34,8 @@ type (
 		Username string
 		Password string
 		DbName   string
-		Timeout  int // Timeout is in seconds.
-		SSLMode  string
+		Timeout  int    // Timeout is in seconds.
+		SSLMode  string // SSLMode is "disable" by default, or "require", "verify-ca", or "verify-full". Every TLS mode verifies the certificate chain and hostname.
 	}
 )
 
