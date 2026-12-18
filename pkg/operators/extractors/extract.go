@@ -340,15 +340,27 @@ func bindTimeLiterals(source, expression string, data map[string]interface{}) (s
 		literal := expression[start:i]
 		marked := literalIndex < len(markedLiterals) && markedLiterals[literalIndex]
 		literalIndex++
-		if !marked || len(literal) > maxTimeLiteralLen {
+		if !marked {
 			continue
 		}
-		if !strings.ContainsAny(literal, "-:") {
+		// An escape takes two bytes for one, so a literal longer than twice the
+		// limit cannot decode to text a TIME constant holds, and is skipped
+		// without copying it.
+		if len(literal) > 2*maxTimeLiteralLen {
 			continue
 		}
 
 		literalText, ok := dslmarkers.SingleLiteral(literal)
 		if !ok {
+			continue
+		}
+		// The limit and the shape are read from the decoded text: an escaped
+		// literal can be nearly twice as long as the date it decodes to, and an
+		// escape can hide the '-' that makes it a date at all.
+		if len(literalText) > maxTimeLiteralLen {
+			continue
+		}
+		if !strings.ContainsAny(literalText, "-:") {
 			continue
 		}
 

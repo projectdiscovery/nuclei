@@ -190,3 +190,14 @@ func TestResolvedStringParameterNamesKeepsLongDigitRun(t *testing.T) {
 	require.Len(t, names, 1)
 	require.Contains(t, names, expression)
 }
+
+// TestExtractDSLBindsAnEscapedTimeLiteral covers a literal whose escapes make it
+// longer than a TIME constant can hold while the text it decodes to is short
+// enough: the limit is read from the decoded text, so the date still becomes a
+// TIME constant instead of reaching the helper as Unix seconds.
+func TestExtractDSLBindsAnEscapedTimeLiteral(t *testing.T) {
+	extractor := compileDSLExtractor(t, `to_upper('\2\0\2\6\-\1\2\-\1\7\ \1\0\:\0\0\:\0{{last}}')`)
+
+	got := extractor.ExtractDSL(map[string]interface{}{"last": "0"})
+	require.Equal(t, map[string]struct{}{"2026-12-17 10:00:00": {}}, got)
+}
