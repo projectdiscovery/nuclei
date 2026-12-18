@@ -49,6 +49,8 @@ type sessionConfig struct {
 type session struct {
 	config sessionConfig
 
+	previousGlobals map[string]goja.Value
+
 	resultChan chan gojaRunResult
 	state      sessionState
 
@@ -139,37 +141,65 @@ func (s *session) run() (goja.Value, error) {
 	return result.result, nil
 }
 
-// defineExecutionGlobal binds a name the execution reads as a global. It is an
-// own property of the execution's global object rather than a plain Set, which
-// refuses a name the runtime's globals already carry and are frozen: that is how
-// an argument shadows a built-in such as to_json, and how a pooled runtime keeps
-// its globals while an execution overrides one of them.
-func defineExecutionGlobal(runtime *goja.Runtime, name string, value any) {
+// defineExecutionGlobal binds a name the execution reads as a global and returns
+// the value the runtime resolved for it before the binding, when there was one.
+// The binding is an own property of the execution's global object rather than a
+// plain Set, which refuses a name the runtime's globals already carry and are
+// frozen: that is how an argument shadows a built-in such as to_json, and how a
+// pooled runtime keeps its globals while an execution overrides one of them.
+func defineExecutionGlobal(runtime *goja.Runtime, name string, value any) goja.Value {
 	global := runtime.GlobalObject()
 	if global == nil {
+		return nil
+	}
+	previous := readExecutionGlobal(runtime, name)
+	jsValue := runtime.ToValue(value)
+	if err := global.DefineDataProperty(name, jsValue, goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE); err != nil {
+		// A name the runtime's own scripts declared with var or function is not
+		// configurable, so it cannot be redefined. Set writes it, which is how an
+		// argument shadows such a built-in on a runtime that is not pooled.
+		_ = runtime.Set(name, jsValue)
+		return previous
+	}
+	// Set updates a top-level let binding a previous execution left in the
+	// runtime's stash, so an argument still wins over that stale binding. The own
+	// property above keeps Set on the execution's object, off a __proto__ setter
+	// and a frozen inherited global.
+	_ = runtime.Set(name, jsValue)
+	return previous
+}
+
+// readExecutionGlobal returns the value the runtime resolves name to, including
+// a top-level lexical binding a previous execution left in its stash, or nil if
+// there is none or it cannot be read.
+func readExecutionGlobal(runtime *goja.Runtime, name string) (value goja.Value) {
+	if ex := runtime.Try(func() {
+		value = runtime.Get(name)
+	}); ex != nil {
+		return nil
+	}
+	return value
+}
+
+func (s *session) rememberPreviousGlobal(name string, previous goja.Value) {
+	if previous == nil {
 		return
 	}
-	// Set first, as on a runtime without pooled executions: it updates a
-	// top-level let binding a previous execution left in the runtime's stash, so
-	// an argument still wins over that stale binding.
-	if err := runtime.Set(name, value); err == nil {
-		return
+	if s.previousGlobals == nil {
+		s.previousGlobals = make(map[string]goja.Value)
 	}
-	// A name the runtime's globals already carry is frozen on a pooled runtime,
-	// so Set cannot assign to the inherited property. An own property on the
-	// execution's global object shadows it instead; a name the runtime's own
-	// scripts declared with var or function is not configurable, so it cannot be
-	// redefined the other way round.
-	_ = global.DefineDataProperty(name, runtime.ToValue(value), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE)
+	if _, ok := s.previousGlobals[name]; !ok {
+		s.previousGlobals[name] = previous
+	}
 }
 
 func (s *session) prepareCommon() {
 	s.commonPrepared = true
 
 	s.config.runtime.ClearInterrupt()
-	defineExecutionGlobal(s.config.runtime, "template", s.config.args.TemplateCtx)
+	s.rememberPreviousGlobal("template", defineExecutionGlobal(s.config.runtime, "template", s.config.args.TemplateCtx))
 	for k, v := range s.config.args.Args {
-		defineExecutionGlobal(s.config.runtime, k, v)
+		s.rememberPreviousGlobal(k, defineExecutionGlobal(s.config.runtime, k, v))
 	}
 
 	executionCtx := s.config.ctx
@@ -250,6 +280,9 @@ func (s *session) cleanupCommon() {
 	}
 	s.commonCleaned = true
 
+	for name, previous := range s.previousGlobals {
+		_ = s.config.runtime.Set(name, previous)
+	}
 	_ = s.config.runtime.GlobalObject().Delete("template")
 	for k := range s.config.args.Args {
 		_ = s.config.runtime.GlobalObject().Delete(k)
