@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"runtime/pprof"
 	"runtime/trace"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,7 +39,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/uncover"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
-	"github.com/projectdiscovery/nuclei/v3/pkg/templates/extensions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -106,10 +106,33 @@ func main() {
 
 		successCounter := 0
 		errorCounter := 0
+		excludedDirs := config.GetKnownMiscDirectories()
+		for i, dir := range excludedDirs {
+			excludedDirs[i] = filepath.Base(dir)
+		}
 		for _, item := range options.Templates {
-			err := filepath.WalkDir(item, func(iterItem string, d fs.DirEntry, err error) error {
-				if err != nil || d.IsDir() || !strings.HasSuffix(iterItem, extensions.YAML) {
-					// skip non yaml files
+			root, err := filepath.Abs(item)
+			if err != nil {
+				options.Logger.Error().Msgf("could not resolve %s: %s\n", item, err)
+				errorCounter++
+				continue
+			}
+			err = filepath.WalkDir(root, func(iterItem string, d fs.DirEntry, err error) error {
+				if iterItem != root && d != nil && d.IsDir() && slices.ContainsFunc(excludedDirs, func(name string) bool {
+					return strings.EqualFold(name, d.Name())
+				}) {
+					// Do not open directories that cannot contribute a template.
+					return fs.SkipDir
+				}
+				if err != nil {
+					// a path that cannot be read is not a template that signed
+					options.Logger.Error().Msgf("could not read %s: %s\n", iterItem, err)
+					errorCounter++
+					return nil
+				}
+				if d.IsDir() || !config.IsTemplateWithRoot(iterItem, root) || !templates.CanSignTemplatePath(iterItem) {
+					// skip what the loader skips (.git, .github, helpers) and what
+					// -sign cannot sign
 					return nil
 				}
 
@@ -127,9 +150,16 @@ func main() {
 			})
 			if err != nil {
 				options.Logger.Error().Msgf("%s\n", err)
+				errorCounter++
 			}
 		}
 		options.Logger.Info().Msgf("All templates signatures were elaborated success=%d failed=%d\n", successCounter, errorCounter)
+		if errorCounter > 0 {
+			// A step that signs a template set reads the exit status, not the
+			// log: a run that could not sign everything it was given has not
+			// succeeded, and reporting zero would let it pass unnoticed.
+			fatalf("Could not sign %d template(s)\n", errorCounter)
+		}
 		return
 	}
 
