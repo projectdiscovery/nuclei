@@ -139,11 +139,12 @@ func connectWithOptions(ctx context.Context, executionId string, opts RedisOptio
 func redisClientOptions(executionId string, opts RedisOptions) *redis.Options {
 	host := strings.TrimSuffix(strings.TrimPrefix(opts.Host, "["), "]")
 	clientOpts := &redis.Options{
-		Addr:          net.JoinHostPort(host, strconv.Itoa(opts.Port)),
-		Password:      opts.Password,
-		DB:            opts.DB,
-		Dialer:        redisDialer(executionId),
-		DialerRetries: dialAttempts,
+		Addr:                  net.JoinHostPort(host, strconv.Itoa(opts.Port)),
+		Password:              opts.Password,
+		DB:                    opts.DB,
+		Dialer:                redisDialer(executionId),
+		DialerRetries:         dialAttempts,
+		ContextTimeoutEnabled: true,
 	}
 	if opts.Timeout > 0 {
 		timeout := time.Duration(opts.Timeout) * time.Second
