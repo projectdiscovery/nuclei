@@ -354,7 +354,15 @@ type referencedName struct {
 // It reads a template value and reports what that value depends on, so a
 // caller can work out which values have to be evaluated before it.
 func ReferencedNames(data string) []string {
-	reads := braceReferences(data)
+	return ReferencedNamesWithDeclared(data, nil)
+}
+
+// ReferencedNamesWithDeclared returns the names data reads when declared holds
+// the keys a plain placeholder can name. A marker whose whole text is a
+// declared key reads only that key, so the expression tokens of a hyphenated
+// key such as {{x-csrf-token}} are not reported as separate reads.
+func ReferencedNamesWithDeclared(data string, declared map[string]struct{}) []string {
+	reads := braceReferences(data, declared)
 	reads = append(reads, sectionReferences(data)...)
 	slices.SortStableFunc(reads, func(a, b referencedName) int { return a.pos - b.pos })
 
@@ -398,7 +406,7 @@ func CallsHelper(data string) bool {
 }
 
 // braceReferences returns the names read by the {{ }} markers in data.
-func braceReferences(data string) []referencedName {
+func braceReferences(data string, declared map[string]struct{}) []referencedName {
 	var reads []referencedName
 
 	// Markers are returned in order, so each one is found after the last.
@@ -417,6 +425,18 @@ func braceReferences(data string) []referencedName {
 		pos += searched
 		searched = pos + len(match[0])
 
+		// A marker that names a declared key, or that is a single name, reads
+		// that name alone. The expression parser reads the hyphens in
+		// "{{x-csrf-token}}" as a subtraction and would report "token" as a
+		// dependency, which closes a cycle when a declared key of that spelling
+		// exists, even though the renderer substitutes the whole name by exact
+		// lookup.
+		if _, isDeclared := declared[match[1]]; isDeclared || markerNameOnly(match[1]) {
+			reads = append(reads, referencedName{pos: pos, name: match[1]})
+
+			continue
+		}
+
 		// A marker can hold another marker in a helper's string argument, as in
 		// {{to_upper('{{second}}')}}. The parser reads that argument as a string
 		// literal, so the names come from the markers inside it.
@@ -431,7 +451,7 @@ func braceReferences(data string) []referencedName {
 			searched = end
 
 			// The markers inside the outer one name what it reads.
-			for _, name := range ReferencedNames(outer) {
+			for _, name := range ReferencedNamesWithDeclared(outer, declared) {
 				reads = append(reads, referencedName{pos: pos, name: name})
 			}
 
@@ -445,17 +465,15 @@ func braceReferences(data string) []referencedName {
 			continue
 		}
 
-		// A plain name and an expression that reads names both parse to the
-		// names they read, so one parse covers both.
+		// What reaches here is an expression or a helper call, and both parse to
+		// the names they read.
 		compiled, err := compileExpression(match[1])
 
-		// A marker that names no variable can still name a key: a key does not
-		// have to be an identifier, so "{{123}}" reads the key "123" even
-		// though it parses as a number. The renderer gives an exact key
-		// precedence over the expression the marker parses to, so a marker that
-		// is not a call is a candidate in its own right as well: "{{a+b}}" reads
-		// the key "a+b" when one is declared. The caller drops the candidates
-		// that are not declared keys.
+		// The renderer gives an exact key precedence over the expression the
+		// marker parses to, so the marker's own text is a candidate name beside
+		// the names it reads. A call is the exception, unless it fails to parse
+		// or reads nothing. The caller drops the candidates that are not
+		// declared keys.
 		if err != nil || len(compiled.Vars()) == 0 || !isCallMarker(match[1]) {
 			reads = append(reads, referencedName{pos: pos, name: match[1]})
 		}
@@ -492,6 +510,27 @@ func outerMarkerEnd(data string, start int) int {
 	}
 
 	return -1
+}
+
+// markerNameOnly reports whether the text between two braces is a single name
+// rather than an expression: letters, digits, underscores, hyphens and dots. A
+// name can hold a hyphen or a dot, which the expression parser reads as an
+// operator or a field, and the renderer still substitutes the whole name.
+func markerNameOnly(text string) bool {
+	if text == "" {
+		return false
+	}
+
+	for index := 0; index < len(text); index++ {
+		switch char := text[index]; {
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9':
+		case char == '_' || char == '-' || char == '.':
+		default:
+			return false
+		}
+	}
+
+	return true
 }
 
 // isCallMarker reports whether a marker is a helper call, whose arguments name

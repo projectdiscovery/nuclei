@@ -125,7 +125,7 @@ func (variables *Variable) EvaluateScope(scope *Scope) Evaluation {
 		staticValues = nil
 	}
 
-	variables.forEachInOrder(func(key string, value interface{}) {
+	variables.ForEachInOrder(func(key string, value interface{}) {
 		if existingValue, ok := combined.get(key); ok && existingValue.kind == scopeValueData {
 			result[key] = existingValue.value
 			combined.AddDataValue(key, existingValue.value)
@@ -243,7 +243,7 @@ func (variables *Variable) EvaluateWithInteractshScope(scope *Scope, interact re
 
 	var interactURLs []string
 
-	variables.forEachInOrder(func(key string, value interface{}) {
+	variables.ForEachInOrder(func(key string, value interface{}) {
 		if existingValue, ok := combined.get(key); ok && existingValue.kind == scopeValueData {
 			result[key] = existingValue.value
 			combined.AddDataValue(key, existingValue.value)
@@ -328,10 +328,10 @@ func renderVariableValueWithInteractsh(expression string, combinedMap map[string
 	return result.Text, result.InteractURLs
 }
 
-// forEachInOrder visits the variables in the order their values can be
+// ForEachInOrder visits the variables in the order their values can be
 // evaluated. A variable added after the order was recorded leaves it
 // incomplete, and the insertion order is used instead.
-func (variables *Variable) forEachInOrder(fn func(key string, value interface{})) {
+func (variables *Variable) ForEachInOrder(fn func(key string, value interface{})) {
 	if len(variables.evalOrder) != variables.Len() {
 		variables.ForEach(fn)
 
@@ -465,13 +465,15 @@ func (variables *Variable) orderByReference() []string {
 	})
 
 	index := make(map[string]int, len(names))
+	declared := make(map[string]struct{}, len(names))
 	for i, name := range names {
 		index[name] = i
+		declared[name] = struct{}{}
 	}
 
 	reads := make([][]int, len(names))
 	for i, name := range names {
-		for _, reference := range expressions.ReferencedNames(values[name]) {
+		for _, reference := range expressions.ReferencedNamesWithDeclared(values[name], declared) {
 			if j, ok := index[reference]; ok && j != i {
 				reads[i] = append(reads[i], j)
 			}
