@@ -113,10 +113,12 @@ func (e *Engine) ExecuteScanWithOpts(ctx context.Context, templatesList []*templ
 func (e *Engine) executeTemplateSpray(ctx context.Context, templatesList []*templates.Template, target provider.InputProvider) *atomic.Bool {
 	results := &atomic.Bool{}
 
-	// wp is workpool that contains different waitgroups for
-	// headless and non-headless templates
-	wp := e.GetWorkPool()
-	defer wp.Wait()
+	// The pool is the engine's, so these templates share -c / -headc with the
+	// self-contained templates of the same scan. This loop waits only for the
+	// goroutines it started, never on the pool itself: another part of the scan
+	// adds to the same pool while this one runs.
+	var dispatched sync.WaitGroup
+	defer dispatched.Wait()
 
 	for _, template := range templatesList {
 
@@ -127,7 +129,7 @@ func (e *Engine) executeTemplateSpray(ctx context.Context, templatesList []*temp
 		}
 
 		// resize check point - nop if there are no changes
-		wp.RefreshWithConfigContext(ctx, e.GetWorkPoolConfig())
+		wp := e.workPoolWithContext(ctx)
 
 		templateType := template.Type()
 		var wg *syncutil.AdaptiveWaitGroup
@@ -147,7 +149,9 @@ func (e *Engine) executeTemplateSpray(ctx context.Context, templatesList []*temp
 				return results
 			}
 		}
+		dispatched.Add(1)
 		go func(tpl *templates.Template, sharedBudget bool) {
+			defer dispatched.Done()
 			defer wg.Done()
 			if sharedBudget {
 				defer e.options.ReleaseTemplateThread()

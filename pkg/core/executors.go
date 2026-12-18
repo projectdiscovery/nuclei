@@ -29,15 +29,16 @@ func (e *Engine) executeAllSelfContained(ctx context.Context, alltemplates []*te
 	// A self-contained template is a template execution like any other, so the
 	// template pools bound it too: -c and -headc limit the templates running in
 	// parallel, and without a slot every self-contained template of the scan
-	// would start at once.
-	wp := e.GetWorkPool()
+	// would start at once. The pool is the engine's, so a self-contained template
+	// and a template running on targets share one budget: a pool of their own
+	// would let -c 1 run two templates at once.
 	for _, v := range alltemplates {
 		select {
 		case <-ctx.Done():
 			return
 		default:
 		}
-		wp.RefreshWithConfigContext(ctx, e.GetWorkPoolConfig())
+		wp := e.workPoolWithContext(ctx)
 		pool := wp.Default
 		if v.Type() == types.HeadlessProtocol {
 			pool = wp.Headless
@@ -341,10 +342,11 @@ func (e *Engine) hostSprayResumeInfo() (*generalTypes.ResumeInfo, *generalTypes.
 func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*templates.Template, target *contextargs.MetaInput, results *atomic.Bool) {
 	// all templates are executed on single target
 
-	// wp is workpool that contains different waitgroups for
-	// headless and non-headless templates
-	// global waitgroup should not be used here
-	wp := e.GetWorkPool()
+	// Host spray keeps a pool of its own: -c is per host in this mode, as
+	// lib/config.go documents TemplateConcurrency and HeadlessTemplateConcurrency,
+	// so these templates take slots of this target's pool. Self-contained
+	// templates and template spray share the engine's pool instead.
+	wp := NewWorkPool(e.GetWorkPoolConfig())
 	defer wp.Wait()
 
 	// reported is set once a skip event stands for the target's own address

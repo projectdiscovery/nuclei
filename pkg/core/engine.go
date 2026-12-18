@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"sync"
 
 	"github.com/projectdiscovery/gologger"
@@ -127,7 +128,15 @@ func (e *Engine) ExecuterOptions() *protocols.ExecutorOptions {
 
 // WorkPool returns the worker pool for the engine
 func (e *Engine) WorkPool() *WorkPool {
+	return e.workPoolWithContext(context.Background())
+}
+
+// workPoolWithContext is WorkPool for a dispatch that has to stop when its scan
+// does. Shrinking the pool waits for in-flight slots to come back, and only the
+// scan's context can cut that wait short, so a dispatch passes its own context
+// instead of the background one.
+func (e *Engine) workPoolWithContext(ctx context.Context) *WorkPool {
 	// resize check point - nop if there are no changes
-	e.workPool.RefreshWithConfig(e.GetWorkPoolConfig())
+	e.workPool.RefreshWithConfigContext(ctx, e.GetWorkPoolConfig())
 	return e.workPool
 }
