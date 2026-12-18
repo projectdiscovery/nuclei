@@ -123,7 +123,7 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 	var workflowTemplates []*Template
 	// A scan drops a subtemplate it may not run. Validation has to say so
 	// instead of reporting a workflow valid whose steps will never execute, so
-	// the skips are collected and returned as an error when validating.
+	// the skips are collected and reported once the step has been walked.
 	var skippedSubtemplates []string
 
 	caps := CapabilitiesFromOptions(options.Options)
@@ -191,8 +191,17 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 		workflowTemplates = append(workflowTemplates, template)
 	}
 
+	// A scan drops a step it may not run and carries on, so validation reports the
+	// same step the same way: a warning that names what will not run. The exit
+	// status stays with the structural errors, which is what -validate does for a
+	// template the scan skips when it is named directly.
 	if options.Options.Validate && len(skippedSubtemplates) > 0 {
-		return fmt.Errorf("workflow step %s selects templates a scan would skip: %s", describeWorkflowStep(workflow), strings.Join(skippedSubtemplates, "; "))
+		message := fmt.Sprintf("Workflow step %s selects templates a scan would skip: %s", describeWorkflowStep(workflow), strings.Join(skippedSubtemplates, "; "))
+		if options.Logger != nil {
+			options.Logger.Warning().Msgf("%s\n", message)
+		} else {
+			gologger.Warning().Msgf("%s\n", message)
+		}
 	}
 
 	finalTemplates, _, _ := ClusterTemplates(workflowTemplates, options.Copy())
