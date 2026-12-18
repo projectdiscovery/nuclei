@@ -360,32 +360,26 @@ func (e *NucleiEngine) ExecuteCallbackWithCtx(ctx context.Context, callback ...f
 
 	e.resetResumeProgress()
 
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_ = e.engine.ExecuteScanWithOpts(ctx, templatesAndWorkflows, e.inputProvider, false)
-	}()
+	_ = e.engine.ExecuteScanWithOpts(ctx, templatesAndWorkflows, e.inputProvider, false)
 
-	// wait for context to be cancelled
-	select {
-	case <-ctx.Done():
-		<-wait(&wg) // wait for scan to finish
+	// The scan ends either because it finished or because ctx was cancelled,
+	// and in a cancelled scan the two happen at almost the same instant: the
+	// cancel arrives while the scan is unwinding. Deciding on ctx.Err() after
+	// the scan returns makes the answer depend on the context's state, not on
+	// which of the two landed first.
 
+	if err := ctx.Err(); err != nil {
 		// Only a cancelled scan saves its progress; a finished scan has nothing
 		// to resume.
 		if e.opts.Resume != "" {
-			err := e.saveResumeCfg()
-			if err != nil {
+			if saveErr := e.saveResumeCfg(); saveErr != nil {
 				// Join the save error so the caller learns the file was not
 				// written, while errors.Is still matches the context error.
-				return errors.Join(ctx.Err(), err)
+				return errors.Join(err, saveErr)
 			}
 		}
 
-		return ctx.Err()
-	case <-wait(&wg):
-		// scan finished
+		return err
 	}
 	return nil
 }
@@ -448,16 +442,6 @@ func NewNucleiEngine(options ...NucleiSDKOptions) (*NucleiEngine, error) {
 // GetParser returns the template parser with cache
 func (e *NucleiEngine) GetParser() *templates.Parser {
 	return e.parser
-}
-
-// wait for a waitgroup to finish
-func wait(wg *sync.WaitGroup) <-chan struct{} {
-	ch := make(chan struct{})
-	go func() {
-		defer close(ch)
-		wg.Wait()
-	}()
-	return ch
 }
 
 // GetClusterTemplateIDs returns the template IDs for a given cluster ID
