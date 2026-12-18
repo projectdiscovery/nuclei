@@ -3,8 +3,11 @@ package matchers
 import (
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/projectdiscovery/govaluate"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 )
 
 // Matcher is used to match a part in the output from a protocol.
@@ -232,7 +235,9 @@ func (matcher *Matcher) NeedsResponse() bool {
 			}
 		}
 	}
-	return MentionsResponse(matcher.DSL, matcher.Words, matcher.Regex)
+	// An llm matcher compares the responses named by its inputs, so those markers
+	// are a read of the response too.
+	return MentionsResponse(matcher.Words, matcher.Regex, matcher.Inputs) || DSLMentionsResponse(matcher.DSL)
 }
 
 // IsResponseVar reports whether name is the full response or a numbered copy of it.
@@ -241,15 +246,241 @@ func IsResponseVar(name string) bool {
 	return name == "response" || strings.HasPrefix(name, "response_")
 }
 
-// MentionsResponse reports whether any value refers to the response by name,
-// either as a DSL variable or as a {{response}} placeholder.
+// MentionsResponse reports whether any value reads the response through a
+// template marker, either the {{response}} form or the §response§ form. It covers
+// words, regexes and llm inputs, which are templates too.
+//
+// Only markers count. The literal text of a word or regex is matched against the
+// part the matcher selects, so a word such as "x-response-format" is text to find
+// in the body and never needs the response itself. Searching the raw value for the
+// substring "response" counted it as a read, which made the http protocol build the
+// full raw response for matchers that never look at it.
 func MentionsResponse(values ...[]string) bool {
 	for _, list := range values {
 		for _, value := range list {
-			if strings.Contains(strings.ToLower(value), "response") {
-				return true
+			for _, expression := range templateMarkers(value) {
+				if mentionsResponseIdentifier(WithoutStringLiterals(expression)) {
+					return true
+				}
 			}
 		}
 	}
 	return false
+}
+
+// DSLMentionsResponse reports whether a DSL expression reads the response as a
+// variable. The expression is scanned with its string literals removed, so a
+// pattern such as contains(body, 'response') does not count.
+//
+// It backs up the compiled variables of a matcher or extractor, which are exact
+// once the expression is compiled and are the reason this is only a fallback.
+func DSLMentionsResponse(expressions []string) bool {
+	for _, expression := range expressions {
+		if mentionsResponseIdentifier(WithoutStringLiterals(expression)) {
+			return true
+		}
+	}
+	return false
+}
+
+// templateMarkers returns the expressions a value carries inside template markers,
+// in both the {{...}} form and the §...§ form.
+func templateMarkers(value string) []string {
+	var markers []string
+
+	for rest := value; ; {
+		open := strings.Index(rest, marker.ParenthesisOpen)
+		if open < 0 {
+			break
+		}
+		inner := rest[open+len(marker.ParenthesisOpen):]
+		closing := markerCloseIndex(inner)
+		if closing < 0 {
+			break
+		}
+		markers = append(markers, inner[:closing])
+		rest = inner[closing+len(marker.ParenthesisClose):]
+	}
+
+	markers = append(markers, generalMarkerContents(value)...)
+
+	return markers
+}
+
+// generalMarkerContents returns the text between each neighbouring pair of
+// general markers, in the order they appear.
+//
+// The markers are collected in one pass and paired afterwards. Pairing while
+// scanning cannot cover the shapes that matter: a brace inside a curly
+// expression, as in {{base64('§')}}, is an argument rather than the opening of a
+// general marker, and a name that resolves nothing is skipped at run time and
+// the next pair is tried, so §a§ §response§ reads the response through the pair
+// that shares the middle marker. Every neighbouring pair is a candidate here,
+// and the curly markers are skipped rather than paired across.
+func generalMarkerContents(value string) []string {
+	masked := curlyMarkerMask(value)
+
+	var positions []int
+	for index := 0; ; {
+		open := nextGeneralMarker(value, index, masked)
+		if open < 0 {
+			break
+		}
+		positions = append(positions, open)
+		index = open + len(marker.General)
+	}
+
+	contents := make([]string, 0, len(positions)/2)
+	for i := 0; i+1 < len(positions); i++ {
+		contents = append(contents, value[positions[i]+len(marker.General):positions[i+1]])
+	}
+
+	return contents
+}
+
+// curlyMarkerMask marks the bytes that sit inside a {{...}} marker, so a scan for
+// another kind of marker can skip them.
+func curlyMarkerMask(value string) []bool {
+	masked := make([]bool, len(value))
+
+	for rest := value; ; {
+		open := strings.Index(rest, marker.ParenthesisOpen)
+		if open < 0 {
+			break
+		}
+		start := len(value) - len(rest) + open
+		inner := value[start+len(marker.ParenthesisOpen):]
+		closing := markerCloseIndex(inner)
+		if closing < 0 {
+			break
+		}
+		end := start + len(marker.ParenthesisOpen) + closing + len(marker.ParenthesisClose)
+		for i := start; i < end && i < len(masked); i++ {
+			masked[i] = true
+		}
+		rest = value[end:]
+	}
+
+	return masked
+}
+
+// nextGeneralMarker returns the index of the next general marker at or after
+// from, skipping the bytes marked in masked, or -1 when there is none.
+func nextGeneralMarker(value string, from int, masked []bool) int {
+	for i := from; i+len(marker.General) <= len(value); i++ {
+		if masked[i] {
+			continue
+		}
+		if strings.HasPrefix(value[i:], marker.General) {
+			return i
+		}
+	}
+	return -1
+}
+
+// mentionsResponseIdentifier reports whether an expression reads the response as a
+// variable: the name itself or a numbered copy such as response_2, matched as a
+// whole name so that "responses" or "x_response" do not count.
+func mentionsResponseIdentifier(expression string) bool {
+	for _, name := range strings.FieldsFunc(expression, func(r rune) bool {
+		return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if IsResponseVar(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// WithoutStringLiterals returns the expression with its quoted parts removed.
+// They are data for the expression, not variable names, so a word inside one says
+// nothing about what the expression reads. The quoted parts come from
+// findStringLiteralSpans, so the quoting rule lives in one place.
+//
+// A template marker inside a quoted part is kept: it is substituted before the
+// expression is evaluated, so `"{{response}}" != ""` does read the response
+// through its quoted operand. The literals inside that marker are dropped too,
+// because the marker expression is code: `'{{contains(body, "response")}}'` reads
+// body and mentions response only as data.
+func WithoutStringLiterals(expression string) string {
+	var builder strings.Builder
+
+	last := 0
+	for _, span := range findStringLiteralSpans(expression) {
+		builder.WriteString(expression[last : span.start-1])
+		builder.WriteString(markersWithoutLiterals(expression[span.start:span.end]))
+		last = span.end
+		if last < len(expression) {
+			last++
+		}
+	}
+	builder.WriteString(expression[last:])
+
+	return builder.String()
+}
+
+// markersWithoutLiterals returns the template markers a quoted part carries, each
+// with the literals inside it removed.
+func markersWithoutLiterals(quoted string) string {
+	var builder strings.Builder
+
+	rest := quoted
+	for {
+		open := strings.Index(rest, marker.ParenthesisOpen)
+		if open < 0 {
+			break
+		}
+		inner := rest[open+len(marker.ParenthesisOpen):]
+		closing := markerCloseIndex(inner)
+		if closing < 0 {
+			break
+		}
+		builder.WriteString(marker.ParenthesisOpen)
+		builder.WriteString(WithoutStringLiterals(inner[:closing]))
+		builder.WriteString(marker.ParenthesisClose)
+		rest = inner[closing+len(marker.ParenthesisClose):]
+	}
+
+	// The general form is a marker too, and it is substituted inside the quoted
+	// part before the expression is evaluated, so the reads it names are reads of
+	// the value. Dropping it here loses them.
+	for _, content := range generalMarkerContents(quoted) {
+		builder.WriteString(" ")
+		builder.WriteString(WithoutStringLiterals(content))
+		builder.WriteString(" ")
+	}
+
+	return builder.String()
+}
+
+// markerCloseIndex returns the index of the closing "}}" for a marker body,
+// skipping closing braces that appear inside quoted string arguments.
+func markerCloseIndex(inner string) int {
+	var quote byte
+	escaped := false
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if quote != 0 {
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			continue
+		}
+		if strings.HasPrefix(inner[i:], marker.ParenthesisClose) {
+			return i
+		}
+	}
+	return strings.Index(inner, marker.ParenthesisClose)
 }

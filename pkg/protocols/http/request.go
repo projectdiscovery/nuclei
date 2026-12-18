@@ -1799,11 +1799,22 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		}
 		defer releaseBody()
 	}
-	if generatedRequest.sendTimeout > 0 && generatedRequest.request != nil {
-		ctx, cancel := context.WithTimeoutCause(
-			generatedRequest.request.Context(), generatedRequest.sendTimeout, generatedRequest.sendTimeoutCause)
-		defer cancel()
-		generatedRequest.request = generatedRequest.request.WithContext(ctx)
+	// Start sendTimeout right before the network exchange so pre-send work
+	// (dumping, variable checks, auth, and client pool setup) does not eat
+	// into the HTTP request deadline.
+	var cancelSendTimeout context.CancelFunc
+	defer func() {
+		if cancelSendTimeout != nil {
+			cancelSendTimeout()
+		}
+	}()
+	startSendTimeout := func() {
+		if generatedRequest.sendTimeout > 0 && generatedRequest.request != nil {
+			var ctx context.Context
+			ctx, cancelSendTimeout = context.WithTimeoutCause(
+				generatedRequest.request.Context(), generatedRequest.sendTimeout, generatedRequest.sendTimeoutCause)
+			generatedRequest.request = generatedRequest.request.WithContext(ctx)
+		}
 	}
 
 	// wrap one more callback for validation and fixing event
@@ -1937,6 +1948,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			if generatedRequest.request.URL != nil {
 				hostname = generatedRequest.request.URL.Host
 			}
+			startSendTimeout()
 			resp, err = generatedRequest.pipelinedClient.Dor(generatedRequest.request)
 			sent = true
 		}
@@ -2103,6 +2115,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			if request.options != nil && request.options.HostBackoff != nil {
 				generatedRequest.request.WithContext(httpclientpool.WithRedirectBackoff(generatedRequest.request.Context(), request.options.HostBackoffWait))
 			}
+			startSendTimeout()
 			resp, err = executingClient.Do(generatedRequest.request)
 			sent = true
 
