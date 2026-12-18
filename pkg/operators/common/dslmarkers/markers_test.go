@@ -124,9 +124,20 @@ func TestResolveReplacesMarkerWithBracesInArguments(t *testing.T) {
 // expression has to be rendered without them, and the value it produces has to
 // be escaped for the literal it goes back into.
 func TestResolveDecodesLiteralEscapes(t *testing.T) {
-	resolved, err := Resolve(`to_upper("{{to_lower(\"alice\")}}")`, map[string]interface{}{}, nil)
-	require.NoError(t, err)
-	require.Equal(t, `to_upper("alice")`, resolved)
+	for _, tc := range []struct {
+		expression string
+		want       string
+	}{
+		{expression: `to_upper("{{to_lower(\"alice\")}}")`, want: `to_upper("alice")`},
+		{expression: `to_upper("{{to_lower(\'alice\')}}")`, want: `to_upper("alice")`},
+		{expression: `to_upper('{{to_lower(\"alice\")}}')`, want: `to_upper('alice')`},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			resolved, err := Resolve(tc.expression, map[string]interface{}{}, nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, resolved)
+		})
+	}
 }
 
 // TestResolveDoubleQuotedMarkerWithBraces covers a marker inside a double-quoted

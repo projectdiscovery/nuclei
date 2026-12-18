@@ -34,6 +34,7 @@ func TestExtractDSLResolvesMarkers(t *testing.T) {
 		// A marker that reads no variable is still a marker: it holds a helper
 		// call, and resolving it is what puts the helper's value in the literal.
 		{expression: `to_upper('{{to_lower("alice")}}')`, want: "ALICE"},
+		{expression: `to_upper("{{to_lower(\'alice\')}}")`, want: "ALICE"},
 		// A brace pair in the helper argument belongs to the argument, not to
 		// the marker's closing braces.
 		{expression: `to_upper("{{concat(\"}}\", name)}}")`, want: "}}ALICE"},
@@ -78,6 +79,29 @@ func TestExtractDSLKeepsAResolvedLiteralAsWritten(t *testing.T) {
 
 			got := extractor.ExtractDSL(map[string]interface{}{"name": tc.value})
 			require.Equal(t, map[string]struct{}{tc.value: {}}, got)
+		})
+	}
+}
+
+// TestExtractDSLKeepsAResolvedDateAsAStringInExpressions covers a date-shaped
+// marker value inside a compound expression, where the literal is compiled
+// again and must keep its string type instead of becoming a TIME constant.
+func TestExtractDSLKeepsAResolvedDateAsAStringInExpressions(t *testing.T) {
+	data := map[string]interface{}{"name": "2026-12-17", "body": "on 2026-12-17"}
+
+	for _, tc := range []struct {
+		expression string
+		want       string
+	}{
+		{expression: `to_upper('{{name}}')`, want: "2026-12-17"},
+		{expression: `concat('{{name}}', '-suffix')`, want: "2026-12-17-suffix"},
+		{expression: `contains(body, '{{name}}')`, want: "true"},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			extractor := compileDSLExtractor(t, tc.expression)
+
+			got := extractor.ExtractDSL(data)
+			require.Equal(t, map[string]struct{}{tc.want: {}}, got)
 		})
 	}
 }

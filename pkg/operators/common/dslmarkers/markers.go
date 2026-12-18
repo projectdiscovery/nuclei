@@ -398,10 +398,18 @@ func unescapeForLiteral(expr string, quote byte) string {
 		return expr
 	}
 
-	unescaped := strings.ReplaceAll(expr, "\\\\", "\\")
-	unescaped = strings.ReplaceAll(unescaped, "\\"+string(quote), string(quote))
+	// The expression lexer removes the backslash before any escaped character
+	// inside a string literal, including quotes that do not match the literal.
+	var builder strings.Builder
+	builder.Grow(len(expr))
+	for i := 0; i < len(expr); i++ {
+		if expr[i] == '\\' && i+1 < len(expr) {
+			i++
+		}
+		builder.WriteByte(expr[i])
+	}
 
-	return unescaped
+	return builder.String()
 }
 
 func markerWithinSpans(start, end int, spans []textSpan) bool {

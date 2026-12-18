@@ -2,6 +2,7 @@ package extractors
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/antchfx/htmlquery"
@@ -241,6 +242,7 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 
 	for _, compiledExpression := range e.dslCompiled {
 		expression := compiledExpression
+		values := data
 
 		// An expression that holds template markers is resolved from the data
 		// before it is evaluated, as a matcher's expression is.
@@ -261,6 +263,7 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 				continue
 			}
 
+			resolved, values = bindTimeLiterals(resolved, data)
 			recompiled, err := govaluate.NewEvaluableExpressionWithFunctions(resolved, dsl.HelperFunctions)
 			if err != nil {
 				continue
@@ -269,7 +272,7 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 			expression = recompiled
 		}
 
-		result, err := dsl.EvalWithOptions(expression, data, options)
+		result, err := dsl.EvalWithOptions(expression, values, options)
 		// An expression that cannot be evaluated (missing parameters, which
 		// dns dsl hits routinely, or any other error) only affects itself;
 		// the remaining expressions still get to extract.
@@ -285,6 +288,97 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 		}
 	}
 	return results
+}
+
+// bindTimeLiterals replaces string literals that the expression language would
+// read as TIME constants with parameters holding their contents as strings. A
+// resolved marker value is a string, so a date-shaped value in a compound
+// expression has to stay one instead of coming back as Unix seconds.
+func bindTimeLiterals(expression string, data map[string]interface{}) (string, map[string]interface{}) {
+	var rewritten strings.Builder
+	values := data
+	last := 0
+	nextParameter := 0
+
+	for i := 0; i < len(expression); {
+		quote := expression[i]
+		if quote != '\'' && quote != '"' {
+			i++
+			continue
+		}
+
+		start := i
+		i++
+		closed := false
+		for i < len(expression) {
+			if expression[i] == '\\' && i+1 < len(expression) {
+				i += 2
+				continue
+			}
+			if expression[i] == quote {
+				i++
+				closed = true
+				break
+			}
+			i++
+		}
+		if !closed {
+			break
+		}
+
+		literal := expression[start:i]
+		if !strings.ContainsAny(literal, "-:") {
+			continue
+		}
+
+		literalText, ok := dslmarkers.SingleLiteral(literal)
+		if !ok {
+			continue
+		}
+
+		parsed, err := govaluate.NewEvaluableExpression(literal)
+		if err != nil {
+			continue
+		}
+		result, err := parsed.Evaluate(nil)
+		if err != nil {
+			continue
+		}
+		if _, isTime := result.(float64); !isTime {
+			continue
+		}
+
+		name := ""
+		for {
+			name = fmt.Sprintf("nucleiResolvedString%d", nextParameter)
+			nextParameter++
+			if _, exists := values[name]; exists || strings.Contains(expression, name) {
+				continue
+			}
+			break
+		}
+
+		if values == nil {
+			values = make(map[string]interface{})
+		} else if rewritten.Len() == 0 {
+			values = maps.Clone(values)
+		}
+		values[name] = literalText
+
+		if rewritten.Len() == 0 {
+			rewritten.Grow(len(expression))
+		}
+		rewritten.WriteString(expression[last:start])
+		rewritten.WriteString(name)
+		last = i
+	}
+
+	if rewritten.Len() == 0 {
+		return expression, data
+	}
+
+	rewritten.WriteString(expression[last:])
+	return rewritten.String(), values
 }
 
 // htmlHasAttr reports whether the node carries the attribute, even when its
