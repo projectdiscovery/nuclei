@@ -36,6 +36,12 @@ func compileWorkflow(path string, preprocessor Preprocessor, options *protocols.
 // parseWorkflow parses and compiles all templates of the workflow at path
 // recursively.
 func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.WorkflowTemplate, options *protocols.ExecutorOptions, loader model.WorkflowLoader) error {
+	// A workflow file can carry an empty step or an empty subtemplate, which
+	// the scan cannot run. Report it rather than dereferencing it.
+	if workflow == nil {
+		return errors.New("invalid empty workflow step")
+	}
+
 	if workflow.Template == "" && workflow.Tags.IsEmpty() {
 		return errors.New("invalid workflow with no templates or tags")
 	}
@@ -59,6 +65,10 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 	}
 	var matcherErr error
 	for _, matcher := range workflow.Matchers {
+		if matcher == nil {
+			matcherErr = errors.New("invalid empty workflow matcher")
+			break
+		}
 		if len(matcher.Name.ToSlice()) > 0 {
 			if err := matcher.Compile(); err != nil {
 				matcherErr = errors.Wrap(err, "could not compile workflow matcher")
@@ -139,19 +149,16 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 			continue
 		}
 
-		if template.HasCodeRequest() && !template.Verified {
-			// unverified code templates are not allowed in workflows
-			stats.Increment(SkippedUnverifiedCodeTemplateStats)
-			gologger.Warning().Msgf("Skipping unverified code template(s) from workflow: %v\n", path)
-			skippedSubtemplates = append(skippedSubtemplates, fmt.Sprintf("%s: unsigned code template", path))
-			continue
-		}
-
-		if template.IsUnsignedJavascriptTemplate() {
-			// unverified javascript templates are not allowed in workflows
-			stats.Increment(SkippedUnverifiedJavascriptTemplateStats)
-			gologger.Warning().Msgf("Skipping unverified javascript template(s) from workflow: %v\n", path)
-			skippedSubtemplates = append(skippedSubtemplates, fmt.Sprintf("%s: unsigned javascript template", path))
+		// The scan's own unsigned gates decide which templates a workflow may run,
+		// so a gate that changes there changes here too.
+		if reason := template.UnsignedSkipReason(); reason == UnsignedSkipCode || reason == UnsignedSkipJavascript {
+			if reason == UnsignedSkipCode {
+				stats.Increment(SkippedUnverifiedCodeTemplateStats)
+			} else {
+				stats.Increment(SkippedUnverifiedJavascriptTemplateStats)
+			}
+			gologger.Warning().Msgf("Skipping unverified %s template(s) from workflow: %v\n", reason, path)
+			skippedSubtemplates = append(skippedSubtemplates, fmt.Sprintf("%s: unsigned %s template", path, reason))
 			continue
 		}
 
@@ -163,7 +170,7 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 			continue
 		}
 
-		if template.UsesRequestSignature() && !template.Verified {
+		if template.UnsignedSkipReason() == UnsignedSkipRequestSignature {
 			stats.Increment(SkippedRequestSignatureTemplateStats)
 			skippedSubtemplates = append(skippedSubtemplates, fmt.Sprintf("%s: unsigned template that signs its requests", path))
 			continue
