@@ -51,7 +51,7 @@ type Request struct {
 	//   Retries is the number of times the query is sent again when it fails.
 	//
 	//   Defaults to the scan's retries value. A cancelled scan is not retried.
-	Retries int `yaml:"retries,omitempty" json:"retries,omitempty" jsonschema:"title=number of retries for the query,description=Retries is the number of times the query is sent again when it fails"`
+	Retries *int `yaml:"retries,omitempty" json:"retries,omitempty" jsonschema:"title=number of retries for the query,description=Retries is the number of times the query is sent again when it fails"`
 	// retries is the retry count the request compiled with.
 	retries int
 	// cache any variables that may be needed for operation.
@@ -71,9 +71,9 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	}
 
 	request.options = options
-	request.retries = request.Retries
-	if request.retries <= 0 {
-		request.retries = options.Options.Retries
+	request.retries = options.Options.Retries
+	if request.Retries != nil {
+		request.retries = *request.Retries
 	}
 	// retries counts the sends after the first one, and a scan without retries
 	// sends the query once.

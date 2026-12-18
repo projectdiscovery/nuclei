@@ -19,6 +19,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
+	yamlutil "github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
 )
 
 func TestWhoisPreservesRegistrarWhoisServer(t *testing.T) {
@@ -145,6 +146,36 @@ func requireWhoisDurationField(t *testing.T, event output.InternalEvent, key str
 	// Local mocks can finish within one timer tick (esp. on Windows), so 0s is valid.
 	require.GreaterOrEqual(t, value, float64(0))
 	require.Less(t, value, float64(60))
+}
+
+// An explicit retries value overrides the scan's retries, and an explicit zero
+// is kept as zero instead of falling back to the scan's value.
+func TestWhoisRetriesOverridesScanDefault(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.Retries = 2
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "whois-retries"})
+
+	tests := []struct {
+		name string
+		data string
+		want int
+	}{
+		{name: "omitted inherits scan retries", data: "query: example.com\n", want: 2},
+		{name: "explicit zero disables retries", data: "query: example.com\nretries: 0\n", want: 0},
+		{name: "explicit value overrides scan retries", data: "query: example.com\nretries: 1\n", want: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var request Request
+			require.NoError(t, yamlutil.UnmarshalStrict([]byte(tt.data), &request))
+			require.NoError(t, request.Compile(executerOpts))
+			require.Equal(t, tt.want, request.retries)
+		})
+	}
 }
 
 // A query the server failed is sent again, the way every other protocol retries
