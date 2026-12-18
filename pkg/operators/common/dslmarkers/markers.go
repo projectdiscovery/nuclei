@@ -252,6 +252,14 @@ func findDSLStringMarkers(expression string, data map[string]interface{}, string
 
 		stringSpan, ok := stringLiteralForSpan(stringSpans, match[0], match[1])
 		if !ok {
+			// A candidate that starts inside a literal and runs past it pairs braces
+			// from two separate arguments, so it is not a marker at all: skipping it
+			// leaves the real marker in the next argument to be read. A candidate
+			// outside every literal is a placeholder the DSL cannot resolve.
+			if spanStartsInsideLiteral(stringSpans, match[0]) {
+				continue
+			}
+
 			return nil, fmt.Errorf("unresolved DSL placeholder %q is not inside a string literal", expression[match[2]:match[3]])
 		}
 
@@ -505,4 +513,17 @@ func stringLiteralForSpan(spans []stringLiteralSpan, start, end int) (stringLite
 	}
 
 	return stringLiteralSpan{}, false
+}
+
+// spanStartsInsideLiteral reports whether start falls within one of the literal
+// spans, so a candidate that runs past its literal can be told from one that
+// sits outside every literal.
+func spanStartsInsideLiteral(spans []stringLiteralSpan, start int) bool {
+	for _, span := range spans {
+		if start >= span.start && start < span.end {
+			return true
+		}
+	}
+
+	return false
 }

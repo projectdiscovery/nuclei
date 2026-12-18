@@ -3,6 +3,7 @@ package dslmarkers
 import (
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -278,4 +279,16 @@ func TestPlainKeyWithApostropheIsAMarker(t *testing.T) {
 	resolved, err := Resolve(expression, map[string]interface{}{"user's {x} key": "alice"}, nil)
 	require.NoError(t, err)
 	require.Equal(t, `contains(body, "alice")`, resolved)
+}
+
+// TestResolveReadsTheMarkerAfterBracesInSeparateArguments covers a candidate that
+// pairs the closing braces of one argument with the opening braces of the next:
+// it is not a marker, and the real marker in the following argument still
+// resolves.
+func TestResolveReadsTheMarkerAfterBracesInSeparateArguments(t *testing.T) {
+	data := map[string]interface{}{"name": "alice"}
+
+	got, err := Resolve(`concat('{{', '}}', '{{name}}')`, data, &types.Options{})
+	require.NoError(t, err, "braces split across arguments are not a marker")
+	require.Equal(t, `concat('{{', '}}', 'alice')`, got)
 }
