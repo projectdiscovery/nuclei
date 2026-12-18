@@ -1186,3 +1186,49 @@ func TestGetChecksumFromDirRecoversATruncatedLegacyRecordHoldingCRLF(t *testing.
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{firstPath: firstRecorded, secondPath: secondRecorded}, got)
 }
+
+// A CSV file cut inside a path can still end with a ';' when the templates root
+// holds one, which is not enough to call the content legacy. The cut record has
+// no comma or a hash that runs into a newline, so the map is recomputed instead
+// of recording a path fragment as a checksum.
+func TestGetChecksumFromDirRecomputesACSVCutInsideAPath(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "templates; backup")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
+	firstPath := filepath.Join(root, "http", "first.yaml")
+	secondPath := filepath.Join(root, "http", "second.yaml")
+	require.NoError(t, os.WriteFile(firstPath, []byte("id: first\n"), 0o644))
+	require.NoError(t, os.WriteFile(secondPath, []byte("id: second\n"), 0o644))
+
+	oldConfigDir := config.DefaultConfig.GetConfigDir()
+	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.SetConfigDir(t.TempDir())
+	config.DefaultConfig.SetTemplatesDir(root)
+	t.Cleanup(func() {
+		config.DefaultConfig.SetConfigDir(oldConfigDir)
+		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	tm := &TemplateManager{}
+	expected, err := tm.calculateChecksumMap(root)
+	require.NoError(t, err)
+	require.NoError(t, writeChecksumMap(config.DefaultConfig, expected))
+	raw, err := os.ReadFile(config.DefaultConfig.GetChecksumFilePath())
+	require.NoError(t, err)
+
+	// Cut the file right after the ';' that sits inside the second record's path.
+	text := string(raw)
+	cut := strings.Index(text, "; backup/http/second.yaml")
+	require.Greater(t, cut, -1)
+	require.NoError(t, os.WriteFile(config.DefaultConfig.GetChecksumFilePath(), []byte(text[:cut+1]), 0o600))
+
+	got, err := tm.getChecksumFromDir(root)
+	require.NoError(t, err)
+	require.Equal(t, expected[firstPath], got[firstPath], "the file cut inside a path is recomputed")
+	require.Equal(t, expected[secondPath], got[secondPath])
+	for path := range got {
+		if filepath.Base(path) == ".checksum" {
+			continue
+		}
+		require.Contains(t, path, string(filepath.Separator)+"http"+string(filepath.Separator), "no path fragment may be recorded as a checksum")
+	}
+}

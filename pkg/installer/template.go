@@ -902,9 +902,15 @@ func (t *TemplateManager) getChecksumFromDir(dir string) (map[string]string, err
 				v = strings.TrimSpace(v)
 				// Paths may contain commas, so the last comma separates the
 				// path from the md5.
-				idx := strings.LastIndex(v, ",")
-				if idx < 0 {
+				if v == "" {
 					continue
+				}
+				idx := strings.LastIndex(v, ",")
+				// A record with no comma, or with a hash that runs into a
+				// newline, is a CSV file cut inside a path rather than legacy
+				// content, so the whole file is recomputed.
+				if idx < 0 || strings.ContainsAny(v[idx+1:], "\r\n") {
+					return t.calculateChecksumMap(dir)
 				}
 				// A record whose hash is cut short is a truncated write, not
 				// legacy content, and the rest of the file cannot be trusted.
