@@ -106,14 +106,20 @@ func main() {
 		successCounter := 0
 		errorCounter := 0
 		for _, item := range options.Templates {
-			err := filepath.WalkDir(item, func(iterItem string, d fs.DirEntry, err error) error {
+			root, err := filepath.Abs(item)
+			if err != nil {
+				options.Logger.Error().Msgf("could not resolve %s: %s\n", item, err)
+				errorCounter++
+				continue
+			}
+			err = filepath.WalkDir(root, func(iterItem string, d fs.DirEntry, err error) error {
 				if err != nil {
 					// a path that cannot be read is not a template that signed
 					options.Logger.Error().Msgf("could not read %s: %s\n", iterItem, err)
 					errorCounter++
 					return nil
 				}
-				if d.IsDir() || !config.IsTemplateWithRoot(iterItem, item) || !templates.CanSignTemplatePath(iterItem) {
+				if d.IsDir() || !config.IsTemplateWithRoot(iterItem, root) || !templates.CanSignTemplatePath(iterItem) {
 					// skip what the loader skips (.git, .github, helpers) and what
 					// -sign cannot sign
 					return nil
