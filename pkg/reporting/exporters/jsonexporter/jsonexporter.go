@@ -120,10 +120,9 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	}
 
 	if exporter.file == nil {
-		if err := exporter.openLocked(); err != nil {
-			// Nothing to append to at all, so every later result would fail the
-			// same way.
-			return exporter.failLocked(err, true)
+		if opened, err := exporter.openLocked(); err != nil {
+			// If opening failed before we touched the report, the next row can retry.
+			return exporter.failLocked(err, opened)
 		}
 	}
 
@@ -181,12 +180,12 @@ func (exporter *Exporter) appendSequentialLocked(obj []byte) error {
 }
 
 // openLocked creates the report file and writes the empty array it starts from.
-func (exporter *Exporter) openLocked() error {
+func (exporter *Exporter) openLocked() (opened bool, err error) {
 	// Write only: the exporter never reads the handle, and a report file that
 	// is write-only is still a report file it can keep.
 	file, err := os.OpenFile(exporter.options.File, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
-		return errors.Wrap(err, "failed to create JSON report")
+		return false, errors.Wrap(err, "failed to create JSON report")
 	}
 	exporter.file = file
 	exporter.size = 0
@@ -195,18 +194,18 @@ func (exporter *Exporter) openLocked() error {
 		if _, err := file.Write([]byte(openReport)); err != nil {
 			_ = file.Close()
 			exporter.file = nil
-			return errors.Wrap(err, "failed to create JSON report")
+			return true, errors.Wrap(err, "failed to create JSON report")
 		}
-		return nil
+		return true, nil
 	}
 	empty := openReport + closeReport
 	if _, err := file.WriteAt([]byte(empty), 0); err != nil {
 		_ = file.Close()
 		exporter.file = nil
-		return errors.Wrap(err, "failed to create JSON report")
+		return true, errors.Wrap(err, "failed to create JSON report")
 	}
 	exporter.size = int64(len(empty))
-	return nil
+	return true, nil
 }
 
 // restoreLocked returns the file to the last complete array after a partial
@@ -255,11 +254,11 @@ func (exporter *Exporter) Close() error {
 	if exporter.file == nil {
 		// A scan that found nothing still leaves an empty report, as it did
 		// when the whole array was written at the end.
-		if err := exporter.openLocked(); err != nil {
+		if _, err := exporter.openLocked(); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if exporter.file != nil && !exporter.seekable && exporter.writeErr == nil {
+	if exporter.file != nil && !exporter.seekable && exporter.broken == nil {
 		// Nothing can be rewritten on this target, so the array is closed here.
 		if _, err := exporter.file.Write([]byte(closeReport)); err != nil {
 			errs = append(errs, errors.Wrap(err, "failed to close JSON report"))
