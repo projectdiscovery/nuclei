@@ -870,7 +870,7 @@ func (t *TemplateManager) getChecksumFromDir(dir string) (map[string]string, err
 			checksumStr := string(checksums)
 			trimmed := strings.TrimSpace(checksumStr)
 			if trimmed == "" {
-				return allChecksums, nil
+				return t.calculateChecksumMap(dir)
 			}
 			if !strings.HasSuffix(trimmed, ";") {
 				reader := csv.NewReader(strings.NewReader(checksumStr))
@@ -878,13 +878,16 @@ func (t *TemplateManager) getChecksumFromDir(dir string) (map[string]string, err
 				records, err := reader.ReadAll()
 				if err == nil {
 					for _, record := range records {
+						if !isLowerHex(record[1], 32) {
+							return t.calculateChecksumMap(dir)
+						}
 						allChecksums[record[0]] = record[1]
 					}
 					return allChecksums, nil
 				}
 				// A legacy file cut off before its last ';' still holds
 				// path,md5 records. Anything else unreadable is recomputed.
-				if !strings.Contains(checksumStr, ";") || strings.Contains(checksumStr, "\"") {
+				if !strings.Contains(checksumStr, ";") || strings.Contains(checksumStr, "\"") || strings.Contains(trimmed, "\n") {
 					return t.calculateChecksumMap(dir)
 				}
 			}

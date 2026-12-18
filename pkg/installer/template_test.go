@@ -549,8 +549,11 @@ func TestGetChecksumFromDirRecomputesOnUnreadableChecksums(t *testing.T) {
 		content      string
 		recalculated bool
 	}{
+		{name: "whitespace checksum", content: " \n", recalculated: true},
 		{name: "truncated legacy checksum", content: legacy.String()},
 		{name: "truncated csv checksum", content: `"` + firstPath + `","` + expected[firstPath][:4], recalculated: true},
+		{name: "truncated csv empty hash", content: `"` + firstPath + `",`, recalculated: true},
+		{name: "truncated csv short hash", content: `"` + firstPath + `","` + expected[firstPath][:4] + `"`, recalculated: true},
 	}
 
 	for _, test := range tests {
@@ -570,6 +573,42 @@ func TestGetChecksumFromDirRecomputesOnUnreadableChecksums(t *testing.T) {
 			require.Contains(t, loaded, secondPath)
 		})
 	}
+}
+
+func TestGetChecksumFromDirRecomputesTruncatedSemicolonCSV(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "templates; backup")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
+	firstPath := filepath.Join(root, "http", "first.yaml")
+	secondPath := filepath.Join(root, "http", "second.yaml")
+	require.NoError(t, os.WriteFile(firstPath, []byte("id: first\n"), 0o644))
+	require.NoError(t, os.WriteFile(secondPath, []byte("id: second\n"), 0o644))
+
+	oldConfigDir := config.DefaultConfig.GetConfigDir()
+	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.SetConfigDir(t.TempDir())
+	config.DefaultConfig.SetTemplatesDir(root)
+	t.Cleanup(func() {
+		config.DefaultConfig.SetConfigDir(oldConfigDir)
+		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	tm := &TemplateManager{}
+	expected, err := tm.calculateChecksumMap(root)
+	require.NoError(t, err)
+	require.NoError(t, writeChecksumMap(config.DefaultConfig, expected))
+	raw, err := os.ReadFile(config.DefaultConfig.GetChecksumFilePath())
+	require.NoError(t, err)
+
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	require.Len(t, lines, 2)
+	truncated := lines[0] + "\n" + lines[1][:strings.LastIndex(lines[1], ",")]
+	require.NoError(t, os.WriteFile(config.DefaultConfig.GetChecksumFilePath(), []byte(truncated), 0o600))
+	expectedAfterWrite, err := tm.calculateChecksumMap(root)
+	require.NoError(t, err)
+
+	loaded, err := tm.getChecksumFromDir(root)
+	require.NoError(t, err)
+	require.Equal(t, expectedAfterWrite, loaded)
 }
 
 func TestGetChecksumFromDirHandlesLegacyAndMalformedFiles(t *testing.T) {
