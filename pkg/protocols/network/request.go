@@ -242,6 +242,7 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 	request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
 	if request.options.Flow != "" {
 		scope.AddData(metadata)
+		request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
 	}
 	scope.AddData(request.options.Constants)
 
@@ -253,7 +254,7 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 		variables = generators.MergeMaps(variables, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 	}
 	if request.options.Flow != "" {
-		variables = generators.MergeMaps(variables, metadata)
+		variables = generators.MergeMaps(variables, metadata, variablesMap)
 	}
 
 	variables = generators.MergeMaps(variablesMap, variables, request.options.Constants)

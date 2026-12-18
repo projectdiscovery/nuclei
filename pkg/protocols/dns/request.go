@@ -50,6 +50,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 	request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
 	if request.options.Flow != "" {
 		scope.AddData(metadata)
+		request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
 	}
 	scope.AddData(request.options.Constants)
 	variablesMap := request.options.Variables.EvaluateScope(scope).Values

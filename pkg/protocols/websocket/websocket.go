@@ -211,6 +211,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	request.options.AddTemplateCtxToVariablesScope(target.MetaInput, scope)
 	if request.options.Flow != "" {
 		scope.AddData(flowValues, payloads)
+		request.options.AddTemplateVariablesToVariablesScope(target.MetaInput, scope)
 	}
 	scope.AddData(request.options.Constants)
 
@@ -220,7 +221,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		payloadValues = generators.MergeMaps(payloadValues, request.options.GetTemplateCtx(target.MetaInput).GetAll())
 	}
 	if request.options.Flow != "" {
-		payloadValues = generators.MergeMaps(payloadValues, flowValues, payloads)
+		payloadValues = generators.MergeMaps(payloadValues, flowValues, variables, payloads)
 	}
 	payloadValues = generators.MergeMaps(payloadValues, request.options.Constants)
 

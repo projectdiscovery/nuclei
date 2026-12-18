@@ -101,6 +101,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
 	if request.options.Flow != "" {
 		scope.AddData(dynamicValues)
+		request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
 	}
 	scope.AddData(request.options.Constants)
 
@@ -110,7 +111,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		variables = generators.MergeMaps(variables, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 	}
 	if request.options.Flow != "" {
-		variables = generators.MergeMaps(variables, dynamicValues)
+		variables = generators.MergeMaps(variables, dynamicValues, vars)
 	}
 	variables = generators.MergeMaps(variables, request.options.Constants)
 

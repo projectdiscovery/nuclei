@@ -14,6 +14,8 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 )
 
 type whoisLogWriter struct {
@@ -70,4 +72,65 @@ func TestFlowWhoisRequestRendersFirstValueOfMultiValueExtract(t *testing.T) {
 	got := logs.String()
 	require.Contains(t, got, "client: Request query : alpha.com")
 	require.NotContains(t, got, "beta.com")
+}
+
+func TestFlowWhoisRequestEvaluatesTemplateVariables(t *testing.T) {
+	tests := []struct {
+		name      string
+		value     string
+		extracted string
+		wantQuery string
+	}{
+		{name: "request value", value: "{{Host}}", wantQuery: "example.com"},
+		{name: "extracted value", value: "{{extracted}}", extracted: "alpha.com", wantQuery: "alpha.com"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			options := testutils.DefaultOptions.Copy()
+			options.SetExecutionID(t.Name())
+			options.Verbose = true
+			options.Timeout = 1
+			testutils.Init(options)
+			t.Cleanup(func() { testutils.Cleanup(options) })
+
+			logs := &whoisLogWriter{}
+			gologger.DefaultLogger.SetMaxLevel(levels.LevelDebug)
+			gologger.DefaultLogger.SetWriter(logs)
+			t.Cleanup(func() {
+				gologger.DefaultLogger.SetWriter(gwriter.NewCLI())
+				gologger.DefaultLogger.SetMaxLevel(levels.LevelInfo)
+			})
+
+			executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "whois-flow-template-vars"})
+			executerOpts.Flow = "whois();"
+			templateVars := variables.Variable{
+				LazyEval:                  true,
+				InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1),
+			}
+			templateVars.Set("addr", tt.value)
+			executerOpts.Variables = templateVars
+
+			request := &Request{
+				ID:     "whois-flow-template-vars",
+				Query:  "{{addr}}",
+				Server: "http://127.0.0.1:0",
+			}
+			require.NoError(t, request.Compile(executerOpts))
+
+			target := contextargs.NewWithInput(context.Background(), "example.com")
+			ctx := executerOpts.GetTemplateCtx(target.MetaInput)
+			if tt.extracted != "" {
+				ctx.Set("extracted", tt.extracted)
+			}
+			stale := map[string]interface{}{"addr": tt.value}
+			ctx.Merge(stale)
+			ctx.MergeTemplateVariables(stale)
+			metadata := output.InternalEvent(ctx.GetAll())
+
+			_ = request.ExecuteWithResults(target, metadata, nil, func(*output.InternalWrappedEvent) {})
+			got := logs.String()
+			require.Contains(t, got, "client: Request query : "+tt.wantQuery)
+			require.NotContains(t, got, "{{")
+		})
+	}
 }

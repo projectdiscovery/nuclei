@@ -333,6 +333,16 @@ func (e *ExecutorOptions) AddTemplateCtxToVariablesScope(input *contextargs.Meta
 	scope.AddTemplate(templateCtx.GetTemplateVariables())
 }
 
+// AddTemplateVariablesToVariablesScope marks template variable values in the
+// scope again after request data was added, so they are evaluated with it.
+func (e *ExecutorOptions) AddTemplateVariablesToVariablesScope(input *contextargs.MetaInput, scope *variables.Scope) {
+	if input == nil || scope == nil || !e.HasTemplateCtx(input) {
+		return
+	}
+
+	scope.AddTemplate(e.GetTemplateCtx(input).GetTemplateVariables())
+}
+
 // AddTemplateVars adds vars to template context with given template type as prefix
 // this method is no-op if template is not multi protocol
 func (e *ExecutorOptions) AddTemplateVars(input *contextargs.MetaInput, reqType templateTypes.ProtocolType, reqID string, vars map[string]interface{}) {
