@@ -217,16 +217,20 @@ func GetNucleiTemplatesIndex() (map[string]string, error) {
 
 	ignoreDirs := DefaultConfig.GetAllCustomTemplateDirs()
 
+	// The walk runs on the root the catalog opens: a symlink retargeted since the
+	// root was configured would otherwise leave the walk reading the old target.
+	root := DefaultConfig.GetTemplateDir()
+
 	// empty index if templates are not installed
-	if !fileutil.FolderExists(DefaultConfig.TemplatesDirectory) {
+	if !fileutil.FolderExists(root) {
 		return index, nil
 	}
-	err := filepath.WalkDir(DefaultConfig.TemplatesDirectory, func(path string, d os.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			DefaultConfig.Logger.Verbose().Msgf("failed to walk path=%v err=%v", path, err)
 			return nil
 		}
-		if d.IsDir() || !IsTemplateWithRoot(path, DefaultConfig.TemplatesDirectory) || filepathutil.IsPathWithinAnyDirectory(path, ignoreDirs...) {
+		if d.IsDir() || !IsTemplateWithRoot(path, root) || filepathutil.IsPathWithinAnyDirectory(path, ignoreDirs...) {
 			return nil
 		}
 		// Normalize path for consistent comparison (handles Windows path issues)

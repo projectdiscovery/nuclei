@@ -421,7 +421,7 @@ func TestExecuteRuleTypesInfixPercentEdgeCases(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := rule.executeRuleTypes(nil, tt.value, tt.payload, tt.preservePercentEscapes)
+			got := rule.executeRuleTypes(nil, tt.value, tt.payload, tt.preservePercentEscapes, nil)
 			require.Equal(t, tt.expected, got)
 		})
 	}

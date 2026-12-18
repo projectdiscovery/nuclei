@@ -77,7 +77,6 @@ func (rule *Rule) executePartComponent(input *ExecuteRuleInput, payload ValueOrK
 // i.e if component has multiple values, they can be replaced once or all depending on mode
 func (rule *Rule) executePartComponentOnValues(input *ExecuteRuleInput, payloadStr, originalPayload string, ruleComponent component.Component) error {
 	var fuzzedKeys []string
-	preservePercentEscapes := ruleComponent.Name() == component.RequestPathComponent
 	finalErr := ruleComponent.Iterate(func(key string, value interface{}) error {
 		valueStr := types.ToString(value)
 		if !rule.matchComponentKeyOrValue(ruleComponent, key, valueStr) {
@@ -88,20 +87,20 @@ func (rule *Rule) executePartComponentOnValues(input *ExecuteRuleInput, payloadS
 		var evaluated, originalEvaluated string
 		var err error
 
-		evaluated, input.InteractURLs, err = rule.executeEvaluateWithOptions(input, key, valueStr, payloadStr, input.InteractURLs, preservePercentEscapes)
+		evaluated, input.InteractURLs, err = rule.executeEvaluateOn(input, ruleComponent, key, valueStr, payloadStr, input.InteractURLs)
 		if err != nil {
 			return err
 		}
 
 		if input.ApplyPayloadInitialTransformation != nil {
 			evaluated = input.ApplyPayloadInitialTransformation(evaluated, input.AnalyzerParams)
-			originalEvaluated, _, err = rule.executeEvaluateWithOptions(input, key, valueStr, originalPayload, input.InteractURLs, preservePercentEscapes)
+			originalEvaluated, _, err = rule.executeEvaluateOn(input, ruleComponent, key, valueStr, originalPayload, input.InteractURLs)
 			if err != nil {
 				return err
 			}
 		}
 
-		if err := ruleComponent.SetValue(key, evaluated); err != nil {
+		if err := setEvaluatedValue(ruleComponent, key, evaluated); err != nil {
 			// gologger.Warning().Msgf("could not set value due to format restriction original(%s, %s[%T]) , new(%s,%s[%T])", key, valueStr, value, key, evaluated, evaluated)
 			return nil
 		}
@@ -119,7 +118,7 @@ func (rule *Rule) executePartComponentOnValues(input *ExecuteRuleInput, payloadS
 				return qerr
 			}
 
-			err = ruleComponent.SetValue(key, valueStr) // change back to previous value for temp
+			err = ruleComponent.SetValue(key, restoreComponentValue(ruleComponent, value, valueStr)) // change back to previous value for temp
 			if err != nil {
 				return err
 			}
@@ -171,7 +170,8 @@ func (rule *Rule) executePartComponentOnKV(input *ExecuteRuleInput, payload Valu
 		if err != nil {
 			return err
 		}
-		if err := ruleComponent.SetValue(key, evaluated); err != nil {
+		evaluated = escapePayload(ruleComponent, key, evaluated)
+		if err := setEvaluatedValue(ruleComponent, key, evaluated); err != nil {
 			return err
 		}
 		if rule.modeType == singleModeType {
@@ -186,7 +186,7 @@ func (rule *Rule) executePartComponentOnKV(input *ExecuteRuleInput, payload Valu
 
 			// after building change back to original value to avoid repeating it in further requests
 			if origKey != "" {
-				err = ruleComponent.SetValue(origKey, types.ToString(origValue)) // change back to previous value for temp
+				err = ruleComponent.SetValue(origKey, restoreComponentValue(ruleComponent, origValue, types.ToString(origValue))) // change back to previous value for temp
 				if err != nil {
 					return err
 				}
@@ -245,10 +245,14 @@ func (rule *Rule) execWithInput(input *ExecuteRuleInput, httpReq *retryablehttp.
 // returns completed values to be replaced and processed
 // for fuzzing.
 func (rule *Rule) executeEvaluate(input *ExecuteRuleInput, key, value, payload string, interactshURLs []string) (string, []string, error) {
-	return rule.executeEvaluateWithOptions(input, key, value, payload, interactshURLs, false)
+	return rule.executeEvaluateOn(input, nil, key, value, payload, interactshURLs)
 }
 
-func (rule *Rule) executeEvaluateWithOptions(input *ExecuteRuleInput, _, value, payload string, interactshURLs []string, preservePercentEscapes bool) (string, []string, error) {
+// executeEvaluateOn is executeEvaluate for a value of ruleComponent. When the
+// component escapes the values it decoded, the parts of value joined with the
+// payload are escaped and a plain payload is escaped while markup is kept.
+// A path keeps the percent-escapes of value as they are.
+func (rule *Rule) executeEvaluateOn(input *ExecuteRuleInput, ruleComponent component.Component, key, value, payload string, interactshURLs []string) (string, []string, error) {
 	values := generators.MergeMaps(rule.options.Variables.GetAll(), map[string]interface{}{
 		"value": value,
 	}, rule.options.Options.Vars.AsMap(), input.Values)
@@ -264,14 +268,60 @@ func (rule *Rule) executeEvaluateWithOptions(input *ExecuteRuleInput, _, value, 
 		return payload, result.InteractURLs, err
 	}
 
-	replaced := rule.executeRuleTypes(input, value, result.Text, preservePercentEscapes)
+	var escape func(string) string
+	if escaper, ok := ruleComponent.(component.ValueEscaper); ok {
+		escape = func(s string) string { return escaper.EscapeValue(key, s) }
+	}
+	preservePercentEscapes := ruleComponent != nil && ruleComponent.Name() == component.RequestPathComponent
+	replacement := escapePayload(ruleComponent, key, result.Text)
+	replaced := rule.executeRuleTypes(input, value, replacement, preservePercentEscapes, escape)
 
 	return replaced, result.InteractURLs, nil
 }
 
+// escapePayload escapes a plain payload for components that escape decoded
+// values while keeping markup payloads as they are.
+func escapePayload(ruleComponent component.Component, key, value string) string {
+	if escaper, ok := ruleComponent.(component.PayloadEscaper); ok {
+		return escaper.EscapePayload(key, value)
+	}
+	return value
+}
+
+// restoreComponentValue returns the value to set to restore a component value.
+// Components that escape decoded values keep repeated elements as a slice whose
+// last element is the one SetValue changes, so restore that element instead of
+// the string form of the whole slice.
+func restoreComponentValue(ruleComponent component.Component, value interface{}, fallback string) string {
+	if _, ok := ruleComponent.(component.ValueEscaper); ok {
+		if list, ok := value.([]interface{}); ok && len(list) > 0 {
+			return types.ToString(list[len(list)-1])
+		}
+	}
+	return fallback
+}
+
+// setEvaluatedValue sets a value returned by executeEvaluateOn for
+// ruleComponent, which is already escaped where the component needs it.
+func setEvaluatedValue(ruleComponent component.Component, key, evaluated string) error {
+	if escaper, ok := ruleComponent.(component.ValueEscaper); ok {
+		return escaper.SetRawValue(key, evaluated)
+	}
+	return ruleComponent.SetValue(key, evaluated)
+}
+
 // executeRuleTypes executes replacement for a key and value
 // ex: prefix, postfix, infix, replace , replace-regex
-func (rule *Rule) executeRuleTypes(_ *ExecuteRuleInput, value, replacement string, preservePercentEscapes bool) string {
+//
+// escape, when set, is applied to the parts of value kept around replacement.
+// preservePercentEscapes keeps the %XX escapes of a path value intact.
+func (rule *Rule) executeRuleTypes(_ *ExecuteRuleInput, value, replacement string, preservePercentEscapes bool, escape func(string) string) string {
+	original := func(s string) string {
+		if escape == nil {
+			return s
+		}
+		return escape(s)
+	}
 	var builder strings.Builder
 	if rule.ruleType == prefixRuleType || rule.ruleType == postfixRuleType || rule.ruleType == infixRuleType {
 		if preservePercentEscapes {
@@ -284,10 +334,10 @@ func (rule *Rule) executeRuleTypes(_ *ExecuteRuleInput, value, replacement strin
 	switch rule.ruleType {
 	case prefixRuleType:
 		builder.WriteString(replacement)
-		builder.WriteString(value)
+		builder.WriteString(original(value))
 		returnValue = builder.String()
 	case postfixRuleType:
-		builder.WriteString(value)
+		builder.WriteString(original(value))
 		builder.WriteString(replacement)
 		returnValue = builder.String()
 	case infixRuleType:
@@ -299,18 +349,42 @@ func (rule *Rule) executeRuleTypes(_ *ExecuteRuleInput, value, replacement strin
 		} else {
 			middleIndex = len(value) / 2
 		}
-		builder.WriteString(value[:middleIndex])
+		builder.WriteString(original(value[:middleIndex]))
 		builder.WriteString(replacement)
-		builder.WriteString(value[middleIndex:])
+		builder.WriteString(original(value[middleIndex:]))
 		returnValue = builder.String()
 	case replaceRuleType:
 		returnValue = replacement
 	case replaceRegexRuleType:
 		if preservePercentEscapes {
 			returnValue = replaceRegexPreservingPercentEscapes(rule.replaceRegex, value, replacement)
-		} else {
-			returnValue = rule.replaceRegex.ReplaceAllString(value, replacement)
+			break
 		}
+		if escape == nil {
+			returnValue = rule.replaceRegex.ReplaceAllString(value, replacement)
+			break
+		}
+		var replaced []byte
+		last := 0
+		for _, match := range rule.replaceRegex.FindAllStringSubmatchIndex(value, -1) {
+			replaced = append(replaced, escape(value[last:match[0]])...)
+			// expand against the escaped groups so captured original text is
+			// escaped while the replacement itself is kept as it is
+			var groups strings.Builder
+			groupMatch := make([]int, len(match))
+			for i := 0; i < len(match); i += 2 {
+				if match[i] < 0 {
+					groupMatch[i], groupMatch[i+1] = -1, -1
+					continue
+				}
+				groupMatch[i] = groups.Len()
+				groups.WriteString(escape(value[match[i]:match[i+1]]))
+				groupMatch[i+1] = groups.Len()
+			}
+			replaced = rule.replaceRegex.ExpandString(replaced, replacement, groups.String(), groupMatch)
+			last = match[1]
+		}
+		returnValue = string(append(replaced, escape(value[last:])...))
 	}
 	return returnValue
 }
