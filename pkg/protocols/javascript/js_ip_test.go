@@ -51,6 +51,13 @@ function run() {
   return { success: true, response: "ok" };
 }
 run();`, port)
+	idnDialScript := fmt.Sprintf(`const net = require('nuclei/net');
+function run() {
+  const conn = net.Open('tcp', 'bücher.example:%d:127.0.0.1');
+  conn.Close();
+  return { success: true, response: "ok" };
+}
+run();`, port)
 
 	tests := []struct {
 		name    string
@@ -78,6 +85,7 @@ run();`, port)
 		// name it dialed by
 		{name: "url target reports the dialed address", input: dialTarget, want: "127.0.0.1", script: dialScript, skipWin: true},
 		{name: "non-http scheme reports the dialed address", input: "ldap://localhost:8080/", want: "127.0.0.1", script: dialScript, skipWin: true},
+		{name: "idn host reports the dialed address", input: fmt.Sprintf("http://bücher.example:%d/", port), want: "127.0.0.1", script: idnDialScript},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

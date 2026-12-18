@@ -40,6 +40,7 @@ import (
 	sliceutil "github.com/projectdiscovery/utils/slice"
 	syncutil "github.com/projectdiscovery/utils/sync"
 	urlutil "github.com/projectdiscovery/utils/url"
+	"golang.org/x/net/idna"
 )
 
 // Request is a request for the javascript protocol
@@ -339,7 +340,11 @@ type dialScope struct {
 }
 
 func newDialScope(input string) *dialScope {
-	return &dialScope{host: inputDialHost(input)}
+	host := inputDialHost(input)
+	if ascii, err := idna.ToASCII(host); err == nil && ascii != "" {
+		host = ascii
+	}
+	return &dialScope{host: host}
 }
 
 // observe is installed as the dial observer of the execution it belongs to.
