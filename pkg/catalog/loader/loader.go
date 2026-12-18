@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/logrusorgru/aurora/v4"
 	"github.com/pkg/errors"
@@ -440,7 +441,7 @@ func (store *Store) loadTemplatesIndex() *index.Index {
 	return metadataIdx
 }
 
-func (store *Store) cacheValidatedMetadata(templatePath string, template *templates.Template, source []byte) *index.Metadata {
+func (store *Store) cacheValidatedMetadata(templatePath string, template *templates.Template, source []byte, stamp fileStamp) *index.Metadata {
 	metadata := index.NewMetadataFromTemplate(templatePath, template)
 	// An entry may only answer for a parse that reads the same text. Include
 	// expansion merges the included files into the parse, and neither this entry
@@ -463,12 +464,11 @@ func (store *Store) cacheValidatedMetadata(templatePath string, template *templa
 		}
 	}
 
-	info, err := os.Stat(templatePath)
-	if err != nil {
+	if !stamp.ok {
 		return metadata
 	}
-	metadata.ModTime = info.ModTime()
-	metadata.Size = info.Size()
+	metadata.ModTime = stamp.modTime
+	metadata.Size = stamp.size
 
 	store.metadataIndex.Set(templatePath, metadata)
 	return metadata
@@ -498,6 +498,27 @@ func (store *Store) metadataValidForParser(metadata *index.Metadata) bool {
 	}
 
 	return metadata.IsValidatedFor(true)
+}
+
+// fileStamp is the stat an entry records. It is taken before the template is
+// read, so a file replaced while it is being parsed leaves an entry whose stamp
+// is older than the file: the next lookup sees the mismatch and reads the file
+// again, instead of pairing the parse of the old bytes with the new stamp.
+type fileStamp struct {
+	modTime time.Time
+	size    int64
+	ok      bool
+}
+
+// stampTemplateFile reads the stat an entry records, and reports whether it
+// could: a file that cannot be stat-ed gives an entry that is not written.
+func stampTemplateFile(templatePath string) fileStamp {
+	info, err := os.Stat(templatePath)
+	if err != nil {
+		return fileStamp{}
+	}
+
+	return fileStamp{modTime: info.ModTime(), size: info.Size(), ok: true}
 }
 
 // metadataDescribesFile reports whether the entry may decide anything about the
@@ -569,6 +590,7 @@ func (store *Store) LoadTemplateTags() (map[string]int, error) {
 			}
 		}
 
+		stamp := stampTemplateFile(templatePath)
 		loaded, err := store.config.ExecutorOptions.Parser.LoadTemplate(templatePath, store.tagFilter, nil, store.config.Catalog)
 		if err != nil {
 			if strings.Contains(err.Error(), templates.ErrExcluded.Error()) {
@@ -594,7 +616,7 @@ func (store *Store) LoadTemplateTags() (map[string]int, error) {
 
 		var metadata *index.Metadata
 		if store.metadataIndex != nil {
-			metadata = store.cacheValidatedMetadata(templatePath, template, source)
+			metadata = store.cacheValidatedMetadata(templatePath, template, source, stamp)
 		} else {
 			metadata = index.NewMetadataFromTemplate(templatePath, template)
 		}
@@ -704,6 +726,7 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 		}
 
 		// Metadata-only loading still applies the configured tag filter.
+		stamp := stampTemplateFile(templatePath)
 		loaded, err := store.config.ExecutorOptions.Parser.LoadTemplate(templatePath, store.tagFilter, nil, store.config.Catalog)
 		if err != nil {
 			if strings.Contains(err.Error(), templates.ErrExcluded.Error()) {
@@ -729,7 +752,7 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 				var metadata *index.Metadata
 
 				if store.metadataIndex != nil {
-					metadata = store.cacheValidatedMetadata(templatePath, template, source)
+					metadata = store.cacheValidatedMetadata(templatePath, template, source, stamp)
 				} else {
 					metadata = index.NewMetadataFromTemplate(templatePath, template)
 				}
@@ -1169,6 +1192,7 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 			}
 
 			if loaded {
+				stamp := stampTemplateFile(templatePath)
 				parsed, err := templates.Parse(templatePath, store.preprocessor, store.config.ExecutorOptions)
 
 				verificationChanged := parsed != nil && (metadata == nil ||
@@ -1178,7 +1202,7 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 					metadata.ContentDigest != parsed.ContentDigest())
 				if parsed != nil && (!metadataReusable || verificationChanged) {
 					if store.metadataIndex != nil {
-						metadata = store.cacheValidatedMetadata(templatePath, parsed, store.templateSource(templatePath))
+						metadata = store.cacheValidatedMetadata(templatePath, parsed, store.templateSource(templatePath), stamp)
 					} else {
 						metadata = index.NewMetadataFromTemplate(templatePath, parsed)
 					}
