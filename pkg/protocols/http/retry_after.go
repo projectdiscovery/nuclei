@@ -110,18 +110,20 @@ func (request *Request) sendWithRetryAfterBudget(ctx context.Context, key string
 		if request.options != nil {
 			gologger.Verbose().Msgf("[%s] the host asked to wait %s before this request is sent again\n", request.options.TemplateID, wait)
 		}
-		saved := drainPreservingBody(resp, request.retryAfterBodyLimit())
-		// The host said when it will take the request again. The governor holds
-		// the resend for the delay this answer earned, but that delay is capped by
+		// The wait the host asked for starts when the answer arrived, not after
+		// its body is captured: a slow capture would otherwise eat into the ask
+		// and push the resend past the request deadline. The governor holds the
+		// resend for the delay this answer earned, but that delay is capped by
 		// -host-backoff-max, so admission alone can let the resend out before the
 		// host said it would accept it. The not-before time is the slot's
 		// earliest start, so a governor capped below the Retry-After still holds
 		// the resend for the full ask and later callers queue behind it.
 		notBefore := time.Now().Add(wait)
+		saved := drainPreservingBody(resp, request.retryAfterBodyLimit())
 		var waitErr error
 		if request.hostBackoffOn() {
 			waitErr = request.options.HostBackoff.WaitUntil(ctx, hostratelimit.NormalizeHostPort(key), notBefore)
-		} else if !waitFor(ctx, wait) {
+		} else if !waitFor(ctx, time.Until(notBefore)) {
 			waitErr = ctx.Err()
 			if waitErr == nil {
 				waitErr = context.Canceled
