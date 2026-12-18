@@ -208,7 +208,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 	var err error
 
 	if !options.DoNotCache {
-		parsed, raw, cachedErr := parser.parsedTemplatesCache.Has(filePath)
+		parsed, raw, cachedErr := parser.parsedTemplatesCache.HasForSyntax(filePath, parser.NoStrictSyntax)
 		if cachedErr != nil {
 			return nil, cachedErr
 		}
@@ -491,6 +491,7 @@ func parseCompiledTemplateFromCache(filePath string, preprocessor Preprocessor, 
 	// Update options for all request types
 	updateRequestOptions(&tplCopy)
 	template := &tplCopy
+	template.Path = filePath
 
 	if template.isGlobalMatchersEnabled() {
 		if err := template.compileProtocolRequests(template.Options); err != nil {
@@ -716,6 +717,11 @@ mainLoop:
 		operatorsList = append(operatorsList, &req.Operators)
 	}
 	if len(operatorsList) > 0 {
+		// offline requests have no id, so validate the original HTTP blocks
+		// before conversion drops their ids
+		if err := tmplexec.CheckDuplicateRequestIDs(template.convertRequestToProtocolsRequest(template.RequestsHTTP), options.Flow != ""); err != nil {
+			return err
+		}
 		options.Operators = operatorsList
 		requests := []protocols.Request{&offlinehttp.Request{}}
 		if options.Flow != "" {
