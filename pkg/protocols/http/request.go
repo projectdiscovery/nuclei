@@ -1,5 +1,6 @@
 package http
 
+//nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 import (
 	"bytes"
 	"context"
@@ -10,6 +11,8 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -19,8 +22,10 @@ import (
 
 	"github.com/pkg/errors"
 	"go.uber.org/multierr"
+	"golang.org/x/sync/semaphore"
 	"moul.io/http2curl"
 
+	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/component"
@@ -35,12 +40,14 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpcache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httputils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/signer"
@@ -115,7 +122,44 @@ func (request *Request) observeHostBackoff(host string, resp *http.Response, err
 		statusCode = resp.StatusCode
 		retryAfter = hostbackoff.RetryAfter(resp.Header.Get("Retry-After"))
 	}
-	request.options.HostBackoff.Observe(hostratelimit.NormalizeHostPort(host), statusCode, retryAfter, err)
+	answered := answeredHost(host, resp)
+	originKey := hostratelimit.NormalizeHostPort(host)
+	answeredKey := hostratelimit.NormalizeHostPort(answered)
+	if answeredKey != originKey {
+		// The origin answered with a redirect to another host. Record a healthy
+		// observation on the origin so any delay it previously earned can decay.
+		request.options.HostBackoff.Observe(originKey, http.StatusFound, 0, nil)
+	}
+	request.options.HostBackoff.Observe(answeredKey, statusCode, retryAfter, err)
+}
+
+// answeredHost returns the address the response came from. A redirect to
+// another host is answered by that host, so its 429 or 503 belongs to it;
+// charging the origin would slow a host that only pointed elsewhere and leave
+// the host actually limiting the scan unpaced. A rewrite of the same host, such
+// as the http-to-https correction, keeps the original key, which is the one the
+// wait before the request was taken on.
+func answeredHost(key string, resp *http.Response) string {
+	if resp == nil || resp.Request == nil || resp.Request.URL == nil {
+		return key
+	}
+	answered := resp.Request.URL.String()
+	if answered == "" || sameHost(key, answered) {
+		return key
+	}
+	return answered
+}
+
+// sameHost reports whether two addresses name the same host, whatever scheme
+// or port they were written with. Both are normalized first, so two spellings
+// of one address are not mistaken for a redirect to another host.
+func sameHost(a, b string) bool {
+	aHost, _, aErr := net.SplitHostPort(hostratelimit.NormalizeHostPort(a))
+	bHost, _, bErr := net.SplitHostPort(hostratelimit.NormalizeHostPort(b))
+	if aErr != nil || bErr != nil || aHost == "" {
+		return false
+	}
+	return aHost == bHost
 }
 
 // waitHostBackoff pauses for the delay this host has already earned.
@@ -126,13 +170,26 @@ func (request *Request) waitHostBackoff(ctx context.Context, host string) error 
 	return request.options.HostBackoffWait(ctx, host)
 }
 
+type httpRateLimitWaitObserver interface {
+	ObserveHTTPRateLimitWait(time.Duration)
+}
+
+type httpRequestTimingObserver interface {
+	ObserveHTTPRequest(time.Duration, int, error)
+}
+
 // rateLimitTake first honours any backoff the host earned by signalling it is
 // overloaded, so a blocking target is paced regardless of which limiter is in play.
 func (request *Request) rateLimitTake(ctx context.Context, hostname string) error {
 	if err := request.waitHostBackoff(ctx, hostname); err != nil {
 		return err
 	}
-	return request.options.RateLimitTakeContext(ctx, hostname)
+	started := time.Now()
+	err := request.options.RateLimitTakeContext(ctx, hostname)
+	if observer, ok := request.options.Progress.(httpRateLimitWaitObserver); ok {
+		observer.ObserveHTTPRateLimitWait(time.Since(started))
+	}
+	return err
 }
 
 // stopWithHandler ends when parent ends or the handler stops, so a backoff
@@ -157,6 +214,18 @@ func stopWithHandler[T comparable](parent context.Context, handler *httputils.St
 func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
 	reqURL := input.MetaInput.Input
 	var generatedRequests []*generatedRequest
+
+	// The total of the block is race_count, however many entries it has: it only
+	// sends copies of the first one. Each copy counts when it starts, and the
+	// ones left unsent count as processed on return (#7838), so the count ends
+	// at the total.
+	started := 0
+
+	defer func() {
+		if unsent := request.RaceNumberRequests - started; unsent > 0 {
+			request.options.Progress.SetRequests(uint64(unsent))
+		}
+	}()
 
 	// Requests within race condition should be dumped once and the output prefilled to allow DSL language to work
 	// This will introduce a delay and will populate in hacky way the field "request" of outputEvent
@@ -219,6 +288,8 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 	defer spmHandler.Cancel()
 
 	gotMatches := &atomic.Bool{}
+	// skipped notes that a request was not sent because its address is unresponsive.
+	var skipped atomic.Bool
 	// wrappedCallback is a callback that wraps the original callback
 	// to implement stop at first match logic
 	wrappedCallback := func(event *output.InternalWrappedEvent) {
@@ -240,7 +311,9 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 
 	for i := 0; i < request.RaceNumberRequests; i++ {
 		updatedInput := contextargs.GetCopyIfHostOutdated(input, generatedRequests[i].URL())
-		if spmHandler.FoundFirstMatch() || request.isUnresponsiveAddress(updatedInput) {
+
+		hostErrorsInput := contextargs.GetCopyIfAddressOutdated(input, generatedRequests[i].URL())
+		if spmHandler.FoundFirstMatch() || request.skipUnresponsive(hostErrorsInput, &skipped) {
 			// stop sending more requests condition is met
 			break
 		}
@@ -248,9 +321,10 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 			break
 		}
 		// execute http request
-		go func(httpRequest *generatedRequest, requestInput *contextargs.Context) {
+		go func(httpRequest *generatedRequest, requestInput, hostErrorsInput *contextargs.Context) {
 			defer spmHandler.Release()
-			if spmHandler.FoundFirstMatch() || request.isUnresponsiveAddress(requestInput) {
+
+			if spmHandler.FoundFirstMatch() || request.skipUnresponsive(hostErrorsInput, &skipped) {
 				// stop sending more requests condition is met
 				return
 			}
@@ -272,10 +346,12 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 			case <-spmHandler.Done():
 				return
 			case spmHandler.ResultChan <- err:
-				request.recordHostResultAndCancelIfUnresponsive(requestInput, err, spmHandler.Cancel)
+				request.recordHostResultAndCancelIfUnresponsive(hostErrorsInput, err, spmHandler.Cancel)
 				return
 			}
-		}(generatedRequests[i], updatedInput)
+		}(generatedRequests[i], updatedInput, hostErrorsInput)
+
+		started++
 		request.options.Progress.IncrementRequests()
 	}
 	spmHandler.Wait()
@@ -284,7 +360,8 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 		// ignore any context cancellation and in-transit execution errors
 		return nil
 	}
-	return multierr.Combine(spmHandler.CombinedResults()...)
+
+	return requestsError(spmHandler.CombinedResults(), skipped.Load())
 }
 
 // executeParallelHTTP executes parallel requests for a template
@@ -306,8 +383,19 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 	workerCtx, cancelWorkers := context.WithCancel(input.Context())
 	defer cancelWorkers()
 
-	spmHandler := httputils.NewBlockingSPMHandler[error](context.Background(), maxWorkers, maxErrorsWhenParallel, shouldStop)
+	// The handler's goroutine runs until Wait or until the context passed to
+	// it ends; Cancel does not stop it. Some returns skip Wait, so that context
+	// ends with this function (#8181). It does not derive from the input: with
+	// stop-at-first-match, the handler would report the input's cancellation
+	// as a first match.
+	spmCtx, cancelSPM := context.WithCancel(context.Background())
+	defer cancelSPM()
+
+	spmHandler := httputils.NewBlockingSPMHandler[error](spmCtx, maxWorkers, maxErrorsWhenParallel, shouldStop)
 	defer spmHandler.Cancel()
+
+	// skipped notes that a request was not sent because its address is unresponsive.
+	var skipped atomic.Bool
 
 	// wrappedCallback is a callback that wraps the original callback
 	// to implement stop at first match logic
@@ -330,80 +418,116 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 
 	// bounded worker-pool to avoid spawning one goroutine per payload
 	type task struct {
-		req                *generatedRequest
-		updatedInput       *contextargs.Context
+		req          *generatedRequest
+		body         *bodyReservation
+		updatedInput *contextargs.Context
+		// hostErrorsInput keys the host errors cache; updatedInput runs the request.
+		hostErrorsInput    *contextargs.Context
 		hasInteractMarkers bool
 	}
 
 	var workersWg sync.WaitGroup
 	currentWorkers := maxWorkers
 	tasks := make(chan task, maxWorkers)
+	// Workers exit on cancel without draining, and the budget is shared, so
+	// release what they left queued.
+	stopWorkers := func() {
+		close(tasks)
+		workersWg.Wait()
+		for t := range tasks {
+			t.body.done()
+		}
+	}
 	spawnWorker := func(ctx context.Context) {
 		workersWg.Add(1)
 		go func() {
 			defer workersWg.Done()
 			for t := range tasks {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-				}
-				if spmHandler.FoundFirstMatch() || request.isUnresponsiveAddress(t.updatedInput) || spmHandler.Cancelled() {
-					continue
-				}
-				if err := spmHandler.Acquire(); err != nil {
-					continue
-				}
-				if spmHandler.FoundFirstMatch() || request.isUnresponsiveAddress(t.updatedInput) || spmHandler.Cancelled() {
-					spmHandler.Release()
-					continue
-				}
-				// Full URL, so https and an explicit port stay on the same key the observation uses.
-				// The handler context ends the wait when stop-at-first-match fires.
-				waitCtx, cancelWait := stopWithHandler(ctx, spmHandler)
-				err := request.rateLimitTake(waitCtx, hostBackoffKey(t.req, t.updatedInput))
-				cancelWait()
-				if err != nil {
+				if func() (exit bool) {
+					defer t.body.done()
+					select {
+					case <-ctx.Done():
+						return true
+					default:
+					}
+
+					if spmHandler.FoundFirstMatch() || request.skipUnresponsive(t.hostErrorsInput, &skipped) ||
+						spmHandler.Cancelled() {
+						return false
+					}
+					if err := spmHandler.Acquire(); err != nil {
+						return false
+					}
+
+					if spmHandler.FoundFirstMatch() || request.skipUnresponsive(t.hostErrorsInput, &skipped) ||
+						spmHandler.Cancelled() {
+						spmHandler.Release()
+						return false
+					}
+					// Full URL, so https and an explicit port stay on the same key the observation uses.
+					// The handler context ends the wait when stop-at-first-match fires.
+					waitCtx, cancelWait := stopWithHandler(ctx, spmHandler)
+					err := request.rateLimitTake(waitCtx, hostBackoffKey(t.req, t.updatedInput))
+					cancelWait()
+					if err != nil {
+						select {
+						case <-spmHandler.Done():
+							spmHandler.Release()
+							return false
+						case <-ctx.Done():
+							spmHandler.Release()
+							return false
+						case spmHandler.ResultChan <- err:
+							spmHandler.Release()
+							return false
+						}
+					}
+
+					if ctx.Err() != nil || spmHandler.FoundFirstMatch() ||
+						request.skipUnresponsive(t.hostErrorsInput, &skipped) || spmHandler.Cancelled() {
+						spmHandler.Release()
+						return false
+					}
+					// Same default as the sequential loop: a request that has no
+					// annotation timeout still gets the HTTP timeout once it is sent.
+					if t.req.sendTimeout == 0 {
+						t.req.sendTimeout = request.options.Options.GetTimeouts().HttpTimeout
+						t.req.sendTimeoutCause = ErrHttpEngineRequestDeadline
+					}
+					hasInteractMatchers := interactsh.HasMatchers(request.CompiledOperators)
+					needsRequestEvent := hasInteractMatchers && request.NeedsRequestCondition()
+					err = request.executeRequest(t.updatedInput, t.req, make(map[string]interface{}), hasInteractMatchers, func(event *output.InternalWrappedEvent) {
+						if (t.hasInteractMarkers || needsRequestEvent) && request.options.Interactsh != nil {
+							requestData := &interactsh.RequestData{
+								MakeResultFunc: request.MakeResultEvent,
+								Event:          event,
+								Operators:      request.CompiledOperators,
+								MatchFunc:      request.Match,
+								ExtractFunc:    request.Extract,
+							}
+							allOASTUrls := httputils.GetInteractshURLSFromEvent(event.InternalEvent)
+							allOASTUrls = append(allOASTUrls, t.req.interactshURLs...)
+							request.options.RegisterInteractshRequest(sliceutil.Dedupe(allOASTUrls), requestData)
+						}
+						wrappedCallback(event)
+					}, 0)
 					select {
 					case <-spmHandler.Done():
 						spmHandler.Release()
-						continue
-					case <-ctx.Done():
-						spmHandler.Release()
-						continue
+						return false
 					case spmHandler.ResultChan <- err:
-						spmHandler.Release()
-						continue
-					}
-				}
-				if ctx.Err() != nil || spmHandler.FoundFirstMatch() || request.isUnresponsiveAddress(t.updatedInput) || spmHandler.Cancelled() {
-					spmHandler.Release()
-					continue
-				}
-				hasInteractMatchers := interactsh.HasMatchers(request.CompiledOperators)
-				needsRequestEvent := hasInteractMatchers && request.NeedsRequestCondition()
-				err = request.executeRequest(t.updatedInput, t.req, make(map[string]interface{}), hasInteractMatchers, func(event *output.InternalWrappedEvent) {
-					if (t.hasInteractMarkers || needsRequestEvent) && request.options.Interactsh != nil {
-						requestData := &interactsh.RequestData{
-							MakeResultFunc: request.MakeResultEvent,
-							Event:          event,
-							Operators:      request.CompiledOperators,
-							MatchFunc:      request.Match,
-							ExtractFunc:    request.Extract,
+						// In a block that may send elsewhere, one address going down says
+						// nothing about the others, so only its result is recorded.
+						if request.maySendElsewhere {
+							request.recordHostResult(t.hostErrorsInput, err)
+						} else {
+							request.recordHostResultAndCancelIfUnresponsive(t.hostErrorsInput, err, spmHandler.Cancel)
 						}
-						allOASTUrls := httputils.GetInteractshURLSFromEvent(event.InternalEvent)
-						allOASTUrls = append(allOASTUrls, t.req.interactshURLs...)
-						request.options.RegisterInteractshRequest(sliceutil.Dedupe(allOASTUrls), requestData)
+						spmHandler.Release()
 					}
-					wrappedCallback(event)
-				}, 0)
-				select {
-				case <-spmHandler.Done():
-					spmHandler.Release()
-					continue
-				case spmHandler.ResultChan <- err:
-					request.recordHostResultAndCancelIfUnresponsive(t.updatedInput, err, spmHandler.Cancel)
-					spmHandler.Release()
+					return false
+				}() {
+					return
 				}
 			}
 		}()
@@ -414,25 +538,36 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 
 	// iterate payloads and make requests
 	generator := request.newGenerator(false)
+	taken := 0
+
+	defer func() { request.countUntaken(generator, taken) }()
 	for {
 		inputData, payloads, ok := generator.nextValue()
 		if !ok {
 			break
 		}
 
+		// A request counts once, here, whether it is then sent, skipped or
+		// fails to build. countUntaken counts the ones the loop never takes.
+		taken++
+
+		request.options.Progress.IncrementRequests()
+
 		select {
 		case <-input.Context().Done():
-			close(tasks)
-			workersWg.Wait()
+			stopWorkers()
 			return input.Context().Err()
 		default:
 		}
 
 		// resize check point - nop if there are no changes
-		if shouldFollowGlobal && spmHandler.Size() != request.options.Options.PayloadConcurrency {
-			if err := spmHandler.Resize(input.Context(), request.options.Options.PayloadConcurrency); err != nil {
-				close(tasks)
-				workersWg.Wait()
+		desiredWorkers := request.options.Options.PayloadConcurrency
+		if protocolstate.IsLowOnMemory() {
+			desiredWorkers = protocolstate.GuardThreadsOrDefault(desiredWorkers)
+		}
+		if shouldFollowGlobal && spmHandler.Size() != desiredWorkers {
+			if err := spmHandler.Resize(input.Context(), desiredWorkers); err != nil {
+				stopWorkers()
 				return err
 			}
 			// if payload concurrency increased, add more workers
@@ -444,20 +579,23 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 			}
 		}
 
-		// break if stop at first match is found or host is unresponsive
-		if spmHandler.FoundFirstMatch() || request.isUnresponsiveAddress(input) {
+		// break if stop at first match is found
+		if spmHandler.FoundFirstMatch() {
 			break
 		}
 
-		ctx := input.Context()
-		generatedHttpRequest, err := generator.Make(ctx, input, inputData, payloads, dynamicValues)
+		// Queued tasks hold budget and are only released once the workers
+		// stop, so the wait has to end with them.
+		generatedHttpRequest, reservation, err := request.makeReserved(workerCtx, generator, input, inputData, payloads, dynamicValues)
 		if err != nil {
-			if err == types.ErrNoMoreRequests {
-				break
+			if workerCtx.Err() != nil {
+				stopWorkers()
+				if spmHandler.FoundFirstMatch() {
+					return nil
+				}
+				return context.Cause(workerCtx)
 			}
-			request.options.Progress.IncrementFailedRequestsBy(int64(generator.Total()))
-			close(tasks)
-			workersWg.Wait()
+			stopWorkers()
 			return err
 		}
 		hasInteractMarkers := interactsh.HasMarkers(inputData) || len(generatedHttpRequest.interactshURLs) > 0
@@ -465,55 +603,67 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 			input.MetaInput.Input = generatedHttpRequest.URL()
 		}
 		updatedInput := contextargs.GetCopyIfHostOutdated(input, generatedHttpRequest.URL())
-		if request.isUnresponsiveAddress(updatedInput) {
-			// skip on unresponsive host no need to continue
-			spmHandler.Cancel()
-			close(tasks)
-			workersWg.Wait()
-			return nil
+
+		hostErrorsInput := contextargs.GetCopyIfAddressOutdated(input, generatedHttpRequest.URL())
+		if request.skipUnresponsive(hostErrorsInput, &skipped) {
+			reservation.done()
+			// Every request of the block goes to this address, so none can be sent.
+			if !request.maySendElsewhere {
+				break
+			}
+			// The next request may go to another address.
+			continue
 		}
 		select {
 		case <-spmHandler.Done():
-			close(tasks)
-			workersWg.Wait()
+			reservation.done()
+			stopWorkers()
 			spmHandler.Wait()
 			if spmHandler.FoundFirstMatch() {
 				return nil
 			}
-			return multierr.Combine(spmHandler.CombinedResults()...)
+
+			return requestsError(spmHandler.CombinedResults(), skipped.Load())
 		case <-workerCtx.Done():
-			close(tasks)
-			workersWg.Wait()
+			reservation.done()
+			stopWorkers()
 			if spmHandler.FoundFirstMatch() {
 				return nil
 			}
 			return context.Cause(workerCtx)
-		case tasks <- task{req: generatedHttpRequest, updatedInput: updatedInput, hasInteractMarkers: hasInteractMarkers}:
+		case tasks <- task{
+			req:                generatedHttpRequest,
+			body:               reservation,
+			updatedInput:       updatedInput,
+			hostErrorsInput:    hostErrorsInput,
+			hasInteractMarkers: hasInteractMarkers,
+		}:
 		}
-		request.options.Progress.IncrementRequests()
 	}
-	close(tasks)
-	workersWg.Wait()
+	stopWorkers()
 	spmHandler.Wait()
 	if spmHandler.FoundFirstMatch() {
 		// ignore any context cancellation and in-transit execution errors
 		return nil
 	}
-	return multierr.Combine(spmHandler.CombinedResults()...)
+
+	return requestsError(spmHandler.CombinedResults(), skipped.Load())
 }
 
 // executeTurboHTTP executes turbo http request for a URL
 func (request *Request) executeTurboHTTP(input *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
 	generator := request.newGenerator(false)
+	taken := 0
 
-	// need to extract the target from the url
-	URL, err := urlutil.Parse(input.MetaInput.Input)
+	defer func() { request.countUntaken(generator, taken) }()
+
+	// An input that does not parse fails the block before any request is built.
+	_, err := urlutil.Parse(input.MetaInput.Input)
 	if err != nil {
 		return err
 	}
 
 	pipeOptions := rawhttp.DefaultPipelineOptions
-	pipeOptions.Host = URL.Host
 	pipeOptions.MaxConnections = 1
 	// route pipelined connections through the fastdialer so the network policy
 	// applies; without an explicit Dialer the pipeline client uses a raw dial.
@@ -530,7 +680,22 @@ func (request *Request) executeTurboHTTP(input *contextargs.Context, dynamicValu
 	if request.PipelineRequestsPerConnection > 0 {
 		pipeOptions.MaxPendingRequests = request.PipelineRequestsPerConnection
 	}
-	pipeClient := rawhttp.NewPipelineClient(pipeOptions)
+	// A pipeline client dials one address, so each address a request goes to
+	// gets its own, with the same limits. Only this loop reads the map.
+	pipeClients := make(map[string]*rawhttp.PipelineClient)
+	pipeClientFor := func(requestURL string) *rawhttp.PipelineClient {
+		address := pipelineAddress(requestURL)
+
+		client, ok := pipeClients[address]
+		if !ok {
+			options := pipeOptions
+			options.Host = address
+			client = rawhttp.NewPipelineClient(options)
+			pipeClients[address] = client
+		}
+
+		return client
+	}
 
 	// defaultMaxWorkers should be a sufficient value to keep queues always full
 	// in case the queue is bigger increase the workers
@@ -545,6 +710,9 @@ func (request *Request) executeTurboHTTP(input *contextargs.Context, dynamicValu
 
 	spmHandler := httputils.NewBlockingSPMHandler[error](ctx, maxWorkers, maxErrorsWhenParallel, shouldStop)
 	defer spmHandler.Cancel()
+
+	// skipped notes that a request was not sent because its address is unresponsive.
+	var skipped atomic.Bool
 
 	// wrappedCallback is a callback that wraps the original callback
 	// to implement stop at first match logic
@@ -570,39 +738,80 @@ func (request *Request) executeTurboHTTP(input *contextargs.Context, dynamicValu
 			break
 		}
 
+		// A request counts once, here, whether it is then sent, skipped or
+		// fails to build. countUntaken counts the ones the loop never takes.
+		taken++
+
+		request.options.Progress.IncrementRequests()
+
 		select {
 		case <-input.Context().Done():
+			// The pipeline client takes no context, so a request already sent
+			// still delivers its result. Wait for it, as executeParallelHTTP
+			// does, so none reaches the callback after this returns.
+			spmHandler.Wait()
+
 			return input.Context().Err()
 		default:
 		}
 
-		if spmHandler.FoundFirstMatch() || request.isUnresponsiveAddress(input) || spmHandler.Cancelled() {
+		// In a block that may send elsewhere, a down target says nothing about
+		// the addresses of its requests, which are checked one by one below.
+		if spmHandler.FoundFirstMatch() || (!request.maySendElsewhere && request.skipUnresponsive(input, &skipped)) ||
+			spmHandler.Cancelled() {
 			// skip if first match is found
 			break
 		}
 
-		ctx := input.Context()
-		generatedHttpRequest, err := generator.Make(ctx, input, inputData, payloads, dynamicValues)
+		// The handler's context ends the wait for budget at the first match, and
+		// with the input's cancel, as executeParallelHTTP's workerCtx does.
+		ctx := spmHandler.Context()
+		generatedHttpRequest, reservation, err := request.makeReserved(ctx, generator, input, inputData, payloads, dynamicValues)
 		if err != nil {
-			request.options.Progress.IncrementFailedRequestsBy(int64(generator.Total()))
+			// A first match cancels the handler and ends the wait, and so does a
+			// result that finds the address down, in a block that cannot send
+			// elsewhere. The block then ends as at the check above, noting the
+			// skip when the address is down. The handler's context derives from
+			// the input's, so an input cancel has to be told apart first: it
+			// stays an error.
+			if input.Context().Err() == nil && spmHandler.Cancelled() {
+				request.skipUnresponsive(input, &skipped)
+
+				break
+			}
+
+			// The requests already started deliver their results first, as in executeParallelHTTP.
+			spmHandler.Wait()
+
 			return err
 		}
 		if input.MetaInput.Input == "" {
 			input.MetaInput.Input = generatedHttpRequest.URL()
 		}
 		updatedInput := contextargs.GetCopyIfHostOutdated(input, generatedHttpRequest.URL())
-		if request.isUnresponsiveAddress(updatedInput) {
-			// skip on unresponsive host no need to continue
-			spmHandler.Cancel()
-			return nil
+
+		hostErrorsInput := contextargs.GetCopyIfAddressOutdated(input, generatedHttpRequest.URL())
+		if request.skipUnresponsive(hostErrorsInput, &skipped) {
+			reservation.done()
+			// Every request of the block goes to this address, so none can be sent.
+			if !request.maySendElsewhere {
+				break
+			}
+			// The next request may go to another address.
+			continue
 		}
-		generatedHttpRequest.pipelinedClient = pipeClient
+
+		generatedHttpRequest.pipelinedClient = pipeClientFor(generatedHttpRequest.URL())
 		if err := spmHandler.Acquire(); err != nil {
+			reservation.done()
 			break
 		}
-		go func(httpRequest *generatedRequest, requestInput *contextargs.Context) {
+
+		go func(httpRequest *generatedRequest, body *bodyReservation, requestInput, hostErrorsInput *contextargs.Context) {
 			defer spmHandler.Release()
-			if spmHandler.FoundFirstMatch() || request.isUnresponsiveAddress(requestInput) {
+			defer body.done()
+
+			if spmHandler.FoundFirstMatch() || request.skipUnresponsive(hostErrorsInput, &skipped) {
 				// skip if first match is found
 				return
 			}
@@ -623,18 +832,55 @@ func (request *Request) executeTurboHTTP(input *contextargs.Context, dynamicValu
 			case <-spmHandler.Done():
 				return
 			case spmHandler.ResultChan <- err:
-				request.recordHostResultAndCancelIfUnresponsive(requestInput, err, spmHandler.Cancel)
+				// In a block that may send elsewhere, one address going down
+				// says nothing about the others, so only its result is recorded.
+				if request.maySendElsewhere {
+					request.recordHostResult(hostErrorsInput, err)
+				} else {
+					request.recordHostResultAndCancelIfUnresponsive(hostErrorsInput, err, spmHandler.Cancel)
+				}
 				return
 			}
-		}(generatedHttpRequest, updatedInput)
-		request.options.Progress.IncrementRequests()
+		}(generatedHttpRequest, reservation, updatedInput, hostErrorsInput)
 	}
 	spmHandler.Wait()
 	if spmHandler.FoundFirstMatch() {
 		// ignore any context cancellation and in-transit execution errors
 		return nil
 	}
-	return multierr.Combine(spmHandler.CombinedResults()...)
+
+	return requestsError(spmHandler.CombinedResults(), skipped.Load())
+}
+
+// pipelineAddress returns the host and port that a request to requestURL goes
+// to, with the default port of its scheme when it names none. A pipeline client
+// with a custom dialer gets no default port from rawhttp.
+func pipelineAddress(requestURL string) string {
+	// ParseURL reads a host with a single label, such as http://intranet, as a path.
+	parsed, err := urlutil.ParseAbsoluteURL(requestURL, true)
+	if err != nil {
+		return ""
+	}
+
+	port := parsed.Port()
+	if port == "" {
+		port = "80"
+		if parsed.Scheme == urlutil.HTTPS {
+			port = "443"
+		}
+	}
+
+	return net.JoinHostPort(parsed.Hostname(), port)
+}
+
+// countUntaken counts the requests of generator that the loop never took, so a
+// block that stops, skips or fails to build still ends at its total (#7838).
+// Remaining() can't stand in: it leaves out @once requests, and with payloads it
+// counts an extra pass before the first take and after the generator runs out.
+func (request *Request) countUntaken(generator *requestGenerator, taken int) {
+	if untaken := generator.Total() - taken; untaken > 0 {
+		request.options.Progress.SetRequests(uint64(untaken))
+	}
 }
 
 // ExecuteWithResults executes the final request on a URL
@@ -644,7 +890,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		return request.executeTurboHTTP(input, dynamicValues, previous, callback)
 	}
 	// verify if a basic race condition was requested
-	if request.Race && request.RaceNumberRequests > 0 {
+	if request.sendsRaceCopies() {
 		return request.executeRaceRequest(input, dynamicValues, previous, callback)
 	}
 
@@ -657,58 +903,107 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	if request.Threads > 0 && (len(request.Payloads) > 0 || request.Race) {
 		return request.executeParallelHTTP(input, dynamicValues, callback)
 	}
+	if request.dependentPayloadThreads > 0 {
+		return request.executeDependentPayloads(input, dynamicValues, previous, callback)
+	}
+	return request.executeSequentialHTTP(input, dynamicValues, previous, callback, request.newGenerator(false), nil, nil)
+}
 
-	generator := request.newGenerator(false)
+func (request *Request) executeSequentialHTTP(input *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback, generator *requestGenerator, accounted *atomic.Int64, stopOnMatch *atomic.Bool) error {
+	countAccounted := func(count int64) {
+		if accounted != nil {
+			accounted.Add(count)
+		}
+	}
 
+	initialPrevious := cloneInternalEvent(previous)
 	initialContext := dynamicValueContext{
 		values:   generators.CopyMap(dynamicValues),
-		previous: cloneInternalEvent(previous),
+		previous: cloneInternalEvent(initialPrevious),
+		history:  make(map[int][]string),
 	}
 	dynamicValueContexts := []dynamicValueContext{initialContext}
 	if request.IterateAll {
 		dynamicValueContexts = expandDynamicValueContexts(initialContext, generators.MergeMapsMany(dynamicValues), true)
 	}
+	oncePrevious := make(output.InternalEvent)
+	lastRequestIndex := 0
 	var requestErr error
+
+	var skipped bool
+	// lastHistoryKeys holds the numbered parts the last executed request added.
+	var lastHistoryKeys []string
+	// skipRequest counts a request the execution does not send because its address is unresponsive.
+	skipRequest := func() {
+		skipped = true
+
+		countAccounted(1)
+		request.options.Progress.IncrementRequests()
+	}
 
 executionLoop:
 	for {
 		executeFunc := func(data string, payloads, dynamicValue map[string]interface{}, previousEvent output.InternalEvent) (skipBranch, stop bool, extracted map[string][]string, err error) {
 			hasInteractMatchers := interactsh.HasMatchers(request.CompiledOperators)
+			lastHistoryKeys = nil
+
+			// A stop or an error ends the execution, and the requests it leaves
+			// unsent count as processed. This request counts once too: below once it
+			// is sent, fails or is skipped, or here when the execution ends before that.
+			processed := false
+
+			defer func() {
+				if !stop && err == nil {
+					return
+				}
+
+				unsent := generator.Remaining()
+				if !processed {
+					unsent++
+				}
+
+				if unsent > 0 {
+					countAccounted(int64(unsent))
+					request.options.Progress.SetRequests(uint64(unsent))
+				}
+			}()
 
 			ctx := input.Context()
-			ctxWithTimeout, cancel := context.WithTimeoutCause(ctx, request.options.Options.GetTimeouts().HttpTimeout, ErrHttpEngineRequestDeadline)
-			defer cancel()
-
-			generatedHttpRequest, err := generator.Make(ctxWithTimeout, input, data, payloads, dynamicValue)
+			generatedHttpRequest, reservation, err := request.makeReserved(ctx, generator, input, data, payloads, dynamicValue)
 			if err != nil {
-				if err == types.ErrNoMoreRequests {
-					return false, true, nil, nil
-				}
 				return false, true, nil, err
+			}
+			defer reservation.done()
+
+			if generatedHttpRequest.sendTimeout == 0 {
+				generatedHttpRequest.sendTimeout = request.options.Options.GetTimeouts().HttpTimeout
+				generatedHttpRequest.sendTimeoutCause = ErrHttpEngineRequestDeadline
 			}
 			// ideally if http template used a custom port or hostname
 			// we would want to update it in input but currently templateCtx logic
 			// is closely tied to contextargs.Context so we are temporarily creating
 			// a copy and using it to check for host errors etc
 			// but this should be replaced once templateCtx is refactored properly
-			updatedInput := contextargs.GetCopyIfHostOutdated(input, generatedHttpRequest.URL())
+			hostErrorsInput := contextargs.GetCopyIfAddressOutdated(input, generatedHttpRequest.URL())
+
+			// A request that is not sent takes no rate-limit token, which every template shares.
+			if request.isUnresponsiveAddress(hostErrorsInput) {
+				if !request.maySendElsewhere {
+					return false, true, nil, hosterrorscache.ErrUnresponsiveHost
+				}
+				skipRequest()
+
+				return false, false, nil, nil
+			}
 
 			// Full URL, so https and an explicit port stay on the same key the observation uses.
 			if err := request.rateLimitTake(ctx, hostBackoffKey(generatedHttpRequest, input)); err != nil {
 				return false, true, nil, err
 			}
 
-			if generatedHttpRequest.customCancelFunction != nil {
-				defer generatedHttpRequest.customCancelFunction()
-			}
-
 			hasInteractMarkers := interactsh.HasMarkers(data) || len(generatedHttpRequest.interactshURLs) > 0
 			if input.MetaInput.Input == "" {
 				input.MetaInput.Input = generatedHttpRequest.URL()
-			}
-			// Check if hosts keep erroring
-			if request.isUnresponsiveAddress(updatedInput) {
-				return false, true, nil, nil
 			}
 			var gotMatches bool
 			var extractedDynamicValues map[string][]string
@@ -744,23 +1039,41 @@ executionLoop:
 				// TODO: interactsh logic in nuclei needs to be refactored to avoid such situations
 				callback(event)
 			}, generator.currentIndex)
+			lastHistoryKeys = generatedHttpRequest.historyKeys
 
 			// A variable may be unresolved for one iterate-all branch while sibling
 			// branches remain executable.
 			if errors.Is(execReqErr, ErrMissingVars) {
 				return true, false, nil, nil
 			}
+			if stopOnMatch != nil && stopOnMatch.Load() && errors.Is(execReqErr, context.Canceled) {
+				return false, true, nil, nil
+			}
+			// executeRequest sent nothing, so there is no host result to record
+			// and no failure to count.
+			if errors.Is(execReqErr, hosterrorscache.ErrUnresponsiveHost) {
+				// Every request of the block goes to this address, so none can be sent.
+				if !request.maySendElsewhere {
+					return false, true, nil, execReqErr
+				}
+				// Another template can mark the address after the check above.
+				skipRequest()
 
-			request.recordHostResult(updatedInput, execReqErr)
+				return false, false, nil, nil
+			}
+
+			request.recordHostResult(hostErrorsInput, execReqErr)
 			if execReqErr != nil {
 				reqKitErr := errkit.FromError(execReqErr)
 				reqKitErr.Msgf("got err while executing %v", generatedHttpRequest.URL())
 
 				requestErr = reqKitErr
-				request.options.Progress.IncrementFailedRequestsBy(1)
-			} else {
-				request.options.Progress.IncrementRequests()
 			}
+			// executeRequest counts the error of a failed request.
+			countAccounted(1)
+			request.options.Progress.IncrementRequests()
+
+			processed = true
 
 			// If this was a match, and we want to stop at first match, skip all further requests.
 			shouldStopAtFirstMatch := generatedHttpRequest.original.options.Options.StopAtFirstMatch || generatedHttpRequest.original.options.StopAtFirstMatch || request.StopAtFirstMatch
@@ -774,6 +1087,13 @@ executionLoop:
 		if !ok {
 			break
 		}
+		if generator.payloadIterator != nil && generator.currentIndex <= lastRequestIndex {
+			for i := range dynamicValueContexts {
+				dynamicValueContexts[i].previous = cloneInternalEvent(initialPrevious)
+				maps.Copy(dynamicValueContexts[i].previous, oncePrevious)
+			}
+		}
+		lastRequestIndex = generator.currentIndex
 
 		select {
 		case <-input.Context().Done():
@@ -782,6 +1102,8 @@ executionLoop:
 		}
 
 		isOnceRequest := generator.hasMarker(inputData, Once)
+		// position of this request in the sequence, the N of its status_code_N
+		requestIndex := generator.currentIndex
 
 		if isOnceRequest {
 			var onceExtracted map[string][]string
@@ -796,16 +1118,15 @@ executionLoop:
 
 				before := cloneInternalEvent(branch.previous)
 				after := cloneInternalEvent(branch.previous)
+				branch.dropHistoryFrom(requestIndex, after)
 				skipBranch, stop, extracted, gotErr := executeFunc(inputData, generators.CopyMap(payloads), branch.values, after)
 				if gotErr != nil {
 					if requestErr == nil {
 						requestErr = gotErr
 					}
-					request.options.Progress.SetRequests(uint64(generator.Remaining() + 1))
 					break executionLoop
 				}
 				if stop {
-					request.options.Progress.SetRequests(uint64(generator.Remaining() + 1))
 					break executionLoop
 				}
 				if skipBranch {
@@ -820,7 +1141,11 @@ executionLoop:
 				dynamicValueContexts = nil
 				continue
 			}
+			maps.Copy(oncePrevious, oncePreviousDelta)
 
+			// The parts of an @once request are not recorded in the history: the request
+			// never runs again, so they can't go stale, and every later payload
+			// combination must keep reading them.
 			nextDynamicValueContexts := make([]dynamicValueContext, 0, len(dynamicValueContexts))
 			for _, branch := range dynamicValueContexts {
 				maps.Copy(branch.previous, oncePreviousDelta)
@@ -838,32 +1163,426 @@ executionLoop:
 			default:
 			}
 
+			branch.dropHistoryFrom(requestIndex, branch.previous)
 			skipBranch, stop, extractedDynamicValues, gotErr := executeFunc(inputData, generators.CopyMap(payloads), branch.values, branch.previous)
 			if gotErr != nil {
 				if requestErr == nil {
 					requestErr = gotErr
 				}
-				request.options.Progress.SetRequests(uint64(generator.Remaining() + 1))
 				break executionLoop
 			}
 			if stop {
-				request.options.Progress.SetRequests(uint64(generator.Remaining() + 1))
 				break executionLoop
 			}
 			if skipBranch {
 				continue
 			}
+			branch.recordHistory(requestIndex, lastHistoryKeys)
 			nextDynamicValueContexts = append(nextDynamicValueContexts, expandDynamicValueContexts(branch, extractedDynamicValues, request.IterateAll)...)
 		}
 		dynamicValueContexts = nextDynamicValueContexts
 	}
+	// A request error takes precedence over a skip, as in requestsError.
+	if requestErr == nil && skipped {
+		return hosterrorscache.ErrUnresponsiveHost
+	}
+
 	return requestErr
+}
+
+func (request *Request) canRunDependentPayloadsConcurrently() bool {
+	if request.IterateAll || request.Race || request.Pipeline || len(request.Fuzzing) > 0 || len(request.Raw)+len(request.Path) < 2 || interactsh.HasMatchers(request.CompiledOperators) {
+		return false
+	}
+	for _, raw := range request.Raw {
+		if interactsh.HasMarkers(raw) {
+			return false
+		}
+		if mark, hasMark := parseFlowAnnotations(raw); hasMark && mark == Once {
+			return false
+		}
+	}
+	for _, path := range request.Path {
+		if interactsh.HasMarkers(path) {
+			return false
+		}
+	}
+	if interactsh.HasMarkers(request.Body) {
+		return false
+	}
+	for _, value := range request.Headers {
+		if interactsh.HasMarkers(value) {
+			return false
+		}
+	}
+	return true
+}
+
+// cloneInputWithIsolatedCookieJar clones src with ctx and gives the clone a
+// copy-on-write CookieJar backed by src's active jar so concurrent payload
+// groups retain all initial cookies (including narrower paths, other hosts, and
+// Secure/Path/Domain restrictions) without sharing writes across groups.
+func (request *Request) cloneInputWithIsolatedCookieJar(ctx context.Context, src *contextargs.Context) (*contextargs.Context, error) {
+	cloned := src.CloneWithContext(ctx)
+	if request.DisableCookie {
+		return cloned, nil
+	}
+	jar, err := newIsolatedCookieJar(src.ActiveCookieJar())
+	if err != nil {
+		return nil, err
+	}
+	cloned.SetActiveCookieJar(jar)
+	return cloned, nil
+}
+
+// cloneRequestWithIsolatedTemplateCtx returns a shallow copy of request whose
+// ExecutorOptions has an isolated templateCtxStore seeded with the initial
+// templateCtx snapshot so active payload groups cannot read each other's
+// flow-exported extractions.
+func (request *Request) cloneRequestWithIsolatedTemplateCtx(metaInput *contextargs.MetaInput, initialArgs, initialTemplateVars map[string]interface{}) *Request {
+	if !request.options.HasTemplateCtx(metaInput) && !request.options.IsMultiProtocol && request.options.Flow == "" {
+		return request
+	}
+	groupReq := *request
+	groupOpts := request.options.Copy()
+	if initialArgs != nil || initialTemplateVars != nil {
+		dstCtx := groupOpts.GetTemplateCtx(metaInput)
+		if initialArgs != nil {
+			dstCtx.Merge(generators.CopyMap(initialArgs))
+		}
+		if initialTemplateVars != nil {
+			dstCtx.MergeTemplateVariables(generators.CopyMap(initialTemplateVars))
+		}
+	}
+	groupReq.options = groupOpts
+	return &groupReq
+}
+
+type cookieTombstone struct {
+	name   string
+	path   string
+	domain string
+}
+
+type isolatedCookieJar struct {
+	base       http.CookieJar
+	local      *cookiejar.Jar
+	suppressed *cookiejar.Jar
+	tombstones []cookieTombstone
+	mu         sync.Mutex
+}
+
+func newIsolatedCookieJar(base http.CookieJar) (*isolatedCookieJar, error) {
+	local, err := cookiejar.New(nil)
+	if err != nil {
+		return nil, err
+	}
+	var suppressed *cookiejar.Jar
+	if base != nil {
+		suppressed, err = cookiejar.New(nil)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &isolatedCookieJar{
+		base:       base,
+		local:      local,
+		suppressed: suppressed,
+	}, nil
+}
+
+func defaultCookiePath(requestPath string) string {
+	if requestPath == "" || requestPath[0] != '/' {
+		return "/"
+	}
+	if i := strings.LastIndex(requestPath, "/"); i > 0 {
+		return requestPath[:i]
+	}
+	return "/"
+}
+
+func (j *isolatedCookieJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
+	if len(cookies) == 0 {
+		return
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	j.local.SetCookies(u, cookies)
+	if j.suppressed == nil {
+		return
+	}
+	sentinels := make([]*http.Cookie, 0, len(cookies))
+	for _, c := range cookies {
+		if c == nil || c.Name == "" {
+			continue
+		}
+		path := c.Path
+		if path == "" || path[0] != '/' {
+			path = defaultCookiePath(u.Path)
+		}
+		domain := strings.ToLower(strings.TrimPrefix(c.Domain, "."))
+		if domain == "" {
+			domain = strings.ToLower(u.Hostname())
+		}
+		j.tombstones = append(j.tombstones, cookieTombstone{
+			name:   c.Name,
+			path:   path,
+			domain: domain,
+		})
+		sentinels = append(sentinels, &http.Cookie{
+			Name:    c.Name,
+			Value:   "1",
+			Path:    c.Path,
+			Domain:  c.Domain,
+			Secure:  false,
+			Expires: time.Now().Add(24 * time.Hour),
+			MaxAge:  86400,
+		})
+	}
+	if len(sentinels) > 0 {
+		j.suppressed.SetCookies(u, sentinels)
+	}
+}
+
+func (j *isolatedCookieJar) Cookies(u *url.URL) []*http.Cookie {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	localCookies := j.local.Cookies(u)
+	if j.base == nil {
+		return localCookies
+	}
+	baseCookies := j.base.Cookies(u)
+	if len(baseCookies) == 0 {
+		return localCookies
+	}
+
+	var suppressedNames map[string]struct{}
+	if j.suppressed != nil {
+		for _, c := range j.suppressed.Cookies(u) {
+			if suppressedNames == nil {
+				suppressedNames = make(map[string]struct{}, 4)
+			}
+			suppressedNames[c.Name] = struct{}{}
+		}
+	}
+	if len(suppressedNames) == 0 && len(localCookies) == 0 {
+		return baseCookies
+	}
+
+	// Only suppress a parent cookie when a tombstone actually matches its
+	// domain/path scope, rather than hiding unrelated same-named cookies
+	// scoped to a more specific path (e.g. Path=/ deletion must not hide
+	// a parent Path=/app cookie).
+	type cookieKV struct{ name, value string }
+	suppressedPairs := make(map[cookieKV]int)
+	if len(suppressedNames) > 0 {
+		host := strings.ToLower(u.Hostname())
+		for _, ts := range j.tombstones {
+			if _, ok := suppressedNames[ts.name]; !ok {
+				continue
+			}
+			if host != ts.domain && !strings.HasSuffix(host, "."+ts.domain) {
+				continue
+			}
+			probeURL := *u
+			probeURL.Path = ts.path
+			probeURL.RawPath = ""
+			for _, bc := range j.base.Cookies(&probeURL) {
+				if bc.Name == ts.name {
+					suppressedPairs[cookieKV{bc.Name, bc.Value}]++
+				}
+			}
+		}
+	}
+
+	merged := make([]*http.Cookie, 0, len(baseCookies)+len(localCookies))
+	for _, c := range baseCookies {
+		k := cookieKV{c.Name, c.Value}
+		if suppressedPairs[k] > 0 {
+			suppressedPairs[k]--
+			continue
+		}
+		merged = append(merged, c)
+	}
+	merged = append(merged, localCookies...)
+	return merged
+}
+
+func (request *Request) executeDependentPayloads(input *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
+	workers := min(request.dependentPayloadThreads, defaultMaxWorkers)
+	if request.options.Options.PayloadConcurrency > 0 {
+		workers = min(workers, request.options.Options.PayloadConcurrency)
+	}
+	workerCtx, cancel := context.WithCancel(input.Context())
+	defer cancel()
+	permits := semaphore.NewWeighted(int64(workers))
+
+	var initialTemplateArgs, initialTemplateVars map[string]interface{}
+	if request.options.HasTemplateCtx(input.MetaInput) {
+		srcCtx := request.options.GetTemplateCtx(input.MetaInput)
+		initialTemplateArgs = srcCtx.GetAll()
+		initialTemplateVars = srcCtx.GetTemplateVariables()
+	}
+
+	shouldStop := request.options.Options.StopAtFirstMatch || request.StopAtFirstMatch || request.options.StopAtFirstMatch
+	var found atomic.Bool
+	var callbackMu sync.Mutex
+	wrappedCallback := func(event *output.InternalWrappedEvent) {
+		callbackMu.Lock()
+		defer callbackMu.Unlock()
+		if shouldStop && found.Load() {
+			return
+		}
+		callback(event)
+		if shouldStop && event.OperatorsResult != nil && event.OperatorsResult.Matched {
+			found.Store(true)
+			cancel()
+		}
+	}
+
+	tasks := make(chan map[string]interface{}, workers)
+	var workersWG sync.WaitGroup
+	var errorsMu sync.Mutex
+	var executionErrors []error
+	var completedTemplateArgsMu sync.Mutex
+	var completedTemplateArgs []map[string]interface{}
+	var completedTemplateVars []map[string]interface{}
+	var accounted atomic.Int64
+	for i := 0; i < workers; i++ {
+		workersWG.Add(1)
+		go func() {
+			defer workersWG.Done()
+			for payloads := range tasks {
+				if workerCtx.Err() != nil {
+					return
+				}
+				weight := int64(1)
+				if protocolstate.IsLowOnMemory() {
+					allowed := max(1, protocolstate.GuardThreadsOrDefault(workers))
+					weight = int64((workers + allowed - 1) / allowed)
+				}
+				if err := permits.Acquire(workerCtx, weight); err != nil {
+					return
+				}
+				groupReq := request.cloneRequestWithIsolatedTemplateCtx(input.MetaInput, initialTemplateArgs, initialTemplateVars)
+				generator := &requestGenerator{
+					request:         groupReq,
+					options:         groupReq.options,
+					currentPayloads: payloads,
+					onceFlow:        make(map[string]struct{}),
+				}
+				groupInput, err := groupReq.cloneInputWithIsolatedCookieJar(workerCtx, input)
+				if err != nil {
+					permits.Release(weight)
+					errorsMu.Lock()
+					executionErrors = append(executionErrors, err)
+					errorsMu.Unlock()
+					continue
+				}
+				err = groupReq.executeSequentialHTTP(groupInput, dynamicValues, previous, wrappedCallback, generator, &accounted, &found)
+				permits.Release(weight)
+				if groupReq != request && groupReq.options.HasTemplateCtx(input.MetaInput) {
+					groupCtx := groupReq.options.GetTemplateCtx(input.MetaInput)
+					args := groupCtx.GetAll()
+					vars := groupCtx.GetTemplateVariables()
+					if len(args) > 0 || len(vars) > 0 {
+						completedTemplateArgsMu.Lock()
+						if len(args) > 0 {
+							completedTemplateArgs = append(completedTemplateArgs, args)
+						}
+						if len(vars) > 0 {
+							completedTemplateVars = append(completedTemplateVars, vars)
+						}
+						completedTemplateArgsMu.Unlock()
+					}
+				}
+				if err != nil {
+					if found.Load() && errors.Is(err, context.Canceled) {
+						continue
+					}
+					errorsMu.Lock()
+					executionErrors = append(executionErrors, err)
+					errorsMu.Unlock()
+				}
+			}
+		}()
+	}
+
+	iterator := request.generator.NewIterator()
+enqueue:
+	for {
+		payloads, ok := iterator.Value()
+		if !ok {
+			break
+		}
+		select {
+		case <-workerCtx.Done():
+			break enqueue
+		case tasks <- payloads:
+		}
+	}
+	close(tasks)
+	workersWG.Wait()
+	if len(completedTemplateArgs) > 0 || len(completedTemplateVars) > 0 {
+		parentCtx := request.options.GetTemplateCtx(input.MetaInput)
+		for _, args := range completedTemplateArgs {
+			parentCtx.Merge(args)
+		}
+		for _, vars := range completedTemplateVars {
+			parentCtx.MergeTemplateVariables(vars)
+		}
+	}
+	missing := int64(request.Requests()) - accounted.Load()
+	if missing < 0 {
+		return fmt.Errorf("dependent payload request accounting exceeded planned requests by %d", -missing)
+	}
+	if missing > 0 {
+		request.options.Progress.SetRequests(uint64(missing))
+	}
+	if found.Load() {
+		return nil
+	}
+	if err := input.Context().Err(); err != nil {
+		return err
+	}
+	return multierr.Combine(executionErrors...)
 }
 
 type dynamicValueContext struct {
 	values   map[string]interface{}
 	seen     map[string]map[string]struct{}
 	previous output.InternalEvent
+	// history maps the position of a request in the sequence to the numbered
+	// parts (status_code_1, ...) it added to previous.
+	history map[int][]string
+}
+
+// dropHistoryFrom removes from event the numbered parts that the request at
+// index and the requests after it added in an earlier pass of the sequence. With
+// payloads the sequence restarts for every payload combination, and those parts
+// still hold the previous combination's responses. Parts of earlier requests
+// stay, and @once requests are never recorded, so their responses remain
+// available to every combination wherever they sit in the sequence.
+func (c dynamicValueContext) dropHistoryFrom(index int, event output.InternalEvent) {
+	for requestIndex, keys := range c.history {
+		if requestIndex < index {
+			continue
+		}
+		for _, key := range keys {
+			delete(event, key)
+		}
+		delete(c.history, requestIndex)
+	}
+}
+
+// recordHistory remembers the numbered parts the request at index added.
+func (c dynamicValueContext) recordHistory(index int, keys []string) {
+	if c.history == nil || len(keys) == 0 {
+		return
+	}
+	c.history[index] = keys
 }
 
 func expandDynamicValueContexts(parent dynamicValueContext, extracted map[string][]string, iterateAll bool) []dynamicValueContext {
@@ -920,6 +1639,7 @@ func expandDynamicValueContexts(parent dynamicValueContext, extracted map[string
 			values:   generators.MergeMaps(parent.values, values),
 			seen:     seen,
 			previous: cloneInternalEvent(parent.previous),
+			history:  maps.Clone(parent.history),
 		})
 		return false
 	})
@@ -1053,11 +1773,37 @@ func rewindRequestBody(req *retryablehttp.Request) {
 	req.Body = body
 }
 
-// executeRequest executes the actual generated request and returns error if occurred
+// executeRequest executes the actual generated request and returns error if occurred.
+// It counts one progress error for each error it returns, except
+// ErrUnresponsiveHost and ErrMissingVars, so its callers count only the request.
 func (request *Request) executeRequest(input *contextargs.Context, generatedRequest *generatedRequest, previousEvent output.InternalEvent, hasInteractMatchers bool, processEvent protocols.OutputEventCallback, requestCount int) (err error) {
 	// Check if hosts keep erroring
-	if request.isUnresponsiveAddress(contextargs.GetCopyIfHostOutdated(input, generatedRequest.URL())) {
-		return fmt.Errorf("hostErrorsCache : host %s is unresponsive", input.MetaInput.Input)
+	if request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
+		return hosterrorscache.ErrUnresponsiveHost
+	}
+
+	// A request that fails from here on counts as one error, so its caller
+	// counts the request only. A variable left unresolved skips the request
+	// instead.
+	defer func() {
+		if err != nil && !errors.Is(err, ErrMissingVars) {
+			request.options.Progress.IncrementErrorsBy(1)
+		}
+	}()
+
+	// Race requests must all be in flight together to reach the open gate.
+	if !generatedRequest.original.Race && !generatedRequest.bodyReserved {
+		releaseBody, err := request.options.RequestBodyBudget.Acquire(input.Context(), generatedRequest.bodyLen())
+		if err != nil {
+			return err
+		}
+		defer releaseBody()
+	}
+	if generatedRequest.sendTimeout > 0 && generatedRequest.request != nil {
+		ctx, cancel := context.WithTimeoutCause(
+			generatedRequest.request.Context(), generatedRequest.sendTimeout, generatedRequest.sendTimeoutCause)
+		defer cancel()
+		generatedRequest.request = generatedRequest.request.WithContext(ctx)
 	}
 
 	// wrap one more callback for validation and fixing event
@@ -1122,6 +1868,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			if maxBodylimit := request.getEffectiveReadLimit(); maxBodylimit > 0 {
 				projectCacheKey = append(projectCacheKey, []byte(fmt.Sprintf(":limit:%d", maxBodylimit))...)
 			}
+			// A raw-reading request stores the encoded bytes. A plain request
+			// stores the decoded body. They must not share a cache entry.
+			if request.keepsRawResponse() {
+				projectCacheKey = append(projectCacheKey, ":raw"...)
+			}
 		}
 
 		// A truncated dump leaves part of the body out, so check the rest
@@ -1169,7 +1920,18 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			if parsed, parseErr := urlutil.ParseURL(formedURL, true); parseErr == nil {
 				hostname = parsed.Host
 			}
-			resp, err = generatedRequest.pipelinedClient.DoRaw(generatedRequest.rawRequest.Method, input.MetaInput.Input, generatedRequest.rawRequest.Path, generators.ExpandMapValues(generatedRequest.rawRequest.Headers), io.NopCloser(strings.NewReader(generatedRequest.rawRequest.Data)))
+			// The request's own URL picks the scheme, as it does the address of its
+			// client. The input can leave the scheme out of a host that @Host names
+			// with one.
+			rawURL := input.MetaInput.Input
+			if formedURL != "" {
+				rawURL = formedURL
+			}
+
+			resp, err = generatedRequest.pipelinedClient.DoRaw(
+				generatedRequest.rawRequest.Method, rawURL, generatedRequest.rawRequest.Path,
+				generators.ExpandMapValues(generatedRequest.rawRequest.Headers),
+				io.NopCloser(strings.NewReader(generatedRequest.rawRequest.Data)))
 			sent = true
 		} else if generatedRequest.request != nil {
 			if generatedRequest.request.URL != nil {
@@ -1195,6 +1957,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			hostname = parsed.Host
 		}
 		options := *generatedRequest.original.rawhttpClient.Options
+		// The template's own cap, not the shared client's default: rawhttp
+		// reads MaxRedirects from the per-call options.
+		if request.MaxRedirects > 0 {
+			options.MaxRedirects = request.MaxRedirects
+		}
 		options.FollowRedirects = request.Redirects
 		options.CustomRawBytes = generatedRequest.rawRequest.UnsafeRawBytes
 		options.ForceReadAllBody = request.ForceReadAllBody
@@ -1244,15 +2011,36 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		}
 		if resp == nil || (request.Analyzer != nil && cookieFuzzing) {
 			connConfig := request.connConfiguration
-			if input.CookieJar != nil && !request.DisableCookie {
+			if activeJar := input.ActiveCookieJar(); activeJar != nil && !request.DisableCookie {
 				connConfig = connConfig.Clone()
-				connConfig.Connection.SetCookieJar(input.CookieJar)
+				if jar, ok := activeJar.(*cookiejar.Jar); ok {
+					connConfig.Connection.SetCookieJar(jar)
+				} else {
+					connConfig.Connection.SetIsolatedCookieJar(activeJar)
+				}
 			}
 			if updatedTimeout, ok := generatedRequest.request.Context().Value(httpclientpool.WithCustomTimeout{}).(httpclientpool.WithCustomTimeout); ok {
 				if connConfig == request.connConfiguration {
 					connConfig = connConfig.Clone()
 				}
 				connConfig.ResponseHeaderTimeout = updatedTimeout.Timeout
+			}
+			// @tls-sni overrides the TLS handshake SNI, so force a fresh non-pooled
+			// connection instead of reusing an idle TLS socket (or keying poolKey by
+			// SNI, which would retain a transport per unique interactsh-url).
+			// Setting Request.Close also ensures Go's HTTP/2 clientConnPool dials a
+			// single-use connection instead of coalescing concurrent streams under -fh2.
+			if _, hasSNI := generatedRequest.request.Context().Value(fastdialer.SniName).(string); hasSNI {
+				generatedRequest.request.Close = true
+				if connConfig.Connection == nil || !connConfig.Connection.DisableKeepAlive {
+					if connConfig == request.connConfiguration {
+						connConfig = connConfig.Clone()
+					}
+					if connConfig.Connection == nil {
+						connConfig.Connection = &httpclientpool.ConnectionConfiguration{}
+					}
+					connConfig.Connection.DisableKeepAlive = true
+				}
 			}
 
 			// a pinned target gets its own client, so a keep-alive connection
@@ -1302,6 +2090,19 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				}
 			}
 
+			if request.keepsRawResponse() && generatedRequest.request.Header.Get("Accept-Encoding") == "" &&
+				generatedRequest.request.Header.Get("Range") == "" && generatedRequest.request.Method != http.MethodHead {
+				// the transport decodes a response to the gzip header it adds
+				// itself, leaving nothing raw; sending the same header keeps the
+				// request on the wire unchanged
+				generatedRequest.request.Header.Set("Accept-Encoding", "gzip")
+			}
+			if request.sharesResponse {
+				generatedRequest.request.WithContext(httpclientpool.WithSharedResponse(generatedRequest.request.Context(), request.options.TemplateID))
+			}
+			if request.options != nil && request.options.HostBackoff != nil {
+				generatedRequest.request.WithContext(httpclientpool.WithRedirectBackoff(generatedRequest.request.Context(), request.options.HostBackoffWait))
+			}
 			resp, err = executingClient.Do(generatedRequest.request)
 			sent = true
 
@@ -1350,10 +2151,18 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			}
 		}
 	}
-	// A project-file hit never sets sent, so a stored response cannot move the delay.
-	// Record before dump or the dialer lookup can return and drop the outcome.
-	if sent {
+	// A project-file hit never sets sent, and a pure HTTP cache hit did not
+	// contact the origin, so neither can move the delay. Record before dump
+	// or the dialer lookup can return and drop the outcome.
+	if httpcache.ContactedOrigin(sent, resp) {
 		request.observeHostBackoff(backoffKey, resp, err)
+		if observer, ok := request.options.Progress.(httpRequestTimingObserver); ok {
+			statusCode := 0
+			if resp != nil {
+				statusCode = resp.StatusCode
+			}
+			observer.ObserveHTTPRequest(time.Since(timeStart), statusCode, err)
+		}
 	}
 	// use request url as matched url if empty
 	if formedURL == "" {
@@ -1407,15 +2216,12 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			_ = resp.Body.Close()
 		}
 		request.options.Output.Request(request.options.TemplatePath, formedURL, request.Type().String(), err)
-		request.options.Progress.IncrementErrorsBy(1)
 
 		// In case of interactsh markers and request times out, still send
 		// a callback event so in case we receive an interaction, correlation is possible.
 		// Also, to log failed use-cases.
 		outputEvent := request.responseToDSLMap(&http.Response{}, input.MetaInput.Input, formedURL, convUtil.String(dumpedRequest.data), "", "", "", 0, generatedRequest.meta)
-		if i := strings.LastIndex(hostname, ":"); i != -1 {
-			hostname = hostname[:i]
-		}
+		hostname = hostWithoutPort(hostname)
 
 		outputEvent["ip"] = outputIP(input.MetaInput.CustomIP, targetHost, hostname, getDialedIP)
 		if input.MetaInput.CustomIP == "" {
@@ -1433,6 +2239,10 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			callback(event)
 		}
 		return err
+	}
+
+	if request.options.HostErrorsCache != nil && sent {
+		request.resetRedirectHostResults(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL()), resp)
 	}
 
 	var curlCommand string
@@ -1467,7 +2277,13 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 
 	// respChain is http response chain that reads response body
 	// efficiently by reusing buffers and does all decoding and optimizations
-	respChain := httpUtils.NewResponseChain(resp, int64(maxBodylimit))
+	newResponseChain := httpUtils.NewResponseChain
+	// The project file stores the bytes as received, because a replay decodes
+	// them again and a decoded body would be decoded twice.
+	if request.keepsRawResponse() || request.options.ProjectFile != nil {
+		newResponseChain = httpUtils.NewResponseChainWithRaw
+	}
+	respChain := newResponseChain(resp, int64(maxBodylimit))
 	defer respChain.Close() // reuse buffers
 
 	// we only intend to log/save the final redirected response
@@ -1489,7 +2305,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	onceFunc := sync.OnceFunc(func() {
 		// if nuclei-project is enabled store the response if not previously done
 		if request.options.ProjectFile != nil && !fromCache {
-			if err := request.options.ProjectFile.Set(projectCacheKey, resp, respChain.BodyBytes()); err != nil {
+			if err := request.options.ProjectFile.Set(projectCacheKey, resp, respChain.RawBodyBytes()); err != nil {
 				errx = errors.Wrap(err, "could not store in project file")
 			}
 		}
@@ -1584,6 +2400,10 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					HttpClient:         analyzerClient,
 					ResponseTimeDelay:  duration,
 					AnalyzerParameters: request.Analyzer.Parameters,
+					// Analyzer probes share the scan's rate limit and host backoff.
+					RateLimitTake: func() {
+						_ = request.rateLimitTake(input.Context(), hostBackoffKey(generatedRequest, input))
+					},
 				})
 				if err != nil {
 					gologger.Warning().Msgf("Could not analyze response: %v\n", err)
@@ -1596,14 +2416,16 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		}
 
 		outputEvent := request.responseToDSLMap(respChain.Response(), input.MetaInput.Input, matchedURL, convUtil.String(dumpedRequest.data), fullResponseStr, bodyStr, headersStr, duration, generatedRequest.meta)
+		if request.keepsRawResponse() {
+			outputEvent["raw_body"] = respChain.RawBodyString()
+			outputEvent["raw_response"] = respChain.RawFullResponseString()
+		}
 		// add response fields to template context and merge templatectx variables to output event
 		request.options.AddTemplateVars(input.MetaInput, request.Type(), request.ID, outputEvent)
 		if request.options.HasTemplateCtx(input.MetaInput) {
 			outputEvent = generators.MergeMaps(outputEvent, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 		}
-		if i := strings.LastIndex(hostname, ":"); i != -1 {
-			hostname = hostname[:i]
-		}
+		hostname = hostWithoutPort(hostname)
 		outputEvent["curl-command"] = curlCommand
 		outputEvent["ip"] = outputIP(input.MetaInput.CustomIP, targetHost, hostname, getDialedIP)
 		if input.MetaInput.CustomIP == "" {
@@ -1617,13 +2439,18 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		maps.Copy(finalEvent, outputEvent)
 
 		// Add to history the current request number metadata if asked by the user.
-		if request.NeedsRequestCondition() {
+		// Only the final response is recorded: the chain is walked back through
+		// the redirects after it, and without the guard each hop overwrites the
+		// numbered parts, leaving the earliest redirect where later requests
+		// expect the answer the request got.
+		if finalResponse && request.NeedsRequestCondition() {
 			for k, v := range outputEvent {
 				key := fmt.Sprintf("%s_%d", k, requestCount)
 				if previousEvent != nil {
 					previousEvent[key] = v
 				}
 				finalEvent[key] = v
+				generatedRequest.historyKeys = append(generatedRequest.historyKeys, key)
 			}
 		}
 		// prune signature internal values if any
@@ -1782,6 +2609,19 @@ func outputIP(customIP, host, hostname string, getDialedIP func(string) string) 
 		return host
 	}
 	return ""
+}
+
+// hostWithoutPort returns host with its port removed. An IPv6 literal is
+// returned without its brackets, as the dialer keys it, so a literal that has
+// no port ("[2001:db8::1]") is not cut at its last colon.
+func hostWithoutPort(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return h
+	}
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		return host[1 : len(host)-1]
+	}
+	return host
 }
 
 // addCNameIfAvailable adds the cname to the event if available
@@ -1948,7 +2788,38 @@ func (request *Request) pruneSignatureInternalValues(maps ...map[string]interfac
 // with no success in between can mark a host unresponsive.
 func (request *Request) recordHostResult(input *contextargs.Context, err error) {
 	if request.options.HostErrorsCache != nil {
-		request.options.HostErrorsCache.MarkFailedOrRemove(request.options.ProtocolType.String(), input, err)
+		target := hosterrorscache.TargetContextForError(input, err)
+		request.options.HostErrorsCache.MarkFailedOrRemove(request.options.ProtocolType.String(), target, err)
+	}
+}
+
+// resetRedirectHostResults clears host-error cache entries for any redirect
+// destinations in resp's chain that answered from the network, keeping failure
+// tracking consecutive for live redirect targets without clearing entries when
+// a hop was served from the HTTP cache.
+func (request *Request) resetRedirectHostResults(originInput *contextargs.Context, resp *http.Response) {
+	if request.options.HostErrorsCache == nil || resp == nil {
+		return
+	}
+	var seen map[string]struct{}
+	for cur := resp; cur != nil; {
+		if !httpcache.ServedFromCache(cur) && cur.Request != nil && cur.Request.URL != nil {
+			target := hosterrorscache.TargetContextForURL(originInput, cur.Request.URL.String())
+			if target != originInput {
+				addr := target.MetaInput.Address()
+				if _, ok := seen[addr]; !ok {
+					if seen == nil {
+						seen = make(map[string]struct{}, 2)
+					}
+					seen[addr] = struct{}{}
+					request.options.HostErrorsCache.MarkFailedOrRemove(request.options.ProtocolType.String(), target, nil)
+				}
+			}
+		}
+		if cur.Request == nil {
+			break
+		}
+		cur = cur.Request.Response
 	}
 }
 
@@ -1957,6 +2828,45 @@ func (request *Request) recordHostResultAndCancelIfUnresponsive(input *contextar
 	if request.isUnresponsiveAddress(input) {
 		cancel()
 	}
+}
+
+// skipUnresponsive reports whether the address input stands for is
+// unresponsive. When it is, it notes in skipped that a request was not sent.
+func (request *Request) skipUnresponsive(input *contextargs.Context, skipped *atomic.Bool) bool {
+	unresponsive := request.isUnresponsiveAddress(input)
+	if unresponsive {
+		skipped.Store(true)
+	}
+
+	return unresponsive
+}
+
+// requestsError joins the errors that the requests of one execution returned.
+// A request error takes precedence over a skip for an unresponsive address,
+// which is returned only when no request failed.
+func requestsError(results []error, skipped bool) error {
+	failures := make([]error, 0, len(results))
+
+	for _, err := range results {
+		if errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
+			skipped = true
+
+			continue
+		}
+
+		failures = append(failures, err)
+	}
+
+	err := multierr.Combine(failures...)
+	if err != nil {
+		return err //nolint:wrapcheck // the requests' own errors, which callers read as they are
+	}
+
+	if skipped {
+		return hosterrorscache.ErrUnresponsiveHost
+	}
+
+	return nil
 }
 
 // isUnresponsiveAddress checks if the error is a unreponsive based on its execution history

@@ -9,6 +9,7 @@ import (
 	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/cache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 )
 
 // CompileMatchers performs the initial setup operation on a matcher
@@ -18,6 +19,10 @@ func (matcher *Matcher) CompileMatchers() error {
 	// Support hexadecimal encoding for matchers too.
 	if matcher.Encoding == "hex" {
 		for i, word := range matcher.Words {
+			// A word that does not decode is left as written. Published templates
+			// set encoding: hex next to plain words ("xfiles", "SQLDB2RA") and next
+			// to odd-length byte prefixes ("030000130ed"), so refusing them breaks
+			// real templates at load; the hex text simply matches as text.
 			if decoded, err := hex.DecodeString(word); err == nil && len(decoded) > 0 {
 				matcher.Words[i] = string(decoded)
 			}
@@ -35,6 +40,23 @@ func (matcher *Matcher) CompileMatchers() error {
 	// Validate the matcher structure
 	if err := matcher.Validate(); err != nil {
 		return err
+	}
+
+	// An unknown encoding used to be ignored, so the word kept its encoded form
+	// and could never match the decoded bytes. Only hex is implemented, and a
+	// spelling like HEX or "hex " is a typo, not a request for something else.
+	if matcher.Encoding != "" && matcher.Encoding != "hex" {
+		return fmt.Errorf("unknown encoding specified: %s", matcher.Encoding)
+	}
+
+	// A negative size can never equal a response length, so the matcher would
+	// silently never match and read like the target not having the expected body.
+	if matcher.matcherType == SizeMatcher {
+		for _, size := range matcher.Size {
+			if size < 0 {
+				return fmt.Errorf("size matcher value cannot be negative: %d", size)
+			}
+		}
 	}
 
 	// By default, match on body if user hasn't provided any specific items
@@ -93,11 +115,23 @@ func (matcher *Matcher) CompileMatchers() error {
 		if matcher.GetType() != WordsMatcher {
 			return fmt.Errorf("case-insensitive flag is supported only for 'word' matchers (not '%s')", matcher.Type)
 		}
-		for i := range matcher.Words {
-			matcher.Words[i] = strings.ToLower(matcher.Words[i])
+		for i, word := range matcher.Words {
+			// Preserve casing for words containing placeholders or DSL expressions
+			// so variable names and helper arguments resolve before lowercasing at match time.
+			if !hasTemplateMarkers(word) {
+				matcher.Words[i] = strings.ToLower(word)
+			}
 		}
 	}
 	return nil
+}
+
+func hasTemplateMarkers(word string) bool {
+	if open := strings.Index(word, marker.ParenthesisOpen); open >= 0 &&
+		strings.Contains(word[open+len(marker.ParenthesisOpen):], marker.ParenthesisClose) {
+		return true
+	}
+	return strings.Count(word, marker.General) >= 2
 }
 
 // GetType returns the condition type of the matcher

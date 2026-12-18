@@ -6,6 +6,7 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/reporting/exporters/exportfile"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
 
@@ -27,8 +28,25 @@ type Options struct {
 	BatchSize int `yaml:"batch-size"`
 }
 
+// defaultFile is used when no file is configured.
+const defaultFile = "nuclei-results.jsonl"
+
 // New creates a new JSONL exporter integration client based on options.
 func New(options *Options) (*Exporter, error) {
+	// An empty block in the generated reporting config must not end in a failed
+	// write after the scan: fall back to a default file, as the CSV and PDF
+	// exporters do, and check it can be written now.
+	opts := &Options{}
+	if options != nil {
+		*opts = *options
+	}
+	if opts.File == "" {
+		opts.File = defaultFile
+	}
+	if err := exportfile.CheckWritable(opts.File); err != nil {
+		return nil, err
+	}
+	options = opts
 	exporter := &Exporter{
 		mutex:   &sync.Mutex{},
 		options: options,
@@ -42,13 +60,16 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	exporter.mutex.Lock()
 	defer exporter.mutex.Unlock()
 
+	// Work on a copy: every exporter is handed the same event.
+	row := *event
 	if exporter.options.OmitRaw {
-		event.Request = ""
-		event.Response = ""
+		row.Request = ""
+		row.Response = ""
+		row.CURLCommand = ""
 	}
 
 	// Add the event to the rows
-	exporter.rows = append(exporter.rows, *event)
+	exporter.rows = append(exporter.rows, row)
 
 	// If the batch size is greater than 0 and the number of rows has reached the batch, flush it to the database
 	if exporter.options.BatchSize > 0 && len(exporter.rows) >= exporter.options.BatchSize {
@@ -110,6 +131,9 @@ func (exporter *Exporter) Close() error {
 	// Write all pending rows
 	err := exporter.WriteRows()
 	if err != nil {
+		if exporter.outputFile != nil {
+			_ = exporter.outputFile.Close()
+		}
 		// The error is already logged, return it to bubble up to the caller
 		return err
 	}

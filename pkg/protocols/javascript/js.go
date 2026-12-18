@@ -335,7 +335,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 		request.options.Progress.IncrementFailedRequestsBy(1)
 		return err
 	}
-	hostname, port, _ := net.SplitHostPort(hostPort)
+	hostname, _, _ := net.SplitHostPort(hostPort)
 	if hostname == "" {
 		hostname = hostPort
 	}
@@ -348,7 +348,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 
 	payloadValues["Hostname"] = hostPort
 	payloadValues["Host"] = hostname
-	payloadValues["Port"] = port
+	payloadValues["Port"] = input.Port()
 
 	hostnameVariables := protocolutils.GenerateDNSVariables(hostname)
 	scope := request.options.NewVariablesScope(payloadValues, hostnameVariables, request.options.Constants)
@@ -502,7 +502,6 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 			if err := request.executeRequestWithPayloads(hostPort, input, hostname, renderedValue.Values, nil, func(result *output.InternalWrappedEvent) {
 				if result.OperatorsResult != nil && result.OperatorsResult.Matched {
 					gotMatches = true
-					request.options.Progress.IncrementMatched()
 				}
 				callback(result)
 			}, requestOptions, renderedValue.InteractURLs); err != nil {
@@ -632,10 +631,6 @@ func (request *Request) executeRequestParallel(ctxParent context.Context, hostPo
 
 	if runErr != nil {
 		return runErr
-	}
-
-	if gotmatches.Load() {
-		request.options.Progress.IncrementMatched()
 	}
 
 	return nil

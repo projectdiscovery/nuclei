@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/boundedread"
 	"os"
 	"strings"
 	"sync"
@@ -274,10 +275,12 @@ func NewTemplateSigner(cert, privateKey []byte) (*TemplateSigner, error) {
 		handler.UserCert = cert
 		handler.PrivateKey = privateKey
 	} else {
-		err = handler.ReadCert(CertEnvVarName, config.DefaultConfig.GetKeysDir())
-		if err == nil {
-			err = handler.ReadPrivateKey(PrivateKeyEnvName, config.DefaultConfig.GetKeysDir())
-		}
+		err = readKeyFiles(handler, config.DefaultConfig.GetKeysDir())
+	}
+
+	if err != nil && !SkipGeneratingKeys && !shouldRegenerateKeys(err) {
+		// an oversized key or cert file is not a missing one: never replace it
+		return nil, err
 	}
 
 	if err != nil && !SkipGeneratingKeys {
@@ -312,12 +315,12 @@ func NewTemplateSigner(cert, privateKey []byte) (*TemplateSigner, error) {
 
 // NewTemplateSignerFromFiles creates a new signer for signing templates
 func NewTemplateSignerFromFiles(cert, privKey string) (*TemplateSigner, error) {
-	certData, err := os.ReadFile(cert)
+	certData, err := boundedread.ReadFile(cert, boundedread.MaxKeyFileSize)
 	if err != nil {
 		return nil, err
 	}
 
-	privKeyData, err := os.ReadFile(privKey)
+	privKeyData, err := boundedread.ReadFile(privKey, boundedread.MaxKeyFileSize)
 	if err != nil {
 		return nil, err
 	}
@@ -343,4 +346,23 @@ func NewTemplateSigVerifier(cert []byte) (*TemplateSigner, error) {
 	return &TemplateSigner{
 		handler: handler,
 	}, nil
+}
+
+// shouldRegenerateKeys reports whether a failure to read the user key pair
+// should lead to generating new keys. An oversized file exists on disk, so
+// generating keys would overwrite it.
+// readKeyFiles reads the certificate and the private key. Both files are
+// always checked, so an oversized private key is reported even when the
+// certificate is missing and is never overwritten by key regeneration.
+func readKeyFiles(handler *KeyHandler, dir string) error {
+	err := handler.ReadCert(CertEnvVarName, dir)
+	keyErr := handler.ReadPrivateKey(PrivateKeyEnvName, dir)
+	if err == nil || !shouldRegenerateKeys(keyErr) {
+		return keyErr
+	}
+	return err
+}
+
+func shouldRegenerateKeys(err error) bool {
+	return !errors.Is(err, boundedread.ErrTooLarge)
 }

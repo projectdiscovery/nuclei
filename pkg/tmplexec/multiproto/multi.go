@@ -8,10 +8,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
-	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/utils"
-	mapsutil "github.com/projectdiscovery/utils/maps"
-	stringsutil "github.com/projectdiscovery/utils/strings"
 )
 
 // Mutliprotocol is a template executer engine that executes multiple protocols
@@ -79,7 +76,12 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 		m.options.GetTemplateCtx(ctx.Input.MetaInput).Set(key, value)
 	})
 
-	previous := mapsutil.NewSyncLockMap[string, any]()
+	blockValues := utils.NewBlockValues()
+
+	// matched tracks a match of this execution (one target) only; the
+	// executer-wide m.results must not gate the request loop, since it is
+	// shared across targets and stays set after any earlier target matched
+	matched := &atomic.Bool{}
 
 	// template context: contains values extracted using `internal` extractor from previous protocols
 	// these values are extracted from each protocol in queue and are passed to next protocol in queue
@@ -102,12 +104,18 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 		}
 		// FIXME: this hack of using hash to get templateCtx has known issues scan context based approach should be adopted ASAP
 		values := m.options.GetTemplateCtx(inputItem.MetaInput).GetAll()
-		err := req.ExecuteWithResults(inputItem, output.InternalEvent(values), output.InternalEvent(previous.GetAll()), func(event *output.InternalWrappedEvent) {
-			if event == nil {
-				return
+		// the callback records the block's values for the next block, and the
+		// shared block values serialize it, since a block that sends in
+		// parallel calls it from several goroutines
+		err := req.ExecuteWithResults(inputItem, output.InternalEvent(values), blockValues.Previous(), blockValues.Callback(req, func(event *output.InternalWrappedEvent) {
+			// only a real match counts for stop-at-first-match: extractor-only
+			// events (the login-flow pattern) must not stop the remaining requests
+			if event.HasOperatorResult() {
+				m.results.CompareAndSwap(false, true)
+				if utils.IsOutputMatch(event) {
+					matched.CompareAndSwap(false, true)
+				}
 			}
-
-			utils.FillPreviousEvent(req.GetID(), event, previous)
 
 			// log event and generate result for the event
 			ctx.LogEvent(event)
@@ -142,19 +150,25 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 			templateCtx := m.options.GetTemplateCtx(ctx.Input.MetaInput)
 			templateCtx.Merge(evaluation.Values)
 			templateCtx.MergeTemplateVariables(evaluation.TemplateValues)
-		})
+		}))
 
-		// in case of fatal error skip execution of next protocols
+		// a protocol's error is logged and the next protocol still runs, so that it emits its events (#5995)
+		// a cancelled scan is the exception: the loop returns the context error
 		if err != nil {
-			// always log errors
-			ctx.LogError(err)
-			// for some classes of protocols (i.e ssl) errors like tls handshake are a legitimate behavior so we don't stop execution
-			// connection failures are already tracked by the internal host error cache
-			// we use strings comparison as the error is not formalized into instance within the standard library
-			// within a flow instead we consider ssl errors as fatal, since a specific logic was requested
-			if req.Type() == types.SSLProtocol && stringsutil.ContainsAnyI(err.Error(), "protocol version not supported", "could not do tls handshake") {
-				continue
+			// the engine warns about the context error returned here, so a
+			// warning of our own would print the cancellation twice
+			ctxErr := ctx.Context().Err()
+			if ctxErr != nil {
+				//nolint:wrapcheck // the loop returns the context error unwrapped too, and the engine prints it as is
+				return ctxErr
 			}
+			// always log errors
+			utils.LogRequestError(ctx, m.options.TemplateID, err)
+		}
+		// If a match was found and stop at first match is set, stop executing
+		// the remaining requests for this target
+		if matched.Load() && (m.options.StopAtFirstMatch || m.options.Options.StopAtFirstMatch) {
+			break
 		}
 	}
 

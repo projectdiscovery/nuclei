@@ -3,7 +3,9 @@ package engine
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -11,8 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-rod/rod"
-	"github.com/go-rod/rod/lib/proto"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
@@ -21,6 +21,8 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	httputil "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/projectdiscovery/rod"
+	"github.com/projectdiscovery/rod/lib/proto"
 	"github.com/projectdiscovery/utils/errkit"
 	urlutil "github.com/projectdiscovery/utils/url"
 )
@@ -57,6 +59,11 @@ type Options struct {
 	Timeout       time.Duration
 	DisableCookie bool
 	Options       *types.Options
+	// UserAgent is the user agent this request's pages send, when the request
+	// asks for one. It belongs to the request: the browser is shared by the
+	// whole scan, so a template's user_agent must not decide what every later
+	// template sends. An empty value keeps the browser default.
+	UserAgent string
 	// OnNavigationResponse receives the response to the initial URL once the
 	// actions ran, even when they failed: the browser fails a navigation on
 	// an error status with an empty body, and that status still matters.
@@ -99,8 +106,14 @@ func (i *Instance) Run(ctx *contextargs.Context, actions []*Action, payloads map
 		return nil, nil, err
 	}
 
-	if i.browser.customAgent != "" {
-		if userAgentErr := page.SetUserAgent(&proto.NetworkSetUserAgentOverride{UserAgent: i.browser.customAgent}); userAgentErr != nil {
+	// a template's own user agent wins over the browser-wide one; the request
+	// leaves it empty when -H set the agent, so -H still wins
+	userAgent := options.UserAgent
+	if userAgent == "" {
+		userAgent = i.browser.customAgent
+	}
+	if userAgent != "" {
+		if userAgentErr := page.SetUserAgent(&proto.NetworkSetUserAgentOverride{UserAgent: userAgent}); userAgentErr != nil {
 			return nil, nil, userAgentErr
 		}
 	}
@@ -322,11 +335,42 @@ func (p *Page) NavigationResponse() *http.Response {
 // maxNavigationRedirects matches the redirect limit of Chromium.
 const maxNavigationRedirects = 20
 
-func navigationResponse(history []HistoryData) *http.Response {
-	if len(history) == 0 {
-		return nil
+var errHTTPResponseCodeFailure = errors.New("net::ERR_HTTP_RESPONSE_CODE_FAILURE")
+
+func (p *Page) historyLen() int {
+	p.mutex.RLock()
+	defer p.mutex.RUnlock()
+	return len(p.History)
+}
+
+// emptyErrorNavigation matches full Chromium's behavior when chrome-headless-shell
+// renders an empty 4xx/5xx error response instead of failing Page.navigate with
+// net::ERR_HTTP_RESPONSE_CODE_FAILURE.
+func (p *Page) emptyErrorNavigation(start int) error {
+	p.mutex.RLock()
+	var history []HistoryData
+	if start >= 0 && start < len(p.History) {
+		history = slices.Clone(p.History[start:])
 	}
-	resp := parseHistoryResponse(history[0].RawResponse)
+	p.mutex.RUnlock()
+
+	resp, body := navigationResponseWithBody(history)
+	if resp != nil && resp.StatusCode >= http.StatusBadRequest && len(body) == 0 {
+		return errHTTPResponseCodeFailure
+	}
+	return nil
+}
+
+func navigationResponse(history []HistoryData) *http.Response {
+	resp, _ := navigationResponseWithBody(history)
+	return resp
+}
+
+func navigationResponseWithBody(history []HistoryData) (*http.Response, []byte) {
+	if len(history) == 0 {
+		return nil, nil
+	}
+	resp, body := parseHistoryResponseWithBody(history[0].RawResponse)
 	current := historyRequestURL(history[0].RawRequest)
 	next := 1
 	for hop := 0; resp != nil && current != nil && hop < maxNavigationRedirects; hop++ {
@@ -347,27 +391,33 @@ func navigationResponse(history []HistoryData) *http.Response {
 			if candidate == nil || !sameResource(candidate, target) {
 				continue
 			}
-			hopResp := parseHistoryResponse(history[i].RawResponse)
+			hopResp, hopBody := parseHistoryResponseWithBody(history[i].RawResponse)
 			if hopResp == nil {
 				break
 			}
-			resp, current, next, found = hopResp, candidate, i+1, true
+			resp, body, current, next, found = hopResp, hopBody, candidate, i+1, true
 			break
 		}
 		if !found {
 			break
 		}
 	}
-	return resp
+	return resp, body
 }
 
 func parseHistoryResponse(raw string) *http.Response {
+	resp, _ := parseHistoryResponseWithBody(raw)
+	return resp
+}
+
+func parseHistoryResponseWithBody(raw string) (*http.Response, []byte) {
 	resp, err := http.ReadResponse(bufio.NewReader(strings.NewReader(raw)), nil)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
+	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	return resp
+	return resp, body
 }
 
 // historyRequestURL reads the target of a recorded request. The native hijack

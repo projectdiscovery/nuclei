@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/pkg/errors"
@@ -29,6 +31,8 @@ type Options struct {
 	// Token for HEC instance
 	Token     string `yaml:"token"  validate:"required"`
 	IndexName string `yaml:"index-name"  validate:"required"`
+	// OmitRaw excludes the Request and Response from the results (helps with filesize)
+	OmitRaw bool `yaml:"omit-raw"`
 
 	HttpClient  *retryablehttp.Client `yaml:"-"`
 	ExecutionId string                `yaml:"-"`
@@ -43,6 +47,7 @@ type Exporter struct {
 	url            string
 	authentication string
 	splunk         *http.Client
+	omitRaw        bool
 }
 
 // New creates and returns a new exporter for splunk
@@ -82,25 +87,55 @@ func New(option *Options) (*Exporter, error) {
 
 	// add HEC endpoint, index, source, sourcetype
 	addr := option.Host
+	bracketed := len(addr) > 2 && addr[0] == '[' && addr[len(addr)-1] == ']'
 	if option.Port > 0 {
+		// a Host may already carry brackets around an IPv6 literal, and
+		// JoinHostPort adds them back
+		if bracketed {
+			addr = addr[1 : len(addr)-1]
+		}
 		addr = net.JoinHostPort(addr, fmt.Sprint(option.Port))
+	} else if ip := net.ParseIP(addr); !bracketed && ip != nil && strings.Contains(addr, ":") {
+		// a bare IPv6 literal needs brackets in a URL
+		addr = "[" + addr + "]"
 	}
 	base_url := fmt.Sprintf("%s%s", scheme, addr)
 	sourcetype := "nuclei:splunk-hec:exporter:json"
-	url := fmt.Sprintf("%s/services/collector/event?index=%s&sourcetype=%s&source=%s", base_url, option.IndexName, sourcetype, base_url)
+	query := url.Values{}
+	query.Set("index", option.IndexName)
+	query.Set("sourcetype", sourcetype)
+	query.Set("source", base_url)
+	eventURL := fmt.Sprintf("%s/services/collector/event?%s", base_url, query.Encode())
 
 	ei = &Exporter{
-		url:            url,
+		url:            eventURL,
 		authentication: authentication,
 		splunk:         client,
 	}
+	ei.omitRaw = option.OmitRaw
+
 	return ei, nil
 }
 
 // Export exports a passed result event to Splunk
 func (exporter *Exporter) Export(event *output.ResultEvent) error {
+	// Work on a copy: every exporter is handed the same event.
+	sent := *event
+	if exporter.omitRaw {
+		sent.Request = ""
+		sent.Response = ""
+		sent.CURLCommand = ""
+	}
+
 	// creating a request
-	req, err := http.NewRequest(http.MethodPost, exporter.url, nil)
+	d := data{Event: &sent}
+	b, err := json.Marshal(&d)
+	if err != nil {
+		return err
+	}
+
+	// a bytes reader sets Content-Length and GetBody, so the event is not sent chunked
+	req, err := http.NewRequest(http.MethodPost, exporter.url, bytes.NewReader(b))
 	if err != nil {
 		return errors.Wrap(err, "could not make request")
 	}
@@ -111,17 +146,13 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	req.Header.Set("User-Agent", userAgent.Raw)
 	req.Header.Add("Content-Type", "application/json")
 
-	d := data{Event: event}
-	b, err := json.Marshal(&d)
-	if err != nil {
-		return err
-	}
-	req.Body = io.NopCloser(bytes.NewReader(b))
-
 	res, err := exporter.splunk.Do(req)
 	if err != nil {
 		return err
 	}
+	defer func() {
+		_ = res.Body.Close()
+	}()
 
 	b, err = io.ReadAll(res.Body)
 	if err != nil {

@@ -106,8 +106,11 @@ func (rule *Rule) Execute(input *ExecuteRuleInput) (err error) {
 		if rule.Part != componentName && !sliceutil.Contains(rule.Parts, componentName) && rule.partType != requestPartType {
 			continue
 		}
-		component := component.New(componentName)
-		discovered, err := component.Parse(input.BaseRequest)
+		comp := component.New(componentName)
+		if pathComp, ok := comp.(*component.Path); ok && input.Input != nil && input.Input.MetaInput != nil && input.Input.MetaInput.ReqResp != nil {
+			pathComp.SetPathParams(input.Input.MetaInput.ReqResp.PathParams)
+		}
+		discovered, err := comp.Parse(input.BaseRequest)
 		if err != nil {
 			gologger.Verbose().Msgf("Could not parse component %s: %s\n", componentName, err)
 			continue
@@ -117,30 +120,30 @@ func (rule *Rule) Execute(input *ExecuteRuleInput) (err error) {
 		}
 
 		// check rule applicable on this component
-		if !rule.checkRuleApplicableOnComponent(component) {
+		if !rule.checkRuleApplicableOnComponent(comp) {
 			continue
 		}
 		// Debugging display for fuzz points
 		if input.DisplayFuzzPoints {
 			displayDebugFuzzPoints[componentName] = make(map[string]string)
-			_ = component.Iterate(func(key string, value interface{}) error {
+			_ = comp.Iterate(func(key string, value interface{}) error {
 				displayDebugFuzzPoints[componentName][key] = fmt.Sprintf("%v", value)
 				return nil
 			})
 		}
 
 		if rule.options.FuzzStatsDB != nil {
-			_ = component.Iterate(func(key string, value interface{}) error {
+			_ = comp.Iterate(func(key string, _ interface{}) error {
 				rule.options.FuzzStatsDB.RecordComponentEvent(fuzzStats.ComponentEvent{
 					URL:           input.Input.MetaInput.Target(),
 					ComponentType: componentName,
-					ComponentName: fmt.Sprintf("%v", value),
+					ComponentName: key,
 				})
 				return nil
 			})
 		}
 
-		finalComponentList = append(finalComponentList, component)
+		finalComponentList = append(finalComponentList, comp)
 	}
 	if len(displayDebugFuzzPoints) > 0 {
 		marshalled, _ := json.MarshalIndent(displayDebugFuzzPoints, "", "  ")
@@ -424,7 +427,8 @@ func (rule *Rule) executeRuleValues(input *ExecuteRuleInput, ruleComponent compo
 					return false
 				}
 
-				if err := ruleComponent.SetValue(key, evaluated); err != nil {
+				evaluated = escapePayload(ruleComponent, key, evaluated)
+				if err := setEvaluatedValue(ruleComponent, key, evaluated); err != nil {
 					return true
 				}
 				fuzzedKeys = append(fuzzedKeys, key)

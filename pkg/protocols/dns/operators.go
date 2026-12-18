@@ -135,20 +135,33 @@ func (request *Request) MakeResultEventItem(wrapped *output.InternalWrappedEvent
 	return data
 }
 
-func rrToString(resourceRecords []dns.RR) string { // TODO rewrite with generics when available
-	buffer := &bytes.Buffer{}
+func rrToString(resourceRecords []dns.RR) string {
+	var builder strings.Builder
 	for _, resourceRecord := range resourceRecords {
-		buffer.WriteString(resourceRecord.String())
+		if resourceRecord == nil {
+			continue
+		}
+		record := resourceRecord.String()
+		if record == "" {
+			continue
+		}
+		if builder.Len() > 0 {
+			builder.WriteByte('\n')
+		}
+		builder.WriteString(record)
 	}
-	return buffer.String()
+	return builder.String()
 }
 
 func questionToString(resourceRecords []dns.Question) string {
-	buffer := &bytes.Buffer{}
-	for _, resourceRecord := range resourceRecords {
-		buffer.WriteString(resourceRecord.String())
+	var builder strings.Builder
+	for i, resourceRecord := range resourceRecords {
+		if i > 0 {
+			builder.WriteByte('\n')
+		}
+		builder.WriteString(resourceRecord.String())
 	}
-	return buffer.String()
+	return builder.String()
 }
 
 func traceToString(traceData *retryabledns.TraceData, withSteps bool) string {

@@ -34,8 +34,8 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
-	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	nucleiUtils "github.com/projectdiscovery/nuclei/v3/pkg/utils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
 	"github.com/projectdiscovery/ratelimit"
 	pdcpauth "github.com/projectdiscovery/utils/auth/pdcp"
 )
@@ -47,8 +47,16 @@ func (e *NucleiEngine) applyRequiredDefaults(ctx context.Context) {
 		if (event.Error != "" || !event.MatcherStatus) && !e.opts.MatcherStatus {
 			return
 		}
-		if len(e.resultCallbacks) > 0 {
+		e.callCallbacksMu.RLock()
+		callCallbacks := e.callCallbacks
+		e.callCallbacksMu.RUnlock()
+		if len(e.resultCallbacks) > 0 || len(callCallbacks) > 0 {
 			for _, callback := range e.resultCallbacks {
+				if callback != nil {
+					callback(event)
+				}
+			}
+			for _, callback := range callCallbacks {
 				if callback != nil {
 					callback(event)
 				}
@@ -111,7 +119,16 @@ func (e *NucleiEngine) applyRequiredDefaults(ctx context.Context) {
 	}
 
 	if e.hostErrCache == nil && e.opts.ShouldUseHostError() {
-		e.hostErrCache = hosterrorscache.New(30, hosterrorscache.DefaultMaxHostsCount, nil)
+		// Built from the options like the CLI runner does: max-host-error is
+		// raised to the template concurrency, and TrackError is watched.
+		maxHostError := e.opts.MaxHostError
+		if e.opts.TemplateThreads > maxHostError {
+			e.Logger.Warning().Msg("The concurrency value is higher than max-host-error")
+			e.Logger.Info().Msgf("Adjusting max-host-error to the concurrency value: %d", e.opts.TemplateThreads)
+			maxHostError = e.opts.TemplateThreads
+		}
+		e.hostErrCache = hosterrorscache.New(maxHostError, hosterrorscache.DefaultMaxHostsCount, e.opts.TrackError)
+		e.hostErrCache.SetVerbose(e.opts.Verbose)
 	}
 
 	// setup interactsh
@@ -187,6 +204,13 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 		return err
 	}
 
+	// Load the resume file before init creates the temp dir and the interactsh
+	// client, so a bad file fails without resources to release.
+	resumeCfg, resumeErr := e.loadResumeCfg()
+	if resumeErr != nil {
+		return resumeErr
+	}
+
 	if e.opts.Parser != nil {
 		if op, ok := e.opts.Parser.(*templates.Parser); ok {
 			e.parser = op
@@ -253,7 +277,7 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 		if engine.MustDisableSandbox() {
 			e.Logger.Warning().Msgf("The current platform and privileged user will run the browser without sandbox")
 		}
-		browser, err := engine.New(e.opts)
+		browser, err := engine.NewWithContext(ctx, e.opts)
 		if err != nil {
 			return err
 		}
@@ -279,9 +303,10 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 		Catalog:            e.catalog,
 		IssuesClient:       e.rc,
 		RateLimiter:        e.rateLimiter,
+		RequestBodyBudget:  httpbody.NewBudget(int64(e.opts.MaxRequestBodyInFlight)),
 		Interactsh:         e.interactshClient,
 		Colorizer:          aurora.New(aurora.WithColors(true)),
-		ResumeCfg:          types.NewResumeCfg(),
+		ResumeCfg:          resumeCfg,
 		Browser:            e.browserInstance,
 		Parser:             e.compiledParser,
 		DoNotCache:         e.opts.DoNotCacheTemplates,

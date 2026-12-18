@@ -13,15 +13,16 @@ import (
 	"time"
 
 	"github.com/julienschmidt/httprouter"
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/loader/workflow"
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
-	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/ratelimit"
 	"github.com/stretchr/testify/require"
 )
@@ -287,6 +288,10 @@ func newMultiPayloadServer() *httptest.Server {
 // survive across multiple pitchfork payload iterations (generator restarts).
 func TestFlowMultiPayloadIteration(t *testing.T) {
 	setup()
+	options := executerOpts.Options
+	previousConcurrency := options.PayloadConcurrency
+	options.PayloadConcurrency = 2
+	t.Cleanup(func() { options.PayloadConcurrency = previousConcurrency })
 	ts := newMultiPayloadServer()
 	defer ts.Close()
 
@@ -295,12 +300,31 @@ func TestFlowMultiPayloadIteration(t *testing.T) {
 
 	err = tmpl.Executer.Compile()
 	require.Nil(t, err, "could not compile template")
+	require.Zero(t, tmpl.RequestsHTTP[0].Threads, "request-condition payloads require ordered execution")
 
 	input := contextargs.NewWithInput(context.Background(), ts.URL)
 	ctx := scan.NewScanContext(context.Background(), input)
 	gotresults, err := tmpl.Executer.Execute(ctx)
 	require.Nil(t, err, "could not execute template")
 	require.True(t, gotresults, "expected match with flow + multi payload iteration")
+}
+
+func TestIndependentMultiPayloadRequestsRemainParallel(t *testing.T) {
+	setup()
+	options := executerOpts.Options
+	previousConcurrency := options.PayloadConcurrency
+	options.PayloadConcurrency = 2
+	t.Cleanup(func() { options.PayloadConcurrency = previousConcurrency })
+
+	tmpl, err := templates.Parse("testcases/flow-multi-payload-iteration.yaml", nil, executerOpts)
+	require.NoError(t, err)
+	for _, matcher := range tmpl.RequestsHTTP[0].Matchers {
+		matcher.Part = "body"
+	}
+	require.False(t, tmpl.RequestsHTTP[0].NeedsRequestCondition())
+
+	require.NoError(t, tmpl.Executer.Compile())
+	require.Positive(t, tmpl.RequestsHTTP[0].Threads)
 }
 
 // TestFlowRequestConditionWithPayloads is the same as above but with
@@ -377,6 +401,8 @@ func TestFlowProgressEndsComplete(t *testing.T) {
 	for i, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			hits.Store(0)
+			// each case is its own scan, which the engine starts this way
+			httpclientpool.ResetSharedResponses(executerOpts.Options)
 			p := &countingProgress{}
 			opts := *executerOpts
 			opts.Progress = p
@@ -412,5 +438,36 @@ http:
 			require.Equal(t, tc.total, p.total.Load(), "unexpected total")
 			require.Equal(t, tc.total, p.requests.Load(), "progress should end complete")
 		})
+	}
+}
+
+// TestFlowRuntimeIsNotSharedAcrossTemplates checks that a flow which changes the
+// globals of its runtime does not change the flow of a later template.
+func TestFlowRuntimeIsNotSharedAcrossTemplates(t *testing.T) {
+	setup()
+	router := httprouter.New()
+	router.GET("/first", func(w http.ResponseWriter, r *http.Request, _ httprouter.Params) {
+		_, _ = fmt.Fprint(w, "first-ok")
+	})
+	router.GET("/second", func(w http.ResponseWriter, r *http.Request, _ httprouter.Params) {
+		_, _ = fmt.Fprint(w, "second-ok")
+	})
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+
+	execute := func(path string) bool {
+		tmpl, err := templates.Parse(path, nil, executerOpts)
+		require.Nil(t, err, "could not parse template")
+		require.Nil(t, tmpl.Executer.Compile(), "could not compile template")
+
+		input := contextargs.NewWithInput(context.Background(), ts.URL)
+		gotresults, err := tmpl.Executer.Execute(scan.NewScanContext(context.Background(), input))
+		require.Nil(t, err, "could not execute template")
+		return gotresults
+	}
+
+	for i := 0; i < 10; i++ {
+		execute("testcases/flow-runtime-first.yaml")
+		require.True(t, execute("testcases/flow-runtime-second.yaml"), "second flow ran in a runtime changed by another template (run %d)", i)
 	}
 }

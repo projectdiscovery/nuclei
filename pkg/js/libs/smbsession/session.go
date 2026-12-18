@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"strings"
@@ -142,7 +143,54 @@ func (s *Session) ops() shareBackend {
 	if s.client == nil {
 		return nil
 	}
-	return s.client
+	return &clientBackend{Client: s.client}
+}
+
+// clientBackend adds a streaming Open to the goimpacket client, which only has
+// Cat. Cat reads the whole file into memory, so the size cap in readFile was
+// applied after a multi-gigabyte file had already been loaded.
+type clientBackend struct {
+	*gpsmb.Client
+	share string
+}
+
+func (b *clientBackend) UseShare(name string) error {
+	if err := b.Client.UseShare(name); err != nil {
+		return err
+	}
+	b.share = name
+	return nil
+}
+
+// Open opens file on the selected share. The returned reader unmounts the extra
+// tree connection it needed when it is closed.
+func (b *clientBackend) Open(file string) (io.ReadCloser, error) {
+	if b.share == "" || b.Session == nil {
+		return nil, fmt.Errorf("no share selected")
+	}
+	share, err := b.Session.Mount(b.share)
+	if err != nil {
+		return nil, err
+	}
+	f, err := share.Open(file)
+	if err != nil {
+		_ = share.Umount()
+		return nil, err
+	}
+	return &shareFile{ReadCloser: f, closeShare: share.Umount}, nil
+}
+
+type shareFile struct {
+	io.ReadCloser
+	closeShare func() error
+}
+
+func (f *shareFile) Close() error {
+	err := f.ReadCloser.Close()
+	if uerr := f.closeShare(); err == nil {
+		err = uerr
+	}
+	return err
 }
 
 // ListShares enumerates share names.
@@ -277,7 +325,13 @@ func readFile(ops shareBackend, share, filePath string, maxBytes int64) (string,
 			return "", err
 		}
 		defer func() { _ = f.Close() }()
-		limited := io.LimitReader(f, maxBytes+1)
+		// read one byte past the cap to tell "exactly at the cap" from "over it";
+		// at MaxInt64 the +1 would wrap negative and read nothing
+		probe := maxBytes
+		if probe < math.MaxInt64 {
+			probe++
+		}
+		limited := io.LimitReader(f, probe)
 		body, err := io.ReadAll(limited)
 		if err != nil {
 			return "", err

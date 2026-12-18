@@ -74,17 +74,25 @@ var (
 
 // generatedRequest is a single generated request wrapped for a template request
 type generatedRequest struct {
-	original             *Request
-	rawRequest           *raw.Request
-	meta                 map[string]interface{}
-	pipelinedClient      *rawhttp.PipelineClient
-	request              *retryablehttp.Request
-	dynamicValues        map[string]interface{}
-	interactshURLs       []string
-	customCancelFunction context.CancelFunc
+	original        *Request
+	rawRequest      *raw.Request
+	meta            map[string]any
+	pipelinedClient *rawhttp.PipelineClient
+	request         *retryablehttp.Request
+	dynamicValues   map[string]any
+	interactshURLs  []string
+	// sendTimeout bounds the exchange with the host, and sendTimeoutCause is
+	// the error it ends with. executeRequest starts it after the rate-limit
+	// and backoff waits and the body budget, so no wait uses it up.
+	sendTimeout      time.Duration
+	sendTimeoutCause error
+	bodyReserved     bool
 	// requestURLPattern tracks unmodified request url pattern without values ( it is used for constant vuln_hash)
 	// ex: {{BaseURL}}/api/exp?param={{randstr}}
 	requestURLPattern string
+	// historyKeys are the numbered parts (status_code_1, ...) this request added
+	// to the history when request conditions are used.
+	historyKeys []string
 
 	fuzzGeneratedRequest fuzz.GeneratedRequest
 }
@@ -152,7 +160,6 @@ func (g *generatedRequest) URL() string {
 }
 
 // Make creates a http request for the provided input.
-// It returns ErrNoMoreRequests as error when all the requests have been exhausted.
 func (r *requestGenerator) Make(ctx context.Context, input *contextargs.Context, reqData string, payloads, dynamicValues map[string]interface{}) (gr *generatedRequest, err error) {
 	origReqData := reqData
 	r.interactshURLs = nil
@@ -188,6 +195,13 @@ func (r *requestGenerator) Make(ctx context.Context, input *contextargs.Context,
 		parsed, reqData = httputil.UpdateURLPortFromPayload(parsed, reqData)
 		hasTrailingSlash = httputil.HasTrailingSlash(reqData)
 	}
+
+	// A fragment addresses client-side state (an SPA route), never a server
+	// path. It stays on the stored input for headless, but left in {{BaseURL}}
+	// it would swallow the template path: "https://host/app#/login" would
+	// build "https://host/app#/login/path" and the request would go to "/app".
+	parsed.Fragment = ""
+	parsed.RawFragment = ""
 
 	// defaultreqvars are vars generated from request/input ex: {{baseURL}}, {{Host}} etc
 	// contextargs generate extra vars that may/may not be available always (ex: "ip")
@@ -413,7 +427,7 @@ func (r *requestGenerator) staleValues(authored, payloadText, urlValues map[stri
 		}
 	}
 
-	r.request.options.Variables.ForEach(mark)
+	r.request.options.Variables.ForEachInOrder(mark)
 
 	for name, text := range payloadText {
 		mark(name, text)
@@ -578,7 +592,7 @@ func (r *requestGenerator) generateRawRequest(ctx context.Context, rawRequest st
 		if annotationURL != "" {
 			annotationRequest, reqErr := retryablehttp.NewRequestWithContext(ctx, rawRequestData.Method, annotationURL, nil)
 			if reqErr == nil {
-				if hostHeader, ok := rawRequestData.Headers["Host"]; ok {
+				if hostHeader, ok := rawRequestData.HostHeader(); ok {
 					annotationRequest.Host = hostHeader
 				}
 
@@ -605,9 +619,6 @@ func (r *requestGenerator) generateRawRequest(ctx context.Context, rawRequest st
 		}
 
 		unsafeReq := &generatedRequest{rawRequest: rawRequestData, meta: generatorValues, original: r.request, interactshURLs: r.interactshURLs}
-		if annotationOverrides.cancelFunc != nil {
-			unsafeReq.customCancelFunction = annotationOverrides.cancelFunc
-		}
 
 		if len(annotationOverrides.interactshURLs) > 0 {
 			unsafeReq.interactshURLs = append(unsafeReq.interactshURLs, annotationOverrides.interactshURLs...)
@@ -638,14 +649,19 @@ func (r *requestGenerator) generateRawRequest(ctx context.Context, rawRequest st
 		req.Body = race.NewOpenGateWithTimeout(req.Body, time.Duration(2)*time.Second)
 	}
 
+	// net/http sends req.Host as the Host header and would send a header named
+	// "host" on top of it, so keep one canonical Host entry, chosen the same way
+	// the parser chooses it. The pipeline client builds its headers from
+	// req.Header only.
+	if host, ok := rawRequestData.HostHeader(); ok {
+		req.Host = host
+		req.Header["Host"] = []string{host}
+	}
 	for key, value := range rawRequestData.Headers {
-		if key == "" {
+		if key == "" || strings.EqualFold(key, "Host") {
 			continue
 		}
 		req.Header[key] = []string{value}
-		if key == "Host" {
-			req.Host = value
-		}
 	}
 
 	request, err := r.fillRequest(req, finalVars)
@@ -666,7 +682,8 @@ func (r *requestGenerator) generateRawRequest(ctx context.Context, rawRequest st
 			return nil, errkit.Wrap(reqWithOverrides.err, "failed to apply raw request annotations")
 		}
 		generatedRequest.request = reqWithOverrides.request
-		generatedRequest.customCancelFunction = reqWithOverrides.cancelFunc
+		generatedRequest.sendTimeout = reqWithOverrides.timeout
+		generatedRequest.sendTimeoutCause = reqWithOverrides.timeoutCause
 		generatedRequest.interactshURLs = append(generatedRequest.interactshURLs, reqWithOverrides.interactshURLs...)
 	}
 
@@ -675,17 +692,41 @@ func (r *requestGenerator) generateRawRequest(ctx context.Context, rawRequest st
 
 // fillRequest fills various headers in the request with values
 func (r *requestGenerator) fillRequest(req *retryablehttp.Request, values map[string]interface{}) (*retryablehttp.Request, error) {
+	// A template may spell the Host header in several cases ("Host", "host",
+	// "HOST"); they are all the same header. Pick the winner
+	// deterministically, the same rule the raw request path uses: the exact
+	// "Host" spelling wins, otherwise the lowest key in byte order. Without
+	// this, map iteration order decides which virtual host the request
+	// targets.
+	hostHeader := ""
+	for header := range r.request.Headers {
+		if strings.EqualFold(header, "Host") &&
+			(hostHeader == "" || (hostHeader != "Host" && (header == "Host" || header < hostHeader))) {
+			hostHeader = header
+		}
+	}
+
 	// Set the header values requested
 	for header, value := range r.request.Headers {
+		if strings.EqualFold(header, "Host") && header != hostHeader {
+			// Superseded by the deterministically chosen Host spelling.
+			continue
+		}
 		value, err := r.renderText(value, values)
 		if err != nil {
 			return nil, errkit.Wrap(err, "failed to evaluate while adding headers to request")
 		}
 
-		req.Header[header] = []string{value}
-		if header == "Host" {
+		if strings.EqualFold(header, "Host") {
+			// net/http sends req.Host as the Host header and only excludes a
+			// canonically spelled "Host" entry from Header. A template spelling
+			// it "host" or "HOST" would otherwise send both, one Host header
+			// each, so keep one canonical entry like the raw request path does.
 			req.Host = value
+			req.Header["Host"] = []string{value}
+			continue
 		}
+		req.Header[header] = []string{value}
 	}
 
 	// Respect the connection reuse policy from the smart analyzer.

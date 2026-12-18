@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
@@ -23,41 +26,70 @@ import (
 
 // executeAllSelfContained executes all self contained templates that do not use `target`
 func (e *Engine) executeAllSelfContained(ctx context.Context, alltemplates []*templates.Template, results *atomic.Bool, sg *sync.WaitGroup) {
+	// A self-contained template is a template execution like any other, so the
+	// template pools bound it too: -c and -headc limit the templates running in
+	// parallel, and without a slot every self-contained template of the scan
+	// would start at once.
+	wp := e.GetWorkPool()
 	for _, v := range alltemplates {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		wp.RefreshWithConfigContext(ctx, e.GetWorkPoolConfig())
+		pool := wp.Default
+		if v.Type() == types.HeadlessProtocol {
+			pool = wp.Headless
+		}
+		if err := pool.AddWithContext(ctx); err != nil {
+			return
+		}
 		usesSharedTemplateBudget := v.Type() != types.HeadlessProtocol
 		if usesSharedTemplateBudget {
 			if err := e.options.AcquireTemplateThread(ctx); err != nil {
+				pool.Done()
 				return
 			}
 		}
 		sg.Add(1)
-		go func(template *templates.Template, sharedBudget bool) {
+		go func(template *templates.Template, sharedBudget bool, slot *syncutil.AdaptiveWaitGroup) {
 			defer sg.Done()
+			defer slot.Done()
 			if sharedBudget {
 				defer e.options.ReleaseTemplateThread()
 			}
+			defer e.tasksDone(1)
+			planned, skip := e.claimPlanned(template, &contextargs.MetaInput{})
+			if skip {
+				return
+			}
 			finished := e.templateExecutionStarted(template, "")
 			defer func() { finished(ctx.Err()) }()
-			defer e.tasksDone(1)
 			var err error
 			var match bool
 			ctx := scan.NewScanContext(ctx, contextargs.New(ctx))
 			if e.Callback != nil {
-				if results, err := template.Executer.ExecuteWithResults(ctx); err == nil {
+				// a failed run is an error and a run without results is not a
+				// match, as for a template that runs on targets
+				var results []*output.ResultEvent
+				results, err = template.Executer.ExecuteWithResults(ctx)
+				if err == nil {
 					for _, result := range results {
 						e.Callback(result)
 					}
+					match = len(results) > 0
 				}
-
-				match = true
 			} else {
 				match, err = template.Executer.Execute(ctx)
 			}
 			if err != nil {
 				e.options.Logger.Warning().Msgf("[%s] Could not execute step (self-contained): %s\n", e.executerOpts.Colorizer.BrightBlue(template.ID), err)
+			} else if ctx.Context().Err() == nil {
+				planned()
 			}
 			results.CompareAndSwap(false, match)
-		}(v, usesSharedTemplateBudget)
+		}(v, usesSharedTemplateBudget, pool)
 	}
 }
 
@@ -67,29 +99,21 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templ
 		e.workPool = e.GetWorkPool()
 	}
 	// Bounded worker pool using input concurrency
-	pool := e.workPool.InputPool(template.Type())
-	workerCount := 1
-	if pool != nil && pool.Size > 0 {
-		workerCount = pool.Size
-	}
+	workerCount := e.workPool.InputPool(template.Type()).Size
 
 	var (
 		index uint32
 	)
 
-	e.executerOpts.ResumeCfg.Lock()
-	currentInfo, ok := e.executerOpts.ResumeCfg.Current[template.ID]
-	if !ok {
-		currentInfo = &generalTypes.ResumeInfo{}
-		e.executerOpts.ResumeCfg.Current[template.ID] = currentInfo
-	}
-	currentInfo.InitInFlight()
-	resumeFromInfo, ok := e.executerOpts.ResumeCfg.ResumeFrom[template.ID]
-	if !ok {
-		resumeFromInfo = &generalTypes.ResumeInfo{}
-		e.executerOpts.ResumeCfg.ResumeFrom[template.ID] = resumeFromInfo
-	}
-	e.executerOpts.ResumeCfg.Unlock()
+	currentInfo, resumeFromInfo := e.resumeInfo(template.ID)
+
+	// A checkpoint's positions are indexes into the input list it was written for,
+	// so a window that starts past this run's last input describes another list.
+	resumeFromInfo = e.resumeWindowOrNone(template.ID, target.Count(), resumeFromInfo)
+
+	resumeCompleted := resumeFromInfo.IsCompleted()
+	resumeSkipUnder := resumeFromInfo.GetSkipUnder()
+	resumeDoAbove := resumeFromInfo.GetDoAbove()
 
 	// track progression
 	cleanupInFlight := func(index uint32) {
@@ -113,7 +137,13 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templ
 			defer workersWg.Done()
 			for t := range tasks {
 				func() {
-					defer cleanupInFlight(t.index)
+					// A target that cancellation cut off didn't finish. It stays in
+					// flight, so the resumed scan runs it again.
+					defer func() {
+						if ctx.Err() == nil {
+							cleanupInFlight(t.index)
+						}
+					}()
 					select {
 					case <-ctx.Done():
 						return
@@ -143,17 +173,17 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templ
 		// Best effort to track the host progression
 		// skips indexes lower than the minimum in-flight at interruption time
 		var skip bool
-		if resumeFromInfo.IsCompleted() { // the template was completed
+		if resumeCompleted { // the template was completed
 			e.options.Logger.Debug().Msgf("[%s] Skipping \"%s\": Resume - Template already completed", template.ID, scannedValue.Input)
 			skip = true
-		} else if index < resumeFromInfo.GetSkipUnder() { // index lower than the sliding window (bulk-size)
+		} else if index < resumeSkipUnder { // index lower than the sliding window (bulk-size)
 			e.options.Logger.Debug().Msgf("[%s] Skipping \"%s\": Resume - Target already processed", template.ID, scannedValue.Input)
 			skip = true
 		} else if resumeFromInfo.IsInFlight(index) { // the target wasn't completed successfully
 			e.options.Logger.Debug().Msgf("[%s] Repeating \"%s\": Resume - Target wasn't completed", template.ID, scannedValue.Input)
 			// skip is already false, but leaving it here for clarity
 			skip = false
-		} else if index > resumeFromInfo.GetDoAbove() { // index above the sliding window (bulk-size)
+		} else if index > resumeDoAbove { // index above the sliding window (bulk-size)
 			// skip is already false - but leaving it here for clarity
 			skip = false
 		}
@@ -164,12 +194,20 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templ
 			skip = true
 		}
 
-		currentInfo.Lock()
-		currentInfo.InFlight[index] = struct{}{}
-		currentInfo.Unlock()
+		// A skipped position never runs, so cancellation can't cut it off. Marking
+		// it would let an interrupt save it as unfinished, below the progress this
+		// scan loaded, and the next scan would repeat targets that are done.
+		if !skip {
+			currentInfo.Lock()
+			currentInfo.InFlight[index] = struct{}{}
+			currentInfo.Unlock()
+		}
 
 		// Skip if the host has had errors
-		hostDown := inScope && e.executerOpts.HostErrorsCache != nil && e.executerOpts.HostErrorsCache.Check(template.Type().String(), contextargs.NewWithMetaInput(ctx, scannedValue))
+		var hostDown bool
+		if inScope {
+			hostDown, _ = e.hostDown(ctx, template, scannedValue)
+		}
 		// in-scope pairs that never reach executeTemplateOnInput are done here:
 		// those done by the resumed scan and those of an unresponsive host
 		if inScope && (skip || hostDown) {
@@ -192,6 +230,11 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templ
 			} else if e.executerOpts.Output != nil {
 				_ = e.executerOpts.Output.Write(skipEvent)
 			}
+			// This target still occupies its resume index. Leaving the index in
+			// place would hand it to the next target, and a resumed scan would
+			// skip that target as already processed.
+			cleanupInFlight(index)
+			index++
 			return true
 		}
 
@@ -203,10 +246,95 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templ
 	close(tasks)
 	workersWg.Wait()
 
+	// A cancelled loop never took the remaining targets, so the template isn't
+	// complete.
+	if ctx.Err() != nil {
+		return
+	}
+
 	// on completion marks the template as completed
 	currentInfo.Lock()
 	currentInfo.Completed = true
 	currentInfo.Unlock()
+}
+
+// resumeWindowOrNone drops a saved resume window that starts past the last
+// input of this run: the list has shrunk since the checkpoint was written, so
+// every position points at another target, or at none, and the skip to the
+// window would drop this run's whole input list without a single request.
+// Running every input again only repeats work, so an empty window, which means
+// no progress, describes this run better.
+func (e *Engine) resumeWindowOrNone(label string, inputs int64, resumeFromInfo *generalTypes.ResumeInfo) *generalTypes.ResumeInfo {
+	if resumeFromInfo.IsCompleted() || inputs <= 0 || int64(resumeFromInfo.GetSkipUnder()) < inputs {
+		return resumeFromInfo
+	}
+
+	e.options.Logger.Warning().Msgf("[%s] Ignoring the saved resume position: it starts at target %d, past the %d targets of this run", label, resumeFromInfo.GetSkipUnder()+1, inputs)
+	return new(generalTypes.ResumeInfo)
+}
+
+// resumeInfo returns the progress under key in this scan and in the scan it
+// resumes from, and creates the ones that don't exist yet.
+func (e *Engine) resumeInfo(key string) (*generalTypes.ResumeInfo, *generalTypes.ResumeInfo) {
+	cfg := e.executerOpts.ResumeCfg
+	cfg.Lock()
+	defer cfg.Unlock()
+
+	return resumeInfoLocked(cfg, key)
+}
+
+// resumeInfoLocked is resumeInfo for a caller that holds cfg's lock.
+func resumeInfoLocked(cfg *generalTypes.ResumeCfg, key string) (*generalTypes.ResumeInfo, *generalTypes.ResumeInfo) {
+	current, exists := cfg.Current[key]
+	if !exists {
+		current = new(generalTypes.ResumeInfo)
+		cfg.Current[key] = current
+	}
+
+	current.InitInFlight()
+
+	resumeFrom, exists := cfg.ResumeFrom[key]
+	if !exists {
+		resumeFrom = new(generalTypes.ResumeInfo)
+		cfg.ResumeFrom[key] = resumeFrom
+	}
+
+	return current, resumeFrom
+}
+
+// hostSprayResumeInfo returns the progress of a host-spray run in this scan and
+// in the scan it resumes from.
+//
+// The resume file has one entry for host-spray, but an engine runs host-spray
+// once per ExecuteScanWithOpts call, as -auto-tech does, and the engines of -as
+// share one resume config. The progress of one run can't stand for the others,
+// and a finished run would mark the entry as completed for a run still going.
+// Only the first run tracks. A later run gets progress that no one saves and
+// resets the entry to an empty one in both maps, so a resumed scan starts from
+// the first target, as it did before host-spray saved progress. The entry in
+// Current stays, because a missing one would let a third run track again. The
+// one in ResumeFrom is reset too, because a scan that saves what it loaded for
+// the entries it left idle would otherwise save a stale loaded one, such as a
+// completed one, in every file it writes.
+func (e *Engine) hostSprayResumeInfo() (*generalTypes.ResumeInfo, *generalTypes.ResumeInfo) {
+	cfg := e.executerOpts.ResumeCfg
+	cfg.Lock()
+	defer cfg.Unlock()
+
+	if _, taken := cfg.Current[hostSprayResumeID]; !taken {
+		return resumeInfoLocked(cfg, hostSprayResumeID)
+	}
+
+	empty := func() *generalTypes.ResumeInfo {
+		info := new(generalTypes.ResumeInfo)
+		info.InitInFlight()
+
+		return info
+	}
+	cfg.Current[hostSprayResumeID] = empty()
+	cfg.ResumeFrom[hostSprayResumeID] = empty()
+
+	return empty(), empty()
 }
 
 // executeTemplatesOnTarget execute given templates on given single target
@@ -219,7 +347,10 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 	wp := e.GetWorkPool()
 	defer wp.Wait()
 
-	for i, tpl := range alltemplates {
+	// reported is set once a skip event stands for the target's own address
+	var reported bool
+
+	for _, tpl := range alltemplates {
 		select {
 		case <-ctx.Done():
 			return
@@ -230,10 +361,20 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 			continue
 		}
 
+		// A target whose own address is down gets one event, not one per
+		// template (#7049). That address stays down, so after the event the
+		// templates that send only to the target are skipped without one.
+		if reported && sendsOnlyToTarget(tpl) {
+			e.tasksDone(1)
+
+			continue
+		}
+
 		// Check whether the target has already been marked as permanently
 		// unresponsive by HostErrorsCache before spawning another goroutine.
-		if e.executerOpts.HostErrorsCache != nil &&
-			e.executerOpts.HostErrorsCache.Check(tpl.Type().String(), contextargs.NewWithMetaInput(ctx, target)) {
+		if down, perTemplate := e.hostDown(ctx, tpl, target); down {
+			reported = reported || !perTemplate
+
 			skipEvent := &output.ResultEvent{
 				TemplateID:    tpl.ID,
 				TemplatePath:  tpl.Path,
@@ -249,9 +390,10 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 			} else if e.executerOpts.Output != nil {
 				_ = e.executerOpts.Output.Write(skipEvent)
 			}
-			// the remaining templates are skipped for this target as well
-			e.tasksDone(int64(getSelectedCount(alltemplates[i:], e.selectionFor(target))))
-			break
+
+			e.tasksDone(1)
+
+			continue
 		}
 
 		// resize check point - nop if there are no changes
@@ -286,6 +428,60 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 			results.CompareAndSwap(false, match)
 		}(tpl, target, sg, usesSharedTemplateBudget)
 	}
+}
+
+// hostDown reports whether the host errors cache marks value unresponsive for
+// template, and whether the failure is at the address the http requests of a
+// value without a scheme go to rather than at value's own. The cache records
+// http failures at the address each request went to, which for a value without
+// a scheme is by default the URL its http probe found, or https, as
+// retryablehttp fills it in (#8180).
+//
+// Only a template that sends only to the target (sendsOnlyToTarget) is skipped.
+// The engine cannot tell which address another template dials, such as another
+// port (#8197) or another protocol (#8203), so that template runs, and its
+// http, network and ssl requests check the address each one dials.
+func (e *Engine) hostDown(
+	ctx context.Context, template *templates.Template, value *contextargs.MetaInput,
+) (bool, bool) {
+	cache := e.executerOpts.HostErrorsCache
+	if cache == nil || !sendsOnlyToTarget(template) {
+		return false, false
+	}
+
+	protoType := template.Type().String()
+	if cache.Check(protoType, contextargs.NewWithMetaInput(ctx, value)) {
+		return true, false
+	}
+
+	if strings.Contains(value.Input, "://") {
+		return false, false
+	}
+
+	target := value.Input
+	if helper := e.executerOpts.InputHelper; helper != nil {
+		target = helper.TransformPinned(target, value.CustomIP, types.HTTPProtocol)
+	}
+
+	if !strings.Contains(target, "://") {
+		target = "https://" + target
+	}
+
+	httpValue := value.Clone()
+	httpValue.Input = target
+
+	return cache.Check(protoType, contextargs.NewWithMetaInput(ctx, httpValue)), true
+}
+
+// onlyHTTP reports whether all requests of template are http.
+func onlyHTTP(template *templates.Template) bool {
+	return len(template.RequestsHTTP) > 0 && template.Requests() == len(template.RequestsHTTP)
+}
+
+// sendsOnlyToTarget reports whether the requests of template are all http and
+// none of them may go to an address other than its target's.
+func sendsOnlyToTarget(template *templates.Template) bool {
+	return onlyHTTP(template) && !slices.ContainsFunc(template.RequestsHTTP, (*http.Request).MaySendElsewhere)
 }
 
 // inScope reports whether per-target profiles select template for input.
@@ -330,6 +526,16 @@ func (e *Engine) tasksDone(count int64) {
 func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates.Template, value *contextargs.MetaInput) (matched bool, err error) {
 	// a pair skipped as a repeat of its origin is done as well
 	defer e.tasksDone(1)
+	planned, skip := e.claimPlanned(template, value)
+	if skip {
+		return false, nil
+	}
+	// an origin a sibling already covered is settled too, so it is recorded
+	defer func() {
+		if err == nil && ctx.Err() == nil {
+			planned()
+		}
+	}()
 	// A template fixed to the target's origin makes the same requests for every
 	// target that shares one, which a crawled list produces by the hundred.
 	// Running it once per origin sends exactly the same traffic, minus the
@@ -360,9 +566,16 @@ func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates
 			for _, result := range results {
 				e.Callback(result)
 			}
+			if e.resultHook != nil {
+				e.resultHook(value, results)
+			}
 			return len(results) > 0, nil
 		}
-		return template.Executer.Execute(scanCtx)
+		matched, err = template.Executer.Execute(scanCtx)
+		if e.resultHook != nil {
+			e.resultHook(value, scanCtx.GenerateResult())
+		}
+		return matched, err
 	}
 }
 
@@ -382,6 +595,19 @@ func newOriginAttempt() *originAttempt {
 	return attempt
 }
 
+// originScopeKey returns the key an origin-scoped template runs once per, and
+// false when the template runs on every target.
+func originScopeKey(template *templates.Template, value *contextargs.MetaInput) (string, bool) {
+	if template == nil || value == nil || !template.IsOriginScoped() {
+		return "", false
+	}
+	origin := normalize.Origin(value.Input)
+	if origin == "" {
+		return "", false
+	}
+	return template.ID + "\x00" + origin + "\x00" + value.CustomIP, true
+}
+
 // claimOriginScoped reports whether this caller should execute an origin-scoped
 // template. finish(true) records a successful run. finish(false) releases the
 // claim so a later target, including one that waited, can try again. Templates
@@ -389,14 +615,10 @@ func newOriginAttempt() *originAttempt {
 // key so each address selected for one URL is tested on its own.
 func (e *Engine) claimOriginScoped(template *templates.Template, value *contextargs.MetaInput) (finish func(bool), run bool) {
 	noop := func(bool) {}
-	if template == nil || value == nil || !template.IsOriginScoped() {
+	key, scoped := originScopeKey(template, value)
+	if !scoped {
 		return noop, true
 	}
-	origin := normalize.Origin(value.Input)
-	if origin == "" {
-		return noop, true
-	}
-	key := template.ID + "\x00" + origin + "\x00" + value.CustomIP
 	actual, _ := e.originScoped.LoadOrStore(key, newOriginAttempt())
 	slot := actual.(*originAttempt)
 

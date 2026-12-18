@@ -7,9 +7,11 @@ import (
 	"github.com/antchfx/htmlquery"
 	"github.com/antchfx/xmlquery"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+	"golang.org/x/net/html"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/xmldecl"
 )
 
 // ExtractRegex extracts text from a corpus and returns it
@@ -42,6 +44,12 @@ func (e *Extractor) ExtractRegex(corpus string) map[string]struct{} {
 				continue
 			}
 			matchString := match[e.RegexGroup]
+			// An optional group that did not take part in the match, or a pattern
+			// that matched nothing, is not an extraction. ExtractDSL skips empty
+			// results the same way.
+			if matchString == "" {
+				continue
+			}
 
 			if _, ok := results[matchString]; !ok {
 				results[matchString] = struct{}{}
@@ -54,20 +62,23 @@ func (e *Extractor) ExtractRegex(corpus string) map[string]struct{} {
 // ExtractKval extracts key value pairs from a data map
 func (e *Extractor) ExtractKval(data map[string]interface{}) map[string]struct{} {
 	if e.CaseInsensitive {
-		inputData := data
-		data = make(map[string]interface{}, len(inputData))
-		for k, v := range inputData {
-			if s, ok := v.(string); ok {
-				v = strings.ToLower(s)
-			}
-			data[strings.ToLower(k)] = v
-		}
+		// Only the keys are compared without case. The values are returned
+		// exactly as the response carried them.
+		data = foldDataKeys(data)
 	}
 
 	results := make(map[string]struct{})
 	for _, k := range e.KVal {
 		item, ok := data[k]
 		if !ok {
+			continue
+		}
+		// A key that is present with a nil value carries nothing: it is the map
+		// equivalent of a field the response never sent. types.ToString turns it
+		// into an empty string, which would be recorded as an extraction the
+		// response never carried. A key that is present and empty is still an
+		// extraction, the same way a present but empty xpath attribute is.
+		if item == nil {
 			continue
 		}
 		itemString := types.ToString(item)
@@ -80,8 +91,15 @@ func (e *Extractor) ExtractKval(data map[string]interface{}) map[string]struct{}
 
 // ExtractXPath extracts items from text using XPath selectors
 func (e *Extractor) ExtractXPath(corpus string) map[string]struct{} {
-	if strings.HasPrefix(corpus, "<?xml") {
-		return e.ExtractXML(corpus)
+	if xmldecl.Has(corpus) {
+		if results, err := e.extractXML(corpus); err == nil {
+			return results
+		}
+		// The document claims to be XML but is not well-formed XML.
+		// XHTML pages routinely carry an XML declaration while using
+		// HTML5 void elements and named entities, which a strict XML
+		// parser rejects. Fall back to the HTML parser instead of
+		// returning no results.
 	}
 	return e.ExtractHTML(corpus)
 }
@@ -103,9 +121,21 @@ func (e *Extractor) ExtractHTML(corpus string) map[string]struct{} {
 			var value string
 
 			if e.Attribute != "" {
-				value = htmlquery.SelectAttr(node, e.Attribute)
+				// A node without the attribute is not an extraction, but an
+				// attribute that is present and empty (value="") is. The HTML parser
+				// lowercases attribute names, so the name is compared without case.
+				attrValue, ok := htmlAttrValue(node, e.Attribute)
+				if !ok {
+					continue
+				}
+				value = attrValue
 			} else {
 				value = htmlquery.InnerText(node)
+				// A node with no text is not an extraction. A synthetic
+				// attribute-axis result (//a/@href) keeps its value, even when empty.
+				if value == "" && (node.Type != html.ElementNode || node.Parent != nil) {
+					continue
+				}
 			}
 			if _, ok := results[value]; !ok {
 				results[value] = struct{}{}
@@ -115,13 +145,22 @@ func (e *Extractor) ExtractHTML(corpus string) map[string]struct{} {
 	return results
 }
 
-// ExtractXML extracts items from XML using XPath selectors
+// ExtractXML extracts items from XML using XPath selectors. Documents that
+// cannot be parsed as XML yield no results.
 func (e *Extractor) ExtractXML(corpus string) map[string]struct{} {
+	results, _ := e.extractXML(corpus)
+	return results
+}
+
+// extractXML extracts items from XML using XPath selectors and reports the
+// parse error, if any, so that callers can fall back to the HTML parser for
+// documents that only claim to be XML.
+func (e *Extractor) extractXML(corpus string) (map[string]struct{}, error) {
 	results := make(map[string]struct{})
 
 	doc, err := xmlquery.Parse(strings.NewReader(corpus))
 	if err != nil {
-		return results
+		return results, err
 	}
 
 	for _, k := range e.XPath {
@@ -133,16 +172,22 @@ func (e *Extractor) ExtractXML(corpus string) map[string]struct{} {
 			var value string
 
 			if e.Attribute != "" {
+				if !xmlHasAttr(node, e.Attribute) {
+					continue
+				}
 				value = node.SelectAttr(e.Attribute)
 			} else {
 				value = node.InnerText()
+				if value == "" && node.Type != xmlquery.AttributeNode {
+					continue
+				}
 			}
 			if _, ok := results[value]; !ok {
 				results[value] = struct{}{}
 			}
 		}
 	}
-	return results
+	return results, nil
 }
 
 // ExtractJSON extracts text from a corpus using JQ queries and returns it
@@ -162,6 +207,12 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 			if !ok {
 				break
 			}
+			// gojq yields an error as a value when the query fails. It is not a
+			// value to extract, and the query did not finish either: gojq resumes
+			// from the outermost fork, so reading on turns an aggregate such as
+			// `[.items[] | .id]` into a truncated array that looks complete, and
+			// runs past a `halt`. The query failed, so none of its values is
+			// trusted and the next compiled query starts from the top.
 			if _, ok := v.(error); ok {
 				break
 			}
@@ -192,10 +243,11 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 
 	for _, compiledExpression := range e.dslCompiled {
 		result, err := dsl.EvalWithOptions(compiledExpression, data, options)
-		// ignore errors that are related to missing parameters
-		// eg: dns dsl can have all the parameters that are not present
-		if err != nil && !strings.HasPrefix(err.Error(), "No parameter") {
-			return results
+		// An expression that cannot be evaluated (missing parameters, which
+		// dns dsl hits routinely, or any other error) only affects itself;
+		// the remaining expressions still get to extract.
+		if err != nil {
+			continue
 		}
 
 		if result != nil {
@@ -206,4 +258,85 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 		}
 	}
 	return results
+}
+
+// foldDataKeys returns data with its keys folded to lower case, so a kval key can
+// be matched without regard to case while the values stay exactly as the response
+// carried them.
+//
+// Two keys that differ only in case fold to the same key. A key that is already
+// lower case wins, and two spellings that are not lower case are settled by their
+// byte order, so the extraction is the same on every run.
+func foldDataKeys(data map[string]interface{}) map[string]interface{} {
+	folded := make(map[string]interface{}, len(data))
+	chosen := make(map[string]string, len(data))
+
+	for key, value := range data {
+		lower := strings.ToLower(key)
+		if current, ok := chosen[lower]; ok && !foldedKeyWins(key, current, lower) {
+			continue
+		}
+		chosen[lower] = key
+		folded[lower] = value
+	}
+
+	return folded
+}
+
+// foldedKeyWins reports whether candidate is the key to keep when both it and
+// current fold to folded. The lower case spelling wins, and two spellings that are
+// not lower case are settled by their byte order.
+func foldedKeyWins(candidate, current, folded string) bool {
+	if candidate == folded {
+		return true
+	}
+	if current == folded {
+		return false
+	}
+	return candidate < current
+}
+
+// htmlAttrValue returns the value of an attribute of the node and whether the node
+// carries it at all, comparing the name without case: the HTML parser lowercases
+// attribute names in the document, so the name a template wrote keeps no case of
+// its own. An XPath attribute match such as //a/@href comes back as a synthetic
+// parentless element named after the attribute, which carries no attributes
+// itself; its value is its text, and an empty one still counts as present.
+//
+// XML attribute names are case sensitive, so xmlHasAttr below keeps comparing them
+// exactly.
+func htmlAttrValue(n *html.Node, name string) (string, bool) {
+	if n == nil {
+		return "", false
+	}
+	if n.Type == html.ElementNode && n.Parent == nil && strings.EqualFold(n.Data, name) {
+		return htmlquery.InnerText(n), true
+	}
+	for _, attr := range n.Attr {
+		if strings.EqualFold(attr.Key, name) {
+			return attr.Val, true
+		}
+	}
+	return "", false
+}
+
+// xmlHasAttr reports whether the node carries the attribute, even when its
+// value is empty, resolving the name the way SelectAttr does: a prefixed name
+// matches the prefix and local name, an unprefixed one only an attribute with
+// no prefix. An XPath attribute match such as //item/@id is a synthetic
+// AttributeNode named after the attribute.
+func xmlHasAttr(n *xmlquery.Node, name string) bool {
+	if n.Type == xmlquery.AttributeNode {
+		return n.Data == name
+	}
+	space, local := "", name
+	if i := strings.IndexByte(name, ':'); i > 0 {
+		space, local = name[:i], name[i+1:]
+	}
+	for _, attr := range n.Attr {
+		if attr.Name.Local == local && attr.Name.Space == space {
+			return true
+		}
+	}
+	return false
 }
