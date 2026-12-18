@@ -98,9 +98,9 @@ func TestTemplateVerificationAcceptsUnknownFieldsWithNoStrictSyntax(t *testing.T
 	previous := defaultOpts
 	// start from the options the package already initialized the protocol state
 	// with, so the execution id the template is loaded under has its dialers.
-	opts := *previous
+	opts := previous.Copy()
 	opts.NoStrictSyntax = true
-	UseOptionsForSigner(&opts)
+	UseOptionsForSigner(opts)
 	t.Cleanup(func() { UseOptionsForSigner(previous) })
 
 	path := filepath.Join(t.TempDir(), "lax-field.yaml")
