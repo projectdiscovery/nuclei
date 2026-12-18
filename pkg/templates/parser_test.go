@@ -537,3 +537,38 @@ func TestParseJSONTemplateVariablesKeepDeclaredOrder(t *testing.T) {
 		require.Equal(t, "base/base-suffix", values["bb"])
 	}
 }
+
+// Engines with different effective strictness can share one parsed cache. A
+// parse that accepted an unknown field must not answer the strict engine, or
+// the field it would have rejected reaches compilation.
+func TestParsedCacheDoesNotServeALaxParseToAStrictParser(t *testing.T) {
+	tmpl := `{
+  "id": "JSON-SHARED-CACHE",
+  "info": {
+    "name": "shared cache strictness",
+    "author": "anonymous",
+    "severity": "info",
+    "tags": "test"
+  },
+  "tcp": [{
+    "host": ["{{Hostname}}"],
+    "port": "80",
+    "inputs": [{"data": "X"}],
+    "bogus_field_42": "anything",
+    "matchers": [{"type": "word", "words": ["HTTP"]}]
+  }]
+}`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tmpl-shared.json")
+	require.NoError(t, os.WriteFile(path, []byte(tmpl), 0o600))
+
+	lax := NewParser()
+	lax.NoStrictSyntax = true
+	_, err := lax.ParseTemplate(path, disk.NewCatalog(""))
+	require.NoError(t, err, "NoStrictSyntax should allow unknown fields")
+
+	strict := NewParserWithParsedCache(lax.Cache())
+	_, err = strict.ParseTemplate(path, disk.NewCatalog(""))
+	require.Error(t, err, "a strict parser must not reuse the lax parse")
+	require.Contains(t, err.Error(), "unknown field")
+}
