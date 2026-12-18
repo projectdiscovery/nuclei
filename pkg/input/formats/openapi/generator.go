@@ -657,22 +657,54 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 
 // multipartBoundaryFor returns a deterministic boundary that does not occur
 // in any part name or content, so a field value cannot end the body early.
+//
+// One pass over the parts records which suffixes of the base boundary they
+// occupy, so a value that names many of them costs one scan instead of one per
+// candidate.
 func multipartBoundaryFor(values map[string]interface{}) string {
-	boundary := multipartBoundary
+	occupied := make(map[int]struct{})
+	for key, value := range values {
+		recordBoundarySuffixes(occupied, key)
+		recordBoundarySuffixes(occupied, types.ToString(value))
+	}
+
 	for suffix := 0; ; suffix++ {
-		if suffix > 0 {
-			boundary = multipartBoundary + strconv.Itoa(suffix)
+		if _, taken := occupied[suffix]; taken {
+			continue
 		}
-		collides := false
-		for key, value := range values {
-			if strings.Contains(key, "--"+boundary) || strings.Contains(types.ToString(value), "--"+boundary) {
-				collides = true
-				break
+		if suffix == 0 {
+			return multipartBoundary
+		}
+		return multipartBoundary + strconv.Itoa(suffix)
+	}
+}
+
+// recordBoundarySuffixes records the suffix of every "--" + base boundary that
+// text holds. The base boundary alone is suffix zero, and the ones that follow
+// it carry the digits of the candidate they collide with.
+func recordBoundarySuffixes(occupied map[int]struct{}, text string) {
+	marker := "--" + multipartBoundary
+	for {
+		index := strings.Index(text, marker)
+		if index < 0 {
+			return
+		}
+		// The base boundary counts as occupied as soon as the marker appears at
+		// all, which is the check this replaces.
+		occupied[0] = struct{}{}
+		rest := text[index+len(marker):]
+		digits := 0
+		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+			digits++
+		}
+		suffix := 0
+		if digits > 0 {
+			if parsed, err := strconv.Atoi(rest[:digits]); err == nil {
+				suffix = parsed
 			}
 		}
-		if !collides {
-			return boundary
-		}
+		occupied[suffix] = struct{}{}
+		text = rest
 	}
 }
 

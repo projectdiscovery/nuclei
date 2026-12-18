@@ -759,3 +759,19 @@ func TestGenerateRequestsScalarAfterExplodedObjectQuery(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "page=1&page=2", rawQuery)
 }
+
+// The boundary search records every suffix a part names in one pass, so a value
+// that holds many of them still yields the first free one.
+func TestMultipartBoundarySkipsEverySuffixAPartNames(t *testing.T) {
+	values := map[string]interface{}{
+		"alpha": "--" + multipartBoundary + "1\n--" + multipartBoundary + "2",
+		"zeta":  "--" + multipartBoundary + "3",
+	}
+
+	got := multipartBoundaryFor(values)
+	require.Equal(t, multipartBoundary+"4", got)
+
+	for _, value := range values {
+		require.NotContains(t, fmt.Sprint(value), "--"+got, "the chosen boundary still occurs in a part")
+	}
+}
