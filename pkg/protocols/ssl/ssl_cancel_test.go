@@ -222,3 +222,33 @@ func TestSSLCancelDuringRateLimitIsNotAFailedRequest(t *testing.T) {
 	require.Zero(t, progress.requests.Load())
 	require.Zero(t, progress.errors.Load())
 }
+
+// TestSSLConnectWithFallbackSkipsFallbackOnCancel covers proxied auto mode when
+// the scan context is cancelled before the primary backend returns an error.
+// connectWithFallback must return the cancellation error instead of starting
+// the fallback backend.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestSSLConnectWithFallbackSkipsFallbackOnCancel(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.Timeout = 1
+	options.Retries = 1
+	options.AliveHttpProxy = "http://127.0.0.1:1"
+	options.ExcludeTargets = []string{"192.0.2.1"}
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "ssl-fallback-cancel"})
+	request := &Request{ID: "ssl-fallback-cancel", Address: dialedAddress}
+	require.NoError(t, request.Compile(executerOpts))
+	require.NotNil(t, request.tlsxFallback, "proxied auto mode must configure a fallback backend")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	response, err := request.connectWithFallback(ctx, "192.0.2.1", "192.0.2.1", "443")
+	require.Nil(t, response)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotContains(t, err.Error(), "fallback:")
+}

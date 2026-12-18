@@ -266,7 +266,7 @@ func (request *Request) connect(ctx context.Context, host, ip, port string) (*cl
 	// finishes rather than blocking on the send.
 	done := make(chan attempt, 1)
 	go func() {
-		response, err := request.connectWithFallback(host, ip, port)
+		response, err := request.connectWithFallback(ctx, host, ip, port)
 		done <- attempt{response: response, err: err}
 	}()
 
@@ -290,10 +290,13 @@ func (request *Request) connect(ctx context.Context, host, ip, port string) (*cl
 
 // connectWithFallback runs the handshake on the configured backend and retries it
 // on the fallback backend when one is configured.
-func (request *Request) connectWithFallback(host, ip, port string) (*clients.Response, error) {
+func (request *Request) connectWithFallback(ctx context.Context, host, ip, port string) (*clients.Response, error) {
 	response, err := request.tlsx.Connect(host, ip, port)
 	if err == nil || request.tlsxFallback == nil {
 		return response, err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
 	}
 	fallbackResponse, fallbackErr := request.tlsxFallback.Connect(host, ip, port)
 	if fallbackErr != nil {
