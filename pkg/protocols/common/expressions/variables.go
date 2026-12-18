@@ -518,16 +518,6 @@ func (c *braceSpanCursor) contains(start, end int) bool {
 	return start >= span.start && end <= span.end
 }
 
-// holdsBraceSpan reports whether a brace match lies between start and end, so
-// the text between two section delimiters carrying one is not a name:
-// §a§/{{b}}/§c§ holds two section markers and one brace marker, not a section
-// marker called "/{{b}}/".
-func holdsBraceSpan(spans []markerSpan, start, end int) bool {
-	first := sort.Search(len(spans), func(k int) bool { return spans[k].end > start })
-
-	return first < len(spans) && spans[first].start >= start && spans[first].end <= end
-}
-
 // unresolvedMarkerNames returns the names of the markers in data that rendering
 // did not resolve, in the order they appear.
 //
@@ -632,30 +622,8 @@ func unresolvedMarkerNamesIn(data string, includeSections bool) []string {
 				if len(origin) > 0 && start < len(origin) {
 					start = origin[start]
 				}
-				// A brace marker between two delimiters is not part of a name, so the
-				// delimiter that would close such a span opens the next marker instead.
-				// The braces were found in the source, so the span is compared in the
-				// source's offsets, not the decoded buffer's.
-				spanStart, spanEnd := open+len("§"), i
-				if len(origin) > 0 {
-					if spanStart < len(origin) {
-						spanStart = origin[spanStart]
-					}
-					if spanEnd < len(origin) {
-						spanEnd = origin[spanEnd]
-					}
-				}
-				if holdsBraceSpan(braceSpans, spanStart, spanEnd) {
-					open = i
-					i += len("§")
-
-					continue
-				}
 				markers = append(markers, foundMarker{pos: start, name: decoded[open+len("§") : i]})
 				open = -1
-				// The delimiter that closes a marker also opens the next one, as in
-				// §known§missing§: leaving i on it keeps the marker that follows.
-				continue
 			}
 			i += len("§")
 		}

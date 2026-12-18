@@ -230,23 +230,24 @@ func TestSectionSignInsideABraceNameIsNotNumeric(t *testing.T) {
 		"a name the expression engine cannot read is a marker, not an expression")
 }
 
-// TestVariablesWithIgnoreListReadsAMarkerAfterASharedDelimiter covers
-// §known§missing§: the delimiter that closes known opens missing, so the name
-// after it is read and reported instead of being left to survive rendering.
-func TestVariablesWithIgnoreListReadsAMarkerAfterASharedDelimiter(t *testing.T) {
-	skip := map[string]interface{}{"known": "value"}
-	names := map[string]interface{}{"known": "value"}
+// TestSectionDelimiterTextBetweenMarkersIsNotAName covers the text that sits
+// between two complete markers. The replacer consumes the delimiter that closed
+// a marker it resolved and looks for the next placeholder past it, so that text
+// is never looked up: §payload§/§payload§ renders both markers and keeps the
+// slash. Reading it as a name refuses a template that renders fine, and it adds
+// nothing when the first marker does not resolve, because that marker is
+// reported on its own.
+func TestSectionDelimiterTextBetweenMarkersIsNotAName(t *testing.T) {
+	skip := map[string]interface{}{"payload": "value", "known": "value"}
 
-	require.EqualError(t, ContainsVariablesWithIgnoreList(skip, "/api/§known§missing§/x"),
-		"unresolved variables with values found: missing")
-	require.EqualError(t, ContainsVariablesWithNames(names, "/api/§known§missing§/x"),
-		"unresolved variables with values found: missing")
+	require.NoError(t, ContainsVariablesWithIgnoreList(skip, "/api/§payload§/§payload§"))
+	require.NoError(t, ContainsVariablesWithIgnoreList(skip, "/api/§known§missing§"))
 
-	// Adjacent markers share no delimiter and still come back as two names.
+	// Adjacent markers share no delimiter, so both names are read.
 	require.EqualError(t, ContainsVariablesWithIgnoreList(skip, "/api/§first§§second§/x"),
 		"unresolved variables with values found: first,second")
 
-	// A brace marker between two section delimiters is not part of a name.
-	require.EqualError(t, ContainsVariablesWithIgnoreList(skip, "/api/§known§/{{body}}/§missing§/x"),
-		"unresolved variables with values found: body,missing")
+	// A name the ignore list does not cover is still refused.
+	require.EqualError(t, ContainsVariablesWithIgnoreList(skip, "/api/§missing§/x"),
+		"unresolved variables with values found: missing")
 }
