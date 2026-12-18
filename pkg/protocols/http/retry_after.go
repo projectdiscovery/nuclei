@@ -11,7 +11,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpcache"
-	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
 // maxRetryAfterResend bounds the wait a server can ask for with Retry-After and
@@ -190,14 +189,21 @@ func drainPreservingBody(resp *http.Response, limit int64) refusedBody {
 	// still says it is incomplete.
 	saved, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	_ = resp.Body.Close()
-	return refusedBody{data: saved, err: err}
+	// A read that filled the limit may have stopped short of the answer: the
+	// host announced more than was kept, or announced nothing and sent at
+	// least this much. The kept bytes are then not the whole answer, and the
+	// length handed back must not say they are.
+	truncated := int64(len(saved)) == limit && resp.ContentLength != int64(len(saved))
+	return refusedBody{data: saved, err: err, truncated: truncated}
 }
 
 // refusedBody is the answer kept from a refused attempt, with the error that
-// stopped the read when there was one.
+// stopped the read when there was one and whether the read stopped at the size
+// limit rather than at the end of the answer.
 type refusedBody struct {
-	data []byte
-	err  error
+	data      []byte
+	err       error
+	truncated bool
 }
 
 // restoreRetryAfterBody puts the drained body back on a refused response
@@ -209,9 +215,14 @@ func restoreRetryAfterBody(resp *http.Response, saved refusedBody) {
 	resp.Body = io.NopCloser(&incompleteReadable{reader: bytes.NewReader(saved.data), err: saved.err})
 	switch {
 	case saved.err != nil:
-		// The kept body is short of what the host sent, so its length is unknown
+		// The read stopped on an error, so how long the answer was is unknown
 		// rather than the number of bytes kept.
 		resp.ContentLength = -1
+	case saved.truncated:
+		// The capture stopped at the size limit, so the bytes kept are not the
+		// whole answer. The length stays the one the host announced instead of
+		// being rewritten to the bytes kept, which would say the answer was
+		// complete. The scan reads a response that long the same way.
 	case resp.ContentLength >= 0:
 		resp.ContentLength = int64(len(saved.data))
 	}
@@ -236,11 +247,15 @@ func (r *incompleteReadable) Read(p []byte) (int, error) {
 // request would read from the response anyway, so the bytes kept are the bytes
 // the template could have seen.
 func (request *Request) retryAfterBodyLimit() int64 {
+	limit := MaxBodyRead
 	if request.MaxSize > 0 {
-		return int64(request.MaxSize)
+		limit = request.MaxSize
 	}
+	// A configured read size caps the request's own size rather than replacing
+	// it, so the kept answer is held to the smaller of the two, which is what
+	// the scan would have read.
 	if request.options != nil && request.options.Options != nil && request.options.Options.ResponseReadSize > 0 {
-		return int64(request.options.Options.ResponseReadSize)
+		limit = min(limit, request.options.Options.ResponseReadSize)
 	}
-	return int64(types.DefaultOptions().ResponseReadSize)
+	return int64(limit)
 }

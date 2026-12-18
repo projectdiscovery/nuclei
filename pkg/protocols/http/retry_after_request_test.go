@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
@@ -26,10 +28,12 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpcache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/rawhttp"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/stretchr/testify/require"
@@ -448,4 +452,62 @@ func TestRefusedBodyIsKeptWhole(t *testing.T) {
 	// prefix kept for reusing the connection.
 	require.Equal(t, int64(20_000), (&Request{MaxSize: 20_000}).retryAfterBodyLimit())
 	require.Greater(t, (&Request{}).retryAfterBodyLimit(), drainReqSize)
+}
+
+// TestRefusedBodyLimitIsTheSmallerConfiguredSize covers the size the kept answer
+// is held to. A configured read size caps the request's own size instead of
+// replacing it, so a small read size must not be overridden by a larger MaxSize.
+func TestRefusedBodyLimitIsTheSmallerConfiguredSize(t *testing.T) {
+	readSize := &protocols.ExecutorOptions{Options: &types.Options{ResponseReadSize: 4_000}}
+
+	require.Equal(t, int64(4_000), (&Request{MaxSize: 20_000, options: readSize}).retryAfterBodyLimit())
+	require.Equal(t, int64(4_000), (&Request{options: readSize}).retryAfterBodyLimit())
+	require.Equal(t, int64(2_000), (&Request{MaxSize: 2_000, options: readSize}).retryAfterBodyLimit())
+}
+
+// TestRefusedBodyKeepsTheAnnouncedLengthWhenCutAtTheLimit covers an answer larger
+// than the size the resend keeps. The bytes kept are not the whole answer, so the
+// length handed back stays the one the host announced rather than the number of
+// bytes kept.
+func TestRefusedBodyKeepsTheAnnouncedLengthWhenCutAtTheLimit(t *testing.T) {
+	body := strings.Repeat("y", 32_000)
+	resp := &http.Response{
+		Body:          io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body)),
+	}
+
+	saved := drainPreservingBody(resp, 1_000)
+	require.Len(t, saved.data, 1_000)
+	require.True(t, saved.truncated)
+
+	restoreRetryAfterBody(resp, saved)
+	require.Equal(t, int64(len(body)), resp.ContentLength)
+
+	restored, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, body[:1_000], string(restored))
+}
+
+// TestRefusedBodyKeepsAReadErrorAndReportsNoLength covers a read that stops on an
+// error partway: the bytes read are kept with the error, the body ends with that
+// error, and the length is unknown rather than the bytes kept.
+func TestRefusedBodyKeepsAReadErrorAndReportsNoLength(t *testing.T) {
+	body := strings.Repeat("z", 5_000)
+	readErr := errors.New("connection reset")
+	resp := &http.Response{
+		Body:          io.NopCloser(io.MultiReader(strings.NewReader(body), iotest.ErrReader(readErr))),
+		ContentLength: int64(len(body)),
+	}
+
+	saved := drainPreservingBody(resp, int64(len(body))+1)
+	require.Len(t, saved.data, len(body))
+	require.ErrorIs(t, saved.err, readErr)
+	require.False(t, saved.truncated)
+
+	restoreRetryAfterBody(resp, saved)
+	require.Equal(t, int64(-1), resp.ContentLength)
+
+	restored, err := io.ReadAll(resp.Body)
+	require.ErrorIs(t, err, readErr)
+	require.Equal(t, body, string(restored))
 }
