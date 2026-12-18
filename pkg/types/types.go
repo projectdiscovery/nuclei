@@ -154,6 +154,9 @@ type Options struct {
 	BulkSize int
 	// TemplateThreads is the number of templates executed in parallel
 	TemplateThreads int
+	// TemplateThreadsAuto is set when -c was not given and TemplateThreads was
+	// filled in by ResolveTemplateThreads.
+	TemplateThreadsAuto bool
 	// HeadlessBulkSize is the of targets analyzed in parallel for each headless template
 	HeadlessBulkSize int
 	// HeadlessTemplateThreads is the number of headless templates executed in parallel
@@ -224,6 +227,13 @@ type Options struct {
 	// PreflightPortScan enables a preflight resolve + TCP portscan and filters targets
 	// before running templates. Disabled by default.
 	PreflightPortScan bool
+	// DisableServicePlacement turns off skipping JS templates whose only
+	// protocol libraries cannot speak HTTP (SMB, SSH, MySQL, ...) on an input
+	// port that answered HTTP. Placement is on by default.
+	DisableServicePlacement bool
+	// DisableAdaptiveConcurrency turns off the per-endpoint limit that adapts
+	// in-flight requests to each endpoint's latency and errors. On by default.
+	DisableAdaptiveConcurrency bool
 	// HostBackoff slows a host down when it signals it is being overloaded
 	// (429, a run of 403s, or transport failures) instead of scanning it at full
 	// rate until it blocks the scanner. Opt-in, since it changes scan pacing.
@@ -701,6 +711,23 @@ func (options *Options) Copy() *Options {
 		NoHostErrors:                   options.NoHostErrors,
 		BulkSize:                       options.BulkSize,
 		TemplateThreads:                options.TemplateThreads,
+		TemplateThreadsAuto:            options.TemplateThreadsAuto,
+		CDPEndpoint:                    options.CDPEndpoint,
+		HostBackoff:                    options.HostBackoff,
+		HostBackoffMax:                 options.HostBackoffMax,
+		MaxURLsPerPattern:              options.MaxURLsPerPattern,
+		DisableURLNormalization:        options.DisableURLNormalization,
+		EnableLLM:                      options.EnableLLM,
+		LLMProvider:                    options.LLMProvider,
+		LLMBaseURL:                     options.LLMBaseURL,
+		LLMModel:                       options.LLMModel,
+		LLMTimeout:                     options.LLMTimeout,
+		LLMMaxCalls:                    options.LLMMaxCalls,
+		LLMConcurrency:                 options.LLMConcurrency,
+		LLMCache:                       options.LLMCache,
+		VarsTextTemplating:             options.VarsTextTemplating,
+		VarsFilePaths:                  options.VarsFilePaths,
+		TemplateLoadingConcurrency:     options.TemplateLoadingConcurrency,
 		templateThreadsProvider:        options.templateThreadsProvider,
 		templateThreadAcquire:          options.templateThreadAcquire,
 		templateThreadRelease:          options.templateThreadRelease,
@@ -773,6 +800,8 @@ func (options *Options) Copy() *Options {
 		TagList:                        options.TagList,
 		HangMonitor:                    options.HangMonitor,
 		Stdin:                          options.Stdin,
+		DisableServicePlacement:        options.DisableServicePlacement,
+		DisableAdaptiveConcurrency:     options.DisableAdaptiveConcurrency,
 		StopAtFirstMatch:               options.StopAtFirstMatch,
 		HoneypotDetection:              options.HoneypotDetection,
 		HoneypotThreshold:              options.HoneypotThreshold,
@@ -982,6 +1011,31 @@ func (options *Options) HasClientCertificates() bool {
 }
 
 // DefaultOptions returns default options for nuclei
+// AdaptiveTemplateThreads is the template concurrency used when adaptive
+// concurrency is on and -c was not set. Each endpoint's own limit then decides
+// what the target receives, so more ready templates only keep endpoints busy.
+// Without the endpoint limit this value overloads slow targets and loses
+// findings, so it applies only while adaptive concurrency is on.
+const AdaptiveTemplateThreads = 100
+
+// DefaultTemplateThreads is the template concurrency without adaptive
+// concurrency.
+const DefaultTemplateThreads = 25
+
+// ResolveTemplateThreads fills in -c when it was not set (0). Any explicit
+// value is kept. Without adaptive concurrency the historical default applies,
+// because a higher value overloads slow targets and loses findings.
+func (options *Options) ResolveTemplateThreads() {
+	if options.TemplateThreads > 0 {
+		return
+	}
+	options.TemplateThreadsAuto = true
+	options.TemplateThreads = DefaultTemplateThreads
+	if !options.DisableAdaptiveConcurrency {
+		options.TemplateThreads = AdaptiveTemplateThreads
+	}
+}
+
 func DefaultOptions() *Options {
 	return &Options{
 		RateLimit:                  150,
