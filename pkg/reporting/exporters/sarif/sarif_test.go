@@ -787,6 +787,9 @@ func TestCloseWithoutFindingsKeepsADescriptorBehindASymlinkedDirectory(t *testin
 }
 
 func TestIsDevicePathRecognizesEveryDescriptorName(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows path cannot name /proc, and Clean rewrites its separators")
+	}
 	pid := os.Getpid()
 	cases := []struct {
 		path string
@@ -807,6 +810,9 @@ func TestIsDevicePathRecognizesEveryDescriptorName(t *testing.T) {
 }
 
 func TestIsDevicePathPreservesAChainPastItsHopLimit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs a privilege the Windows runner does not grant")
+	}
 	dir := t.TempDir()
 	last := filepath.Join(dir, "link-0")
 	require.NoError(t, os.Symlink(os.DevNull, last))
@@ -837,4 +843,33 @@ func TestCloseWithoutFindingsKeepsALinkWhoseTargetIsGone(t *testing.T) {
 	dest, err := os.Readlink(link)
 	require.NoError(t, err, "the configured link must survive cleanup")
 	require.Equal(t, filepath.Join(dir, "missing", "report.sarif"), dest)
+}
+
+// A configured report link can name a stream through a relative target whose
+// directory parts hold a symlink. The target is resolved the way the kernel
+// resolves it, so the descriptor is recognised and the file behind it survives.
+func TestCloseWithoutFindingsKeepsADescriptorBehindARelativeTarget(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the descriptor paths this covers are Linux-specific")
+	}
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a")
+	b := filepath.Join(dir, "b")
+	require.NoError(t, os.MkdirAll(a, 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(b, "nested"), 0o755))
+	stream, err := os.Create(filepath.Join(dir, "stdout-target"))
+	require.NoError(t, err)
+	defer func() { _ = stream.Close() }()
+	require.NoError(t, os.Symlink(fmt.Sprintf("/proc/self/fd/%d", stream.Fd()), filepath.Join(b, "device")))
+	require.NoError(t, os.Symlink("../b/nested", filepath.Join(a, "link")))
+	report := filepath.Join(a, "report.sarif")
+	require.NoError(t, os.Symlink("link/../device", report))
+
+	exp, err := New(&Options{File: filepath.Join(dir, "writable.sarif")})
+	require.NoError(t, err)
+	exp.options.File = report
+	require.NoError(t, exp.Close())
+
+	_, statErr := os.Stat(filepath.Join(dir, "stdout-target"))
+	require.NoError(t, statErr, "the file behind the descriptor must survive cleanup")
 }

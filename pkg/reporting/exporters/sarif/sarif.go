@@ -368,7 +368,10 @@ func isDevicePath(path string) bool {
 			return false
 		}
 		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(clean), target)
+			// The directory parts of a relative target are resolved the way the
+			// kernel resolves them, so a '..' that follows a symlinked directory
+			// names the file the kernel names.
+			target = resolveReportDir(filepath.Dir(clean) + string(filepath.Separator) + target)
 		}
 		path = target
 	}
