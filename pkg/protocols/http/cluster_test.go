@@ -332,7 +332,6 @@ func TestTmplClusterKeyDiffersOnRequestBehaviorFields(t *testing.T) {
 		mutate func(*Request)
 	}{
 		{name: "disable-http-cache", mutate: func(r *Request) { r.DisableHTTPCache = true }},
-		{name: "retry-after", mutate: func(r *Request) { r.RetryAfter = true }},
 		{name: "skip-secret-file", mutate: func(r *Request) { r.SkipSecretFile = true }},
 		{name: "skip-variables-check", mutate: func(r *Request) { r.SkipVariablesCheck = true }},
 		{name: "max-size", mutate: func(r *Request) { r.MaxSize = 1024 }},

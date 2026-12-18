@@ -35,7 +35,9 @@ func (request *Request) TmplClusterKey() uint64 {
 	writeInt(request.MaxSize)
 	writeBool(request.DisableCookie)
 	writeBool(request.DisableHTTPCache)
-	writeBool(request.RetryAfter)
+	// The retry-after flag has no field here: a request that sets it is not
+	// clusterable at all, and a byte for it would change the key of every
+	// existing corpus entry, which replay matches on.
 	writeBool(request.SkipSecretFile)
 	writeBool(request.SkipVariablesCheck)
 	writeBool(request.ForceReadAllBody)

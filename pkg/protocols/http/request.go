@@ -2141,7 +2141,13 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			attempt := 0
 			sendNormal := func(retryBudget int) (*http.Response, int, error) {
 				attemptContext := baseContext
-				if attempt > 0 {
+				// A resend reads the origin rather than the cache, so the cache is
+				// bypassed for the methods that read it. An unsafe method goes
+				// through the cache to invalidate the URI its write changed, and
+				// bypassing that would leave a stale entry behind.
+				if attempt > 0 && (generatedRequest.request.Method == "" ||
+					generatedRequest.request.Method == http.MethodGet ||
+					generatedRequest.request.Method == http.MethodHead) {
 					attemptContext = httpcache.WithCacheBypass(attemptContext)
 				}
 				attemptContext = context.WithValue(attemptContext, retryablehttp.RETRY_MAX, retryBudget)
