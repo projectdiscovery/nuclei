@@ -208,3 +208,16 @@ func TestSectionMarkersInsideBraceExpressionsAreNotReported(t *testing.T) {
 	// A standalone marker is still reported.
 	require.EqualError(t, ContainsUnresolvedVariables("%C2%A7missing%C2%A7"), "unresolved variables found: missing")
 }
+
+// A section character inside a brace match cannot open a marker that closes on
+// one outside it: the braces own that character, so the marker outside is read
+// on its own.
+func TestSectionCharacterInsideBracesCannotPairOutside(t *testing.T) {
+	known := map[string]interface{}{"known": "value"}
+	require.NoError(t, ContainsVariablesWithNames(known, "{{md5('§')}}§known§"),
+		"the section character inside the braces is not a delimiter")
+
+	require.EqualError(t, ContainsUnresolvedVariables("{{md5('§')}}§missing§"),
+		"unresolved variables found: missing",
+		"the marker outside the braces is still read")
+}

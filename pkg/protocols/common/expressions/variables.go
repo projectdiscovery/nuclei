@@ -502,15 +502,26 @@ func escapedSectionMarkerLen(data string) int {
 // that belongs to a brace match from one that stands on its own.
 type markerSpan struct{ start, end int }
 
-// insideBraceSpan reports whether the span lies within one of the brace matches.
-func insideBraceSpan(spans []markerSpan, start, end int) bool {
-	for _, span := range spans {
-		if start >= span.start && end <= span.end {
-			return true
-		}
+// braceSpanCursor walks the ordered, non-overlapping brace matches once while
+// the caller's spans advance, so telling whether a span is inside a brace costs
+// one step per span instead of one comparison per brace for every marker.
+type braceSpanCursor struct {
+	spans []markerSpan
+	next  int
+}
+
+// contains reports whether the span lies within one of the brace matches.
+func (c *braceSpanCursor) contains(start, end int) bool {
+	for c.next < len(c.spans) && c.spans[c.next].end <= start {
+		c.next++
+	}
+	if c.next >= len(c.spans) {
+		return false
 	}
 
-	return false
+	span := c.spans[c.next]
+
+	return start >= span.start && end <= span.end
 }
 
 // unresolvedMarkerNames returns the names of the markers in data that rendering
@@ -585,26 +596,40 @@ func unresolvedMarkerNamesIn(data string, includeSections bool) []string {
 	}
 	if includeSections {
 		decoded, origin := decodedSectionMarkers(data)
-		for _, section := range sectionMarkerRegex.FindAllStringSubmatchIndex(decoded, -1) {
-			if len(section) < 4 {
+		// A marker the braces already carry belongs to that name: the brace pass
+		// reads the name as written, so a section character inside one can neither
+		// open nor close a marker of its own. The braces are walked in order, so
+		// the delimiters are paired in one pass over the text.
+		braces := braceSpanCursor{spans: braceSpans}
+		open := -1
+		for i := 0; i < len(decoded); {
+			if !strings.HasPrefix(decoded[i:], "§") {
+				i++
+
 				continue
 			}
-			start, end := section[0], section[1]
-			if len(origin) > 0 {
-				if start < len(origin) {
+			pos := i
+			if len(origin) > 0 && pos < len(origin) {
+				pos = origin[pos]
+			}
+			if braces.contains(pos, pos+len("§")) {
+				i += len("§")
+
+				continue
+			}
+			// An empty name is not a marker, so a delimiter that follows another
+			// one opens the marker instead of closing an empty one.
+			if open < 0 || i == open+len("§") {
+				open = i
+			} else {
+				start := open
+				if len(origin) > 0 && start < len(origin) {
 					start = origin[start]
 				}
-				if end > 0 && end-1 < len(origin) {
-					end = origin[end-1] + 1
-				}
+				markers = append(markers, foundMarker{pos: start, name: decoded[open+len("§") : i]})
+				open = -1
 			}
-			// A marker the braces already carry belongs to that name: the brace
-			// pass reads the name as written, so reporting the decoded section
-			// inside it would reject a key the replacer resolves.
-			if insideBraceSpan(braceSpans, start, end) {
-				continue
-			}
-			markers = append(markers, foundMarker{pos: start, name: decoded[section[2]:section[3]]})
+			i += len("§")
 		}
 	}
 	sort.SliceStable(markers, func(i, j int) bool { return markers[i].pos < markers[j].pos })
