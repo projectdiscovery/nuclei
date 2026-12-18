@@ -180,6 +180,24 @@ func TestRequestDeduplicatorWithoutAuthHeaders(t *testing.T) {
 	require.Equal(t, 1, d.Len())
 }
 
+func TestRequestDeduplicatorDynamicHeaderPresence(t *testing.T) {
+	t.Parallel()
+
+	a := newReq(t, "GET", "https://example.com/item?id=1", "", nil)
+	withReferer := newReq(t, "GET", "https://example.com/item?id=1", "", map[string]string{"Referer": "https://example.com/"})
+	withRequestID := newReq(t, "GET", "https://example.com/item?id=1", "", map[string]string{"X-Request-Id": "7"})
+	withUserAgent := newReq(t, "GET", "https://example.com/item?id=1", "", map[string]string{"User-Agent": "ua"})
+	withOtherReferer := newReq(t, "GET", "https://example.com/item?id=1", "", map[string]string{"Referer": "https://example.com/other"})
+
+	d := NewRequestDeduplicator()
+	require.False(t, d.IsDuplicate(a))
+	require.False(t, d.IsDuplicate(withReferer), "presence of Referer should be distinct")
+	require.False(t, d.IsDuplicate(withRequestID), "presence of X-Request-Id should be distinct")
+	require.True(t, d.IsDuplicate(withUserAgent), "User-Agent presence should not matter")
+	require.True(t, d.IsDuplicate(withOtherReferer), "dynamic header value should not matter")
+	require.Equal(t, 3, d.Len())
+}
+
 func TestNormalizeCookie(t *testing.T) {
 	t.Parallel()
 

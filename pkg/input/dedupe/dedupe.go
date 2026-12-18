@@ -161,8 +161,13 @@ func sortedNonDynamicHeaders(headers mapsutil.OrderedMap[string, string]) []head
 	var result []header
 	headers.Iterate(func(k, v string) bool {
 		key := strings.ToLower(k)
-		if dynamicHeaders[key] {
+		if key == "user-agent" {
+			// BuildRequest adds one when it's missing, so presence changes nothing.
 			return true
+		}
+		if dynamicHeaders[key] {
+			// Keep the name: header fuzzing only targets headers the request has.
+			v = ""
 		}
 		switch key {
 		case "cookie":
