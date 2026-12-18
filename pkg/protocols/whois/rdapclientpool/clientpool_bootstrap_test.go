@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -51,6 +52,64 @@ func TestBootstrapRegistryResponseIsBounded(t *testing.T) {
 
 	_, err = client.servers(context.Background(), rdap.NewAutoRequest("example.com"))
 	require.ErrorIs(t, err, ErrResponseTooLarge)
+}
+
+// A server that runs out the attempt timeout is a failed attempt: the query
+// still tries the remaining servers of the registry, each with the request's
+// timeout, instead of reporting the timeout after the first server.
+func TestTimedOutBootstrapServerTriesTheRemainingServers(t *testing.T) {
+	var firstHits, secondHits atomic.Int32
+
+	serverTransport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Host {
+		case "first.test":
+			firstHits.Add(1)
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		case "second.test":
+			secondHits.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Header:     http.Header{"Content-Type": []string{"application/rdap+json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"objectClassName":"domain","ldhName":"example.com"}`)),
+				Request:    req,
+			}, nil
+		default:
+			return nil, fmt.Errorf("unexpected RDAP URL %s", req.URL)
+		}
+	})
+	bootstrapTransport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != "https://bootstrap.test/rdap/dns.json" {
+			return nil, fmt.Errorf("unexpected bootstrap URL %s", req.URL)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(
+				`{"version":"1.0","publication":"2026-12-01T00:00:00Z","services":[[["com"],["https://first.test/","https://second.test/"]]]}`)),
+			Request: req,
+		}, nil
+	})
+
+	baseURL, err := url.Parse("https://bootstrap.test/rdap/")
+	require.NoError(t, err)
+	client := &Client{
+		http: &http.Client{Timeout: 50 * time.Millisecond, Transport: serverTransport},
+		bootstrap: &bootstrap.Client{
+			HTTP:    &http.Client{Timeout: 50 * time.Millisecond, Transport: bootstrapTransport},
+			BaseURL: baseURL,
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	response, err := client.Do(ctx, rdap.NewAutoRequest("example.com"))
+	require.NoError(t, err)
+	require.NotNil(t, response)
+	require.EqualValues(t, 1, firstHits.Load())
+	require.EqualValues(t, 1, secondHits.Load(), "the remaining registry server was not tried after the first timed out")
 }
 
 // A query that names no server is answered on the servers of the IANA registry

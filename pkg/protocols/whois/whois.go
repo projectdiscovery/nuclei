@@ -1,7 +1,6 @@
 package whois
 
 import (
-	"context"
 	"net/url"
 	"strings"
 	"time"
@@ -150,10 +149,10 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 
 	// Every send is bounded by the http timeout of the request, and every send
 	// belongs to the scan, so a cancelled scan stops waiting for the server
-	// instead of sitting out the timeout of the query that is in flight. The
-	// timeout of one attempt is not the end of the scan: it is a failed attempt,
-	// which the retry count decides about.
-	timeout := request.options.Options.GetTimeouts().HttpTimeout
+	// instead of sitting out the timeout of the query that is in flight. A send
+	// that times out is a failed attempt: the client tries the remaining servers
+	// of the registry, and the retry count decides whether the query is sent
+	// again.
 	timeStart := time.Now()
 	var res *rdap.Response
 	var err error
@@ -164,9 +163,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 				return errors.Wrap(err, "could not take rate limit")
 			}
 		}
-		attemptContext, cancelAttempt := context.WithTimeout(scanContext, timeout)
-		res, err = request.client.Do(attemptContext, rdapReq)
-		cancelAttempt()
+		res, err = request.client.Do(scanContext, rdapReq)
 		if err == nil {
 			break
 		}

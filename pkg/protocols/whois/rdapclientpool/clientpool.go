@@ -147,9 +147,11 @@ func AnswerIsFinal(err error) bool {
 // Do runs the RDAP query, answering it on the server the request names or, when
 // it names none, on the servers the IANA bootstrap registry lists for the query.
 //
-// The query stops when ctx does, whether it is waiting for the bootstrap
+// The query stops when ctx is cancelled, whether it is waiting for the bootstrap
 // registry or for the server, and it reports the cancellation as ctx's error so
-// a cancelled scan is not counted as a failed request.
+// a cancelled scan is not counted as a failed request. A server that times out
+// is a failed attempt: the remaining servers of the registry are still tried,
+// each with the request's own timeout.
 func (c *Client) Do(ctx context.Context, request *rdap.Request) (*rdap.Response, error) {
 	if request == nil {
 		return nil, &rdap.ClientError{
@@ -160,9 +162,8 @@ func (c *Client) Do(ctx context.Context, request *rdap.Request) (*rdap.Response,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	request = request.WithContext(ctx)
 	if request.Server != nil {
-		response, err := c.query(request.WithServer(request.Server.Clone()))
+		response, err := c.query(ctx, request.WithServer(request.Server.Clone()))
 		if err != nil {
 			// rdap reports a cancelled request as a server that did not answer,
 			// so the cancellation is read from the context.
@@ -180,7 +181,7 @@ func (c *Client) Do(ctx context.Context, request *rdap.Request) (*rdap.Response,
 
 	var lastErr error
 	for _, server := range servers {
-		response, err := c.query(request.WithServer(server.Clone()))
+		response, err := c.query(ctx, request.WithServer(server.Clone()))
 		if err == nil {
 			return response, nil
 		}
@@ -191,6 +192,11 @@ func (c *Client) Do(ctx context.Context, request *rdap.Request) (*rdap.Response,
 		}
 		lastErr = err
 		if ctxErr := ctx.Err(); ctxErr != nil {
+			if stderrors.Is(ctxErr, context.DeadlineExceeded) {
+				// The attempt timeout expired on this server. The remaining
+				// servers still get their own timeout.
+				continue
+			}
 			return response, ctxErr
 		}
 	}
@@ -203,8 +209,20 @@ func (c *Client) Do(ctx context.Context, request *rdap.Request) (*rdap.Response,
 	return nil, lastErr
 }
 
-// query runs one RDAP request against the server the request names.
-func (c *Client) query(request *rdap.Request) (*rdap.Response, error) {
+// query runs one RDAP request against the server the request names. Each send
+// is bounded by the http timeout of the client, even when the attempt timeout
+// of the caller has already expired on a previous server.
+func (c *Client) query(ctx context.Context, request *rdap.Request) (*rdap.Response, error) {
+	if stderrors.Is(ctx.Err(), context.DeadlineExceeded) {
+		ctx = context.WithoutCancel(ctx)
+	}
+	if c.http.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.http.Timeout)
+		defer cancel()
+	}
+	request = request.WithContext(ctx)
+
 	// A client per query: rdap.Client keeps no connection state of its own, and
 	// sharing one would share the per-query verbose callback it sets on the
 	// bootstrap client.
