@@ -873,3 +873,36 @@ func TestCloseWithoutFindingsKeepsADescriptorBehindARelativeTarget(t *testing.T)
 	_, statErr := os.Stat(filepath.Join(dir, "stdout-target"))
 	require.NoError(t, statErr, "the file behind the descriptor must survive cleanup")
 }
+
+// The same layout with an absolute target: the directory parts of the target
+// hold a symlink and a '..', so the descriptor is only reached when they are
+// resolved the way the kernel resolves them.
+func TestCloseWithoutFindingsKeepsADescriptorBehindAnAbsoluteTarget(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the descriptor paths this covers are Linux-specific")
+	}
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a")
+	b := filepath.Join(dir, "b")
+	require.NoError(t, os.MkdirAll(a, 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(b, "nested"), 0o755))
+	stream, err := os.Create(filepath.Join(dir, "stdout-target"))
+	require.NoError(t, err)
+	defer func() { _ = stream.Close() }()
+	require.NoError(t, os.Symlink(fmt.Sprintf("/proc/self/fd/%d", stream.Fd()), filepath.Join(b, "device")))
+	require.NoError(t, os.Symlink("../b/nested", filepath.Join(a, "link")))
+	report := filepath.Join(a, "report.sarif")
+	sep := string(filepath.Separator)
+	// The target is written as it would be by hand, so the '..' is still there:
+	// filepath.Join would collapse it before the link is ever followed.
+	require.NoError(t, os.Symlink(a+sep+"link"+sep+".."+sep+"device", report))
+	require.True(t, isDevicePath(report), "the descriptor behind the absolute target is recognised")
+
+	exp, err := New(&Options{File: filepath.Join(dir, "writable.sarif")})
+	require.NoError(t, err)
+	exp.options.File = report
+	require.NoError(t, exp.Close())
+
+	_, statErr := os.Stat(filepath.Join(dir, "stdout-target"))
+	require.NoError(t, statErr, "the file behind the descriptor must survive cleanup")
+}

@@ -368,12 +368,13 @@ func isDevicePath(path string) bool {
 			return false
 		}
 		if !filepath.IsAbs(target) {
-			// The directory parts of a relative target are resolved the way the
-			// kernel resolves them, so a '..' that follows a symlinked directory
-			// names the file the kernel names.
-			target = resolveReportDir(filepath.Dir(clean) + string(filepath.Separator) + target)
+			target = filepath.Dir(clean) + string(filepath.Separator) + target
 		}
-		path = target
+		// The directory parts are resolved the way the kernel resolves them,
+		// whether the target is absolute or relative, so a '..' that follows a
+		// symlinked directory names the file the kernel names. The final
+		// component is left alone: a descriptor there has to stay visible.
+		path = resolveReportDir(target)
 	}
 	// A chain this long is not a report path this check can classify, so the
 	// path is preserved rather than cleaned.
