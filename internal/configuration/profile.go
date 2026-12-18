@@ -179,6 +179,10 @@ func findProfilePathByID(profileID, profilesDir string) (string, error) {
 		}
 
 		depth := strings.Count(filepath.ToSlash(relative), "/")
+		if depth == 0 {
+			profilePath = path
+			return fs.SkipAll
+		}
 		if bestDepth == -1 || depth < bestDepth {
 			profilePath = path
 			bestDepth = depth

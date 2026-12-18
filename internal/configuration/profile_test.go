@@ -600,3 +600,28 @@ func TestResolveProfilePath(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveProfileIDStopsAfterRootMatch(t *testing.T) {
+	root := t.TempDir()
+	profiles := filepath.Join(root, "profiles")
+	locked := filepath.Join(profiles, "zzz")
+	if err := os.MkdirAll(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	flat := filepath.Join(profiles, "flat.yaml")
+	if err := os.WriteFile(flat, []byte("tags: test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Skipf("could not set restrictive directory permissions: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	if _, err := os.ReadDir(locked); err == nil {
+		t.Skip("directory permissions are not enforced for this user")
+	}
+
+	got, err := ResolveProfilePath("flat", root)
+	if err != nil || got != flat {
+		t.Fatalf("ResolveProfilePath(flat) = %q, %v; want %q", got, err, flat)
+	}
+}
