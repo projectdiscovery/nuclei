@@ -2,6 +2,8 @@ package network //nolint:testpackage // it uses the unexported request helpers o
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -25,13 +27,30 @@ func TestCanceledScanReportsTheCancellation(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = listener.Close() })
 
+	received := make(chan error, 1)
 	go func() {
 		conn, err := listener.Accept()
 		if err != nil {
+			received <- err
 			return
 		}
-		// hold the connection open without answering the read
-		t.Cleanup(func() { _ = conn.Close() })
+		defer func() { _ = conn.Close() }()
+		if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			received <- err
+			return
+		}
+		var data [len("ping")]byte
+		if _, err := io.ReadFull(conn, data[:]); err != nil {
+			received <- err
+			return
+		}
+		if string(data[:]) != "ping" {
+			received <- fmt.Errorf("expected ping, got %q", data[:])
+			return
+		}
+		received <- nil
+		// Leave the client waiting for a reply until the test ends.
+		<-t.Context().Done()
 	}()
 
 	options := testutils.DefaultOptions.Copy()
@@ -52,13 +71,21 @@ func TestCanceledScanReportsTheCancellation(t *testing.T) {
 	request.options.Options.SetTimeouts(&types.Timeouts{TcpReadTimeout: time.Second})
 	progress := countRequests(request)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() {
 		input := contextargs.NewWithInput(ctx, listener.Addr().String())
 		done <- request.ExecuteWithResults(input, nil, nil, func(*output.InternalWrappedEvent) {})
 	}()
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case err := <-received:
+		require.NoError(t, err, "the peer must receive the request before cancellation")
+	case err := <-done:
+		t.Fatalf("request ended before the peer received it: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the peer did not receive the request")
+	}
 	cancel()
 
 	select {
