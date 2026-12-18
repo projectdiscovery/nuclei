@@ -173,57 +173,32 @@ func MatchLoadFilters(template *Template, templatePath string, tagFilter *TagFil
 
 // ParseTemplate parses a template and returns a *templates.Template structure
 func (p *Parser) ParseTemplate(templatePath string, catalog catalog.Catalog) (any, error) {
-	cached, raw, err := p.parsedTemplatesCache.HasForSyntax(templatePath, p.NoStrictSyntax)
+	cached, _, err := p.parsedTemplatesCache.HasForSyntax(templatePath, p.NoStrictSyntax)
 	if cached != nil && !fileutil.FileExists(templatePath) {
+		// A source without local bytes has nothing on disk to compare against.
 		return cached, err
 	}
-	if cached != nil && len(p.recordedSource(templatePath, raw)) == 0 {
-		// A local entry that kept nothing to compare cannot be checked against
-		// the file, so it is dropped and the file is read again.
-		p.parsedTemplatesCache.Delete(templatePath)
-		cached = nil
-	}
 
-	// Coalesce concurrent reads and parses of the same source. For local files
-	// with cached bytes, stat data alone cannot justify reusing parsed metadata:
-	// the loader applies tag and severity filters before compilation checks it.
+	// Coalesce concurrent reads and parses of the same source. For a local file,
+	// stat data alone cannot justify reusing parsed metadata: the loader applies
+	// tag and severity filters before compilation checks the source.
 	key := fmt.Sprintf("%t:%s", p.NoStrictSyntax, templatePath)
 	loaded, loadErr, _ := p.parsedTemplatesCache.loads.Do(key, func() (any, error) {
 		cached, raw, cachedErr := p.parsedTemplatesCache.HasForSyntax(templatePath, p.NoStrictSyntax)
-		if cached != nil && !fileutil.FileExists(templatePath) {
-			return cached, cachedErr
-		}
-		if cached != nil && len(p.recordedSource(templatePath, raw)) == 0 {
-			p.parsedTemplatesCache.Delete(templatePath)
-			cached = nil
-		}
 
 		source, err := readTemplateSource(templatePath, catalog)
 		if err != nil {
 			return nil, err
 		}
-		if recorded := p.recordedSource(templatePath, raw); cached != nil && len(recorded) > 0 && bytes.Equal(source, recorded) {
+		// An entry without source bytes was parsed from expanded content, which
+		// also comes from included files this file does not describe. Reuse it
+		// only when its bytes are the file's own and unchanged.
+		if cached != nil && len(raw) > 0 && bytes.Equal(source, raw) {
 			return cached, cachedErr
 		}
 		return p.parseTemplateData(templatePath, source)
 	})
 	return loaded, loadErr
-}
-
-// recordedSource returns the bytes a cached parse has to be compared with. An
-// entry whose raw bytes rebuild its parse is compared with those; an entry
-// whose parse came from preprocessed data keeps the source it was read from
-// instead, because its raw bytes cannot rebuild it. A source that is not on
-// disk has nothing to compare.
-func (p *Parser) recordedSource(templatePath string, raw []byte) []byte {
-	if !fileutil.FileExists(templatePath) {
-		return nil
-	}
-	if len(raw) > 0 {
-		return raw
-	}
-
-	return p.parsedTemplatesCache.SourceForSyntax(templatePath, p.NoStrictSyntax)
 }
 
 func readTemplateSource(templatePath string, catalog catalog.Catalog) ([]byte, error) {
@@ -276,14 +251,10 @@ func (p *Parser) parseTemplateData(templatePath string, sourceData []byte) (any,
 	if cacheSource {
 		p.parsedTemplatesCache.StoreForSyntax(templatePath, template, sourceData, nil, p.NoStrictSyntax)
 	} else {
-		// The parse came from data the source was expanded into, so the raw bytes
-		// cannot rebuild it. Keep the source itself: without it the entry has
-		// nothing to be checked against and a same-size, same-time rewrite of the
-		// file would keep serving the old parse.
+		// The parse came from data the source was expanded into, so these bytes
+		// cannot rebuild it and are not kept: the entry is read again instead of
+		// being compared with the file that was expanded.
 		p.parsedTemplatesCache.StoreForSyntax(templatePath, template, nil, nil, p.NoStrictSyntax)
-		if fileutil.FileExists(templatePath) {
-			p.parsedTemplatesCache.StoreSource(templatePath, sourceData, p.NoStrictSyntax)
-		}
 	}
 
 	return template, nil

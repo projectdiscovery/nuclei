@@ -247,3 +247,51 @@ func TestParseTemplateChecksAnExpandedIncludeAgainstTheFile(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "/bbbb", fresh.(*templates.Template).RequestsHTTP[0].Path[0], "the parse must come from the file as it is now")
 }
+
+// TestLoadTemplateRefreshesAnExpandedInclude covers a rewrite of the included
+// file alone. The root's own bytes are unchanged, so the entry, which has no
+// source bytes because its parse came from expanded content, cannot be checked
+// against them: it is parsed again, and the filters see the include as it is.
+func TestLoadTemplateRefreshesAnExpandedInclude(t *testing.T) {
+	dir := t.TempDir()
+	child := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(child, []byte("tags: alpha\n"), 0o600))
+
+	root := filepath.Join(dir, "root.yaml")
+	source := `id: include-stale
+info:
+  name: Include stale
+  author: pdteam
+  severity: info
+  # !include:child.yaml
+http:
+  - method: GET
+    path:
+      - "/status"
+`
+	require.NoError(t, os.WriteFile(root, []byte(source), 0o600))
+
+	catalog := disk.NewCatalog(dir)
+	parser := templates.NewParser()
+	oldFilter, err := templates.NewTagFilter(&templates.TagFilterConfig{Tags: []string{"alpha"}})
+	require.NoError(t, err)
+	loaded, err := parser.LoadTemplate(root, oldFilter, nil, catalog)
+	require.NoError(t, err)
+	require.True(t, loaded)
+
+	// The included file is rewritten to the same length and modification time.
+	info, err := os.Stat(child)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(child, []byte("tags: gamma\n"), 0o600))
+	require.NoError(t, os.Chtimes(child, info.ModTime(), info.ModTime()))
+
+	newFilter, err := templates.NewTagFilter(&templates.TagFilterConfig{Tags: []string{"gamma"}})
+	require.NoError(t, err)
+	loaded, err = parser.LoadTemplate(root, newFilter, nil, catalog)
+	require.NoError(t, err)
+	require.True(t, loaded, "an expanded include must be read again, not served from the old parse")
+
+	loaded, err = parser.LoadTemplate(root, oldFilter, nil, catalog)
+	require.NoError(t, err)
+	require.False(t, loaded, "the tag the include no longer carries must not match")
+}
