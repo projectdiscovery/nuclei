@@ -1227,10 +1227,12 @@ func TestHeadlessRunHonorsParentCancellation(t *testing.T) {
 	}))
 	defer server.Close()
 
+	cancelledAt := make(chan time.Time, 1)
 	parent, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
 		<-requestStarted
+		cancelledAt <- time.Now()
 		cancel()
 	}()
 
@@ -1240,16 +1242,16 @@ func TestHeadlessRunHonorsParentCancellation(t *testing.T) {
 		Data:       map[string]string{"url": "{{BaseURL}}"},
 	}}
 
-	pageTimeout := 5 * time.Second
-	startedAt := time.Now()
-	_, page, err := instance.Run(input, actions, nil, &Options{Timeout: pageTimeout, Options: opts})
+	_, page, err := instance.Run(input, actions, nil, &Options{Timeout: 5 * time.Second, Options: opts})
 
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, page)
-	// The bound is the page timeout minus a second: a scan that ignores the
-	// cancellation and waits out the timeout can't pass it, and a loaded runner
-	// still has time to close the page inside Run.
-	require.Less(t, time.Since(startedAt), pageTimeout-time.Second, "cancellation waited out the page timeout")
+	select {
+	case at := <-cancelledAt:
+		require.Less(t, time.Since(at), 2*time.Second)
+	default:
+		t.Fatal("the test server did not receive the navigation request")
+	}
 }
 
 func TestContainsAnyModificationActionType(t *testing.T) {

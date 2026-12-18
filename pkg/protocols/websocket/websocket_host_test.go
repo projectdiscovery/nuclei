@@ -110,5 +110,5 @@ func TestWebSocketHostHeaderRejectsCRLF(t *testing.T) {
 	ctxArgs := contextargs.NewWithInput(context.Background(), target)
 	err := request.ExecuteWithResults(ctxArgs, nil, nil, func(event *output.InternalWrappedEvent) {})
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "CR or LF")
+	require.Contains(t, err.Error(), "control character")
 }
