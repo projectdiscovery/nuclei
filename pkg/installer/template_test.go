@@ -1117,3 +1117,31 @@ info:
 		require.True(t, fileutil.FolderExists(filepath.Dir(templateFile)), "directory with template should not be purged")
 	})
 }
+
+// A path holding a CRLF cannot survive a quoted CSV field, which turns the pair
+// into a single newline, so the writer keeps such a path in the legacy format.
+func TestChecksumFileRoundTripsAPathHoldingCRLF(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "templates\r\nbackup")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
+	templatePath := filepath.Join(root, "http", "indexed.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte("id: indexed\n"), 0o644))
+
+	oldConfigDir := config.DefaultConfig.GetConfigDir()
+	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.SetConfigDir(t.TempDir())
+	config.DefaultConfig.SetTemplatesDir(root)
+	t.Cleanup(func() {
+		config.DefaultConfig.SetConfigDir(oldConfigDir)
+		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	tm := &TemplateManager{}
+	expected, err := tm.calculateChecksumMap(root)
+	require.NoError(t, err)
+	require.Contains(t, expected, templatePath)
+	require.NoError(t, writeChecksumMap(config.DefaultConfig, expected))
+
+	got, err := tm.getChecksumFromDir(root)
+	require.NoError(t, err)
+	require.Equal(t, expected, got, "the CRLF path comes back unchanged")
+}

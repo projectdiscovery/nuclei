@@ -341,6 +341,13 @@ func (c *Config) writeTemplatesIndexLocked(index map[string]string) error {
 
 	writer := csv.NewWriter(&buff)
 	for k, v := range index {
+		// A quoted CSV field turns a CRLF inside it into a single newline when
+		// the file is read back, so such a path would return as a different
+		// path and its record would be dropped. Refusing to persist is better
+		// than storing one that cannot round-trip: the next read rebuilds.
+		if strings.Contains(v, "\r\n") {
+			return errkit.Newf("templates index path %q holds a CRLF, which the index format cannot round-trip", v)
+		}
 		if err := writer.Write([]string{k, v}); err != nil {
 			return errkit.Newf("encode templates index entry %q: %v", k, err)
 		}

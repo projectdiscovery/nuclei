@@ -343,7 +343,7 @@ func TestGetNucleiTemplatesIndexDoesNotPersistPartialRebuild(t *testing.T) {
 	require.Equal(t, index, rebuilt)
 }
 
-func TestGetNucleiTemplatesIndexHoldsConfigLockWhileRebuilding(t *testing.T) {
+func TestGetNucleiTemplatesIndexSkipsNonRegularEntriesWhileRebuilding(t *testing.T) {
 	if osutils.IsWindows() {
 		t.Skip("named pipes are not available on Windows")
 	}
@@ -360,54 +360,41 @@ func TestGetNucleiTemplatesIndexHoldsConfigLockWhileRebuilding(t *testing.T) {
 		DefaultConfig.SetTemplatesDir(oldTemplatesDir)
 	})
 
+	// A named pipe with a template's extension. Reading it blocks until a writer
+	// opens it, and the walk holds the config lock, so the walk must not open
+	// it: the rebuild finishes and the pipe is not part of the index.
 	fifoPath := filepath.Join(tmpDir, "http", "blocked.yaml")
 	require.NoError(t, os.MkdirAll(filepath.Dir(fifoPath), 0o755))
 	require.NoError(t, mkFifo(fifoPath))
+	validPath := filepath.Join(tmpDir, "http", "valid.yaml")
+	require.NoError(t, os.WriteFile(validPath, []byte("id: valid-template\n"), 0o644))
 
 	malformed := "indexed-template," + filepath.Join(tmpDir, "templates") + ", backup/http/indexed.yaml\n"
 	require.NoError(t, os.WriteFile(DefaultConfig.GetTemplateIndexFilePath(), []byte(malformed), 0o600))
 
-	done := make(chan error, 1)
+	done := make(chan map[string]string, 1)
+	failures := make(chan error, 1)
 	go func() {
-		_, err := GetNucleiTemplatesIndex()
-		done <- err
+		index, err := GetNucleiTemplatesIndex()
+		if err != nil {
+			failures <- err
+			return
+		}
+		done <- index
 	}()
 
-	// Wait until the walk opens the template, which blocks reading a named pipe
-	// until a writer opens it.
-	var fd int
-	var err error
-	for deadline := time.Now().Add(5 * time.Second); ; {
-		fd, err = openFifoWriter(fifoPath)
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("walk never reached the blocked template: %v", err)
-		}
-		time.Sleep(time.Millisecond)
-	}
-	writer := os.NewFile(uintptr(fd), fifoPath)
-
-	held := !DefaultConfig.m.TryLock()
-	if !held {
-		DefaultConfig.m.Unlock()
-	}
-	_, writeErr := writer.WriteString("id: blocked-template\n")
-	require.NoError(t, writeErr)
-	require.NoError(t, writer.Close())
-
 	select {
-	case err := <-done:
-		require.NoError(t, err)
+	case err := <-failures:
+		t.Fatalf("GetNucleiTemplatesIndex failed: %v", err)
+	case index := <-done:
+		require.Equal(t, map[string]string{"valid-template": validPath}, index)
 	case <-time.After(5 * time.Second):
-		t.Fatal("GetNucleiTemplatesIndex did not finish after the walk unblocked")
+		t.Fatal("the rebuild blocked on the named pipe instead of skipping it")
 	}
-	require.True(t, held, "GetNucleiTemplatesIndex released the config lock while rebuilding")
 
 	rebuilt, err := readTemplatesIndexFile(DefaultConfig.GetTemplateIndexFilePath())
 	require.NoError(t, err)
-	require.Equal(t, map[string]string{"blocked-template": fifoPath}, rebuilt)
+	require.Equal(t, map[string]string{"valid-template": validPath}, rebuilt)
 }
 
 func TestTemplatesIndexReadAndWriteUseConfigLock(t *testing.T) {
@@ -460,4 +447,67 @@ func TestTemplatesIndexReadAndWriteUseConfigLock(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("GetNucleiTemplatesIndex did not finish after the lock was released")
 	}
+}
+
+// A record naming a path the disk does not have means the cache no longer
+// describes the templates, so the caller rebuilds instead of being handed the
+// records that happen to still resolve.
+func TestGetNucleiTemplatesIndexRebuildsWhenARecordNamesAMissingPath(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgDir := t.TempDir()
+
+	oldConfigDir := DefaultConfig.GetConfigDir()
+	oldTemplatesDir := DefaultConfig.TemplatesDirectory
+	DefaultConfig.SetConfigDir(cfgDir)
+	DefaultConfig.SetTemplatesDir(tmpDir)
+	t.Cleanup(func() {
+		DefaultConfig.SetConfigDir(oldConfigDir)
+		DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	validPath := filepath.Join(tmpDir, "http", "valid.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(validPath), 0o755))
+	require.NoError(t, os.WriteFile(validPath, []byte("id: valid-template\n"), 0o644))
+
+	stale := "gone-template," + filepath.Join(tmpDir, "http", "gone.yaml") + "\n"
+	require.NoError(t, os.WriteFile(DefaultConfig.GetTemplateIndexFilePath(), []byte(stale), 0o600))
+
+	index, err := GetNucleiTemplatesIndex()
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"valid-template": validPath}, index)
+
+	rebuilt, err := readTemplatesIndexFile(DefaultConfig.GetTemplateIndexFilePath())
+	require.NoError(t, err)
+	require.Equal(t, index, rebuilt, "the rebuilt index replaces the stale record")
+}
+
+// A path holding a CRLF cannot round-trip through a quoted CSV field, which
+// turns the pair into a single newline, so the writer refuses it rather than
+// storing a record that reads back as a different path.
+func TestWriteTemplatesIndexRefusesAPathHoldingCRLF(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgDir := t.TempDir()
+
+	oldConfigDir := DefaultConfig.GetConfigDir()
+	oldTemplatesDir := DefaultConfig.TemplatesDirectory
+	DefaultConfig.SetConfigDir(cfgDir)
+	DefaultConfig.SetTemplatesDir(tmpDir)
+	t.Cleanup(func() {
+		DefaultConfig.SetConfigDir(oldConfigDir)
+		DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	path := filepath.Join(tmpDir, "templates\r\nbackup", "a.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte("id: crlf-template\n"), 0o644))
+
+	err := DefaultConfig.WriteTemplatesIndex(map[string]string{"crlf-template": path})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "CRLF")
+
+	// The lookup still answers correctly: the write was refused, so the next
+	// read rebuilds from the templates on disk.
+	index, readErr := GetNucleiTemplatesIndex()
+	require.NoError(t, readErr)
+	require.Equal(t, map[string]string{"crlf-template": path}, index)
 }

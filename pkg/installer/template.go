@@ -926,9 +926,12 @@ func (t *TemplateManager) writeChecksumFileInDir(dir string) error {
 func writeChecksumMap(cfg *config.Config, checksumMap map[string]string) error {
 	var buff bytes.Buffer
 
+	// The legacy format holds a comma in a path, because the last comma is the
+	// one before the hash, and it holds a CRLF, which a quoted CSV field would
+	// turn into a single newline. Only a semicolon or a quote needs CSV.
 	useCSV := false
 	for k := range checksumMap {
-		if strings.ContainsAny(k, ",;\"\r\n") {
+		if strings.ContainsAny(k, ";\"") {
 			useCSV = true
 			break
 		}
@@ -1008,6 +1011,11 @@ func (t *TemplateManager) calculateChecksumMap(dir string) (map[string]string, e
 
 		// current implementations calculates checksums of all files (including .yaml,.txt,.md,.json etc)
 		if !d.IsDir() {
+			// Reading a named pipe or a device blocks until the other end is
+			// opened, and this walk runs while an update is in progress.
+			if info, statErr := os.Stat(path); statErr != nil || !info.Mode().IsRegular() {
+				return nil
+			}
 			checksum, err := getChecksum(path)
 			if err != nil {
 				return err

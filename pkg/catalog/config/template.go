@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/csv"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -215,7 +216,13 @@ func readTemplatesIndexFile(indexFile string) (map[string]string, error) {
 		// Validate that the file actually exists (prevents stale entries from deleted files on Windows)
 		if fileutil.FileExists(normalizedPath) {
 			index[record[0]] = normalizedPath
+			continue
 		}
+		// A record that names a path the disk does not have means this cache is
+		// out of date, or that its path did not survive the round trip. Either
+		// way the caller has to rebuild: handing back the rest would answer for
+		// an index this file no longer describes.
+		return nil, fmt.Errorf("index record %q names a path that is not on disk: %q", record[0], normalizedPath)
 	}
 
 	return index, nil
@@ -256,6 +263,12 @@ func GetNucleiTemplatesIndex() (map[string]string, error) {
 			return nil
 		}
 		if d.IsDir() || !IsTemplateWithRoot(path, DefaultConfig.TemplatesDirectory) || filepathutil.IsPathWithinAnyDirectory(path, ignoreDirs...) {
+			return nil
+		}
+		// Only a regular file can be a template. Reading a named pipe or a device
+		// blocks until someone opens the other end, and the config lock is held
+		// for this walk, so the walk must not open one. Stat does not open.
+		if info, statErr := os.Stat(path); statErr != nil || !info.Mode().IsRegular() {
 			return nil
 		}
 		// Normalize path for consistent comparison (handles Windows path issues)
