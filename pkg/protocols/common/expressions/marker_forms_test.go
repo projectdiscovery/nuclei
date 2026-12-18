@@ -282,3 +282,21 @@ func TestSectionGuardAllowsTextTheReplacerNeverLooksUp(t *testing.T) {
 	require.NoError(t, ContainsVariablesWithNames(names, "/api/§payload§/§payload§"))
 	require.NoError(t, ContainsVariablesWithIgnoreList(names, "literal § and §payload§"))
 }
+
+// TestSectionGuardReadsTheMarkerAResolvedOneJoins covers the delimiters on both
+// sides of a substitution. A resolved marker takes the two delimiters around it,
+// so the ones outside it end up next to each other in the text the request
+// carries: §first§known§last§ renders as §firstvaluelast§, a marker nothing
+// resolved, and the guard has to refuse it.
+func TestSectionGuardReadsTheMarkerAResolvedOneJoins(t *testing.T) {
+	names := map[string]interface{}{"known": "value"}
+
+	require.EqualError(t, ContainsVariablesWithNames(names, "/api/§first§known§last§/x"),
+		"unresolved variables with values found: first§known§last")
+	require.EqualError(t, ContainsVariablesWithIgnoreList(names, "/api/§first§known§last§/x"),
+		"unresolved variables with values found: first§known§last")
+
+	// A marker that resolves on its own, with nothing outside it, still leaves
+	// no marker behind.
+	require.NoError(t, ContainsVariablesWithNames(names, "/api/§known§/x"))
+}

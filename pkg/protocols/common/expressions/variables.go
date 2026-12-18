@@ -646,11 +646,13 @@ func unresolvedMarkerNamesIn(data string, includeSections bool, known func(strin
 
 		// An empty name is not a marker, and a delimiter that follows another one
 		// opens the marker instead of closing an empty one.
+		// The delimiters a resolved marker took are gone from the text, so the
+		// ones around it end up next to each other: §first§known§last§ renders
+		// as §firstvaluelast§, which is a marker of its own, and the pairing
+		// below reads it as one.
 		open := -1
 		for index := range delimiters {
 			if consumed[index] {
-				open = -1
-
 				continue
 			}
 			if open < 0 || delimiters[open].pos+len("§") == delimiters[index].pos {
