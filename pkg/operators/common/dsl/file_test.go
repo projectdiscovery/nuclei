@@ -34,15 +34,25 @@ func TestFileHelperResolvesRelativeAgainstTemplateNotCwd(t *testing.T) {
 	require.NoError(t, os.Chdir(unrelated))
 	t.Cleanup(func() { _ = os.Chdir(originalWd) })
 
-	ctx := &FileLoadContext{
-		Options:      &types.Options{},
-		TemplatePath: templatePath,
-		Catalog:      disk.NewCatalog(templatesDir),
-	}
+	for _, item := range []struct {
+		name       string
+		allowLocal bool
+	}{
+		{name: "sandbox"},
+		{name: "allow local file access", allowLocal: true},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			ctx := &FileLoadContext{
+				Options:      &types.Options{AllowLocalFileAccess: item.allowLocal},
+				TemplatePath: templatePath,
+				Catalog:      disk.NewCatalog(templatesDir),
+			}
 
-	got, evalErr := evalFile(t, ctx, `file("payload.txt")`, nil)
-	require.NoError(t, evalErr)
-	require.Equal(t, "template-local", got, "must resolve relative to template dir, not CWD")
+			got, evalErr := evalFile(t, ctx, `file("payload.txt")`, nil)
+			require.NoError(t, evalErr)
+			require.Equal(t, "template-local", got, "must resolve relative to template dir, not CWD")
+		})
+	}
 }
 
 func TestFileHelperRejectsEmptyPath(t *testing.T) {

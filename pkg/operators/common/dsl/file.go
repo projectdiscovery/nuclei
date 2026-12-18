@@ -3,6 +3,7 @@ package dsl
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sync"
 
@@ -77,6 +78,11 @@ func fileHelper(ctx *FileLoadContext, args ...interface{}) (interface{}, error) 
 }
 
 func (ctx *FileLoadContext) readFile(path string) (string, error) {
+	// Under -lfa the default loader opens the path as given, so a relative
+	// path would resolve against the process CWD instead of the template.
+	if ctx.Options.AllowLocalFileAccess && !filepath.IsAbs(path) && ctx.TemplatePath != "" {
+		path = filepath.Join(filepath.Dir(ctx.TemplatePath), path)
+	}
 	reader, err := ctx.Options.LoadHelperFile(path, ctx.TemplatePath, ctx.Catalog)
 	if err != nil {
 		return "", errkit.Wrapf(err, "file(): could not load %q", path)
