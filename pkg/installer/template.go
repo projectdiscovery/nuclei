@@ -101,13 +101,13 @@ func (t *TemplateManager) latestRelease() (templateRelease, error) {
 // FreshInstallIfNotExists installs templates if they are not already installed
 // if templates directory already exists, it does nothing
 func (t *TemplateManager) FreshInstallIfNotExists() error {
-	if fileutil.FolderExists(config.DefaultConfig.TemplatesDirectory) {
+	if fileutil.FolderExists(config.DefaultConfig.GetTemplateDir()) {
 		return nil
 	}
 
 	gologger.Info().Msgf("nuclei-templates are not installed, installing...")
-	if err := t.installTemplatesAt(config.DefaultConfig.TemplatesDirectory); err != nil {
-		return errkit.Wrapf(err, "failed to install templates at %s", config.DefaultConfig.TemplatesDirectory)
+	if err := t.installTemplatesAt(config.DefaultConfig.GetTemplateDir()); err != nil {
+		return errkit.Wrapf(err, "failed to install templates at %s", config.DefaultConfig.GetTemplateDir())
 	}
 
 	if t.CustomTemplates != nil {
@@ -119,19 +119,19 @@ func (t *TemplateManager) FreshInstallIfNotExists() error {
 
 // UpdateIfOutdated updates templates if they are outdated
 func (t *TemplateManager) UpdateIfOutdated() error {
-	return withTemplatesUpdateLock(config.DefaultConfig.TemplatesDirectory, t.updateIfOutdatedLocked)
+	return withTemplatesUpdateLock(config.DefaultConfig.GetTemplateDir(), t.updateIfOutdatedLocked)
 }
 
 // updateIfOutdatedLocked installs or updates the templates when they are
 // outdated. It must be called while holding the templates update lock.
 func (t *TemplateManager) updateIfOutdatedLocked() error {
 	// if the templates folder does not exist, it's a fresh installation and do not update
-	if !fileutil.FolderExists(config.DefaultConfig.TemplatesDirectory) {
+	if !fileutil.FolderExists(config.DefaultConfig.GetTemplateDir()) {
 		return t.FreshInstallIfNotExists()
 	}
 
-	if err := recoverTemplateOwnership(config.DefaultConfig.TemplatesDirectory); err != nil {
-		return errkit.Wrapf(err, "failed to recover template ownership at %s", config.DefaultConfig.TemplatesDirectory)
+	if err := recoverTemplateOwnership(config.DefaultConfig.GetTemplateDir()); err != nil {
+		return errkit.Wrapf(err, "failed to recover template ownership at %s", config.DefaultConfig.GetTemplateDir())
 	}
 
 	// the version in memory predates the lock; a process that held it before
@@ -146,7 +146,7 @@ func (t *TemplateManager) updateIfOutdatedLocked() error {
 			return err
 		}
 		if needsUpdate {
-			return t.updateTemplatesAt(config.DefaultConfig.TemplatesDirectory)
+			return t.updateTemplatesAt(config.DefaultConfig.GetTemplateDir())
 		}
 		return nil
 	}
@@ -172,7 +172,7 @@ func (t *TemplateManager) updateIfOutdatedLocked() error {
 	}
 
 	if needsUpdate {
-		return t.updateTemplatesAt(config.DefaultConfig.TemplatesDirectory)
+		return t.updateTemplatesAt(config.DefaultConfig.GetTemplateDir())
 	}
 	return nil
 }
@@ -236,7 +236,7 @@ func commitTemplateVersion(cfg *config.Config, version string) error {
 }
 
 func (t *TemplateManager) finalizeTemplateRelease(cfg *config.Config, writtenOutputs map[string]string, version string) (map[string]string, error) {
-	dir := cfg.TemplatesDirectory
+	dir := cfg.GetTemplateDir()
 
 	var finalizationErr error
 
@@ -262,7 +262,7 @@ func (t *TemplateManager) finalizeTemplateRelease(cfg *config.Config, writtenOut
 
 func (t *TemplateManager) finalizeTemplateWrite(cfg *config.Config, writtenOutputs map[string]string, version string, writeErr error) (map[string]string, error) {
 	if writeErr != nil {
-		if ownershipErr := recordPartialTemplateOwnership(cfg.TemplatesDirectory, writtenOutputs); ownershipErr != nil {
+		if ownershipErr := recordPartialTemplateOwnership(cfg.GetTemplateDir(), writtenOutputs); ownershipErr != nil {
 			writeErr = errors.Join(writeErr, fmt.Errorf("record ownership for partially written templates: %w", ownershipErr))
 		}
 
@@ -517,7 +517,7 @@ func (t *TemplateManager) summarizeChanges(old, new map[string]string) *template
 func (t *TemplateManager) getTemplateOutputLocation(templateDir, uri string, f fs.FileInfo) (string, string) {
 	// overwrite .nuclei-ignore every time nuclei-templates are downloaded
 	if f.Name() == config.NucleiIgnoreFileName {
-		return config.DefaultConfig.TemplatesDirectory, config.DefaultConfig.GetActiveIgnoreFilePath()
+		return config.DefaultConfig.GetTemplateDir(), config.DefaultConfig.GetActiveIgnoreFilePath()
 	}
 
 	// skip all meta files
@@ -813,7 +813,7 @@ func (w *templateOutputWriter) write(writePath string, contents []byte, mode fs.
 
 // regenerateTemplateMetadata rebuilds the index and checksums from the finalized on-disk tree.
 func (t *TemplateManager) regenerateTemplateMetadata(cfg *config.Config) (map[string]string, error) {
-	dir := cfg.TemplatesDirectory
+	dir := cfg.GetTemplateDir()
 
 	// Purge empty directories before rebuilding metadata.
 	PurgeEmptyDirectories(dir)
