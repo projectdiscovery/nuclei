@@ -397,7 +397,7 @@ func mentionsResponseIdentifier(expression string) bool {
 // findStringLiteralSpans, so the quoting rule lives in one place.
 //
 // A template marker inside a quoted part is kept: it is substituted before the
-// expression is evaluated, so `'{{response}}' != ”` does read the response
+// expression is evaluated, so `"{{response}}" != ""` does read the response
 // through its quoted operand. The literals inside that marker are dropped too,
 // because the marker expression is code: `'{{contains(body, "response")}}'` reads
 // body and mentions response only as data.
