@@ -300,3 +300,19 @@ variables:
 	require.Equal(t, "example.com example.com", got["first"])
 	require.Equal(t, "example.com example.com", got["alias"])
 }
+
+// TestEvaluateDoesNotOrderOnArrayContents covers a variable that reads the length
+// of an array whose own contents read that variable. The array's contents are
+// data rather than a value rendered at its own turn, so they are not a dependency
+// and the length still evaluates.
+func TestEvaluateDoesNotOrderOnArrayContents(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  alias: "{{len(items)}}"
+  items:
+    - "{{alias}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "1", got["alias"])
+}
