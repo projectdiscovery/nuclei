@@ -24,7 +24,6 @@ func newExcludeBenchProvider(b *testing.B, targets, exclusions, stride int) (*Li
 		patterns:      normalize.NewFingerprinter(0),
 		excludedHosts: make(map[string]struct{}),
 	}
-	b.Cleanup(input.Close)
 	for i := 0; i < targets; i++ {
 		meta := contextargs.NewMetaInput()
 		meta.Input = fmt.Sprintf("https://host-%d.example.com/path", i)
@@ -67,6 +66,8 @@ func BenchmarkApplyExclusions(b *testing.B) {
 				input, excludes := newExcludeBenchProvider(b, size.targets, size.exclusions, 7)
 				b.StartTimer()
 				input.excludeTargets(excludes)
+				b.StopTimer()
+				input.Close()
 			}
 		})
 		if !size.perValue {
@@ -81,6 +82,8 @@ func BenchmarkApplyExclusions(b *testing.B) {
 				for _, exclude := range excludes {
 					input.Del("", exclude)
 				}
+				b.StopTimer()
+				input.Close()
 			}
 		})
 	}
@@ -96,6 +99,10 @@ func BenchmarkIterate(b *testing.B) {
 		}
 		b.Run(name, func(b *testing.B) {
 			input, excludes := newExcludeBenchProvider(b, 20000, 200, 7)
+			defer func() {
+				b.StopTimer()
+				input.Close()
+			}()
 			if withExclusions {
 				input.excludeTargets(excludes)
 			}
