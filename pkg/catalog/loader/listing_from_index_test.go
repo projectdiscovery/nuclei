@@ -384,7 +384,7 @@ func TestUnreadableTemplateIsNotCachedAsValidated(t *testing.T) {
 		t.Skip("this platform still reads a file with no permissions")
 	}
 
-	metadata := store.cacheValidatedMetadata(path, &templates.Template{ID: "listing-unreadable"}, nil)
+	metadata := store.cacheValidatedMetadata(path, &templates.Template{ID: "listing-unreadable"}, nil, stampTemplateFile(path))
 	require.Equal(t, metadataindex.ValidationUnknown, metadata.Validation,
 		"a file that cannot be reread is not evidence that the parse read it whole")
 }
