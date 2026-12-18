@@ -268,3 +268,14 @@ func TestResolveDecodesBackslashEscapes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, `to_upper("a\\bx")`, resolved)
 }
+
+// TestPlainKeyWithApostropheIsAMarker covers a key that holds an apostrophe: it
+// is not a helper argument, so the marker's closing pair still ends it.
+func TestPlainKeyWithApostropheIsAMarker(t *testing.T) {
+	expression := `contains(body, "{{user's {x} key}}")`
+	require.True(t, HasMarkers(expression), expression)
+
+	resolved, err := Resolve(expression, map[string]interface{}{"user's {x} key": "alice"}, nil)
+	require.NoError(t, err)
+	require.Equal(t, `contains(body, "alice")`, resolved)
+}

@@ -337,6 +337,7 @@ func markersInLiterals(expression string, stringSpans []stringLiteralSpan) []dsl
 // skipped while the nested string is open.
 func markerEndIn(expression string, start, limit int, outerQuote byte) int {
 	depth := 0
+	parenDepth := 0
 	var quote byte
 	escaped := false
 	for index := start; index < limit; {
@@ -363,8 +364,22 @@ func markerEndIn(expression string, start, limit int, outerQuote byte) int {
 			continue
 		}
 
-		if char == '"' || char == '\'' {
+		// A quote only opens a string argument inside a helper call. A plain key
+		// can hold one ({{user's key}}), and reading it as a quote would hide the
+		// marker's closing pair.
+		if (char == '"' || char == '\'') && parenDepth > 0 {
 			quote = char
+			index += step
+			continue
+		}
+
+		if char == '(' {
+			parenDepth++
+			index += step
+			continue
+		}
+		if char == ')' && parenDepth > 0 {
+			parenDepth--
 			index += step
 			continue
 		}
