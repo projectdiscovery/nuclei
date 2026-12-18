@@ -40,6 +40,7 @@ import (
 	sliceutil "github.com/projectdiscovery/utils/slice"
 	syncutil "github.com/projectdiscovery/utils/sync"
 	urlutil "github.com/projectdiscovery/utils/url"
+	"golang.org/x/net/idna"
 )
 
 // Request is a request for the javascript protocol
@@ -787,41 +788,81 @@ func (request *Request) generateEventData(input *contextargs.Context, values map
 		data["ip"] = input.MetaInput.CustomIP
 	} else {
 		// context: https://github.com/projectdiscovery/nuclei/issues/5021
-		hostname := input.MetaInput.Input
-		if strings.Contains(hostname, ":") {
-			host, _, err := net.SplitHostPort(hostname)
-			if err == nil {
-				hostname = host
-			} else {
-				// naive way
-				if !strings.Contains(hostname, "]") {
-					hostname = hostname[:strings.LastIndex(hostname, ":")]
-				}
-			}
-		}
-		data["ip"] = dialers.Fastdialer.GetDialedIP(hostname)
-		// if input itself was an ip, use it
-		if iputil.IsIP(hostname) {
-			data["ip"] = hostname
-		}
-
-		// if ip is not found,this is because ssh and other protocols do not use fastdialer
-		// although its not perfect due to its use case dial and get ip
-		dnsData, err := dialers.Fastdialer.GetDNSData(hostname)
-		if err == nil {
-			for _, v := range dnsData.A {
-				data["ip"] = v
-				break
-			}
-			if data["ip"] == "" {
-				for _, v := range dnsData.AAAA {
-					data["ip"] = v
-					break
-				}
-			}
-		}
+		hostname := extractEventHostname(input)
+		data["ip"] = resolveEventIP(dialers, hostname)
 	}
 	return data, nil
+}
+
+// extractEventHostname returns the bare hostname (without scheme, path, port,
+// or IPv6 brackets) for IP lookup in event metadata.
+func extractEventHostname(input *contextargs.Context) string {
+	if input == nil || input.MetaInput == nil {
+		return ""
+	}
+	if hostname := input.MetaInput.Hostname(); hostname != "" {
+		return strings.Trim(hostname, "[]")
+	}
+	hostname := input.MetaInput.Input
+	if strings.Contains(hostname, ":") {
+		if host, _, err := net.SplitHostPort(hostname); err == nil {
+			return strings.Trim(host, "[]")
+		}
+		if !strings.Contains(hostname, "]") {
+			hostname = hostname[:strings.LastIndex(hostname, ":")]
+		}
+	}
+	return strings.Trim(hostname, "[]")
+}
+
+// normalizeEventLookupHost converts an internationalized hostname to its
+// ASCII punycode form so lookups match fastdialer keys.
+func normalizeEventLookupHost(hostname string) string {
+	if hostname == "" || iputil.IsIP(hostname) {
+		return hostname
+	}
+	if ascii, err := idna.Lookup.ToASCII(hostname); err == nil && ascii != "" {
+		return ascii
+	}
+	if ascii, err := idna.ToASCII(hostname); err == nil && ascii != "" {
+		return ascii
+	}
+	return hostname
+}
+
+func resolveEventIP(dialers *protocolstate.Dialers, hostname string) string {
+	if hostname == "" {
+		return ""
+	}
+	// if input itself was an ip, use it
+	if iputil.IsIP(hostname) {
+		return hostname
+	}
+
+	lookupHost := normalizeEventLookupHost(hostname)
+	ip := dialers.Fastdialer.GetDialedIP(lookupHost)
+	if ip == "" && lookupHost != hostname {
+		ip = dialers.Fastdialer.GetDialedIP(hostname)
+	}
+	if ip != "" {
+		return ip
+	}
+
+	// if ip is not found, this is because ssh and other protocols do not use fastdialer
+	// although its not perfect due to its use case dial and get ip
+	dnsData, err := dialers.Fastdialer.GetDNSData(lookupHost)
+	if (err != nil || dnsData == nil) && lookupHost != hostname {
+		dnsData, err = dialers.Fastdialer.GetDNSData(hostname)
+	}
+	if err == nil && dnsData != nil {
+		for _, v := range dnsData.A {
+			return v
+		}
+		for _, v := range dnsData.AAAA {
+			return v
+		}
+	}
+	return ""
 }
 
 func (request *Request) getArgsCopy(input *contextargs.Context, payloadValues map[string]interface{}, requestOptions *protocols.ExecutorOptions, ignoreErrors bool) (*compiler.ExecuteArgs, []string, error) {
