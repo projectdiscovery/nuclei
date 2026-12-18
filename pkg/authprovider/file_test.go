@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
+	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -83,4 +84,488 @@ dynamic:
 		require.NoError(t, gotErr)
 	}
 	require.Equal(t, int32(1), fetchCalls.Load(), "dynamic secret fetch should execute once")
+}
+
+func headerVal(h http.Header, key string) string {
+	if vals := h[key]; len(vals) > 0 {
+		return vals[0]
+	}
+	return h.Get(key)
+}
+
+func TestFileAuthProviderDynamicMultiSecretDomainScoping(t *testing.T) {
+	t.Run("distinct domains do not leak credentials across hosts", func(t *testing.T) {
+		secretFile := filepath.Join(t.TempDir(), "secret.yaml")
+		secretData := []byte(`id: multi-domain-dynamic
+info:
+  name: multi-domain-dynamic
+  author: test
+  severity: info
+dynamic:
+  - template: login.yaml
+    variables:
+      - key: username
+        value: alice
+    secrets:
+      - type: Header
+        domains:
+          - api.example.com
+        headers:
+          - key: X-API-Key
+            value: "{{api_key}}"
+      - type: Cookie
+        domains:
+          - admin.example.com
+        cookies:
+          - key: admin_session
+            value: "{{admin_cookie}}"
+`)
+		require.NoError(t, os.WriteFile(secretFile, secretData, 0o600))
+
+		var fetchCalls atomic.Int32
+		provider, err := NewFileAuthProvider(secretFile, func(dynamic *authx.Dynamic) error {
+			fetchCalls.Add(1)
+			dynamic.Extracted = map[string]interface{}{
+				"api_key":      "api-secret",
+				"admin_cookie": "admin-secret",
+			}
+			return nil
+		})
+		require.NoError(t, err)
+
+		// Standard http.Request (Apply)
+		apiReq, err := http.NewRequest(http.MethodGet, "https://api.example.com/v1/items", nil)
+		require.NoError(t, err)
+		for _, s := range provider.LookupAddr("api.example.com") {
+			s.Apply(apiReq)
+		}
+		require.Equal(t, "api-secret", headerVal(apiReq.Header, "X-API-Key"))
+		require.Empty(t, apiReq.Header.Get("Cookie"), "admin.example.com cookie must not leak to api.example.com")
+
+		adminReq, err := http.NewRequest(http.MethodGet, "https://admin.example.com/panel", nil)
+		require.NoError(t, err)
+		for _, s := range provider.LookupAddr("admin.example.com") {
+			s.Apply(adminReq)
+		}
+		require.Equal(t, "admin_session=admin-secret", adminReq.Header.Get("Cookie"))
+		require.Empty(t, headerVal(adminReq.Header, "X-API-Key"), "api.example.com header must not leak to admin.example.com")
+
+		// retryablehttp.Request (ApplyOnRR)
+		apiRR, err := retryablehttp.NewRequest(http.MethodGet, "https://api.example.com/v1/items", nil)
+		require.NoError(t, err)
+		for _, s := range provider.LookupURL(apiRR.URL.URL) {
+			s.ApplyOnRR(apiRR)
+		}
+		require.Equal(t, "api-secret", headerVal(apiRR.Header, "X-API-Key"))
+		require.Empty(t, apiRR.Header.Get("Cookie"), "admin.example.com cookie must not leak to api.example.com via ApplyOnRR")
+
+		adminRR, err := retryablehttp.NewRequest(http.MethodGet, "https://admin.example.com/panel", nil)
+		require.NoError(t, err)
+		for _, s := range provider.LookupURL(adminRR.URL.URL) {
+			s.ApplyOnRR(adminRR)
+		}
+		require.Equal(t, "admin_session=admin-secret", adminRR.Header.Get("Cookie"))
+		require.Empty(t, headerVal(adminRR.Header, "X-API-Key"), "api.example.com header must not leak to admin.example.com via ApplyOnRR")
+
+		require.Empty(t, provider.LookupAddr("unrelated.example.com"))
+		require.Equal(t, int32(1), fetchCalls.Load(), "dynamic secret fetch should execute once")
+	})
+
+	t.Run("distinct domains-regex do not leak credentials across hosts", func(t *testing.T) {
+		secretFile := filepath.Join(t.TempDir(), "secret.yaml")
+		secretData := []byte(`id: multi-regex-dynamic
+info:
+  name: multi-regex-dynamic
+  author: test
+  severity: info
+dynamic:
+  - template: login.yaml
+    variables:
+      - key: username
+        value: alice
+    secrets:
+      - type: BearerToken
+        domains-regex:
+          - '^api\.example\.com$'
+        token: "{{api_token}}"
+      - type: Header
+        domains-regex:
+          - '^admin\.example\.com$'
+        headers:
+          - key: X-Admin-Token
+            value: "{{admin_token}}"
+`)
+		require.NoError(t, os.WriteFile(secretFile, secretData, 0o600))
+
+		var fetchCalls atomic.Int32
+		provider, err := NewFileAuthProvider(secretFile, func(dynamic *authx.Dynamic) error {
+			fetchCalls.Add(1)
+			dynamic.Extracted = map[string]interface{}{
+				"api_token":   "bearer-123",
+				"admin_token": "admin-456",
+			}
+			return nil
+		})
+		require.NoError(t, err)
+
+		apiReq, err := http.NewRequest(http.MethodGet, "https://api.example.com/", nil)
+		require.NoError(t, err)
+		for _, s := range provider.LookupAddr("api.example.com") {
+			s.Apply(apiReq)
+		}
+		require.Equal(t, "Bearer bearer-123", apiReq.Header.Get("Authorization"))
+		require.Empty(t, apiReq.Header.Get("X-Admin-Token"))
+
+		adminReq, err := http.NewRequest(http.MethodGet, "https://admin.example.com/", nil)
+		require.NoError(t, err)
+		for _, s := range provider.LookupAddr("admin.example.com") {
+			s.Apply(adminReq)
+		}
+		require.Equal(t, "admin-456", adminReq.Header.Get("X-Admin-Token"))
+		require.Empty(t, adminReq.Header.Get("Authorization"))
+		require.Equal(t, int32(1), fetchCalls.Load())
+	})
+
+	t.Run("multiple secrets targeting same domain all apply and fetch once", func(t *testing.T) {
+		secretFile := filepath.Join(t.TempDir(), "secret.yaml")
+		secretData := []byte(`id: same-domain-multi-secret
+info:
+  name: same-domain-multi-secret
+  author: test
+  severity: info
+dynamic:
+  - template: login.yaml
+    variables:
+      - key: username
+        value: alice
+    secrets:
+      - type: Header
+        domains:
+          - api.example.com
+        headers:
+          - key: X-API-Key
+            value: "{{api_key}}"
+      - type: Cookie
+        domains:
+          - api.example.com
+        cookies:
+          - key: session
+            value: "{{sess}}"
+`)
+		require.NoError(t, os.WriteFile(secretFile, secretData, 0o600))
+
+		var fetchCalls atomic.Int32
+		provider, err := NewFileAuthProvider(secretFile, func(dynamic *authx.Dynamic) error {
+			fetchCalls.Add(1)
+			dynamic.Extracted = map[string]interface{}{
+				"api_key": "k1",
+				"sess":    "s1",
+			}
+			return nil
+		})
+		require.NoError(t, err)
+
+		req, err := http.NewRequest(http.MethodGet, "https://api.example.com/", nil)
+		require.NoError(t, err)
+		for _, s := range provider.LookupAddr("api.example.com") {
+			s.Apply(req)
+		}
+		require.Equal(t, "k1", headerVal(req.Header, "X-API-Key"))
+		require.Equal(t, "session=s1", req.Header.Get("Cookie"))
+		require.Equal(t, int32(1), fetchCalls.Load())
+	})
+
+	t.Run("inline secret and secrets array remain scoped to their own domains", func(t *testing.T) {
+		secretFile := filepath.Join(t.TempDir(), "secret.yaml")
+		secretData := []byte(`id: mixed-inline-and-list
+info:
+  name: mixed-inline-and-list
+  author: test
+  severity: info
+dynamic:
+  - template: login.yaml
+    variables:
+      - key: username
+        value: alice
+    type: Header
+    domains:
+      - app.example.com
+    headers:
+      - key: X-App-Token
+        value: "{{app_tok}}"
+    secrets:
+      - type: Header
+        domains:
+          - api.example.com
+        headers:
+          - key: X-API-Token
+            value: "{{api_tok}}"
+`)
+		require.NoError(t, os.WriteFile(secretFile, secretData, 0o600))
+
+		var fetchCalls atomic.Int32
+		provider, err := NewFileAuthProvider(secretFile, func(dynamic *authx.Dynamic) error {
+			fetchCalls.Add(1)
+			dynamic.Extracted = map[string]interface{}{
+				"app_tok": "app-1",
+				"api_tok": "api-2",
+			}
+			return nil
+		})
+		require.NoError(t, err)
+
+		appReq, err := http.NewRequest(http.MethodGet, "https://app.example.com/", nil)
+		require.NoError(t, err)
+		for _, s := range provider.LookupAddr("app.example.com") {
+			s.Apply(appReq)
+		}
+		require.Equal(t, "app-1", headerVal(appReq.Header, "X-App-Token"))
+		require.Empty(t, headerVal(appReq.Header, "X-API-Token"))
+
+		apiReq, err := http.NewRequest(http.MethodGet, "https://api.example.com/", nil)
+		require.NoError(t, err)
+		for _, s := range provider.LookupAddr("api.example.com") {
+			s.Apply(apiReq)
+		}
+		require.Equal(t, "api-2", headerVal(apiReq.Header, "X-API-Token"))
+		require.Empty(t, headerVal(apiReq.Header, "X-App-Token"))
+		require.Equal(t, int32(1), fetchCalls.Load())
+	})
+
+	t.Run("concurrent cross-domain lookups fetch once and isolate credentials", func(t *testing.T) {
+		secretFile := filepath.Join(t.TempDir(), "secret.yaml")
+		secretData := []byte(`id: concurrent-multi-domain
+info:
+  name: concurrent-multi-domain
+  author: test
+  severity: info
+dynamic:
+  - template: login.yaml
+    variables:
+      - key: username
+        value: alice
+    secrets:
+      - type: Header
+        domains:
+          - api.example.com
+        headers:
+          - key: X-API-Key
+            value: "{{api_key}}"
+      - type: Header
+        domains:
+          - admin.example.com
+        headers:
+          - key: X-Admin-Key
+            value: "{{admin_key}}"
+`)
+		require.NoError(t, os.WriteFile(secretFile, secretData, 0o600))
+
+		var fetchCalls atomic.Int32
+		provider, err := NewFileAuthProvider(secretFile, func(dynamic *authx.Dynamic) error {
+			fetchCalls.Add(1)
+			time.Sleep(50 * time.Millisecond)
+			dynamic.Extracted = map[string]interface{}{
+				"api_key":   "api-val",
+				"admin_key": "admin-val",
+			}
+			return nil
+		})
+		require.NoError(t, err)
+
+		const workers = 20
+		barrier := make(chan struct{})
+		errs := make(chan error, workers)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+
+		for i := 0; i < workers; i++ {
+			isAPI := i%2 == 0
+			go func() {
+				defer wg.Done()
+				<-barrier
+
+				host := "admin.example.com"
+				if isAPI {
+					host = "api.example.com"
+				}
+				req, reqErr := http.NewRequest(http.MethodGet, "https://"+host, nil)
+				if reqErr != nil {
+					errs <- reqErr
+					return
+				}
+				for _, s := range provider.LookupAddr(host) {
+					s.Apply(req)
+				}
+				if isAPI {
+					if headerVal(req.Header, "X-API-Key") != "api-val" || headerVal(req.Header, "X-Admin-Key") != "" {
+						errs <- fmt.Errorf("api request got X-API-Key=%q X-Admin-Key=%q", headerVal(req.Header, "X-API-Key"), headerVal(req.Header, "X-Admin-Key"))
+					}
+				} else {
+					if headerVal(req.Header, "X-Admin-Key") != "admin-val" || headerVal(req.Header, "X-API-Key") != "" {
+						errs <- fmt.Errorf("admin request got X-Admin-Key=%q X-API-Key=%q", headerVal(req.Header, "X-Admin-Key"), headerVal(req.Header, "X-API-Key"))
+					}
+				}
+			}()
+		}
+
+		close(barrier)
+		wg.Wait()
+		close(errs)
+
+		for gotErr := range errs {
+			require.NoError(t, gotErr)
+		}
+		require.Equal(t, int32(1), fetchCalls.Load())
+	})
+
+	t.Run("PreFetchSecrets and nested re-entry during fetch", func(t *testing.T) {
+		secretFile := filepath.Join(t.TempDir(), "secret.yaml")
+		secretData := []byte(`id: prefetch-and-reentry
+info:
+  name: prefetch-and-reentry
+  author: test
+  severity: info
+dynamic:
+  - template: login.yaml
+    variables:
+      - key: username
+        value: alice
+    secrets:
+      - type: Header
+        domains:
+          - api.example.com
+          - api.example.com:443
+        headers:
+          - key: X-API-Key
+            value: "{{api_key}}"
+      - type: Header
+        domains:
+          - admin.example.com
+        headers:
+          - key: X-Admin-Key
+            value: "{{admin_key}}"
+`)
+		require.NoError(t, os.WriteFile(secretFile, secretData, 0o600))
+
+		var provider AuthProvider
+		var fetchCalls atomic.Int32
+		var nestedHeader string
+		var err error
+		provider, err = NewFileAuthProvider(secretFile, func(dynamic *authx.Dynamic) error {
+			fetchCalls.Add(1)
+			nestedReq, reqErr := http.NewRequest(http.MethodPost, "https://api.example.com/login", nil)
+			if reqErr != nil {
+				return reqErr
+			}
+			for _, s := range provider.LookupAddr("api.example.com") {
+				s.Apply(nestedReq)
+			}
+			nestedHeader = headerVal(nestedReq.Header, "X-API-Key")
+			dynamic.Extracted = map[string]interface{}{
+				"api_key":   "api-resolved",
+				"admin_key": "admin-resolved",
+			}
+			return nil
+		})
+		require.NoError(t, err)
+
+		require.NoError(t, provider.PreFetchSecrets())
+		require.Equal(t, int32(1), fetchCalls.Load())
+		require.Empty(t, nestedHeader, "nested lookup during fetch must not apply unresolved placeholder")
+
+		require.Len(t, provider.LookupAddr("api.example.com:443"), 1, "duplicate normalized domains should register once")
+		apiReq, err := http.NewRequest(http.MethodGet, "https://api.example.com/", nil)
+		require.NoError(t, err)
+		for _, s := range provider.LookupAddr("api.example.com") {
+			s.Apply(apiReq)
+		}
+		require.Equal(t, "api-resolved", headerVal(apiReq.Header, "X-API-Key"))
+		require.Empty(t, headerVal(apiReq.Header, "X-Admin-Key"))
+		require.Equal(t, int32(1), fetchCalls.Load())
+	})
+}
+
+func TestFileAuthProviderDeduplicatesNormalizedEntries(t *testing.T) {
+	t.Run("static secret deduplicates normalized domains and regexes", func(t *testing.T) {
+		secretFile := filepath.Join(t.TempDir(), "secret.yaml")
+		secretData := []byte(`id: static-dedupe
+info:
+  name: static-dedupe
+  author: test
+  severity: info
+static:
+  - type: Header
+    domains:
+      - api.example.com
+      - API.example.com
+      - api.example.com:80
+      - api.example.com:443
+    domains-regex:
+      - '^regex\.example\.com$'
+      - '^regex\.example\.com$'
+    headers:
+      - key: X-API-Key
+        value: static-key
+`)
+		require.NoError(t, os.WriteFile(secretFile, secretData, 0o600))
+
+		provider, err := NewFileAuthProvider(secretFile, nil)
+		require.NoError(t, err)
+
+		require.Len(t, provider.LookupAddr("api.example.com"), 1, "normalized duplicate domains should register once")
+		require.Len(t, provider.LookupAddr("API.EXAMPLE.COM"), 1, "case-folded lookup should return one strategy")
+		require.Len(t, provider.LookupAddr("regex.example.com"), 1, "duplicate regexes should register once")
+		require.Len(t, provider.(*FileAuthProvider).compiled, 1, "duplicate regexes should compile once")
+	})
+
+	t.Run("dynamic secrets sharing a regex compile it once and apply each once", func(t *testing.T) {
+		secretFile := filepath.Join(t.TempDir(), "secret.yaml")
+		secretData := []byte(`id: dynamic-regex-dedupe
+info:
+  name: dynamic-regex-dedupe
+  author: test
+  severity: info
+dynamic:
+  - template: login.yaml
+    variables:
+      - key: username
+        value: alice
+    secrets:
+      - type: Header
+        domains-regex:
+          - '^api\.example\.com$'
+          - '^api\.example\.com$'
+        headers:
+          - key: X-API-Key
+            value: "{{api_key}}"
+      - type: Cookie
+        domains-regex:
+          - '^api\.example\.com$'
+        cookies:
+          - key: session
+            value: "{{sess}}"
+`)
+		require.NoError(t, os.WriteFile(secretFile, secretData, 0o600))
+
+		provider, err := NewFileAuthProvider(secretFile, func(dynamic *authx.Dynamic) error {
+			dynamic.Extracted = map[string]interface{}{
+				"api_key": "key-value",
+				"sess":    "session-value",
+			}
+			return nil
+		})
+		require.NoError(t, err)
+		require.Len(t, provider.(*FileAuthProvider).compiled, 1, "shared regex should compile once")
+
+		strategies := provider.LookupAddr("api.example.com")
+		require.Len(t, strategies, 2, "each secret should be applied once")
+
+		req, err := http.NewRequest(http.MethodGet, "https://api.example.com/", nil)
+		require.NoError(t, err)
+		for _, s := range strategies {
+			s.Apply(req)
+		}
+		require.Equal(t, "key-value", headerVal(req.Header, "X-API-Key"))
+		require.Equal(t, "session=session-value", req.Header.Get("Cookie"))
+	})
 }

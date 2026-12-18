@@ -82,12 +82,15 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 	}
 
 	var matchedWords []string
+	skippedEmpty := false
+	evaluated := false
 	// Iterate over all the words accepted as valid
 	for i, word := range matcher.Words {
 		if data == nil {
 			data = make(map[string]interface{})
 		}
 
+		rawWord := word
 		result, err := render.Render(render.Input{Text: word, Values: data, Options: options})
 		if err != nil {
 			gologger.Warning().Msgf("Error while evaluating word matcher: %q", word)
@@ -97,6 +100,24 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 		} else {
 			word = result.Text
 		}
+		// A word that carried a placeholder and rendered to nothing is not a
+		// check: the empty string is contained in every corpus, so such a
+		// matcher reports a finding on every target. A word written empty in the
+		// template is a different case and keeps its always-true behavior.
+		// A negative matcher skips the empty word so the remaining words decide
+		// the condition. The end of the loop returns true for AND, and for a
+		// matcher with no other words, so negation does not match every response.
+		if word == "" && rawWord != "" {
+			if matcher.Negative {
+				skippedEmpty = true
+				continue
+			}
+			if matcher.condition == ANDCondition {
+				return false, []string{}
+			}
+			continue
+		}
+		evaluated = true
 		if matcher.CaseInsensitive {
 			word = strings.ToLower(word)
 		}
@@ -123,6 +144,13 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 			return true, matchedWords
 		}
 	}
+	// Under AND every remaining word matched if the loop got here, so the
+	// condition is true despite the skipped word. A matcher with no evaluated
+	// word also returns true here, so Result stays false instead of matching
+	// every response.
+	if skippedEmpty && matcher.Negative && (matcher.condition == ANDCondition || !evaluated) {
+		return true, matchedWords
+	}
 	if len(matchedWords) > 0 && matcher.MatchAll {
 		return true, matchedWords
 	}
@@ -141,12 +169,15 @@ func (matcher *Matcher) matchWordsFold(corpus string, data map[string]interface{
 	var lowered string
 
 	var matchedWords []string
+	skippedEmpty := false
+	evaluated := false
 	// Iterate over all the words accepted as valid
 	for i, word := range matcher.Words {
 		if data == nil {
 			data = make(map[string]interface{})
 		}
 
+		rawWord := word
 		result, err := render.Render(render.Input{Text: word, Values: data, Options: options})
 		if err != nil {
 			gologger.Warning().Msgf("Error while evaluating word matcher: %q", word)
@@ -156,6 +187,19 @@ func (matcher *Matcher) matchWordsFold(corpus string, data map[string]interface{
 		} else {
 			word = result.Text
 		}
+		// A word that rendered to nothing matches every corpus, so it is skipped
+		// here the same way it is in MatchWordsWithOptions.
+		if word == "" && rawWord != "" {
+			if matcher.Negative {
+				skippedEmpty = true
+				continue
+			}
+			if matcher.condition == ANDCondition {
+				return false, []string{}
+			}
+			continue
+		}
+		evaluated = true
 		word = strings.ToLower(word)
 
 		var found bool
@@ -192,6 +236,13 @@ func (matcher *Matcher) matchWordsFold(corpus string, data map[string]interface{
 		if len(matcher.Words)-1 == i && !matcher.MatchAll {
 			return true, matchedWords
 		}
+	}
+	// Under AND every remaining word matched if the loop got here, so the
+	// condition is true despite the skipped word. A matcher with no evaluated
+	// word also returns true here, so Result stays false instead of matching
+	// every response.
+	if skippedEmpty && matcher.Negative && (matcher.condition == ANDCondition || !evaluated) {
+		return true, matchedWords
 	}
 	if len(matchedWords) > 0 && matcher.MatchAll {
 		return true, matchedWords
