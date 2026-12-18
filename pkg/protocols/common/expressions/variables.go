@@ -498,6 +498,21 @@ func escapedSectionMarkerLen(data string) int {
 	return 0
 }
 
+// markerSpan is a byte range in the text as it is, used to tell a section marker
+// that belongs to a brace match from one that stands on its own.
+type markerSpan struct{ start, end int }
+
+// insideBraceSpan reports whether the span lies within one of the brace matches.
+func insideBraceSpan(spans []markerSpan, start, end int) bool {
+	for _, span := range spans {
+		if start >= span.start && end <= span.end {
+			return true
+		}
+	}
+
+	return false
+}
+
 // unresolvedMarkerNames returns the names of the markers in data that rendering
 // did not resolve, in the order they appear.
 //
@@ -525,6 +540,11 @@ func unresolvedMarkerNamesIn(data string, includeSections bool) []string {
 
 	var markers []foundMarker
 
+	// Where each brace match sits in the text as it is. A section marker inside
+	// one belongs to that name or expression, so the section scan below has to
+	// know the spans to leave them alone.
+	var braceSpans []markerSpan
+
 	// The brace form is read from the text as it is: the key the replacer looks
 	// up is the text between the braces, so reading it through the decoded copy
 	// would reject a key that carries an escaped section character.
@@ -539,6 +559,7 @@ func unresolvedMarkerNamesIn(data string, includeSections bool) []string {
 		}
 		pos += searched
 		searched = pos + len(match[0])
+		braceSpans = append(braceSpans, markerSpan{start: pos, end: pos + len(match[0])})
 
 		// Skip if the match is an expression
 		if numericalExpressionRegex.MatchString(match[1]) {
@@ -568,11 +589,22 @@ func unresolvedMarkerNamesIn(data string, includeSections bool) []string {
 			if len(section) < 4 {
 				continue
 			}
-			pos := section[0]
-			if len(origin) > 0 && pos < len(origin) {
-				pos = origin[pos]
+			start, end := section[0], section[1]
+			if len(origin) > 0 {
+				if start < len(origin) {
+					start = origin[start]
+				}
+				if end > 0 && end-1 < len(origin) {
+					end = origin[end-1] + 1
+				}
 			}
-			markers = append(markers, foundMarker{pos: pos, name: decoded[section[2]:section[3]]})
+			// A marker the braces already carry belongs to that name: the brace
+			// pass reads the name as written, so reporting the decoded section
+			// inside it would reject a key the replacer resolves.
+			if insideBraceSpan(braceSpans, start, end) {
+				continue
+			}
+			markers = append(markers, foundMarker{pos: start, name: decoded[section[2]:section[3]]})
 		}
 	}
 	sort.SliceStable(markers, func(i, j int) bool { return markers[i].pos < markers[j].pos })

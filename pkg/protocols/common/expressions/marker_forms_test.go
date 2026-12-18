@@ -192,3 +192,19 @@ func TestUnresolvedVariablesCheckKeepsAQuotedSectionCharacter(t *testing.T) {
 	require.NoError(t, ContainsUnresolvedVariables("{{md5('§')}}"))
 	require.EqualError(t, ContainsUnresolvedVariables("§x§ {{md5('§')}}"), "unresolved variables found: x")
 }
+
+// TestSectionMarkersInsideBraceExpressionsAreNotReported covers a section marker
+// that sits inside a brace match: it belongs to that name or expression, not to
+// the text around it, so the section scan must not report it as unresolved.
+func TestSectionMarkersInsideBraceExpressionsAreNotReported(t *testing.T) {
+	// An expression the engine can solve keeps its quoted section characters.
+	require.NoError(t, ContainsUnresolvedVariables("{{md5('§a§')}}"))
+
+	// A declared key that carries encoded delimiters is read as written, so the
+	// decoded copy must not add the section name inside it.
+	known := map[string]interface{}{"a%C2%A7b%C2%A7c": "value"}
+	require.NoError(t, ContainsVariablesWithNames(known, "{{a%C2%A7b%C2%A7c}}"))
+
+	// A standalone marker is still reported.
+	require.EqualError(t, ContainsUnresolvedVariables("%C2%A7missing%C2%A7"), "unresolved variables found: missing")
+}
