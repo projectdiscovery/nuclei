@@ -465,18 +465,22 @@ func TestWorkPoolAppliesAConfigStoredDuringAResize(t *testing.T) {
 		InputConcurrency:         1,
 		HeadlessInputConcurrency: 1,
 	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	first := &resizeWaitContext{Context: ctx, entered: make(chan struct{})}
 	resized := make(chan struct{})
 	go func() {
 		defer close(resized)
-		pool.RefreshWithConfigContext(context.Background(), shrinking)
+		pool.RefreshWithConfigContext(first, shrinking)
 	}()
 
-	// Wait until the resizing goroutine works from the shrink it stored.
-	require.Eventually(t, func() bool {
-		pool.mu.Lock()
-		defer pool.mu.Unlock()
-		return pool.config == shrinking
-	}, 2*time.Second, time.Millisecond)
+	// The semaphore asks for Done only after Resize has begun using the
+	// shrinking limit. Merely observing the config is not enough.
+	select {
+	case <-first.entered:
+	case <-ctx.Done():
+		t.Fatal("the first refresh never attempted to shrink the occupied pool")
+	}
 
 	// A second dispatcher stores a newer limit while the first one resizes. It
 	// must not block, and it must not be the one that applies the change.
@@ -494,6 +498,19 @@ func TestWorkPoolAppliesAConfigStoredDuringAResize(t *testing.T) {
 		t.Fatalf("pool size is %d, want %d: the resize kept its own limit instead of the one stored during it", got, newerThreads)
 	}
 	pool.Default.Done()
+}
+
+// resizeWaitContext reports when a blocking resize begins waiting on the
+// semaphore, rather than when its configuration is published.
+type resizeWaitContext struct {
+	context.Context
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (r *resizeWaitContext) Done() <-chan struct{} {
+	r.once.Do(func() { close(r.entered) })
+	return r.Context.Done()
 }
 
 // TestWorkPoolRefreshStopsWhenTheDispatchContextIsCancelled pins that a

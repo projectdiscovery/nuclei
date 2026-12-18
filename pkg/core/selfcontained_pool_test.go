@@ -23,12 +23,14 @@ type overlapExecuter struct {
 	inFlight atomic.Int32
 	max      atomic.Int32
 	hold     time.Duration
+	entered  chan<- struct{}
+	release  <-chan struct{}
 }
 
 func (o *overlapExecuter) Compile() error { return nil }
 func (o *overlapExecuter) Requests() int  { return 1 }
 
-func (o *overlapExecuter) Execute(*scan.ScanContext) (bool, error) {
+func (o *overlapExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 	current := o.inFlight.Add(1)
 	defer o.inFlight.Add(-1)
 	for {
@@ -37,8 +39,21 @@ func (o *overlapExecuter) Execute(*scan.ScanContext) (bool, error) {
 			break
 		}
 	}
-	time.Sleep(o.hold)
-	return true, nil
+	if o.entered == nil {
+		time.Sleep(o.hold)
+		return true, nil
+	}
+	select {
+	case o.entered <- struct{}{}:
+	case <-ctx.Context().Done():
+		return false, ctx.Context().Err()
+	}
+	select {
+	case <-o.release:
+		return true, nil
+	case <-ctx.Context().Done():
+		return false, ctx.Context().Err()
+	}
 }
 
 func (o *overlapExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.ResultEvent, error) {
@@ -143,14 +158,17 @@ func TestHostSprayKeepsTemplateConcurrencyPerHost(t *testing.T) {
 		ResumeCfg: types.NewResumeCfg(),
 	})
 
-	executer := &overlapExecuter{hold: 200 * time.Millisecond}
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	executer := &overlapExecuter{entered: entered, release: release}
 	template := &templates.Template{ID: "host-spray", Path: "host-spray.yaml", Executer: executer}
 
 	targets := []*contextargs.MetaInput{
 		{Input: "https://one.example.com"},
 		{Input: "https://two.example.com"},
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	var results atomic.Bool
 	var wg sync.WaitGroup
 	for _, target := range targets {
@@ -160,6 +178,18 @@ func TestHostSprayKeepsTemplateConcurrencyPerHost(t *testing.T) {
 			engine.executeTemplatesOnTarget(ctx, []*templates.Template{template}, target, &results)
 		}(target)
 	}
+	arrivals := 0
+	for arrivals < len(targets) {
+		select {
+		case <-entered:
+			arrivals++
+		case <-ctx.Done():
+			close(release)
+			wg.Wait()
+			t.Fatalf("only %d of %d hosts entered before either was released", arrivals, len(targets))
+		}
+	}
+	close(release)
 	wg.Wait()
 
 	if got := executer.max.Load(); got < int32(len(targets)) {
