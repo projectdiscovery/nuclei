@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"runtime/pprof"
 	"runtime/trace"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -105,6 +106,10 @@ func main() {
 
 		successCounter := 0
 		errorCounter := 0
+		excludedDirs := config.GetKnownMiscDirectories()
+		for i, dir := range excludedDirs {
+			excludedDirs[i] = filepath.Base(dir)
+		}
 		for _, item := range options.Templates {
 			root, err := filepath.Abs(item)
 			if err != nil {
@@ -113,6 +118,12 @@ func main() {
 				continue
 			}
 			err = filepath.WalkDir(root, func(iterItem string, d fs.DirEntry, err error) error {
+				if iterItem != root && d != nil && d.IsDir() && slices.ContainsFunc(excludedDirs, func(name string) bool {
+					return strings.EqualFold(name, d.Name())
+				}) {
+					// Do not open directories that cannot contribute a template.
+					return fs.SkipDir
+				}
 				if err != nil {
 					// a path that cannot be read is not a template that signed
 					options.Logger.Error().Msgf("could not read %s: %s\n", iterItem, err)
