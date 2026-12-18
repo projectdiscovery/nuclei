@@ -872,8 +872,30 @@ func (t *TemplateManager) getChecksumFromDir(dir string) (map[string]string, err
 			if trimmed == "" {
 				return t.calculateChecksumMap(dir)
 			}
-			// A file that lost its final ';' may be legacy content whose last
-			// record was cut short, so only complete records are kept.
+			// A quote means the writer wrote CSV, and a file cut inside a quoted
+			// path can still end with a ';', so this is decided before the
+			// trailing semicolon says anything. Anything a quoted file cannot
+			// parse is recomputed rather than read as legacy content.
+			if strings.Contains(checksumStr, "\"") {
+				reader := csv.NewReader(strings.NewReader(checksumStr))
+				reader.FieldsPerRecord = 2
+				records, err := reader.ReadAll()
+				if err != nil {
+					return t.calculateChecksumMap(dir)
+				}
+				for _, record := range records {
+					if !isLowerHex(record[1], 32) {
+						return t.calculateChecksumMap(dir)
+					}
+					allChecksums[record[0]] = record[1]
+				}
+				return allChecksums, nil
+			}
+			// Unquoted content may still be CSV, written for a path that holds
+			// only a ';', so it is tried as CSV unless the final ';' marks it as
+			// a legacy file. A file that lost its final ';' may have had its last
+			// record cut short, so only complete records are kept; content with no
+			// separator at all is a single cut record.
 			truncated := !strings.HasSuffix(trimmed, ";")
 			if truncated {
 				reader := csv.NewReader(strings.NewReader(checksumStr))
@@ -888,13 +910,7 @@ func (t *TemplateManager) getChecksumFromDir(dir string) (map[string]string, err
 					}
 					return allChecksums, nil
 				}
-				// A legacy file cut off before its last ';' still holds
-				// path,md5 records. Anything else unreadable is recomputed.
-				// A CSV file quotes any field that holds a comma, a quote or a
-				// newline, so content without a quote is legacy even when a
-				// path in it holds a CRLF. Content with no separator at all is
-				// a truncated single record and is recomputed.
-				if !strings.Contains(checksumStr, ";") || strings.Contains(checksumStr, "\"") {
+				if !strings.Contains(checksumStr, ";") {
 					return t.calculateChecksumMap(dir)
 				}
 			}
