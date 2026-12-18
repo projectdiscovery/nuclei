@@ -86,15 +86,16 @@ func (request *Request) sendWithRetryAfterBudget(ctx context.Context, key string
 	// A raw request has no retryablehttp request, so nothing carries a send
 	// deadline for it and its context may have none: without a bound the wait
 	// outlasts the timeout the scan set for the request. The bound is the
-	// request timeout, and it keeps the caller's cancellation.
-	// The bound is the request timeout, and the caller's deadline when that comes
-	// first: the wait may not outlast either.
-	if request.options != nil && request.options.Options != nil && request.options.Options.Timeout > 0 {
-		timeoutDeadline := time.Now().Add(time.Duration(request.options.Options.Timeout) * time.Second)
-		if deadline, hasDeadline := ctx.Deadline(); !hasDeadline || timeoutDeadline.Before(deadline) {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithDeadline(ctx, timeoutDeadline)
-			defer cancel()
+	// effective HTTP timeout, and the caller's deadline when that comes first, so
+	// the wait may not outlast either. The caller's cancellation still applies.
+	if request.options != nil && request.options.Options != nil {
+		if httpTimeout := request.options.Options.GetTimeouts().HttpTimeout; httpTimeout > 0 {
+			timeoutDeadline := time.Now().Add(httpTimeout)
+			if deadline, hasDeadline := ctx.Deadline(); !hasDeadline || timeoutDeadline.Before(deadline) {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, timeoutDeadline)
+				defer cancel()
+			}
 		}
 	}
 	resp, used, err := send(budget)

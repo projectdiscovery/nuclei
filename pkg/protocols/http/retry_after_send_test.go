@@ -366,3 +366,26 @@ func TestSendWithRetryAfterDoesNotObserveACacheHit(t *testing.T) {
 	require.Equal(t, int32(1), originHits.Load())
 	require.Zero(t, governor.Delay("retry-after-cache-hit.test:80"), "a cache hit did not reach the origin so it must not slow the host")
 }
+
+// TestSendWithRetryAfterUsesTheHTTPTimeout covers a scan whose HTTP timeout is set
+// apart from the dial timeout it is derived from: the wait is bounded by the HTTP
+// timeout, not by the dial one.
+func TestSendWithRetryAfterUsesTheHTTPTimeout(t *testing.T) {
+	request := retryAfterTestRequest(1, nil)
+	request.options.Options.Timeout = 10
+	request.options.Options.GetTimeouts().HttpTimeout = time.Second
+
+	calls := 0
+	started := time.Now()
+	response := retryAfterResponse(http.StatusTooManyRequests, "5", "slow down")
+	resp, err, _ := request.sendWithRetryAfter(context.Background(), "http://example.test/", func(int) (*http.Response, int, error) {
+		calls++
+
+		return response, 0, nil
+	})
+
+	require.NoError(t, err)
+	require.Same(t, response, resp)
+	require.Equal(t, 1, calls, "a wait longer than the HTTP timeout is not started")
+	require.Less(t, time.Since(started), 3*time.Second, "the refusal is handed back instead of waiting it out")
+}
