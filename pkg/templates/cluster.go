@@ -30,7 +30,8 @@ import (
 // clustering before checking its protocol request. Flow, multiprotocol,
 // info-placeholder, variable/constant, self-contained, and signed templates
 // run on their own because a cluster executes only its first member's request
-// and template-level options.
+// and template-level options. A template with its own interactsh-eviction
+// runs on its own too, as a cluster would drop that TTL.
 func (template *Template) CanCluster() bool {
 	if template == nil {
 		return false
@@ -39,6 +40,7 @@ func (template *Template) CanCluster() bool {
 	hasConstants := len(template.Constants) > 0 || (template.Options != nil && len(template.Options.Constants) > 0)
 	return template.Flow == "" &&
 		!template.SelfContained &&
+		template.InteractshEviction == 0 &&
 		!template.UsesRequestSignature() &&
 		(template.Options == nil || !template.Options.IsMultiProtocol) &&
 		!template.Info.HasPlaceholders() &&

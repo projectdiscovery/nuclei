@@ -3,6 +3,7 @@ package interactsh
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"strings"
@@ -119,8 +120,9 @@ func (s *RequestScope) endCallback() {
 	}
 }
 
-// Close waits the same callback cooldown used by a standalone Client, then
-// removes only this execution's unmatched registrations. The shared poller and
+// Close waits the same callback cooldown used by a standalone Client and the
+// eviction deadline of this execution's pending registrations, then removes
+// only this execution's unmatched registrations. The shared poller and
 // registrations belonging to other executions remain active.
 func (s *RequestScope) Close() {
 	if s == nil || s.client == nil {
@@ -128,10 +130,13 @@ func (s *RequestScope) Close() {
 	}
 	s.once.Do(func() {
 		s.mu.Lock()
-		hasRegistrations := len(s.ids) > 0
+		ids := make([]string, 0, len(s.ids))
+		for id := range s.ids {
+			ids = append(ids, id)
+		}
 		s.mu.Unlock()
-		if hasRegistrations && s.client.cooldownDuration > 0 {
-			time.Sleep(s.client.cooldownDuration)
+		if len(ids) > 0 {
+			s.client.waitForPending(ids, s.client.cooldownDuration)
 		}
 
 		// Serialize registration removal with the poller's request lookup and
@@ -140,7 +145,7 @@ func (s *RequestScope) Close() {
 		s.client.requestLifecycleMu.Lock()
 		s.mu.Lock()
 		s.closing = true
-		ids := make([]string, 0, len(s.ids))
+		ids = make([]string, 0, len(s.ids))
 		for id := range s.ids {
 			ids = append(ids, id)
 		}
@@ -412,14 +417,59 @@ func (c *Client) URL() (string, error) {
 	return c.interactsh.URL(), nil
 }
 
-// Close the interactsh clients after waiting for cooldown period.
+// closeWaitPollInterval bounds how long close waits between checks for
+// registrations that were matched and removed before their eviction deadline.
+const closeWaitPollInterval = 100 * time.Millisecond
+
+// waitForPending waits until minimumWait has passed and the pending
+// registrations in ids are gone from the request cache, or their eviction
+// deadlines have passed. Each registration is waited on at most until its
+// own deadline.
+func (c *Client) waitForPending(ids []string, minimumWait time.Duration) {
+	var minimumUntil time.Time
+	if minimumWait > 0 {
+		minimumUntil = time.Now().Add(minimumWait)
+	}
+	for {
+		now := time.Now()
+		target := minimumUntil
+		if c.requests != nil {
+			for _, id := range ids {
+				data, err := c.requests.Get(id)
+				if err != nil || data == nil {
+					continue
+				}
+				if data.deadline.After(target) {
+					target = data.deadline
+				}
+			}
+		}
+		if !target.After(now) {
+			return
+		}
+		delay := target.Sub(now)
+		if delay > closeWaitPollInterval {
+			delay = closeWaitPollInterval
+		}
+		time.Sleep(delay)
+	}
+}
+
+// Close the interactsh clients after waiting for cooldown period and the
+// eviction deadlines of pending registrations.
 func (c *Client) Close() bool {
 	if c == nil {
 		return false
 	}
-	if c.cooldownDuration > 0 && c.generated.Load() {
-		time.Sleep(c.cooldownDuration)
+	var ids []string
+	if c.requests != nil {
+		ids = c.requests.Keys(true)
 	}
+	minimumWait := time.Duration(0)
+	if c.cooldownDuration > 0 && c.generated.Load() {
+		minimumWait = c.cooldownDuration
+	}
+	c.waitForPending(ids, minimumWait)
 
 	if c.interactsh != nil {
 		_ = c.interactsh.StopPolling()
@@ -526,6 +576,12 @@ type RequestData struct {
 	Parameter string
 	Request   *retryablehttp.Request
 
+	// Eviction overrides the client-wide Interactsh request cache TTL when > 0.
+	// Used for per-template interactsh-eviction.
+	Eviction time.Duration
+	// deadline is when this registration is evicted from the request cache.
+	deadline time.Time
+
 	// These fields route delayed results back to the execution that registered
 	// the request when the Interactsh client is shared concurrently.
 	Output              output.Writer
@@ -542,6 +598,8 @@ func (c *Client) RequestEvent(interactshURLs []string, data *RequestData) {
 	}
 	c.initializeCaches()
 	c.dropExpiredRequests()
+	eviction := c.evictionFor(data)
+	data.deadline = time.Now().Add(eviction)
 	for _, interactshURL := range interactshURLs {
 		id := strings.TrimRight(strings.TrimSuffix(interactshURL, c.getHostname()), ".")
 
@@ -568,11 +626,37 @@ func (c *Client) RequestEvent(interactshURLs []string, data *RequestData) {
 		} else {
 			c.requestLifecycleMu.RLock()
 			if data.Scope.track(id) {
-				_ = c.requests.SetWithExpire(id, data, c.eviction)
+				_ = c.requests.SetWithExpire(id, data, eviction)
 			}
 			c.requestLifecycleMu.RUnlock()
 		}
 	}
+}
+
+// evictionFor returns the request cache TTL for a RequestEvent.
+// Per-request Eviction overrides the client-wide default when set.
+func (c *Client) evictionFor(data *RequestData) time.Duration {
+	if data != nil && data.Eviction > 0 {
+		return data.Eviction
+	}
+	return c.eviction
+}
+
+// MaxEvictionSeconds is the largest eviction value in seconds that fits in a
+// time.Duration.
+const MaxEvictionSeconds = math.MaxInt64 / int64(time.Second)
+
+// EvictionFromSeconds converts a template/CLI eviction value in seconds to a
+// duration. Non-positive values mean "use the client default". Values above
+// MaxEvictionSeconds are capped, so they cannot overflow to a negative duration.
+func EvictionFromSeconds(seconds int) time.Duration {
+	if seconds <= 0 {
+		return 0
+	}
+	if int64(seconds) > MaxEvictionSeconds {
+		return time.Duration(MaxEvictionSeconds) * time.Second
+	}
+	return time.Duration(seconds) * time.Second
 }
 
 // dropExpiredRequests removes the registrations past their eviction deadline,
