@@ -183,9 +183,8 @@ type ExecutorOptions struct {
 	TargetScope TargetScope
 
 	// evalCtx is built lazily from Options, TemplatePath and Catalog and
-	// gives the file() DSL helper its template sandbox. It holds a
-	// *dsl.EvalContext.
-	evalCtx atomic.Value
+	// gives the file() DSL helper its template sandbox.
+	evalCtx atomic.Pointer[dsl.EvalContext]
 }
 
 // TargetScope resolves the template selection that applies to a target.
@@ -763,7 +762,7 @@ func (e *ExecutorOptions) EvalContext() *dsl.EvalContext {
 		return nil
 	}
 
-	if cached, ok := e.evalCtx.Load().(*dsl.EvalContext); ok && cached.Options == e.Options && cached.Files.TemplatePath == e.TemplatePath {
+	if cached := e.evalCtx.Load(); cached != nil && cached.Options == e.Options && cached.Files != nil && cached.Files.TemplatePath == e.TemplatePath {
 		return cached
 	}
 
