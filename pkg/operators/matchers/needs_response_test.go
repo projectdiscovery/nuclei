@@ -130,6 +130,12 @@ func TestNeedsResponseOnlyForRealResponseReads(t *testing.T) {
 			Type: MatcherTypeHolder{MatcherType: DSLMatcher},
 			DSL:  []string{`'{{len("§response§ {{host}}")}}' == '{{len(" {{host}}")}}'`},
 		}, true},
+		// A name that resolves nothing is skipped at run time and the next pair is
+		// tried, so the read after an unknown marker is still a read.
+		{"general marker after an unknown general marker", &Matcher{
+			Type: MatcherTypeHolder{MatcherType: DSLMatcher},
+			DSL:  []string{`'{{contains("§a {{host}} §response§", "HTTP/")}}' == 'true'`},
+		}, true},
 	}
 
 	for _, test := range tests {

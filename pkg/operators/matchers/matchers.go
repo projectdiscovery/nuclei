@@ -316,7 +316,10 @@ func templateMarkers(value string) []string {
 			break
 		}
 		markers = append(markers, value[open+len(marker.General):close])
-		index = close + len(marker.General)
+		// Continue at the closing marker, not past it: a name that resolves
+		// nothing is skipped at run time and the next pair is tried, so a pair
+		// anchored on a closing marker can still be a real read.
+		index = close
 	}
 
 	return markers
@@ -443,7 +446,8 @@ func markersWithoutLiterals(quoted string) string {
 		builder.WriteString(" ")
 		builder.WriteString(WithoutStringLiterals(quoted[open+len(marker.General) : close]))
 		builder.WriteString(" ")
-		index = close + len(marker.General)
+		// As above: a pair anchored on a closing marker is still a candidate.
+		index = close
 	}
 
 	return builder.String()
