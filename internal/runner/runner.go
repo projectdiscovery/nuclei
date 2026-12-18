@@ -1257,11 +1257,17 @@ func (r *Runner) SaveResumeConfig(path string) error {
 	// scan can tell whether they still apply. A loaded checkpoint keeps its
 	// digest until the final list is applied, so an early interrupt cannot pair
 	// its positions with the digest of another list.
-	if digest := r.savedInputsDigest(); digest != "" {
+	// The lock is held from the digest to the snapshot: preflight and -uncover
+	// take it to change the provider, so the positions the snapshot records
+	// belong to the list the digest describes.
+	r.resumeInputsDigestMu.Lock()
+	if digest := r.savedInputsDigestLocked(); digest != "" {
 		r.resumeCfg.SetInputsDigest(digest)
 	}
+	snapshot := r.resumeCfg.Snapshot()
+	r.resumeInputsDigestMu.Unlock()
 
-	data, err := json.MarshalIndent(r.resumeCfg.Snapshot(), "", "\t")
+	data, err := json.MarshalIndent(snapshot, "", "\t")
 	if err != nil {
 		return fmt.Errorf("encode resume configuration: %w", err)
 	}

@@ -133,6 +133,13 @@ func (r *Runner) savedInputsDigest() string {
 	r.resumeInputsDigestMu.Lock()
 	defer r.resumeInputsDigestMu.Unlock()
 
+	return r.savedInputsDigestLocked()
+}
+
+// savedInputsDigestLocked is savedInputsDigest for a caller that already holds
+// resumeInputsDigestMu, so it can keep the list unchanged until the checkpoint
+// that pairs the digest with positions has been taken.
+func (r *Runner) savedInputsDigestLocked() string {
 	if r.resumeInputsDigest == "" && !r.resumeCfgLoaded && !r.inputProviderClosed && r.inputProvider != nil {
 		r.resumeInputsDigest = inputsDigest(r.inputProvider)
 	}
