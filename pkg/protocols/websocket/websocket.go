@@ -175,19 +175,51 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 }
 
 // resolveDialAddress turns the rendered template address into the address that
-// is dialed. A template address without a path takes the input's path, and a
-// fragment is dropped: it addresses client-side state, never a server path.
-func resolveDialAddress(rendered, inputPath string) (string, error) {
+// is dialed. A template address without a path takes the input's path, raw
+// escapes included: %2F addresses a different resource than /, and the path is
+// dialed as the input spelled it. A fragment is dropped: it addresses
+// client-side state, never a server path.
+func resolveDialAddress(rendered, inputEscapedPath string) (string, error) {
 	parsedAddress, err := url.Parse(rendered)
 	if err != nil {
 		return "", err
 	}
 	if parsedAddress.Path == "" || parsedAddress.Path == "/" {
-		parsedAddress.Path = inputPath
+		decodedPath, unescapeErr := url.PathUnescape(inputEscapedPath)
+		if unescapeErr != nil {
+			// EscapedPath only returns a path it escaped or a valid RawPath, so
+			// this does not happen for a parsed input; report it rather than
+			// dial a path that differs from the one asked for.
+			return "", unescapeErr
+		}
+		parsedAddress.Path = decodedPath
+		parsedAddress.RawPath = inputEscapedPath
 	}
 	parsedAddress.Fragment = ""
 	parsedAddress.RawFragment = ""
 	return parsedAddress.String(), nil
+}
+
+// escapedInputVariables returns defaultVars with BaseURL and Input keeping the
+// input path's escapes. urlutil.URL.String writes the decoded path, so either
+// variable or a template variable built from it would otherwise lose escapes
+// such as %2F, %25, %3F and %23 before the address is parsed.
+func escapedInputVariables(defaultVars map[string]interface{}, parsed *urlutil.URL) map[string]interface{} {
+	escapedPath := parsed.EscapedPath()
+	if escapedPath == parsed.Path {
+		return defaultVars
+	}
+	escaped := parsed.Clone()
+	escaped.Path = escapedPath
+	escaped.RawPath = ""
+	escaped.Params = urlutil.NewOrderedParams()
+	escaped.Fragment = ""
+	escaped.RawFragment = ""
+	escapedURL := escaped.String()
+	escapedVars := maps.Clone(defaultVars)
+	escapedVars[protocolutils.KnownVariables[protocolutils.BaseURL]] = escapedURL
+	escapedVars[protocolutils.KnownVariables[protocolutils.Input]] = escapedURL
+	return escapedVars
 }
 
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
@@ -204,7 +236,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	parsed.Fragment = ""
 	parsed.RawFragment = ""
 
-	defaultVars := protocolutils.GenerateVariables(parsed, false, nil)
+	defaultVars := escapedInputVariables(protocolutils.GenerateVariables(parsed, false, nil), parsed)
 	optionVars := generators.BuildPayloadFromOptions(request.options.Options)
 	// add templatecontext variables to varMap
 	scope := request.options.NewVariablesScope(defaultVars, optionVars, dynamicValues, previous)
@@ -319,7 +351,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		return errors.Wrap(dataErr, evaluateTemplateExpressionErrorMessage)
 	}
 
-	addressToDial, err := resolveDialAddress(addressResult.Text, parsed.Path)
+	addressToDial, err := resolveDialAddress(addressResult.Text, parsed.EscapedPath())
 	if err != nil {
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
