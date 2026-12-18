@@ -783,3 +783,16 @@ func TestMultipartBoundarySkipsEverySuffixAPartNames(t *testing.T) {
 		require.NotContains(t, fmt.Sprint(value), "--"+got, "the chosen boundary still occurs in a part")
 	}
 }
+
+// A run of digits costs a parse per prefix only up to the digits of the largest
+// int, so a long run cannot turn the single pass into a quadratic one.
+func TestMultipartBoundaryHandlesALongDigitRun(t *testing.T) {
+	values := map[string]interface{}{
+		"alpha": "--" + multipartBoundary + strings.Repeat("9", 50000),
+	}
+
+	start := time.Now()
+	got := multipartBoundaryFor(values)
+	require.Less(t, time.Since(start), 2*time.Second, "a long digit run must not cost a parse per prefix")
+	require.NotContains(t, values["alpha"], "--"+got, "the chosen boundary still occurs in a part")
+}

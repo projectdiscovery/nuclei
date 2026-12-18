@@ -699,8 +699,15 @@ func recordBoundarySuffixes(occupied map[int]struct{}, text string) {
 		}
 		// Every prefix of the digits is a candidate the text already holds:
 		// "...boundary12" collides with "...boundary1" as well as with
-		// "...boundary12".
-		for length := 1; length <= digits; length++ {
+		// "...boundary12". A run longer than the digits of the largest int
+		// cannot name a candidate that is ever chosen, so the prefixes stop
+		// there; that also keeps a long digit run from costing a parse per
+		// prefix.
+		prefixes := digits
+		if prefixes > 18 {
+			prefixes = 18
+		}
+		for length := 1; length <= prefixes; length++ {
 			if parsed, err := strconv.Atoi(rest[:length]); err == nil {
 				occupied[parsed] = struct{}{}
 			}
