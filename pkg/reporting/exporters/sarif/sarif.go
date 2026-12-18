@@ -288,7 +288,13 @@ func (exporter *Exporter) Close() error {
 		// resolved first: removing the link would leave the stale report at its
 		// target, and the next scan with findings would write a plain file in
 		// place of the link instead of reaching that target again.
+		// A device path such as /dev/stdout is left alone: following it can
+		// reach the regular file stdout was redirected to, which is not a
+		// stale report.
 		stale := exporter.options.File
+		if isDevicePath(stale) {
+			return nil
+		}
 		if resolved, err := filepath.EvalSymlinks(stale); err == nil {
 			stale = resolved
 		}
@@ -316,6 +322,33 @@ func (exporter *Exporter) Close() error {
 	}
 
 	return nil
+}
+
+// isDevicePath reports whether path names a device or a standard stream such
+// as /dev/null or /dev/stdout, following symlinks so a link to one counts too.
+func isDevicePath(path string) bool {
+	for hops := 0; hops < 40; hops++ {
+		clean := filepath.Clean(path)
+		if strings.EqualFold(clean, os.DevNull) || clean == "/dev/stdin" ||
+			clean == "/dev/stdout" || clean == "/dev/stderr" ||
+			strings.HasPrefix(clean, "/dev/fd/") ||
+			strings.HasPrefix(clean, "/proc/self/fd/") {
+			return true
+		}
+		info, err := os.Lstat(clean)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			return false
+		}
+		target, err := os.Readlink(clean)
+		if err != nil {
+			return false
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(clean), target)
+		}
+		path = target
+	}
+	return false
 }
 
 // asWritten returns the event with its info as the template wrote it. Every

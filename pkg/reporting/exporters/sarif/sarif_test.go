@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -363,6 +364,37 @@ func TestCloseWithoutFindingsKeepsDevicePath(t *testing.T) {
 	after, err := os.Lstat("/dev/null")
 	require.NoError(t, err, "the device node must not be removed")
 	require.True(t, os.SameFile(before, after))
+}
+
+// A scan writing to /dev/stdout must not remove the file stdout was redirected
+// to. On Linux /dev/stdout follows /proc/self/fd to the regular redirect target,
+// and on macOS it follows /dev/fd, so the target looks like a stale report.
+func TestCloseWithoutFindingsKeepsRedirectedStdout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses /dev/stdout")
+	}
+	if _, err := os.Stat("/dev/stdout"); err != nil {
+		t.Skip("/dev/stdout is not available")
+	}
+	if os.Getenv("NUCLEI_TEST_REDIRECTED_STDOUT") == "1" {
+		exp, err := New(&Options{File: "/dev/stdout"})
+		require.NoError(t, err)
+		require.NoError(t, exp.Close())
+		return
+	}
+
+	out := filepath.Join(t.TempDir(), "results.txt")
+	file, err := os.Create(out)
+	require.NoError(t, err)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCloseWithoutFindingsKeepsRedirectedStdout$")
+	cmd.Env = append(os.Environ(), "NUCLEI_TEST_REDIRECTED_STDOUT=1")
+	cmd.Stdout = file
+	cmd.Stderr = file
+	runErr := cmd.Run()
+	require.NoError(t, file.Close())
+	require.NoError(t, runErr)
+	_, statErr := os.Stat(out)
+	require.NoError(t, statErr, "the file stdout was redirected to must stay in place")
 }
 
 // A symlinked report path has to lose the report it points at, not the link:
