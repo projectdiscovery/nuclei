@@ -36,6 +36,9 @@ ExludedDastTmplStats = "ExludedDastTmplStats"
 [default.extend-words]
 # SMTP greeting command
 HELO = "HELO"
+# DNS presentation escape fixture: "caf" is the escaped form of a word the
+# spell checker knows as "calf", used to pin IDNA conversion of escaped UTF-8.
+caf = "caf"
 # triple DES Encrypt-Decrypt-Encrypt, as in the openssl name des-ede3-cbc
 ede = "ede"
 # External package API (fileutil.IsWriteable)
