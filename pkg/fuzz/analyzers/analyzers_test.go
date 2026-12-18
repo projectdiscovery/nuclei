@@ -297,4 +297,23 @@ func TestSetValueAndRebuildEscapesXMLProbe(t *testing.T) {
 	data, err = io.ReadAll(rebuilt.Body)
 	require.NoError(t, err)
 	require.Equal(t, `<r><a>x &amp; y<z/></a></r>`, string(data))
+
+	markupRaw, err := retryablehttp.NewRequest(http.MethodPost, "http://example.com/", strings.NewReader(`<r><a>&lt;b/&gt;</a></r>`))
+	require.NoError(t, err)
+	markupRaw.Header.Set("Content-Type", "application/xml")
+	markupBody := component.NewBody()
+	parsed, err = markupBody.Parse(markupRaw)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	rebuilt, err = SetValueAndRebuild(fuzz.GeneratedRequest{
+		Request:       markupRaw,
+		Component:     markupBody.Clone(),
+		Key:           "r~a",
+		OriginalValue: "<b/>",
+	}, "<b/><z/>")
+	require.NoError(t, err)
+	data, err = io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Equal(t, `<r><a>&lt;b/&gt;<z/></a></r>`, string(data))
 }

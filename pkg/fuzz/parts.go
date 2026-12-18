@@ -144,7 +144,8 @@ func (rule *Rule) executePartComponentOnKV(input *ExecuteRuleInput, payload Valu
 		if err != nil {
 			return err
 		}
-		if err := ruleComponent.SetValue(key, evaluated); err != nil {
+		evaluated = escapePayload(ruleComponent, key, evaluated)
+		if err := setEvaluatedValue(ruleComponent, key, evaluated); err != nil {
 			return err
 		}
 		if rule.modeType == singleModeType {
@@ -243,13 +244,19 @@ func (rule *Rule) executeEvaluateOn(input *ExecuteRuleInput, ruleComponent compo
 	if escaper, ok := ruleComponent.(component.ValueEscaper); ok {
 		escape = func(s string) string { return escaper.EscapeValue(key, s) }
 	}
-	replacement := result.Text
-	if escaper, ok := ruleComponent.(component.PayloadEscaper); ok {
-		replacement = escaper.EscapePayload(key, replacement)
-	}
+	replacement := escapePayload(ruleComponent, key, result.Text)
 	replaced := rule.executeRuleTypes(input, value, replacement, escape)
 
 	return replaced, result.InteractURLs, nil
+}
+
+// escapePayload escapes a plain payload for components that escape decoded
+// values while keeping markup payloads as they are.
+func escapePayload(ruleComponent component.Component, key, value string) string {
+	if escaper, ok := ruleComponent.(component.PayloadEscaper); ok {
+		return escaper.EscapePayload(key, value)
+	}
+	return value
 }
 
 // restoreComponentValue returns the value to set to restore a component value.

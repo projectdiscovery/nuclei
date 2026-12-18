@@ -76,3 +76,36 @@ func TestXMLEncodeKeepsRawValues(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, `<root><a>`+payload+`</a><b>x &amp; y</b></root>`, got)
 }
+
+func TestIsXMLMarkup(t *testing.T) {
+	for _, value := range []string{
+		`<asd xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include parse="text" href="file:///etc/passwd"/></asd>`,
+		`<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>&xxe;`,
+		`<z/>`,
+		`${1}<z/>`,
+		`<${1}/>`,
+		`</b><admin>1</admin><b>`,
+		`foo<bar/>`,
+		`&xxe;`,
+		`&#x26;`,
+		`a &amp; b`,
+		`<![CDATA[a & b]]>suffix`,
+	} {
+		require.True(t, IsXMLMarkup(value), "expected markup for %q", value)
+	}
+
+	for _, value := range []string{
+		"",
+		"   ",
+		`"><x>&`,
+		"a & b",
+		"1 < 2 >",
+		"x & y'",
+		"&foo",
+		"a < b",
+		"a > b",
+		`a & b<x/>`,
+	} {
+		require.False(t, IsXMLMarkup(value), "expected plain text for %q", value)
+	}
+}

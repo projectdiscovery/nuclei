@@ -42,6 +42,10 @@ func TestExecuteXMLBodyEscapesOriginalAndKeepsPayload(t *testing.T) {
 		{name: "postfix xxe", ruleType: "postfix", payload: xxe, expected: `<r><a>x &amp; y` + xxe + `</a><b>1</b></r>`},
 		{name: "replace plain ampersand", ruleType: "replace", payload: "a & b", expected: `<r><a>a &amp; b</a><b>1</b></r>`},
 		{name: "replace linked issue payload", ruleType: "replace", payload: `"><x>&`, expected: `<r><a>"&gt;&lt;x&gt;&amp;</a><b>1</b></r>`},
+		{name: "replace entity payload", ruleType: "replace", payload: "&xxe;", expected: `<r><a>&xxe;</a><b>1</b></r>`},
+		{name: "replace tag breakout payload", ruleType: "replace", payload: `</b><admin>1</admin><b>`, expected: `<r><a></b><admin>1</admin><b></a><b>1</b></r>`},
+		{name: "replace cdata payload", ruleType: "replace", payload: `<![CDATA[a & b]]>suffix`, expected: `<r><a><![CDATA[a & b]]>suffix</a><b>1</b></r>`},
+		{name: "replace-regex template markup", body: `<r><a>a b</a><b>1</b></r>`, ruleType: "replace-regex", replaceRegex: "(a) (b)", payload: `<${1}/>`, expected: `<r><a><a/></a><b>1</b></r>`},
 	}
 
 	for _, item := range items {
@@ -156,4 +160,94 @@ func TestExecuteXMLBodyRestoresRepeatedElement(t *testing.T) {
 		`<r><a>x &amp; y</a><a>'</a><c>1</c></r>`,
 		`<r><a>x &amp; y</a><a>z</a><c>'</c></r>`,
 	}, got)
+}
+
+func TestExecuteXMLBodyRestoresRepeatedElementOnKV(t *testing.T) {
+	const (
+		target = "http://127.0.0.1/xml"
+		body   = `<r><a>x &amp; y</a><a>z</a><c>1</c></r>`
+	)
+	rule := &Rule{
+		Part: component.RequestBodyComponent,
+		Type: "replace",
+		Mode: "single",
+	}
+	require.NoError(t, rule.Compile(nil, &protocols.ExecutorOptions{
+		Variables:  newFuzzTestVariables(),
+		Options:    &types.Options{},
+		Interactsh: &interactsh.Client{},
+	}))
+
+	req, err := retryablehttp.NewRequest(http.MethodPost, target, strings.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/xml")
+
+	bodyComponent := component.NewBody()
+	parsed, err := bodyComponent.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	var got []string
+	input := &ExecuteRuleInput{
+		Input: contextargs.NewWithInput(context.Background(), target),
+		Callback: func(gr GeneratedRequest) bool {
+			data, err := io.ReadAll(gr.Request.Body)
+			require.NoError(t, err)
+			got = append(got, string(data))
+			return true
+		},
+	}
+	ordered := &orderedBodyComponent{
+		Body: bodyComponent,
+		keys: []string{"r~a", "r~c"},
+	}
+	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~a", Value: "'"}, ordered))
+	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~c", Value: `"`}, ordered))
+	require.Equal(t, []string{
+		`<r><a>x &amp; y</a><a>'</a><c>1</c></r>`,
+		`<r><a>x &amp; y</a><a>z</a><c>"</c></r>`,
+	}, got)
+}
+
+func TestExecuteXMLBodyKeepsKVReplacementStartingWithDecodedValue(t *testing.T) {
+	const (
+		target = "http://127.0.0.1/xml"
+		body   = `<r><a>&lt;b/&gt;</a><b>1</b></r>`
+	)
+	rule := &Rule{
+		Part: component.RequestBodyComponent,
+		Type: "replace",
+		Mode: "single",
+	}
+	require.NoError(t, rule.Compile(nil, &protocols.ExecutorOptions{
+		Variables:  newFuzzTestVariables(),
+		Options:    &types.Options{},
+		Interactsh: &interactsh.Client{},
+	}))
+
+	req, err := retryablehttp.NewRequest(http.MethodPost, target, strings.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/xml")
+
+	bodyComponent := component.NewBody()
+	parsed, err := bodyComponent.Parse(req)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	var got []string
+	input := &ExecuteRuleInput{
+		Input: contextargs.NewWithInput(context.Background(), target),
+		Callback: func(gr GeneratedRequest) bool {
+			data, err := io.ReadAll(gr.Request.Body)
+			require.NoError(t, err)
+			got = append(got, string(data))
+			return true
+		},
+	}
+	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~a", Value: `<b/><z/>`}, bodyComponent))
+	require.Equal(t, []string{`<r><a><b/><z/></a><b>1</b></r>`}, got)
+
+	got = nil
+	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~a", Value: "a & b"}, bodyComponent))
+	require.Equal(t, []string{`<r><a>a &amp; b</a><b>1</b></r>`}, got)
 }
