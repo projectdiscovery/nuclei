@@ -170,6 +170,8 @@ func (e *Engine) executeHostSpray(ctx context.Context, templatesList []*template
 	// resumed scan skips the targets before the lowest one in flight at the
 	// interrupt, as the template-spray loop does for each template.
 	currentInfo, resumeFromInfo := e.hostSprayResumeInfo()
+	// the window indexes this run's target list here too
+	resumeFromInfo = e.resumeWindowOrNone("host-spray", target.Count(), resumeFromInfo)
 
 	var index uint32
 

@@ -14,10 +14,11 @@ import (
 // FileAuthProvider is an auth provider for file based auth
 // it accepts a secrets file and returns its provider
 type FileAuthProvider struct {
-	Path     string
-	store    *authx.Authx
-	compiled map[*regexp.Regexp][]authx.AuthStrategy
-	domains  map[string][]authx.AuthStrategy
+	Path             string
+	store            *authx.Authx
+	compiled         map[*regexp.Regexp][]authx.AuthStrategy
+	compiledPatterns map[string]*regexp.Regexp
+	domains          map[string][]authx.AuthStrategy
 }
 
 // NewFileAuthProvider creates a new file based auth provider
@@ -58,22 +59,23 @@ func (f *FileAuthProvider) init() {
 	for _, _secret := range f.store.Secrets {
 		secret := _secret // allocate copy of pointer
 		if len(secret.DomainsRegex) > 0 {
+			seenRegex := make(map[string]struct{}, len(secret.DomainsRegex))
 			for _, domain := range secret.DomainsRegex {
+				if _, dup := seenRegex[domain]; dup {
+					continue
+				}
+				seenRegex[domain] = struct{}{}
 				if f.compiled == nil {
 					f.compiled = make(map[*regexp.Regexp][]authx.AuthStrategy)
 				}
-				compiled, err := regexp.Compile(domain)
-				if err != nil {
+				compiled := f.compileRegex(domain)
+				if compiled == nil {
 					continue
 				}
-
-				if ss, ok := f.compiled[compiled]; ok {
-					f.compiled[compiled] = append(ss, secret.GetStrategy())
-				} else {
-					f.compiled[compiled] = []authx.AuthStrategy{secret.GetStrategy()}
-				}
+				f.compiled[compiled] = append(f.compiled[compiled], secret.GetStrategy())
 			}
 		}
+		seenDomains := make(map[string]struct{}, len(secret.Domains))
 		for _, domain := range secret.Domains {
 			if f.domains == nil {
 				f.domains = make(map[string][]authx.AuthStrategy)
@@ -81,47 +83,79 @@ func (f *FileAuthProvider) init() {
 			domain = strings.TrimSpace(domain)
 			domain = strings.TrimSuffix(domain, ":80")
 			domain = strings.TrimSuffix(domain, ":443")
-			if ss, ok := f.domains[domain]; ok {
-				f.domains[domain] = append(ss, secret.GetStrategy())
-			} else {
-				f.domains[domain] = []authx.AuthStrategy{secret.GetStrategy()}
+			key := strings.ToLower(domain)
+			if _, dup := seenDomains[key]; dup {
+				continue
 			}
+			seenDomains[key] = struct{}{}
+			f.domains[domain] = append(f.domains[domain], secret.GetStrategy())
 		}
 	}
 	for _, dynamic := range f.store.Dynamic {
-		domain, domainsRegex := dynamic.GetDomainAndDomainRegex()
+		var secrets []*authx.Secret
+		if dynamic.Secret != nil {
+			secrets = append(secrets, dynamic.Secret)
+		}
+		for _, secret := range dynamic.Secrets {
+			if secret != nil {
+				secrets = append(secrets, secret)
+			}
+		}
 
-		if len(domainsRegex) > 0 {
-			for _, domain := range domainsRegex {
+		for _, secret := range secrets {
+			strategy := &authx.DynamicAuthStrategy{
+				Dynamic: dynamic,
+				Secret:  secret,
+			}
+
+			seenRegex := make(map[string]struct{}, len(secret.DomainsRegex))
+			for _, domain := range secret.DomainsRegex {
+				if _, dup := seenRegex[domain]; dup {
+					continue
+				}
+				seenRegex[domain] = struct{}{}
 				if f.compiled == nil {
 					f.compiled = make(map[*regexp.Regexp][]authx.AuthStrategy)
 				}
-				compiled, err := regexp.Compile(domain)
-				if err != nil {
+				compiled := f.compileRegex(domain)
+				if compiled == nil {
 					continue
 				}
-				if ss, ok := f.compiled[compiled]; !ok {
-					f.compiled[compiled] = []authx.AuthStrategy{&authx.DynamicAuthStrategy{Dynamic: dynamic}}
-				} else {
-					f.compiled[compiled] = append(ss, &authx.DynamicAuthStrategy{Dynamic: dynamic})
-				}
+				f.compiled[compiled] = append(f.compiled[compiled], strategy)
 			}
-		}
-		for _, domain := range domain {
-			if f.domains == nil {
-				f.domains = make(map[string][]authx.AuthStrategy)
-			}
-			domain = strings.TrimSpace(domain)
-			domain = strings.TrimSuffix(domain, ":80")
-			domain = strings.TrimSuffix(domain, ":443")
 
-			if ss, ok := f.domains[domain]; !ok {
-				f.domains[domain] = []authx.AuthStrategy{&authx.DynamicAuthStrategy{Dynamic: dynamic}}
-			} else {
-				f.domains[domain] = append(ss, &authx.DynamicAuthStrategy{Dynamic: dynamic})
+			seenDomains := make(map[string]struct{}, len(secret.Domains))
+			for _, domain := range secret.Domains {
+				if f.domains == nil {
+					f.domains = make(map[string][]authx.AuthStrategy)
+				}
+				domain = strings.TrimSpace(domain)
+				domain = strings.TrimSuffix(domain, ":80")
+				domain = strings.TrimSuffix(domain, ":443")
+				key := strings.ToLower(domain)
+				if _, dup := seenDomains[key]; dup {
+					continue
+				}
+				seenDomains[key] = struct{}{}
+				f.domains[domain] = append(f.domains[domain], strategy)
 			}
 		}
 	}
+}
+
+func (f *FileAuthProvider) compileRegex(pattern string) *regexp.Regexp {
+	if f.compiledPatterns == nil {
+		f.compiledPatterns = make(map[string]*regexp.Regexp)
+	}
+	if compiled, ok := f.compiledPatterns[pattern]; ok {
+		return compiled
+	}
+	compiled, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil
+	}
+	f.compiledPatterns[pattern] = compiled
+	return compiled
 }
 
 // LookupAddr looks up a given domain/address and returns appropriate auth strategy
