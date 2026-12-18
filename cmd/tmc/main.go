@@ -410,6 +410,11 @@ func parseTemplate(catalog catalog.Catalog, templatePath string) (*templates.Tem
 	if err != nil {
 		return nil, err
 	}
+	// The reader is closed here rather than left to the process: on Windows an
+	// open handle keeps the file from being removed, which the tests do.
+	defer func() {
+		_ = reader.Close()
+	}()
 	template, err := templates.ParseTemplateFromReader(reader, nil, executorOpts)
 	if err != nil {
 		return nil, err
