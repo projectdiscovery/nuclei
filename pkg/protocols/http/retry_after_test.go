@@ -53,6 +53,7 @@ func runRateLimitRequest(t *testing.T, target string, status int, method HTTPMet
 	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = t.Name()
 	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
 
 	request := &Request{
 		ID:         "rate-limit-resend",
@@ -121,6 +122,7 @@ func TestRateLimitResendDoesNotCountTheWaitInDuration(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = t.Name()
 	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
 
 	request := &Request{
 		ID:         "rate-limit-duration",
@@ -178,6 +180,7 @@ func TestRateLimitWithoutRetryAfterIsNotResent(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = t.Name()
 	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
 
 	request := &Request{
 		ID:         "rate-limit-no-header",
@@ -238,6 +241,7 @@ func TestRateLimitResendStopsAtRetryBudget(t *testing.T) {
 	options.ExecutionId = t.Name()
 	options.Retries = 1
 	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
 
 	request := &Request{
 		ID:         "rate-limit-budget",
@@ -295,6 +299,7 @@ func TestRateLimitResendWaitsForTheHostBackoff(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = t.Name()
 	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
 
 	// The refused attempt earns this host a two second delay, which is longer
 	// than the Retry-After it asked for, so the resend waits that delay once
@@ -360,6 +365,7 @@ func TestRateLimitResendIsOptIn(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = t.Name()
 	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
 
 	request := &Request{
 		ID:     "rate-limit-default-off",
@@ -402,6 +408,7 @@ func TestRawRequestIsSentAgainWhenOptedIn(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = t.Name()
 	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
 
 	request := &Request{
 		ID:         "rate-limit-raw",
@@ -458,6 +465,7 @@ func TestRateLimitResendWaitsTheRetryAfterPastACappedGovernor(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = t.Name()
 	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
 
 	// The governor's delay is capped at half a second, well below the two the
 	// host asked for.

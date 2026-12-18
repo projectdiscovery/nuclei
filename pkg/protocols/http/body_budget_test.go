@@ -231,6 +231,7 @@ func TestRequestBodyBudgetStopAtFirstMatchDoesNotReportCancelledSiblings(t *test
 	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = t.Name()
 	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
 
 	values := make([]string, 10)
 	for i := range values {
