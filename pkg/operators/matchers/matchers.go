@@ -125,8 +125,9 @@ type Matcher struct {
 	Options []string `yaml:"options,omitempty" json:"options,omitempty" jsonschema:"title=allowed llm verdicts,description=Fixed set of verdicts the model may return; defaults to yes and no"`
 	// description: |
 	//   MinConfidence is the minimum confidence (0-1) an llm verdict needs to
-	//   count as a match. Defaults to 0.
-	MinConfidence float64 `yaml:"min-confidence,omitempty" json:"min-confidence,omitempty" jsonschema:"title=minimum llm confidence,description=Minimum confidence between 0 and 1 for an llm verdict to match"`
+	//   count as a match. Defaults to 0.5. Set it to 0 to accept any stated
+	//   confidence. A verdict that states no confidence never matches.
+	MinConfidence *float64 `yaml:"min-confidence,omitempty" json:"min-confidence,omitempty" jsonschema:"title=minimum llm confidence,description=Minimum confidence between 0 and 1 for an llm verdict to match"`
 	// description: |
 	// description: |
 	//   Inputs compares several responses instead of a single part, for

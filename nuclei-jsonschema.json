@@ -3199,6 +3199,15 @@
           "title": "query for the WHOIS request",
           "type": "string"
         },
+        "retries": {
+          "description": "Optional number of times the query is sent again when it fails, defaulting to the scan's retries value",
+          "examples": [
+            2
+          ],
+          "markdownDescription": "Optional number of times the query is sent again when it fails, defaulting to the scan's retries value",
+          "title": "number of retries for the query",
+          "type": "integer"
+        },
         "server": {
           "description": "Optional WHOIS server URL to execute the request on\nExample:\n```yaml\nserver: \"whois.verisign-grs.com:43\"\n```",
           "examples": [
