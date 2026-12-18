@@ -229,3 +229,24 @@ func TestSectionSignInsideABraceNameIsNotNumeric(t *testing.T) {
 	require.EqualError(t, ContainsUnresolvedVariables("{{1§2§3}}"), "unresolved variables found: 1§2§3",
 		"a name the expression engine cannot read is a marker, not an expression")
 }
+
+// TestVariablesWithIgnoreListReadsAMarkerAfterASharedDelimiter covers
+// §known§missing§: the delimiter that closes known opens missing, so the name
+// after it is read and reported instead of being left to survive rendering.
+func TestVariablesWithIgnoreListReadsAMarkerAfterASharedDelimiter(t *testing.T) {
+	skip := map[string]interface{}{"known": "value"}
+	names := map[string]interface{}{"known": "value"}
+
+	require.EqualError(t, ContainsVariablesWithIgnoreList(skip, "/api/§known§missing§/x"),
+		"unresolved variables with values found: missing")
+	require.EqualError(t, ContainsVariablesWithNames(names, "/api/§known§missing§/x"),
+		"unresolved variables with values found: missing")
+
+	// Adjacent markers share no delimiter and still come back as two names.
+	require.EqualError(t, ContainsVariablesWithIgnoreList(skip, "/api/§first§§second§/x"),
+		"unresolved variables with values found: first,second")
+
+	// A brace marker between two section delimiters is not part of a name.
+	require.EqualError(t, ContainsVariablesWithIgnoreList(skip, "/api/§known§/{{body}}/§missing§/x"),
+		"unresolved variables with values found: body,missing")
+}
