@@ -89,6 +89,41 @@ func TestSendWithRetryAfterBoundsTheWaitByTheRequestTimeout(t *testing.T) {
 	require.Less(t, time.Since(started), time.Second, "the refusal is handed back instead of waiting it out")
 }
 
+// TestSendWithRetryAfterUsesTheEarlierDeadline covers an input context that
+// already has a deadline: the wait is bounded by whichever comes first, the
+// request timeout or the caller's deadline.
+func TestSendWithRetryAfterUsesTheEarlierDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		inputTimeout time.Duration
+		timeout      int
+	}{
+		{name: "the caller's deadline comes first", inputTimeout: 100 * time.Millisecond, timeout: 30},
+		{name: "the request timeout comes first", inputTimeout: 30 * time.Second, timeout: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := retryAfterTestRequest(1, nil)
+			request.options.Options.Timeout = tc.timeout
+			ctx, cancel := context.WithTimeout(context.Background(), tc.inputTimeout)
+			defer cancel()
+
+			calls := 0
+			started := time.Now()
+			response := retryAfterResponse(http.StatusTooManyRequests, "5", "slow down")
+			resp, err, _ := request.sendWithRetryAfter(ctx, "http://example.test/", func(int) (*http.Response, int, error) {
+				calls++
+
+				return response, 0, nil
+			})
+
+			require.NoError(t, err)
+			require.Same(t, response, resp)
+			require.Equal(t, 1, calls, "a wait longer than the earlier deadline is not started")
+			require.Less(t, time.Since(started), time.Second, "the refusal is handed back instead of waiting it out")
+		})
+	}
+}
+
 func TestSendWithRetryAfterResendsAZeroSecondAsk(t *testing.T) {
 	request := retryAfterTestRequest(1, nil)
 	calls := 0
