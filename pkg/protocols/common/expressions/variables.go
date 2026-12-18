@@ -7,6 +7,7 @@ import (
 
 	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 )
 
 var numericalExpressionRegex = regexp.MustCompile(`^[0-9+\-/\W]+$`)
@@ -264,6 +265,153 @@ func findVariableMatches(data string) [][]string {
 		i = end
 	}
 	return matches
+}
+
+// ReferencedNames returns the names data reads: the name of every plain
+// placeholder, and every variable of every expression marker. Names come back as
+// the scanners find them, without repeats; the callers use them as a set.
+//
+// It reads a template value and reports what that value depends on, so a
+// caller can work out which values have to be evaluated before it.
+func ReferencedNames(data string) []string {
+	return referencedNames(data, nil)
+}
+
+// ReferencedNamesWithDeclared returns the names data reads when declared holds
+// the keys a plain placeholder can name. A marker whose whole text is a
+// declared key reads only that key, so the expression tokens of a hyphenated
+// key such as {{x-csrf-token}} are not reported as separate reads.
+func ReferencedNamesWithDeclared(data string, declared map[string]struct{}) []string {
+	return referencedNames(data, declared)
+}
+
+func referencedNames(data string, declared map[string]struct{}) []string {
+	reads := append(braceReferences(data, declared), sectionReferences(data)...)
+
+	var names []string
+	seen := make(map[string]struct{}, len(reads))
+
+	for _, name := range reads {
+		if _, ok := seen[name]; ok {
+			continue
+		}
+
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+
+	return names
+}
+
+// braceReferences returns the names read by the {{ }} markers in data.
+func braceReferences(data string, declared map[string]struct{}) []string {
+	var reads []string
+
+	// Markers are returned in order, so each one is found after the last.
+	searched := 0
+
+	for _, match := range findVariableMatches(data) {
+		if len(match) < 2 {
+			continue
+		}
+
+		pos := strings.Index(data[searched:], match[0])
+		if pos < 0 {
+			continue
+		}
+
+		pos += searched
+		searched = pos + len(match[0])
+
+		// The text between the braces is a candidate key whatever it parses
+		// as: "{{123}}" parses as a number and "{{user-token}}" as a
+		// subtraction, yet each names a key. The caller drops candidates that
+		// are not declared keys.
+		reads = append(reads, match[1])
+
+		// A marker that names a declared key is a plain placeholder, even when
+		// the key also parses as an expression.
+		if _, ok := declared[match[1]]; ok {
+			continue
+		}
+
+		// A marker that is a single name reads that name alone. The expression
+		// parser reads the hyphens in "{{x-csrf-token}}" as a subtraction and
+		// would report "token" as a dependency, which closes a cycle when a
+		// declared key of that spelling exists, even though the renderer
+		// substitutes the whole name by exact lookup.
+		if markerNameOnly(match[1]) {
+			continue
+		}
+
+		// An expression also reads the names of its variables.
+		compiled, err := compileExpression(match[1])
+		if err != nil {
+			continue
+		}
+
+		reads = append(reads, compiled.Vars()...)
+	}
+
+	return reads
+}
+
+// markerNameOnly reports whether the text between two braces is a single name
+// rather than an expression: letters, digits, underscores, hyphens and dots. A
+// name can hold a hyphen or a dot, which the expression parser reads as an
+// operator or a field, and the renderer still substitutes the whole name.
+func markerNameOnly(text string) bool {
+	if text == "" {
+		return false
+	}
+
+	for index := 0; index < len(text); index++ {
+		switch char := text[index]; {
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9':
+		case char == '_' || char == '-' || char == '.':
+		default:
+			return false
+		}
+	}
+
+	return true
+}
+
+// sectionReferences returns the names read by the § § markers in data.
+func sectionReferences(data string) []string {
+	var reads []string
+
+	for offset := 0; offset < len(data); {
+		open := strings.Index(data[offset:], marker.General)
+		if open < 0 {
+			break
+		}
+
+		pos := offset + open
+		rest := data[pos+len(marker.General):]
+
+		end := strings.Index(rest, marker.General)
+		if end < 0 {
+			break
+		}
+
+		// Every span between two delimiters is a candidate name, including one
+		// holding spaces: a key does not have to look like an identifier, and the
+		// renderer looks "a b" up like any other. A span of nothing but space is
+		// the text between two markers, not a name, and recording it would make a
+		// declared " " key a dependency of a value that never reads it.
+		if name := rest[:end]; strings.TrimSpace(name) != "" {
+			reads = append(reads, name)
+		}
+
+		// The delimiter that closes a marker also opens the next one, so the scan
+		// always resumes on it: §unknown§second§ is two markers, and §known§ §second§
+		// has one after the text between them. Skipping the shared delimiter loses
+		// whichever marker follows.
+		offset = pos + len(marker.General) + end
+	}
+
+	return reads
 }
 
 // ContainsUnresolvedVariables returns an error with variable names if the passed
