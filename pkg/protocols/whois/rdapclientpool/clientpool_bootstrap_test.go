@@ -3,6 +3,8 @@ package rdapclientpool
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/openrdap/rdap"
 	"github.com/openrdap/rdap/bootstrap"
+	"github.com/openrdap/rdap/bootstrap/cache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 )
@@ -373,4 +376,117 @@ func TestBootstrapStopsOnANotFoundAnswer(t *testing.T) {
 	require.True(t, ObjectDoesNotExist(err), "the not-found answer is not reported as one: %v", err)
 	require.EqualValues(t, 1, notFoundHits.Load(), "the first server was not asked once")
 	require.EqualValues(t, 0, secondHits.Load(), "the next server of the registry was asked after a 404")
+}
+
+// A 404 whose body cannot be read is still the answer: the object is not
+// registered, and asking the next server of the registry would report a
+// different reason for an answer this one already gave.
+func TestNotFoundWithAnUnreadableBodyStaysNotFound(t *testing.T) {
+	var notFoundHits, secondHits atomic.Int32
+
+	truncated := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		notFoundHits.Add(1)
+		// More than is sent: the client's body read ends in an unexpected EOF.
+		w.Header().Set("Content-Length", "512")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = fmt.Fprint(w, `{"errorCode":404`)
+	}))
+	t.Cleanup(truncated.Close)
+
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		secondHits.Add(1)
+		w.Header().Set("Content-Type", "application/rdap+json")
+		_, _ = fmt.Fprint(w, `{"objectClassName":"domain","ldhName":"unregistered.example"}`)
+	}))
+	t.Cleanup(second.Close)
+
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w,
+			`{"version":"1.0","publication":"2026-12-01T00:00:00Z","services":[[["example"],["%s/rdap/","%s/rdap/"]]]}`,
+			truncated.URL, second.URL)
+	}))
+	t.Cleanup(registry.Close)
+
+	baseURL, err := url.Parse(registry.URL + "/")
+	require.NoError(t, err)
+
+	client := &Client{
+		http: &http.Client{Timeout: 5 * time.Second},
+		bootstrap: &bootstrap.Client{
+			HTTP:    &http.Client{Timeout: 5 * time.Second},
+			BaseURL: baseURL,
+		},
+	}
+
+	_, err = client.Do(context.Background(), rdap.NewAutoRequest("unregistered.example"))
+	require.True(t, ObjectDoesNotExist(err), "a 404 with an unreadable body is not reported as one: %v", err)
+	require.EqualValues(t, 1, notFoundHits.Load())
+	require.EqualValues(t, 0, secondHits.Load(), "the next server of the registry was asked after a 404")
+}
+
+// The same answer on a named server: a 404 whose body cannot be read is final,
+// not a failed attempt to retry.
+func TestNamedServerNotFoundWithAnUnreadableBodyStaysNotFound(t *testing.T) {
+	truncated := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "512")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = fmt.Fprint(w, `{"errorCode":404`)
+	}))
+	t.Cleanup(truncated.Close)
+
+	serverURL, err := url.Parse(truncated.URL + "/")
+	require.NoError(t, err)
+
+	client := &Client{http: &http.Client{Timeout: 5 * time.Second}}
+	request := rdap.NewAutoRequest("unregistered.example")
+	request.Server = serverURL
+
+	_, err = client.Do(context.Background(), request)
+	require.True(t, ObjectDoesNotExist(err), "a 404 with an unreadable body is not reported as one: %v", err)
+}
+
+// A refresh refused for its size leaves the expired registry answering, and a
+// registry with no entry for the query answers with nothing rather than an
+// error. The size refusal is the reason the query failed, so it is the one
+// reported instead of a definitive no-match.
+func TestSizeRefusalIsReportedWhenTheExpiredRegistryCannotAnswer(t *testing.T) {
+	huge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"version":"1.0","publication":"2026-12-01T00:00:00Z","services":[]`)
+		_, _ = w.Write(bytes.Repeat([]byte(" "), maxRDAPResponseSize+1))
+		_, _ = fmt.Fprint(w, `}`)
+	}))
+	t.Cleanup(huge.Close)
+
+	baseURL, err := url.Parse(huge.URL + "/")
+	require.NoError(t, err)
+
+	// openrdap keys a registry fetched from a non-default base URL by a hash of
+	// that URL, so the expired copy has to be saved under the same name.
+	hasher := sha256.New()
+	hasher.Write([]byte(baseURL.String()))
+	registryName := hex.EncodeToString(hasher.Sum(nil))[0:6] + "_dns.json"
+
+	registryCache := cache.NewMemoryCache()
+	registryCache.SetTimeout(time.Nanosecond)
+	require.NoError(t, registryCache.Save(registryName,
+		[]byte(`{"version":"1.0","publication":"2026-12-01T00:00:00Z","services":[]}`)))
+	time.Sleep(2 * time.Millisecond)
+
+	client := &Client{
+		http: &http.Client{Timeout: 5 * time.Second},
+		bootstrap: &bootstrap.Client{
+			HTTP: &http.Client{
+				Timeout:   30 * time.Second,
+				Transport: &boundedTransport{base: http.DefaultTransport},
+			},
+			BaseURL: baseURL,
+			Cache:   registryCache,
+		},
+	}
+
+	_, err = client.Do(context.Background(), rdap.NewAutoRequest("unregistered.example"))
+	require.ErrorIs(t, err, ErrResponseTooLarge,
+		"a registry that could not be read is not reported as a no-match: %v", err)
 }

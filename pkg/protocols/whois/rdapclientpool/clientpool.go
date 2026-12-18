@@ -231,12 +231,35 @@ func (c *Client) query(ctx context.Context, request *rdap.Request) (*rdap.Respon
 		Verbose: c.verbose,
 	}
 	response, err := client.Do(request)
-	if err != nil && transport.tooLarge != nil {
-		// rdap reports a refused body as a server that did not answer, so the
-		// reason is reported from the transport instead.
-		return response, transport.tooLarge
+	if err != nil {
+		if transport.tooLarge != nil {
+			// rdap reports a refused body as a server that did not answer, so
+			// the reason is reported from the transport instead.
+			return response, transport.tooLarge
+		}
+		// A 404 that arrived is the answer even when reading its body failed.
+		// Reported as a failed server it would be retried against the next one,
+		// and a registry with no other entry would turn a definite "not
+		// registered" into "no server answered".
+		if answerIsNotFound(response) {
+			return response, &rdap.ClientError{
+				Type: rdap.ObjectDoesNotExist,
+				Text: "RDAP server returned 404, object does not exist.",
+			}
+		}
 	}
 	return response, err
+}
+
+// answerIsNotFound reports whether the last HTTP answer the response holds was a
+// 404. openrdap keeps the response it received even when the body read failed,
+// so the status is still there to read.
+func answerIsNotFound(response *rdap.Response) bool {
+	if response == nil || len(response.HTTP) == 0 {
+		return false
+	}
+	last := response.HTTP[len(response.HTTP)-1]
+	return last != nil && last.Response != nil && last.Response.StatusCode == http.StatusNotFound
 }
 
 // gate returns the bootstrap gate, creating it for a client built without one.
@@ -290,6 +313,13 @@ func (c *Client) servers(ctx context.Context, request *rdap.Request) ([]*url.URL
 		return nil, err
 	}
 	if len(answer.URLs) == 0 {
+		// A refresh refused for its size leaves the expired registry answering,
+		// and one with no entry for the query answers with nothing rather than
+		// an error. Reporting "no match" would name the wrong reason: the
+		// registry could not be read.
+		if bootstrapTransport != nil && bootstrapTransport.tooLarge != nil {
+			return nil, bootstrapTransport.tooLarge
+		}
 		return nil, &rdap.ClientError{
 			Type: rdap.BootstrapNoMatch,
 			Text: fmt.Sprintf("no RDAP servers found for '%s'", request.Query),
