@@ -1217,7 +1217,8 @@ func TestGetChecksumFromDirRecomputesACSVCutInsideAPath(t *testing.T) {
 
 	// Cut the file right after the ';' that sits inside the second record's path.
 	text := string(raw)
-	cut := strings.Index(text, "; backup/http/second.yaml")
+	sep := string(filepath.Separator)
+	cut := strings.Index(text, "; backup"+sep+"http"+sep+"second.yaml")
 	require.Greater(t, cut, -1)
 	require.NoError(t, os.WriteFile(config.DefaultConfig.GetChecksumFilePath(), []byte(text[:cut+1]), 0o600))
 
