@@ -19,15 +19,11 @@ type WorkPool struct {
 	Headless *syncutil.AdaptiveWaitGroup
 	Default  *syncutil.AdaptiveWaitGroup
 
-	// mu guards config. One pool serves every dispatch path of a scan, so
-	// several goroutines refresh it at the same time.
-	mu     sync.Mutex
-	config WorkPoolConfig
-	// resizing serializes a resize. A resize waits for in-flight slots to
-	// drain when the pool shrinks, so a goroutine that finds one running
-	// stores its config and returns, and the goroutine already resizing
-	// applies it.
-	resizing sync.Mutex
+	// mu guards both the desired config and ownership of the resize. A
+	// dispatcher that finds a resize running only publishes its config.
+	mu       sync.Mutex
+	config   WorkPoolConfig
+	resizing bool
 }
 
 // WorkPoolConfig is the configuration for work pool
@@ -98,31 +94,26 @@ func (w *WorkPool) RefreshWithConfigContext(ctx context.Context, config WorkPool
 }
 
 func (w *WorkPool) Refresh(ctx context.Context) {
-	// Only one goroutine resizes the pools at a time. The size is read below and
-	// written by Resize, and neither of those is safe to do from two goroutines
-	// at once.
-	if !w.resizing.TryLock() {
+	w.mu.Lock()
+	if w.resizing {
+		w.mu.Unlock()
 		return
 	}
-	defer w.resizing.Unlock()
+	w.resizing = true
 
 	for {
-		w.mu.Lock()
 		config := w.config
 		w.mu.Unlock()
-
 		w.resize(ctx, config)
-		if ctx.Err() != nil {
-			return
-		}
-
-		// A dispatcher that found this resize running stored its configuration
-		// and returned, so the change is applied here rather than left to a
-		// later dispatch that may never come.
+		cancelled := ctx.Err() != nil
 		w.mu.Lock()
-		applied := w.config == config
-		w.mu.Unlock()
-		if applied {
+
+		// Decide whether to stop and release resize ownership under the
+		// same lock. A newer dispatcher can either hand its configuration
+		// to this owner or take ownership itself, but not fall in between.
+		if cancelled || w.config == config {
+			w.resizing = false
+			w.mu.Unlock()
 			return
 		}
 	}
