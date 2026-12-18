@@ -74,3 +74,25 @@ func drainPipe(t *testing.T, readEnd *os.File, last string) []byte {
 	t.Fatalf("the report never reached the pipe: %q", string(got))
 	return nil
 }
+
+func TestPipeReportClosesAfterRecoveredOpenFailure(t *testing.T) {
+	path := fifoReportPath(t)
+	readEnd, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = readEnd.Close() })
+	exporter, err := New(&Options{File: path})
+	require.NoError(t, err)
+
+	dir := filepath.Dir(path)
+	moved := filepath.Join(t.TempDir(), "moved")
+	require.NoError(t, os.Rename(dir, moved))
+	require.ErrorContains(t, exporter.Export(reportEvent(1, "lost")), "failed to create JSON report")
+	require.NoError(t, os.Rename(moved, dir))
+
+	require.NoError(t, exporter.Export(reportEvent(2, "saved")))
+	require.ErrorContains(t, exporter.Close(), "failed to create JSON report")
+	var rows []output.ResultEvent
+	require.NoError(t, json.Unmarshal(drainPipe(t, readEnd, closeReport), &rows))
+	require.Len(t, rows, 1)
+	require.Equal(t, "host-2.example.com", rows[0].Host)
+}

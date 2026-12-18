@@ -98,3 +98,20 @@ func TestFailedAppendThatKeptTheReportValidDoesNotStopLaterResults(t *testing.T)
 	require.ErrorContains(t, exporter.Close(), "failed to append to JSON report",
 		"the result that did not reach the report still reaches the user at the end of the scan")
 }
+
+func TestExportRetriesAfterReportOpenFailure(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "reports")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	path := filepath.Join(dir, "results.json")
+	exporter, err := New(&Options{File: path})
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(dir))
+	require.ErrorContains(t, exporter.Export(reportEvent(1, "lost")), "failed to create JSON report")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+
+	require.NoError(t, exporter.Export(reportEvent(2, "saved")))
+	require.ErrorContains(t, exporter.Close(), "failed to create JSON report")
+	rows := readReport(t, path)
+	require.Len(t, rows, 1)
+	require.Equal(t, "host-2.example.com", rows[0].Host)
+}
