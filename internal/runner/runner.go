@@ -1,8 +1,11 @@
 package runner
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -177,7 +180,7 @@ func New(options *types.Options) (*Runner, error) {
 			DisablePublicTemplates: options.PublicTemplateDisableDownload,
 			Channel:                options.UpdateTemplatesChannel,
 		}
-		templatesVersion := config.DefaultConfig.TemplateVersion
+		templatesVersion := config.DefaultConfig.GetTemplateVersion()
 		if err := tm.FreshInstallIfNotExists(); err != nil {
 			runner.Logger.Warning().Msgf("Failed to install nuclei templates: %s\n", err)
 		}
@@ -199,7 +202,7 @@ func New(options *types.Options) (*Runner, error) {
 			noUpdates := !config.DefaultConfig.NeedsTemplateUpdate()
 			if tm.Channel == installer.TemplatesChannelLatest {
 				// the latest channel updates without a new release
-				noUpdates = config.DefaultConfig.TemplateVersion == templatesVersion
+				noUpdates = config.DefaultConfig.GetTemplateVersion() == templatesVersion
 			}
 			if noUpdates {
 				runner.Logger.Info().Msgf("No new updates found for nuclei templates")
@@ -368,7 +371,7 @@ func New(options *types.Options) (*Runner, error) {
 	// create project file if requested or load the existing one
 	if options.Project {
 		var projectFileErr error
-		runner.projectFile, projectFileErr = projectfile.New(&projectfile.Options{Path: options.ProjectPath, Cleanup: utils.IsBlank(options.ProjectPath)})
+		runner.projectFile, projectFileErr = projectfile.New(&projectfile.Options{Path: options.ProjectPath, Cleanup: utils.IsBlank(options.ProjectPath), InteractshURL: options.InteractshURL})
 		if projectFileErr != nil {
 			return nil, projectFileErr
 		}
@@ -1154,8 +1157,7 @@ func (r *Runner) displayExecutionInfo(store *loader.Store) {
 		if len(store.Workflows()) > 0 {
 			r.Logger.Info().Msgf("Workflows loaded for current scan: %d", len(store.Workflows()))
 		}
-		for k, v := range templates.SignatureStats {
-			value := v.Load()
+		for k, value := range templates.SignatureStatsSnapshot() {
 			if value > 0 {
 				if k == templates.Unsigned && !r.options.Silent && !config.DefaultConfig.HideTemplateSigWarning {
 					r.Logger.Warning().Msgf("Loading %d unsigned templates for scan. Use with caution.", value)
@@ -1236,20 +1238,46 @@ func UploadResultsToCloud(options *types.Options) error {
 	}()
 
 	options.Logger.Info().Msgf("Uploading scan results to cloud dashboard from %s", options.ScanUploadFile)
-	dec := json.NewDecoder(file)
-	for dec.More() {
-		var r output.ResultEvent
-		err := dec.Decode(&r)
-		if err != nil {
-			options.Logger.Warning().Msgf("Could not decode jsonl: %s\n", err)
-			continue
-		}
-		if err = uploadWriter.Write(&r); err != nil {
-			options.Logger.Warning().Msgf("[%s] failed to upload: %s\n", r.TemplateID, err)
-		}
+	queued, skipped, err := uploadJSONLResults(file, options.Logger, uploadWriter.Write)
+	if err != nil {
+		options.Logger.Warning().Msgf("Could not read %s: %s\n", options.ScanUploadFile, err)
 	}
+	if skipped > 0 {
+		options.Logger.Warning().Msgf("Skipped %d line(s) of %s that could not be decoded or queued\n", skipped, options.ScanUploadFile)
+	}
+	options.Logger.Info().Msgf("Queued %d result(s) for upload; the upload completes when the writer closes", queued)
 	uploadWriter.Close()
 	return nil
+}
+
+// uploadJSONLResults decodes one result event per line and passes it to write.
+// A line that cannot be decoded, or that write rejects (write only queues the
+// event, uploads are sent in batches by the upload writer), is reported and
+// skipped so the remaining lines are still uploaded. (A json.Decoder cannot be
+// used for this: after a syntax error it returns the same error forever.)
+func uploadJSONLResults(in io.Reader, logger *gologger.Logger, write func(*output.ResultEvent) error) (queued, skipped int, err error) {
+	reader := bufio.NewReader(in)
+	for lineNumber := 1; ; lineNumber++ {
+		line, readErr := reader.ReadBytes('\n')
+		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+			var event output.ResultEvent
+			if decodeErr := json.Unmarshal(trimmed, &event); decodeErr != nil {
+				logger.Warning().Msgf("Could not decode jsonl line %d: %s\n", lineNumber, decodeErr)
+				skipped++
+			} else if writeErr := write(&event); writeErr != nil {
+				logger.Warning().Msgf("Could not queue jsonl line %d [%s] for upload: %s\n", lineNumber, event.TemplateID, writeErr)
+				skipped++
+			} else {
+				queued++
+			}
+		}
+		if readErr == io.EOF {
+			return queued, skipped, nil
+		}
+		if readErr != nil {
+			return queued, skipped, readErr
+		}
+	}
 }
 
 type WalkFunc func(reflect.Value, reflect.StructField)

@@ -6,13 +6,11 @@ import (
 
 	"errors"
 
-	"fmt"
-
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
 
 func memoizeddetectSMBGhost(ctx context.Context, executionId string, host string, port int) (bool, error) {
-	hash := "detectSMBGhost" + ":" + fmt.Sprint(executionId) + ":" + fmt.Sprint(host) + ":" + fmt.Sprint(port)
+	hash := protocolstate.MemoKey("smb.detectSMBGhost", executionId, host, port)
 
 	v, err, _ := protocolstate.Memoizer.Do(hash, func() (interface{}, error) {
 		return detectSMBGhost(ctx, executionId, host, port)

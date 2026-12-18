@@ -114,11 +114,34 @@ func pinnedIP(target, value string) (string, error) {
 	if iputil.IsCIDR(target) || asn.IsASN(target) {
 		return "", errors.New("a CIDR or ASN target cannot have an ip")
 	}
-	parsed, err := urlutil.Parse(target)
+	parsed, err := urlutil.Parse(lowerScheme(target))
 	if err != nil || parsed.Hostname() == "" || iputil.IsIP(parsed.Hostname()) {
 		return "", errors.New("a target with an ip must have a hostname")
 	}
 	return addr.Unmap().String(), nil
+}
+
+// lowerScheme returns target with the scheme of a scheme:// URL lowercased.
+// Input normalization runs in the input provider after a line is parsed, so a
+// line can still carry an upper-case scheme here, and urlutil.Parse only
+// accepts a lower-case one. Everything after the scheme is left untouched.
+func lowerScheme(target string) string {
+	i := strings.Index(target, "://")
+	if i <= 0 {
+		return target
+	}
+	scheme := target[:i]
+	for _, r := range scheme {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '+', r == '-', r == '.':
+		default:
+			return target
+		}
+	}
+	if strings.ToLower(scheme) == scheme {
+		return target
+	}
+	return strings.ToLower(scheme) + target[i:]
 }
 
 // loadProfile reads the selection keys of a template profile. Keys that

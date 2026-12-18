@@ -3,11 +3,13 @@ package templates
 
 import (
 	"bytes"
+	stdjson "encoding/json"
 	"io"
 	"path/filepath"
 	"strconv"
 	"strings"
 
+	"github.com/invopop/jsonschema"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/code"
@@ -24,6 +26,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/schema"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
 	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 	"github.com/projectdiscovery/utils/errkit"
@@ -169,6 +172,12 @@ type Template struct {
 	// importedFileContents contains the immutable contents loaded for ImportedFiles.
 	importedFileContents         [][]byte
 	importedFileContentsCaptured bool
+}
+
+// JSONSchemaExtend extends the Template JSON schema with richer docs, examples, and required combinations.
+func (template Template) JSONSchemaExtend(base *jsonschema.Schema) {
+	schema.ExtendSchema(templateMetadata, base)
+	schema.ApplyAnyOfRequired(templateAnyOfRequired, base)
 }
 
 // HasCodeProtocol returns true if the template has a code protocol section
@@ -340,6 +349,30 @@ func (template *Template) MarshalYAML() ([]byte, error) {
 	return out, multierr.Append(marshalErr, errValidate)
 }
 
+// mergeProtocolAliases moves the requests given under the http and tcp keys
+// into RequestsHTTP and RequestsNetwork, which is where the rest of the code
+// reads them, and rejects a template that uses both spellings of a protocol.
+func (template *Template) mergeProtocolAliases() error {
+	if HasRequest(template.RequestsHTTP) && HasRequest(template.RequestsWithHTTP) {
+		return errkit.New("use http or requests, both are not supported", "tag", "invalid_template")
+	}
+
+	if HasRequest(template.RequestsNetwork) && HasRequest(template.RequestsWithTCP) {
+		return errkit.New("use tcp or network, both are not supported", "tag", "invalid_template")
+	}
+
+	if HasRequest(template.RequestsWithHTTP) {
+		template.RequestsHTTP = template.RequestsWithHTTP
+		template.RequestsWithHTTP = nil
+	}
+
+	if HasRequest(template.RequestsWithTCP) {
+		template.RequestsNetwork = template.RequestsWithTCP
+		template.RequestsWithTCP = nil
+	}
+	return nil
+}
+
 // UnmarshalYAML forces recursive struct validation after unmarshal operation
 func (template *Template) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	type Alias Template
@@ -367,20 +400,8 @@ func (template *Template) UnmarshalYAML(unmarshal func(interface{}) error) error
 		_ = deprecatedProtocolNameTemplates.Set(template.ID, true)
 	}
 
-	if HasRequest(alias.RequestsHTTP) && HasRequest(alias.RequestsWithHTTP) {
-		return errkit.New("use http or requests, both are not supported", "tag", "invalid_template")
-	}
-
-	if HasRequest(alias.RequestsNetwork) && HasRequest(alias.RequestsWithTCP) {
-		return errkit.New("use tcp or network, both are not supported", "tag", "invalid_template")
-	}
-
-	if HasRequest(alias.RequestsWithHTTP) {
-		template.RequestsHTTP = alias.RequestsWithHTTP
-	}
-
-	if HasRequest(alias.RequestsWithTCP) {
-		template.RequestsNetwork = alias.RequestsWithTCP
+	if err := template.mergeProtocolAliases(); err != nil {
+		return err
 	}
 
 	err = tplValidator.Struct(template)
@@ -529,7 +550,23 @@ func (template *Template) GetFileImportContents() ([][]byte, bool) {
 
 // addRequestsToQueue adds protocol requests to the queue and preserves order of the protocols and requests
 func (template *Template) addRequestsToQueue(keys ...string) {
+	// The deprecated spellings address the same request list as the current
+	// one, so a document carrying both (one of them empty, or the both-
+	// spellings check would have failed) must not queue the protocol twice.
+	seen := make(map[string]struct{}, len(keys))
 	for _, key := range keys {
+		canonical := key
+		switch key {
+		case "requests":
+			canonical = types.HTTPProtocol.String()
+		case "network":
+			canonical = types.NetworkProtocol.String()
+		}
+		if _, ok := seen[canonical]; ok {
+			continue
+		}
+		seen[canonical] = struct{}{}
+
 		switch key {
 		case types.DNSProtocol.String():
 			template.RequestsQueue = append(template.RequestsQueue, template.convertRequestToProtocolsRequest(template.RequestsDNS)...)
@@ -629,24 +666,57 @@ func (template *Template) unmarshalJSONStrict(data []byte) error {
 	return template.finalizeFromJSON(data)
 }
 
+// jsonObjectKeys returns the keys of a JSON object in the order they appear,
+// each one once. Decoding into a Go map would give them in random order, and
+// the order of the protocol keys is the order the requests run in.
+func jsonObjectKeys(data []byte) ([]string, error) {
+	decoder := stdjson.NewDecoder(bytes.NewReader(data))
+	if token, err := decoder.Token(); err != nil {
+		return nil, err
+	} else if delim, ok := token.(stdjson.Delim); !ok || delim != '{' {
+		return nil, errkit.Newf("expected a JSON object")
+	}
+
+	var keys []string
+	seen := map[string]struct{}{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := token.(string)
+		if !ok {
+			return nil, errkit.Newf("invalid JSON object key")
+		}
+		if _, duplicate := seen[key]; !duplicate {
+			seen[key] = struct{}{}
+			keys = append(keys, key)
+		}
+		var skip stdjson.RawMessage
+		if err := decoder.Decode(&skip); err != nil {
+			return nil, err
+		}
+	}
+	return keys, nil
+}
+
 // finalizeFromJSON runs the post-decode struct validation and multi-protocol
 // bookkeeping shared by the lax and strict JSON paths.
 func (template *Template) finalizeFromJSON(data []byte) error {
+	if err := template.mergeProtocolAliases(); err != nil {
+		return err
+	}
 	if err := tplValidator.Struct(template); err != nil {
 		return err
 	}
 	// check if the template contains more than 1 protocol request
 	// if so  preserve the order of the protocols and requests
 	if template.hasMultipleRequests() {
-		var tempMap map[string]interface{}
-		if err := json.Unmarshal(data, &tempMap); err != nil {
+		keys, err := jsonObjectKeys(data)
+		if err != nil {
 			return errkit.Wrapf(err, "failed to unmarshal multi protocol template %s", template.ID)
 		}
-		arr := []string{}
-		for k := range tempMap {
-			arr = append(arr, k)
-		}
-		template.addRequestsToQueue(arr...)
+		template.addRequestsToQueue(keys...)
 	}
 	return nil
 }

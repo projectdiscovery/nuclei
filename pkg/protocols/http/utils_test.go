@@ -143,9 +143,9 @@ func TestDumpPipelinedRequestWritesWhatTheClientSends(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, full.truncated)
 	require.Equal(t,
-		"POST /a?x=1&y=2 HTTP/1.1\r\nHost: example.com:8443\r\nA-First: 1\r\nA-First: 2\r\nZ-Last: 1\r\n\r\n"+body,
+		"POST /a?x=1&y=2 HTTP/1.1\r\nHost: example.com:8443\r\nA-First: 1\r\nA-First: 2\r\nContent-Length: 32\r\nZ-Last: 1\r\n\r\n"+body,
 		string(full.data),
-		"no Connection, Content-Length or Accept-Encoding line: the client writes none")
+		"no Connection or Accept-Encoding line: the client writes none, and the client's own Content-Length")
 
 	capped, err := dumpPipelinedRequest(req, 10)
 	require.NoError(t, err)
@@ -159,4 +159,17 @@ func TestDumpPipelinedRequestWritesWhatTheClientSends(t *testing.T) {
 	require.NotContains(t, string(custom.data), "Host: example.com:8443",
 		"a Host the caller set replaces the automatic one")
 	require.Contains(t, string(custom.data), "host: virtual.example\r\n")
+
+	req.Header["content-length"] = []string{"7"}
+	length, err := dumpPipelinedRequest(req, 0)
+	require.NoError(t, err)
+	require.NotContains(t, string(length.data), "Content-Length: 32",
+		"a Content-Length the caller set replaces the automatic one")
+	require.Contains(t, string(length.data), "content-length: 7\r\n")
+
+	empty, err := retryablehttp.NewRequest(http.MethodGet, "https://example.com/", nil)
+	require.NoError(t, err)
+	noBody, err := dumpPipelinedRequest(empty, 0)
+	require.NoError(t, err)
+	require.NotContains(t, string(noBody.data), "Content-Length", "a request without a body gets no Content-Length")
 }

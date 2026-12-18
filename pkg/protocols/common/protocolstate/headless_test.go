@@ -104,3 +104,92 @@ func TestSetupHeadlessNetworkPolicy_Nil(t *testing.T) {
 	require.NoError(t, SetupHeadlessNetworkPolicy(nil, nil))
 	require.NoError(t, SetupHeadlessNetworkPolicy(&types.Options{}, nil))
 }
+
+func TestIsHostAllowedHostnameRulesAndProxyOnly(t *testing.T) {
+	excludes := []string{"example.com", "excluded.test", `^regex\.example$`, "bücher.example", "xn--mnchen-3ya.example"}
+	var denyList []string
+	for _, target := range excludes {
+		denyList = append(denyList, excludeHostRules(target)...)
+	}
+	np, err := networkpolicy.New(networkpolicy.Options{DenyList: denyList})
+	require.NoError(t, err)
+	execID := t.Name()
+	require.NoError(t, dialers.Set(execID, &Dialers{NetworkPolicy: np, ExcludeTargets: excludes}))
+	t.Cleanup(func() { dialers.Delete(execID) })
+
+	for _, denied := range []string{
+		"http://example.com",
+		"http://example.com.",
+		"http://example.com..",
+		"http://.example.com",
+		"http://sub.example.com",
+		"http://excluded.test",
+		"http://sub.excluded.test",
+		"http://_SUB.excluded.test",
+		"http://excluded.test.",
+		"http://regex.example",
+		"http://regex.example.",
+		"http://regex.example。",
+		"http://regex.example..",
+		"http://.regex.example",
+		"http://。example.com",
+		"http://a。。example.test",
+		"http://bücher.example",
+		"http://bu\u0308cher.example",
+		"http://xn--bcher-kva.example",
+		"http://münchen.example",
+	} {
+		require.False(t, IsHostAllowed(execID, denied), "expected denied: %s", denied)
+	}
+	for _, allowed := range []string{
+		"http://notexcluded.test",
+		"http://sub.regex.example",
+		"http://proxy-only.invalid",
+	} {
+		require.True(t, IsHostAllowed(execID, allowed), "expected allowed without IP policy: %s", allowed)
+	}
+
+	// Hostname AllowList rules must be enforced with DenyList taking precedence.
+	allowNP, err := networkpolicy.New(networkpolicy.Options{
+		AllowList: []string{`(?i)(^|\.)allowed\.test$`},
+		DenyList:  []string{`(?i)^deny\.allowed\.test$`},
+	})
+	require.NoError(t, err)
+	allowExec := t.Name() + "-allow"
+	require.NoError(t, dialers.Set(allowExec, &Dialers{NetworkPolicy: allowNP}))
+	t.Cleanup(func() { dialers.Delete(allowExec) })
+
+	require.True(t, IsHostAllowed(allowExec, "http://ok.allowed.test"))
+	lookup, ok := validatePolicyHost(allowNP, "ok.allowed.test.")
+	require.True(t, ok)
+	require.Equal(t, "ok.allowed.test.", lookup, "absolute FQDN must keep trailing root dot for DNS lookup")
+	lookupFullwidth, ok := validatePolicyHost(allowNP, "ok.allowed.test。")
+	require.True(t, ok)
+	require.Equal(t, "ok.allowed.test.", lookupFullwidth, "fullwidth root dot must normalize to ASCII root dot for DNS lookup")
+	require.False(t, IsHostAllowed(allowExec, "http://.ok.allowed.test"))
+	require.False(t, IsHostAllowed(allowExec, "http://ok.allowed.test.."))
+	require.False(t, IsHostAllowed(allowExec, "http://deny.allowed.test"))
+	require.False(t, IsHostAllowed(allowExec, "http://deny.allowed.test."))
+	require.False(t, IsHostAllowed(allowExec, "http://example.com"), "AllowList must reject non-matching resolvable hosts")
+
+	// When both hostname rules and IP rules (-lna) are active, hostname deny rules,
+	// mapped metadata IPs, IPv6 zone literals, and legacy IPv4 shorthand must all be rejected.
+	lnaDeny := append([]string{}, excludeHostRules("example.com")...)
+	lnaDeny = append(lnaDeny, networkpolicy.DefaultIPv4DenylistRanges...)
+	lnaDeny = append(lnaDeny, networkpolicy.DefaultIPv6DenylistRanges...)
+	lnaDeny = append(lnaDeny, "::/128")
+	lnaDeny = append(lnaDeny, mappedDenyRanges(lnaDeny)...)
+	lnaNP, err := networkpolicy.New(networkpolicy.Options{DenyList: lnaDeny})
+	require.NoError(t, err)
+	lnaExec := t.Name() + "-lna"
+	require.NoError(t, dialers.Set(lnaExec, &Dialers{NetworkPolicy: lnaNP, ExcludeTargets: []string{"example.com", "fe80::1"}}))
+	t.Cleanup(func() { dialers.Delete(lnaExec) })
+
+	require.False(t, IsHostAllowed(lnaExec, "http://example.com."), "trailing-dot excluded host must be denied with -lna")
+	require.False(t, IsHostAllowed(lnaExec, "http://sub.example.com"), "excluded subdomain must be denied with -lna")
+	require.False(t, IsHostAllowed(lnaExec, "http://[::ffff:169.254.169.254]"), "IPv4-mapped metadata IP must be denied under -lna")
+	require.False(t, IsHostAllowed(lnaExec, "http://[fe80::1%25eth0]:8080"), "IPv6 zone literal must be denied")
+	require.False(t, IsHostAllowed(lnaExec, "http://127.1/"), "legacy IPv4 shorthand must be denied under -lna")
+	require.False(t, IsHostAllowed(lnaExec, "http://missing.invalid"), "unresolved host must fail closed under IP policy")
+	require.True(t, IsHostAllowed(lnaExec, "http://93.184.216.34"))
+}

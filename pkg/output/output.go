@@ -1,6 +1,7 @@
 package output
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	stderrors "errors"
 	"fmt"
@@ -22,7 +23,7 @@ import (
 	"go.uber.org/multierr"
 
 	"github.com/projectdiscovery/gologger"
-	"github.com/projectdiscovery/interactsh/pkg/server"
+	interactshTypes "github.com/projectdiscovery/interactsh/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/internal/colorizer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
@@ -33,11 +34,9 @@ import (
 	protocolUtils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/nucleierr"
-	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
-	osutils "github.com/projectdiscovery/utils/os"
 	unitutils "github.com/projectdiscovery/utils/unit"
 	urlutil "github.com/projectdiscovery/utils/url"
 )
@@ -96,6 +95,10 @@ type StandardWriter struct {
 	// are not recompiled on every Write call.
 	redactPatternsOnce sync.Once
 	redactSet          compiledRedaction
+
+	// templatePaths remembers where each template lives, so a scan resolves
+	// a template's relative path once instead of once per result.
+	templatePaths templatePathCache
 
 	// JSONLogRequestHook is a hook that can be used to log request/response
 	// when using custom server code with output
@@ -216,7 +219,7 @@ type ResultEvent struct {
 	// Timestamp is the time the result was found at.
 	Timestamp time.Time `json:"timestamp"`
 	// Interaction is the full details of interactsh interaction.
-	Interaction *server.Interaction `json:"interaction,omitempty"`
+	Interaction *interactshTypes.Interaction `json:"interaction,omitempty"`
 	// CURLCommand is an optional curl command to reproduce the request
 	// Only applicable if the report is for HTTP.
 	CURLCommand string `json:"curl-command,omitempty"`
@@ -383,7 +386,7 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 
 	// Enrich the result event with extra metadata on the template-path and url.
 	if event.TemplatePath != "" {
-		event.Template, event.TemplateURL = utils.TemplatePathURL(types.ToString(event.TemplatePath), types.ToString(event.TemplateID), event.TemplateVerifier)
+		event.Template, event.TemplateURL = w.templatePathURL(types.ToString(event.TemplatePath), types.ToString(event.TemplateID), types.ToString(event.TemplateVerifier))
 	}
 
 	// redact the default credential-bearing keys in addition to any
@@ -462,6 +465,12 @@ type compiledRedaction struct {
 	headers []*regexp.Regexp
 	cookies []*regexp.Regexp
 	queries []*regexp.Regexp
+	// keysLower is the lowercase form of each key, parallel to the three
+	// pattern slices, for the literal-presence fast path in redactWithSet.
+	keysLower []string
+	// keysBytes is keysLower as bytes, so the fast path can search a
+	// lowercased buffer without converting a string per key per result.
+	keysBytes [][]byte
 }
 
 func (c compiledRedaction) empty() bool {
@@ -476,6 +485,8 @@ func compileRedactPatterns(keys []string) compiledRedaction {
 		set.headers = append(set.headers, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*:\s*["']?)([^"'&\r\n]+)(["'\r\n]|$)`, quoted)))
 		set.cookies = append(set.cookies, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*=\s*["']?)([^"'&\r\n\s]*?)(;\s*[\w.-]+(?:=|;|\r|\n|$)|["'&\r\n\s]|$)`, quoted)))
 		set.queries = append(set.queries, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*=\s*["']?)([^"'&\r\n\s]*)(["'&\r\n\s]|$)`, quoted)))
+		set.keysLower = append(set.keysLower, strings.ToLower(key))
+		set.keysBytes = append(set.keysBytes, []byte(strings.ToLower(key)))
 	}
 	return set
 }
@@ -502,17 +513,65 @@ func redactWithSet(data string, set compiledRedaction) string {
 	if data == "" || set.empty() {
 		return data
 	}
-	data = applyRedact(data, set.headers)
-	if len(set.cookies) > 0 {
+	// Fast path: every redaction match begins with the key's literal text, so
+	// a key whose lowercase form is absent from the lowercased data can never
+	// match, and its regexes do not have to scan at all. One lowercase pass
+	// plus a strings.Contains per key runs at memcpy speed, while each
+	// case-insensitive regex pass costs ~3ms per 60KB of response, so a
+	// response without credential-shaped text — nearly all of them — skips
+	// essentially all redaction work. Lowercasing is not full case folding:
+	// some non-ASCII letters share a fold class without sharing a lowercase
+	// form (final sigma ς vs σ, long s ſ vs 's', and others), so keys with
+	// non-ASCII characters always run their regexes. Among ASCII letters only
+	// 's' has such a partner (ſ), so an ASCII key containing 's' is treated as
+	// present whenever ſ appears in the data.
+
+	// The presence flags live on the stack for the handful of default keys a
+	// writer normally carries, so a result that needs no redaction allocates
+	// nothing at all to find that out. A writer with more -redact keys than
+	// that allocates them instead; the stack array is only sliced when the
+	// count fits inside it.
+	var stackFlags [32]bool
+	var present []bool
+	if len(set.keysLower) <= len(stackFlags) {
+		present = stackFlags[:len(set.keysLower)]
+	} else {
+		present = make([]bool, len(set.keysLower))
+	}
+	if !set.markPresent(data, present) {
+		return data
+	}
+	data = applyRedact(data, filterPresent(set.headers, present))
+	if cookiePatterns := filterPresent(set.cookies, present); len(cookiePatterns) > 0 {
 		data = cookieHeaderValue.ReplaceAllStringFunc(data, func(match string) string {
 			parts := cookieHeaderValue.FindStringSubmatch(match)
 			if len(parts) != 3 {
 				return match
 			}
-			return parts[1] + applyRedact(parts[2], set.cookies)
+			return parts[1] + applyRedact(parts[2], cookiePatterns)
 		})
 	}
-	return redactOutsideCookieValues(data, set.queries)
+	return redactOutsideCookieValues(data, filterPresent(set.queries, present))
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// filterPresent drops the patterns whose keys the fast path proved absent.
+func filterPresent(patterns []*regexp.Regexp, present []bool) []*regexp.Regexp {
+	var out []*regexp.Regexp
+	for i, pattern := range patterns {
+		if present[i] {
+			out = append(out, pattern)
+		}
+	}
+	return out
 }
 
 func redactOutsideCookieValues(data string, patterns []*regexp.Regexp) string {
@@ -602,7 +661,12 @@ func getJSONLogRequestFromError(templatePath, input, requestType string, request
 				port = "443"
 			}
 		}
-		request.Address += ":" + port
+		if port != "" {
+			if strings.Contains(request.Address, ":") {
+				request.Address = "[" + request.Address + "]"
+			}
+			request.Address += ":" + port
+		}
 	}
 	errX := errkit.FromError(requestErr)
 	if errX == nil {
@@ -669,7 +733,7 @@ func (w *StandardWriter) WriteFailure(wrappedEvent *InternalWrappedEvent) error 
 	// if no results were found, manually create a failure event
 	event := wrappedEvent.InternalEvent
 
-	templatePath, templateURL := utils.TemplatePathURL(types.ToString(event["template-path"]), types.ToString(event["template-id"]), types.ToString(event["template-verifier"]))
+	templatePath, templateURL := w.templatePathURL(types.ToString(event["template-path"]), types.ToString(event["template-id"]), types.ToString(event["template-verifier"]))
 	var templateInfo model.Info
 	if event["template-info"] != nil {
 		templateInfo = event["template-info"].(model.Info)
@@ -689,22 +753,23 @@ func (w *StandardWriter) WriteFailure(wrappedEvent *InternalWrappedEvent) error 
 	}
 
 	data := &ResultEvent{
-		Template:      templatePath,
-		TemplateURL:   templateURL,
-		TemplateID:    types.ToString(event["template-id"]),
-		TemplatePath:  types.ToString(event["template-path"]),
-		Info:          templateInfo,
-		Type:          types.ToString(event["type"]),
-		Host:          fields.Host,
-		Path:          fields.Path,
-		Port:          fields.Port,
-		Scheme:        fields.Scheme,
-		URL:           fields.URL,
-		IP:            fields.Ip,
-		Request:       types.ToString(event["request"]),
-		Response:      response,
-		MatcherStatus: false,
-		Timestamp:     time.Now(),
+		Template:         templatePath,
+		TemplateURL:      templateURL,
+		TemplateID:       types.ToString(event["template-id"]),
+		TemplatePath:     types.ToString(event["template-path"]),
+		TemplateVerifier: types.ToString(event["template-verifier"]),
+		Info:             templateInfo,
+		Type:             types.ToString(event["type"]),
+		Host:             fields.Host,
+		Path:             fields.Path,
+		Port:             fields.Port,
+		Scheme:           fields.Scheme,
+		URL:              fields.URL,
+		IP:               fields.Ip,
+		Request:          types.ToString(event["request"]),
+		Response:         response,
+		MatcherStatus:    false,
+		Timestamp:        time.Now(),
 		//FIXME: this is workaround to encode the template when no results were found
 		TemplateEncoded: w.encodeTemplate(types.ToString(event["template-path"])),
 		Error:           types.ToString(event["error"]),
@@ -744,28 +809,63 @@ func truncateResponse(response string, limit int) string {
 	return response[:limit]
 }
 
+// maxStoredNameBytes bounds the readable part of a stored response file name.
+// The name sits under a protocol subfolder inside the store directory, so it
+// stays well inside the 255-byte limit of one path element.
+const maxStoredNameBytes = 120
+
+// unsafeFileNameChars cannot appear in a file name on every platform the CLI
+// ships for. They are replaced on all of them, so a scan writes the same layout
+// wherever it ran.
+const unsafeFileNameChars = `/\:*?"<>|`
+
+// sanitizeFileName turns a host and a template id into one path element.
+//
+// A dot and a dash are kept: foo-bar.example.com and foo.bar.example.com are
+// two hosts, and folding both to foo_bar_example_com put the responses of one
+// into the file of the other. A character a file name cannot hold becomes an
+// underscore, and a name that is too long is cut on a character boundary and
+// marked with a digest of the whole input, so two long names that share a
+// prefix stay apart.
 func sanitizeFileName(fileName string) string {
-	fileName = strings.ReplaceAll(fileName, "http:", "")
-	fileName = strings.ReplaceAll(fileName, "https:", "")
-	fileName = strings.ReplaceAll(fileName, "/", "_")
-	fileName = strings.ReplaceAll(fileName, "\\", "_")
-	fileName = strings.ReplaceAll(fileName, "-", "_")
-	fileName = strings.ReplaceAll(fileName, ".", "_")
-	if osutils.IsWindows() {
-		fileName = strings.ReplaceAll(fileName, ":", "_")
+	original := fileName
+	fileName = strings.TrimPrefix(fileName, "https://")
+	fileName = strings.TrimPrefix(fileName, "http://")
+
+	var builder strings.Builder
+	builder.Grow(len(fileName))
+	for _, char := range fileName {
+		if char < 0x20 || char == 0x7f || strings.ContainsRune(unsafeFileNameChars, char) {
+			builder.WriteRune('_')
+			continue
+		}
+		builder.WriteRune(char)
 	}
-	fileName = strings.TrimPrefix(fileName, "__")
-	return fileName
+
+	name := strings.Trim(builder.String(), ". ")
+	if name == "" {
+		return "host_" + shortDigest(original)
+	}
+	if len(name) > maxStoredNameBytes {
+		cut := maxStoredNameBytes
+		for cut > 0 && !utf8.RuneStart(name[cut]) {
+			cut--
+		}
+		name = name[:cut] + "_" + shortDigest(original)
+	}
+	return name
+}
+
+// shortDigest returns eight hexadecimal characters of the sha256 of value.
+func shortDigest(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return fmt.Sprintf("%x", sum[:4])
 }
 func (w *StandardWriter) WriteStoreDebugData(host, templateID, eventType string, data string) {
 	if w.storeResponse {
-		if len(host) > 60 {
-			host = host[:57] + "..."
-		}
-		if len(templateID) > 100 {
-			templateID = templateID[:97] + "..."
-		}
-
+		// the name is bounded and marked by sanitizeFileName: cutting the
+		// host and the id here split multi-byte characters and could not
+		// keep two long names apart
 		filename := sanitizeFileName(fmt.Sprintf("%s_%s", host, templateID))
 		subFolder := filepath.Join(w.storeResponseDir, sanitizeFileName(eventType))
 		if !fileutil.FolderExists(subFolder) {

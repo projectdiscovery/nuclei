@@ -299,3 +299,55 @@ func testAdvancedFiltering(t *testing.T, includeConditions []string, template *T
 	matched, _ := advancedFilter.Match(template, nil)
 	require.Equal(t, shouldMatch, matched, "could not get correct match")
 }
+
+// A filter value without a comma must be trimmed like each element of a
+// comma-separated one: " tech" from a config file or flag used to stay
+// " tech" and silently matched nothing.
+func TestSplitCommaTrimTrimsSingleValue(t *testing.T) {
+	require.Equal(t, []string{"tech"}, splitCommaTrim(" tech "))
+	require.Equal(t, []string{"tech"}, splitCommaTrim("Tech"))
+	require.Equal(t, []string{"cve", "2021"}, splitCommaTrim("cve, 2021"))
+	require.Equal(t, []string{"cve", "2021"}, splitCommaTrim(" cve , 2021 "))
+}
+
+// The same value reaches the filter through splitCommaTrimSet, so a padded
+// single tag must still match a template carrying it.
+func TestTagFilterMatchesPaddedSingleTag(t *testing.T) {
+	filter, err := NewTagFilter(&TagFilterConfig{Tags: []string{" tech "}})
+	require.NoError(t, err)
+
+	template := &Template{Info: model.Info{Tags: stringslice.StringSlice{Value: []string{"tech"}}}}
+	matched, err := filter.Match(template, nil)
+	require.NoError(t, err)
+	require.True(t, matched, "tag filter with a padded single value must match")
+}
+
+// -eid accepts the same wildcards as -id: the metadata index filter drops every
+// template whose id matches a pattern, so the per-template filter has to agree.
+func TestTagFilterExcludeIDWildcards(t *testing.T) {
+	filter, err := NewTagFilter(&TagFilterConfig{ExcludeIds: []string{"cve-2020-*"}})
+	require.NoError(t, err)
+
+	matched, err := filter.Match(&Template{ID: "CVE-2020-1234"}, nil)
+	require.NoError(t, err)
+	require.False(t, matched, "a wildcard exclusion must drop every id it matches")
+
+	matched, err = filter.Match(&Template{ID: "CVE-2021-1234"}, nil)
+	require.NoError(t, err)
+	require.True(t, matched, "a wildcard exclusion must keep ids it does not match")
+}
+
+// The include side already reads its entries as patterns; this is the control
+// that shows the asymmetry.
+func TestTagFilterIncludeIDWildcards(t *testing.T) {
+	filter, err := NewTagFilter(&TagFilterConfig{IncludeIds: []string{"cve-2020-*"}})
+	require.NoError(t, err)
+
+	matched, err := filter.Match(&Template{ID: "CVE-2020-1234"}, nil)
+	require.NoError(t, err)
+	require.True(t, matched, "a wildcard include must keep every id it matches")
+
+	matched, err = filter.Match(&Template{ID: "CVE-2021-1234"}, nil)
+	require.NoError(t, err)
+	require.False(t, matched, "a wildcard include must drop ids it does not match")
+}

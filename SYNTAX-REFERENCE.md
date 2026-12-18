@@ -2137,6 +2137,24 @@ Valid values:
   - <code>time_delay</code>
 
   - <code>xss_context</code>
+
+  - <code>ssti</code>
+
+  - <code>sqli_error</code>
+
+  - <code>lfi</code>
+
+  - <code>open_redirect</code>
+
+  - <code>crlf</code>
+
+  - <code>ssrf</code>
+
+  - <code>cors</code>
+
+  - <code>cmdi</code>
+
+  - <code>host_header_injection</code>
 </div>
 
 <hr />
@@ -2559,13 +2577,14 @@ matcher. Defaults to yes/no.
 
 <div class="dd">
 
-<code>min-confidence</code>  <i>float64</i>
+<code>min-confidence</code>  <i>matchers.float64</i>
 
 </div>
 <div class="dt">
 
 MinConfidence is the minimum confidence (0-1) an llm verdict needs to
-count as a match. Defaults to 0.
+count as a match. Defaults to 0.5. Set it to 0 to accept any stated
+confidence. A verdict that states no confidence never matches.
 
 </div>
 
@@ -4582,6 +4601,21 @@ description: |
 
  	 If present, specifies the WHOIS server to execute the Request on.
    Otherwise, nil enables bootstrapping
+
+</div>
+
+<hr />
+
+<div class="dd">
+
+<code>retries</code>  <i>whois.int</i>
+
+</div>
+<div class="dt">
+
+Retries is the number of times the query is sent again when it fails.
+
+Defaults to the scan's retries value. A cancelled scan is not retried.
 
 </div>
 
