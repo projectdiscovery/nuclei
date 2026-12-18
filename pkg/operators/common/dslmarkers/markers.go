@@ -316,9 +316,21 @@ func markersInLiterals(expression string, stringSpans []stringLiteralSpan) []dsl
 	var markers []dslStringMarker
 
 	for _, span := range stringSpans {
+		// A run of openers with no closing pair to its right cannot produce a
+		// marker, and rescanning the rest of the literal for every one of them is
+		// quadratic: once the last closing pair is behind an opener, stop.
+		lastClose := strings.LastIndex(expression[span.start:span.end], "}}")
+		if lastClose < 0 {
+			continue
+		}
+		lastClose += span.start
+
 		for index := span.start; index+1 < span.end; index++ {
 			if expression[index] != '{' || expression[index+1] != '{' || isEscapedAt(expression, index) {
 				continue
+			}
+			if index > lastClose {
+				break
 			}
 
 			end := markerEndIn(expression, index, span.end, span.quote)

@@ -1,7 +1,9 @@
 package dslmarkers
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
@@ -291,4 +293,18 @@ func TestResolveReadsTheMarkerAfterBracesInSeparateArguments(t *testing.T) {
 	got, err := Resolve(`concat('{{', '}}', '{{name}}')`, data, &types.Options{})
 	require.NoError(t, err, "braces split across arguments are not a marker")
 	require.Equal(t, `concat('{{', '}}', 'alice')`, got)
+}
+
+// TestMarkersInLiteralsDoesNotRescanARunOfOpeners covers a literal that opens
+// many markers and never closes one: the scan must not restart at the end of the
+// literal for every opener, which is quadratic in the run length.
+func TestMarkersInLiteralsDoesNotRescanARunOfOpeners(t *testing.T) {
+	expression := `concat('` + strings.Repeat("{{", 60000) + `')`
+
+	start := time.Now()
+	markers := markersInLiterals(expression, findStringLiteralSpans(expression))
+	elapsed := time.Since(start)
+
+	require.Empty(t, markers, "an opener with no closing pair is not a marker")
+	require.Less(t, elapsed, time.Second, "the literal is scanned once, not once per opener")
 }
