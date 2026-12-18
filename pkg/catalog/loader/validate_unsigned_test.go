@@ -334,17 +334,20 @@ workflows:
 	return workflowPath, subPath
 }
 
-// TestValidateTemplatesRejectsWorkflowWithUnsignedCodeSubtemplate covers a
-// workflow whose only step a scan drops: validation reported it valid, so a CI
-// gate passed on a workflow that runs nothing.
-func TestValidateTemplatesRejectsWorkflowWithUnsignedCodeSubtemplate(t *testing.T) {
+// TestValidateTemplatesWarnsOnWorkflowWithUnsignedCodeSubtemplate covers a
+// workflow whose only step a scan drops: validation used to report it valid
+// without a word, so a CI gate passed on a workflow that runs nothing. It now
+// names the dropped step, and passes like -validate does for the same template
+// named directly.
+func TestValidateTemplatesWarnsOnWorkflowWithUnsignedCodeSubtemplate(t *testing.T) {
 	workflowPath, subPath := writeUnsignedCodeWorkflow(t)
 
 	store, output := newValidateStore(t, "loader-workflow-unsigned-code", workflowPath)
 
-	require.Error(t, store.ValidateTemplates())
+	require.NoError(t, store.ValidateTemplates(), "a dropped step is a warning, as it is for a template named directly")
 	require.Contains(t, output.String(), subPath)
 	require.Contains(t, output.String(), "unsigned code template")
+	require.Contains(t, output.String(), "would skip")
 }
 
 // TestScanStillRunsWorkflowWithUnsignedCodeSubtemplate keeps the change to
@@ -362,6 +365,33 @@ func TestScanStillRunsWorkflowWithUnsignedCodeSubtemplate(t *testing.T) {
 	require.Empty(t, loaded[0].Workflows[0].Executers, "the unverified code step is still dropped")
 }
 
+// TestValidateTemplatesStillRejectsBrokenNestedStep keeps the other half of the
+// rule: a step a scan would drop is a warning, but a nested step the parser
+// cannot read at all is still a failure under -validate.
+func TestValidateTemplatesStillRejectsBrokenNestedStep(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base.yaml")
+	require.NoError(t, os.WriteFile(base, []byte(nestedBaseTemplate), 0o600))
+
+	workflowPath := filepath.Join(dir, "nested-broken.yaml")
+	require.NoError(t, os.WriteFile(workflowPath, []byte(fmt.Sprintf(`id: workflow-nested-broken
+
+info:
+  name: Workflow nested broken
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: %s
+    subtemplates:
+      - template: ""
+`, base)), 0o600))
+
+	store, _ := newValidateStore(t, "loader-workflow-nested-broken", workflowPath)
+
+	require.Error(t, store.ValidateTemplates(), "a nested step with nothing in it is a structural failure")
+}
+
 const nestedBaseTemplate = `id: nested-base
 
 info:
@@ -375,11 +405,10 @@ http:
       - "{{BaseURL}}"
 `
 
-// TestValidateTemplatesRejectsNestedUnsignedCodeSubtemplate covers the usual
+// TestValidateTemplatesWarnsOnNestedUnsignedCodeSubtemplate covers the usual
 // workflow shape: the unsigned code template is named by a step nested under
-// another step, and the parser warned about that step instead of returning its
-// error, so validation passed on a workflow whose nested step a scan drops.
-func TestValidateTemplatesRejectsNestedUnsignedCodeSubtemplate(t *testing.T) {
+// another step, which a scan drops without a word.
+func TestValidateTemplatesWarnsOnNestedUnsignedCodeSubtemplate(t *testing.T) {
 	dir := t.TempDir()
 	base := filepath.Join(dir, "base.yaml")
 	require.NoError(t, os.WriteFile(base, []byte(nestedBaseTemplate), 0o600))
@@ -402,7 +431,7 @@ workflows:
 
 	store, output := newValidateStore(t, "loader-workflow-nested-unsigned-code", workflowPath)
 
-	require.Error(t, store.ValidateTemplates())
+	require.NoError(t, store.ValidateTemplates())
 	require.Contains(t, output.String(), subPath)
 	require.Contains(t, output.String(), "unsigned code template")
 }
