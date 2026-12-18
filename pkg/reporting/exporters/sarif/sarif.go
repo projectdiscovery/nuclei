@@ -243,6 +243,14 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 	}
 
 	location := buildLocation(event, resultTarget)
+	resultProperties := buildResultProperties(event, resultTarget)
+	if event.Confidence != "" {
+		if resultProperties == nil {
+			resultProperties = map[string]interface{}{}
+		}
+		resultProperties["confidence"] = event.Confidence
+		resultProperties["confidence-score"] = event.ConfidenceScore
+	}
 
 	// Work on a copy: every exporter is handed the same event. The curl
 	// command is a rendering of the raw request, headers and cookies
@@ -267,7 +275,7 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 		Rule: sarif.ReportingDescriptorReference{
 			Id: ruleID,
 		},
-		Properties: buildResultProperties(event, resultTarget),
+		Properties: resultProperties,
 	}
 
 	exporter.sarif.RegisterResult(*result)
