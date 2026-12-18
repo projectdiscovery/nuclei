@@ -602,3 +602,34 @@ func TestDigestComparedWhenCheckpointFileDisappears(t *testing.T) {
 
 	require.Empty(t, loaded.ResumeFrom, "the saved positions index a list this run does not iterate")
 }
+
+// A save that runs before the list is final, as the hang monitor's does during
+// preflight, caches a digest of the unfiltered list. Preflight then replaces the
+// provider, and a later save must write the digest of the list the engine
+// iterates, not the one cached before it.
+func TestFreshScanSaveBeforePreflightDoesNotKeepTheOldDigest(t *testing.T) {
+	base := &inputsProvider{inputs: []string{"a", "b", "c"}}
+
+	//nolint:exhaustruct,exhaustruct_v5 // only the fields under test are set
+	runner := &Runner{inputProvider: base, resumeCfg: types.NewResumeCfg()}
+
+	early := runner.savedInputsDigest()
+	require.Equal(t, inputsDigest(base), early, "the early save describes the list as it was")
+
+	// preflight keeps only the targets that resolved and had the port
+	allowed := mapsutil.NewSyncLockMap[string, struct{}]()
+	for _, input := range []string{"b", "c"} {
+		value := contextargs.NewMetaInput()
+		value.Input = input
+		key, err := value.MarshalString()
+		require.NoError(t, err)
+		_ = allowed.Set(key, struct{}{})
+	}
+	runner.inputProvider = &filteringInputProvider{base: base, allowed: allowed, allowCnt: 2}
+
+	runner.applyInputsDigest()
+
+	require.Equal(t, inputsDigest(runner.inputProvider), runner.savedInputsDigest(),
+		"the checkpoint describes the list the engine iterates, not the one saved before preflight")
+	require.NotEqual(t, early, runner.savedInputsDigest())
+}

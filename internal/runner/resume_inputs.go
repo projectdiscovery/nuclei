@@ -90,6 +90,14 @@ func (r *Runner) applyInputsDigest() {
 	// compiled that index into a list this run does not iterate. A scan that
 	// loaded nothing pays nothing: the pass is not free on a large list.
 	if !r.resumeCfgLoaded {
+		// A save that ran before the list was final, as the hang monitor's does
+		// during preflight, cached the digest of a list this run no longer
+		// iterates. Nothing in a fresh scan compares against it, and a later
+		// save would write it beside positions that index the final list, so the
+		// cache is dropped here rather than reused.
+		r.resumeInputsDigestMu.Lock()
+		r.resumeInputsDigest = ""
+		r.resumeInputsDigestMu.Unlock()
 		return
 	}
 
