@@ -33,6 +33,16 @@ const (
 	appendEndpoint = "/v1/scans/%s/import"
 	flushTimer     = time.Minute
 	MaxChunkSize   = 4 * unitutils.Mega // 4 MB
+	// maxQueuedRecords bounds the records waiting for an upload. The uploader
+	// reads the results pipe and uploads from one goroutine, so without a queue
+	// the pipe fills while an upload is in flight and every executor writing a
+	// result waits for the network. A record beyond this bound is dropped and
+	// counted rather than held in memory without limit.
+	maxQueuedRecords = 4096
+	// maxQueuedBytes bounds the queued records by size as well. A record can
+	// carry a raw response of about a megabyte, so a count alone would let a
+	// stalled upload hold gigabytes.
+	maxQueuedBytes = 64 * unitutils.Mega
 	xidRe          = `^[a-z0-9]{20}$`
 	teamIDHeader   = "X-Team-Id"
 	NoneTeamID     = "none"
@@ -58,8 +68,12 @@ type UploadWriter struct {
 	scanID    string
 	scanName  string
 	counter   atomic.Int32
-	TeamID    string
-	Logger    *gologger.Logger
+	dropped   atomic.Int64
+	// queuedBytes is the size of the records waiting in the upload queue. It is
+	// approximate under concurrency, which is enough to bound memory.
+	queuedBytes atomic.Int64
+	TeamID      string
+	Logger      *gologger.Logger
 }
 
 // NewUploadWriter creates a new upload writer
@@ -157,7 +171,7 @@ func (u *UploadWriter) SetTeamID(id string) {
 
 func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 	reader := bufio.NewReader(r)
-	ch := make(chan string, 4)
+	ch := make(chan string, maxQueuedRecords)
 
 	// continuously read from the reader and send to channel
 	go func() {
@@ -171,28 +185,49 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 				return
 			}
 			u.counter.Add(1)
+			if u.queuedBytes.Load()+int64(len(data)) > maxQueuedBytes {
+				u.dropped.Add(1)
+				continue
+			}
 			select {
 			case ch <- data:
+				u.queuedBytes.Add(int64(len(data)))
 			case <-ctx.Done():
 				// the uploader is gone. Keep reading so writers of the
 				// pipe never block on a reader that stopped, and drop
 				// what is left.
 				_, _ = io.Copy(io.Discard, reader)
 				return
+			default:
+				// The uploader is behind by more than the queue holds. The
+				// record is dropped and counted: blocking here would stop the
+				// scan on the cloud's upload speed.
+				u.dropped.Add(1)
 			}
 		}
 	}()
 
-	// done is signalled once, after the final flush
+	// done is signalled once, after the final flush and after the lines that
+	// say what the scan lost. Close waits on it, so a warning about dropped
+	// results is written before the process is allowed to exit: a scan that
+	// ends right after Close would otherwise cut it off, and the only sign of
+	// lost results would be gone.
 	defer func() {
-		u.done <- struct{}{}
-		close(u.done)
+		dropped := u.dropped.Load()
+		if dropped > 0 {
+			u.Logger.Warning().Msgf("Dropped %d scan result(s) the cloud uploader could not keep up with", dropped)
+		}
+		// counter counts the records read from the pipe, so the records dropped
+		// ahead of the uploader are not among those uploaded.
+		uploaded := int64(u.counter.Load()) - dropped
 		// if no scanid is generated no results were uploaded
 		if scanID := u.getScanID(); scanID == "" {
 			u.Logger.Verbose().Msgf("Scan results upload to cloud skipped, no results found to upload")
 		} else {
-			u.Logger.Info().Msgf("%v Scan results uploaded to cloud, you can view scan results at %v", u.counter.Load(), getScanDashBoardURL(scanID, u.getTeamID()))
+			u.Logger.Info().Msgf("%v Scan results uploaded to cloud, you can view scan results at %v", uploaded, getScanDashBoardURL(scanID, u.getTeamID()))
 		}
+		u.done <- struct{}{}
+		close(u.done)
 	}()
 	// temporary buffer to store the results
 	buff := &bytes.Buffer{}
@@ -223,6 +258,7 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 				flush()
 				return
 			}
+			u.queuedBytes.Add(-int64(len(line)))
 			if buff.Len() > 0 && buff.Len()+len(line) > MaxChunkSize {
 				// flush existing buffer, the line goes into the next chunk. The
 				// upload client has already retried, so a chunk that still fails

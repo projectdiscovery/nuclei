@@ -40,6 +40,7 @@ import (
 	"github.com/logrusorgru/aurora/v4"
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/ratelimit"
+	"go.uber.org/multierr"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/colorizer"
 	"github.com/projectdiscovery/nuclei/v3/internal/httpapi"
@@ -603,7 +604,18 @@ func (r *Runner) setupPDCPUpload(writer output.Writer) output.Writer {
 
 // RunEnumeration sets up the input layer for giving input nuclei.
 // binary and runs the actual enumeration
-func (r *Runner) RunEnumeration() error {
+func (r *Runner) RunEnumeration() (err error) {
+	// A result that reached the writer but not the file is a scan that reports
+	// success over a truncated output. Flush what is buffered on every return
+	// path, including the ones that end before the scan runs, and report the
+	// first error the writer recorded.
+	defer func() {
+		if outputErr := flushOutput(r.output); outputErr != nil {
+			r.Logger.Error().Msgf("Could not write every result: %s", outputErr)
+			err = multierr.Combine(err, outputErr)
+		}
+	}()
+
 	// Reset connection-reuse counters so the summary logged on Close()
 	// reflects only this run, not totals accumulated across multiple
 	// in-process executions (e.g. SDK / embedded usage).
@@ -1005,6 +1017,27 @@ func (r *Runner) RunEnumeration() error {
 	}
 
 	return err
+}
+
+// flushOutput flushes the writers that buffer results and returns the first
+// error recorded while results were written, so a scan can end with it instead
+// of reporting success over an output it did not finish.
+func flushOutput(out output.Writer) error {
+	if out == nil {
+		return nil
+	}
+	var errs []error
+	if buffer, ok := out.(interface{ Flush() error }); ok {
+		if err := buffer.Flush(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if reporter, ok := out.(interface{ WriteError() error }); ok {
+		if err := reporter.WriteError(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return multierr.Combine(errs...)
 }
 
 func (r *Runner) loadIgnoreFile() error {
