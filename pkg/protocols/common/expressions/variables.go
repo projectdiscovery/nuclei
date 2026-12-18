@@ -576,10 +576,14 @@ type ValueAnalysis struct {
 // It reads the value the way the renderer does, so a caller can work out which
 // values have to be evaluated before it, and which of them can be kept.
 func AnalyzeValue(data string) ValueAnalysis {
+	return analyzeValue(data, nil)
+}
+
+func analyzeValue(data string, declared map[string]struct{}) ValueAnalysis {
 	matches, complete := scanVariableMatches(data)
 
 	return ValueAnalysis{
-		Names:       referencedNames(data, matches),
+		Names:       referencedNames(data, matches, declared),
 		CallsHelper: callsHelper(matches),
 		Complete:    complete,
 	}
@@ -595,6 +599,14 @@ func ReferencedNames(data string) []string {
 	return AnalyzeValue(data).Names
 }
 
+// ReferencedNamesWithDeclared returns the names data reads when declared holds
+// the keys a plain placeholder can name. A marker whose whole text is a
+// declared key reads only that key, so the expression tokens of a hyphenated
+// key such as {{x-csrf-token}} are not reported as separate reads.
+func ReferencedNamesWithDeclared(data string, declared map[string]struct{}) []string {
+	return analyzeValue(data, declared).Names
+}
+
 // CallsHelper reports whether any marker in data calls a helper. A helper can
 // read state that is only there while a scan runs, such as the scan's network
 // authority or the clock, so a value that calls one is not a fixed value.
@@ -603,8 +615,8 @@ func CallsHelper(data string) bool {
 }
 
 // referencedNames returns the names the markers in matches read.
-func referencedNames(data string, matches [][]string) []string {
-	reads := braceReferences(data, matches)
+func referencedNames(data string, matches [][]string, declared map[string]struct{}) []string {
+	reads := braceReferences(data, matches, declared)
 	reads = append(reads, sectionReferences(data)...)
 	slices.SortStableFunc(reads, func(a, b referencedName) int { return a.pos - b.pos })
 
@@ -647,7 +659,7 @@ func callsHelper(matches [][]string) bool {
 
 // braceReferences returns the names read by the {{ }} markers in data, whose
 // matches are the ones scanVariableMatches found.
-func braceReferences(data string, matches [][]string) []referencedName {
+func braceReferences(data string, matches [][]string, declared map[string]struct{}) []referencedName {
 	var reads []referencedName
 
 	// Markers are returned in order, so each one is found after the last.
@@ -666,13 +678,23 @@ func braceReferences(data string, matches [][]string) []referencedName {
 		pos += searched
 		searched = pos + len(match[0])
 
-		// A marker that names no variable can still name a key: a key does not
-		// have to be an identifier, so "{{123}}" reads the key "123" even
-		// though it parses as a number. The renderer gives an exact key
-		// precedence over the expression the marker parses to, so a marker that
-		// is not a call is a candidate in its own right as well: "{{a+b}}" reads
-		// the key "a+b" when one is declared. The caller drops the candidates
-		// that are not declared keys.
+		// A marker that names a declared key, or that is a single name, reads
+		// that name alone. The expression parser reads the hyphens in
+		// "{{x-csrf-token}}" as a subtraction and would report "token" as a
+		// dependency, which closes a cycle when a declared key of that spelling
+		// exists, even though the renderer substitutes the whole name by exact
+		// lookup.
+		if _, isDeclared := declared[match[1]]; isDeclared || markerNameOnly(match[1]) {
+			reads = append(reads, referencedName{pos: pos, name: match[1]})
+
+			continue
+		}
+
+		// The renderer gives an exact key precedence over the expression the
+		// marker parses to, so the marker's own text is a candidate name beside
+		// the names it reads. A call is the exception, unless it fails to parse
+		// or reads nothing. The caller drops the candidates that are not
+		// declared keys.
 		//
 		// A marker whose text holds another marker reads that inner marker's
 		// names too: the inner marker is replaced before the outer expression is
@@ -685,7 +707,7 @@ func braceReferences(data string, matches [][]string) []referencedName {
 				if nameOffset < 0 {
 					nameOffset = 0
 				}
-				nestedReads = braceReferences(match[1], nestedMatches)
+				nestedReads = braceReferences(match[1], nestedMatches, declared)
 				for index := range nestedReads {
 					nestedReads[index].pos += pos + nameOffset
 				}
@@ -708,6 +730,27 @@ func braceReferences(data string, matches [][]string) []referencedName {
 	}
 
 	return reads
+}
+
+// markerNameOnly reports whether the text between two braces is a single name
+// rather than an expression: letters, digits, underscores, hyphens and dots. A
+// name can hold a hyphen or a dot, which the expression parser reads as an
+// operator or a field, and the renderer still substitutes the whole name.
+func markerNameOnly(text string) bool {
+	if text == "" {
+		return false
+	}
+
+	for index := 0; index < len(text); index++ {
+		switch char := text[index]; {
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9':
+		case char == '_' || char == '-' || char == '.':
+		default:
+			return false
+		}
+	}
+
+	return true
 }
 
 // isCallMarker reports whether a marker is a helper call, whose arguments name

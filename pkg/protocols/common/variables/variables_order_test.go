@@ -77,6 +77,23 @@ variables:
 	require.Equal(t, "value-tail", got["first"])
 }
 
+// TestEvaluateResolvesHyphenatedReferenceWithTokenNames covers a declared
+// hyphenated key whose pieces are also declared keys: the full key is the
+// dependency, not a false cycle through the piece names.
+func TestEvaluateResolvesHyphenatedReferenceWithTokenNames(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  token: "{{header}}"
+  header: "{{x-csrf-token}}"
+  "x-csrf-token": "value"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "value", got["token"])
+	require.Equal(t, "value", got["header"])
+	require.Equal(t, "value", got["x-csrf-token"])
+}
+
 // TestEvaluateKeepsCycle covers values that read each other: the evaluation
 // ends, and every value stays as written.
 func TestEvaluateKeepsCycle(t *testing.T) {
@@ -208,6 +225,37 @@ variables:
 
 	got := variables.Evaluate(map[string]interface{}{})
 	require.Equal(t, "value-tail", got["first"])
+}
+
+// TestEvaluateResolvesHyphenatedKey covers a declared key that holds a hyphen:
+// the marker names the key exactly, even though the expression parser reads the
+// hyphen as a subtraction.
+func TestEvaluateResolvesHyphenatedKey(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  first: "{{user-token}}-tail"
+  "user-token": "{{Host}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "example.com-tail", got["first"])
+}
+
+// TestEvaluateResolvesRuntimeHyphenatedKey covers a key that is not declared in
+// the template but arrives with the runtime data, such as an extracted
+// x-csrf-token. The marker names that key, so the expression parser reading the
+// hyphens as subtraction must not make a declared key of the same spelling a
+// dependency: that closes a cycle and leaves the value unresolved.
+func TestEvaluateResolvesRuntimeHyphenatedKey(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  alias: "{{header}}"
+  header: "{{x-csrf-token}}-{{Host}}"
+  token: "{{alias}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com", "x-csrf-token": "value"})
+	require.Equal(t, "value-example.com", got["alias"])
 }
 
 // TestCloneKeepsEvaluationOrder covers a cloned Variable, which the template

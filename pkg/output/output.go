@@ -34,7 +34,6 @@ import (
 	protocolUtils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/nucleierr"
-	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
@@ -96,6 +95,10 @@ type StandardWriter struct {
 	// are not recompiled on every Write call.
 	redactPatternsOnce sync.Once
 	redactSet          compiledRedaction
+
+	// templatePaths remembers where each template lives, so a scan resolves
+	// a template's relative path once instead of once per result.
+	templatePaths templatePathCache
 
 	// JSONLogRequestHook is a hook that can be used to log request/response
 	// when using custom server code with output
@@ -383,7 +386,7 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 
 	// Enrich the result event with extra metadata on the template-path and url.
 	if event.TemplatePath != "" {
-		event.Template, event.TemplateURL = utils.TemplatePathURL(types.ToString(event.TemplatePath), types.ToString(event.TemplateID), event.TemplateVerifier)
+		event.Template, event.TemplateURL = w.templatePathURL(types.ToString(event.TemplatePath), types.ToString(event.TemplateID), types.ToString(event.TemplateVerifier))
 	}
 
 	// redact the default credential-bearing keys in addition to any
@@ -465,6 +468,9 @@ type compiledRedaction struct {
 	// keysLower is the lowercase form of each key, parallel to the three
 	// pattern slices, for the literal-presence fast path in redactWithSet.
 	keysLower []string
+	// keysBytes is keysLower as bytes, so the fast path can search a
+	// lowercased buffer without converting a string per key per result.
+	keysBytes [][]byte
 }
 
 func (c compiledRedaction) empty() bool {
@@ -480,6 +486,7 @@ func compileRedactPatterns(keys []string) compiledRedaction {
 		set.cookies = append(set.cookies, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*=\s*["']?)([^"'&\r\n\s]*?)(;\s*[\w.-]+(?:=|;|\r|\n|$)|["'&\r\n\s]|$)`, quoted)))
 		set.queries = append(set.queries, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*=\s*["']?)([^"'&\r\n\s]*)(["'&\r\n\s]|$)`, quoted)))
 		set.keysLower = append(set.keysLower, strings.ToLower(key))
+		set.keysBytes = append(set.keysBytes, []byte(strings.ToLower(key)))
 	}
 	return set
 }
@@ -518,15 +525,20 @@ func redactWithSet(data string, set compiledRedaction) string {
 	// non-ASCII characters always run their regexes. Among ASCII letters only
 	// 's' has such a partner (ſ), so an ASCII key containing 's' is treated as
 	// present whenever ſ appears in the data.
-	lower := strings.ToLower(data)
-	longS := strings.ContainsRune(lower, 'ſ')
-	present := make([]bool, len(set.keysLower))
-	any := false
-	for i, key := range set.keysLower {
-		present[i] = !isASCII(key) || strings.Contains(lower, key) || (longS && strings.ContainsRune(key, 's'))
-		any = any || present[i]
+
+	// The presence flags live on the stack for the handful of default keys a
+	// writer normally carries, so a result that needs no redaction allocates
+	// nothing at all to find that out. A writer with more -redact keys than
+	// that allocates them instead; the stack array is only sliced when the
+	// count fits inside it.
+	var stackFlags [32]bool
+	var present []bool
+	if len(set.keysLower) <= len(stackFlags) {
+		present = stackFlags[:len(set.keysLower)]
+	} else {
+		present = make([]bool, len(set.keysLower))
 	}
-	if !any {
+	if !set.markPresent(data, present) {
 		return data
 	}
 	data = applyRedact(data, filterPresent(set.headers, present))
@@ -649,7 +661,12 @@ func getJSONLogRequestFromError(templatePath, input, requestType string, request
 				port = "443"
 			}
 		}
-		request.Address += ":" + port
+		if port != "" {
+			if strings.Contains(request.Address, ":") {
+				request.Address = "[" + request.Address + "]"
+			}
+			request.Address += ":" + port
+		}
 	}
 	errX := errkit.FromError(requestErr)
 	if errX == nil {
@@ -716,7 +733,7 @@ func (w *StandardWriter) WriteFailure(wrappedEvent *InternalWrappedEvent) error 
 	// if no results were found, manually create a failure event
 	event := wrappedEvent.InternalEvent
 
-	templatePath, templateURL := utils.TemplatePathURL(types.ToString(event["template-path"]), types.ToString(event["template-id"]), types.ToString(event["template-verifier"]))
+	templatePath, templateURL := w.templatePathURL(types.ToString(event["template-path"]), types.ToString(event["template-id"]), types.ToString(event["template-verifier"]))
 	var templateInfo model.Info
 	if event["template-info"] != nil {
 		templateInfo = event["template-info"].(model.Info)
@@ -736,22 +753,23 @@ func (w *StandardWriter) WriteFailure(wrappedEvent *InternalWrappedEvent) error 
 	}
 
 	data := &ResultEvent{
-		Template:      templatePath,
-		TemplateURL:   templateURL,
-		TemplateID:    types.ToString(event["template-id"]),
-		TemplatePath:  types.ToString(event["template-path"]),
-		Info:          templateInfo,
-		Type:          types.ToString(event["type"]),
-		Host:          fields.Host,
-		Path:          fields.Path,
-		Port:          fields.Port,
-		Scheme:        fields.Scheme,
-		URL:           fields.URL,
-		IP:            fields.Ip,
-		Request:       types.ToString(event["request"]),
-		Response:      response,
-		MatcherStatus: false,
-		Timestamp:     time.Now(),
+		Template:         templatePath,
+		TemplateURL:      templateURL,
+		TemplateID:       types.ToString(event["template-id"]),
+		TemplatePath:     types.ToString(event["template-path"]),
+		TemplateVerifier: types.ToString(event["template-verifier"]),
+		Info:             templateInfo,
+		Type:             types.ToString(event["type"]),
+		Host:             fields.Host,
+		Path:             fields.Path,
+		Port:             fields.Port,
+		Scheme:           fields.Scheme,
+		URL:              fields.URL,
+		IP:               fields.Ip,
+		Request:          types.ToString(event["request"]),
+		Response:         response,
+		MatcherStatus:    false,
+		Timestamp:        time.Now(),
 		//FIXME: this is workaround to encode the template when no results were found
 		TemplateEncoded: w.encodeTemplate(types.ToString(event["template-path"])),
 		Error:           types.ToString(event["error"]),

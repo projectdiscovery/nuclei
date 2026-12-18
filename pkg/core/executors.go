@@ -107,6 +107,14 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templ
 
 	currentInfo, resumeFromInfo := e.resumeInfo(template.ID)
 
+	// A checkpoint's positions are indexes into the input list it was written for,
+	// so a window that starts past this run's last input describes another list.
+	resumeFromInfo = e.resumeWindowOrNone(template.ID, target.Count(), resumeFromInfo)
+
+	resumeCompleted := resumeFromInfo.IsCompleted()
+	resumeSkipUnder := resumeFromInfo.GetSkipUnder()
+	resumeDoAbove := resumeFromInfo.GetDoAbove()
+
 	// track progression
 	cleanupInFlight := func(index uint32) {
 		currentInfo.Lock()
@@ -165,17 +173,17 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templ
 		// Best effort to track the host progression
 		// skips indexes lower than the minimum in-flight at interruption time
 		var skip bool
-		if resumeFromInfo.IsCompleted() { // the template was completed
+		if resumeCompleted { // the template was completed
 			e.options.Logger.Debug().Msgf("[%s] Skipping \"%s\": Resume - Template already completed", template.ID, scannedValue.Input)
 			skip = true
-		} else if index < resumeFromInfo.GetSkipUnder() { // index lower than the sliding window (bulk-size)
+		} else if index < resumeSkipUnder { // index lower than the sliding window (bulk-size)
 			e.options.Logger.Debug().Msgf("[%s] Skipping \"%s\": Resume - Target already processed", template.ID, scannedValue.Input)
 			skip = true
 		} else if resumeFromInfo.IsInFlight(index) { // the target wasn't completed successfully
 			e.options.Logger.Debug().Msgf("[%s] Repeating \"%s\": Resume - Target wasn't completed", template.ID, scannedValue.Input)
 			// skip is already false, but leaving it here for clarity
 			skip = false
-		} else if index > resumeFromInfo.GetDoAbove() { // index above the sliding window (bulk-size)
+		} else if index > resumeDoAbove { // index above the sliding window (bulk-size)
 			// skip is already false - but leaving it here for clarity
 			skip = false
 		}
@@ -248,6 +256,21 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templ
 	currentInfo.Lock()
 	currentInfo.Completed = true
 	currentInfo.Unlock()
+}
+
+// resumeWindowOrNone drops a saved resume window that starts past the last
+// input of this run: the list has shrunk since the checkpoint was written, so
+// every position points at another target, or at none, and the skip to the
+// window would drop this run's whole input list without a single request.
+// Running every input again only repeats work, so an empty window, which means
+// no progress, describes this run better.
+func (e *Engine) resumeWindowOrNone(label string, inputs int64, resumeFromInfo *generalTypes.ResumeInfo) *generalTypes.ResumeInfo {
+	if resumeFromInfo.IsCompleted() || inputs <= 0 || int64(resumeFromInfo.GetSkipUnder()) < inputs {
+		return resumeFromInfo
+	}
+
+	e.options.Logger.Warning().Msgf("[%s] Ignoring the saved resume position: it starts at target %d, past the %d targets of this run", label, resumeFromInfo.GetSkipUnder()+1, inputs)
+	return new(generalTypes.ResumeInfo)
 }
 
 // resumeInfo returns the progress under key in this scan and in the scan it
