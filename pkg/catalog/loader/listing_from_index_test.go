@@ -378,6 +378,11 @@ func TestUnreadableTemplateIsNotCachedAsValidated(t *testing.T) {
 	store := listingStore(t, root, index)
 	require.NoError(t, os.Chmod(path, 0o000))
 	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	// Windows does not make a file unreadable through its permissions, and a test
+	// running as root can read it anyway: the case cannot be set up there.
+	if _, err := os.ReadFile(path); err == nil {
+		t.Skip("this platform still reads a file with no permissions")
+	}
 
 	metadata := store.cacheValidatedMetadata(path, &templates.Template{ID: "listing-unreadable"}, nil)
 	require.Equal(t, metadataindex.ValidationUnknown, metadata.Validation,
