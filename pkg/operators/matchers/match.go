@@ -13,7 +13,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
-	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 )
@@ -351,8 +351,8 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 
 	// Iterate over all the expressions accepted as valid
 	for i, expression := range matcher.dslCompiled {
-		if varErr := expressions.ContainsUnresolvedVariables(expression.String()); varErr != nil {
-			resolvedExpression, err := resolveDSLStringMarkers(expression.String(), data, ctx)
+		if dslmarkers.HasMarkers(expression.String()) {
+			resolvedExpression, err := dslmarkers.Resolve(expression.String(), data, ctx)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
 				if matcher.condition == ANDCondition {

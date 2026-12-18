@@ -332,7 +332,7 @@ func unresolvedVarMarkers(vars []string, base map[string]any) string {
 			if len(match) < 2 {
 				continue
 			}
-			if numericalExpressionRegex.MatchString(match[1]) || hasLiteralsOnly(match[1]) {
+			if !hasUnresolvedNestedMarker(match[1]) && (numericalExpressionRegex.MatchString(match[1]) || hasLiteralsOnly(match[1])) {
 				continue
 			}
 			full := marker.ParenthesisOpen + match[1] + marker.ParenthesisClose

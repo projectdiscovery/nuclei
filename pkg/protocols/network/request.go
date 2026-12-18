@@ -240,6 +240,10 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 	scope := request.options.NewVariablesScope(variables)
 
 	request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
+	if request.options.Flow != "" {
+		scope.AddData(metadata)
+		request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	}
 	scope.AddData(request.options.Constants)
 
 	evaluation := request.options.Variables.EvaluateWithInteractshScope(scope, request.options.Interactsh)
@@ -248,6 +252,9 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 	// add template ctx variables to varMap
 	if request.options.HasTemplateCtx(input.MetaInput) {
 		variables = generators.MergeMaps(variables, request.options.GetTemplateCtx(input.MetaInput).GetAll())
+	}
+	if request.options.Flow != "" {
+		variables = generators.MergeMaps(variables, metadata, variablesMap)
 	}
 
 	variables = generators.MergeMaps(variablesMap, variables, request.options.Constants)

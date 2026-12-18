@@ -86,6 +86,26 @@ func (s *Scope) AddTemplateValue(key string, value interface{}) *Scope {
 	return s
 }
 
+// overridesVariable reports whether the scope supplies data for a key the
+// variables also declare, which is what replaces a value a static value was
+// worked out from.
+func (s *Scope) overridesVariable(variables *Variable) bool {
+	if s == nil {
+		return false
+	}
+
+	for key, value := range s.values {
+		if value.kind != scopeValueData {
+			continue
+		}
+		if _, ok := variables.Get(key); ok {
+			return true
+		}
+	}
+
+	return false
+}
+
 // Values returns a plain value map for render evaluation.
 func (s *Scope) Values() map[string]interface{} {
 	if s == nil || len(s.values) == 0 {
