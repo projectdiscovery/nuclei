@@ -9,6 +9,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/retryabledns"
+	sliceutil "github.com/projectdiscovery/utils/slice"
 )
 
 var (
@@ -103,6 +104,23 @@ func (c *clientCache) size() int {
 	return c.order.Len()
 }
 
+// startAtFirstResolver rotates the deduplicated resolver list right by one,
+// because retryabledns increments its counter before reading the list and
+// would otherwise start at the second resolver.
+func startAtFirstResolver(resolvers []string) []string {
+	if len(resolvers) < 2 {
+		return resolvers
+	}
+	resolvers = sliceutil.Dedupe(resolvers)
+	if len(resolvers) < 2 {
+		return resolvers
+	}
+	rotated := make([]string, len(resolvers))
+	rotated[0] = resolvers[len(resolvers)-1]
+	copy(rotated[1:], resolvers[:len(resolvers)-1])
+	return rotated
+}
+
 // Init initializes the client pool implementation.
 // Each resolver list gets its own client, so a later scan is not stuck with the first scan's resolvers.
 func Init(options *types.Options) error {
@@ -161,7 +179,7 @@ func cachedClient(resolvers []string, proxy string) (*Client, error) {
 		return client, nil
 	}
 	dnsClient, err := retryabledns.NewWithOptions(retryabledns.Options{
-		BaseResolvers: resolvers,
+		BaseResolvers: startAtFirstResolver(resolvers),
 		MaxRetries:    1,
 		Timeout:       retryabledns.DefaultOptions.Timeout,
 		Proxy:         proxy,
@@ -221,8 +239,8 @@ func Get(options *types.Options, configuration *Configuration) (*Client, error) 
 	}
 
 	dnsClient, err := retryabledns.NewWithOptions(retryabledns.Options{
-		BaseResolvers: resolvers,
-		MaxRetries:    configuration.Retries,
+		BaseResolvers: startAtFirstResolver(resolvers),
+		MaxRetries:    max(configuration.Retries, 1),
 		Timeout:       retryabledns.DefaultOptions.Timeout,
 		Proxy:         proxy,
 	})
