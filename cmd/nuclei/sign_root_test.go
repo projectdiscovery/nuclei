@@ -17,6 +17,24 @@ func TestSignResolvesAnExplicitRelativeRoot(t *testing.T) {
 		return
 	}
 
+	for _, tc := range []struct {
+		name       string
+		directory  string
+		unreadable bool
+		wantError  bool
+	}{
+		{name: "readable excluded directory", directory: "helpers"},
+		{name: "unreadable excluded directory", directory: "HeLpErS", unreadable: true},
+		{name: "unreadable eligible directory", directory: "zzz", unreadable: true, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkSigningWalk(t, childEnv, tc.directory, tc.unreadable, tc.wantError)
+		})
+	}
+}
+
+func checkSigningWalk(t *testing.T, childEnv, directory string, unreadable, wantError bool) {
+	t.Helper()
 	root := t.TempDir()
 	templateDir := filepath.Join(root, "helpers", "http")
 	require.NoError(t, os.MkdirAll(templateDir, 0o700))
@@ -31,10 +49,19 @@ http:
     path:
       - "{{BaseURL}}"
 `), 0o600))
-	nested := filepath.Join(templateDir, "helpers")
+	nested := filepath.Join(templateDir, directory)
 	require.NoError(t, os.Mkdir(nested, 0o700))
 	nestedFile := filepath.Join(nested, "not-a-template.yaml")
 	require.NoError(t, os.WriteFile(nestedFile, []byte("not: [yaml\n"), 0o600))
+	if unreadable {
+		if err := os.Chmod(nested, 0); err != nil {
+			t.Skipf("could not set restrictive directory permissions: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(nested, 0o700) })
+		if _, err := os.ReadDir(nested); err == nil {
+			t.Skip("directory permissions are not enforced for this user")
+		}
+	}
 
 	keyDir, err := filepath.Abs(filepath.Join("..", "..", "pkg", "templates", "signer", "testdata"))
 	require.NoError(t, err)
@@ -45,7 +72,16 @@ http:
 		"NUCLEI_USER_CERTIFICATE="+filepath.Join(keyDir, "ci.crt"),
 		"NUCLEI_USER_PRIVATE_KEY="+filepath.Join(keyDir, "ci-private-key.pem"))
 	output, err := cmd.CombinedOutput()
-	require.NoError(t, err, "%s", output)
+	if wantError {
+		var exitErr *exec.ExitError
+		require.ErrorAs(t, err, &exitErr, "%s", output)
+		require.NotZero(t, exitErr.ExitCode())
+	} else {
+		require.NoError(t, err, "%s", output)
+	}
+	if unreadable {
+		require.NoError(t, os.Chmod(nested, 0o700))
+	}
 	signed, err := os.ReadFile(templatePath)
 	require.NoError(t, err)
 	require.Contains(t, string(signed), "# digest: ", "the explicitly selected template was not signed")
