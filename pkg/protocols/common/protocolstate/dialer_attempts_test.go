@@ -1,6 +1,9 @@
 package protocolstate
 
 import (
+	"fmt"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -101,7 +104,14 @@ func TestInitWaitsForTrackedAttemptsOnPolicyChange(t *testing.T) {
 	opts := types.DefaultOptions()
 	opts.ExecutionId = t.Name()
 	require.NoError(t, Init(opts))
-	t.Cleanup(func() { Close(opts.ExecutionId) })
+	t.Cleanup(func() {
+		Close(opts.ExecutionId)
+		// The two dialers this test builds each open a leveldb history, and its
+		// mempool drain goroutine outlives the close by a tick. The package's
+		// leak check runs after this test, so the teardown waits the pools out
+		// instead of leaving them for it to find.
+		waitForLevelDBDrain(t)
+	})
 
 	finish, tracked := TrackDialerAttempt(opts.ExecutionId)
 	require.True(t, tracked)
@@ -130,4 +140,50 @@ func TestInitWaitsForTrackedAttemptsOnPolicyChange(t *testing.T) {
 	finishAfter, trackedAfter := TrackDialerAttempt(opts.ExecutionId)
 	require.True(t, trackedAfter, "the new dialer must track its attempts")
 	finishAfter()
+}
+
+// Closing an engine keeps its own tracker, so a registration that arrives after
+// Close is still refused, but it must not keep one for every engine an SDK
+// creates: the tracker of an execution that is closed and idle is dropped when
+// the next execution closes.
+func TestClosedTrackersDoNotAccumulate(t *testing.T) {
+	prefix := t.Name() + "-"
+	for i := 0; i < 100; i++ {
+		Close(fmt.Sprintf("%s%d", prefix, i))
+	}
+
+	kept := 0
+	dialerAttempts.Range(func(key, _ any) bool {
+		if id, ok := key.(string); ok && strings.HasPrefix(id, prefix) {
+			kept++
+		}
+		return true
+	})
+	require.Equal(t, 1, kept, "only the execution that closed last keeps its tracker")
+
+	// The one that is kept still refuses a registration, so the guarantee that
+	// made the tracker outlive Close is unchanged.
+	finish, tracked := TrackDialerAttempt(fmt.Sprintf("%s%d", prefix, 99))
+	require.False(t, tracked)
+	require.Nil(t, finish)
+}
+
+// waitForLevelDBDrain waits for the leveldb mempool drain goroutines to exit,
+// which they do shortly after the database they belong to is closed.
+func waitForLevelDBDrain(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if !hasGoroutine("mpoolDrain") {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Log("a leveldb mempool drain goroutine was still running after 5s")
+}
+
+func hasGoroutine(marker string) bool {
+	buf := make([]byte, 1<<20)
+	n := runtime.Stack(buf, true)
+	return strings.Contains(string(buf[:n]), marker)
 }

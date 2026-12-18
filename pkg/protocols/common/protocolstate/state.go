@@ -409,6 +409,7 @@ func TrackDialerAttempt(executionId string) (done func(), ok bool) {
 // the tracked attempts to end. The tracker is left in place, so a registration
 // that arrives afterwards is refused instead of slipping past this wait.
 func waitForDialerAttempts(executionId string) {
+	forgetClosedDialerAttempts(executionId)
 	value, _ := dialerAttempts.LoadOrStore(executionId, newDialerAttemptTracker())
 	tracker := value.(*dialerAttemptTracker)
 	tracker.mu.Lock()
@@ -417,6 +418,36 @@ func waitForDialerAttempts(executionId string) {
 		tracker.cond.Wait()
 	}
 	tracker.mu.Unlock()
+}
+
+// forgetClosedDialerAttempts drops the trackers of executions other than keepId
+// that are closed and have no attempt in flight. A closed tracker has to outlive
+// its own Close, so a registration that arrives afterwards is refused instead of
+// being accepted into a wait that already ended, but once another execution
+// closes that one is finished. Keeping it would leave one entry per engine for
+// the life of the process, which an SDK that creates engines in a loop never
+// gets back.
+func forgetClosedDialerAttempts(keepId string) {
+	dialerAttempts.Range(func(key, value any) bool {
+		id, ok := key.(string)
+		if !ok || id == keepId {
+			return true
+		}
+		tracker, ok := value.(*dialerAttemptTracker)
+		if !ok {
+			return true
+		}
+		tracker.mu.Lock()
+		idle := tracker.closing && tracker.active == 0
+		tracker.mu.Unlock()
+		// A tracker that is closing refuses registrations, so it cannot gain an
+		// attempt between the check and the delete. CompareAndDelete keeps this
+		// from dropping a tracker another Init has already replaced.
+		if idle {
+			dialerAttempts.CompareAndDelete(key, value)
+		}
+		return true
+	})
 }
 
 // Close closes the global shared fastdialer
