@@ -301,28 +301,40 @@ func templateMarkers(value string) []string {
 		rest = inner[closing+len(marker.ParenthesisClose):]
 	}
 
-	// The general form pairs two markers around the expression. They are paired
-	// in the text outside the curly markers: a brace inside one, as in
-	// {{base64('§')}}, is an argument rather than the opening of a general
-	// marker, and letting it shift the pairing hides the reads that follow it.
+	markers = append(markers, generalMarkerContents(value)...)
+
+	return markers
+}
+
+// generalMarkerContents returns the text between each neighbouring pair of
+// general markers, in the order they appear.
+//
+// The markers are collected in one pass and paired afterwards. Pairing while
+// scanning cannot cover the shapes that matter: a brace inside a curly
+// expression, as in {{base64('§')}}, is an argument rather than the opening of a
+// general marker, and a name that resolves nothing is skipped at run time and
+// the next pair is tried, so §a§ §response§ reads the response through the pair
+// that shares the middle marker. Every neighbouring pair is a candidate here,
+// and the curly markers are skipped rather than paired across.
+func generalMarkerContents(value string) []string {
 	masked := curlyMarkerMask(value)
-	for index := 0; index < len(value); {
+
+	var positions []int
+	for index := 0; ; {
 		open := nextGeneralMarker(value, index, masked)
 		if open < 0 {
 			break
 		}
-		close := nextGeneralMarker(value, open+len(marker.General), masked)
-		if close < 0 {
-			break
-		}
-		markers = append(markers, value[open+len(marker.General):close])
-		// Continue at the closing marker, not past it: a name that resolves
-		// nothing is skipped at run time and the next pair is tried, so a pair
-		// anchored on a closing marker can still be a real read.
-		index = close
+		positions = append(positions, open)
+		index = open + len(marker.General)
 	}
 
-	return markers
+	contents := make([]string, 0, len(positions)/2)
+	for i := 0; i+1 < len(positions); i++ {
+		contents = append(contents, value[positions[i]+len(marker.General):positions[i+1]])
+	}
+
+	return contents
 }
 
 // curlyMarkerMask marks the bytes that sit inside a {{...}} marker, so a scan for
@@ -430,24 +442,11 @@ func markersWithoutLiterals(quoted string) string {
 
 	// The general form is a marker too, and it is substituted inside the quoted
 	// part before the expression is evaluated, so the reads it names are reads of
-	// the value. Dropping it here loses them. They are paired across the whole
-	// part, skipping the curly markers, because one can sit before a curly marker
-	// as easily as after the last one.
-	masked := curlyMarkerMask(quoted)
-	for index := 0; index < len(quoted); {
-		open := nextGeneralMarker(quoted, index, masked)
-		if open < 0 {
-			break
-		}
-		close := nextGeneralMarker(quoted, open+len(marker.General), masked)
-		if close < 0 {
-			break
-		}
+	// the value. Dropping it here loses them.
+	for _, content := range generalMarkerContents(quoted) {
 		builder.WriteString(" ")
-		builder.WriteString(WithoutStringLiterals(quoted[open+len(marker.General) : close]))
+		builder.WriteString(WithoutStringLiterals(content))
 		builder.WriteString(" ")
-		// As above: a pair anchored on a closing marker is still a candidate.
-		index = close
 	}
 
 	return builder.String()
