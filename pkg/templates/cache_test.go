@@ -195,3 +195,22 @@ func TestCacheFileBasedStoreWithoutRaw(t *testing.T) {
 	require.Equal(t, template, retrieved)
 	require.Empty(t, raw)
 }
+
+// A rewrite that keeps the modification time but changes the length is a
+// different template, and the cached parse of the old one is not it: without the
+// size in the check, a listing can certify the new file with the old metadata.
+func TestCacheMissesOnASizeChangeWithTheSameModificationTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "template.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("id: first"), 0o600))
+
+	info, err := os.Stat(path)
+	require.NoError(t, err, "could not stat the template")
+
+	entry := parsedTemplate{template: &Template{ID: "first"}, filePath: path}
+	entry.setModTime(path)
+	require.True(t, entry.isValid(path), "an untouched file is the cached template")
+
+	require.NoError(t, os.WriteFile(path, []byte("id: second-and-longer"), 0o600))
+	require.NoError(t, os.Chtimes(path, info.ModTime(), info.ModTime()))
+	require.False(t, entry.isValid(path), "a longer file with the same modification time is not the cached template")
+}
