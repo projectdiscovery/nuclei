@@ -59,6 +59,11 @@ type Options struct {
 	Timeout       time.Duration
 	DisableCookie bool
 	Options       *types.Options
+	// UserAgent is the user agent this request's pages send, when the request
+	// asks for one. It belongs to the request: the browser is shared by the
+	// whole scan, so a template's user_agent must not decide what every later
+	// template sends. An empty value keeps the browser default.
+	UserAgent string
 	// OnNavigationResponse receives the response to the initial URL once the
 	// actions ran, even when they failed: the browser fails a navigation on
 	// an error status with an empty body, and that status still matters.
@@ -101,8 +106,14 @@ func (i *Instance) Run(ctx *contextargs.Context, actions []*Action, payloads map
 		return nil, nil, err
 	}
 
-	if i.browser.customAgent != "" {
-		if userAgentErr := page.SetUserAgent(&proto.NetworkSetUserAgentOverride{UserAgent: i.browser.customAgent}); userAgentErr != nil {
+	// a template's own user agent wins over the browser-wide one; the request
+	// leaves it empty when -H set the agent, so -H still wins
+	userAgent := options.UserAgent
+	if userAgent == "" {
+		userAgent = i.browser.customAgent
+	}
+	if userAgent != "" {
+		if userAgentErr := page.SetUserAgent(&proto.NetworkSetUserAgentOverride{UserAgent: userAgent}); userAgentErr != nil {
 			return nil, nil, userAgentErr
 		}
 	}

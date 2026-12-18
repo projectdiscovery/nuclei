@@ -3,10 +3,12 @@ package dns
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/require"
@@ -196,4 +198,282 @@ func TestDNSTraceStopsWhenContextIsDone(t *testing.T) {
 	_, err = trace(ctx, t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 5)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Zero(t, hits.Load(), "a canceled trace still queried name servers")
+}
+
+func TestReferralNameServersIncludesAuthorityNS(t *testing.T) {
+	m := new(dns.Msg)
+	m.SetQuestion("trace.nuclei-test.", dns.TypeTXT)
+	rr, err := dns.NewRR("trace.nuclei-test. 0 IN NS ns.nuclei-test.")
+	require.NoError(t, err)
+	m.Ns = append(m.Ns, rr)
+
+	// dev reads the delegation from the authority section, so the name server
+	// of a referral is found there and the trailing dot is trimmed.
+	require.Equal(t, []string{"ns.nuclei-test"}, referralNameServers(m))
+}
+
+func TestDNSTraceDepthOneQueriesOnce(t *testing.T) {
+	var hits atomic.Int32
+	server := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+		hits.Add(1)
+		m := new(dns.Msg)
+		m.SetReply(q)
+		rr, _ := dns.NewRR(q.Question[0].Name + ` 0 IN TXT "answer"`)
+		m.Answer = append(m.Answer, rr)
+		_ = w.WriteMsg(m)
+	})
+	previousRoots := retryabledns.RootDNSServersIPv4
+	retryabledns.RootDNSServersIPv4 = []string{server}
+	t.Cleanup(func() { retryabledns.RootDNSServersIPv4 = previousRoots })
+	client, err := retryabledns.New([]string{server}, 1)
+	require.NoError(t, err)
+
+	traceData, err := trace(context.Background(), t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 1)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), hits.Load(), "a depth of 1 did not send a query")
+	require.Len(t, traceData.DNSData, 1)
+}
+
+func TestDNSTraceFollowsAuthorityReferral(t *testing.T) {
+	var internalHits atomic.Int32
+	internal := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+		internalHits.Add(1)
+		m := new(dns.Msg)
+		m.SetReply(q)
+		rr, _ := dns.NewRR(q.Question[0].Name + ` 0 IN TXT "internal"`)
+		m.Answer = append(m.Answer, rr)
+		_ = w.WriteMsg(m)
+	})
+	_, port, err := net.SplitHostPort(internal)
+	require.NoError(t, err)
+	previousPort := traceNameServerPort
+	traceNameServerPort = port
+	t.Cleanup(func() { traceNameServerPort = previousPort })
+
+	public := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(q)
+		question := q.Question[0]
+		switch {
+		case question.Name == "ns.nuclei-test." && question.Qtype == dns.TypeA:
+			rr, _ := dns.NewRR("ns.nuclei-test. 0 IN A 127.0.0.1")
+			m.Answer = append(m.Answer, rr)
+		case question.Name == "trace.nuclei-test.":
+			rr, _ := dns.NewRR("trace.nuclei-test. 0 IN NS ns.nuclei-test.")
+			m.Ns = append(m.Ns, rr)
+		}
+		_ = w.WriteMsg(m)
+	})
+	previousRoots := retryabledns.RootDNSServersIPv4
+	retryabledns.RootDNSServersIPv4 = []string{public}
+	t.Cleanup(func() { retryabledns.RootDNSServersIPv4 = previousRoots })
+	client, err := retryabledns.New([]string{public}, 1)
+	require.NoError(t, err)
+
+	traceData, err := trace(context.Background(), t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 2)
+	require.NoError(t, err)
+	require.NotZero(t, internalHits.Load(), "trace did not follow the authority referral")
+	require.Len(t, traceData.DNSData, 2)
+}
+
+// Every server of a zone answers with the same delegation, so the referral
+// arrives once per response. Each name server name must be looked up once, not
+// once per response: N servers repeating one referral used to cost N lookups.
+func TestDNSTraceResolvesARepeatedReferralOnce(t *testing.T) {
+	var nsLookups atomic.Int32
+	server := func(w dns.ResponseWriter, q *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(q)
+		question := q.Question[0]
+		switch {
+		case question.Name == "ns.nuclei-test." && question.Qtype == dns.TypeA:
+			nsLookups.Add(1)
+			rr, _ := dns.NewRR("ns.nuclei-test. 0 IN A 127.0.0.1")
+			m.Answer = append(m.Answer, rr)
+		case question.Name == "trace.nuclei-test.":
+			rr, _ := dns.NewRR("trace.nuclei-test. 0 IN NS ns.nuclei-test.")
+			m.Ns = append(m.Ns, rr)
+		}
+		_ = w.WriteMsg(m)
+	}
+	first := serveTraceDNS(t, "127.0.0.1:0", server)
+	second := serveTraceDNS(t, "127.0.0.1:0", server)
+
+	previousRoots := retryabledns.RootDNSServersIPv4
+	retryabledns.RootDNSServersIPv4 = []string{first, second}
+	t.Cleanup(func() { retryabledns.RootDNSServersIPv4 = previousRoots })
+
+	client, err := retryabledns.New([]string{first, second}, 1)
+	require.NoError(t, err)
+
+	// one round: both servers answer, each with the same delegation
+	_, err = trace(context.Background(), t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, nsLookups.Load(), "the repeated referral name was looked up once per round")
+}
+
+// A target can list many glueless name servers each round. The trace remembers
+// resolved names across rounds and caps how many names it resolves.
+func TestDNSTraceBoundsNameServerLookups(t *testing.T) {
+	var rounds atomic.Int32
+	var nsLookups atomic.Int32
+	var repeatedLookups atomic.Int32
+	server := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(q)
+		question := q.Question[0]
+		if question.Qtype == dns.TypeA {
+			nsLookups.Add(1)
+			if question.Name == "ns.nuclei-test." {
+				repeatedLookups.Add(1)
+			}
+			rr, _ := dns.NewRR(question.Name + " 0 IN A 127.0.0.1")
+			m.Answer = append(m.Answer, rr)
+			_ = w.WriteMsg(m)
+			return
+		}
+		round := rounds.Add(1)
+		cname, _ := dns.NewRR(fmt.Sprintf("%s 0 IN CNAME alias%d.nuclei-test.", question.Name, round))
+		m.Answer = append(m.Answer, cname)
+		ns, _ := dns.NewRR("ns.nuclei-test. 0 IN NS ns.nuclei-test.")
+		m.Answer = append(m.Answer, ns)
+		for i := range 12 {
+			name := fmt.Sprintf("r%dn%d.", round, i)
+			rr, _ := dns.NewRR(name + " 0 IN NS " + name)
+			m.Answer = append(m.Answer, rr)
+		}
+		_ = w.WriteMsg(m)
+	})
+	_, port, err := net.SplitHostPort(server)
+	require.NoError(t, err)
+	previousPort := traceNameServerPort
+	traceNameServerPort = port
+	t.Cleanup(func() { traceNameServerPort = previousPort })
+	previousRoots := retryabledns.RootDNSServersIPv4
+	retryabledns.RootDNSServersIPv4 = []string{server}
+	t.Cleanup(func() { retryabledns.RootDNSServersIPv4 = previousRoots })
+	client, err := retryabledns.New([]string{server}, 1)
+	require.NoError(t, err)
+
+	_, err = trace(context.Background(), t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 4)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, repeatedLookups.Load(), "the repeated name server was resolved again across rounds")
+	require.LessOrEqual(t, nsLookups.Load(), int32(maxTraceNameServerLookups), "many name servers turned into unbounded resolver lookups")
+}
+
+func TestDNSTraceHonorsContextCancellation(t *testing.T) {
+	t.Run("query", func(t *testing.T) {
+		server := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {})
+		previousRoots := retryabledns.RootDNSServersIPv4
+		retryabledns.RootDNSServersIPv4 = []string{server}
+		t.Cleanup(func() { retryabledns.RootDNSServersIPv4 = previousRoots })
+		client, err := retryabledns.NewWithOptions(retryabledns.Options{
+			BaseResolvers: []string{server},
+			MaxRetries:    1,
+			Timeout:       2 * time.Second,
+		})
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := trace(ctx, t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 1)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+		case <-time.After(time.Second):
+			t.Fatal("trace did not return when the context ended during the root query")
+		}
+	})
+
+	t.Run("resolve", func(t *testing.T) {
+		server := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+			m := new(dns.Msg)
+			m.SetReply(q)
+			question := q.Question[0]
+			if question.Qtype == dns.TypeA && question.Name == "ns.nuclei-test." {
+				return
+			}
+			if question.Qtype == dns.TypeTXT {
+				ns, _ := dns.NewRR("trace.nuclei-test. 0 IN NS ns.nuclei-test.")
+				m.Ns = append(m.Ns, ns)
+			}
+			_ = w.WriteMsg(m)
+		})
+		previousRoots := retryabledns.RootDNSServersIPv4
+		retryabledns.RootDNSServersIPv4 = []string{server}
+		t.Cleanup(func() { retryabledns.RootDNSServersIPv4 = previousRoots })
+		client, err := retryabledns.NewWithOptions(retryabledns.Options{
+			BaseResolvers: []string{server},
+			MaxRetries:    1,
+			Timeout:       2 * time.Second,
+		})
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := trace(ctx, t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 2)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+		case <-time.After(time.Second):
+			t.Fatal("trace did not return when the context ended during a name server lookup")
+		}
+	})
+}
+
+// A failed name server lookup is remembered across rounds, so a broken name
+// server listed again does not repeat its full timeout every round.
+func TestDNSTraceCachesFailedNameServerLookup(t *testing.T) {
+	var rounds atomic.Int32
+	var brokenLookups atomic.Int32
+	server := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(q)
+		question := q.Question[0]
+		if question.Qtype == dns.TypeA {
+			if question.Name == "broken.nuclei-test." {
+				brokenLookups.Add(1)
+				return
+			}
+			rr, _ := dns.NewRR(question.Name + " 0 IN A 127.0.0.1")
+			m.Answer = append(m.Answer, rr)
+			_ = w.WriteMsg(m)
+			return
+		}
+		round := rounds.Add(1)
+		cname, _ := dns.NewRR(fmt.Sprintf("%s 0 IN CNAME alias%d.nuclei-test.", question.Name, round))
+		broken, _ := dns.NewRR("trace.nuclei-test. 0 IN NS broken.nuclei-test.")
+		good, _ := dns.NewRR("trace.nuclei-test. 0 IN NS good.nuclei-test.")
+		m.Answer = append(m.Answer, cname, broken, good)
+		_ = w.WriteMsg(m)
+	})
+	_, port, err := net.SplitHostPort(server)
+	require.NoError(t, err)
+	previousPort := traceNameServerPort
+	traceNameServerPort = port
+	t.Cleanup(func() { traceNameServerPort = previousPort })
+	previousRoots := retryabledns.RootDNSServersIPv4
+	retryabledns.RootDNSServersIPv4 = []string{server}
+	t.Cleanup(func() { retryabledns.RootDNSServersIPv4 = previousRoots })
+	client, err := retryabledns.NewWithOptions(retryabledns.Options{
+		BaseResolvers: []string{server},
+		MaxRetries:    1,
+		Timeout:       200 * time.Millisecond,
+	})
+	require.NoError(t, err)
+
+	_, err = trace(context.Background(), t.Name(), &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, 3)
+	require.NoError(t, err)
+	// Every round answers with a new CNAME, so the repeated-server break does not
+	// fire and the trace runs all three rounds it was given. That is what makes
+	// this a cross-round check: the broken name server is listed in each round,
+	// and the assertion below is that its lookup happened once.
+	require.EqualValues(t, 3, rounds.Load())
+	require.EqualValues(t, 1, brokenLookups.Load(), "the failed name server was looked up again in a later round")
 }
