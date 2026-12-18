@@ -764,3 +764,53 @@ func TestResolveProfileIDFindsShallowerMatchAfterUnreadableSibling(t *testing.T)
 		})
 	}
 }
+
+func TestResolveProfileIDSkipsAnUnreadableDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		rootMatch bool
+		deep      bool
+	}{
+		{name: "a shallower match behind the unreadable directory", rootMatch: true, deep: true},
+		{name: "a deeper match with nothing shallower", deep: true},
+		{name: "no match found before the unreadable directory", rootMatch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			profiles := filepath.Join(root, "profiles")
+			blocked := filepath.Join(profiles, "a")
+			if err := os.MkdirAll(blocked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			want := filepath.Join(profiles, "flat.yaml")
+			if tc.deep {
+				deep := filepath.Join(profiles, "z", "deep", "flat.yaml")
+				if err := os.MkdirAll(filepath.Dir(deep), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(deep, []byte("tags: test\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				want = deep
+			}
+			if tc.rootMatch {
+				want = filepath.Join(profiles, "flat.yaml")
+				if err := os.WriteFile(want, []byte("tags: test\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Chmod(blocked, 0); err != nil {
+				t.Skipf("could not set restrictive directory permissions: %v", err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(blocked, 0o700) })
+			if _, err := os.ReadDir(blocked); err == nil {
+				t.Skip("directory permissions are not enforced for this user")
+			}
+
+			got, err := ResolveProfilePath("flat", root)
+			if err != nil || got != want {
+				t.Fatalf("ResolveProfilePath(flat) = %q, %v; want %q", got, err, want)
+			}
+		})
+	}
+}
