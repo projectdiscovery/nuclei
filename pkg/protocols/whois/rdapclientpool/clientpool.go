@@ -185,14 +185,16 @@ func (c *Client) Do(ctx context.Context, request *rdap.Request) (*rdap.Response,
 		if err == nil {
 			return response, nil
 		}
+		lastErr = err
+		// An ended scan is reported as itself even when the answer that arrived
+		// was a 404: the scan did not get to use it.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return response, ctxErr
+		}
 		if ObjectDoesNotExist(err) {
 			// the server answered: the object is not registered. openrdap stops
 			// here too instead of asking the next server of the registry.
 			return response, err
-		}
-		lastErr = err
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return response, ctxErr
 		}
 	}
 	if lastErr == nil {
@@ -232,20 +234,18 @@ func (c *Client) query(ctx context.Context, request *rdap.Request) (*rdap.Respon
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		if transport.tooLarge != nil {
-			// rdap reports a refused body as a server that did not answer, so
-			// the reason is reported from the transport instead.
-			return response, transport.tooLarge
-		}
-		// A 404 that arrived is the answer even when reading its body failed.
-		// Reported as a failed server it would be retried against the next one,
-		// and a registry with no other entry would turn a definite "not
-		// registered" into "no server answered".
+		// A 404 that arrived is the answer even when reading its body failed or
+		// its body was refused for its size: the status decides, not the read.
 		if answerIsNotFound(response) {
 			return response, &rdap.ClientError{
 				Type: rdap.ObjectDoesNotExist,
 				Text: "RDAP server returned 404, object does not exist.",
 			}
+		}
+		if transport.tooLarge != nil {
+			// rdap reports a refused body as a server that did not answer, so
+			// the reason is reported from the transport instead.
+			return response, transport.tooLarge
 		}
 	}
 	return response, err

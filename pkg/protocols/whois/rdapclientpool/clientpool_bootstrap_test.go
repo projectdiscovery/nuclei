@@ -490,3 +490,45 @@ func TestSizeRefusalIsReportedWhenTheExpiredRegistryCannotAnswer(t *testing.T) {
 	require.ErrorIs(t, err, ErrResponseTooLarge,
 		"a registry that could not be read is not reported as a no-match: %v", err)
 }
+
+// A 404 whose body is refused for its size is still a 404: the status arrived,
+// so the answer is final rather than a server to fall back from.
+func TestNotFoundWithAnOversizedBodyStaysNotFound(t *testing.T) {
+	var secondHits atomic.Int32
+
+	huge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write(bytes.Repeat([]byte("x"), maxRDAPResponseSize+1))
+	}))
+	t.Cleanup(huge.Close)
+
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		secondHits.Add(1)
+		w.Header().Set("Content-Type", "application/rdap+json")
+		_, _ = fmt.Fprint(w, `{"objectClassName":"domain","ldhName":"unregistered.example"}`)
+	}))
+	t.Cleanup(second.Close)
+
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w,
+			`{"version":"1.0","publication":"2026-12-01T00:00:00Z","services":[[["example"],["%s/rdap/","%s/rdap/"]]]}`,
+			huge.URL, second.URL)
+	}))
+	t.Cleanup(registry.Close)
+
+	baseURL, err := url.Parse(registry.URL + "/")
+	require.NoError(t, err)
+
+	client := &Client{
+		http: &http.Client{Timeout: 5 * time.Second},
+		bootstrap: &bootstrap.Client{
+			HTTP:    &http.Client{Timeout: 5 * time.Second},
+			BaseURL: baseURL,
+		},
+	}
+
+	_, err = client.Do(context.Background(), rdap.NewAutoRequest("unregistered.example"))
+	require.True(t, ObjectDoesNotExist(err), "a 404 whose body was refused is still a 404: %v", err)
+	require.EqualValues(t, 0, secondHits.Load(), "the next server of the registry was asked after a 404")
+}
