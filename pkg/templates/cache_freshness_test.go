@@ -295,3 +295,42 @@ http:
 	require.NoError(t, err)
 	require.False(t, loaded, "the tag the include no longer carries must not match")
 }
+
+// TestLoadTemplateReprocessesARestoredInclude covers an include whose file was
+// missing when the template was first read. Preprocessing leaves the directive
+// in place, so the root's bytes do not change when the file appears, but the
+// parse does: the entry has to be read again rather than served on matching
+// bytes.
+func TestLoadTemplateReprocessesARestoredInclude(t *testing.T) {
+	dir := t.TempDir()
+	child := filepath.Join(dir, "child.yaml")
+	root := filepath.Join(dir, "root.yaml")
+	source := `id: include-restored
+info:
+  name: Include restored
+  author: pdteam
+  severity: info
+  # !include:child.yaml
+http:
+  - method: GET
+    path:
+      - "/status"
+`
+	require.NoError(t, os.WriteFile(root, []byte(source), 0o600))
+
+	catalog := disk.NewCatalog(dir)
+	parser := templates.NewParser()
+	alphaFilter, err := templates.NewTagFilter(&templates.TagFilterConfig{Tags: []string{"alpha"}})
+	require.NoError(t, err)
+
+	loaded, err := parser.LoadTemplate(root, alphaFilter, nil, catalog)
+	require.NoError(t, err)
+	require.False(t, loaded, "the missing include carries no tag")
+
+	// The include appears after the first read, and the root is unchanged.
+	require.NoError(t, os.WriteFile(child, []byte("tags: alpha\n"), 0o600))
+
+	loaded, err = parser.LoadTemplate(root, alphaFilter, nil, catalog)
+	require.NoError(t, err)
+	require.True(t, loaded, "the restored include has to be read again")
+}

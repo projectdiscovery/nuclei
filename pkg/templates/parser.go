@@ -223,7 +223,11 @@ func (p *Parser) parseTemplateData(templatePath string, sourceData []byte) (any,
 			return nil, err
 		}
 
-		cacheSource = bytes.Equal(data, sourceData)
+		// A directive whose file was missing is left in place by preprocessing,
+		// so the bytes match while the parse still depends on a file that may
+		// appear later. Those bytes cannot answer for the parse: the entry is
+		// read again instead.
+		cacheSource = bytes.Equal(data, sourceData) && !yamlutil.HasIncludes(sourceData)
 	}
 
 	template := &Template{}
