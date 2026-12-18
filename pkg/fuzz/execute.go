@@ -587,10 +587,13 @@ func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *proto
 }
 
 // compileVarsError returns the error for a rule value that failed to evaluate
-// at compile time. Unresolved variables do not fail the template: the rule is
-// kept and every execution is skipped and counted at scan time instead.
+// at compile time. Unresolved variables fail validation, while scans keep the
+// rule and skip and count every execution instead.
 func (rule *Rule) compileVarsError(err error, message string) error {
 	if unresolvedvars.Is(err) {
+		if rule.options != nil && rule.options.Options != nil && rule.options.Options.Validate {
+			return errors.Wrap(err, message)
+		}
 		rule.unresolvedErr = errors.Wrap(err, message)
 		return nil
 	}

@@ -113,3 +113,22 @@ func TestUnresolvedRuleStillValidatesOtherFields(t *testing.T) {
 		require.ErrorContains(t, rule.Compile(nil, newUnresolvedExecutorOptions(&unresolvedProgress{})), "could not compile key regex")
 	})
 }
+
+func TestUnresolvedRuleVariablesFailValidation(t *testing.T) {
+	tests := map[string]*Rule{
+		"keys":          {Part: "query", Keys: []string{`{{to_lower("{{nosuchkey}}")}}`}},
+		"keys-regex":    {Part: "query", KeysRegex: []string{`{{to_lower("{{nosuchkey}}")}}`}},
+		"values-regex":  {Part: "query", ValuesRegex: []string{`{{to_lower("{{nosuchkey}}")}}`}},
+		"replace-regex": {Part: "query", Type: "replace-regex", ReplaceRegex: `{{to_lower("{{nosuchkey}}")}}`},
+	}
+	for name, rule := range tests {
+		t.Run(name, func(t *testing.T) {
+			executorOpts := newUnresolvedExecutorOptions(&unresolvedProgress{})
+			executorOpts.Options.Validate = true
+
+			err := rule.Compile(nil, executorOpts)
+			require.ErrorContains(t, err, "unresolved variables")
+			require.NoError(t, rule.unresolvedErr)
+		})
+	}
+}
