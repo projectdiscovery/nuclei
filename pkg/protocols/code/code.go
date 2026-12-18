@@ -92,6 +92,19 @@ type Request struct {
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.options = options
 
+	// A declared sandbox is the isolation the template asked for, so a partial
+	// one is refused rather than dropped: gozero's docker sandbox needs both an
+	// image and a working directory, and a request with either one missing
+	// would otherwise run its source directly on the host.
+	if request.Sandbox != nil {
+		if request.Sandbox.Image == "" {
+			return errkit.New("code request sandbox.image is required: a sandbox without an image would run on the host")
+		}
+		if request.Sandbox.WorkingDir == "" {
+			return errkit.New("code request sandbox.working-dir is required: a sandbox without a working directory would run on the host")
+		}
+	}
+
 	gozeroOptions := &gozero.Options{
 		Engines:                  request.Engine,
 		Args:                     request.Args,
@@ -197,6 +210,15 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	// also applies to paths that do not go through the loader/workflow checks.
 	if !request.options.Verified {
 		return errkit.New("refusing to execute unverified code template; sign it (-sign) or run a verified template")
+	}
+
+	// validate mode deliberately compiles a request without its engine, so a
+	// template can be validated on a host that does not have every engine
+	// installed. Such a request has no runner, and running it has to report the
+	// missing engine: the call below would dereference nil inside the execution
+	// goroutine and take the whole process down instead of failing the request.
+	if request.gozero == nil {
+		return errkit.Newf("[%s] engines '%s' not available on host", request.options.TemplateID, strings.Join(request.Engine, ","))
 	}
 
 	metaSrc, err := gozero.NewSourceWithString(input.MetaInput.Input, "", request.options.TemporaryDirectory)
@@ -341,6 +363,16 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	data["type"] = request.Type().String()
 	data["response"] = dataOutputString // response contains filtered output (eg without trailing \n)
 	data["input"] = input.MetaInput.Input
+	// host and matched are the parts the generated template docs promise for a
+	// code request, and both are the target this request ran on, as they are in
+	// the javascript protocol. Without them a matcher on either part found
+	// nothing and silently never matched.
+	if _, ok := data["host"]; !ok {
+		data["host"] = input.MetaInput.Input
+	}
+	if _, ok := data["matched"]; !ok {
+		data["matched"] = input.MetaInput.Input
+	}
 	data["template-path"] = request.options.TemplatePath
 	data["template-id"] = request.options.TemplateID
 	data["template-info"] = request.options.TemplateInfo
@@ -562,8 +594,11 @@ func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
 	r.options.ApplyNewEngineOptions(opts)
 }
 
+// useSandbox reports whether the request runs its source in a sandbox. Compile
+// refuses a sandbox without an image or a working directory, so a declared
+// sandbox is always a complete one here.
 func (r *Request) useSandbox() bool {
-	return r.Sandbox != nil && r.Sandbox.Image != ""
+	return r.Sandbox != nil
 }
 
 // proxyEnvNames are the variables common HTTP clients (curl, python, go,

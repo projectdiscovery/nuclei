@@ -66,14 +66,31 @@ func (metaInput *MetaInput) Hostname() string {
 	return target.Hostname()
 }
 
-// Port returns the port of the target
-// if port is not present then empty string is returned
+// Port returns the port of the target. A portless http or https input takes the
+// port its scheme implies, the same one Address uses, so a template that builds
+// an address as {{Host}}:{{Port}} never dials an empty port (#8738).
 func (metaInput *MetaInput) Port() string {
 	target, err := urlutil.ParseAbsoluteURL(metaInput.Input, false)
 	if err != nil {
 		return ""
 	}
-	return target.Port()
+	if port := target.Port(); port != "" {
+		return port
+	}
+	return defaultPortForScheme(target.Scheme)
+}
+
+// defaultPortForScheme returns the port an http or https scheme implies, and an
+// empty string for any other scheme or for none at all.
+func defaultPortForScheme(scheme string) string {
+	switch strings.ToLower(scheme) {
+	case urlutil.HTTP:
+		return "80"
+	case urlutil.HTTPS:
+		return "443"
+	default:
+		return ""
+	}
 }
 
 // Address return the remote address of target

@@ -156,13 +156,17 @@ func (t *TemplateManager) updateIfOutdatedLocked() error {
 	// NOTE(dwisiswant0): if PDTM API data is not available
 	// (LatestNucleiTemplatesVersion is empty) but we have a current template
 	// version, so we MUST verify against GitHub directly.
-	if !needsUpdate && config.DefaultConfig.LatestNucleiTemplatesVersion == "" && config.DefaultConfig.TemplateVersion != "" {
-		release, err := t.latestRelease()
-		if err == nil {
-			latestVersion := release.Version()
-			if config.IsOutdatedVersion(config.DefaultConfig.TemplateVersion, latestVersion) {
-				needsUpdate = true
-				gologger.Debug().Msgf("PDTM API unavailable, verified update needed via GitHub API: %s -> %s", config.DefaultConfig.TemplateVersion, latestVersion)
+	if !needsUpdate {
+		latestVersion := config.DefaultConfig.GetLatestNucleiTemplatesVersion()
+		currentVersion := config.DefaultConfig.GetTemplateVersion()
+		if latestVersion == "" && currentVersion != "" {
+			release, err := t.latestRelease()
+			if err == nil {
+				releaseVersion := release.Version()
+				if config.IsOutdatedVersion(currentVersion, releaseVersion) {
+					needsUpdate = true
+					gologger.Debug().Msgf("PDTM API unavailable, verified update needed via GitHub API: %s -> %s", currentVersion, releaseVersion)
+				}
 			}
 		}
 	}
