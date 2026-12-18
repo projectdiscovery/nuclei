@@ -470,8 +470,12 @@ func TestResolveProfilePath(t *testing.T) {
 	})
 
 	t.Run("empty value", func(t *testing.T) {
-		if _, err := ResolveProfilePath("", templatesDir); err == nil {
+		_, err := ResolveProfilePath("", templatesDir)
+		if err == nil {
 			t.Fatal("empty profile value resolved")
+		}
+		if !strings.Contains(err.Error(), "profile is empty") {
+			t.Fatalf("error = %v, want it to name the empty profile", err)
 		}
 	})
 
@@ -668,5 +672,59 @@ func TestResolveProfileIDPrunesDirectoriesThatCannotBeatNestedMatch(t *testing.T
 				t.Fatalf("ResolveProfilePath(flat) = %q, %v; want %q", got, err, want)
 			}
 		})
+	}
+}
+
+func TestResolveProfileIDKeepsDeepMatchBeforeUnreadableSibling(t *testing.T) {
+	root := t.TempDir()
+	profiles := filepath.Join(root, "profiles")
+	deep := filepath.Join(profiles, "archive", "2024", "foo.yaml")
+	writeConfigFile(t, deep, "tags: test\n")
+	locked := filepath.Join(profiles, "private")
+	if err := os.MkdirAll(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Skipf("could not set restrictive directory permissions: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	if _, err := os.ReadDir(locked); err == nil {
+		t.Skip("directory permissions are not enforced for this user")
+	}
+
+	got, err := ResolveProfilePath("foo", root)
+	if err != nil || got != deep {
+		t.Fatalf("ResolveProfilePath(foo) = %q, %v; want %q", got, err, deep)
+	}
+}
+
+func TestResolveProfileIDFollowsSymlinkedProfilesDir(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "real-profiles")
+	profile := filepath.Join(target, "foo.yaml")
+	writeConfigFile(t, profile, "tags: test\n")
+	link := filepath.Join(root, "profiles")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("create profiles directory symlink: %v", err)
+	}
+
+	got, err := ResolveProfilePath("foo", root)
+	want := filepath.Join(link, "foo.yaml")
+	if err != nil || got != want {
+		t.Fatalf("ResolveProfilePath(foo) = %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestResolveProfileIDFindsShallowerSiblingAfterDeepMatch(t *testing.T) {
+	root := t.TempDir()
+	profiles := filepath.Join(root, "profiles")
+	deep := filepath.Join(profiles, "a", "deep", "foo.yaml")
+	shallow := filepath.Join(profiles, "b", "foo.yaml")
+	writeConfigFile(t, deep, "tags: test\n")
+	writeConfigFile(t, shallow, "tags: test\n")
+
+	got, err := ResolveProfilePath("foo", root)
+	if err != nil || got != shallow {
+		t.Fatalf("ResolveProfilePath(foo) = %q, %v; want %q", got, err, shallow)
 	}
 }

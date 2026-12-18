@@ -149,14 +149,26 @@ func findProfilePathByID(profileID, profilesDir string) (string, error) {
 
 	bestDepth := -1
 
-	err := filepath.WalkDir(profilesDir, func(path string, entry fs.DirEntry, err error) error {
+	walkRoot := profilesDir
+	if info, err := os.Lstat(profilesDir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if resolved, err := filepath.EvalSymlinks(profilesDir); err == nil {
+			walkRoot = resolved
+		}
+	}
+
+	err := filepath.WalkDir(walkRoot, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
+			// Keep the best match already found rather than fail on a later
+			// directory the walk does not need, as the first match did before.
+			if profilePath != "" {
+				return fs.SkipAll
+			}
 			return err
 		}
 
 		if entry.IsDir() {
 			if bestDepth != -1 {
-				relative, err := filepath.Rel(profilesDir, path)
+				relative, err := filepath.Rel(walkRoot, path)
 				if err != nil {
 					return err
 				}
@@ -184,18 +196,18 @@ func findProfilePathByID(profileID, profilesDir string) (string, error) {
 			return nil
 		}
 
-		relative, err := filepath.Rel(profilesDir, path)
+		relative, err := filepath.Rel(walkRoot, path)
 		if err != nil {
 			return err
 		}
 
 		depth := strings.Count(filepath.ToSlash(relative), "/")
 		if depth == 0 {
-			profilePath = path
+			profilePath = filepath.Join(profilesDir, relative)
 			return fs.SkipAll
 		}
 		if bestDepth == -1 || depth < bestDepth {
-			profilePath = path
+			profilePath = filepath.Join(profilesDir, relative)
 			bestDepth = depth
 		}
 
