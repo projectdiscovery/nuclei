@@ -41,7 +41,8 @@ func TestStatsTickerInit_registersPeriodicStatsOnly_whenIntervalIsPositive(t *te
 
 			// Then
 			require.True(t, stats.started)
-			require.Equal(t, test.wantPeriodicStats, stats.periodicStatsRequested)
+			require.Equal(t, test.wantPeriodicStats, ticker.periodicStop != nil)
+			ticker.Stop()
 		})
 	}
 }
@@ -133,7 +134,7 @@ func TestPrintCallbackTasks(t *testing.T) {
 				statics: map[string]interface{}{"startedAt": time.Now()},
 			}
 
-			out, ok := ticker.makePrintCallback()(stats).(string)
+			out, ok := ticker.textSummaryCallback()(stats).(string)
 			require.True(t, ok)
 			require.Contains(t, out, test.want)
 		})
@@ -147,17 +148,16 @@ func TestPrintCallbackZeroTotal(t *testing.T) {
 		statics:  map[string]interface{}{"startedAt": time.Now()},
 	}
 
-	out, ok := ticker.makePrintCallback()(stats).(string)
+	out, ok := ticker.textSummaryCallback()(stats).(string)
 	require.True(t, ok)
 	require.Contains(t, out, "(0%)")
 }
 
 type statsClientSpy struct {
-	periodicStatsRequested bool
-	started                bool
-	counters               map[string]uint64
-	statics                map[string]interface{}
-	staticsAfterStart      int
+	started           bool
+	counters          map[string]uint64
+	statics           map[string]interface{}
+	staticsAfterStart int
 }
 
 func (s *statsClientSpy) Start() error {
@@ -209,9 +209,7 @@ func (s *statsClientSpy) GetDynamic(string) (clistats.DynamicCallback, bool) {
 	return nil, false
 }
 
-func (s *statsClientSpy) GetStatResponse(time.Duration, func(string, error) error) {
-	s.periodicStatsRequested = true
-}
+func (s *statsClientSpy) GetStatResponse(time.Duration, func(string, error) error) {}
 
 func TestInitProbeStartsTickerOnce(t *testing.T) {
 	// Given
@@ -224,13 +222,16 @@ func TestInitProbeStartsTickerOnce(t *testing.T) {
 
 	// When
 	ticker.InitProbe(60, 1, 60)
+	t.Cleanup(ticker.Stop)
+	stop := ticker.periodicStop
 	ticker.IncrementProbes()
 	ticker.IncrementProbes()
 	ticker.Init(40, 7, 120)
 
 	// Then
 	require.True(t, stats.started)
-	require.True(t, stats.periodicStatsRequested)
+	require.NotNil(t, stop)
+	require.Equal(t, stop, ticker.periodicStop)
 
 	// the probe fields are registered and incremented
 	probed, ok := stats.GetCounter("probed")
@@ -271,7 +272,7 @@ func TestScanRPSExcludesProbing(t *testing.T) {
 
 	// Then
 	require.Equal(t, "10", metricsMap(stats)["rps"])
-	out, ok := ticker.makePrintCallback()(stats).(string)
+	out, ok := ticker.textSummaryCallback()(stats).(string)
 	require.True(t, ok)
 	require.Contains(t, out, "| RPS: 10 ")
 }
@@ -334,7 +335,7 @@ func TestPrintCallbackProbing(t *testing.T) {
 				statics: map[string]interface{}{"startedAt": time.Now()},
 			}
 
-			out, ok := ticker.makePrintCallback()(stats).(string)
+			out, ok := ticker.textSummaryCallback()(stats).(string)
 			require.True(t, ok)
 			require.Contains(t, out, test.want)
 			require.NotContains(t, out, test.notWant)
