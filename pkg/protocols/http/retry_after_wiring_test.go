@@ -54,7 +54,7 @@ func (s *pipeServer) dial(string) (net.Conn, error) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		defer server.Close()
+		defer func() { _ = server.Close() }()
 		reader := bufio.NewReader(server)
 		for {
 			line, err := reader.ReadString('\n')

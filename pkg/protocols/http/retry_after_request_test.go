@@ -325,7 +325,7 @@ func TestUnsafeRawRequestReportsRefusalUnderHTTPSDefaultPort(t *testing.T) {
 	proxyDialer := &pipeProxyDialer{dial: func() (net.Conn, error) {
 		client, server := net.Pipe()
 		go func() {
-			defer server.Close()
+			defer func() { _ = server.Close() }()
 			tlsServer := tls.Server(server, &tls.Config{Certificates: []tls.Certificate{cert}})
 			if err := tlsServer.Handshake(); err != nil {
 				return

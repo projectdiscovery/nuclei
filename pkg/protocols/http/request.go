@@ -2205,7 +2205,12 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				generatedRequest.request.Scheme = "http"
 				httpsCorrectionTracker.Evict(httpsCorrectionURL)
 				rewindRequestBody(generatedRequest.request)
+				// The reverted attempt is the answer the template gets, so it is
+				// what `duration` measures: timing only the refused https attempt
+				// would report a fraction of the time the host actually took.
+				revertStart := time.Now()
 				resp, err = executingClient.Do(generatedRequest.request)
+				exchangeDuration = time.Since(revertStart)
 			}
 		}
 	}
