@@ -47,8 +47,7 @@ func (s *simpleStats) Close() {}
 
 func (s *simpleStats) InsertComponent(event ComponentEvent) error {
 	componentKey := fmt.Sprintf("%s_%s", event.ComponentName, event.ComponentType)
-	if _, ok := s.componentsUniqueMap.Load(componentKey); !ok {
-		s.componentsUniqueMap.Store(componentKey, true)
+	if _, loaded := s.componentsUniqueMap.LoadOrStore(componentKey, true); !loaded {
 		s.totalComponentsTested.Add(1)
 	}
 
@@ -58,8 +57,7 @@ func (s *simpleStats) InsertComponent(event ComponentEvent) error {
 	}
 
 	endpointsKey := fmt.Sprintf("%s_%s", event.siteName, parsedURL.Path)
-	if _, ok := s.endpointsUniqueMap.Load(endpointsKey); !ok {
-		s.endpointsUniqueMap.Store(endpointsKey, true)
+	if _, loaded := s.endpointsUniqueMap.LoadOrStore(endpointsKey, true); !loaded {
 		s.totalEndpointsTested.Add(1)
 	}
 
@@ -76,8 +74,7 @@ func (s *simpleStats) InsertMatchedRecord(event FuzzingEvent) error {
 		s.incrementSeverityCount(event.Severity)
 	}
 
-	if _, ok := s.templatesUniqueMap.Load(event.TemplateID); !ok {
-		s.templatesUniqueMap.Store(event.TemplateID, true)
+	if _, loaded := s.templatesUniqueMap.LoadOrStore(event.TemplateID, true); !loaded {
 		s.totalTemplatesTested.Add(1)
 	}
 	return nil

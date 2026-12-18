@@ -66,3 +66,21 @@ func LogRequestError(ctx *scan.ScanContext, templateID string, err error) {
 	gologger.Warning().Msgf("[%s] Could not execute request for %s: %s\n",
 		templateID, ctx.Input.MetaInput.PrettyPrint(), err)
 }
+
+// IsOutputMatch reports whether the event is a match that is printed as a
+// result. A match produced only by internal matchers is a precondition for
+// later requests and is not a result.
+func IsOutputMatch(event *output.InternalWrappedEvent) bool {
+	if event == nil || !event.HasOperatorResult() || !event.OperatorsResult.Matched {
+		return false
+	}
+	if event.OperatorsResult.Operators == nil {
+		return true
+	}
+	for _, m := range event.OperatorsResult.Operators.Matchers {
+		if !m.Internal {
+			return true
+		}
+	}
+	return false
+}

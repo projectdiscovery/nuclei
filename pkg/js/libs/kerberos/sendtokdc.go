@@ -167,6 +167,14 @@ func sendUDP(conn *net.UDPConn, b []byte) ([]byte, error) {
 	return r, nil
 }
 
+// maxKDCResponseSize bounds a single TCP response from a KDC. Real replies,
+// including a PAC, are a few KiB.
+const maxKDCResponseSize = 1 << 20
+
+// minHashcatCipherLen is the shortest cipher the hashcat formats can split
+// into a 16 byte checksum and a body.
+const minHashcatCipherLen = 16
+
 // sendTCP sends bytes to connection over TCP.
 func sendTCP(conn *net.TCPConn, b []byte) ([]byte, error) {
 	defer func() {
@@ -191,6 +199,11 @@ func sendTCP(conn *net.TCPConn, b []byte) ([]byte, error) {
 		return r, fmt.Errorf("error reading response size header: %v", err)
 	}
 	s := binary.BigEndian.Uint32(sh)
+	// The length comes from the remote host. Without a cap a hostile
+	// "KDC" can announce 4 GiB and make us allocate it before sending anything.
+	if s > maxKDCResponseSize {
+		return r, fmt.Errorf("KDC %s announced a %d byte response, limit is %d", conn.RemoteAddr().String(), s, maxKDCResponseSize)
+	}
 
 	rb := make([]byte, s)
 	_, err = io.ReadFull(conn, rb)
@@ -214,6 +227,10 @@ func CheckKrbError(b []byte) ([]byte, error) {
 
 // TGStoHashcat converts a TGS to a hashcat format.
 func TGStoHashcat(tgs messages.Ticket, username string) (string, error) {
+	// the cipher is attacker controlled, slicing it blindly panics on short input
+	if len(tgs.EncPart.Cipher) < minHashcatCipherLen {
+		return "", fmt.Errorf("ticket cipher is %d bytes, need at least %d", len(tgs.EncPart.Cipher), minHashcatCipherLen)
+	}
 	return fmt.Sprintf("$krb5tgs$%d$*%s$%s$%s*$%s$%s",
 		tgs.EncPart.EType,
 		username,
@@ -226,6 +243,9 @@ func TGStoHashcat(tgs messages.Ticket, username string) (string, error) {
 
 // ASRepToHashcat converts an AS-REP message to a hashcat format
 func ASRepToHashcat(asrep messages.ASRep) (string, error) {
+	if len(asrep.EncPart.Cipher) < minHashcatCipherLen {
+		return "", fmt.Errorf("AS-REP cipher is %d bytes, need at least %d", len(asrep.EncPart.Cipher), minHashcatCipherLen)
+	}
 	return fmt.Sprintf("$krb5asrep$%d$%s@%s:%s$%s",
 		asrep.EncPart.EType,
 		asrep.CName.PrincipalNameString(),

@@ -322,3 +322,128 @@ func TestDNSMakeResult(t *testing.T) {
 	require.Equal(t, "1.1.1.1", resultEvent.ExtractedResults[0], "could not get correct extracted results")
 	require.Equal(t, "one.one.one.one", resultEvent.Matched, "could not get matched value")
 }
+
+func TestDNSOperatorExtractMultipleAnswerRecords(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.ExecutionId = "dns-extract-multiple-answer-records"
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	recursion := false
+	templateID := "testing-dns-mx"
+	request := &Request{
+		RequestType: DNSRequestTypeHolder{DNSRequestType: MX},
+		Class:       "INET",
+		Retries:     1,
+		ID:          templateID,
+		Recursion:   &recursion,
+		Name:        "{{FQDN}}",
+	}
+	executorOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	t.Cleanup(executorOpts.RateLimiter.Stop)
+	require.NoError(t, request.Compile(executorOpts))
+
+	req := new(dns.Msg)
+	req.Question = []dns.Question{{Name: "example.com.", Qtype: dns.TypeMX, Qclass: dns.ClassINET}}
+
+	mx1 := &dns.MX{
+		Hdr:        dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeMX, Class: dns.ClassINET, Ttl: 300},
+		Preference: 10,
+		Mx:         "mx1.example.com.",
+	}
+	mx2 := &dns.MX{
+		Hdr:        dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeMX, Class: dns.ClassINET, Ttl: 300},
+		Preference: 20,
+		Mx:         "mx2.example.com.",
+	}
+	ns1 := &dns.NS{
+		Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeNS, Class: dns.ClassINET, Ttl: 300},
+		Ns:  "ns1.example.com.",
+	}
+	ns2 := &dns.NS{
+		Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeNS, Class: dns.ClassINET, Ttl: 300},
+		Ns:  "ns2.example.com.",
+	}
+	extra1 := &dns.A{
+		Hdr: dns.RR_Header{Name: "ns1.example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300},
+		A:   net.ParseIP("192.0.2.1"),
+	}
+	extra2 := &dns.A{
+		Hdr: dns.RR_Header{Name: "ns2.example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300},
+		A:   net.ParseIP("192.0.2.2"),
+	}
+	q1 := dns.Question{Name: "example.com.", Qtype: dns.TypeMX, Qclass: dns.ClassINET}
+	q2 := dns.Question{Name: "sub.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET}
+
+	resp := new(dns.Msg)
+	resp.Rcode = dns.RcodeSuccess
+	resp.Question = []dns.Question{q1, q2}
+	resp.Answer = []dns.RR{mx1, mx2}
+	resp.Ns = []dns.RR{ns1, ns2}
+	resp.Extra = []dns.RR{extra1, extra2}
+
+	event := request.responseToDSLMap(req, resp, "example.com", "example.com", nil, time.Second)
+	require.Equal(t, q1.String()+"\n"+q2.String(), event["question"])
+	require.Equal(t, mx1.String()+"\n"+mx2.String(), event["answer"])
+	require.Equal(t, ns1.String()+"\n"+ns2.String(), event["ns"])
+	require.Equal(t, extra1.String()+"\n"+extra2.String(), event["extra"])
+
+	extractor := &extractors.Extractor{
+		Part:       "answer",
+		Type:       extractors.ExtractorTypeHolder{ExtractorType: extractors.RegexExtractor},
+		RegexGroup: 1,
+		Regex:      []string{"IN\tMX\t(.+)"},
+	}
+	require.NoError(t, extractor.CompileExtractors())
+
+	extracted := request.Extract(event, extractor)
+	require.Equal(t, map[string]struct{}{
+		"10 mx1.example.com.": {},
+		"20 mx2.example.com.": {},
+	}, extracted)
+
+	matcher := &matchers.Matcher{
+		Part:  "answer",
+		Type:  matchers.MatcherTypeHolder{MatcherType: matchers.RegexMatcher},
+		Regex: []string{`(?m)^example\.com\.\t300\tIN\tMX\t20 mx2\.example\.com\.$`},
+	}
+	require.NoError(t, matcher.CompileMatchers())
+	isMatch, _ := request.Match(event, matcher)
+	require.True(t, isMatch)
+}
+
+type emptyStringRR struct{ dns.RR }
+
+func (emptyStringRR) String() string { return "" }
+
+func TestRecordStringJoiningEdgeCases(t *testing.T) {
+	a1 := &dns.A{
+		Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+		A:   net.ParseIP("192.0.2.1"),
+	}
+	a2 := &dns.A{
+		Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+		A:   net.ParseIP("192.0.2.2"),
+	}
+	opt := &dns.OPT{Hdr: dns.RR_Header{Name: ".", Rrtype: dns.TypeOPT}}
+	opt.SetUDPSize(4096)
+	q1 := dns.Question{Name: "example.com.", Qtype: dns.TypeA, Qclass: dns.ClassINET}
+
+	require.Equal(t, "", rrToString(nil))
+	require.Equal(t, "", rrToString([]dns.RR{}))
+	require.Equal(t, a1.String(), rrToString([]dns.RR{a1}))
+	require.Equal(t, a1.String()+"\n"+a2.String(), rrToString([]dns.RR{nil, a1, nil, a2, nil}))
+	require.Equal(t, a1.String()+"\n"+a2.String(), rrToString([]dns.RR{emptyStringRR{}, a1, emptyStringRR{}, a2, emptyStringRR{}}))
+	require.Equal(t, opt.String(), rrToString([]dns.RR{opt}))
+	require.Equal(t, opt.String()+"\n"+a1.String(), rrToString([]dns.RR{opt, a1}))
+	require.Equal(t, a1.String()+"\n"+opt.String(), rrToString([]dns.RR{a1, opt}))
+
+	require.Equal(t, "", questionToString(nil))
+	require.Equal(t, "", questionToString([]dns.Question{}))
+	require.Equal(t, q1.String(), questionToString([]dns.Question{q1}))
+}

@@ -23,6 +23,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
+	yaml "github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
 	urlutil "github.com/projectdiscovery/utils/url"
 )
 
@@ -59,6 +60,33 @@ func TestMakeRequestFromModal(t *testing.T) {
 	bodyBytes, _ := req.request.BodyBytes()
 	require.Equal(t, "/login.php", req.request.Path, "could not get correct request path")
 	require.Equal(t, "username=test&password=pass", string(bodyBytes), "could not get correct request body")
+}
+
+func TestMakeRequestDropsTargetFragment(t *testing.T) {
+	options := testutils.DefaultOptions
+
+	testutils.Init(options)
+	templateID := "testing-http-fragment"
+	request := &Request{
+		ID:     templateID,
+		Name:   "testing",
+		Path:   []string{"{{BaseURL}}/path"},
+		Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	err := request.Compile(executerOpts)
+	require.Nil(t, err, "could not compile http request")
+
+	generator := request.newGenerator(false)
+	inputData, payloads, _ := generator.nextValue()
+	req, err := generator.Make(context.Background(), contextargs.NewWithInput(context.Background(), "https://example.com/app#/login"), inputData, payloads, map[string]interface{}{})
+	require.Nil(t, err, "could not make http request")
+	// the fragment is client-side state: the request goes to the merged path
+	require.Equal(t, "/app/path", req.request.Path, "fragment swallowed the template path")
+	require.Equal(t, "", req.request.Fragment, "fragment reached the request URL")
 }
 
 func TestMakeRequestFromModalTrimSuffixSlash(t *testing.T) {
@@ -559,11 +587,6 @@ func TestSelfContainedRawRequestSendsResponseDataLiterally(t *testing.T) {
 func makeSelfContainedRawRequest(t *testing.T, request *Request, vars [][2]string, dynamicValues map[string]interface{}) (*generatedRequest, error) {
 	t.Helper()
 
-	options := testutils.DefaultOptions
-	testutils.Init(options)
-
-	request.ID = "testing-self-contained-raw"
-	request.SelfContained = true
 	templateVars := variables.Variable{
 		InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(len(vars)),
 	}
@@ -571,6 +594,18 @@ func makeSelfContainedRawRequest(t *testing.T, request *Request, vars [][2]strin
 	for _, v := range vars {
 		templateVars.Set(v[0], v[1])
 	}
+
+	return makeSelfContainedRawRequestWithVariables(t, request, templateVars, dynamicValues)
+}
+
+func makeSelfContainedRawRequestWithVariables(t *testing.T, request *Request, templateVars variables.Variable, dynamicValues map[string]interface{}) (*generatedRequest, error) {
+	t.Helper()
+
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	request.ID = "testing-self-contained-raw"
+	request.SelfContained = true
 	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
 		ID:   request.ID,
 		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
@@ -583,6 +618,26 @@ func makeSelfContainedRawRequest(t *testing.T, request *Request, vars [][2]strin
 	require.True(t, ok)
 
 	return generator.Make(context.Background(), contextargs.NewWithInput(context.Background(), ""), inputData, payloads, dynamicValues)
+}
+
+// TestMakeSelfContainedRawRequestResolvesForwardReference covers a template
+// variable that names a later variable which reads the request URL host: both
+// are checked stale and evaluated again in dependency order.
+func TestMakeSelfContainedRawRequestResolvesForwardReference(t *testing.T) {
+	var templateVars variables.Variable
+	require.NoError(t, yaml.Unmarshal([]byte(`
+first: "{{second}}/x"
+second: "{{Hostname}}"
+`), &templateVars))
+
+	request := &Request{
+		Raw: []string{"GET http://198.51.100.7/ HTTP/1.1\nHost: {{Hostname}}\n" +
+			"X-First: {{first}}\nX-Second: {{second}}\n\n"},
+	}
+	got, err := makeSelfContainedRawRequestWithVariables(t, request, templateVars, nil)
+	require.NoError(t, err)
+	require.Equal(t, "198.51.100.7/x", got.request.Header.Get("X-First"))
+	require.Equal(t, "198.51.100.7", got.request.Header.Get("X-Second"))
 }
 
 func TestMakeSelfContainedRawRequestResolvesURLVariables(t *testing.T) {
@@ -719,4 +774,51 @@ func areUnique(elements []string) bool {
 		encountered[elements[v]] = true
 	}
 	return true
+}
+
+// A template spelling the Host header in several cases must always send the
+// same one: the exact "Host" spelling wins, otherwise the lowest key in byte
+// order, matching the raw request path. The choice must not depend on map
+// iteration order.
+func TestMakeRequestHostHeaderCaseVariantsAreDeterministic(t *testing.T) {
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	hostOf := func(headers map[string]string) string {
+		request := &Request{
+			ID:      "testing-host-case",
+			Name:    "testing",
+			Path:    []string{"{{BaseURL}}"},
+			Method:  HTTPMethodTypeHolder{MethodType: HTTPGet},
+			Headers: headers,
+		}
+		executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+			ID:   "testing-host-case",
+			Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+		})
+		require.NoError(t, request.Compile(executerOpts))
+
+		generator := request.newGenerator(false)
+		inputData, payloads, _ := generator.nextValue()
+		req, err := generator.Make(context.Background(), contextargs.NewWithInput(context.Background(), "https://example.com"), inputData, payloads, map[string]interface{}{})
+		require.NoError(t, err)
+		require.Len(t, req.request.Header.Values("Host"), 1, "exactly one Host header entry must be sent")
+		return req.request.Host
+	}
+
+	// Repeat: map iteration order varies, so a single pass cannot prove
+	// determinism.
+	for i := 0; i < 64; i++ {
+		require.Equal(t, "exact.example.com", hostOf(map[string]string{
+			"Host": "exact.example.com",
+			"host": "lower.example.com",
+		}), "exact Host spelling must win")
+		require.Equal(t, "upper.example.com", hostOf(map[string]string{
+			"HOST": "upper.example.com",
+			"host": "lower.example.com",
+		}), "without an exact Host, the lowest key in byte order must win")
+		require.Equal(t, "only.example.com", hostOf(map[string]string{
+			"host": "only.example.com",
+		}), "a single case variant is used as-is")
+	}
 }

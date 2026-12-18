@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +20,8 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/retryabledns"
 	"github.com/projectdiscovery/retryabledns/doh"
+	sliceutil "github.com/projectdiscovery/utils/slice"
+	xproxy "golang.org/x/net/proxy"
 )
 
 // Client sends the DNS queries of a template. It sends queries for template
@@ -71,7 +75,8 @@ func parseDotResolver(r string) (resolver, bool) {
 	}
 	address := strings.TrimPrefix(r, "dot:")
 	if _, _, err := net.SplitHostPort(address); err != nil {
-		address = net.JoinHostPort(address, "853")
+		// a bracketed IPv6 literal without a port: JoinHostPort adds the brackets itself
+		address = net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(address, "["), "]"), "853")
 	}
 	return resolver{dot: address}, true
 }
@@ -98,7 +103,8 @@ func parseDohResolver(r string) (resolver, bool) {
 
 func getPolicyClient(options *types.Options, configuration *Configuration) (*Client, error) {
 	executionID := options.ExecutionId
-	hash := configuration.Hash()
+	proxy := proxyFor(options, configuration)
+	hash := appendProxyKey(configuration.Hash(), proxy)
 
 	policyMu.Lock()
 	defer policyMu.Unlock()
@@ -108,7 +114,7 @@ func getPolicyClient(options *types.Options, configuration *Configuration) (*Cli
 
 	client := &Client{retries: configuration.Retries}
 	var networkResolvers []string
-	for _, r := range configuration.Resolvers {
+	for _, r := range sliceutil.Dedupe(configuration.Resolvers) {
 		if parsed, ok := parseDohResolver(r); ok {
 			client.resolvers = append(client.resolvers, parsed)
 			continue
@@ -125,9 +131,10 @@ func getPolicyClient(options *types.Options, configuration *Configuration) (*Cli
 		networkResolvers = defaultResolvers
 	}
 	dnsClient, err := retryabledns.NewWithOptions(retryabledns.Options{
-		BaseResolvers: networkResolvers,
+		BaseResolvers: startAtFirstResolver(networkResolvers),
 		MaxRetries:    1,
-		Proxy:         options.AliveSocksProxy,
+		Timeout:       retryabledns.DefaultOptions.Timeout,
+		Proxy:         proxy,
 	})
 	if err != nil {
 		return nil, errors.Wrap(err, "could not create dns client")
@@ -136,15 +143,24 @@ func getPolicyClient(options *types.Options, configuration *Configuration) (*Cli
 
 	// The scan dialer checks every address it connects to, so redirects
 	// and names that resolve to a denied address are refused too. It also
-	// goes through the scan proxy when one is set.
-	client.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-		dialers := protocolstate.GetDialersWithId(executionID)
-		if dialers == nil || dialers.Fastdialer == nil {
-			return nil, fmt.Errorf("dialers not initialized for %s", executionID)
-		}
-		return dialers.Fastdialer.Dial(ctx, network, address)
-	}
+	// goes through the scan proxy when one is set. When only Configuration.Proxy
+	// is set, route DoH/DoT through that proxy while still enforcing the policy.
 	client.timeout = options.GetTimeouts().DialTimeout
+	if options.AliveSocksProxy == "" && proxy != "" {
+		proxyDial, dialErr := newPolicyProxyDialer(executionID, proxy, client.timeout)
+		if dialErr != nil {
+			return nil, dialErr
+		}
+		client.dial = proxyDial
+	} else {
+		client.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			dialers := protocolstate.GetDialersWithId(executionID)
+			if dialers == nil || dialers.Fastdialer == nil {
+				return nil, fmt.Errorf("dialers not initialized for %s", executionID)
+			}
+			return dialers.Fastdialer.Dial(ctx, network, address)
+		}
+	}
 	client.transport = &http.Transport{
 		DialContext: client.dial,
 		// same as the retryabledns DoH client
@@ -172,8 +188,13 @@ func (c *Client) Do(msg *dns.Msg) (*dns.Msg, error) {
 	}
 	var resp *dns.Msg
 	var err error
-	for i := 0; i < c.retries; i++ {
-		index := atomic.AddUint32(&c.index, 1)
+	// a configuration that does not set a retry count still sends the query once
+	attempts := max(c.retries, 1)
+	for i := 0; i < attempts; i++ {
+		// queries share the counter and take turns across the resolvers, and a
+		// query's retries move on through the list; starting at zero sends a
+		// client's first query to the first resolver
+		index := atomic.AddUint32(&c.index, 1) - 1
 		r := c.resolvers[index%uint32(len(c.resolvers))]
 		if r.url != "" {
 			resp, err = c.doh.QueryWithDOHMsg(r.method, doh.Resolver{URL: r.url}, msg)
@@ -185,6 +206,11 @@ func (c *Client) Do(msg *dns.Msg) (*dns.Msg, error) {
 		if err == nil && resp != nil && resp.Rcode == dns.RcodeSuccess {
 			return resp, nil
 		}
+	}
+	if err != nil {
+		// keep the last resolver error: "retries exceeded" alone hides whether
+		// the resolver refused the connection or the proxy was down
+		return resp, fmt.Errorf("%w: %w", retryabledns.ErrRetriesExceeded, err)
 	}
 	return resp, retryabledns.ErrRetriesExceeded
 }
@@ -226,4 +252,51 @@ func Close(executionID string) {
 	for _, client := range clients {
 		client.transport.CloseIdleConnections()
 	}
+}
+
+func newPolicyProxyDialer(executionID, rawProxy string, timeout time.Duration) (func(context.Context, string, string) (net.Conn, error), error) {
+	proxyURL, err := url.Parse(rawProxy)
+	if err != nil {
+		return nil, errors.Wrap(err, "invalid dns proxy")
+	}
+	if timeout <= 0 {
+		timeout = retryabledns.DefaultOptions.Timeout
+	}
+	pDialer, err := xproxy.FromURL(proxyURL, &net.Dialer{Timeout: timeout})
+	if err != nil {
+		return nil, errors.Wrap(err, "could not create dns proxy dialer")
+	}
+	ctxDialer, ok := pDialer.(xproxy.ContextDialer)
+	if !ok {
+		return nil, fmt.Errorf("dns proxy dialer for %q does not support context", proxyURL.Scheme)
+	}
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		dialers := protocolstate.GetDialersWithId(executionID)
+		if dialers == nil || dialers.Fastdialer == nil {
+			return nil, fmt.Errorf("dialers not initialized for %s", executionID)
+		}
+		host, port, splitErr := net.SplitHostPort(address)
+		if splitErr != nil {
+			return nil, splitErr
+		}
+		if !protocolstate.IsHostAllowed(executionID, host) {
+			return nil, protocolstate.ErrHostDenied.Msgf(host)
+		}
+		// Pin a policy-validated IP before dialing through SOCKS5 so the proxy
+		// cannot resolve host to a denied address; TLS verification still uses
+		// the original hostname in queryDoT and http.Transport.
+		if _, parseErr := netip.ParseAddr(host); parseErr == nil {
+			return ctxDialer.DialContext(ctx, network, address)
+		}
+		dnsData, err := dialers.Fastdialer.GetDNSData(host)
+		if err != nil || dnsData == nil {
+			return nil, protocolstate.ErrHostDenied.Msgf(host)
+		}
+		for _, ip := range append(append([]string(nil), dnsData.A...), dnsData.AAAA...) {
+			if protocolstate.IsHostAllowed(executionID, ip) {
+				return ctxDialer.DialContext(ctx, network, net.JoinHostPort(ip, port))
+			}
+		}
+		return nil, protocolstate.ErrHostDenied.Msgf(host)
+	}, nil
 }

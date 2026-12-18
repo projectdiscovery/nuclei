@@ -164,7 +164,8 @@ func ParseRawRequest(request string, unsafe bool) (*Request, error) {
 	if err != nil {
 		return nil, err
 	}
-	if strings.HasPrefix(req.Path, "http") {
+	lowerPath := strings.ToLower(req.Path)
+	if strings.HasPrefix(lowerPath, "http://") || strings.HasPrefix(lowerPath, "https://") {
 		urlx, err := urlutil.Parse(req.Path)
 		if err != nil {
 			return nil, errkit.Wrapf(err, "failed to parse url %v", req.Path)
@@ -180,6 +181,11 @@ func ParseRawRequest(request string, unsafe bool) (*Request, error) {
 		host, ok := req.HostHeader()
 		if !ok {
 			return nil, errkit.New("host header is required for relative path")
+		}
+		// A relative path only starts with "http" by accident ("httpbin/..."),
+		// and a bare "path" without a leading slash must still join the host.
+		if !strings.HasPrefix(req.Path, "/") {
+			req.Path = "/" + req.Path
 		}
 		// Review: Current default scheme in self contained templates if relative path is provided is http
 		req.FullURL = fmt.Sprintf("%s://%s%s", urlutil.HTTP, strings.TrimSpace(host), req.Path)
@@ -260,7 +266,13 @@ func readRawRequest(request string, unsafe bool) (*Request, error) {
 		if len(p) > 1 {
 			value = p[1]
 		}
-		if strings.Contains(key, "Content-Type") && strings.Contains(value, "multipart/") {
+		// Header names are case-insensitive: match Content-Type exactly
+		// under EqualFold so a lowercase content-type still marks the body
+		// as multipart, and a lookalike name (X-Content-Type-Options)
+		// cannot. The media type check is folded, so "Multipart/..." keeps
+		// its trailing CRLF as much as the canonical spelling; trimming it
+		// breaks the closing boundary of the multipart body.
+		if strings.EqualFold(strings.TrimSpace(key), "Content-Type") && isMultipartMediaType(value) {
 			multiPartRequest = true
 		}
 
@@ -327,32 +339,93 @@ func (r *Request) HostHeader() (string, bool) {
 
 // TryFillCustomHeaders after the Host header
 func (r *Request) TryFillCustomHeaders(headers []string) error {
-	unsafeBytes := bytes.ToLower(r.UnsafeRawBytes)
-	// locate first host header
-	hostHeaderIndex := bytes.Index(unsafeBytes, []byte("host:"))
-	if hostHeaderIndex > 0 {
-		// attempt to locate next newline
-		newLineIndex := bytes.Index(unsafeBytes[hostHeaderIndex:], []byte("\r\n"))
-		if newLineIndex > 0 {
-			newLineIndex += hostHeaderIndex + 2
-			// insert custom headers
-			buf := bufferPool.Get().(*bytes.Buffer)
-			buf.Reset()
-			buf.Write(r.UnsafeRawBytes[:newLineIndex])
-			for _, header := range headers {
-				buf.WriteString(header)
-				buf.WriteString("\r\n")
-			}
-			buf.Write(r.UnsafeRawBytes[newLineIndex:])
-			r.UnsafeRawBytes = append([]byte(nil), buf.Bytes()...)
-			buf.Reset()
-			bufferPool.Put(buf)
-			return nil
-		}
-		return errors.New("no new line found at the end of host header")
+	// Offsets found in this copy are used on r.UnsafeRawBytes, so it must keep
+	// the same length: bytes.ToLower rewrites every invalid UTF-8 byte as the
+	// 3-byte U+FFFD, which shifts the offsets and can run past the original.
+	unsafeBytes := asciiLower(r.UnsafeRawBytes)
+
+	// Only the header block is searched: a bare "host:" also matches
+	// "X-Forwarded-Host", a "host:" inside an absolute-form request target
+	// or one inside the body, and spliced the custom headers into the wrong
+	// place (or, without a CRLF after it, dropped them silently).
+	headerEnd := len(unsafeBytes)
+	if i := bytes.Index(unsafeBytes, []byte("\r\n\r\n")); i >= 0 && i < headerEnd {
+		headerEnd = i
+	}
+	if i := bytes.Index(unsafeBytes, []byte("\n\n")); i >= 0 && i < headerEnd {
+		headerEnd = i
 	}
 
-	return errors.New("no host header found")
+	// The Host header line is anchored at a line start. The request line
+	// always comes first, so "host:" can never sit at offset 0.
+	hostHeaderIndex := bytes.Index(unsafeBytes[:headerEnd], []byte("\nhost:"))
+	if hostHeaderIndex < 0 {
+		return errors.New("no host header found")
+	}
+
+	// Locate the end of the Host header line. Requests written with bare LF
+	// endings are as valid here as CRLF ones.
+	lineEnd := bytes.IndexByte(unsafeBytes[hostHeaderIndex+1:], '\n')
+	if lineEnd < 0 {
+		return errors.New("no new line found at the end of host header")
+	}
+	insertAt := hostHeaderIndex + 1 + lineEnd + 1
+
+	// Match the line ending of the request so the inserted headers do not
+	// introduce a stray \r into a LF-only request.
+	eol := "\n"
+	if insertAt >= 2 && r.UnsafeRawBytes[insertAt-2] == '\r' {
+		eol = "\r\n"
+	}
+
+	buf := bufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.Write(r.UnsafeRawBytes[:insertAt])
+	for _, header := range headers {
+		buf.WriteString(header)
+		buf.WriteString(eol)
+	}
+	buf.Write(r.UnsafeRawBytes[insertAt:])
+	r.UnsafeRawBytes = append([]byte(nil), buf.Bytes()...)
+	buf.Reset()
+	bufferPool.Put(buf)
+	return nil
+}
+
+// asciiLower returns a copy of b with the ASCII letters lowered and every other
+// byte unchanged, so the copy has the length of b and the same offsets.
+func asciiLower(b []byte) []byte {
+	out := make([]byte, len(b))
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		out[i] = c
+	}
+	return out
+}
+
+// isMultipartMediaType reports whether a Content-Type header value names a
+// multipart media type. Only the media type before the first ";" counts: a
+// parameter such as filename="multipart/x" does not make a text/plain body
+// multipart.
+func isMultipartMediaType(value string) bool {
+	mediaType, _, _ := strings.Cut(value, ";")
+	mediaType = strings.TrimSpace(mediaType)
+	return len(mediaType) >= len("multipart/") && strings.EqualFold(mediaType[:len("multipart/")], "multipart/")
+}
+
+// setHeaderFold sets headers[key] = value under the casing of key, the same
+// casing the non-raw auth strategies write. A header already present under
+// another casing is removed, as header names are case-insensitive and a
+// differently-spelled twin must not be sent next to it.
+func setHeaderFold(headers map[string]string, key, value string) {
+	for k := range headers {
+		if k != key && strings.EqualFold(k, key) {
+			delete(headers, k)
+		}
+	}
+	headers[key] = value
 }
 
 // ApplyAuthStrategy applies the auth strategy to the request
@@ -378,8 +451,23 @@ func (r *Request) ApplyAuthStrategy(strategy authx.AuthStrategy) {
 			fmt.Fprintf(buff, "%s=%s; ", cookie.Key, cookie.Value)
 		}
 		if buff.Len() > 0 {
-			if val, ok := r.Headers["Cookie"]; ok {
-				r.Headers["Cookie"] = strings.TrimSuffix(strings.TrimSpace(val), ";") + "; " + buff.String()
+			// Merge into the existing Cookie header however its name is
+			// cased, like HostHeader does: a template writing "cookie: ..."
+			// must not end up with a second Cookie header.
+			// Pick the target deterministically: the exact "Cookie" key,
+			// otherwise the lowest matching key in byte order.
+			target, found := "", false
+			if _, ok := r.Headers["Cookie"]; ok {
+				target, found = "Cookie", true
+			} else {
+				for k := range r.Headers {
+					if strings.EqualFold(k, "Cookie") && (!found || k < target) {
+						target, found = k, true
+					}
+				}
+			}
+			if found {
+				r.Headers[target] = strings.TrimSuffix(strings.TrimSpace(r.Headers[target]), ";") + "; " + buff.String()
 			} else {
 				r.Headers["Cookie"] = buff.String()
 			}
@@ -387,12 +475,12 @@ func (r *Request) ApplyAuthStrategy(strategy authx.AuthStrategy) {
 		bufferPool.Put(buff)
 	case *authx.HeadersAuthStrategy:
 		for _, header := range s.Data.Headers {
-			r.Headers[header.Key] = header.Value
+			setHeaderFold(r.Headers, header.Key, header.Value)
 		}
 	case *authx.BearerTokenAuthStrategy:
-		r.Headers["Authorization"] = "Bearer " + s.Data.Token
+		setHeaderFold(r.Headers, "Authorization", "Bearer "+s.Data.Token)
 	case *authx.BasicAuthStrategy:
-		r.Headers["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(s.Data.Username+":"+s.Data.Password))
+		setHeaderFold(r.Headers, "Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(s.Data.Username+":"+s.Data.Password)))
 	default:
 		gologger.Warning().Msgf("[raw-request] unknown auth strategy: %T", s)
 	}

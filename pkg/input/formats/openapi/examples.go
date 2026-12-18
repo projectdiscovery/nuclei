@@ -1,8 +1,10 @@
 package openapi
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -84,6 +86,77 @@ func excludeFromMode(schema *openapi3.Schema) bool {
 	return false
 }
 
+// numberExample picks a number inside the bounds of the schema: zero when it
+// fits, else the nearest bound, or a value between two exclusive bounds. It
+// honours OpenAPI 3.0 boolean and 3.1 numeric exclusive bounds, whole numbers
+// for integers and multipleOf, which may be fractional.
+func numberExample(schema *openapi3.Schema, integer bool) float64 {
+	lo, hi := math.Inf(-1), math.Inf(1)
+	loExclusive, hiExclusive := false, false
+	if schema.Min != nil {
+		lo, loExclusive = *schema.Min, schema.ExclusiveMin.IsTrue()
+	}
+	if v := schema.ExclusiveMin.Value; v != nil && *v >= lo {
+		lo, loExclusive = *v, true
+	}
+	if schema.Max != nil {
+		hi, hiExclusive = *schema.Max, schema.ExclusiveMax.IsTrue()
+	}
+	if v := schema.ExclusiveMax.Value; v != nil && *v <= hi {
+		hi, hiExclusive = *v, true
+	}
+	valid := func(x float64) bool {
+		return (x > lo || (!loExclusive && x == lo)) && (x < hi || (!hiExclusive && x == hi))
+	}
+
+	value := 0.0
+	if !valid(value) {
+		below := value < lo || (value == lo && loExclusive)
+		switch {
+		case below && !loExclusive:
+			value = lo
+		case below && !math.IsInf(hi, 1):
+			// both bounds exclusive: half way
+			value = (lo + hi) / 2.0
+		case below:
+			value = lo + 1
+		case !hiExclusive:
+			value = hi
+		case !math.IsInf(lo, -1):
+			value = (lo + hi) / 2.0
+		default:
+			value = hi - 1
+		}
+	}
+	if integer && value != math.Trunc(value) {
+		for _, candidate := range []float64{math.Ceil(value), math.Floor(value)} {
+			if valid(candidate) {
+				value = candidate
+				break
+			}
+		}
+	}
+	if schema.MultipleOf != nil && *schema.MultipleOf > 0 {
+		step := *schema.MultipleOf
+		base := math.Ceil(value / step)
+		for i := 0.0; i <= 1000; i++ {
+			for _, k := range []float64{base + i, base - 1 - i} {
+				candidate := k * step
+				if valid(candidate) && (!integer || candidate == math.Trunc(candidate)) {
+					return candidate
+				}
+			}
+		}
+	}
+	return value
+}
+
+// hasType reports whether the schema declares typ. OpenAPI 3.1 allows a list
+// such as ["string", "null"], which a single-type check does not match.
+func hasType(schema *openapi3.Schema, typ string) bool {
+	return schema.Type != nil && slices.Contains(schema.Type.Slice(), typ)
+}
+
 // isRequired checks whether a key is actually required.
 func isRequired(schema *openapi3.Schema, key string) bool {
 	return slices.Contains(schema.Required, key)
@@ -92,6 +165,7 @@ func isRequired(schema *openapi3.Schema, key string) bool {
 type cachedSchema struct {
 	pending bool
 	out     interface{}
+	err     error
 }
 
 var (
@@ -116,38 +190,35 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 	} else if cached.pending {
 		return nil, ErrRecursive
 	} else {
-		return cached.out, nil
+		// a schema that failed fails the same way each time it is looked up
+		return cached.out, cached.err
 	}
 
 	defer func() {
 		cached.pending = false
 		cached.out = out
+		cached.err = err
+		if err == ErrRecursive {
+			// the recursion belongs to the schemas being built right now, so a
+			// later lookup, once they are done, must try again
+			delete(cache, schema)
+		}
 	}()
 
 	// Handle combining keywords
 	if len(schema.OneOf) > 0 {
-		var ex interface{}
-		var err error
-
-		for _, candidate := range schema.OneOf {
-			ex, err = openAPIExample(candidate.Value, cache)
-			if err == nil {
-				break
-			}
+		ex, selected, err := firstCandidateExample(schema, schema.OneOf, cache)
+		if err != nil {
+			return ex, err
 		}
-		return ex, err
+		return withOwnProperties(schema, ex, selected, cache)
 	}
 	if len(schema.AnyOf) > 0 {
-		var ex interface{}
-		var err error
-
-		for _, candidate := range schema.AnyOf {
-			ex, err = openAPIExample(candidate.Value, cache)
-			if err == nil {
-				break
-			}
+		ex, selected, err := firstCandidateExample(schema, schema.AnyOf, cache)
+		if err != nil {
+			return ex, err
 		}
-		return ex, err
+		return withOwnProperties(schema, ex, selected, cache)
 	}
 	if len(schema.AllOf) > 0 {
 		example := map[string]interface{}{}
@@ -163,50 +234,28 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 				return nil, ErrNoExample
 			}
 
-			maps.Copy(example, value)
+			for k, v := range value {
+				if current, exists := example[k]; exists {
+					v = compatibleValue(k, current, v, schema, nil)
+				}
+				example[k] = v
+			}
 		}
-		return example, nil
+		return withOwnProperties(schema, example, nil, cache)
 	}
 
 	switch {
-	case schema.Type.Is("boolean"):
+	case hasType(schema, "boolean"):
 		return true, nil
-	case schema.Type.Is("number"), schema.Type.Is("integer"):
-		value := 0.0
+	case hasType(schema, "number"), hasType(schema, "integer"):
+		integerOnly := hasType(schema, "integer") && !hasType(schema, "number")
+		value := numberExample(schema, integerOnly)
 
-		if schema.Min != nil && *schema.Min > value {
-			value = *schema.Min
-			if schema.ExclusiveMin.IsTrue() {
-				if schema.Max != nil {
-					// Make the value half way.
-					value = (*schema.Min + *schema.Max) / 2.0
-				} else {
-					value++
-				}
-			}
-		}
-
-		if schema.Max != nil && *schema.Max < value {
-			value = *schema.Max
-			if schema.ExclusiveMax.IsTrue() {
-				if schema.Min != nil {
-					// Make the value half way.
-					value = (*schema.Min + *schema.Max) / 2.0
-				} else {
-					value--
-				}
-			}
-		}
-
-		if schema.MultipleOf != nil && int(value)%int(*schema.MultipleOf) != 0 {
-			value += float64(int(*schema.MultipleOf) - (int(value) % int(*schema.MultipleOf)))
-		}
-
-		if schema.Type.Is("integer") {
+		if integerOnly {
 			return int(value), nil
 		}
 		return value, nil
-	case schema.Type.Is("string"):
+	case hasType(schema, "string"):
 		if ex := stringFormatExample(schema.Format); ex != "" {
 			return ex, nil
 		}
@@ -220,12 +269,16 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 			example = example[:*schema.MaxLength]
 		}
 		return example, nil
-	case schema.Type.Is("array"), schema.Items != nil:
+	case hasType(schema, "array"), schema.Items != nil:
 		example := []interface{}{}
 
 		if schema.Items != nil && schema.Items.Value != nil {
 			ex, err := openAPIExample(schema.Items.Value, cache)
-			if err != nil {
+			if err == ErrRecursive {
+				// Keep the sentinel so the parent object skips an optional
+				// property such as a tree's children instead of failing whole.
+				return nil, err
+			} else if err != nil {
 				return nil, fmt.Errorf("can't get example for array item: %+v", err)
 			}
 
@@ -236,43 +289,159 @@ func openAPIExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedS
 			}
 		}
 		return example, nil
-	case schema.Type.Is("object"), len(schema.Properties) > 0:
-		example := map[string]interface{}{}
-
-		for k, v := range schema.Properties {
-			if excludeFromMode(v.Value) {
-				continue
-			}
-
-			ex, err := openAPIExample(v.Value, cache)
-			if err == ErrRecursive {
-				if isRequired(schema, k) {
-					return nil, fmt.Errorf("can't get example for '%s': %+v", k, err)
-				}
-			} else if err != nil {
-				return nil, fmt.Errorf("can't get example for '%s': %+v", k, err)
-			} else {
-				example[k] = ex
-			}
-		}
-
-		if schema.AdditionalProperties.Has != nil && schema.AdditionalProperties.Schema != nil {
-			addl := schema.AdditionalProperties.Schema.Value
-
-			if !excludeFromMode(addl) {
-				ex, err := openAPIExample(addl, cache)
-				if err == ErrRecursive {
-					// We just won't add this if it's recursive.
-				} else if err != nil {
-					return nil, fmt.Errorf("can't get example for additional properties: %+v", err)
-				} else {
-					example["additionalPropertyName"] = ex
-				}
-			}
-		}
-		return example, nil
+	case hasType(schema, "object"), len(schema.Properties) > 0:
+		return objectExample(schema, cache)
 	}
 	return nil, ErrNoExample
+}
+
+// objectExample builds the example of the properties declared on the schema.
+func objectExample(schema *openapi3.Schema, cache map[*openapi3.Schema]*cachedSchema) (interface{}, error) {
+	example := map[string]interface{}{}
+
+	for k, v := range schema.Properties {
+		if excludeFromMode(v.Value) {
+			continue
+		}
+
+		ex, err := openAPIExample(v.Value, cache)
+		if err == ErrRecursive {
+			if isRequired(schema, k) {
+				return nil, err
+			}
+		} else if err != nil {
+			return nil, fmt.Errorf("can't get example for '%s': %+v", k, err)
+		} else {
+			example[k] = ex
+		}
+	}
+
+	if schema.AdditionalProperties.Has != nil && schema.AdditionalProperties.Schema != nil {
+		addl := schema.AdditionalProperties.Schema.Value
+
+		if !excludeFromMode(addl) {
+			ex, err := openAPIExample(addl, cache)
+			if err == ErrRecursive {
+				// We just won't add this if it's recursive.
+			} else if err != nil {
+				return nil, fmt.Errorf("can't get example for additional properties: %+v", err)
+			} else {
+				example["additionalPropertyName"] = ex
+			}
+		}
+	}
+	return example, nil
+}
+
+// firstCandidateExample returns the example of the first oneOf or anyOf
+// candidate that has one. When the schema also declares properties of its own,
+// the first candidate that is an object is preferred, so they have an object to
+// join; otherwise the first candidate with an example is used.
+func firstCandidateExample(schema *openapi3.Schema, candidates openapi3.SchemaRefs, cache map[*openapi3.Schema]*cachedSchema) (interface{}, *openapi3.Schema, error) {
+	var first interface{}
+	var firstSchema *openapi3.Schema
+	var firstFound bool
+	var lastErr error
+	for _, candidate := range candidates {
+		ex, err := openAPIExample(candidate.Value, cache)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if len(schema.Properties) == 0 || isObjectExample(ex) {
+			return ex, candidate.Value, nil
+		}
+		if !firstFound {
+			first, firstSchema, firstFound = ex, candidate.Value, true
+		}
+	}
+	if firstFound {
+		return first, firstSchema, nil
+	}
+	return nil, nil, lastErr
+}
+
+// compatibleValue picks, of two examples for the same field, the one that fits
+// every schema declaring that field in the combined schema, so an enum value is
+// not replaced by a free string. The allOf members all apply; of the oneOf and
+// anyOf alternatives only the selected one does. The first value wins when both
+// or neither fit.
+func compatibleValue(key string, first, second interface{}, combined, selected *openapi3.Schema) interface{} {
+	var declared []*openapi3.Schema
+	add := func(s *openapi3.Schema) {
+		if s == nil {
+			return
+		}
+		if prop := s.Properties[key]; prop != nil && prop.Value != nil {
+			declared = append(declared, prop.Value)
+		}
+	}
+	add(combined)
+	for _, member := range combined.AllOf {
+		if member != nil {
+			add(member.Value)
+		}
+	}
+	add(selected)
+	fits := func(value interface{}) bool {
+		generic := toGenericJSON(value)
+		for _, prop := range declared {
+			if prop.VisitJSON(generic) != nil {
+				return false
+			}
+		}
+		return true
+	}
+	if fits(first) || !fits(second) {
+		return first
+	}
+	return second
+}
+
+// toGenericJSON converts an example to the types a decoded JSON document has.
+func toGenericJSON(value interface{}) interface{} {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return value
+	}
+	var generic interface{}
+	if err := json.Unmarshal(data, &generic); err != nil {
+		return value
+	}
+	return generic
+}
+
+// isObjectExample reports whether an example is a JSON object.
+func isObjectExample(example interface{}) bool {
+	_, ok := example.(map[string]interface{})
+	return ok
+}
+
+// withOwnProperties adds the properties declared next to allOf, oneOf or anyOf
+// to the example of the combined schemas, which would otherwise drop them.
+func withOwnProperties(schema *openapi3.Schema, combined interface{}, selected *openapi3.Schema, cache map[*openapi3.Schema]*cachedSchema) (interface{}, error) {
+	if len(schema.Properties) == 0 {
+		return combined, nil
+	}
+	merged, ok := combined.(map[string]interface{})
+	if !ok {
+		return combined, nil
+	}
+	own, err := objectExample(schema, cache)
+	if err != nil {
+		return nil, err
+	}
+	// copy: the combined example may be a cached example of another schema
+	result := maps.Clone(merged)
+	if ownMap, ok := own.(map[string]interface{}); ok {
+		for k, v := range ownMap {
+			if current, exists := result[k]; exists {
+				v = compatibleValue(k, current, v, schema, selected)
+			}
+			result[k] = v
+		}
+	}
+	return result, nil
 }
 
 // generateExampleFromSchema creates an example structure from an OpenAPI 3 schema

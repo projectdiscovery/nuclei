@@ -478,6 +478,10 @@ func init() {
 			Value: "TLS cipher suite negotiated for the HTTP connection",
 		},
 		{
+			Key:   "key_exchange",
+			Value: "TLS key exchange group negotiated for the HTTP connection",
+		},
+		{
 			Key:   "sni",
 			Value: "SNI value used in the TLS handshake",
 		},
@@ -1113,7 +1117,7 @@ func init() {
 	MATCHERSMatcherDoc.Fields[15].Name = "min-confidence"
 	MATCHERSMatcherDoc.Fields[15].Type = "float64"
 	MATCHERSMatcherDoc.Fields[15].Note = ""
-	MATCHERSMatcherDoc.Fields[15].Description = "MinConfidence is the minimum confidence (0-1) an llm verdict needs to\ncount as a match. Defaults to 0."
+	MATCHERSMatcherDoc.Fields[15].Description = "MinConfidence is the minimum confidence (0-1) an llm verdict needs to\ncount as a match. Defaults to 0.5. Set it to 0 to accept any stated\nconfidence. A verdict that states no confidence never matches."
 	MATCHERSMatcherDoc.Fields[15].Comments[encoder.LineComment] = "MinConfidence is the minimum confidence (0-1) an llm verdict needs to"
 	MATCHERSMatcherDoc.Fields[16].Name = "inputs"
 	MATCHERSMatcherDoc.Fields[16].Type = "[]string"
@@ -2184,7 +2188,7 @@ func init() {
 			Value: "Protocol operation duration in seconds",
 		},
 	}
-	WHOISRequestDoc.Fields = make([]encoder.Doc, 3)
+	WHOISRequestDoc.Fields = make([]encoder.Doc, 4)
 	WHOISRequestDoc.Fields[0].Name = "id"
 	WHOISRequestDoc.Fields[0].Type = "string"
 	WHOISRequestDoc.Fields[0].Note = ""
@@ -2200,6 +2204,11 @@ func init() {
 	WHOISRequestDoc.Fields[2].Note = ""
 	WHOISRequestDoc.Fields[2].Description = "description: |\n 	 Optional WHOIS server URL.\n\n 	 If present, specifies the WHOIS server to execute the Request on.\n   Otherwise, nil enables bootstrapping"
 	WHOISRequestDoc.Fields[2].Comments[encoder.LineComment] = " description: |"
+	WHOISRequestDoc.Fields[3].Name = "retries"
+	WHOISRequestDoc.Fields[3].Type = "whois.int"
+	WHOISRequestDoc.Fields[3].Note = ""
+	WHOISRequestDoc.Fields[3].Description = "Retries is the number of times the query is sent again when it fails.\n\nDefaults to the scan's retries value. A cancelled scan is not retried."
+	WHOISRequestDoc.Fields[3].Comments[encoder.LineComment] = "Retries is the number of times the query is sent again when it fails."
 
 	CODERequestDoc.Type = "code.Request"
 	CODERequestDoc.Comments[encoder.LineComment] = " Request is a request for the SSL protocol"
