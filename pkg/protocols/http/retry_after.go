@@ -120,6 +120,13 @@ func (request *Request) sendWithRetryAfterBudget(ctx context.Context, key string
 		// the resend for the full ask and later callers queue behind it.
 		notBefore := time.Now().Add(wait)
 		saved := drainPreservingBody(resp, request.retryAfterBodyLimit())
+		// A capture that took long enough leaves less of the deadline than the
+		// wait needs, and a wait that cannot fit is not worth starting: the
+		// refusal is handed back now instead of after the deadline passes.
+		if deadline, hasDeadline := ctx.Deadline(); hasDeadline && time.Until(deadline) <= time.Until(notBefore) {
+			restoreRetryAfterBody(resp, saved)
+			return resp, observed, remaining, nil
+		}
 		var waitErr error
 		if request.hostBackoffOn() {
 			waitErr = request.options.HostBackoff.WaitUntil(ctx, hostratelimit.NormalizeHostPort(key), notBefore)
