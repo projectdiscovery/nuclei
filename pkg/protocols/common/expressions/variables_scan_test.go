@@ -164,3 +164,13 @@ func TestFindVariableMatchesMemoMatchesMemoFree(t *testing.T) {
 		require.Equal(t, findVariableMatchesNoMemo(in), findVariableMatches(in), "%q", in)
 	}
 }
+
+// TestScanMarkerWithABracketEscapedName covers a govaluate escaped name that
+// holds a brace: the brace does not end the expression, so the whole marker is
+// read and its dependency recorded.
+func TestScanMarkerWithABracketEscapedName(t *testing.T) {
+	in := `{{concat('x', [foo}bar], '}}')}}`
+	m := findVariableMatches(in)
+	require.Len(t, m, 1)
+	require.Contains(t, m[0][1], "[foo}bar]")
+}
