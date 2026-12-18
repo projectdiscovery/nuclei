@@ -150,6 +150,10 @@ func TestSectionMarkerNamesFromEncodedSpelling(t *testing.T) {
 	}{
 		{data: "/api/%C2%A7missing%C2%A7/x", want: "unresolved variables found: missing"},
 		{data: "/api/%c2%a7missing%c2%a7/x", want: "unresolved variables found: missing"},
+		// The percent escape is case-insensitive, so a spelling that mixes the
+		// case of the two bytes is the same marker.
+		{data: "/api/%C2%a7missing%C2%a7/x", want: "unresolved variables found: missing"},
+		{data: "/api/%c2%A7missing%c2%A7/x", want: "unresolved variables found: missing"},
 		// Encoded and brace markers in one string keep their document order.
 		{data: "/%C2%A7a%C2%A7/{{b}}/%C2%A7c%C2%A7", want: "unresolved variables found: a,b,c"},
 	} {
