@@ -327,3 +327,62 @@ http:
 	require.NotEmpty(t, runScan(true), "skip/error events should be emitted when MatcherStatus is true")
 }
 
+func TestSDKEmitsMatchedErrorMatcherResult(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	closedAddr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+
+	tplDir := t.TempDir()
+	tpl := `id: error-matcher-sdk
+info:
+  name: Error Matcher SDK
+  author: test
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/"
+    matchers:
+      - type: error
+        errors:
+          - connection
+`
+	require.NoError(t, os.WriteFile(filepath.Join(tplDir, "error-matcher.yaml"), []byte(tpl), 0o600))
+
+	ne, err := nuclei.NewNucleiEngineCtx(
+		context.Background(),
+		nuclei.DisableUpdateCheck(),
+		nuclei.WithTemplatesOrWorkflows(nuclei.TemplateSources{
+			Templates: []string{tplDir},
+		}),
+		nuclei.WithConcurrency(nuclei.Concurrency{
+			TemplateConcurrency:           1,
+			HostConcurrency:               1,
+			HeadlessHostConcurrency:       1,
+			HeadlessTemplateConcurrency:   1,
+			JavascriptTemplateConcurrency: 1,
+			TemplatePayloadConcurrency:    1,
+			ProbeConcurrency:              1,
+		}),
+	)
+	require.NoError(t, err)
+	ne.Options().RestrictLocalNetworkAccess = false
+	ne.Options().Timeout = 1
+	ne.Options().Retries = 0
+	ne.Options().MatcherStatus = false
+
+	ne.LoadTargets([]string{"http://" + closedAddr}, false)
+
+	var events []*output.ResultEvent
+	err = ne.ExecuteCallbackWithCtx(context.Background(), func(event *output.ResultEvent) {
+		events = append(events, event)
+	})
+	ne.Close()
+	require.NoError(t, err)
+
+	require.Len(t, events, 1, "matched error matcher result should reach the SDK callback")
+	require.Equal(t, "error-matcher-sdk", events[0].TemplateID)
+	require.True(t, events[0].MatcherStatus)
+	require.NotEmpty(t, events[0].Error)
+}

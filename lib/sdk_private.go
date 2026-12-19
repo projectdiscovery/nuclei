@@ -44,7 +44,7 @@ import (
 func (e *NucleiEngine) applyRequiredDefaults(ctx context.Context) {
 	mockoutput := testutils.NewMockOutputWriter(e.opts.OmitTemplate)
 	mockoutput.WriteCallback = func(event *output.ResultEvent) {
-		if (event.Error != "" || !event.MatcherStatus) && !e.opts.MatcherStatus {
+		if event.Error != "" && !event.MatcherStatus && !e.opts.MatcherStatus {
 			return
 		}
 		e.callCallbacksMu.RLock()
