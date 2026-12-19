@@ -4,6 +4,7 @@ package generators
 
 import (
 	"maps"
+	"math"
 	"math/rand"
 
 	"github.com/pkg/errors"
@@ -130,10 +131,14 @@ func parsePayloadsWithAggression(name string, v map[interface{}]interface{}, agg
 // Iterator is a single instance of an iterator for a generator structure
 type Iterator struct {
 	Type        AttackType
-	position    int
+	position    uint64
 	msbIterator int
-	total       int
-	payloads    []*payloadIterator
+	// totalExact is the number of combinations as an exact count, saturated at
+	// the largest uint64 so that it cannot wrap. Total clamps it to an int for
+	// display, and the iterator stops on totalExact, so a count too large for
+	// an int still runs every combination.
+	totalExact uint64
+	payloads   []*payloadIterator
 	// perm, when non-nil, maps the visit position to a shuffled combination
 	// index in [0,total). It is set when payloads are iterated in a random
 	// order instead of the sequential order of the payload sets, and uses
@@ -152,9 +157,13 @@ func (g *PayloadGenerator) NewIterator() *Iterator {
 		Type:     g.Type,
 		payloads: payloads,
 	}
-	iterator.total = iterator.Total()
-	if g.options != nil && g.options.PayloadRandomOrder && iterator.total > 1 {
-		iterator.perm = newRandomPermutation(iterator.total)
+	iterator.totalExact = exactTotal(g.Type, payloads)
+	total := iterator.Total()
+	// A random order needs one index per combination, so it is only possible while
+	// the count fits an int. Above that the iterator stays sequential: shuffling a
+	// clamped subset would leave combinations unreachable and repeat others.
+	if g.options != nil && g.options.PayloadRandomOrder && total > 1 && iterator.totalExact <= math.MaxInt {
+		iterator.perm = newRandomPermutation(total)
 	}
 	return iterator
 }
@@ -171,31 +180,67 @@ func (i *Iterator) Reset() {
 
 // Remaining returns the amount of requests left for the generator.
 func (i *Iterator) Remaining() int {
-	return i.total - i.position
+	if i.position >= i.totalExact {
+		return 0
+	}
+	return int(min(i.totalExact-i.position, math.MaxInt))
 }
 
-// Total returns the amount of input combinations available
+// Total returns the amount of input combinations available, clamped to the
+// largest int. Iteration runs on the exact count, so a clamped Total still
+// visits every combination.
 func (i *Iterator) Total() int {
-	count := 0
-	switch i.Type {
+	return int(min(i.totalExact, math.MaxInt))
+}
+
+// exactTotal returns the number of combinations without wrapping, saturating at
+// the largest uint64. Multiplication and addition happen in uint64 so that the
+// count is the same on a 32-bit build as on a 64-bit one, up to the saturation
+// point.
+func exactTotal(attackType AttackType, payloads []*payloadIterator) uint64 {
+	switch attackType {
 	case BatteringRamAttack:
-		for _, p := range i.payloads {
-			count += len(p.values)
+		var total uint64
+		for _, p := range payloads {
+			size := uint64(len(p.values))
+			if total > math.MaxUint64-size {
+				return math.MaxUint64
+			}
+			total += size
 		}
+		return total
 	case PitchForkAttack:
-		count = len(i.payloads[0].values)
-		for _, p := range i.payloads {
-			if count > len(p.values) {
-				count = len(p.values)
+		if len(payloads) == 0 {
+			return 0
+		}
+		total := uint64(len(payloads[0].values))
+		for _, p := range payloads {
+			if size := uint64(len(p.values)); size < total {
+				total = size
 			}
 		}
+		return total
 	case ClusterBombAttack:
-		count = 1
-		for _, p := range i.payloads {
-			count *= len(p.values)
+		// An empty set makes the count zero, and that has to be decided before the
+		// product can saturate: the sets arrive in map order, so a saturated result
+		// returned first would make the count depend on that order, and a zero-size
+		// set with a non-zero count panics on the first combination.
+		for _, p := range payloads {
+			if len(p.values) == 0 {
+				return 0
+			}
 		}
+		total := uint64(1)
+		for _, p := range payloads {
+			size := uint64(len(p.values))
+			if total > math.MaxUint64/size {
+				return math.MaxUint64
+			}
+			total *= size
+		}
+		return total
 	}
-	return count
+	return 0
 }
 
 // Value returns the next value for an iterator
@@ -219,10 +264,10 @@ func (i *Iterator) Value() (map[string]interface{}, bool) {
 // It visits every combination exactly once, like the sequential iteration, but
 // in a random order.
 func (i *Iterator) randomValue() (map[string]interface{}, bool) {
-	if i.position >= i.total {
+	if i.position >= i.totalExact {
 		return nil, false
 	}
-	values := i.valueAt(i.perm.at(i.position))
+	values := i.valueAt(i.perm.at(int(i.position)))
 	i.position++
 	return values, true
 }
@@ -364,7 +409,7 @@ func (i *Iterator) pitchforkValue() (map[string]interface{}, bool) {
 
 // clusterbombValue returns a combination of all input pairs in key:value format.
 func (i *Iterator) clusterbombValue() (map[string]interface{}, bool) {
-	if i.position >= i.total {
+	if i.position >= i.totalExact {
 		return nil, false
 	}
 	values := make(map[string]interface{}, len(i.payloads))
