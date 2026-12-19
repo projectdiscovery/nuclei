@@ -33,6 +33,7 @@ import (
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
+	permissionutil "github.com/projectdiscovery/utils/permission"
 	"go.uber.org/multierr"
 )
 
@@ -77,8 +78,18 @@ type IssueTrackerStats struct {
 }
 
 // New creates a new nuclei issue tracker reporting client
-func New(options *Options, db string, doNotDedupe bool) (Client, error) {
+func New(options *Options, db string, doNotDedupe bool) (result Client, err error) {
 	client := &ReportingClient{options: options}
+	// A construction that fails must not finalize the exporters it already
+	// built: Close on a whole-document exporter commits the empty document it
+	// never wrote over the report the previous scan left, and the sarif
+	// exporter deletes it. Nothing was opened yet, because every exporter opens
+	// its file on the first record, so dropping them releases nothing.
+	defer func() {
+		if err != nil {
+			client.exporters = nil
+		}
+	}()
 
 	// The caller can pass the scan client, which skips TLS verification;
 	// trackers and exporters send tokens and passwords, so they get a copy
@@ -298,7 +309,12 @@ func CreateConfigIfNotExists() error {
 		PDFExporter:           &pdf.Options{},
 		MongoDBExporter:       &mongo.Options{},
 	}
-	reportingFile, err := os.Create(reportingConfig)
+	// The file is a template for the tokens and passwords of every tracker, so
+	// it is private to its user, and an existing one is never rewritten.
+	reportingFile, err := os.OpenFile(reportingConfig, os.O_WRONLY|os.O_CREATE|os.O_EXCL, permissionutil.ConfigFilePermission)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
 	if err != nil {
 		return errkit.Wrap(err, "could not create config file")
 	}
@@ -321,7 +337,7 @@ func (c *ReportingClient) RegisterExporter(exporter Exporter) {
 }
 
 // Close closes the issue tracker reporting client
-func (c *ReportingClient) Close() {
+func (c *ReportingClient) Close() error {
 	// If we have stats for the trackers, print them
 	if len(c.stats) > 0 {
 		for _, tracker := range c.trackers {
@@ -347,12 +363,20 @@ func (c *ReportingClient) Close() {
 		c.dedupe.Close()
 	}
 	// Several exporters (json, jsonl, sarif) write their file here, so a
-	// failure at this point is a lost report and has to reach the user.
+	// failure at this point is a lost report and has to reach the caller.
+	return c.closeExporters()
+}
+
+// closeExporters finishes every exporter the client built and reports the
+// failures, so a report that could not be written is not a scan that exited 0.
+func (c *ReportingClient) closeExporters() error {
+	var err error
 	for _, exporter := range c.exporters {
-		if err := exporter.Close(); err != nil {
-			gologger.Error().Msgf("Could not finalize %T report: %s", exporter, err)
+		if closeErr := exporter.Close(); closeErr != nil {
+			err = multierr.Append(err, fmt.Errorf("%T: %w", exporter, closeErr))
 		}
 	}
+	return err
 }
 
 // CreateIssue creates an issue in the tracker

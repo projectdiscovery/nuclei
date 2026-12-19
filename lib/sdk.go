@@ -272,7 +272,7 @@ func (e *NucleiEngine) closeInternal() {
 		e.interactshClient.Close()
 	}
 	if e.rc != nil {
-		e.rc.Close()
+		_ = e.rc.Close()
 	}
 	if e.customWriter != nil {
 		e.customWriter.Close()

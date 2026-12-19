@@ -2,6 +2,8 @@ package output
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -375,4 +377,57 @@ func TestFormatJSONNormalizesSharedMetadataWithOmitRaw(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, map[string]interface{}{"k": "v"}, event.Metadata["nested"], "omitRaw=%v", omitRaw)
 	}
+}
+
+// TestDuplicateArtifactPathsAreRefused covers two flags naming one file: the
+// results are written as the scan runs and Close opens the log that was never
+// used over them, which would truncate the report.
+func TestDuplicateArtifactPathsAreRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.jsonl")
+
+	options := &types.Options{Output: path, ErrorLogFile: path}
+	_, err := NewStandardWriter(options)
+	require.ErrorContains(t, err, "cannot be the same path")
+
+	options = &types.Options{Output: path, TraceLogFile: path}
+	_, err = NewStandardWriter(options)
+	require.ErrorContains(t, err, "cannot be the same path")
+
+	// A link to the report is the same file, whatever its path says.
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	link := filepath.Join(t.TempDir(), "report-link.jsonl")
+	if err := os.Symlink(path, link); err != nil {
+		t.Skipf("this platform does not create symlinks here: %s", err)
+	}
+
+	options = &types.Options{Output: path, ErrorLogFile: link}
+	_, err = NewStandardWriter(options)
+	require.ErrorContains(t, err, "cannot be the same path")
+}
+
+func TestDuplicateArtifactPathsThroughASymlinkedParentAreRefused(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "real")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Skipf("this platform does not create symlinks here: %s", err)
+	}
+
+	report := filepath.Join(dir, "report.jsonl")
+	log := filepath.Join(alias, "report.jsonl")
+	_, err := os.Stat(report)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Stat(log)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	writer, err := NewStandardWriter(&types.Options{Output: report, ErrorLogFile: log})
+	if err == nil {
+		writer.Close()
+	}
+	require.ErrorContains(t, err, "cannot be the same path")
+
+	distinct, err := NewStandardWriter(&types.Options{Output: report, ErrorLogFile: filepath.Join(alias, "different.jsonl")})
+	require.NoError(t, err, "distinct files in the same resolved parent must still be allowed")
+	distinct.Close()
 }

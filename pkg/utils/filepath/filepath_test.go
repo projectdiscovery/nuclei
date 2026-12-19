@@ -311,3 +311,24 @@ func TestIsHardLinkedRegularFile(t *testing.T) {
 		t.Fatalf("symlink loop %q must return false", loopA)
 	}
 }
+
+func TestPathsResolveToSameLocationThroughExistingParents(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(real, alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	first := filepath.Join(real, "not-created", "report.jsonl")
+	same := filepath.Join(alias, "not-created", "report.jsonl")
+	other := filepath.Join(alias, "not-created", "different.jsonl")
+	if !PathsResolveToSameLocation(first, same) {
+		t.Fatal("aliases through existing parents must match before the file is created")
+	}
+	if PathsResolveToSameLocation(first, other) || PathsResolveToSameLocation("", "") {
+		t.Fatal("distinct or unconfigured paths must not match")
+	}
+}

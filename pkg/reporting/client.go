@@ -8,7 +8,7 @@ import (
 type Client interface {
 	RegisterTracker(tracker Tracker)
 	RegisterExporter(exporter Exporter)
-	Close()
+	Close() error
 	Clear()
 	CreateIssue(event *output.ResultEvent) error
 	CloseIssue(event *output.ResultEvent) error
