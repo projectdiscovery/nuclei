@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/baseline"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
@@ -35,15 +36,26 @@ var ErrNoClient = errors.New("no http client available for baseline request")
 // and needs no body normalization: we are not diffing responses, only asking
 // "would this template have matched a non-existent path too?".
 func (request *Request) baselineMatched(input *contextargs.Context, generatedRequest *generatedRequest) bool {
-	if request.options.BaselineCache == nil || request.CompiledOperators == nil {
-		return false
-	}
-
 	target := ""
 	if generatedRequest != nil {
 		target = generatedRequest.URL()
 	}
-	if target == "" && input != nil {
+	return request.baselineMatchedWith(input, request.CompiledOperators, target)
+}
+
+// BaselineMatched reports whether ops also fire against the host's catch-all
+// baseline for input. ClusterExecuter uses it to replay each member's own
+// operators instead of inheriting the shared request's result.
+func (request *Request) BaselineMatched(input *contextargs.Context, ops *operators.Operators) bool {
+	return request.baselineMatchedWith(input, ops, "")
+}
+
+func (request *Request) baselineMatchedWith(input *contextargs.Context, ops *operators.Operators, target string) bool {
+	if request.options.BaselineCache == nil || ops == nil {
+		return false
+	}
+
+	if target == "" && input != nil && input.MetaInput != nil {
 		target = input.MetaInput.Input
 	}
 	parsed, err := urlutil.Parse(target)
@@ -67,7 +79,7 @@ func (request *Request) baselineMatched(input *contextargs.Context, generatedReq
 		return false
 	}
 
-	result, matched := request.CompiledOperators.Execute(maps.Clone(baselineMap), request.Match, request.Extract, false)
+	result, matched := ops.Execute(maps.Clone(baselineMap), request.Match, request.Extract, false)
 	return matched && result != nil && result.Matched
 }
 
