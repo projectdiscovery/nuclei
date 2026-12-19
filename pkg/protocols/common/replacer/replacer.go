@@ -14,20 +14,34 @@ import (
 // a value cannot pull in another value, alone or together with the template
 // text around it. Text that does not form a known placeholder is kept as is.
 func Replace(template string, values map[string]interface{}) string {
-	if len(values) == 0 {
+	var builder strings.Builder
+
+	builder.Grow(len(template))
+
+	if !AppendReplace(&builder, template, values) {
 		return template
+	}
+
+	return builder.String()
+}
+
+// AppendReplace writes template to builder, substituting each {{key}} and §key§
+// placeholder whose key is in values, and reports whether it replaced anything.
+// It is Replace without the copy: a caller that writes a longer text around the
+// placeholders appends the parts between them into the builder it already has.
+func AppendReplace(builder *strings.Builder, template string, values map[string]interface{}) bool {
+	if len(values) == 0 {
+		builder.WriteString(template)
+		return false
 	}
 
 	scan := newScanner(template, values)
 
 	start := scan.nextPlaceholder(0)
 	if start < 0 {
-		return template
+		builder.WriteString(template)
+		return false
 	}
-
-	var builder strings.Builder
-
-	builder.Grow(len(template))
 
 	written := 0 // template[:written] is already in builder
 
@@ -50,7 +64,7 @@ func Replace(template string, values map[string]interface{}) string {
 
 	builder.WriteString(template[written:])
 
-	return builder.String()
+	return true
 }
 
 // directLookupLimit is the longest candidate key that resolve looks up in
