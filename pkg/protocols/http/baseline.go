@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -85,9 +86,14 @@ func (request *Request) prepareBaseline(input *contextargs.Context, baseURL, hos
 	}
 
 	connConfig := request.connConfiguration
-	if input != nil && input.CookieJar != nil && !request.DisableCookie {
-		connConfig = connConfig.Clone()
-		connConfig.Connection.SetCookieJar(input.CookieJar)
+	if input != nil && !request.DisableCookie {
+		if jar := input.ActiveCookieJar(); jar != nil {
+			connConfig = connConfig.Clone()
+			// The control request sends the existing cookies but its own
+			// Set-Cookie headers stay out of the scan's jar, so the baseline
+			// key does not drift when a host rotates cookies.
+			connConfig.Connection.SetIsolatedCookieJar(readOnlyCookieJar{jar: jar})
+		}
 	}
 	// a pinned target gets its own client, like the normal request path, so a
 	// keep-alive connection to one ip never serves a baseline pinned to another
@@ -123,18 +129,32 @@ func baselineContextKey(baseURL string, req *retryablehttp.Request, input *conte
 		sort.Strings(values)
 		_, _ = fmt.Fprintf(hash, "header=%q:%q\n", key, values)
 	}
-	if input != nil && input.CookieJar != nil && req.Request != nil && req.Request.URL != nil {
-		cookies := input.CookieJar.Cookies(req.Request.URL)
-		values := make([]string, 0, len(cookies))
-		for _, cookie := range cookies {
-			values = append(values, cookie.String())
-		}
-		sort.Strings(values)
-		for _, cookie := range values {
-			_, _ = fmt.Fprintf(hash, "cookie=%q\n", cookie)
+	if input != nil && req.Request != nil && req.Request.URL != nil {
+		if jar := input.ActiveCookieJar(); jar != nil {
+			cookies := jar.Cookies(req.Request.URL)
+			values := make([]string, 0, len(cookies))
+			for _, cookie := range cookies {
+				values = append(values, cookie.String())
+			}
+			sort.Strings(values)
+			for _, cookie := range values {
+				_, _ = fmt.Fprintf(hash, "cookie=%q\n", cookie)
+			}
 		}
 	}
 	return baseURL + "#" + hex.EncodeToString(hash.Sum(nil))
+}
+
+// readOnlyCookieJar reads the scan's current cookies for the control request
+// without letting its Set-Cookie headers mutate the shared jar.
+type readOnlyCookieJar struct {
+	jar http.CookieJar
+}
+
+func (j readOnlyCookieJar) SetCookies(*url.URL, []*http.Cookie) {}
+
+func (j readOnlyCookieJar) Cookies(u *url.URL) []*http.Cookie {
+	return j.jar.Cookies(u)
 }
 
 // fetchBaseline sends the prepared control request and converts the response

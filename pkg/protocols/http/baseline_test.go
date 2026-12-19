@@ -1,9 +1,11 @@
 package http
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -105,4 +107,41 @@ func TestBaselineReplayConcurrentUsesCache(t *testing.T) {
 	close(start)
 	wg.Wait()
 	require.Zero(t, unmatched.Load(), "every concurrent replay must match the cached baseline")
+}
+
+func TestBaselineControlCookiesStayOutOfJar(t *testing.T) {
+	var requests atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.SetCookie(w, &http.Cookie{Name: "rotating", Value: fmt.Sprint(requests.Load()), Path: "/"})
+		_, _ = io.WriteString(w, "baseline body")
+	}))
+	t.Cleanup(ts.Close)
+
+	request := newBaselineTestRequest(t, &Request{
+		Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
+		Path:   []string{"{{BaseURL}}"},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Part:   "",
+				Type:   matchers.MatcherTypeHolder{MatcherType: matchers.StatusMatcher},
+				Status: []int{200},
+			}},
+		},
+	})
+	input := contextargs.NewWithInput(t.Context(), ts.URL)
+	tsURL, err := url.Parse(ts.URL)
+	require.NoError(t, err)
+	input.CookieJar.SetCookies(tsURL, []*http.Cookie{{Name: "session", Value: "one", Path: "/"}})
+
+	require.True(t, request.baselineMatched(input, nil))
+	require.True(t, request.baselineMatched(input, nil))
+	require.Equal(t, int32(1), requests.Load(), "control response cookies must not change the baseline key")
+
+	cookies := input.CookieJar.Cookies(tsURL)
+	names := make([]string, 0, len(cookies))
+	for _, cookie := range cookies {
+		names = append(names, cookie.Name)
+	}
+	require.Equal(t, []string{"session"}, names, "control response cookies must stay out of the shared jar")
 }
