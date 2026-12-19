@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -27,39 +29,105 @@ import (
 // EvalWithContext evaluates an expression with the scan authority and template
 // sandbox in ctx. Network helpers are bound only when ctx carries options, and
 // file() only when ctx carries a file load context; otherwise the global
-// registry denies them.
+// registry denies them. Cached expressions remain context-free; scan authority
+// is never stored in them.
+//
+// An expression that calls a network helper is parsed against a helper set bound
+// to one scan. That set and that parse are kept, because a matcher evaluates the
+// same expression for every request and neither depends on the values. An
+// expression that calls file() is bound again on every call.
 func EvalWithContext(expression *govaluate.EvaluableExpression, values map[string]interface{}, ctx *EvalContext) (interface{}, error) {
 	if ctx == nil {
 		return expression.Evaluate(values)
 	}
 
 	source := expression.String()
-	stripped := stripQuotedStrings(source)
-	bindNetwork := ctx.Options != nil && networkHelperCall.MatchString(stripped)
-	bindFile := ctx.Files != nil && fileHelperCall.MatchString(stripped)
-	if !bindNetwork && !bindFile {
+	binding := helperBinding{}
+	if ctx.Options != nil && hasNetworkHelper(source) {
+		binding.options = ctx.Options
+	}
+	if ctx.Files != nil && hasFileHelper(source) {
+		binding.files = ctx.Files
+	}
+	if binding == (helperBinding{}) {
 		return expression.Evaluate(values)
 	}
 
+	// A binding that holds a file context is not kept: the context holds the
+	// files the template read, and a global cache would outlive its scan.
+	cacheable := len(source) <= maxCachedSourceLen && binding.files == nil
+	key := boundExpressionKey{helperBinding: binding, source: source}
+	if cacheable {
+		if cached, ok := boundExpressions.load(key); ok {
+			return cached.Evaluate(values)
+		}
+	}
+
+	bound, err := govaluate.NewEvaluableExpressionWithFunctions(source, boundHelperFunctions(binding))
+	if err != nil {
+		return nil, err
+	}
+
+	if cacheable {
+		boundExpressions.store(key, bound)
+	}
+
+	return bound.Evaluate(values)
+}
+
+// helperBinding is what a helper set is bound to: the scan authority for the
+// network helpers, the template sandbox for file(). A nil field leaves that
+// helper to the global registry, which denies it.
+type helperBinding struct {
+	options *types.Options
+	files   *FileLoadContext
+}
+
+// boundExpressionKey identifies a parse against one helper binding.
+type boundExpressionKey struct {
+	helperBinding
+	source string
+}
+
+// boundHelperFunctions returns the helper set bound to binding. A set without a
+// file context is built once per binding: cloning the registry and building the
+// closures for every evaluation was the cost of every network helper call. A set
+// with a file context is built on every call.
+func boundHelperFunctions(binding helperBinding) map[string]govaluate.ExpressionFunction {
+	cacheable := binding.files == nil
+	if cacheable {
+		if cached, ok := boundHelpers.Load(binding); ok {
+			return cached.(map[string]govaluate.ExpressionFunction)
+		}
+	}
+
 	functions := maps.Clone(HelperFunctions)
-	if bindNetwork {
-		options := ctx.Options
+	if options := binding.options; options != nil {
 		functions["resolve"] = func(args ...interface{}) (interface{}, error) { return resolve(options, args...) }
 		functions["public_ip"] = func(args ...interface{}) (interface{}, error) { return publicIP(options, args...) }
 		functions["publicip"] = functions["public_ip"]
 		functions["jarm"] = func(args ...interface{}) (interface{}, error) { return jarm(options, args...) }
 	}
-	if bindFile {
-		files := ctx.Files
+	if files := binding.files; files != nil {
 		functions["file"] = func(args ...interface{}) (interface{}, error) { return fileHelper(files, args...) }
 	}
 
-	bound, err := govaluate.NewEvaluableExpressionWithFunctions(source, functions)
-	if err != nil {
-		return nil, err
+	if !cacheable {
+		return functions
 	}
 
-	return bound.Evaluate(values)
+	// Bounded: a process that runs many scans must not keep one set per scan.
+	if boundHelperCount.Add(1) > maxBoundHelpers {
+		boundHelpers.Range(func(key, _ any) bool {
+			boundHelpers.Delete(key)
+			return true
+		})
+		boundHelperCount.Store(1)
+	}
+
+	boundHelpers.Store(binding, functions)
+
+	return functions
 }
 
 // networkHelperCall matches a helper invocation, not a substring in another
@@ -67,8 +135,105 @@ func EvalWithContext(expression *govaluate.EvaluableExpression, values map[strin
 // network helper, so an unrecognized spelling cannot bypass the gate.
 var networkHelperCall = regexp.MustCompile(`\b(?:public_ip|publicip|resolve|jarm)\s*\(`)
 
+const (
+	// maxBoundHelpers bounds the scans whose bound helper sets are kept.
+	maxBoundHelpers = 64
+
+	// maxCachedSourceLen keeps a request-specific source out of the caches. A
+	// matcher such as len('{{body}}') > 0 has the response body inlined into
+	// its expression before it is evaluated, and such a source changes with
+	// every request: caching it would pin the responses, not the expressions.
+	maxCachedSourceLen = 1024
+
+	// maxNetworkHelperChecks bounds the expression texts whose helper-call
+	// answer is kept. The answer depends on the text alone.
+	maxNetworkHelperChecks = 4096
+)
+
+var (
+	boundHelpers           sync.Map // helperBinding -> map[string]govaluate.ExpressionFunction
+	boundHelperCount       atomic.Int64
+	boundExpressions       boundedExpressionCache
+	networkHelperCallCache boundedTextFlags
+	fileHelperCallCache    boundedTextFlags
+)
+
 func hasNetworkHelper(expression string) bool {
-	return networkHelperCall.MatchString(stripQuotedStrings(expression))
+	return hasHelperCall(&networkHelperCallCache, networkHelperCall, expression)
+}
+
+func hasFileHelper(expression string) bool {
+	return hasHelperCall(&fileHelperCallCache, fileHelperCall, expression)
+}
+
+// hasHelperCall reports whether expression calls a helper that call matches,
+// outside quoted strings. The answer depends on the text alone, so it is kept.
+func hasHelperCall(cache *boundedTextFlags, call *regexp.Regexp, expression string) bool {
+	cacheable := len(expression) <= maxCachedSourceLen
+	if cacheable {
+		if known, ok := cache.load(expression); ok {
+			return known
+		}
+	}
+
+	answer := call.MatchString(stripQuotedStrings(expression))
+	if cacheable {
+		cache.store(expression, answer)
+	}
+
+	return answer
+}
+
+// boundedExpressionCache keeps the parses made against one helper binding.
+type boundedExpressionCache struct {
+	entries sync.Map
+	size    atomic.Int64
+}
+
+func (c *boundedExpressionCache) load(key boundExpressionKey) (*govaluate.EvaluableExpression, bool) {
+	value, ok := c.entries.Load(key)
+	if !ok {
+		return nil, false
+	}
+
+	return value.(*govaluate.EvaluableExpression), true
+}
+
+func (c *boundedExpressionCache) store(key boundExpressionKey, value *govaluate.EvaluableExpression) {
+	if _, loaded := c.entries.LoadOrStore(key, value); loaded {
+		return
+	}
+
+	if c.size.Add(1) > maxNetworkHelperChecks {
+		c.entries.Clear()
+		c.size.Store(1)
+	}
+}
+
+// boundedTextFlags keeps one boolean answer per text.
+type boundedTextFlags struct {
+	entries sync.Map
+	size    atomic.Int64
+}
+
+func (c *boundedTextFlags) load(key string) (bool, bool) {
+	value, ok := c.entries.Load(key)
+	if !ok {
+		return false, false
+	}
+
+	return value.(bool), true
+}
+
+func (c *boundedTextFlags) store(key string, value bool) {
+	if _, loaded := c.entries.LoadOrStore(key, value); loaded {
+		return
+	}
+
+	if c.size.Add(1) > maxNetworkHelperChecks {
+		c.entries.Clear()
+		c.size.Store(1)
+	}
 }
 
 func stripQuotedStrings(expression string) string {

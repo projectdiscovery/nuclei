@@ -319,6 +319,15 @@ variables:
 	require.Equal(t, "example.com example.com", got["alias"])
 }
 
+func TestEvaluateOrdersQuotedPlaceholderRead(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  result: "{{concat('{{sample-key}}', '')}}"
+  "sample-key": "value"
+`)
+	require.Equal(t, "value", variables.Evaluate(nil)["result"])
+}
+
 // TestSetRebuildsOrderForAValueThatWasAlreadyThere covers a value set over one
 // the template declared. The replacement can name a variable the value it
 // replaces did not read, so the order has to be rebuilt for it as well: with the
