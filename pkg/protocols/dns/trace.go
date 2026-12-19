@@ -2,7 +2,6 @@ package dns
 
 import (
 	"context"
-	"errors"
 	"math/rand"
 	"net"
 	"strings"
@@ -182,9 +181,6 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 					if err != nil {
 						if ctxErr := traceContextErr(ctx); ctxErr != nil {
 							return nil, ctxErr
-						}
-						if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-							return nil, err
 						}
 						resolvedNS[key] = nil
 						continue
