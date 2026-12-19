@@ -26,17 +26,109 @@ var (
 	SignatureFmt        = SignaturePattern + "%x" + ":%v" // `#digest: <signature>:<fragment>`
 )
 
-// ExtractSignatureAndContent extracts the signature (if present) and returns the content without the signature
+// ExtractSignatureAndContent extracts the signature (if present) and returns the content without the signature.
+//
+// A signature is the last line of the file: the marker, the hex-encoded
+// signature and, optionally, the fragment that identifies the signer. A line
+// that starts with the marker anywhere else belongs to the template body (a
+// comment, a script line, a payload) and is content. Treating it as a
+// signature would cut the content the signature has to cover, so signing a
+// template whose body carries such a line would drop the rest of it.
 func ExtractSignatureAndContent(data []byte) (signature, content []byte) {
-	dataStr := string(data)
-	if idx := strings.LastIndex(dataStr, SignaturePattern); idx != -1 {
-		signature = []byte(strings.TrimSpace(dataStr[idx:]))
-		content = bytes.TrimSpace(data[:idx])
-	} else {
-		content = data
+	trimmed := bytes.TrimSpace(data)
+	if line, ok := signatureLine(trimmed); ok {
+		return line, bytes.TrimSpace(trimmed[:len(trimmed)-len(line)])
 	}
-	content = bytes.TrimSpace(content)
-	return signature, content
+	return nil, bytes.TrimSpace(data)
+}
+
+// signatureLine returns the last line of data when it is a signature line.
+func signatureLine(data []byte) ([]byte, bool) {
+	if idx := bytes.LastIndexByte(data, '\n'); idx != -1 {
+		data = data[idx+1:]
+	}
+
+	line := bytes.TrimSpace(data)
+	payload, found := bytes.CutPrefix(line, []byte(SignaturePattern))
+	if !found || !isSignaturePayload(payload) {
+		return nil, false
+	}
+
+	return line, true
+}
+
+// lastSignatureLine returns the fragment named by the last signature line
+// anywhere in data, whether or not that line is the final one, and whether such
+// a line exists at all. Signing needs it: text appended after a foreign
+// signature, on its own line or at the end of the same line, hides that
+// signature from the content extraction, and an executable template must not be
+// re-signed just because its signature no longer reads as one.
+//
+// The fragment is read the way the signer writes it, up to any appended text,
+// so an appended comment does not hide the signer a signature belongs to.
+func lastSignatureLine(data []byte) (string, bool) {
+	lines := bytes.Split(data, []byte("\n"))
+	for index := len(lines) - 1; index >= 0; index-- {
+		line := bytes.TrimSpace(lines[index])
+		payload, ok := bytes.CutPrefix(line, []byte(SignaturePattern))
+		if !ok {
+			continue
+		}
+
+		// Text appended to the line is not part of the signature, so the token
+		// is the first field of the payload. Without this cut a fragmentless
+		// signature followed by a comment decodes as neither and the guard
+		// would see no signature at all.
+		token, _, _ := bytes.Cut(bytes.TrimSpace(payload), []byte(" "))
+		encoded, fragment, hasFragment := bytes.Cut(token, []byte(":"))
+		if !isGobSignature(encoded) {
+			continue
+		}
+		if !hasFragment {
+			return "", true
+		}
+
+		return string(fragment), true
+	}
+
+	return "", false
+}
+
+// isSignaturePayload reports whether payload is what [TemplateSigner.sign]
+// writes after the marker: the hex-encoded gob signature and, optionally, ':'
+// and the hex fragment that identifies the signer. Older signatures carry no
+// fragment.
+func isSignaturePayload(payload []byte) bool {
+	encoded, fragment, hasFragment := bytes.Cut(payload, []byte(":"))
+	if hasFragment && (len(fragment)%2 != 0 || !isHex(fragment)) {
+		return false
+	}
+
+	return isGobSignature(encoded)
+}
+
+// isGobSignature reports whether encoded is the hex-encoded gob signature the
+// signer writes, without deciding what may follow it.
+func isGobSignature(encoded []byte) bool {
+	raw, err := hex.DecodeString(string(encoded))
+	if err != nil {
+		return false
+	}
+
+	var signature []byte
+	return gob.NewDecoder(bytes.NewReader(raw)).Decode(&signature) == nil
+}
+
+func isHex(data []byte) bool {
+	for _, char := range data {
+		switch {
+		case char >= '0' && char <= '9', char >= 'a' && char <= 'f', char >= 'A' && char <= 'F':
+		default:
+			return false
+		}
+	}
+
+	return true
 }
 
 // SignableTemplate is a template that can be signed
@@ -102,7 +194,7 @@ func publicKeyFragment(publicKey *ecdsa.PublicKey) (string, error) {
 
 // Sign signs the given template with the template signer and returns the signature
 func (t *TemplateSigner) Sign(data []byte, tmpl SignableTemplate) (string, error) {
-	existingSignature, content := ExtractSignatureAndContent(data)
+	_, content := ExtractSignatureAndContent(data)
 	content = normalizeTemplateContentForSignature(content)
 
 	// Executable templates can only be re-signed by the current signer.
@@ -112,23 +204,20 @@ func (t *TemplateSigner) Sign(data []byte, tmpl SignableTemplate) (string, error
 	}
 
 	if tmpl.HasCodeProtocol() || hasJavascript {
-		if len(existingSignature) > 0 {
-			arr := strings.SplitN(string(existingSignature), ":", 3)
-			if len(arr) == 2 {
-				// signature has no fragment
+		if fragment, found := lastSignatureLine(data); found {
+			// A signature without a fragment cannot be attributed, so it is
+			// treated as somebody else's.
+			if fragment == "" {
 				return "", errkit.New("re-signing executable templates are not allowed for security reasons.")
 			}
 
-			if len(arr) == 3 {
-				// signature has fragment verify if it is equal to current fragment
-				fragment, err := t.userFragment()
-				if err != nil {
-					return "", err
-				}
+			own, err := t.userFragment()
+			if err != nil {
+				return "", err
+			}
 
-				if fragment != arr[2] {
-					return "", errkit.New("re-signing executable templates are not allowed for security reasons.")
-				}
+			if fragment != own {
+				return "", errkit.New("re-signing executable templates are not allowed for security reasons.")
 			}
 		}
 	}
