@@ -221,3 +221,27 @@ func TestCurlCommandReadByExtractor(t *testing.T) {
 	require.NotNil(t, result)
 	require.Equal(t, []string{"X-Curl-Test: one"}, result.ExtractedResults)
 }
+
+// TestKeepCurlCommandsCoversEveryRequestOfTheTemplate pins the template-wide
+// marking: a later block reads an earlier one's command as
+// <request-id>_curl-command, so the earlier request has to build it even though
+// nothing in its own operators asks for it. A template with no reader stays
+// lazy.
+func TestKeepCurlCommandsCoversEveryRequestOfTheTemplate(t *testing.T) {
+	reader := func() *Request {
+		return &Request{Operators: operators.Operators{Matchers: []*matchers.Matcher{{
+			Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+			Part:  "first_curl-command",
+			Words: []string{"X-Curl-Test: one"},
+		}}}}
+	}
+
+	first, second := &Request{ID: "first"}, reader()
+	KeepCurlCommands([]*Request{first, second}, "")
+	require.True(t, first.requireCurlCommand, "the earlier block builds the command a later block reads")
+	require.True(t, second.requireCurlCommand)
+
+	lazy := &Request{ID: "only"}
+	KeepCurlCommands([]*Request{lazy}, "")
+	require.False(t, lazy.requireCurlCommand, "a template that reads no command stays lazy")
+}

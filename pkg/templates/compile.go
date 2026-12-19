@@ -610,6 +610,7 @@ func (template *Template) compileProtocolRequests(options *protocols.ExecutorOpt
 		return template.compileOfflineHTTPRequest(options)
 	}
 	http.KeepRawResponses(template.RequestsHTTP, options.Flow)
+	http.KeepCurlCommands(template.RequestsHTTP, options.Flow)
 
 	var requests []protocols.Request
 	caps := CapabilitiesFromOptions(options.Options)
