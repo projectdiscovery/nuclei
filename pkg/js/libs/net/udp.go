@@ -43,9 +43,11 @@ type (
 
 // ListenUDP opens a UDP socket for sending to and receiving from any
 // address. localAddress optionally sets the local address (default: any
-// interface, random port). Targets are checked against the network policy
-// on every send. It fails when a proxy is configured, since UDP packets
-// cannot go through it.
+// interface, random port). An explicit address that is not loopback needs
+// -allow-local-file-access, like Listen, since the socket accepts packets
+// from any sender. Targets are checked against the network policy on every
+// send. It fails when a proxy is configured, since UDP packets cannot go
+// through it.
 // @example
 // ```javascript
 // const net = require('nuclei/net');
@@ -69,6 +71,9 @@ func ListenUDP(ctx context.Context, localAddress ...string) (*UDPConn, error) {
 	local := ":0"
 	if len(localAddress) > 0 && localAddress[0] != "" {
 		local = localAddress[0]
+		if err := checkListenAddress(dialers, local); err != nil {
+			return nil, err
+		}
 	}
 	conn, err := net.ListenPacket("udp", local)
 	if err != nil {

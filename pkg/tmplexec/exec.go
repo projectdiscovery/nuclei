@@ -345,7 +345,6 @@ func (e *TemplateExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.
 	return ctx.GenerateResult(), errx
 }
 
-// getTemplateType returns the template type of the template
 // hasJavascript reports whether the template runs a javascript request, alone
 // or inside a flow or multi-protocol template. Their errors are the script's
 // own text and keep their context.
@@ -358,6 +357,7 @@ func (e *TemplateExecuter) hasJavascript() bool {
 	return false
 }
 
+// getTemplateType returns the template type of the template
 func (e *TemplateExecuter) getTemplateType() string {
 	if len(e.requests) == 0 {
 		return "null"

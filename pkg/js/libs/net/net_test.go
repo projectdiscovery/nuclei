@@ -1539,8 +1539,20 @@ func TestListen(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, got.String() == "no error" || strings.Contains(got.String(), "address"), "got %q", got)
 
+		// ListenUDP follows the same rule for an explicit address; no
+		// address keeps the any-interface client socket SendTo needs
+		got, err = rt.RunString(`['0.0.0.0:0', ':0', '[::]:0', '192.0.2.1:0'].map(a => attempt(() => net.ListenUDP(a)).includes('-allow-local-file-access')).join('|')`)
+		require.NoError(t, err)
+		require.Equal(t, "true|true|true|true", got.String())
+		got, err = rt.RunString(`[() => net.ListenUDP().Close(), () => net.ListenUDP('').Close(), () => net.ListenUDP('127.0.0.1:0').Close()].map(attempt).join('|')`)
+		require.NoError(t, err)
+		require.Equal(t, "no error|no error|no error", got.String())
+
 		allowed := newWireRuntimeWith(t, "127.0.0.1:1", &types.Options{ExecutionId: "net-wire-listen-lfa", AllowLocalFileAccess: true})
 		got, err = allowed.RunString(`attempt(() => net.Listen('tcp', '0.0.0.0:0').Close())`)
+		require.NoError(t, err)
+		require.Equal(t, "no error", got.String())
+		got, err = allowed.RunString(`attempt(() => net.ListenUDP('0.0.0.0:0').Close())`)
 		require.NoError(t, err)
 		require.Equal(t, "no error", got.String())
 	})

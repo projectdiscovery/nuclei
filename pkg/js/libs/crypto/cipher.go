@@ -7,6 +7,7 @@ import (
 	"crypto/cipher"
 	"crypto/des" //nolint:gosec // legacy protocols (NTLM, Kerberos, SNMP) need DES
 	"crypto/rc4" //nolint:gosec // legacy protocols (RDP, NTLM, Kerberos) need RC4
+	"errors"
 	"fmt"
 	"strings"
 
@@ -171,7 +172,14 @@ func newCipher(algorithm string, key, iv []byte, encrypt bool) (*Cipher, error) 
 	return c, nil
 }
 
+// errNotCreatedByNewCipher guards the zero value a script gets from
+// `new crypto.Cipher()`, which would otherwise divide by a zero block size.
+var errNotCreatedByNewCipher = errors.New("cipher was not created with crypto.NewEncryptor or crypto.NewDecryptor")
+
 func (c *Cipher) transform(data []byte) ([]byte, error) {
+	if c.stream == nil && c.block == nil {
+		return nil, errNotCreatedByNewCipher
+	}
 	out := make([]byte, len(data))
 	// DES, 3DES and RC4 are offered on purpose: legacy protocols still use them
 	if c.stream != nil {

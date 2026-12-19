@@ -169,6 +169,8 @@ func TestSymmetricCiphers(t *testing.T) {
 		`crypto.Unpad(h('6162630505050506'), 8)`:                                  "invalid pkcs7 padding",
 		`crypto.Pad('a', 0)`:                                                      "block size must be between 1 and 255",
 		`crypto.NewEncryptor('aes-cbc', K, IV).Update('abc')`:                     "not a multiple",
+		// the zero value from the class constructor used to divide by zero
+		`new crypto.Cipher().Update(P)`: "not created with crypto.NewEncryptor",
 	})
 }
 
