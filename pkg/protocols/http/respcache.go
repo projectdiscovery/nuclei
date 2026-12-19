@@ -38,7 +38,7 @@ func (request *Request) followsRedirects() bool {
 // race requests must all reach the server, and redirect-following requests
 // carry a chain the cache cannot represent.
 func (request *Request) usesResponseCache(req *generatedRequest) bool {
-	if request.DisableHTTPCache || request.followsRedirects() {
+	if request.DisableHTTPCache || request.followsRedirects() || request.Analyzer != nil || request.readsDuration {
 		return false
 	}
 	return req == nil || req.original == nil || !req.original.Race

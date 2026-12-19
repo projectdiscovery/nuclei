@@ -71,6 +71,10 @@ func TestUsesResponseCache(t *testing.T) {
 	if redirect.usesResponseCache(&generatedRequest{original: redirect}) {
 		t.Fatal("redirect-following requests must stay out of the cache")
 	}
+	timed := &Request{readsDuration: true, options: plain.options, connConfiguration: plain.connConfiguration}
+	if timed.usesResponseCache(&generatedRequest{original: timed}) {
+		t.Fatal("requests that read duration must reach the server")
+	}
 }
 
 func TestRespCacheKeyIncludesCustomIP(t *testing.T) {
@@ -127,6 +131,9 @@ func TestResponseCacheSkipsTruncatedBody(t *testing.T) {
 		})
 		executerOptions.HTTPResponseCache = cache
 		require.NoError(t, request.Compile(executerOptions))
+		// Isolate the response cache from the shared-response transport so the
+		// server hit count measures what this cache sends.
+		request.sharesResponse = false
 
 		var body string
 		err := request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), ts.URL), make(output.InternalEvent), make(output.InternalEvent), func(event *output.InternalWrappedEvent) {
@@ -181,6 +188,7 @@ func TestResponseCacheSharesInFlight(t *testing.T) {
 			})
 			executerOptions.HTTPResponseCache = cache
 			require.NoError(t, request.Compile(executerOptions))
+			request.sharesResponse = false
 			wg.Add(1)
 			go func(i int) {
 				defer wg.Done()

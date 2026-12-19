@@ -58,6 +58,8 @@ info:
   severity: info
 http:
   - method: GET
+    headers:
+      Upgrade-Insecure-Requests: "1"
     path:
       - "{{BaseURL}}/same"
       - "{{BaseURL}}/other"
@@ -73,8 +75,8 @@ http:
 }
 
 // With the SDK options for the scan plan set, both templates still run and
-// match, and the response cache sends /same once. Without them it is sent
-// twice.
+// match, and the response cache sends /same once. Without them the second
+// template's extra header changes the shared-response key, so each sends it.
 func TestSDKScanPlanAndResponseCache(t *testing.T) {
 	var sameHits atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
