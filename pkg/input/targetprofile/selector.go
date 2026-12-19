@@ -43,6 +43,11 @@ const (
 	keyType            = "type"
 	keyExcludeType     = "exclude-type"
 	keyTech            = "tech"
+
+	// keyTechVersion holds name=version pairs -auto-tech detected. It is not a
+	// selector key, so a target line cannot set it.
+	keyTechVersion       = "tech-version"
+	techVersionSeparator = "="
 )
 
 // selectorKeys are the template selection keys a target line or profile may set.
