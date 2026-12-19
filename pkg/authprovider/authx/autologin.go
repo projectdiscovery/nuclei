@@ -160,17 +160,8 @@ func (d *Dynamic) SetAutoLoginCallback(rt *AutoLoginRuntimeOptions) {
 			return errkit.Wrapf(err, "auto-login (%s) failed for %s", engine, cfg.LoginURL)
 		}
 
-		// Expose extracted values for observability / downstream templating.
-		d.Extracted = map[string]interface{}{}
-		if session.CookieHeader != "" {
-			d.Extracted["cookie"] = session.CookieHeader
-		}
-		for _, c := range session.Cookies {
-			d.Extracted[c.Name] = c.Value
-		}
-		if session.Token != "" {
-			d.Extracted["token"] = session.Token
-		}
+		// Auto-login (cookies and token) are applied directly by
+		// applyAutoLoginSession; Extracted is only read by template secrets.
 
 		if applyErr := d.applyAutoLoginSession(session); applyErr != nil {
 			gologger.Warning().Msgf("auto-login (%s) for %s: %s", engine, cfg.LoginURL, applyErr)
