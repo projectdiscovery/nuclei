@@ -14,6 +14,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	fileutil "github.com/projectdiscovery/utils/file"
+	osutils "github.com/projectdiscovery/utils/os"
 	"github.com/stretchr/testify/require"
 )
 
@@ -434,6 +435,314 @@ func TestFinalizeTemplateReleaseCommitsVersionLast(t *testing.T) {
 		require.Error(t, err)
 		require.Equal(t, "v1.0.0", cfg.TemplateVersion)
 	})
+}
+
+func TestFinalizeTemplateReleaseCommitsVersionForCRLFTemplatesRoot(t *testing.T) {
+	if osutils.IsWindows() {
+		t.Skip("CR and LF are not legal in Windows directory names")
+	}
+
+	templatesDir := filepath.Join(t.TempDir(), "templates\r\nbackup")
+	require.NoError(t, os.MkdirAll(filepath.Join(templatesDir, "http"), 0o755))
+	templatePath := filepath.Join(templatesDir, "http", "official.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte("id: official\ninfo:\n  name: Official\n  author: test\n  severity: info\n"), 0644))
+
+	cfg := &config.Config{Logger: gologger.DefaultLogger}
+	cfg.SetConfigDir(t.TempDir())
+	cfg.SetTemplatesDir(templatesDir)
+	cfg.TemplateVersion = "v1.0.0"
+
+	previousConfig := config.DefaultConfig
+	config.DefaultConfig = cfg
+	t.Cleanup(func() { config.DefaultConfig = previousConfig })
+
+	tm := &TemplateManager{}
+	_, err := tm.finalizeTemplateRelease(cfg, newWrittenTemplates(t, templatePath), "v2.0.0")
+	require.NoError(t, err)
+	require.Equal(t, "v2.0.0", cfg.TemplateVersion)
+
+	index, err := config.GetNucleiTemplatesIndex()
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"official": templatePath}, index)
+}
+
+func TestChecksumMapRoundTripsCommaTemplatesRoot(t *testing.T) {
+	tests := []struct {
+		name          string
+		dirName       string
+		skipOnWindows bool
+	}{
+		{name: "comma in templates root", dirName: "templates, backup"},
+		{name: "semicolon in templates root", dirName: "templates; backup"},
+		{name: "quote in templates root", dirName: `templates "backup"`, skipOnWindows: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if test.skipOnWindows && osutils.IsWindows() {
+				t.Skip("a double quote is not a legal character in a Windows file name")
+			}
+
+			root := filepath.Join(t.TempDir(), test.dirName)
+			require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
+			templatePath := filepath.Join(root, "http", "indexed.yaml")
+			require.NoError(t, os.WriteFile(templatePath, []byte("id: indexed\n"), 0o644))
+
+			oldConfigDir := config.DefaultConfig.GetConfigDir()
+			oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+			config.DefaultConfig.SetConfigDir(t.TempDir())
+			config.DefaultConfig.SetTemplatesDir(root)
+			t.Cleanup(func() {
+				config.DefaultConfig.SetConfigDir(oldConfigDir)
+				config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+			})
+
+			tm := &TemplateManager{}
+			checksumMap, err := tm.calculateChecksumMap(root)
+			require.NoError(t, err)
+			require.Contains(t, checksumMap, templatePath)
+			require.NoError(t, writeChecksumMap(config.DefaultConfig, checksumMap))
+
+			loaded, err := tm.getChecksumFromDir(root)
+			require.NoError(t, err)
+			require.Equal(t, checksumMap, loaded)
+		})
+	}
+}
+
+func TestGetChecksumFromDirPreservesLegacyCommaEntries(t *testing.T) {
+	oldConfigDir := config.DefaultConfig.GetConfigDir()
+	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.SetConfigDir(t.TempDir())
+	config.DefaultConfig.SetTemplatesDir(t.TempDir())
+	t.Cleanup(func() {
+		config.DefaultConfig.SetConfigDir(oldConfigDir)
+		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	legacyPath := filepath.Join(t.TempDir(), "templates, backup", "http", "a.yaml")
+	legacy := legacyPath + ",abc123;"
+
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{name: "plain legacy file", content: legacy},
+		{name: "trailing newline", content: legacy + "\n"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(config.DefaultConfig.GetChecksumFilePath(), []byte(test.content), 0o600))
+
+			tm := &TemplateManager{}
+			loaded, err := tm.getChecksumFromDir(config.DefaultConfig.TemplatesDirectory)
+			require.NoError(t, err)
+			require.Equal(t, map[string]string{legacyPath: "abc123"}, loaded)
+		})
+	}
+}
+
+func TestGetChecksumFromDirRecomputesOnUnreadableChecksums(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "templates, backup")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
+	firstPath := filepath.Join(root, "http", "first.yaml")
+	secondPath := filepath.Join(root, "http", "second.yaml")
+	require.NoError(t, os.WriteFile(firstPath, []byte("id: first\n"), 0o644))
+	require.NoError(t, os.WriteFile(secondPath, []byte("id: second\n"), 0o644))
+
+	oldConfigDir := config.DefaultConfig.GetConfigDir()
+	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.SetConfigDir(t.TempDir())
+	config.DefaultConfig.SetTemplatesDir(root)
+	t.Cleanup(func() {
+		config.DefaultConfig.SetConfigDir(oldConfigDir)
+		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	tm := &TemplateManager{}
+	expected, err := tm.calculateChecksumMap(root)
+	require.NoError(t, err)
+
+	// Two legacy records without the trailing semicolon, as an interrupted
+	// in-place write leaves them.
+	var legacy strings.Builder
+	for path, checksum := range expected {
+		if legacy.Len() > 0 {
+			legacy.WriteString(";")
+		}
+		legacy.WriteString(path)
+		legacy.WriteString(",")
+		legacy.WriteString(checksum)
+	}
+
+	tests := []struct {
+		name         string
+		content      string
+		recalculated bool
+	}{
+		{name: "whitespace checksum", content: " \n", recalculated: true},
+		{name: "truncated legacy checksum", content: legacy.String()},
+		{name: "truncated csv checksum", content: `"` + firstPath + `","` + expected[firstPath][:4], recalculated: true},
+		{name: "truncated csv empty hash", content: `"` + firstPath + `",`, recalculated: true},
+		{name: "truncated csv short hash", content: `"` + firstPath + `","` + expected[firstPath][:4] + `"`, recalculated: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(config.DefaultConfig.GetChecksumFilePath(), []byte(test.content), 0o600))
+
+			loaded, err := tm.getChecksumFromDir(root)
+			require.NoError(t, err)
+			if test.recalculated {
+				expectedAfterWrite, err := tm.calculateChecksumMap(root)
+				require.NoError(t, err)
+				require.Equal(t, expectedAfterWrite, loaded)
+			} else {
+				require.Equal(t, expected, loaded)
+			}
+			require.Contains(t, loaded, firstPath)
+			require.Contains(t, loaded, secondPath)
+		})
+	}
+}
+
+func TestGetChecksumFromDirRecomputesTruncatedSemicolonCSV(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "templates; backup")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
+	firstPath := filepath.Join(root, "http", "first.yaml")
+	secondPath := filepath.Join(root, "http", "second.yaml")
+	require.NoError(t, os.WriteFile(firstPath, []byte("id: first\n"), 0o644))
+	require.NoError(t, os.WriteFile(secondPath, []byte("id: second\n"), 0o644))
+
+	oldConfigDir := config.DefaultConfig.GetConfigDir()
+	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.SetConfigDir(t.TempDir())
+	config.DefaultConfig.SetTemplatesDir(root)
+	t.Cleanup(func() {
+		config.DefaultConfig.SetConfigDir(oldConfigDir)
+		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	tm := &TemplateManager{}
+	expected, err := tm.calculateChecksumMap(root)
+	require.NoError(t, err)
+	require.NoError(t, writeChecksumMap(config.DefaultConfig, expected))
+	raw, err := os.ReadFile(config.DefaultConfig.GetChecksumFilePath())
+	require.NoError(t, err)
+
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	require.Len(t, lines, 2)
+	truncated := lines[0] + "\n" + lines[1][:strings.LastIndex(lines[1], ",")]
+	require.NoError(t, os.WriteFile(config.DefaultConfig.GetChecksumFilePath(), []byte(truncated), 0o600))
+	expectedAfterWrite, err := tm.calculateChecksumMap(root)
+	require.NoError(t, err)
+
+	loaded, err := tm.getChecksumFromDir(root)
+	require.NoError(t, err)
+	require.Equal(t, expectedAfterWrite, loaded)
+}
+
+func TestGetChecksumFromDirHandlesLegacyAndMalformedFiles(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "templates, backup")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
+	templatePath := filepath.Join(root, "http", "indexed.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte("id: indexed\n"), 0o644))
+
+	oldConfigDir := config.DefaultConfig.GetConfigDir()
+	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.SetConfigDir(t.TempDir())
+	config.DefaultConfig.SetTemplatesDir(root)
+	t.Cleanup(func() {
+		config.DefaultConfig.SetConfigDir(oldConfigDir)
+		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	tm := &TemplateManager{}
+	expected, err := tm.calculateChecksumMap(root)
+	require.NoError(t, err)
+	hash := expected[templatePath]
+	checksumFile := config.DefaultConfig.GetChecksumFilePath()
+
+	t.Run("legacy trailing newline", func(t *testing.T) {
+		raw := "/a.yaml,11111111111111111111111111111111;/b.yaml,22222222222222222222222222222222;\n"
+		require.NoError(t, os.WriteFile(checksumFile, []byte(raw), 0o600))
+		got, err := tm.getChecksumFromDir(root)
+		require.NoError(t, err)
+		require.Equal(t, map[string]string{
+			"/a.yaml": "11111111111111111111111111111111",
+			"/b.yaml": "22222222222222222222222222222222",
+		}, got)
+	})
+
+	t.Run("legacy truncated without trailing semicolon", func(t *testing.T) {
+		raw := "/a.yaml,11111111111111111111111111111111;/b.yaml,22222222222222222222222222222222"
+		require.NoError(t, os.WriteFile(checksumFile, []byte(raw), 0o600))
+		got, err := tm.getChecksumFromDir(root)
+		require.NoError(t, err)
+		require.Equal(t, map[string]string{
+			"/a.yaml": "11111111111111111111111111111111",
+			"/b.yaml": "22222222222222222222222222222222",
+		}, got)
+	})
+
+	t.Run("legacy comma templates root", func(t *testing.T) {
+		raw := templatePath + "," + hash + ";"
+		require.NoError(t, os.WriteFile(checksumFile, []byte(raw), 0o600))
+		got, err := tm.getChecksumFromDir(root)
+		require.NoError(t, err)
+		require.Equal(t, expected, got)
+	})
+
+	t.Run("malformed csv falls back to calculate", func(t *testing.T) {
+		raw := "\"" + templatePath + "\"," + hash + "\n\"truncated"
+		require.NoError(t, os.WriteFile(checksumFile, []byte(raw), 0o600))
+		expectedWithChecksum, err := tm.calculateChecksumMap(root)
+		require.NoError(t, err)
+		got, err := tm.getChecksumFromDir(root)
+		require.NoError(t, err)
+		require.Equal(t, expectedWithChecksum, got)
+	})
+
+	t.Run("semicolon templates root round-trip", func(t *testing.T) {
+		semiRoot := filepath.Join(t.TempDir(), "templates; backup")
+		require.NoError(t, os.MkdirAll(filepath.Join(semiRoot, "http"), 0o755))
+		semiPath := filepath.Join(semiRoot, "http", "indexed.yaml")
+		require.NoError(t, os.WriteFile(semiPath, []byte("id: indexed\n"), 0o644))
+		config.DefaultConfig.SetTemplatesDir(semiRoot)
+		t.Cleanup(func() { config.DefaultConfig.SetTemplatesDir(root) })
+
+		semiMap, err := tm.calculateChecksumMap(semiRoot)
+		require.NoError(t, err)
+		require.NoError(t, writeChecksumMap(config.DefaultConfig, semiMap))
+		got, err := tm.getChecksumFromDir(semiRoot)
+		require.NoError(t, err)
+		require.Equal(t, semiMap, got)
+	})
+}
+
+func TestCalculateChecksumMapReturnsStatError(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "http", "valid.yaml"), []byte("id: valid\n"), 0o644))
+
+	linkedPath := filepath.Join(root, "http", "linked.yaml")
+	if err := os.Symlink(filepath.Join(root, "http", "missing.yaml"), linkedPath); err != nil {
+		t.Skipf("symlinks are unavailable: %v", err)
+	}
+
+	oldConfigDir := config.DefaultConfig.GetConfigDir()
+	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.SetConfigDir(t.TempDir())
+	config.DefaultConfig.SetTemplatesDir(root)
+	t.Cleanup(func() {
+		config.DefaultConfig.SetConfigDir(oldConfigDir)
+		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	tm := &TemplateManager{}
+	_, err := tm.calculateChecksumMap(root)
+	require.Error(t, err)
 }
 
 func TestCalculateChecksumMap(t *testing.T) {
@@ -863,6 +1172,168 @@ info:
 		require.False(t, fileutil.FolderExists(emptyDir2), "empty directory should be purged")
 		require.True(t, fileutil.FolderExists(filepath.Dir(templateFile)), "directory with template should not be purged")
 	})
+}
+
+// A path holding a CRLF cannot survive a quoted CSV field, which turns the pair
+// into a single newline, so the writer keeps such a path in the legacy format.
+func TestChecksumFileRoundTripsAPathHoldingCRLF(t *testing.T) {
+	if osutils.IsWindows() {
+		t.Skip("CR and LF are not legal in Windows directory names")
+	}
+	root := filepath.Join(t.TempDir(), "templates\r\nbackup")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
+	templatePath := filepath.Join(root, "http", "indexed.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte("id: indexed\n"), 0o644))
+
+	oldConfigDir := config.DefaultConfig.GetConfigDir()
+	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.SetConfigDir(t.TempDir())
+	config.DefaultConfig.SetTemplatesDir(root)
+	t.Cleanup(func() {
+		config.DefaultConfig.SetConfigDir(oldConfigDir)
+		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	tm := &TemplateManager{}
+	expected, err := tm.calculateChecksumMap(root)
+	require.NoError(t, err)
+	require.Contains(t, expected, templatePath)
+	require.NoError(t, writeChecksumMap(config.DefaultConfig, expected))
+
+	got, err := tm.getChecksumFromDir(root)
+	require.NoError(t, err)
+	require.Equal(t, expected, got, "the CRLF path comes back unchanged")
+}
+
+// A legacy file cut off before its final ';' still holds path,md5 records, and
+// a path in one of them may hold a CRLF. Recovery has to keep that record
+// rather than recompute the map and change the baseline the changelog compares
+// against.
+func TestGetChecksumFromDirRecoversATruncatedLegacyRecordHoldingCRLF(t *testing.T) {
+	if osutils.IsWindows() {
+		t.Skip("a Windows directory name cannot hold a CR or LF, so the fixture cannot be created")
+	}
+	root := filepath.Join(t.TempDir(), "templates\r\nbackup")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
+	firstPath := filepath.Join(root, "http", "first.yaml")
+	secondPath := filepath.Join(root, "http", "second.yaml")
+	require.NoError(t, os.WriteFile(firstPath, []byte("id: first\n"), 0o644))
+	require.NoError(t, os.WriteFile(secondPath, []byte("id: second\n"), 0o644))
+
+	oldConfigDir := config.DefaultConfig.GetConfigDir()
+	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.SetConfigDir(t.TempDir())
+	config.DefaultConfig.SetTemplatesDir(root)
+	t.Cleanup(func() {
+		config.DefaultConfig.SetConfigDir(oldConfigDir)
+		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	// The recorded hashes are not the hashes of the files on disk, so a
+	// recovered map is distinguishable from a recomputed one. Both paths hold
+	// a CRLF, and the file is cut off before its final ';'.
+	firstRecorded := strings.Repeat("a", 32)
+	secondRecorded := strings.Repeat("b", 32)
+	legacy := firstPath + "," + firstRecorded + ";" + secondPath + "," + secondRecorded
+	require.NoError(t, os.WriteFile(config.DefaultConfig.GetChecksumFilePath(), []byte(legacy), 0o600))
+
+	tm := &TemplateManager{}
+	got, err := tm.getChecksumFromDir(root)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{firstPath: firstRecorded, secondPath: secondRecorded}, got)
+}
+
+// A CSV file cut inside a path can still end with a ';' when the templates root
+// holds one, which is not enough to call the content legacy. The cut record has
+// no comma or a hash that runs into a newline, so the map is recomputed instead
+// of recording a path fragment as a checksum.
+func TestGetChecksumFromDirRecomputesACSVCutInsideAPath(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "templates; backup")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
+	firstPath := filepath.Join(root, "http", "first.yaml")
+	secondPath := filepath.Join(root, "http", "second.yaml")
+	require.NoError(t, os.WriteFile(firstPath, []byte("id: first\n"), 0o644))
+	require.NoError(t, os.WriteFile(secondPath, []byte("id: second\n"), 0o644))
+
+	oldConfigDir := config.DefaultConfig.GetConfigDir()
+	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.SetConfigDir(t.TempDir())
+	config.DefaultConfig.SetTemplatesDir(root)
+	t.Cleanup(func() {
+		config.DefaultConfig.SetConfigDir(oldConfigDir)
+		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	tm := &TemplateManager{}
+	expected, err := tm.calculateChecksumMap(root)
+	require.NoError(t, err)
+	require.NoError(t, writeChecksumMap(config.DefaultConfig, expected))
+	raw, err := os.ReadFile(config.DefaultConfig.GetChecksumFilePath())
+	require.NoError(t, err)
+
+	// Cut the file right after the ';' that sits inside the second record's path.
+	text := string(raw)
+	sep := string(filepath.Separator)
+	cut := strings.Index(text, "; backup"+sep+"http"+sep+"second.yaml")
+	require.Greater(t, cut, -1)
+	require.NoError(t, os.WriteFile(config.DefaultConfig.GetChecksumFilePath(), []byte(text[:cut+1]), 0o600))
+
+	got, err := tm.getChecksumFromDir(root)
+	require.NoError(t, err)
+	require.Equal(t, expected[firstPath], got[firstPath], "the file cut inside a path is recomputed")
+	require.Equal(t, expected[secondPath], got[secondPath])
+	for path := range got {
+		if filepath.Base(path) == ".checksum" {
+			continue
+		}
+		require.Contains(t, path, string(filepath.Separator)+"http"+string(filepath.Separator), "no path fragment may be recorded as a checksum")
+	}
+}
+
+// A quoted CSV file cut after a ';' that sits inside a path still ends with that
+// semicolon, which alone would call the content legacy. The quote says it was
+// CSV, so the map is recomputed instead of reading the path fragment as a
+// checksum.
+func TestGetChecksumFromDirRecomputesAQuotedCSVCutAfterAPathSemicolon(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "templates,foo; backup")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "http"), 0o755))
+	firstPath := filepath.Join(root, "http", "a.yaml")
+	secondPath := filepath.Join(root, "http", "b.yaml")
+	require.NoError(t, os.WriteFile(firstPath, []byte("id: a\n"), 0o644))
+	require.NoError(t, os.WriteFile(secondPath, []byte("id: b\n"), 0o644))
+
+	oldConfigDir := config.DefaultConfig.GetConfigDir()
+	oldTemplatesDir := config.DefaultConfig.TemplatesDirectory
+	config.DefaultConfig.SetConfigDir(t.TempDir())
+	config.DefaultConfig.SetTemplatesDir(root)
+	t.Cleanup(func() {
+		config.DefaultConfig.SetConfigDir(oldConfigDir)
+		config.DefaultConfig.SetTemplatesDir(oldTemplatesDir)
+	})
+
+	tm := &TemplateManager{}
+	expected, err := tm.calculateChecksumMap(root)
+	require.NoError(t, err)
+	require.NoError(t, writeChecksumMap(config.DefaultConfig, expected))
+	raw, err := os.ReadFile(config.DefaultConfig.GetChecksumFilePath())
+	require.NoError(t, err)
+
+	text := string(raw)
+	cut := strings.Index(text, "; ")
+	require.Greater(t, cut, -1)
+	require.Contains(t, text[:cut+1], `"`, "the writer quotes a path holding a comma")
+	require.NoError(t, os.WriteFile(config.DefaultConfig.GetChecksumFilePath(), []byte(text[:cut+1]), 0o600))
+
+	got, err := tm.getChecksumFromDir(root)
+	require.NoError(t, err)
+	require.Equal(t, expected[firstPath], got[firstPath], "a quoted file cut inside a path is recomputed")
+	require.Equal(t, expected[secondPath], got[secondPath])
+	for path := range got {
+		if filepath.Base(path) == ".checksum" {
+			continue
+		}
+		require.Contains(t, path, string(filepath.Separator)+"http"+string(filepath.Separator), "no path fragment may be recorded as a checksum")
+	}
 }
 
 // TestUpdateIfOutdatedConcurrentWithVersionCheck is a regression test for a data

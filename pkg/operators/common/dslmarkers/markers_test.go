@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 )
@@ -113,6 +114,21 @@ func TestEscapedMarkerOpenerIsNotAMarker(t *testing.T) {
 	resolved, err := Resolve(`concat('\{{name}}', '{{name}}')`, data, nil)
 	require.NoError(t, err)
 	require.Equal(t, `concat('\{{name}}', 'alice')`, resolved)
+}
+
+// TestEscapedOpenerInsideAQuotedArgumentIsALiteral covers a helper argument that
+// holds an escaped opener: the pair is a literal the helper reads, so the marker
+// around it still resolves. An escaped pair outside the quoted arguments stays
+// with the expression language, as the fixture below it keeps checking.
+func TestEscapedOpenerInsideAQuotedArgumentIsALiteral(t *testing.T) {
+	expression := `contains(body, "{{concat(name, \"\{{missing}}\")}}")`
+	require.True(t, HasMarkers(expression), expression)
+
+	resolved, err := Resolve(expression, map[string]interface{}{"name": "alice"}, nil)
+	require.NoError(t, err)
+	require.Equal(t, `contains(body, "alice{{missing}}")`, resolved)
+
+	require.False(t, HasMarkers(`contains(body, "{{prefix \{{name}} suffix}}")`))
 }
 
 // TestResolveReplacesMarkerWithBracesInArguments covers the resolution side of a
@@ -290,7 +306,7 @@ func TestPlainKeyWithApostropheIsAMarker(t *testing.T) {
 func TestResolveReadsTheMarkerAfterBracesInSeparateArguments(t *testing.T) {
 	data := map[string]interface{}{"name": "alice"}
 
-	got, err := Resolve(`concat('{{', '}}', '{{name}}')`, data, &types.Options{})
+	got, err := Resolve(`concat('{{', '}}', '{{name}}')`, data, &dsl.EvalContext{Options: &types.Options{}})
 	require.NoError(t, err, "braces split across arguments are not a marker")
 	require.Equal(t, `concat('{{', '}}', 'alice')`, got)
 }
@@ -307,4 +323,37 @@ func TestMarkersInLiteralsDoesNotRescanARunOfOpeners(t *testing.T) {
 
 	require.Empty(t, markers, "an opener with no closing pair is not a marker")
 	require.Less(t, elapsed, time.Second, "the literal is scanned once, not once per opener")
+}
+
+// TestResolveLeavesAnEscapedOpenerAlone covers a span whose inner opener is
+// escaped. Substituting the name inside it would change the literal the author
+// wrote, so the span is not a marker: HasMarkers says no and the caller runs the
+// expression as it stands.
+func TestResolveLeavesAnEscapedOpenerAlone(t *testing.T) {
+	expression := `contains(body, '{{prefix \{{name}} suffix}}')`
+	require.False(t, HasMarkers(expression))
+
+	_, err := Resolve(expression, map[string]interface{}{"name": "alice"}, nil)
+	require.Error(t, err)
+}
+
+// TestResolveKeepsQuotedCloserInsideHelperArgument covers a marker whose helper
+// argument holds a closing pair in a string literal. The pair belongs to the
+// argument, so the marker ends at its own pair and Resolve replaces it.
+func TestResolveKeepsQuotedCloserInsideHelperArgument(t *testing.T) {
+	data := map[string]interface{}{"body": "alice", "name": "alice"}
+	for _, tc := range []struct {
+		expression string
+		want       string
+	}{
+		{`contains(body, '{{concat("a}}b", name)}}')`, `contains(body, 'a}}balice')`},
+		{`contains(body, '{{concat("}}", name)}}')`, `contains(body, '}}alice')`},
+		{`contains(body, "{{concat(\"a}}b\", name)}}")`, `contains(body, "a}}balice")`},
+		{`contains(body, "{{concat(\"}}\", name)}}")`, `contains(body, "}}alice")`},
+	} {
+		require.True(t, HasMarkers(tc.expression), tc.expression)
+		resolved, err := Resolve(tc.expression, data, nil)
+		require.NoError(t, err, tc.expression)
+		require.Equal(t, tc.want, resolved, tc.expression)
+	}
 }

@@ -6,9 +6,9 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
-	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
 var dslStringMarkerRegex = regexp.MustCompile(`\{\{([^{}]+)\}\}`)
@@ -97,7 +97,7 @@ func isEscapedAt(expression string, index int) bool {
 // It reports an error when a marker is not inside a string literal: a marker
 // anywhere else in the expression belongs to the expression language, not to the
 // template.
-func Resolve(expression string, data map[string]interface{}, options *types.Options) (string, error) {
+func Resolve(expression string, data map[string]interface{}, ctx *dsl.EvalContext) (string, error) {
 	// Resolve only marker spans already present in the compiled DSL source.
 	// Values are escaped for the surrounding string literal before recompilation.
 	stringSpans := findStringLiteralSpans(expression)
@@ -110,14 +110,14 @@ func Resolve(expression string, data map[string]interface{}, options *types.Opti
 		return "", fmt.Errorf("unresolved DSL placeholders must be inside string literals")
 	}
 
-	return resolveMarkers(expression, markers, data, options)
+	return resolveMarkers(expression, markers, data, ctx)
 }
 
 // ResolveIfPresent resolves the markers inside the string literals of a DSL
 // expression when it holds any, and reports whether it did. Callers that need
 // both the answer and the resolved source use it so the expression is scanned
 // once instead of once for HasMarkers and once for Resolve.
-func ResolveIfPresent(expression string, data map[string]interface{}, options *types.Options) (string, bool, error) {
+func ResolveIfPresent(expression string, data map[string]interface{}, ctx *dsl.EvalContext) (string, bool, error) {
 	if !strings.Contains(expression, "{{") {
 		return expression, false, nil
 	}
@@ -135,7 +135,7 @@ func ResolveIfPresent(expression string, data map[string]interface{}, options *t
 		return expression, false, nil
 	}
 
-	resolved, err := resolveMarkers(expression, markers, data, options)
+	resolved, err := resolveMarkers(expression, markers, data, ctx)
 	return resolved, true, err
 }
 
@@ -183,7 +183,7 @@ func SingleLiteral(expression string) (string, bool) {
 	return unescaped.String(), true
 }
 
-func resolveMarkers(expression string, markers []dslStringMarker, data map[string]interface{}, options *types.Options) (string, error) {
+func resolveMarkers(expression string, markers []dslStringMarker, data map[string]interface{}, ctx *dsl.EvalContext) (string, error) {
 	sort.Slice(markers, func(i, j int) bool {
 		return markers[i].start > markers[j].start
 	})
@@ -191,9 +191,9 @@ func resolveMarkers(expression string, markers []dslStringMarker, data map[strin
 	resolved := expression
 	for _, marker := range markers {
 		result, err := render.Render(render.Input{
-			Text:    "{{" + marker.expr + "}}",
-			Values:  data,
-			Options: options,
+			Text:        "{{" + marker.expr + "}}",
+			Values:      data,
+			EvalContext: ctx,
 		})
 		if err != nil {
 			return "", err
@@ -349,10 +349,22 @@ func markersInLiterals(expression string, stringSpans []stringLiteralSpan) []dsl
 				continue
 			}
 
+			expr := unescapeForLiteral(expression[index+2:end-2], span.quote)
+
+			// An opening pair escaped inside the span is not a marker of this
+			// template. The renderer would substitute the name it encloses and
+			// the literal the author wrote would stop matching, so the span is
+			// left to the expression language. An escaped pair inside one of the
+			// helper's quoted arguments is a literal the helper reads, not text
+			// the expression owns, so the marker still resolves.
+			if escapedOpenerOutsideLiteral(expr) {
+				continue
+			}
+
 			markers = append(markers, dslStringMarker{
 				start: index,
 				end:   end,
-				expr:  unescapeForLiteral(expression[index+2:end-2], span.quote),
+				expr:  expr,
 				quote: span.quote,
 			})
 			index = end - 1
@@ -461,6 +473,12 @@ func unescapeForLiteral(expr string, quote byte) string {
 				i++
 				continue
 			}
+			// An escaped opener is the renderer's escape for a literal {{, not
+			// the lexer's, so its backslash stays for the renderer to read.
+			if next == '{' && i+2 < len(expr) && expr[i+2] == '{' {
+				builder.WriteByte(char)
+				continue
+			}
 			i++
 			builder.WriteByte(expr[i])
 			continue
@@ -536,6 +554,35 @@ func stringLiteralForSpan(spans []stringLiteralSpan, start, end int) (stringLite
 	}
 
 	return stringLiteralSpan{}, false
+}
+
+// escapedOpenerOutsideLiteral reports whether the expression holds an opening
+// pair escaped outside its quoted arguments. A pair inside one of them is an
+// argument value the helper reads as text; outside them it is text the
+// expression language owns.
+func escapedOpenerOutsideLiteral(expression string) bool {
+	var quote byte
+	for index := 0; index < len(expression); index++ {
+		char := expression[index]
+		if char == '\\' && index+1 < len(expression) {
+			if quote == 0 && expression[index+1] == '{' && index+2 < len(expression) && expression[index+2] == '{' {
+				return true
+			}
+			index++
+			continue
+		}
+		if quote == 0 {
+			if char == '"' || char == '\'' {
+				quote = char
+			}
+			continue
+		}
+		if char == quote {
+			quote = 0
+		}
+	}
+
+	return false
 }
 
 // spanStartsInsideLiteral reports whether start falls within one of the literal
