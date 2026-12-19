@@ -303,7 +303,7 @@ func newCookieAuthProvider(t *testing.T, authType, domain, cookieName string) au
 		}
 	}
 	require.NoError(t, os.WriteFile(secretFile, []byte(secret), 0o600))
-	provider, err := authprovider.NewFileAuthProvider(secretFile, fetchSecret, nil)
+	provider, err := authprovider.NewFileAuthProvider(secretFile, fetchSecret)
 	require.NoError(t, err)
 	return provider
 }

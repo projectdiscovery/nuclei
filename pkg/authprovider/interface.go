@@ -65,7 +65,7 @@ type AuthProviderOptions struct {
 func NewAuthProvider(options *AuthProviderOptions) (AuthProvider, error) {
 	var providers []AuthProvider
 	for _, file := range options.SecretsFiles {
-		provider, err := NewFileAuthProvider(file, options.LazyFetchSecret, options.AutoLoginOptions)
+		provider, err := NewFileAuthProviderWithOptions(file, options.LazyFetchSecret, options.AutoLoginOptions)
 		if err != nil {
 			return nil, err
 		}

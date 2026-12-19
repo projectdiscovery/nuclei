@@ -42,7 +42,7 @@ dynamic:
 		time.Sleep(75 * time.Millisecond)
 		dynamic.Extracted = map[string]interface{}{"token": "session-token"}
 		return nil
-	}, nil)
+	})
 	require.NoError(t, err)
 
 	const workers = 20
@@ -130,7 +130,7 @@ dynamic:
 				"admin_cookie": "admin-secret",
 			}
 			return nil
-		}, nil)
+		})
 		require.NoError(t, err)
 
 		// Standard http.Request (Apply)
@@ -205,7 +205,7 @@ dynamic:
 				"admin_token": "admin-456",
 			}
 			return nil
-		}, nil)
+		})
 		require.NoError(t, err)
 
 		apiReq, err := http.NewRequest(http.MethodGet, "https://api.example.com/", nil)
@@ -262,7 +262,7 @@ dynamic:
 				"sess":    "s1",
 			}
 			return nil
-		}, nil)
+		})
 		require.NoError(t, err)
 
 		req, err := http.NewRequest(http.MethodGet, "https://api.example.com/", nil)
@@ -311,7 +311,7 @@ dynamic:
 				"api_tok": "api-2",
 			}
 			return nil
-		}, nil)
+		})
 		require.NoError(t, err)
 
 		appReq, err := http.NewRequest(http.MethodGet, "https://app.example.com/", nil)
@@ -369,7 +369,7 @@ dynamic:
 				"admin_key": "admin-val",
 			}
 			return nil
-		}, nil)
+		})
 		require.NoError(t, err)
 
 		const workers = 20
@@ -466,7 +466,7 @@ dynamic:
 				"admin_key": "admin-resolved",
 			}
 			return nil
-		}, nil)
+		})
 		require.NoError(t, err)
 
 		require.NoError(t, provider.PreFetchSecrets())
@@ -509,7 +509,7 @@ static:
 `)
 		require.NoError(t, os.WriteFile(secretFile, secretData, 0o600))
 
-		provider, err := NewFileAuthProvider(secretFile, nil, nil)
+		provider, err := NewFileAuthProvider(secretFile, nil)
 		require.NoError(t, err)
 
 		require.Len(t, provider.LookupAddr("api.example.com"), 1, "normalized duplicate domains should register once")
@@ -553,7 +553,7 @@ dynamic:
 				"sess":    "session-value",
 			}
 			return nil
-		}, nil)
+		})
 		require.NoError(t, err)
 		require.Len(t, provider.(*FileAuthProvider).compiled, 1, "shared regex should compile once")
 

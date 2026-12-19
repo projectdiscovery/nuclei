@@ -22,7 +22,13 @@ type FileAuthProvider struct {
 }
 
 // NewFileAuthProvider creates a new file based auth provider
-func NewFileAuthProvider(path string, callback authx.LazyFetchSecret, autoLoginOpts *authx.AutoLoginRuntimeOptions) (AuthProvider, error) {
+func NewFileAuthProvider(path string, callback authx.LazyFetchSecret) (AuthProvider, error) {
+	return NewFileAuthProviderWithOptions(path, callback, nil)
+}
+
+// NewFileAuthProviderWithOptions creates a new file based auth provider with
+// optional scan-level auto-login runtime options.
+func NewFileAuthProviderWithOptions(path string, callback authx.LazyFetchSecret, autoLoginOpts *authx.AutoLoginRuntimeOptions) (AuthProvider, error) {
 	store, err := authx.GetAuthDataFromFile(path)
 	if err != nil {
 		return nil, err
