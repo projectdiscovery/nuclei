@@ -30,6 +30,10 @@ func TestNormalizeHostPortCanonicalHost(t *testing.T) {
 		"http://[::1]:8080/x":        "[::1]:8080",
 		"http://[::1]/x":             "[::1]:80",
 		"wss://[2001:DB8::1]/socket": "[2001:db8::1]:443",
+		// a trailing dot is the fully qualified spelling of the same host
+		"http://example.com./x": "example.com:80",
+		"http://EXAMPLE.com.":   "example.com:80",
+		"example.com.":          "example.com:80",
 	}
 	for in, want := range tests {
 		if got := NormalizeHostPort(in); got != want {

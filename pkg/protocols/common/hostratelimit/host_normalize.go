@@ -74,7 +74,9 @@ func canonicalHost(host string) string {
 // sensitive and may itself contain a percent sign, so it is kept as written.
 // An IPv6 address is printed in the RFC 5952 form, lower case, compressed and
 // without leading zeros, so that two spellings of one address do not become
-// two buckets. A host name is only lowercased.
+// two buckets. A host name is lowercased and loses one trailing dot, the fully
+// qualified spelling of the same host: otherwise one target written two ways
+// lands in two buckets and draws two per-host budgets.
 func lowerHost(host string) string {
 	addr, zone := host, ""
 	if i := strings.IndexByte(host, '%'); i >= 0 {
@@ -82,6 +84,10 @@ func lowerHost(host string) string {
 	}
 	if parsed, err := netip.ParseAddr(addr); err == nil {
 		return parsed.String() + zone
+	}
+	// A lone "." is not a host, so it is kept rather than becoming an empty name.
+	if len(addr) > 1 {
+		addr = strings.TrimSuffix(addr, ".")
 	}
 	return strings.ToLower(addr) + zone
 }
