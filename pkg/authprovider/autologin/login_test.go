@@ -2,11 +2,14 @@ package autologin
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -451,6 +454,87 @@ func TestSameOrigin(t *testing.T) {
 	require.False(t, sameOrigin(parse("https://example.com/login"), parse("http://example.com/session")))
 	require.False(t, sameOrigin(parse("https://example.com/login"), parse("https://evil.example/collect")))
 	require.False(t, sameOrigin(parse("http://example.com/login"), parse("http://example.com:8080/session")))
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// An http login page that redirects to https must resolve a relative action
+// against the final https URL; resolving against LoginURL posts the password
+// back to the plain-http origin.
+func TestLogin_FormActionResolvesAgainstFinalURL(t *testing.T) {
+	var hits atomic.Int32
+	var gotUser, gotPass atomic.Value
+	httpsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = fmt.Fprint(w, `<html><body><form method="post" action="/session">
+				<input type="text" name="username">
+				<input type="password" name="password">
+			</form></body></html>`)
+		case "/session":
+			_ = r.ParseForm()
+			gotUser.Store(r.PostFormValue("username"))
+			gotPass.Store(r.PostFormValue("password"))
+			hits.Add(1)
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "ok", Path: "/"})
+			_, _ = fmt.Fprint(w, "<html><body>dashboard</body></html>")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer httpsSrv.Close()
+
+	var cleartextPosts atomic.Int32
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			cleartextPosts.Add(1)
+		}
+		http.Redirect(w, r, httpsSrv.URL+"/login", http.StatusFound)
+	}))
+	defer httpSrv.Close()
+
+	session, err := Login(context.Background(), httpsSrv.Client(), Config{
+		LoginURL:               httpSrv.URL + "/login",
+		Username:               "alice",
+		Password:               "s3cret",
+		AllowCrossOriginAction: true, // the two test listeners use different ports
+	})
+	require.NoError(t, err)
+	require.Equal(t, int32(1), hits.Load(), "the form must post to the final https page origin")
+	require.Zero(t, cleartextPosts.Load(), "no credentials may go to the plain-http server")
+	require.Equal(t, "alice", gotUser.Load())
+	require.Equal(t, "s3cret", gotPass.Load())
+	require.NotEmpty(t, session.Cookies)
+}
+
+// A failed GET form submit must not leak the password through the *url.Error
+// wrapper, which includes the full query string.
+func TestLogin_GETSubmitFailureDoesNotLeakPassword(t *testing.T) {
+	base := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/login" {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body: io.NopCloser(strings.NewReader(`<html><body><form method="get" action="/session">
+					<input type="text" name="username">
+					<input type="password" name="password">
+				</form></body></html>`)),
+				Request: r,
+			}, nil
+		}
+		return nil, errors.New("dial tcp: i/o timeout")
+	})}
+
+	_, err := Login(context.Background(), base, Config{
+		LoginURL: "https://app.example.com/login",
+		Username: "alice",
+		Password: "s3cret",
+	})
+	require.ErrorContains(t, err, "failed to submit login form")
+	require.NotContains(t, err.Error(), "s3cret")
 }
 
 func TestCredentialOriginAllowed(t *testing.T) {

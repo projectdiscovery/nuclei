@@ -2,6 +2,7 @@ package autologin
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -169,14 +170,20 @@ func Login(ctx context.Context, base *http.Client, cfg Config) (*Session, error)
 	}
 
 	// 1. Fetch the login page (this also seeds the jar with any pre-login CSRF
-	//    cookie the server sets).
-	pageBody, err := doRequest(ctx, client, http.MethodGet, loginURL.String(), "", "")
+	//    cookie the server sets). The form action must resolve against the page
+	//    the redirects ended on, not LoginURL: an http->https redirect would
+	//    otherwise resolve a relative action back to the plain-http origin.
+	pageBody, finalLoginURLStr, _, _, err := doRequestFull(ctx, client, http.MethodGet, loginURL.String(), "", "")
 	if err != nil {
 		return nil, errkit.Wrap(err, "auto-login: failed to fetch login page")
 	}
+	loginPageURL := loginURL
+	if parsed, perr := url.Parse(finalLoginURLStr); perr == nil && parsed.IsAbs() {
+		loginPageURL = parsed
+	}
 
 	// 2. Detect the login form.
-	form, err := DetectLoginForm(pageBody, loginURL)
+	form, err := DetectLoginForm(pageBody, loginPageURL)
 	if err != nil {
 		return nil, err
 	}
@@ -232,6 +239,15 @@ func Login(ctx context.Context, base *http.Client, cfg Config) (*Session, error)
 		}
 		actionURL.RawQuery = q.Encode()
 		finalBody, finalURLStr, finalStatus, finalHeaders, err = doRequestFull(ctx, client, http.MethodGet, actionURL.String(), "", "")
+		if err != nil {
+			// *url.Error includes the full request URL, which carries the GET
+			// form credentials; keep only the underlying cause so the password
+			// does not end up in logs.
+			var urlErr *url.Error
+			if errors.As(err, &urlErr) {
+				err = urlErr.Err
+			}
+		}
 	} else {
 		finalBody, finalURLStr, finalStatus, finalHeaders, err = doRequestFull(ctx, client, form.Method, form.Action, "application/x-www-form-urlencoded", values.Encode())
 	}
@@ -428,12 +444,6 @@ func originPort(u *url.URL) string {
 		return "80"
 	}
 	return ""
-}
-
-// doRequest issues a request and returns only the body (used for the GET page).
-func doRequest(ctx context.Context, client *http.Client, method, rawURL, contentType, body string) (string, error) {
-	b, _, _, _, err := doRequestFull(ctx, client, method, rawURL, contentType, body)
-	return b, err
 }
 
 // doRequestFull issues a request and returns the (capped) body, the final URL
