@@ -1945,6 +1945,12 @@
           "title": "negative specifies if match reversed",
           "type": "boolean"
         },
+        "offset": {
+          "description": "Optional byte offset where the matcher must match",
+          "markdownDescription": "Optional byte offset where the matcher must match",
+          "title": "byte offset to match at",
+          "type": "integer"
+        },
         "options": {
           "description": "Fixed set of verdicts the model may return; defaults to yes and no",
           "items": {
@@ -3198,6 +3204,15 @@
           "markdownDescription": "Query for the WHOIS request\nExample:\n```yaml\nquery: \"{{FQDN}}\"\n```",
           "title": "query for the WHOIS request",
           "type": "string"
+        },
+        "retries": {
+          "description": "Optional number of times the query is sent again when it fails, defaulting to the scan's retries value",
+          "examples": [
+            2
+          ],
+          "markdownDescription": "Optional number of times the query is sent again when it fails, defaulting to the scan's retries value",
+          "title": "number of retries for the query",
+          "type": "integer"
         },
         "server": {
           "description": "Optional WHOIS server URL to execute the request on\nExample:\n```yaml\nserver: \"whois.verisign-grs.com:43\"\n```",
