@@ -85,31 +85,48 @@ func (e *Engine) runWorkflowStep(
 
 	if len(template.Matchers) == 0 {
 		for _, executer := range template.Executers {
-			e.syncWorkflowInputToTemplateCtx(executer, ctx.Input)
-			executer.Options.Progress.AddToTotal(int64(executer.Executer.Requests()))
+			// Only a leaf step without workflow-provided variables writes its
+			// own results and depends solely on the target origin. A step with
+			// children must run for every input so its children are scheduled,
+			// and a step receiving upstream workflow extracts may render
+			// different requests per input.
+			isLeaf := len(template.Subtemplates) == 0
+			hasWorkflowArgs := ctx.Input != nil && ctx.Input.HasArgs()
+			finishOrigin, runOrigin := e.claimOriginScopedKey(executer.TemplateID, executer.OriginScoped && isLeaf && !hasWorkflowArgs, ctx.Input.MetaInput)
+			if !runOrigin {
+				continue
+			}
 
-			// Don't print results with subtemplates, only print results on template.
-			if len(template.Subtemplates) > 0 {
-				ctx.OnResult = func(result *output.InternalWrappedEvent) {
-					if result.OperatorsResult == nil {
-						return
+			err = func() (execErr error) {
+				defer func() { finishOrigin(execErr == nil) }()
+
+				e.syncWorkflowInputToTemplateCtx(executer, ctx.Input)
+				executer.Options.Progress.AddToTotal(int64(executer.Executer.Requests()))
+
+				// Don't print results with subtemplates, only print results on template.
+				if len(template.Subtemplates) > 0 {
+					ctx.OnResult = func(result *output.InternalWrappedEvent) {
+						if result.OperatorsResult == nil {
+							return
+						}
+						if len(result.Results) > 0 {
+							firstMatched = true
+						}
+
+						if result.OperatorsResult != nil && result.OperatorsResult.Extracts != nil {
+							setWorkflowExtracts(ctx.Input, result.OperatorsResult.Extracts)
+						}
 					}
-					if len(result.Results) > 0 {
+					_, execErr = executer.Executer.ExecuteWithResults(ctx)
+				} else {
+					var matched bool
+					matched, execErr = executer.Executer.Execute(ctx)
+					if matched {
 						firstMatched = true
 					}
-
-					if result.OperatorsResult != nil && result.OperatorsResult.Extracts != nil {
-						setWorkflowExtracts(ctx.Input, result.OperatorsResult.Extracts)
-					}
 				}
-				_, err = executer.Executer.ExecuteWithResults(ctx)
-			} else {
-				var matched bool
-				matched, err = executer.Executer.Execute(ctx)
-				if matched {
-					firstMatched = true
-				}
-			}
+				return execErr
+			}()
 			// Each request records its own result in the host errors cache. A
 			// step can return nil when all its requests failed, and recording
 			// that nil would clear the host after every step (#8177).
