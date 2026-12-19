@@ -37,7 +37,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/ratelimit"
 	"github.com/projectdiscovery/retryablehttp-go"
-	"github.com/projectdiscovery/utils/memguardian"
 )
 
 func executeDynamicHTTPTestRequest(t *testing.T, request *Request, target string) {
@@ -1866,9 +1865,10 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	options.RestrictLocalNetworkAccess = false
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
-	require.NotNil(t, memguardian.DefaultMemGuardian)
-	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(true)
-	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
+	// the pressure is injected rather than read from the machine: the guardian
+	// refreshes its own flag from real memory on a timer, so on an idle runner
+	// the flag can turn off on its own and the guard never applies
+	t.Cleanup(protocolstate.OverrideLowMemory(true))
 
 	var active atomic.Int32
 	var maximum atomic.Int32
@@ -1921,7 +1921,7 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 		t.Fatalf("memory guard applied more than once: compiled threads=%d, maximum concurrent requests=%d", compiledThreads, maximum.Load())
 	}
 
-	memguardian.DefaultMemGuardian.Warning.Store(false)
+	protocolstate.OverrideLowMemory(false)
 	maximum.Store(0)
 	total.Store(0)
 	matched.Store(0)
@@ -1947,9 +1947,10 @@ func TestDefaultPayloadConcurrencyRespectsMemoryPressure(t *testing.T) {
 	options.PayloadConcurrency = 25
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
-	require.NotNil(t, memguardian.DefaultMemGuardian)
-	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(true)
-	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
+	// the pressure is injected rather than read from the machine: the guardian
+	// refreshes its own flag from real memory on a timer, so on an idle runner
+	// the flag can turn off on its own and the guard never applies
+	t.Cleanup(protocolstate.OverrideLowMemory(true))
 
 	var active atomic.Int32
 	var maximum atomic.Int32
