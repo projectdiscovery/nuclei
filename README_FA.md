@@ -281,13 +281,16 @@ CONFIGURATIONS:
    -hae, -http-api-endpoint string       experimental http api endpoint
 
 INTERACTSH:
-   -iserver, -interactsh-server string  interactsh server url for self-hosted instance (default: oast.pro,oast.live,oast.site,oast.online,oast.fun,oast.me)
-   -itoken, -interactsh-token string    authentication token for self-hosted interactsh server
-   -interactions-cache-size int         number of requests to keep in the interactions cache (default 5000)
-   -interactions-eviction int           number of seconds to wait before evicting requests from cache (default 60)
-   -interactions-poll-duration int      number of seconds to wait before each interaction poll request (default 5)
-   -interactions-cooldown-period int    extra time for interaction polling before exiting (default 5)
-   -ni, -no-interactsh                  disable interactsh server for OAST testing, exclude OAST based templates
+   -iserver, -interactsh-server string       interactsh server url for self-hosted instance (default: oast.pro,oast.live,oast.site,oast.online,oast.fun,oast.me)
+   -itoken, -interactsh-token string         authentication token for self-hosted interactsh server
+   -icid, -interactsh-correlation-id string  correlation id of an interactsh registration another program owns and polls (feed mode, with -idomain and -ifeed)
+   -idomain, -interactsh-domain string       domain the feed-mode registration's interaction urls are built under
+   -ifeed, -interactsh-feed string           file the registration's owner appends interactions to, one json object per line (feed mode)
+   -interactions-cache-size int              number of requests to keep in the interactions cache (default 5000)
+   -interactions-eviction int                number of seconds to wait before evicting requests from cache (default 60)
+   -interactions-poll-duration int           number of seconds to wait before each interaction poll request (default 5)
+   -interactions-cooldown-period int         extra time for interaction polling before exiting (default 5)
+   -ni, -no-interactsh                       disable interactsh server for OAST testing, exclude OAST based templates
 
 FUZZING:
    -ft, -fuzzing-type string           overrides fuzzing type set in template (replace, prefix, postfix, infix)

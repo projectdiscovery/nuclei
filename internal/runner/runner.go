@@ -435,6 +435,9 @@ func New(options *types.Options) (*Runner, error) {
 		opts.ServerURL = options.InteractshURL
 	}
 	opts.Authorization = options.InteractshToken
+	opts.FeedPath = options.InteractshFeed
+	opts.CorrelationID = options.InteractshCorrelationID
+	opts.Domain = options.InteractshDomain
 	opts.CacheSize = options.InteractionsCacheSize
 	opts.Eviction = time.Duration(options.InteractionsEviction) * time.Second
 	opts.CooldownPeriod = time.Duration(options.InteractionsCoolDownPeriod) * time.Second
@@ -453,6 +456,11 @@ func New(options *types.Options) (*Runner, error) {
 
 	interactshClient, err := interactsh.New(opts)
 	if err != nil {
+		// In feed mode the user explicitly asked for OOB testing, so stop instead
+		// of scanning without an interactsh client and skipping every OOB template.
+		if opts.FeedPath != "" {
+			return nil, errors.Wrap(err, "could not create interactsh client")
+		}
 		runner.Logger.Error().Msgf("Could not create interactsh client: %s", err)
 	} else {
 		runner.interactsh = interactshClient
