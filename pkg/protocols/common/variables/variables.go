@@ -1,6 +1,7 @@
 package variables
 
 import (
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -467,6 +468,15 @@ func (variables *Variable) orderByReference() []string {
 	variables.ForEach(func(key string, value interface{}) {
 		names = append(names, key)
 
+		// An array or a map is carried as data: its contents are not rendered
+		// when the variable is evaluated, so a marker inside one is not a
+		// dependency of this variable and must not reorder it.
+		if isDataValue(value) {
+			values[key] = ""
+
+			return
+		}
+
 		values[key] = types.ToString(value)
 	})
 
@@ -479,7 +489,7 @@ func (variables *Variable) orderByReference() []string {
 
 	reads := make([][]int, len(names))
 	for i, name := range names {
-		for _, reference := range expressions.ReferencedNamesWithDeclared(values[name], declared) {
+		for _, reference := range expressions.ReferencedNamesForValue(values[name], declared, name) {
 			if j, ok := index[reference]; ok && j != i {
 				reads[i] = append(reads[i], j)
 			}
@@ -604,4 +614,19 @@ func hasUndefinedParams(value string, variables *Variable) bool {
 	}
 
 	return false
+}
+
+// isDataValue reports whether a variable value is carried as data rather than
+// rendered as text when it is evaluated.
+func isDataValue(value interface{}) bool {
+	if value == nil {
+		return false
+	}
+
+	switch reflect.ValueOf(value).Kind() {
+	case reflect.Slice, reflect.Array, reflect.Map:
+		return true
+	default:
+		return false
+	}
 }

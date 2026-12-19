@@ -110,6 +110,80 @@ func Resolve(expression string, data map[string]interface{}, ctx *dsl.EvalContex
 		return "", fmt.Errorf("unresolved DSL placeholders must be inside string literals")
 	}
 
+	return resolveMarkers(expression, markers, data, ctx)
+}
+
+// ResolveIfPresent resolves the markers inside the string literals of a DSL
+// expression when it holds any, and reports whether it did. Callers that need
+// both the answer and the resolved source use it so the expression is scanned
+// once instead of once for HasMarkers and once for Resolve.
+func ResolveIfPresent(expression string, data map[string]interface{}, ctx *dsl.EvalContext) (string, bool, error) {
+	if !strings.Contains(expression, "{{") {
+		return expression, false, nil
+	}
+
+	stringSpans := findStringLiteralSpans(expression)
+	markers, err := findDSLStringMarkers(expression, data, stringSpans)
+	if err != nil {
+		if !HasMarkers(expression) {
+			return expression, false, nil
+		}
+		return "", true, err
+	}
+
+	if len(markers) == 0 {
+		return expression, false, nil
+	}
+
+	resolved, err := resolveMarkers(expression, markers, data, ctx)
+	return resolved, true, err
+}
+
+// SingleLiteral returns the contents of expression when the whole expression is
+// one string literal, which evaluates to its own contents.
+//
+// A resolved marker is spliced into the literal it sat in, and compiling the
+// result again reads the value the way the expression language reads a literal:
+// a quoted date is a TIME constant and comes back as Unix seconds, a quoted
+// number as a number. Callers that only need the value take it from here instead
+// of compiling a literal whose text they already know.
+func SingleLiteral(expression string) (string, bool) {
+	trimmed := strings.TrimSpace(expression)
+	if len(trimmed) < 2 {
+		return "", false
+	}
+
+	quote := trimmed[0]
+	if quote != '\'' && quote != '"' {
+		return "", false
+	}
+	if trimmed[len(trimmed)-1] != quote {
+		return "", false
+	}
+
+	content := trimmed[1 : len(trimmed)-1]
+
+	// A closing quote inside the literal ends it, so the expression is more than
+	// one token and its value is not just this text.
+	var unescaped strings.Builder
+	unescaped.Grow(len(content))
+	for i := 0; i < len(content); i++ {
+		char := content[i]
+		if char == '\\' && i+1 < len(content) {
+			i++
+			unescaped.WriteByte(content[i])
+			continue
+		}
+		if char == quote {
+			return "", false
+		}
+		unescaped.WriteByte(char)
+	}
+
+	return unescaped.String(), true
+}
+
+func resolveMarkers(expression string, markers []dslStringMarker, data map[string]interface{}, ctx *dsl.EvalContext) (string, error) {
 	sort.Slice(markers, func(i, j int) bool {
 		return markers[i].start > markers[j].start
 	})
@@ -161,6 +235,17 @@ func findDSLStringMarkers(expression string, data map[string]interface{}, string
 
 			stringSpan, ok := stringLiteralForSpan(stringSpans, index, end)
 			if !ok {
+				// A candidate that starts inside a literal and runs past it pairs
+				// braces from two separate arguments, so it is not a marker at all:
+				// skipping it leaves the real marker in the next argument to be read.
+				// A candidate outside every literal is a placeholder the DSL cannot
+				// resolve.
+				if spanStartsInsideLiteral(stringSpans, index) {
+					start = end
+
+					continue
+				}
+
 				return nil, fmt.Errorf("unresolved DSL placeholder %q is not inside a string literal", expr)
 			}
 
@@ -178,6 +263,14 @@ func findDSLStringMarkers(expression string, data map[string]interface{}, string
 
 		stringSpan, ok := stringLiteralForSpan(stringSpans, match[0], match[1])
 		if !ok {
+			// A candidate that starts inside a literal and runs past it pairs braces
+			// from two separate arguments, so it is not a marker at all: skipping it
+			// leaves the real marker in the next argument to be read. A candidate
+			// outside every literal is a placeholder the DSL cannot resolve.
+			if spanStartsInsideLiteral(stringSpans, match[0]) {
+				continue
+			}
+
 			return nil, fmt.Errorf("unresolved DSL placeholder %q is not inside a string literal", expression[match[2]:match[3]])
 		}
 
@@ -203,9 +296,9 @@ func findDSLStringMarkers(expression string, data map[string]interface{}, string
 
 	// The passes can describe the same text differently, and a marker that
 	// overlaps one already accepted would shift the offsets the replacement
-	// relies on, so only the first of each overlapping run is kept. A marker
-	// that shares a start with a longer reading is the shorter reading of the
-	// same marker, so the longer one is kept.
+	// relies on, so only the first of each overlapping run is kept. A longer
+	// span at the same start wins: a closing pair inside a quoted helper
+	// argument can cut the plain marker pattern short.
 	sort.Slice(markers, func(i, j int) bool {
 		if markers[i].start != markers[j].start {
 			return markers[i].start < markers[j].start
@@ -234,9 +327,21 @@ func markersInLiterals(expression string, stringSpans []stringLiteralSpan) []dsl
 	var markers []dslStringMarker
 
 	for _, span := range stringSpans {
+		// A run of openers with no closing pair to its right cannot produce a
+		// marker, and rescanning the rest of the literal for every one of them is
+		// quadratic: once the last closing pair is behind an opener, stop.
+		lastClose := strings.LastIndex(expression[span.start:span.end], "}}")
+		if lastClose < 0 {
+			continue
+		}
+		lastClose += span.start
+
 		for index := span.start; index+1 < span.end; index++ {
 			if expression[index] != '{' || expression[index+1] != '{' || isEscapedAt(expression, index) {
 				continue
+			}
+			if index > lastClose {
+				break
 			}
 
 			end := markerEndIn(expression, index, span.end, span.quote)
@@ -244,20 +349,22 @@ func markersInLiterals(expression string, stringSpans []stringLiteralSpan) []dsl
 				continue
 			}
 
+			expr := unescapeForLiteral(expression[index+2:end-2], span.quote)
+
 			// An opening pair escaped inside the span is not a marker of this
 			// template. The renderer would substitute the name it encloses and
 			// the literal the author wrote would stop matching, so the span is
 			// left to the expression language. An escaped pair inside one of the
 			// helper's quoted arguments is a literal the helper reads, not text
 			// the expression owns, so the marker still resolves.
-			if escapedOpenerOutsideLiteral(unescapeForLiteral(expression[index+2:end-2], span.quote)) {
+			if escapedOpenerOutsideLiteral(expr) {
 				continue
 			}
 
 			markers = append(markers, dslStringMarker{
 				start: index,
 				end:   end,
-				expr:  unescapeForLiteral(expression[index+2:end-2], span.quote),
+				expr:  expr,
 				quote: span.quote,
 			})
 			index = end - 1
@@ -268,92 +375,77 @@ func markersInLiterals(expression string, stringSpans []stringLiteralSpan) []dsl
 }
 
 // markerEndIn returns the offset just past the marker that opens at start,
-// counting nested braces and stopping at the end of the literal. A closing or
-// opening pair inside a quoted helper argument belongs to that argument, not to
-// the marker, so quotes are followed after the literal's escapes are undone.
-func markerEndIn(expression string, start, limit int, quote byte) int {
-	decoded, rawEnds := unescapeLiteralWithOffsets(expression[start:limit], quote)
+// counting nested braces and stopping at the end of the literal. A brace pair
+// inside a string argument of a helper call belongs to that argument, so it is
+// skipped while the nested string is open.
+func markerEndIn(expression string, start, limit int, outerQuote byte) int {
 	depth := 0
-	var innerQuote byte
+	parenDepth := 0
+	var quote byte
 	escaped := false
-	for index := 0; index < len(decoded); index++ {
-		char := decoded[index]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if innerQuote != 0 {
-			switch char {
-			case '\\':
-				escaped = true
-			case innerQuote:
-				innerQuote = 0
+	for index := start; index < limit; {
+		char := expression[index]
+		step := 1
+		if char == '\\' && index+1 < limit {
+			next := expression[index+1]
+			if next == '\\' || next == outerQuote {
+				char = next
+				step = 2
 			}
+		}
+
+		if quote != 0 {
+			switch {
+			case escaped:
+				escaped = false
+			case char == '\\':
+				escaped = true
+			case char == quote:
+				quote = 0
+			}
+			index += step
 			continue
 		}
-		if char == '"' || char == '\'' {
-			innerQuote = char
+
+		// A quote only opens a string argument inside a helper call. A plain key
+		// can hold one ({{user's key}}), and reading it as a quote would hide the
+		// marker's closing pair.
+		if (char == '"' || char == '\'') && parenDepth > 0 {
+			quote = char
+			index += step
 			continue
 		}
-		switch {
-		case index+1 < len(decoded) && char == '{' && decoded[index+1] == '{':
+
+		if char == '(' {
+			parenDepth++
+			index += step
+			continue
+		}
+		if char == ')' && parenDepth > 0 {
+			parenDepth--
+			index += step
+			continue
+		}
+
+		next := index + step
+		if next < limit && char == '{' && expression[next] == '{' {
 			depth++
-			index++
-		case index+1 < len(decoded) && char == '}' && decoded[index+1] == '}':
+			index = next + 1
+			continue
+		}
+		if next < limit && char == '}' && expression[next] == '}' {
 			depth--
 			if depth == 0 {
-				return start + rawEnds[index+2]
+				return next + 1
 			}
-			index++
+			index = next + 1
+			continue
 		}
+
+		index += step
 	}
 
 	return -1
-}
-
-// unescapeLiteralWithOffsets decodes a literal's escapes the way
-// unescapeForLiteral does and returns, for each decoded prefix length, the
-// number of raw bytes it came from.
-func unescapeLiteralWithOffsets(raw string, quote byte) (string, []int) {
-	if quote == 0 {
-		ends := make([]int, len(raw)+1)
-		for index := range ends {
-			ends[index] = index
-		}
-		return raw, ends
-	}
-
-	type decodedByte struct {
-		value  byte
-		rawEnd int
-	}
-
-	first := make([]decodedByte, 0, len(raw))
-	for index := 0; index < len(raw); {
-		if raw[index] == '\\' && index+1 < len(raw) && raw[index+1] == '\\' {
-			first = append(first, decodedByte{'\\', index + 2})
-			index += 2
-			continue
-		}
-		first = append(first, decodedByte{raw[index], index + 1})
-		index++
-	}
-
-	decoded := make([]byte, 0, len(first))
-	ends := make([]int, 1, len(first)+1)
-	for index := 0; index < len(first); {
-		if first[index].value == '\\' && index+1 < len(first) && first[index+1].value == quote {
-			decoded = append(decoded, quote)
-			ends = append(ends, first[index+1].rawEnd)
-			index += 2
-			continue
-		}
-		decoded = append(decoded, first[index].value)
-		ends = append(ends, first[index].rawEnd)
-		index++
-	}
-
-	return string(decoded), ends
 }
 
 // unescapeForLiteral undoes the escapes the marker source carries for the string
@@ -364,10 +456,45 @@ func unescapeForLiteral(expr string, quote byte) string {
 		return expr
 	}
 
-	unescaped := strings.ReplaceAll(expr, "\\\\", "\\")
-	unescaped = strings.ReplaceAll(unescaped, "\\"+string(quote), string(quote))
+	// The expression lexer removes the backslash before any escaped character
+	// inside a string literal, including quotes that do not match the literal.
+	// A backslash before a quote inside a quoted helper string belongs to that
+	// helper string, so it has to stay for the helper expression to parse it.
+	var builder strings.Builder
+	builder.Grow(len(expr))
+	var helperQuote byte
+	for i := 0; i < len(expr); i++ {
+		char := expr[i]
+		if char == '\\' && i+1 < len(expr) {
+			next := expr[i+1]
+			if helperQuote != 0 && next == helperQuote {
+				builder.WriteByte(char)
+				builder.WriteByte(next)
+				i++
+				continue
+			}
+			// An escaped opener is the renderer's escape for a literal {{, not
+			// the lexer's, so its backslash stays for the renderer to read.
+			if next == '{' && i+2 < len(expr) && expr[i+2] == '{' {
+				builder.WriteByte(char)
+				continue
+			}
+			i++
+			builder.WriteByte(expr[i])
+			continue
+		}
+		if char == '\'' || char == '"' {
+			switch helperQuote {
+			case 0:
+				helperQuote = char
+			case char:
+				helperQuote = 0
+			}
+		}
+		builder.WriteByte(char)
+	}
 
-	return unescaped
+	return builder.String()
 }
 
 func markerWithinSpans(start, end int, spans []textSpan) bool {
@@ -452,6 +579,19 @@ func escapedOpenerOutsideLiteral(expression string) bool {
 		}
 		if char == quote {
 			quote = 0
+		}
+	}
+
+	return false
+}
+
+// spanStartsInsideLiteral reports whether start falls within one of the literal
+// spans, so a candidate that runs past its literal can be told from one that
+// sits outside every literal.
+func spanStartsInsideLiteral(spans []stringLiteralSpan, start int) bool {
+	for _, span := range spans {
+		if start >= span.start && start < span.end {
+			return true
 		}
 	}
 

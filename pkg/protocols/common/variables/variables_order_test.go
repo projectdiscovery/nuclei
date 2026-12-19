@@ -319,6 +319,36 @@ variables:
 	require.Equal(t, "example.com example.com", got["alias"])
 }
 
+// TestEvaluateDoesNotOrderOnArrayContents covers a variable that reads the length
+// of an array whose own contents read that variable. The array's contents are
+// data rather than a value rendered at its own turn, so they are not a dependency
+// and the length still evaluates.
+func TestEvaluateDoesNotOrderOnArrayContents(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  alias: "{{len(items)}}"
+  items:
+    - "{{alias}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "1", got["alias"])
+}
+
+// TestEvaluateOrdersOnAnExpressionThatNamesItsOwnVariable covers a variable whose
+// key is the expression its value holds: the marker names the variable itself, so
+// it is not a plain placeholder, and the names the expression reads still order it.
+func TestEvaluateOrdersOnAnExpressionThatNamesItsOwnVariable(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  "to_upper(name)": "{{to_upper(name)}}"
+  name: alice
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "ALICE", got["to_upper(name)"])
+}
+
 // TestSetRebuildsOrderForAValueThatWasAlreadyThere covers a value set over one
 // the template declared. The replacement can name a variable the value it
 // replaces did not read, so the order has to be rebuilt for it as well: with the
