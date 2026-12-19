@@ -4,6 +4,8 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
@@ -124,8 +126,7 @@ func (request *Request) responseToDSLMap(resp *http.Response, host, matched, raw
 		request.setHashOrDefault(data, strings.ToLower(cookie.Name), cookie.Value)
 	}
 	for k, v := range resp.Header {
-		k = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(k), "-", "_"))
-		request.setHashOrDefault(data, k, strings.Join(v, " "))
+		request.setHashOrDefault(data, dslHeaderName(k), strings.Join(v, " "))
 	}
 	data["host"] = host
 	data["type"] = request.Type().String()
@@ -245,4 +246,37 @@ func (request *Request) truncateResponse(response interface{}) string {
 		return responseString[:request.options.Options.ResponseSaveSize]
 	}
 	return responseString
+}
+
+// dslHeaderNames caches the name a header takes in the DSL map: the lowercased
+// name with dashes as underscores. A response repeats the same few dozen names,
+// and rebuilding each one per response costs two allocations per header. The
+// cache is bounded by count and by name length, and it copies each name, so a
+// server that invents long names cannot pin memory here.
+var dslHeaderNames sync.Map
+
+var dslHeaderNamesCount atomic.Int64
+
+const (
+	// dslHeaderNamesMax bounds the number of cached names; the names of real
+	// responses fit in it.
+	dslHeaderNamesMax = 4096
+	// dslHeaderNameMaxLen is the longest name kept. Longer names are still
+	// normalised, just not cached: the transport allows header names up to
+	// several megabytes, and a cached key would hold one for the life of the
+	// process.
+	dslHeaderNameMaxLen = 64
+)
+
+func dslHeaderName(name string) string {
+	if cached, ok := dslHeaderNames.Load(name); ok {
+		return cached.(string)
+	}
+	normalized := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(name), "-", "_"))
+	if len(name) <= dslHeaderNameMaxLen && dslHeaderNamesCount.Load() < dslHeaderNamesMax {
+		if _, loaded := dslHeaderNames.LoadOrStore(strings.Clone(name), strings.Clone(normalized)); !loaded {
+			dslHeaderNamesCount.Add(1)
+		}
+	}
+	return normalized
 }
