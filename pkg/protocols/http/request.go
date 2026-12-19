@@ -1773,6 +1773,52 @@ func rewindRequestBody(req *retryablehttp.Request) {
 	req.Body = body
 }
 
+// sendDeadline bounds the exchange with a host. It is a timer rather than a
+// context deadline because a redirect takes its rate-limit slot inside the
+// request: the queueing a hop serves is the limiter's time, not the host's, so
+// the deadline moves out by the wait that actually happened. A hop that never
+// waited adds nothing, so no request is held longer than the exchange it has.
+type sendDeadline struct {
+	mu       sync.Mutex
+	deadline time.Time
+	timer    *time.Timer
+	cancel   context.CancelCauseFunc
+}
+
+func newSendDeadline(ctx context.Context, budget time.Duration, cause error) (context.Context, *sendDeadline) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	deadline := &sendDeadline{deadline: time.Now().Add(budget), cancel: cancel}
+	deadline.timer = time.AfterFunc(budget, func() { cancel(cause) })
+	return ctx, deadline
+}
+
+// extend moves the deadline out by waited, the time a redirect spent queueing
+// for its rate-limit slot before it was sent.
+func (d *sendDeadline) extend(waited time.Duration) {
+	if waited <= 0 {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.deadline = d.deadline.Add(waited)
+	d.timer.Reset(time.Until(d.deadline))
+}
+
+// stop ends the deadline and releases the context.
+func (d *sendDeadline) stop() {
+	d.timer.Stop()
+	d.cancel(nil)
+}
+
+// chainTimeout is the budget a client used to put on a whole redirect chain, in
+// the cases where the client no longer keeps that clock itself.
+func (request *Request) chainTimeout() time.Duration {
+	if request.options == nil || request.options.Options == nil {
+		return 0
+	}
+	return time.Duration(request.options.Options.Timeout) * time.Second
+}
+
 // executeRequest executes the actual generated request and returns error if occurred.
 // It counts one progress error for each error it returns, except
 // ErrUnresponsiveHost and ErrMissingVars, so its callers count only the request.
@@ -1799,11 +1845,25 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		}
 		defer releaseBody()
 	}
-	if generatedRequest.sendTimeout > 0 && generatedRequest.request != nil {
-		ctx, cancel := context.WithTimeoutCause(
-			generatedRequest.request.Context(), generatedRequest.sendTimeout, generatedRequest.sendTimeoutCause)
-		defer cancel()
-		generatedRequest.request = generatedRequest.request.WithContext(ctx)
+	// A redirect takes its rate-limit slot inside the request, so the chain has
+	// to keep the budget it had without counting that queueing: the deadline
+	// below moves out by the wait each hop actually serves. A request whose
+	// client keeps its own clock is unaffected, and a hop that never waits adds
+	// nothing.
+	sendBudget, sendCause := generatedRequest.sendTimeout, generatedRequest.sendTimeoutCause
+	if request.connConfiguration != nil && request.connConfiguration.NoChainTimeout {
+		if chain := request.chainTimeout(); chain > 0 && (sendBudget <= 0 || chain < sendBudget) {
+			sendBudget = chain
+			if sendCause == nil {
+				sendCause = ErrHttpEngineRequestDeadline
+			}
+		}
+	}
+	if sendBudget > 0 && generatedRequest.request != nil {
+		ctx, deadline := newSendDeadline(generatedRequest.request.Context(), sendBudget, sendCause)
+		defer deadline.stop()
+		generatedRequest.request = generatedRequest.request.WithContext(
+			httpclientpool.WithRedirectDeadline(ctx, deadline.extend))
 	}
 
 	// wrap one more callback for validation and fixing event
@@ -2102,6 +2162,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			}
 			if request.options != nil && request.options.HostBackoff != nil {
 				generatedRequest.request.WithContext(httpclientpool.WithRedirectBackoff(generatedRequest.request.Context(), request.options.HostBackoffWait))
+			}
+			if request.options != nil {
+				generatedRequest.request.WithContext(httpclientpool.WithRedirectRateLimit(generatedRequest.request.Context(), request.options.RateLimitTakeContext))
 			}
 			resp, err = executingClient.Do(generatedRequest.request)
 			sent = true
