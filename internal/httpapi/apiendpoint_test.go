@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,51 +19,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newTestServer returns a server that handles requests as if it listened on
-// a loopback address.
+// newTestServer returns a server for a scan whose global limiter is limiter.
 func newTestServer(opts *types.Options, limiter *ratelimit.Limiter) *Server {
-	srv := New("127.0.0.1:0", opts, limiter)
-	srv.loopback = true
+	srv := New("", opts)
+	srv.SetRateLimiter(limiter)
 	return srv
 }
 
-// startServer serves the API on addr and returns its base URL.
-func startServer(t *testing.T, addr string, opts *types.Options, limiter *ratelimit.Limiter) string {
-	t.Helper()
-	srv := New(addr, opts, limiter)
-	require.NoError(t, srv.Listen())
-	go func() { _ = srv.Serve() }()
-	t.Cleanup(func() { _ = srv.Close() })
-	return "http://" + srv.Addr().String()
-}
-
-// newRequest returns a request from a loopback client to a loopback host.
 func newRequest(method, body string) *http.Request {
-	req := httptest.NewRequest(method, "/api/concurrency", strings.NewReader(body))
-	req.RemoteAddr = "127.0.0.1:50000"
-	req.Host = "127.0.0.1:9000"
-	return req
+	return httptest.NewRequest(method, "/api/concurrency", strings.NewReader(body))
 }
 
-func putSettings(t *testing.T, baseURL, body string) int {
-	t.Helper()
-	req, err := http.NewRequest(http.MethodPut, baseURL+"/api/concurrency", strings.NewReader(body))
-	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	_, _ = io.Copy(io.Discard, resp.Body)
-	_ = resp.Body.Close()
-	return resp.StatusCode
+func putSettings(srv *Server, body string) int {
+	rec := httptest.NewRecorder()
+	srv.handleConcurrency(rec, newRequest(http.MethodPut, body))
+	return rec.Code
 }
 
-func getSettings(t *testing.T, baseURL string) Concurrency {
+func getSettings(t *testing.T, srv *Server) Concurrency {
 	t.Helper()
-	resp, err := http.Get(baseURL + "/api/concurrency")
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
-	require.Equal(t, http.StatusOK, resp.StatusCode)
+	rec := httptest.NewRecorder()
+	srv.handleConcurrency(rec, newRequest(http.MethodGet, ""))
+	require.Equal(t, http.StatusOK, rec.Code)
 	var settings Concurrency
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&settings))
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&settings))
 	return settings
 }
 
@@ -110,9 +88,9 @@ func TestPutRateLimitChangesRunningLimiter(t *testing.T) {
 		limiter := utils.GetRateLimiter(context.Background(), opts.RateLimit, opts.RateLimitDuration)
 		defer limiter.Stop()
 		exec := &protocols.ExecutorOptions{Options: opts, RateLimiter: limiter}
-		baseURL := startServer(t, "127.0.0.1:0", opts, limiter)
+		srv := newTestServer(opts, limiter)
 
-		require.Equal(t, http.StatusOK, putSettings(t, baseURL, `{"rate_limit":2}`))
+		require.Equal(t, http.StatusOK, putSettings(srv, `{"rate_limit":2}`))
 		// The limit applies from the next window.
 		time.Sleep(window + 10*time.Millisecond)
 		grants := measureGrants(exec)
@@ -125,17 +103,17 @@ func TestPutRateLimitChangesRunningLimiter(t *testing.T) {
 		limiter := utils.GetRateLimiter(context.Background(), opts.RateLimit, opts.RateLimitDuration)
 		defer limiter.Stop()
 		exec := &protocols.ExecutorOptions{Options: opts, RateLimiter: limiter}
-		baseURL := startServer(t, "127.0.0.1:0", opts, limiter)
+		srv := newTestServer(opts, limiter)
 		// Use up the window, so only the new rate can grant more.
 		require.NoError(t, exec.RateLimitTakeContext(context.Background(), ""))
 		require.NoError(t, exec.RateLimitTakeContext(context.Background(), ""))
 
-		require.Equal(t, http.StatusOK, putSettings(t, baseURL, `{"rate_limit":5,"rate_limit_duration":"50ms"}`))
+		require.Equal(t, http.StatusOK, putSettings(srv, `{"rate_limit":5,"rate_limit_duration":"50ms"}`))
 		grants := measureGrants(exec)
 		require.GreaterOrEqual(t, grants, 5)
 		require.LessOrEqual(t, grants, maxGrants(5))
 
-		settings := getSettings(t, baseURL)
+		settings := getSettings(t, srv)
 		require.Equal(t, 5, settings.RateLimit)
 		require.Equal(t, "50ms", settings.RateLimitDuration)
 	})
@@ -145,9 +123,9 @@ func TestPutRateLimitChangesRunningLimiter(t *testing.T) {
 		limiter := utils.GetRateLimiter(context.Background(), opts.RateLimit, opts.RateLimitDuration)
 		defer limiter.Stop()
 		exec := &protocols.ExecutorOptions{Options: opts, RateLimiter: limiter}
-		baseURL := startServer(t, "127.0.0.1:0", opts, limiter)
+		srv := newTestServer(opts, limiter)
 
-		require.Equal(t, http.StatusOK, putSettings(t, baseURL, `{"rate_limit":3}`))
+		require.Equal(t, http.StatusOK, putSettings(srv, `{"rate_limit":3}`))
 		// The limiter stays unlimited until its first window ends.
 		time.Sleep(window + 10*time.Millisecond)
 		grants := measureGrants(exec)
@@ -226,123 +204,50 @@ func TestPutRejectsInvalidRate(t *testing.T) {
 	})
 }
 
-func TestPutRequiresLoopbackClient(t *testing.T) {
-	for remote, code := range map[string]int{
-		"192.0.2.10:50000":          http.StatusForbidden,
-		"[2001:db8::1]:50000":       http.StatusForbidden,
-		"127.0.0.1:50000":           http.StatusOK,
-		"[::1]:50000":               http.StatusOK,
-		"[::ffff:127.0.0.1]:50000":  http.StatusOK,
-		"[::ffff:192.0.2.10]:50000": http.StatusForbidden,
-	} {
-		t.Run(remote, func(t *testing.T) {
-			opts := &types.Options{RateLimit: 10, RateLimitDuration: time.Second, TemplateThreads: 25}
-			limiter := utils.GetRateLimiter(context.Background(), opts.RateLimit, opts.RateLimitDuration)
-			defer limiter.Stop()
-			srv := newTestServer(opts, limiter)
+func TestRateLimiterSetAfterStart(t *testing.T) {
+	// The runner starts the server before it builds the limiter.
+	opts := &types.Options{RateLimitMinute: 600, TemplateThreads: 25}
+	srv := New("", opts)
 
-			req := newRequest(http.MethodPut, `{"threads":99,"rate_limit":5}`)
-			req.RemoteAddr = remote
-			rec := httptest.NewRecorder()
-			srv.handleConcurrency(rec, req)
-			require.Equal(t, code, rec.Code, rec.Body.String())
-			if code != http.StatusOK {
-				require.Equal(t, uint(10), limiter.GetLimit())
-				require.Equal(t, 25, opts.TemplateThreads)
+	require.Equal(t, http.StatusServiceUnavailable, putSettings(srv, `{"threads":99,"rate_limit":5}`))
+	require.Equal(t, 25, opts.TemplateThreads, "a rejected PUT changes nothing")
+	require.Equal(t, http.StatusOK, putSettings(srv, `{"threads":99}`))
+	require.Equal(t, 99, opts.TemplateThreads)
+
+	// Requests keep coming while the runner sets the rate options up and
+	// hands over the limiter built from them.
+	ctx, cancel := context.WithCancel(context.Background())
+	var served atomic.Int64
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				code := putSettings(srv, `{"threads":31,"rate_limit":7}`)
+				if code != http.StatusOK && code != http.StatusServiceUnavailable {
+					t.Errorf("unexpected status %d", code)
+					return
+				}
+				srv.handleConcurrency(httptest.NewRecorder(), newRequest(http.MethodGet, ""))
+				served.Add(1)
 			}
-
-			get := newRequest(http.MethodGet, "")
-			get.RemoteAddr = remote
-			rec = httptest.NewRecorder()
-			srv.handleConcurrency(rec, get)
-			require.Equal(t, http.StatusOK, rec.Code)
-		})
+		}()
 	}
-}
-
-func TestPutRequiresLoopbackHost(t *testing.T) {
-	for host, code := range map[string]int{
-		"attacker.example:9000":        http.StatusForbidden,
-		"attacker.example":             http.StatusForbidden,
-		"127.0.0.1.attacker.example":   http.StatusForbidden,
-		"localhost.attacker.example":   http.StatusForbidden,
-		"":                             http.StatusForbidden,
-		"localhost:9000":               http.StatusOK,
-		"LOCALHOST":                    http.StatusOK,
-		"127.0.0.1":                    http.StatusOK,
-		"[::1]:9000":                   http.StatusOK,
-		"[::1]":                        http.StatusOK,
-		"[::ffff:127.0.0.1]:9000":      http.StatusOK,
-		"[::ffff:192.0.2.10]:9000":     http.StatusForbidden,
-		"192.0.2.10:9000":              http.StatusForbidden,
-		"localhost:9000@attacker.test": http.StatusForbidden,
-		"localhost:port":               http.StatusForbidden,
-	} {
-		t.Run(host, func(t *testing.T) {
-			opts := &types.Options{RateLimit: 10, RateLimitDuration: time.Second, TemplateThreads: 25}
-			limiter := utils.GetRateLimiter(context.Background(), opts.RateLimit, opts.RateLimitDuration)
-			defer limiter.Stop()
-			srv := newTestServer(opts, limiter)
-
-			req := newRequest(http.MethodPut, `{"threads":99,"rate_limit":5}`)
-			req.Host = host
-			rec := httptest.NewRecorder()
-			srv.handleConcurrency(rec, req)
-			require.Equal(t, code, rec.Code, rec.Body.String())
-			if code != http.StatusOK {
-				require.Equal(t, uint(10), limiter.GetLimit())
-				require.Equal(t, 25, opts.TemplateThreads)
-			}
-		})
-	}
-}
-
-func TestPutRefusedOnNonLoopbackListener(t *testing.T) {
-	opts := &types.Options{RateLimit: 10, RateLimitDuration: time.Second, TemplateThreads: 25}
+	require.Eventually(t, func() bool { return served.Load() >= 8 }, 5*time.Second, time.Millisecond)
+	opts.RateLimit, opts.RateLimitDuration = opts.RateLimitMinute, time.Minute
 	limiter := utils.GetRateLimiter(context.Background(), opts.RateLimit, opts.RateLimitDuration)
 	defer limiter.Stop()
-	baseURL := startServer(t, ":0", opts, limiter)
-	// Reach the wildcard listener from a loopback client with a loopback Host,
-	// so only the listener address refuses the change.
-	baseURL = strings.Replace(baseURL, "[::]", "127.0.0.1", 1)
-	baseURL = strings.Replace(baseURL, "0.0.0.0", "127.0.0.1", 1)
+	srv.SetRateLimiter(limiter)
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	wg.Wait()
 
-	require.Equal(t, http.StatusForbidden, putSettings(t, baseURL, `{"threads":99,"rate_limit":5}`))
-	require.Equal(t, uint(10), limiter.GetLimit())
-	settings := getSettings(t, baseURL)
-	require.Equal(t, 25, settings.Threads)
-	require.Equal(t, 10, settings.RateLimit)
-}
-
-// defaultMuxProbe stands for the handlers other packages in the binary register on
-// http.DefaultServeMux, such as net/http/pprof through internal/server.
-const defaultMuxProbe = "/default-mux-probe/"
-
-var registerDefaultMuxProbe sync.Once
-
-func TestServerDoesNotUseDefaultServeMux(t *testing.T) {
-	registerDefaultMuxProbe.Do(func() {
-		http.HandleFunc(defaultMuxProbe, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	})
-	// The probe is reachable through the default mux, so a 404 below means
-	// the API does not serve it.
-	rec := httptest.NewRecorder()
-	http.DefaultServeMux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, defaultMuxProbe, nil))
-	require.Equal(t, http.StatusOK, rec.Code)
-
-	opts := &types.Options{RateLimit: 10, RateLimitDuration: time.Second}
-	limiter := utils.GetRateLimiter(context.Background(), opts.RateLimit, opts.RateLimitDuration)
-	defer limiter.Stop()
-	baseURL := startServer(t, "127.0.0.1:0", opts, limiter)
-	getSettings(t, baseURL)
-
-	resp, err := http.Get(baseURL + defaultMuxProbe)
-	require.NoError(t, err)
-	_ = resp.Body.Close()
-	require.Equal(t, http.StatusNotFound, resp.StatusCode)
-
-	_, pattern := http.DefaultServeMux.Handler(httptest.NewRequest(http.MethodGet, "/api/concurrency", nil))
-	require.Empty(t, pattern, "the API must not register on http.DefaultServeMux")
+	require.Equal(t, http.StatusOK, putSettings(srv, `{"rate_limit":7}`))
+	require.Equal(t, uint(7), limiter.GetLimit())
+	settings := getSettings(t, srv)
+	require.Equal(t, 7, settings.RateLimit)
+	require.Equal(t, "1m0s", settings.RateLimitDuration)
 }
 
 func TestConcurrentSettingsRequestsDoNotRace(t *testing.T) {

@@ -260,7 +260,7 @@ CONFIGURATIONS:
    -rqss, -request-size-save int         max request body size to save in bytes (0 to save the whole body) (default 32768)
    -reset                                reset removes all nuclei configuration and data files (including nuclei-templates)
    -tlsi, -tls-impersonate               enable experimental client hello (ja3) tls randomization
-   -hae, -http-api-endpoint string       experimental http api endpoint (settings changes are accepted on loopback only)
+   -hae, -http-api-endpoint string       experimental http api endpoint
 
 INTERACTSH:
    -iserver, -interactsh-server string  interactsh server url for self-hosted instance (default: oast.pro,oast.live,oast.site,oast.online,oast.fun,oast.me)

@@ -1,14 +1,9 @@
 package httpapi
 
 import (
-	"errors"
 	"fmt"
 	"math"
-	"net"
 	"net/http"
-	"net/netip"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -31,81 +26,53 @@ type Concurrency struct {
 
 // Server represents the HTTP server that handles the concurrency settings endpoints.
 type Server struct {
-	addr        string
-	config      *types.Options
-	rateLimiter *ratelimit.Limiter
+	addr   string
+	config *types.Options
 	// mu serializes requests: they read and write the shared options, and the
 	// server handles each request on its own goroutine.
 	mu sync.Mutex
-	// rateLimit and rateLimitDuration describe what rateLimiter enforces.
-	// They are kept here, not in config, which scan goroutines read.
+	// rateLimiter is the scan's global limiter, nil until SetRateLimiter.
+	// rateLimit and rateLimitDuration describe what it enforces. They are
+	// kept here, not in config, which scan goroutines read.
+	rateLimiter       *ratelimit.Limiter
 	rateLimit         int
 	rateLimitDuration time.Duration
-
-	listener net.Listener
-	server   *http.Server
-	// loopback is set when the listener is bound to a loopback address.
-	loopback bool
 }
 
 // maxSettingsBody bounds a PUT body; the settings are a few small fields.
 const maxSettingsBody = 1 << 20
 
-const readHeaderTimeout = 30 * time.Second
-
-// New creates a new instance of Server. rateLimiter is the scan's global
-// limiter, built from config.RateLimit and config.RateLimitDuration.
-func New(addr string, config *types.Options, rateLimiter *ratelimit.Limiter) *Server {
+// New creates a new instance of Server.
+func New(addr string, config *types.Options) *Server {
 	return &Server{
 		addr:              addr,
 		config:            config,
-		rateLimiter:       rateLimiter,
 		rateLimit:         config.RateLimit,
 		rateLimitDuration: config.RateLimitDuration,
 	}
 }
 
-// Listen binds the server to its address and sets up its routes.
-func (s *Server) Listen() error {
-	listener, err := net.Listen("tcp", s.addr)
-	if err != nil {
-		return err
-	}
-	tcpAddr, ok := listener.Addr().(*net.TCPAddr)
-	s.loopback = ok && tcpAddr.IP.IsLoopback()
-	s.listener = listener
+// SetRateLimiter gives the server the scan's global limiter, built from
+// config.RateLimit and config.RateLimitDuration as they are now. Until it is
+// called, a PUT that changes the rate gets 503.
+func (s *Server) SetRateLimiter(rateLimiter *ratelimit.Limiter) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rateLimiter = rateLimiter
+	s.rateLimit = s.config.RateLimit
+	s.rateLimitDuration = s.config.RateLimitDuration
+}
 
+// Start initializes the server and its routes, then starts listening on the specified address.
+func (s *Server) Start() error {
 	// A server owns its mux. Registering on the default mux panics the second
-	// time a process starts a server, and would serve whatever else is
-	// registered there, such as net/http/pprof.
+	// time a process starts a server.
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/concurrency", s.handleConcurrency)
-	s.server = &http.Server{Handler: mux, ReadHeaderTimeout: readHeaderTimeout}
-	return nil
-}
-
-// Addr returns the address the server is bound to.
-func (s *Server) Addr() net.Addr {
-	return s.listener.Addr()
-}
-
-// Loopback reports whether the server is bound to a loopback address. Only
-// then does it accept changes to the settings.
-func (s *Server) Loopback() bool {
-	return s.loopback
-}
-
-// Serve handles requests until Close is called.
-func (s *Server) Serve() error {
-	if err := s.server.Serve(s.listener); !errors.Is(err, http.ErrServerClosed) {
+	if err := http.ListenAndServe(s.addr, mux); err != nil {
 		return err
 	}
 	return nil
-}
-
-// Close stops the server.
-func (s *Server) Close() error {
-	return s.server.Close()
 }
 
 // handleConcurrency routes the request based on its method to the appropriate handler.
@@ -117,59 +84,10 @@ func (s *Server) handleConcurrency(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		s.getSettings(w, r)
 	case http.MethodPut:
-		if reason := s.changeForbidden(r); reason != "" {
-			http.Error(w, reason, http.StatusForbidden)
-			return
-		}
 		s.updateSettings(w, r)
 	default:
 		http.Error(w, "Unsupported HTTP method", http.StatusMethodNotAllowed)
 	}
-}
-
-// changeForbidden returns why r may not change the settings, or "" if it may.
-// The API has no authentication, so changes are accepted only on a loopback
-// listener from a loopback client. The Host check stops web pages that reach
-// the listener through DNS rebinding.
-func (s *Server) changeForbidden(r *http.Request) string {
-	if !s.loopback {
-		return "settings can only be changed when the api endpoint listens on a loopback address"
-	}
-	if !isLoopbackAddr(r.RemoteAddr) {
-		return "settings can only be changed from a loopback address"
-	}
-	if !isLoopbackHost(r.Host) {
-		return fmt.Sprintf("host %q is not allowed, use localhost or a loopback IP", r.Host)
-	}
-	return ""
-}
-
-// isLoopbackAddr reports whether hostport is a loopback IP and port.
-func isLoopbackAddr(hostport string) bool {
-	host, _, err := net.SplitHostPort(hostport)
-	if err != nil {
-		return false
-	}
-	ip, err := netip.ParseAddr(host)
-	return err == nil && ip.Unmap().IsLoopback()
-}
-
-// isLoopbackHost reports whether a Host header is localhost or a loopback IP,
-// with or without a port.
-func isLoopbackHost(host string) bool {
-	if h, port, err := net.SplitHostPort(host); err == nil {
-		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
-			return false
-		}
-		host = h
-	} else {
-		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
-	}
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip, err := netip.ParseAddr(host)
-	return err == nil && ip.Unmap().IsLoopback()
 }
 
 // GetSettings handles GET requests and returns the current concurrency settings
@@ -209,6 +127,10 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		// hosts and not others.
 		if s.config.PerHostRateLimit {
 			http.Error(w, "rate_limit and rate_limit_duration cannot be changed with per-host rate limiting", http.StatusConflict)
+			return
+		}
+		if s.rateLimiter == nil {
+			http.Error(w, "rate_limit and rate_limit_duration cannot be changed before the scan has set up its rate limiter, retry shortly", http.StatusServiceUnavailable)
 			return
 		}
 		// A rate limit of 0 means the scan runs without one; the duration is

@@ -291,6 +291,17 @@ func New(options *types.Options) (*Runner, error) {
 		runner.pprofServer.Start()
 	}
 
+	if options.HttpApiEndpoint != "" {
+		apiServer := httpapi.New(options.HttpApiEndpoint, options)
+		runner.Logger.Info().Msgf("Listening api endpoint on: %s", options.HttpApiEndpoint)
+		runner.httpApiEndpoint = apiServer
+		go func() {
+			if err := apiServer.Start(); err != nil {
+				runner.Logger.Error().Msgf("Failed to start API server: %s", err)
+			}
+		}()
+	}
+
 	if (len(options.Templates) == 0 || !options.NewTemplates || (options.TargetsFilePath == "" && !options.Stdin && len(options.Targets) == 0)) && options.UpdateTemplates {
 		os.Exit(0)
 	}
@@ -463,24 +474,8 @@ func New(options *types.Options) (*Runner, error) {
 	} else {
 		runner.rateLimiter = utils.GetRateLimiter(context.Background(), options.RateLimit, options.RateLimitDuration)
 	}
-
-	// The api endpoint changes the rate limiter, so it starts once the
-	// limiter exists.
-	if options.HttpApiEndpoint != "" {
-		apiServer := httpapi.New(options.HttpApiEndpoint, options, runner.rateLimiter)
-		if err := apiServer.Listen(); err != nil {
-			return nil, errors.Wrap(err, "could not start api endpoint")
-		}
-		runner.httpApiEndpoint = apiServer
-		runner.Logger.Info().Msgf("Listening api endpoint on: %s", apiServer.Addr())
-		if !apiServer.Loopback() {
-			runner.Logger.Warning().Msgf("API endpoint %s is not a loopback address: settings can be read but not changed", apiServer.Addr())
-		}
-		go func() {
-			if err := apiServer.Serve(); err != nil {
-				runner.Logger.Error().Msgf("API endpoint stopped: %s", err)
-			}
-		}()
+	if runner.httpApiEndpoint != nil {
+		runner.httpApiEndpoint.SetRateLimiter(runner.rateLimiter)
 	}
 
 	// Initialization successful, disable cleanup on error
@@ -555,9 +550,6 @@ func (r *Runner) Close() {
 	protocolinit.Close(r.options.ExecutionId)
 	if r.pprofServer != nil {
 		r.pprofServer.Stop()
-	}
-	if r.httpApiEndpoint != nil {
-		_ = r.httpApiEndpoint.Close()
 	}
 	if r.rateLimiter != nil {
 		r.rateLimiter.Stop()
