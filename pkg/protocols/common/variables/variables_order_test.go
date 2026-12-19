@@ -12,7 +12,7 @@ type orderedTemplate struct {
 	Variables Variable `yaml:"variables"`
 }
 
-func decodeVariables(t *testing.T, source string) *Variable {
+func decodeVariables(t testing.TB, source string) *Variable {
 	t.Helper()
 
 	var template orderedTemplate
@@ -151,7 +151,7 @@ variables:
 }
 
 func BenchmarkEvaluateParsedTemplate(b *testing.B) {
-	variables := decodeVariables(&testing.T{}, `
+	variables := decodeVariables(b, `
 variables:
   first: "{{second}}-tail"
   second: "value"
@@ -194,6 +194,24 @@ variables:
 	got := variables.Evaluate(map[string]interface{}{})
 	require.Equal(t, "value", got["pending"])
 	require.Equal(t, "true", got["check"])
+}
+
+// TestEvaluateResolvesNestedMarkerForwardReferences covers variables read
+// through a marker nested in a helper argument: the variable written later runs
+// first so the nested marker has its value.
+func TestEvaluateResolvesNestedMarkerForwardReferences(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  digest: "{{md5('{{alias}}')}}"
+  check: "{{contains(body, '{{needle}}')}}"
+  alias: "value"
+  body: "foo bar"
+  needle: "foo"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "2063c1608d6e0baf80249c42e2be5804", got["digest"], "md5 of the nested alias")
+	require.Equal(t, "true", got["check"], "body contains the nested needle")
 }
 
 // TestEvaluateResolvesQuotedNumericKey covers a key that is not an identifier:
@@ -299,4 +317,46 @@ variables:
 	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
 	require.Equal(t, "example.com example.com", got["first"])
 	require.Equal(t, "example.com example.com", got["alias"])
+}
+
+// TestSetRebuildsOrderForAValueThatWasAlreadyThere covers a value set over one
+// the template declared. The replacement can name a variable the value it
+// replaces did not read, so the order has to be rebuilt for it as well: with the
+// order recorded from the decoded values, b is visited before the a it now reads
+// and stays as written.
+func TestSetRebuildsOrderForAValueThatWasAlreadyThere(t *testing.T) {
+	data := `
+a: "{{b}}"
+b: old
+runtime: "{{Host}}"
+`
+	variables := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte(data), &variables))
+
+	// A scan reads the values before anything sets one, which is where the order
+	// is recorded.
+	variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+
+	variables.Set("a", "new")
+	variables.Set("b", "{{a}}-b")
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "new", got["a"])
+	require.Equal(t, "new-b", got["b"], "a value set afterwards is evaluated after what it reads")
+}
+
+// TestEvaluateResolvesKeyWithABraceAndASpace covers a declared key that holds a
+// lone closing brace and a space. The plain-name reading keeps such a key as a
+// dependency, so the value that reads it is ordered after it rather than cached
+// with the literal text.
+func TestEvaluateResolvesKeyWithABraceAndASpace(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  alias: "{{header}}"
+  header: "{{foo} bar}}"
+  "foo} bar": "{{Host}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "example.com", got["alias"])
 }
