@@ -10,7 +10,6 @@ import (
 	"github.com/antchfx/htmlquery"
 	"github.com/antchfx/xmlquery"
 	"github.com/projectdiscovery/govaluate"
-	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/xmldecl"
 
 	"github.com/projectdiscovery/gologger"
@@ -63,14 +62,14 @@ func (matcher *Matcher) MatchWords(corpus string, data map[string]interface{}) (
 }
 
 // MatchWordsWithOptions matches words with the current scan's DSL network policy.
-func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]interface{}, options *types.Options) (bool, []string) {
-	return matcher.MatchWordsAt(corpus, data, options, 0)
+func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]interface{}, ctx *dsl.EvalContext) (bool, []string) {
+	return matcher.MatchWordsAt(corpus, data, ctx, 0)
 }
 
 // MatchWordsAt matches words against a corpus that starts at byte position
 // base of the full response, so Offset stays absolute when the response is
 // matched in chunks.
-func (matcher *Matcher) MatchWordsAt(corpus string, data map[string]interface{}, options *types.Options, base int) (bool, []string) {
+func (matcher *Matcher) MatchWordsAt(corpus string, data map[string]interface{}, ctx *dsl.EvalContext, base int) (bool, []string) {
 	// With Offset set, the corpus keeps its bytes so that offsets stay valid:
 	// lowercasing can change the length, and the fold comparison below ignores
 	// case instead.
@@ -84,7 +83,7 @@ func (matcher *Matcher) MatchWordsAt(corpus string, data map[string]interface{},
 			// With many words, the cost of each word on the fold path is more
 			// than the cost of one lowercase copy.
 			if words := len(matcher.Words); words > 0 && words <= 32 && words <= len(corpus)/16 {
-				return matcher.matchWordsFold(corpus, data, options)
+				return matcher.matchWordsFold(corpus, data, ctx)
 			}
 			corpus = toLowerASCII(corpus)
 		}
@@ -102,7 +101,7 @@ func (matcher *Matcher) MatchWordsAt(corpus string, data map[string]interface{},
 		}
 
 		rawWord := word
-		result, err := render.Render(render.Input{Text: word, Values: data, Options: options})
+		result, err := render.Render(render.Input{Text: word, Values: data, EvalContext: ctx})
 		if err != nil {
 			gologger.Warning().Msgf("Error while evaluating word matcher: %q", word)
 			if matcher.condition == ANDCondition {
@@ -178,7 +177,7 @@ func (matcher *Matcher) MatchWordsAt(corpus string, data map[string]interface{},
 // The other words search a lowercase copy, because each fold search scans the
 // corpus again. The loop is a copy of the loop in MatchWordsAt: a
 // shared loop made all matchers slower.
-func (matcher *Matcher) matchWordsFold(corpus string, data map[string]interface{}, options *types.Options) (bool, []string) {
+func (matcher *Matcher) matchWordsFold(corpus string, data map[string]interface{}, ctx *dsl.EvalContext) (bool, []string) {
 	// lowered is the lowercase copy of the corpus. The corpus is not empty, so
 	// an empty lowered means that no copy exists yet.
 	var lowered string
@@ -193,7 +192,7 @@ func (matcher *Matcher) matchWordsFold(corpus string, data map[string]interface{
 		}
 
 		rawWord := word
-		result, err := render.Render(render.Input{Text: word, Values: data, Options: options})
+		result, err := render.Render(render.Input{Text: word, Values: data, EvalContext: ctx})
 		if err != nil {
 			gologger.Warning().Msgf("Error while evaluating word matcher: %q", word)
 			if matcher.condition == ANDCondition {
@@ -463,7 +462,7 @@ func (matcher *Matcher) MatchDSL(data map[string]interface{}) bool {
 }
 
 // MatchDSLWithOptions evaluates cached expressions with the current scan's policy.
-func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, options *types.Options) bool {
+func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *dsl.EvalContext) bool {
 	logExpressionEvaluationFailure := func(matcherName string, err error) {
 		gologger.Warning().Msgf("Could not evaluate expression: %s, error: %s", matcherName, err.Error())
 	}
@@ -471,7 +470,7 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, options
 	// Iterate over all the expressions accepted as valid
 	for i, expression := range matcher.dslCompiled {
 		if dslmarkers.HasMarkers(expression.String()) {
-			resolvedExpression, err := dslmarkers.Resolve(expression.String(), data, options)
+			resolvedExpression, err := dslmarkers.Resolve(expression.String(), data, ctx)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
 				if matcher.condition == ANDCondition {
@@ -489,7 +488,7 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, options
 			}
 		}
 
-		result, err := dsl.EvalWithOptions(expression, data, options)
+		result, err := dsl.EvalWithContext(expression, data, ctx)
 		if err != nil {
 			if matcher.condition == ANDCondition {
 				return false

@@ -255,7 +255,7 @@ func (e *Extractor) ExtractDSL(data map[string]interface{}) map[string]struct{} 
 }
 
 // ExtractDSLWithOptions evaluates cached expressions with the current scan's policy.
-func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *types.Options) map[string]struct{} {
+func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, ctx *dsl.EvalContext) map[string]struct{} {
 	results := make(map[string]struct{})
 
 	for i, compiledExpression := range e.dslCompiled {
@@ -264,7 +264,7 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 		// An expression that holds template markers is resolved from the data
 		// before it is evaluated, as a matcher's expression is.
 		if e.hasExpressionMarkers(i) {
-			resolved, err := dslmarkers.Resolve(expression.String(), data, options)
+			resolved, err := dslmarkers.Resolve(expression.String(), data, ctx)
 			if err != nil {
 				continue
 			}
@@ -277,7 +277,7 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 			expression = recompiled
 		}
 
-		result, err := dsl.EvalWithOptions(expression, data, options)
+		result, err := dsl.EvalWithContext(expression, data, ctx)
 		// An expression that cannot be evaluated (missing parameters, which
 		// dns dsl hits routinely, or any other error) only affects itself;
 		// the remaining expressions still get to extract.
