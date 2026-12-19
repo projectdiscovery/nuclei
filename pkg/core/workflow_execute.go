@@ -136,7 +136,7 @@ func (e *Engine) runWorkflowStep(
 	if !matcherMode && len(template.Subtemplates) == 0 {
 		results.CompareAndSwap(false, firstMatched)
 	}
-	if matcherMode {
+	if matcherMode && len(template.Matchers) > 0 {
 		for _, executer := range template.Executers {
 			if executer == nil || executer.Executer == nil {
 				continue

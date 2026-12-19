@@ -56,7 +56,6 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 	}
 	workflow.Subtemplates = keptSubs
 
-	var matcherErr error
 	if len(workflow.Matchers) > 0 {
 		workflow.ConfiguredMatchers = true
 	}
@@ -68,7 +67,7 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 		}
 		if len(matcher.Name.ToSlice()) > 0 {
 			if err := matcher.Compile(); err != nil {
-				matcherErr = errors.Wrap(err, "could not compile workflow matcher")
+				gologger.Warning().Msgf("Could not parse workflow %s: could not compile workflow matcher: %v\n", path, err)
 				continue
 			}
 		}
@@ -95,7 +94,7 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 		gologger.Warning().Msgf("Workflow %s: step %s loaded no templates, so its subtemplates will not run",
 			path, describeWorkflowStep(workflow))
 	}
-	return matcherErr
+	return nil
 }
 
 // describeWorkflowStep names a workflow step by the templates it selects.

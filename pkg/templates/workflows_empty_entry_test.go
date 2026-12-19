@@ -98,3 +98,54 @@ func TestCompileWorkflowDropsEmptyEntriesAndContinues(t *testing.T) {
 	var nilMatcher *workflows.Matcher
 	require.False(t, nilMatcher.Match(&operators.Result{}))
 }
+
+func TestCompileWorkflowPreservesNestedStepOnMatcherCompileError(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	execOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "matcher-compile-err-workflow",
+		Info: model.Info{Name: "Matcher Compile Error Workflow"},
+	})
+	execOpts.Catalog = disk.NewCatalog(t.TempDir())
+	execOpts.Parser = NewParser()
+
+	wf := &workflows.Workflow{
+		Options: execOpts,
+		Workflows: []*workflows.WorkflowTemplate{
+			{
+				Template: "root.yaml",
+				Subtemplates: []*workflows.WorkflowTemplate{
+					{
+						Template: "nested.yaml",
+						Matchers: []*workflows.Matcher{
+							{
+								Name:      stringslice.StringSlice{Value: "valid-matcher"},
+								Condition: "or",
+								Subtemplates: []*workflows.WorkflowTemplate{
+									{Template: "nested-sub.yaml"},
+								},
+							},
+							{
+								Name:      stringslice.StringSlice{Value: "invalid-matcher"},
+								Condition: "xor",
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	compileWorkflow("matcher-err.yaml", nil, execOpts, wf, noopWorkflowLoader{})
+
+	require.Len(t, wf.Workflows, 1)
+	require.Len(t, wf.Workflows[0].Subtemplates, 1)
+	nested := wf.Workflows[0].Subtemplates[0]
+	require.Equal(t, "nested.yaml", nested.Template)
+	require.True(t, nested.ConfiguredMatchers)
+	require.Len(t, nested.Matchers, 1)
+	require.Equal(t, []string{"valid-matcher"}, nested.Matchers[0].Name.ToSlice())
+	require.Len(t, nested.Matchers[0].Subtemplates, 1)
+}

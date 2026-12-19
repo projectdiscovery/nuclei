@@ -1472,6 +1472,17 @@ func TestWorkflowContainsProtocolSkipsEmptyEntries(t *testing.T) {
 	require.NotPanics(t, func() {
 		require.True(t, workflowContainsProtocol(httpWorkflow))
 	})
+
+	tpl := &templates.Template{
+		Workflow: workflows.Workflow{
+			Workflows: []*workflows.WorkflowTemplate{{Template: "raw.yaml"}},
+		},
+		CompiledWorkflow: &workflows.Workflow{
+			Workflows: httpWorkflow,
+		},
+	}
+	store := &Store{workflows: []*templates.Template{tpl}}
+	require.True(t, IsHTTPBasedProtocolUsed(store))
 }
 
 // TestValidateTemplatesAcceptsStepWithTagsAndUnusedTemplatePath covers a step

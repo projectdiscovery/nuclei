@@ -698,8 +698,12 @@ func TestWorkflowExecutionKeepsConfiguredMatcherModeWhenNoMatchersSurvive(t *tes
 		},
 	}
 
+	var stepExecuterRan atomic.Bool
 	stepExecuter := &mockExecuter{
 		result: true,
+		executeHook: func(_ *contextargs.MetaInput) {
+			stepExecuterRan.Store(true)
+		},
 		outputs: []*output.InternalWrappedEvent{
 			{
 				OperatorsResult: &operators.Result{Matches: map[string][]string{"other": {}}},
@@ -730,5 +734,6 @@ func TestWorkflowExecutionKeepsConfiguredMatcherModeWhenNoMatchersSurvive(t *tes
 	ctx := scan.NewScanContext(context.Background(), input)
 
 	require.False(t, engine.executeWorkflow(ctx, workflow))
+	require.False(t, stepExecuterRan.Load())
 	require.False(t, directSubRan.Load())
 }
