@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -324,19 +325,32 @@ func (r *Runner) buildHostReachability(tpls []*templates.Template, httpHelper *i
 	}
 
 	results := make([]hostProbeResult, len(targets))
-	for i, meta := range hostMeta {
-		open := openByHost[i]
-		ports := make([]string, 0, len(open))
-		for p := range open {
-			ports = append(ports, p)
+	// Live HTTP probes (SDK runs never fill InputsHTTP) can each take up to the
+	// client timeout, so resolve targets in the same bounded pool as port probes.
+	resultWorkers := min(len(targets), hostGroupProbeWorkers)
+	if resultWorkers > 0 {
+		swg, err := syncutil.New(syncutil.WithSize(resultWorkers))
+		if err != nil {
+			return nil, nil, err
 		}
-		sort.Strings(ports)
-		results[i] = hostProbeResult{
-			input:        meta.mi,
-			openPorts:    ports,
-			httpOK:       resolveHTTPReachability(meta.mi, open, httpHelper, httpClient),
-			explicitPort: meta.explicitPort,
+		for i, meta := range hostMeta {
+			swg.Add()
+			go func(i int, meta *contextargs.MetaInput, open map[string]struct{}, explicitPort string) {
+				defer swg.Done()
+				ports := make([]string, 0, len(open))
+				for p := range open {
+					ports = append(ports, p)
+				}
+				sort.Strings(ports)
+				results[i] = hostProbeResult{
+					input:        meta,
+					openPorts:    ports,
+					httpOK:       resolveHTTPReachability(meta, open, httpHelper, httpClient),
+					explicitPort: explicitPort,
+				}
+			}(i, meta.mi, openByHost[i], meta.explicitPort)
 		}
+		swg.Wait()
 	}
 
 	idx := &hostReachabilityIndex{byInput: make(map[string]hostReachability, len(results))}
@@ -404,7 +418,8 @@ func resolveHTTPReachability(mi *contextargs.MetaInput, open map[string]struct{}
 		}
 	}
 	if client != nil {
-		return utils.ProbeURL(mi.Input, client) != ""
+		ctx := contextargs.WithCustomIP(context.Background(), mi)
+		return utils.ProbeURLWithContext(ctx, mi.Input, client) != ""
 	}
 	if _, ok := open["80"]; ok {
 		return true
