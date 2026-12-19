@@ -10,6 +10,7 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
+	"github.com/projectdiscovery/utils/conversion"
 	urlutil "github.com/projectdiscovery/utils/url"
 	"github.com/segmentio/ksuid"
 )
@@ -165,7 +166,13 @@ func (metaInput *MetaInput) MustMarshalBytes() []byte {
 }
 
 func (metaInput *MetaInput) Unmarshal(data string) error {
-	return json.NewDecoder(strings.NewReader(data)).Decode(metaInput)
+	return metaInput.UnmarshalBytes(conversion.Bytes(data))
+}
+
+// UnmarshalBytes decodes a marshaled input from data. It does not retain data,
+// so the caller may reuse the buffer after the call returns.
+func (metaInput *MetaInput) UnmarshalBytes(data []byte) error {
+	return json.Unmarshal(data, metaInput)
 }
 
 func (metaInput *MetaInput) Clone() *MetaInput {
