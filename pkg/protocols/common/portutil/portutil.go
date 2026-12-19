@@ -32,7 +32,7 @@ func ResolvePort(port string) (string, error) {
 		if portInt < 1 || portInt > 65535 {
 			return "", errkit.Newf("port %d is not in valid range", portInt)
 		}
-		return port, nil
+		return strconv.Itoa(portInt), nil
 	}
 	if portInt, err := net.LookupPort("tcp", port); err == nil {
 		return strconv.Itoa(portInt), nil
