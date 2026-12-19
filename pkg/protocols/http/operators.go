@@ -41,13 +41,13 @@ func (request *Request) Match(data map[string]interface{}, matcher *matchers.Mat
 	case matchers.SizeMatcher:
 		return matcher.Result(matcher.MatchSize(len(item))), []string{}
 	case matchers.WordsMatcher:
-		return matcher.ResultWithMatchedSnippet(matcher.MatchWordsWithOptions(item, data, request.options.GetOptions()))
+		return matcher.ResultWithMatchedSnippet(matcher.MatchWordsWithOptions(item, data, request.options.EvalContext()))
 	case matchers.RegexMatcher:
 		return matcher.ResultWithMatchedSnippet(matcher.MatchRegex(item))
 	case matchers.BinaryMatcher:
 		return matcher.ResultWithMatchedSnippet(matcher.MatchBinary(item))
 	case matchers.DSLMatcher:
-		return matcher.Result(matcher.MatchDSLWithOptions(data, request.options.GetOptions())), []string{}
+		return matcher.Result(matcher.MatchDSLWithOptions(data, request.options.EvalContext())), []string{}
 	case matchers.XPathMatcher:
 		return matcher.Result(matcher.MatchXPath(item)), []string{}
 	case matchers.LLMMatcher:
@@ -84,7 +84,7 @@ func (request *Request) Extract(data map[string]interface{}, extractor *extracto
 	case extractors.JSONExtractor:
 		return extractor.ExtractJSON(item)
 	case extractors.DSLExtractor:
-		return extractor.ExtractDSLWithOptions(data, request.options.GetOptions())
+		return extractor.ExtractDSLWithOptions(data, request.options.EvalContext())
 	case extractors.LLMExtractor:
 		return protocols.ExtractLLM(data, extractor, item, request.options)
 	}

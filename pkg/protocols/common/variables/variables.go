@@ -1,6 +1,7 @@
 package variables
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/invopop/jsonschema"
@@ -17,6 +18,9 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 )
+
+// fileHelperCall matches a file() DSL helper call, not substrings like "profile(".
+var fileHelperCall = regexp.MustCompile(`\bfile\s*\(`)
 
 // Variable is a key-value pair of strings that can be used
 // throughout template.
@@ -191,17 +195,16 @@ func (variables *Variable) CloneWith(cloneValue func(key string, value interface
 // value would otherwise keep the result it had then, and Evaluate would answer
 // with a value that no longer matches what is stored.
 func (variables *Variable) Set(key string, value interface{}) {
-	_, existed := variables.Get(key)
 	variables.InsertionOrderedStringMap.Set(key, value)
 
 	// The order and the static values were worked out from the values the
 	// template was decoded with, so a value set afterwards retires both: the
 	// order may no longer put a value after what it reads, and a variable that
-	// read the old value would keep the result it had then.
+	// read the old value would keep the result it had then. The order is rebuilt
+	// for a value that was already there too, because the replacement can name a
+	// variable the value it replaces did not read.
 	variables.staticValues = nil
-	if !existed {
-		variables.evalOrder = variables.orderByReference()
-	}
+	variables.evalOrder = variables.orderByReference()
 }
 
 // setDecoded stores a value the template itself was decoded with. The static
@@ -300,11 +303,11 @@ func evaluateVariableValue(expression string, values, processing map[string]inte
 }
 
 // evaluateVariableValueWithMap evaluates an expression with a pre-merged map.
-func evaluateVariableValueWithMap(expression string, combinedMap map[string]interface{}, options *types.Options) string {
+func evaluateVariableValueWithMap(expression string, combinedMap map[string]interface{}, options *dsl.EvalContext) string {
 	result, err := render.Render(render.Input{
-		Text:    expression,
-		Values:  combinedMap,
-		Options: options,
+		Text:        expression,
+		Values:      combinedMap,
+		EvalContext: options,
 	})
 	if err != nil {
 		return expression
@@ -313,11 +316,11 @@ func evaluateVariableValueWithMap(expression string, combinedMap map[string]inte
 	return result.Text
 }
 
-func renderVariableValueWithInteractsh(expression string, combinedMap map[string]interface{}, interact render.URLSource, interactURLs []string, options *types.Options) (string, []string) {
+func renderVariableValueWithInteractsh(expression string, combinedMap map[string]interface{}, interact render.URLSource, interactURLs []string, options *dsl.EvalContext) (string, []string) {
 	result, err := render.Render(render.Input{
 		Text:         expression,
 		Values:       combinedMap,
-		Options:      options,
+		EvalContext:  options,
 		Interactsh:   interact,
 		InteractURLs: interactURLs,
 	})
@@ -403,12 +406,15 @@ func (variables *Variable) runtimeDependent() map[string]bool {
 
 	for i, name := range names {
 		// A helper can read state that only exists while a scan runs, so a value
-		// that calls one is never a fixed value.
-		if expressions.CallsHelper(values[name]) {
+		// that calls one is never a fixed value. A value the marker scan could not
+		// read to the end is treated the same way: the marker it stopped short of
+		// may call one, and a value kept here is never evaluated again.
+		analysis := expressions.AnalyzeValue(values[name])
+		if analysis.CallsHelper || !analysis.Complete {
 			runtime[i] = true
 		}
 
-		for _, reference := range expressions.ReferencedNames(values[name]) {
+		for _, reference := range analysis.Names {
 			j, ok := index[reference]
 			if !ok {
 				runtime[i] = true
@@ -545,6 +551,13 @@ func (variables *Variable) checkForLazyEval() bool {
 		// this is a hotfix and not the best way to do it
 		// will be refactored once we move scan state to scanContext (see: https://github.com/projectdiscovery/nuclei/issues/4631)
 		if strings.Contains(types.ToString(value), "interactsh-url") {
+			needsLazy = true
+			return
+		}
+
+		// file() needs the per-template LoadHelperFile sandbox installed during
+		// execution (TemplatePath / Options), so defer evaluation until then.
+		if fileHelperCall.MatchString(types.ToString(value)) {
 			needsLazy = true
 			return
 		}

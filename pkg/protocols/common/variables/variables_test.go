@@ -109,6 +109,29 @@ func TestCheckForLazyEval(t *testing.T) {
 		require.False(t, variables.LazyEval, "LazyEval flag should be false")
 	})
 
+	t.Run("file-helper-requires-runtime-sandbox", func(t *testing.T) {
+		variables := &Variable{
+			InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1),
+		}
+		variables.Set("payload", `{{file("payload.bin")}}`)
+
+		result := variables.checkForLazyEval()
+		require.True(t, result, "file() needs template sandbox context at execution time")
+		require.True(t, variables.LazyEval, "LazyEval flag should be true for file()")
+	})
+
+	t.Run("literal-text-containing-file-substring-is-not-lazy", func(t *testing.T) {
+		variables := &Variable{
+			InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1),
+		}
+		// "profile(" contains the substring "file(" but is not a file() call.
+		variables.Set("label", "user profile(admin)")
+
+		result := variables.checkForLazyEval()
+		require.False(t, result, "literal text containing file( substring must not force lazy eval")
+		require.False(t, variables.LazyEval)
+	})
+
 	t.Run("known-runtime-variables", func(t *testing.T) {
 		// Variables with known runtime variables (Host, BaseURL, etc.) should be lazy
 		variables := &Variable{
@@ -650,6 +673,12 @@ func TestNestedMarkerInFixedValue(t *testing.T) {
 	variables := Variable{LazyEval: true}
 	require.NoError(t, yaml.Unmarshal([]byte("digest: \"{{md5('{{Host}}')}}\"\n"), &variables))
 
+	require.True(t, variables.runtimeDependent()["digest"], "a nested marker reads the request host")
+	require.NotContains(t, variables.staticValues, "digest")
+
 	evaluated := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
-	require.NotContains(t, evaluated["digest"], "{{", "the marker inside the helper argument must be rendered")
+	require.Equal(t, "5ababd603b22780302dd8d83498e5172", evaluated["digest"], "the hash is of the request host, not the literal marker")
+
+	again := variables.Evaluate(map[string]interface{}{"Host": "other.example"})
+	require.Equal(t, "ac2d333b2ccf4a2b98cf54817d8360b9", again["digest"], "the digest follows each request")
 }

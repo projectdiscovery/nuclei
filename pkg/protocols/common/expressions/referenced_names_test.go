@@ -1,6 +1,7 @@
 package expressions
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -39,6 +40,16 @@ func TestReferencedNames(t *testing.T) {
 	}
 }
 
+// TestReferencedNamesExactKey covers a marker that parses as an expression and
+// also names a declared key. The renderer gives an exact key precedence over the
+// expression, so the marker text has to be reported as a dependency too, or a
+// value that reads it is classified as static and keeps the decode-time result.
+func TestReferencedNamesExactKey(t *testing.T) {
+	require.Equal(t, []string{"a+b"}, ReferencedNames("{{a+b}}")[0:1])
+	require.Contains(t, ReferencedNames("{{a+b}}"), "a")
+	require.NotContains(t, ReferencedNames("{{concat(first, second)}}"), "concat(first, second)")
+}
+
 // TestReferencedNamesNestedMarker covers a marker inside a helper's string
 // argument. The scan stops at the first closing brace, so the outer marker's text
 // is not a name; the name that matters is the inner one, and a value that reads it
@@ -59,14 +70,12 @@ func TestReferencedNamesNestedMarker(t *testing.T) {
 	}
 }
 
-// TestReferencedNamesExactKey covers a marker that parses as an expression and
-// also names a declared key. The renderer gives an exact key precedence over the
-// expression, so the marker text has to be reported as a dependency too, or a
-// value that reads it is classified as static and keeps the decode-time result.
-func TestReferencedNamesExactKey(t *testing.T) {
-	require.Equal(t, []string{"a+b"}, ReferencedNames("{{a+b}}")[0:1])
-	require.Contains(t, ReferencedNames("{{a+b}}"), "a")
-	require.NotContains(t, ReferencedNames("{{concat(first, second)}}"), "concat(first, second)")
+// TestReferencedNamesNestedMarkers covers names read by a marker nested in an
+// expression's string argument. The inner marker is replaced before the outer
+// expression runs, so the names it reads are dependencies of the outer value.
+func TestReferencedNamesNestedMarkers(t *testing.T) {
+	require.Equal(t, []string{"alias"}, ReferencedNames("{{md5('{{alias}}')}}"))
+	require.Equal(t, []string{"body", "needle"}, ReferencedNames("{{contains(body, '{{needle}}')}}"))
 }
 
 // TestReferencedNamesNestedMarkerBraces covers a nested marker whose helper
@@ -117,6 +126,57 @@ func TestReferencedNamesSectionMarkerPairNotASpaceName(t *testing.T) {
 	names := ReferencedNames("§known§ §known§")
 	require.Contains(t, names, "known")
 	require.NotContains(t, names, " ")
+}
+
+// TestReferencedNamesLoneClosingBrace covers a declared key that holds a lone
+// closing brace. The scan stops on that brace, but the renderer reads the key up
+// to the next closing pair, so a value that reads such a key has to be reported
+// as reading it rather than as a fixed value.
+func TestReferencedNamesLoneClosingBrace(t *testing.T) {
+	require.Contains(t, ReferencedNames("{{foo}bar}}"), "foo}bar")
+}
+
+// TestReferencedNamesStandaloneSpaceKey covers a section marker whose key is a
+// single space. It is a marker of its own, so the renderer looks the space up and
+// the value that reads it has to stay runtime-dependent. The space between two
+// markers is still not a name.
+func TestReferencedNamesStandaloneSpaceKey(t *testing.T) {
+	require.Contains(t, ReferencedNames("§ §"), " ")
+	require.NotContains(t, ReferencedNames("§known§ §known§"), " ")
+}
+
+// TestAnalyzeValueIncompleteScan covers a value whose marker the bounded scan
+// stops short of. The renderer evaluates the whole marker, so the scan reports
+// an incomplete reading instead of a value that reads nothing.
+func TestAnalyzeValueIncompleteScan(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+	}{
+		{
+			name:  "closing pairs beyond the attempts",
+			value: `{{concat('}a}}b}}c}}d}}e}}f}}g}}h}}i}}', unix_time())}}`,
+		},
+		{
+			name:  "closer beyond the window",
+			value: `{{concat('` + strings.Repeat("a", markerFallbackWindow) + `}', unix_time())}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			analysis := AnalyzeValue(tc.value)
+
+			require.False(t, analysis.Complete, "the scan stopped before the marker's own closer")
+			require.False(t, analysis.CallsHelper, "no marker was read at all")
+			require.Empty(t, analysis.Names, "no marker was read at all")
+		})
+	}
+
+	// A value the scan reads to the end is complete, whether it calls a helper
+	// or reads nothing.
+	require.True(t, AnalyzeValue("{{md5(secret)}}").Complete)
+	require.True(t, AnalyzeValue("{{md5(secret)}}").CallsHelper)
+	require.True(t, AnalyzeValue("{{hostname}}/{{path}}").Complete)
+	require.True(t, AnalyzeValue("plain text").Complete)
 }
 
 // TestCallsHelperBesideANestedMarker covers a helper call next to a nested

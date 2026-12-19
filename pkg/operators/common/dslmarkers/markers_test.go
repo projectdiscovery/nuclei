@@ -110,6 +110,21 @@ func TestEscapedMarkerOpenerIsNotAMarker(t *testing.T) {
 	require.Equal(t, `concat('\{{name}}', 'alice')`, resolved)
 }
 
+// TestEscapedOpenerInsideAQuotedArgumentIsALiteral covers a helper argument that
+// holds an escaped opener: the pair is a literal the helper reads, so the marker
+// around it still resolves. An escaped pair outside the quoted arguments stays
+// with the expression language, as the fixture below it keeps checking.
+func TestEscapedOpenerInsideAQuotedArgumentIsALiteral(t *testing.T) {
+	expression := `contains(body, "{{concat(name, \"\{{missing}}\")}}")`
+	require.True(t, HasMarkers(expression), expression)
+
+	resolved, err := Resolve(expression, map[string]interface{}{"name": "alice"}, nil)
+	require.NoError(t, err)
+	require.Equal(t, `contains(body, "alice{{missing}}")`, resolved)
+
+	require.False(t, HasMarkers(`contains(body, "{{prefix \{{name}} suffix}}")`))
+}
+
 // TestResolveReplacesMarkerWithBracesInArguments covers the resolution side of a
 // marker whose arguments hold braces: the value replaces the whole marker, not
 // the inner braces.
@@ -151,4 +166,37 @@ func TestResolveDecodesBackslashEscapes(t *testing.T) {
 	resolved, err := Resolve(`to_upper("{{concat(\"a\\\\b\", x)}}")`, data, nil)
 	require.NoError(t, err)
 	require.Equal(t, `to_upper("a\\bx")`, resolved)
+}
+
+// TestResolveLeavesAnEscapedOpenerAlone covers a span whose inner opener is
+// escaped. Substituting the name inside it would change the literal the author
+// wrote, so the span is not a marker: HasMarkers says no and the caller runs the
+// expression as it stands.
+func TestResolveLeavesAnEscapedOpenerAlone(t *testing.T) {
+	expression := `contains(body, '{{prefix \{{name}} suffix}}')`
+	require.False(t, HasMarkers(expression))
+
+	_, err := Resolve(expression, map[string]interface{}{"name": "alice"}, nil)
+	require.Error(t, err)
+}
+
+// TestResolveKeepsQuotedCloserInsideHelperArgument covers a marker whose helper
+// argument holds a closing pair in a string literal. The pair belongs to the
+// argument, so the marker ends at its own pair and Resolve replaces it.
+func TestResolveKeepsQuotedCloserInsideHelperArgument(t *testing.T) {
+	data := map[string]interface{}{"body": "alice", "name": "alice"}
+	for _, tc := range []struct {
+		expression string
+		want       string
+	}{
+		{`contains(body, '{{concat("a}}b", name)}}')`, `contains(body, 'a}}balice')`},
+		{`contains(body, '{{concat("}}", name)}}')`, `contains(body, '}}alice')`},
+		{`contains(body, "{{concat(\"a}}b\", name)}}")`, `contains(body, "a}}balice")`},
+		{`contains(body, "{{concat(\"}}\", name)}}")`, `contains(body, "}}alice")`},
+	} {
+		require.True(t, HasMarkers(tc.expression), tc.expression)
+		resolved, err := Resolve(tc.expression, data, nil)
+		require.NoError(t, err, tc.expression)
+		require.Equal(t, tc.want, resolved, tc.expression)
+	}
 }

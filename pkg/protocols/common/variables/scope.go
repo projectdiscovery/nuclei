@@ -1,6 +1,6 @@
 package variables
 
-import "github.com/projectdiscovery/nuclei/v3/pkg/types"
+import "github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 
 // Scope contains values used while evaluating template variables.
 //
@@ -9,7 +9,7 @@ import "github.com/projectdiscovery/nuclei/v3/pkg/types"
 // section and may be re-rendered when later data becomes available.
 type Scope struct {
 	values  map[string]scopeValue
-	options *types.Options
+	options *dsl.EvalContext
 }
 
 type scopeValueKind uint8
@@ -29,8 +29,9 @@ func NewScope() *Scope {
 	return &Scope{values: make(map[string]scopeValue)}
 }
 
-// WithOptions binds this scope to the current scan without adding template variables.
-func (s *Scope) WithOptions(options *types.Options) *Scope {
+// WithOptions binds this scope to the current scan's DSL context without
+// adding template variables.
+func (s *Scope) WithOptions(options *dsl.EvalContext) *Scope {
 	s.options = options
 	return s
 }
