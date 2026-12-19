@@ -263,4 +263,53 @@ func TestReadResponse_MultiLineAndBounds(t *testing.T) {
 	oversized := bufio.NewReader(strings.NewReader("220 " + strings.Repeat("A", maxResponseBytes+10) + "\r\n"))
 	_, _, _, err = readResponse(oversized)
 	require.Error(t, err)
+
+	noNewline := bufio.NewReaderSize(strings.NewReader("220-"+strings.Repeat("B", maxResponseBytes+4096)), 4096)
+	_, _, _, err = readResponse(noNewline)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "exceeded maximum size")
+}
+
+func TestFTPClient_TimeoutInvalidatesConnection(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = fmt.Fprint(conn, "220 slow-ftp Ready\r\n")
+		r := bufio.NewReader(conn)
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				return
+			}
+			if strings.HasPrefix(line, "SLOW") {
+				time.Sleep(250 * time.Millisecond)
+				_, _ = fmt.Fprint(conn, "257 delayed-reply\r\n")
+			}
+		}
+	}()
+
+	ctx := initFTPTestContext(t, "ftp-timeout-test")
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	client := &Client{}
+	res, err := client.Connect(ctx, "127.0.0.1", port)
+	require.NoError(t, err)
+	require.True(t, res.Success)
+
+	shortCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+	defer cancel()
+	_, err = client.Command(shortCtx, "SLOW")
+	require.Error(t, err)
+
+	// Connection must be invalidated after timeout so subsequent commands do not read delayed replies.
+	_, err = client.Command(ctx, "STAT")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "not connected")
 }

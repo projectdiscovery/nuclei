@@ -140,6 +140,28 @@ func dialFTP(ctx context.Context, host string, port int, useTLS, insecure bool, 
 	return conn, nil
 }
 
+// readLineBounded reads a single '\n'-terminated line without buffering more than remaining bytes in memory.
+func readLineBounded(r *bufio.Reader, remaining int) (string, error) {
+	var buf []byte
+	for {
+		frag, err := r.ReadSlice('\n')
+		if len(buf)+len(frag) > remaining {
+			return "", errors.New("FTP response exceeded maximum size")
+		}
+		buf = append(buf, frag...)
+		if err == nil {
+			return string(buf), nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if len(buf) > 0 && errors.Is(err, io.EOF) {
+			return string(buf), io.EOF
+		}
+		return "", err
+	}
+}
+
 // readResponse reads a single-line or RFC 959 multi-line FTP reply, bounded by maxResponseLines and maxResponseBytes.
 func readResponse(r *bufio.Reader) (int, string, []string, error) {
 	var lines []string
@@ -150,11 +172,8 @@ func readResponse(r *bufio.Reader) (int, string, []string, error) {
 		if totalBytes >= maxResponseBytes {
 			return 0, "", nil, errors.New("FTP response exceeded maximum size")
 		}
-		line, err := r.ReadString('\n')
+		line, err := readLineBounded(r, maxResponseBytes-totalBytes)
 		totalBytes += len(line)
-		if totalBytes > maxResponseBytes {
-			return 0, "", nil, errors.New("FTP response exceeded maximum size")
-		}
 		if err != nil && len(line) == 0 {
 			if errors.Is(err, io.EOF) {
 				return 0, "", nil, io.EOF
@@ -347,6 +366,15 @@ func (c *Client) Connect(ctx context.Context, host string, port int, opts ...Con
 	return result, nil
 }
 
+func (c *Client) invalidateLocked() {
+	if c.conn != nil {
+		_ = c.conn.Close()
+		c.conn = nil
+	}
+	c.reader = nil
+	c.tlsEnabled = false
+}
+
 func (c *Client) sendAndReadLocked(ctx context.Context, cmd string) (int, string, []string, error) {
 	if c.conn == nil || c.reader == nil {
 		return 0, "", nil, errors.New("FTP client is not connected")
@@ -360,9 +388,15 @@ func (c *Client) sendAndReadLocked(ctx context.Context, cmd string) (int, string
 	}
 	_ = c.conn.SetDeadline(effectiveDeadline(ctx, timeout))
 	if _, err := fmt.Fprintf(c.conn, "%s\r\n", cmd); err != nil {
+		c.invalidateLocked()
 		return 0, "", nil, err
 	}
-	return readResponse(c.reader)
+	code, msg, lines, err := readResponse(c.reader)
+	if err != nil {
+		c.invalidateLocked()
+		return 0, "", nil, err
+	}
+	return code, msg, lines, nil
 }
 
 // Login authenticates to the connected FTP server using USER and PASS.
