@@ -244,16 +244,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 	}
 
 	if template.isGlobalMatchersEnabled() {
-		item := &globalmatchers.Item{
-			TemplateID:   template.ID,
-			TemplatePath: filePath,
-			TemplateInfo: template.Info,
-		}
-
-		for _, request := range template.RequestsHTTP {
-			item.Operators = append(item.Operators, request.CompiledOperators)
-		}
-
+		item := newGlobalMatcherItem(template, filePath)
 		options.GlobalMatchers.AddOperator(item)
 
 		return nil, nil
@@ -504,16 +495,7 @@ func parseCompiledTemplateFromCache(filePath string, preprocessor Preprocessor, 
 			template.TotalRequests = template.Executer.Requests()
 		}
 
-		item := &globalmatchers.Item{
-			TemplateID:   template.ID,
-			TemplatePath: filePath,
-			TemplateInfo: template.Info,
-		}
-
-		for _, request := range template.RequestsHTTP {
-			item.Operators = append(item.Operators, request.CompiledOperators)
-		}
-
+		item := newGlobalMatcherItem(template, filePath)
 		options.GlobalMatchers.AddOperator(item)
 
 		return nil, true, nil
@@ -540,6 +522,24 @@ func parseCompiledTemplateFromCache(filePath string, preprocessor Preprocessor, 
 	}
 
 	return nil, false, nil
+}
+
+// newGlobalMatcherItem builds the global matcher entry for template, binding
+// its operators to the template request's own evaluation sandbox.
+func newGlobalMatcherItem(template *Template, filePath string) *globalmatchers.Item {
+	item := &globalmatchers.Item{
+		TemplateID:   template.ID,
+		TemplatePath: filePath,
+		TemplateInfo: template.Info,
+	}
+	for _, request := range template.RequestsHTTP {
+		item.Operators = append(item.Operators, request.CompiledOperators)
+		if item.Match == nil {
+			item.Match = request.Match
+			item.Extract = request.Extract
+		}
+	}
+	return item
 }
 
 // isGlobalMatchersEnabled checks if any of requests in the template
