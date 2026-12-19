@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -105,4 +106,39 @@ func TestLoginHeadless_AllowCrossOriginActionPermitsReplay(t *testing.T) {
 		SettleTime:             1500 * time.Millisecond,
 	})
 	require.Equal(t, int32(1), posts.Load(), "with allow-cross-origin-action the browser follows the 307")
+}
+
+func TestLoginHeadless_NetworkPolicyBlocksRedirect(t *testing.T) {
+	requireChrome(t)
+	login, _, posts := redirectApps(t, false)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	_, err := LoginHeadless(ctx, Config{
+		LoginURL:               login.URL + "/login",
+		Username:               "admin",
+		Password:               "secret",
+		AllowCrossOriginAction: true,
+		IsHostAllowed:          func(rawURL string) bool { return strings.HasPrefix(rawURL, login.URL) },
+		SettleTime:             1500 * time.Millisecond,
+	})
+	require.Error(t, err)
+	require.Zero(t, posts.Load(), "the disallowed origin must not receive the login POST")
+}
+
+func TestLoginHeadless_NetworkPolicyBlocksLoginPage(t *testing.T) {
+	requireChrome(t)
+	login, _, _ := redirectApps(t, true)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	_, err := LoginHeadless(ctx, Config{
+		LoginURL:      login.URL + "/login",
+		Username:      "admin",
+		Password:      "secret",
+		IsHostAllowed: func(string) bool { return false },
+		SettleTime:    1500 * time.Millisecond,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "blocked by network policy")
 }

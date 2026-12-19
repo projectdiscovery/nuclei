@@ -100,6 +100,9 @@ type AutoLoginRuntimeOptions struct {
 	CDPEndpoint        string
 	UseInstalledChrome bool
 	ShowBrowser        bool
+	// IsHostAllowed, when set, is consulted for every request the headless
+	// auto-login browser makes, so the login follows the scan's network policy.
+	IsHostAllowed func(rawURL string) bool
 }
 
 // SetAutoLoginCallback installs the fetch callback that performs the form-based
@@ -135,6 +138,7 @@ func (d *Dynamic) SetAutoLoginCallback(rt *AutoLoginRuntimeOptions) {
 			CDPEndpoint:            rt.CDPEndpoint,
 			UserAgent:              rt.UserAgent,
 			CustomHeaders:          rt.CustomHeaders,
+			IsHostAllowed:          rt.IsHostAllowed,
 			Steps:                  d.AutoLogin.Steps,
 		}
 		var (

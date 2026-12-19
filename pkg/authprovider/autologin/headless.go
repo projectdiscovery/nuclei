@@ -116,14 +116,13 @@ func LoginHeadless(ctx context.Context, cfg Config) (*Session, error) {
 		})()
 	}
 
-	// Block a 307/308 replay of the login form submit (which carries the
-	// password) to another origin, as the HTTP engine does. It must be in place
-	// before the first navigation.
-	var replayGuard *redirectReplayGuard
-	if !cfg.AllowCrossOriginAction {
-		if replayGuard, err = guardRedirectReplay(page); err != nil {
-			return nil, errkit.Wrap(err, "auto-login(headless): failed to enable request interception")
-		}
+	// Pause every request of the login page at the request stage: the guard
+	// enforces the scan's network policy and blocks a 307/308 replay of the
+	// login form submit (which carries the password) to another origin. It
+	// must be in place before the first navigation.
+	guard, err := guardLoginRequests(page, cfg.AllowCrossOriginAction, cfg.IsHostAllowed)
+	if err != nil {
+		return nil, errkit.Wrap(err, "auto-login(headless): failed to enable request interception")
 	}
 
 	// Apply UA / custom headers before navigating so the login request carries
@@ -144,9 +143,15 @@ func LoginHeadless(ctx context.Context, cfg Config) (*Session, error) {
 	}
 
 	if err := page.Navigate(cfg.LoginURL); err != nil {
+		if blocked := guard.policyBlockedURL(); blocked != "" {
+			return nil, errkit.Newf("auto-login(headless): login request to %s was blocked by network policy", blocked)
+		}
 		return nil, errkit.Wrap(err, "auto-login(headless): failed to navigate to login page")
 	}
 	if err := page.WaitLoad(); err != nil {
+		if blocked := guard.policyBlockedURL(); blocked != "" {
+			return nil, errkit.Newf("auto-login(headless): login request to %s was blocked by network policy", blocked)
+		}
 		return nil, errkit.Wrap(err, "auto-login(headless): login page failed to load")
 	}
 	// Give client-side scripts a chance to render the form.
@@ -164,7 +169,7 @@ func LoginHeadless(ctx context.Context, cfg Config) (*Session, error) {
 	// Wait for the post-submit navigation / SPA state to settle.
 	_ = rod.Try(func() { page.Timeout(settle).MustWaitStable() })
 	_ = page.WaitLoad()
-	if blocked := replayGuard.blockedURL(); blocked != "" {
+	if blocked := guard.blockedURL(); blocked != "" {
 		return nil, errkit.Newf("auto-login(headless): refused to replay the login form to a different origin (%s); set allow-cross-origin-action to send the credentials there", blocked)
 	}
 
@@ -234,21 +239,27 @@ func LoginHeadless(ctx context.Context, cfg Config) (*Session, error) {
 	return session, nil
 }
 
-// redirectReplayGuard fails redirected requests that would replay a request
-// body to another origin. It sees every request of the login page at the
-// request stage (CDP Fetch), so it also covers the browser's own redirects.
-type redirectReplayGuard struct {
-	mu      sync.Mutex
-	urls    map[proto.FetchRequestID]string
-	blocked string
+// loginRequestGuard fails requests rejected by the scan's network policy and
+// redirected requests that would replay a request body to another origin. It
+// sees every request of the login page at the request stage (CDP Fetch), so it
+// also covers the browser's own redirects and subresources.
+type loginRequestGuard struct {
+	mu               sync.Mutex
+	urls             map[proto.FetchRequestID]string
+	blocked          string
+	blockedPolicy    string
+	allowCrossOrigin bool
+	isHostAllowed    func(string) bool
 }
 
-// guardRedirectReplay enables request-stage interception on page. Each paused
-// request continues unchanged, except a redirected request that keeps a body
-// (a 307/308 of a POST, such as the login form submit with the password) to a
-// different origin than the request that was redirected: that one fails before
-// it leaves the browser. Interception is only used for the auto-login page.
-func guardRedirectReplay(page *rod.Page) (*redirectReplayGuard, error) {
+// guardLoginRequests enables request-stage interception on page. Each paused
+// request is first checked against the network policy callback and failed
+// when rejected. Unless allowCrossOrigin is set, a redirected request that
+// keeps a body (a 307/308 of a POST, such as the login form submit with the
+// password) to a different origin than the request that was redirected is
+// also failed before it leaves the browser. Interception is only used for the
+// auto-login page.
+func guardLoginRequests(page *rod.Page, allowCrossOrigin bool, isHostAllowed func(string) bool) (*loginRequestGuard, error) {
 	err := proto.FetchEnable{Patterns: []*proto.FetchRequestPattern{{
 		URLPattern:   "*",
 		RequestStage: proto.FetchRequestStageRequest,
@@ -256,23 +267,38 @@ func guardRedirectReplay(page *rod.Page) (*redirectReplayGuard, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := &redirectReplayGuard{urls: map[proto.FetchRequestID]string{}}
+	g := &loginRequestGuard{
+		urls:             map[proto.FetchRequestID]string{},
+		allowCrossOrigin: allowCrossOrigin,
+		isHostAllowed:    isHostAllowed,
+	}
 	go page.EachEvent(func(e *proto.FetchRequestPaused) {
 		if e.Request == nil {
 			_ = proto.FetchContinueRequest{RequestID: e.RequestID}.Call(page)
 			return
 		}
+		reqURL := e.Request.URL
 		g.mu.Lock()
-		g.urls[e.RequestID] = e.Request.URL
+		g.urls[e.RequestID] = reqURL
 		from, known := g.urls[e.RedirectedRequestID]
 		g.mu.Unlock()
-		if e.RedirectedRequestID != "" && blockRedirectReplay(e.Request.Method, from, known, e.Request.URL) {
+		if g.isHostAllowed != nil && !g.isHostAllowed(reqURL) {
 			g.mu.Lock()
-			if g.blocked == "" {
-				g.blocked = redactURL(e.Request.URL)
+			if g.blockedPolicy == "" {
+				g.blockedPolicy = redactURL(reqURL)
 			}
 			g.mu.Unlock()
-			gologger.Warning().Msgf("auto-login(headless): blocked a %s redirect of the login form to a different origin (%s)", e.Request.Method, redactURL(e.Request.URL))
+			gologger.Warning().Msgf("auto-login(headless): blocked %s by network policy", redactURL(reqURL))
+			_ = proto.FetchFailRequest{RequestID: e.RequestID, ErrorReason: proto.NetworkErrorReasonBlockedByClient}.Call(page)
+			return
+		}
+		if !g.allowCrossOrigin && e.RedirectedRequestID != "" && blockRedirectReplay(e.Request.Method, from, known, reqURL) {
+			g.mu.Lock()
+			if g.blocked == "" {
+				g.blocked = redactURL(reqURL)
+			}
+			g.mu.Unlock()
+			gologger.Warning().Msgf("auto-login(headless): blocked a %s redirect of the login form to a different origin (%s)", e.Request.Method, redactURL(reqURL))
 			_ = proto.FetchFailRequest{RequestID: e.RequestID, ErrorReason: proto.NetworkErrorReasonBlockedByClient}.Call(page)
 			return
 		}
@@ -282,14 +308,25 @@ func guardRedirectReplay(page *rod.Page) (*redirectReplayGuard, error) {
 }
 
 // blockedURL returns the first blocked redirect target, or "" when nothing was
-// blocked (or the guard is off).
-func (g *redirectReplayGuard) blockedURL() string {
+// blocked.
+func (g *loginRequestGuard) blockedURL() string {
 	if g == nil {
 		return ""
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.blocked
+}
+
+// policyBlockedURL returns the first request blocked by the network policy, or
+// "" when nothing was blocked.
+func (g *loginRequestGuard) policyBlockedURL() string {
+	if g == nil {
+		return ""
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.blockedPolicy
 }
 
 // blockRedirectReplay decides the headless counterpart of checkLoginRedirect:

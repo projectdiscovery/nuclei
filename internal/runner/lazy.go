@@ -20,6 +20,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/writer"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/replacer"
 	headlessprotocol "github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless"
 	httpprotocol "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
@@ -101,6 +102,7 @@ func captureOnceStoreFromOptions(opts *types.Options) (*authx.Authx, error) {
 		UseInstalledChrome: rt.UseInstalledChrome,
 		UserAgent:          rt.UserAgent,
 		CustomHeaders:      rt.CustomHeaders,
+		IsHostAllowed:      rt.IsHostAllowed,
 	}
 
 	ready := func(ctx context.Context) error {
@@ -196,8 +198,8 @@ func captureSessionToStore(session *autologin.Session, host string) (*authx.Auth
 
 // buildAutoLoginRuntimeOptions maps scan-level options into the auto-login
 // runtime options so a (headless) auto-login uses the same identity and network
-// path as the scan: user-agent and custom headers (-H), proxy, CDP endpoint and
-// Chrome settings.
+// path as the scan: user-agent and custom headers (-H), proxy, CDP endpoint,
+// network policy and Chrome settings.
 func buildAutoLoginRuntimeOptions(opts *types.Options) *authx.AutoLoginRuntimeOptions {
 	// Mirror the proxy precedence used everywhere else in the codebase (HTTP
 	// proxy first, SOCKS as fallback) so a SOCKS-proxied scan does not silently
@@ -211,6 +213,7 @@ func buildAutoLoginRuntimeOptions(opts *types.Options) *authx.AutoLoginRuntimeOp
 		CDPEndpoint:        opts.CDPEndpoint,
 		UseInstalledChrome: opts.UseInstalledChrome,
 		ShowBrowser:        opts.ShowBrowser,
+		IsHostAllowed:      autoLoginHostAllowed(opts),
 	}
 	for _, header := range opts.CustomHeaders {
 		parts := strings.SplitN(header, ":", 2)
@@ -232,6 +235,27 @@ func buildAutoLoginRuntimeOptions(opts *types.Options) *authx.AutoLoginRuntimeOp
 		rt.CustomHeaders[key] = value
 	}
 	return rt
+}
+
+// autoLoginHostAllowed adapts nuclei's network policy to the login browser's
+// host callback. Only http(s) and ws(s) URLs are checked, matching the
+// headless engine's host validation; other schemes (data:, blob:) pass.
+func autoLoginHostAllowed(opts *types.Options) func(rawURL string) bool {
+	return func(rawURL string) bool {
+		if opts == nil {
+			return true
+		}
+		u, err := url.Parse(rawURL)
+		if err != nil {
+			return false
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "http", "https", "ws", "wss":
+			return protocolstate.IsHostAllowed(opts.ExecutionId, rawURL)
+		default:
+			return true
+		}
+	}
 }
 
 // autoLoginHTTPClient returns the nuclei HTTP client of the scan's execution

@@ -81,6 +81,11 @@ type Config struct {
 	// CustomHeaders are extra headers sent with the headless login requests
 	// (e.g. global -H headers from the scan).
 	CustomHeaders map[string]string
+	// IsHostAllowed, when set, is consulted for every request the headless
+	// login browser makes (navigation, redirects, scripts, XHR). A request to a
+	// host it rejects is failed before it leaves the browser, so the login
+	// browser follows the scan's network policy (-lna, excluded hosts).
+	IsHostAllowed func(rawURL string) bool
 	// SettleTime is how long to wait for the post-submit navigation / SPA to
 	// settle before capturing the session. Defaults to 5s.
 	SettleTime time.Duration

@@ -216,6 +216,11 @@ func TestAutoLoginHTTPClientHonorsNetworkPolicy(t *testing.T) {
 	require.NoError(t, protocolstate.Init(options))
 	t.Cleanup(func() { protocolstate.Close(options.ExecutionId) })
 
+	rt := buildAutoLoginRuntimeOptions(options)
+	require.NotNil(t, rt.IsHostAllowed)
+	require.False(t, rt.IsHostAllowed(srv.URL+"/login"), "headless login must block loopback under -lna")
+	require.True(t, rt.IsHostAllowed("data:text/html,ok"), "non-network schemes are not subject to host policy")
+
 	client, err := autoLoginHTTPClient(options)
 	require.NoError(t, err)
 	_, err = autologin.Login(context.Background(), client, autologin.Config{
