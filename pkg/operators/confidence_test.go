@@ -62,15 +62,15 @@ func TestConfidenceTier(t *testing.T) {
 			wantTier: ConfidenceMedium,
 		},
 		{
-			name: "or condition takes strongest matcher",
+			name: "or condition takes weakest positive matcher",
 			operators: &Operators{
 				matchersCondition: matchers.ORCondition,
 				Matchers: []*matchers.Matcher{
 					matcher(matchers.StatusMatcher, ""),
-					matcher(matchers.DSLMatcher, "body"),
+					matcher(matchers.RegexMatcher, "body"),
 				},
 			},
-			wantTier: ConfidenceMedium,
+			wantTier: ConfidenceLow,
 		},
 		{
 			name: "distinct and-combined classes reach high",
@@ -253,7 +253,7 @@ func TestConfidenceRealWorldScenarios(t *testing.T) {
 					matcher(matchers.WordsMatcher, "header"),
 				},
 			},
-			minScore: weightStrongContent, maxScore: weightStrongContent, wantTier: ConfidenceMedium,
+			minScore: weightWordHeader, maxScore: weightWordHeader, wantTier: ConfidenceLow,
 		},
 	}
 
@@ -283,6 +283,33 @@ func TestConfidenceNegativeOnlyIsEvidence(t *testing.T) {
 	require.Equal(t, weightWordContent, negScore, "a sole negative body matcher should score as a body match")
 	require.Equal(t, ConfidenceMedium, negTier)
 	require.Equal(t, posScore, negScore, "negative-only evidence should match the equivalent positive matcher weight")
+}
+
+// TestConfidenceORUsesWeakestPositiveWeight locks the OR case where a status
+// match alone must not borrow the weight of a stronger body regex that did not
+// fire.
+func TestConfidenceORUsesWeakestPositiveWeight(t *testing.T) {
+	orOps := &Operators{
+		matchersCondition: matchers.ORCondition,
+		Matchers: []*matchers.Matcher{
+			matcher(matchers.StatusMatcher, ""),
+			matcher(matchers.RegexMatcher, "body"),
+		},
+	}
+	andOps := &Operators{
+		matchersCondition: matchers.ANDCondition,
+		Matchers: []*matchers.Matcher{
+			matcher(matchers.StatusMatcher, ""),
+			matcher(matchers.RegexMatcher, "body"),
+		},
+	}
+
+	orScore, orTier := orOps.Confidence()
+	require.Equal(t, weightStatusOrSize, orScore, "OR must score the weakest positive matcher")
+	require.Equal(t, ConfidenceLow, orTier)
+	andScore, andTier := andOps.Confidence()
+	require.Greater(t, andScore, orScore, "AND combines both required matchers")
+	require.Equal(t, ConfidenceHigh, andTier)
 }
 
 // TestConfidenceMultiPatternBonus verifies a single matcher requiring several
@@ -367,14 +394,14 @@ func TestIsContentPartAcrossProtocols(t *testing.T) {
 		"answer", "question", "ns", "extra", "trace", "a", "aaaa", "cname", // dns
 		"stderr", "code_1_response", // code
 		"subject_dn", "issuer_cn", "fingerprint", "cipher", "domains", // ssl
-		"history", // headless
+		"history",             // headless
 		"domain", "registrar", // whois
 	}
 	metadata := []string{
 		"header", "all_headers", "header_2", "header_3", // http headers
 		"content_type", "content_type_2", "server", "location", "set_cookie", // header fields
 		"status", "status_code", "size", "content_length", "duration", // http metadata
-		"rcode",              // dns metadata
+		"rcode",                                            // dns metadata
 		"request", "host", "ip", "port", "matched", "type", // request-side
 	}
 	for _, p := range content {
@@ -474,12 +501,12 @@ func TestConfidenceLLMMatcher(t *testing.T) {
 			wantTier:  ConfidenceHigh,
 		},
 		{
-			name: "llm OR body word takes the best class only",
+			name: "llm OR body word uses weakest branch only",
 			operators: &Operators{
 				Matchers: []*matchers.Matcher{llm(), matcher(matchers.WordsMatcher, "body")},
 			},
-			wantScore: weightWordContent,
-			wantTier:  ConfidenceMedium,
+			wantScore: weightLLM,
+			wantTier:  ConfidenceLow,
 		},
 	}
 	for _, tc := range tests {

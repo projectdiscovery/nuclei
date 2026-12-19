@@ -214,10 +214,12 @@ func (operators *Operators) Confidence() (int, string) {
 	// alone (e.g. token-spray validity checks, "setting reverted" CVE steps).
 	classes := make(map[evidenceClass]struct{})
 	best := 0
+	weakest := 0
 	hasMultiPattern := false
 
 	negClasses := make(map[evidenceClass]struct{})
 	negBest := 0
+	negWeakest := 0
 	negMultiPattern := false
 	negCount := 0
 
@@ -233,11 +235,18 @@ func (operators *Operators) Confidence() (int, string) {
 		// excluded (weight gate) since matching any of several codes broadens.
 		// An llm matcher gets no bonus: its inputs are not independent patterns.
 		multi := weight > weightStatusOrSize && class.kind != "llm" && requiresAllPatterns(m) && patternCount(m) > 1
+		branchScore := weight
+		if multi {
+			branchScore += multiPatternBonus
+		}
 		if m.Negative {
 			negCount++
 			negClasses[class] = struct{}{}
 			if weight > negBest {
 				negBest = weight
+			}
+			if negWeakest == 0 || branchScore < negWeakest {
+				negWeakest = branchScore
 			}
 			if multi {
 				negMultiPattern = true
@@ -247,6 +256,9 @@ func (operators *Operators) Confidence() (int, string) {
 		classes[class] = struct{}{}
 		if weight > best {
 			best = weight
+		}
+		if weakest == 0 || branchScore < weakest {
+			weakest = branchScore
 		}
 		if multi {
 			hasMultiPattern = true
@@ -258,15 +270,23 @@ func (operators *Operators) Confidence() (int, string) {
 	if best == 0 {
 		// no positive evidence: the absence assertions are the detection. Score
 		// them by their own weight rather than discarding the match entirely.
-		best, classes, hasMultiPattern = negBest, negClasses, negMultiPattern
+		best, weakest, classes, hasMultiPattern = negBest, negWeakest, negClasses, negMultiPattern
 	}
 	if best == 0 {
 		return 0, ConfidenceLow
 	}
 
-	score := best
-	if hasMultiPattern {
-		score += multiPatternBonus
+	// Every matcher must hold under AND, so the strongest evidence anchors the
+	// score and distinct classes corroborate it. Under OR any single matcher can
+	// fire, so the weakest positive branch bounds the score.
+	var score int
+	if operators.matchersCondition == matchers.ANDCondition {
+		score = best
+		if hasMultiPattern {
+			score += multiPatternBonus
+		}
+	} else {
+		score = weakest
 	}
 	// Independent corroboration raises confidence, but only when every matcher
 	// must hold (AND) and only across distinct evidence classes.
