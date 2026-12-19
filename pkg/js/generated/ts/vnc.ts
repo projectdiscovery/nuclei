@@ -49,6 +49,14 @@ export class VNCClient {
     }
     
 
+    /**
+    * ConnectWithOptions connects to VNC using the supplied connection options.
+    */
+    public ConnectWithOptions(opts: VNCOptions): boolean | null {
+        return null;
+    }
+    
+
 }
 
 
@@ -67,5 +75,21 @@ export interface IsVNCResponse {
     IsVNC?: boolean,
     
     Banner?: string,
+}
+
+
+
+/**
+ * VNCOptions defines the connection options for a VNC server.
+ */
+export interface VNCOptions {
+    
+    Host?: string,
+    
+    Port?: number,
+    
+    Password?: string,
+    
+    Timeout?: number,
 }
 

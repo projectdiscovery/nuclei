@@ -2,6 +2,8 @@ package extractors
 
 import (
 	"fmt"
+	"github.com/projectdiscovery/govaluate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
 	"strings"
 
 	"github.com/antchfx/htmlquery"
@@ -232,17 +234,50 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 	return results
 }
 
+// hasExpressionMarkers reports whether the expression at index i still holds
+// template markers. The answer is recorded when the extractor is compiled; an
+// extractor built without compiling its expressions is checked here.
+func (e *Extractor) hasExpressionMarkers(i int) bool {
+	if i < len(e.dslMarkers) {
+		return e.dslMarkers[i]
+	}
+
+	if i >= len(e.dslCompiled) {
+		return false
+	}
+
+	return dslmarkers.HasMarkers(e.dslCompiled[i].String())
+}
+
 // ExtractDSL execute the expression and returns the results
 func (e *Extractor) ExtractDSL(data map[string]interface{}) map[string]struct{} {
 	return e.ExtractDSLWithOptions(data, nil)
 }
 
 // ExtractDSLWithOptions evaluates cached expressions with the current scan's policy.
-func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *types.Options) map[string]struct{} {
+func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, ctx *dsl.EvalContext) map[string]struct{} {
 	results := make(map[string]struct{})
 
-	for _, compiledExpression := range e.dslCompiled {
-		result, err := dsl.EvalWithOptions(compiledExpression, data, options)
+	for i, compiledExpression := range e.dslCompiled {
+		expression := compiledExpression
+
+		// An expression that holds template markers is resolved from the data
+		// before it is evaluated, as a matcher's expression is.
+		if e.hasExpressionMarkers(i) {
+			resolved, err := dslmarkers.Resolve(expression.String(), data, ctx)
+			if err != nil {
+				continue
+			}
+
+			recompiled, err := govaluate.NewEvaluableExpressionWithFunctions(resolved, dsl.HelperFunctions)
+			if err != nil {
+				continue
+			}
+
+			expression = recompiled
+		}
+
+		result, err := dsl.EvalWithContext(expression, data, ctx)
 		// An expression that cannot be evaluated (missing parameters, which
 		// dns dsl hits routinely, or any other error) only affects itself;
 		// the remaining expressions still get to extract.
