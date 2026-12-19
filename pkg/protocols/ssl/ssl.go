@@ -593,6 +593,9 @@ func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
 // isUnresponsiveAddress reports whether the host errors cache marks address,
 // the one the request dials, unresponsive.
 func (request *Request) isUnresponsiveAddress(input *contextargs.Context, address string) bool {
+	if request.CompiledOperators != nil && request.CompiledOperators.HasErrorMatchers() {
+		return false
+	}
 	if request.options.HostErrorsCache == nil {
 		return false
 	}

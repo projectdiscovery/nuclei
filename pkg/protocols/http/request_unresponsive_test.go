@@ -307,6 +307,32 @@ func TestSkippedRequestsReportUnresponsiveAddress(t *testing.T) {
 	}
 }
 
+// A request skipped for its address reports unresponsive, but one whose
+// template has an error matcher must still run to explain the failure.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; testutils.Init state is shared
+func TestFuzzingErrorMatcherBypassesUnresponsiveAddress(t *testing.T) {
+	address := closedAddress(t)
+	request := &httpprotocol.Request{
+		ID: "fuzz-error-matcher",
+		Fuzzing: []*fuzz.Rule{{
+			Part: "query", Type: "postfix", Mode: "single", Fuzz: fuzz.SliceOrMapSlice{Value: []string{"1"}},
+		}},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Type:   matchers.MatcherTypeHolder{MatcherType: matchers.ErrorMatcher},
+				Errors: []string{"connection"},
+			}},
+		},
+	}
+	compileWithCache(t, request, newDownHostErrorsCache(false, address))
+
+	events, err := executeSkippable(request, "http://"+address+"/?a=1")
+
+	require.NotErrorIs(t, err, hosterrorscache.ErrUnresponsiveHost)
+	require.Positive(t, events, "the error matcher reports the failed request")
+}
+
 // A skipped request does not end the block, since the requests after it can go
 // to another address. The skip is reported with the requests that were sent,
 // and every request counts as processed once (#7838), but not as an error.

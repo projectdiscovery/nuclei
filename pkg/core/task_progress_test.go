@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	"github.com/projectdiscovery/gologger"
-	"github.com/projectdiscovery/hmap/store/hybrid"    //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
-	"github.com/projectdiscovery/nuclei/v3/pkg/input"  //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+	"github.com/projectdiscovery/hmap/store/hybrid"   //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+	"github.com/projectdiscovery/nuclei/v3/pkg/input" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
@@ -403,7 +405,37 @@ const (
 	firstHTTPID         = "a1.yaml"
 	secondHTTPID        = "a2.yaml"
 	networkTemplateID   = "tcp.yaml"
+	errorMatcherHTTPID  = "error-matcher.yaml"
 )
+
+// TestUnresponsiveTargetRunsErrorMatcherTemplates refuses the target's
+// address, then scans it with a normal http template and an error-matcher
+// template. The normal template is skipped, while the error-matcher template
+// runs both its cache check and the host-spray shortcut for later templates.
+//
+//nolint:exhaustruct_v5 // fixtures keep zero-value defaults
+func TestUnresponsiveTargetRunsErrorMatcherTemplates(t *testing.T) {
+	errorRequest := compiledErrorMatcherHTTP(t, "{{BaseURL}}/error")
+	normalRequest := compiledHTTP(t, "{{BaseURL}}/ok")
+
+	t.Parallel()
+
+	for _, strategy := range []scanstrategy.ScanStrategy{scanstrategy.TemplateSpray, scanstrategy.HostSpray} {
+		t.Run(strategy.String(), func(t *testing.T) {
+			t.Parallel()
+
+			templatesList := []*templates.Template{
+				{ID: firstHTTPID, RequestsHTTP: []*http.Request{normalRequest}},
+				{ID: errorMatcherHTTPID, RequestsHTTP: []*http.Request{errorRequest}},
+			}
+
+			runs, skipped, tasksLeft := scanAfterRefusal(t, strategy, "https://127.0.0.1", templatesList)
+			require.ElementsMatch(t, []string{errorMatcherHTTPID}, runs, "error-matcher template runs")
+			require.ElementsMatch(t, []string{firstHTTPID}, skipped, "normal template is skipped")
+			require.Zero(t, tasksLeft, "tasks left undone")
+		})
+	}
+}
 
 // TestUnresponsiveTargetKeepsTemplatesSendingElsewhere refuses the target's
 // address, then scans it with an http template that sends to the target, one
@@ -582,6 +614,32 @@ func compiledHTTP(t *testing.T, path string) *http.Request {
 	testutils.Init(options)
 
 	request := &http.Request{Path: []string{path}}
+	info := &testutils.TemplateInfo{ID: path}
+	require.NoError(t, request.Compile(testutils.NewMockExecuterOptions(options, info)))
+
+	return request
+}
+
+// compiledErrorMatcherHTTP returns an http request with path and an error
+// matcher, compiled as a template run compiles it.
+//
+//nolint:exhaustruct,exhaustruct_v5 // only the path and matcher matter
+func compiledErrorMatcherHTTP(t *testing.T, path string) *http.Request {
+	t.Helper()
+
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	request := &http.Request{
+		ID:   path,
+		Path: []string{path},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Type:   matchers.MatcherTypeHolder{MatcherType: matchers.ErrorMatcher},
+				Errors: []string{"connection"},
+			}},
+		},
+	}
 	info := &testutils.TemplateInfo{ID: path}
 	require.NoError(t, request.Compile(testutils.NewMockExecuterOptions(options, info)))
 
