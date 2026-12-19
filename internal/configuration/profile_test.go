@@ -609,8 +609,8 @@ func TestResolveProfileIDStopsAfterRootMatch(t *testing.T) {
 	root := t.TempDir()
 	profiles := filepath.Join(root, "profiles")
 	flat := filepath.Join(profiles, "flat.yaml")
-	// The root file is walked before z, so a walk that kept going would let
-	// this deeper duplicate replace the match it already has.
+	// A deeper profile with the same ID is also present, so the ID resolves to
+	// the root profile.
 	deeper := filepath.Join(profiles, "z", "deep", "flat.yaml")
 	for _, path := range []string{flat, deeper} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
