@@ -206,6 +206,16 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 	var template *Template
 	var cacheableTemplate *Template
 	var err error
+	// sourceBytes is the content the compiled entry is built from. When the
+	// parsed-source cache serves the template the file is not read here, so the
+	// bytes it was parsed from come from that entry instead; a digest of nothing
+	// would mark every compiled entry stale on the next parse.
+	var sourceBytes []byte
+	// sourceDigest is taken from those bytes before they are parsed: a
+	// Preprocessor may rewrite the source in place, and a digest of the
+	// rewritten bytes would miss the entry on every later parse of the
+	// unchanged file.
+	var sourceDigest [sha256.Size]byte
 
 	if !options.DoNotCache {
 		parsed, raw, cachedErr := parser.parsedTemplatesCache.HasForSyntax(filePath, parser.NoStrictSyntax)
@@ -214,6 +224,8 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 		}
 
 		if parsed != nil && len(raw) > 0 {
+			sourceBytes = raw
+			sourceDigest = sha256.Sum256(raw)
 			template, cacheableTemplate, err = parseCachedTemplate(parsed, raw, preprocessor, options)
 		}
 	}
@@ -232,6 +244,8 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 		if readErr != nil {
 			return nil, readErr
 		}
+		sourceBytes = data
+		sourceDigest = sha256.Sum256(data)
 
 		template, cacheableTemplate, err = parseTemplateFromData(data, preprocessor, options)
 	}
@@ -270,7 +284,14 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 
 	template.Path = filePath
 	if !options.DoNotCache && cacheableTemplate != nil {
-		parser.compiledTemplatesCache.StoreWithoutRaw(filePath, cacheSafeCompiledTemplate(cacheableTemplate), err)
+		// A zero digest leaves the entry on the modification-time check. Use one
+		// when the source was never seen, or when it is remote: checking a URL
+		// would fetch the template again on every cache hit.
+		digest := sourceDigest
+		if len(sourceBytes) == 0 || utils.IsURL(filePath) {
+			digest = [sha256.Size]byte{}
+		}
+		parser.compiledTemplatesCache.StoreCompiled(filePath, cacheSafeCompiledTemplate(cacheableTemplate), digest, err)
 	}
 
 	return template, nil
@@ -451,13 +472,50 @@ func Parse(filePath string, preprocessor Preprocessor, options *protocols.Execut
 	return parseFromSource(filePath, preprocessor, options, parser)
 }
 
-func parseCompiledTemplateFromCache(filePath string, preprocessor Preprocessor, options *protocols.ExecutorOptions, parser *Parser) (*Template, bool, error) {
-	value, _, err := parser.compiledTemplatesCache.Has(filePath)
-	if value == nil || err != nil {
-		return nil, value != nil || err != nil, err
+// sourceDigest returns the digest of a template's current source, and whether
+// the source could be read at all.
+func sourceDigest(filePath string, options *protocols.ExecutorOptions) ([sha256.Size]byte, bool) {
+	reader, err := utils.ReaderFromPathOrURL(filePath, options.Catalog)
+	if err != nil {
+		return [sha256.Size]byte{}, false
 	}
-	if value.Options == nil {
+	defer func() {
+		_ = reader.Close()
+	}()
+
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return [sha256.Size]byte{}, false
+	}
+
+	return sha256.Sum256(data), true
+}
+
+func parseCompiledTemplateFromCache(filePath string, preprocessor Preprocessor, options *protocols.ExecutorOptions, parser *Parser) (*Template, bool, error) {
+	// The template and the digest it was compiled from come from one lookup, so
+	// a concurrent replacement cannot validate one entry against another's
+	// digest.
+	value, digest, ok := parser.compiledTemplatesCache.HasWithDigest(filePath)
+	if !ok {
 		return nil, false, nil
+	}
+	// The cache is exported, and a caller can store an entry that carries only
+	// an error. Such an entry has no template to serve, so it is skipped here
+	// instead of being dereferenced.
+	if value == nil || value.Options == nil {
+		return nil, false, nil
+	}
+
+	// The entry is keyed by path, and its stat check can be satisfied by a
+	// rewrite that keeps the modification time. A compiled entry holds no source
+	// bytes, so the digest it was compiled from is compared with the file: a
+	// compiled request for content the file no longer holds is not served.
+	if digest != ([sha256.Size]byte{}) {
+		current, readable := sourceDigest(filePath, options)
+		if !readable || current != digest {
+			parser.compiledTemplatesCache.Delete(filePath)
+			return nil, false, nil
+		}
 	}
 
 	// Copy the template, apply new options, and recompile requests

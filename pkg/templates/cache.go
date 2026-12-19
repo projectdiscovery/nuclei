@@ -1,6 +1,7 @@
 package templates
 
 import (
+	"crypto/sha256"
 	"os"
 	"time"
 
@@ -30,6 +31,9 @@ type parsedTemplate struct {
 	err      error
 	filePath string
 	modTime  time.Time
+	// digest is the content the entry was built from. A compiled entry keeps no
+	// raw bytes, so it stores the digest of the source it was compiled from.
+	digest [sha256.Size]byte
 }
 
 // setModTime sets the modification time of the file if it exists.
@@ -93,6 +97,34 @@ func (t *Cache) StoreWithoutRaw(id string, tpl *Template, err error) {
 	t.storeIn(t.items, id, tpl, nil, err)
 }
 
+// StoreCompiled stores a compiled template without raw data, with the digest of
+// the content it was compiled from. A compiled entry is served only while the
+// file still holds that content.
+func (t *Cache) StoreCompiled(id string, tpl *Template, digest [sha256.Size]byte, err error) {
+	// Published once, with its digest: a reader that sees the entry must never
+	// see it without the digest it was built from, or it would skip the content
+	// check for the window between the two writes.
+	entry := newParsedTemplate(id, tpl, nil, err)
+	entry.digest = digest
+	_ = t.items.Set(id, entry)
+}
+
+// Digest returns the content digest recorded with an entry.
+func (t *Cache) Digest(id string) ([sha256.Size]byte, bool) {
+	value, ok := t.items.Get(id)
+	if !ok || value.digest == ([sha256.Size]byte{}) {
+		return [sha256.Size]byte{}, false
+	}
+
+	return value.digest, true
+}
+
+// Delete drops an entry that no longer describes the file it is keyed by.
+func (t *Cache) Delete(id string) {
+	t.items.Delete(id)
+	t.laxItems.Delete(id)
+}
+
 // StoreForSyntax stores a template with the parser strictness it was parsed
 // under, so strict and lax entries do not evict each other or leak across
 // strictness boundaries.
@@ -105,6 +137,12 @@ func (t *Cache) StoreForSyntax(id string, tpl *Template, raw []byte, err error, 
 }
 
 func (t *Cache) storeIn(store *mapsutil.SyncLockMap[string, parsedTemplate], id string, tpl *Template, raw []byte, err error) {
+	_ = store.Set(id, newParsedTemplate(id, tpl, raw, err))
+}
+
+// newParsedTemplate builds a cache entry with the file's current modification
+// time, so a caller can publish it in one write.
+func newParsedTemplate(id string, tpl *Template, raw []byte, err error) parsedTemplate {
 	entry := parsedTemplate{
 		template: tpl,
 		err:      err,
@@ -113,7 +151,26 @@ func (t *Cache) storeIn(store *mapsutil.SyncLockMap[string, parsedTemplate], id 
 	}
 
 	entry.setModTime(id)
-	_ = store.Set(id, entry)
+
+	return entry
+}
+
+// HasWithDigest returns a compiled entry and the digest it was built from in one
+// lookup, so a concurrent replacement cannot pair one entry's template with
+// another's digest.
+func (t *Cache) HasWithDigest(id string) (*Template, [sha256.Size]byte, bool) {
+	if tpl, _, _, ok := lookupValid(t.items, id); ok {
+		if value, found := t.items.Get(id); found {
+			return tpl, value.digest, true
+		}
+	}
+	if tpl, _, _, ok := lookupValid(t.laxItems, id); ok {
+		if value, found := t.laxItems.Get(id); found {
+			return tpl, value.digest, true
+		}
+	}
+
+	return nil, [sha256.Size]byte{}, false
 }
 
 // HasForSyntax returns a cached template compatible with the requested
