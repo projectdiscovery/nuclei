@@ -27,7 +27,13 @@ func (w *StandardWriter) formatJSON(output *ResultEvent) ([]byte, error) {
 		trimmed.CURLCommand = ""
 		output = &trimmed
 	}
-	return json.Marshal(output)
+	// Encode the fields directly instead of through ResultEvent.MarshalJSON,
+	// which would convert the metadata normalized above a second time and
+	// encode the whole event into its own buffer for the encoder to copy again.
+	// Anything MarshalJSON adds must be mirrored here;
+	// TestFormatJSONMatchesMarshalJSON checks that the two agree.
+	type plainResultEvent ResultEvent
+	return json.Marshal((*plainResultEvent)(output))
 }
 
 // sanitizeMetadataForJSON normalizes any map[interface{}]interface{} or nested
