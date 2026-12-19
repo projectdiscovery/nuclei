@@ -160,13 +160,13 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 			if !ok {
 				break
 			}
-			if err := request.executeRequestWithPayloads(input, hostname, value, previous, callback); err != nil {
+			if err := request.executeRequestWithPayloads(input, hostname, dynamicValues, value, previous, callback); err != nil {
 				return err
 			}
 		}
 	} else {
 		value := make(map[string]interface{})
-		if err := request.executeRequestWithPayloads(input, hostname, value, previous, callback); err != nil {
+		if err := request.executeRequestWithPayloads(input, hostname, dynamicValues, value, previous, callback); err != nil {
 			return err
 		}
 	}
@@ -222,7 +222,7 @@ func escapedInputVariables(defaultVars map[string]interface{}, parsed *urlutil.U
 }
 
 // ExecuteWithResults executes the protocol requests and returns results instead of writing them.
-func (request *Request) executeRequestWithPayloads(target *contextargs.Context, hostname string, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
+func (request *Request) executeRequestWithPayloads(target *contextargs.Context, hostname string, flowValues, payloads, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
 	input := target.MetaInput.Input
 
 	parsed, err := urlutil.ParseAbsoluteURL(input, false)
@@ -237,21 +237,28 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	defaultVars := escapedInputVariables(protocolutils.GenerateVariables(parsed, false, nil), parsed)
 	optionVars := generators.BuildPayloadFromOptions(request.options.Options)
 	// add templatecontext variables to varMap
-	scope := request.options.NewVariablesScope(defaultVars, optionVars, dynamicValues, previous)
+	scope := request.options.NewVariablesScope(defaultVars, optionVars, payloads, previous)
 
 	request.options.AddTemplateCtxToVariablesScope(target.MetaInput, scope)
+	if request.options.Flow != "" {
+		scope.AddData(flowValues, payloads)
+		request.options.AddTemplateVariablesToVariablesScope(target.MetaInput, scope)
+	}
 	scope.AddData(request.options.Constants)
 
 	variables := request.options.Variables.EvaluateScope(scope).Values
-	payloadValues := generators.MergeMaps(variables, defaultVars, optionVars, dynamicValues, previous)
+	payloadValues := generators.MergeMaps(variables, defaultVars, optionVars, payloads, previous)
 	if request.options.HasTemplateCtx(target.MetaInput) {
 		payloadValues = generators.MergeMaps(payloadValues, request.options.GetTemplateCtx(target.MetaInput).GetAll())
+	}
+	if request.options.Flow != "" {
+		payloadValues = generators.MergeMaps(payloadValues, flowValues, variables, payloads)
 	}
 	payloadValues = generators.MergeMaps(payloadValues, request.options.Constants)
 
 	requestOptions := request.options
 	header, dialerHost, subprotocols, err := handshakeHeaders(request.options.Options.CustomHeaders, request.Headers, func(text string) (string, error) {
-		result, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: text, Values: payloadValues})
+		result, dataErr := render.Render(render.Input{EvalContext: request.options.EvalContext(), Text: text, Values: payloadValues})
 		if dataErr != nil {
 			return "", errors.Wrap(dataErr, evaluateTemplateExpressionErrorMessage)
 		}
@@ -305,7 +312,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		gologger.Debug().Msgf("WebSocket Protocol request variables: %s\n", vardump.DumpVariables(payloadValues))
 	}
 
-	addressResult, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: request.Address, Values: payloadValues})
+	addressResult, dataErr := render.Render(render.Input{EvalContext: request.options.EvalContext(), Text: request.Address, Values: payloadValues})
 	if dataErr != nil {
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), dataErr)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
@@ -474,7 +481,7 @@ func (request *Request) readWriteInputWebsocket(ctx context.Context, conn net.Co
 	for _, req := range request.Inputs {
 		reqBuilder.Grow(len(req.Data))
 
-		result, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: req.Data, Values: payloadValues})
+		result, dataErr := render.Render(render.Input{EvalContext: request.options.EvalContext(), Text: req.Data, Values: payloadValues})
 		if dataErr != nil {
 			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), dataErr)
 			requestOptions.Progress.IncrementFailedRequestsBy(1)

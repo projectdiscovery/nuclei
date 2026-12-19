@@ -266,6 +266,9 @@ func initDialers(options *types.Options) error {
 		if val := ctx.Value("executionId"); val != nil {
 			executionId = val.(string)
 		}
+		if !IsHostAllowed(executionId, addr) {
+			return nil, ErrHostDenied.Msgf(addr)
+		}
 		return DialAllowedWithExecutionID(ctx, executionId, "tcp", addr)
 	})
 

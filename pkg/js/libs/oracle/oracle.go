@@ -35,6 +35,15 @@ type (
 	// const client = new oracle.OracleClient();
 	// ```
 	OracleClient struct{}
+
+	// OracleOptions defines the connection options for an Oracle database.
+	OracleOptions struct {
+		Host        string
+		Port        int
+		ServiceName string
+		Username    string
+		Password    string
+	}
 )
 
 // IsOracle checks if a host is running an Oracle server
@@ -64,6 +73,10 @@ func (c *OracleClient) IsOracle(ctx context.Context, host string, port int) (IsO
 // @memo
 func isOracle(ctx context.Context, executionId string, host string, port int) (IsOracleResponse, error) {
 	resp := IsOracleResponse{}
+	if !protocolstate.IsHostAllowed(executionId, host) {
+		return resp, protocolstate.ErrHostDenied.Msgf(host)
+	}
+
 	timeout := 5 * time.Second
 
 	conn, err := protocolstate.DialAllowedWithExecutionID(ctx, executionId, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
@@ -92,6 +105,15 @@ func (c *OracleClient) oracleDbInstance(ctx context.Context, connStr string, exe
 	if err != nil {
 		return nil, err
 	}
+	config, err := goora.ParseConfig(connStr)
+	if err != nil {
+		return nil, err
+	}
+	for _, server := range config.Servers {
+		if !protocolstate.IsHostAllowed(executionId, server.Addr) {
+			return nil, protocolstate.ErrHostDenied.Msgf(server.Addr)
+		}
+	}
 
 	// Build the connector from this call's DSN. A connector keeps the DSN it
 	// was created with, so reusing the one cached on the client sent every
@@ -109,7 +131,9 @@ func (c *OracleClient) oracleDbInstance(ctx context.Context, connStr string, exe
 	return oraConnector, nil
 }
 
-// Connect connects to an Oracle database
+// Connect connects to an Oracle database.
+//
+// Deprecated: prefer ConnectWithOptions for new templates.
 // @example
 // ```javascript
 // const oracle = require('nuclei/oracle');
@@ -117,8 +141,24 @@ func (c *OracleClient) oracleDbInstance(ctx context.Context, connStr string, exe
 // client.Connect('acme.com', 1521, 'XE', 'user', 'password');
 // ```
 func (c *OracleClient) Connect(ctx context.Context, host string, port int, serviceName string, username string, password string) (bool, error) {
-	connStr := goora.BuildUrl(host, port, serviceName, username, password, nil)
+	return c.ConnectWithOptions(ctx, OracleOptions{
+		Host: host, Port: port, ServiceName: serviceName, Username: username, Password: password,
+	})
+}
 
+// ConnectWithOptions connects to Oracle using the supplied connection options.
+func (c *OracleClient) ConnectWithOptions(ctx context.Context, opts OracleOptions) (bool, error) {
+	executionId := ctx.Value("executionId").(string)
+	if opts.Host == "" || opts.Port <= 0 {
+		return false, fmt.Errorf("invalid host or port")
+	}
+	if !protocolstate.IsHostAllowed(executionId, opts.Host) {
+		return false, protocolstate.ErrHostDenied.Msgf(opts.Host)
+	}
+	connStr, err := buildOracleDSN(opts)
+	if err != nil {
+		return false, err
+	}
 	return c.ConnectWithDSN(ctx, connStr)
 }
 
@@ -145,6 +185,16 @@ func (c *OracleClient) ConnectWithDSN(ctx context.Context, dsn string) (bool, er
 	}
 
 	return true, nil
+}
+
+func buildOracleDSN(opts OracleOptions) (string, error) {
+	if opts.Host == "" || opts.Port <= 0 {
+		return "", fmt.Errorf("invalid host or port")
+	}
+	if opts.ServiceName == "" {
+		return "", fmt.Errorf("service name cannot be empty")
+	}
+	return goora.BuildUrl(opts.Host, opts.Port, opts.ServiceName, opts.Username, opts.Password, nil), nil
 }
 
 // ExecuteQuery connects to MS SQL database using given credentials and executes a query.

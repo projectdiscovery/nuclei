@@ -54,7 +54,7 @@ func TestCloseWithoutConnection(t *testing.T) {
 			setup(t, client)
 			closeClient(t, client)
 
-			_, err := client.Run("id")
+			_, err := client.Run(t.Context(), "id")
 			if err == nil || !strings.Contains(err.Error(), "no connection") {
 				t.Errorf("Run() error = %v, want no connection", err)
 			}

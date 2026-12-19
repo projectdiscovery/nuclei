@@ -24,6 +24,9 @@ type pgDial struct {
 }
 
 func (p *pgDial) Dial(network, address string) (net.Conn, error) {
+	if !protocolstate.IsHostAllowed(p.executionId, address) {
+		return nil, protocolstate.ErrHostDenied.Msgf(address)
+	}
 	ctx := p.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -32,6 +35,9 @@ func (p *pgDial) Dial(network, address string) (net.Conn, error) {
 }
 
 func (p *pgDial) DialTimeout(network, address string, timeout time.Duration) (net.Conn, error) {
+	if !protocolstate.IsHostAllowed(p.executionId, address) {
+		return nil, protocolstate.ErrHostDenied.Msgf(address)
+	}
 	baseCtx := p.ctx
 	if baseCtx == nil {
 		baseCtx = context.Background()
@@ -42,6 +48,9 @@ func (p *pgDial) DialTimeout(network, address string, timeout time.Duration) (ne
 }
 
 func (p *pgDial) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if !protocolstate.IsHostAllowed(p.executionId, address) {
+		return nil, protocolstate.ErrHostDenied.Msgf(address)
+	}
 	if ctx == nil {
 		ctx = p.ctx
 	}
