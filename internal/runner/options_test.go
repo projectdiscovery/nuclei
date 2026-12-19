@@ -108,4 +108,11 @@ func TestValidateOptionsAutoTech(t *testing.T) {
 	require.NoError(t, ValidateOptions(&types.Options{AutoTech: true}))
 	require.ErrorContains(t, ValidateOptions(&types.Options{AutoTech: true, AutomaticScan: true}), "-automatic-scan")
 	require.ErrorContains(t, ValidateOptions(&types.Options{AutoTech: true, Resume: "resume.cfg"}), "-resume")
+	require.NoError(t, ValidateOptions(&types.Options{AutoTech: true, StrictProbe: true, TechFilter: true}))
+}
+
+func TestValidateOptionsAutomaticScanFilters(t *testing.T) {
+	require.NoError(t, ValidateOptions(&types.Options{AutomaticScan: true}))
+	require.ErrorContains(t, ValidateOptions(&types.Options{AutomaticScan: true, StrictProbe: true}), "-automatic-scan")
+	require.ErrorContains(t, ValidateOptions(&types.Options{AutomaticScan: true, TechFilter: true}), "-automatic-scan")
 }
