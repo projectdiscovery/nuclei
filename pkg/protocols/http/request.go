@@ -2909,6 +2909,11 @@ func (request *Request) FullResponseRequired() bool {
 	return request != nil && request.requireFullResponse
 }
 
+// CurlCommandRequired reports whether RequireCurlCommand has been set.
+func (request *Request) CurlCommandRequired() bool {
+	return request != nil && request.requireCurlCommand
+}
+
 func (request *Request) needsFullResponse(generatedRequest *generatedRequest) bool {
 	if request.requireFullResponse {
 		return true

@@ -696,20 +696,6 @@ func KeepRawResponses(requests []*Request, flow string) {
 	}
 }
 
-// KeepCurlCommands makes every request of a template build its curl command
-// with its event when any of them or the flow reads the part, as a later block
-// reads an earlier one's command as <request-id>_curl-command and the earlier
-// request's own operators do not say so. It is called before the requests are
-// compiled.
-func KeepCurlCommands(requests []*Request, flow string) {
-	if !slices.ContainsFunc(requests, func(request *Request) bool { return reads(request, flow, curlCommandPart) }) {
-		return
-	}
-	for _, request := range requests {
-		request.requireCurlCommand = true
-	}
-}
-
 // keepsRawResponse reports whether responses keep their bytes as received,
 // for this request's raw parts or for global matchers reading its events.
 func (request *Request) keepsRawResponse() bool {
