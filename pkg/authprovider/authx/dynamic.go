@@ -579,6 +579,9 @@ func (d *Dynamic) NotifyResponse(statusCode int, generation uint64) bool {
 	if d.fetchState == nil || len(d.ReauthStatusCodes) == 0 {
 		return false
 	}
+	if d.fetchingOnThisGoroutine() {
+		return false
+	}
 	if !d.shouldReauthOnStatus(statusCode) {
 		d.recordAnswer(generation)
 		return false
@@ -613,7 +616,7 @@ func (d *Dynamic) NotifyResponse(statusCode int, generation uint64) bool {
 // recordAnswer notes that the session for generation got a response that is
 // not a reauth status code, which re-arms status-triggered re-authentication.
 func (d *Dynamic) recordAnswer(generation uint64) {
-	if d.fetchState.answered.Load() {
+	if d.fetchingOnThisGoroutine() || d.fetchState.answered.Load() {
 		return
 	}
 	// stored under the read lock so a concurrent login cannot reset it in between
@@ -629,6 +632,9 @@ func (d *Dynamic) recordAnswer(generation uint64) {
 // returns nil maps when no storage was captured (e.g. HTTP auto-login or a
 // fetch error).
 func (d *Dynamic) WebStorage() (map[string]string, map[string]string) {
+	if d.fetchingOnThisGoroutine() {
+		return nil, nil
+	}
 	_ = d.Fetch(false)
 	if d.fetchState == nil {
 		return nil, nil

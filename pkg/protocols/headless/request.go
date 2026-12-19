@@ -156,11 +156,15 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		requestAgent = request.compiledUserAgent
 	}
 
+	authProvider := request.options.AuthProvider
+	if request.SkipSecretFile {
+		authProvider = nil
+	}
 	options := &engine.Options{
 		Timeout:       pageTimeout,
 		DisableCookie: request.DisableCookie,
 		Options:       request.options.Options,
-		AuthProvider:  request.options.AuthProvider,
+		AuthProvider:  authProvider,
 		EvalContext:   request.options.EvalContext(),
 		// the user agent belongs to this request, so it travels with the page
 		// rather than through the shared browser

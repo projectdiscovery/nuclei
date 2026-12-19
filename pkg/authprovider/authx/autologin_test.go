@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/autologin"
 	"github.com/stretchr/testify/require"
@@ -296,6 +297,41 @@ func TestApplyAutoLoginSession_StorageOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, d.Type, "storage-only session yields no HTTP strategy")
 	require.Equal(t, map[string]string{"jwt": "x"}, d.fetchState.webStorageLocal)
+}
+
+// The login template runs on the goroutine holding the fetch write lock.
+// Storage lookup and response hooks called from that callback must not wait on
+// the same lock.
+func TestDynamic_FetchCallbackHooksDoNotDeadlock(t *testing.T) {
+	d := newAutoLoginDynamic()
+	d.ReauthStatusCodes = []int{401}
+	require.NoError(t, d.Validate())
+
+	done := make(chan error, 1)
+	var notifyReauth, notifyOK bool
+	d.fetchCallback = func(dyn *Dynamic) error {
+		_, _ = dyn.WebStorage()
+		notifyReauth = dyn.NotifyResponse(401, 0)
+		notifyOK = dyn.NotifyResponse(200, 0)
+		dyn.ApplyStrategies(func(AuthStrategy) {})
+		return dyn.applyAutoLoginSession(&autologin.Session{
+			Cookies:      []*http.Cookie{{Name: "session", Value: "abc"}},
+			LocalStorage: map[string]string{"jwt": "eyJ.payload.sig"},
+		})
+	}
+
+	go func() { done <- d.Fetch(false) }()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("fetch callback deadlocked calling storage or response hooks")
+	}
+	require.False(t, notifyReauth, "the login response must not mark the session it is creating stale")
+	require.False(t, notifyOK)
+
+	local, _ := d.WebStorage()
+	require.Equal(t, "eyJ.payload.sig", local["jwt"])
 }
 
 func TestApplyAutoLoginSession_ReauthReplaces(t *testing.T) {

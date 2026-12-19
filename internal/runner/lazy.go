@@ -21,6 +21,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/writer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/replacer"
+	headlessprotocol "github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless"
 	httpprotocol "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
@@ -433,37 +434,65 @@ func skipSecretFileOnAuthTemplate(tmpl *templates.Template) func() {
 	if tmpl == nil {
 		return func() {}
 	}
-	var reqs []*httpprotocol.Request
-	seen := make(map[*httpprotocol.Request]struct{})
-	add := func(r *httpprotocol.Request) {
+	var (
+		httpReqs     []*httpprotocol.Request
+		headlessReqs []*headlessprotocol.Request
+		seenHTTP     = make(map[*httpprotocol.Request]struct{})
+		seenHeadless = make(map[*headlessprotocol.Request]struct{})
+	)
+	addHTTP := func(r *httpprotocol.Request) {
 		if r == nil {
 			return
 		}
-		if _, ok := seen[r]; ok {
+		if _, ok := seenHTTP[r]; ok {
 			return
 		}
-		seen[r] = struct{}{}
-		reqs = append(reqs, r)
+		seenHTTP[r] = struct{}{}
+		httpReqs = append(httpReqs, r)
+	}
+	addHeadless := func(r *headlessprotocol.Request) {
+		if r == nil {
+			return
+		}
+		if _, ok := seenHeadless[r]; ok {
+			return
+		}
+		seenHeadless[r] = struct{}{}
+		headlessReqs = append(headlessReqs, r)
 	}
 	for _, r := range tmpl.RequestsHTTP {
-		add(r)
+		addHTTP(r)
 	}
 	for _, r := range tmpl.RequestsWithHTTP {
-		add(r)
+		addHTTP(r)
+	}
+	for _, r := range tmpl.RequestsHeadless {
+		addHeadless(r)
 	}
 	for _, req := range tmpl.RequestsQueue {
-		if r, ok := req.(*httpprotocol.Request); ok {
-			add(r)
+		switch r := req.(type) {
+		case *httpprotocol.Request:
+			addHTTP(r)
+		case *headlessprotocol.Request:
+			addHeadless(r)
 		}
 	}
-	prev := make([]bool, len(reqs))
-	for i, r := range reqs {
-		prev[i] = r.SkipSecretFile
+	prevHTTP := make([]bool, len(httpReqs))
+	for i, r := range httpReqs {
+		prevHTTP[i] = r.SkipSecretFile
+		r.SkipSecretFile = true
+	}
+	prevHeadless := make([]bool, len(headlessReqs))
+	for i, r := range headlessReqs {
+		prevHeadless[i] = r.SkipSecretFile
 		r.SkipSecretFile = true
 	}
 	return func() {
-		for i, r := range reqs {
-			r.SkipSecretFile = prev[i]
+		for i, r := range httpReqs {
+			r.SkipSecretFile = prevHTTP[i]
+		}
+		for i, r := range headlessReqs {
+			r.SkipSecretFile = prevHeadless[i]
 		}
 	}
 }
