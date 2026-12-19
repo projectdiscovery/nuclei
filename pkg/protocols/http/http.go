@@ -189,6 +189,10 @@ type Request struct {
 	// requireFullResponse is set for a clustered request when a sibling template
 	// reads the full response. Those operators are not on this request.
 	requireFullResponse bool `yaml:"-" json:"-"`
+	// requireCurlCommand is set for a clustered request, whose event is matched
+	// by every member's operators and whose results are built from it directly.
+	// The command has to be in the event before the members run.
+	requireCurlCommand bool `yaml:"-" json:"-"`
 
 	// description: |
 	//   SkipSecretFile skips the authentication or authorization configured in the secret file.

@@ -23,7 +23,6 @@ import (
 	"github.com/pkg/errors"
 	"go.uber.org/multierr"
 	"golang.org/x/sync/semaphore"
-	"moul.io/http2curl"
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/gologger"
@@ -2245,27 +2244,10 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		request.resetRedirectHostResults(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL()), resp)
 	}
 
-	var curlCommand string
-	if !request.Unsafe && resp != nil && generatedRequest.request != nil && resp.Request != nil && !request.Race {
-		body := generatedRequest.body()
-		// Use a clone to avoid a race condition with the http transport
-		req := resp.Request.Clone(resp.Request.Context())
-		// Large bodies are left out to keep the command readable.
-		omitBody := len(body) > maxCurlBodySize
-		if omitBody {
-			req.Body = nil
-			req.Header.Del("Content-Length")
-		} else {
-			req.Body = io.NopCloser(bytes.NewReader(body))
-		}
-		command, err := http2curl.GetCurlCommand(req)
-		if err == nil && command != nil {
-			curlCommand = command.String()
-			if omitBody {
-				curlCommand += fmt.Sprintf(" # body omitted: %d bytes", len(body))
-			}
-		}
-	}
+	// The curl command is built after the matchers run, for the events that
+	// produce a result (see curlCommandFor): most requests in a scan match
+	// nothing, and formatting and escaping a command they will never report is
+	// work per request that nothing reads.
 
 	gologger.Verbose().Msgf("[%s] Sent HTTP request to %s", request.options.TemplateID, formedURL)
 	request.options.Output.Request(request.options.TemplatePath, formedURL, request.Type().String(), err)
@@ -2426,7 +2408,28 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			outputEvent = generators.MergeMaps(outputEvent, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 		}
 		hostname = hostWithoutPort(hostname)
-		outputEvent["curl-command"] = curlCommand
+		// The command is built at most once per response, however many of the
+		// paths below ask for it.
+		var curlCommand string
+		curlBuilt := false
+		buildCurlCommand := func() string {
+			if !curlBuilt {
+				curlCommand = request.curlCommandFor(generatedRequest, resp)
+				curlBuilt = true
+			}
+			return curlCommand
+		}
+		// A matcher or extractor can read the curl command itself, and a
+		// template that matches on an interactsh callback builds its Result
+		// from this event when the callback arrives, without ever running the
+		// matched-event callback below. Both read the command from the event,
+		// so it has to be there before the operators run, and before the
+		// numbered parts of the history are recorded from this event. A
+		// recorder keeps the event a replay builds the result from, and a
+		// replay never runs the callback, so it needs the command too.
+		if hasInteractMatchers || request.readsCurlCommand() || eventcreator.RecordingEnabled() {
+			outputEvent[curlCommandPart] = buildCurlCommand()
+		}
 		outputEvent["ip"] = outputIP(input.MetaInput.CustomIP, targetHost, hostname, getDialedIP)
 		if input.MetaInput.CustomIP == "" {
 			// try getting cname
@@ -2466,6 +2469,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		isDebug := request.options.Options.Debug || request.options.Options.DebugResponse
 		event := eventcreator.CreateEventWithAdditionalOptions(request, interimEvent, isDebug, func(internalWrappedEvent *output.InternalWrappedEvent) {
 			internalWrappedEvent.OperatorsResult.PayloadValues = generatedRequest.meta
+			// The event matched, so a Result is about to be built from this
+			// map and its curl command is read there.
+			internalWrappedEvent.InternalEvent[curlCommandPart] = buildCurlCommand()
 			if internalWrappedEvent.InternalEvent["response"] == "" || internalWrappedEvent.InternalEvent["response"] == nil {
 				internalWrappedEvent.InternalEvent["response"] = getFullResponse()
 			}
@@ -2497,6 +2503,8 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				if event["response"] == "" || event["response"] == nil {
 					event["response"] = getFullResponse()
 				}
+				// A global matcher builds its own Result from this map.
+				event[curlCommandPart] = buildCurlCommand()
 				callback(eventcreator.CreateEventWithOperatorResults(request, event, result))
 			})
 		}
@@ -2887,9 +2895,25 @@ func (request *Request) RequireFullResponse() {
 	request.requireFullResponse = true
 }
 
+// RequireCurlCommand makes the request build the curl command with its event
+// instead of only for an event it matched itself. A clustered request's event is
+// matched by every member's operators and their results are built from it
+// directly, so the command has to be there before those operators run.
+func (request *Request) RequireCurlCommand() {
+	if request == nil {
+		return
+	}
+	request.requireCurlCommand = true
+}
+
 // FullResponseRequired reports whether RequireFullResponse has been set.
 func (request *Request) FullResponseRequired() bool {
 	return request != nil && request.requireFullResponse
+}
+
+// CurlCommandRequired reports whether RequireCurlCommand has been set.
+func (request *Request) CurlCommandRequired() bool {
+	return request != nil && request.requireCurlCommand
 }
 
 func (request *Request) needsFullResponse(generatedRequest *generatedRequest) bool {
