@@ -50,7 +50,9 @@ type RemoteURLValidator interface {
 // operate on the same response without sharing entries across allowlists.
 type RemoteTemplateSnapshotStore interface {
 	GetRemoteTemplateSnapshot(rawURL string) ([]byte, bool)
-	SetRemoteTemplateSnapshot(rawURL string, data []byte)
+	// SetRemoteTemplateSnapshot records data for rawURL only if no snapshot has
+	// already been accepted for it, and returns the winning snapshot bytes.
+	SetRemoteTemplateSnapshot(rawURL string, data []byte) []byte
 }
 
 // RemoteValidatingCatalog wraps a catalog.Catalog with a RemoteURLValidator so
@@ -81,11 +83,15 @@ func (c *RemoteValidatingCatalog) GetRemoteTemplateSnapshot(rawURL string) ([]by
 	return data, ok
 }
 
-func (c *RemoteValidatingCatalog) SetRemoteTemplateSnapshot(rawURL string, data []byte) {
+func (c *RemoteValidatingCatalog) SetRemoteTemplateSnapshot(rawURL string, data []byte) []byte {
 	if c == nil {
-		return
+		return data
 	}
-	c.snapshots.Store(rawURL, append([]byte(nil), data...))
+	stored, _ := c.snapshots.LoadOrStore(rawURL, append([]byte(nil), data...))
+	if existing, ok := stored.([]byte); ok {
+		return existing
+	}
+	return data
 }
 
 // WithRemoteURLValidator binds cat to validate, unwrapping any prior
@@ -141,6 +147,9 @@ func ReaderFromPathOrURL(templatePath string, catalog catalog.Catalog) (io.ReadC
 	if IsURL(templatePath) {
 		var validateRedirect func(string) error
 		if validator, ok := catalog.(RemoteURLValidator); ok {
+			if err := validator.ValidateRemoteURL(templatePath); err != nil {
+				return nil, err
+			}
 			validateRedirect = validator.ValidateRemoteURL
 		}
 		resp, err := NewRemoteHTTPClient(validateRedirect).Get(templatePath)

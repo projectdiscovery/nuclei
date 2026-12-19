@@ -1078,10 +1078,10 @@ func (r *Runner) executeSmartWorkflowInput(executorOpts *protocols.ExecutorOptio
 func (r *Runner) executeTemplatesInput(store *loader.Store, engine *core.Engine) (*atomic.Bool, error) {
 	if r.options.VerboseVerbose {
 		for _, template := range store.Templates() {
-			r.logAvailableTemplate(template.Path)
+			r.verboseTemplate(template)
 		}
 		for _, template := range store.Workflows() {
-			r.logAvailableTemplate(template.Path)
+			r.verboseTemplate(template)
 		}
 	}
 

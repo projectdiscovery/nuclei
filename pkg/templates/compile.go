@@ -246,7 +246,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 			}
 			if validateRemoteBypass {
 				if snapStore, ok := options.Catalog.(utils.RemoteTemplateSnapshotStore); ok {
-					snapStore.SetRemoteTemplateSnapshot(filePath, data)
+					data = snapStore.SetRemoteTemplateSnapshot(filePath, data)
 				}
 			}
 		}

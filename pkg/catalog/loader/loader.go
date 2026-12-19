@@ -167,12 +167,8 @@ func New(cfg *Config) (*Store, error) {
 	}
 	if cfg.Catalog != nil {
 		cfg.Catalog = utils.WithRemoteURLValidator(cfg.Catalog, validateRemoteURL)
-	}
-	if cfg.ExecutorOptions != nil && cfg.ExecutorOptions.Catalog != nil {
-		execOptsCopy := cfg.ExecutorOptions.Copy()
-		execOptsCopy.CustomFastdialer = cfg.ExecutorOptions.CustomFastdialer
-		execOptsCopy.Catalog = utils.WithRemoteURLValidator(execOptsCopy.Catalog, validateRemoteURL)
-		cfg.ExecutorOptions = execOptsCopy
+	} else if cfg.ExecutorOptions != nil && cfg.ExecutorOptions.Catalog != nil {
+		cfg.Catalog = utils.WithRemoteURLValidator(cfg.ExecutorOptions.Catalog, validateRemoteURL)
 	}
 
 	store := &Store{
@@ -536,6 +532,11 @@ func (store *Store) LoadTemplateTags() (map[string]int, error) {
 		}
 
 		template, _, _ := templatesCache.Has(templatePath)
+		if template == nil && utils.ShouldBypassTemplateCache(templatePath, store.config.Catalog) {
+			if parsed, parseErr := store.config.ExecutorOptions.Parser.ParseTemplate(templatePath, store.config.Catalog); parseErr == nil {
+				template, _ = parsed.(*templates.Template)
+			}
+		}
 		if template == nil {
 			continue
 		}
@@ -610,20 +611,26 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 		}
 
 		if cachedMetadata == nil {
-			templatesCache := store.parserCacheOnce()
-			if templatesCache != nil {
-				if template, _, _ := templatesCache.Has(templatePath); template != nil {
-					var metadata *index.Metadata
+			var template *templates.Template
+			if templatesCache := store.parserCacheOnce(); templatesCache != nil {
+				template, _, _ = templatesCache.Has(templatePath)
+			}
+			if template == nil && utils.ShouldBypassTemplateCache(templatePath, store.config.Catalog) {
+				if parsed, parseErr := store.config.ExecutorOptions.Parser.ParseTemplate(templatePath, store.config.Catalog); parseErr == nil {
+					template, _ = parsed.(*templates.Template)
+				}
+			}
+			if template != nil {
+				var metadata *index.Metadata
 
-					if store.metadataIndex != nil {
-						metadata = store.cacheValidatedMetadata(templatePath, template)
-					} else {
-						metadata = index.NewMetadataFromTemplate(templatePath, template)
-					}
+				if store.metadataIndex != nil {
+					metadata = store.cacheValidatedMetadata(templatePath, template)
+				} else {
+					metadata = index.NewMetadataFromTemplate(templatePath, template)
+				}
 
-					if !indexFilter.Matches(metadata) {
-						continue
-					}
+				if !indexFilter.Matches(metadata) {
+					continue
 				}
 			}
 		}
@@ -645,6 +652,11 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 	// the kept file doesn't depend on map iteration order.
 	for _, templatePath := range slices.SortedFunc(maps.Keys(validPaths), comparePaths) {
 		template, _, _ := templatesCache.Has(templatePath)
+		if template == nil && utils.ShouldBypassTemplateCache(templatePath, store.config.Catalog) {
+			if parsed, parseErr := store.config.ExecutorOptions.Parser.ParseTemplate(templatePath, store.config.Catalog); parseErr == nil {
+				template, _ = parsed.(*templates.Template)
+			}
+		}
 		if template == nil {
 			continue
 		}
@@ -912,6 +924,20 @@ func (store *Store) LoadTemplates(templatesList []string) ([]*templates.Template
 	return store.LoadTemplatesWithTags(templatesList, nil)
 }
 
+// parseExecutorOptions returns a copy of ExecutorOptions bound to the store's
+// validating catalog wrapper without mutating or freezing the caller's pointer.
+func (store *Store) parseExecutorOptions() *protocols.ExecutorOptions {
+	if store.config.ExecutorOptions == nil {
+		return nil
+	}
+	execOpts := store.config.ExecutorOptions.Copy()
+	execOpts.CustomFastdialer = store.config.ExecutorOptions.CustomFastdialer
+	if store.config.Catalog != nil {
+		execOpts.Catalog = store.config.Catalog
+	}
+	return execOpts
+}
+
 // LoadWorkflows takes a list of workflows and returns paths for them
 func (store *Store) LoadWorkflows(workflowsList []string) []*templates.Template {
 	includedWorkflows, errs := store.config.Catalog.GetTemplatesPath(workflowsList)
@@ -925,7 +951,7 @@ func (store *Store) LoadWorkflows(workflowsList []string) []*templates.Template 
 		}
 
 		if loaded {
-			parsed, err := templates.Parse(workflowPath, store.preprocessor, store.config.ExecutorOptions)
+			parsed, err := templates.Parse(workflowPath, store.preprocessor, store.parseExecutorOptions())
 			if err != nil {
 				store.logger.Warning().Msgf("Could not parse workflow %s: %s\n", workflowPath, err)
 			} else if parsed != nil {
@@ -1050,7 +1076,7 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 			}
 
 			if loaded {
-				parsed, err := templates.Parse(templatePath, store.preprocessor, store.config.ExecutorOptions)
+				parsed, err := templates.Parse(templatePath, store.preprocessor, store.parseExecutorOptions())
 
 				verificationChanged := parsed != nil && (metadata == nil ||
 					metadata.Verified != parsed.Verified ||

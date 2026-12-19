@@ -149,6 +149,10 @@ func ValidateRemoteTemplateStepURL(rawURL string, remoteTemplateDomainList []str
 	return ValidateRemoteTemplateURL(rawURL, remoteTemplateDomainList)
 }
 
+// isAllowedRemoteTemplateHost reports whether the host of the URL is in the
+// allowlist. Host names are case-insensitive. An entry without a port admits
+// only the scheme's default port, so another service on the same host needs
+// its own entry; an entry with a port admits exactly that port.
 func isAllowedRemoteTemplateHost(parsedURL *url.URL, remoteTemplateDomainList []string) bool {
 	hostname := parsedURL.Hostname()
 	port := parsedURL.Port()
@@ -177,6 +181,7 @@ func isAllowedRemoteTemplateHost(parsedURL *url.URL, remoteTemplateDomainList []
 	return false
 }
 
+// defaultRemoteTemplatePort returns the default port for an http(s) scheme.
 func defaultRemoteTemplatePort(scheme string) string {
 	if strings.EqualFold(scheme, "http") {
 		return "80"
@@ -184,6 +189,8 @@ func defaultRemoteTemplatePort(scheme string) string {
 	return "443"
 }
 
+// splitAllowlistEntry splits a host or host:port allowlist entry into host and
+// optional port, stripping brackets from bare IPv6 literals.
 func splitAllowlistEntry(entry string) (string, string) {
 	if host, port, err := net.SplitHostPort(entry); err == nil {
 		return host, port

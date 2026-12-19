@@ -31,6 +31,7 @@ type workflowLoader struct {
 	templatesDirectoryPaths func() []string
 	parsedMu                sync.Mutex
 	parsed                  map[string]*templates.Template
+	allowedDomains          []string
 	remoteCatalog           *utils.RemoteValidatingCatalog
 }
 
@@ -74,11 +75,12 @@ func NewLoader(options *protocols.ExecutorOptions) (model.WorkflowLoader, error)
 	}
 	allowedDomains := config.EffectiveRemoteTemplateDomains(configuredDomains)
 	loader := &workflowLoader{
-		pathFilter: pathFilter,
-		tagFilter:  tagFilter,
-		exclusions: exclusions,
-		options:    options,
-		parsed:     make(map[string]*templates.Template),
+		pathFilter:     pathFilter,
+		tagFilter:      tagFilter,
+		exclusions:     exclusions,
+		options:        options,
+		parsed:         make(map[string]*templates.Template),
+		allowedDomains: allowedDomains,
 		remoteCatalog: utils.WithRemoteURLValidator(options.Catalog, func(rawURL string) error {
 			return config.ValidateRemoteTemplateURL(rawURL, allowedDomains)
 		}),
@@ -146,6 +148,9 @@ func selectedByTags(template *templates.Template, tags []string) bool {
 }
 
 func (w *workflowLoader) allowedRemoteDomains() []string {
+	if w != nil && len(w.allowedDomains) > 0 {
+		return w.allowedDomains
+	}
 	var configured []string
 	if w != nil && w.options != nil && w.options.Options != nil {
 		configured = w.options.Options.RemoteTemplateDomainList
@@ -156,8 +161,14 @@ func (w *workflowLoader) allowedRemoteDomains() []string {
 // RemoteCatalog returns the loader's execution-local validating catalog so
 // workflow compilation uses the same remote response snapshots and redirect
 // allowlist that workflow filtering accepted.
-func (w *workflowLoader) RemoteCatalog(_ catalog.Catalog) catalog.Catalog {
+func (w *workflowLoader) RemoteCatalog() catalog.Catalog {
 	return w.remoteCatalog
+}
+
+// MatchesRemoteTemplateDomains reports whether the loader's validating catalog
+// was bound to the exact effective domain allowlist.
+func (w *workflowLoader) MatchesRemoteTemplateDomains(allowedDomains []string) bool {
+	return slices.Equal(w.allowedRemoteDomains(), allowedDomains)
 }
 
 func (w *workflowLoader) GetTemplatePaths(templatesList []string, noValidate bool) []string {

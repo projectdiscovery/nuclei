@@ -114,9 +114,10 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 	for _, path := range paths {
 		parseOpts := options.Copy()
 		if provider, ok := loader.(interface {
-			RemoteCatalog(catalog.Catalog) catalog.Catalog
-		}); ok {
-			parseOpts.Catalog = provider.RemoteCatalog(parseOpts.Catalog)
+			RemoteCatalog() catalog.Catalog
+			MatchesRemoteTemplateDomains([]string) bool
+		}); ok && provider.MatchesRemoteTemplateDomains(allowedDomains) {
+			parseOpts.Catalog = provider.RemoteCatalog()
 		} else {
 			parseOpts.Catalog = utils.WithRemoteURLValidator(parseOpts.Catalog, func(rawURL string) error {
 				return config.ValidateRemoteTemplateURL(rawURL, allowedDomains)

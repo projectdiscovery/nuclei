@@ -223,7 +223,7 @@ func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (an
 		}
 		if bypassCache {
 			if snapStore, ok := catalog.(utils.RemoteTemplateSnapshotStore); ok {
-				snapStore.SetRemoteTemplateSnapshot(templatePath, sourceData)
+				sourceData = snapStore.SetRemoteTemplateSnapshot(templatePath, sourceData)
 			}
 		}
 	}

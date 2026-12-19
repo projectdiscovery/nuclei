@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/stringslice"
@@ -395,11 +396,14 @@ http:
 	require.Equal(t, 1, hits)
 
 	provider, ok := loader.(interface {
-		RemoteCatalog(catalog.Catalog) catalog.Catalog
+		RemoteCatalog() catalog.Catalog
+		MatchesRemoteTemplateDomains([]string) bool
 	})
 	require.True(t, ok)
+	require.True(t, provider.MatchesRemoteTemplateDomains(config.EffectiveRemoteTemplateDomains(opts.RemoteTemplateDomainList)))
+	require.False(t, provider.MatchesRemoteTemplateDomains([]string{"other.example"}))
 	compileOpts := execOpts.Copy()
-	compileOpts.Catalog = provider.RemoteCatalog(compileOpts.Catalog)
+	compileOpts.Catalog = provider.RemoteCatalog()
 	compiled, err := templates.Parse(stepURL, nil, compileOpts)
 	require.NoError(t, err)
 	require.Equal(t, "snapshot-clean", compiled.ID)

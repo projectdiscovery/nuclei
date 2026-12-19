@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 )
 
 func serverHost(t *testing.T, raw string) string {
@@ -144,6 +146,9 @@ http:
 	if err != nil {
 		t.Fatalf("unexpected New error: %v", err)
 	}
+	if wrappedStore.config.ExecutorOptions != store.config.ExecutorOptions {
+		t.Fatalf("expected New to preserve caller ExecutorOptions pointer")
+	}
 
 	if err := wrappedStore.Load(); err != nil {
 		t.Fatalf("unexpected Load error: %v", err)
@@ -178,5 +183,109 @@ http:
 	}
 	if len(narrowStore.Templates()) != 0 {
 		t.Fatalf("expected rebound narrower allowlist to reject redirect, got %d template(s)", len(narrowStore.Templates()))
+	}
+}
+
+func TestRemoteTemplateMetadataTagsAndSingleFetch(t *testing.T) {
+	const validTemplate = `id: remote-meta-template
+info:
+  name: Remote Meta Template
+  author: tester
+  severity: info
+  tags: remotetag
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+	var allowedHits atomic.Int32
+	allowedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		allowedHits.Add(1)
+		_, _ = w.Write([]byte(validTemplate))
+	}))
+	defer allowedSrv.Close()
+
+	var unlistedHits atomic.Int32
+	unlistedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		unlistedHits.Add(1)
+		_, _ = w.Write([]byte(validTemplate))
+	}))
+	defer unlistedSrv.Close()
+
+	baseStore, _ := newWorkflowValidateStore(t, "remote-meta-base", nil)
+	options := baseStore.config.ExecutorOptions.Options.Copy()
+	options.RemoteTemplateDomainList = []string{serverHost(t, allowedSrv.URL)}
+	tplURL := allowedSrv.URL + "/meta.yaml"
+	options.Templates = []string{tplURL}
+	cfg := NewConfig(options, baseStore.config.ExecutorOptions.Catalog, baseStore.config.ExecutorOptions)
+	cfg.StoreId = "remote-meta-store"
+	store, err := New(cfg)
+	if err != nil {
+		t.Fatalf("unexpected New error: %v", err)
+	}
+
+	// Direct ReaderFromPathOrURL must reject unlisted initial URL before fetching.
+	if _, err := utils.ReaderFromPathOrURL(unlistedSrv.URL+"/workflow.yaml", store.config.Catalog); err == nil {
+		t.Fatalf("expected unlisted initial URL to be rejected")
+	}
+	if got := unlistedHits.Load(); got != 0 {
+		t.Fatalf("expected 0 requests to unlisted server, got %d", got)
+	}
+
+	// First accepted snapshot wins under SetRemoteTemplateSnapshot.
+	snapStore, ok := store.config.Catalog.(utils.RemoteTemplateSnapshotStore)
+	if !ok {
+		t.Fatalf("expected store catalog to implement RemoteTemplateSnapshotStore")
+	}
+	key := "https://example.invalid/snap.yaml"
+	first := snapStore.SetRemoteTemplateSnapshot(key, []byte("first"))
+	second := snapStore.SetRemoteTemplateSnapshot(key, []byte("second"))
+	if string(first) != "first" || string(second) != "first" {
+		t.Fatalf("expected first snapshot to win, got %q and %q", string(first), string(second))
+	}
+
+	// Remote template must remain visible to metadata/tag listing and fetch once on Load.
+	if err := store.LoadTemplatesOnlyMetadata(); err != nil {
+		t.Fatalf("unexpected LoadTemplatesOnlyMetadata error: %v", err)
+	}
+	if len(store.Templates()) != 1 || store.Templates()[0].ID != "remote-meta-template" {
+		t.Fatalf("expected 1 remote template in metadata load, got %d", len(store.Templates()))
+	}
+	tags, err := store.LoadTemplateTags()
+	if err != nil {
+		t.Fatalf("unexpected LoadTemplateTags error: %v", err)
+	}
+	if tags["remotetag"] != 1 {
+		t.Fatalf("expected remotetag count 1, got %v", tags)
+	}
+	if got := allowedHits.Load(); got != 1 {
+		t.Fatalf("expected allowed template URL to be fetched once across metadata+tag listing, got %d", got)
+	}
+
+	// Fresh store for full Load must fetch the remote URL once across filtering + compilation.
+	var loadHits atomic.Int32
+	loadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		loadHits.Add(1)
+		_, _ = w.Write([]byte(validTemplate))
+	}))
+	defer loadSrv.Close()
+
+	loadOpts := baseStore.config.ExecutorOptions.Options.Copy()
+	loadOpts.RemoteTemplateDomainList = []string{serverHost(t, loadSrv.URL)}
+	loadOpts.Templates = []string{loadSrv.URL + "/single.yaml"}
+	loadCfg := NewConfig(loadOpts, baseStore.config.ExecutorOptions.Catalog, baseStore.config.ExecutorOptions)
+	loadCfg.StoreId = "remote-single-fetch"
+	loadStore, err := New(loadCfg)
+	if err != nil {
+		t.Fatalf("unexpected loadStore New error: %v", err)
+	}
+	if err := loadStore.Load(); err != nil {
+		t.Fatalf("unexpected loadStore Load error: %v", err)
+	}
+	if len(loadStore.Templates()) != 1 {
+		t.Fatalf("expected 1 loaded template, got %d", len(loadStore.Templates()))
+	}
+	if got := loadHits.Load(); got != 1 {
+		t.Fatalf("expected remote -t URL to be fetched once, got %d", got)
 	}
 }

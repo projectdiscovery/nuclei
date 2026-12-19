@@ -126,6 +126,8 @@ func getRemoteContent(URL string, remoteTemplateDomainList []string, contentType
 	}
 }
 
+// isTemplateFileURL reports whether rawURL points to a template file based on
+// the URL path extension (ignoring query strings and fragments).
 func isTemplateFileURL(rawURL string) bool {
 	return config.IsRemoteTemplateURL(rawURL)
 }
