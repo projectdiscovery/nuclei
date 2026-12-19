@@ -834,9 +834,11 @@ func sanitizeFileName(fileName string) string {
 
 	var builder strings.Builder
 	builder.Grow(len(fileName))
+	replaced := false
 	for _, char := range fileName {
 		if char < 0x20 || char == 0x7f || strings.ContainsRune(unsafeFileNameChars, char) {
 			builder.WriteRune('_')
+			replaced = true
 			continue
 		}
 		builder.WriteRune(char)
@@ -846,12 +848,20 @@ func sanitizeFileName(fileName string) string {
 	if name == "" {
 		return "host_" + shortDigest(original)
 	}
+	// A name that had characters replaced carries a digest of the name it came
+	// from: example.com:8080 and example.com_8080 are two hosts, and replacing
+	// the colon with an underscore would otherwise write the responses of both
+	// into one file. A name that needed no replacement keeps its plain,
+	// readable form.
 	if len(name) > maxStoredNameBytes {
 		cut := maxStoredNameBytes
 		for cut > 0 && !utf8.RuneStart(name[cut]) {
 			cut--
 		}
-		name = name[:cut] + "_" + shortDigest(original)
+		return name[:cut] + "_" + shortDigest(original)
+	}
+	if replaced {
+		return name + "_" + shortDigest(original)
 	}
 	return name
 }
