@@ -109,6 +109,29 @@ func TestCheckForLazyEval(t *testing.T) {
 		require.False(t, variables.LazyEval, "LazyEval flag should be false")
 	})
 
+	t.Run("file-helper-requires-runtime-sandbox", func(t *testing.T) {
+		variables := &Variable{
+			InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1),
+		}
+		variables.Set("payload", `{{file("payload.bin")}}`)
+
+		result := variables.checkForLazyEval()
+		require.True(t, result, "file() needs template sandbox context at execution time")
+		require.True(t, variables.LazyEval, "LazyEval flag should be true for file()")
+	})
+
+	t.Run("literal-text-containing-file-substring-is-not-lazy", func(t *testing.T) {
+		variables := &Variable{
+			InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1),
+		}
+		// "profile(" contains the substring "file(" but is not a file() call.
+		variables.Set("label", "user profile(admin)")
+
+		result := variables.checkForLazyEval()
+		require.False(t, result, "literal text containing file( substring must not force lazy eval")
+		require.False(t, variables.LazyEval)
+	})
+
 	t.Run("known-runtime-variables", func(t *testing.T) {
 		// Variables with known runtime variables (Host, BaseURL, etc.) should be lazy
 		variables := &Variable{
@@ -543,4 +566,119 @@ func TestUnmarshalJSONKeepsDeclaredOrderForCrossReferences(t *testing.T) {
 		require.Equal(t, "base-suffix", values["aa"])
 		require.Equal(t, "base/middle/base-suffix", values["bb"])
 	}
+}
+
+// TestSetInvalidatesStaticValues pins that a value set after the template was
+// decoded is the value the variable evaluates to. The static values are worked
+// out once, from the values the template was decoded with, so a value that
+// changes afterwards has to retire them.
+func TestSetInvalidatesStaticValues(t *testing.T) {
+	data := `
+base: value
+label: "{{base}}-label"
+`
+	variables := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte(data), &variables))
+
+	require.Equal(t, "value-label", variables.Evaluate(map[string]interface{}{})["label"])
+
+	variables.Set("base", "changed")
+
+	evaluated := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "changed", evaluated["base"])
+	require.Equal(t, "changed-label", evaluated["label"], "label must follow the value that is set")
+}
+
+// TestExactKeyDependencyIsNotStatic covers a variable that reads a declared key
+// whose name is not an identifier. The key reads a runtime value, so the
+// variable that reads it has to be evaluated per request: treating it as static
+// freezes the decode-time result.
+func TestExactKeyDependencyIsNotStatic(t *testing.T) {
+	data := `
+a: left
+b: right
+"a+b": "{{Host}}"
+alias: "{{a+b}}"
+`
+	variables := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte(data), &variables))
+
+	evaluated := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "example.com", evaluated["a+b"])
+	require.Equal(t, "example.com", evaluated["alias"])
+}
+
+// TestScopeOverrideRetiresStaticValues covers a scope value that replaces a
+// variable. A static value was worked out from the template's own value, so it
+// has to give way to the value the request supplies, as it did before the static
+// values were introduced.
+func TestScopeOverrideRetiresStaticValues(t *testing.T) {
+	data := `
+scheme: https
+base: "{{scheme}}://api"
+`
+	variables := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte(data), &variables))
+
+	evaluated := variables.Evaluate(map[string]interface{}{"scheme": "http"})
+	require.Equal(t, "http", evaluated["scheme"])
+	require.Equal(t, "http://api", evaluated["base"], "base must follow the value the request supplies")
+}
+
+// TestSetRebuildsEvaluationOrder covers a value set after the template was
+// decoded. The order was worked out from the decoded values, so it has to be
+// rebuilt for a value the scan adds, or the new value is evaluated before what
+// it reads.
+func TestSetRebuildsEvaluationOrder(t *testing.T) {
+	// a is written before b, so the decoded order puts b first and the
+	// insertion order does not.
+	data := `
+a: "{{b}}-a"
+b: old
+`
+	variables := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte(data), &variables))
+
+	variables.Set("c", "{{a}}-c")
+
+	evaluated := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "old-a", evaluated["a"])
+	require.Equal(t, "old-a-c", evaluated["c"], "a value set afterwards must be evaluated after what it reads")
+}
+
+// TestDecodeReplacesStaticValues covers decoding replacement values into the
+// same variable: the second decode has to answer with its own values.
+func TestDecodeReplacesStaticValues(t *testing.T) {
+	variables := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte("a: old\n"), &variables))
+	require.Equal(t, "old", variables.Evaluate(map[string]interface{}{})["a"])
+
+	require.NoError(t, yaml.Unmarshal([]byte("a: new\n"), &variables))
+	require.Equal(t, "new", variables.Evaluate(map[string]interface{}{})["a"])
+}
+
+// TestDottedKeyFromRuntimeData covers a value that reads a key the template does
+// not declare: runtime data can carry a key with a dot in it, so the value is not
+// a fixed value and has to be evaluated per request.
+func TestDottedKeyFromRuntimeData(t *testing.T) {
+	variables := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte("alias: \"{{foo.bar}}\"\n"), &variables))
+
+	require.Equal(t, "value", variables.Evaluate(map[string]interface{}{"foo.bar": "value"})["alias"])
+}
+
+// TestNestedMarkerInFixedValue covers a value that nests a marker in a helper
+// argument: the marker is a runtime read, so the value is not a fixed value.
+func TestNestedMarkerInFixedValue(t *testing.T) {
+	variables := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte("digest: \"{{md5('{{Host}}')}}\"\n"), &variables))
+
+	require.True(t, variables.runtimeDependent()["digest"], "a nested marker reads the request host")
+	require.NotContains(t, variables.staticValues, "digest")
+
+	evaluated := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "5ababd603b22780302dd8d83498e5172", evaluated["digest"], "the hash is of the request host, not the literal marker")
+
+	again := variables.Evaluate(map[string]interface{}{"Host": "other.example"})
+	require.Equal(t, "ac2d333b2ccf4a2b98cf54817d8360b9", again["digest"], "the digest follows each request")
 }

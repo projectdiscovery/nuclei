@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: projectdiscovery/actions/setup/go@3037fcdc8e8ea0807b5bce596eabc6f919d9e3c5 # v1
+      - uses: projectdiscovery/actions/setup/go@d1bc0b92f7dac97ebcd5761fbd0e85586cd4fd5e # v1
       - uses: projectdiscovery/nuclei-action/cache@b5cad2ce0285c9d0c60402ee5972e40c08b3a47c # v3
       - run: |
           for i in {1..${{ env.TARGET_COUNT }}}; do
