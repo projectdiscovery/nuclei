@@ -1010,7 +1010,6 @@ func (options *Options) HasClientCertificates() bool {
 	return options.ClientCertFile != "" || options.ClientCAFile != "" || options.ClientKeyFile != ""
 }
 
-// DefaultOptions returns default options for nuclei
 // AdaptiveTemplateThreads is the template concurrency used when adaptive
 // concurrency is on and -c was not set. Each endpoint's own limit then decides
 // what the target receives, so more ready templates only keep endpoints busy.
@@ -1036,6 +1035,7 @@ func (options *Options) ResolveTemplateThreads() {
 	}
 }
 
+// DefaultOptions returns default options for nuclei
 func DefaultOptions() *Options {
 	return &Options{
 		RateLimit:                  150,
