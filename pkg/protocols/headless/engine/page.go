@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
@@ -47,6 +48,11 @@ type Page struct {
 	lastActionNavigate *Action
 	cancel             context.CancelFunc
 	screenshots        int
+	// authSessionGeneration is the dynamic-session generation applied to this
+	// page, used to ignore late expiry signals from an older session.
+	authSessionGeneration uint64
+	authRefreshPending    bool
+	authMutex             *sync.RWMutex
 }
 
 // HistoryData contains the page request/response pairs
@@ -60,6 +66,9 @@ type Options struct {
 	Timeout       time.Duration
 	DisableCookie bool
 	Options       *types.Options
+	// AuthProvider supplies credentials (headers/cookies) that are injected into
+	// the browser so authenticated headless scans work like HTTP ones. May be nil.
+	AuthProvider authprovider.AuthProvider
 	// EvalContext carries the DSL scan authority and template file sandbox
 	// used when rendering action arguments.
 	EvalContext *dsl.EvalContext
@@ -92,12 +101,13 @@ func (i *Instance) Run(ctx *contextargs.Context, actions []*Action, payloads map
 	}
 	page = page.Context(pageContext)
 	createdPage := &Page{
-		options:  options,
-		page:     page,
-		ctx:      ctx,
-		instance: i,
-		mutex:    &sync.RWMutex{},
-		cancel:   cancelPage,
+		options:   options,
+		page:      page,
+		ctx:       ctx,
+		instance:  i,
+		mutex:     &sync.RWMutex{},
+		authMutex: &sync.RWMutex{},
+		cancel:    cancelPage,
 	}
 	successfulPageCreation := false
 	defer func() {
@@ -164,10 +174,17 @@ func (i *Instance) Run(ctx *contextargs.Context, actions []*Action, payloads map
 		createdPage.hijackRouter = hijackRouter
 		go hijackRouter.Run()
 	} else {
+		// Auth headers can only be added before the request is sent, so an
+		// authenticated scan pauses at request stage too. Other scans keep the
+		// single response-stage pause.
+		stage := proto.FetchRequestStageResponse
+		if options.AuthProvider != nil {
+			stage = proto.FetchRequestStageRequest
+		}
 		hijackRouter := NewHijack(page)
 		hijackRouter.SetPattern(&proto.FetchRequestPattern{
 			URLPattern:   "*",
-			RequestStage: proto.FetchRequestStageResponse,
+			RequestStage: stage,
 		})
 		createdPage.hijackNative = hijackRouter
 		hijackRouterHandler := hijackRouter.Start(createdPage.routingRuleHandlerNative)
@@ -220,6 +237,14 @@ func (i *Instance) Run(ctx *contextargs.Context, actions []*Action, payloads map
 		}
 	}
 
+	// Seed domain-scoped authentication cookies before navigation. Headers are
+	// applied per request by the interception handlers so they cannot leak to a
+	// cross-origin request.
+	createdPage.prepareAuthForNavigation(input)
+	// seed any captured browser web storage (e.g. localStorage JWTs from a
+	// headless auto-login) before page scripts run on navigation.
+	createdPage.applyAuthWebStorage()
+
 	data, err := createdPage.ExecuteActions(ctx, actions)
 	if options.OnNavigationResponse != nil {
 		if resp := createdPage.NavigationResponse(); resp != nil {
@@ -263,6 +288,10 @@ func (i *Instance) Run(ctx *contextargs.Context, actions []*Action, payloads map
 		data["all_headers"] = headers
 		data["status_code"] = fmt.Sprint(resp.StatusCode)
 		addResponseVariables(data, resp, httpCookies)
+		// Let any dynamic auth secret inspect the navigation status so an
+		// expired session (reauth-status-codes) is re-authenticated before
+		// the next headless navigation, matching the HTTP protocol.
+		createdPage.notifyAuthResponse(resp.StatusCode)
 	}
 
 	successfulPageCreation = true // avoid closing the page in case of success in deferred function

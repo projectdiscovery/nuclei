@@ -160,6 +160,7 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		Timeout:       pageTimeout,
 		DisableCookie: request.DisableCookie,
 		Options:       request.options.Options,
+		AuthProvider:  request.options.AuthProvider,
 		EvalContext:   request.options.EvalContext(),
 		// the user agent belongs to this request, so it travels with the page
 		// rather than through the shared browser

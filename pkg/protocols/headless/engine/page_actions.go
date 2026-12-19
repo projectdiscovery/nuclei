@@ -443,6 +443,7 @@ func (p *Page) NavigateURL(action *Action, out ActionData) error {
 
 	mergeNavigateParams(parsedURL, p.inputURL)
 
+	p.prepareAuthForNavigation(parsedURL)
 	historyStart := p.historyLen()
 	if err := p.page.Navigate(parsedURL.String()); err != nil {
 		return errkit.Wrapf(err, "could not navigate to url %s", parsedURL.String())

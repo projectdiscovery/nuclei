@@ -2,6 +2,7 @@ package authprovider
 
 import (
 	"fmt"
+	"io"
 	"net/url"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
@@ -14,6 +15,8 @@ var (
 
 var (
 	_ AuthProvider = &FileAuthProvider{}
+	_ io.Closer    = &FileAuthProvider{}
+	_ io.Closer    = &MultiAuthProvider{}
 )
 
 // AuthProvider is an interface for auth providers
@@ -37,19 +40,32 @@ type AuthProvider interface {
 	PreFetchSecrets() error
 }
 
+// Close releases any in-memory session material held by provider (e.g.
+// cookies/tokens/web storage captured by an auto-login dynamic secret).
+// Providers opt in by implementing io.Closer; others are left untouched.
+func Close(provider AuthProvider) error {
+	if closer, ok := provider.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
+}
+
 // AuthProviderOptions contains options for the auth provider
 type AuthProviderOptions struct {
 	// File based auth provider options
 	SecretsFiles []string
 	// LazyFetchSecret is a callback for lazy fetching of dynamic secrets
 	LazyFetchSecret authx.LazyFetchSecret
+	// AutoLoginOptions carries scan-level browser/runtime configuration into
+	// auto-login dynamic secrets (user-agent, headers, proxy, CDP, etc.). May be nil.
+	AutoLoginOptions *authx.AutoLoginRuntimeOptions
 }
 
 // NewAuthProvider creates a new auth provider from the given options
 func NewAuthProvider(options *AuthProviderOptions) (AuthProvider, error) {
 	var providers []AuthProvider
 	for _, file := range options.SecretsFiles {
-		provider, err := NewFileAuthProvider(file, options.LazyFetchSecret)
+		provider, err := NewFileAuthProvider(file, options.LazyFetchSecret, options.AutoLoginOptions)
 		if err != nil {
 			return nil, err
 		}
