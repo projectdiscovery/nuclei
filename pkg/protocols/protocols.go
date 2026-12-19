@@ -239,14 +239,6 @@ func (e *ExecutorOptions) RateLimitTakeContext(ctx context.Context, host string)
 			return nil
 		}
 	}
-	// The code below can race and there isn't a great way to fix this without adding an idempotent
-	// function to the rate limiter implementation. For now, stick with whatever rate is already set.
-	/*
-		if e.RateLimiter.GetLimit() != uint(e.Options.RateLimit) {
-			e.RateLimiter.SetLimit(uint(e.Options.RateLimit))
-			e.RateLimiter.SetDuration(e.Options.RateLimitDuration)
-		}
-	*/
 	if e.RateLimiter != nil {
 		return e.RateLimiter.TakeContext(ctx)
 	}
