@@ -2408,6 +2408,26 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			outputEvent = generators.MergeMaps(outputEvent, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 		}
 		hostname = hostWithoutPort(hostname)
+		// The command is built at most once per response, however many of the
+		// paths below ask for it.
+		var curlCommand string
+		curlBuilt := false
+		buildCurlCommand := func() string {
+			if !curlBuilt {
+				curlCommand = request.curlCommandFor(generatedRequest, resp)
+				curlBuilt = true
+			}
+			return curlCommand
+		}
+		// A matcher or extractor can read the curl command itself, and a
+		// template that matches on an interactsh callback builds its Result
+		// from this event when the callback arrives, without ever running the
+		// matched-event callback below. Both read the command from the event,
+		// so it has to be there before the operators run, and before the
+		// numbered parts of the history are recorded from this event.
+		if hasInteractMatchers || request.readsCurlCommand() {
+			outputEvent[curlCommandPart] = buildCurlCommand()
+		}
 		outputEvent["ip"] = outputIP(input.MetaInput.CustomIP, targetHost, hostname, getDialedIP)
 		if input.MetaInput.CustomIP == "" {
 			// try getting cname
@@ -2445,19 +2465,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			interimEvent[ReqURLPatternKey] = generatedRequest.requestURLPattern
 		}
 		isDebug := request.options.Options.Debug || request.options.Options.DebugResponse
-		if hasInteractMatchers || request.requireCurlCommand {
-			// A template that matches on an interactsh callback builds its
-			// Result from this event when the callback arrives, and that path
-			// never runs the matched-event callback below, so the command has
-			// to be in the event already even though this response matches
-			// nothing.
-			interimEvent["curl-command"] = request.curlCommandFor(generatedRequest, resp)
-		}
 		event := eventcreator.CreateEventWithAdditionalOptions(request, interimEvent, isDebug, func(internalWrappedEvent *output.InternalWrappedEvent) {
 			internalWrappedEvent.OperatorsResult.PayloadValues = generatedRequest.meta
 			// The event matched, so a Result is about to be built from this
 			// map and its curl command is read there.
-			internalWrappedEvent.InternalEvent["curl-command"] = request.curlCommandFor(generatedRequest, resp)
+			internalWrappedEvent.InternalEvent[curlCommandPart] = buildCurlCommand()
 			if internalWrappedEvent.InternalEvent["response"] == "" || internalWrappedEvent.InternalEvent["response"] == nil {
 				internalWrappedEvent.InternalEvent["response"] = getFullResponse()
 			}
@@ -2490,7 +2502,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					event["response"] = getFullResponse()
 				}
 				// A global matcher builds its own Result from this map.
-				event["curl-command"] = request.curlCommandFor(generatedRequest, resp)
+				event[curlCommandPart] = buildCurlCommand()
 				callback(eventcreator.CreateEventWithOperatorResults(request, event, result))
 			})
 		}

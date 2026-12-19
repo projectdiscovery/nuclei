@@ -319,6 +319,26 @@ func (g *generatedRequest) body() []byte {
 	return nil
 }
 
+// curlCommandPart is the event field a reported result carries its curl
+// command in. A template can read it like any other part, by name or, with
+// req-condition, by its numbered form.
+const curlCommandPart = "curl-command"
+
+// readsCurlCommand reports whether an event this request produces has to
+// carry its curl command before the operators run: a matcher or extractor of
+// the request can read the field by name, and a global matcher is run against
+// every event it is given, so it can read the field from this one.
+func (request *Request) readsCurlCommand() bool {
+	if request == nil {
+		return false
+	}
+	if request.requireCurlCommand {
+		return true
+	}
+	return reads(request, request.options.Flow, curlCommandPart) ||
+		request.options.GlobalMatchers.Reads(curlCommandPart)
+}
+
 // curlCommandBuilds counts the curl commands built for reporting. Tests in
 // this package read it to prove the work is skipped for requests that cannot
 // produce a result.

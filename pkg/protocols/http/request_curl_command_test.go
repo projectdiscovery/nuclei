@@ -13,6 +13,7 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
@@ -152,4 +153,71 @@ func TestCurlCommandBuiltForMatchedRequest(t *testing.T) {
 	command, err := http2curl.GetCurlCommand(sent)
 	require.NoError(t, err)
 	require.Equal(t, command.String(), result.CURLCommand)
+}
+
+// TestCurlCommandBuiltForMatcherThatReadsIt pins that a matcher reading the
+// curl command itself sees it: the field is part of the event the operators
+// are run against, not only of the one a result is built from, even when the
+// template has no interactsh matcher and the request is not clustered.
+func TestCurlCommandBuiltForMatcherThatReadsIt(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("hello"))
+	}))
+	defer server.Close()
+
+	request := curlTestRequest("curl-part", "{{BaseURL}}/curl-part", http.StatusOK)
+	// The only thing this template matches on is the command of the request
+	// that was sent, which the response alone does not carry.
+	request.Matchers = []*matchers.Matcher{{
+		Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+		Part:  "curl-command",
+		Words: []string{"X-Curl-Test: one"},
+	}}
+
+	curlCommandBuilds.Store(0)
+	events := runCurlTestRequest(t, request, server.URL)
+
+	require.Equal(t, int64(1), curlCommandBuilds.Load(),
+		"a matcher that reads the command builds it once, before the matchers run")
+	var result *output.ResultEvent
+	for _, event := range events {
+		if len(event.Results) > 0 {
+			result = event.Results[0]
+		}
+	}
+	require.NotNil(t, result, "a matcher on curl-command must still match")
+	require.Contains(t, result.CURLCommand, "X-Curl-Test: one")
+}
+
+// TestCurlCommandReadByExtractor pins the same for an extractor: it reads the
+// command from the event before the result is built.
+func TestCurlCommandReadByExtractor(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("hello"))
+	}))
+	defer server.Close()
+
+	request := curlTestRequest("curl-extract", "{{BaseURL}}/curl-extract", http.StatusOK)
+	request.Extractors = []*extractors.Extractor{{
+		Name:  "sent-command",
+		Type:  extractors.ExtractorTypeHolder{ExtractorType: extractors.RegexExtractor},
+		Part:  "curl-command",
+		Regex: []string{`X-Curl-Test: one`},
+	}}
+
+	curlCommandBuilds.Store(0)
+	events := runCurlTestRequest(t, request, server.URL)
+
+	require.Equal(t, int64(1), curlCommandBuilds.Load(),
+		"an extractor that reads the command builds it once, before the extractors run")
+	var result *output.ResultEvent
+	for _, event := range events {
+		if len(event.Results) > 0 {
+			result = event.Results[0]
+		}
+	}
+	require.NotNil(t, result)
+	require.Equal(t, []string{"X-Curl-Test: one"}, result.ExtractedResults)
 }
