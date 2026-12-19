@@ -205,7 +205,7 @@ func (r *requestGenerator) Make(ctx context.Context, input *contextargs.Context,
 
 	// defaultreqvars are vars generated from request/input ex: {{baseURL}}, {{Host}} etc
 	// contextargs generate extra vars that may/may not be available always (ex: "ip")
-	defaultReqVars := protocolutils.GenerateVariables(parsed, hasTrailingSlash, contextargs.GenerateVariables(input))
+	defaultReqVars := r.defaultRequestVars(parsed, hasTrailingSlash, input)
 	// optionvars are vars passed from CLI or env variables
 	optionVars := generators.BuildPayloadFromOptions(r.request.options.Options)
 
