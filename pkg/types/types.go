@@ -1061,6 +1061,13 @@ func (options *Options) defaultLoadHelperFile(helperFile, templatePath string, c
 		}
 		helperFile = absPath
 	}
+	info, err := os.Stat(helperFile)
+	if err != nil {
+		return nil, errkit.Wrapf(err, "could not stat file %v", helperFile)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errkit.Newf("helper file %v is not a regular file", helperFile)
+	}
 	f, err := os.Open(helperFile)
 	if err != nil {
 		return nil, errkit.Wrapf(err, "could not open file %v", helperFile)

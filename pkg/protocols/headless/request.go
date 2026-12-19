@@ -95,7 +95,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 			}
 
 			renderedValue, err := render.RenderMap(render.MapInput{
-				Options:      request.options.GetOptions(),
+				EvalContext:  request.options.EvalContext(),
 				Source:       value,
 				Data:         vars,
 				Values:       generators.MergeMaps(value, vars),
@@ -160,6 +160,7 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		Timeout:       pageTimeout,
 		DisableCookie: request.DisableCookie,
 		Options:       request.options.Options,
+		EvalContext:   request.options.EvalContext(),
 		// the user agent belongs to this request, so it travels with the page
 		// rather than through the shared browser
 		UserAgent: requestAgent,
