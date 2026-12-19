@@ -13,6 +13,66 @@ import (
 	sliceutil "github.com/projectdiscovery/utils/slice"
 )
 
+// numericParameterLimit returns the widest positive number strconv.Atoi accepts
+// on this platform and the magnitude of the widest negative one. Atoi parses
+// into an int, so a 32-bit build accepts a narrower range than a 64-bit one,
+// and the release matrix ships 386 and arm targets as well as 64-bit ones.
+func numericParameterLimit(intSize int) (maxDigits, minMagnitude string) {
+	if intSize == 32 {
+		return "2147483647", "2147483648"
+	}
+	return "9223372036854775807", "9223372036854775808"
+}
+
+// maxNumericParameterLen is the widest number written out in decimal that
+// strconv.Atoi accepts here. A parameter with more digits than that after its
+// leading zeros does not parse as a number, which is what Atoi would answer.
+var (
+	maxIntDigits, minIntMagnitude = numericParameterLimit(strconv.IntSize)
+	maxNumericParameterLen        = len(maxIntDigits)
+)
+
+// isNumericParameter reports whether parameter is a number, the way
+// strconv.Atoi would: an optional sign, then digits, with leading zeros
+// allowed. It reads the string without allocating, so a parameter that is a
+// whole request body costs no copy.
+func isNumericParameter(parameter string) bool {
+	digits := parameter
+	if digits == "" {
+		return false
+	}
+	negative := false
+	if digits[0] == '+' || digits[0] == '-' {
+		negative = digits[0] == '-'
+		digits = digits[1:]
+		if digits == "" {
+			return false
+		}
+	}
+	for len(digits) > 0 && digits[0] == '0' {
+		digits = digits[1:]
+	}
+	if len(digits) > maxNumericParameterLen {
+		return false
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return false
+		}
+	}
+	if len(digits) == maxNumericParameterLen {
+		// A number this wide only parses when it fits in an int.
+		limit := maxIntDigits
+		if negative {
+			limit = minIntMagnitude
+		}
+		if digits > limit {
+			return false
+		}
+	}
+	return true
+}
+
 // executePartRule executes part rules based on type
 func (rule *Rule) executePartRule(input *ExecuteRuleInput, payload ValueOrKeyValue, component component.Component) error {
 	return rule.executePartComponent(input, payload, component)
@@ -178,7 +238,11 @@ func (rule *Rule) execWithInput(input *ExecuteRuleInput, httpReq *retryablehttp.
 	// or if the parameter is empty and the parameter value is not empty
 	// replace it with the parameter value
 	actualParameter := parameter
-	if _, err := strconv.Atoi(parameter); err == nil || (parameter == "" && parameterValue != "") {
+	// A numeric parameter is an index into the component. The check reads the
+	// digits itself instead of asking strconv.Atoi, because for a raw body the
+	// parameter is the body itself and Atoi allocates a copy of a megabyte
+	// string only to report that it is not a number.
+	if isNumericParameter(parameter) || (parameter == "" && parameterValue != "") {
 		actualParameter = parameterValue
 	}
 	// If the parameter is frequent, skip it if the option is enabled.
