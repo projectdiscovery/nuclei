@@ -114,6 +114,29 @@ func ResolveOverride(ctx context.Context, hostname string) string {
 	return ip
 }
 
+// ReplaceValues sets every value in values and drops every key in drop in one
+// step. A caller that replaces a value together with the aliases an earlier
+// write left for it needs both halves to land together: a reader that saw the
+// new value beside an alias of the value it replaced would resolve the alias to
+// something the workflow no longer has.
+func (ctx *Context) ReplaceValues(values map[string]interface{}, drop []string) {
+	ctx.args.Lock()
+	for _, key := range drop {
+		delete(ctx.args.Map, key)
+	}
+	for key, value := range values {
+		ctx.args.Map[key] = value
+	}
+	ctx.args.Unlock()
+
+	for _, key := range drop {
+		ctx.clearTemplateVariable(key)
+	}
+	for key := range values {
+		ctx.clearTemplateVariable(key)
+	}
+}
+
 // Set the specific key-value pair
 func (ctx *Context) Set(key string, value interface{}) {
 	_ = ctx.args.Set(key, value)

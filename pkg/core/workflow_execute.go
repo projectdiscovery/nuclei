@@ -41,11 +41,25 @@ func (e *Engine) executeWorkflow(ctx *scan.ScanContext, w *workflows.Workflow) b
 
 	for _, template := range w.Workflows {
 		newCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
+		extracted := newStepExtracts()
 		// Root steps do not own a waitgroup slot.
-		err := e.runWorkflowStep(template, newCtx, results, swg, &pending, nil)
+		err := e.runWorkflowStep(template, newCtx, results, swg, &pending, nil, extracted)
 		if err != nil {
 			gologger.Warning().Msgf(workflowStepExecutionError, template.Template, err)
 		}
+		// A step works on its own copy of the input, so the values it extracted
+		// are carried back here: a later step references them by name, and the
+		// workflow shares one execution environment. Only what the step
+		// extracted is carried, not every key its input holds: a protocol also
+		// writes things like the resolved base URL into that input, and those
+		// belong to the step that sent the request, not to the workflow store
+		// every later step reads.
+		written := extracted.snapshot()
+		var staleAliases []string
+		for key, value := range written {
+			staleAliases = append(staleAliases, staleExtractAliases(ctx.Input, key, value)...)
+		}
+		ctx.Input.ReplaceValues(written, staleAliases)
 	}
 
 	pending.Wait()
@@ -74,10 +88,14 @@ func slotRelease(swg *syncutil.AdaptiveWaitGroup) func() {
 // pending is incremented for every child step before it starts, and each child
 // calls Done when it returns, so the root can wait for the whole tree.
 //
+// extracted records the values this step wrote into its own input, which is what
+// the workflow store receives when the step returns.
+//
 //nolint:cyclop,funlen,gocognit // a step's executers, matchers and child steps share its match result and slot
 func (e *Engine) runWorkflowStep(
 	template *workflows.WorkflowTemplate, ctx *scan.ScanContext, results *atomic.Bool,
 	swg *syncutil.AdaptiveWaitGroup, pending *sync.WaitGroup, releaseSlot func(),
+	extracted *stepExtracts,
 ) error {
 	var firstMatched bool
 	var err error
@@ -99,11 +117,21 @@ func (e *Engine) runWorkflowStep(
 					}
 
 					if result.OperatorsResult != nil && result.OperatorsResult.Extracts != nil {
-						setWorkflowExtracts(ctx.Input, result.OperatorsResult.Extracts)
+						extracted.record(setWorkflowExtracts(ctx.Input, result.OperatorsResult.Extracts))
 					}
 				}
 				_, err = executer.Executer.ExecuteWithResults(ctx)
 			} else {
+				// The extracts of a step belong to the workflow, not only to the
+				// step's subtemplates: a later step referencing one of them reads
+				// it from the step input.
+				ctx.OnResult = func(result *output.InternalWrappedEvent) {
+					if result == nil || result.OperatorsResult == nil || result.OperatorsResult.Extracts == nil {
+						return
+					}
+					extracted.record(setWorkflowExtracts(ctx.Input, result.OperatorsResult.Extracts))
+				}
+
 				var matched bool
 				matched, err = executer.Executer.Execute(ctx)
 				if matched {
@@ -137,7 +165,7 @@ func (e *Engine) runWorkflowStep(
 				}
 
 				if event.OperatorsResult.Extracts != nil {
-					setWorkflowExtracts(ctx.Input, event.OperatorsResult.Extracts)
+					extracted.record(setWorkflowExtracts(ctx.Input, event.OperatorsResult.Extracts))
 				}
 
 				for _, matcher := range template.Matchers {
@@ -164,7 +192,7 @@ func (e *Engine) runWorkflowStep(
 							// clone the Input so that other parallel executions won't overwrite the shared variables when subsequent templates are running
 							subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
 
-							stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, pending, release)
+							stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, pending, release, extracted)
 							if stepErr != nil {
 								gologger.Warning().Msgf(workflowStepExecutionError, subtemplate.Template, stepErr)
 							}
@@ -204,7 +232,7 @@ func (e *Engine) runWorkflowStep(
 				// create a new context with the same input but with unset callbacks
 				subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
 
-				stepErr := e.runWorkflowStep(template, subCtx, results, swg, pending, release)
+				stepErr := e.runWorkflowStep(template, subCtx, results, swg, pending, release, extracted)
 				if stepErr != nil {
 					gologger.Warning().Msgf(workflowStepExecutionError, template.Template, stepErr)
 				}
@@ -237,21 +265,91 @@ func (e *Engine) syncWorkflowInputToTemplateCtx(executer *workflows.ProtocolExec
 //
 // Extracts without values are skipped: a scalar cannot be rendered from them
 // and there is nothing to index.
-func setWorkflowExtracts(input *contextargs.Context, extracts map[string][]string) {
+// It returns the values it wrote, which the step hands to the workflow store.
+func setWorkflowExtracts(input *contextargs.Context, extracts map[string][]string) map[string]interface{} {
 	if input == nil {
-		return
+		return nil
 	}
+	written := make(map[string]interface{}, len(extracts))
 	for k, v := range extracts {
 		switch len(v) {
 		case 0:
 			continue
 		case 1:
 			input.Set(k, v[0])
+			written[k] = v[0]
 		default:
 			for vIdx, vVal := range v {
-				input.Set(fmt.Sprintf("%s%d", k, vIdx), vVal)
+				alias := fmt.Sprintf("%s%d", k, vIdx)
+				input.Set(alias, vVal)
+				written[alias] = vVal
 			}
 			input.Set(k, v)
+			written[k] = v
 		}
 	}
+	return written
+}
+
+// stepExtracts records what a step wrote into its own input. The workflow store
+// receives these values and nothing else from that input.
+type stepExtracts struct {
+	mu     sync.Mutex
+	values map[string]interface{}
+}
+
+func newStepExtracts() *stepExtracts {
+	return &stepExtracts{values: make(map[string]interface{})}
+}
+
+func (s *stepExtracts) record(written map[string]interface{}) {
+	if s == nil || len(written) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key, value := range written {
+		s.values[key] = value
+	}
+}
+
+func (s *stepExtracts) snapshot() map[string]interface{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]interface{}, len(s.values))
+	for key, value := range s.values {
+		out[key] = value
+	}
+	return out
+}
+
+// staleExtractAliases returns the numeric aliases an earlier write of key left
+// behind and this one no longer covers: a key: [a, b] extract also writes key0
+// and key1, so a later step writing key: [c] must not leave key1 behind for a
+// step that references it. Only the aliases the value being replaced accounts
+// for are returned, so a workflow variable that merely looks like an alias of
+// another name is left alone.
+func staleExtractAliases(shared *contextargs.Context, key string, value interface{}) []string {
+	previous, ok := shared.Get(key)
+	if !ok {
+		return nil
+	}
+	previousValues, ok := previous.([]string)
+	if !ok {
+		return nil
+	}
+
+	written := 0
+	if values, ok := value.([]string); ok {
+		written = len(values)
+	}
+	if written >= len(previousValues) {
+		return nil
+	}
+
+	stale := make([]string, 0, len(previousValues)-written)
+	for index := written; index < len(previousValues); index++ {
+		stale = append(stale, fmt.Sprintf("%s%d", key, index))
+	}
+	return stale
 }
