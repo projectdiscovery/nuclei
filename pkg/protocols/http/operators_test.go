@@ -14,6 +14,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/baseline"
 )
 
 func TestResponseToDSLMap(t *testing.T) {
@@ -319,7 +320,7 @@ func TestHTTPMakeResult(t *testing.T) {
 
 	// a catch-all baseline match clamps confidence down for in-band matches.
 	delete(event, "interactsh_protocol")
-	event[BaselineMatchedKey] = true
+	event[baseline.BaselineMatchedKey] = true
 	baselineEvent := &output.InternalWrappedEvent{InternalEvent: event, OperatorsResult: finalEvent.OperatorsResult}
 	baselineResults := request.MakeResultEvent(baselineEvent)
 	require.NotEmpty(t, baselineResults, "expected a baseline result event")

@@ -34,6 +34,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/baseline"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
@@ -2474,7 +2475,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			// finding is likely a false positive, so flag it for the scorer.
 			if request.options.BaselineCache != nil && internalWrappedEvent.OperatorsResult.Matched {
 				if request.baselineMatched(input, generatedRequest) {
-					internalWrappedEvent.InternalEvent[BaselineMatchedKey] = true
+					internalWrappedEvent.InternalEvent[baseline.BaselineMatchedKey] = true
 				}
 			}
 		})

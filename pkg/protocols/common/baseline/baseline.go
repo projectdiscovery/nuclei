@@ -17,6 +17,10 @@ import "sync"
 // very large scans; beyond it, baselines are still fetched but not retained.
 const maxHosts = 10000
 
+// BaselineMatchedKey marks an event whose match also fired against the host's
+// catch-all baseline, signalling the scorer to lower confidence.
+const BaselineMatchedKey = "baseline_matched"
+
 // Map is a learned baseline: the DSL field map produced from the control
 // response, suitable for replaying a template's compiled operators against.
 type Map = map[string]interface{}

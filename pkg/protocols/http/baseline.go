@@ -23,10 +23,6 @@ import (
 // ErrNoClient is returned when no http client is available to fetch the baseline.
 var ErrNoClient = errors.New("no http client available for baseline request")
 
-// BaselineMatchedKey marks an event whose match also fired against the host's
-// catch-all baseline, signalling the scorer to lower confidence.
-const BaselineMatchedKey = "baseline_matched"
-
 // baselineMatched reports whether this template's matchers also fire against the
 // host's catch-all baseline: a control request to a path that almost certainly
 // does not exist. When they do, the match is not specific to the target (the

@@ -629,13 +629,12 @@ func isOutOfBandConfirmed(ops *operators.Operators, event output.InternalEvent) 
 
 // isCatchAllBaselineMatch reports whether the match also fired against the
 // host's catch-all baseline (set by the HTTP baseline detector), indicating a
-// likely false positive. The key mirrors http.BaselineMatchedKey; it is not
-// referenced directly to avoid an import cycle.
+// likely false positive.
 func isCatchAllBaselineMatch(event output.InternalEvent) bool {
 	if event == nil {
 		return false
 	}
-	matched, _ := event["baseline_matched"].(bool)
+	matched, _ := event[baseline.BaselineMatchedKey].(bool)
 	return matched
 }
 
