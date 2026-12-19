@@ -1,0 +1,553 @@
+package ftp
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	libnet "github.com/projectdiscovery/nuclei/v3/pkg/js/libs/net"
+)
+
+const (
+	defaultTimeout   = 10 * time.Second
+	maxResponseLines = 1024
+	maxResponseBytes = 64 * 1024
+)
+
+type (
+	// ConnectOptions contains connection options for an FTP server.
+	// @example
+	// ```javascript
+	// const ftp = require('nuclei/ftp');
+	// const opts = new ftp.ConnectOptions();
+	// opts.StartTLS = true;
+	// opts.Timeout = 5;
+	// ```
+	ConnectOptions struct {
+		TLS                bool  `json:"tls,omitempty"`
+		StartTLS           bool  `json:"starttls,omitempty"`
+		InsecureSkipVerify *bool `json:"insecure_skip_verify,omitempty"`
+		Timeout            int   `json:"timeout,omitempty"`
+	}
+
+	// ConnectResult is the response returned by an FTP connection or command.
+	// @example
+	// ```javascript
+	// const ftp = require('nuclei/ftp');
+	// const client = new ftp.Client();
+	// const res = client.Connect('ftp.example.com', 21);
+	// log(res.Success, res.Code, res.Banner);
+	// ```
+	ConnectResult struct {
+		Success    bool   `json:"success"`
+		Code       int    `json:"code,omitempty"`
+		Banner     string `json:"banner,omitempty"`
+		Message    string `json:"message,omitempty"`
+		TLSEnabled bool   `json:"tls_enabled,omitempty"`
+	}
+
+	// Client is an FTP/FTPS client for checking FTP banners, anonymous access, authentication, and server capabilities.
+	// @example
+	// ```javascript
+	// const ftp = require('nuclei/ftp');
+	// const client = new ftp.Client();
+	// const res = client.Connect('ftp.example.com', 21);
+	// if (res.Success && client.Login('anonymous', 'anonymous@example.com')) {
+	//     const feats = client.Features();
+	//     log(feats);
+	// }
+	// client.Close();
+	// ```
+	Client struct {
+		conn       net.Conn
+		reader     *bufio.Reader
+		tlsEnabled bool
+		timeout    time.Duration
+		mu         sync.Mutex
+	}
+)
+
+func resolveOptions(opts ...ConnectOptions) (useTLS bool, startTLS bool, insecure bool, timeout time.Duration) {
+	insecure = true
+	timeout = defaultTimeout
+	if len(opts) == 0 {
+		return
+	}
+	o := opts[0]
+	useTLS = o.TLS
+	startTLS = o.StartTLS
+	if o.InsecureSkipVerify != nil {
+		insecure = *o.InsecureSkipVerify
+	}
+	if o.Timeout > 0 {
+		timeout = time.Duration(o.Timeout) * time.Second
+	}
+	return
+}
+
+func validateSingleLine(s string) error {
+	if strings.ContainsAny(s, "\r\n\x00") {
+		return errors.New("invalid control character in FTP argument")
+	}
+	return nil
+}
+
+func effectiveDeadline(ctx context.Context, timeout time.Duration) time.Time {
+	dl := time.Now().Add(timeout)
+	if ctx != nil {
+		if ctxDL, ok := ctx.Deadline(); ok && ctxDL.Before(dl) {
+			return ctxDL
+		}
+	}
+	return dl
+}
+
+func dialFTP(ctx context.Context, host string, port int, useTLS, insecure bool, timeout time.Duration) (net.Conn, error) {
+	if host == "" || port <= 0 || port > 65535 {
+		return nil, fmt.Errorf("invalid host or port")
+	}
+
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	conn, err := libnet.Dial(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+
+	_ = conn.SetDeadline(effectiveDeadline(ctx, timeout))
+
+	if useTLS {
+		tlsConn := tls.Client(conn, &tls.Config{
+			InsecureSkipVerify: insecure,
+			MinVersion:         tls.VersionTLS12,
+			ServerName:         host,
+		})
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("TLS handshake failed: %w", err)
+		}
+		conn = tlsConn
+		_ = conn.SetDeadline(effectiveDeadline(ctx, timeout))
+	}
+
+	return conn, nil
+}
+
+// readLineBounded reads a single '\n'-terminated line without buffering more than remaining bytes in memory.
+func readLineBounded(r *bufio.Reader, remaining int) (string, error) {
+	var buf []byte
+	for {
+		frag, err := r.ReadSlice('\n')
+		if len(buf)+len(frag) > remaining {
+			return "", errors.New("FTP response exceeded maximum size")
+		}
+		buf = append(buf, frag...)
+		if err == nil {
+			return string(buf), nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if len(buf) > 0 && errors.Is(err, io.EOF) {
+			return string(buf), io.EOF
+		}
+		return "", err
+	}
+}
+
+// readResponse reads a single-line or RFC 959 multi-line FTP reply, bounded by maxResponseLines and maxResponseBytes.
+func readResponse(r *bufio.Reader) (int, string, []string, error) {
+	var lines []string
+	var totalBytes int
+	expectedCode := -1
+
+	for len(lines) < maxResponseLines {
+		if totalBytes >= maxResponseBytes {
+			return 0, "", nil, errors.New("FTP response exceeded maximum size")
+		}
+		line, err := readLineBounded(r, maxResponseBytes-totalBytes)
+		totalBytes += len(line)
+		if err != nil && len(line) == 0 {
+			if errors.Is(err, io.EOF) {
+				return 0, "", nil, io.EOF
+			}
+			return 0, "", nil, err
+		}
+
+		trimmed := strings.TrimRight(line, "\r\n")
+		lines = append(lines, trimmed)
+
+		if expectedCode < 0 {
+			if len(trimmed) < 3 {
+				return 0, "", nil, fmt.Errorf("malformed FTP response line: %q", trimmed)
+			}
+			code, convErr := strconv.Atoi(trimmed[:3])
+			if convErr != nil {
+				return 0, "", nil, fmt.Errorf("invalid FTP response code: %q", trimmed)
+			}
+			if len(trimmed) == 3 || trimmed[3] == ' ' {
+				msg := ""
+				if len(trimmed) > 4 {
+					msg = trimmed[4:]
+				}
+				return code, msg, lines, nil
+			}
+			if trimmed[3] != '-' {
+				return 0, "", nil, fmt.Errorf("malformed FTP response separator: %q", trimmed)
+			}
+			expectedCode = code
+		} else {
+			prefix := fmt.Sprintf("%03d ", expectedCode)
+			if strings.HasPrefix(trimmed, prefix) || trimmed == fmt.Sprintf("%03d", expectedCode) {
+				return expectedCode, strings.Join(lines, "\n"), lines, nil
+			}
+		}
+
+		if err != nil {
+			return 0, "", nil, err
+		}
+	}
+
+	return 0, "", nil, errors.New("FTP response exceeded maximum line count")
+}
+
+// IsFTP checks whether the target host:port is running an FTP service.
+// @example
+// ```javascript
+// const ftp = require('nuclei/ftp');
+// const isFtp = ftp.IsFTP('ftp.example.com', 21);
+// log(isFtp);
+// ```
+func IsFTP(ctx context.Context, host string, port int) (bool, error) {
+	client := &Client{}
+	res, err := client.Connect(ctx, host, port)
+	if err != nil {
+		return false, err
+	}
+	_ = client.Close()
+	return res.Success && res.Code == 220, nil
+}
+
+// GrabBanner connects to an FTP server and returns its 220 greeting banner.
+// @example
+// ```javascript
+// const ftp = require('nuclei/ftp');
+// const banner = ftp.GrabBanner('ftp.example.com', 21);
+// log(banner);
+// ```
+func GrabBanner(ctx context.Context, host string, port int) (string, error) {
+	client := &Client{}
+	res, err := client.Connect(ctx, host, port)
+	if err != nil {
+		return "", err
+	}
+	_ = client.Close()
+	if !res.Success {
+		return "", fmt.Errorf("unexpected FTP greeting code %d: %s", res.Code, res.Message)
+	}
+	return res.Banner, nil
+}
+
+// IsAnonymousAllowed checks whether an FTP server permits anonymous login.
+// @example
+// ```javascript
+// const ftp = require('nuclei/ftp');
+// const allowed = ftp.IsAnonymousAllowed('ftp.example.com', 21);
+// log(allowed);
+// ```
+func IsAnonymousAllowed(ctx context.Context, host string, port int) (bool, error) {
+	return CheckLogin(ctx, host, port, "anonymous", "anonymous@example.com")
+}
+
+// CheckLogin connects to an FTP server and tests authentication with the given credentials.
+// @example
+// ```javascript
+// const ftp = require('nuclei/ftp');
+// const ok = ftp.CheckLogin('ftp.example.com', 21, 'admin', 'password');
+// log(ok);
+// ```
+func CheckLogin(ctx context.Context, host string, port int, username, password string) (bool, error) {
+	client := &Client{}
+	res, err := client.Connect(ctx, host, port)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = client.Close() }()
+
+	if !res.Success {
+		return false, nil
+	}
+	return client.Login(ctx, username, password)
+}
+
+// Connect establishes a connection to an FTP/FTPS server and reads its greeting banner.
+// @example
+// ```javascript
+// const ftp = require('nuclei/ftp');
+// const client = new ftp.Client();
+// const res = client.Connect('ftp.example.com', 21);
+// log(res.Success, res.Banner);
+// ```
+func (c *Client) Connect(ctx context.Context, host string, port int, opts ...ConnectOptions) (ConnectResult, error) {
+	useTLS, startTLS, insecure, timeout := resolveOptions(opts...)
+
+	conn, err := dialFTP(ctx, host, port, useTLS, insecure, timeout)
+	if err != nil {
+		return ConnectResult{}, err
+	}
+
+	reader := bufio.NewReaderSize(conn, 4096)
+	code, msg, _, err := readResponse(reader)
+	if err != nil {
+		_ = conn.Close()
+		return ConnectResult{}, err
+	}
+
+	result := ConnectResult{
+		Success:    code == 220,
+		Code:       code,
+		Banner:     msg,
+		Message:    msg,
+		TLSEnabled: useTLS,
+	}
+
+	if code == 220 && startTLS && !useTLS {
+		_ = conn.SetDeadline(effectiveDeadline(ctx, timeout))
+		if _, err := fmt.Fprintf(conn, "AUTH TLS\r\n"); err != nil {
+			_ = conn.Close()
+			return ConnectResult{}, err
+		}
+		authCode, authMsg, _, err := readResponse(reader)
+		if err != nil {
+			_ = conn.Close()
+			return ConnectResult{}, err
+		}
+		if authCode != 234 {
+			_ = conn.Close()
+			return ConnectResult{
+				Success: false,
+				Code:    authCode,
+				Banner:  msg,
+				Message: authMsg,
+			}, nil
+		}
+
+		tlsConn := tls.Client(conn, &tls.Config{
+			InsecureSkipVerify: insecure,
+			MinVersion:         tls.VersionTLS12,
+			ServerName:         host,
+		})
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return ConnectResult{}, fmt.Errorf("AUTH TLS handshake failed: %w", err)
+		}
+		conn = tlsConn
+		reader = bufio.NewReaderSize(conn, 4096)
+		result.TLSEnabled = true
+	}
+
+	c.mu.Lock()
+	if c.conn != nil {
+		_ = c.conn.Close()
+	}
+	c.conn = conn
+	c.reader = reader
+	c.tlsEnabled = result.TLSEnabled
+	c.timeout = timeout
+	c.mu.Unlock()
+
+	return result, nil
+}
+
+func (c *Client) invalidateLocked() {
+	if c.conn != nil {
+		_ = c.conn.Close()
+		c.conn = nil
+	}
+	c.reader = nil
+	c.tlsEnabled = false
+}
+
+func (c *Client) sendAndReadLocked(ctx context.Context, cmd string) (int, string, []string, error) {
+	if c.conn == nil || c.reader == nil {
+		return 0, "", nil, errors.New("FTP client is not connected")
+	}
+	if err := validateSingleLine(cmd); err != nil {
+		return 0, "", nil, err
+	}
+	timeout := c.timeout
+	if timeout <= 0 {
+		timeout = defaultTimeout
+	}
+	_ = c.conn.SetDeadline(effectiveDeadline(ctx, timeout))
+	if _, err := fmt.Fprintf(c.conn, "%s\r\n", cmd); err != nil {
+		c.invalidateLocked()
+		return 0, "", nil, err
+	}
+	code, msg, lines, err := readResponse(c.reader)
+	if err != nil {
+		c.invalidateLocked()
+		return 0, "", nil, err
+	}
+	return code, msg, lines, nil
+}
+
+// Login authenticates to the connected FTP server using USER and PASS.
+// @example
+// ```javascript
+// const ftp = require('nuclei/ftp');
+// const client = new ftp.Client();
+// client.Connect('ftp.example.com', 21);
+// const ok = client.Login('anonymous', 'anonymous@example.com');
+// log(ok);
+// ```
+func (c *Client) Login(ctx context.Context, username, password string) (bool, error) {
+	if err := validateSingleLine(username); err != nil {
+		return false, err
+	}
+	if err := validateSingleLine(password); err != nil {
+		return false, err
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	code, msg, _, err := c.sendAndReadLocked(ctx, "USER "+username)
+	if err != nil {
+		return false, err
+	}
+
+	if code == 230 || code == 202 {
+		return true, nil
+	}
+	if code != 331 && code != 332 {
+		if code >= 500 && code < 600 {
+			return false, nil
+		}
+		return false, fmt.Errorf("unexpected USER response %d: %s", code, msg)
+	}
+
+	passCode, passMsg, _, err := c.sendAndReadLocked(ctx, "PASS "+password)
+	if err != nil {
+		return false, err
+	}
+	if passCode == 230 || passCode == 202 {
+		return true, nil
+	}
+	if passCode == 530 {
+		return false, nil
+	}
+	return false, fmt.Errorf("unexpected PASS response %d: %s", passCode, passMsg)
+}
+
+// Features queries the server's supported extensions using the FEAT command (RFC 2389).
+// @example
+// ```javascript
+// const ftp = require('nuclei/ftp');
+// const client = new ftp.Client();
+// client.Connect('ftp.example.com', 21);
+// const feats = client.Features();
+// log(feats);
+// ```
+func (c *Client) Features(ctx context.Context) ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	code, msg, lines, err := c.sendAndReadLocked(ctx, "FEAT")
+	if err != nil {
+		return nil, err
+	}
+	if code != 211 {
+		return nil, fmt.Errorf("FEAT failed with code %d: %s", code, msg)
+	}
+
+	var features []string
+	if len(lines) > 2 {
+		for _, ln := range lines[1 : len(lines)-1] {
+			trimmed := strings.TrimSpace(ln)
+			if trimmed != "" {
+				features = append(features, trimmed)
+			}
+		}
+	}
+	return features, nil
+}
+
+// Syst queries the server's operating system type using the SYST command.
+// @example
+// ```javascript
+// const ftp = require('nuclei/ftp');
+// const client = new ftp.Client();
+// client.Connect('ftp.example.com', 21);
+// const sys = client.Syst();
+// log(sys);
+// ```
+func (c *Client) Syst(ctx context.Context) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	code, msg, _, err := c.sendAndReadLocked(ctx, "SYST")
+	if err != nil {
+		return "", err
+	}
+	if code != 215 {
+		return "", fmt.Errorf("SYST failed with code %d: %s", code, msg)
+	}
+	return msg, nil
+}
+
+// Command sends a single raw FTP command and returns the parsed reply.
+// @example
+// ```javascript
+// const ftp = require('nuclei/ftp');
+// const client = new ftp.Client();
+// client.Connect('ftp.example.com', 21);
+// const res = client.Command('STAT');
+// log(res.Code, res.Message);
+// ```
+func (c *Client) Command(ctx context.Context, cmd string) (ConnectResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	code, msg, _, err := c.sendAndReadLocked(ctx, cmd)
+	if err != nil {
+		return ConnectResult{}, err
+	}
+	return ConnectResult{
+		Success:    code >= 200 && code < 400,
+		Code:       code,
+		Message:    msg,
+		TLSEnabled: c.tlsEnabled,
+	}, nil
+}
+
+// Close sends QUIT best-effort and closes the underlying FTP connection.
+// @example
+// ```javascript
+// const ftp = require('nuclei/ftp');
+// const client = new ftp.Client();
+// client.Connect('ftp.example.com', 21);
+// client.Close();
+// ```
+func (c *Client) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.conn == nil {
+		return nil
+	}
+	_ = c.conn.SetDeadline(time.Now().Add(2 * time.Second))
+	_, _ = fmt.Fprintf(c.conn, "QUIT\r\n")
+	err := c.conn.Close()
+	c.conn = nil
+	c.reader = nil
+	c.tlsEnabled = false
+	return err
+}
