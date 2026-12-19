@@ -395,11 +395,23 @@ func TrackDialerAttempt(executionId string) (done func(), ok bool) {
 	if _, present := dialers.Get(executionId); !present {
 		return nil, false
 	}
-	value, _ := dialerAttempts.LoadOrStore(executionId, newDialerAttemptTracker())
+	value, created := dialerAttempts.LoadOrStore(executionId, newDialerAttemptTracker())
 	tracker := value.(*dialerAttemptTracker)
 	tracker.mu.Lock()
 	defer tracker.mu.Unlock()
 	if tracker.closing {
+		return nil, false
+	}
+	// The dialer can close between the check above and this registration: Close
+	// deletes it, and the Close of another execution drops the tracker this id
+	// kept, so the LoadOrStore above can hand back a fresh one. Checking again
+	// under the lock Close takes before it marks the tracker closing means the
+	// attempt is either counted before that wait starts, and so waited for, or
+	// refused here, never counted on a dialer that is already gone.
+	if _, present := dialers.Get(executionId); !present {
+		if created {
+			dialerAttempts.CompareAndDelete(executionId, value)
+		}
 		return nil, false
 	}
 	tracker.active++
@@ -443,6 +455,14 @@ func forgetClosedDialerAttempts(keepId string) {
 		}
 		tracker, ok := value.(*dialerAttemptTracker)
 		if !ok {
+			return true
+		}
+		// Only a tracker whose dialer is gone can be dropped. Close waits, then
+		// closes and deletes the dialer, so a closing tracker whose dialer is
+		// still open belongs to a Close that has not finished: dropping it would
+		// let a registration build a fresh tracker and be counted against a wait
+		// that already ended.
+		if _, present := dialers.Get(id); present {
 			return true
 		}
 		tracker.mu.Lock()

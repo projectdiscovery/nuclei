@@ -298,3 +298,24 @@ func TestDialerAttemptAfterTrackerForgottenIsRefused(t *testing.T) {
 	require.False(t, tracked, "an attempt cannot be counted for an execution whose dialer is closed")
 	require.Nil(t, finish)
 }
+
+// Close waits for the tracked attempts and only then closes and deletes the
+// dialer, and the tracker it marked closing is dropped by a later Close. Until
+// the dialer is gone that tracker has to stay: dropping it earlier lets a
+// registration build a fresh tracker and be counted against a wait that has
+// already ended, so the attempt runs on a dialer nobody keeps open for it.
+func TestTrackerIsKeptWhileItsDialerIsStillOpen(t *testing.T) {
+	executionID := t.Name()
+	initExecution(t, executionID)
+	t.Cleanup(func() { dialerAttempts.Delete(executionID) })
+
+	// The wait Close starts, before it closes and deletes the dialer.
+	waitForDialerAttempts(executionID)
+	// Another engine closes while that dialer is still open, and it drops the
+	// closed trackers it finds.
+	forgetClosedDialerAttempts(t.Name() + "-other")
+
+	finish, tracked := TrackDialerAttempt(executionID)
+	require.False(t, tracked, "a fresh tracker would count an attempt against a wait that already ended")
+	require.Nil(t, finish)
+}
