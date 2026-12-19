@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/govaluate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/stretchr/testify/require"
 )
 
@@ -82,4 +83,28 @@ func TestBindTimeLiteralsKeepsTheBindingApartFromTheNextToken(t *testing.T) {
 
 	_, err := govaluate.NewEvaluableExpression(expression)
 	require.NoError(t, err, "the rewritten expression still parses")
+}
+
+// TestBindTimeLiteralsBracketsTheBinding covers a helper function that shares the
+// generated parameter name. A bare identifier is read as that function when the
+// expression is compiled again, so the binding has to be written as a bracketed
+// parameter.
+func TestBindTimeLiteralsBracketsTheBinding(t *testing.T) {
+	name := resolvedStringParameterPrefix + "0"
+	dsl.HelperFunctions[name] = func(args ...interface{}) (interface{}, error) {
+		return "from-the-function", nil
+	}
+	defer delete(dsl.HelperFunctions, name)
+
+	source := `concat('{{date}}', '-suffix')`
+	resolved := `concat('2026-12-17', '-suffix')`
+	expression, values := BindTimeLiterals(source, resolved, map[string]interface{}{"date": "2026-12-17"}, nil)
+
+	require.Equal(t, "2026-12-17", values[name], "the resolved value is bound under the generated name")
+	compiled, err := govaluate.NewEvaluableExpressionWithFunctions(expression, dsl.HelperFunctions)
+	require.NoError(t, err, "the rewritten expression still compiles")
+
+	got, err := compiled.Evaluate(values)
+	require.NoError(t, err)
+	require.Equal(t, "2026-12-17-suffix", got, "the binding has to be read as the variable, not the function")
 }

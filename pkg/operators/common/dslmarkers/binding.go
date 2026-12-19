@@ -133,7 +133,12 @@ func BindTimeLiterals(source, expression string, data map[string]interface{}, so
 		if start > 0 && isParameterNameByte(expression[start-1]) {
 			rewritten.WriteString(" ")
 		}
+		// The binding is written as a bracketed parameter: a helper function that
+		// happens to share the generated name would otherwise take its place when
+		// the expression is compiled again.
+		rewritten.WriteString("[")
 		rewritten.WriteString(name)
+		rewritten.WriteString("]")
 		if i < len(expression) && isParameterNameByte(expression[i]) {
 			rewritten.WriteString(" ")
 		}

@@ -157,3 +157,14 @@ func TestExtractDSLKeepsEscapedParameterNames(t *testing.T) {
 	got := extractor.ExtractDSL(map[string]interface{}{"name": "2026-12-17"})
 	require.Empty(t, got, "the missing parameter has to stay missing")
 }
+
+// TestExtractDSLReadsAMarkerAfterACrossLiteralCandidate covers braces that pair
+// across two separate arguments: concat('{{', to_upper(name), '}}', '{{name}}')
+// holds one candidate that spans two literals, which is not a marker, and one
+// real marker after it. The candidate is skipped and the marker still resolves.
+func TestExtractDSLReadsAMarkerAfterACrossLiteralCandidate(t *testing.T) {
+	extractor := compileDSLExtractor(t, `concat('{{', to_upper(name), '}}', '{{name}}')`)
+
+	got := extractor.ExtractDSL(map[string]interface{}{"name": "alice"})
+	require.Equal(t, map[string]struct{}{"{{ALICE}}alice": {}}, got)
+}
