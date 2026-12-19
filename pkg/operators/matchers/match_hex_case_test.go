@@ -81,3 +81,28 @@ func TestMatchWordsCaseInsensitiveHexKeepsBytesAboveASCII(t *testing.T) {
 		require.True(t, ok)
 	})
 }
+
+// With Offset set the corpus is not folded, so a hex word is compared in place.
+// It must fold only ASCII letters there too, or a different invalid byte at the
+// offset would match, since EqualFold reads every invalid byte as U+FFFD.
+func TestMatchWordsCaseInsensitiveHexAtOffset(t *testing.T) {
+	offset := 2
+	compile := func(t *testing.T, word string) *Matcher {
+		m := &Matcher{
+			Type:            MatcherTypeHolder{MatcherType: WordsMatcher},
+			Encoding:        "hex",
+			CaseInsensitive: true,
+			Words:           []string{word},
+			Offset:          &offset,
+		}
+		require.NoError(t, m.CompileMatchers())
+		return m
+	}
+
+	ok, _ := compile(t, "ff").MatchWords("xx\xffyy", nil)
+	require.True(t, ok)
+	ok, _ = compile(t, "ff").MatchWords("xx\xfeyy", nil)
+	require.False(t, ok)
+	ok, _ = compile(t, "4b4a").MatchWords("xxkjyy", nil) // "KJ"
+	require.True(t, ok)
+}
