@@ -110,6 +110,18 @@ func effectiveDeadline(ctx context.Context, timeout time.Duration) time.Time {
 	return dl
 }
 
+func upgradeTLS(ctx context.Context, conn net.Conn, host string, insecure bool) (net.Conn, error) {
+	tlsConn := tls.Client(conn, &tls.Config{
+		InsecureSkipVerify: insecure,
+		MinVersion:         tls.VersionTLS10,
+		ServerName:         host,
+	})
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		return nil, err
+	}
+	return tlsConn, nil
+}
+
 func dialFTP(ctx context.Context, host string, port int, useTLS, insecure bool, timeout time.Duration) (net.Conn, error) {
 	if host == "" || port <= 0 || port > 65535 {
 		return nil, fmt.Errorf("invalid host or port")
@@ -124,12 +136,8 @@ func dialFTP(ctx context.Context, host string, port int, useTLS, insecure bool, 
 	_ = conn.SetDeadline(effectiveDeadline(ctx, timeout))
 
 	if useTLS {
-		tlsConn := tls.Client(conn, &tls.Config{
-			InsecureSkipVerify: insecure,
-			MinVersion:         tls.VersionTLS12,
-			ServerName:         host,
-		})
-		if err := tlsConn.HandshakeContext(ctx); err != nil {
+		tlsConn, err := upgradeTLS(ctx, conn, host, insecure)
+		if err != nil {
 			_ = conn.Close()
 			return nil, fmt.Errorf("TLS handshake failed: %w", err)
 		}
@@ -206,7 +214,7 @@ func readResponse(r *bufio.Reader) (int, string, []string, error) {
 		} else {
 			prefix := fmt.Sprintf("%03d ", expectedCode)
 			if strings.HasPrefix(trimmed, prefix) || trimmed == fmt.Sprintf("%03d", expectedCode) {
-				return expectedCode, strings.Join(lines, "\n"), lines, nil
+				return expectedCode, formatMultiLineMessage(expectedCode, lines), lines, nil
 			}
 		}
 
@@ -218,6 +226,30 @@ func readResponse(r *bufio.Reader) (int, string, []string, error) {
 	return 0, "", nil, errors.New("FTP response exceeded maximum line count")
 }
 
+// formatMultiLineMessage strips the FTP reply code prefixes from multi-line replies
+// so single-line and multi-line banners/messages have consistent formatting.
+func formatMultiLineMessage(code int, lines []string) string {
+	dashPrefix := fmt.Sprintf("%03d-", code)
+	spacePrefix := fmt.Sprintf("%03d ", code)
+	exactCode := fmt.Sprintf("%03d", code)
+
+	stripped := make([]string, 0, len(lines))
+	for i, ln := range lines {
+		switch {
+		case i == 0 && strings.HasPrefix(ln, dashPrefix):
+			ln = ln[len(dashPrefix):]
+		case i == len(lines)-1 && strings.HasPrefix(ln, spacePrefix):
+			ln = ln[len(spacePrefix):]
+		case i == len(lines)-1 && ln == exactCode:
+			ln = ""
+		}
+		if ln != "" {
+			stripped = append(stripped, ln)
+		}
+	}
+	return strings.Join(stripped, "\n")
+}
+
 // IsFTP checks whether the target host:port is running an FTP service.
 // @example
 // ```javascript
@@ -226,13 +258,19 @@ func readResponse(r *bufio.Reader) (int, string, []string, error) {
 // log(isFtp);
 // ```
 func IsFTP(ctx context.Context, host string, port int) (bool, error) {
-	client := &Client{}
-	res, err := client.Connect(ctx, host, port)
+	conn, err := dialFTP(ctx, host, port, false, true, defaultTimeout)
 	if err != nil {
 		return false, err
 	}
-	_ = client.Close()
-	return res.Success && res.Code == 220, nil
+	defer func() { _ = conn.Close() }()
+
+	// A peer that sends no well-formed FTP reply is not FTP; only a cancelled
+	// or expired ctx is reported as an error.
+	code, _, _, err := readResponse(bufio.NewReaderSize(conn, 4096))
+	if err != nil {
+		return false, ctx.Err()
+	}
+	return code == 220, nil
 }
 
 // GrabBanner connects to an FTP server and returns its 220 greeting banner.
@@ -318,6 +356,10 @@ func (c *Client) Connect(ctx context.Context, host string, port int, opts ...Con
 		TLSEnabled: useTLS,
 	}
 
+	if startTLS && !useTLS && code != 220 {
+		_ = conn.Close()
+		return result, nil
+	}
 	if code == 220 && startTLS && !useTLS {
 		_ = conn.SetDeadline(effectiveDeadline(ctx, timeout))
 		if _, err := fmt.Fprintf(conn, "AUTH TLS\r\n"); err != nil {
@@ -339,12 +381,8 @@ func (c *Client) Connect(ctx context.Context, host string, port int, opts ...Con
 			}, nil
 		}
 
-		tlsConn := tls.Client(conn, &tls.Config{
-			InsecureSkipVerify: insecure,
-			MinVersion:         tls.VersionTLS12,
-			ServerName:         host,
-		})
-		if err := tlsConn.HandshakeContext(ctx); err != nil {
+		tlsConn, err := upgradeTLS(ctx, conn, host, insecure)
+		if err != nil {
 			_ = conn.Close()
 			return ConnectResult{}, fmt.Errorf("AUTH TLS handshake failed: %w", err)
 		}
@@ -392,6 +430,10 @@ func (c *Client) sendAndReadLocked(ctx context.Context, cmd string) (int, string
 		return 0, "", nil, err
 	}
 	code, msg, lines, err := readResponse(c.reader)
+	// A 1yz reply is preliminary (RFC 959 4.2); the final reply follows it.
+	for err == nil && code >= 100 && code < 200 {
+		code, msg, lines, err = readResponse(c.reader)
+	}
 	if err != nil {
 		c.invalidateLocked()
 		return 0, "", nil, err

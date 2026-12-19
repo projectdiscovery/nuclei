@@ -254,7 +254,7 @@ func TestReadResponse_MultiLineAndBounds(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 220, code)
 	require.Len(t, lines, 3)
-	require.Contains(t, msg, "220 Done")
+	require.Equal(t, "Welcome\n220-Line 2\nDone", msg)
 
 	bad := bufio.NewReader(strings.NewReader("abc invalid\r\n"))
 	_, _, _, err = readResponse(bad)
@@ -312,4 +312,71 @@ func TestFTPClient_TimeoutInvalidatesConnection(t *testing.T) {
 	_, err = client.Command(ctx, "STAT")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "not connected")
+}
+
+func TestIsFTP_NonFTPPortReturnsFalse(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = fmt.Fprint(conn, "SSH-2.0-OpenSSH_9.6\r\n")
+	}()
+
+	ctx := initFTPTestContext(t, "ftp-nonftp-test")
+	isFTP, err := IsFTP(ctx, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
+	require.NoError(t, err)
+	require.False(t, isFTP)
+}
+
+func TestFTPClient_Preliminary1yzReplies(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = fmt.Fprint(conn, "220 mock-ftp Ready\r\n")
+		r := bufio.NewReader(conn)
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				return
+			}
+			switch {
+			case strings.HasPrefix(line, "LIST"):
+				_, _ = fmt.Fprint(conn, "150 Opening data connection.\r\n")
+				_, _ = fmt.Fprint(conn, "226 Transfer complete.\r\n")
+			case strings.HasPrefix(line, "PWD"):
+				_, _ = fmt.Fprint(conn, "257 \"/\" is current directory.\r\n")
+			case strings.HasPrefix(line, "QUIT"):
+				_, _ = fmt.Fprint(conn, "221 Goodbye.\r\n")
+				return
+			}
+		}
+	}()
+
+	ctx := initFTPTestContext(t, "ftp-1yz-test")
+	client := &Client{}
+	res, err := client.Connect(ctx, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
+	require.NoError(t, err)
+	require.True(t, res.Success)
+	t.Cleanup(func() { _ = client.Close() })
+
+	listRes, err := client.Command(ctx, "LIST")
+	require.NoError(t, err)
+	require.Equal(t, 226, listRes.Code)
+
+	pwdRes, err := client.Command(ctx, "PWD")
+	require.NoError(t, err)
+	require.Equal(t, 257, pwdRes.Code)
 }
