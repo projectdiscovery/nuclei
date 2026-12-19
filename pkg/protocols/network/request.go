@@ -651,9 +651,6 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 	if request.options.Interactsh != nil {
 		request.options.Interactsh.MakePlaceholders(interactshURLs, outputEvent)
 	}
-	if readErr != nil {
-		requesterr.Annotate(outputEvent, readErr, 0)
-	}
 
 	var event *output.InternalWrappedEvent
 	if len(interactshURLs) == 0 {

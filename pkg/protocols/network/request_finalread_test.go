@@ -12,6 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
@@ -92,6 +95,69 @@ func listenAnswering(t *testing.T, reply string, keepOpen bool) string {
 	}()
 
 	return listener.Addr().String()
+}
+
+func executeEvents(request *Request, input string) ([]*output.InternalWrappedEvent, error) {
+	var events []*output.InternalWrappedEvent
+	target := contextargs.NewWithInput(context.Background(), input)
+	err := request.ExecuteWithResults(target, output.InternalEvent{}, output.InternalEvent{}, func(event *output.InternalWrappedEvent) {
+		events = append(events, event)
+	})
+	return events, err
+}
+
+// The optional final read ending with EOF or a timeout must not put request
+// error fields on a successful network event, otherwise healthy findings carry
+// an error and match timeout error matchers.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestFinalReadDoesNotAnnotateHealthyEvents(t *testing.T) {
+	tests := []struct {
+		name     string
+		reply    string
+		keepOpen bool
+		read     int
+	}{
+		{name: "server closes", reply: pongReply, read: len(pongReply)},
+		{name: "server stays open", reply: pongReply, keepOpen: true, read: len(pongReply)},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			address := listenAnswering(t, test.reply, test.keepOpen)
+
+			request := &Request{
+				Address:   []string{addressTemplate},
+				Inputs:    []*Input{{Data: pingData, Read: test.read}},
+				Operators: wordMatcher("pong"),
+			}
+			compileWithCache(t, request)
+			request.options.Options.SetTimeouts(&types.Timeouts{TcpReadTimeout: finalReadTimeout})
+
+			events, err := executeEvents(request, address)
+			require.NoError(t, err)
+			require.Len(t, events, 1)
+			require.True(t, events[0].OperatorsResult != nil && events[0].OperatorsResult.Matched)
+			require.NotContains(t, events[0].InternalEvent, "error")
+			require.NotContains(t, events[0].InternalEvent, "error_type")
+			require.NotContains(t, events[0].InternalEvent, "timeout")
+
+			timeoutRequest := &Request{
+				Address: []string{addressTemplate},
+				Inputs:  []*Input{{Data: pingData, Read: test.read}},
+				Operators: operators.Operators{Matchers: []*matchers.Matcher{{
+					Type:   matchers.MatcherTypeHolder{MatcherType: matchers.ErrorMatcher},
+					Errors: []string{"timeout"},
+				}}},
+			}
+			compileWithCache(t, timeoutRequest)
+			timeoutRequest.options.Options.SetTimeouts(&types.Timeouts{TcpReadTimeout: finalReadTimeout})
+
+			events, err = executeEvents(timeoutRequest, address)
+			require.NoError(t, err)
+			require.Len(t, events, 1)
+			require.False(t, events[0].HasOperatorResult(), "a healthy response must not match a timeout error matcher")
+		})
+	}
 }
 
 // The final read is optional: a request that matched without it is not an
