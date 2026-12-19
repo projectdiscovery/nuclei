@@ -1,0 +1,266 @@
+package ftp
+
+import (
+	"bufio"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"fmt"
+	"math/big"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/stretchr/testify/require"
+)
+
+func initFTPTestContext(t *testing.T, execID string) context.Context {
+	t.Helper()
+	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: execID}))
+	t.Cleanup(func() { protocolstate.Close(execID) })
+	return context.WithValue(context.Background(), "executionId", execID) //nolint:staticcheck
+}
+
+func generateTestTLSConfig(t *testing.T) *tls.Config {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	tmpl := x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	derBytes, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &priv.PublicKey, priv)
+	require.NoError(t, err)
+
+	cert := tls.Certificate{
+		Certificate: [][]byte{derBytes},
+		PrivateKey:  priv,
+	}
+	return &tls.Config{Certificates: []tls.Certificate{cert}}
+}
+
+func startMockFTPServer(t *testing.T, tlsCfg *tls.Config, implicitTLS bool) int {
+	t.Helper()
+	var ln net.Listener
+	var err error
+	if implicitTLS {
+		ln, err = tls.Listen("tcp", "127.0.0.1:0", tlsCfg)
+	} else {
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+	}
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go handleMockFTPConn(conn, tlsCfg)
+		}
+	}()
+
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+func handleMockFTPConn(conn net.Conn, tlsCfg *tls.Config) {
+	defer func() { _ = conn.Close() }()
+	_, _ = fmt.Fprint(conn, "220 mock-ftp Ready\r\n")
+
+	r := bufio.NewReader(conn)
+	var currentUser string
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return
+		}
+		line = strings.TrimRight(line, "\r\n")
+		parts := strings.SplitN(line, " ", 2)
+		cmd := strings.ToUpper(parts[0])
+		arg := ""
+		if len(parts) > 1 {
+			arg = parts[1]
+		}
+
+		switch cmd {
+		case "AUTH":
+			if strings.EqualFold(arg, "TLS") && tlsCfg != nil {
+				_, _ = fmt.Fprint(conn, "234 Proceed with negotiation.\r\n")
+				tlsConn := tls.Server(conn, tlsCfg)
+				if err := tlsConn.Handshake(); err != nil {
+					return
+				}
+				conn = tlsConn
+				r = bufio.NewReader(conn)
+			} else {
+				_, _ = fmt.Fprint(conn, "502 Command not implemented.\r\n")
+			}
+		case "USER":
+			currentUser = arg
+			_, _ = fmt.Fprint(conn, "331 Please specify the password.\r\n")
+		case "PASS":
+			if (currentUser == "anonymous") || (currentUser == "admin" && arg == "secret") {
+				_, _ = fmt.Fprint(conn, "230 Login successful.\r\n")
+			} else {
+				_, _ = fmt.Fprint(conn, "530 Login incorrect.\r\n")
+			}
+		case "FEAT":
+			_, _ = fmt.Fprint(conn, "211-Features:\r\n UTF8\r\n AUTH TLS\r\n211 End\r\n")
+		case "SYST":
+			_, _ = fmt.Fprint(conn, "215 UNIX Type: L8\r\n")
+		case "STAT":
+			_, _ = fmt.Fprint(conn, "211 Server status OK\r\n")
+		case "QUIT":
+			_, _ = fmt.Fprint(conn, "221 Goodbye.\r\n")
+			return
+		default:
+			_, _ = fmt.Fprint(conn, "500 Unknown command.\r\n")
+		}
+	}
+}
+
+func TestRequestsHonourNetworkPolicy(t *testing.T) {
+	execID := "ftp-deny"
+	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: execID, ExcludeTargets: []string{"203.0.113.50"}}))
+	t.Cleanup(func() { protocolstate.Close(execID) })
+	ctx := context.WithValue(context.Background(), "executionId", execID) //nolint:staticcheck
+
+	_, err := IsFTP(ctx, "203.0.113.50", 21)
+	require.Error(t, err)
+
+	_, err = GrabBanner(ctx, "203.0.113.50", 21)
+	require.Error(t, err)
+
+	_, err = IsAnonymousAllowed(ctx, "203.0.113.50", 21)
+	require.Error(t, err)
+
+	client := &Client{}
+	_, err = client.Connect(ctx, "203.0.113.50", 21)
+	require.Error(t, err)
+}
+
+func TestFTPClient_MockServer(t *testing.T) {
+	ctx := initFTPTestContext(t, "ftp-mock-test")
+	port := startMockFTPServer(t, nil, false)
+
+	isFTP, err := IsFTP(ctx, "127.0.0.1", port)
+	require.NoError(t, err)
+	require.True(t, isFTP)
+
+	banner, err := GrabBanner(ctx, "127.0.0.1", port)
+	require.NoError(t, err)
+	require.Equal(t, "mock-ftp Ready", banner)
+
+	anon, err := IsAnonymousAllowed(ctx, "127.0.0.1", port)
+	require.NoError(t, err)
+	require.True(t, anon)
+
+	ok, err := CheckLogin(ctx, "127.0.0.1", port, "admin", "secret")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	bad, err := CheckLogin(ctx, "127.0.0.1", port, "admin", "wrong")
+	require.NoError(t, err)
+	require.False(t, bad)
+
+	client := &Client{}
+	res, err := client.Connect(ctx, "127.0.0.1", port)
+	require.NoError(t, err)
+	require.True(t, res.Success)
+	require.Equal(t, 220, res.Code)
+	require.False(t, res.TLSEnabled)
+	t.Cleanup(func() { _ = client.Close() })
+
+	feats, err := client.Features(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{"UTF8", "AUTH TLS"}, feats)
+
+	syst, err := client.Syst(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "UNIX Type: L8", syst)
+
+	cmdRes, err := client.Command(ctx, "STAT")
+	require.NoError(t, err)
+	require.True(t, cmdRes.Success)
+	require.Equal(t, 211, cmdRes.Code)
+	require.Equal(t, "Server status OK", cmdRes.Message)
+
+	require.NoError(t, client.Close())
+}
+
+func TestFTPClient_StartTLSAndImplicitTLS(t *testing.T) {
+	ctx := initFTPTestContext(t, "ftp-tls-test")
+	tlsCfg := generateTestTLSConfig(t)
+
+	// Explicit FTPS (AUTH TLS)
+	startTLSPort := startMockFTPServer(t, tlsCfg, false)
+	c1 := &Client{}
+	res1, err := c1.Connect(ctx, "127.0.0.1", startTLSPort, ConnectOptions{StartTLS: true})
+	require.NoError(t, err)
+	require.True(t, res1.Success)
+	require.True(t, res1.TLSEnabled)
+	ok, err := c1.Login(ctx, "admin", "secret")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, c1.Close())
+
+	// Implicit FTPS
+	implicitPort := startMockFTPServer(t, tlsCfg, true)
+	c2 := &Client{}
+	res2, err := c2.Connect(ctx, "127.0.0.1", implicitPort, ConnectOptions{TLS: true})
+	require.NoError(t, err)
+	require.True(t, res2.Success)
+	require.True(t, res2.TLSEnabled)
+	ok, err = c2.Login(ctx, "admin", "secret")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, c2.Close())
+}
+
+func TestFTPClient_CRLFInjectionRejected(t *testing.T) {
+	ctx := initFTPTestContext(t, "ftp-crlf-test")
+	port := startMockFTPServer(t, nil, false)
+
+	client := &Client{}
+	_, err := client.Connect(ctx, "127.0.0.1", port)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	_, err = client.Login(ctx, "admin\r\nQUIT", "secret")
+	require.Error(t, err)
+	_, err = client.Login(ctx, "admin", "secret\nQUIT")
+	require.Error(t, err)
+	_, err = client.Command(ctx, "STAT\r\nQUIT")
+	require.Error(t, err)
+}
+
+func TestReadResponse_MultiLineAndBounds(t *testing.T) {
+	r := bufio.NewReader(strings.NewReader("220-Welcome\r\n220-Line 2\r\n220 Done\r\n"))
+	code, msg, lines, err := readResponse(r)
+	require.NoError(t, err)
+	require.Equal(t, 220, code)
+	require.Len(t, lines, 3)
+	require.Contains(t, msg, "220 Done")
+
+	bad := bufio.NewReader(strings.NewReader("abc invalid\r\n"))
+	_, _, _, err = readResponse(bad)
+	require.Error(t, err)
+
+	oversized := bufio.NewReader(strings.NewReader("220 " + strings.Repeat("A", maxResponseBytes+10) + "\r\n"))
+	_, _, _, err = readResponse(oversized)
+	require.Error(t, err)
+}
