@@ -42,6 +42,7 @@ func executeRequestWithOptions(t *testing.T, request *Request, info *testutils.T
 	// other tests and make them order-dependent.
 	options := testutils.DefaultOptions.Copy()
 	options.EnableCodeTemplates = true
+	options.DisableSandbox = true
 	if configure != nil {
 		configure(options)
 	}
@@ -208,6 +209,7 @@ func executeCodeProtocolWithCallbackOverride(t *testing.T, configure func(*types
 	// code templates are gated behind -code and signature verification, so
 	// enable both for this helper the same way executeRequest does.
 	options.EnableCodeTemplates = true
+	options.DisableSandbox = true
 	options.InteractionsCoolDownPeriod = 0
 	testutils.Init(options)
 	t.Cleanup(func() {

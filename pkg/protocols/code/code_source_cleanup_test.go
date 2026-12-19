@@ -23,6 +23,7 @@ import (
 func TestCodeProtocolReleasesItsSourceFile(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	options.EnableCodeTemplates = true
+	options.DisableSandbox = true
 	testutils.Init(options)
 	t.Cleanup(func() {
 		testutils.Cleanup(options)
@@ -62,6 +63,7 @@ func TestCodeProtocolReleasesItsSourceFile(t *testing.T) {
 func TestCodeProtocolKeepsSourceUntilTimedOutRunEnds(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	options.EnableCodeTemplates = true
+	options.DisableSandbox = true
 	options.SetTimeouts(&types.Timeouts{CodeExecutionTimeout: 100 * time.Millisecond})
 	testutils.Init(options)
 	t.Cleanup(func() {

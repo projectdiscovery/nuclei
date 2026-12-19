@@ -26,10 +26,6 @@ type mssqlCustomDialer struct {
 var _ gomssql.HostDialer = (*mssqlCustomDialer)(nil)
 
 func (d *mssqlCustomDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	dialers := protocolstate.GetDialersWithId(d.executionId)
-	if dialers == nil {
-		return nil, fmt.Errorf("dialers not initialized for %s", d.executionId)
-	}
 	targetHost, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		targetHost = addr
@@ -37,7 +33,7 @@ func (d *mssqlCustomDialer) DialContext(ctx context.Context, network, addr strin
 	if !protocolstate.IsHostAllowed(d.executionId, targetHost) {
 		return nil, protocolstate.ErrHostDenied.Msgf(targetHost)
 	}
-	return dialers.Fastdialer.Dial(ctx, network, addr)
+	return protocolstate.DialAllowedWithExecutionID(ctx, d.executionId, network, addr)
 }
 
 func (d *mssqlCustomDialer) HostName() string {
@@ -322,7 +318,7 @@ func mssqlConnString(target string, opts MSSQLOptions) string {
 		Scheme:   "sqlserver",
 		User:     url.UserPassword(opts.Username, opts.Password),
 		Host:     target,
-		RawQuery: fmt.Sprintf("database=%s&connection+timeout=%d", url.QueryEscape(opts.DbName), timeout),
+		RawQuery: fmt.Sprintf("database=%s&connection+timeout=%d", protocolstate.SanitizeMSSQLDatabaseName(opts.DbName), timeout),
 	}
 	return u.String()
 }

@@ -67,7 +67,7 @@ func connectWithFastDialer(ctx context.Context, executionId string, host string,
 		return nil, fmt.Errorf("dialers not initialized for %s", executionId)
 	}
 	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
-	return dialer.Fastdialer.Dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	return protocolstate.DialAllowedWithExecutionID(ctx, executionId, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 }
 
 // IsRsync checks if a host is running a Rsync server.

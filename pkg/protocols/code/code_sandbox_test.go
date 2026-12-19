@@ -8,14 +8,9 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 )
 
-// TestSandboxRequiresImageAndWorkingDir pins the validation of a declared
-// sandbox.
-//
-// gozero's docker sandbox needs both an image and a working directory, but
-// useSandbox() only asks for the image, so a request that declares a sandbox
-// without one compiled fine and then ran its source directly on the host: the
-// isolation the template asked for was silently dropped instead of refused.
-func TestSandboxRequiresImageAndWorkingDir(t *testing.T) {
+// TestSandboxRequiresImage pins the validation of a declared sandbox: it must
+// name an image, and working-dir is optional because the sandbox ignores it.
+func TestSandboxRequiresImage(t *testing.T) {
 	tests := []struct {
 		name    string
 		sandbox *Sandbox
@@ -24,7 +19,7 @@ func TestSandboxRequiresImageAndWorkingDir(t *testing.T) {
 		{name: "no sandbox", sandbox: nil},
 		{name: "complete sandbox", sandbox: &Sandbox{WorkingDir: "/tmp", Image: "python:3"}},
 		{name: "no image", sandbox: &Sandbox{WorkingDir: "/tmp"}, wantErr: "sandbox.image is required"},
-		{name: "no working directory", sandbox: &Sandbox{Image: "python:3"}, wantErr: "sandbox.working-dir is required"},
+		{name: "no working directory", sandbox: &Sandbox{Image: "python:3"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

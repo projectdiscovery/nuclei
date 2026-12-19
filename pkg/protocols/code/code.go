@@ -18,7 +18,6 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/gozero"
-	"github.com/projectdiscovery/gozero/sandbox"
 	gozerotypes "github.com/projectdiscovery/gozero/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/compiler"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
@@ -54,8 +53,11 @@ var (
 )
 
 type Sandbox struct {
+	// WorkingDir is kept for backwards-compatible template parsing, but it is
+	// intentionally ignored by the gozero sandbox (Docker or native). Letting
+	// templates choose host/container workdirs reintroduces path-policy footguns.
 	WorkingDir string `yaml:"working-dir,omitempty" json:"working-dir,omitempty" jsonschema:"title=working-dir,description=Working directory"`
-	Image      string `yaml:"image,omitempty" json:"image,omitempty" jsonschema:"title=image,description=Image"`
+	Image      string `yaml:"image,omitempty" json:"image,omitempty" jsonschema:"title=image,description=Docker image for sandboxed code execution"`
 }
 
 // Request is a request for the SSL protocol
@@ -92,17 +94,11 @@ type Request struct {
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.options = options
 
-	// A declared sandbox is the isolation the template asked for, so a partial
-	// one is refused rather than dropped: gozero's docker sandbox needs both an
-	// image and a working directory, and a request with either one missing
-	// would otherwise run its source directly on the host.
-	if request.Sandbox != nil {
-		if request.Sandbox.Image == "" {
-			return errkit.New("code request sandbox.image is required: a sandbox without an image would run on the host")
-		}
-		if request.Sandbox.WorkingDir == "" {
-			return errkit.New("code request sandbox.working-dir is required: a sandbox without a working directory would run on the host")
-		}
+	// A declared sandbox must name its image, so a template does not silently run
+	// in gozero's default image. working-dir is not required: evalCode confines
+	// the run either way and fails closed when no sandbox is available.
+	if request.Sandbox != nil && request.Sandbox.Image == "" {
+		return errkit.New("code request sandbox.image is required")
 	}
 
 	gozeroOptions := &gozero.Options{
@@ -329,18 +325,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 				gologger.Warning().Msgf("could not remove code source %s: %s\n", src.Filename, removeErr)
 			}
 		}()
-		if request.useSandbox() {
-			return request.gozero.EvalWithVirtualEnv(
-				ctx, gozero.VirtualEnvDocker,
-				src,
-				metaSrc,
-				&sandbox.DockerConfiguration{
-					WorkingDir: request.Sandbox.WorkingDir,
-					Image:      request.Sandbox.Image,
-				},
-			)
-		}
-		return request.gozero.Eval(ctx, src, metaSrc)
+		return request.evalCode(ctx, src, metaSrc)
 	})
 	if gOutput == nil {
 		// write error to stderr buff
@@ -375,7 +360,12 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 			sb.WriteString(interpretEnvVars(gOutput.Command, allvars))
 			sb.WriteString("\n")
 			fmt.Fprintf(sb, "\n%v\n%v\n%v\n", dashes, "Command Output:", dashes)
-			sb.WriteString(gOutput.DebugData.String())
+			if gOutput.DebugData != nil {
+				sb.WriteString(gOutput.DebugData.String())
+			} else {
+				sb.WriteString(gOutput.Stdout.String())
+				sb.WriteString(gOutput.Stderr.String())
+			}
 			sb.WriteString("\n")
 			sb.WriteString("[WRN] Command Output here is stdout+sterr, in response variables they are separate (use -v -svd flags for more details)")
 			return sb.String()
@@ -622,13 +612,6 @@ func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
 	}
 	r.options = r.options.Copy()
 	r.options.ApplyNewEngineOptions(opts)
-}
-
-// useSandbox reports whether the request runs its source in a sandbox. Compile
-// refuses a sandbox without an image or a working directory, so a declared
-// sandbox is always a complete one here.
-func (r *Request) useSandbox() bool {
-	return r.Sandbox != nil
 }
 
 // proxyEnvNames are the variables common HTTP clients (curl, python, go,
