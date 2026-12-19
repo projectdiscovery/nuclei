@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"sort"
 	"strings"
@@ -65,7 +66,7 @@ func (request *Request) baselineMatched(input *contextargs.Context, generatedReq
 		return false
 	}
 
-	result, matched := request.CompiledOperators.Execute(baselineMap, request.Match, request.Extract, false)
+	result, matched := request.CompiledOperators.Execute(maps.Clone(baselineMap), request.Match, request.Extract, false)
 	return matched && result != nil && result.Matched
 }
 
