@@ -330,6 +330,11 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 			}
 			waitCtx, cancelWait := stopWithHandler(requestInput.Context(), spmHandler)
 			err := request.waitHostBackoff(waitCtx, hostBackoffKey(httpRequest, requestInput))
+			if err == nil && request.options.HostRateLimitEnabled() {
+				// only -rate-limit-host applies here: the global limiter is not
+				// consulted on the race and pipeline paths
+				err = request.options.RateLimitTakeContext(waitCtx, hostBackoffKey(httpRequest, requestInput))
+			}
 			cancelWait()
 			if err != nil || spmHandler.FoundFirstMatch() || spmHandler.Cancelled() {
 				if err != nil {
@@ -817,6 +822,11 @@ func (request *Request) executeTurboHTTP(input *contextargs.Context, dynamicValu
 			}
 			waitCtx, cancelWait := stopWithHandler(requestInput.Context(), spmHandler)
 			err := request.waitHostBackoff(waitCtx, hostBackoffKey(httpRequest, requestInput))
+			if err == nil && request.options.HostRateLimitEnabled() {
+				// only -rate-limit-host applies here: the global limiter is not
+				// consulted on the race and pipeline paths
+				err = request.options.RateLimitTakeContext(waitCtx, hostBackoffKey(httpRequest, requestInput))
+			}
 			cancelWait()
 			if err != nil || spmHandler.FoundFirstMatch() || spmHandler.Cancelled() {
 				if err != nil {
@@ -2060,6 +2070,13 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				}
 			}
 			executingClient = httpclient
+			if request.options.HostRateLimitEnabled() {
+				generatedRequest.request = generatedRequest.request.WithContext(
+					httpclientpool.WithRedirectCallback(generatedRequest.request.Context(), func(ctx context.Context, host string) error {
+						return request.options.RateLimitTakeContext(ctx, host)
+					}),
+				)
+			}
 		}
 		if resp == nil {
 			if errSignature := request.handleSignature(generatedRequest); errSignature != nil {

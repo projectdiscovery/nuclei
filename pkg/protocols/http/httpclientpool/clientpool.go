@@ -764,6 +764,14 @@ const defaultMaxRedirects = 10
 
 type checkRedirectFunc func(req *http.Request, via []*http.Request) error
 
+type redirectCallbackContextKey struct{}
+
+// WithRedirectCallback returns a context that invokes callback with the
+// destination URL immediately before each allowed redirect is followed.
+func WithRedirectCallback(ctx context.Context, callback func(context.Context, string) error) context.Context {
+	return context.WithValue(ctx, redirectCallbackContextKey{}, callback)
+}
+
 type redirectBackoffWaitKey struct{}
 
 // WithRedirectBackoff attaches a per-host backoff wait callback to ctx so
@@ -797,7 +805,13 @@ func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRed
 		if err := policy(req, via); err != nil {
 			return err
 		}
-		return waitRedirectBackoff(req, via)
+		if err := waitRedirectBackoff(req, via); err != nil {
+			return err
+		}
+		if callback, ok := req.Context().Value(redirectCallbackContextKey{}).(func(context.Context, string) error); ok && callback != nil {
+			return callback(req.Context(), req.URL.String())
+		}
+		return nil
 	}
 }
 
