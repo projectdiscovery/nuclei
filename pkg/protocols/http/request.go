@@ -1880,18 +1880,28 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		// checks stop at the first item without variables.
 		checked := []string{convUtil.String(dumpedRequest.data)}
 		if dumpedRequest.truncated > 0 {
-			if body := convUtil.String(generatedRequest.body()); strings.Contains(body, "{{") {
-				checked = append(checked, body)
-			}
+			checked = append(checked, convUtil.String(generatedRequest.body()))
 		}
+		ignoreList := GetVariablesNamesSkipList(generatedRequest.original.Signature.Value)
 		for _, item := range checked {
 			var varErr error
-			if ignoreList := GetVariablesNamesSkipList(generatedRequest.original.Signature.Value); ignoreList != nil {
+			if ignoreList != nil {
 				varErr = expressions.ContainsVariablesWithIgnoreList(ignoreList, item)
 			} else { // Check if are there any unresolved variables. If yes, skip unless overridden by user.
 				varErr = expressions.ContainsUnresolvedVariables(item)
 			}
 			if varErr != nil && !request.SkipVariablesCheck {
+				gologger.Warning().Msgf("[%s] Could not make http request for %s: %v\n", request.options.TemplateID, input.MetaInput.Input, varErr)
+				return ErrMissingVars
+			}
+		}
+		// A signature substitutes its own defaults before signing, and the
+		// delimiter that closed a marker beside one of them opens that marker
+		// instead, so the body the request sends carries a section sign the
+		// template never closed. The authored body is where that shape is still
+		// whole, so it is checked for it too.
+		if ignoreList != nil && request.Body != "" {
+			if varErr := expressions.ContainsLeftBehindSectionMarkers(ignoreList, request.Body); varErr != nil && !request.SkipVariablesCheck {
 				gologger.Warning().Msgf("[%s] Could not make http request for %s: %v\n", request.options.TemplateID, input.MetaInput.Input, varErr)
 				return ErrMissingVars
 			}

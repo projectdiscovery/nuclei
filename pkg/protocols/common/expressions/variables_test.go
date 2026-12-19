@@ -196,6 +196,14 @@ func TestEncodedMarkerKeepsQuotedEncodedCloser(t *testing.T) {
 	require.NoError(t, ContainsUnresolvedVariables(data))
 }
 
+// TestUnresolvedVariablesKeepsEncodedSectionInsideBraceMarker covers a brace
+// marker whose name holds an encoded section marker. Decoding it for the scan
+// must not turn it into an expression the engine can solve: the request still
+// carries the unresolved marker.
+func TestUnresolvedVariablesKeepsEncodedSectionInsideBraceMarker(t *testing.T) {
+	require.Error(t, ContainsUnresolvedVariables("{{1%A72}}"))
+}
+
 func TestMarkerWithBracesInItsStringLiteralIsOneMarker(t *testing.T) {
 	// A JSON object inside a string argument holds a lone }, which used to end
 	// the reading before the marker's own closer, so the marker was reported

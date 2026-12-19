@@ -953,6 +953,21 @@ func TestMatcher_MatchXPath_ANDConditionError(t *testing.T) {
 	require.False(t, mXML.MatchXML(xmlBody))
 }
 
+// TestMatcherMatchDSLSectionMarkerIsEvaluated covers a §marker§ inside a DSL
+// string literal. The expression path resolves brace markers by recompiling, and
+// cannot replace a section marker, so a section marker alone must leave the
+// expression to be evaluated as written rather than send it into the resolver.
+func TestMatcherMatchDSLSectionMarkerIsEvaluated(t *testing.T) {
+	matcher := &Matcher{
+		Type: MatcherTypeHolder{MatcherType: DSLMatcher},
+		DSL:  []string{`contains(body, '§needle§')`},
+	}
+	require.NoError(t, matcher.CompileMatchers())
+
+	require.True(t, matcher.MatchDSL(map[string]interface{}{"body": "a §needle§ b"}))
+	require.False(t, matcher.MatchDSL(map[string]interface{}{"body": "nothing here"}))
+}
+
 // TestMatcherMatchDSLLeavesEscapedBracesAlone covers an expression whose string
 // literal only holds escaped braces: it is not a marker, so the matcher does not
 // try to resolve it and the literal is compared as written.
