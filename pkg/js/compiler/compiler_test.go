@@ -2,7 +2,10 @@ package compiler
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,6 +18,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/gologger/levels"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
@@ -146,6 +150,8 @@ func TestExecuteWithRuntimeCleansUpAfterCallbackPanic(t *testing.T) {
 	require.False(t, ok)
 	_, ok = runtime.GetContextValue("ctx")
 	require.False(t, ok)
+	_, ok = runtime.GetContextValue(jsutils.RuntimeContextKey)
+	require.False(t, ok)
 }
 
 func TestExecuteWithRuntimeCallbackErrorCleansInitializedState(t *testing.T) {
@@ -184,6 +190,8 @@ func TestExecuteWithRuntimeCallbackErrorCleansInitializedState(t *testing.T) {
 	require.False(t, ok)
 	_, ok = runtime.GetContextValue("ctx")
 	require.False(t, ok)
+	_, ok = runtime.GetContextValue(jsutils.RuntimeContextKey)
+	require.False(t, ok)
 }
 
 func TestExecuteWithRuntimePromptInterruptCleansAndAllowsReuse(t *testing.T) {
@@ -215,6 +223,8 @@ func TestExecuteWithRuntimePromptInterruptCleansAndAllowsReuse(t *testing.T) {
 	_, ok := runtime.GetContextValue("executionId")
 	require.False(t, ok)
 	_, ok = runtime.GetContextValue("ctx")
+	require.False(t, ok)
+	_, ok = runtime.GetContextValue(jsutils.RuntimeContextKey)
 	require.False(t, ok)
 
 	reuseProgram, err := goja.Compile("", `typeof arg === "undefined" && template.marker === undefined`, false)
@@ -366,6 +376,8 @@ func TestPooledRuntimeNormalExecutionCleansStateBeforeReuse(t *testing.T) {
 	_, ok := runtime.GetContextValue("executionId")
 	require.False(t, ok)
 	_, ok = runtime.GetContextValue("ctx")
+	require.False(t, ok)
+	_, ok = runtime.GetContextValue(jsutils.RuntimeContextKey)
 	require.False(t, ok)
 }
 
@@ -732,5 +744,173 @@ type noopWriter struct {
 func (n *noopWriter) Write(data []byte, level levels.Level) {
 	if n.Callback != nil {
 		n.Callback(data, level)
+	}
+}
+
+// binaryGreeting is sent by the end to end test server: a 4 byte big endian
+// length, a 2 byte type and a body containing bytes that are not valid UTF-8.
+var binaryGreeting = []byte{0x00, 0x00, 0x00, 0x05, 0x00, 0x2a, 0xff, 0x00, 0x80, 0xc3, 0x28}
+
+// Scripts run through the real compiler session (require, default imports,
+// pooled and fresh runtimes) and talk to a TCP server, the way javascript
+// templates use the binary primitives.
+func TestBinaryPrimitivesEndToEnd(t *testing.T) {
+	executionID := t.Name()
+	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: executionID}))
+	t.Cleanup(func() { protocolstate.Close(executionID) })
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	received := make(chan []byte, 32)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				_, _ = c.Write(binaryGreeting)
+				_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+				data, _ := io.ReadAll(c)
+				received <- data
+			}(c)
+		}
+	}()
+
+	execute := func(t *testing.T, script string) ExecuteResult {
+		t.Helper()
+		compiled, err := SourceAutoMode(script, false)
+		require.NoError(t, err)
+		args := NewExecuteArgs()
+		args.Args["Addr"] = ln.Addr().String()
+		result, err := New().ExecuteWithOptions(t.Context(), compiled, args, &ExecuteOptions{
+			ExecutionId:     executionID,
+			Source:          &script,
+			TimeoutVariants: &types.Timeouts{JsCompilerExecutionTimeout: 10 * time.Second, TcpReadTimeout: 2 * time.Second},
+		})
+		require.NoError(t, err, script)
+		return result
+	}
+	wire := func(t *testing.T) string {
+		t.Helper()
+		select {
+		case data := <-received:
+			return hex.EncodeToString(data)
+		case <-time.After(5 * time.Second):
+			t.Fatal("server did not report the data it received")
+			return ""
+		}
+	}
+
+	// the exploit style flow: build a framed request, send it raw, parse the
+	// framed binary reply
+	const exchange = `
+		const net = require('nuclei/net');
+		const conn = net.Open('tcp', Addr);
+		const reply = new bytes.Reader(conn.RecvFull(11));
+		const length = reply.ReadU32BE();
+		const type = reply.ReadU16BE();
+		const body = reply.ReadBytes(length);
+
+		const req = new bytes.Buffer();
+		const at = req.Reserve('>I');
+		req.Pack('>H', type).WriteLatin1('\xff\x80').Write(body);
+		req.PatchLength(at, '>I');
+		conn.Send(req);
+		conn.Close();
+	`
+
+	t.Run("fresh runtime", func(t *testing.T) {
+		result := execute(t, exchange+`[length, type, body instanceof Uint8Array, bytes.ToHex(body)].join(',')`)
+		require.Equal(t, "5,42,true,ff0080c328", result["response"])
+		require.Equal(t, "00000009"+"002a"+"ff80"+"ff0080c328", wire(t))
+	})
+
+	t.Run("pooled runtime", func(t *testing.T) {
+		// run repeatedly so runtimes are reused from the pool
+		for i := 0; i < 5; i++ {
+			result := execute(t, exchange+`ExportAs('type', type); Export(bytes.ToHex(body));`)
+			require.Equal(t, "ff0080c328", result["response"])
+			require.Equal(t, "42", result["type"])
+			require.Equal(t, "00000009"+"002a"+"ff80"+"ff0080c328", wire(t))
+		}
+	})
+
+	t.Run("default imports and globals", func(t *testing.T) {
+		result := execute(t, `[
+			structs.Pack('>H', 1) instanceof Uint8Array,
+			bytes.ToHex(structs.Pack('>H', 1)),
+			structs.Unpack('>H', bytes.FromHex('ffff'))[0],
+			ToBytes([0x41]) instanceof Uint8Array,
+			new TextDecoder().decode(new TextEncoder().encode('ok')),
+			Rand(4).length,
+		].join(',')`)
+		require.Equal(t, "true,0001,65535,true,ok,4", result["response"])
+	})
+
+	t.Run("errors are catchable and leave the runtime usable", func(t *testing.T) {
+		for i := 0; i < 3; i++ {
+			result := execute(t, `
+				let caught = '';
+				try { new bytes.Buffer().Write([256]); } catch (e) { caught = String(e); }
+				Export(caught.includes('out of byte range') ? 'caught' : caught);
+			`)
+			require.Equal(t, "caught", result["response"])
+		}
+	})
+}
+
+// Export output formats. Objects and arrays are written in Go's map/slice
+// format, not JSON, and templates depend on it (ikev2-detect matches
+// "detected:true"); use Export(JSON.stringify(value)) for JSON.
+func TestExportFormats(t *testing.T) {
+	cases := map[string]string{
+		`Export({ user: 'root', pass: 'toor' });`: "map[pass:toor user:root]",
+		`Export({ detected: true });`:             "map[detected:true]",
+		`Export(['a', 'b']);`:                     "[a b]",
+		`Export(JSON.stringify({ a: 1 }));`:       `{"a":1}`,
+		`Export('text');`:                         "text",
+		`Export(42);`:                             "42",
+		`Export(true);`:                           "true",
+		`Export(new Uint8Array([1, 2, 3]));`:      "[1 2 3]",
+		`Export(bytes.FromHex('0a0b'));`:          "[10 11]",
+	}
+	for src, want := range cases {
+		t.Run(src, func(t *testing.T) {
+			p, err := SourceAutoMode(src, false)
+			require.NoError(t, err)
+			res, err := New().ExecuteWithOptions(t.Context(), p, NewExecuteArgs(), &ExecuteOptions{
+				Source:          &src,
+				TimeoutVariants: &types.Timeouts{JsCompilerExecutionTimeout: 5 * time.Second},
+			})
+			require.NoError(t, err)
+			require.Equal(t, want, res["response"])
+		})
+	}
+}
+
+// Errors report what the script threw, without goja's script position.
+func TestExecuteErrorsHaveNoScriptPosition(t *testing.T) {
+	cases := map[string]string{
+		`throw new Error('boom');`:                                                      "Error: boom",
+		`throw 'plain string';`:                                                         "plain string",
+		`try { structs.Pack('Z', 1); } catch (e) { throw e; }`:                          "unknown format character",
+		`try { structs.Pack('Z', 1); } catch (e) { throw new Error('wrapped: ' + e); }`: "Error: wrapped: GoError: struct format",
+	}
+	for src, want := range cases {
+		t.Run(src, func(t *testing.T) {
+			p, err := SourceAutoMode(src, false)
+			require.NoError(t, err)
+			res, err := New().ExecuteWithOptions(t.Context(), p, NewExecuteArgs(), &ExecuteOptions{
+				Source:          &src,
+				TimeoutVariants: &types.Timeouts{JsCompilerExecutionTimeout: 5 * time.Second},
+			})
+			require.Error(t, err)
+			require.Contains(t, err.Error(), want)
+			require.NotContains(t, err.Error(), "<eval>")
+			require.Equal(t, err.Error(), res["error"])
+		})
 	}
 }

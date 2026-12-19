@@ -2,7 +2,12 @@ package compress
 
 import (
 	"bytes"
+	stdflate "compress/flate"
+	stdgzip "compress/gzip"
+	stdzlib "compress/zlib"
 	"context"
+	"github.com/projectdiscovery/goja"
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"io"
 	"math/rand"
 	"net/http/httputil"
@@ -51,19 +56,19 @@ func decodeInChunks(t *testing.T, d *Decoder, input []byte) ([]byte, error) {
 	}
 	drain := func(out []byte, err error) error {
 		for collect(out, err) {
-			out, err = d.Read()
+			out, err = d.read()
 		}
 		return err
 	}
 	for len(input) > 0 {
 		n := min(len(input), 1+rng.Intn(70000))
-		out, err := d.Write(input[:n])
+		out, err := d.write(input[:n])
 		if err := drain(out, err); err != nil {
 			return decoded, err
 		}
 		input = input[n:]
 	}
-	out, err := d.Close()
+	out, err := d.close()
 	return decoded, drain(out, err)
 }
 
@@ -115,14 +120,14 @@ func TestDecoderFinishesAtLastChunk(t *testing.T) {
 	input := chunked(t, compressed(t, "gzip", data))
 
 	half := len(input) / 2
-	_, err = d.Write(input[:half])
+	_, err = d.write(input[:half])
 	require.NoError(t, err)
 	require.False(t, d.Finished())
 
-	out, err := d.Write(input[half:])
+	out, err := d.write(input[half:])
 	require.NoError(t, err)
 	var decoded []byte
-	for ; len(out) > 0; out, err = d.Read() {
+	for ; len(out) > 0; out, err = d.read() {
 		decoded = append(decoded, out...)
 	}
 	require.NoError(t, err)
@@ -163,7 +168,7 @@ func TestDecoderStopsWhenContextEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	d, err := NewDecoder(ctx, "gzip")
 	require.NoError(t, err)
-	_, err = d.Write(compressed(t, "gzip", []byte("abandoned"))[:5])
+	_, err = d.write(compressed(t, "gzip", []byte("abandoned"))[:5])
 	require.NoError(t, err)
 
 	cancel()
@@ -183,10 +188,163 @@ func TestNewDecoderRejectsUnknownEncoding(t *testing.T) {
 
 func TestDecoderNotCreatedByNewDecoderErrors(t *testing.T) {
 	var d Decoder
-	_, err := d.Write([]byte("x"))
+	_, err := d.write([]byte("x"))
 	require.ErrorIs(t, err, errNotCreatedByNewDecoder)
-	_, err = d.Read()
+	_, err = d.read()
 	require.ErrorIs(t, err, errNotCreatedByNewDecoder)
-	_, err = d.Close()
+	_, err = d.close()
 	require.ErrorIs(t, err, errNotCreatedByNewDecoder)
+}
+
+func TestJSDecoderUsesUint8Array(t *testing.T) {
+	rt := goja.New()
+	rt.SetContextValue(jsutils.RuntimeContextKey, rt)
+	require.NoError(t, rt.Set("compress", map[string]any{"NewDecoder": NewDecoder}))
+	require.NoError(t, rt.Set("gz", compressed(t, "gzip", []byte("hello world"))))
+
+	v, err := rt.RunString(`(function(){
+		const d = compress.NewDecoder('gzip');
+		let text = '';
+		const take = (out) => {
+			if (!(out instanceof Uint8Array)) throw new Error('not a Uint8Array');
+			text += String.fromCharCode(...out);
+		};
+		// any bytes-like input: here a plain number array
+		for (let out = d.Write(Array.from(gz)); out.length > 0; out = d.Read()) take(out);
+		for (let out = d.Close(); out.length > 0; out = d.Read()) take(out);
+		return text;
+	})()`)
+	require.NoError(t, err)
+	require.Equal(t, "hello world", v.String())
+
+	_, err = rt.RunString(`compress.NewDecoder('gzip').Write([256])`)
+	require.ErrorContains(t, err, "value 256 is out of byte range")
+}
+
+func TestDecodeOneShot(t *testing.T) {
+	data := []byte("one shot decoding of a complete message")
+	var raw bytes.Buffer
+	fw, err := stdflate.NewWriter(&raw, stdflate.BestCompression)
+	require.NoError(t, err)
+	_, _ = fw.Write(data)
+	require.NoError(t, fw.Close())
+
+	cases := map[string][]byte{
+		"gzip":          compressed(t, "gzip", data),
+		"deflate":       compressed(t, "deflate", data),
+		"zlib":          compressed(t, "deflate", data), // zlib is the explicit name for HTTP deflate
+		"deflate-raw":   raw.Bytes(),
+		"br":            compressed(t, "br", data),
+		"zstd":          compressed(t, "zstd", data),
+		"identity":      data,
+		"zlib, chunked": chunked(t, compressed(t, "deflate", data)),
+	}
+	for encoding, input := range cases {
+		out, err := decodeAll(encoding, input)
+		require.NoError(t, err, encoding)
+		require.Equal(t, data, out, encoding)
+	}
+
+	_, err = decodeAll("lzma", data)
+	require.ErrorContains(t, err, "unsupported encoding")
+	_, err = decodeAll("gzip", []byte("not gzip"))
+	require.Error(t, err)
+
+	// output is capped like every other script allocation
+	var bomb bytes.Buffer
+	zw := zlib.NewWriter(&bomb)
+	zeros := make([]byte, 1<<20)
+	for i := 0; i <= jsutils.MaxAllocation>>20; i++ {
+		_, _ = zw.Write(zeros)
+	}
+	require.NoError(t, zw.Close())
+	_, err = decodeAll("zlib", bomb.Bytes())
+	require.ErrorContains(t, err, "decoded output exceeds")
+}
+
+func TestJSDecodeReturnsUint8Array(t *testing.T) {
+	rt := goja.New()
+	rt.SetContextValue(jsutils.RuntimeContextKey, rt)
+	require.NoError(t, rt.Set("compress", map[string]any{"Decode": Decode}))
+	require.NoError(t, rt.Set("z", compressed(t, "deflate", []byte("hi"))))
+	v, err := rt.RunString(`(function(){ const out = compress.Decode('zlib', Array.from(z)); return [out instanceof Uint8Array, String.fromCharCode(...out)].join('|'); })()`)
+	require.NoError(t, err)
+	require.Equal(t, "true|hi", v.String())
+}
+
+func TestEncodeRoundTrips(t *testing.T) {
+	data := bytes.Repeat([]byte("compress me, then decompress me again. "), 50)
+	for _, encoding := range []string{"gzip", "zlib", "deflate", "deflate-raw", "br", "zstd"} {
+		for _, level := range [][]int{nil, {1}, {9}} {
+			if encoding == "zstd" && level != nil && level[0] == 9 {
+				level = []int{19}
+			}
+			out, err := encodeAll(encoding, data, level)
+			require.NoError(t, err, "%s %v", encoding, level)
+			require.Less(t, len(out), len(data), "%s %v compresses", encoding, level)
+			back, err := decodeAll(encoding, out)
+			require.NoError(t, err, "%s %v", encoding, level)
+			require.Equal(t, data, back, "%s %v", encoding, level)
+		}
+	}
+
+	// the output is the standard format other implementations read
+	gz, err := encodeAll("gzip", data, nil)
+	require.NoError(t, err)
+	stdgz, err := stdgzip.NewReader(bytes.NewReader(gz))
+	require.NoError(t, err)
+	got, err := io.ReadAll(stdgz)
+	require.NoError(t, err)
+	require.Equal(t, data, got)
+
+	z, err := encodeAll("zlib", data, nil)
+	require.NoError(t, err)
+	require.Equal(t, byte(0x78), z[0], "zlib header")
+	stdz, err := stdzlib.NewReader(bytes.NewReader(z))
+	require.NoError(t, err)
+	got, err = io.ReadAll(stdz)
+	require.NoError(t, err)
+	require.Equal(t, data, got)
+
+	raw, err := encodeAll("deflate-raw", data, nil)
+	require.NoError(t, err)
+	got, err = io.ReadAll(stdflate.NewReader(bytes.NewReader(raw)))
+	require.NoError(t, err)
+	require.Equal(t, data, got)
+
+	// level 0 stores the data uncompressed
+	stored, err := encodeAll("deflate-raw", []byte("abc"), []int{0})
+	require.NoError(t, err)
+	require.True(t, bytes.Contains(stored, []byte{0x03, 0x00, 0xfc, 0xff, 'a', 'b', 'c'}), "stored block holds the data verbatim: % x", stored)
+	got, err = io.ReadAll(stdflate.NewReader(bytes.NewReader(stored)))
+	require.NoError(t, err)
+	require.Equal(t, "abc", string(got))
+
+	for _, tc := range []struct {
+		encoding string
+		level    []int
+		msg      string
+	}{
+		{"lzma", nil, "unsupported encoding"},
+		{"identity", nil, "unsupported encoding"},
+		{"gzip", []int{10}, "gzip level must be between -1 and 9"},
+		{"br", []int{12}, "br level must be between 0 and 11"},
+		{"zstd", []int{0}, "zstd level must be between 1 and 22"},
+	} {
+		_, err := encodeAll(tc.encoding, data, tc.level)
+		require.ErrorContains(t, err, tc.msg, tc.encoding)
+	}
+}
+
+func TestJSEncodeReturnsUint8Array(t *testing.T) {
+	rt := goja.New()
+	rt.SetContextValue(jsutils.RuntimeContextKey, rt)
+	require.NoError(t, rt.Set("compress", map[string]any{"Encode": Encode, "Decode": Decode}))
+	v, err := rt.RunString(`(function(){
+		const z = compress.Encode('gzip', 'hello');
+		const out = compress.Decode('gzip', z);
+		return [z instanceof Uint8Array, z[0], z[1], String.fromCharCode(...out)].join('|');
+	})()`)
+	require.NoError(t, err)
+	require.Equal(t, "true|31|139|hello", v.String())
 }

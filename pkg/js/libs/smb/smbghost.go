@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/projectdiscovery/nuclei/v3/pkg/js/libs/structs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils/structfmt"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/utils/reader"
 )
@@ -56,7 +56,7 @@ func detectSMBGhost(ctx context.Context, executionId string, host string, port i
 		return false, err
 	}
 	buff, _ := reader.ConnReadNWithTimeout(conn, 4, time.Duration(5)*time.Second)
-	args, err := structs.Unpack(">I", buff)
+	args, err := structfmt.Unpack(">I", buff)
 	if err != nil {
 		return false, err
 	}
@@ -64,7 +64,7 @@ func detectSMBGhost(ctx context.Context, executionId string, host string, port i
 		return false, errors.New("invalid response")
 	}
 
-	length := args[0].(int)
+	length := args[0].(int64)
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	data, err := reader.ConnReadNWithTimeout(conn, int64(length), time.Duration(5)*time.Second)
 	if err != nil {
