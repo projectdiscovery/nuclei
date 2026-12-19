@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -16,7 +17,10 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
 func curlTestRequest(id, path string, status int) *Request {
@@ -222,3 +226,38 @@ func TestCurlCommandReadByExtractor(t *testing.T) {
 	require.Equal(t, []string{"X-Curl-Test: one"}, result.ExtractedResults)
 }
 
+// TestCurlCommandRecordedForReplay pins that a recorded event carries the
+// command: a replay builds the result from the recorded map and never runs the
+// matched-event callback, which is where an ordinary match gets it.
+func TestCurlCommandRecordedForReplay(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("hello"))
+	}))
+	defer server.Close()
+
+	request := curlTestRequest("curl-record", "{{BaseURL}}/record", http.StatusOK)
+
+	var recorded output.InternalEvent
+	previous := eventcreator.SetRecord(func(_ protocols.Request, event output.InternalEvent) {
+		recorded = maps.Clone(event)
+	})
+	t.Cleanup(func() { eventcreator.SetRecord(previous) })
+
+	curlCommandBuilds.Store(0)
+	events := runCurlTestRequest(t, request, server.URL)
+
+	require.NotNil(t, recorded, "the request is recorded")
+	require.NotEmpty(t, recorded["curl-command"],
+		"a replay builds the result from the recorded event, so the command has to be in it")
+	require.Equal(t, int64(1), curlCommandBuilds.Load(), "the command is built once, before recording")
+
+	var result *output.ResultEvent
+	for _, event := range events {
+		if len(event.Results) > 0 {
+			result = event.Results[0]
+		}
+	}
+	require.NotNil(t, result)
+	require.Equal(t, types.ToString(recorded["curl-command"]), result.CURLCommand)
+}

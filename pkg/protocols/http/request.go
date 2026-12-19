@@ -2424,8 +2424,10 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		// from this event when the callback arrives, without ever running the
 		// matched-event callback below. Both read the command from the event,
 		// so it has to be there before the operators run, and before the
-		// numbered parts of the history are recorded from this event.
-		if hasInteractMatchers || request.readsCurlCommand() {
+		// numbered parts of the history are recorded from this event. A
+		// recorder keeps the event a replay builds the result from, and a
+		// replay never runs the callback, so it needs the command too.
+		if hasInteractMatchers || request.readsCurlCommand() || eventcreator.RecordingEnabled() {
 			outputEvent[curlCommandPart] = buildCurlCommand()
 		}
 		outputEvent["ip"] = outputIP(input.MetaInput.CustomIP, targetHost, hostname, getDialedIP)
