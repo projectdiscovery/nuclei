@@ -159,7 +159,11 @@ type ExecutorOptions struct {
 	// IsMultiProtocol is true if template has more than one protocol
 	IsMultiProtocol bool
 	// templateStore is a map which contains template context for each scan  (i.e input * template-id pair)
-	templateCtxStore *mapsutil.SyncLockMap[string, *contextargs.Context]
+	// templateCtxStore holds the template context of every scan. A workflow
+	// step's subtemplates run at the same time and share the options of their
+	// step, so the store is created by whichever of them asks for a template
+	// context first; the pointer publishes it to the others.
+	templateCtxStore atomic.Pointer[mapsutil.SyncLockMap[string, *contextargs.Context]]
 	// JsCompiler is abstracted javascript compiler which adds node modules and provides execution
 	// environment for javascript templates
 	JsCompiler *compiler.Compiler
@@ -279,25 +283,35 @@ func (e *ExecutorOptions) GetThreadsForNPayloadRequests(totalRequests int, curre
 
 // CreateTemplateCtxStore creates template context store (which contains templateCtx for every scan)
 func (e *ExecutorOptions) CreateTemplateCtxStore() {
-	e.templateCtxStore = &mapsutil.SyncLockMap[string, *contextargs.Context]{
+	e.templateCtxStore.Store(newTemplateCtxStore())
+}
+
+// newTemplateCtxStore returns an empty store.
+func newTemplateCtxStore() *mapsutil.SyncLockMap[string, *contextargs.Context] {
+	return &mapsutil.SyncLockMap[string, *contextargs.Context]{
 		Map:      make(map[string]*contextargs.Context),
 		ReadOnly: atomic.Bool{},
 	}
 }
 
+// templateCtxStoreOrNil returns the store, if one was created.
+func (e *ExecutorOptions) templateCtxStoreOrNil() *mapsutil.SyncLockMap[string, *contextargs.Context] {
+	return e.templateCtxStore.Load()
+}
+
 // RemoveTemplateCtx removes template context of given scan from store
 func (e *ExecutorOptions) RemoveTemplateCtx(input *contextargs.MetaInput) {
 	scanId := input.GetScanHash(e.TemplateID)
-	if e.templateCtxStore != nil {
-		e.templateCtxStore.Delete(scanId)
+	if store := e.templateCtxStoreOrNil(); store != nil {
+		store.Delete(scanId)
 	}
 }
 
 // HasTemplateCtx returns true if template context exists for given input
 func (e *ExecutorOptions) HasTemplateCtx(input *contextargs.MetaInput) bool {
 	scanId := input.GetScanHash(e.TemplateID)
-	if e.templateCtxStore != nil {
-		return e.templateCtxStore.Has(scanId)
+	if store := e.templateCtxStoreOrNil(); store != nil {
+		return store.Has(scanId)
 	}
 	return false
 }
@@ -305,17 +319,20 @@ func (e *ExecutorOptions) HasTemplateCtx(input *contextargs.MetaInput) bool {
 // GetTemplateCtx returns template context for given input
 func (e *ExecutorOptions) GetTemplateCtx(input *contextargs.MetaInput) *contextargs.Context {
 	scanId := input.GetScanHash(e.TemplateID)
-	if e.templateCtxStore == nil {
-		// if template context store is not initialized create it
-		e.CreateTemplateCtxStore()
+	// if template context store is not initialized create it
+	store := e.templateCtxStore.Load()
+	if store == nil {
+		e.templateCtxStore.CompareAndSwap(nil, newTemplateCtxStore())
+		store = e.templateCtxStore.Load()
 	}
+
 	// get template context from store
-	templateCtx, ok := e.templateCtxStore.Get(scanId)
+	templateCtx, ok := store.Get(scanId)
 	if !ok {
 		// if template context does not exist create new and add it to store and return it
 		templateCtx = contextargs.New(context.Background())
 		templateCtx.MetaInput = input
-		_ = e.templateCtxStore.Set(scanId, templateCtx)
+		_ = store.Set(scanId, templateCtx)
 	}
 	return templateCtx
 }
