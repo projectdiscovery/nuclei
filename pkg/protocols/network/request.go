@@ -240,6 +240,10 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 	scope := request.options.NewVariablesScope(variables)
 
 	request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
+	if request.options.Flow != "" {
+		scope.AddData(metadata)
+		request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	}
 	scope.AddData(request.options.Constants)
 
 	evaluation := request.options.Variables.EvaluateWithInteractshScope(scope, request.options.Interactsh)
@@ -248,6 +252,9 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 	// add template ctx variables to varMap
 	if request.options.HasTemplateCtx(input.MetaInput) {
 		variables = generators.MergeMaps(variables, request.options.GetTemplateCtx(input.MetaInput).GetAll())
+	}
+	if request.options.Flow != "" {
+		variables = generators.MergeMaps(variables, metadata, variablesMap)
 	}
 
 	variables = generators.MergeMaps(variablesMap, variables, request.options.Constants)
@@ -392,7 +399,7 @@ func (request *Request) executeAddress(variables map[string]interface{}, actualA
 			}
 
 			renderedValue, err := render.RenderMap(render.MapInput{
-				Options:      request.options.GetOptions(),
+				EvalContext:  request.options.EvalContext(),
 				Source:       value,
 				Data:         payloads,
 				Values:       generators.MergeMaps(variables, value, payloads),
@@ -514,7 +521,7 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 
 	for _, input := range request.Inputs {
 		result, err := render.Render(render.Input{
-			Options:      request.options.GetOptions(),
+			EvalContext:  request.options.EvalContext(),
 			Text:         input.Data,
 			Values:       interimValues,
 			Interactsh:   request.options.Interactsh,

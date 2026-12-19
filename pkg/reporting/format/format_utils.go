@@ -117,14 +117,18 @@ func CreateReportDescription(event *output.ResultEvent, formatter ResultFormatte
 			builder.WriteString("\n")
 		}
 		if len(event.Metadata) > 0 {
+			// A list or a map is rendered the way the template info table
+			// renders it, not as the Go value: the finding's metadata reaches
+			// the same report and the same issue body as the template's. A blank
+			// value is kept: the metadata holds the request's payload values, so
+			// an empty one is the payload the finding was made with.
 			builder.WriteString(formatter.MakeBold("Metadata:"))
 			builder.WriteString("\n\n")
 			for _, k := range sortedKeys(event.Metadata) {
-				v := event.Metadata[k]
 				builder.WriteString("- ")
 				builder.WriteString(k)
 				builder.WriteString(": ")
-				builder.WriteString(types.ToString(v))
+				builder.WriteString(metadataValueText(event.Metadata[k]))
 				builder.WriteString("\n")
 			}
 			builder.WriteString("\n")
@@ -196,7 +200,12 @@ func CreateTemplateInfoTable(templateInfo *model.Info, formatter ResultFormatter
 		}
 
 		rows = append(rows, generateCVECWEIDLinksFromClassification(classification)...)
-		rows = append(rows, []string{"CVSS-Score", strconv.FormatFloat(classification.CVSSScore, 'f', 2, 64)})
+		// CVSSScore is zero both when the template gives no score and when it
+		// gives 0.0, so zero is treated as unset rather than printed as a score.
+		// The csv and sarif exporters read the score the same way.
+		if classification.CVSSScore > 0 {
+			rows = append(rows, []string{"CVSS-Score", strconv.FormatFloat(classification.CVSSScore, 'f', 2, 64)})
+		}
 	}
 
 	for _, key := range sortedKeys(templateInfo.Metadata) {

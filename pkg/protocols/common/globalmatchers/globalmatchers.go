@@ -29,6 +29,10 @@ type Item struct {
 	TemplatePath string
 	TemplateInfo model.Info
 	Operators    []*operators.Operators
+	// Match and Extract evaluate this template's operators in its own
+	// sandbox instead of the response producer's.
+	Match   operators.MatchFunc
+	Extract operators.ExtractFunc
 }
 
 // New creates a new storage for global matchers
@@ -94,6 +98,14 @@ func (s *Storage) Match(
 	callback Callback,
 ) {
 	for _, item := range s.requests {
+		match := matchFunc
+		if item.Match != nil {
+			match = item.Match
+		}
+		extract := extractFunc
+		if item.Extract != nil {
+			extract = item.Extract
+		}
 		for _, operator := range item.Operators {
 			newEvent := maps.Clone(event)
 			newEvent.Set("origin-template-id", event["template-id"])
@@ -104,7 +116,7 @@ func (s *Storage) Match(
 			newEvent.Set("template-path", item.TemplatePath)
 			newEvent.Set("global-matchers", true)
 
-			result, matched := operator.Execute(newEvent, matchFunc, extractFunc, isDebug)
+			result, matched := operator.Execute(newEvent, match, extract, isDebug)
 			if !matched {
 				continue
 			}
