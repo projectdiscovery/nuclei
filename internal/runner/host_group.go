@@ -56,7 +56,7 @@ func (idx *hostReachabilityIndex) Allow(t *templates.Template, mi *contextargs.M
 	if idx == nil || t == nil || mi == nil {
 		return true
 	}
-	h, ok := idx.byInput[mi.Input]
+	h, ok := idx.byInput[input.ProbeKey(mi.Input, mi.CustomIP)]
 	if !ok {
 		return true
 	}
@@ -350,7 +350,7 @@ func (r *Runner) buildHostReachability(tpls []*templates.Template, httpHelper *i
 		for _, p := range res.openPorts {
 			portsSet[p] = struct{}{}
 		}
-		idx.byInput[res.input.Input] = hostReachability{
+		idx.byInput[input.ProbeKey(res.input.Input, res.input.CustomIP)] = hostReachability{
 			openPorts:    portsSet,
 			httpOK:       res.httpOK,
 			explicitPort: res.explicitPort,
@@ -392,7 +392,7 @@ func resolveHTTPReachability(mi *contextargs.MetaInput, open map[string]struct{}
 	}
 	// Reuse httpx results from initializeTemplatesHTTPInput when available.
 	if helper != nil && helper.InputsHTTP != nil {
-		if probed, ok := helper.InputsHTTP.Get(mi.Input); ok && len(probed) > 0 {
+		if probed, ok := helper.InputsHTTP.Get(input.ProbeKey(mi.Input, mi.CustomIP)); ok && len(probed) > 0 {
 			return true
 		}
 		// Empty/skipped probe map (e.g. MultiFormat) must not force non-HTTP.

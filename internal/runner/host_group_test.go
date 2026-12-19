@@ -3,6 +3,7 @@ package runner
 import (
 	"testing"
 
+	"github.com/projectdiscovery/hmap/store/hybrid"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
@@ -183,6 +184,27 @@ func TestResolveHTTPReachabilitySkippedProbeFailOpen(t *testing.T) {
 	// force non-HTTP when open ports still suggest HTTP.
 	helper := &input.Helper{InputsHTTPProbed: false}
 	require.True(t, resolveHTTPReachability(&contextargs.MetaInput{Input: "host"}, map[string]struct{}{"80": {}}, helper, nil))
+}
+
+func TestPinnedTargetReachabilityUsesProbeKey(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = hm.Close() })
+	require.NoError(t, hm.Set(input.ProbeKey("app.test", "127.0.0.2"), []byte("https://app.test")))
+	helper := &input.Helper{InputsHTTP: hm, InputsHTTPProbed: true}
+
+	pinned := &contextargs.MetaInput{Input: "app.test", CustomIP: "127.0.0.2"}
+	other := &contextargs.MetaInput{Input: "app.test", CustomIP: "127.0.0.3"}
+	require.True(t, resolveHTTPReachability(pinned, nil, helper, nil), "the probe through the pinned IP confirms HTTP")
+	require.False(t, resolveHTTPReachability(other, nil, helper, nil), "another pinned IP has its own probe result")
+
+	idx := &hostReachabilityIndex{byInput: map[string]hostReachability{
+		input.ProbeKey("app.test", "127.0.0.2"): {httpOK: true},
+		input.ProbeKey("app.test", "127.0.0.3"): {httpOK: false},
+	}}
+	web := &templates.Template{ID: "web", RequestsHTTP: []*http.Request{{}}}
+	require.True(t, idx.Allow(web, pinned))
+	require.False(t, idx.Allow(web, other))
 }
 
 func TestTemplatesForHostGroupSkipsUniversal(t *testing.T) {
