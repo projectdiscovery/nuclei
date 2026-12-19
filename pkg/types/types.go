@@ -27,6 +27,16 @@ import (
 
 const DefaultTemplateLoadingConcurrency = 50
 
+// DefaultRateLimit is the -rl default: requests per second across all hosts,
+// or per host under the queue scheduler when the user sets it.
+const DefaultRateLimit = 150
+
+// DefaultQueueHostRateLimit is the most requests per second the queue
+// scheduler sends to one host when -rl isn't set. Web application firewalls
+// often ban an address that sends a few hundred per second to one host
+// without answering 429 first, so the default stays well below that.
+const DefaultQueueHostRateLimit = 50
+
 // Values of Options.ExecutionOrder.
 const (
 	// ExecutionOrderPath runs templates in the order they were loaded, which is
@@ -169,6 +179,9 @@ type Options struct {
 	// Rate-Limit is the maximum number of requests per minute for specified target
 	// Deprecated: Use RateLimitDuration - automatically set Rate Limit Duration to 60 seconds
 	RateLimitMinute int
+	// RateLimitSet is set when the user chose the rate limit (-rl, -rlm, a
+	// config file or WithGlobalRateLimit) rather than leaving the default.
+	RateLimitSet bool
 	// PageTimeout is the maximum time to wait for a page in seconds
 	PageTimeout int
 	// InteractionsCacheSize is the number of interaction-url->req to keep in cache at a time.
@@ -841,6 +854,7 @@ func (options *Options) Copy() *Options {
 		AzureServiceURL:                options.AzureServiceURL,
 		AzureTemplateDisableDownload:   options.AzureTemplateDisableDownload,
 		ScanStrategy:                   options.ScanStrategy,
+		RateLimitSet:                   options.RateLimitSet,
 		ExecutionOrder:                 options.ExecutionOrder,
 		FuzzingType:                    options.FuzzingType,
 		FuzzingMode:                    options.FuzzingMode,
@@ -984,7 +998,7 @@ func (options *Options) HasClientCertificates() bool {
 // DefaultOptions returns default options for nuclei
 func DefaultOptions() *Options {
 	return &Options{
-		RateLimit:                  150,
+		RateLimit:                  DefaultRateLimit,
 		RateLimitDuration:          time.Second,
 		BulkSize:                   25,
 		TemplateThreads:            25,
@@ -1013,6 +1027,37 @@ func newDefaultLogger() *gologger.Logger {
 	logger.SetFormatter(formatter.NewCLI(false))
 	logger.SetWriter(writer.NewCLI())
 	return logger
+}
+
+// UsesGlobalRateLimit reports whether the scan paces all hosts together with
+// RateLimit. The queue scheduler applies the rate limit to each host instead,
+// as -per-host-rate-limit does for the other strategies.
+func (options *Options) UsesGlobalRateLimit() bool {
+	return !strings.EqualFold(options.ScanStrategy, "queue")
+}
+
+// QueueHostRateLimit returns the requests per second the queue scheduler
+// allows each host: -rl over -rld when the user set a rate limit, or
+// DefaultQueueHostRateLimit. Zero means no limit.
+func (options *Options) QueueHostRateLimit() float64 {
+	if !options.rateLimitChosen() {
+		return DefaultQueueHostRateLimit
+	}
+	if options.RateLimit <= 0 {
+		return 0
+	}
+	duration := options.RateLimitDuration
+	if duration <= 0 {
+		duration = time.Second
+	}
+	return float64(options.RateLimit) / duration.Seconds()
+}
+
+// rateLimitChosen reports whether the user chose the rate limit. RateLimitSet
+// covers the command line and WithGlobalRateLimit; any value other than the
+// default covers a config file and options an SDK caller filled in directly.
+func (options *Options) rateLimitChosen() bool {
+	return options.RateLimitSet || options.RateLimit != DefaultRateLimit || options.RateLimitMinute > 0
 }
 
 func (options *Options) ShouldUseHostError() bool {

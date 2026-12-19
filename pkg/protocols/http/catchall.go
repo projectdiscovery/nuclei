@@ -33,7 +33,7 @@ func (request *Request) catchAllCheck(client *retryablehttp.Client, generated *g
 	limit := int64(request.getEffectiveReadLimit())
 
 	probe := func(ctx context.Context, path string) (catchall.Response, error) {
-		if err := request.rateLimitTake(ctx, rateLimitKey); err != nil {
+		if err := request.probeRateLimitTake(ctx, rateLimitKey); err != nil {
 			return catchall.Response{}, err
 		}
 		target := requestURL
