@@ -93,6 +93,11 @@ type Extractor struct {
 	//   Extracts using DSL expressions.
 	DSL         []string `yaml:"dsl,omitempty" json:"dsl,omitempty" jsonschema:"title=dsl expressions to extract,description=Optional attribute to extract from response dsl"`
 	dslCompiled []*govaluate.EvaluableExpression
+	// dslMarkers says, for each compiled expression, whether its text still
+	// holds template markers and so has to be resolved before it is evaluated.
+	// The answer depends on the expression alone, so it is worked out when the
+	// extractor is compiled.
+	dslMarkers []bool
 
 	// description: |
 	//   Part is the part of the request response to extract data from.

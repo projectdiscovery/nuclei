@@ -15,6 +15,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -68,6 +69,9 @@ type Options struct {
 	// AuthProvider supplies credentials (headers/cookies) that are injected into
 	// the browser so authenticated headless scans work like HTTP ones. May be nil.
 	AuthProvider authprovider.AuthProvider
+	// EvalContext carries the DSL scan authority and template file sandbox
+	// used when rendering action arguments.
+	EvalContext *dsl.EvalContext
 	// UserAgent is the user agent this request's pages send, when the request
 	// asks for one. It belongs to the request: the browser is shared by the
 	// whole scan, so a template's user_agent must not decide what every later
