@@ -8,8 +8,8 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
-func BenchmarkEvalWithOptions(b *testing.B) {
-	options := &types.Options{RestrictLocalNetworkAccess: true}
+func BenchmarkEvalWithContext(b *testing.B) {
+	ctx := &EvalContext{Options: &types.Options{RestrictLocalNetworkAccess: true}}
 	values := map[string]interface{}{"status_code": 200, "body": strings.Repeat("x", 512)}
 
 	for _, source := range []string{
@@ -25,7 +25,7 @@ func BenchmarkEvalWithOptions(b *testing.B) {
 		b.Run(source, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				_, _ = EvalWithOptions(compiled, values, options)
+				_, _ = EvalWithContext(compiled, values, ctx)
 			}
 		})
 	}

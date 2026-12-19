@@ -307,9 +307,9 @@ func (rule *Rule) evaluateVars(input string) (string, error) {
 	}
 
 	result, err := render.Render(render.Input{
-		Options: rule.options.GetOptions(),
-		Text:    input,
-		Values:  data,
+		EvalContext: rule.options.EvalContext(),
+		Text:        input,
+		Values:      data,
 	})
 	if err != nil {
 		return input, err
@@ -339,7 +339,7 @@ func (rule *Rule) evaluateVarsWithInteractsh(data map[string]interface{}, intera
 			}
 
 			got, err := render.Render(render.Input{
-				Options:      rule.options.GetOptions(),
+				EvalContext:  rule.options.EvalContext(),
 				Text:         fmt.Sprint(v),
 				Values:       data,
 				Interactsh:   rule.options.Interactsh,
