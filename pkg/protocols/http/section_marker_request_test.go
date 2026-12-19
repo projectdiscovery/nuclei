@@ -125,3 +125,55 @@ func TestRequestWithSectionMarkerInATruncatedBodyIsNotSent(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, hits.Load(), "a request whose body carries an unresolved section marker must not reach the target")
 }
+
+// TestAwsSignedBodyWithAnIgnoredNameBesideAnUnresolvedOneIsNotSent covers the
+// ignore list a signature puts on the guard. The signer fills §region§, so the
+// renderer has already replaced it by the time the guard reads the request; a
+// marker beside it that never resolved is still an unresolved variable, and the
+// request must not reach the target with it in the body.
+func TestAwsSignedBodyWithAnIgnoredNameBesideAnUnresolvedOneIsNotSent(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(server.Close)
+
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "aws-ignored-name",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "aws-ignored-name"},
+	})
+
+	request := &httpprotocol.Request{
+		Path:      []string{server.URL + "/api"},
+		Method:    httpprotocol.HTTPMethodTypeHolder{MethodType: httpprotocol.HTTPPost},
+		Body:      "§missing§region§",
+		Signature: httpprotocol.SignatureTypeHolder{Value: httpprotocol.AWSSignature},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Part:  "body",
+				Words: []string{"ok"},
+			}},
+		},
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	err := request.ExecuteWithResults(
+		contextargs.NewWithInput(context.Background(), server.URL),
+		nil,
+		nil,
+		func(event *output.InternalWrappedEvent) {},
+	)
+
+	// A single request reports a guard stop as no error, the same way the other
+	// cases in this file do, so the proof is that nothing was sent and the
+	// signer never ran: before the fix the guard passed the body, the signer
+	// hung on missing credentials and this returned its deadline error.
+	require.NoError(t, err, "the guard stops the request before the signer runs")
+	require.Zero(t, hits.Load(), "a body carrying an unresolved section marker must not reach the target")
+}

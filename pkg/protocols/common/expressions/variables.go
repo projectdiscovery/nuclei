@@ -967,11 +967,6 @@ func unresolvedMarkerNames(data string) []string {
 // not match the one the regex ran on, and both forms are ordered against each
 // other by the same offsets.
 func unresolvedMarkerNamesIn(data string, includeSections bool, known func(string) bool) []string {
-	type foundMarker struct {
-		pos  int
-		name string
-	}
-
 	var markers []foundMarker
 
 	// Where each brace match sits in the text as it is. A section marker inside
@@ -1033,81 +1028,8 @@ func unresolvedMarkerNamesIn(data string, includeSections bool, known func(strin
 		markers = append(markers, foundMarker{pos: pos, name: match[1]})
 	}
 	if includeSections {
-		decoded, origin := decodedSectionMarkers(data)
-		// A marker the braces already carry belongs to that name: the brace pass
-		// reads the name as written, so a section character inside one can neither
-		// open nor close a marker of its own. The delimiters are collected in
-		// order, with the offset in data each one came from.
-		type sectionDelimiter struct {
-			pos    int
-			origin int
-		}
-		braces := braceSpanCursor{spans: braceSpans}
-		var delimiters []sectionDelimiter
-		for i := 0; i < len(decoded); {
-			if !strings.HasPrefix(decoded[i:], "§") {
-				i++
-
-				continue
-			}
-			pos := i
-			if len(origin) > 0 && pos < len(origin) {
-				pos = origin[pos]
-			}
-			if !braces.contains(pos, pos+len("§")) {
-				delimiters = append(delimiters, sectionDelimiter{pos: i, origin: pos})
-			}
-			i += len("§")
-		}
-
-		// A delimiter a resolved marker takes is not in the text the request
-		// carries, so the markers are read from the delimiters that are left.
-		// The replacer resolves a pair and continues past the delimiter that
-		// closed it, and a pair that fails leaves its opener and asks again from
-		// that delimiter, so which delimiters survive depends on the names.
-		consumed := make([]bool, len(delimiters))
-		if known != nil {
-			pending := -1
-			for index := 0; index < len(delimiters); index++ {
-				if pending < 0 {
-					pending = index
-
-					continue
-				}
-				name := decoded[delimiters[pending].pos+len("§") : delimiters[index].pos]
-				if known(name) {
-					consumed[pending] = true
-					consumed[index] = true
-					pending = -1
-
-					continue
-				}
-				pending = index
-			}
-		}
-
-		// An empty name is not a marker, and a delimiter that follows another one
-		// opens the marker instead of closing an empty one.
-		// The delimiters a resolved marker took are gone from the text, so the
-		// ones around it end up next to each other: §first§known§last§ renders
-		// as §firstvaluelast§, which is a marker of its own, and the pairing
-		// below reads it as one.
-		open := -1
-		for index := range delimiters {
-			if consumed[index] {
-				continue
-			}
-			if open < 0 || delimiters[open].pos+len("§") == delimiters[index].pos {
-				open = index
-
-				continue
-			}
-			markers = append(markers, foundMarker{
-				pos:  delimiters[open].origin,
-				name: decoded[delimiters[open].pos+len("§") : delimiters[index].pos],
-			})
-			open = -1
-		}
+		sectionMarkers, _ := scanSectionMarkers(data, braceSpans, known)
+		markers = append(markers, sectionMarkers...)
 	}
 	sort.SliceStable(markers, func(i, j int) bool { return markers[i].pos < markers[j].pos })
 
@@ -1117,6 +1039,147 @@ func unresolvedMarkerNamesIn(data string, includeSections bool, known func(strin
 	}
 
 	return names
+}
+
+// foundMarker is one marker the scan reports: where it starts in data and the
+// name it carries.
+type foundMarker struct {
+	pos  int
+	name string
+}
+
+// sectionDelimiter is one § of the text, in the decoded copy the markers are
+// read from and at the offset it came from in data.
+type sectionDelimiter struct {
+	pos    int
+	origin int
+}
+
+// scanSectionMarkers reads the §name§ markers of data. It returns the markers
+// the text carries, and the ones a name the caller knows took the closing
+// delimiter of.
+//
+// A name the caller knows is substituted and its two delimiters leave the
+// text. The replacer resolves a pair and continues past the delimiter that
+// closed it, and a pair that fails leaves its opener and asks again from that
+// delimiter, so which delimiters survive depends on the names. The markers are
+// read from the delimiters that are left, paired in order, which joins the
+// ones a resolved marker ends up between: §first§known§last§ renders as
+// §firstvaluelast§ and is reported as first§known§last.
+//
+// A marker that fails loses the delimiter that would have closed it when the
+// next name resolves, because that delimiter opens the next marker. The text
+// then carries §missing<value>, a section sign with no closer, and its name is
+// returned as left behind. Text between two markers is not left behind: it is
+// written with the spaces around it, and a name a template declares does not
+// hold them.
+func scanSectionMarkers(data string, braceSpans []markerSpan, known func(string) bool) (markers, leftBehind []foundMarker) {
+	decoded, origin := decodedSectionMarkers(data)
+	// A marker the braces already carry belongs to that name: the brace pass
+	// reads the name as written, so a section character inside one can neither
+	// open nor close a marker of its own. The delimiters are collected in
+	// order, with the offset in data each one came from.
+	braces := braceSpanCursor{spans: braceSpans}
+	var delimiters []sectionDelimiter
+	for i := 0; i < len(decoded); {
+		if !strings.HasPrefix(decoded[i:], "§") {
+			i++
+
+			continue
+		}
+		pos := i
+		if len(origin) > 0 && pos < len(origin) {
+			pos = origin[pos]
+		}
+		if !braces.contains(pos, pos+len("§")) {
+			delimiters = append(delimiters, sectionDelimiter{pos: i, origin: pos})
+		}
+		i += len("§")
+	}
+
+	// A delimiter a resolved marker takes is not in the text the request
+	// carries, so the markers are read from the delimiters that are left.
+	consumed := make([]bool, len(delimiters))
+	// The name of each marker whose closer a resolved one took, by the index of
+	// the delimiter that opened it.
+	cut := make(map[int]string)
+	if known != nil {
+		pending := -1
+		// The last pair the names did not resolve, waiting for the delimiter
+		// that would close it to be taken by one that does.
+		failedOpener, failedCloser := -1, -1
+		for index := 0; index < len(delimiters); index++ {
+			if pending < 0 {
+				pending = index
+
+				continue
+			}
+			name := decoded[delimiters[pending].pos+len("§") : delimiters[index].pos]
+			if known(name) {
+				consumed[pending] = true
+				consumed[index] = true
+				if failedCloser == pending {
+					cut[failedOpener] = decoded[delimiters[failedOpener].pos+len("§") : delimiters[failedCloser].pos]
+					failedOpener, failedCloser = -1, -1
+				}
+				pending = -1
+
+				continue
+			}
+			failedOpener, failedCloser = pending, index
+			pending = index
+		}
+	}
+
+	// An empty name is not a marker, and a delimiter that follows another one
+	// opens the marker instead of closing an empty one.
+	open := -1
+	for index := range delimiters {
+		if consumed[index] {
+			continue
+		}
+		if open < 0 || delimiters[open].pos+len("§") == delimiters[index].pos {
+			open = index
+
+			continue
+		}
+		markers = append(markers, foundMarker{
+			pos:  delimiters[open].origin,
+			name: decoded[delimiters[open].pos+len("§") : delimiters[index].pos],
+		})
+		open = -1
+	}
+
+	// An opener left without a closer is not a marker of its own, unless the
+	// delimiter that would have closed it went to a name the caller knows: the
+	// text the request carries starts a marker there and never ends it.
+	if name, ok := cut[open]; ok && name != "" && name == strings.TrimSpace(name) {
+		leftBehind = append(leftBehind, foundMarker{pos: delimiters[open].origin, name: name})
+	}
+
+	return markers, leftBehind
+}
+
+// ContainsLeftBehindSectionMarkers reports the §name§ markers in items whose
+// closing delimiter a name in known took. It is the shape a signature leaves in
+// the body its template authored: the renderer substitutes the signature's own
+// defaults before signing, so §missing§region§ renders as §missing<value> and
+// the target receives a section sign the template never closed. A marker the
+// renderer resolves later, such as a payload, is still a complete marker in the
+// authored text and is not reported here.
+func ContainsLeftBehindSectionMarkers(known map[string]interface{}, items ...string) error {
+	var leftBehind []string
+	for _, data := range items {
+		_, cut := scanSectionMarkers(data, nil, knownName(known))
+		for _, marker := range cut {
+			leftBehind = append(leftBehind, marker.name)
+		}
+	}
+	if len(leftBehind) > 0 {
+		return errors.New("unresolved variables found: " + strings.Join(leftBehind, ","))
+	}
+
+	return nil
 }
 
 // ContainsVariablesWithNames returns an error with variable names if the passed
