@@ -49,7 +49,15 @@ func CaptureOnce(ctx context.Context, cfg Config, ready func(context.Context) er
 	}
 	defer cleanup()
 
-	page, err := browser.Page(proto.TargetCreateTarget{})
+	// Use an incognito context so cleanup only disposes this capture's context
+	// and never closes a user-supplied CDP browser.
+	incognito, err := browser.Incognito()
+	if err != nil {
+		return nil, errkit.Wrap(err, "auto-login(capture): failed to create incognito context")
+	}
+	defer func() { _ = incognito.Close() }()
+
+	page, err := incognito.Page(proto.TargetCreateTarget{})
 	if err != nil {
 		return nil, errkit.Wrap(err, "auto-login(capture): failed to open page")
 	}

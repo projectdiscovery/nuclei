@@ -70,6 +70,7 @@ func LoginHeadless(ctx context.Context, cfg Config) (*Session, error) {
 	if err != nil {
 		return nil, errkit.Wrap(err, "auto-login(headless): failed to create incognito context")
 	}
+	defer func() { _ = incognito.Close() }()
 
 	page, err := incognito.Page(proto.TargetCreateTarget{})
 	if err != nil {
@@ -387,7 +388,9 @@ func launchBrowser(cfg Config) (*rod.Browser, func(), error) {
 		if err := b.Connect(); err != nil {
 			return nil, nil, err
 		}
-		return b, func() { _ = b.Close() }, nil
+		// A connected browser belongs to the user: LoginHeadless/CaptureOnce
+		// dispose their own incognito context instead of closing it.
+		return b, func() {}, nil
 	}
 
 	l := launcher.New().
