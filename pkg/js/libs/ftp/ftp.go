@@ -113,7 +113,7 @@ func effectiveDeadline(ctx context.Context, timeout time.Duration) time.Time {
 func upgradeTLS(ctx context.Context, conn net.Conn, host string, insecure bool) (net.Conn, error) {
 	tlsConn := tls.Client(conn, &tls.Config{
 		InsecureSkipVerify: insecure,
-		MinVersion:         tls.VersionTLS10,
+		MinVersion:         tls.VersionTLS12,
 		ServerName:         host,
 	})
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
@@ -236,7 +236,7 @@ func formatMultiLineMessage(code int, lines []string) string {
 	stripped := make([]string, 0, len(lines))
 	for i, ln := range lines {
 		switch {
-		case i == 0 && strings.HasPrefix(ln, dashPrefix):
+		case i < len(lines)-1 && strings.HasPrefix(ln, dashPrefix):
 			ln = ln[len(dashPrefix):]
 		case i == len(lines)-1 && strings.HasPrefix(ln, spacePrefix):
 			ln = ln[len(spacePrefix):]

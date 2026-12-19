@@ -254,7 +254,7 @@ func TestReadResponse_MultiLineAndBounds(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 220, code)
 	require.Len(t, lines, 3)
-	require.Equal(t, "Welcome\n220-Line 2\nDone", msg)
+	require.Equal(t, "Welcome\nLine 2\nDone", msg)
 
 	bad := bufio.NewReader(strings.NewReader("abc invalid\r\n"))
 	_, _, _, err = readResponse(bad)
