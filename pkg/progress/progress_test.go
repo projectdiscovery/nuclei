@@ -288,6 +288,9 @@ func TestInitWithoutProbeBehavesAsBefore(t *testing.T) {
 
 	// When
 	ticker.Init(60, 1, 120)
+	// The ticker now owns a goroutine that prints while it runs, so the test
+	// has to stop it before another test redirects stderr.
+	t.Cleanup(ticker.Stop)
 
 	// Then
 	require.True(t, stats.started)
