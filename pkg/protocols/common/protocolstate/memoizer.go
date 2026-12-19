@@ -11,6 +11,10 @@ import (
 	"github.com/projectdiscovery/utils/memoize"
 )
 
+// memoizerMaxSize is the process-wide @memo helper cache capacity.
+// Keys are the strings that MemoKey builds; values are the helper results.
+const memoizerMaxSize = 10_000
+
 var (
 	Memoizer      *memoize.Memoizer
 	memoKeySecret [32]byte
@@ -21,7 +25,7 @@ func init() {
 		panic(err)
 	}
 	var err error
-	Memoizer, err = memoize.New(memoize.WithMaxSize(1500))
+	Memoizer, err = memoize.New(memoize.WithMaxSize(memoizerMaxSize))
 	if err != nil {
 		panic(err)
 	}
