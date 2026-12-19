@@ -57,11 +57,13 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 	workflow.Subtemplates = keptSubs
 
 	var matcherErr error
+	if len(workflow.Matchers) > 0 {
+		workflow.ConfiguredMatchers = true
+	}
 	keptMatchers := workflow.Matchers[:0]
 	for _, matcher := range workflow.Matchers {
 		if matcher == nil {
-			matcherErr = errors.New("invalid empty workflow matcher")
-			gologger.Warning().Msgf("Could not parse workflow %s: %v\n", path, matcherErr)
+			gologger.Warning().Msgf("Could not parse workflow %s: invalid empty workflow matcher\n", path)
 			continue
 		}
 		if len(matcher.Name.ToSlice()) > 0 {

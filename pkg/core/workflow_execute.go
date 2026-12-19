@@ -88,8 +88,9 @@ func (e *Engine) runWorkflowStep(
 	var firstMatched bool
 	var err error
 	var mainErr error
+	matcherMode := template.ConfiguredMatchers || len(template.Matchers) > 0
 
-	if len(template.Matchers) == 0 {
+	if !matcherMode {
 		for _, executer := range template.Executers {
 			if executer == nil || executer.Executer == nil {
 				continue
@@ -132,10 +133,10 @@ func (e *Engine) runWorkflowStep(
 			}
 		}
 	}
-	if len(template.Subtemplates) == 0 {
+	if !matcherMode && len(template.Subtemplates) == 0 {
 		results.CompareAndSwap(false, firstMatched)
 	}
-	if len(template.Matchers) > 0 {
+	if matcherMode {
 		for _, executer := range template.Executers {
 			if executer == nil || executer.Executer == nil {
 				continue

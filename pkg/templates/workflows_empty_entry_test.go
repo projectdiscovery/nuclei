@@ -37,7 +37,19 @@ func TestCompileWorkflowDropsEmptyEntriesAndContinues(t *testing.T) {
 				Template: "missing-root.yaml",
 				Subtemplates: []*workflows.WorkflowTemplate{
 					nil,
-					{Template: "missing-sub.yaml"},
+					{
+						Template: "nested-with-nil-matcher.yaml",
+						Matchers: []*workflows.Matcher{
+							nil,
+							{
+								Name: stringslice.StringSlice{Value: "nested-valid"},
+								Subtemplates: []*workflows.WorkflowTemplate{
+									nil,
+									{Template: "nested-matcher-sub.yaml"},
+								},
+							},
+						},
+					},
 				},
 				Matchers: []*workflows.Matcher{
 					nil,
@@ -50,6 +62,11 @@ func TestCompileWorkflowDropsEmptyEntriesAndContinues(t *testing.T) {
 					},
 				},
 			},
+			{
+				Template:     "only-nil-matcher.yaml",
+				Matchers:     []*workflows.Matcher{nil},
+				Subtemplates: []*workflows.WorkflowTemplate{{Template: "direct-sub.yaml"}},
+			},
 		},
 	}
 
@@ -57,15 +74,26 @@ func TestCompileWorkflowDropsEmptyEntriesAndContinues(t *testing.T) {
 		compileWorkflow("empty-entry.yaml", nil, execOpts, wf, noopWorkflowLoader{})
 	})
 
-	require.Len(t, wf.Workflows, 1)
+	require.Len(t, wf.Workflows, 2)
 	step := wf.Workflows[0]
 	require.NotNil(t, step)
+	require.True(t, step.ConfiguredMatchers)
 	require.Len(t, step.Subtemplates, 1)
-	require.Equal(t, "missing-sub.yaml", step.Subtemplates[0].Template)
+	nested := step.Subtemplates[0]
+	require.Equal(t, "nested-with-nil-matcher.yaml", nested.Template)
+	require.Len(t, nested.Matchers, 1)
+	require.Equal(t, []string{"nested-valid"}, nested.Matchers[0].Name.ToSlice())
+	require.Len(t, nested.Matchers[0].Subtemplates, 1)
+	require.Equal(t, "nested-matcher-sub.yaml", nested.Matchers[0].Subtemplates[0].Template)
+
 	require.Len(t, step.Matchers, 1)
 	require.Equal(t, []string{"valid-matcher"}, step.Matchers[0].Name.ToSlice())
 	require.Len(t, step.Matchers[0].Subtemplates, 1)
 	require.Equal(t, "missing-matcher-sub.yaml", step.Matchers[0].Subtemplates[0].Template)
+
+	onlyNil := wf.Workflows[1]
+	require.True(t, onlyNil.ConfiguredMatchers)
+	require.Empty(t, onlyNil.Matchers)
 
 	var nilMatcher *workflows.Matcher
 	require.False(t, nilMatcher.Match(&operators.Result{}))

@@ -39,6 +39,8 @@ type WorkflowTemplate struct {
 	Subtemplates []*WorkflowTemplate `yaml:"subtemplates,omitempty" json:"subtemplates,omitempty" jsonschema:"title=subtemplate based result matchers,description=Subtemplates are ran if the template field Template matches"`
 	// Executers perform the actual execution for the workflow template
 	Executers []*ProtocolExecuterPair `yaml:"-" json:"-"`
+	// ConfiguredMatchers tracks whether matchers were configured even if none survived validation
+	ConfiguredMatchers bool `yaml:"-" json:"-"`
 }
 
 // ProtocolExecuterPair is a pair of protocol executer and its options

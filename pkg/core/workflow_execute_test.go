@@ -686,3 +686,49 @@ func TestWorkflowExecutionSkipsNilStepsMatchersAndSubtemplates(t *testing.T) {
 	require.True(t, validSubRan.Load())
 	require.True(t, matcherSubRan.Load())
 }
+
+func TestWorkflowExecutionKeepsConfiguredMatcherModeWhenNoMatchersSurvive(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+
+	var directSubRan atomic.Bool
+	directSubExecuter := &mockExecuter{
+		result: true,
+		executeHook: func(_ *contextargs.MetaInput) {
+			directSubRan.Store(true)
+		},
+	}
+
+	stepExecuter := &mockExecuter{
+		result: true,
+		outputs: []*output.InternalWrappedEvent{
+			{
+				OperatorsResult: &operators.Result{Matches: map[string][]string{"other": {}}},
+				Results:         []*output.ResultEvent{{}},
+			},
+		},
+	}
+
+	workflow := &workflows.Workflow{
+		Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 2}},
+		Workflows: []*workflows.WorkflowTemplate{{
+			ConfiguredMatchers: true,
+			Executers: []*workflows.ProtocolExecuterPair{{
+				Executer: stepExecuter,
+				Options:  &protocols.ExecutorOptions{Progress: progressBar},
+			}},
+			Subtemplates: []*workflows.WorkflowTemplate{{
+				Executers: []*workflows.ProtocolExecuterPair{{
+					Executer: directSubExecuter,
+					Options:  &protocols.ExecutorOptions{Progress: progressBar},
+				}},
+			}},
+		}},
+	}
+
+	engine := &Engine{}
+	input := contextargs.NewWithInput(context.Background(), "https://test.com")
+	ctx := scan.NewScanContext(context.Background(), input)
+
+	require.False(t, engine.executeWorkflow(ctx, workflow))
+	require.False(t, directSubRan.Load())
+}
