@@ -149,7 +149,7 @@ func (variables *Variable) EvaluateScope(scope *Scope) Evaluation {
 		}
 
 		if sliceValue, ok := value.([]interface{}); ok {
-			// slices cannot be evaluated
+			sliceValue = evaluateSliceValue(sliceValue, combined.Values(), combined.options)
 			result[key] = sliceValue
 			templateValues[key] = sliceValue
 			combined.AddTemplateValue(key, sliceValue)
@@ -266,10 +266,11 @@ func (variables *Variable) EvaluateWithInteractshScope(scope *Scope, interact re
 		}
 
 		if sliceValue, ok := value.([]interface{}); ok {
-			// slices cannot be evaluated
+			sliceValue, gotURLs := evaluateSliceValueWithInteractsh(sliceValue, combined.Values(), interact, interactURLs, combined.options)
 			result[key] = sliceValue
 			templateValues[key] = sliceValue
 			combined.AddTemplateValue(key, sliceValue)
+			interactURLs = gotURLs
 
 			return
 		}
@@ -314,6 +315,47 @@ func evaluateVariableValueWithMap(expression string, combinedMap map[string]inte
 	}
 
 	return result.Text
+}
+
+// evaluateSliceValue evaluates each element of a variable slice with the values
+// evaluated so far. Nested slices are evaluated recursively and values that are
+// not strings are kept as written.
+func evaluateSliceValue(slice []interface{}, combinedMap map[string]interface{}, options *dsl.EvalContext) []interface{} {
+	evaluated := make([]interface{}, len(slice))
+
+	for i, item := range slice {
+		switch typed := item.(type) {
+		case string:
+			evaluated[i] = evaluateVariableValueWithMap(typed, combinedMap, options)
+		case []interface{}:
+			evaluated[i] = evaluateSliceValue(typed, combinedMap, options)
+		default:
+			evaluated[i] = item
+		}
+	}
+
+	return evaluated
+}
+
+// evaluateSliceValueWithInteractsh evaluates each element of a variable slice
+// and keeps the interactsh URLs produced by its string elements.
+func evaluateSliceValueWithInteractsh(slice []interface{}, combinedMap map[string]interface{}, interact render.URLSource, interactURLs []string, options *dsl.EvalContext) ([]interface{}, []string) {
+	evaluated := make([]interface{}, len(slice))
+
+	for i, item := range slice {
+		switch typed := item.(type) {
+		case string:
+			value, gotURLs := renderVariableValueWithInteractsh(typed, combinedMap, interact, interactURLs, options)
+			evaluated[i] = value
+			interactURLs = gotURLs
+		case []interface{}:
+			evaluated[i], interactURLs = evaluateSliceValueWithInteractsh(typed, combinedMap, interact, interactURLs, options)
+		default:
+			evaluated[i] = item
+		}
+	}
+
+	return evaluated, interactURLs
 }
 
 func renderVariableValueWithInteractsh(expression string, combinedMap map[string]interface{}, interact render.URLSource, interactURLs []string, options *dsl.EvalContext) (string, []string) {
@@ -370,6 +412,7 @@ func (variables *Variable) evaluateStatic() map[string]interface{} {
 		}
 
 		if sliceValue, isSlice := value.([]interface{}); isSlice {
+			sliceValue = evaluateSliceValue(sliceValue, combined.Values(), combined.options)
 			static[key] = sliceValue
 			combined.AddTemplateValue(key, sliceValue)
 
