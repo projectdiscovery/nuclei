@@ -10,7 +10,6 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
-	"github.com/projectdiscovery/retryablehttp-go"
 	sliceutil "github.com/projectdiscovery/utils/slice"
 	syncutil "github.com/projectdiscovery/utils/sync"
 )
@@ -87,7 +86,11 @@ func getRemoteContent(URL string, remoteTemplateDomainList []string, contentType
 			Type:    contentType,
 		}
 	}
-	response, err := retryablehttp.DefaultClient().Get(URL)
+	effectiveDomains := config.EffectiveRemoteTemplateDomains(remoteTemplateDomainList)
+	client := utils.NewRemoteHTTPClient(func(target string) error {
+		return config.ValidateRemoteTemplateURL(target, effectiveDomains)
+	})
+	response, err := client.Get(URL)
 	if err != nil {
 		return RemoteContent{Error: err}
 	}

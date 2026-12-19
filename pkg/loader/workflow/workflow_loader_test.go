@@ -2,6 +2,9 @@ package workflow
 
 import (
 	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"slices"
 	"testing"
 
@@ -228,4 +231,60 @@ func TestGetTemplatePathsEnforcesRemoteTemplateDomainAllowlist(t *testing.T) {
 		"https://example.com/allowed.yaml",
 		"https://cloud.projectdiscovery.io/trusted.yaml",
 	}, cat.requested[0])
+}
+
+func TestGetTemplatePathsRejectsRedirectOutsideAllowlist(t *testing.T) {
+	const validTemplate = `id: redirect-step
+info:
+  name: Redirect Step
+  author: tester
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+	unlistedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(validTemplate))
+	}))
+	defer unlistedSrv.Close()
+
+	allowedRedirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(validTemplate))
+	}))
+	defer allowedRedirectSrv.Close()
+
+	entrySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/bad.yaml":
+			http.Redirect(w, r, unlistedSrv.URL+"/step.yaml", http.StatusFound)
+		case "/good.yaml":
+			http.Redirect(w, r, allowedRedirectSrv.URL+"/download", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer entrySrv.Close()
+
+	entryURL, err := url.Parse(entrySrv.URL)
+	require.NoError(t, err)
+	allowedRedirectURL, err := url.Parse(allowedRedirectSrv.URL)
+	require.NoError(t, err)
+
+	options := types.DefaultOptions()
+	options.RemoteTemplateDomainList = []string{entryURL.Host, allowedRedirectURL.Host}
+	cat := &recordingURLCatalog{}
+	loader, err := NewLoader(&protocols.ExecutorOptions{
+		Options: options,
+		Catalog: cat,
+		Parser:  templates.NewParser(),
+	})
+	require.NoError(t, err)
+
+	got := loader.GetTemplatePaths([]string{
+		entrySrv.URL + "/bad.yaml",
+		entrySrv.URL + "/good.yaml",
+	}, false)
+
+	require.Equal(t, []string{entrySrv.URL + "/good.yaml"}, got)
 }

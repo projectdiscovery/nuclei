@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/loader/filter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
@@ -165,8 +166,12 @@ func (w *workflowLoader) GetTemplatePaths(templatesList []string, noValidate boo
 	templatesPathMap := w.pathFilter.Match(includedTemplates)
 
 	loadedTemplates := make([]string, 0, len(templatesPathMap))
+	loadCatalog := catalog.Catalog(&remoteValidatingCatalog{
+		Catalog:        w.options.Catalog,
+		allowedDomains: allowedDomains,
+	})
 	for templatePath := range templatesPathMap {
-		matched, err := w.options.Parser.LoadTemplate(templatePath, w.filters(noValidate), nil, w.options.Catalog)
+		matched, err := w.options.Parser.LoadTemplate(templatePath, w.filters(noValidate), nil, loadCatalog)
 		if err != nil && !matched {
 			gologger.Warning().Msg(err.Error())
 		} else if matched {
@@ -174,6 +179,15 @@ func (w *workflowLoader) GetTemplatePaths(templatesList []string, noValidate boo
 		}
 	}
 	return loadedTemplates
+}
+
+type remoteValidatingCatalog struct {
+	catalog.Catalog
+	allowedDomains []string
+}
+
+func (c *remoteValidatingCatalog) ValidateRemoteURL(rawURL string) error {
+	return config.ValidateRemoteTemplateURL(rawURL, c.allowedDomains)
 }
 
 // filters returns the filters that decide which templates a workflow step

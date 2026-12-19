@@ -39,10 +39,43 @@ func IsURL(input string) bool {
 	return err == nil && u.Scheme != "" && u.Host != ""
 }
 
+// RemoteURLValidator validates remote URLs (including redirect targets).
+type RemoteURLValidator interface {
+	ValidateRemoteURL(rawURL string) error
+}
+
+// NewRemoteHTTPClient returns an HTTP client that validates each redirect target
+// when validateRedirect is non-nil.
+func NewRemoteHTTPClient(validateRedirect func(string) error) *http.Client {
+	baseClient := retryablehttp.DefaultClient()
+	if validateRedirect == nil {
+		return baseClient
+	}
+	client := *baseClient
+	baseCheckRedirect := baseClient.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if err := validateRedirect(req.URL.String()); err != nil {
+			return err
+		}
+		if baseCheckRedirect != nil {
+			return baseCheckRedirect(req, via)
+		}
+		return nil
+	}
+	return &client
+}
+
 // ReaderFromPathOrURL reads and returns the contents of a file or url.
 func ReaderFromPathOrURL(templatePath string, catalog catalog.Catalog) (io.ReadCloser, error) {
 	if IsURL(templatePath) {
-		resp, err := retryablehttp.DefaultClient().Get(templatePath)
+		var validateRedirect func(string) error
+		if validator, ok := catalog.(RemoteURLValidator); ok {
+			validateRedirect = validator.ValidateRemoteURL
+		}
+		resp, err := NewRemoteHTTPClient(validateRedirect).Get(templatePath)
 		if err != nil {
 			return nil, err
 		}

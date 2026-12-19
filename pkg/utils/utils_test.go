@@ -1,12 +1,14 @@
 package utils
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
 	"github.com/stretchr/testify/require"
 )
 
@@ -49,4 +51,46 @@ func TestReaderFromPathOrURLStatus(t *testing.T) {
 		require.Nil(t, reader, path)
 		require.ErrorContains(t, err, server.URL+path)
 	}
+}
+
+type stubValidatingCatalog struct {
+	catalog.Catalog
+	validate func(string) error
+}
+
+func (s stubValidatingCatalog) ValidateRemoteURL(rawURL string) error {
+	return s.validate(rawURL)
+}
+
+func TestReaderFromPathOrURLValidatesRedirects(t *testing.T) {
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("id: redirected-template"))
+	}))
+	defer targetSrv.Close()
+
+	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+"/download", http.StatusFound)
+	}))
+	defer redirectSrv.Close()
+
+	deniedCatalog := stubValidatingCatalog{
+		validate: func(rawURL string) error {
+			return errors.New("redirect host blocked")
+		},
+	}
+	reader, err := ReaderFromPathOrURL(redirectSrv.URL+"/step.yaml", deniedCatalog)
+	require.ErrorContains(t, err, "redirect host blocked")
+	require.Nil(t, reader)
+
+	allowedCatalog := stubValidatingCatalog{
+		validate: func(rawURL string) error {
+			return nil
+		},
+	}
+	reader, err = ReaderFromPathOrURL(redirectSrv.URL+"/step.yaml", allowedCatalog)
+	require.NoError(t, err)
+	data, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	require.Equal(t, "id: redirected-template", string(data))
 }

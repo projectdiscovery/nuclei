@@ -135,7 +135,7 @@ func ValidateRemoteTemplateURL(rawURL string, remoteTemplateDomainList []string)
 		return fmt.Errorf("remote template URL %s has an unsupported scheme %q", rawURL, parsedURL.Scheme)
 	}
 	if !isAllowedRemoteTemplateHost(parsedURL, remoteTemplateDomainList) {
-		return fmt.Errorf("Remote template URL host (%s) is not present in the `remote-template-domain` list in nuclei config", parsedURL.Host)
+		return fmt.Errorf("remote template URL host (%s) is not present in the `remote-template-domain` list in nuclei config", parsedURL.Host)
 	}
 	return nil
 }
