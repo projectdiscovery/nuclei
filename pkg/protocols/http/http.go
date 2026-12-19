@@ -356,6 +356,12 @@ func (request *Request) GetID() string {
 	return request.ID
 }
 
+// IteratesAllValues reports whether the request sends one request per value of
+// a value an extractor produced more than once.
+func (request *Request) IteratesAllValues() bool {
+	return request.IterateAll
+}
+
 func (request *Request) isRaw() bool {
 	return len(request.Raw) > 0
 }

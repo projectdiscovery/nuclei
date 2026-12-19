@@ -19,23 +19,23 @@ func compileForTest(t *testing.T, source string) *govaluate.EvaluableExpression 
 	return compiled
 }
 
-// TestEvalWithOptionsKeepsOneBoundParse covers an expression that calls a
+// TestEvalWithContextKeepsOneBoundParse covers an expression that calls a
 // network helper: the parse against the scan's helper set is made once and
 // reused, so a matcher does not clone the registry and re-parse per request.
-func TestEvalWithOptionsKeepsOneBoundParse(t *testing.T) {
+func TestEvalWithContextKeepsOneBoundParse(t *testing.T) {
 	options := &types.Options{RestrictLocalNetworkAccess: true}
 	compiled := compileForTest(t, `resolve('example.com')`)
 
-	_, firstErr := EvalWithOptions(compiled, nil, options)
+	_, firstErr := EvalWithContext(compiled, nil, &EvalContext{Options: options})
 	require.Error(t, firstErr, "the restricted scan refuses the helper")
 
-	cached, ok := boundExpressions.load(boundExpressionKey{options: options, source: compiled.String()})
+	cached, ok := boundExpressions.load(boundExpressionKey{helperBinding: helperBinding{options: options}, source: compiled.String()})
 	require.True(t, ok, "the bound parse should be kept for the scan")
 
-	_, secondErr := EvalWithOptions(compiled, nil, options)
+	_, secondErr := EvalWithContext(compiled, nil, &EvalContext{Options: options})
 	require.EqualError(t, secondErr, firstErr.Error())
 
-	again, ok := boundExpressions.load(boundExpressionKey{options: options, source: compiled.String()})
+	again, ok := boundExpressions.load(boundExpressionKey{helperBinding: helperBinding{options: options}, source: compiled.String()})
 	require.True(t, ok)
 	require.Same(t, cached, again, "the same parse should be reused")
 }
@@ -46,9 +46,9 @@ func TestBoundHelperFunctionsArePerScan(t *testing.T) {
 	first := &types.Options{RestrictLocalNetworkAccess: true}
 	second := &types.Options{RestrictLocalNetworkAccess: false}
 
-	firstSet := boundHelperFunctions(first)
-	require.Equal(t, reflect.ValueOf(firstSet).Pointer(), reflect.ValueOf(boundHelperFunctions(first)).Pointer(), "one scan keeps one helper set")
-	require.NotEqual(t, reflect.ValueOf(firstSet).Pointer(), reflect.ValueOf(boundHelperFunctions(second)).Pointer(), "a second scan gets its own helper set")
+	firstSet := boundHelperFunctions(helperBinding{options: first})
+	require.Equal(t, reflect.ValueOf(firstSet).Pointer(), reflect.ValueOf(boundHelperFunctions(helperBinding{options: first})).Pointer(), "one scan keeps one helper set")
+	require.NotEqual(t, reflect.ValueOf(firstSet).Pointer(), reflect.ValueOf(boundHelperFunctions(helperBinding{options: second})).Pointer(), "a second scan gets its own helper set")
 
 	for _, name := range []string{"resolve", "public_ip", "publicip", "jarm"} {
 		require.Contains(t, firstSet, name)
@@ -83,9 +83,9 @@ func TestHasNetworkHelperMatchesRegexp(t *testing.T) {
 	}
 }
 
-// TestEvalWithOptionsConcurrent covers a scan that evaluates the same network
+// TestEvalWithContextConcurrent covers a scan that evaluates the same network
 // expression from several goroutines: they share one bound parse.
-func TestEvalWithOptionsConcurrent(t *testing.T) {
+func TestEvalWithContextConcurrent(t *testing.T) {
 	options := &types.Options{RestrictLocalNetworkAccess: true}
 	compiled := compileForTest(t, `resolve('example.com')`)
 
@@ -95,7 +95,7 @@ func TestEvalWithOptionsConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 50 {
-				_, err := EvalWithOptions(compiled, nil, options)
+				_, err := EvalWithContext(compiled, nil, &EvalContext{Options: options})
 				if err == nil {
 					t.Error("the restricted scan must refuse the helper")
 					return
@@ -106,14 +106,14 @@ func TestEvalWithOptionsConcurrent(t *testing.T) {
 	wg.Wait()
 }
 
-func TestEvalWithOptionsWithoutNetworkHelper(t *testing.T) {
+func TestEvalWithContextWithoutNetworkHelper(t *testing.T) {
 	options := &types.Options{}
 	compiled := compileForTest(t, `status_code == 200`)
 
-	result, err := EvalWithOptions(compiled, map[string]interface{}{"status_code": 200}, options)
+	result, err := EvalWithContext(compiled, map[string]interface{}{"status_code": 200}, &EvalContext{Options: options})
 	require.NoError(t, err)
 	require.Equal(t, true, result)
 
-	_, ok := boundExpressions.load(boundExpressionKey{options: options, source: compiled.String()})
+	_, ok := boundExpressions.load(boundExpressionKey{helperBinding: helperBinding{options: options}, source: compiled.String()})
 	require.False(t, ok, "an expression without a network helper is not bound to a scan")
 }

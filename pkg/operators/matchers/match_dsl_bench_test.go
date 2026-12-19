@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
@@ -24,7 +25,7 @@ func BenchmarkMatchDSLWithOptions(b *testing.B) {
 		"body":        "abc" + strings.Repeat("x", 512),
 		"token":       "abc",
 	}
-	options := &types.Options{RestrictLocalNetworkAccess: true}
+	ctx := &dsl.EvalContext{Options: &types.Options{RestrictLocalNetworkAccess: true}}
 
 	for _, source := range []string{
 		"status_code == 200",
@@ -36,7 +37,7 @@ func BenchmarkMatchDSLWithOptions(b *testing.B) {
 		b.Run(source, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				if !matcher.MatchDSLWithOptions(data, options) {
+				if !matcher.MatchDSLWithOptions(data, ctx) {
 					b.Fatal("expected a match")
 				}
 			}

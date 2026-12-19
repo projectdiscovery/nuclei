@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/replacer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -13,7 +14,7 @@ import (
 // referenceEvaluate is the render this package used before the text was walked
 // once: every expression span first, then the parts between them replaced one
 // by one. It is kept here so the single walk can be compared against it.
-func referenceEvaluate(data string, base map[string]interface{}, options *types.Options) (string, error) {
+func referenceEvaluate(data string, base map[string]interface{}, ctx *dsl.EvalContext) (string, error) {
 	spans := findExpressionSpans(data, marker.ParenthesisOpen, marker.ParenthesisClose, base)
 	if len(spans) == 0 {
 		return replacer.Replace(data, base), nil
@@ -27,7 +28,7 @@ func referenceEvaluate(data string, base map[string]interface{}, options *types.
 	builder.Grow(len(data))
 
 	for _, span := range spans {
-		result, err := evaluateExpression(span.expression, base, options)
+		result, err := evaluateExpression(span.expression, base, ctx)
 		if err != nil {
 			return data, err
 		}
@@ -124,12 +125,12 @@ func TestEvaluateMatchesReferenceRender(t *testing.T) {
 // TestEvaluateMatchesReferenceRenderWithOptions covers the same texts with the
 // scan authority the render path carries.
 func TestEvaluateMatchesReferenceRenderWithOptions(t *testing.T) {
-	options := &types.Options{RestrictLocalNetworkAccess: true}
+	ctx := &dsl.EvalContext{Options: &types.Options{RestrictLocalNetworkAccess: true}}
 	base := map[string]interface{}{"hostname": "example.com", "username": "user", "randstr": "abc"}
 
 	for _, text := range renderCorpus() {
-		want, wantErr := referenceEvaluate(text, base, options)
-		got, gotErr := evaluate(text, base, options)
+		want, wantErr := referenceEvaluate(text, base, ctx)
+		got, gotErr := evaluate(text, base, ctx)
 
 		require.Equal(t, wantErr != nil, gotErr != nil, text)
 		require.Equal(t, want, got, text)

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/miekg/dns"
 	"github.com/projectdiscovery/dsl"
@@ -25,52 +26,95 @@ import (
 	"golang.org/x/net/idna"
 )
 
-// EvalWithOptions evaluates an expression with the current scan's network policy.
-// Cached expressions remain context-free; scan authority is never stored in them.
+// EvalWithContext evaluates an expression with the scan authority and template
+// sandbox in ctx. Network helpers are bound only when ctx carries options, and
+// file() only when ctx carries a file load context; otherwise the global
+// registry denies them. Cached expressions remain context-free; scan authority
+// is never stored in them.
 //
 // An expression that calls a network helper is parsed against a helper set bound
 // to one scan. That set and that parse are kept, because a matcher evaluates the
-// same expression for every request and neither depends on the values.
-func EvalWithOptions(expression *govaluate.EvaluableExpression, values map[string]interface{}, options *types.Options) (interface{}, error) {
-	source := expression.String()
-	if options == nil || !hasNetworkHelper(source) {
+// same expression for every request and neither depends on the values. An
+// expression that calls file() is bound again on every call.
+func EvalWithContext(expression *govaluate.EvaluableExpression, values map[string]interface{}, ctx *EvalContext) (interface{}, error) {
+	if ctx == nil {
 		return expression.Evaluate(values)
 	}
 
-	key := boundExpressionKey{options: options, source: source}
-	if cached, ok := boundExpressions.load(key); ok {
-		return cached.Evaluate(values)
+	source := expression.String()
+	binding := helperBinding{}
+	if ctx.Options != nil && hasNetworkHelper(source) {
+		binding.options = ctx.Options
+	}
+	if ctx.Files != nil && hasFileHelper(source) {
+		binding.files = ctx.Files
+	}
+	if binding == (helperBinding{}) {
+		return expression.Evaluate(values)
 	}
 
-	bound, err := govaluate.NewEvaluableExpressionWithFunctions(source, boundHelperFunctions(options))
+	// A binding that holds a file context is not kept: the context holds the
+	// files the template read, and a global cache would outlive its scan.
+	cacheable := binding.files == nil
+	key := boundExpressionKey{helperBinding: binding, source: source}
+	if cacheable {
+		if cached, ok := boundExpressions.load(key); ok {
+			return cached.Evaluate(values)
+		}
+	}
+
+	bound, err := govaluate.NewEvaluableExpressionWithFunctions(source, boundHelperFunctions(binding))
 	if err != nil {
 		return nil, err
 	}
 
-	boundExpressions.store(key, bound)
+	if cacheable {
+		boundExpressions.store(key, bound)
+	}
 
 	return bound.Evaluate(values)
 }
 
-// boundExpressionKey identifies a parse against one scan's helper set.
-type boundExpressionKey struct {
+// helperBinding is what a helper set is bound to: the scan authority for the
+// network helpers, the template sandbox for file(). A nil field leaves that
+// helper to the global registry, which denies it.
+type helperBinding struct {
 	options *types.Options
-	source  string
+	files   *FileLoadContext
 }
 
-// boundHelperFunctions returns the helper set with the network helpers bound to
-// one scan. The set is built once per scan: cloning the registry and building
-// the closures for every evaluation was the cost of every network helper call.
-func boundHelperFunctions(options *types.Options) map[string]govaluate.ExpressionFunction {
-	if cached, ok := boundHelpers.Load(options); ok {
-		return cached.(map[string]govaluate.ExpressionFunction)
+// boundExpressionKey identifies a parse against one helper binding.
+type boundExpressionKey struct {
+	helperBinding
+	source string
+}
+
+// boundHelperFunctions returns the helper set bound to binding. A set without a
+// file context is built once per binding: cloning the registry and building the
+// closures for every evaluation was the cost of every network helper call. A set
+// with a file context is built on every call.
+func boundHelperFunctions(binding helperBinding) map[string]govaluate.ExpressionFunction {
+	cacheable := binding.files == nil
+	if cacheable {
+		if cached, ok := boundHelpers.Load(binding); ok {
+			return cached.(map[string]govaluate.ExpressionFunction)
+		}
 	}
 
 	functions := maps.Clone(HelperFunctions)
-	functions["resolve"] = func(args ...interface{}) (interface{}, error) { return resolve(options, args...) }
-	functions["public_ip"] = func(args ...interface{}) (interface{}, error) { return publicIP(options, args...) }
-	functions["publicip"] = functions["public_ip"]
-	functions["jarm"] = func(args ...interface{}) (interface{}, error) { return jarm(options, args...) }
+	if options := binding.options; options != nil {
+		functions["resolve"] = func(args ...interface{}) (interface{}, error) { return resolve(options, args...) }
+		functions["public_ip"] = func(args ...interface{}) (interface{}, error) { return publicIP(options, args...) }
+		functions["publicip"] = functions["public_ip"]
+		functions["jarm"] = func(args ...interface{}) (interface{}, error) { return jarm(options, args...) }
+	}
+	if files := binding.files; files != nil {
+		functions["file"] = func(args ...interface{}) (interface{}, error) { return fileHelper(files, args...) }
+	}
+
+	if !cacheable {
+		return functions
+	}
 
 	// Bounded: a process that runs many scans must not keep one set per scan.
 	if boundHelperCount.Add(1) > maxBoundHelpers {
@@ -81,7 +125,7 @@ func boundHelperFunctions(options *types.Options) map[string]govaluate.Expressio
 		boundHelperCount.Store(1)
 	}
 
-	boundHelpers.Store(options, functions)
+	boundHelpers.Store(binding, functions)
 
 	return functions
 }
@@ -95,30 +139,41 @@ const (
 	// maxBoundHelpers bounds the scans whose bound helper sets are kept.
 	maxBoundHelpers = 64
 
-	// maxNetworkHelperChecks bounds the expression texts whose network-helper
+	// maxNetworkHelperChecks bounds the expression texts whose helper-call
 	// answer is kept. The answer depends on the text alone.
 	maxNetworkHelperChecks = 4096
 )
 
 var (
-	boundHelpers           sync.Map // *types.Options -> map[string]govaluate.ExpressionFunction
+	boundHelpers           sync.Map // helperBinding -> map[string]govaluate.ExpressionFunction
 	boundHelperCount       atomic.Int64
 	boundExpressions       boundedExpressionCache
 	networkHelperCallCache boundedTextFlags
+	fileHelperCallCache    boundedTextFlags
 )
 
 func hasNetworkHelper(expression string) bool {
-	if known, ok := networkHelperCallCache.load(expression); ok {
+	return hasHelperCall(&networkHelperCallCache, networkHelperCall, expression)
+}
+
+func hasFileHelper(expression string) bool {
+	return hasHelperCall(&fileHelperCallCache, fileHelperCall, expression)
+}
+
+// hasHelperCall reports whether expression calls a helper that call matches,
+// outside quoted strings. The answer depends on the text alone, so it is kept.
+func hasHelperCall(cache *boundedTextFlags, call *regexp.Regexp, expression string) bool {
+	if known, ok := cache.load(expression); ok {
 		return known
 	}
 
-	answer := networkHelperCall.MatchString(stripQuotedStrings(expression))
-	networkHelperCallCache.store(expression, answer)
+	answer := call.MatchString(stripQuotedStrings(expression))
+	cache.store(expression, answer)
 
 	return answer
 }
 
-// boundedExpressionCache keeps the parses made against one scan's helper set.
+// boundedExpressionCache keeps the parses made against one helper binding.
 type boundedExpressionCache struct {
 	entries sync.Map
 	size    atomic.Int64
@@ -228,6 +283,7 @@ func canonicalNetworkHost(host string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		host = decodeDNSByteEscapes(host)
 	}
 
 	host = strings.TrimSuffix(host, ".")
@@ -239,24 +295,181 @@ func canonicalNetworkHost(host string) (string, error) {
 	return idna.ToASCII(strings.ToLower(host))
 }
 
-func networkHost(state *protocolstate.Dialers, host string) (string, error) {
-	canonical, err := canonicalNetworkHost(host)
-	if err != nil {
-		return "", fmt.Errorf("normalize network DSL host %q: %w", host, err)
+// decodeDNSByteEscapes turns decimal byte escapes left by DNS unpacking for
+// non-ASCII bytes back into raw UTF-8 before IDNA conversion. A run of escapes
+// that is not valid UTF-8 stays escaped: a label can hold a byte that is not
+// part of any UTF-8 sequence, and writing that byte raw would make the IDNA
+// conversion fail on a name whose escaped presentation it accepted.
+func decodeDNSByteEscapes(host string) string {
+	var builder strings.Builder
+	builder.Grow(len(host))
+
+	for i := 0; i < len(host); {
+		// An escaped backslash is a literal backslash, not the start of a byte
+		// escape, so the pair is consumed together and kept as written. Without
+		// this, the second backslash of a doubled pair starts a run that can
+		// decode: in `foo\\195\188.example.` the run would be the two bytes of a
+		// UTF-8 sequence and the label would lose its escapes.
+		if host[i] == '\\' && i+1 < len(host) && host[i+1] == '\\' {
+			builder.WriteString(`\\`)
+			i += 2
+			continue
+		}
+		if host[i] != '\\' || i+3 >= len(host) || !isDecimalByteEscape(host[i+1:i+4]) {
+			builder.WriteByte(host[i])
+			i++
+			continue
+		}
+
+		// A UTF-8 sequence arrives as a run of escaped bytes, so decode the
+		// whole run at once and keep it only when it forms valid UTF-8.
+		start := i
+		escaped := make([]byte, 0, 4)
+		for i+3 < len(host) && host[i] == '\\' && isDecimalByteEscape(host[i+1:i+4]) {
+			value := int(host[i+1]-'0')*100 + int(host[i+2]-'0')*10 + int(host[i+3]-'0')
+			if value < 0x80 || value > 0xff {
+				break
+			}
+			escaped = append(escaped, byte(value))
+			i += 4
+		}
+		if len(escaped) == 0 {
+			builder.WriteByte(host[i])
+			i++
+			continue
+		}
+		if utf8.Valid(escaped) {
+			builder.Write(escaped)
+			continue
+		}
+		builder.WriteString(host[start:i])
 	}
 
-	allowed := state.NetworkPolicy.Validate(host) &&
-		state.NetworkPolicy.Validate(strings.TrimSuffix(host, ".")) &&
-		state.NetworkPolicy.Validate(canonical)
+	return builder.String()
+}
 
-	// Also canonicalize plain hostname exclusions. Keep explicit regex rules
-	// intact and check them against both the original and canonical host above.
+// isDecimalByteEscape reports whether s is a three-digit decimal byte escape
+// body, the form DNS unpacking leaves behind.
+func isDecimalByteEscape(s string) bool {
+	return len(s) == 3 &&
+		s[0] >= '0' && s[0] <= '9' &&
+		s[1] >= '0' && s[1] <= '9' &&
+		s[2] >= '0' && s[2] <= '9'
+}
+
+func networkHost(state *protocolstate.Dialers, host string) (string, error) {
+	return networkHostFallback(state, host, false)
+}
+
+func fallbackNetworkHost(host string) string {
+	decoded := strings.ToLower(strings.TrimSuffix(decodeDNSByteEscapes(host), "."))
+	labels := strings.Split(decoded, ".")
+	for i, label := range labels {
+		if ascii, err := idna.ToASCII(label); err == nil {
+			labels[i] = ascii
+		}
+	}
+	return strings.Join(labels, ".")
+}
+
+// unicodeNetworkHost returns the host with each label that decodes written in
+// Unicode. A name is converted label by label because one label the converter
+// rejects, such as an invalid Punycode label, would otherwise hide the rest of
+// the name from a policy rule written in Unicode.
+func unicodeNetworkHost(host string) string {
+	labels := strings.Split(host, ".")
+	changed := false
+	for index, label := range labels {
+		unicode, err := idna.ToUnicode(label)
+		if err != nil || unicode == "" || unicode == label {
+			continue
+		}
+		labels[index] = unicode
+		changed = true
+	}
+	if !changed {
+		return ""
+	}
+
+	return strings.Join(labels, ".")
+}
+
+// encodeEscapedDots rewrites a dot escaped in DNS presentation as a decimal
+// byte escape, so hostname exclusions do not match it as a label separator.
+func encodeEscapedDots(host string) string {
+	if !strings.Contains(host, `\.`) {
+		return host
+	}
+
+	var builder strings.Builder
+	builder.Grow(len(host))
+
+	for i := 0; i < len(host); {
+		if host[i] == '\\' && i+1 < len(host) {
+			switch host[i+1] {
+			case '\\':
+				builder.WriteString(`\\`)
+				i += 2
+				continue
+			case '.':
+				builder.WriteString(`\046`)
+				i += 2
+				continue
+			}
+		}
+		builder.WriteByte(host[i])
+		i++
+	}
+
+	return builder.String()
+}
+
+// networkRuleMatches reports whether rule matches host at a dot that is a
+// label separator, not a dot escaped inside a DNS label.
+func networkRuleMatches(rule *regexp.Regexp, host string) bool {
+	for _, loc := range rule.FindAllStringIndex(host, -1) {
+		if loc[0] == loc[1] || host[loc[0]] != '.' {
+			return true
+		}
+		backslashes := 0
+		for i := loc[0] - 1; i >= 0 && host[i] == '\\'; i-- {
+			backslashes++
+		}
+		if backslashes%2 == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func networkHostFallback(state *protocolstate.Dialers, host string, allowNormalizeError bool) (string, error) {
+	canonical, err := canonicalNetworkHost(host)
+	if err != nil {
+		if !allowNormalizeError {
+			return "", fmt.Errorf("normalize network DSL host %q: %w", host, err)
+		}
+		canonical = fallbackNetworkHost(host)
+	}
+
+	allowed := state.NetworkPolicy.Validate(encodeEscapedDots(host)) &&
+		state.NetworkPolicy.Validate(encodeEscapedDots(strings.TrimSuffix(host, "."))) &&
+		state.NetworkPolicy.Validate(encodeEscapedDots(canonical))
+
+	unicodeHost := unicodeNetworkHost(canonical)
+
 	for excluded := range state.NetworkPolicy.DenyRules {
 		if !allowed {
 			break
 		}
 
 		if strings.ContainsAny(excluded, `\^$*+?()[]{}|`) {
+			rule := state.NetworkPolicy.DenyRules[excluded]
+			if networkRuleMatches(rule, canonical+".") ||
+				networkRuleMatches(rule, canonical) ||
+				(unicodeHost != "" && unicodeHost != canonical &&
+					(networkRuleMatches(rule, unicodeHost) || networkRuleMatches(rule, unicodeHost+"."))) {
+				allowed = false
+			}
 			continue
 		}
 
@@ -386,6 +599,62 @@ func resolve(options *types.Options, args ...interface{}) (interface{}, error) {
 		dns.TypeMX:    rawResp.MX,
 		dns.TypeCAA:   rawResp.CAA,
 		dns.TypeSOA:   rawResp.GetSOARecords(),
+	}
+
+	// A CNAME answer can appear with any queried type, including A and AAAA.
+	for _, name := range rawResp.CNAME {
+		if name == "" {
+			continue
+		}
+		if _, err := networkHostFallback(state, dns.Fqdn(name), true); err != nil {
+			return nil, fmt.Errorf("resolve: %s answer: %w", dns.TypeToString[dns.TypeCNAME], err)
+		}
+	}
+
+	// A DNS answer names hosts as well as addresses: the target of a CNAME
+	// chain, the nameservers of a delegation, the exchange of an MX, the target
+	// of an SRV, the name a PTR points at, and both names of an SOA. A template
+	// that receives one of them resolves or dials it next, so an excluded host
+	// must not be handed back either. A and AAAA were checked above as
+	// addresses, TXT holds record text, and CAA issuer values are checked below;
+	// every other type is checked here, so a type added to this map is covered
+	// by default.
+	switch dnsType {
+	case dns.TypeA, dns.TypeAAAA, dns.TypeTXT, dns.TypeCNAME:
+	case dns.TypeCAA:
+		if rawResp.RawResp == nil {
+			break
+		}
+		for _, record := range rawResp.RawResp.Answer {
+			caa, ok := record.(*dns.CAA)
+			if !ok {
+				continue
+			}
+			tag := strings.ToLower(caa.Tag)
+			if tag != "issue" && tag != "issuewild" && tag != "issuemail" {
+				continue
+			}
+			value := caa.Value
+			if i := strings.IndexByte(value, ';'); i >= 0 {
+				value = value[:i]
+			}
+			value = strings.TrimRight(strings.TrimSpace(value), ".")
+			if value == "" {
+				continue
+			}
+			if _, err := networkHostFallback(state, dns.Fqdn(value), true); err != nil {
+				return nil, fmt.Errorf("resolve: %s answer: %w", dns.TypeToString[dns.TypeCAA], err)
+			}
+		}
+	default:
+		for _, name := range dnsValues[dnsType] {
+			if name == "" {
+				continue
+			}
+			if _, err := networkHostFallback(state, dns.Fqdn(name), true); err != nil {
+				return nil, fmt.Errorf("resolve: %s answer: %w", dns.TypeToString[dnsType], err)
+			}
+		}
 	}
 
 	if values, ok := dnsValues[dnsType]; ok {

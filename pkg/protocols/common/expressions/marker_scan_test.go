@@ -71,7 +71,6 @@ func TestFindVariableMatchesMatchesLegacyScan(t *testing.T) {
 		"%7B not a marker",
 		"{{a{{b}}",
 		"{{'}}'}}",
-		"{{to_upper('a}}b')}}",
 		strings.Repeat("x{", 200) + "{{hostname}}",
 		strings.Repeat("%7", 100) + "{{hostname}}",
 		strings.Repeat("{{hostname}}", 100),

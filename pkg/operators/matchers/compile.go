@@ -9,7 +9,7 @@ import (
 	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/cache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
-	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 )
 
@@ -20,6 +20,10 @@ func (matcher *Matcher) CompileMatchers() error {
 	// Support hexadecimal encoding for matchers too.
 	if matcher.Encoding == "hex" {
 		for i, word := range matcher.Words {
+			// A word that does not decode is left as written. Published templates
+			// set encoding: hex next to plain words ("xfiles", "SQLDB2RA") and next
+			// to odd-length byte prefixes ("030000130ed"), so refusing them breaks
+			// real templates at load; the hex text simply matches as text.
 			if decoded, err := hex.DecodeString(word); err == nil && len(decoded) > 0 {
 				matcher.Words[i] = string(decoded)
 			}
@@ -39,6 +43,23 @@ func (matcher *Matcher) CompileMatchers() error {
 		return err
 	}
 
+	// An unknown encoding used to be ignored, so the word kept its encoded form
+	// and could never match the decoded bytes. Only hex is implemented, and a
+	// spelling like HEX or "hex " is a typo, not a request for something else.
+	if matcher.Encoding != "" && matcher.Encoding != "hex" {
+		return fmt.Errorf("unknown encoding specified: %s", matcher.Encoding)
+	}
+
+	// A negative size can never equal a response length, so the matcher would
+	// silently never match and read like the target not having the expected body.
+	if matcher.matcherType == SizeMatcher {
+		for _, size := range matcher.Size {
+			if size < 0 {
+				return fmt.Errorf("size matcher value cannot be negative: %d", size)
+			}
+		}
+	}
+
 	// By default, match on body if user hasn't provided any specific items
 	if matcher.Part == "" && matcher.GetType() != DSLMatcher {
 		matcher.Part = "body"
@@ -46,16 +67,19 @@ func (matcher *Matcher) CompileMatchers() error {
 
 	// Compile the regexes (with shared cache)
 	for _, regex := range matcher.Regex {
-		if cached, err := cache.Regex().GetIFPresent(regex); err == nil && cached != nil {
-			matcher.regexCompiled = append(matcher.regexCompiled, cached)
-			continue
-		}
-		compiled, err := regexp.Compile(regex)
+		compiled, err := compileRegex(regex)
 		if err != nil {
 			return fmt.Errorf("could not compile regex: %s", regex)
 		}
-		_ = cache.Regex().Set(regex, compiled)
 		matcher.regexCompiled = append(matcher.regexCompiled, compiled)
+
+		if matcher.Offset != nil {
+			offsetCompiled, err := compileOffsetRegex(regex, *matcher.Offset)
+			if err != nil {
+				return fmt.Errorf("could not compile regex: %s", regex)
+			}
+			matcher.offsetRegexCompiled = append(matcher.offsetRegexCompiled, offsetCompiled)
+		}
 	}
 
 	// Compile and validate binary Values in matcher
@@ -71,7 +95,7 @@ func (matcher *Matcher) CompileMatchers() error {
 	for _, dslExpression := range matcher.DSL {
 		// The marker check depends on the expression text alone, so it is done
 		// once here instead of on every evaluation.
-		matcher.dslMarkers = append(matcher.dslMarkers, expressions.ContainsUnresolvedVariables(dslExpression) != nil)
+		matcher.dslMarkers = append(matcher.dslMarkers, dslmarkers.HasMarkers(dslExpression))
 
 		if cached, err := cache.DSL().GetIFPresent(dslExpression); err == nil && cached != nil {
 			matcher.dslCompiled = append(matcher.dslCompiled, cached)
@@ -108,6 +132,33 @@ func (matcher *Matcher) CompileMatchers() error {
 		}
 	}
 	return nil
+}
+
+// compileRegex compiles pattern through the shared regex cache
+func compileRegex(pattern string) (*regexp.Regexp, error) {
+	if cached, err := cache.Regex().GetIFPresent(pattern); err == nil && cached != nil {
+		return cached, nil
+	}
+	compiled, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	_ = cache.Regex().Set(pattern, compiled)
+	return compiled, nil
+}
+
+// compileOffsetRegex compiles the variant of pattern used when a matcher is
+// pinned to a byte offset. The pattern is anchored so a single match attempt
+// answers whether it matches at the requested position, and for offsets past
+// the start of the corpus it also consumes the rune preceding the offset. That
+// leading rune is matched against the real bytes of the corpus, so ^, \A, \b
+// and \B keep seeing the context they would see during a normal scan.
+func compileOffsetRegex(pattern string, offset int) (*regexp.Regexp, error) {
+	anchored := `\A(?:` + pattern + `)`
+	if offset > 0 {
+		anchored = `\A(?s:.)(?:` + pattern + `)`
+	}
+	return compileRegex(anchored)
 }
 
 func hasTemplateMarkers(word string) bool {
