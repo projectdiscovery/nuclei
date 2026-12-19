@@ -608,20 +608,17 @@ func TestResolveProfilePath(t *testing.T) {
 func TestResolveProfileIDStopsAfterRootMatch(t *testing.T) {
 	root := t.TempDir()
 	profiles := filepath.Join(root, "profiles")
-	locked := filepath.Join(profiles, "zzz")
-	if err := os.MkdirAll(locked, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	flat := filepath.Join(profiles, "flat.yaml")
-	if err := os.WriteFile(flat, []byte("tags: test\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(locked, 0); err != nil {
-		t.Skipf("could not set restrictive directory permissions: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
-	if _, err := os.ReadDir(locked); err == nil {
-		t.Skip("directory permissions are not enforced for this user")
+	// The root file is walked before z, so a walk that kept going would let
+	// this deeper duplicate replace the match it already has.
+	deeper := filepath.Join(profiles, "z", "deep", "flat.yaml")
+	for _, path := range []string{flat, deeper} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("tags: test\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	got, err := ResolveProfilePath("flat", root)
@@ -630,7 +627,7 @@ func TestResolveProfileIDStopsAfterRootMatch(t *testing.T) {
 	}
 }
 
-func TestResolveProfileIDPrunesDirectoriesThatCannotBeatNestedMatch(t *testing.T) {
+func TestResolveProfileIDPrefersTheShallowestMatch(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		blocked string
