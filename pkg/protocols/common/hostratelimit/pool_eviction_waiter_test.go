@@ -1,0 +1,88 @@
+package hostratelimit
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+)
+
+// slowPoolOptions admits one request an hour, so a second request to the same
+// host is still waiting for its next token while a test runs.
+func slowPoolOptions() *types.Options {
+	return &types.Options{RateLimit: 1, RateLimitDuration: time.Hour}
+}
+
+// waitingRequest spends a host's only token and returns a channel carrying the
+// result of a second request that is now waiting for the next one.
+func waitingRequest(t *testing.T, pool *PerHostRateLimitPool, host string) <-chan error {
+	t.Helper()
+
+	limiter, err := pool.GetOrCreate(host)
+	if err != nil {
+		t.Fatalf("create limiter for %s: %s", host, err)
+	}
+	if err := limiter.Wait(context.Background()); err != nil {
+		t.Fatalf("first request to %s: %s", host, err)
+	}
+
+	waiting := make(chan error, 1)
+	go func() { waiting <- limiter.Wait(context.Background()) }()
+
+	// give the waiting request time to reach the limiter
+	time.Sleep(50 * time.Millisecond)
+
+	return waiting
+}
+
+func requireReleased(t *testing.T, waiting <-chan error, why string) {
+	t.Helper()
+
+	select {
+	case err := <-waiting:
+		if err != nil {
+			t.Fatalf("%s: released with error: %s", why, err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("%s: the request is still waiting for a token it will never get", why)
+	}
+}
+
+// TestCapacityEvictionKeepsTheWaitingRequestInItsBudget pins what eviction must
+// not do. An evicted limiter keeps refilling at the configured rate, so a
+// request queued on it waits exactly as long as it would have waited without the
+// eviction. Stopping the limiter instead returns every waiter nil at once, which
+// lets a host whose workers are all queued skip its budget, and LRU eviction
+// picks exactly those hosts.
+func TestCapacityEvictionKeepsTheWaitingRequestInItsBudget(t *testing.T) {
+	pool := NewPerHostRateLimitPool(1, time.Hour, time.Hour, slowPoolOptions())
+	t.Cleanup(pool.Close)
+
+	waiting := waitingRequest(t, pool, "http://slow.example.com")
+
+	if _, err := pool.GetOrCreate("http://other.example.com"); err != nil {
+		t.Fatalf("second host: %s", err)
+	}
+
+	select {
+	case err := <-waiting:
+		t.Fatalf("capacity eviction released the queued request early (err: %v), so it went out past the host budget", err)
+	case <-time.After(250 * time.Millisecond):
+	}
+}
+
+// TestEvictAllReleasesEveryWaitingRequest pins what Close has to do: the pool is
+// gone, so no waiter may be left holding a budget that will never admit it.
+func TestEvictAllReleasesEveryWaitingRequest(t *testing.T) {
+	pool := NewPerHostRateLimitPool(10, time.Hour, time.Hour, slowPoolOptions())
+	t.Cleanup(pool.Close)
+
+	first := waitingRequest(t, pool, "http://one.example.com")
+	second := waitingRequest(t, pool, "http://two.example.com")
+
+	pool.EvictAll()
+
+	requireReleased(t, first, "EvictAll")
+	requireReleased(t, second, "EvictAll")
+}
