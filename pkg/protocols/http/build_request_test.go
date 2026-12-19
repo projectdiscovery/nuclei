@@ -20,6 +20,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
@@ -361,9 +362,14 @@ func TestMakeRequestFromModelUniqueInteractsh(t *testing.T) {
 }
 
 func TestMakeSelfContainedRequestRendersPayloadInteractshMarker(t *testing.T) {
-	options := testutils.DefaultOptions
+	options := testutils.DefaultOptions.Copy()
+	options.ExecutionId = t.Name()
 
 	testutils.Init(options)
+	t.Cleanup(func() {
+		protocolstate.Close(options.ExecutionId)
+	})
+
 	templateID := "testing-self-contained-payload-interactsh"
 	request := &Request{
 		ID:            templateID,
@@ -379,11 +385,9 @@ func TestMakeSelfContainedRequestRendersPayloadInteractshMarker(t *testing.T) {
 		ID:   templateID,
 		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
 	})
-	_, httpClient := testutils.NewInteractshServer(t)
+	serverURL, httpClient := testutils.NewInteractshServer(t)
 	client, err := interactsh.New(&interactsh.Options{
-		// the network policy resolves a self-contained host, so the generated
-		// URLs need a domain that resolves
-		ServerURL:           "http://oast.fun",
+		ServerURL:           serverURL,
 		HTTPClient:          httpClient,
 		CacheSize:           options.InteractionsCacheSize,
 		Eviction:            time.Duration(options.InteractionsEviction) * time.Second,
