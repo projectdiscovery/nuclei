@@ -94,7 +94,7 @@ func captureOnceStoreFromOptions(opts *types.Options) (*authx.Authx, error) {
 		return nil, errkit.New("capture-once: -auth-login-url is required and must include a host")
 	}
 
-	rt := buildAutoLoginRuntimeOptions(opts)
+	rt := BuildAutoLoginRuntimeOptions(opts)
 	cfg := autologin.Config{
 		LoginURL:           opts.AuthLoginURL,
 		Proxy:              rt.Proxy,
@@ -196,11 +196,11 @@ func captureSessionToStore(session *autologin.Session, host string) (*authx.Auth
 	return &authx.Authx{ID: "cli-capture-once", Secrets: secrets}, nil
 }
 
-// buildAutoLoginRuntimeOptions maps scan-level options into the auto-login
+// BuildAutoLoginRuntimeOptions maps scan-level options into the auto-login
 // runtime options so a (headless) auto-login uses the same identity and network
 // path as the scan: user-agent and custom headers (-H), proxy, CDP endpoint,
 // network policy and Chrome settings.
-func buildAutoLoginRuntimeOptions(opts *types.Options) *authx.AutoLoginRuntimeOptions {
+func BuildAutoLoginRuntimeOptions(opts *types.Options) *authx.AutoLoginRuntimeOptions {
 	// Mirror the proxy precedence used everywhere else in the codebase (HTTP
 	// proxy first, SOCKS as fallback) so a SOCKS-proxied scan does not silently
 	// bypass the proxy during auto-login.
@@ -258,12 +258,12 @@ func autoLoginHostAllowed(opts *types.Options) func(rawURL string) bool {
 	}
 }
 
-// autoLoginHTTPClient returns the nuclei HTTP client of the scan's execution
+// AutoLoginHTTPClient returns the nuclei HTTP client of the scan's execution
 // id. The HTTP auto-login reuses its transport, so the login requests go
 // through nuclei's dialer like every scan request: network policy (-lna,
 // excluded hosts), resolvers and proxy. autologin.Login still uses its own
 // cookie jar and cross-origin redirect guard on top of that transport.
-func autoLoginHTTPClient(opts *types.Options) (*http.Client, error) {
+func AutoLoginHTTPClient(opts *types.Options) (*http.Client, error) {
 	client, err := httpclientpool.Get(opts, &httpclientpool.Configuration{}, "")
 	if err != nil {
 		return nil, err

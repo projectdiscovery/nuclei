@@ -172,7 +172,7 @@ func TestBuildAutoLoginRuntimeOptions(t *testing.T) {
 		UseInstalledChrome: true,
 		ShowBrowser:        true,
 	}
-	rt := buildAutoLoginRuntimeOptions(opts)
+	rt := BuildAutoLoginRuntimeOptions(opts)
 	require.Equal(t, "NucleiScan/1.0", rt.UserAgent, "User-Agent should be split out of custom headers")
 	require.Equal(t, "staging", rt.CustomHeaders["X-Env"])
 	require.NotContains(t, rt.CustomHeaders, "User-Agent", "UA must not be duplicated into custom headers")
@@ -185,13 +185,13 @@ func TestBuildAutoLoginRuntimeOptions(t *testing.T) {
 func TestBuildAutoLoginRuntimeOptions_SocksProxyFallback(t *testing.T) {
 	// With only a SOCKS proxy configured, the auto-login must still pick it up
 	// (regression: previously only AliveHttpProxy was threaded).
-	rt := buildAutoLoginRuntimeOptions(&types.Options{
+	rt := BuildAutoLoginRuntimeOptions(&types.Options{
 		AliveSocksProxy: "socks5://127.0.0.1:1080",
 	})
 	require.Equal(t, "socks5://127.0.0.1:1080", rt.Proxy)
 
 	// HTTP proxy takes precedence when both are set.
-	rt = buildAutoLoginRuntimeOptions(&types.Options{
+	rt = BuildAutoLoginRuntimeOptions(&types.Options{
 		AliveHttpProxy:  "http://127.0.0.1:8080",
 		AliveSocksProxy: "socks5://127.0.0.1:1080",
 	})
@@ -216,12 +216,12 @@ func TestAutoLoginHTTPClientHonorsNetworkPolicy(t *testing.T) {
 	require.NoError(t, protocolstate.Init(options))
 	t.Cleanup(func() { protocolstate.Close(options.ExecutionId) })
 
-	rt := buildAutoLoginRuntimeOptions(options)
+	rt := BuildAutoLoginRuntimeOptions(options)
 	require.NotNil(t, rt.IsHostAllowed)
 	require.False(t, rt.IsHostAllowed(srv.URL+"/login"), "headless login must block loopback under -lna")
 	require.True(t, rt.IsHostAllowed("data:text/html,ok"), "non-network schemes are not subject to host policy")
 
-	client, err := autoLoginHTTPClient(options)
+	client, err := AutoLoginHTTPClient(options)
 	require.NoError(t, err)
 	_, err = autologin.Login(context.Background(), client, autologin.Config{
 		LoginURL: srv.URL + "/login",
@@ -233,6 +233,6 @@ func TestAutoLoginHTTPClientHonorsNetworkPolicy(t *testing.T) {
 }
 
 func TestAutoLoginHTTPClientNeedsDialers(t *testing.T) {
-	_, err := autoLoginHTTPClient(&types.Options{ExecutionId: t.Name()})
+	_, err := AutoLoginHTTPClient(&types.Options{ExecutionId: t.Name()})
 	require.Error(t, err, "without nuclei dialers there is no policy-bound client")
 }

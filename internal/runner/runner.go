@@ -728,8 +728,8 @@ func (r *Runner) RunEnumeration() error {
 	}
 
 	if (len(r.options.SecretsFile) > 0 || r.options.AuthLoginURL != "" || r.options.AuthRecording != "" || r.options.AuthCapture) && !r.options.Validate {
-		autoLoginOpts := buildAutoLoginRuntimeOptions(r.options)
-		autoLoginClient, err := autoLoginHTTPClient(r.options)
+		autoLoginOpts := BuildAutoLoginRuntimeOptions(r.options)
+		autoLoginClient, err := AutoLoginHTTPClient(r.options)
 		if err != nil {
 			return errors.Wrap(err, "could not create auto-login http client")
 		}
