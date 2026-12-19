@@ -50,10 +50,20 @@ func TestGetOrFetchFetchesOnceUnderConcurrency(t *testing.T) {
 
 func TestGetOrFetchErrorNotCached(t *testing.T) {
 	cache := New()
+	var calls atomic.Int32
 	_, ok := cache.GetOrFetch("https://example.com", func() (Map, error) {
+		calls.Add(1)
 		return nil, errors.New("boom")
 	})
 	require.False(t, ok, "failed fetch should report no usable baseline")
+
+	data, ok := cache.GetOrFetch("https://example.com", func() (Map, error) {
+		calls.Add(1)
+		return Map{"status_code": 200}, nil
+	})
+	require.True(t, ok, "a later call should retry a failed fetch")
+	require.Equal(t, 200, data["status_code"])
+	require.Equal(t, int32(2), calls.Load(), "failed fetch should not stay cached")
 }
 
 func TestGetOrFetchNilReceiverOrEmptyHost(t *testing.T) {

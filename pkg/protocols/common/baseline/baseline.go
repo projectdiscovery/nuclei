@@ -75,5 +75,13 @@ func (c *Cache) GetOrFetch(host string, fetch func() (Map, error)) (Map, bool) {
 			e.ok = true
 		}
 	})
+	if !e.ok {
+		// A failed fetch is not cached, so a later match can retry the host.
+		c.mu.Lock()
+		if c.entries[host] == e {
+			delete(c.entries, host)
+		}
+		c.mu.Unlock()
+	}
 	return e.data, e.ok
 }
