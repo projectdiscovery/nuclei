@@ -160,6 +160,9 @@ func executerTier(executer protocols.Executer) int {
 func workflowTier(template *templates.Template) int {
 	tier := max(tierRecon, classifiedTier(template.Path, template.Info))
 	for _, root := range template.Workflows {
+		if root == nil {
+			continue
+		}
 		for _, pair := range root.Executers {
 			if pair == nil || pair.Executer == nil {
 				continue

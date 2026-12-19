@@ -99,6 +99,9 @@ func (matcher *Matcher) Compile() error {
 
 // Match matches a name for matcher names or name
 func (matcher *Matcher) Match(result *operators.Result) bool {
+	if matcher == nil || result == nil {
+		return false
+	}
 	names := matcher.Name.ToSlice()
 	if len(names) == 0 {
 		return false

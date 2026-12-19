@@ -40,6 +40,9 @@ func (e *Engine) executeWorkflow(ctx *scan.ScanContext, w *workflows.Workflow) b
 	var pending sync.WaitGroup
 
 	for _, template := range w.Workflows {
+		if template == nil {
+			continue
+		}
 		newCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
 		// Root steps do not own a waitgroup slot.
 		err := e.runWorkflowStep(template, newCtx, results, swg, &pending, nil)
@@ -79,12 +82,18 @@ func (e *Engine) runWorkflowStep(
 	template *workflows.WorkflowTemplate, ctx *scan.ScanContext, results *atomic.Bool,
 	swg *syncutil.AdaptiveWaitGroup, pending *sync.WaitGroup, releaseSlot func(),
 ) error {
+	if template == nil {
+		return nil
+	}
 	var firstMatched bool
 	var err error
 	var mainErr error
 
 	if len(template.Matchers) == 0 {
 		for _, executer := range template.Executers {
+			if executer == nil || executer.Executer == nil {
+				continue
+			}
 			e.syncWorkflowInputToTemplateCtx(executer, ctx.Input)
 			executer.Options.Progress.AddToTotal(int64(executer.Executer.Requests()))
 
@@ -128,6 +137,9 @@ func (e *Engine) runWorkflowStep(
 	}
 	if len(template.Matchers) > 0 {
 		for _, executer := range template.Executers {
+			if executer == nil || executer.Executer == nil {
+				continue
+			}
 			e.syncWorkflowInputToTemplateCtx(executer, ctx.Input)
 			executer.Options.Progress.AddToTotal(int64(executer.Executer.Requests()))
 
@@ -141,7 +153,7 @@ func (e *Engine) runWorkflowStep(
 				}
 
 				for _, matcher := range template.Matchers {
-					if !matcher.Match(event.OperatorsResult) {
+					if matcher == nil || !matcher.Match(event.OperatorsResult) {
 						continue
 					}
 
@@ -150,6 +162,9 @@ func (e *Engine) runWorkflowStep(
 						releaseSlot()
 					}
 					for _, subtemplate := range matcher.Subtemplates {
+						if subtemplate == nil {
+							continue
+						}
 						if err := swg.AddWithContext(ctx.Context()); err != nil {
 							return
 						}
@@ -191,6 +206,9 @@ func (e *Engine) runWorkflowStep(
 			releaseSlot()
 		}
 		for _, subtemplate := range template.Subtemplates {
+			if subtemplate == nil {
+				continue
+			}
 			if err := swg.AddWithContext(ctx.Context()); err != nil {
 				return err
 			}

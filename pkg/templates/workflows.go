@@ -11,14 +11,21 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 )
 
-// compileWorkflow compiles the workflow for execution
+// compileWorkflow compiles the workflow for execution, dropping empty steps.
 func compileWorkflow(path string, preprocessor Preprocessor, options *protocols.ExecutorOptions, workflow *workflows.Workflow, loader model.WorkflowLoader) {
-	for _, workflow := range workflow.Workflows {
-		if err := parseWorkflow(path, preprocessor, workflow, options, loader); err != nil {
+	kept := workflow.Workflows[:0]
+	for _, step := range workflow.Workflows {
+		if err := parseWorkflow(path, preprocessor, step, options, loader); err != nil {
 			gologger.Warning().Msgf("Could not parse workflow %s: %v\n", path, err)
-			continue
+			if step == nil {
+				continue
+			}
+		}
+		if step != nil {
+			kept = append(kept, step)
 		}
 	}
+	workflow.Workflows = kept
 }
 
 // parseWorkflow parses and compiles all templates of the workflow at path
@@ -38,33 +45,45 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 	// filters is loaded only when one of its subtemplates was loaded, as
 	// subtemplates run only after it
 	shouldNotValidate := false
-	for _, subtemplates := range workflow.Subtemplates {
-		if err := parseWorkflow(path, preprocessor, subtemplates, options, loader); err != nil {
+	keptSubs := workflow.Subtemplates[:0]
+	for _, subtemplate := range workflow.Subtemplates {
+		if err := parseWorkflow(path, preprocessor, subtemplate, options, loader); err != nil {
 			gologger.Warning().Msgf("Could not parse workflow: %v\n", err)
 			continue
 		}
-		shouldNotValidate = shouldNotValidate || len(subtemplates.Executers) > 0
+		keptSubs = append(keptSubs, subtemplate)
+		shouldNotValidate = shouldNotValidate || len(subtemplate.Executers) > 0
 	}
+	workflow.Subtemplates = keptSubs
+
 	var matcherErr error
+	keptMatchers := workflow.Matchers[:0]
 	for _, matcher := range workflow.Matchers {
 		if matcher == nil {
 			matcherErr = errors.New("invalid empty workflow matcher")
-			break
+			gologger.Warning().Msgf("Could not parse workflow %s: %v\n", path, matcherErr)
+			continue
 		}
 		if len(matcher.Name.ToSlice()) > 0 {
 			if err := matcher.Compile(); err != nil {
 				matcherErr = errors.Wrap(err, "could not compile workflow matcher")
-				break
+				continue
 			}
 		}
-		for _, subtemplates := range matcher.Subtemplates {
-			if err := parseWorkflow(path, preprocessor, subtemplates, options, loader); err != nil {
+		keptMatcherSubs := matcher.Subtemplates[:0]
+		for _, subtemplate := range matcher.Subtemplates {
+			if err := parseWorkflow(path, preprocessor, subtemplate, options, loader); err != nil {
 				gologger.Warning().Msgf("Could not parse workflow: %v\n", err)
 				continue
 			}
-			shouldNotValidate = shouldNotValidate || len(subtemplates.Executers) > 0
+			keptMatcherSubs = append(keptMatcherSubs, subtemplate)
+			shouldNotValidate = shouldNotValidate || len(subtemplate.Executers) > 0
 		}
+		matcher.Subtemplates = keptMatcherSubs
+		keptMatchers = append(keptMatchers, matcher)
 	}
+	workflow.Matchers = keptMatchers
+
 	if err := parseWorkflowTemplate(workflow, preprocessor, options, loader, shouldNotValidate); err != nil {
 		return err
 	}
