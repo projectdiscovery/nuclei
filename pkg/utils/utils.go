@@ -44,6 +44,31 @@ type RemoteURLValidator interface {
 	ValidateRemoteURL(rawURL string) error
 }
 
+// RemoteValidatingCatalog wraps a catalog.Catalog with a RemoteURLValidator so
+// remote URL fetches validate every redirect hop against the active policy.
+type RemoteValidatingCatalog struct {
+	catalog.Catalog
+	Validate func(rawURL string) error
+}
+
+func (c *RemoteValidatingCatalog) ValidateRemoteURL(rawURL string) error {
+	if c == nil || c.Validate == nil {
+		return nil
+	}
+	return c.Validate(rawURL)
+}
+
+// ShouldBypassTemplateCache reports whether a template lookup must bypass
+// shared template caches because it is a remote URL bound to a per-execution
+// RemoteURLValidator policy.
+func ShouldBypassTemplateCache(templatePath string, cat catalog.Catalog) bool {
+	if !IsURL(templatePath) {
+		return false
+	}
+	_, ok := cat.(RemoteURLValidator)
+	return ok
+}
+
 // NewRemoteHTTPClient returns an HTTP client that validates each redirect target
 // when validateRedirect is non-nil.
 func NewRemoteHTTPClient(validateRedirect func(string) error) *http.Client {

@@ -207,7 +207,8 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 	var cacheableTemplate *Template
 	var err error
 
-	if !options.DoNotCache {
+	bypassCache := options.DoNotCache || utils.ShouldBypassTemplateCache(filePath, options.Catalog)
+	if !bypassCache {
 		parsed, raw, cachedErr := parser.parsedTemplatesCache.HasForSyntax(filePath, parser.NoStrictSyntax)
 		if cachedErr != nil {
 			return nil, cachedErr
@@ -269,7 +270,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 	}
 
 	template.Path = filePath
-	if !options.DoNotCache && cacheableTemplate != nil {
+	if !bypassCache && cacheableTemplate != nil {
 		parser.compiledTemplatesCache.StoreWithoutRaw(filePath, cacheSafeCompiledTemplate(cacheableTemplate), err)
 	}
 
@@ -418,7 +419,7 @@ func getParser(options *protocols.ExecutorOptions) *Parser {
 func Parse(filePath string, preprocessor Preprocessor, options *protocols.ExecutorOptions) (*Template, error) {
 	parser := getParser(options)
 
-	if !options.DoNotCache {
+	if !options.DoNotCache && !utils.ShouldBypassTemplateCache(filePath, options.Catalog) {
 		if template, ok, err := parseCompiledTemplateFromCache(filePath, preprocessor, options, parser); ok || err != nil {
 			return template, err
 		}

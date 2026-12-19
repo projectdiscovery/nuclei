@@ -288,3 +288,53 @@ http:
 
 	require.Equal(t, []string{entrySrv.URL + "/good.yaml"}, got)
 }
+
+func TestGetTemplatePathsDoesNotReuseCachedRemoteTemplateAcrossAllowlists(t *testing.T) {
+	const validTemplate = `id: cached-redirect-step
+info:
+  name: Cached Redirect Step
+  author: tester
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+	extraSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(validTemplate))
+	}))
+	defer extraSrv.Close()
+
+	entrySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, extraSrv.URL+"/step.yaml", http.StatusFound)
+	}))
+	defer entrySrv.Close()
+
+	entryURL, err := url.Parse(entrySrv.URL)
+	require.NoError(t, err)
+	extraURL, err := url.Parse(extraSrv.URL)
+	require.NoError(t, err)
+
+	sharedParser := templates.NewParser()
+	stepURL := entrySrv.URL + "/step.yaml"
+
+	broaderOpts := types.DefaultOptions()
+	broaderOpts.RemoteTemplateDomainList = []string{entryURL.Host, extraURL.Host}
+	broaderLoader, err := NewLoader(&protocols.ExecutorOptions{
+		Options: broaderOpts,
+		Catalog: &recordingURLCatalog{},
+		Parser:  sharedParser,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{stepURL}, broaderLoader.GetTemplatePaths([]string{stepURL}, false))
+
+	narrowerOpts := types.DefaultOptions()
+	narrowerOpts.RemoteTemplateDomainList = []string{entryURL.Host}
+	narrowerLoader, err := NewLoader(&protocols.ExecutorOptions{
+		Options: narrowerOpts,
+		Catalog: &recordingURLCatalog{},
+		Parser:  sharedParser,
+	})
+	require.NoError(t, err)
+	require.Empty(t, narrowerLoader.GetTemplatePaths([]string{stepURL}, false))
+}

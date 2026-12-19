@@ -13,6 +13,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	urlutil "github.com/projectdiscovery/utils/url"
 )
 
@@ -166,9 +167,11 @@ func (w *workflowLoader) GetTemplatePaths(templatesList []string, noValidate boo
 	templatesPathMap := w.pathFilter.Match(includedTemplates)
 
 	loadedTemplates := make([]string, 0, len(templatesPathMap))
-	loadCatalog := catalog.Catalog(&remoteValidatingCatalog{
-		Catalog:        w.options.Catalog,
-		allowedDomains: allowedDomains,
+	loadCatalog := catalog.Catalog(&utils.RemoteValidatingCatalog{
+		Catalog: w.options.Catalog,
+		Validate: func(rawURL string) error {
+			return config.ValidateRemoteTemplateURL(rawURL, allowedDomains)
+		},
 	})
 	for templatePath := range templatesPathMap {
 		matched, err := w.options.Parser.LoadTemplate(templatePath, w.filters(noValidate), nil, loadCatalog)
@@ -179,15 +182,6 @@ func (w *workflowLoader) GetTemplatePaths(templatesList []string, noValidate boo
 		}
 	}
 	return loadedTemplates
-}
-
-type remoteValidatingCatalog struct {
-	catalog.Catalog
-	allowedDomains []string
-}
-
-func (c *remoteValidatingCatalog) ValidateRemoteURL(rawURL string) error {
-	return config.ValidateRemoteTemplateURL(rawURL, c.allowedDomains)
 }
 
 // filters returns the filters that decide which templates a workflow step

@@ -26,6 +26,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/stats"
 	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -158,6 +159,28 @@ func New(cfg *Config) (*Store, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	effectiveDomains := config.EffectiveRemoteTemplateDomains(cfg.RemoteTemplateDomainList)
+	if cfg.Catalog != nil {
+		if _, ok := cfg.Catalog.(utils.RemoteURLValidator); !ok {
+			cfg.Catalog = &utils.RemoteValidatingCatalog{
+				Catalog: cfg.Catalog,
+				Validate: func(rawURL string) error {
+					return config.ValidateRemoteTemplateURL(rawURL, effectiveDomains)
+				},
+			}
+		}
+	}
+	if cfg.ExecutorOptions != nil && cfg.ExecutorOptions.Catalog != nil {
+		if _, ok := cfg.ExecutorOptions.Catalog.(utils.RemoteURLValidator); !ok {
+			cfg.ExecutorOptions.Catalog = &utils.RemoteValidatingCatalog{
+				Catalog: cfg.ExecutorOptions.Catalog,
+				Validate: func(rawURL string) error {
+					return config.ValidateRemoteTemplateURL(rawURL, effectiveDomains)
+				},
+			}
+		}
 	}
 
 	store := &Store{
