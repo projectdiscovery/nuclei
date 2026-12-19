@@ -6,46 +6,38 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
+	urlutil "github.com/projectdiscovery/utils/url"
 )
 
 // admitToEndpoint waits for room on the request's endpoint when adaptive
-// concurrency is on. Race requests are exempt: they must leave together.
-//
-// The wait uses scanCtx, not the request's own context: the request deadline
-// (the HTTP timeout) must not run while the request is still queued, or a
-// queued request could time out before it is sent and be counted as a host
-// error. Time spent waiting is added back to the request deadline. The returned
-// release function undoes that and must be called once the request is done.
-func (request *Request) admitToEndpoint(scanCtx context.Context, req *generatedRequest) (*hostlimit.Ticket, func(), error) {
-	noop := func() {}
+// concurrency is on. The wait uses the request's own context, which carries the
+// worker's cancellation, and happens before the send timeout is applied so a
+// queued request does not time out before it is sent. Race requests are exempt:
+// they must leave together.
+func (request *Request) admitToEndpoint(req *generatedRequest) (*hostlimit.Ticket, error) {
 	if request.options == nil || request.options.HostLimit == nil || req == nil || req.request == nil || req.request.Request == nil {
-		return nil, noop, nil
+		return nil, nil
 	}
 	if req.original != nil && req.original.Race {
-		return nil, noop, nil
+		return nil, nil
 	}
-	start := time.Now()
-	ticket, err := request.options.HostLimit.Acquire(scanCtx, endpointKey(req.request.Request.URL))
+	return request.options.HostLimit.Acquire(req.request.Context(), endpointKey(req.request.Request.URL))
+}
+
+// admitURLToEndpoint is admitToEndpoint for a request whose URL has not been
+// parsed into a request object, such as an unsafe raw request.
+func (request *Request) admitURLToEndpoint(ctx context.Context, rawURL string) (*hostlimit.Ticket, error) {
+	if request.options == nil || request.options.HostLimit == nil || ctx == nil {
+		return nil, nil
+	}
+	parsed, err := urlutil.ParseAbsoluteURL(rawURL, true)
 	if err != nil {
-		return nil, noop, err
+		return nil, nil
 	}
-	waited := time.Since(start)
-	reqCtx := req.request.Context()
-	deadline, ok := reqCtx.Deadline()
-	if !ok || waited <= 0 {
-		return ticket, noop, nil
-	}
-	// Keep the request's values (custom IP, timeout markers) but move its
-	// deadline back by the time spent queued. The scan's cancellation still
-	// stops the request.
-	extended, cancel := context.WithDeadlineCause(context.WithoutCancel(reqCtx), deadline.Add(waited), ErrHttpEngineRequestDeadline)
-	stop := context.AfterFunc(scanCtx, cancel)
-	req.request.Request = req.request.Request.WithContext(extended)
-	return ticket, func() { stop(); cancel() }, nil
+	return request.options.HostLimit.Acquire(ctx, endpointKey(parsed.URL))
 }
 
 // releaseEndpoint returns the slot and tells the limiter how the request went.

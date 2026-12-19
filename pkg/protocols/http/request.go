@@ -41,6 +41,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
@@ -1773,6 +1774,18 @@ func rewindRequestBody(req *retryablehttp.Request) {
 	req.Body = body
 }
 
+// startSendTimeout bounds the exchange with the request's timeout once the
+// request is about to be sent. Its cancel function closes the context when the
+// request and its response are done.
+func (request *Request) startSendTimeout(req *generatedRequest) func() {
+	if req == nil || req.request == nil || req.sendTimeout <= 0 {
+		return func() {}
+	}
+	ctx, cancel := context.WithTimeoutCause(req.request.Context(), req.sendTimeout, req.sendTimeoutCause)
+	req.request = req.request.WithContext(ctx)
+	return cancel
+}
+
 // executeRequest executes the actual generated request and returns error if occurred.
 // It counts one progress error for each error it returns, except
 // ErrUnresponsiveHost and ErrMissingVars, so its callers count only the request.
@@ -1783,10 +1796,10 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	}
 
 	// A request that fails from here on counts as one error, so its caller
-	// counts the request only. A variable left unresolved skips the request
-	// instead.
+	// counts the request only. A skipped request counts as neither an error nor
+	// a failure of the host.
 	defer func() {
-		if err != nil && !errors.Is(err, ErrMissingVars) {
+		if err != nil && !errors.Is(err, ErrMissingVars) && !errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 			request.options.Progress.IncrementErrorsBy(1)
 		}
 	}()
@@ -1798,12 +1811,6 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			return err
 		}
 		defer releaseBody()
-	}
-	if generatedRequest.sendTimeout > 0 && generatedRequest.request != nil {
-		ctx, cancel := context.WithTimeoutCause(
-			generatedRequest.request.Context(), generatedRequest.sendTimeout, generatedRequest.sendTimeoutCause)
-		defer cancel()
-		generatedRequest.request = generatedRequest.request.WithContext(ctx)
 	}
 
 	// wrap one more callback for validation and fixing event
@@ -1915,6 +1922,26 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	timeStart := time.Now()
 	if generatedRequest.original.Pipeline {
 		// if request is a pipeline request, use the pipelined client
+		var ticket *hostlimit.Ticket
+		var admitErr error
+		if generatedRequest.request != nil && generatedRequest.request.Request != nil {
+			ticket, admitErr = request.admitToEndpoint(generatedRequest)
+		} else {
+			rawURL := input.MetaInput.Input
+			if generatedRequest.rawRequest != nil && generatedRequest.rawRequest.FullURL != "" {
+				rawURL = generatedRequest.rawRequest.FullURL
+			}
+			ticket, admitErr = request.admitURLToEndpoint(input.Context(), rawURL)
+		}
+		if admitErr != nil {
+			return admitErr
+		}
+		if ticket != nil && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
+			ticket.Release(hostlimit.Outcome{})
+			return hosterrorscache.ErrUnresponsiveHost
+		}
+		cancelSendTimeout := request.startSendTimeout(generatedRequest)
+		defer cancelSendTimeout()
 		if generatedRequest.rawRequest != nil {
 			formedURL = generatedRequest.rawRequest.FullURL
 			if parsed, parseErr := urlutil.ParseURL(formedURL, true); parseErr == nil {
@@ -1940,8 +1967,29 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			resp, err = generatedRequest.pipelinedClient.Dor(generatedRequest.request)
 			sent = true
 		}
+		request.releaseEndpoint(ticket, generatedRequest, resp, err)
 	} else if generatedRequest.original.Unsafe && generatedRequest.rawRequest != nil {
 		// if request is a unsafe request, use the rawhttp client
+		inputUrl := input.MetaInput.Input
+		if generatedRequest.rawRequest.FullURL != "" {
+			inputUrl = generatedRequest.rawRequest.FullURL
+		}
+		if url, parseErr := urlutil.ParseURL(inputUrl, false); parseErr == nil {
+			url.Path = ""
+			url.Params = urlutil.NewOrderedParams() // donot include query params
+			// inputUrl should only contain scheme://host:port
+			inputUrl = url.String()
+		}
+		ticket, admitErr := request.admitURLToEndpoint(input.Context(), inputUrl)
+		if admitErr != nil {
+			return admitErr
+		}
+		if ticket != nil && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
+			ticket.Release(hostlimit.Outcome{})
+			return hosterrorscache.ErrUnresponsiveHost
+		}
+		cancelSendTimeout := request.startSendTimeout(generatedRequest)
+		defer cancelSendTimeout()
 		formedURL = generatedRequest.rawRequest.FullURL
 		// use request url as matched url if empty
 		if formedURL == "" {
@@ -1966,16 +2014,6 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		options.CustomRawBytes = generatedRequest.rawRequest.UnsafeRawBytes
 		options.ForceReadAllBody = request.ForceReadAllBody
 		options.SNI = request.options.Options.SNI
-		inputUrl := input.MetaInput.Input
-		if generatedRequest.rawRequest.FullURL != "" {
-			inputUrl = generatedRequest.rawRequest.FullURL
-		}
-		if url, err := urlutil.ParseURL(inputUrl, false); err == nil {
-			url.Path = ""
-			url.Params = urlutil.NewOrderedParams() // donot include query params
-			// inputUrl should only contain scheme://host:port
-			inputUrl = url.String()
-		}
 		formedURL = fmt.Sprintf("%s%s", inputUrl, generatedRequest.rawRequest.Path)
 
 		// send rawhttp request and get response
@@ -1988,6 +2026,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			Options: &options,
 		})
 		sent = true
+		request.releaseEndpoint(ticket, generatedRequest, resp, err)
 	} else {
 		//** For Normal requests **//
 		// Use the dial target (URL.Host) rather than the optional Host-header
@@ -2090,11 +2129,16 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				}
 			}
 
-			ticket, releaseDeadline, admitErr := request.admitToEndpoint(input.Context(), generatedRequest)
+			ticket, admitErr := request.admitToEndpoint(generatedRequest)
 			if admitErr != nil {
 				return admitErr
 			}
-			defer releaseDeadline()
+			if ticket != nil && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
+				ticket.Release(hostlimit.Outcome{})
+				return hosterrorscache.ErrUnresponsiveHost
+			}
+			cancelSendTimeout := request.startSendTimeout(generatedRequest)
+			defer cancelSendTimeout()
 			if request.keepsRawResponse() && generatedRequest.request.Header.Get("Accept-Encoding") == "" &&
 				generatedRequest.request.Header.Get("Range") == "" && generatedRequest.request.Method != http.MethodHead {
 				// the transport decodes a response to the gzip header it adds
@@ -2793,7 +2837,7 @@ func (request *Request) pruneSignatureInternalValues(maps ...map[string]interfac
 // A failure is counted; a success resets the host, so only consecutive failures
 // with no success in between can mark a host unresponsive.
 func (request *Request) recordHostResult(input *contextargs.Context, err error) {
-	if request.options.HostErrorsCache != nil {
+	if request.options.HostErrorsCache != nil && !errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 		target := hosterrorscache.TargetContextForError(input, err)
 		request.options.HostErrorsCache.MarkFailedOrRemove(request.options.ProtocolType.String(), target, err)
 	}

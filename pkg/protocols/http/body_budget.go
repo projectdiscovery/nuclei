@@ -58,7 +58,7 @@ func (request *Request) makeReserved(waitCtx context.Context, generator *request
 	if err != nil {
 		return nil, nil, err
 	}
-	generated, err := generator.Make(input.Context(), input, data, payloads, dynamicValues)
+	generated, err := generator.Make(waitCtx, input, data, payloads, dynamicValues)
 	if err == nil {
 		err = reservation.built(waitCtx, request, generated.bodyLen())
 	}

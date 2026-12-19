@@ -6,53 +6,87 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/retryablehttp-go"
 )
 
-// Time spent queued for an endpoint slot is added back to the request deadline,
-// so a queued request cannot time out before it is sent.
-func TestAdmitExtendsDeadlineByQueueTime(t *testing.T) {
+// Waiting for an endpoint slot uses the request's own context, so a worker
+// that is cancelled while queued stops waiting and leaves the queue.
+func TestAdmitWaitUsesRequestContext(t *testing.T) {
 	limit := hostlimit.New(hostlimit.Config{Initial: 1, Min: 1, Max: 1})
 	r := &Request{options: &protocols.ExecutorOptions{Options: &types.Options{}, HostLimit: limit}}
+	held, err := limit.Acquire(context.Background(), "example.com:80")
+	require.NoError(t, err)
+	t.Cleanup(func() { held.Release(hostlimit.Outcome{}) })
 
-	held, _ := limit.Acquire(context.Background(), "example.com:80")
-	go func() { time.Sleep(150 * time.Millisecond); held.Release(hostlimit.Outcome{}) }()
+	reqCtx, cancel := context.WithCancel(context.Background())
+	rr, err := retryablehttp.NewRequestWithContext(reqCtx, nethttp.MethodGet, "http://example.com/", nil)
+	require.NoError(t, err)
+	gen := &generatedRequest{request: rr, original: &Request{}}
 
-	reqCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	done := make(chan error, 1)
+	go func() {
+		_, admitErr := r.admitToEndpoint(gen)
+		done <- admitErr
+	}()
+
+	select {
+	case err := <-done:
+		t.Fatalf("admission returned while the endpoint was full: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("a cancelled waiter stayed queued")
+	}
+}
+
+// Queue time is not charged to the request deadline. The request keeps its own
+// context, including the worker cancellation it carries.
+func TestAdmitDoesNotExtendRequestDeadline(t *testing.T) {
+	limit := hostlimit.New(hostlimit.Config{Initial: 1, Min: 1, Max: 1})
+	r := &Request{options: &protocols.ExecutorOptions{Options: &types.Options{}, HostLimit: limit}}
+	held, err := limit.Acquire(context.Background(), "example.com:80")
+	require.NoError(t, err)
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		held.Release(hostlimit.Outcome{})
+	}()
+
+	reqCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	rr, err := retryablehttp.NewRequestWithContext(reqCtx, nethttp.MethodGet, "http://example.com/", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	gen := &generatedRequest{request: rr, original: &Request{}}
-	before, _ := rr.Context().Deadline()
+	before, ok := gen.request.Context().Deadline()
+	require.True(t, ok)
 
-	ticket, release, err := r.admitToEndpoint(context.Background(), gen)
-	if err != nil {
-		t.Fatalf("admission must not fail on the request deadline: %v", err)
-	}
-	defer release()
-	defer ticket.Release(hostlimit.Outcome{})
+	ticket, err := r.admitToEndpoint(gen)
+	require.NoError(t, err)
+	require.NotNil(t, ticket)
+	t.Cleanup(func() { ticket.Release(hostlimit.Outcome{}) })
 
 	after, ok := gen.request.Context().Deadline()
-	if !ok || !after.After(before.Add(100*time.Millisecond)) {
-		t.Fatalf("deadline not extended by the queue time: before=%v after=%v", before, after)
-	}
-	if gen.request.Context().Err() != nil {
-		t.Fatal("the request context must still be live after admission")
-	}
+	require.True(t, ok)
+	require.Equal(t, before, after, "queue time must not change the request deadline")
+	require.Equal(t, reqCtx, gen.request.Context(), "admission must keep the request's own context")
+	cancel()
+	require.ErrorIs(t, gen.request.Context().Err(), context.Canceled)
 }
 
 // Without adaptive concurrency admission is a no-op.
 func TestAdmitWithoutLimiter(t *testing.T) {
 	r := &Request{options: &protocols.ExecutorOptions{Options: &types.Options{}}}
 	rr, _ := retryablehttp.NewRequest(nethttp.MethodGet, "http://example.com/", nil)
-	ticket, release, err := r.admitToEndpoint(context.Background(), &generatedRequest{request: rr})
-	if err != nil || ticket != nil {
-		t.Fatalf("expected a no-op, got ticket=%v err=%v", ticket, err)
-	}
-	release()
+	ticket, err := r.admitToEndpoint(&generatedRequest{request: rr})
+	require.NoError(t, err)
+	require.Nil(t, ticket)
 }
