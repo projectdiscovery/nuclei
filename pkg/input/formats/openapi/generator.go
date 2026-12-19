@@ -679,6 +679,20 @@ func multipartBoundaryFor(values map[string]interface{}) string {
 	}
 }
 
+// maxBoundarySuffixDigits is how many digits of a candidate suffix are parsed.
+// A candidate is the number that follows the base boundary, so a run longer
+// than the digits of the largest int cannot name one that is ever chosen.
+const maxBoundarySuffixDigits = 18
+
+// boundarySuffixPrefixes is how many prefixes of a digit run are parsed, which
+// is what keeps a long run from costing a parse per digit.
+func boundarySuffixPrefixes(digits int) int {
+	if digits > maxBoundarySuffixDigits {
+		return maxBoundarySuffixDigits
+	}
+	return digits
+}
+
 // recordBoundarySuffixes records the suffix of every "--" + base boundary that
 // text holds. The base boundary alone is suffix zero, and the ones that follow
 // it carry the digits of the candidate they collide with.
@@ -699,15 +713,8 @@ func recordBoundarySuffixes(occupied map[int]struct{}, text string) {
 		}
 		// Every prefix of the digits is a candidate the text already holds:
 		// "...boundary12" collides with "...boundary1" as well as with
-		// "...boundary12". A run longer than the digits of the largest int
-		// cannot name a candidate that is ever chosen, so the prefixes stop
-		// there; that also keeps a long digit run from costing a parse per
-		// prefix.
-		prefixes := digits
-		if prefixes > 18 {
-			prefixes = 18
-		}
-		for length := 1; length <= prefixes; length++ {
+		// "...boundary12", so each one is parsed.
+		for length := 1; length <= boundarySuffixPrefixes(digits); length++ {
 			if parsed, err := strconv.Atoi(rest[:length]); err == nil {
 				occupied[parsed] = struct{}{}
 			}

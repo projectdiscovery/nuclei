@@ -791,8 +791,15 @@ func TestMultipartBoundaryHandlesALongDigitRun(t *testing.T) {
 		"alpha": "--" + multipartBoundary + strings.Repeat("9", 50000),
 	}
 
-	start := time.Now()
 	got := multipartBoundaryFor(values)
-	require.Less(t, time.Since(start), 2*time.Second, "a long digit run must not cost a parse per prefix")
 	require.NotContains(t, values["alpha"], "--"+got, "the chosen boundary still occurs in a part")
+
+	// What makes the run cheap is the number of prefixes parsed, and that is
+	// what the test pins: a timing check would pass either way, since the parse
+	// of a prefix that overflows is cheap and the recorded candidates come out
+	// the same.
+	require.Equal(t, maxBoundarySuffixDigits, boundarySuffixPrefixes(50000),
+		"a long digit run parses no more prefixes than the digits of the largest int")
+	require.Equal(t, 3, boundarySuffixPrefixes(3), "a short run parses each of its digits")
+	require.Equal(t, 0, boundarySuffixPrefixes(0), "a run of no digits parses nothing")
 }
