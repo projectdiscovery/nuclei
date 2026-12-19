@@ -146,7 +146,7 @@ func TestOnlyKnownFingerprintTokensBind(t *testing.T) {
 // The inversion must not disable the filter: real products still bind, and a
 // template for another stack is still pruned.
 func TestKnownProductsStillBind(t *testing.T) {
-	for _, tags := range [][]string{{"wordpress"}, {"apache"}, {"joomla"}, {"cms"}} {
+	for _, tags := range [][]string{{"wordpress"}, {"apache-http-server"}, {"joomla"}, {"cms"}} {
 		if got := TemplateProductTags(tagged(tags...)); len(got) == 0 {
 			t.Fatalf("tags %v name a product and must bind", tags)
 		}
@@ -166,9 +166,14 @@ func TestPruneOnlyOnPositiveContradiction(t *testing.T) {
 		"WordPress": {"CMS"}, "Nginx": {"Web servers"},
 	})
 
-	// Contradiction: a web server was identified and it is not apache.
-	if Allow(nginx, tagged("apache")) {
-		t.Fatal("nginx was identified, so an apache template is contradicted")
+	// Contradiction: a web server was identified and it is not Apache HTTP Server.
+	if Allow(nginx, tagged("apache-http-server")) {
+		t.Fatal("nginx was identified, so an apache-http-server template is contradicted")
+	}
+	// Apache is a vendor tag for Tomcat, Struts and Solr too, so it stays unbound.
+	tomcat := ProfileFromFingerprint(map[string][]string{"Apache Tomcat": {"Web servers"}})
+	if !Allow(tomcat, tagged("apache")) {
+		t.Fatal("the vendor tag apache must not contradict Apache Tomcat")
 	}
 	// Contradiction: a CMS was identified and it is not joomla.
 	if Allow(wpHost, tagged("joomla")) {
@@ -181,7 +186,7 @@ func TestPruneOnlyOnPositiveContradiction(t *testing.T) {
 		}
 	}
 	// One uncontradicted product is enough to keep a multi-product template.
-	if !Allow(nginx, tagged("apache", "wordpress")) {
+	if !Allow(nginx, tagged("apache-http-server", "wordpress")) {
 		t.Fatal("wordpress is uncontradicted, so the template must run")
 	}
 	// A positive match always wins.
@@ -195,7 +200,7 @@ func TestKnownFingerprintTokensVocabulary(t *testing.T) {
 	if len(tokens) < 5000 {
 		t.Fatalf("expected the wappalyzer vocabulary, got %d tokens", len(tokens))
 	}
-	for _, want := range []string{"wordpress", "nginx", "apache", "cms", "webserver"} {
+	for _, want := range []string{"wordpress", "nginx", "apache-http-server", "cms", "webserver"} {
 		if _, ok := tokens[want]; !ok {
 			t.Fatalf("token %q missing from the vocabulary", want)
 		}

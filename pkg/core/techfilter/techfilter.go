@@ -45,10 +45,11 @@ var weakFingerprintTags = map[string]struct{}{
 }
 
 // productAliases normalize common nuclei / wappalyzer spellings to one token.
+// Apache stays unaliased: nuclei templates use `apache` as a vendor tag for
+// Tomcat, Struts and Solr too, so binding it to Apache HTTP Server would hide
+// those templates on hosts fingerprinted as another web server.
 var productAliases = map[string]string{
-	"wp":                 "wordpress",
-	"httpd":              "apache",
-	"apache-http-server": "apache",
+	"wp": "wordpress",
 }
 
 // categoryMacros maps Wappalyzer category names to short macro tags.
