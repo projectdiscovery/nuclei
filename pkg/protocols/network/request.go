@@ -496,6 +496,12 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 	}
 	var dialErr error
 	defer func() { ticket.Release(hostlimit.Outcome{Overload: hostlimit.IsOverload(dialErr)}) }()
+	if request.isUnresponsiveAddress(updatedTarget) {
+		// A skip is a processed request, not an error.
+		request.options.Progress.IncrementRequests()
+
+		return hosterrorscache.ErrUnresponsiveHost
+	}
 
 	if shouldUseTLS {
 		conn, err = request.dialer.DialTLS(input.Context(), "tcp", actualAddress)
