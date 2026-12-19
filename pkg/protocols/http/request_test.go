@@ -3210,6 +3210,7 @@ func TestHTTPErrorMatcherOnConnectionFailure(t *testing.T) {
 	require.Error(t, err)
 	require.NotNil(t, event)
 	require.True(t, matched, "connection error should match type: error matcher")
+	require.True(t, event.RequestError, "failure event must carry request-error provenance")
 	require.Equal(t, 200, event.InternalEvent["status_code_1"])
 	require.NotEqual(t, "stale", event.InternalEvent["error"])
 	require.Equal(t, "connection", event.InternalEvent["error_type"])

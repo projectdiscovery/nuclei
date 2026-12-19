@@ -18,6 +18,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils/requesterr"
 	"github.com/stretchr/testify/require"
 )
 
@@ -127,6 +128,64 @@ func TestProcessInteractionWithFrequencyTrackerAndNonFuzzRequest(t *testing.T) {
 
 	require.True(t, matched)
 	require.Equal(t, 1, resultWriter.ResultCount())
+}
+
+func TestProcessInteractionPreservesRequestErrorProvenance(t *testing.T) {
+	errorMatcher := &matchers.Matcher{
+		Type:   matchers.MatcherTypeHolder{MatcherType: matchers.ErrorMatcher},
+		Errors: []string{"timeout"},
+	}
+	protocolMatcher := &matchers.Matcher{
+		Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+		Part:  "interactsh_protocol",
+		Words: []string{"dns"},
+	}
+	op := &operators.Operators{
+		Matchers:          []*matchers.Matcher{errorMatcher, protocolMatcher},
+		MatchersCondition: "and",
+	}
+	require.NoError(t, op.Compile())
+
+	writer := &requestRoutingWriter{}
+	client := &Client{options: DefaultOptions(writer, nil, &requestRoutingProgress{})}
+	client.initializeCaches()
+	data := &RequestData{
+		Event: &output.InternalWrappedEvent{
+			InternalEvent: output.InternalEvent{
+				templateIdAttribute: "oast-error-mixer",
+				"host":              "example.com",
+				"error":             "i/o timeout",
+				"error_type":        "timeout",
+				"timeout":           true,
+			},
+			RequestError: true,
+		},
+		Operators: op,
+		MatchFunc: func(data map[string]interface{}, matcher *matchers.Matcher) (bool, []string) {
+			if matcher.GetType() == matchers.ErrorMatcher {
+				if !requesterr.IsMarked(data) {
+					return false, []string{}
+				}
+				return matcher.MatchError(data)
+			}
+			return matcher.MatchWords(fmt.Sprint(data[matcher.Part]), data)
+		},
+		ExtractFunc: func(map[string]interface{}, *extractors.Extractor) map[string]struct{} { return nil },
+		MakeResultFunc: func(*output.InternalWrappedEvent) []*output.ResultEvent {
+			return []*output.ResultEvent{{TemplateID: "oast-error-mixer", MatcherStatus: true}}
+		},
+	}
+
+	matched := client.processInteractionForRequest(&serverint.Interaction{
+		Protocol:      "dns",
+		RawRequest:    "request",
+		RawResponse:   "response",
+		RemoteAddress: "127.0.0.1",
+	}, data)
+
+	require.True(t, matched, "error matcher should match when re-run for an interaction")
+	require.Equal(t, 1, writer.ResultCount())
+	require.False(t, requesterr.IsMarked(data.Event.InternalEvent), "provenance marker must not stay in the event")
 }
 
 func TestRequestScopeRemovesOnlyItsRegistrations(t *testing.T) {

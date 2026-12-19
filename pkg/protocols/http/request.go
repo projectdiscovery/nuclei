@@ -2259,6 +2259,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					event.InternalEvent = outputEvent
 				}
 			}
+			if event != nil {
+				event.RequestError = true
+			}
 			requesterr.Unmark(outputEvent)
 			callback(event)
 		}
