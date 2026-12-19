@@ -176,6 +176,7 @@ func TestPutRejectsInvalidRate(t *testing.T) {
 		{name: "zero duration", rateLimit: 10, duration: time.Second, body: `{"threads":99,"rate_limit_duration":"0s"}`, code: http.StatusBadRequest},
 		{name: "unparsable duration", rateLimit: 10, duration: time.Second, body: `{"threads":99,"rate_limit_duration":"soon"}`, code: http.StatusBadRequest},
 		{name: "limit without a duration", rateLimit: 0, duration: 0, body: `{"threads":99,"rate_limit":5}`, code: http.StatusBadRequest},
+		{name: "zero duration on a scan without one", rateLimit: 0, duration: 0, body: `{"threads":99,"rate_limit_duration":"0s"}`, code: http.StatusBadRequest},
 		{name: "per-host rate limit", rateLimit: 10, duration: time.Second, perHost: true, body: `{"threads":99,"rate_limit":5}`, code: http.StatusConflict},
 	}
 	for _, tt := range tests {

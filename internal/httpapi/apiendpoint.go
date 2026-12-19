@@ -164,8 +164,8 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// requestedRate returns the rate a PUT asks for. A field that is absent, 0,
-// or equal to the rate in effect keeps that part of the rate.
+// requestedRate returns the rate a PUT asks for. An absent field or a
+// rate_limit of 0 keeps that part of the rate in effect.
 func (s *Server) requestedRate(c Concurrency) (int, time.Duration, error) {
 	rateLimit, rateLimitDuration := s.rateLimit, s.rateLimitDuration
 	if c.RateLimit < 0 || int64(c.RateLimit) > math.MaxUint32 {
@@ -179,12 +179,10 @@ func (s *Server) requestedRate(c Concurrency) (int, time.Duration, error) {
 		if err != nil {
 			return 0, 0, fmt.Errorf("invalid rate_limit_duration %q: %w", c.RateLimitDuration, err)
 		}
-		if duration != rateLimitDuration {
-			if duration <= 0 {
-				return 0, 0, fmt.Errorf("rate_limit_duration must be positive, got %q", c.RateLimitDuration)
-			}
-			rateLimitDuration = duration
+		if duration <= 0 {
+			return 0, 0, fmt.Errorf("rate_limit_duration must be positive, got %q", c.RateLimitDuration)
 		}
+		rateLimitDuration = duration
 	}
 	return rateLimit, rateLimitDuration, nil
 }
