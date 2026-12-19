@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -272,6 +273,17 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	return nil
 }
 
+func isFirstValueOfList(existing, reduced interface{}) bool {
+	switch values := existing.(type) {
+	case []string:
+		return len(values) > 0 && reflect.DeepEqual(values[0], reduced)
+	case []interface{}:
+		return len(values) > 0 && reflect.DeepEqual(values[0], reduced)
+	default:
+		return false
+	}
+}
+
 // Options returns executer options for http request
 func (r *Request) Options() *protocols.ExecutorOptions {
 	return r.options
@@ -353,6 +365,21 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 	hostnameVariables := protocolutils.GenerateDNSVariables(hostname)
 	scope := request.options.NewVariablesScope(payloadValues, hostnameVariables, request.options.Constants)
 	request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
+	if request.options.Flow != "" {
+		// A flow request receives one value per key, so a template variable that
+		// aliases a multi-value extract resolves to its first value here rather
+		// than to the whole list. The list stays in the template context, which
+		// is what the flow script reads.
+		firstValues := make(map[string]interface{}, len(dynamicValues))
+		for key, value := range dynamicValues {
+			if existing, ok := templateCtx.Get(key); ok && isFirstValueOfList(existing, value) {
+				firstValues[key] = value
+			}
+		}
+		if len(firstValues) > 0 {
+			scope.AddData(firstValues)
+		}
+	}
 
 	var interactshURLs []string
 
@@ -375,7 +402,21 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 	payloadValues = generators.MergeMaps(variablesMap, payloadValues, request.options.Constants, hostnameVariables)
 
 	// export all variables to template context
-	templateCtx.Merge(payloadValues)
+	valuesForTemplateCtx := payloadValues
+	if request.options.Flow != "" {
+		// A flow request receives flattened scalars in dynamicValues while the
+		// template context keeps a multi-value extract as a list for the flow
+		// script. Keep that list in the shared context while the scalar is
+		// still rendered into the request args.
+		valuesForTemplateCtx = generators.CopyMap(payloadValues)
+		for key, value := range dynamicValues {
+			existing, ok := templateCtx.Get(key)
+			if ok && isFirstValueOfList(existing, value) {
+				valuesForTemplateCtx[key] = existing
+			}
+		}
+	}
+	templateCtx.Merge(valuesForTemplateCtx)
 	templateCtx.MergeTemplateVariables(templateVariables)
 
 	if vardump.EnableVarDump {
@@ -488,7 +529,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 			}
 
 			renderedValue, err := render.RenderMap(render.MapInput{
-				Options:      request.options.GetOptions(),
+				EvalContext:  request.options.EvalContext(),
 				Source:       value,
 				Data:         payloadValues,
 				Values:       generators.MergeMaps(value, payloadValues),
@@ -582,7 +623,7 @@ func (request *Request) executeRequestParallel(ctxParent context.Context, hostPo
 			}
 
 			renderedValue, err := render.RenderMap(render.MapInput{
-				Options:      request.options.GetOptions(),
+				EvalContext:  request.options.EvalContext(),
 				Source:       value,
 				Data:         payloadValues,
 				Values:       generators.MergeMaps(value, payloadValues),
@@ -851,7 +892,7 @@ mainLoop:
 	for k, v := range request.Args {
 		if vVal, ok := v.(string); ok && strings.Contains(vVal, "{") {
 			result, dataErr := render.Render(render.Input{
-				Options:      request.options.GetOptions(),
+				EvalContext:  request.options.EvalContext(),
 				Text:         vVal,
 				Values:       payloadValues,
 				Interactsh:   request.options.Interactsh,

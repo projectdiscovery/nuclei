@@ -1945,6 +1945,12 @@
           "title": "negative specifies if match reversed",
           "type": "boolean"
         },
+        "offset": {
+          "description": "Optional byte offset where the matcher must match",
+          "markdownDescription": "Optional byte offset where the matcher must match",
+          "title": "byte offset to match at",
+          "type": "integer"
+        },
         "options": {
           "description": "Fixed set of verdicts the model may return; defaults to yes and no",
           "items": {

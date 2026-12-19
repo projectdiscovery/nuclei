@@ -2520,6 +2520,33 @@ xpath:
 
 <div class="dd">
 
+<code>offset</code>  <i>matchers.int</i>
+
+</div>
+<div class="dt">
+
+Offset is an optional byte index where the matcher must match.
+When set, word/binary values must appear exactly at this offset, and
+regex matches must start at this offset. When omitted, matching uses
+the default anywhere-in-corpus behavior.
+
+
+
+Examples:
+
+
+```yaml
+# Match MZ magic at start of file
+offset: 0
+```
+
+
+</div>
+
+<hr />
+
+<div class="dd">
+
 <code>prompt</code>  <i>string</i>
 
 </div>
@@ -3149,6 +3176,7 @@ Part Definitions:
 - <code>matched</code> - Matched is the input which was matched upon
 - <code>path</code> - Path is the path of file on local filesystem
 - <code>type</code> - Type is the type of request made
+- <code>filesize</code> - Size of the file content in bytes, after decompression
 - <code>raw,body,all,data</code> - Raw contains the raw file contents
 
 <hr />
