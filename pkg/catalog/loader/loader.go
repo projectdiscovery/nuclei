@@ -169,9 +169,10 @@ func New(cfg *Config) (*Store, error) {
 		cfg.Catalog = utils.WithRemoteURLValidator(cfg.Catalog, validateRemoteURL)
 	}
 	if cfg.ExecutorOptions != nil && cfg.ExecutorOptions.Catalog != nil {
-		execOptsCopy := *cfg.ExecutorOptions
+		execOptsCopy := cfg.ExecutorOptions.Copy()
+		execOptsCopy.CustomFastdialer = cfg.ExecutorOptions.CustomFastdialer
 		execOptsCopy.Catalog = utils.WithRemoteURLValidator(execOptsCopy.Catalog, validateRemoteURL)
-		cfg.ExecutorOptions = &execOptsCopy
+		cfg.ExecutorOptions = execOptsCopy
 	}
 
 	store := &Store{
