@@ -207,7 +207,8 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 	var cacheableTemplate *Template
 	var err error
 
-	bypassCache := options.DoNotCache || utils.ShouldBypassTemplateCache(filePath, options.Catalog)
+	validateRemoteBypass := utils.ShouldBypassTemplateCache(filePath, options.Catalog)
+	bypassCache := options.DoNotCache || validateRemoteBypass
 	if !bypassCache {
 		parsed, raw, cachedErr := parser.parsedTemplatesCache.HasForSyntax(filePath, parser.NoStrictSyntax)
 		if cachedErr != nil {
@@ -220,18 +221,34 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 	}
 
 	if template == nil && err == nil {
-		reader, openErr := utils.ReaderFromPathOrURL(filePath, options.Catalog)
-		if openErr != nil {
-			return nil, openErr
+		var data []byte
+		if validateRemoteBypass {
+			if snapStore, ok := options.Catalog.(utils.RemoteTemplateSnapshotStore); ok {
+				if cached, found := snapStore.GetRemoteTemplateSnapshot(filePath); found {
+					data = cached
+				}
+			}
 		}
+		if data == nil {
+			reader, openErr := utils.ReaderFromPathOrURL(filePath, options.Catalog)
+			if openErr != nil {
+				return nil, openErr
+			}
 
-		defer func() {
-			_ = reader.Close()
-		}()
+			defer func() {
+				_ = reader.Close()
+			}()
 
-		data, readErr := io.ReadAll(reader)
-		if readErr != nil {
-			return nil, readErr
+			var readErr error
+			data, readErr = io.ReadAll(reader)
+			if readErr != nil {
+				return nil, readErr
+			}
+			if validateRemoteBypass {
+				if snapStore, ok := options.Catalog.(utils.RemoteTemplateSnapshotStore); ok {
+					snapStore.SetRemoteTemplateSnapshot(filePath, data)
+				}
+			}
 		}
 
 		template, cacheableTemplate, err = parseTemplateFromData(data, preprocessor, options)

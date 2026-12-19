@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cespare/xxhash"
@@ -44,11 +45,21 @@ type RemoteURLValidator interface {
 	ValidateRemoteURL(rawURL string) error
 }
 
+// RemoteTemplateSnapshotStore holds execution-local raw template bytes for
+// remote URLs fetched under a RemoteURLValidator so filtering and compilation
+// operate on the same response without sharing entries across allowlists.
+type RemoteTemplateSnapshotStore interface {
+	GetRemoteTemplateSnapshot(rawURL string) ([]byte, bool)
+	SetRemoteTemplateSnapshot(rawURL string, data []byte)
+}
+
 // RemoteValidatingCatalog wraps a catalog.Catalog with a RemoteURLValidator so
-// remote URL fetches validate every redirect hop against the active policy.
+// remote URL fetches validate every redirect hop against the active policy and
+// retain execution-local snapshots of accepted remote templates.
 type RemoteValidatingCatalog struct {
 	catalog.Catalog
-	Validate func(rawURL string) error
+	Validate  func(rawURL string) error
+	snapshots sync.Map
 }
 
 func (c *RemoteValidatingCatalog) ValidateRemoteURL(rawURL string) error {
@@ -56,6 +67,38 @@ func (c *RemoteValidatingCatalog) ValidateRemoteURL(rawURL string) error {
 		return nil
 	}
 	return c.Validate(rawURL)
+}
+
+func (c *RemoteValidatingCatalog) GetRemoteTemplateSnapshot(rawURL string) ([]byte, bool) {
+	if c == nil {
+		return nil, false
+	}
+	v, ok := c.snapshots.Load(rawURL)
+	if !ok {
+		return nil, false
+	}
+	data, ok := v.([]byte)
+	return data, ok
+}
+
+func (c *RemoteValidatingCatalog) SetRemoteTemplateSnapshot(rawURL string, data []byte) {
+	if c == nil {
+		return
+	}
+	c.snapshots.Store(rawURL, append([]byte(nil), data...))
+}
+
+// WithRemoteURLValidator binds cat to validate, unwrapping any prior
+// RemoteValidatingCatalog so stale allowlist callbacks are never preserved.
+func WithRemoteURLValidator(cat catalog.Catalog, validate func(string) error) *RemoteValidatingCatalog {
+	base := cat
+	if existing, ok := cat.(*RemoteValidatingCatalog); ok {
+		base = existing.Catalog
+	}
+	return &RemoteValidatingCatalog{
+		Catalog:  base,
+		Validate: validate,
+	}
 }
 
 // ShouldBypassTemplateCache reports whether a template lookup must bypass

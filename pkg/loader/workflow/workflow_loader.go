@@ -31,6 +31,7 @@ type workflowLoader struct {
 	templatesDirectoryPaths func() []string
 	parsedMu                sync.Mutex
 	parsed                  map[string]*templates.Template
+	remoteCatalog           *utils.RemoteValidatingCatalog
 }
 
 // NewLoader returns a new workflow loader structure
@@ -67,12 +68,20 @@ func NewLoader(options *protocols.ExecutorOptions) (model.WorkflowLoader, error)
 		ExcludedTemplates: options.Options.ExcludedTemplates,
 	}, options.Catalog)
 
+	var configuredDomains []string
+	if options != nil && options.Options != nil {
+		configuredDomains = options.Options.RemoteTemplateDomainList
+	}
+	allowedDomains := config.EffectiveRemoteTemplateDomains(configuredDomains)
 	loader := &workflowLoader{
 		pathFilter: pathFilter,
 		tagFilter:  tagFilter,
 		exclusions: exclusions,
 		options:    options,
 		parsed:     make(map[string]*templates.Template),
+		remoteCatalog: utils.WithRemoteURLValidator(options.Catalog, func(rawURL string) error {
+			return config.ValidateRemoteTemplateURL(rawURL, allowedDomains)
+		}),
 	}
 	loader.templatesDirectoryPaths = sync.OnceValue(loader.listTemplatesDirectory)
 	return loader, nil
@@ -144,6 +153,13 @@ func (w *workflowLoader) allowedRemoteDomains() []string {
 	return config.EffectiveRemoteTemplateDomains(configured)
 }
 
+// RemoteCatalog returns the loader's execution-local validating catalog so
+// workflow compilation uses the same remote response snapshots and redirect
+// allowlist that workflow filtering accepted.
+func (w *workflowLoader) RemoteCatalog(_ catalog.Catalog) catalog.Catalog {
+	return w.remoteCatalog
+}
+
 func (w *workflowLoader) GetTemplatePaths(templatesList []string, noValidate bool) []string {
 	allowedDomains := w.allowedRemoteDomains()
 	filteredList := make([]string, 0, len(templatesList))
@@ -167,12 +183,7 @@ func (w *workflowLoader) GetTemplatePaths(templatesList []string, noValidate boo
 	templatesPathMap := w.pathFilter.Match(includedTemplates)
 
 	loadedTemplates := make([]string, 0, len(templatesPathMap))
-	loadCatalog := catalog.Catalog(&utils.RemoteValidatingCatalog{
-		Catalog: w.options.Catalog,
-		Validate: func(rawURL string) error {
-			return config.ValidateRemoteTemplateURL(rawURL, allowedDomains)
-		},
-	})
+	loadCatalog := catalog.Catalog(w.remoteCatalog)
 	for templatePath := range templatesPathMap {
 		matched, err := w.options.Parser.LoadTemplate(templatePath, w.filters(noValidate), nil, loadCatalog)
 		if err != nil && !matched {

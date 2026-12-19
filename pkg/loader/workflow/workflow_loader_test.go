@@ -13,6 +13,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/stringslice"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/dns"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
@@ -337,4 +338,70 @@ http:
 	})
 	require.NoError(t, err)
 	require.Empty(t, narrowerLoader.GetTemplatePaths([]string{stepURL}, false))
+}
+
+func TestRemoteCatalogReusesAcceptedSnapshotWithoutRefetching(t *testing.T) {
+	const cleanTemplate = `id: snapshot-clean
+info:
+  name: Snapshot Clean
+  author: tester
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+	const excludedTemplate = `id: snapshot-dos
+info:
+  name: Snapshot DoS
+  author: tester
+  severity: info
+  tags: dos
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		if hits == 1 {
+			_, _ = w.Write([]byte(cleanTemplate))
+			return
+		}
+		_, _ = w.Write([]byte(excludedTemplate))
+	}))
+	defer srv.Close()
+
+	srvURL, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+
+	opts := types.DefaultOptions()
+	opts.ExecutionId = "workflow-remote-snapshot-test"
+	require.NoError(t, protocolstate.Init(opts))
+	t.Cleanup(func() { protocolstate.Close(opts.ExecutionId) })
+	opts.RemoteTemplateDomainList = []string{srvURL.Host}
+	opts.ExcludeTags = []string{"dos"}
+	execOpts := &protocols.ExecutorOptions{
+		Options: opts,
+		Catalog: &recordingURLCatalog{},
+		Parser:  templates.NewParser(),
+	}
+	loader, err := NewLoader(execOpts)
+	require.NoError(t, err)
+
+	stepURL := srv.URL + "/step.yaml"
+	require.Equal(t, []string{stepURL}, loader.GetTemplatePaths([]string{stepURL}, false))
+	require.Equal(t, 1, hits)
+
+	provider, ok := loader.(interface {
+		RemoteCatalog(catalog.Catalog) catalog.Catalog
+	})
+	require.True(t, ok)
+	compileOpts := execOpts.Copy()
+	compileOpts.Catalog = provider.RemoteCatalog(compileOpts.Catalog)
+	compiled, err := templates.Parse(stepURL, nil, compileOpts)
+	require.NoError(t, err)
+	require.Equal(t, "snapshot-clean", compiled.ID)
+	require.Equal(t, 1, hits, "compilation must reuse the snapshot accepted by workflow filtering")
 }

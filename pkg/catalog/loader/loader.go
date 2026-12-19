@@ -162,25 +162,16 @@ func New(cfg *Config) (*Store, error) {
 	}
 
 	effectiveDomains := config.EffectiveRemoteTemplateDomains(cfg.RemoteTemplateDomainList)
+	validateRemoteURL := func(rawURL string) error {
+		return config.ValidateRemoteTemplateURL(rawURL, effectiveDomains)
+	}
 	if cfg.Catalog != nil {
-		if _, ok := cfg.Catalog.(utils.RemoteURLValidator); !ok {
-			cfg.Catalog = &utils.RemoteValidatingCatalog{
-				Catalog: cfg.Catalog,
-				Validate: func(rawURL string) error {
-					return config.ValidateRemoteTemplateURL(rawURL, effectiveDomains)
-				},
-			}
-		}
+		cfg.Catalog = utils.WithRemoteURLValidator(cfg.Catalog, validateRemoteURL)
 	}
 	if cfg.ExecutorOptions != nil && cfg.ExecutorOptions.Catalog != nil {
-		if _, ok := cfg.ExecutorOptions.Catalog.(utils.RemoteURLValidator); !ok {
-			cfg.ExecutorOptions.Catalog = &utils.RemoteValidatingCatalog{
-				Catalog: cfg.ExecutorOptions.Catalog,
-				Validate: func(rawURL string) error {
-					return config.ValidateRemoteTemplateURL(rawURL, effectiveDomains)
-				},
-			}
-		}
+		execOptsCopy := *cfg.ExecutorOptions
+		execOptsCopy.Catalog = utils.WithRemoteURLValidator(execOptsCopy.Catalog, validateRemoteURL)
+		cfg.ExecutorOptions = &execOptsCopy
 	}
 
 	store := &Store{

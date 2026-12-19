@@ -4,6 +4,7 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/keys"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
@@ -112,13 +113,14 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 	}
 	for _, path := range paths {
 		parseOpts := options.Copy()
-		if _, ok := parseOpts.Catalog.(utils.RemoteURLValidator); !ok {
-			parseOpts.Catalog = &utils.RemoteValidatingCatalog{
-				Catalog: parseOpts.Catalog,
-				Validate: func(rawURL string) error {
-					return config.ValidateRemoteTemplateURL(rawURL, allowedDomains)
-				},
-			}
+		if provider, ok := loader.(interface {
+			RemoteCatalog(catalog.Catalog) catalog.Catalog
+		}); ok {
+			parseOpts.Catalog = provider.RemoteCatalog(parseOpts.Catalog)
+		} else {
+			parseOpts.Catalog = utils.WithRemoteURLValidator(parseOpts.Catalog, func(rawURL string) error {
+				return config.ValidateRemoteTemplateURL(rawURL, allowedDomains)
+			})
 		}
 		template, err := Parse(path, preprocessor, parseOpts)
 		if err != nil {

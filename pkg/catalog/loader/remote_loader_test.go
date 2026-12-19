@@ -151,4 +151,32 @@ http:
 	if len(wrappedStore.Templates()) != 0 {
 		t.Fatalf("expected redirect to unlisted host to be rejected, got %d template(s)", len(wrappedStore.Templates()))
 	}
+
+	// Reusing a broader-allowlist store's wrapped catalog/options in a narrower
+	// store must rebind to the narrower allowlist and reject the redirect.
+	broadOpts := store.config.ExecutorOptions.Options.Copy()
+	broadOpts.RemoteTemplateDomainList = []string{serverHost(t, entrySrv.URL), serverHost(t, unlistedSrv.URL)}
+	broadOpts.Templates = []string{entrySrv.URL + "/entry.yaml"}
+	broadCfg := NewConfig(broadOpts, store.config.ExecutorOptions.Catalog, store.config.ExecutorOptions)
+	broadCfg.StoreId = "loader-remote-redirect-broad"
+	broadStore, err := New(broadCfg)
+	if err != nil {
+		t.Fatalf("unexpected broad New error: %v", err)
+	}
+
+	narrowOpts := store.config.ExecutorOptions.Options.Copy()
+	narrowOpts.RemoteTemplateDomainList = []string{serverHost(t, entrySrv.URL)}
+	narrowOpts.Templates = []string{entrySrv.URL + "/entry.yaml"}
+	narrowCfg := NewConfig(narrowOpts, broadStore.config.Catalog, broadStore.config.ExecutorOptions)
+	narrowCfg.StoreId = "loader-remote-redirect-narrow"
+	narrowStore, err := New(narrowCfg)
+	if err != nil {
+		t.Fatalf("unexpected narrow New error: %v", err)
+	}
+	if err := narrowStore.Load(); err != nil {
+		t.Fatalf("unexpected narrow Load error: %v", err)
+	}
+	if len(narrowStore.Templates()) != 0 {
+		t.Fatalf("expected rebound narrower allowlist to reject redirect, got %d template(s)", len(narrowStore.Templates()))
+	}
 }
