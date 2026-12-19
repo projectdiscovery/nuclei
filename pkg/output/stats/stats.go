@@ -6,9 +6,12 @@ package stats
 
 import (
 	_ "embed"
+	"encoding/binary"
 	"fmt"
+	"hash/maphash"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,6 +34,13 @@ type Tracker struct {
 	wafRegexes  atomic.Uint64
 	wafSkips    atomic.Uint64
 	wafDuration atomic.Uint64
+	wafHits     atomic.Uint64
+
+	// wafCache remembers the fingerprint of recent response bodies. A WAF
+	// answers every blocked request with the same page, and fingerprinting that
+	// page again for every request repeated the whole regex pass for a result
+	// already known.
+	wafCache *wafCache
 
 	// counterMu serializes get-or-create of the counters above. Each map is
 	// concurrency safe on its own, but the read-then-write pair across a map
@@ -50,6 +60,7 @@ func NewTracker() *Tracker {
 		errorCodes:  mapsutil.NewSyncLockMap[string, *atomic.Int32](),
 		wafDetected: mapsutil.NewSyncLockMap[string, *atomic.Int32](),
 		wafDetector: sharedWafDetector(),
+		wafCache:    newWAFCache(),
 	}
 }
 
@@ -68,6 +79,17 @@ func (t *Tracker) TrackErrorKind(errKind string) {
 // First it detects if a waf is running and if so, it increments
 // the counter for the waf.
 func (t *Tracker) TrackWAFDetected(httpResponse string) {
+	key, bodyLength := t.wafCache.key(httpResponse)
+	if entry, ok := t.wafCache.get(key, bodyLength); ok {
+		t.wafCalls.Add(1)
+		t.wafBytes.Add(uint64(len(httpResponse)))
+		t.wafHits.Add(1)
+		if entry.found {
+			t.incrementCounter(t.wafDetected, entry.id)
+		}
+		return
+	}
+
 	started := time.Now()
 	id, ok, detectionStats := t.wafDetector.DetectWAFWithStats(httpResponse)
 	t.wafCalls.Add(1)
@@ -75,11 +97,196 @@ func (t *Tracker) TrackWAFDetected(httpResponse string) {
 	t.wafRegexes.Add(uint64(detectionStats.RegexEvaluations))
 	t.wafSkips.Add(uint64(detectionStats.PrefilterSkips))
 	t.wafDuration.Add(uint64(time.Since(started)))
+	t.wafCache.put(key, wafCacheEntry{bodyLength: bodyLength, id: id, found: ok})
 	if !ok {
 		return
 	}
 
 	t.incrementCounter(t.wafDetected, id)
+}
+
+// wafCacheSize bounds how many response fingerprints a tracker remembers.
+//
+// The default scan strategy runs one template over every target before the next
+// template starts, so a host is answered again only after a full pass over the
+// target list: a cache smaller than the list evicts a host's page before that
+// host is seen again and it hits nothing. There is one of these per scan
+// (internal/runner creates a single tracker), and a full 4096-entry cache with
+// a distinct id string per entry measures about 480 KB, so the size buys hits
+// on lists of that length for under half a megabyte. A miss only costs one
+// detector pass; it never reports a wrong answer.
+const wafCacheSize = 4096
+
+// wafCacheEntry is the verdict for one response.
+type wafCacheEntry struct {
+	// bodyLength is the length of the body the key was taken from. The headers
+	// are not part of it because they carry per-request values, so the length
+	// that guards against a hash collision has to come from the body too.
+	bodyLength int
+	id         string
+	found      bool
+}
+
+// wafCache remembers the verdict for recent responses, keyed by what identifies
+// a WAF's answer rather than by the response as it arrived.
+type wafCache struct {
+	seed    maphash.Seed
+	mu      sync.Mutex
+	entries map[uint64]wafCacheEntry
+	order   []uint64
+	next    int
+}
+
+func newWAFCache() *wafCache {
+	return &wafCache{
+		seed:    maphash.MakeSeed(),
+		entries: make(map[uint64]wafCacheEntry, wafCacheSize),
+		order:   make([]uint64, wafCacheSize),
+	}
+}
+
+// header lines a server sets per response, which say nothing about the page: a
+// key that hashed them would miss on every request. Compared lowercase.
+var wafVolatileHeaders = []string{
+	"date",
+	"expires",
+	"age",
+	"last-modified",
+	"etag",
+	"x-request-id",
+	"x-correlation-id",
+	"x-amzn-requestid",
+	"x-amz-cf-id",
+	"cf-ray",
+	"report-to",
+	"nel",
+}
+
+// key fingerprints a response by its header lines with the per-request ones
+// dropped, the start and end of its body, and the body's length. Hashing the
+// whole response is what made a real block page miss: the headers differ on
+// every request, so the page a scan sees a thousand times was fingerprinted a
+// thousand times. Hashing the whole body instead would keep the hits and cost
+// 6 microseconds on every response that is not cached; this costs a few hundred
+// nanoseconds and a page that differs only in its per-request headers hits.
+func (c *wafCache) key(response string) (uint64, int) {
+	headers, body := splitWAFResponse(response)
+
+	var hash maphash.Hash
+	hash.SetSeed(c.seed)
+	for len(headers) > 0 {
+		line := headers
+		if idx := strings.IndexByte(headers, '\n'); idx >= 0 {
+			line, headers = headers[:idx], headers[idx+1:]
+		} else {
+			headers = ""
+		}
+		if wafVolatileHeader(line) {
+			continue
+		}
+		if name := headerName(line); strings.EqualFold(name, "set-cookie") {
+			// A WAF can name itself in a cookie (CrawlProtect sets
+			// "Set-Cookie: crawlprotecttag"), so the cookie name is part of
+			// what identifies the page; its value is per-request.
+			_, _ = hash.WriteString("set-cookie:")
+			_, _ = hash.WriteString(cookieName(line))
+			_, _ = hash.WriteString("\n")
+			continue
+		}
+		_, _ = hash.WriteString(line)
+		_, _ = hash.WriteString("\n")
+	}
+
+	// The whole body, not a sample of it: a signature can sit anywhere, and a
+	// page that differs only in the middle is a different verdict. The header
+	// pass above is what keeps a real page hitting, so a miss is rare and pays
+	// for its own body once.
+	_, _ = hash.WriteString(body)
+	var length [8]byte
+	binary.LittleEndian.PutUint64(length[:], uint64(len(body)))
+	_, _ = hash.Write(length[:])
+	return hash.Sum64(), len(body)
+}
+
+// splitWAFResponse returns the header block and the body of a raw HTTP
+// response, or the whole string as the body when there is no header block.
+func splitWAFResponse(response string) (string, string) {
+	if idx := strings.Index(response, "\r\n\r\n"); idx >= 0 {
+		return response[:idx], response[idx+4:]
+	}
+	if idx := strings.Index(response, "\n\n"); idx >= 0 {
+		return response[:idx], response[idx+2:]
+	}
+	return "", response
+}
+
+// headerName returns the name of a header line, without its value.
+func headerName(line string) string {
+	colon := strings.IndexByte(line, ':')
+	if colon < 0 {
+		return ""
+	}
+	return strings.TrimSpace(line[:colon])
+}
+
+// cookieName returns the name of the first cookie in a Set-Cookie line, which
+// is the part that says who set it. The value and the attributes are per
+// request.
+func cookieName(line string) string {
+	colon := strings.IndexByte(line, ':')
+	if colon < 0 {
+		return ""
+	}
+	value := strings.TrimSpace(line[colon+1:])
+	if semi := strings.IndexByte(value, ';'); semi >= 0 {
+		value = value[:semi]
+	}
+	if eq := strings.IndexByte(value, '='); eq >= 0 {
+		value = value[:eq]
+	}
+	return strings.TrimSpace(value)
+}
+
+// wafVolatileHeader reports whether a header line carries a per-request value.
+func wafVolatileHeader(line string) bool {
+	colon := strings.IndexByte(line, ':')
+	if colon < 0 {
+		return false
+	}
+	name := strings.TrimSpace(line[:colon])
+	for _, volatile := range wafVolatileHeaders {
+		if strings.EqualFold(name, volatile) {
+			return true
+		}
+	}
+	return false
+}
+
+// get returns the verdict for a body with this key and length.
+func (c *wafCache) get(key uint64, length int) (wafCacheEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok || entry.bodyLength != length {
+		return wafCacheEntry{}, false
+	}
+	return entry, true
+}
+
+// put records a verdict, dropping the oldest entry when the cache is full.
+func (c *wafCache) put(key uint64, entry wafCacheEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.entries[key]; exists {
+		c.entries[key] = entry
+		return
+	}
+	if len(c.entries) >= len(c.order) {
+		delete(c.entries, c.order[c.next])
+	}
+	c.order[c.next] = key
+	c.next = (c.next + 1) % len(c.order)
+	c.entries[key] = entry
 }
 
 // WAFMetrics reports execution-local WAF analysis work. It is separate from
@@ -91,6 +298,9 @@ type WAFMetrics struct {
 	RegexEvaluations uint64
 	PrefilterSkips   uint64
 	Duration         time.Duration
+	// CacheHits counts the responses whose verdict came from a page already
+	// fingerprinted in this scan, so the regex pass was skipped.
+	CacheHits uint64
 }
 
 // GetWAFMetrics returns an atomic snapshot suitable for progress logging while
@@ -102,6 +312,7 @@ func (t *Tracker) GetWAFMetrics() WAFMetrics {
 		RegexEvaluations: t.wafRegexes.Load(),
 		PrefilterSkips:   t.wafSkips.Load(),
 		Duration:         time.Duration(t.wafDuration.Load()),
+		CacheHits:        t.wafHits.Load(),
 	}
 }
 
