@@ -345,3 +345,23 @@ func TestPrintCallbackProbing(t *testing.T) {
 		})
 	}
 }
+
+// A run that stops progress before Init, as an interrupt during startup does,
+// must not start a statistics client or a periodic goroutine that no later
+// Stop can end.
+func TestInitAfterStopStartsNothing(t *testing.T) {
+	stats := &statsClientSpy{}
+	ticker := &StatsTicker{
+		active:       true,
+		stats:        stats,
+		tickDuration: time.Second,
+	}
+
+	ticker.Stop()
+	ticker.Init(2, 3, 10)
+
+	require.False(t, stats.started, "Init after Stop must not start the statistics client")
+	require.Nil(t, ticker.periodicStop, "Init after Stop must not start a periodic goroutine")
+	_, ok := stats.GetCounter("total")
+	require.False(t, ok, "Init after Stop must not register the scan counters")
+}
