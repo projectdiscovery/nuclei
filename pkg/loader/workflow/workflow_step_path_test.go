@@ -1,0 +1,145 @@
+package workflow
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+)
+
+const stepPathTemplateSource = `id: step-path-leaf
+
+info:
+  name: step path leaf
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    matchers:
+      - type: word
+        words:
+          - "leaf"
+`
+
+const stepPathWorkflowSource = `id: step-path-workflow
+
+info:
+  name: step path workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: tpl/leaf.yaml
+`
+
+// A step names its template relative to the workflow that holds it, and a
+// workflow and its subtemplates usually sit in one directory. The path used to
+// resolve against the process working directory, so the same workflow run from
+// anywhere else loaded no subtemplates and the scan reported nothing.
+//
+//nolint:paralleltest // it changes the working directory
+func TestWorkflowStepPathsResolveAgainstTheWorkflowFile(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "tpl"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "tpl", "leaf.yaml"), []byte(stepPathTemplateSource), 0o600))
+	workflowPath := filepath.Join(root, "workflow.yaml")
+	require.NoError(t, os.WriteFile(workflowPath, []byte(stepPathWorkflowSource), 0o600))
+
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	catalog := disk.NewCatalog("")
+	parser := templates.NewParser()
+
+	executerOptions := &protocols.ExecutorOptions{
+		Options: options,
+		Parser:  parser,
+		Catalog: catalog,
+	}
+	workflowLoader, err := NewLoader(executerOptions)
+	require.NoError(t, err, "could not create the workflow loader")
+	executerOptions.WorkflowLoader = workflowLoader
+
+	// a directory that holds neither the workflow nor its subtemplates
+	t.Chdir(t.TempDir())
+
+	template, err := templates.Parse(workflowPath, nil, executerOptions)
+	require.NoError(t, err, "could not parse the workflow")
+	require.NotNil(t, template)
+	require.Len(t, template.Workflows, 1, "the workflow has one step")
+	require.NotEmpty(t, template.Workflows[0].Executers,
+		"the step's subtemplate is loaded when the path is relative to the workflow")
+}
+
+const stepPathHighSeverityTemplateSource = `id: step-path-leaf
+
+info:
+  name: step path leaf
+  author: pdteam
+  severity: high
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    matchers:
+      - type: word
+        words:
+          - "leaf"
+`
+
+// A step that the severity filter drops is still a step the catalog found, so it
+// is not looked up again under the workflow directory. Doing that loaded a
+// template the filter had excluded, and logged an error for a path that never
+// existed.
+//
+//nolint:paralleltest // it changes the working directory
+func TestWorkflowStepFilteredOutIsNotResolvedAgainstTheWorkflow(t *testing.T) {
+	// the working directory holds the template the workflow names
+	cwd := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(cwd, "tpl"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(cwd, "tpl", "leaf.yaml"), []byte(stepPathTemplateSource), 0o600))
+
+	// the workflow directory holds a different template under the same name,
+	// which the fallback would load even though the filters dropped the step
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "tpl"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "tpl", "leaf.yaml"), []byte(stepPathHighSeverityTemplateSource), 0o600))
+	workflowPath := filepath.Join(root, "workflow.yaml")
+	require.NoError(t, os.WriteFile(workflowPath, []byte(stepPathWorkflowSource), 0o600))
+
+	options := testutils.DefaultOptions.Copy()
+	options.Severities = severity.Severities{severity.High}
+	testutils.Init(options)
+	catalog := disk.NewCatalog("")
+	parser := templates.NewParser()
+
+	executerOptions := &protocols.ExecutorOptions{
+		Options: options,
+		Parser:  parser,
+		Catalog: catalog,
+	}
+	workflowLoader, err := NewLoader(executerOptions)
+	require.NoError(t, err, "could not create the workflow loader")
+	executerOptions.WorkflowLoader = workflowLoader
+
+	t.Chdir(cwd)
+
+	template, err := templates.Parse(workflowPath, nil, executerOptions)
+	require.NoError(t, err, "could not parse the workflow")
+	require.NotNil(t, template)
+	require.Len(t, template.Workflows, 1, "the workflow has one step")
+	require.Empty(t, template.Workflows[0].Executers,
+		"a step the severity filter drops is not reloaded from the workflow directory")
+}

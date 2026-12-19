@@ -1,9 +1,13 @@
 package templates
 
 import (
+	"path/filepath"
+	"strings"
+
 	"github.com/pkg/errors"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
 	"github.com/projectdiscovery/nuclei/v3/pkg/keys"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
@@ -65,7 +69,7 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 			shouldNotValidate = shouldNotValidate || len(subtemplates.Executers) > 0
 		}
 	}
-	if err := parseWorkflowTemplate(workflow, preprocessor, options, loader, shouldNotValidate); err != nil {
+	if err := parseWorkflowTemplate(path, workflow, preprocessor, options, loader, shouldNotValidate); err != nil {
 		return err
 	}
 	// warnings show only with -v, so the count is shown after loading
@@ -77,6 +81,27 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 	return matcherErr
 }
 
+// stepPathFromWorkflow returns the path of a step's template resolved against
+// the directory of the workflow that names it. An absolute path, a remote
+// workflow and a workflow loaded from a reader are returned unchanged.
+func stepPathFromWorkflow(workflowPath, stepPath string) string {
+	if stepPath == "" || workflowPath == "" || filepath.IsAbs(stepPath) {
+		return stepPath
+	}
+	if strings.HasPrefix(workflowPath, "http://") || strings.HasPrefix(workflowPath, "https://") {
+		return stepPath
+	}
+	return filepath.Join(filepath.Dir(workflowPath), stepPath)
+}
+
+// catalogFindsTemplate reports whether the catalog resolves a template path to
+// at least one file. The scan filters are not applied here: a template they drop
+// still counts as found.
+func catalogFindsTemplate(cat catalog.Catalog, templatePath string) bool {
+	matches, err := cat.GetTemplatePath(templatePath)
+	return err == nil && len(matches) > 0
+}
+
 // describeWorkflowStep names a workflow step by the templates it selects.
 func describeWorkflowStep(workflow *workflows.WorkflowTemplate) string {
 	if !workflow.Tags.IsEmpty() {
@@ -86,14 +111,26 @@ func describeWorkflowStep(workflow *workflows.WorkflowTemplate) string {
 }
 
 // parseWorkflowTemplate parses a workflow template creating an executer
-func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Preprocessor, options *protocols.ExecutorOptions, loader model.WorkflowLoader, noValidate bool) error {
+func parseWorkflowTemplate(workflowPath string, workflow *workflows.WorkflowTemplate, preprocessor Preprocessor, options *protocols.ExecutorOptions, loader model.WorkflowLoader, noValidate bool) error {
 	var paths []string
 
 	subTemplateTags := workflow.Tags
 	if !subTemplateTags.IsEmpty() {
 		paths = loader.GetTemplatePathsByTags(subTemplateTags.ToSlice(), noValidate)
 	} else {
-		paths = loader.GetTemplatePaths([]string{workflow.Template}, noValidate)
+		// A step names its template relative to the workflow that holds it, and
+		// a workflow and its subtemplates usually sit in one directory. The path
+		// resolved against the working directory and the templates directory
+		// only, so a workflow run from anywhere else loaded no subtemplates at
+		// all. Resolve against the workflow only when the catalog cannot find
+		// the step's own path: a step that the filters drop is still found, and
+		// looking it up again under the workflow would load a template the
+		// filters excluded, or log an error for a path that never existed.
+		stepPath := workflow.Template
+		if options.Catalog == nil || !catalogFindsTemplate(options.Catalog, stepPath) {
+			stepPath = stepPathFromWorkflow(workflowPath, stepPath)
+		}
+		paths = loader.GetTemplatePaths([]string{stepPath}, noValidate)
 	}
 	if len(paths) == 0 {
 		return nil
