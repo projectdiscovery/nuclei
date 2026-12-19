@@ -763,6 +763,15 @@ func ConnReadNWithTimeout(conn net.Conn, n int64, timeout time.Duration) ([]byte
 	case 0:
 		n = 4096 // default buffer size
 	}
+	// Compile rejects a read-size below -1, but this function is exported, so a
+	// negative size other than -1 (read all) is refused here instead of letting
+	// make panic on it.
+	if n < 0 {
+		return nil, fmt.Errorf("invalid read size %d", n)
+	}
+	if n > maxReadSize {
+		return nil, fmt.Errorf("invalid read size %d: maximum is %d bytes", n, maxReadSize)
+	}
 	b := make([]byte, n)
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 	count, err := conn.Read(b)
