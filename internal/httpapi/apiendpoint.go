@@ -76,10 +76,10 @@ func (s *Server) Start() error {
 }
 
 // handleConcurrency routes the request based on its method to the appropriate handler.
+// The handlers hold s.mu only around reading and changing the settings, never while
+// reading a request body or writing a response, so a slow client cannot hold it and
+// with it SetRateLimiter, which the scan calls while it starts.
 func (s *Server) handleConcurrency(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	switch r.Method {
 	case http.MethodGet:
 		s.getSettings(w, r)
@@ -92,6 +92,7 @@ func (s *Server) handleConcurrency(w http.ResponseWriter, r *http.Request) {
 
 // GetSettings handles GET requests and returns the current concurrency settings
 func (s *Server) getSettings(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
 	concurrencySettings := Concurrency{
 		BulkSize:              s.config.BulkSize,
 		Threads:               s.config.TemplateThreads,
@@ -101,6 +102,7 @@ func (s *Server) getSettings(w http.ResponseWriter, _ *http.Request) {
 		ProbeConcurrency:      s.config.ProbeConcurrency,
 		JavascriptConcurrency: compiler.GetPoolingJsVmConcurrency(),
 	}
+	s.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(concurrencySettings); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -116,29 +118,38 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.mu.Lock()
+	status, message := s.applySettings(newSettings)
+	s.mu.Unlock()
+	if status != http.StatusOK {
+		http.Error(w, message, status)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// applySettings validates and applies a decoded PUT. The caller holds s.mu. It
+// returns the response status and, for an error, its message.
+func (s *Server) applySettings(newSettings Concurrency) (int, string) {
 	rateLimit, rateLimitDuration, err := s.requestedRate(newSettings)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return http.StatusBadRequest, err.Error()
 	}
 	if rateLimit != s.rateLimit || rateLimitDuration != s.rateLimitDuration {
 		// Per-host limiters read the options when a host is first seen, and
 		// the global limiter is unlimited, so a change would apply to some
 		// hosts and not others.
 		if s.config.PerHostRateLimit {
-			http.Error(w, "rate_limit and rate_limit_duration cannot be changed with per-host rate limiting", http.StatusConflict)
-			return
+			return http.StatusConflict, "rate_limit and rate_limit_duration cannot be changed with per-host rate limiting"
 		}
 		if s.rateLimiter == nil {
-			http.Error(w, "rate_limit and rate_limit_duration cannot be changed before the scan has set up its rate limiter, retry shortly", http.StatusServiceUnavailable)
-			return
+			return http.StatusServiceUnavailable, "rate_limit and rate_limit_duration cannot be changed before the scan has set up its rate limiter, retry shortly"
 		}
 		// A rate limit of 0 means the scan runs without one; the duration is
 		// kept for when a limit is set.
 		if rateLimit > 0 {
 			if err := utils.UpdateRateLimiter(s.rateLimiter, s.rateLimit, s.rateLimitDuration, rateLimit, rateLimitDuration); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
+				return http.StatusBadRequest, err.Error()
 			}
 		}
 		s.rateLimit, s.rateLimitDuration = rateLimit, rateLimitDuration
@@ -160,8 +171,7 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		compiler.SetPoolingJsVmConcurrency(newSettings.JavascriptConcurrency)
 		s.config.JsConcurrency = newSettings.JavascriptConcurrency // no-op on speed change
 	}
-
-	w.WriteHeader(http.StatusOK)
+	return http.StatusOK, ""
 }
 
 // requestedRate returns the rate a PUT asks for. An absent field or a

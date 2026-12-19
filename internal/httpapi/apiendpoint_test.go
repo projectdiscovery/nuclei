@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -293,4 +295,33 @@ func TestUpdateSettingsRejectsOversizedBody(t *testing.T) {
 	body := `{"bulk_size":1,"pad":"` + strings.Repeat("a", 2<<20) + `"}`
 	srv.handleConcurrency(rec, newRequest(http.MethodPut, body))
 	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+// A client that sends a PUT's headers but never finishes its body must not hold
+// the lock that SetRateLimiter needs while the scan starts.
+func TestIncompleteRequestBodyDoesNotBlockSetRateLimiter(t *testing.T) {
+	opts := &types.Options{RateLimit: 10, RateLimitDuration: time.Second}
+	srv := New("", opts)
+	ts := httptest.NewServer(http.HandlerFunc(srv.handleConcurrency))
+	defer ts.Close()
+
+	conn, err := net.Dial("tcp", ts.Listener.Addr().String())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	_, err = fmt.Fprint(conn, "PUT /api/concurrency HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\n{\"threads\":")
+	require.NoError(t, err)
+	time.Sleep(200 * time.Millisecond) // the handler is now waiting for the rest of the body
+
+	limiter := utils.GetRateLimiter(context.Background(), opts.RateLimit, opts.RateLimitDuration)
+	defer limiter.Stop()
+	done := make(chan struct{})
+	go func() {
+		srv.SetRateLimiter(limiter)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SetRateLimiter waited for a request whose body never arrived")
+	}
 }
