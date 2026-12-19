@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -153,33 +152,10 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 						request.options.Progress.IncrementFailedRequestsBy(1)
 						return
 					}
-					tmpFileOut, err := os.CreateTemp("", "")
-					if err != nil {
-						gologger.Error().Msgf("%s\n", err)
-						// error while elaborating the file
-						request.options.Progress.IncrementFailedRequestsBy(1)
-						return
-					}
 					defer func() {
-						if err := tmpFileOut.Close(); err != nil {
-							panic(fmt.Errorf("could not close: %+v", err))
-						}
-
-						if err := os.Remove(tmpFileOut.Name()); err != nil {
-							panic(fmt.Errorf("could not remove: %+v", err))
-						}
+						_ = reader.Close()
 					}()
-					written, err := io.Copy(tmpFileOut, reader)
-					if err != nil {
-						gologger.Error().Msgf("%s\n", err)
-						// error while elaborating the file
-						request.options.Progress.IncrementFailedRequestsBy(1)
-						return
-					}
-					_ = tmpFileOut.Sync()
-					// rewind the file
-					_, _ = tmpFileOut.Seek(0, 0)
-					event, fileMatches, err := request.processReader(tmpFileOut, filePath, input, written, previous)
+					event, fileMatches, readErr, err := request.processReaderWithReadErr(reader, filePath, input, -1, previous)
 					if err != nil {
 						if errors.Is(err, errEmptyResult) {
 							// no matches but one file elaborated
@@ -193,6 +169,10 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 					}
 					dumpResponse(event, request.options, fileMatches, filePath)
 					callback(event)
+					if readErr != nil {
+						request.options.Progress.IncrementFailedRequestsBy(1)
+						return
+					}
 					// file elaborated and matched
 					request.options.Progress.IncrementRequests()
 				}
@@ -254,31 +234,62 @@ func (request *Request) processFile(filePath string, input *contextargs.Context,
 }
 
 func (request *Request) processReader(reader io.Reader, filePath string, input *contextargs.Context, totalBytes int64, previousInternalEvent output.InternalEvent) (*output.InternalWrappedEvent, []FileMatch, error) {
+	event, fileMatches, _, err := request.processReaderWithReadErr(reader, filePath, input, totalBytes, previousInternalEvent)
+	return event, fileMatches, err
+}
+
+type countingReader struct {
+	reader io.Reader
+	n      int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.reader.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// processReaderWithReadErr scans reader like processReader and also returns
+// readErr, the read failure that ended the scan after matches were found, so
+// the caller can count the request as failed. If nothing matched, err carries
+// that failure too.
+func (request *Request) processReaderWithReadErr(reader io.Reader, filePath string, input *contextargs.Context, totalBytes int64, previousInternalEvent output.InternalEvent) (event *output.InternalWrappedEvent, fileMatches []FileMatch, readErr, err error) {
 	fileReader := reader
 	if request.maxSize >= 0 { // max-size: no (-1) reads the whole file
 		fileReader = io.LimitReader(reader, request.maxSize)
 	}
+	var counter *countingReader
+	if totalBytes < 0 {
+		counter = &countingReader{reader: fileReader}
+		fileReader = counter
+	}
 	fileMatches, opResult, readErr := request.findMatchesWithReader(fileReader, input, filePath, totalBytes, previousInternalEvent)
 	if opResult == nil && len(fileMatches) == 0 {
 		if readErr != nil {
-			return nil, nil, readErr
+			return nil, nil, readErr, readErr
 		}
-		return nil, nil, errEmptyResult
+		return nil, nil, nil, errEmptyResult
 	}
 	if readErr != nil {
 		// Matches found before the read failed are real findings: report them
 		// instead of dropping them, and surface the truncated scan as a warning.
 		gologger.Warning().Msgf("%s: scan stopped early, reporting the matches found so far: %s\n", filePath, readErr)
 	}
+	if totalBytes < 0 && counter != nil {
+		totalBytes = counter.n
+	}
 
 	// build event structure to interface with internal logic
-	return request.buildEvent(input.MetaInput.Input, filePath, totalBytes, fileMatches, opResult, previousInternalEvent), fileMatches, nil
+	return request.buildEvent(input.MetaInput.Input, filePath, totalBytes, fileMatches, opResult, previousInternalEvent), fileMatches, readErr, nil
 }
 
 func (request *Request) findMatchesWithReader(reader io.Reader, input *contextargs.Context, filePath string, totalBytes int64, previous output.InternalEvent) ([]FileMatch, *operators.Result, error) {
 	var bytesCount, linesCount, wordsCount int
 	isResponseDebug := request.options.Options.Debug || request.options.Options.DebugResponse
-	totalBytesString := units.BytesSize(float64(totalBytes))
+	totalBytesString := "unknown"
+	if totalBytes >= 0 {
+		totalBytesString = units.BytesSize(float64(totalBytes))
+	}
 
 	// we are forced to check if the whole file needs to be elaborated
 	// - matchers-condition option set to AND
@@ -413,7 +424,12 @@ func (request *Request) findMatchesWithReader(reader io.Reader, input *contextar
 			return len(data), data, bufio.ErrFinalToken
 		})
 		for scanner.Scan() {
-			processChunk(scanner.Text(), false)
+			text := scanner.Text()
+			if totalBytes < 0 && !emitted && bytesCount == 0 {
+				totalBytes = int64(len(text))
+				totalBytesString = units.BytesSize(float64(totalBytes))
+			}
+			processChunk(text, false)
 		}
 		if err := scanner.Err(); err != nil {
 			return fileMatches, opResult, errors.Wrap(err, "could not scan file")
