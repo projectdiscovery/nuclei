@@ -743,13 +743,12 @@ func (r *Runner) RunEnumeration() error {
 
 	if r.options.ShouldUseHostError() {
 		maxHostError := r.options.MaxHostError
-		if r.options.TemplateThreads > maxHostError {
-			// The automatic -c of adaptive concurrency is expected to exceed the
-			// default threshold; only an explicit value is worth a warning.
-			if !r.options.TemplateThreadsAuto {
-				r.Logger.Warning().Msg("The concurrency value is higher than max-host-error")
-				r.Logger.Info().Msgf("Adjusting max-host-error to the concurrency value: %d", r.options.TemplateThreads)
-			}
+		if r.options.TemplateThreads > maxHostError && !r.options.TemplateThreadsAuto {
+			// Concurrency raises the threshold only when the user chose it. With
+			// adaptive concurrency the endpoint limit caps in-flight requests, so
+			// the automatic concurrency does not need a higher threshold.
+			r.Logger.Warning().Msg("The concurrency value is higher than max-host-error")
+			r.Logger.Info().Msgf("Adjusting max-host-error to the concurrency value: %d", r.options.TemplateThreads)
 
 			maxHostError = r.options.TemplateThreads
 		}
