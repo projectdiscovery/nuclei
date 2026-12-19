@@ -1196,13 +1196,8 @@ func workflowContainsProtocol(workflow []*workflows.WorkflowTemplate) bool {
 				return true
 			}
 		}
-		for _, template := range workflow.Subtemplates {
-			if template == nil {
-				continue
-			}
-			if workflowContainsProtocol(template.Subtemplates) {
-				return true
-			}
+		if workflowContainsProtocol(workflow.Subtemplates) {
+			return true
 		}
 		for _, executer := range workflow.Executers {
 			if executer == nil {
