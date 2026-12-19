@@ -300,3 +300,27 @@ func TestSectionGuardReadsTheMarkerAResolvedOneJoins(t *testing.T) {
 	// no marker behind.
 	require.NoError(t, ContainsVariablesWithNames(names, "/api/§known§/x"))
 }
+
+// TestLeftBehindMarkerIsReportedBesideASignatureName covers the marker a
+// signature leaves in the body it sends. The renderer substitutes the
+// signature's own defaults, and the delimiter that closed a marker beside one
+// of them opens that default instead: §missing§region§ renders as
+// §missing<value>, so the target receives a section sign that never closes and
+// the guard has to refuse the request. A complete marker is the other guard's
+// business, and text between two markers is written with the spaces around it,
+// so neither is reported here.
+func TestLeftBehindMarkerIsReportedBesideASignatureName(t *testing.T) {
+	skip := map[string]interface{}{"region": struct{}{}}
+
+	require.EqualError(t, ContainsLeftBehindSectionMarkers(skip, "§missing§region§"),
+		"unresolved variables found: missing")
+	require.EqualError(t, ContainsLeftBehindSectionMarkers(skip, "/api/§missing§region§"),
+		"unresolved variables found: missing")
+
+	require.NoError(t, ContainsLeftBehindSectionMarkers(skip, "§region§/§region§"))
+	require.NoError(t, ContainsLeftBehindSectionMarkers(skip, "literal § and §region§"))
+	require.NoError(t, ContainsLeftBehindSectionMarkers(skip, "§missing§"))
+	// The delimiters outside a resolved marker join, and that marker is read
+	// whole by the other guard.
+	require.NoError(t, ContainsLeftBehindSectionMarkers(skip, "§first§region§last§"))
+}
