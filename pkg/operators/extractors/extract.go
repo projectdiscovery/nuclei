@@ -2,6 +2,8 @@ package extractors
 
 import (
 	"fmt"
+	"github.com/projectdiscovery/govaluate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
 	"strings"
 
 	"github.com/antchfx/htmlquery"
@@ -64,17 +66,21 @@ func (e *Extractor) ExtractKval(data map[string]interface{}) map[string]struct{}
 	if e.CaseInsensitive {
 		// Only the keys are compared without case. The values are returned
 		// exactly as the response carried them.
-		inputData := data
-		data = make(map[string]interface{}, len(inputData))
-		for k, v := range inputData {
-			data[strings.ToLower(k)] = v
-		}
+		data = foldDataKeys(data)
 	}
 
 	results := make(map[string]struct{})
 	for _, k := range e.KVal {
 		item, ok := data[k]
 		if !ok {
+			continue
+		}
+		// A key that is present with a nil value carries nothing: it is the map
+		// equivalent of a field the response never sent. types.ToString turns it
+		// into an empty string, which would be recorded as an extraction the
+		// response never carried. A key that is present and empty is still an
+		// extraction, the same way a present but empty xpath attribute is.
+		if item == nil {
 			continue
 		}
 		itemString := types.ToString(item)
@@ -118,11 +124,13 @@ func (e *Extractor) ExtractHTML(corpus string) map[string]struct{} {
 
 			if e.Attribute != "" {
 				// A node without the attribute is not an extraction, but an
-				// attribute that is present and empty (value="") is.
-				if !htmlHasAttr(node, e.Attribute) {
+				// attribute that is present and empty (value="") is. The HTML parser
+				// lowercases attribute names, so the name is compared without case.
+				attrValue, ok := htmlAttrValue(node, e.Attribute)
+				if !ok {
 					continue
 				}
-				value = htmlquery.SelectAttr(node, e.Attribute)
+				value = attrValue
 			} else {
 				value = htmlquery.InnerText(node)
 				// A node with no text is not an extraction. A synthetic
@@ -201,6 +209,12 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 			if !ok {
 				break
 			}
+			// gojq yields an error as a value when the query fails. It is not a
+			// value to extract, and the query did not finish either: gojq resumes
+			// from the outermost fork, so reading on turns an aggregate such as
+			// `[.items[] | .id]` into a truncated array that looks complete, and
+			// runs past a `halt`. The query failed, so none of its values is
+			// trusted and the next compiled query starts from the top.
 			if _, ok := v.(error); ok {
 				break
 			}
@@ -220,17 +234,50 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 	return results
 }
 
+// hasExpressionMarkers reports whether the expression at index i still holds
+// template markers. The answer is recorded when the extractor is compiled; an
+// extractor built without compiling its expressions is checked here.
+func (e *Extractor) hasExpressionMarkers(i int) bool {
+	if i < len(e.dslMarkers) {
+		return e.dslMarkers[i]
+	}
+
+	if i >= len(e.dslCompiled) {
+		return false
+	}
+
+	return dslmarkers.HasMarkers(e.dslCompiled[i].String())
+}
+
 // ExtractDSL execute the expression and returns the results
 func (e *Extractor) ExtractDSL(data map[string]interface{}) map[string]struct{} {
 	return e.ExtractDSLWithOptions(data, nil)
 }
 
 // ExtractDSLWithOptions evaluates cached expressions with the current scan's policy.
-func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *types.Options) map[string]struct{} {
+func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, ctx *dsl.EvalContext) map[string]struct{} {
 	results := make(map[string]struct{})
 
-	for _, compiledExpression := range e.dslCompiled {
-		result, err := dsl.EvalWithOptions(compiledExpression, data, options)
+	for i, compiledExpression := range e.dslCompiled {
+		expression := compiledExpression
+
+		// An expression that holds template markers is resolved from the data
+		// before it is evaluated, as a matcher's expression is.
+		if e.hasExpressionMarkers(i) {
+			resolved, err := dslmarkers.Resolve(expression.String(), data, ctx)
+			if err != nil {
+				continue
+			}
+
+			recompiled, err := govaluate.NewEvaluableExpressionWithFunctions(resolved, dsl.HelperFunctions)
+			if err != nil {
+				continue
+			}
+
+			expression = recompiled
+		}
+
+		result, err := dsl.EvalWithContext(expression, data, ctx)
 		// An expression that cannot be evaluated (missing parameters, which
 		// dns dsl hits routinely, or any other error) only affects itself;
 		// the remaining expressions still get to extract.
@@ -248,18 +295,64 @@ func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *
 	return results
 }
 
-// htmlHasAttr reports whether the node carries the attribute, even when its
-// value is empty. An XPath attribute match such as //a/@href comes back as a
-// synthetic parentless element named after the attribute, which carries no
-// attributes itself; SelectAttr reads its value, so it counts as present.
-func htmlHasAttr(n *html.Node, name string) bool {
-	if n == nil {
-		return false
+// foldDataKeys returns data with its keys folded to lower case, so a kval key can
+// be matched without regard to case while the values stay exactly as the response
+// carried them.
+//
+// Two keys that differ only in case fold to the same key. A key that is already
+// lower case wins, and two spellings that are not lower case are settled by their
+// byte order, so the extraction is the same on every run.
+func foldDataKeys(data map[string]interface{}) map[string]interface{} {
+	folded := make(map[string]interface{}, len(data))
+	chosen := make(map[string]string, len(data))
+
+	for key, value := range data {
+		lower := strings.ToLower(key)
+		if current, ok := chosen[lower]; ok && !foldedKeyWins(key, current, lower) {
+			continue
+		}
+		chosen[lower] = key
+		folded[lower] = value
 	}
-	if n.Type == html.ElementNode && n.Parent == nil && n.Data == name {
+
+	return folded
+}
+
+// foldedKeyWins reports whether candidate is the key to keep when both it and
+// current fold to folded. The lower case spelling wins, and two spellings that are
+// not lower case are settled by their byte order.
+func foldedKeyWins(candidate, current, folded string) bool {
+	if candidate == folded {
 		return true
 	}
-	return htmlquery.ExistsAttr(n, name)
+	if current == folded {
+		return false
+	}
+	return candidate < current
+}
+
+// htmlAttrValue returns the value of an attribute of the node and whether the node
+// carries it at all, comparing the name without case: the HTML parser lowercases
+// attribute names in the document, so the name a template wrote keeps no case of
+// its own. An XPath attribute match such as //a/@href comes back as a synthetic
+// parentless element named after the attribute, which carries no attributes
+// itself; its value is its text, and an empty one still counts as present.
+//
+// XML attribute names are case sensitive, so xmlHasAttr below keeps comparing them
+// exactly.
+func htmlAttrValue(n *html.Node, name string) (string, bool) {
+	if n == nil {
+		return "", false
+	}
+	if n.Type == html.ElementNode && n.Parent == nil && strings.EqualFold(n.Data, name) {
+		return htmlquery.InnerText(n), true
+	}
+	for _, attr := range n.Attr {
+		if strings.EqualFold(attr.Key, name) {
+			return attr.Val, true
+		}
+	}
+	return "", false
 }
 
 // xmlHasAttr reports whether the node carries the attribute, even when its

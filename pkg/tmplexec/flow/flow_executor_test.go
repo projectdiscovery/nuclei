@@ -404,8 +404,6 @@ func TestFlowProgressEndsComplete(t *testing.T) {
 			// each case is its own scan, which the engine starts this way
 			httpclientpool.ResetSharedResponses(executerOpts.Options)
 			p := &countingProgress{}
-			// ExecutorOptions carries a lock, so it is copied through Copy
-			// rather than by value.
 			opts := executerOpts.Copy()
 			opts.Progress = p
 
