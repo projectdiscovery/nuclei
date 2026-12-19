@@ -8,13 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/projectdiscovery/httpx/common/httpx"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
-	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
-	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	sliceutil "github.com/projectdiscovery/utils/slice"
 )
 
@@ -34,61 +31,9 @@ const reachabilityProbeTimeout = 750 * time.Millisecond
 // template as a live service is meaningless and could drop coverage.
 func (r *Runner) strictProbeEnabled() bool {
 	return r.options.StrictProbe &&
+		!r.options.DisableHTTPProbe &&
 		r.inputProvider != nil &&
 		r.inputProvider.InputType() != provider.MultiFormatInputProvider
-}
-
-// noHTTPServiceReachable reports whether NO target actually speaks HTTP(S).
-//
-// When it returns true, web templates (HTTP/headless/websocket) can be excluded
-// losslessly: a port that does not serve HTTP has no HTTP application, so no
-// HTTP template can produce a real finding there. Unlike a bare TCP-open check,
-// this catches the open-but-non-HTTP case (e.g. redis on 6379): the port is
-// open, but it is not an HTTP service, so HTTP templates are pure waste.
-//
-// It reuses nuclei's own httpx probe (the same one used for input routing), so
-// the determination is consistent with the engine and respects the network
-// policy (the probe dials only through the policy-configured httpx client).
-// Conservative: an explicit http/https target, any scheme that responds, or the
-// inability to probe safely all keep web templates in place.
-// Skipped when -no-httpx is set so we do not probe or prune against user intent.
-func (r *Runner) noHTTPServiceReachable() bool {
-	if r.inputProvider == nil || r.options.DisableHTTPProbe {
-		return false
-	}
-	dialers := protocolstate.GetDialersWithId(r.options.ExecutionId)
-	if dialers == nil {
-		return false // cannot probe within policy — keep web templates
-	}
-	httpxOptions := httpx.DefaultOptions
-	if r.options.AliveHttpProxy != "" {
-		httpxOptions.Proxy = r.options.AliveHttpProxy
-	} else if r.options.AliveSocksProxy != "" {
-		httpxOptions.Proxy = r.options.AliveSocksProxy
-	}
-	httpxOptions.RetryMax = r.options.Retries
-	if r.options.Timeout > 0 {
-		httpxOptions.Timeout = time.Duration(r.options.Timeout) * time.Second
-	}
-	httpxOptions.NetworkPolicy = dialers.NetworkPolicy
-	client, err := httpx.New(&httpxOptions)
-	if err != nil {
-		return false // cannot probe — keep web templates
-	}
-
-	anyHTTP := false
-	r.inputProvider.Iterate(func(mi *contextargs.MetaInput) bool {
-		if strings.HasPrefix(mi.Input, "http://") || strings.HasPrefix(mi.Input, "https://") {
-			anyHTTP = true
-			return false
-		}
-		if utils.ProbeURL(mi.Input, client) != "" {
-			anyHTTP = true
-			return false
-		}
-		return true
-	})
-	return !anyHTTP
 }
 
 // tcpNetworkOnlyPorts returns the concrete numeric TCP ports of a single-protocol

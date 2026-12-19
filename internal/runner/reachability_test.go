@@ -6,10 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
 	httpproto "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	jsproto "github.com/projectdiscovery/nuclei/v3/pkg/protocols/javascript"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
 func TestHostAndExplicitPort(t *testing.T) {
@@ -42,6 +44,16 @@ func TestIsNumericPort(t *testing.T) {
 
 // TestTCPNetworkOnlyPorts locks in the losslessness guards: only single-protocol
 // network templates with concrete numeric TCP ports are eligible for pruning.
+func TestStrictProbeDisabledWithNoHTTPX(t *testing.T) {
+	r := &Runner{
+		options:       &types.Options{StrictProbe: true, DisableHTTPProbe: true},
+		inputProvider: provider.NewSimpleInputProvider(),
+	}
+	if r.strictProbeEnabled() {
+		t.Fatal("strict probe must be disabled with -no-httpx so no probing or pruning happens")
+	}
+}
+
 func TestTCPNetworkOnlyPorts(t *testing.T) {
 	netTmpl := func(addr []string, port string) *templates.Template {
 		return &templates.Template{RequestsNetwork: []*network.Request{{Address: addr, Port: port}}}
