@@ -919,6 +919,7 @@ func (r *Runner) RunEnumeration() error {
 			return errors.Wrap(err, "could not probe http input")
 		}
 		executorOpts.InputHelper.InputsHTTP = inputHelpers
+		executorOpts.InputHelper.StrictProbe = r.options.StrictProbe
 	}
 
 	inputCount := int(r.inputProvider.Count())

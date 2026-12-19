@@ -121,3 +121,39 @@ func TestConvertInputToType(t *testing.T) {
 		require.Equal(t, test.result, result, "could not get correct result %+v", test)
 	}
 }
+
+func TestStrictProbe(t *testing.T) {
+	hm, err := hybrid.New(hybrid.DefaultDiskOptions)
+	require.NoError(t, err, "could not create hybrid map")
+	defer func() {
+		_ = hm.Close()
+	}()
+
+	_ = hm.Set(ProbeKey("live.test", ""), []byte("https://live.test"))
+	_ = hm.Set(ProbeKey("pinned.test", "127.0.0.2"), []byte("http://pinned.test"))
+
+	strictHelper := &Helper{InputsHTTP: hm, StrictProbe: true}
+
+	// Non-URL inputs that failed probing (not in InputsHTTP) are dropped for HTTP/Headless.
+	require.Equal(t, "", strictHelper.Transform("10.0.0.1:3306", templateTypes.HTTPProtocol))
+	require.Equal(t, "", strictHelper.Transform("10.0.0.1:3306", templateTypes.HeadlessProtocol))
+	require.Equal(t, "", strictHelper.TransformPinned("pinned.test", "127.0.0.3", templateTypes.HTTPProtocol))
+	require.Equal(t, "", strictHelper.TransformPinned("pinned.test", "127.0.0.3", templateTypes.HeadlessProtocol))
+
+	// Live probed inputs still resolve normally.
+	require.Equal(t, "https://live.test", strictHelper.Transform("live.test", templateTypes.HTTPProtocol))
+	require.Equal(t, "http://pinned.test", strictHelper.TransformPinned("pinned.test", "127.0.0.2", templateTypes.HTTPProtocol))
+
+	// Explicit http/https URLs are not probed and must pass through unchanged.
+	require.Equal(t, "https://explicit.test", strictHelper.Transform("https://explicit.test", templateTypes.HTTPProtocol))
+	require.Equal(t, "http://explicit.test:8080", strictHelper.TransformPinned("http://explicit.test:8080", "127.0.0.3", templateTypes.HTTPProtocol))
+
+	// Non-HTTP protocols are unaffected by StrictProbe.
+	require.Equal(t, "10.0.0.1:3306", strictHelper.Transform("10.0.0.1:3306", templateTypes.NetworkProtocol))
+	require.Equal(t, "10.0.0.1:3306", strictHelper.TransformPinned("10.0.0.1:3306", "127.0.0.3", templateTypes.NetworkProtocol))
+
+	// When no probe ran (InputsHTTP == nil, e.g. -no-httpx), StrictProbe does not drop inputs.
+	unprobedHelper := &Helper{StrictProbe: true}
+	require.Equal(t, "10.0.0.1:3306", unprobedHelper.Transform("10.0.0.1:3306", templateTypes.HTTPProtocol))
+	require.Equal(t, "10.0.0.1:3306", unprobedHelper.TransformPinned("10.0.0.1:3306", "127.0.0.3", templateTypes.HTTPProtocol))
+}

@@ -15,7 +15,8 @@ import (
 
 // Helper is a structure for helping with input transformation
 type Helper struct {
-	InputsHTTP *hybrid.HybridMap
+	InputsHTTP  *hybrid.HybridMap
+	StrictProbe bool
 }
 
 // NewHelper returns a new input helper instance
@@ -63,6 +64,12 @@ func (h *Helper) TransformPinned(input, ip string, protocol templateTypes.Protoc
 	if h.InputsHTTP != nil {
 		if probed, ok := h.InputsHTTP.Get(ProbeKey(input, ip)); ok {
 			return string(probed)
+		}
+		if h.StrictProbe {
+			if uri, err := urlutil.Parse(input); err == nil && uri != nil && stringsutil.EqualFoldAny(uri.Scheme, "http", "https") {
+				return input
+			}
+			return ""
 		}
 	}
 	// no probe through this ip: convert it as an input that was not probed
@@ -146,6 +153,9 @@ func (h *Helper) convertInputToType(input string, inputType inputType, defaultPo
 		if h.InputsHTTP != nil {
 			if probed, ok := h.InputsHTTP.Get(input); ok {
 				return string(probed)
+			}
+			if h.StrictProbe {
+				return ""
 			}
 		}
 		// try to parse it as absolute url and return
