@@ -266,11 +266,10 @@ func (variables *Variable) EvaluateWithInteractshScope(scope *Scope, interact re
 		}
 
 		if sliceValue, ok := value.([]interface{}); ok {
-			sliceValue, gotURLs := evaluateSliceValueWithInteractsh(sliceValue, combined.Values(), interact, interactURLs, combined.options)
+			sliceValue, interactURLs = evaluateSliceValueWithInteractsh(sliceValue, combined.Values(), interact, interactURLs, combined.options)
 			result[key] = sliceValue
 			templateValues[key] = sliceValue
 			combined.AddTemplateValue(key, sliceValue)
-			interactURLs = gotURLs
 
 			return
 		}
