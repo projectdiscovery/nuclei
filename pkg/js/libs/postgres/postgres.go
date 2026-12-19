@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"os"
@@ -10,12 +11,31 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lib/pq"
 	"github.com/praetorian-inc/fingerprintx/pkg/plugins"
 	postgres "github.com/praetorian-inc/fingerprintx/pkg/plugins/services/postgresql"
 	utils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils/pgwrap"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
+
+const (
+	postgresTLSConfigKey = "nuclei-postgres-insecure"
+	postgresTLSMode      = "pqgo-" + postgresTLSConfigKey
+)
+
+func init() {
+	if err := pq.RegisterTLSConfig(postgresTLSConfigKey, postgresTLSConfig()); err != nil {
+		panic(err)
+	}
+}
+
+func postgresTLSConfig() *tls.Config {
+	return &tls.Config{
+		InsecureSkipVerify: true, // codeql[go/disabled-certificate-check]
+		MinVersion:         tls.VersionTLS12,
+	}
+}
 
 type (
 	// PGClient is a client for Postgres database.
@@ -35,7 +55,7 @@ type (
 		Password string
 		DbName   string
 		Timeout  int    // Timeout is in seconds.
-		SSLMode  string // SSLMode is "disable" by default, or "require", "verify-ca", or "verify-full". Every TLS mode verifies the certificate chain and hostname.
+		SSLMode  string // SSLMode is "disable" by default, or "require", "verify-ca", or "verify-full". Every TLS mode encrypts without verifying the certificate chain or hostname.
 	}
 )
 
@@ -218,7 +238,6 @@ func buildPostgresDSNWithOptions(opts PostgresOptions) string {
 	if opts.SSLMode != "disable" {
 		params = append(params,
 			parameter{"ssl_min_protocol_version", "TLSv1.2"},
-			parameter{"sslrootcert", "system"},
 			parameter{"sslcert", filepath.Join(os.DevNull, "postgresql.crt")},
 		)
 	}
@@ -315,8 +334,9 @@ func postgresSSLMode(sslMode string) (string, error) {
 	case "", "disable":
 		return "disable", nil
 	case "require", "verify-ca", "verify-full":
-		// Preserve verification of both the certificate chain and hostname.
-		return "verify-full", nil
+		// Scanner targets often use self-signed certificates, so every TLS mode
+		// encrypts without verifying the certificate chain or hostname.
+		return postgresTLSMode, nil
 	case "allow", "prefer":
 		return "", fmt.Errorf("postgres sslmode %q is unsupported: TLS fallback is unavailable", sslMode)
 	default:
