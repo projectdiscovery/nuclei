@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cespare/xxhash"
@@ -39,10 +40,110 @@ func IsURL(input string) bool {
 	return err == nil && u.Scheme != "" && u.Host != ""
 }
 
+// RemoteURLValidator validates remote URLs (including redirect targets).
+type RemoteURLValidator interface {
+	ValidateRemoteURL(rawURL string) error
+}
+
+// RemoteTemplateSnapshotStore holds execution-local raw template bytes for
+// remote URLs fetched under a RemoteURLValidator so filtering and compilation
+// operate on the same response without sharing entries across allowlists.
+type RemoteTemplateSnapshotStore interface {
+	GetRemoteTemplateSnapshot(rawURL string) ([]byte, bool)
+	SetRemoteTemplateSnapshot(rawURL string, data []byte)
+}
+
+// RemoteValidatingCatalog wraps a catalog.Catalog with a RemoteURLValidator so
+// remote URL fetches validate every redirect hop against the active policy and
+// retain execution-local snapshots of accepted remote templates.
+type RemoteValidatingCatalog struct {
+	catalog.Catalog
+	Validate  func(rawURL string) error
+	snapshots sync.Map
+}
+
+func (c *RemoteValidatingCatalog) ValidateRemoteURL(rawURL string) error {
+	if c == nil || c.Validate == nil {
+		return nil
+	}
+	return c.Validate(rawURL)
+}
+
+func (c *RemoteValidatingCatalog) GetRemoteTemplateSnapshot(rawURL string) ([]byte, bool) {
+	if c == nil {
+		return nil, false
+	}
+	v, ok := c.snapshots.Load(rawURL)
+	if !ok {
+		return nil, false
+	}
+	data, ok := v.([]byte)
+	return data, ok
+}
+
+func (c *RemoteValidatingCatalog) SetRemoteTemplateSnapshot(rawURL string, data []byte) {
+	if c == nil {
+		return
+	}
+	c.snapshots.Store(rawURL, append([]byte(nil), data...))
+}
+
+// WithRemoteURLValidator binds cat to validate, unwrapping any prior
+// RemoteValidatingCatalog so stale allowlist callbacks are never preserved.
+func WithRemoteURLValidator(cat catalog.Catalog, validate func(string) error) *RemoteValidatingCatalog {
+	base := cat
+	if existing, ok := cat.(*RemoteValidatingCatalog); ok {
+		base = existing.Catalog
+	}
+	return &RemoteValidatingCatalog{
+		Catalog:  base,
+		Validate: validate,
+	}
+}
+
+// ShouldBypassTemplateCache reports whether a template lookup must bypass
+// shared template caches because it is a remote URL bound to a per-execution
+// RemoteURLValidator policy.
+func ShouldBypassTemplateCache(templatePath string, cat catalog.Catalog) bool {
+	if !IsURL(templatePath) {
+		return false
+	}
+	_, ok := cat.(RemoteURLValidator)
+	return ok
+}
+
+// NewRemoteHTTPClient returns an HTTP client that validates each redirect target
+// when validateRedirect is non-nil.
+func NewRemoteHTTPClient(validateRedirect func(string) error) *http.Client {
+	baseClient := retryablehttp.DefaultClient()
+	if validateRedirect == nil {
+		return baseClient
+	}
+	client := *baseClient
+	baseCheckRedirect := baseClient.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if err := validateRedirect(req.URL.String()); err != nil {
+			return err
+		}
+		if baseCheckRedirect != nil {
+			return baseCheckRedirect(req, via)
+		}
+		return nil
+	}
+	return &client
+}
+
 // ReaderFromPathOrURL reads and returns the contents of a file or url.
 func ReaderFromPathOrURL(templatePath string, catalog catalog.Catalog) (io.ReadCloser, error) {
 	if IsURL(templatePath) {
-		resp, err := retryablehttp.DefaultClient().Get(templatePath)
+		var validateRedirect func(string) error
+		if validator, ok := catalog.(RemoteURLValidator); ok {
+			validateRedirect = validator.ValidateRemoteURL
+		}
+		resp, err := NewRemoteHTTPClient(validateRedirect).Get(templatePath)
 		if err != nil {
 			return nil, err
 		}

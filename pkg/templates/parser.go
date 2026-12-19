@@ -173,6 +173,10 @@ func MatchLoadFilters(template *Template, templatePath string, tagFilter *TagFil
 
 // ParseTemplate parses a template and returns a *templates.Template structure
 func (p *Parser) ParseTemplate(templatePath string, catalog catalog.Catalog) (any, error) {
+	if utils.ShouldBypassTemplateCache(templatePath, catalog) {
+		return p.parseTemplate(templatePath, catalog)
+	}
+
 	value, _, err := p.parsedTemplatesCache.HasForSyntax(templatePath, p.NoStrictSyntax)
 	if value != nil {
 		return value, err
@@ -194,18 +198,34 @@ func (p *Parser) ParseTemplate(templatePath string, catalog catalog.Catalog) (an
 }
 
 func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (any, error) {
-
-	reader, err := utils.ReaderFromPathOrURL(templatePath, catalog)
-	if err != nil {
-		return nil, err
+	bypassCache := utils.ShouldBypassTemplateCache(templatePath, catalog)
+	var sourceData []byte
+	var err error
+	if bypassCache {
+		if snapStore, ok := catalog.(utils.RemoteTemplateSnapshotStore); ok {
+			if cached, found := snapStore.GetRemoteTemplateSnapshot(templatePath); found {
+				sourceData = cached
+			}
+		}
 	}
-	defer func() {
-		_ = reader.Close()
-	}()
+	if sourceData == nil {
+		reader, openErr := utils.ReaderFromPathOrURL(templatePath, catalog)
+		if openErr != nil {
+			return nil, openErr
+		}
+		defer func() {
+			_ = reader.Close()
+		}()
 
-	sourceData, err := io.ReadAll(reader)
-	if err != nil {
-		return nil, err
+		sourceData, err = io.ReadAll(reader)
+		if err != nil {
+			return nil, err
+		}
+		if bypassCache {
+			if snapStore, ok := catalog.(utils.RemoteTemplateSnapshotStore); ok {
+				snapStore.SetRemoteTemplateSnapshot(templatePath, sourceData)
+			}
+		}
 	}
 
 	data := sourceData
@@ -241,6 +261,10 @@ func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (an
 	}
 	if err != nil {
 		return nil, err
+	}
+
+	if bypassCache {
+		return template, nil
 	}
 
 	if cacheSource {

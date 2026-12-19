@@ -109,3 +109,74 @@ func TestRemoteContentLoadsTemplateURLAsTemplate(t *testing.T) {
 		})
 	}
 }
+
+func TestLoaderNewWrapsCatalogWithRemoteRedirectValidator(t *testing.T) {
+	const validTemplate = `id: loader-redirect-template
+info:
+  name: Loader Redirect Template
+  author: tester
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+	unlistedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(validTemplate))
+	}))
+	defer unlistedSrv.Close()
+
+	entrySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, unlistedSrv.URL+"/target.yaml", http.StatusFound)
+	}))
+	defer entrySrv.Close()
+
+	store, _ := newWorkflowValidateStore(t, "loader-remote-redirect-check", nil)
+	store.config.RemoteTemplateDomainList = []string{serverHost(t, entrySrv.URL)}
+	store.config.Catalog = nil
+
+	options := store.config.ExecutorOptions.Options.Copy()
+	options.RemoteTemplateDomainList = []string{serverHost(t, entrySrv.URL)}
+	options.Templates = []string{entrySrv.URL + "/entry.yaml"}
+	cfg := NewConfig(options, store.config.ExecutorOptions.Catalog, store.config.ExecutorOptions)
+	cfg.StoreId = "loader-remote-redirect-check-2"
+	wrappedStore, err := New(cfg)
+	if err != nil {
+		t.Fatalf("unexpected New error: %v", err)
+	}
+
+	if err := wrappedStore.Load(); err != nil {
+		t.Fatalf("unexpected Load error: %v", err)
+	}
+	if len(wrappedStore.Templates()) != 0 {
+		t.Fatalf("expected redirect to unlisted host to be rejected, got %d template(s)", len(wrappedStore.Templates()))
+	}
+
+	// Reusing a broader-allowlist store's wrapped catalog/options in a narrower
+	// store must rebind to the narrower allowlist and reject the redirect.
+	broadOpts := store.config.ExecutorOptions.Options.Copy()
+	broadOpts.RemoteTemplateDomainList = []string{serverHost(t, entrySrv.URL), serverHost(t, unlistedSrv.URL)}
+	broadOpts.Templates = []string{entrySrv.URL + "/entry.yaml"}
+	broadCfg := NewConfig(broadOpts, store.config.ExecutorOptions.Catalog, store.config.ExecutorOptions)
+	broadCfg.StoreId = "loader-remote-redirect-broad"
+	broadStore, err := New(broadCfg)
+	if err != nil {
+		t.Fatalf("unexpected broad New error: %v", err)
+	}
+
+	narrowOpts := store.config.ExecutorOptions.Options.Copy()
+	narrowOpts.RemoteTemplateDomainList = []string{serverHost(t, entrySrv.URL)}
+	narrowOpts.Templates = []string{entrySrv.URL + "/entry.yaml"}
+	narrowCfg := NewConfig(narrowOpts, broadStore.config.Catalog, broadStore.config.ExecutorOptions)
+	narrowCfg.StoreId = "loader-remote-redirect-narrow"
+	narrowStore, err := New(narrowCfg)
+	if err != nil {
+		t.Fatalf("unexpected narrow New error: %v", err)
+	}
+	if err := narrowStore.Load(); err != nil {
+		t.Fatalf("unexpected narrow Load error: %v", err)
+	}
+	if len(narrowStore.Templates()) != 0 {
+		t.Fatalf("expected rebound narrower allowlist to reject redirect, got %d template(s)", len(narrowStore.Templates()))
+	}
+}
