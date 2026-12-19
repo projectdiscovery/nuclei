@@ -20,17 +20,29 @@ func (request *Request) Match(data map[string]interface{}, matcher *matchers.Mat
 		return false, []string{}
 	}
 
+	// chunkStart keeps matcher offsets absolute when the file is read in chunks
+	chunkStart, _ := data[chunkStartKey].(int)
+
+	// an absolute offset outside this chunk cannot match it; skip the matcher
+	// so a negative matcher does not treat the chunk as a match
+	if matcher.Offset != nil {
+		offset := *matcher.Offset
+		if offset < chunkStart || offset >= chunkStart+len(itemStr) {
+			return false, []string{}
+		}
+	}
+
 	switch matcher.GetType() {
 	case matchers.SizeMatcher:
 		return matcher.Result(matcher.MatchSize(len(itemStr))), []string{}
 	case matchers.WordsMatcher:
-		return matcher.ResultWithMatchedSnippet(matcher.MatchWordsWithOptions(itemStr, nil, request.options.GetOptions()))
+		return matcher.ResultWithMatchedSnippet(matcher.MatchWordsAt(itemStr, nil, request.options.EvalContext(), chunkStart))
 	case matchers.RegexMatcher:
-		return matcher.ResultWithMatchedSnippet(matcher.MatchRegex(itemStr))
+		return matcher.ResultWithMatchedSnippet(matcher.MatchRegexAt(itemStr, chunkStart))
 	case matchers.BinaryMatcher:
-		return matcher.ResultWithMatchedSnippet(matcher.MatchBinary(itemStr))
+		return matcher.ResultWithMatchedSnippet(matcher.MatchBinaryAt(itemStr, chunkStart))
 	case matchers.DSLMatcher:
-		return matcher.Result(matcher.MatchDSLWithOptions(data, request.options.GetOptions())), []string{}
+		return matcher.Result(matcher.MatchDSLWithOptions(data, request.options.EvalContext())), []string{}
 	case matchers.XPathMatcher:
 		return matcher.Result(matcher.MatchXPath(itemStr)), []string{}
 	case matchers.LLMMatcher:
@@ -56,7 +68,7 @@ func (request *Request) Extract(data map[string]interface{}, extractor *extracto
 	case extractors.XPathExtractor:
 		return extractor.ExtractXPath(itemStr)
 	case extractors.DSLExtractor:
-		return extractor.ExtractDSLWithOptions(data, request.options.GetOptions())
+		return extractor.ExtractDSLWithOptions(data, request.options.EvalContext())
 	case extractors.LLMExtractor:
 		return protocols.ExtractLLM(data, extractor, itemStr, request.options)
 	}
@@ -79,12 +91,13 @@ func (request *Request) getMatchPart(part string, data output.InternalEvent) (st
 }
 
 // responseToDSLMap converts a file chunk elaboration to a map for use in DSL matching
-func (request *Request) responseToDSLMap(raw, inputFilePath, matchedFileName string) output.InternalEvent {
+func (request *Request) responseToDSLMap(raw, inputFilePath, matchedFileName string, fileSize int64) output.InternalEvent {
 	return output.InternalEvent{
 		"path":          inputFilePath,
 		"matched":       matchedFileName,
 		"raw":           raw,
 		"type":          request.Type().String(),
+		"filesize":      fileSize,
 		"template-id":   request.options.TemplateID,
 		"template-info": request.options.TemplateInfo,
 		"template-path": request.options.TemplatePath,
