@@ -1,6 +1,9 @@
 package workflow
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -142,4 +145,54 @@ func TestWorkflowStepFilteredOutIsNotResolvedAgainstTheWorkflow(t *testing.T) {
 	require.Len(t, template.Workflows, 1, "the workflow has one step")
 	require.Empty(t, template.Workflows[0].Executers,
 		"a step the severity filter drops is not reloaded from the workflow directory")
+}
+
+const stepPathURLWorkflowSource = `id: step-path-url-workflow
+
+info:
+  name: step path url workflow
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: %s
+`
+
+// A step can name its template by URL, which the parser fetches. Resolving that
+// path against the workflow's directory turned it into a local path that does
+// not exist, so a step that loaded before loaded nothing.
+//
+//nolint:paralleltest // it changes the working directory
+func TestWorkflowStepURLIsNotJoinedOntoTheWorkflowDirectory(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(stepPathTemplateSource))
+	}))
+	defer server.Close()
+
+	root := t.TempDir()
+	workflowPath := filepath.Join(root, "workflow.yaml")
+	require.NoError(t, os.WriteFile(workflowPath, []byte(fmt.Sprintf(stepPathURLWorkflowSource, server.URL+"/leaf.yaml")), 0o600))
+
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	catalog := disk.NewCatalog("")
+	parser := templates.NewParser()
+
+	executerOptions := &protocols.ExecutorOptions{
+		Options: options,
+		Parser:  parser,
+		Catalog: catalog,
+	}
+	workflowLoader, err := NewLoader(executerOptions)
+	require.NoError(t, err, "could not create the workflow loader")
+	executerOptions.WorkflowLoader = workflowLoader
+
+	t.Chdir(t.TempDir())
+
+	template, err := templates.Parse(workflowPath, nil, executerOptions)
+	require.NoError(t, err, "could not parse the workflow")
+	require.NotNil(t, template)
+	require.Len(t, template.Workflows, 1, "the workflow has one step")
+	require.NotEmpty(t, template.Workflows[0].Executers,
+		"a step that names a template URL is loaded from the URL")
 }

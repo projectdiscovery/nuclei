@@ -72,16 +72,23 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 }
 
 // stepPathFromWorkflow returns the path of a step's template resolved against
-// the directory of the workflow that names it. An absolute path, a remote
-// workflow and a workflow loaded from a reader are returned unchanged.
+// the directory of the workflow that names it. An absolute path, a template
+// URL, a remote workflow and a workflow loaded from a reader are returned
+// unchanged: a URL is fetched by the parser, and joining it onto a directory
+// would name a local file that does not exist.
 func stepPathFromWorkflow(workflowPath, stepPath string) string {
 	if stepPath == "" || workflowPath == "" || filepath.IsAbs(stepPath) {
 		return stepPath
 	}
-	if strings.HasPrefix(workflowPath, "http://") || strings.HasPrefix(workflowPath, "https://") {
+	if isTemplateURL(stepPath) || isTemplateURL(workflowPath) {
 		return stepPath
 	}
 	return filepath.Join(filepath.Dir(workflowPath), stepPath)
+}
+
+// isTemplateURL reports whether a workflow or a step names its template by URL.
+func isTemplateURL(path string) bool {
+	return strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://")
 }
 
 // catalogFindsTemplate reports whether the catalog resolves a template path to
@@ -108,14 +115,11 @@ func parseWorkflowTemplate(workflowPath string, workflow *workflows.WorkflowTemp
 	if !subTemplateTags.IsEmpty() {
 		paths = loader.GetTemplatePathsByTags(subTemplateTags.ToSlice(), noValidate)
 	} else {
-		// A step names its template relative to the workflow that holds it, and
-		// a workflow and its subtemplates usually sit in one directory. The path
-		// resolved against the working directory and the templates directory
-		// only, so a workflow run from anywhere else loaded no subtemplates at
-		// all. Resolve against the workflow only when the catalog cannot find
-		// the step's own path: a step that the filters drop is still found, and
-		// looking it up again under the workflow would load a template the
-		// filters excluded, or log an error for a path that never existed.
+		// A step names its template relative to the workflow when neither the
+		// working directory nor the templates directory has that path. The
+		// catalog is asked first, so a step the filters drop is still found and
+		// is never resolved against the workflow, which would load a template
+		// the filters excluded or log an error for a path that never existed.
 		stepPath := workflow.Template
 		if options.Catalog == nil || !catalogFindsTemplate(options.Catalog, stepPath) {
 			stepPath = stepPathFromWorkflow(workflowPath, stepPath)
