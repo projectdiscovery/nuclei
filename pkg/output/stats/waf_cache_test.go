@@ -158,7 +158,7 @@ func BenchmarkWAFCacheKey(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, _ = cache.key(response)
+		_, _ = cache.key(response, nil)
 	}
 }
 
@@ -255,4 +255,48 @@ func TestTrackWAFDetectedKeepsBodiesThatDifferInTheMiddle(t *testing.T) {
 	tracker.TrackWAFDetected(withSignature)
 
 	require.Zero(t, tracker.GetWAFMetrics().CacheHits, "a body that differs in the middle is not the same page")
+}
+
+// plainResponse is a response whose body names no WAF, so the only thing that
+// can make it a detection is one of its header lines.
+func plainResponse(headers ...string) string {
+	body := "ordinary response body" + strings.Repeat(" ", 512)
+	return "HTTP/1.1 200 OK\r\n" +
+		strings.Join(headers, "\r\n") + "\r\n" +
+		"Content-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body
+}
+
+// A per-request header the detector matches has to stay in the key: a WAF can
+// name itself in a request id, and an ordinary response must not lend its cached
+// negative verdict to the one that names it.
+func TestWAFCacheKeepsAVolatileHeaderThatNamesAWAF(t *testing.T) {
+	tracker := NewTracker()
+	tracker.TrackWAFDetected(plainResponse("Date: Mon, 14 Dec 2026 00:00:00 GMT", "X-Request-Id: ordinary"))
+	tracker.TrackWAFDetected(plainResponse("Date: Mon, 14 Dec 2026 00:00:00 GMT", "X-Request-Id: yunsuo_session"))
+
+	require.Equal(t, 1, tracker.GetStats().WAFStats["Yunsuo"], "the response whose request id names the WAF is counted")
+	require.Zero(t, tracker.GetWAFMetrics().CacheHits, "it did not reuse the ordinary response's verdict")
+}
+
+// The same for a cookie value: the detector matches cookie values too, so a
+// cookie the detector does not match is per-request and a cookie it does match
+// identifies the page.
+func TestWAFCacheKeepsACookieValueThatNamesAWAF(t *testing.T) {
+	tracker := NewTracker()
+	tracker.TrackWAFDetected(plainResponse("Set-Cookie: session=ordinary; path=/"))
+	tracker.TrackWAFDetected(plainResponse("Set-Cookie: session=yunsuo_session; path=/"))
+
+	require.Equal(t, 1, tracker.GetStats().WAFStats["Yunsuo"], "the response whose cookie names the WAF is counted")
+	require.Zero(t, tracker.GetWAFMetrics().CacheHits, "it did not reuse the ordinary response's verdict")
+}
+
+// A per-request value that names no WAF is still dropped, so a page keeps
+// hitting when only that value changes.
+func TestWAFCacheStillHitsWhenOnlyAPerRequestValueChanges(t *testing.T) {
+	tracker := NewTracker()
+	tracker.TrackWAFDetected(plainResponse("X-Request-Id: req-1", "Set-Cookie: __cf_bm=abc; path=/"))
+	tracker.TrackWAFDetected(plainResponse("X-Request-Id: req-2", "Set-Cookie: __cf_bm=def; path=/"))
+
+	require.Empty(t, tracker.GetStats().WAFStats)
+	require.EqualValues(t, 1, tracker.GetWAFMetrics().CacheHits, "the second response reused the first one's verdict")
 }

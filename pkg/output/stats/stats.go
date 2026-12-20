@@ -74,12 +74,19 @@ func (t *Tracker) TrackErrorKind(errKind string) {
 	t.incrementCounter(t.errorCodes, errKind)
 }
 
+// namesAWAF reports whether the WAF detector matches a header line on its own,
+// which the cache key needs before it drops that line.
+func (t *Tracker) namesAWAF(line string) bool {
+	_, matched := t.wafDetector.DetectWAF(line)
+	return matched
+}
+
 // TrackWAFDetected tracks the waf detected of a request
 //
 // First it detects if a waf is running and if so, it increments
 // the counter for the waf.
 func (t *Tracker) TrackWAFDetected(httpResponse string) {
-	key, bodyLength := t.wafCache.key(httpResponse)
+	key, bodyLength := t.wafCache.key(httpResponse, t.namesAWAF)
 	if entry, ok := t.wafCache.get(key, bodyLength); ok {
 		t.wafCalls.Add(1)
 		t.wafBytes.Add(uint64(len(httpResponse)))
@@ -145,8 +152,11 @@ func newWAFCache() *wafCache {
 	}
 }
 
-// header lines a server sets per response, which say nothing about the page: a
-// key that hashed them would miss on every request. Compared lowercase.
+// header lines a server sets per response, which usually say nothing about the
+// page: a key that hashed them would miss on every request. One is still hashed
+// when the detector matches it, because a WAF can name itself in a value such as
+// "yunsuo_session", and a page that only differs there is a different verdict.
+// Compared lowercase.
 var wafVolatileHeaders = []string{
 	"date",
 	"expires",
@@ -169,7 +179,12 @@ var wafVolatileHeaders = []string{
 // pass is what keeps a real page hitting, so the body is hashed only on a miss,
 // and it is hashed whole rather than sampled: a signature can sit anywhere, and
 // a page that differs only in the middle is a different verdict.
-func (c *wafCache) key(response string) (uint64, int) {
+// namesAWAF reports whether the WAF detector matches a line on its own. The key
+// uses it to decide whether a per-request header can be dropped, since anything
+// the detector reads has to stay in the key.
+type namesAWAF func(line string) bool
+
+func (c *wafCache) key(response string, namesWAF namesAWAF) (uint64, int) {
 	headers, body := splitWAFResponse(response)
 
 	var hash maphash.Hash
@@ -181,17 +196,17 @@ func (c *wafCache) key(response string) (uint64, int) {
 		} else {
 			headers = ""
 		}
-		if wafVolatileHeader(line) {
-			continue
-		}
-		if name := headerName(line); strings.EqualFold(name, "set-cookie") {
-			// A WAF can name itself in a cookie (CrawlProtect sets
-			// "Set-Cookie: crawlprotecttag"), so the cookie name is part of
-			// what identifies the page; its value is per-request.
-			_, _ = hash.WriteString("set-cookie:")
-			_, _ = hash.WriteString(cookieName(line))
-			_, _ = hash.WriteString("\n")
-			continue
+		if wafVolatileHeader(line) || setCookieHeader(line) {
+			// A per-request value the detector does not match says nothing
+			// about the page, so it is dropped and the page keeps hitting: a
+			// real block page carries a date, a request id and a cookie on
+			// every response. One it does match stays whole, because a WAF can
+			// name itself in a cookie value (yunsuo_session) or a header value,
+			// and dropping it would let two responses with different verdicts
+			// share a key.
+			if namesWAF == nil || !namesWAF(line) {
+				continue
+			}
 		}
 		_, _ = hash.WriteString(line)
 		_, _ = hash.WriteString("\n")
@@ -220,31 +235,15 @@ func splitWAFResponse(response string) (string, string) {
 	return "", response
 }
 
-// headerName returns the name of a header line, without its value.
-func headerName(line string) string {
+// setCookieHeader reports whether a header line is a Set-Cookie, whose value is
+// per-request but can also name a WAF.
+func setCookieHeader(line string) bool {
 	colon := strings.IndexByte(line, ':')
 	if colon < 0 {
-		return ""
+		return false
 	}
-	return strings.TrimSpace(line[:colon])
-}
 
-// cookieName returns the name of the first cookie in a Set-Cookie line, which
-// is the part that says who set it. The value and the attributes are per
-// request.
-func cookieName(line string) string {
-	colon := strings.IndexByte(line, ':')
-	if colon < 0 {
-		return ""
-	}
-	value := strings.TrimSpace(line[colon+1:])
-	if semi := strings.IndexByte(value, ';'); semi >= 0 {
-		value = value[:semi]
-	}
-	if eq := strings.IndexByte(value, '='); eq >= 0 {
-		value = value[:eq]
-	}
-	return strings.TrimSpace(value)
+	return strings.EqualFold(strings.TrimSpace(line[:colon]), "set-cookie")
 }
 
 // wafVolatileHeader reports whether a header line carries a per-request value.
