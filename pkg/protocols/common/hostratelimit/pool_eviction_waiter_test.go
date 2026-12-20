@@ -118,3 +118,25 @@ func TestEvictAllReleasesEveryWaitingRequest(t *testing.T) {
 	requireReleased(t, first, "EvictAll")
 	requireReleased(t, second, "EvictAll")
 }
+
+// TestCloseReleasesTheWaiterOfAnEvictedLimiter pins what shutdown has to do. A
+// capacity eviction takes the limiter out of the pool without stopping it, so
+// its waiter keeps its budget while the scan runs, but nothing else will ever
+// release it: Close must, or the request stays blocked until its reservation
+// timer fires and is admitted after the pool is gone.
+func TestCloseReleasesTheWaiterOfAnEvictedLimiter(t *testing.T) {
+	pool := NewPerHostRateLimitPool(1, time.Hour, time.Hour, slowPoolOptions())
+
+	waiting, _ := waitingRequest(t, pool, "http://evicted.example.com")
+
+	if _, err := pool.GetOrCreate("http://other.example.com"); err != nil {
+		t.Fatalf("second host: %s", err)
+	}
+	if _, ok := pool.GetLimiterForHost("http://evicted.example.com"); ok {
+		t.Fatal("the first host was not evicted, so this test checks nothing")
+	}
+
+	pool.Close()
+
+	requireReleased(t, waiting, "Close")
+}

@@ -24,6 +24,37 @@ type PerHostRateLimitPool struct {
 	hits      atomic.Uint64
 	misses    atomic.Uint64
 	evictions atomic.Uint64
+
+	// evicted holds the limiters the cache dropped without stopping them.
+	// Capacity and TTL eviction must not release a waiter mid-scan, or a host
+	// whose workers are all queued would skip its budget, but nothing else will
+	// ever stop them either: the pool keeps them so Close can release them.
+	evictedMu sync.Mutex
+	evicted   []*PerHostRateLimiter
+}
+
+// rememberEvicted keeps a limiter the cache dropped, so Close can release the
+// requests still waiting on it.
+func (p *PerHostRateLimitPool) rememberEvicted(l *PerHostRateLimiter) {
+	if l == nil {
+		return
+	}
+	p.evictedMu.Lock()
+	p.evicted = append(p.evicted, l)
+	p.evictedMu.Unlock()
+}
+
+// stopEvicted releases every request still waiting on a limiter the cache
+// dropped. The pool is going away, so no request may stay blocked on a budget
+// that will never admit it.
+func (p *PerHostRateLimitPool) stopEvicted() {
+	p.evictedMu.Lock()
+	evicted := p.evicted
+	p.evicted = nil
+	p.evictedMu.Unlock()
+	for _, l := range evicted {
+		l.Stop()
+	}
 }
 
 // ppsWindowSize is the number of recent request timestamps tracked per host
@@ -232,15 +263,20 @@ func NewPerHostRateLimitPool(size int, maxIdleTime, maxLifetime time.Duration, o
 		ttl = maxLifetime
 	}
 
-	pool := &PerHostRateLimitPool{
-		cache: expirable.NewLRU[string, *rateLimitEntry](
-			size,
-			func(key string, value *rateLimitEntry) {
-				gologger.Debug().Msgf("[perhost-ratelimit-pool] Evicted rate limiter for %s (age: %v, accesses: %d)",
-					key, time.Since(value.createdAt), value.accessCount.Load())
-			},
-			ttl,
-		),
+	var pool *PerHostRateLimitPool
+	cache := expirable.NewLRU[string, *rateLimitEntry](
+		size,
+		func(key string, value *rateLimitEntry) {
+			gologger.Debug().Msgf("[perhost-ratelimit-pool] Evicted rate limiter for %s (age: %v, accesses: %d)",
+				key, time.Since(value.createdAt), value.accessCount.Load())
+			if value != nil {
+				pool.rememberEvicted(value.limiter)
+			}
+		},
+		ttl,
+	)
+	pool = &PerHostRateLimitPool{
+		cache:       cache,
 		capacity:    size,
 		options:     options,
 		maxLifetime: maxLifetime,
@@ -372,6 +408,7 @@ func (p *PerHostRateLimitPool) EvictHost(host string) bool {
 }
 
 func (p *PerHostRateLimitPool) EvictAll() {
+	p.stopEvicted()
 	keys := p.cache.Keys()
 	for _, key := range keys {
 		if entry, ok := p.cache.Peek(key); ok && entry != nil && entry.limiter != nil {
