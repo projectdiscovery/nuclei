@@ -36,16 +36,19 @@ const (
 	// maxQueuedRecords bounds the records waiting for an upload. The uploader
 	// reads the results pipe and uploads from one goroutine, so without a queue
 	// the pipe fills while an upload is in flight and every executor writing a
-	// result waits for the network. A record beyond this bound is dropped and
-	// counted rather than held in memory without limit.
+	// result waits for the network. A full queue waits for the uploader rather
+	// than dropping: the scan slows down, it does not lose results.
 	maxQueuedRecords = 4096
 	// maxQueuedBytes bounds the queued records by size as well. A record can
 	// carry a raw response of about a megabyte, so a count alone would let a
-	// stalled upload hold gigabytes.
+	// stalled upload hold gigabytes. This bound waits too.
 	maxQueuedBytes = 64 * unitutils.Mega
-	xidRe          = `^[a-z0-9]{20}$`
-	teamIDHeader   = "X-Team-Id"
-	NoneTeamID     = "none"
+	// queueRoomPoll is how often a waiting reader looks at the byte bound
+	// again. The uploader drains the queue, so the wait ends on its progress.
+	queueRoomPoll = 5 * time.Millisecond
+	xidRe         = `^[a-z0-9]{20}$`
+	teamIDHeader  = "X-Team-Id"
+	NoneTeamID    = "none"
 )
 
 var (
@@ -68,7 +71,6 @@ type UploadWriter struct {
 	scanID    string
 	scanName  string
 	counter   atomic.Int32
-	dropped   atomic.Int64
 	// queuedBytes is the size of the records waiting in the upload queue. It is
 	// approximate under concurrency, which is enough to bound memory.
 	queuedBytes atomic.Int64
@@ -185,9 +187,18 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 				return
 			}
 			u.counter.Add(1)
-			if u.queuedBytes.Load()+int64(len(data)) > maxQueuedBytes {
-				u.dropped.Add(1)
-				continue
+			// Both bounds wait for the uploader instead of dropping the
+			// record: a scan that outruns the cloud slows down, which is what
+			// a -cloud-upload user expects, and nothing is lost. A record
+			// larger than the byte bound goes through once the queue is empty,
+			// so one huge record cannot wait forever.
+			for u.queuedBytes.Load() > 0 && u.queuedBytes.Load()+int64(len(data)) > maxQueuedBytes {
+				select {
+				case <-ctx.Done():
+					_, _ = io.Copy(io.Discard, reader)
+					return
+				case <-time.After(queueRoomPoll):
+				}
 			}
 			select {
 			case ch <- data:
@@ -198,11 +209,6 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 				// what is left.
 				_, _ = io.Copy(io.Discard, reader)
 				return
-			default:
-				// The uploader is behind by more than the queue holds. The
-				// record is dropped and counted: blocking here would stop the
-				// scan on the cloud's upload speed.
-				u.dropped.Add(1)
 			}
 		}
 	}()
@@ -213,13 +219,9 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 	// ends right after Close would otherwise cut it off, and the only sign of
 	// lost results would be gone.
 	defer func() {
-		dropped := u.dropped.Load()
-		if dropped > 0 {
-			u.Logger.Warning().Msgf("Dropped %d scan result(s) the cloud uploader could not keep up with", dropped)
-		}
-		// counter counts the records read from the pipe, so the records dropped
-		// ahead of the uploader are not among those uploaded.
-		uploaded := int64(u.counter.Load()) - dropped
+		// counter counts the records read from the pipe and queued for upload;
+		// a cancelled scan stops reading, and those records are not counted.
+		uploaded := int64(u.counter.Load())
 		// if no scanid is generated no results were uploaded
 		if scanID := u.getScanID(); scanID == "" {
 			u.Logger.Verbose().Msgf("Scan results upload to cloud skipped, no results found to upload")

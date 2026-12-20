@@ -18,6 +18,11 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 )
 
+// nopWriteCloser is a writer the test owns: Close does nothing to it.
+type nopWriteCloser struct{ io.Writer }
+
+func (nopWriteCloser) Close() error { return nil }
+
 // blockingWriter holds the first line it is given until the test releases it,
 // so the test can tell whether Close waited for the log line or not.
 type blockingWriter struct {
@@ -40,17 +45,19 @@ func (w *blockingWriter) String() string {
 	return w.buf.String()
 }
 
-// A scan that drops cloud results and ends straight after Close must still
-// print the warning: Close waits for the uploader to finish, and the warning is
-// written before the uploader is reported as done.
-func TestCloseWaitsForTheDroppedResultsWarning(t *testing.T) {
+// A scan that ends straight after Close must still print the uploader's final
+// line: Close waits for the uploader to finish, and the line is written before
+// the uploader is reported as done.
+func TestCloseWaitsForTheUploadersFinalLine(t *testing.T) {
 	writer := &blockingWriter{release: make(chan struct{})}
 	logger := &gologger.Logger{}
 	logger.SetFormatter(formatter.NewCLI(false))
 	logger.SetWriter(writer)
-	logger.SetMaxLevel(levels.LevelWarning)
+	logger.SetMaxLevel(levels.LevelInfo)
 
-	standard, err := output.NewWriter()
+	// A writer this test owns: the default one is the test binary's stdout, and
+	// Close closes what it was given.
+	standard, err := output.NewWriter(output.WithWriter(nopWriteCloser{io.Discard}))
 	require.NoError(t, err)
 
 	parsed, err := url.Parse("http://127.0.0.1:1")
@@ -65,10 +72,11 @@ func TestCloseWaitsForTheDroppedResultsWarning(t *testing.T) {
 		Logger:         logger,
 		cancel:         func() {},
 	}
+	// A scan id means the uploader reports the scan when it finishes, which is
+	// the line Close has to wait for.
+	u.scanID = "abcdefghij0123456789"
 	reader, pipeWriter := io.Pipe()
 	go u.autoCommit(context.Background(), reader)
-	// A result the queue could not keep: the line Close has to report.
-	u.dropped.Add(1)
 	require.NoError(t, pipeWriter.Close())
 
 	closed := make(chan struct{})
@@ -80,7 +88,7 @@ func TestCloseWaitsForTheDroppedResultsWarning(t *testing.T) {
 	select {
 	case <-closed:
 		close(writer.release)
-		t.Fatalf("Close returned before the dropped results warning was written: %q", writer.String())
+		t.Fatalf("Close returned before the uploader's final line was written: %q", writer.String())
 	case <-time.After(500 * time.Millisecond):
 		// Close is waiting for the uploader, which is waiting for the log line.
 	}
@@ -89,7 +97,7 @@ func TestCloseWaitsForTheDroppedResultsWarning(t *testing.T) {
 	select {
 	case <-closed:
 	case <-time.After(10 * time.Second):
-		t.Fatal("Close did not return after the warning was written")
+		t.Fatal("Close did not return after the final line was written")
 	}
-	require.Contains(t, writer.String(), "Dropped 1 scan result(s)")
+	require.Contains(t, writer.String(), "Scan results uploaded to cloud")
 }

@@ -17,23 +17,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A slow cloud upload must not stop the scan. The uploader used to read the
-// results pipe and upload on one goroutine, so while an upload was in flight
-// the four-line channel and then the pipe filled and every executor writing a
-// result waited for the network. Records now queue while the upload is in
-// flight, and a record beyond the queue is dropped and counted.
-func TestAutoCommitDoesNotBlockWriterOnSlowUpload(t *testing.T) {
+// A slow cloud upload must slow the scan, not lose results. The queue is
+// bounded by records and by bytes, and a record that does not fit waits for the
+// uploader: the writer blocks while an upload is in flight, and every record
+// reaches the server once the upload finishes.
+func TestAutoCommitWaitsOnAFullQueueInsteadOfDropping(t *testing.T) {
 	var (
 		release     = make(chan struct{})
 		releaseOnce sync.Once
+		received    atomic.Int64
 		uploads     atomic.Int32
 	)
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	// Deferred calls run in reverse order: register the server first so the
 	// handler is released before Close waits for it, including on failure.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
 		uploads.Add(1)
 		<-release
+		received.Add(int64(len(body)))
 		_, _ = w.Write([]byte(`{"id":"abcdefghij0123456789"}`))
 	}))
 	defer srv.Close()
@@ -52,13 +54,12 @@ func TestAutoCommitDoesNotBlockWriterOnSlowUpload(t *testing.T) {
 	reader, writer := io.Pipe()
 	go u.autoCommit(context.Background(), reader)
 
-	// Enough records to fill the chunk the uploader builds (4 MB) and then the
-	// queue behind it, so the drop is forced and not a matter of scheduling.
+	// More records than the chunk the uploader builds (4 MB) plus the queue
+	// behind it, so the writer has to wait and not merely schedule badly.
 	record := []byte(strings.Repeat("x", 1023) + "\n")
 	records := 3 * maxQueuedRecords
 
 	written := make(chan struct{})
-	started := time.Now()
 	go func() {
 		defer close(written)
 		for i := 0; i < records; i++ {
@@ -70,19 +71,18 @@ func TestAutoCommitDoesNotBlockWriterOnSlowUpload(t *testing.T) {
 
 	select {
 	case <-written:
-	case <-time.After(10 * time.Second):
-		// Closing the pipe lets the reader and the uploader finish, so the
-		// failure is this assertion and not a hung test binary.
 		_ = writer.Close()
-		t.Fatalf("writing %d results blocked while an upload was in flight", records)
+		t.Fatalf("writing %d results finished while one upload was still in flight: the queue must wait for the uploader", records)
+	case <-time.After(500 * time.Millisecond):
 	}
-	accepted := time.Since(started)
-
-	require.Greater(t, u.dropped.Load(), int64(0), "records past the queue are counted, not buffered without bound")
-	require.Less(t, u.queuedBytes.Load(), int64(maxQueuedBytes), "the queue is bounded by bytes as well as records")
-	t.Logf("accepted %d records in %s with one upload in flight, dropped %d", records, accepted, u.dropped.Load())
 
 	unblock()
+	select {
+	case <-written:
+	case <-time.After(10 * time.Second):
+		_ = writer.Close()
+		t.Fatalf("writing %d results did not finish after the upload was released", records)
+	}
 	require.NoError(t, writer.Close())
 	select {
 	case <-u.done:
@@ -90,4 +90,5 @@ func TestAutoCommitDoesNotBlockWriterOnSlowUpload(t *testing.T) {
 		t.Fatal("the upload writer did not finish after the pipe closed")
 	}
 	require.Greater(t, uploads.Load(), int32(0), "the queued records were uploaded once the server answered")
+	require.Equal(t, int64(len(record))*int64(records), received.Load(), "every record the scan wrote reaches the server")
 }
