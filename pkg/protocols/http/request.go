@@ -1901,7 +1901,17 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		// template never closed. The authored body is where that shape is still
 		// whole, so it is checked for it too.
 		if ignoreList != nil && request.Body != "" {
-			if varErr := expressions.ContainsLeftBehindSectionMarkers(ignoreList, request.Body); varErr != nil && !request.SkipVariablesCheck {
+			// A payload the request declares is substituted by the render, so a
+			// name it carries is not a marker a signature left behind: only the
+			// names the signature itself fills are known here.
+			known := make(map[string]interface{}, len(ignoreList)+len(request.Payloads))
+			for name, value := range ignoreList {
+				known[name] = value
+			}
+			for name := range request.Payloads {
+				known[name] = struct{}{}
+			}
+			if varErr := expressions.ContainsLeftBehindSectionMarkers(known, request.Body); varErr != nil && !request.SkipVariablesCheck {
 				gologger.Warning().Msgf("[%s] Could not make http request for %s: %v\n", request.options.TemplateID, input.MetaInput.Input, varErr)
 				return ErrMissingVars
 			}

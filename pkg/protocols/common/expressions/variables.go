@@ -1028,8 +1028,12 @@ func unresolvedMarkerNamesIn(data string, includeSections bool, known func(strin
 		markers = append(markers, foundMarker{pos: pos, name: match[1]})
 	}
 	if includeSections {
-		sectionMarkers, _ := scanSectionMarkers(data, braceSpans, known)
+		sectionMarkers, leftBehind := scanSectionMarkers(data, braceSpans, known)
 		markers = append(markers, sectionMarkers...)
+		// A marker whose closer went to a known name is not in the text the
+		// request carries, so the scan that pairs the delimiters left does not
+		// see it; it is reported here, beside the markers that survive.
+		markers = append(markers, leftBehind...)
 	}
 	sort.SliceStable(markers, func(i, j int) bool { return markers[i].pos < markers[j].pos })
 
@@ -1073,6 +1077,26 @@ type sectionDelimiter struct {
 // returned as left behind. Text between two markers is not left behind: it is
 // written with the spaces around it, and a name a template declares does not
 // hold them.
+// braceSpansIn returns the spans of the {{...}} markers in data, so a section
+// character inside one is left to that expression instead of opening a marker.
+func braceSpansIn(data string) []markerSpan {
+	var spans []markerSpan
+	searched := 0
+	for _, match := range findVariableMatches(data) {
+		if len(match) < 2 {
+			continue
+		}
+		pos := strings.Index(data[searched:], match[0])
+		if pos < 0 {
+			continue
+		}
+		pos += searched
+		searched = pos + len(match[0])
+		spans = append(spans, markerSpan{start: pos, end: pos + len(match[0])})
+	}
+	return spans
+}
+
 func scanSectionMarkers(data string, braceSpans []markerSpan, known func(string) bool) (markers, leftBehind []foundMarker) {
 	decoded, origin := decodedSectionMarkers(data)
 	// A marker the braces already carry belongs to that name: the brace pass
@@ -1170,7 +1194,7 @@ func scanSectionMarkers(data string, braceSpans []markerSpan, known func(string)
 func ContainsLeftBehindSectionMarkers(known map[string]interface{}, items ...string) error {
 	var leftBehind []string
 	for _, data := range items {
-		_, cut := scanSectionMarkers(data, nil, knownName(known))
+		_, cut := scanSectionMarkers(data, braceSpansIn(data), knownName(known))
 		for _, marker := range cut {
 			leftBehind = append(leftBehind, marker.name)
 		}

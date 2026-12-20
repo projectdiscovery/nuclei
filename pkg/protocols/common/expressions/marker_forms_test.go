@@ -324,3 +324,24 @@ func TestLeftBehindMarkerIsReportedBesideASignatureName(t *testing.T) {
 	// whole by the other guard.
 	require.NoError(t, ContainsLeftBehindSectionMarkers(skip, "§first§region§last§"))
 }
+
+// TestSectionGuardReportsALeftBehindMarkerWithAnIgnoreList covers the ignore
+// list: an ignored name is not a substitution, so the marker beside it is
+// reported there too, and a section character inside an expression is not a
+// marker of its own.
+func TestSectionGuardReportsALeftBehindMarkerWithAnIgnoreList(t *testing.T) {
+	known := map[string]interface{}{"region": "us-east-1"}
+
+	require.EqualError(t, ContainsVariablesWithIgnoreList(known, "/api/§missing§region§"),
+		"unresolved variables with values found: missing")
+	require.NoError(t, ContainsLeftBehindSectionMarkers(known, "{{md5('§missing§region§')}}"),
+		"a section character inside an expression belongs to that expression")
+	require.NoError(t, ContainsVariablesWithIgnoreList(known, "literal § and §region§"))
+
+	// A payload the request declares is substituted by the render, so the name
+	// it forms is not a marker the signature left behind.
+	require.EqualError(t, ContainsLeftBehindSectionMarkers(known, "§p§region§"),
+		"unresolved variables found: p")
+	withPayload := map[string]interface{}{"region": "us-east-1", "p": struct{}{}}
+	require.NoError(t, ContainsLeftBehindSectionMarkers(withPayload, "§p§region§"))
+}
