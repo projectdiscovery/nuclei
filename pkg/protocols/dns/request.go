@@ -130,23 +130,7 @@ func (request *Request) query(ctx context.Context, client *dnsclientpool.Client,
 		return nil, err
 	}
 
-	type answer struct {
-		response *dns.Msg
-		err      error
-	}
-	// buffered, so the goroutine never waits for a request that has returned.
-	done := make(chan answer, 1)
-	go func() {
-		response, err := client.Do(msg)
-		done <- answer{response: response, err: err}
-	}()
-
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case result := <-done:
-		return result.response, result.err
-	}
+	return callWithContext(ctx, func() (*dns.Msg, error) { return client.Do(msg) })
 }
 
 func (request *Request) execute(input *contextargs.Context, domain string, metadata, previous output.InternalEvent, vars map[string]interface{}, callback protocols.OutputEventCallback) error {

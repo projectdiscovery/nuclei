@@ -72,9 +72,9 @@ func referralGlue(msg *dns.Msg) map[string][]string {
 	return glue
 }
 
-// traceCallWithContext runs a call that takes no context and returns early
-// when the context is done. The call's own timeout bounds the goroutine.
-func traceCallWithContext[T any](ctx context.Context, call func() (T, error)) (T, error) {
+// callWithContext runs a call that takes no context and returns early when the
+// context is done. The call's own timeout bounds the goroutine.
+func callWithContext[T any](ctx context.Context, call func() (T, error)) (T, error) {
 	type result struct {
 		value T
 		err   error
@@ -111,7 +111,7 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		responses, err := traceCallWithContext(ctx, func() ([]*retryabledns.DNSData, error) {
+		responses, err := callWithContext(ctx, func() ([]*retryabledns.DNSData, error) {
 			return client.QueryParallel(host, requestType, servers)
 		})
 		if err != nil {
