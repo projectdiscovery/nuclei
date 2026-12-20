@@ -1901,11 +1901,20 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		// instead, so the body the request sends carries a section sign the
 		// template never closed. The authored body is where that shape is still
 		// whole, so it is checked for it too.
-		if authored := authoredBodyText(request.Body, strings.Join(request.Raw, "\n")); ignoreList != nil && authored != "" && !request.SkipVariablesCheck {
-			known := authoredBodyKnownNames(ignoreList, request.Payloads, &request.options.Variables)
-			if varErr := expressions.ContainsLeftBehindSectionMarkers(known, authored); varErr != nil {
-				gologger.Warning().Msgf("[%s] Could not make http request for %s: %v\n", request.options.TemplateID, input.MetaInput.Input, varErr)
-				return ErrMissingVars
+		if ignoreList != nil && !request.SkipVariablesCheck {
+			// Only the request being generated is checked: a raw template may
+			// carry several, and one that extracts a value for the next must not
+			// be refused for the marker that next request is meant to resolve.
+			rawBody := ""
+			if request.Body == "" && generatedRequest.rawRequest != nil {
+				rawBody = generatedRequest.rawRequest.Data
+			}
+			if authored := authoredBodyText(request.Body, rawBody); authored != "" {
+				known := authoredBodyKnownNames(ignoreList, request.Payloads, &request.options.Variables)
+				if varErr := expressions.ContainsLeftBehindSectionMarkers(known, authored); varErr != nil {
+					gologger.Warning().Msgf("[%s] Could not make http request for %s: %v\n", request.options.TemplateID, input.MetaInput.Input, varErr)
+					return ErrMissingVars
+				}
 			}
 		}
 	}

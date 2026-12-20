@@ -177,3 +177,52 @@ func TestAwsSignedBodyWithAnIgnoredNameBesideAnUnresolvedOneIsNotSent(t *testing
 	require.NoError(t, err, "the guard stops the request before the signer runs")
 	require.Zero(t, hits.Load(), "a body carrying an unresolved section marker must not reach the target")
 }
+
+// TestAwsSignedRawTemplateIsCheckedPerRequest covers a raw template with more
+// than one request: the first one carries no marker, so it must not be refused
+// for the marker the second one holds.
+func TestAwsSignedRawTemplateIsCheckedPerRequest(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(server.Close)
+
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "aws-raw-per-request",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "aws-raw-per-request"},
+	})
+
+	request := &httpprotocol.Request{
+		Raw: []string{
+			"GET /first HTTP/1.1\nHost: {{Hostname}}\n\n",
+			"POST /second HTTP/1.1\nHost: {{Hostname}}\n\n§token§region§",
+		},
+		Signature: httpprotocol.SignatureTypeHolder{Value: httpprotocol.AWSSignature},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Part:  "body",
+				Words: []string{"ok"},
+			}},
+		},
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	err := request.ExecuteWithResults(
+		contextargs.NewWithInput(context.Background(), server.URL),
+		nil,
+		nil,
+		func(event *output.InternalWrappedEvent) {},
+	)
+
+	// Without credentials the signer cannot finish, so the proof that the first
+	// request was not refused is that the run got as far as signing it: a guard
+	// stop returns no error at all for a single request.
+	require.Error(t, err, "the first raw request must reach the signer, not be refused for the second request's marker")
+}
