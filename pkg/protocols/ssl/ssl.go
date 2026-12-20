@@ -164,7 +164,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		ScanMode:          request.ScanMode,
 		Expired:           true,
 		SelfSigned:        true,
-		Revoked:           true,
+		Revoked:           request.readsRevoked(),
 		MisMatched:        true,
 		MinVersion:        request.MinVersion,
 		MaxVersion:        request.MaxVersion,
@@ -214,6 +214,38 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		request.CompiledOperators = compiled
 	}
 	return nil
+}
+
+// readsRevoked reports whether the template may read the revoked field. Filling
+// it downloads and parses the CRL of every certificate, and some CA CRLs are
+// hundreds of MB, so it is only filled when something can read it: a matcher
+// or extractor that mentions it, or a later request of a multi-protocol or flow
+// template.
+func (request *Request) readsRevoked() bool {
+	if request.options.IsMultiProtocol || request.options.Flow != "" {
+		return true
+	}
+	mentions := func(values ...[]string) bool {
+		for _, list := range values {
+			for _, value := range list {
+				if strings.Contains(strings.ToLower(value), "revoked") {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, matcher := range request.Matchers {
+		if mentions([]string{matcher.Part}, matcher.DSL, matcher.Words, matcher.Regex, matcher.XPath) {
+			return true
+		}
+	}
+	for _, extractor := range request.Extractors {
+		if mentions([]string{extractor.Part}, extractor.DSL, extractor.Regex, extractor.KVal, extractor.JSON, extractor.XPath) {
+			return true
+		}
+	}
+	return false
 }
 
 // Options returns executer options for http request
