@@ -54,7 +54,9 @@ func createEphemeralObjects(ctx context.Context, base *NucleiEngine, opts *types
 	if base.interactshClient != nil {
 		u.executerOpts.InteractshScope = base.interactshClient.NewRequestScope()
 	}
-	if opts.ShouldUseHostError() && base.hostErrCache != nil {
+	if base.hostStopCache != nil {
+		u.executerOpts.HostErrorsCache = base.hostStopCache
+	} else if opts.ShouldUseHostError() && base.hostErrCache != nil {
 		u.executerOpts.HostErrorsCache = base.hostErrCache
 	}
 	u.executerOpts.AttachScanFeatures()

@@ -28,6 +28,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hoststop"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolinit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -244,6 +245,18 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 	}
 
 	e.applyRequiredDefaults(ctx)
+	if e.hostStopCache == nil && e.opts.HostStopMatchersFile != "" {
+		rules, err := hoststop.Load(e.opts.HostStopMatchersFile)
+		if err != nil {
+			return err
+		}
+		// a nil *hosterrorscache.Cache must not become a non-nil interface
+		var inner hosterrorscache.CacheInterface
+		if e.opts.ShouldUseHostError() && e.hostErrCache != nil {
+			inner = e.hostErrCache
+		}
+		e.hostStopCache = hoststop.New(inner, rules)
+	}
 	var err error
 
 	// setup progressbar
@@ -315,7 +328,9 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 		TemporaryDirectory: e.tmpDir,
 		Logger:             e.opts.Logger,
 	}
-	if e.opts.ShouldUseHostError() && e.hostErrCache != nil {
+	if e.hostStopCache != nil {
+		e.executerOpts.HostErrorsCache = e.hostStopCache
+	} else if e.opts.ShouldUseHostError() && e.hostErrCache != nil {
 		e.executerOpts.HostErrorsCache = e.hostErrCache
 	}
 	e.executerOpts.AttachScanFeatures()

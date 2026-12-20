@@ -65,6 +65,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/honeypotdetector"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hoststop"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolinit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -823,6 +824,16 @@ func (r *Runner) RunEnumeration() error {
 
 		r.hostErrors = cache
 		executorOpts.HostErrorsCache = cache
+	}
+	if r.options.HostStopMatchersFile != "" {
+		rules, err := hoststop.Load(r.options.HostStopMatchersFile)
+		if err != nil {
+			return err
+		}
+		// the stop cache wraps the host errors cache, so it is closed with it
+		stopCache := hoststop.New(executorOpts.HostErrorsCache, rules)
+		r.hostErrors = stopCache
+		executorOpts.HostErrorsCache = stopCache
 	}
 
 	executorOpts.AttachScanFeatures()

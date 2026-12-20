@@ -24,6 +24,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hoststop"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolinit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
@@ -99,6 +100,8 @@ type NucleiEngine struct {
 	opts           *types.Options
 	interactshOpts *interactsh.Options
 	hostErrCache   *hosterrorscache.Cache
+	// hostStopCache wraps hostErrCache with the HostStopMatchersFile rules
+	hostStopCache  *hoststop.Cache
 	customWriter   output.Writer
 	customProgress progress.Progress
 	rc             reporting.Client

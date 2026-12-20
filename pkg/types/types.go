@@ -129,6 +129,9 @@ type Options struct {
 	// TraceLogDetail adds each request's method, status, response size,
 	// duration and send time to the trace log
 	TraceLogDetail bool
+	// HostStopMatchersFile is a file of host stop rules: a response that
+	// matches one stops all further requests to its host
+	HostStopMatchersFile string
 	// ErrorLogFile specifies a file to write with the errors of all requests
 	ErrorLogFile string
 	// ReportingDB is the db for report storage as well as deduplication
@@ -705,6 +708,7 @@ func (options *Options) Copy() *Options {
 		NewTemplatesDirectory:          options.NewTemplatesDirectory,
 		TraceLogFile:                   options.TraceLogFile,
 		TraceLogDetail:                 options.TraceLogDetail,
+		HostStopMatchersFile:           options.HostStopMatchersFile,
 		ErrorLogFile:                   options.ErrorLogFile,
 		ReportingDB:                    options.ReportingDB,
 		ReportingConfig:                options.ReportingConfig,

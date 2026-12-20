@@ -21,7 +21,7 @@ func TestRequestWithDetailWritesTheDetail(t *testing.T) {
 	sentAt := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 
 	LogRequest(w, "t.yaml", "https://example.com/a", "http", &RequestDetail{
-		Method: "GET", StatusCode: 403, ResponseBytes: 12, Duration: 1500 * time.Millisecond, SentAt: sentAt,
+		Method: "GET", StatusCode: 403, ResponseBytes: 12, Duration: 1500 * time.Millisecond, SentAt: sentAt, Stopped: "challenge",
 	}, nil)
 
 	var got map[string]interface{}
@@ -31,6 +31,7 @@ func TestRequestWithDetailWritesTheDetail(t *testing.T) {
 	require.EqualValues(t, 12, got["response_bytes"])
 	require.EqualValues(t, 1500, got["duration_ms"])
 	require.Equal(t, "2026-12-20T10:00:00Z", got["sent_at"])
+	require.Equal(t, "challenge", got["stopped"])
 	require.Equal(t, "example.com:443", got["address"])
 }
 
@@ -45,6 +46,7 @@ func TestRequestWithDetailWithoutResponse(t *testing.T) {
 	require.Equal(t, "GET", got["method"])
 	require.NotContains(t, got, "status_code")
 	require.NotContains(t, got, "response_bytes")
+	require.NotContains(t, got, "stopped")
 }
 
 func TestRequestWithoutDetailIsUnchanged(t *testing.T) {
@@ -55,7 +57,7 @@ func TestRequestWithoutDetailIsUnchanged(t *testing.T) {
 
 	var got map[string]interface{}
 	require.NoError(t, json.Unmarshal(trace.Bytes(), &got))
-	for _, key := range []string{"method", "status_code", "response_bytes", "duration_ms", "sent_at"} {
+	for _, key := range []string{"method", "status_code", "response_bytes", "duration_ms", "sent_at", "stopped"} {
 		require.NotContains(t, got, key)
 	}
 }

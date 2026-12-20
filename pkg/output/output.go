@@ -635,6 +635,9 @@ type JSONLogRequest struct {
 	ResponseBytes *int       `json:"response_bytes,omitempty"`
 	DurationMs    *int64     `json:"duration_ms,omitempty"`
 	SentAt        *time.Time `json:"sent_at,omitempty"`
+	// Stopped names the host stop matcher (-host-stop-matchers) that matched this
+	// response; no further requests are sent to the host after it.
+	Stopped string `json:"stopped,omitempty"`
 }
 
 // RequestDetail is what a protocol knows about one sent request beyond its URL
@@ -648,6 +651,8 @@ type RequestDetail struct {
 	ResponseBytes int
 	Duration      time.Duration
 	SentAt        time.Time
+	// Stopped names the host stop matcher that matched the response, if any.
+	Stopped string
 }
 
 // RequestDetailWriter is implemented by writers that can log a request's detail.
@@ -697,6 +702,7 @@ func (w *StandardWriter) RequestWithDetail(templatePath, input, requestType stri
 			sentAt := detail.SentAt
 			request.SentAt = &sentAt
 		}
+		request.Stopped = detail.Stopped
 	}
 	data, err := json.Marshal(request)
 	if err != nil {
