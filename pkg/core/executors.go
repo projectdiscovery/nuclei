@@ -25,11 +25,11 @@ import (
 // Executors are low level executors that deals with template execution on a target
 
 // executeAllSelfContained executes all self contained templates that do not use `target`
-func (e *Engine) executeAllSelfContained(ctx context.Context, alltemplates []*templates.Template, results *atomic.Bool, sg *sync.WaitGroup) {
+func (e *Engine) executeAllSelfContained(ctx context.Context, pool *WorkPool, alltemplates []*templates.Template, results *atomic.Bool, sg *sync.WaitGroup) {
 	// A self-contained template is a template execution like any other, so the
 	// template pools bound it too: -c and -headc limit the templates running in
 	// parallel, and without a slot every self-contained template of the scan
-	// would start at once. The pool is the engine's, so a self-contained template
+	// would start at once. The pool is the scan's, so a self-contained template
 	// and a template running on targets share one budget: a pool of their own
 	// would let -c 1 run two templates at once.
 	for _, v := range alltemplates {
@@ -38,18 +38,18 @@ func (e *Engine) executeAllSelfContained(ctx context.Context, alltemplates []*te
 			return
 		default:
 		}
-		wp := e.workPoolWithContext(ctx)
-		pool := wp.Default
+		wp := e.scanPool(ctx, pool)
+		slots := wp.Default
 		if v.Type() == types.HeadlessProtocol {
-			pool = wp.Headless
+			slots = wp.Headless
 		}
-		if err := pool.AddWithContext(ctx); err != nil {
+		if err := slots.AddWithContext(ctx); err != nil {
 			return
 		}
 		usesSharedTemplateBudget := v.Type() != types.HeadlessProtocol
 		if usesSharedTemplateBudget {
 			if err := e.options.AcquireTemplateThread(ctx); err != nil {
-				pool.Done()
+				slots.Done()
 				return
 			}
 		}
@@ -90,17 +90,14 @@ func (e *Engine) executeAllSelfContained(ctx context.Context, alltemplates []*te
 				planned()
 			}
 			results.CompareAndSwap(false, match)
-		}(v, usesSharedTemplateBudget, pool)
+		}(v, usesSharedTemplateBudget, slots)
 	}
 }
 
 // executeTemplateWithTargets executes a given template on x targets (with a internal targetpool(i.e concurrency))
-func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templates.Template, target provider.InputProvider, results *atomic.Bool) {
-	if e.workPool == nil {
-		e.workPool = e.GetWorkPool()
-	}
+func (e *Engine) executeTemplateWithTargets(ctx context.Context, pool *WorkPool, template *templates.Template, target provider.InputProvider, results *atomic.Bool) {
 	// Bounded worker pool using input concurrency
-	workerCount := e.workPool.InputPool(template.Type()).Size
+	workerCount := e.scanPool(ctx, pool).InputPool(template.Type()).Size
 
 	var (
 		index uint32

@@ -136,7 +136,15 @@ func (e *Engine) WorkPool() *WorkPool {
 // scan's context can cut that wait short, so a dispatch passes its own context
 // instead of the background one.
 func (e *Engine) workPoolWithContext(ctx context.Context) *WorkPool {
+	return e.scanPool(ctx, e.workPool)
+}
+
+// scanPool refreshes a scan's pool against the engine's current concurrency
+// settings and returns it. -c and -headc are scan settings, so a scan builds
+// its own pool and every dispatch of that scan shares it; an engine can run
+// several scans at once and none of them takes a slot of another's.
+func (e *Engine) scanPool(ctx context.Context, pool *WorkPool) *WorkPool {
 	// resize check point - nop if there are no changes
-	e.workPool.RefreshWithConfigContext(ctx, e.GetWorkPoolConfig())
-	return e.workPool
+	pool.RefreshWithConfigContext(ctx, e.GetWorkPoolConfig())
+	return pool
 }

@@ -92,13 +92,19 @@ func (e *Engine) ExecuteScanWithOpts(ctx context.Context, templatesList []*templ
 		e.options.ScanStrategy = scanstrategy.TemplateSpray.String()
 	}
 
+	// The pool belongs to this scan: -c and -headc are scan settings, so the
+	// self-contained templates and the ones running on targets share one
+	// budget, and a scan running on the same engine at the same time keeps its
+	// own. Building it per engine instead made -c a cap across every scan.
+	pool := e.GetWorkPool()
+
 	// Execute All SelfContained in parallel
-	e.executeAllSelfContained(ctx, selfContained, results, selfcontainedWg)
+	e.executeAllSelfContained(ctx, pool, selfContained, results, selfcontainedWg)
 
 	strategyResult := &atomic.Bool{}
 	switch e.options.ScanStrategy {
 	case scanstrategy.TemplateSpray.String():
-		strategyResult = e.executeTemplateSpray(ctx, filtered, target)
+		strategyResult = e.executeTemplateSpray(ctx, pool, filtered, target)
 	case scanstrategy.HostSpray.String():
 		strategyResult = e.executeHostSpray(ctx, filtered, target)
 	}
@@ -110,10 +116,10 @@ func (e *Engine) ExecuteScanWithOpts(ctx context.Context, templatesList []*templ
 }
 
 // executeTemplateSpray executes scan using template spray strategy where targets are iterated over each template
-func (e *Engine) executeTemplateSpray(ctx context.Context, templatesList []*templates.Template, target provider.InputProvider) *atomic.Bool {
+func (e *Engine) executeTemplateSpray(ctx context.Context, pool *WorkPool, templatesList []*templates.Template, target provider.InputProvider) *atomic.Bool {
 	results := &atomic.Bool{}
 
-	// The pool is the engine's, so these templates share -c / -headc with the
+	// The pool is the scan's, so these templates share -c / -headc with the
 	// self-contained templates of the same scan. This loop waits only for the
 	// goroutines it started, never on the pool itself: another part of the scan
 	// adds to the same pool while this one runs.
@@ -129,7 +135,7 @@ func (e *Engine) executeTemplateSpray(ctx context.Context, templatesList []*temp
 		}
 
 		// resize check point - nop if there are no changes
-		wp := e.workPoolWithContext(ctx)
+		wp := e.scanPool(ctx, pool)
 
 		templateType := template.Type()
 		var wg *syncutil.AdaptiveWaitGroup
@@ -159,7 +165,7 @@ func (e *Engine) executeTemplateSpray(ctx context.Context, templatesList []*temp
 			// All other request types are executed here
 			// Note: executeTemplateWithTargets creates goroutines and blocks
 			// given template is executed on all targets
-			e.executeTemplateWithTargets(ctx, tpl, target, results)
+			e.executeTemplateWithTargets(ctx, pool, tpl, target, results)
 		}(template, usesSharedTemplateBudget)
 	}
 	return results

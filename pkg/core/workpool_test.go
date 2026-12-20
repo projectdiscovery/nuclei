@@ -211,7 +211,7 @@ func TestExecuteAllSelfContainedHonorsTemplateConcurrency(t *testing.T) {
 
 	var results atomic.Bool
 	var waitGroup sync.WaitGroup
-	engine.executeAllSelfContained(context.Background(), templatesList, &results, &waitGroup)
+	engine.executeAllSelfContained(context.Background(), engine.GetWorkPool(), templatesList, &results, &waitGroup)
 	waitGroup.Wait()
 
 	require.Equal(t, int32(templateCount), executer.completed.Load())
@@ -249,7 +249,7 @@ func TestExecuteAllSelfContainedHonorsHeadlessConcurrency(t *testing.T) {
 
 	var results atomic.Bool
 	var waitGroup sync.WaitGroup
-	engine.executeAllSelfContained(context.Background(), templatesList, &results, &waitGroup)
+	engine.executeAllSelfContained(context.Background(), engine.GetWorkPool(), templatesList, &results, &waitGroup)
 	waitGroup.Wait()
 
 	require.Equal(t, int32(templateCount), executer.completed.Load())
@@ -287,7 +287,7 @@ func TestExecuteAllSelfContainedHonorsDynamicTemplateThreadsProvider(t *testing.
 
 	var results atomic.Bool
 	var waitGroup sync.WaitGroup
-	engine.executeAllSelfContained(context.Background(), templatesList, &results, &waitGroup)
+	engine.executeAllSelfContained(context.Background(), engine.GetWorkPool(), templatesList, &results, &waitGroup)
 	waitGroup.Wait()
 
 	require.Equal(t, int32(templateCount), executer.completed.Load())
@@ -348,7 +348,7 @@ func TestExecuteAllSelfContainedStopsOnContextCancelWhileWaiting(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		engine.executeAllSelfContained(ctx, templatesList, &results, &waitGroup)
+		engine.executeAllSelfContained(ctx, engine.GetWorkPool(), templatesList, &results, &waitGroup)
 	}()
 
 	<-executer.started

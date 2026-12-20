@@ -90,8 +90,11 @@ func TestSelfContainedAndTargetTemplatesShareTheTemplatePool(t *testing.T) {
 
 	// ExecuteScanWithOpts starts the self-contained templates and then runs the
 	// strategy for the target-bound ones, so the two overlap.
-	engine.executeAllSelfContained(ctx, []*templates.Template{selfContained}, &results, &selfContainedWg)
-	engine.executeTemplateSpray(ctx, []*templates.Template{targetBound}, targets)
+	// one scan, one pool: the self-contained templates and the ones on targets
+	// take slots of the same budget
+	pool := engine.GetWorkPool()
+	engine.executeAllSelfContained(ctx, pool, []*templates.Template{selfContained}, &results, &selfContainedWg)
+	engine.executeTemplateSpray(ctx, pool, []*templates.Template{targetBound}, targets)
 	selfContainedWg.Wait()
 
 	if got := executer.max.Load(); got > 1 {
@@ -131,8 +134,11 @@ func TestSelfContainedAndTargetHeadlessTemplatesShareTheHeadlessPool(t *testing.
 	var results atomic.Bool
 	var selfContainedWg sync.WaitGroup
 
-	engine.executeAllSelfContained(ctx, []*templates.Template{selfContained}, &results, &selfContainedWg)
-	engine.executeTemplateSpray(ctx, []*templates.Template{targetBound}, targets)
+	// one scan, one pool: the self-contained templates and the ones on targets
+	// take slots of the same budget
+	pool := engine.GetWorkPool()
+	engine.executeAllSelfContained(ctx, pool, []*templates.Template{selfContained}, &results, &selfContainedWg)
+	engine.executeTemplateSpray(ctx, pool, []*templates.Template{targetBound}, targets)
 	selfContainedWg.Wait()
 
 	if got := executer.max.Load(); got > 1 {
@@ -195,4 +201,48 @@ func TestHostSprayKeepsTemplateConcurrencyPerHost(t *testing.T) {
 	if got := executer.max.Load(); got < int32(len(targets)) {
 		t.Fatalf("%d templates ran at once on %d hosts with -c 1: host spray took the engine's scan-wide pool instead of one per target", got, len(targets))
 	}
+}
+
+// The pool belongs to the scan, not to the engine: -c is a scan setting, and
+// the DAST server runs several scans on one engine at once. With a pool per
+// engine, -c 1 made those scans take turns on one template slot.
+func TestConcurrentScansOnOneEngineDoNotShareTheTemplatePool(t *testing.T) {
+	options := &types.Options{
+		BulkSize:                1,
+		TemplateThreads:         1,
+		HeadlessBulkSize:        1,
+		HeadlessTemplateThreads: 1,
+		Logger:                  gologger.DefaultLogger,
+	}
+	engine := New(options)
+	engine.SetExecuterOptions(&protocols.ExecutorOptions{
+		Logger:    engine.Logger,
+		ResumeCfg: types.NewResumeCfg(),
+	})
+
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	executer := &overlapExecuter{entered: entered, release: release}
+	template := &templates.Template{ID: "scan-template", Path: "scan-template.yaml", SelfContained: true, Executer: executer}
+
+	var scans sync.WaitGroup
+	for range 2 {
+		scans.Add(1)
+		go func() {
+			defer scans.Done()
+			targets := &fakeTargetProvider{values: []*contextargs.MetaInput{{Input: "https://example.com"}}}
+			// noCluster: these templates have no requests to cluster
+			engine.ExecuteScanWithOpts(context.Background(), []*templates.Template{template}, targets, true)
+		}()
+	}
+
+	for range 2 {
+		select {
+		case <-entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the second scan waited for the first scan's template slot: the pool is the engine's")
+		}
+	}
+	close(release)
+	scans.Wait()
 }

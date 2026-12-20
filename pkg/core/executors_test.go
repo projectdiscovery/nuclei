@@ -628,7 +628,7 @@ func TestExecuteAllSelfContainedHonorsSharedConcurrencyLimiter(t *testing.T) {
 
 	var results atomic.Bool
 	var waitGroup sync.WaitGroup
-	engine.executeAllSelfContained(context.Background(), templatesList, &results, &waitGroup)
+	engine.executeAllSelfContained(context.Background(), engine.GetWorkPool(), templatesList, &results, &waitGroup)
 	waitGroup.Wait()
 
 	if got := executer.completed.Load(); got != templateCount {
@@ -655,7 +655,7 @@ func Test_executeTemplateWithTargets_RespectsCancellation(t *testing.T) {
 	cancel()
 
 	var matched atomic.Bool
-	e.executeTemplateWithTargets(ctx, tpl, targets, &matched)
+	e.executeTemplateWithTargets(ctx, e.GetWorkPool(), tpl, targets, &matched)
 }
 
 func newCancelTestEngine() *Engine {
@@ -698,7 +698,7 @@ func TestExecuteTemplateSprayUnblocksCancelledAcquire(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		e.executeTemplateSpray(ctx, templatesList, targets)
+		e.executeTemplateSpray(ctx, e.GetWorkPool(), templatesList, targets)
 	}()
 
 	select {
@@ -803,7 +803,7 @@ func TestExecuteAllSelfContainedCallbackReportsMatchOnlyWithResults(t *testing.T
 
 			var results atomic.Bool
 			var waitGroup sync.WaitGroup
-			engine.executeAllSelfContained(context.Background(), []*templates.Template{template}, &results, &waitGroup)
+			engine.executeAllSelfContained(context.Background(), engine.GetWorkPool(), []*templates.Template{template}, &results, &waitGroup)
 			waitGroup.Wait()
 
 			if got := results.Load(); got != tt.wantMatch {
