@@ -318,6 +318,15 @@ func TestTheCacheKeysHeaderLineWorkIsCounted(t *testing.T) {
 
 	after := tracker.GetWAFMetrics()
 	require.True(t, matched, "the detector names a WAF in this header value")
-	require.Greater(t, after.RegexEvaluations+after.PrefilterSkips, before.RegexEvaluations+before.PrefilterSkips,
-		"the detector work the cache key does on a volatile header line is counted")
+	require.Greater(t, after.RegexEvaluations, before.RegexEvaluations,
+		"the regex work the cache key does on a header line is counted")
+
+	// A line that matches nothing still costs the prefilters that reject it, and
+	// they are counted on their own: this input moves the skip counter with no
+	// match to move the regex counter alongside it.
+	skipsBefore := after.PrefilterSkips
+	matched = tracker.namesAWAF("X-Request-Id: 8f1a1c2d")
+	require.False(t, matched, "this header value names no WAF")
+	require.Greater(t, tracker.GetWAFMetrics().PrefilterSkips, skipsBefore,
+		"a prefilter skip the cache key causes is counted too")
 }
