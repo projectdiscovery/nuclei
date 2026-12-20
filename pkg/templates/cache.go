@@ -159,15 +159,23 @@ func newParsedTemplate(id string, tpl *Template, raw []byte, err error) parsedTe
 // lookup, so a concurrent replacement cannot pair one entry's template with
 // another's digest.
 func (t *Cache) HasWithDigest(id string) (*Template, [sha256.Size]byte, bool) {
-	if tpl, _, _, ok := lookupValid(t.items, id); ok {
-		if value, found := t.items.Get(id); found {
-			return tpl, value.digest, true
+	// One read per store: a second Get could see a Delete and a StoreCompiled in
+	// between and pair one entry's template with another entry's digest.
+	for _, store := range []*mapsutil.SyncLockMap[string, parsedTemplate]{t.items, t.laxItems} {
+		if store == nil {
+			continue
 		}
-	}
-	if tpl, _, _, ok := lookupValid(t.laxItems, id); ok {
-		if value, found := t.laxItems.Get(id); found {
-			return tpl, value.digest, true
+		value, ok := store.Get(id)
+		if !ok {
+			continue
 		}
+		if !value.isValid(id) {
+			store.Delete(id)
+
+			continue
+		}
+
+		return value.template, value.digest, true
 	}
 
 	return nil, [sha256.Size]byte{}, false
