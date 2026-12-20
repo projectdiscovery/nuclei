@@ -164,7 +164,7 @@ func BenchmarkWAFCacheKey(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, _, _ = cache.key(response, nil, nil)
+		_, _, _, _, _ = cache.key(response, nil, nil)
 	}
 }
 
@@ -416,6 +416,49 @@ func TestWAFCacheDoesNotReuseAVerdictAcrossASquarespaceSignature(t *testing.T) {
 				"only the response whose request id carries the @ is counted as Squarespace")
 			require.Zero(t, tracker.GetWAFMetrics().CacheHits,
 				"no verdict is reused when a dropped line supplies part of a signature")
+		})
+	}
+}
+
+// A body can hold every part of a signature and still not match it, because the
+// parts are in the wrong order: Squarespace needs " @ " before "BRICK-50", and
+// "BRICK-50 @ " has both the other way round. The header's " @" is then the
+// difference between the two responses, so a verdict is reused for such a body
+// only when the body alone decides it.
+func TestWAFCacheDoesNotReuseAVerdictForABodyWithThePartsInTheWrongOrder(t *testing.T) {
+	page := func(requestID string) string {
+		return "HTTP/1.1 200 OK\r\nX-Request-Id: " + requestID + "\r\n\r\nBRICK-50 @ "
+	}
+	named, plain := page("@ "), page("id")
+
+	orders := []struct {
+		name  string
+		pages []string
+	}{
+		{"the signature-bearing page first", []string{named, plain}},
+		{"the plain page first", []string{plain, named}},
+	}
+
+	for _, order := range orders {
+		t.Run(order.name, func(t *testing.T) {
+			tracker := NewTracker()
+			want := 0
+			for _, response := range order.pages {
+				tracker.TrackWAFDetected(response)
+				if _, matched, _ := tracker.wafDetector.DetectWAFWithStats(response); matched {
+					want++
+				}
+			}
+
+			counted := 0
+			for _, n := range tracker.GetStats().WAFStats {
+				counted += n
+			}
+			require.Equal(t, want, counted, "each response is counted as the detector counts it")
+			require.Equal(t, 1, tracker.GetStats().WAFStats["Squarespace"],
+				"only the response whose request id carries the @ before BRICK-50 is counted")
+			require.Zero(t, tracker.GetWAFMetrics().CacheHits,
+				"no verdict is reused for a body whose parts are in the wrong order")
 		})
 	}
 }

@@ -98,8 +98,8 @@ func (t *Tracker) TrackWAFDetected(httpResponse string) {
 	// runs the detector over its volatile header lines, and that is analysis
 	// time the metrics were leaving out.
 	started := time.Now()
-	key, bodyLength, reusable := t.wafCache.key(httpResponse, t.namesAWAF, t.wafDetector)
-	if entry, ok := t.wafCache.get(key, bodyLength); ok && reusable {
+	key, bodyLength, reusable, orderSensitive, body := t.wafCache.key(httpResponse, t.namesAWAF, t.wafDetector)
+	if entry, ok := t.wafCache.get(key, bodyLength); ok && reusable && (!orderSensitive || entry.bodyFound) {
 		t.wafCalls.Add(1)
 		t.wafBytes.Add(uint64(len(httpResponse)))
 		t.wafHits.Add(1)
@@ -117,7 +117,17 @@ func (t *Tracker) TrackWAFDetected(httpResponse string) {
 	t.wafSkips.Add(uint64(detectionStats.PrefilterSkips))
 	t.wafDuration.Add(uint64(time.Since(started)))
 	if reusable {
-		t.wafCache.put(key, wafCacheEntry{bodyLength: bodyLength, id: id, found: ok})
+		bodyFound := false
+		if orderSensitive {
+			// Once per page: does the body decide the verdict by itself? If it
+			// does, every response with this body gets that verdict whatever its
+			// per-request headers hold, and the page keeps hitting.
+			var bodyStats waf.DetectionStats
+			_, bodyFound, bodyStats = t.wafDetector.DetectWAFWithStats(body)
+			t.wafRegexes.Add(uint64(bodyStats.RegexEvaluations))
+			t.wafSkips.Add(uint64(bodyStats.PrefilterSkips))
+		}
+		t.wafCache.put(key, wafCacheEntry{bodyLength: bodyLength, id: id, found: ok, bodyFound: bodyFound})
 	}
 	if !ok {
 		return
@@ -146,6 +156,11 @@ type wafCacheEntry struct {
 	bodyLength int
 	id         string
 	found      bool
+	// bodyFound is set when the body on its own already names a WAF. A body that
+	// holds every part of a signature without matching it can match once a
+	// per-request header supplies the part in the right order, so a cached
+	// verdict is reused for such a body only when the body decides it alone.
+	bodyFound bool
 }
 
 // wafCache remembers the verdict for recent responses, keyed by what identifies
@@ -198,17 +213,20 @@ type namesAWAF func(line string, bodyLiterals []string) (completes bool, matched
 // pass is what keeps a real page hitting, so the body is hashed only on a miss,
 // and it is hashed whole rather than sampled: a signature can sit anywhere, and
 // a page that differs only in the middle is a different verdict.
-func (c *wafCache) key(response string, namesWAF namesAWAF, detector *waf.WafDetector) (uint64, int, bool) {
+func (c *wafCache) key(response string, namesWAF namesAWAF, detector *waf.WafDetector) (key uint64, bodyLength int, reusable, orderSensitive bool, body string) {
 	headers, body := splitWAFResponse(response)
 
 	var hash maphash.Hash
 	hash.SetSeed(c.seed)
-	reusable := true
+	reusable = true
 	var bodyLiterals []string
 	if namesWAF != nil {
 		// What the body already supplies, once per response: a dropped line can
-		// only change a verdict by supplying something this set lacks.
+		// only change a verdict by supplying something this set lacks. A body
+		// that holds every part of some signature may still not match it, if the
+		// parts are in the wrong order, so that case is marked as well.
 		bodyLiterals = detector.SignatureLiterals(body)
+		orderSensitive = detector.CompletesAClause(bodyLiterals)
 	}
 	for len(headers) > 0 {
 		line := headers
@@ -253,7 +271,7 @@ func (c *wafCache) key(response string, namesWAF namesAWAF, detector *waf.WafDet
 	var length [8]byte
 	binary.LittleEndian.PutUint64(length[:], uint64(len(body)))
 	_, _ = hash.Write(length[:])
-	return hash.Sum64(), len(body), reusable
+	return hash.Sum64(), len(body), reusable, orderSensitive, body
 }
 
 // splitWAFResponse returns the header block and the body of a raw HTTP

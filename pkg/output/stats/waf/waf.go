@@ -211,6 +211,40 @@ func (d *WafDetector) SignatureLiterals(content string) []string {
 	return literals
 }
 
+// CompletesAClause reports whether the literals a text carries include every
+// literal of some clause, so the text has all the parts a signature needs. It
+// says nothing about order: Squarespace needs " @ " before "BRICK-50", and a body
+// holding both the other way round does not match while the same body with a
+// header's " @" does. A cache that drops such a header cannot reuse a verdict for
+// that body unless the body alone already decides it.
+func (d *WafDetector) CompletesAClause(literals []string) bool {
+	if d == nil || d.regexCache == nil || len(literals) == 0 {
+		return false
+	}
+	present := make(map[string]struct{}, len(literals))
+	for _, literal := range literals {
+		present[literal] = struct{}{}
+	}
+	for _, prefilter := range d.prefilterCache {
+		for _, clause := range prefilter.clauses {
+			complete := true
+			for _, needle := range clause {
+				if needle.value == "" {
+					continue
+				}
+				if _, ok := present[needle.value]; !ok {
+					complete = false
+					break
+				}
+			}
+			if complete {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // LineCompletesSignature reports whether a header line supplies part of a
 // signature that the body does not, which means the response's verdict can
 // depend on a line the cache drops. A clause is a set of literals a signature
