@@ -17,7 +17,6 @@ import (
 	"github.com/clbanning/mxj/v2"
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/pkg/errors"
-	"github.com/projectdiscovery/fasttemplate"
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/formats"
@@ -482,9 +481,7 @@ func generateRequestsFromOp(opts *generateReqOptions) error {
 			if object, ok := paramValue.(map[string]interface{}); ok {
 				pathValue = objectParameterValue(value, object)
 			}
-			opts.requestPath = fasttemplate.ExecuteStringStd(opts.requestPath, "{", "}", map[string]interface{}{
-				value.Name: pathValue,
-			})
+			opts.requestPath = strings.ReplaceAll(opts.requestPath, "{"+value.Name+"}", pathValue)
 			substitutedPathParams[value.Name] = pathValue
 		case "cookie":
 			if object, ok := paramValue.(map[string]interface{}); ok {
@@ -731,10 +728,17 @@ func extractPathParams(templatePath string, substituted map[string]string) map[s
 	if len(substituted) == 0 {
 		return nil
 	}
-	subAny := make(map[string]interface{}, len(substituted))
+
+	// Replace each "{name}" in place, as generateRequestsFromOp does with
+	// strings.ReplaceAll. A template scanner such as fasttemplate reads
+	// "{{id}}" differently, which shifts the indices of the segments after it
+	// (#8824).
+	var oldnew []string
 	for k, v := range substituted {
-		subAny[k] = v
+		oldnew = append(oldnew, "{"+k+"}", v)
 	}
+
+	expander := strings.NewReplacer(oldnew...)
 
 	var pathParams map[string]string
 	concreteIdx := 0
@@ -753,7 +757,8 @@ func extractPathParams(templatePath string, substituted map[string]string) map[s
 				continue
 			}
 		}
-		expanded := fasttemplate.ExecuteStringStd(seg, "{", "}", subAny)
+
+		expanded := expander.Replace(seg)
 		concreteIdx += len(nonEmptyPathSegments(expanded))
 	}
 	return pathParams

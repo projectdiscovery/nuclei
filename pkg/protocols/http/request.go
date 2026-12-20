@@ -45,6 +45,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/unresolvedvars"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpcache"
@@ -122,7 +123,44 @@ func (request *Request) observeHostBackoff(host string, resp *http.Response, err
 		statusCode = resp.StatusCode
 		retryAfter = hostbackoff.RetryAfter(resp.Header.Get("Retry-After"))
 	}
-	request.options.HostBackoff.Observe(hostratelimit.NormalizeHostPort(host), statusCode, retryAfter, err)
+	answered := answeredHost(host, resp)
+	originKey := hostratelimit.NormalizeHostPort(host)
+	answeredKey := hostratelimit.NormalizeHostPort(answered)
+	if answeredKey != originKey {
+		// The origin answered with a redirect to another host. Record a healthy
+		// observation on the origin so any delay it previously earned can decay.
+		request.options.HostBackoff.Observe(originKey, http.StatusFound, 0, nil)
+	}
+	request.options.HostBackoff.Observe(answeredKey, statusCode, retryAfter, err)
+}
+
+// answeredHost returns the address the response came from. A redirect to
+// another host is answered by that host, so its 429 or 503 belongs to it;
+// charging the origin would slow a host that only pointed elsewhere and leave
+// the host actually limiting the scan unpaced. A rewrite of the same host, such
+// as the http-to-https correction, keeps the original key, which is the one the
+// wait before the request was taken on.
+func answeredHost(key string, resp *http.Response) string {
+	if resp == nil || resp.Request == nil || resp.Request.URL == nil {
+		return key
+	}
+	answered := resp.Request.URL.String()
+	if answered == "" || sameHost(key, answered) {
+		return key
+	}
+	return answered
+}
+
+// sameHost reports whether two addresses name the same host, whatever scheme
+// or port they were written with. Both are normalized first, so two spellings
+// of one address are not mistaken for a redirect to another host.
+func sameHost(a, b string) bool {
+	aHost, _, aErr := net.SplitHostPort(hostratelimit.NormalizeHostPort(a))
+	bHost, _, bErr := net.SplitHostPort(hostratelimit.NormalizeHostPort(b))
+	if aErr != nil || bErr != nil || aHost == "" {
+		return false
+	}
+	return aHost == bHost
 }
 
 // waitHostBackoff pauses for the delay this host has already earned.
@@ -201,6 +239,10 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 	ctx := input.Context()
 	requestForDump, err := generator.Make(ctx, input, inputData, payloads, dynamicValues)
 	if err != nil {
+		if unresolvedvars.Is(err) {
+			unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+			return nil
+		}
 		return err
 	}
 	request.setCustomHeaders(requestForDump)
@@ -237,6 +279,10 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 		ctx := input.Context()
 		generatedRequest, err := generator.Make(ctx, input, inputData, payloads, dynamicValues)
 		if err != nil {
+			if unresolvedvars.Is(err) {
+				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+				return nil
+			}
 			return err
 		}
 		generatedRequests = append(generatedRequests, generatedRequest)
@@ -474,6 +520,11 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 						}
 						wrappedCallback(event)
 					}, 0)
+					// Unresolved variables were counted as a skip by executeRequest.
+					if errors.Is(err, ErrMissingVars) {
+						spmHandler.Release()
+						return false
+					}
 					select {
 					case <-spmHandler.Done():
 						spmHandler.Release()
@@ -551,6 +602,10 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 		// stop, so the wait has to end with them.
 		generatedHttpRequest, reservation, err := request.makeReserved(workerCtx, generator, input, inputData, payloads, dynamicValues)
 		if err != nil {
+			if unresolvedvars.Is(err) {
+				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+				continue
+			}
 			if workerCtx.Err() != nil {
 				stopWorkers()
 				if spmHandler.FoundFirstMatch() {
@@ -731,6 +786,10 @@ func (request *Request) executeTurboHTTP(input *contextargs.Context, dynamicValu
 		ctx := spmHandler.Context()
 		generatedHttpRequest, reservation, err := request.makeReserved(ctx, generator, input, inputData, payloads, dynamicValues)
 		if err != nil {
+			if unresolvedvars.Is(err) {
+				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+				continue
+			}
 			// A first match cancels the handler and ends the wait, and so does a
 			// result that finds the address down, in a block that cannot send
 			// elsewhere. The block then ends as at the check above, noting the
@@ -791,6 +850,10 @@ func (request *Request) executeTurboHTTP(input *contextargs.Context, dynamicValu
 				return
 			}
 			err = request.executeRequest(requestInput, httpRequest, previous, false, wrappedCallback, 0)
+			// Unresolved variables were counted as a skip by executeRequest.
+			if errors.Is(err, ErrMissingVars) {
+				return
+			}
 			select {
 			case <-spmHandler.Done():
 				return
@@ -934,6 +997,10 @@ executionLoop:
 			ctx := input.Context()
 			generatedHttpRequest, reservation, err := request.makeReserved(ctx, generator, input, data, payloads, dynamicValue)
 			if err != nil {
+				if unresolvedvars.Is(err) {
+					unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+					return false, true, nil, nil
+				}
 				return false, true, nil, err
 			}
 			defer reservation.done()
@@ -1855,7 +1922,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				varErr = expressions.ContainsUnresolvedVariables(item)
 			}
 			if varErr != nil && !request.SkipVariablesCheck {
-				gologger.Warning().Msgf("[%s] Could not make http request for %s: %v\n", request.options.TemplateID, input.MetaInput.Input, varErr)
+				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, varErr)
 				return ErrMissingVars
 			}
 		}
@@ -2062,6 +2129,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			}
 			if request.sharesResponse {
 				generatedRequest.request.WithContext(httpclientpool.WithSharedResponse(generatedRequest.request.Context(), request.options.TemplateID))
+			}
+			if request.options != nil && request.options.HostBackoff != nil {
+				generatedRequest.request.WithContext(httpclientpool.WithRedirectBackoff(generatedRequest.request.Context(), request.options.HostBackoffWait))
 			}
 			resp, err = executingClient.Do(generatedRequest.request)
 			sent = true

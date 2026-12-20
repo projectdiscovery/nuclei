@@ -40,6 +40,10 @@ var (
 	maxLineSize int64 = 16 * 1024 * 1024
 )
 
+// chunkStartKey holds the byte position of the current chunk in the file, so
+// matcher offsets are measured from the start of the file
+const chunkStartKey = "file-chunk-start"
+
 // Request contains a File matching mechanism for local disk operations.
 type Request struct {
 	// Operators for the current request go here.
@@ -126,6 +130,7 @@ var RequestPartDefinitions = map[string]string{
 	"matched":           "Matched is the input which was matched upon",
 	"path":              "Path is the path of file on local filesystem",
 	"type":              "Type is the type of request made",
+	"filesize":          "Size of the file content in bytes, after decompression",
 	"raw,body,all,data": "Raw contains the raw file contents",
 }
 
@@ -203,14 +208,13 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		if !strings.HasPrefix(excludeItem, ".") {
 			excludeItem = "." + excludeItem
 		}
-		request.denyList[excludeItem] = struct{}{}
 		request.denyExtensions[strings.ToLower(excludeItem)] = struct{}{}
 	}
 	for _, excludeItem := range request.DenyList {
 		request.denyList[excludeItem] = struct{}{}
 		// also add a cleaned version as the exclusion path can be dirty (eg. /a/b/c, /a/b/c/, a///b///c/../d)
 		request.denyList[filepath.Clean(excludeItem)] = struct{}{}
-		// extension rules match case-insensitively (see isInDenyList); they are
+		// extension rules match case-insensitively (see isInExtensionDenyList); they are
 		// kept apart from denyList so file and directory rules stay case-sensitive
 		if strings.HasPrefix(excludeItem, ".") && !strings.ContainsAny(excludeItem, "/\\") {
 			request.denyExtensions[strings.ToLower(excludeItem)] = struct{}{}

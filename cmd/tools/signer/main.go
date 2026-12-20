@@ -13,6 +13,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolinit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/signer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -81,7 +82,11 @@ func main() {
 	gologger.Info().Msgf("Signature: %s", sig)
 	gologger.Info().Msgf("Content Hash (SHA256): %s\n", hex.EncodeToString(hash[:]))
 
-	execOpts := defaultExecutorOpts(template)
+	execOpts, err := defaultExecutorOpts(template)
+	if err != nil {
+		gologger.Fatal().Msgf("failed to initialize signer: %s", err)
+	}
+	defer protocolinit.Close(execOpts.Options.ExecutionId)
 
 	tmpl, err := templates.Parse(template, nil, execOpts)
 	if err != nil {
@@ -119,10 +124,17 @@ func main() {
 	gologger.Info().Msgf("✓ Template signed & verified successfully")
 }
 
-func defaultExecutorOpts(templatePath string) *protocols.ExecutorOptions {
+func defaultExecutorOpts(templatePath string) (*protocols.ExecutorOptions, error) {
 	// use parsed options when initializing signer instead of default options
 	options := types.DefaultOptions()
 	templates.UseOptionsForSigner(options)
+	// Reading a template compiles its requests, and every protocol pool a compile
+	// reaches is registered against the execution id. A scan does this in its
+	// runner; the signer has to do it too, or an http template fails to parse
+	// with "could not get dialer: dialers not initialized".
+	if err := protocolinit.Init(options); err != nil {
+		return nil, err
+	}
 	catalog := disk.NewCatalog(filepath.Dir(templatePath))
 	executerOpts := &protocols.ExecutorOptions{
 		Catalog:      catalog,
@@ -130,5 +142,5 @@ func defaultExecutorOpts(templatePath string) *protocols.ExecutorOptions {
 		TemplatePath: templatePath,
 		Parser:       templates.NewParser(),
 	}
-	return executerOpts
+	return executerOpts, nil
 }
