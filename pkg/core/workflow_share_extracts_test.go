@@ -438,3 +438,53 @@ func TestWorkflowSubtemplateExtractsStayOutOfTheNextStep(t *testing.T) {
 	_, ok = input.Get("token")
 	require.False(t, ok, "a subtemplate's extract stays in the subtemplate")
 }
+
+// A step can record the same extract twice: two executers, or two requests. The
+// aliases of the value that was replaced go with it, even when the workflow
+// store held nothing before, or a later step can reference name1 and send a
+// value the workflow no longer holds.
+//
+//nolint:paralleltest // testutils state is shared
+func TestWorkflowStepDropsAliasesReplacedInTheSameStep(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+	options := func(id string) *protocols.ExecutorOptions {
+		return &protocols.ExecutorOptions{TemplateID: id, Progress: progressBar}
+	}
+	// the step has no matchers and no subtemplates, so its executers run
+	// through Execute and log their extracts from the scan hook
+	first := &mockExecuter{result: true, executeScanHook: func(ctx *scan.ScanContext) {
+		ctx.LogEvent(&output.InternalWrappedEvent{
+			OperatorsResult: &operators.Result{Extracts: map[string][]string{"paths": {"alpha", "beta"}}},
+			Results:         []*output.ResultEvent{{}},
+		})
+	}}
+	second := &mockExecuter{result: true, executeScanHook: func(ctx *scan.ScanContext) {
+		ctx.LogEvent(&output.InternalWrappedEvent{
+			OperatorsResult: &operators.Result{Extracts: map[string][]string{"paths": {"gamma"}}},
+			Results:         []*output.ResultEvent{{}},
+		})
+	}}
+
+	workflow := &workflows.Workflow{
+		Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 10}},
+		Workflows: []*workflows.WorkflowTemplate{{
+			Executers: []*workflows.ProtocolExecuterPair{
+				{Executer: first, Options: options("share-alias-two")},
+				{Executer: second, Options: options("share-alias-one")},
+			},
+		}},
+	}
+
+	engine := &Engine{}
+	input := contextargs.NewWithInput(context.Background(), "https://test.com")
+	ctx := scan.NewScanContext(context.Background(), input)
+	require.True(t, engine.executeWorkflow(ctx, workflow))
+
+	value, ok := input.Get("paths")
+	require.True(t, ok)
+	require.Equal(t, "gamma", value)
+	_, ok = input.Get("paths0")
+	require.False(t, ok, "the first value of the replaced extract is gone")
+	_, ok = input.Get("paths1")
+	require.False(t, ok, "the second value of the replaced extract is gone")
+}

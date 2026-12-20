@@ -318,7 +318,31 @@ func (s *stepExtracts) record(written map[string]interface{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for key, value := range written {
+		s.pruneAliases(key, value)
 		s.values[key] = value
+	}
+}
+
+// pruneAliases drops the numeric aliases an earlier record of key left in the
+// tracker and this value does not cover. A step can record the same extract
+// twice (two executers, two requests): the second write of paths: [gamma] must
+// not leave paths1 from the earlier paths: [alpha, beta] behind, or promotion
+// publishes a value the workflow no longer holds.
+func (s *stepExtracts) pruneAliases(key string, value interface{}) {
+	previous, ok := s.values[key]
+	if !ok {
+		return
+	}
+	previousValues, ok := previous.([]string)
+	if !ok {
+		return
+	}
+	written := 0
+	if values, ok := value.([]string); ok {
+		written = len(values)
+	}
+	for index := written; index < len(previousValues); index++ {
+		delete(s.values, fmt.Sprintf("%s%d", key, index))
 	}
 }
 
