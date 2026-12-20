@@ -1,6 +1,7 @@
 package expressions
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/replacer"
@@ -127,17 +128,32 @@ func TestVariablesWithIgnoreListCoversSectionMarkers(t *testing.T) {
 		"unresolved variables with values found: missing")
 }
 
-// TestUnresolvedBraceVariablesIgnoresSectionMarkers covers the brace-only variant
-// the DSL expression path uses. That path replaces markers by recompiling the
-// expression and cannot replace a section marker, so a section marker alone must
-// not send it into the resolver.
-func TestUnresolvedBraceVariablesIgnoresSectionMarkers(t *testing.T) {
-	require.NoError(t, ContainsUnresolvedBraceVariables(`'§needle§' == '§needle§'`))
-	require.NoError(t, ContainsUnresolvedBraceVariables("§missing§"))
-	require.EqualError(t, ContainsUnresolvedBraceVariables(`contains(body, '{{missing}}')`),
-		"unresolved variables found: missing")
-	// The full guard still sees both forms.
+// TestDecodedSectionMarkersSkipsBodiesWithoutAnEscape pins the gate in front of
+// the offset table: the table is a machine word per byte, and every request body
+// runs through the guard, so a body that carries only a plain % must not build
+// one.
+func TestDecodedSectionMarkersSkipsBodiesWithoutAnEscape(t *testing.T) {
+	body := strings.Repeat("100% of the payload, no marker here. ", 1000)
+
+	decoded, origin := decodedSectionMarkers(body)
+	require.Equal(t, body, decoded)
+	require.Nil(t, origin, "no offset table is built when nothing is escaped")
+
+	// An escaped § is still decoded, in every casing.
+	for _, escaped := range []string{"%C2%A7", "%C2%a7", "%c2%A7", "%c2%a7"} {
+		decoded, origin = decodedSectionMarkers("a" + escaped + "name" + escaped + "b")
+		require.Equal(t, "a§name§b", decoded)
+		require.Len(t, origin, len(decoded))
+	}
+}
+
+// TestUnresolvedVariablesSeesBothMarkerForms pins the guard the request path
+// uses: both marker forms count, so a section marker that survived rendering is
+// reported like a brace one.
+func TestUnresolvedVariablesSeesBothMarkerForms(t *testing.T) {
 	require.EqualError(t, ContainsUnresolvedVariables("§missing§"), "unresolved variables found: missing")
+	require.EqualError(t, ContainsUnresolvedVariables(`contains(body, '{{missing}}')`),
+		"unresolved variables found: missing")
 }
 
 // TestSectionMarkerNamesFromEncodedSpelling covers a marker that reaches the guard

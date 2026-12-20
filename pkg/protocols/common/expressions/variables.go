@@ -858,22 +858,6 @@ func ContainsUnresolvedVariables(items ...string) error {
 	return nil
 }
 
-// ContainsUnresolvedBraceVariables returns an error with variable names if the
-// passed input contains unresolved {{<pattern-here>}} variables, and only that
-// form.
-//
-// It is for callers whose own resolver understands nothing else, and does not
-// report §<pattern-here>§ markers.
-func ContainsUnresolvedBraceVariables(items ...string) error {
-	for _, data := range items {
-		if names := unresolvedMarkerNamesIn(data, false, nil); len(names) > 0 {
-			return errors.New("unresolved variables found: " + strings.Join(names, ","))
-		}
-	}
-
-	return nil
-}
-
 // decodedSectionMarkers returns data with a percent-encoded § replaced by the
 // character, so a marker that reached the request as %C2%A7name%C2%A7 is read the
 // same way as §name§, and the offset in data each byte of the result came from,
@@ -883,7 +867,7 @@ func ContainsUnresolvedBraceVariables(items ...string) error {
 // byte of other escaped characters, so 大 (%E5%A4%A7) and Ч (%D0%A7) would turn
 // into markers.
 func decodedSectionMarkers(data string) (string, []int) {
-	if !strings.Contains(data, "%") {
+	if !hasEscapedSectionMarker(data) {
 		return data, nil
 	}
 
@@ -907,6 +891,20 @@ func decodedSectionMarkers(data string) (string, []int) {
 	}
 
 	return decoded.String(), origin
+}
+
+// hasEscapedSectionMarker reports whether data holds an escaped § in any of its
+// four casings. A body that carries only a plain % needs no decoding, and the
+// offset table is a machine word per byte, so building it for every request that
+// happens to hold a percent sign would cost far more than the scan.
+func hasEscapedSectionMarker(data string) bool {
+	for i := 0; i < len(data); i++ {
+		if data[i] == '%' && escapedSectionMarkerLen(data[i:]) != 0 {
+			return true
+		}
+	}
+
+	return false
 }
 
 // escapedSectionMarkerLen returns the length of the escaped § at the start of
@@ -958,15 +956,15 @@ func (c *braceSpanCursor) contains(start, end int) bool {
 // A brace marker that holds an expression the expression engine can still solve
 // is not unresolved, which is why those are filtered out here.
 func unresolvedMarkerNames(data string) []string {
-	return unresolvedMarkerNamesIn(data, true, nil)
+	return unresolvedMarkerNamesIn(data, nil)
 }
 
-// unresolvedMarkerNamesIn reads the markers of the forms it is asked for. It
+// unresolvedMarkerNamesIn reads both marker forms. It
 // works on one buffer: the section form is read from the copy with its encoded
 // spelling decoded, so a name is never sliced out of a buffer whose offsets do
 // not match the one the regex ran on, and both forms are ordered against each
 // other by the same offsets.
-func unresolvedMarkerNamesIn(data string, includeSections bool, known func(string) bool) []string {
+func unresolvedMarkerNamesIn(data string, known func(string) bool) []string {
 	var markers []foundMarker
 
 	// Where each brace match sits in the text as it is. A section marker inside
@@ -1027,14 +1025,12 @@ func unresolvedMarkerNamesIn(data string, includeSections bool, known func(strin
 
 		markers = append(markers, foundMarker{pos: pos, name: match[1]})
 	}
-	if includeSections {
-		sectionMarkers, leftBehind := scanSectionMarkers(data, braceSpans, known)
-		markers = append(markers, sectionMarkers...)
-		// A marker whose closer went to a known name is not in the text the
-		// request carries, so the scan that pairs the delimiters left does not
-		// see it; it is reported here, beside the markers that survive.
-		markers = append(markers, leftBehind...)
-	}
+	sectionMarkers, leftBehind := scanSectionMarkers(data, braceSpans, known)
+	markers = append(markers, sectionMarkers...)
+	// A marker whose closer went to a known name is not in the text the
+	// request carries, so the scan that pairs the delimiters left does not
+	// see it; it is reported here, beside the markers that survive.
+	markers = append(markers, leftBehind...)
 	sort.SliceStable(markers, func(i, j int) bool { return markers[i].pos < markers[j].pos })
 
 	names := make([]string, 0, len(markers))
@@ -1212,7 +1208,7 @@ func ContainsLeftBehindSectionMarkers(known map[string]interface{}, items ...str
 func ContainsVariablesWithNames(names map[string]interface{}, items ...string) error {
 	var unresolvedVariables []string
 	for _, data := range items {
-		for _, name := range unresolvedMarkerNamesIn(data, true, knownName(names)) {
+		for _, name := range unresolvedMarkerNamesIn(data, knownName(names)) {
 			if _, ok := names[name]; !ok {
 				unresolvedVariables = append(unresolvedVariables, name)
 			}
@@ -1241,7 +1237,7 @@ func knownName(names map[string]interface{}) func(string) bool {
 func ContainsVariablesWithIgnoreList(skipNames map[string]interface{}, items ...string) error {
 	var unresolvedVariables []string
 	for _, data := range items {
-		for _, name := range unresolvedMarkerNamesIn(data, true, knownName(skipNames)) {
+		for _, name := range unresolvedMarkerNamesIn(data, knownName(skipNames)) {
 			if _, ok := skipNames[name]; ok {
 				continue
 			}
