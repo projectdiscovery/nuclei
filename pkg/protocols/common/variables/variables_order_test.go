@@ -1,0 +1,362 @@
+package variables
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
+)
+
+type orderedTemplate struct {
+	Variables Variable `yaml:"variables"`
+}
+
+func decodeVariables(t testing.TB, source string) *Variable {
+	t.Helper()
+
+	var template orderedTemplate
+	require.NoError(t, yaml.Unmarshal([]byte(source), &template))
+
+	return &template.Variables
+}
+
+// TestEvaluateResolvesForwardReference covers a value that names a variable
+// written after it: the variable is evaluated first, so the value resolves.
+func TestEvaluateResolvesForwardReference(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  first: "{{second}}-tail"
+  second: "value"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "value-tail", got["first"])
+	require.Equal(t, "value", got["second"])
+}
+
+// TestEvaluateResolvesReferenceChain covers a chain written in reverse: every
+// value resolves, however the three were ordered.
+func TestEvaluateResolvesReferenceChain(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  third: "{{second}}-c"
+  second: "{{first}}-b"
+  first: "a"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "a", got["first"])
+	require.Equal(t, "a-b", got["second"])
+	require.Equal(t, "a-b-c", got["third"])
+}
+
+// TestEvaluateResolvesExpressionReference covers a value that reads another
+// variable inside an expression.
+func TestEvaluateResolvesExpressionReference(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  digest: "{{md5(secret)}}"
+  secret: "value"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "2063c1608d6e0baf80249c42e2be5804", got["digest"])
+}
+
+// TestEvaluateResolvesSectionMarkerReference covers a value that names another
+// variable with a section marker.
+func TestEvaluateResolvesSectionMarkerReference(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  first: "§second§-tail"
+  second: "value"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "value-tail", got["first"])
+}
+
+// TestEvaluateResolvesHyphenatedReferenceWithTokenNames covers a declared
+// hyphenated key whose pieces are also declared keys: the full key is the
+// dependency, not a false cycle through the piece names.
+func TestEvaluateResolvesHyphenatedReferenceWithTokenNames(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  token: "{{header}}"
+  header: "{{x-csrf-token}}"
+  "x-csrf-token": "value"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "value", got["token"])
+	require.Equal(t, "value", got["header"])
+	require.Equal(t, "value", got["x-csrf-token"])
+}
+
+// TestEvaluateKeepsCycle covers values that read each other: the evaluation
+// ends, and every value stays as written.
+func TestEvaluateKeepsCycle(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  first: "{{second}}"
+  second: "{{first}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "{{second}}", got["first"])
+	require.Equal(t, "{{second}}", got["second"])
+}
+
+// TestEvaluateReadsRuntimeValues covers a value that reads a payload or a CLI
+// variable: it is not a template variable, so the order leaves it alone.
+func TestEvaluateReadsRuntimeValues(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  target: "https://{{Host}}/{{Path}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com", "Path": "api"})
+	require.Equal(t, "https://example.com/api", got["target"])
+}
+
+// TestEvaluateOrderKeepsWrittenOrderWhenIndependent covers variables that do
+// not read each other: they are evaluated in the order they were written, as
+// before.
+func TestEvaluateOrderKeepsWrittenOrderWhenIndependent(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  first: "one"
+  second: "two"
+  third: "three"
+`)
+
+	require.Equal(t, []string{"first", "second", "third"}, variables.evalOrder)
+}
+
+// TestEvaluateOrderWithLazyVariables covers the lazy path: the order is
+// recorded there too, so a lazy template resolves a forward reference on every
+// request.
+func TestEvaluateOrderWithLazyVariables(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  first: "{{second}}-tail"
+  second: "{{Host}}"
+`)
+	require.True(t, variables.LazyEval, "a value that reads a runtime variable is lazy")
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "example.com-tail", got["first"])
+	require.Equal(t, "example.com", got["second"])
+}
+
+func BenchmarkEvaluateParsedTemplate(b *testing.B) {
+	variables := decodeVariables(b, `
+variables:
+  first: "{{second}}-tail"
+  second: "value"
+`)
+
+	values := map[string]interface{}{"Host": "example.com", "Path": "/api"}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = variables.Evaluate(values)
+	}
+}
+
+// TestEvaluateKeepsHelperOverForwardReference covers a value that reads another
+// variable through a helper: the order is worked out from the values as
+// written, before the eager evaluation replaces them, so the helper is not lost.
+func TestEvaluateKeepsHelperOverForwardReference(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  digest: "{{md5(alias)}}"
+  alias: "{{secret}}"
+  secret: "value"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "value", got["alias"])
+	require.Equal(t, "2063c1608d6e0baf80249c42e2be5804", got["digest"], "md5 of the resolved alias")
+}
+
+// TestEvaluateKeepsComparisonOverForwardReference covers a value that compares
+// another variable: the comparison is not replaced by its unrendered result.
+func TestEvaluateKeepsComparisonOverForwardReference(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  pending: "{{last}}"
+  check: "{{pending == 'value'}}"
+  last: "value"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "value", got["pending"])
+	require.Equal(t, "true", got["check"])
+}
+
+// TestEvaluateResolvesNestedMarkerForwardReferences covers variables read
+// through a marker nested in a helper argument: the variable written later runs
+// first so the nested marker has its value.
+func TestEvaluateResolvesNestedMarkerForwardReferences(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  digest: "{{md5('{{alias}}')}}"
+  check: "{{contains(body, '{{needle}}')}}"
+  alias: "value"
+  body: "foo bar"
+  needle: "foo"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "2063c1608d6e0baf80249c42e2be5804", got["digest"], "md5 of the nested alias")
+	require.Equal(t, "true", got["check"], "body contains the nested needle")
+}
+
+// TestEvaluateResolvesQuotedNumericKey covers a key that is not an identifier:
+// the marker names it exactly, so the value it reads is evaluated first.
+func TestEvaluateResolvesQuotedNumericKey(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  first: "{{123}}-tail"
+  "123": "value"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "value-tail", got["first"])
+}
+
+// TestEvaluateResolvesHyphenatedKey covers a declared key that holds a hyphen:
+// the marker names the key exactly, even though the expression parser reads the
+// hyphen as a subtraction.
+func TestEvaluateResolvesHyphenatedKey(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  first: "{{user-token}}-tail"
+  "user-token": "{{Host}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "example.com-tail", got["first"])
+}
+
+// TestEvaluateResolvesRuntimeHyphenatedKey covers a key that is not declared in
+// the template but arrives with the runtime data, such as an extracted
+// x-csrf-token. The marker names that key, so the expression parser reading the
+// hyphens as subtraction must not make a declared key of the same spelling a
+// dependency: that closes a cycle and leaves the value unresolved.
+func TestEvaluateResolvesRuntimeHyphenatedKey(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  alias: "{{header}}"
+  header: "{{x-csrf-token}}-{{Host}}"
+  token: "{{alias}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com", "x-csrf-token": "value"})
+	require.Equal(t, "value-example.com", got["alias"])
+}
+
+// TestCloneKeepsEvaluationOrder covers a cloned Variable, which the template
+// cache hands out: the clone evaluates in the same order as the original.
+func TestCloneKeepsEvaluationOrder(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  first: "{{second}}-tail"
+  second: "{{Host}}"
+`)
+
+	clone := variables.CloneWith(func(_ string, value interface{}) interface{} { return value })
+	require.Equal(t, variables.evalOrder, clone.evalOrder)
+
+	got := clone.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "example.com-tail", got["first"])
+}
+
+// TestEvaluateResolvesSectionMarkerAfterText covers a section marker that follows
+// text: the delimiter that opens the second marker is the one that closed the
+// first, so the text between them must not make the scan skip it.
+func TestEvaluateResolvesSectionMarkerAfterText(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  first: "§known§ §second§-tail"
+  known: prefix
+  second: "{{Host}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "prefix example.com-tail", got["first"])
+}
+
+// TestEvaluateResolvesSectionKeyWithSpace covers a declared key that holds a
+// space: the renderer looks it up like any other key.
+func TestEvaluateResolvesSectionKeyWithSpace(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  first: "§a b§-tail"
+  "a b": "{{Host}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "example.com-tail", got["first"])
+}
+
+// TestEvaluateSectionMarkersSeparatedBySpace covers two markers separated by a
+// space with a declared " " key. The space is text between the markers, not a
+// name, so reading it as one would close a cycle that does not exist.
+func TestEvaluateSectionMarkersSeparatedBySpace(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  alias: "{{first}}"
+  first: "§known§ §known§"
+  known: "{{Host}}"
+  " ": "{{alias}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "example.com example.com", got["first"])
+	require.Equal(t, "example.com example.com", got["alias"])
+}
+
+// TestSetRebuildsOrderForAValueThatWasAlreadyThere covers a value set over one
+// the template declared. The replacement can name a variable the value it
+// replaces did not read, so the order has to be rebuilt for it as well: with the
+// order recorded from the decoded values, b is visited before the a it now reads
+// and stays as written.
+func TestSetRebuildsOrderForAValueThatWasAlreadyThere(t *testing.T) {
+	data := `
+a: "{{b}}"
+b: old
+runtime: "{{Host}}"
+`
+	variables := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte(data), &variables))
+
+	// A scan reads the values before anything sets one, which is where the order
+	// is recorded.
+	variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+
+	variables.Set("a", "new")
+	variables.Set("b", "{{a}}-b")
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "new", got["a"])
+	require.Equal(t, "new-b", got["b"], "a value set afterwards is evaluated after what it reads")
+}
+
+// TestEvaluateResolvesKeyWithABraceAndASpace covers a declared key that holds a
+// lone closing brace and a space. The plain-name reading keeps such a key as a
+// dependency, so the value that reads it is ordered after it rather than cached
+// with the literal text.
+func TestEvaluateResolvesKeyWithABraceAndASpace(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  alias: "{{header}}"
+  header: "{{foo} bar}}"
+  "foo} bar": "{{Host}}"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
+	require.Equal(t, "example.com", got["alias"])
+}
