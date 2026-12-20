@@ -608,8 +608,6 @@ func validateInteractshFeedOptions(options *types.Options) error {
 	if err := interactsh.ValidateFeedOptions(options.InteractshCorrelationID, options.InteractshDomain, options.InteractshFeed); err != nil {
 		return err
 	}
-	// interactsh.New checks the feed too, but the runner only logs its error
-	// and goes on without interactsh: stop the run here instead.
 	return interactsh.CheckFeedFile(options.InteractshFeed)
 }
 
