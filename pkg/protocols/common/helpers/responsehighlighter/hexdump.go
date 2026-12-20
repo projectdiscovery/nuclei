@@ -130,7 +130,13 @@ func highlight(values []string, snippetCharactersMatchPattern string, replaceToF
 		return highlightOnce(rows, compiledPattern, replaceToFunc)
 	}
 
-	replaced := make(map[string]struct{})
+	// gone records a run the text no longer holds, so a later match of the same
+	// run is skipped: replacing a run that is not there changes nothing. It is
+	// only true until the next replacement, which can create the run again where
+	// a colour code ends and the text that follows it begins ("0mx" reappears
+	// across "ESC[0m" and a following "x"), so every other entry is cleared
+	// whenever a replacement happens.
+	gone := make(map[string]bool)
 	for _, submatch := range compiledPattern.FindAllStringSubmatch(rows, -1) {
 		var replaceFrom, replaceTo strings.Builder
 		for _, matchedValueWithSuffix := range submatch[1:] {
@@ -138,13 +144,14 @@ func highlight(values []string, snippetCharactersMatchPattern string, replaceToF
 			replaceTo.WriteString(replaceToFunc(matchedValueWithSuffix))
 		}
 		from, to := replaceFrom.String(), replaceTo.String()
-		if !strings.Contains(to, from) {
-			if _, seen := replaced[from]; seen {
-				continue
-			}
-			replaced[from] = struct{}{}
+		if gone[from] {
+			continue
 		}
 		rows = strings.ReplaceAll(rows, from, to)
+		for run := range gone {
+			gone[run] = false
+		}
+		gone[from] = !strings.Contains(rows, from)
 	}
 
 	return strings.Split(rows, "\n")

@@ -81,8 +81,9 @@ func TestHighlightMatchesThePreviousImplementation(t *testing.T) {
 		strings.Repeat("x", 200),
 		strings.Repeat("a", 32),
 		"3232",
+		"0mxx0mx",
 	}
-	snippets := []string{"defghij", "abc", "aaa", "a|b", "same", "32", "\x00\x01", "again and again", "z"}
+	snippets := []string{"defghij", "abc", "aaa", "a|b", "same", "32", "0mx", "\x00\x01", "again and again", "z"}
 
 	hexColor := func(v string) string { return hexValuePattern.ReplaceAllString(v, addColor("$1")) }
 	asciiColor := func(v string) string {
