@@ -288,4 +288,54 @@ http:
 	if got := loadHits.Load(); got != 1 {
 		t.Fatalf("expected remote -t URL to be fetched once, got %d", got)
 	}
+
+	// A pre-existing shared Parser.Cache() entry must not shadow the active
+	// store's accepted remote snapshot during metadata or tag listing.
+	var cachedHits atomic.Int32
+	shadowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cachedHits.Add(1) == 1 {
+			_, _ = w.Write([]byte(`id: stale-cached-template
+info:
+  name: Stale Cached
+  author: tester
+  severity: info
+  tags: staletag
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`))
+			return
+		}
+		_, _ = w.Write([]byte(validTemplate))
+	}))
+	defer shadowSrv.Close()
+
+	shadowURL := shadowSrv.URL + "/shadow.yaml"
+	// Prime the shared parser cache via an unwrapped catalog.
+	if _, err := baseStore.config.ExecutorOptions.Parser.ParseTemplate(shadowURL, baseStore.config.ExecutorOptions.Catalog); err != nil {
+		t.Fatalf("unexpected cache prime error: %v", err)
+	}
+	shadowOpts := baseStore.config.ExecutorOptions.Options.Copy()
+	shadowOpts.RemoteTemplateDomainList = []string{serverHost(t, shadowSrv.URL)}
+	shadowOpts.Templates = []string{shadowURL}
+	shadowCfg := NewConfig(shadowOpts, baseStore.config.ExecutorOptions.Catalog, baseStore.config.ExecutorOptions)
+	shadowCfg.StoreId = "remote-shadow-check"
+	shadowStore, err := New(shadowCfg)
+	if err != nil {
+		t.Fatalf("unexpected shadowStore New error: %v", err)
+	}
+	if err := shadowStore.LoadTemplatesOnlyMetadata(); err != nil {
+		t.Fatalf("unexpected shadowStore LoadTemplatesOnlyMetadata error: %v", err)
+	}
+	if len(shadowStore.Templates()) != 1 || shadowStore.Templates()[0].ID != "remote-meta-template" {
+		t.Fatalf("expected accepted snapshot ID remote-meta-template, got %+v", shadowStore.Templates())
+	}
+	shadowTags, err := shadowStore.LoadTemplateTags()
+	if err != nil {
+		t.Fatalf("unexpected shadowStore LoadTemplateTags error: %v", err)
+	}
+	if shadowTags["remotetag"] != 1 || shadowTags["staletag"] != 0 {
+		t.Fatalf("expected only remotetag from accepted snapshot, got %v", shadowTags)
+	}
 }

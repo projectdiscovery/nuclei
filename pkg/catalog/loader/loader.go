@@ -531,12 +531,7 @@ func (store *Store) LoadTemplateTags() (map[string]int, error) {
 			continue
 		}
 
-		template, _, _ := templatesCache.Has(templatePath)
-		if template == nil && utils.ShouldBypassTemplateCache(templatePath, store.config.Catalog) {
-			if parsed, parseErr := store.config.ExecutorOptions.Parser.ParseTemplate(templatePath, store.config.Catalog); parseErr == nil {
-				template, _ = parsed.(*templates.Template)
-			}
-		}
+		template := store.cachedOrRemoteTemplate(templatePath, templatesCache)
 		if template == nil {
 			continue
 		}
@@ -611,16 +606,7 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 		}
 
 		if cachedMetadata == nil {
-			var template *templates.Template
-			if templatesCache := store.parserCacheOnce(); templatesCache != nil {
-				template, _, _ = templatesCache.Has(templatePath)
-			}
-			if template == nil && utils.ShouldBypassTemplateCache(templatePath, store.config.Catalog) {
-				if parsed, parseErr := store.config.ExecutorOptions.Parser.ParseTemplate(templatePath, store.config.Catalog); parseErr == nil {
-					template, _ = parsed.(*templates.Template)
-				}
-			}
-			if template != nil {
+			if template := store.cachedOrRemoteTemplate(templatePath, store.parserCacheOnce()); template != nil {
 				var metadata *index.Metadata
 
 				if store.metadataIndex != nil {
@@ -651,12 +637,7 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 	// Path order decides which file is kept when two share a template ID, so
 	// the kept file doesn't depend on map iteration order.
 	for _, templatePath := range slices.SortedFunc(maps.Keys(validPaths), comparePaths) {
-		template, _, _ := templatesCache.Has(templatePath)
-		if template == nil && utils.ShouldBypassTemplateCache(templatePath, store.config.Catalog) {
-			if parsed, parseErr := store.config.ExecutorOptions.Parser.ParseTemplate(templatePath, store.config.Catalog); parseErr == nil {
-				template, _ = parsed.(*templates.Template)
-			}
-		}
+		template := store.cachedOrRemoteTemplate(templatePath, templatesCache)
 		if template == nil {
 			continue
 		}
@@ -743,7 +724,7 @@ func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string
 		// The load step validates the parsed definition and filters templates.
 		// FYI parse must still run because protocol compilation can surface
 		// additional validation errors.
-		template, err := templates.Parse(templatePath, store.preprocessor, store.config.ExecutorOptions)
+		template, err := templates.Parse(templatePath, store.preprocessor, store.parseExecutorOptions())
 		if err != nil {
 			if isParsingError(store, "Error occurred parsing template %s: %s\n", templatePath, err) {
 				areTemplatesValid = false
@@ -922,6 +903,24 @@ func isParsingError(store *Store, message string, template string, err error) bo
 // LoadTemplates takes a list of templates and returns paths for them
 func (store *Store) LoadTemplates(templatesList []string) ([]*templates.Template, error) {
 	return store.LoadTemplatesWithTags(templatesList, nil)
+}
+
+// cachedOrRemoteTemplate resolves templatePath through the store's execution-local
+// snapshot when remote URL caching is bypassed, ensuring stale shared-cache
+// entries cannot shadow the active store's accepted response.
+func (store *Store) cachedOrRemoteTemplate(templatePath string, templatesCache *templates.Cache) *templates.Template {
+	if utils.ShouldBypassTemplateCache(templatePath, store.config.Catalog) {
+		if parsed, parseErr := store.config.ExecutorOptions.Parser.ParseTemplate(templatePath, store.config.Catalog); parseErr == nil {
+			template, _ := parsed.(*templates.Template)
+			return template
+		}
+		return nil
+	}
+	if templatesCache == nil {
+		return nil
+	}
+	template, _, _ := templatesCache.Has(templatePath)
+	return template
 }
 
 // parseExecutorOptions returns a copy of ExecutorOptions bound to the store's
