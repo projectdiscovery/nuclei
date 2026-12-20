@@ -189,11 +189,6 @@ func (e *Engine) runWorkflowStep(
 				continue
 			}
 		}
-		// A step whose template errored stops here, so its own subtemplates do
-		// not run on a failed step.
-		if mainErr != nil {
-			return mainErr
-		}
 	}
 	// A step's own subtemplates run when its template matched. Workflow
 	// matchers only add their own subtemplates; they don't gate these.

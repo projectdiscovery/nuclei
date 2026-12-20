@@ -264,4 +264,6 @@ func TestWorkflowStepWithAFailedTemplateRunsNoSubtemplates(t *testing.T) {
 	pathsMu.Unlock()
 	require.NotContains(t, got, "/matcher-sub", "a failed step runs none of the matcher's subtemplates")
 	require.NotContains(t, got, "/step-sub", "a failed step runs none of its own subtemplates")
+	require.EqualValues(t, 1, failing.calls.Load(),
+		"the failed step ran, so its subtemplates were skipped rather than never reached")
 }
