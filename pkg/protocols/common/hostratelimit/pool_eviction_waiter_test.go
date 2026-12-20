@@ -16,7 +16,7 @@ func slowPoolOptions() *types.Options {
 
 // waitingRequest spends a host's only token and returns a channel carrying the
 // result of a second request that is now waiting for the next one.
-func waitingRequest(t *testing.T, pool *PerHostRateLimitPool, host string) <-chan error {
+func waitingRequest(t *testing.T, pool *PerHostRateLimitPool, host string) (<-chan error, *PerHostRateLimiter) {
 	t.Helper()
 
 	limiter, err := pool.GetOrCreate(host)
@@ -33,10 +33,19 @@ func waitingRequest(t *testing.T, pool *PerHostRateLimitPool, host string) <-cha
 	waiting := make(chan error, 1)
 	go func() { waiting <- limiter.Wait(context.Background()) }()
 
-	// give the waiting request time to reach the limiter
-	time.Sleep(50 * time.Millisecond)
+	// The limiter counts the requests queued on it, so the test acts on a waiter
+	// that is known to be waiting rather than on a sleep: a request that had not
+	// arrived yet would be released by the eviction for free, and the test would
+	// pass without ever testing a waiter.
+	deadline := time.Now().Add(2 * time.Second)
+	for limiter.Waiting() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the second request to %s never queued on its limiter", host)
+		}
+		time.Sleep(time.Millisecond)
+	}
 
-	return waiting
+	return waiting, limiter
 }
 
 func requireReleased(t *testing.T, waiting <-chan error, why string) {
@@ -62,7 +71,7 @@ func TestCapacityEvictionKeepsTheWaitingRequestInItsBudget(t *testing.T) {
 	pool := NewPerHostRateLimitPool(1, time.Hour, time.Hour, slowPoolOptions())
 	t.Cleanup(pool.Close)
 
-	waiting := waitingRequest(t, pool, "http://slow.example.com")
+	waiting, _ := waitingRequest(t, pool, "http://slow.example.com")
 
 	if _, err := pool.GetOrCreate("http://other.example.com"); err != nil {
 		t.Fatalf("second host: %s", err)
@@ -75,6 +84,13 @@ func TestCapacityEvictionKeepsTheWaitingRequestInItsBudget(t *testing.T) {
 	case err := <-waiting:
 		t.Fatalf("capacity eviction released the queued request early (err: %v), so it went out past the host budget", err)
 	case <-time.After(250 * time.Millisecond):
+		// The waiter may have returned just before the timeout fired, and Go
+		// would pick either case. Look once more before calling it still waiting.
+		select {
+		case err := <-waiting:
+			t.Fatalf("capacity eviction released the queued request early (err: %v), so it went out past the host budget", err)
+		default:
+		}
 	}
 }
 
@@ -84,8 +100,8 @@ func TestEvictAllReleasesEveryWaitingRequest(t *testing.T) {
 	pool := NewPerHostRateLimitPool(10, time.Hour, time.Hour, slowPoolOptions())
 	t.Cleanup(pool.Close)
 
-	first := waitingRequest(t, pool, "http://one.example.com")
-	second := waitingRequest(t, pool, "http://two.example.com")
+	first, _ := waitingRequest(t, pool, "http://one.example.com")
+	second, _ := waitingRequest(t, pool, "http://two.example.com")
 
 	pool.EvictAll()
 

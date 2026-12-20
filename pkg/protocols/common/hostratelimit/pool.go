@@ -56,6 +56,16 @@ type PerHostRateLimiter struct {
 	mu        sync.RWMutex
 	limit     uint
 	duration  time.Duration
+	// waiting is the number of requests queued on this host's budget. It is
+	// counted so a caller can tell a request that is waiting from one that has
+	// not arrived yet; nothing in the pool decides anything from it.
+	waiting atomic.Int64
+}
+
+// Waiting is the number of requests currently queued on this host's budget,
+// including the one holding the admission slot while it waits for its token.
+func (l *PerHostRateLimiter) Waiting() int64 {
+	return l.waiting.Load()
 }
 
 // Wait blocks until the host budget admits one request or ctx is canceled.
@@ -76,6 +86,8 @@ func (l *PerHostRateLimiter) Wait(ctx context.Context) error {
 		return nil
 	}
 
+	l.waiting.Add(1)
+	defer l.waiting.Add(-1)
 	select {
 	case l.admission <- struct{}{}:
 		defer func() { <-l.admission }()
