@@ -357,12 +357,7 @@ func TestWorkflowStoreReceivesOnlyTheStepExtracts(t *testing.T) {
 	// a value the step's own input carries that the step did not extract
 	stepInput.Set("BaseURL", "https://example.com")
 
-	written := extracted.snapshot()
-	var stale []string
-	for key, value := range written {
-		stale = append(stale, staleExtractAliases(workflowInput, key, value)...)
-	}
-	workflowInput.ReplaceValues(written, stale)
+	promoteStepExtracts(workflowInput, extracted)
 
 	require.Equal(t, "abc", mustWorkflowValue(t, workflowInput, "token"))
 	require.Equal(t, "two", mustWorkflowValue(t, workflowInput, "paths1"))

@@ -47,24 +47,27 @@ func (e *Engine) executeWorkflow(ctx *scan.ScanContext, w *workflows.Workflow) b
 		if err != nil {
 			gologger.Warning().Msgf(workflowStepExecutionError, template.Template, err)
 		}
-		// A step works on its own copy of the input, so the values it extracted
-		// are carried back here: a later step references them by name, and the
-		// workflow shares one execution environment. Only what the step
-		// extracted is carried, not every key its input holds: a protocol also
-		// writes things like the resolved base URL into that input, and those
-		// belong to the step that sent the request, not to the workflow store
-		// every later step reads.
-		written := extracted.snapshot()
-		var staleAliases []string
-		for key, value := range written {
-			staleAliases = append(staleAliases, staleExtractAliases(ctx.Input, key, value)...)
-		}
-		ctx.Input.ReplaceValues(written, staleAliases)
+		promoteStepExtracts(ctx.Input, extracted)
 	}
 
 	pending.Wait()
 
 	return results.Load()
+}
+
+// promoteStepExtracts carries what a step extracted into the workflow store: a
+// later step references those names, and the workflow shares one execution
+// environment. Only what the step extracted is carried, not every key its input
+// holds: a protocol also writes things like the resolved base URL into that
+// input, and those belong to the step that sent the request, not to the store
+// every later step reads.
+func promoteStepExtracts(shared *contextargs.Context, extracted *stepExtracts) {
+	written := extracted.snapshot()
+	var staleAliases []string
+	for key, value := range written {
+		staleAliases = append(staleAliases, staleExtractAliases(shared, key, value)...)
+	}
+	shared.ReplaceValues(written, staleAliases)
 }
 
 // slotRelease returns a func that gives back one swg slot. It is safe to call
