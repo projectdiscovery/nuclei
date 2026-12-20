@@ -257,6 +257,13 @@ func IsResponseVar(name string) bool {
 func MentionsResponse(values ...[]string) bool {
 	for _, list := range values {
 		for _, value := range list {
+			// A value with no marker carries no expression, and the scan
+			// allocates a mask the length of the value before it can say so. A
+			// plain word such as "x-response-format" is the common case: the
+			// check runs for every word of every matcher on every response.
+			if !strings.Contains(value, marker.ParenthesisOpen) && !strings.Contains(value, marker.General) {
+				continue
+			}
 			for _, expression := range templateMarkers(value) {
 				if mentionsResponseIdentifier(WithoutStringLiterals(expression)) {
 					return true

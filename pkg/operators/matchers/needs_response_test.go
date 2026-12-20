@@ -145,3 +145,17 @@ func TestNeedsResponseOnlyForRealResponseReads(t *testing.T) {
 		})
 	}
 }
+
+// A word with no marker is skipped before the marker scan, which allocates a
+// mask the length of the value. This runs for every word of every matcher on
+// every response, so a word list used to pay one allocation per word.
+func TestMentionsResponseDoesNotAllocateForWordsWithoutMarkers(t *testing.T) {
+	words := []string{"x-response-format", "content-type", "application/json", "response-code"}
+
+	allocs := testing.AllocsPerRun(100, func() {
+		if MentionsResponse(words) {
+			t.Fatalf("a word with no marker is not a read of the response")
+		}
+	})
+	require.Zero(t, allocs, "scanning words that carry no marker allocates nothing")
+}
