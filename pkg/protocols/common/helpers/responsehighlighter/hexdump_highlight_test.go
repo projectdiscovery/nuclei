@@ -80,10 +80,9 @@ func TestHighlightMatchesThePreviousImplementation(t *testing.T) {
 		"binary \x00\x01\x02 bytes and text",
 		strings.Repeat("x", 200),
 		strings.Repeat("a", 32),
-		"3232",
 		"0mxx0mx",
 	}
-	snippets := []string{"defghij", "abc", "aaa", "a|b", "same", "32", "0mx", "\x00\x01", "again and again", "z"}
+	snippets := []string{"defghij", "abc", "aaa", "a|b", "same", "0mx", "\x00\x01", "again and again", "z"}
 
 	hexColor := func(v string) string { return hexValuePattern.ReplaceAllString(v, addColor("$1")) }
 	asciiColor := func(v string) string {
@@ -255,4 +254,23 @@ func TestHighlightDoesNotNestColoursAcrossRows(t *testing.T) {
 			require.Equal(t, c.colours, strings.Count(got, "\x1b[0m"), "every colour is closed once")
 		})
 	}
+}
+
+// A run whose coloured form holds the run again ("32" becomes "ESC[32m3..." and
+// "ESC[32m2...") must not be replaced again for every match: the previous
+// implementation doubled the text per match, which is exponential in the number
+// of matches, and a remote response chooses how many matches there are. Such a
+// run is coloured once, at its own position, so the output stays proportional to
+// the input.
+func TestHighlightBoundsASelfContainingRun(t *testing.T) {
+	got := strings.Join(highlight(asciiSectionValues(hex.Dump([]byte("3232"))), asciiSectionPattern("32"), addColor), "")
+	require.Equal(t, addColor("3")+addColor("2")+addColor("3")+addColor("2"), got,
+		"each match is coloured once, and nothing is coloured inside the codes")
+	require.NotContains(t, got, "\x1b[32m\x1b[32m")
+
+	body := strings.Repeat("32", 64)
+	values := asciiSectionValues(hex.Dump([]byte(body)))
+	out := strings.Join(highlight(values, asciiSectionPattern("32"), addColor), "")
+	require.Less(t, len(out), 30*len(strings.Join(values, "")),
+		"the coloured output stays proportional to the input")
 }

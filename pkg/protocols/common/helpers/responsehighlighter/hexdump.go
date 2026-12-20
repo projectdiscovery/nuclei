@@ -126,16 +126,19 @@ func highlight(values []string, snippetCharactersMatchPattern string, replaceToF
 	rows := strings.Join(values, "\n")
 	compiledPattern := regexp.MustCompile(snippetCharactersMatchPattern)
 
-	if compiledPattern.NumSubexp() == 1 {
+	if compiledPattern.NumSubexp() == 1 || selfContainingRun(compiledPattern, rows, replaceToFunc) {
 		return highlightOnce(rows, compiledPattern, replaceToFunc)
 	}
 
 	// gone records a run the text no longer holds, so a later match of the same
 	// run is skipped: replacing a run that is not there changes nothing. It is
-	// only true until the next replacement, which can create the run again where
-	// a colour code ends and the text that follows it begins ("0mx" reappears
-	// across "ESC[0m" and a following "x"), so every other entry is cleared
-	// whenever a replacement happens.
+	// only true until a replacement that changes the text, which can create the
+	// run again where a colour code ends and the text that follows it begins
+	// ("0mx" reappears across "ESC[0m" and a following "x"), so the other entries
+	// are cleared then and only then. A replacement that changes nothing leaves
+	// them alone: clearing on those would make every absent run invalidate the
+	// rest, and a dump with two runs alternating would scan itself again for each
+	// match, which is the cost this rewrite exists to remove.
 	gone := make(map[string]bool)
 	for _, submatch := range compiledPattern.FindAllStringSubmatch(rows, -1) {
 		var replaceFrom, replaceTo strings.Builder
@@ -147,7 +150,14 @@ func highlight(values []string, snippetCharactersMatchPattern string, replaceToF
 		if gone[from] {
 			continue
 		}
+		before := len(rows)
 		rows = strings.ReplaceAll(rows, from, to)
+		if len(rows) == before {
+			// Nothing was there to replace, so the run is absent and stays so
+			// until a replacement changes the text.
+			gone[from] = true
+			continue
+		}
 		for run := range gone {
 			gone[run] = false
 		}
@@ -155,6 +165,25 @@ func highlight(values []string, snippetCharactersMatchPattern string, replaceToF
 	}
 
 	return strings.Split(rows, "\n")
+}
+
+// selfContainingRun reports whether colouring a run writes the run again: "32"
+// becomes "ESC[32m3...ESC[32m2...", which holds "32" twice. Replacing every
+// occurrence of such a run for every match doubles the text per match, which is
+// exponential in the number of matches and is what a remote response would cost.
+// Those runs are coloured once, at their own positions.
+func selfContainingRun(compiledPattern *regexp.Regexp, rows string, replaceToFunc func(v string) string) bool {
+	for _, submatch := range compiledPattern.FindAllStringSubmatch(rows, -1) {
+		var from, to strings.Builder
+		for _, matchedValueWithSuffix := range submatch[1:] {
+			from.WriteString(matchedValueWithSuffix)
+			to.WriteString(replaceToFunc(matchedValueWithSuffix))
+		}
+		if strings.Contains(to.String(), from.String()) {
+			return true
+		}
+	}
+	return false
 }
 
 // highlightOnce writes the coloured form of every match at its own position, so
