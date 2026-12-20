@@ -34,9 +34,6 @@ var AllowLocalFileAccess bool
 // cycle between this low-level utility package and catalog/config.
 var TemplateBaseDirProvider func() string
 
-// PreProcess all include directives. templatePath is the path of the template
-// currently being processed and is used to resolve relative include paths and
-// to validate them.
 // HasIncludes reports whether data carries an include directive. PreProcess
 // merges such a directive into the template, or leaves it in place when the
 // file it names is missing, so a caller can tell that the text it holds depends
@@ -45,6 +42,9 @@ func HasIncludes(data []byte) bool {
 	return reImportsPattern.Match(data)
 }
 
+// PreProcess all include directives. templatePath is the path of the template
+// currently being processed and is used to resolve relative include paths and
+// to validate them.
 func PreProcess(data []byte, templatePath string) ([]byte, error) {
 	return preProcess(data, templatePath, make(map[string]struct{}), 0)
 }
