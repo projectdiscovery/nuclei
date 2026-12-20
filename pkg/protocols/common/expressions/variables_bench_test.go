@@ -37,7 +37,7 @@ func BenchmarkReferencedNamesNestedMarkers(b *testing.B) {
 		value := strings.Repeat(`{{to_upper('{{second}}')}}`, count)
 		b.Run(fmt.Sprintf("%d markers", count), func(b *testing.B) {
 			b.ReportAllocs()
-			for i := 0; i < b.N; i++ {
+			for b.Loop() {
 				ReferencedNames(value)
 			}
 		})
