@@ -172,6 +172,11 @@ var wafVolatileHeaders = []string{
 	"nel",
 }
 
+// namesAWAF reports whether the WAF detector matches a line on its own. The key
+// uses it to decide whether a per-request header can be dropped, since anything
+// the detector reads has to stay in the key.
+type namesAWAF func(line string) bool
+
 // key fingerprints a response by its header lines with the per-request ones
 // dropped, its body, and the body's length. Hashing the whole response is what
 // made a real block page miss: the headers differ on every request, so the page
@@ -179,11 +184,6 @@ var wafVolatileHeaders = []string{
 // pass is what keeps a real page hitting, so the body is hashed only on a miss,
 // and it is hashed whole rather than sampled: a signature can sit anywhere, and
 // a page that differs only in the middle is a different verdict.
-// namesAWAF reports whether the WAF detector matches a line on its own. The key
-// uses it to decide whether a per-request header can be dropped, since anything
-// the detector reads has to stay in the key.
-type namesAWAF func(line string) bool
-
 func (c *wafCache) key(response string, namesWAF namesAWAF) (uint64, int) {
 	headers, body := splitWAFResponse(response)
 
