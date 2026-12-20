@@ -75,6 +75,12 @@ type Options struct {
 	HttpClient         *retryablehttp.Client
 	ResponseTimeDelay  time.Duration
 	AnalyzerParameters map[string]interface{}
+	// ProbeTimeout bounds each probe an analyzer sends. The client a scan reuses
+	// may carry no clock of its own (a redirect chain is bounded by the request's
+	// send deadline instead), and a probe is not that request: without a bound
+	// here a probe whose response body is never finished holds the analyzer, and
+	// the worker, for good.
+	ProbeTimeout time.Duration
 	// RateLimitTake, when set, blocks until the scan's global rate limiter
 	// permits another request. Each analyzer issues several probes per call, so
 	// wiring the same limiter the rest of the scan uses keeps DAST analysis

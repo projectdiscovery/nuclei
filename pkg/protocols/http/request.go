@@ -1840,6 +1840,21 @@ func (d *sendDeadline) stop() {
 	d.cancel(nil)
 }
 
+// analyzerProbeTimeout bounds a probe the way the request itself is bounded:
+// by its own send budget, or by the client's clock when the request has none.
+// The client an analyzer reuses may carry no clock at all, so a probe without
+// this has nothing to stop it.
+func (request *Request) analyzerProbeTimeout(sendBudget time.Duration) time.Duration {
+	if sendBudget > 0 {
+		return sendBudget
+	}
+	if request.options != nil && request.options.Options != nil {
+		return time.Duration(request.options.Options.Timeout) * time.Second
+	}
+
+	return 0
+}
+
 // chainBudget is the budget a request's redirect chain gets when the client no
 // longer keeps a clock of its own. It is the client's clock, which is what
 // chainTimeout reports, except for a request that brought a deadline of its
@@ -2511,6 +2526,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					HttpClient:         analyzerClient,
 					ResponseTimeDelay:  duration,
 					AnalyzerParameters: request.Analyzer.Parameters,
+					ProbeTimeout:       request.analyzerProbeTimeout(sendBudget),
 					// Analyzer probes share the scan's rate limit and host backoff.
 					RateLimitTake: func() {
 						_ = request.rateLimitTake(input.Context(), hostBackoffKey(generatedRequest, input))
