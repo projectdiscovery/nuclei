@@ -787,12 +787,10 @@ func (request *Request) executeRequestWithPayloads(
 // emitListEvents emits one event per element of the lists a script exported
 // with ExportAsList. Element i of every list belongs to the same event, so all
 // the lists have to be the same length. An empty list emits no event: there is
-// no row to report.
+// no row to report. The keys are the caller's to check: the only caller refuses
+// a reserved one before it gets here.
 func (request *Request) emitListEvents(data map[string]interface{}, payload map[string]interface{}, lists map[string][]interface{}, callback protocols.OutputEventCallback) error {
 	length, err := listEventCount(lists)
-	if err == nil {
-		err = validateListExportKeys(lists)
-	}
 	if err != nil {
 		return request.emitListFailure(data, payload, err, callback)
 	}

@@ -394,8 +394,6 @@ func createNewRuntime() *goja.Runtime {
 	return runtime
 }
 
-// stringify converts a given value to string
-// if its a struct it will be marshalled to json
 // exportedListElement is what a list export keeps for one element of the array.
 // A string and bytes are kept as they are, and a struct is encoded as the script
 // sees it, so its fields keep the names the script and ExportAs use instead of
@@ -434,6 +432,8 @@ func isStructValue(value interface{}) bool {
 	return kind == reflect.Pointer && reflect.ValueOf(value).Elem().Kind() == reflect.Struct
 }
 
+// stringify converts a given value to string
+// if its a struct it will be marshalled to json
 func stringify(gojaValue goja.Value, runtime *goja.Runtime) string {
 	value := gojaValue.Export()
 	if value == nil {
