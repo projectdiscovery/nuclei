@@ -1,13 +1,21 @@
 package kerberos
 
 import (
+	"context"
 	"encoding/binary"
-	"github.com/jcmturner/gokrb5/v8/messages"
 	"io"
 	"net"
 	"testing"
 	"time"
 
+	kconfig "github.com/jcmturner/gokrb5/v8/config"
+	"github.com/jcmturner/gokrb5/v8/iana/errorcode"
+	"github.com/jcmturner/gokrb5/v8/messages"
+	krbtypes "github.com/jcmturner/gokrb5/v8/types"
+	"github.com/projectdiscovery/goja"
+	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -124,4 +132,117 @@ func TestHashcatConvertersRejectShortCipher(t *testing.T) {
 	got, err = ASRepToHashcat(asrep)
 	require.NoError(t, err)
 	require.Contains(t, got, "$krb5asrep$")
+}
+
+func TestSendToKDCReturnsKRBErrorOverUDP(t *testing.T) {
+	udpServer, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = udpServer.Close() })
+
+	krbErr := messages.NewKRBError(
+		krbtypes.PrincipalName{NameType: 2, NameString: []string{"krbtgt", "ACME.COM"}},
+		"ACME.COM",
+		errorcode.KDC_ERR_C_PRINCIPAL_UNKNOWN,
+		"unknown principal",
+	)
+	wireErr, err := krbErr.Marshal()
+	require.NoError(t, err)
+
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			_, addr, readErr := udpServer.ReadFrom(buf)
+			if readErr != nil {
+				return
+			}
+			_, _ = udpServer.WriteTo(wireErr, addr)
+		}
+	}()
+
+	executionID := "kerberos-udp-krberror-test"
+	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: executionID}))
+	t.Cleanup(func() { protocolstate.Close(executionID) })
+
+	runtime := goja.New()
+	runtime.SetContextValue("executionId", executionID)
+	runtime.SetContextValue("ctx", context.Background())
+
+	cfg := kconfig.New()
+	cfg.LibDefaults.DefaultRealm = "ACME.COM"
+	cfg.Realms = []kconfig.Realm{{
+		Realm: "ACME.COM",
+		KDC:   []string{udpServer.LocalAddr().String()},
+	}}
+
+	client := &Client{
+		nj:         utils.NewNucleiJS(runtime),
+		Krb5Config: cfg,
+		Realm:      "ACME.COM",
+		config:     Config{timeout: 2},
+	}
+
+	_, err = SendToKDC(client, "as-req")
+	require.Error(t, err)
+	gotKrbErr, ok := err.(messages.KRBError)
+	require.True(t, ok, "expected messages.KRBError, got %T (%v)", err, err)
+	require.Equal(t, errorcode.KDC_ERR_C_PRINCIPAL_UNKNOWN, gotKrbErr.ErrorCode)
+
+	enumResp, err := client.EnumerateUser("nonexistent")
+	require.NoError(t, err)
+	require.False(t, enumResp.Valid, "KDC_ERR_C_PRINCIPAL_UNKNOWN over UDP must not report user as valid")
+	require.Contains(t, enumResp.Error, "KDC_ERR_C_PRINCIPAL_UNKNOWN")
+}
+
+func TestSendTCPAndSendUDPAcceptGenericNetConn(t *testing.T) {
+	t.Run("sendTCP", func(t *testing.T) {
+		clientConn, serverConn := net.Pipe()
+		defer func() { _ = serverConn.Close() }()
+
+		reply := []byte("tcp-reply")
+		done := make(chan error, 1)
+		go func() {
+			hdr := make([]byte, 4)
+			if _, err := io.ReadFull(serverConn, hdr); err != nil {
+				done <- err
+				return
+			}
+			req := make([]byte, binary.BigEndian.Uint32(hdr))
+			if _, err := io.ReadFull(serverConn, req); err != nil {
+				done <- err
+				return
+			}
+			out := make([]byte, 4+len(reply))
+			binary.BigEndian.PutUint32(out[:4], uint32(len(reply)))
+			copy(out[4:], reply)
+			_, err := serverConn.Write(out)
+			done <- err
+		}()
+
+		got, err := sendTCP(clientConn, []byte("req"))
+		require.NoError(t, err)
+		require.Equal(t, reply, got)
+		require.NoError(t, <-done)
+	})
+
+	t.Run("sendUDP", func(t *testing.T) {
+		clientConn, serverConn := net.Pipe()
+		defer func() { _ = serverConn.Close() }()
+
+		reply := []byte("udp-reply")
+		done := make(chan error, 1)
+		go func() {
+			buf := make([]byte, 64)
+			if _, err := serverConn.Read(buf); err != nil {
+				done <- err
+				return
+			}
+			_, err := serverConn.Write(reply)
+			done <- err
+		}()
+
+		got, err := sendUDP(clientConn, []byte("req"))
+		require.NoError(t, err)
+		require.Equal(t, reply, got)
+		require.NoError(t, <-done)
+	})
 }
