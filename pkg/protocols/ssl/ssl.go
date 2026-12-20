@@ -233,28 +233,31 @@ func (request *Request) readsRevoked() bool {
 // operatorsReadRevoked reports whether a matcher or extractor of the request can
 // see the revoked field: it names it, or it reads the whole JSON response, which
 // carries the field. Only dsl operators on other fields and json queries of
-// other fields leave it out.
+// other fields leave it out. A non-dsl matcher without a part is compiled to
+// read "body", which ssl events do not have, so it cannot see the field.
 func (request *Request) operatorsReadRevoked() bool {
 	for _, matcher := range request.Matchers {
 		if mentionsRevoked(append([]string{matcher.Part, matcher.Prompt}, slices.Concat(matcher.DSL, matcher.Words, matcher.Regex, matcher.Binary, matcher.XPath, matcher.Inputs)...)) ||
 			len(matcher.Inputs) > 0 || matcher.NeedsResponse() ||
-			(matcher.GetType() != matchers.DSLMatcher && readsWholeResponse(matcher.Part)) {
+			(matcher.GetType() != matchers.DSLMatcher && matcher.Part != "" && readsWholeResponse(matcher.Part)) {
 			return true
 		}
 	}
 	for _, extractor := range request.Extractors {
-		if mentionsRevoked(append([]string{extractor.Part}, slices.Concat(extractor.DSL, extractor.Regex, extractor.KVal, extractor.JSON, extractor.XPath)...)) ||
-			extractor.NeedsResponse() {
+		if mentionsRevoked(append([]string{extractor.Part}, slices.Concat(extractor.DSL, extractor.Regex, extractor.KVal, extractor.JSON, extractor.XPath)...)) {
 			return true
 		}
 		switch extractor.GetType() {
-		case extractors.DSLExtractor, extractors.KValExtractor:
 		case extractors.JSONExtractor:
 			if readsWholeResponse(extractor.Part) && !allFieldQueries(extractor.JSON) {
 				return true
 			}
+		case extractors.DSLExtractor, extractors.KValExtractor:
+			if extractor.NeedsResponse() {
+				return true
+			}
 		default:
-			if readsWholeResponse(extractor.Part) {
+			if extractor.NeedsResponse() || readsWholeResponse(extractor.Part) {
 				return true
 			}
 		}
