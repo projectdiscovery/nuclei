@@ -29,30 +29,38 @@ type PerHostRateLimitPool struct {
 	// Capacity and TTL eviction must not release a waiter mid-scan, or a host
 	// whose workers are all queued would skip its budget, but nothing else will
 	// ever stop them either: the pool keeps them so Close can release them.
-	evictedMu sync.Mutex
-	evicted   []*PerHostRateLimiter
+	evicted *evictedLimiters
 }
 
-// rememberEvicted keeps a limiter the cache dropped, so Close can release the
-// requests still waiting on it.
-func (p *PerHostRateLimitPool) rememberEvicted(l *PerHostRateLimiter) {
+// evictedLimiters remembers the limiters the cache dropped. It is a value of its
+// own rather than a field read through the pool, because the cache's eviction
+// callback holds it and the cache outlives the pool: the expiration goroutine of
+// the LRU never stops, so a callback that captured the pool would keep the pool
+// and its options alive for every engine lifecycle in the process.
+type evictedLimiters struct {
+	mu       sync.Mutex
+	limiters []*PerHostRateLimiter
+}
+
+// remember keeps a limiter the cache dropped, so Close can release the requests
+// still waiting on it.
+func (e *evictedLimiters) remember(l *PerHostRateLimiter) {
 	if l == nil {
 		return
 	}
-	p.evictedMu.Lock()
-	p.evicted = append(p.evicted, l)
-	p.evictedMu.Unlock()
+	e.mu.Lock()
+	e.limiters = append(e.limiters, l)
+	e.mu.Unlock()
 }
 
-// stopEvicted releases every request still waiting on a limiter the cache
-// dropped. The pool is going away, so no request may stay blocked on a budget
-// that will never admit it.
-func (p *PerHostRateLimitPool) stopEvicted() {
-	p.evictedMu.Lock()
-	evicted := p.evicted
-	p.evicted = nil
-	p.evictedMu.Unlock()
-	for _, l := range evicted {
+// release stops every remembered limiter and forgets it. The pool is going away,
+// so no request may stay blocked on a budget that will never admit it.
+func (e *evictedLimiters) release() {
+	e.mu.Lock()
+	limiters := e.limiters
+	e.limiters = nil
+	e.mu.Unlock()
+	for _, l := range limiters {
 		l.Stop()
 	}
 }
@@ -263,23 +271,24 @@ func NewPerHostRateLimitPool(size int, maxIdleTime, maxLifetime time.Duration, o
 		ttl = maxLifetime
 	}
 
-	var pool *PerHostRateLimitPool
+	evicted := &evictedLimiters{}
 	cache := expirable.NewLRU[string, *rateLimitEntry](
 		size,
 		func(key string, value *rateLimitEntry) {
 			gologger.Debug().Msgf("[perhost-ratelimit-pool] Evicted rate limiter for %s (age: %v, accesses: %d)",
 				key, time.Since(value.createdAt), value.accessCount.Load())
 			if value != nil {
-				pool.rememberEvicted(value.limiter)
+				evicted.remember(value.limiter)
 			}
 		},
 		ttl,
 	)
-	pool = &PerHostRateLimitPool{
+	pool := &PerHostRateLimitPool{
 		cache:       cache,
 		capacity:    size,
 		options:     options,
 		maxLifetime: maxLifetime,
+		evicted:     evicted,
 	}
 
 	pool.cache.Purge()
@@ -408,7 +417,9 @@ func (p *PerHostRateLimitPool) EvictHost(host string) bool {
 }
 
 func (p *PerHostRateLimitPool) EvictAll() {
-	p.stopEvicted()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
 	keys := p.cache.Keys()
 	for _, key := range keys {
 		if entry, ok := p.cache.Peek(key); ok && entry != nil && entry.limiter != nil {
@@ -416,8 +427,13 @@ func (p *PerHostRateLimitPool) EvictAll() {
 		}
 	}
 	count := p.cache.Len()
+	// Purge fires the eviction callback for whatever is left, which is what
+	// remembers the limiters it drops, so the drain comes after it: draining
+	// first would leave the limiters Purge drops waiting on a budget that never
+	// admits them.
 	p.cache.Purge()
 	p.evictions.Add(uint64(count))
+	p.evicted.release()
 }
 
 func (p *PerHostRateLimitPool) Size() int {
