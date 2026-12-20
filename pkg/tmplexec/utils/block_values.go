@@ -16,8 +16,6 @@ import (
 // A block that sends in parallel (payload threads, race) calls the result
 // callback from several goroutines, so the callback of one block has to run one
 // result at a time: the values it records and the events it logs are shared.
-// The generic and multiprotocol engines each carried their own copy of this;
-// this is the one copy they share.
 type BlockValues struct {
 	mu       sync.Mutex
 	previous *mapsutil.SyncLockMap[string, any]
