@@ -457,3 +457,15 @@ func escapedOpenerOutsideLiteral(expression string) bool {
 
 	return false
 }
+
+// StringLiteralSpans returns the start and end offsets of the quoted parts of an
+// expression, in order. A caller that needs the quoting rule without the marker
+// resolution uses this instead of carrying its own scanner, so the rule lives in
+// one place.
+func StringLiteralSpans(expression string) [][2]int {
+	var spans [][2]int
+	for _, span := range findStringLiteralSpans(expression) {
+		spans = append(spans, [2]int{span.start, span.end})
+	}
+	return spans
+}

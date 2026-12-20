@@ -7,6 +7,7 @@ import (
 
 	"github.com/projectdiscovery/govaluate"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 )
 
@@ -414,7 +415,7 @@ func mentionsResponseIdentifier(expression string) bool {
 // WithoutStringLiterals returns the expression with its quoted parts removed.
 // They are data for the expression, not variable names, so a word inside one says
 // nothing about what the expression reads. The quoted parts come from
-// findStringLiteralSpans, so the quoting rule lives in one place.
+// dslmarkers.StringLiteralSpans, so the quoting rule lives in one place.
 //
 // A template marker inside a quoted part is kept: it is substituted before the
 // expression is evaluated, so `"{{response}}" != ""` does read the response
@@ -425,10 +426,10 @@ func WithoutStringLiterals(expression string) string {
 	var builder strings.Builder
 
 	last := 0
-	for _, span := range findStringLiteralSpans(expression) {
-		builder.WriteString(expression[last : span.start-1])
-		builder.WriteString(markersWithoutLiterals(expression[span.start:span.end]))
-		last = span.end
+	for _, span := range dslmarkers.StringLiteralSpans(expression) {
+		builder.WriteString(expression[last : span[0]-1])
+		builder.WriteString(markersWithoutLiterals(expression[span[0]:span[1]]))
+		last = span[1]
 		if last < len(expression) {
 			last++
 		}
