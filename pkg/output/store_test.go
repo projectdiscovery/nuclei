@@ -59,3 +59,30 @@ func TestResponseStoreKeepsStoringAfterOneFileFails(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "response\n", string(data))
 }
+
+// A write that fails is that file's failure. Evicting the file latches its
+// error, and a later response must still be stored rather than being refused
+// with the evicted file's error.
+func TestResponseStoreKeepsStoringAfterAFailedWrite(t *testing.T) {
+	if _, err := os.Stat("/dev/full"); err != nil {
+		t.Skip("/dev/full is not available on this platform")
+	}
+
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "http"), 0o700))
+	// a write to /dev/full fails with ENOSPC while the open succeeds
+	require.NoError(t, os.Symlink("/dev/full", filepath.Join(dir, "http", "full_template.txt")))
+
+	store := newResponseStore(dir, 1)
+	require.Error(t, store.Write("full", "template", "http", "response"), "the failed write reports its failure")
+
+	// the failing file is evicted here, which latches its error
+	require.NoError(t, store.Write("other", "template", "http", "response"), "the next response is still stored")
+	require.NoError(t, store.Write("third", "template", "http", "response"), "a response after the eviction is still stored")
+	// the failed write is reported once, from Close, and does not stop the store
+	require.Error(t, store.Close(), "the failed write is reported at exit")
+
+	data, err := os.ReadFile(filepath.Join(dir, "http", "third_template.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "response\n", string(data))
+}

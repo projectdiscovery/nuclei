@@ -92,7 +92,7 @@ type StandardWriter struct {
 	openMu                sync.Mutex
 	closeStreamsOnce      sync.Once
 	artifactErrMu         sync.Mutex
-	artifactErr           error
+	artifactErrs          map[string]error
 	severityColors        func(severity.Severity) string
 	storeResponse         bool
 	storeResponseDir      string
@@ -446,7 +446,7 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 	if w.outputFile != nil || w.outputArtifact.configured() {
 		output, err := w.resolve(w.outputArtifact, &w.outputFile)
 		if err != nil {
-			w.recordArtifactError(err)
+			w.recordArtifactError("output", err)
 
 			return errors.Wrap(err, "could not open output file")
 		}
@@ -454,7 +454,7 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 			data = decolorizerRegex.ReplaceAll(data, []byte(""))
 		}
 		if _, writeErr := output.Write(data); writeErr != nil {
-			w.recordArtifactError(writeErr)
+			w.recordArtifactError("output", writeErr)
 
 			return errors.Wrap(writeErr, "could not write to output")
 		}
@@ -668,8 +668,11 @@ func checkDistinctArtifactPaths(artifacts ...*artifact) error {
 		// Stat follows a symlink, so info is the file the path resolves to.
 		info, statErr := os.Stat(path)
 		for _, other := range seen {
-			samePath := filepathutil.PathsResolveToSameLocation(other.path, path)
-			sameFile := statErr == nil && other.info != nil && os.SameFile(other.info, info)
+			// A device has nothing to truncate: -o /dev/stdout and -elog
+			// /dev/stderr are the same tty in a terminal and are still fine.
+			device := statErr == nil && !info.Mode().IsRegular()
+			samePath := !device && filepathutil.PathsResolveToSameLocation(other.path, path)
+			sameFile := !device && statErr == nil && other.info != nil && os.SameFile(other.info, info)
 			if samePath || sameFile {
 				return fmt.Errorf("the output file and a log file cannot be the same path: %s", artifact.opts.Path)
 			}
@@ -707,19 +710,19 @@ func (w *StandardWriter) Request(templatePath, input, requestType string, reques
 	// A log write that fails is kept and reported once at exit: dropping it
 	// silently is how a scan loses the record of what it did.
 	if trace, traceErr := w.resolve(w.traceArtifact, &w.traceFile); traceErr != nil {
-		w.recordArtifactError(traceErr)
+		w.recordArtifactError("trace-log", traceErr)
 	} else if trace != nil {
 		if _, err := trace.Write(data); err != nil {
-			w.recordArtifactError(err)
+			w.recordArtifactError("output", err)
 		}
 	}
 
 	if requestErr != nil {
 		if errorLog, errorErr := w.resolve(w.errorArtifact, &w.errorFile); errorErr != nil {
-			w.recordArtifactError(errorErr)
+			w.recordArtifactError("error-log", errorErr)
 		} else if errorLog != nil {
 			if _, err := errorLog.Write(data); err != nil {
-				w.recordArtifactError(err)
+				w.recordArtifactError("output", err)
 			}
 		}
 	}
@@ -789,14 +792,14 @@ func (w *StandardWriter) Close() {
 	// rest of the scan's files by the registry.
 	for _, pending := range []*artifact{w.outputArtifact, w.traceArtifact, w.errorArtifact} {
 		if _, err := pending.open(); err != nil {
-			w.recordArtifactError(err)
+			w.recordArtifactError("output", err)
 		}
 	}
 	if w.store != nil {
-		w.recordArtifactError(w.store.Close())
+		w.recordArtifactError("store", w.store.Close())
 	}
 	if w.artifacts != nil {
-		w.recordArtifactError(w.artifacts.CloseAll())
+		w.recordArtifactError("artifacts", w.artifacts.CloseAll())
 	}
 	// NewWriter takes streams that are not owned by the artifact registry.
 	w.closeStreamsOnce.Do(func() {
@@ -809,7 +812,7 @@ func (w *StandardWriter) Close() {
 			{w.errorArtifact, w.errorFile},
 		} {
 			if pair.stream != nil && !pair.artifact.configured() {
-				w.recordArtifactError(pair.stream.Close())
+				w.recordArtifactError("streams", pair.stream.Close())
 			}
 		}
 	})
@@ -981,7 +984,7 @@ func (w *StandardWriter) WriteStoreDebugData(host, templateID, eventType string,
 	}
 	// the store returns what went wrong instead of logging it per response; the
 	// exit path reports the first error once.
-	w.recordArtifactError(store.Write(host, templateID, eventType, data))
+	w.recordArtifactError("response-store", store.Write(host, templateID, eventType, data))
 }
 
 // responseStore returns the store for -sresp, creating it on first use so a

@@ -62,10 +62,6 @@ func (s *responseStore) Write(host, templateID, eventType, data string) error {
 	if s.closed {
 		return fmt.Errorf("response store is closed")
 	}
-	if s.err != nil {
-		return s.err
-	}
-
 	file, err := s.file(path)
 	if err != nil {
 		// One file that cannot be opened is that file's failure. Latching it

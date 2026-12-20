@@ -288,7 +288,6 @@ func (w testWriteCloser) Close() error {
 	return nil
 }
 
-
 func TestFormatJSONSanitizesNestedMetadataMaps(t *testing.T) {
 	w, err := NewStandardWriter(&types.Options{})
 	require.NoError(t, err)

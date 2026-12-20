@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -72,9 +73,14 @@ func TestRecordArtifactErrorKeepsEveryFailure(t *testing.T) {
 	outputErr := errors.New("output file")
 	errorLogErr := errors.New("error log file")
 
-	writer.recordArtifactError(outputErr)
-	writer.recordArtifactError(errorLogErr)
+	writer.recordArtifactError("output", outputErr)
+	writer.recordArtifactError("error-log", errorLogErr)
 
 	require.ErrorIs(t, writer.Err(), outputErr)
 	require.ErrorIs(t, writer.Err(), errorLogErr)
+
+	// A sink that keeps returning its error must not add one entry per write:
+	// the artifact is reported once, with the error it first hit.
+	writer.recordArtifactError("output", errors.New("output file again"))
+	require.Equal(t, 1, strings.Count(writer.Err().Error(), "output file"), "the artifact is reported once, with its first error")
 }

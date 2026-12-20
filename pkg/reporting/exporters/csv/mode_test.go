@@ -17,6 +17,9 @@ func TestAnExistingReportKeepsItsMode(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "results.csv")
 	require.NoError(t, os.WriteFile(path, []byte("stale\n"), 0o644))
+	// the mode the file actually has under this umask, not the 0644 requested
+	fixture, err := os.Stat(path)
+	require.NoError(t, err)
 
 	exporter, err := New(&Options{File: path})
 	require.NoError(t, err)
@@ -24,5 +27,5 @@ func TestAnExistingReportKeepsItsMode(t *testing.T) {
 
 	info, err := os.Stat(path)
 	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+	require.Equal(t, fixture.Mode().Perm(), info.Mode().Perm(), "the report keeps the mode its owner gave it")
 }

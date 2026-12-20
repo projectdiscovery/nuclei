@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -290,8 +291,14 @@ func tempPattern(path string) string {
 		return tempPrefix + base + ".tmp-"
 	}
 	sum := sha256.Sum256([]byte(base))
+	// A filesystem that refuses a name which is not valid UTF-8 (APFS does)
+	// cannot take a cut through a multi-byte character, so cut on a boundary.
+	cut := maxTempBaseName
+	for cut > 0 && !utf8.RuneStart(base[cut]) {
+		cut--
+	}
 
-	return fmt.Sprintf("%s%.8x-%s.tmp-", tempPrefix, sum[:4], base[:maxTempBaseName])
+	return fmt.Sprintf("%s%.8x-%s.tmp-", tempPrefix, sum[:4], base[:cut])
 }
 
 // removeStaleTemps removes temp files an earlier run was killed before

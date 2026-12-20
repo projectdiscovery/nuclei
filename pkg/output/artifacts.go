@@ -2,6 +2,8 @@ package output
 
 import (
 	"io"
+	"maps"
+	"slices"
 	"sync"
 
 	"go.uber.org/multierr"
@@ -74,16 +76,22 @@ func (w *StandardWriter) resolve(a *artifact, cached *io.WriteCloser) (io.WriteC
 	return closer, nil
 }
 
-// recordArtifactError keeps every error an artifact hit, so the exit path
-// reports each lost report instead of only the first: one artifact failing must
-// not hide another's failure behind it.
-func (w *StandardWriter) recordArtifactError(err error) {
+// recordArtifactError keeps the first error an artifact hit, keyed by that
+// artifact, so the exit path reports each lost report instead of only the first
+// and a sink that keeps returning its error does not add one entry per write.
+func (w *StandardWriter) recordArtifactError(artifact string, err error) {
 	if err == nil {
 		return
 	}
 	w.artifactErrMu.Lock()
 	defer w.artifactErrMu.Unlock()
-	w.artifactErr = multierr.Append(w.artifactErr, err)
+	if w.artifactErrs == nil {
+		w.artifactErrs = make(map[string]error, 2)
+	}
+	if _, seen := w.artifactErrs[artifact]; seen {
+		return
+	}
+	w.artifactErrs[artifact] = err
 }
 
 // Err returns the errors the artifacts hit, or nil. The exit path reports them
@@ -92,5 +100,15 @@ func (w *StandardWriter) Err() error {
 	w.artifactErrMu.Lock()
 	defer w.artifactErrMu.Unlock()
 
-	return w.artifactErr
+	if len(w.artifactErrs) == 0 {
+		return nil
+	}
+
+	artifacts := slices.Sorted(maps.Keys(w.artifactErrs))
+	errs := make([]error, 0, len(artifacts))
+	for _, artifact := range artifacts {
+		errs = append(errs, w.artifactErrs[artifact])
+	}
+
+	return multierr.Combine(errs...)
 }

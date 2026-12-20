@@ -203,6 +203,10 @@ func TestWriteAfterCommitIsANoOp(t *testing.T) {
 func TestStreamWritesAsItGoes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "scan.jsonl")
 	require.NoError(t, os.WriteFile(path, []byte("previous\n"), 0o644))
+	// the mode the file actually has: a restrictive umask takes bits off the
+	// 0644 it is created with, and the sink must keep what the owner got
+	fixture, err := os.Stat(path)
+	require.NoError(t, err)
 
 	writer, err := Open(Options{Path: path, Mode: Stream})
 	require.NoError(t, err)
@@ -215,7 +219,7 @@ func TestStreamWritesAsItGoes(t *testing.T) {
 	file, err := os.Stat(path)
 	require.NoError(t, err)
 	if runtime.GOOS != "windows" {
-		require.Equal(t, os.FileMode(0o644), file.Mode().Perm(), "a file that already exists keeps its mode")
+		require.Equal(t, fixture.Mode().Perm(), file.Mode().Perm(), "a file that already exists keeps its mode")
 	}
 
 	require.NoError(t, writer.WriteLine([]byte("second")))
@@ -235,6 +239,8 @@ func TestReplaceKeepsTheModeOfAnExistingFile(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "scan.json")
 	require.NoError(t, os.WriteFile(path, []byte("previous\n"), 0o644))
+	fixture, err := os.Stat(path)
+	require.NoError(t, err)
 
 	writer, err := Open(Options{Path: path, Mode: Replace})
 	require.NoError(t, err)
@@ -243,7 +249,7 @@ func TestReplaceKeepsTheModeOfAnExistingFile(t *testing.T) {
 
 	info, err := os.Stat(path)
 	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0o644), info.Mode().Perm(), "the replacement took the destination's mode")
+	require.Equal(t, fixture.Mode().Perm(), info.Mode().Perm(), "the replacement took the destination's mode")
 }
 
 // A destination whose name is already at the filesystem's limit still commits:
