@@ -122,10 +122,6 @@ func getTemplate(templatePath string) (*Template, []byte, []string, error) {
 	// signing depended on where nuclei was started from.
 	options := defaultOpts.Copy()
 	options.AllowLocalFileAccess = true
-	// opened records the files the loader actually read, so the caller can show
-	// what the signature binds rather than the references as the template wrote
-	// them: the same reference can name a different file from another directory.
-	var opened []string
 	options.LoadHelperFileFunction = func(helperFile, templatePath string, catalog catalog.Catalog) (io.ReadCloser, error) {
 		// Read the import the way a scan resolves it, so a signature covers the
 		// file a scan would load. GetValidAbsPath answers that for the allowed
@@ -148,13 +144,6 @@ func getTemplate(templatePath string) (*Template, []byte, []string, error) {
 		for _, resolved := range candidates {
 			file, err := os.Open(resolved)
 			if err == nil {
-				// an absolute path, so the report names one file wherever the
-				// command was run from
-				absolute, absErr := filepath.Abs(resolved)
-				if absErr != nil {
-					absolute = resolved
-				}
-				opened = append(opened, absolute)
 				return file, nil
 			}
 			openErr = err
@@ -176,5 +165,10 @@ func getTemplate(templatePath string) (*Template, []byte, []string, error) {
 	if err != nil {
 		return nil, bin, nil, errkit.Wrap(err, "failed to parse template")
 	}
-	return template, bin, opened, nil
+	// ImportFileRefs records the files it read, so the caller can show what the
+	// signature binds rather than the references as the template wrote them: the
+	// same reference can name a different file from another directory. Payload
+	// files are loaded through the same loader but are not signed, so they are
+	// not part of this list.
+	return template, bin, template.GetFileImportPaths(), nil
 }

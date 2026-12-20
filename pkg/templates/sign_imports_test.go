@@ -97,6 +97,50 @@ func TestSignTemplateReportsAnUnreadableImport(t *testing.T) {
 
 // The imports the signature binds are reported, so a user can see what was
 // signed rather than guessing.
+const importWithPayloadTemplate = `id: sign-import-payload
+
+info:
+  name: Sign Import Payload
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/{{users}}"
+    payloads:
+      users: users.txt
+    attack: clusterbomb
+    matchers:
+      - type: word
+        words:
+          - ok
+`
+
+// A payload file is loaded through the same loader as a helper, but the
+// signature does not bind it, so -sign must not report it as an import.
+func TestSignTemplateImportsLeavesPayloadFilesOut(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+	templates.UseOptionsForSigner(options)
+
+	templateSigner := ciTemplateSigner(t)
+	withDefaultTemplateSigner(t, templateSigner)
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "users.txt"), []byte("admin\n"), 0o600))
+	templatePath := filepath.Join(dir, "sign-payload.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(importWithPayloadTemplate), 0o600))
+
+	imports, written, err := templates.SignTemplateImports(templateSigner, templatePath)
+	require.NoError(t, err)
+	require.True(t, written)
+	require.Empty(t, imports, "a payload file is not part of the signed content")
+}
+
 func TestSignTemplateImportsReportsWhatItBound(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	testutils.Init(options)

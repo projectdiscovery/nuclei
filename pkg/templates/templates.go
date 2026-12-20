@@ -171,7 +171,9 @@ type Template struct {
 	// ImportedFiles contains list of files whose contents are imported after template was compiled
 	ImportedFiles []string `yaml:"-" json:"-"`
 	// importedFileContents contains the immutable contents loaded for ImportedFiles.
-	importedFileContents         [][]byte
+	importedFileContents [][]byte
+	// importedFilePaths contains the files ImportedFiles were read from, absolute.
+	importedFilePaths            []string
 	importedFileContentsCaptured bool
 }
 
@@ -467,6 +469,7 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 			if err == nil {
 				template.ImportedFiles = append(template.ImportedFiles, source)
 				template.importedFileContents = append(template.importedFileContents, bytes.Clone(bin))
+				template.importedFilePaths = append(template.importedFilePaths, openedFilePath(data, helperPath))
 				return string(bin), true
 			} else {
 				errs = append(errs, err)
@@ -513,10 +516,11 @@ func (template *Template) ImportFileRefs(options *protocols.ExecutorOptions) err
 		}
 		resolved[source] = struct{}{}
 
-		// simple test to check if source is a file or a snippet. The reference
-		// itself is what the loader resolves, so its own order (the templates
-		// directory, then the template's directory) still decides which file a
-		// name stands for; the probe only decides that it is a file at all.
+		// simple test to check if source is a file or a snippet. The probe only
+		// decides that the reference names a file at all; loadFile reads it from
+		// the template's own directory when a sibling exists, and leaves the
+		// reference as written otherwise, so a helper in the templates directory
+		// still wins over a same-named file in the working directory.
 		if !helperFile(*source) {
 			return
 		}
@@ -584,8 +588,9 @@ func helperFileSibling(source, templatePath string) (string, bool) {
 
 // helperFileCandidates returns the paths a helper reference can name, in the
 // order they are looked up: relative to the template's own directory, then as
-// given. They are only probed for existence; the loader resolves the reference
-// as written, so which file a name stands for stays the loader's decision.
+// given. They are only probed for existence. A sibling found by the probe is
+// what loadFile then reads; with no sibling the reference goes to the loader as
+// written, so the templates directory comes before the working directory.
 func helperFileCandidates(source, templatePath string) []string {
 	if filepath.IsAbs(source) {
 		return []string{source}
@@ -610,6 +615,30 @@ func helperFileCandidates(source, templatePath string) []string {
 // GetFileImports returns a list of files that are imported by the template
 func (template *Template) GetFileImports() []string {
 	return template.ImportedFiles
+}
+
+// GetFileImportPaths returns the files whose contents the signature binds,
+// absolute, in the order they were read. A template's payload files are loaded
+// through the same loader but are not part of the signed content, so they are
+// not listed here.
+func (template *Template) GetFileImportPaths() []string {
+	return template.importedFilePaths
+}
+
+// openedFilePath reports the file a helper read came from, absolute so a report
+// names one file wherever the command was run from. The loader opens the file it
+// resolved, so that name is the file the signature binds, not the reference the
+// template wrote.
+func openedFilePath(data io.ReadCloser, fallback string) string {
+	path := fallback
+	if named, ok := data.(interface{ Name() string }); ok && named.Name() != "" {
+		path = named.Name()
+	}
+	if absolute, err := filepath.Abs(path); err == nil {
+		return absolute
+	}
+
+	return path
 }
 
 // GetFileImportContents returns a copy of the imported-file content snapshot.

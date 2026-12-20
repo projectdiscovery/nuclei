@@ -76,10 +76,19 @@ func lastSignatureLine(data []byte) (string, bool) {
 		}
 
 		// Text appended to the line is not part of the signature, so the token
-		// is the first field of the payload. Without this cut a fragmentless
-		// signature followed by a comment decodes as neither and the guard
-		// would see no signature at all.
-		token, _, _ := bytes.Cut(bytes.TrimSpace(payload), []byte(" "))
+		// ends at the first byte the signer never writes: it writes hex digits
+		// and ':'. Without this cut a fragmentless signature followed by a
+		// space, a tab or a comment decodes as neither and the guard would see
+		// no signature at all.
+		trimmed := bytes.TrimSpace(payload)
+		token := trimmed
+		for index, char := range trimmed {
+			if !isHexByte(char) && char != ':' {
+				token = trimmed[:index]
+
+				break
+			}
+		}
 		encoded, fragment, hasFragment := bytes.Cut(token, []byte(":"))
 		if !isGobSignature(encoded) {
 			continue
@@ -117,6 +126,17 @@ func isGobSignature(encoded []byte) bool {
 
 	var signature []byte
 	return gob.NewDecoder(bytes.NewReader(raw)).Decode(&signature) == nil
+}
+
+// isHexByte reports whether char is a hex digit, the only kind of byte besides
+// ':' that the signer writes into a signature line.
+func isHexByte(char byte) bool {
+	switch {
+	case char >= '0' && char <= '9', char >= 'a' && char <= 'f', char >= 'A' && char <= 'F':
+		return true
+	default:
+		return false
+	}
 }
 
 func isHex(data []byte) bool {
