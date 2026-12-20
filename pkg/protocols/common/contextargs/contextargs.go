@@ -114,11 +114,8 @@ func ResolveOverride(ctx context.Context, hostname string) string {
 	return ip
 }
 
-// ReplaceValues sets every value in values and drops every key in drop in one
-// step. A caller that replaces a value together with the aliases an earlier
-// write left for it needs both halves to land together: a reader that saw the
-// new value beside an alias of the value it replaced would resolve the alias to
-// something the workflow no longer has.
+// ReplaceValues drops every key in drop, then sets every value in values, so a
+// key that is in both keeps its new value.
 func (ctx *Context) ReplaceValues(values map[string]interface{}, drop []string) {
 	ctx.args.Lock()
 	for _, key := range drop {
