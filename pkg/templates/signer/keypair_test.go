@@ -86,3 +86,12 @@ func TestSignatureFromAMismatchedKeyDoesNotVerify(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, verified, "a signature from a key that does not match the certificate verified")
 }
+
+// TestValidateKeyPairFailsClosedBeforeParsing keeps a handler whose certificate
+// and key were never parsed from reading as a matching key-pair: the check reads
+// the parsed fields, so it has to refuse before it compares them.
+func TestValidateKeyPairFailsClosedBeforeParsing(t *testing.T) {
+	cert, key := readTestSigningPair(t)
+	handler := &KeyHandler{UserCert: cert, PrivateKey: key}
+	require.ErrorContains(t, handler.ValidateKeyPair(), "must be parsed")
+}
