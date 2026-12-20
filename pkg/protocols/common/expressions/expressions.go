@@ -257,15 +257,15 @@ type expressionSpan struct {
 }
 
 // findExpressionSpans finds the expressions in data and where each one sits.
-// For each open marker, it takes the nearest close marker that makes the text
-// between them an expression. When none does, the search resumes right after
-// the open marker.
+// For each open marker, it takes the nearest close marker outside a literal or a
+// bracketed variable name that makes the text between them an expression; a
+// candidate that parses as a complete non-expression past such a marker moves the
+// scan past it.
 //
-// A marker whose text is a plain placeholder name is skipped as a whole. The
-// markers after it cannot close an expression that starts here, so trying them
-// would only re-parse the rest of the text for every placeholder: a request
-// made of placeholders would cost time quadratic in its length, on every
-// render, because a candidate that fails to parse is not reusable.
+// A marker whose text is a plain placeholder name is skipped as a whole, because
+// the markers after it cannot close an expression that starts here. A candidate
+// that names no expression spends the scan's budget, and the scan ends when the
+// budget is gone, so the expressions after that point stay unrendered.
 func findExpressionSpans(data, openMarker, closeMarker string, base map[string]any) []expressionSpan {
 	// An empty marker delimits nothing, and searching for it would leave the
 	// scan on the same position for ever.
@@ -275,10 +275,10 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 
 	var spans []expressionSpan
 
-	// The scan always moves past the marker it looked at, so it ends with the
-	// text. It is not capped: a cap would leave every expression after it
-	// unrendered, and a payload with more markers than the cap is a valid
-	// template.
+	// Each step moves past the marker it looked at, so the scan ends with the
+	// text. It also ends when the budget of candidates that named no expression
+	// is spent: those are the ones that cost, and a template that spends it
+	// leaves the expressions after that point unrendered.
 	for offset, budget := 0, maxScanCandidates; ; {
 		openIndex := strings.Index(data[offset:], openMarker)
 		if openIndex < 0 {
