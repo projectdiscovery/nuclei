@@ -180,6 +180,10 @@ func (exporter *Exporter) appendSequentialLocked(obj []byte) error {
 }
 
 // openLocked creates the report file and writes the empty array it starts from.
+// openLocked creates the report. The result reports whether a failure left the
+// target in a state a later result cannot write to: a file handle that failed to
+// take the empty array is closed here, so the next result opens it again, while a
+// target written in order may already hold part of the opening bracket.
 func (exporter *Exporter) openLocked() (opened bool, err error) {
 	// Write only: the exporter never reads the handle, and a report file that
 	// is write-only is still a report file it can keep.
@@ -194,6 +198,8 @@ func (exporter *Exporter) openLocked() (opened bool, err error) {
 		if _, err := file.Write([]byte(openReport)); err != nil {
 			_ = file.Close()
 			exporter.file = nil
+			// A target written in order may already hold part of the opening
+			// bracket, and a second result would append another one.
 			return true, errors.Wrap(err, "failed to create JSON report")
 		}
 		return true, nil
@@ -202,7 +208,10 @@ func (exporter *Exporter) openLocked() (opened bool, err error) {
 	if _, err := file.WriteAt([]byte(empty), 0); err != nil {
 		_ = file.Close()
 		exporter.file = nil
-		return true, errors.Wrap(err, "failed to create JSON report")
+		// Nothing is open and the file can be created again, so the next result
+		// is not refused: a full disk that clears is a report that still gets
+		// written.
+		return false, errors.Wrap(err, "failed to create JSON report")
 	}
 	exporter.size = int64(len(empty))
 	return true, nil
@@ -227,7 +236,8 @@ func (exporter *Exporter) restoreLocked() error {
 // failLocked records the first failure to write a result and returns it. A
 // later result is refused only when the failure left the report invalid: a
 // failure that kept the array whole leaves the next result something to append
-// to, and the finding it lost still reaches the user through Close.
+// to, and the result it lost is still reported, because Close returns that first
+// failure.
 func (exporter *Exporter) failLocked(err error, broken bool) error {
 	if exporter.writeErr == nil {
 		exporter.writeErr = err
