@@ -86,10 +86,13 @@ func (e *Engine) ExecuteScanWithOpts(ctx context.Context, templatesList []*templ
 		e.addTaskTotal(tasks + int64(len(selfContained)))
 	}
 
-	if stringsutil.EqualFoldAny(e.options.ScanStrategy, scanstrategy.Auto.String(), "") {
+	// Resolved for this scan rather than stored on the engine: two scans can run
+	// on one engine at once, and the strategy is the scan's, not the engine's.
+	strategy := e.options.ScanStrategy
+	if stringsutil.EqualFoldAny(strategy, scanstrategy.Auto.String(), "") {
 		// TODO: this is only a placeholder, auto scan strategy should choose scan strategy
 		// based on no of hosts , templates , stream and other optimization parameters
-		e.options.ScanStrategy = scanstrategy.TemplateSpray.String()
+		strategy = scanstrategy.TemplateSpray.String()
 	}
 
 	// The pool belongs to this scan: -c and -headc are scan settings, so the
@@ -102,7 +105,7 @@ func (e *Engine) ExecuteScanWithOpts(ctx context.Context, templatesList []*templ
 	e.executeAllSelfContained(ctx, pool, selfContained, results, selfcontainedWg)
 
 	strategyResult := &atomic.Bool{}
-	switch e.options.ScanStrategy {
+	switch strategy {
 	case scanstrategy.TemplateSpray.String():
 		strategyResult = e.executeTemplateSpray(ctx, pool, filtered, target)
 	case scanstrategy.HostSpray.String():
