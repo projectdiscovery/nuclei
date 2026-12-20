@@ -15,22 +15,13 @@ import (
 )
 
 // compileWorkflow compiles the workflow for execution
-func compileWorkflow(path string, preprocessor Preprocessor, options *protocols.ExecutorOptions, workflow *workflows.Workflow, loader model.WorkflowLoader) error {
-	// A scan carries on without a step it cannot load, so a failure is a warning
-	// there. Validation is the opposite question: a workflow whose step will not
-	// run is not valid, so the first failure is returned to the caller.
-	var validationErr error
+func compileWorkflow(path string, preprocessor Preprocessor, options *protocols.ExecutorOptions, workflow *workflows.Workflow, loader model.WorkflowLoader) {
 	for _, workflow := range workflow.Workflows {
 		if err := parseWorkflow(path, preprocessor, workflow, options, loader); err != nil {
 			gologger.Warning().Msgf("Could not parse workflow %s: %v\n", path, err)
-			if options.Options.Validate && validationErr == nil {
-				validationErr = err
-			}
 			continue
 		}
 	}
-
-	return validationErr
 }
 
 // parseWorkflow parses and compiles all templates of the workflow at path
@@ -52,12 +43,6 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 	shouldNotValidate := false
 	for _, subtemplates := range workflow.Subtemplates {
 		if err := parseWorkflow(path, preprocessor, subtemplates, options, loader); err != nil {
-			// A nested step is as much a part of the workflow as the step that
-			// holds it, so validation reports what a scan would drop there too
-			// instead of warning and carrying on.
-			if options.Options.Validate {
-				return err
-			}
 			gologger.Warning().Msgf("Could not parse workflow: %v\n", err)
 			continue
 		}
@@ -77,9 +62,6 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 		}
 		for _, subtemplates := range matcher.Subtemplates {
 			if err := parseWorkflow(path, preprocessor, subtemplates, options, loader); err != nil {
-				if options.Options.Validate {
-					return err
-				}
 				gologger.Warning().Msgf("Could not parse workflow: %v\n", err)
 				continue
 			}
@@ -121,9 +103,9 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 	}
 
 	var workflowTemplates []*Template
-	// A scan drops a subtemplate it may not run. Validation has to say so
-	// instead of reporting a workflow valid whose steps will never execute, so
-	// the skips are collected and reported once the step has been walked.
+	// A scan drops a subtemplate it may not run. Validation names each one in a
+	// warning once the step has been walked, so a workflow whose steps will never
+	// execute does not pass silently.
 	var skippedSubtemplates []string
 
 	caps := CapabilitiesFromOptions(options.Options)

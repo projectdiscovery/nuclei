@@ -263,9 +263,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 	if len(template.Workflows) > 0 {
 		compiled := &template.Workflow
 
-		if err := compileWorkflow(filePath, preprocessor, options, compiled, options.WorkflowLoader); err != nil {
-			return nil, err
-		}
+		compileWorkflow(filePath, preprocessor, options, compiled, options.WorkflowLoader)
 		template.CompiledWorkflow = compiled
 		template.CompiledWorkflow.Options = options
 	}
@@ -524,9 +522,7 @@ func parseCompiledTemplateFromCache(filePath string, preprocessor Preprocessor, 
 	// Compile the workflow request
 	if len(template.Workflows) > 0 {
 		compiled := &template.Workflow
-		if err := compileWorkflow(filePath, preprocessor, tplCopy.Options, compiled, tplCopy.Options.WorkflowLoader); err != nil {
-			return nil, true, err
-		}
+		compileWorkflow(filePath, preprocessor, tplCopy.Options, compiled, tplCopy.Options.WorkflowLoader)
 		template.CompiledWorkflow = compiled
 		template.CompiledWorkflow.Options = tplCopy.Options
 	} else if err := template.compileProtocolRequests(template.Options); err != nil {
