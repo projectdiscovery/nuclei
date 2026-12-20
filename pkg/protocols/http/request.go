@@ -46,6 +46,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpcache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
@@ -1900,18 +1901,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		// instead, so the body the request sends carries a section sign the
 		// template never closed. The authored body is where that shape is still
 		// whole, so it is checked for it too.
-		if ignoreList != nil && request.Body != "" {
-			// A payload the request declares is substituted by the render, so a
-			// name it carries is not a marker a signature left behind: only the
-			// names the signature itself fills are known here.
-			known := make(map[string]interface{}, len(ignoreList)+len(request.Payloads))
-			for name, value := range ignoreList {
-				known[name] = value
-			}
-			for name := range request.Payloads {
-				known[name] = struct{}{}
-			}
-			if varErr := expressions.ContainsLeftBehindSectionMarkers(known, request.Body); varErr != nil && !request.SkipVariablesCheck {
+		if authored := authoredBodyText(request.Body, strings.Join(request.Raw, "\n")); ignoreList != nil && authored != "" && !request.SkipVariablesCheck {
+			known := authoredBodyKnownNames(ignoreList, request.Payloads, &request.options.Variables)
+			if varErr := expressions.ContainsLeftBehindSectionMarkers(known, authored); varErr != nil {
 				gologger.Warning().Msgf("[%s] Could not make http request for %s: %v\n", request.options.TemplateID, input.MetaInput.Input, varErr)
 				return ErrMissingVars
 			}
@@ -2967,4 +2959,35 @@ func (request *Request) getEffectiveReadLimit() int {
 		}
 	}
 	return maxBodylimit
+}
+
+// authoredBodyText returns the text the template authored: the body, or the raw
+// request when the body is written inside it.
+func authoredBodyText(body, raw string) string {
+	if body != "" {
+		return body
+	}
+
+	return raw
+}
+
+// authoredBodyKnownNames returns the names the render substitutes in the
+// authored text: the signature's own, the payloads the request declares and the
+// template's variables. A name from any of them is not a marker a signature left
+// behind.
+func authoredBodyKnownNames(ignoreList, payloads map[string]interface{}, vars *variables.Variable) map[string]interface{} {
+	known := make(map[string]interface{}, len(ignoreList)+len(payloads))
+	for name, value := range ignoreList {
+		known[name] = value
+	}
+	for name := range payloads {
+		known[name] = struct{}{}
+	}
+	if vars != nil {
+		for name := range vars.GetAll() {
+			known[name] = struct{}{}
+		}
+	}
+
+	return known
 }
