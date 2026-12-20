@@ -276,9 +276,10 @@ func readsWholeResponse(part string) bool {
 	return part == "" || matchers.IsResponseVar(part)
 }
 
-// fieldQuery matches a json query that starts by selecting one named field,
-// such as .issuer_org[0]; anything else may return the whole object.
-var fieldQuery = regexp.MustCompile(`^\s*\.[A-Za-z_][A-Za-z0-9_]*`)
+// fieldQuery matches a json query that is only a path of named fields and
+// indexes, such as .issuer_org[0]; anything else, such as `.a // .`, may return
+// the whole object.
+var fieldQuery = regexp.MustCompile(`^\s*(\.[A-Za-z_][A-Za-z0-9_]*(\[\d*\])*)+\s*$`)
 
 func allFieldQueries(queries []string) bool {
 	for _, query := range queries {
