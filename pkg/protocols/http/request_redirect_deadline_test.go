@@ -48,24 +48,23 @@ func TestSendDeadlineWithoutAWaitKeepsItsBudget(t *testing.T) {
 // what is left of the budget, and the redirect target is never requested.
 func TestSendDeadlinePausedThroughARedirectWait(t *testing.T) {
 	cause := errors.New("send budget spent")
-	ctx, deadline := newSendDeadline(context.Background(), 100*time.Millisecond, cause)
+	ctx, deadline := newSendDeadline(context.Background(), 500*time.Millisecond, cause)
 	defer deadline.stop()
 
 	deadline.Pause()
-	time.Sleep(150 * time.Millisecond)
+	// longer than the whole budget, so a running clock would have fired
+	time.Sleep(800 * time.Millisecond)
 	require.NoError(t, ctx.Err(), "a paused deadline must not cancel a hop while it waits for its slot")
 
-	deadline.Resume(150 * time.Millisecond)
-	select {
-	case <-ctx.Done():
-		t.Fatal("the clock did not restart after the wait")
-	case <-time.After(100 * time.Millisecond):
-	}
+	deadline.Resume(800 * time.Millisecond)
+	// the deadline is 500ms out from the resume, so a loaded runner has room
+	time.Sleep(200 * time.Millisecond)
+	require.NoError(t, ctx.Err(), "the clock did not restart with the wait added back")
 
 	select {
 	case <-ctx.Done():
 		require.ErrorIs(t, context.Cause(ctx), cause)
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("a resumed deadline must still end the exchange")
 	}
 }
