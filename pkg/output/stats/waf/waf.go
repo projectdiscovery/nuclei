@@ -170,12 +170,10 @@ func (d *WafDetector) DetectWAF(content string) (string, bool) {
 // DetectWAFWithStats detects a WAF and reports the amount of regex work done.
 // The original compiled regex remains the source of truth. A regex is skipped
 // only when a conservatively derived, required literal is absent.
-// SignatureLiterals returns, sorted, the literals some signature requires that
-// this text carries. A header line that carries one can take part in a signature
-// that spans the line and the body: ExpressionEngine matches the cookie name
-// "exp_last_" and "Invalid URI" in the body, and neither part names the WAF on
-// its own. The WAF cache asks for them before it drops a per-request line, and
-// reuses no verdict for a response whose dropped lines carry any.
+// SignatureLiterals returns, sorted, every literal some signature requires that
+// this text carries. The cache uses it on the body once per response, as the set
+// the body already supplies, and LineCompletesSignature decides what a header
+// line adds to it.
 func (d *WafDetector) SignatureLiterals(content string) []string {
 	if d == nil || d.regexCache == nil || content == "" {
 		return nil
@@ -188,19 +186,17 @@ func (d *WafDetector) SignatureLiterals(content string) []string {
 			folded, foldedOnce = canonicalFoldString(content), true
 		}
 		for _, clause := range prefilter.clauses {
-			// The strongest literal of the clause, not every literal in it: a
-			// clause also carries short optional fragments (" ", ":") that
-			// appear in any per-request value, and those say nothing.
-			needle := strongestLiteralNeedle(clause)
-			if needle.value == "" {
-				continue
-			}
-			haystack := content
-			if needle.foldCase {
-				haystack = folded
-			}
-			if strings.Contains(haystack, needle.value) {
-				seen[needle.value] = struct{}{}
+			for _, needle := range clause {
+				if needle.value == "" {
+					continue
+				}
+				haystack := content
+				if needle.foldCase {
+					haystack = folded
+				}
+				if strings.Contains(haystack, needle.value) {
+					seen[needle.value] = struct{}{}
+				}
 			}
 		}
 	}
@@ -213,6 +209,61 @@ func (d *WafDetector) SignatureLiterals(content string) []string {
 	}
 	sort.Strings(literals)
 	return literals
+}
+
+// LineCompletesSignature reports whether a header line supplies part of a
+// signature that the body does not, which means the response's verdict can
+// depend on a line the cache drops. A clause is a set of literals a signature
+// needs together; if the body already has all of them the line adds nothing,
+// and if the line carries one the body lacks, it can be the difference between
+// two responses.
+//
+// Neither part has to be the strongest literal of its clause: Squarespace needs
+// " @" and "BRICK-50", and the "@" is what a per-request header can hold.
+func (d *WafDetector) LineCompletesSignature(line string, bodyLiterals []string) bool {
+	if d == nil || d.regexCache == nil || line == "" {
+		return false
+	}
+	inBody := make(map[string]struct{}, len(bodyLiterals))
+	for _, literal := range bodyLiterals {
+		inBody[literal] = struct{}{}
+	}
+	var folded string
+	foldedOnce := false
+	inLine := make(map[string]struct{})
+	for _, prefilter := range d.prefilterCache {
+		if prefilter.needsFoldCase && !foldedOnce {
+			folded, foldedOnce = canonicalFoldString(line), true
+		}
+		for _, clause := range prefilter.clauses {
+			complete := true
+			lineOnly := false
+			for _, needle := range clause {
+				if needle.value == "" {
+					continue
+				}
+				if _, ok := inBody[needle.value]; ok {
+					continue
+				}
+				haystack := line
+				if needle.foldCase {
+					haystack = folded
+				}
+				if _, ok := inLine[needle.value]; !ok {
+					if !strings.Contains(haystack, needle.value) {
+						complete = false
+						break
+					}
+					inLine[needle.value] = struct{}{}
+				}
+				lineOnly = true
+			}
+			if complete && lineOnly {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (d *WafDetector) DetectWAFWithStats(content string) (string, bool, DetectionStats) {

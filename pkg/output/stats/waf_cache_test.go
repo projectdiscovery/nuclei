@@ -164,7 +164,7 @@ func BenchmarkWAFCacheKey(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, _, _ = cache.key(response, nil)
+		_, _, _ = cache.key(response, nil, nil)
 	}
 }
 
@@ -314,7 +314,7 @@ func TestTheCacheKeysHeaderLineWorkIsCounted(t *testing.T) {
 	tracker := NewTracker()
 	before := tracker.GetWAFMetrics()
 
-	_, matched := tracker.namesAWAF("X-Request-Id: yunsuo_session")
+	_, matched := tracker.namesAWAF("X-Request-Id: yunsuo_session", nil)
 
 	after := tracker.GetWAFMetrics()
 	require.True(t, matched, "the detector names a WAF in this header value")
@@ -325,7 +325,7 @@ func TestTheCacheKeysHeaderLineWorkIsCounted(t *testing.T) {
 	// they are counted on their own: this input moves the skip counter with no
 	// match to move the regex counter alongside it.
 	skipsBefore := after.PrefilterSkips
-	_, matched = tracker.namesAWAF("X-Request-Id: 8f1a1c2d")
+	_, matched = tracker.namesAWAF("X-Request-Id: 8f1a1c2d", nil)
 	require.False(t, matched, "this header value names no WAF")
 	require.Greater(t, tracker.GetWAFMetrics().PrefilterSkips, skipsBefore,
 		"a prefilter skip the cache key causes is counted too")
@@ -374,6 +374,48 @@ func TestWAFCacheDoesNotReuseAVerdictAcrossASpanningSignature(t *testing.T) {
 				"only the page whose cookie names ExpressionEngine is counted as one")
 			require.Zero(t, tracker.GetWAFMetrics().CacheHits,
 				"no verdict is reused for a response whose dropped lines carry a signature literal")
+		})
+	}
+}
+
+// The same holds for a signature whose two parts are not both strong literals:
+// Squarespace needs " @" and "BRICK-50", and the "@" is what a per-request
+// header can hold while the body holds the rest. A line that supplies the part
+// the body lacks decides the verdict, so no verdict is reused for it.
+func TestWAFCacheDoesNotReuseAVerdictAcrossASquarespaceSignature(t *testing.T) {
+	page := func(requestID string) string {
+		return "HTTP/1.1 200 OK\r\nX-Request-Id: " + requestID + "\r\n\r\nBRICK-50"
+	}
+	named, plain := page("@ "), page("id")
+
+	orders := []struct {
+		name  string
+		pages []string
+	}{
+		{"the signature-bearing page first", []string{named, plain}},
+		{"the plain page first", []string{plain, named}},
+	}
+
+	for _, order := range orders {
+		t.Run(order.name, func(t *testing.T) {
+			tracker := NewTracker()
+			want := 0
+			for _, response := range order.pages {
+				tracker.TrackWAFDetected(response)
+				if _, matched, _ := tracker.wafDetector.DetectWAFWithStats(response); matched {
+					want++
+				}
+			}
+
+			counted := 0
+			for _, n := range tracker.GetStats().WAFStats {
+				counted += n
+			}
+			require.Equal(t, want, counted, "each response is counted as the detector counts it")
+			require.Equal(t, 1, tracker.GetStats().WAFStats["Squarespace"],
+				"only the response whose request id carries the @ is counted as Squarespace")
+			require.Zero(t, tracker.GetWAFMetrics().CacheHits,
+				"no verdict is reused when a dropped line supplies part of a signature")
 		})
 	}
 }
