@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/stretchr/testify/require"
@@ -446,4 +447,110 @@ func TestScanFiltersOnTheParsedTemplateWhenTheEntryIsStale(t *testing.T) {
 	loaded, err := store.LoadTemplatesWithTags([]string{path}, nil)
 	require.NoError(t, err, "could not load templates")
 	require.Len(t, loaded, 1, "a tag the entry does not describe must not drop the template from a scan")
+}
+
+// laxListingStore returns a store that lists templates with -no-strict-syntax,
+// so its index entries are validated under the lax policy.
+func laxListingStore(t *testing.T, root string, index *metadataindex.Index) *Store {
+	t.Helper()
+
+	options := testutils.DefaultOptions.Copy()
+	options.TemplateList = true
+	options.NoStrictSyntax = true
+
+	parser := templates.NewParser()
+	parser.NoStrictSyntax = true
+
+	store, err := New(&Config{
+		Catalog:         disk.NewCatalog(""),
+		ExecutorOptions: &protocols.ExecutorOptions{Options: options, Parser: parser},
+		Logger:          options.Logger,
+		MetadataIndex:   index,
+	})
+	require.NoError(t, err, "could not create loader")
+
+	store.finalTemplates = []string{root}
+
+	return store
+}
+
+// A lax parser's index is used for a listing: -no-strict-syntax must not turn
+// the index off, so a template the index describes as it is now is listed
+// without being parsed.
+//
+//nolint:paralleltest // the templates directory of the default config is shared
+func TestLaxListingAnswersFromTheIndex(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "lax.yaml")
+	source := listingTemplateSource("lax-first", "Lax First")
+	require.NoError(t, os.WriteFile(path, []byte(source), 0o600))
+
+	cfg := config.DefaultConfig
+	oldRoot := cfg.TemplatesDirectory
+	t.Cleanup(func() { cfg.SetTemplatesDir(oldRoot) })
+	cfg.SetTemplatesDir(root)
+
+	index, err := metadataindex.NewIndex(t.TempDir())
+	require.NoError(t, err, "could not create metadata index")
+	require.NoError(t, laxListingStore(t, root, index).LoadTemplatesOnlyMetadata())
+
+	// rewrite the file with content of the same length that does not parse, and
+	// put its modification time back, so the entry still describes the file
+	info, err := os.Stat(path)
+	require.NoError(t, err, "could not stat the template")
+	broken := "id: [lax-first" + strings.Repeat(" ", len(source)-len("id: [lax-first"))
+	require.Len(t, broken, len(source), "the rewrite keeps the size the index recorded")
+	require.NoError(t, os.WriteFile(path, []byte(broken), 0o600))
+	require.NoError(t, os.Chtimes(path, info.ModTime(), info.ModTime()))
+
+	store := laxListingStore(t, root, index)
+	require.NoError(t, store.LoadTemplatesOnlyMetadata(), "a lax listing must not parse a template the index describes")
+	require.Equal(t, []string{"lax-first"}, listedIDs(store))
+}
+
+// A listing that parses every template does not write the entries the index
+// already holds back into it. The index writes its cache file only when an
+// entry changed, so the file's modification time says whether anything was
+// recorded again.
+//
+//nolint:paralleltest // the templates directory of the default config is shared
+func TestParsingListingLeavesTheIndexClean(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "first.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(listingTemplateSource("clean-first", "Clean First")), 0o600))
+
+	cfg := config.DefaultConfig
+	oldRoot := cfg.TemplatesDirectory
+	t.Cleanup(func() { cfg.SetTemplatesDir(oldRoot) })
+	cfg.SetTemplatesDir(root)
+
+	indexDir := t.TempDir()
+	index, err := metadataindex.NewIndex(indexDir)
+	require.NoError(t, err, "could not create metadata index")
+	require.NoError(t, listingStore(t, root, index).LoadTemplatesOnlyMetadata())
+	require.NoError(t, index.Save(), "the listing recorded the template")
+
+	cacheFile := filepath.Join(indexDir, metadataindex.IndexFileName)
+	before, err := os.Stat(cacheFile)
+	require.NoError(t, err)
+	time.Sleep(20 * time.Millisecond)
+
+	// a -jsonl listing parses the template, and its entry is already recorded
+	options := testutils.DefaultOptions.Copy()
+	options.TemplateList = true
+	options.JSONL = true
+	store, err := New(&Config{
+		Catalog:         disk.NewCatalog(""),
+		ExecutorOptions: &protocols.ExecutorOptions{Options: options, Parser: templates.NewParser()},
+		Logger:          options.Logger,
+		MetadataIndex:   index,
+	})
+	require.NoError(t, err, "could not create loader")
+	store.finalTemplates = []string{root}
+	require.NoError(t, store.LoadTemplatesOnlyMetadata())
+	require.NoError(t, index.Save())
+
+	after, err := os.Stat(cacheFile)
+	require.NoError(t, err)
+	require.True(t, after.ModTime().Equal(before.ModTime()), "a parsing listing recorded an entry the index already held")
 }

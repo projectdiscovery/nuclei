@@ -448,8 +448,6 @@ func (store *Store) cacheValidatedMetadata(templatePath string, template *templa
 	// nor the stat below describes them, so a template that expands an include is
 	// left unvalidated: only the parse can tell whether an included file changed.
 	// The source the parser caches is the preprocessed text, so the file itself
-	// is what says whether an include was merged into the parse.
-	// The source the parser caches is the preprocessed text, so the file itself
 	// is what says whether an include was merged into the parse. A reread that
 	// fails leaves that question open, and an open question is not a validation:
 	// only the parse can answer it.
@@ -474,11 +472,6 @@ func (store *Store) cacheValidatedMetadata(templatePath string, template *templa
 	return metadata
 }
 
-// metadataValidForParser reports whether the index entry describes the file the
-// parser would read now. An entry validated under a different syntax policy does
-// not, and neither does any entry for a template parsed with include expansion:
-// its info comes from files the index does not describe, so only the parse can
-// tell whether they changed.
 // templateFileHasIncludes reports whether the template file carries an include
 // directive, which the parse merges into the template, and whether that could be
 // read at all.
@@ -491,13 +484,14 @@ func templateFileHasIncludes(templatePath string) (hasIncludes bool, known bool)
 	return yamlutil.HasIncludes(data), true
 }
 
+// metadataValidForParser reports whether the index entry describes the file the
+// parser would read now. An entry validated under a different syntax policy does
+// not, and neither does an entry for a parse that expanded an include, which
+// cacheValidatedMetadata records as unvalidated.
 func (store *Store) metadataValidForParser(metadata *index.Metadata) bool {
 	parser, ok := store.config.ExecutorOptions.Parser.(*templates.Parser)
-	if !ok || parser.NoStrictSyntax {
-		return false
-	}
 
-	return metadata.IsValidatedFor(true)
+	return ok && metadata.IsValidatedFor(!parser.NoStrictSyntax)
 }
 
 // fileStamp is the stat an entry records. It is taken before the template is
@@ -746,19 +740,24 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 			continue
 		}
 
-		templatesCache := store.parserCacheOnce()
-		if templatesCache != nil {
-			if template, source, _ := templatesCache.Has(templatePath); template != nil {
-				var metadata *index.Metadata
+		// An entry that survived metadataDescribesFile above already describes the
+		// file as it is now, and the filter was applied to it, so only a template
+		// with no entry is recorded again here.
+		if cachedMetadata == nil {
+			templatesCache := store.parserCacheOnce()
+			if templatesCache != nil {
+				if template, source, _ := templatesCache.Has(templatePath); template != nil {
+					var metadata *index.Metadata
 
-				if store.metadataIndex != nil {
-					metadata = store.cacheValidatedMetadata(templatePath, template, source, stamp)
-				} else {
-					metadata = index.NewMetadataFromTemplate(templatePath, template)
-				}
+					if store.metadataIndex != nil {
+						metadata = store.cacheValidatedMetadata(templatePath, template, source, stamp)
+					} else {
+						metadata = index.NewMetadataFromTemplate(templatePath, template)
+					}
 
-				if !indexFilter.Matches(metadata) {
-					continue
+					if !indexFilter.Matches(metadata) {
+						continue
+					}
 				}
 			}
 		}
