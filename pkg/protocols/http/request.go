@@ -45,6 +45,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hoststop"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -2262,9 +2263,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	exchangeStarted := time.Now()
 	// traceRequest writes the trace log line of this request with its detail.
 	// resp is the final response, nil when none came.
-	traceRequest := func(resp *http.Response, statusCode, responseBytes int, err error) {
+	traceRequest := func(resp *http.Response, statusCode, responseBytes int, stopped string, err error) {
 		output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(),
-			request.traceDetail(generatedRequest, resp, fromCache && !sent, exchangeStarted, exchangeDuration, statusCode, responseBytes), err)
+			request.traceDetail(generatedRequest, resp, fromCache && !sent, exchangeStarted, exchangeDuration, statusCode, responseBytes, stopped), err)
 	}
 	if generatedRequest.original.Pipeline {
 		// if request is a pipeline request, use the pipelined client
@@ -2728,7 +2729,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		if resp != nil {
 			errStatus = resp.StatusCode
 		}
-		traceRequest(resp, errStatus, -1, err)
+		traceRequest(resp, errStatus, -1, "", err)
 
 		// In case of interactsh markers and request times out, still send
 		// a callback event so in case we receive an interaction, correlation is possible.
@@ -2833,7 +2834,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		// fill buffers, read response body and reuse connection
 		if err := respChain.Fill(); err != nil {
 			if !traced {
-				traceRequest(resp, resp.StatusCode, -1, err)
+				traceRequest(resp, resp.StatusCode, -1, "", err)
 			}
 			return errors.Wrap(err, "could not generate response chain")
 		}
@@ -2903,6 +2904,42 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 
 		finalEvent := make(output.InternalEvent)
 
+		outputEvent := request.responseToDSLMap(respChain.Response(), input.MetaInput.Input, matchedURL, convUtil.String(dumpedRequest.data), fullResponseStr, bodyStr, headersStr, duration, generatedRequest.meta)
+		if request.keepsRawResponse() {
+			outputEvent["raw_body"] = respChain.RawBodyString()
+			outputEvent["raw_response"] = respChain.RawFullResponseString()
+		}
+		// add response fields to template context and merge templatectx variables to output event
+		request.options.AddTemplateVars(input.MetaInput, request.Type(), request.ID, outputEvent)
+		if request.options.HasTemplateCtx(input.MetaInput) {
+			outputEvent = generators.MergeMaps(outputEvent, request.options.GetTemplateCtx(input.MetaInput).GetAll())
+		}
+		// the analyzer's client is looked up by the host as sent, port included
+		analyzerHost := hostname
+		hostname = hostWithoutPort(hostname)
+		outputEvent["curl-command"] = curlCommand
+
+		// a response that matches a host stop rule stops the host: nothing more is
+		// sent to it, not even an analyzer's probes, and nothing is matched on the
+		// block page
+		var stopped string
+		stopCache, stopRules := request.options.HostErrorsCache.(*hoststop.Cache)
+		if stopRules && finalResponse {
+			if stopped = stopCache.Match(outputEvent, request.Match); stopped != "" {
+				// the address the checks before sending use, which follows a @Host
+				// override and the request's scheme
+				stopCache.Stop(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL()), stopped)
+				gologger.Warning().Msgf("[%s] Stopped all requests to %s: the response matched host stop rule %q", request.options.TemplateID, input.MetaInput.Input, stopped)
+			}
+		}
+		if !traced {
+			traceRequest(resp, statusCode, respChain.Body().Len(), stopped, nil)
+			traced = true
+		}
+		if stopped != "" {
+			return errx
+		}
+
 		if request.Analyzer != nil {
 			analyzer := analyzers.GetAnalyzer(request.Analyzer.Name)
 			// Reuse the request's client so the analyzer inherits its cookie jar,
@@ -2910,10 +2947,10 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			// fall back to a per-host lookup.
 			analyzerClient := executingClient
 			if analyzerClient == nil {
-				analyzerClient = request.getHTTPClientForHost(hostname)
+				analyzerClient = request.getHTTPClientForHost(analyzerHost)
 			}
 			if analyzerClient == nil {
-				gologger.Warning().Msgf("Could not get http client for analyzer %s on %s, skipping analysis\n", request.Analyzer.Name, hostname)
+				gologger.Warning().Msgf("Could not get http client for analyzer %s on %s, skipping analysis\n", request.Analyzer.Name, analyzerHost)
 			} else {
 				analysisMatched, analysisDetails, err := analyzer.Analyze(&analyzers.Options{
 					FuzzGenerated:      generatedRequest.fuzzGeneratedRequest,
@@ -2936,23 +2973,6 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			}
 		}
 
-		outputEvent := request.responseToDSLMap(respChain.Response(), input.MetaInput.Input, matchedURL, convUtil.String(dumpedRequest.data), fullResponseStr, bodyStr, headersStr, duration, generatedRequest.meta)
-		if request.keepsRawResponse() {
-			outputEvent["raw_body"] = respChain.RawBodyString()
-			outputEvent["raw_response"] = respChain.RawFullResponseString()
-		}
-		// add response fields to template context and merge templatectx variables to output event
-		request.options.AddTemplateVars(input.MetaInput, request.Type(), request.ID, outputEvent)
-		if request.options.HasTemplateCtx(input.MetaInput) {
-			outputEvent = generators.MergeMaps(outputEvent, request.options.GetTemplateCtx(input.MetaInput).GetAll())
-		}
-		hostname = hostWithoutPort(hostname)
-		outputEvent["curl-command"] = curlCommand
-
-		if !traced {
-			traceRequest(resp, statusCode, respChain.Body().Len(), nil)
-			traced = true
-		}
 		outputEvent["ip"] = outputIP(input.MetaInput.CustomIP, targetHost, hostname, getDialedIP)
 		if input.MetaInput.CustomIP == "" {
 			// try getting cname
@@ -3452,6 +3472,11 @@ func (request *Request) needsFullResponse(generatedRequest *generatedRequest) bo
 	if request.options != nil && request.options.GlobalMatchers != nil && request.options.GlobalMatchers.NeedsResponse() {
 		return true
 	}
+	if request.options != nil {
+		if stopCache, ok := request.options.HostErrorsCache.(*hoststop.Cache); ok && stopCache.NeedsResponse() {
+			return true
+		}
+	}
 	return false
 }
 
@@ -3510,8 +3535,9 @@ func authoredBodyKnownNames(ignoreList, values, payloads map[string]interface{},
 // none came, and fromProject is set when it came from the project file.
 // elapsed is the last exchange, as the template's `duration` measures it,
 // without the waits before or between attempts. responseBytes is -1 when no
-// response body was read.
-func (request *Request) traceDetail(generatedRequest *generatedRequest, resp *http.Response, fromProject bool, sentAt time.Time, elapsed time.Duration, statusCode, responseBytes int) *output.RequestDetail {
+// response body was read. stopped names the host stop rule the response
+// matched, if any.
+func (request *Request) traceDetail(generatedRequest *generatedRequest, resp *http.Response, fromProject bool, sentAt time.Time, elapsed time.Duration, statusCode, responseBytes int, stopped string) *output.RequestDetail {
 	if !request.options.Options.TraceLogDetail {
 		return nil
 	}
@@ -3528,6 +3554,7 @@ func (request *Request) traceDetail(generatedRequest *generatedRequest, resp *ht
 		ResponseBytes: responseBytes,
 		Duration:      elapsed,
 		SentAt:        sentAt,
+		Stopped:       stopped,
 	}
 	// The status and size are the final response's, so a followed redirect
 	// names the request that got it.

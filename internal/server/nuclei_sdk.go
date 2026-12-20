@@ -30,6 +30,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/globalmatchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hoststop"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/excludematchers"
 	browserEngine "github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
@@ -106,6 +107,13 @@ func newNucleiExecutor(opts *NucleiExecutorOptions) (*nucleiExecutor, error) {
 		cache.SetVerbose(opts.Options.Verbose)
 
 		executorOpts.HostErrorsCache = cache
+	}
+	if opts.Options.HostStopMatchersFile != "" {
+		rules, err := hoststop.Load(opts.Options.HostStopMatchersFile)
+		if err != nil {
+			return nil, err
+		}
+		executorOpts.HostErrorsCache = hoststop.New(executorOpts.HostErrorsCache, rules)
 	}
 
 	if opts.Options.HostBackoff {

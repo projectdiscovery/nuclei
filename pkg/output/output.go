@@ -656,6 +656,9 @@ type JSONLogRequest struct {
 	FinalURL      string     `json:"final_url,omitempty"`
 	FinalMethod   string     `json:"final_method,omitempty"`
 	ServedFrom    string     `json:"served_from,omitempty"`
+	// Stopped names the host stop matcher (-host-stop-matchers) that matched this
+	// response; no further requests are sent to the host after it.
+	Stopped string `json:"stopped,omitempty"`
 }
 
 // RequestDetail is what a protocol knows about one sent request beyond its URL
@@ -682,6 +685,8 @@ type RequestDetail struct {
 	// from: "shared" (another template's response to the same request),
 	// "cache" (the HTTP cache) or "project" (the project file).
 	ServedFrom string
+	// Stopped names the host stop matcher that matched the response, if any.
+	Stopped string
 }
 
 // RequestDetailWriter is implemented by writers that can log a request's detail.
@@ -736,6 +741,7 @@ func (w *StandardWriter) RequestWithDetail(templatePath, input, requestType stri
 		request.FinalURL = detail.FinalURL
 		request.FinalMethod = detail.FinalMethod
 		request.ServedFrom = detail.ServedFrom
+		request.Stopped = detail.Stopped
 	}
 	data, err := json.Marshal(request)
 	if err != nil {
