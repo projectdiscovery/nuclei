@@ -126,7 +126,7 @@ func highlight(values []string, snippetCharactersMatchPattern string, replaceToF
 	rows := strings.Join(values, "\n")
 	compiledPattern := regexp.MustCompile(snippetCharactersMatchPattern)
 
-	if compiledPattern.NumSubexp() == 1 || selfContainingRun(compiledPattern, rows, replaceToFunc) {
+	if compiledPattern.NumSubexp() == 1 {
 		return highlightOnce(rows, compiledPattern, replaceToFunc)
 	}
 
@@ -140,6 +140,7 @@ func highlight(values []string, snippetCharactersMatchPattern string, replaceToF
 	// rest, and a dump with two runs alternating would scan itself again for each
 	// match, which is the cost this rewrite exists to remove.
 	gone := make(map[string]bool)
+	original := rows
 	for _, submatch := range compiledPattern.FindAllStringSubmatch(rows, -1) {
 		var replaceFrom, replaceTo strings.Builder
 		for _, matchedValueWithSuffix := range submatch[1:] {
@@ -147,6 +148,12 @@ func highlight(values []string, snippetCharactersMatchPattern string, replaceToF
 			replaceTo.WriteString(replaceToFunc(matchedValueWithSuffix))
 		}
 		from, to := replaceFrom.String(), replaceTo.String()
+		if strings.Contains(to, from) {
+			// The coloured form holds the run again, so replacing it for every
+			// match doubles the text per match. Colour each match at its own
+			// position instead: the output stays proportional to the input.
+			return highlightOnce(original, compiledPattern, replaceToFunc)
+		}
 		if gone[from] {
 			continue
 		}
@@ -165,25 +172,6 @@ func highlight(values []string, snippetCharactersMatchPattern string, replaceToF
 	}
 
 	return strings.Split(rows, "\n")
-}
-
-// selfContainingRun reports whether colouring a run writes the run again: "32"
-// becomes "ESC[32m3...ESC[32m2...", which holds "32" twice. Replacing every
-// occurrence of such a run for every match doubles the text per match, which is
-// exponential in the number of matches and is what a remote response would cost.
-// Those runs are coloured once, at their own positions.
-func selfContainingRun(compiledPattern *regexp.Regexp, rows string, replaceToFunc func(v string) string) bool {
-	for _, submatch := range compiledPattern.FindAllStringSubmatch(rows, -1) {
-		var from, to strings.Builder
-		for _, matchedValueWithSuffix := range submatch[1:] {
-			from.WriteString(matchedValueWithSuffix)
-			to.WriteString(replaceToFunc(matchedValueWithSuffix))
-		}
-		if strings.Contains(to.String(), from.String()) {
-			return true
-		}
-	}
-	return false
 }
 
 // highlightOnce writes the coloured form of every match at its own position, so
