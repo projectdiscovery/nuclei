@@ -11,12 +11,13 @@
 //
 // Values move between requests through the template context. A request's
 // internal extractors write their values there, set() writes one from the
-// script, and every request sees the context as it stands when it starts. An
-// extractor that produced several values keeps the list in the context, and a
-// request that renders such a value renders the list as it stands, so a script
-// that wants one value at a time iterates the list itself. The `template`
-// object mirrors the same context, refreshed after every request, so a script
-// reads what an earlier request produced or set.
+// script, and an extractor that produced several values keeps the list in the
+// context. A request that does not iterate all values renders the first value
+// of such a list, while a request that iterates all values receives the whole
+// list and sends one request per value. A script that wants one value at a time
+// iterates the list itself. The `template` object mirrors the same context,
+// refreshed after every request, so a script reads what an earlier request
+// produced or set.
 //
 // A failed request is reported once for the whole flow. When the script finishes
 // without an error of its own, the executor collects the errors of the requests
