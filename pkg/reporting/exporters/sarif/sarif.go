@@ -209,37 +209,14 @@ func (exporter *Exporter) Export(event *output.ResultEvent) error {
 		vulnRating = fmt.Sprintf("%.1f", clampCVSSScore(classification.CVSSScore))
 	}
 
-	// Extra metadata if generated sarif is uploaded to GitHub security page
-	ghMeta := map[string]interface{}{
-		"tags":              buildRuleTags(event),
-		"security-severity": vulnRating,
-	}
-
-	// rule contain details of template
-	templateEvent := asWritten(event)
-	rule := sarif.ReportingDescriptor{
-		Id:      ruleID,
-		Name:    ruleName,
-		HelpUri: normalizeValue(event.TemplateURL),
-		ShortDescription: &sarif.MultiformatMessageString{
-			Text: ruleName,
-		},
-		FullDescription: &sarif.MultiformatMessageString{
-			Text: buildRuleDescription(templateEvent, ruleName),
-		},
-		Help: &sarif.MultiformatMessageString{
-			Text:     buildRuleHelpText(templateEvent),
-			Markdown: buildRuleHelpMarkdown(templateEvent, ruleName),
-		},
-		Properties: ghMeta,
-	}
-
-	// Add rule once and keep stable rule indices.
+	// Add rule once and keep stable rule indices. The descriptor carries the
+	// template's description and help text, so it is built only for the first
+	// result of a rule and reused for every later result of that template.
 	ruleIndex, found := exporter.rulemap[ruleID]
 	if !found {
 		ruleIndex = len(exporter.rules)
 		exporter.rulemap[ruleID] = ruleIndex
-		exporter.rules = append(exporter.rules, rule)
+		exporter.rules = append(exporter.rules, buildRule(event, ruleID, ruleName, vulnRating))
 	}
 
 	location := buildLocation(event, resultTarget)
@@ -312,6 +289,33 @@ func asWritten(event *output.ResultEvent) *output.ResultEvent {
 	written := *event
 	written.Info = *event.TemplateInfo
 	return &written
+}
+
+func buildRule(event *output.ResultEvent, ruleID, ruleName, vulnRating string) sarif.ReportingDescriptor {
+	// Extra metadata if generated sarif is uploaded to GitHub security page
+	ghMeta := map[string]interface{}{
+		"tags":              buildRuleTags(event),
+		"security-severity": vulnRating,
+	}
+
+	// rule contain details of template
+	templateEvent := asWritten(event)
+	return sarif.ReportingDescriptor{
+		Id:      ruleID,
+		Name:    ruleName,
+		HelpUri: normalizeValue(event.TemplateURL),
+		ShortDescription: &sarif.MultiformatMessageString{
+			Text: ruleName,
+		},
+		FullDescription: &sarif.MultiformatMessageString{
+			Text: buildRuleDescription(templateEvent, ruleName),
+		},
+		Help: &sarif.MultiformatMessageString{
+			Text:     buildRuleHelpText(templateEvent),
+			Markdown: buildRuleHelpMarkdown(templateEvent, ruleName),
+		},
+		Properties: ghMeta,
+	}
 }
 
 func buildRuleDescription(event *output.ResultEvent, ruleName string) string {
