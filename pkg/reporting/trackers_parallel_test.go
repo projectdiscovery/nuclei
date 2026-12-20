@@ -25,7 +25,7 @@ type slowTracker struct {
 }
 
 // trackerLoad counts the tracker calls in flight across every tracker of a
-// test, which is what the client's bound applies to.
+// test.
 type trackerLoad struct {
 	inFlight atomic.Int32
 	peak     atomic.Int32
@@ -137,8 +137,8 @@ func TestCreateIssueSkipsFilteredTracker(t *testing.T) {
 
 // A scan that reports to one tracker is not throttled: the trackers of one
 // result run together, and nothing bounds how many results report at once, so
-// four results reported together put sixteen calls in flight rather than
-// waiting on a slot shared across the scan.
+// eight results reported together put more than sixteen calls in flight rather
+// than waiting on a slot shared across the scan.
 func TestCreateIssueDoesNotBoundTrackerCallsAcrossResults(t *testing.T) {
 	load := &trackerLoad{}
 	trackerList := make([]Tracker, 0, 4)
