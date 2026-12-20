@@ -6,6 +6,7 @@ import (
 	"log"
 	"regexp"
 	"regexp/syntax"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -169,6 +170,51 @@ func (d *WafDetector) DetectWAF(content string) (string, bool) {
 // DetectWAFWithStats detects a WAF and reports the amount of regex work done.
 // The original compiled regex remains the source of truth. A regex is skipped
 // only when a conservatively derived, required literal is absent.
+// SignatureLiterals returns, sorted, the literals some signature requires that
+// this text carries. A header line that carries one can take part in a signature
+// that spans the line and the body: ExpressionEngine matches the cookie name
+// "exp_last_" and "Invalid URI" in the body, and neither part names the WAF on
+// its own. The WAF cache asks for them before it drops a per-request line, and
+// reuses no verdict for a response whose dropped lines carry any.
+func (d *WafDetector) SignatureLiterals(content string) []string {
+	if d == nil || d.regexCache == nil || content == "" {
+		return nil
+	}
+	var folded string
+	foldedOnce := false
+	seen := make(map[string]struct{})
+	for _, prefilter := range d.prefilterCache {
+		if prefilter.needsFoldCase && !foldedOnce {
+			folded, foldedOnce = canonicalFoldString(content), true
+		}
+		for _, clause := range prefilter.clauses {
+			// The strongest literal of the clause, not every literal in it: a
+			// clause also carries short optional fragments (" ", ":") that
+			// appear in any per-request value, and those say nothing.
+			needle := strongestLiteralNeedle(clause)
+			if needle.value == "" {
+				continue
+			}
+			haystack := content
+			if needle.foldCase {
+				haystack = folded
+			}
+			if strings.Contains(haystack, needle.value) {
+				seen[needle.value] = struct{}{}
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	literals := make([]string, 0, len(seen))
+	for literal := range seen {
+		literals = append(literals, literal)
+	}
+	sort.Strings(literals)
+	return literals
+}
+
 func (d *WafDetector) DetectWAFWithStats(content string) (string, bool, DetectionStats) {
 	var stats DetectionStats
 	if d == nil || d.regexCache == nil {

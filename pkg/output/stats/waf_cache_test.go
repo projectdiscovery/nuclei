@@ -164,7 +164,7 @@ func BenchmarkWAFCacheKey(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, _ = cache.key(response, nil)
+		_, _, _ = cache.key(response, nil)
 	}
 }
 
@@ -314,7 +314,7 @@ func TestTheCacheKeysHeaderLineWorkIsCounted(t *testing.T) {
 	tracker := NewTracker()
 	before := tracker.GetWAFMetrics()
 
-	matched := tracker.namesAWAF("X-Request-Id: yunsuo_session")
+	_, matched := tracker.namesAWAF("X-Request-Id: yunsuo_session")
 
 	after := tracker.GetWAFMetrics()
 	require.True(t, matched, "the detector names a WAF in this header value")
@@ -325,8 +325,55 @@ func TestTheCacheKeysHeaderLineWorkIsCounted(t *testing.T) {
 	// they are counted on their own: this input moves the skip counter with no
 	// match to move the regex counter alongside it.
 	skipsBefore := after.PrefilterSkips
-	matched = tracker.namesAWAF("X-Request-Id: 8f1a1c2d")
+	_, matched = tracker.namesAWAF("X-Request-Id: 8f1a1c2d")
 	require.False(t, matched, "this header value names no WAF")
 	require.Greater(t, tracker.GetWAFMetrics().PrefilterSkips, skipsBefore,
 		"a prefilter skip the cache key causes is counted too")
+}
+
+// A signature can span a header line and the body: ExpressionEngine matches the
+// cookie name "exp_last_" and "Invalid URI" in the body, and neither part names
+// the WAF on its own. The cache cannot prove that two responses like that share
+// a verdict, so it reuses none for them, and every response is counted as the
+// detector counts it, whichever order they arrive in.
+func TestWAFCacheDoesNotReuseAVerdictAcrossASpanningSignature(t *testing.T) {
+	page := func(cookie string) string {
+		body := "Invalid URI"
+		return "HTTP/1.1 403 Forbidden\r\n" +
+			"Set-Cookie: " + cookie + "\r\n" +
+			"Content-Type: text/html\r\n" +
+			"Content-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body
+	}
+	named, plain := page("exp_last_visit=1"), page("session=1")
+
+	orders := []struct {
+		name  string
+		pages []string
+	}{
+		{"the signature-bearing page first", []string{named, plain}},
+		{"the plain page first", []string{plain, named}},
+	}
+
+	for _, order := range orders {
+		t.Run(order.name, func(t *testing.T) {
+			tracker := NewTracker()
+			want := 0
+			for _, response := range order.pages {
+				tracker.TrackWAFDetected(response)
+				if _, matched, _ := tracker.wafDetector.DetectWAFWithStats(response); matched {
+					want++
+				}
+			}
+
+			counted := 0
+			for _, n := range tracker.GetStats().WAFStats {
+				counted += n
+			}
+			require.Equal(t, want, counted, "each response is counted as the detector counts it")
+			require.Equal(t, 1, tracker.GetStats().WAFStats["ExpressionEngine"],
+				"only the page whose cookie names ExpressionEngine is counted as one")
+			require.Zero(t, tracker.GetWAFMetrics().CacheHits,
+				"no verdict is reused for a response whose dropped lines carry a signature literal")
+		})
+	}
 }

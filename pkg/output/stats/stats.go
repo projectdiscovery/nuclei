@@ -75,14 +75,15 @@ func (t *Tracker) TrackErrorKind(errKind string) {
 }
 
 // namesAWAF reports whether the WAF detector matches a header line on its own,
-// which the cache key needs before it drops that line. The detector's work on
-// that line is counted like any other: the key runs it on every response, so a
-// metric that left it out under-reported what a scan spent on WAF analysis.
-func (t *Tracker) namesAWAF(line string) bool {
+// and which signature literals the line carries. The key needs both before it
+// drops that line: a line the detector does not match alone can still take part
+// in a signature that spans the line and the body. The detector's work on the
+// line is counted like any other, since the key runs it on every response.
+func (t *Tracker) namesAWAF(line string) ([]string, bool) {
 	_, matched, stats := t.wafDetector.DetectWAFWithStats(line)
 	t.wafRegexes.Add(uint64(stats.RegexEvaluations))
 	t.wafSkips.Add(uint64(stats.PrefilterSkips))
-	return matched
+	return t.wafDetector.SignatureLiterals(line), matched
 }
 
 // TrackWAFDetected tracks the waf detected of a request
@@ -94,8 +95,8 @@ func (t *Tracker) TrackWAFDetected(httpResponse string) {
 	// runs the detector over its volatile header lines, and that is analysis
 	// time the metrics were leaving out.
 	started := time.Now()
-	key, bodyLength := t.wafCache.key(httpResponse, t.namesAWAF)
-	if entry, ok := t.wafCache.get(key, bodyLength); ok {
+	key, bodyLength, reusable := t.wafCache.key(httpResponse, t.namesAWAF)
+	if entry, ok := t.wafCache.get(key, bodyLength); ok && reusable {
 		t.wafCalls.Add(1)
 		t.wafBytes.Add(uint64(len(httpResponse)))
 		t.wafHits.Add(1)
@@ -112,7 +113,9 @@ func (t *Tracker) TrackWAFDetected(httpResponse string) {
 	t.wafRegexes.Add(uint64(detectionStats.RegexEvaluations))
 	t.wafSkips.Add(uint64(detectionStats.PrefilterSkips))
 	t.wafDuration.Add(uint64(time.Since(started)))
-	t.wafCache.put(key, wafCacheEntry{bodyLength: bodyLength, id: id, found: ok})
+	if reusable {
+		t.wafCache.put(key, wafCacheEntry{bodyLength: bodyLength, id: id, found: ok})
+	}
 	if !ok {
 		return
 	}
@@ -183,7 +186,7 @@ var wafVolatileHeaders = []string{
 // namesAWAF reports whether the WAF detector matches a line on its own. The key
 // uses it to decide whether a per-request header can be dropped, since anything
 // the detector reads has to stay in the key.
-type namesAWAF func(line string) bool
+type namesAWAF func(line string) (literals []string, matched bool)
 
 // key fingerprints a response by its header lines with the per-request ones
 // dropped, its body, and the body's length. Hashing the whole response is what
@@ -192,11 +195,12 @@ type namesAWAF func(line string) bool
 // pass is what keeps a real page hitting, so the body is hashed only on a miss,
 // and it is hashed whole rather than sampled: a signature can sit anywhere, and
 // a page that differs only in the middle is a different verdict.
-func (c *wafCache) key(response string, namesWAF namesAWAF) (uint64, int) {
+func (c *wafCache) key(response string, namesWAF namesAWAF) (uint64, int, bool) {
 	headers, body := splitWAFResponse(response)
 
 	var hash maphash.Hash
 	hash.SetSeed(c.seed)
+	reusable := true
 	for len(headers) > 0 {
 		line := headers
 		if idx := strings.IndexByte(headers, '\n'); idx >= 0 {
@@ -212,7 +216,20 @@ func (c *wafCache) key(response string, namesWAF namesAWAF) (uint64, int) {
 			// name itself in a cookie value (yunsuo_session) or a header value,
 			// and dropping it would let two responses with different verdicts
 			// share a key.
-			if namesWAF == nil || !namesWAF(line) {
+			if namesWAF != nil {
+				literals, matched := namesWAF(line)
+				if !matched {
+					if len(literals) > 0 {
+						// The line names no WAF on its own, but it carries a
+						// literal some signature requires, so it can complete a
+						// signature that spans it and the body. Nothing in the
+						// key can prove two such responses share a verdict, so
+						// this response does not reuse one.
+						reusable = false
+					}
+					continue
+				}
+			} else {
 				continue
 			}
 		}
@@ -228,7 +245,7 @@ func (c *wafCache) key(response string, namesWAF namesAWAF) (uint64, int) {
 	var length [8]byte
 	binary.LittleEndian.PutUint64(length[:], uint64(len(body)))
 	_, _ = hash.Write(length[:])
-	return hash.Sum64(), len(body)
+	return hash.Sum64(), len(body), reusable
 }
 
 // splitWAFResponse returns the header block and the body of a raw HTTP
