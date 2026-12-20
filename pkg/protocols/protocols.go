@@ -158,7 +158,6 @@ type ExecutorOptions struct {
 	Flow string
 	// IsMultiProtocol is true if template has more than one protocol
 	IsMultiProtocol bool
-	// templateStore is a map which contains template context for each scan  (i.e input * template-id pair)
 	// templateCtxStore holds the template context of every scan. A workflow
 	// step's subtemplates run at the same time and share the options of their
 	// step, so the store is created by whichever of them asks for a template
@@ -294,15 +293,10 @@ func newTemplateCtxStore() *mapsutil.SyncLockMap[string, *contextargs.Context] {
 	}
 }
 
-// templateCtxStoreOrNil returns the store, if one was created.
-func (e *ExecutorOptions) templateCtxStoreOrNil() *mapsutil.SyncLockMap[string, *contextargs.Context] {
-	return e.templateCtxStore.Load()
-}
-
 // RemoveTemplateCtx removes template context of given scan from store
 func (e *ExecutorOptions) RemoveTemplateCtx(input *contextargs.MetaInput) {
 	scanId := input.GetScanHash(e.TemplateID)
-	if store := e.templateCtxStoreOrNil(); store != nil {
+	if store := e.templateCtxStore.Load(); store != nil {
 		store.Delete(scanId)
 	}
 }
@@ -310,7 +304,7 @@ func (e *ExecutorOptions) RemoveTemplateCtx(input *contextargs.MetaInput) {
 // HasTemplateCtx returns true if template context exists for given input
 func (e *ExecutorOptions) HasTemplateCtx(input *contextargs.MetaInput) bool {
 	scanId := input.GetScanHash(e.TemplateID)
-	if store := e.templateCtxStoreOrNil(); store != nil {
+	if store := e.templateCtxStore.Load(); store != nil {
 		return store.Has(scanId)
 	}
 	return false
