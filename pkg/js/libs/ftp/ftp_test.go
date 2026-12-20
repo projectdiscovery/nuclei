@@ -380,3 +380,36 @@ func TestFTPClient_Preliminary1yzReplies(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 257, pwdRes.Code)
 }
+
+func TestFTPClient_StartTLSClosesOnNon220Greeting(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	sawClientData := make(chan bool, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = fmt.Fprint(conn, "421 Service not available.\r\n")
+		buf := make([]byte, 16)
+		n, _ := conn.Read(buf)
+		sawClientData <- n > 0
+	}()
+
+	ctx := initFTPTestContext(t, "ftp-starttls-non220")
+	client := &Client{}
+	res, err := client.Connect(ctx, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port, ConnectOptions{StartTLS: true})
+	require.NoError(t, err)
+	require.False(t, res.Success)
+	require.Equal(t, 421, res.Code)
+	require.False(t, res.TLSEnabled)
+
+	// Connection must be closed so Login cannot send plaintext credentials.
+	_, err = client.Login(ctx, "admin", "secret")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "not connected")
+	require.False(t, <-sawClientData)
+}
