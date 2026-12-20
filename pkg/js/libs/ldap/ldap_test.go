@@ -210,7 +210,7 @@ func TestDecodeSID(t *testing.T) {
 		{
 			name:     "Valid SID with 48-bit authority exceeding int32",
 			input:    "\x01\x00\x00\x01\x00\x00\x00\x01",
-			expected: "S-1-4294967297",
+			expected: "S-1-0x000100000001",
 		},
 	}
 
@@ -289,7 +289,7 @@ func TestParseLdapEntryDecodesGeneralizedCurrentTime(t *testing.T) {
 	want := []string{
 		"2024-05-01 12:30:45 pm",
 		"2024-05-01 2:30:45 pm",
-		"2024-05-01 12:30:45 pm",
+		"2024-05-01 10:30:45 am",
 	}
 	if len(parsed.Attributes.CurrentTime) != len(want) {
 		t.Fatalf("got %d currentTime entries, want %d: %v", len(parsed.Attributes.CurrentTime), len(want), parsed.Attributes.CurrentTime)

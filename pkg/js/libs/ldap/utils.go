@@ -205,18 +205,13 @@ func decodeGeneralizedTimestamps(timestamps []string) []string {
 }
 
 func parseGeneralizedTime(timestamp string) (string, bool) {
-	layouts := []string{
-		"20060102150405.0Z",
-		"20060102150405Z",
-		"20060102150405.0-0700",
-		"20060102150405-0700",
+	// Z0700 matches "Z" or a +/-hhmm offset; time.Parse also accepts a
+	// fractional second that the layout leaves out.
+	t, err := time.Parse("20060102150405Z0700", timestamp)
+	if err != nil {
+		return "", false
 	}
-	for _, layout := range layouts {
-		if t, err := time.Parse(layout, timestamp); err == nil {
-			return t.Format("2006-01-02 3:4:5 pm"), true
-		}
-	}
-	return "", false
+	return t.UTC().Format("2006-01-02 3:4:5 pm"), true
 }
 
 // DecodeSID decodes a SID string
@@ -254,7 +249,11 @@ func DecodeSID(s string) string {
 	var builder strings.Builder
 	builder.WriteString("S-")
 	fmt.Fprintf(&builder, "%d-", revisionLvl)
-	fmt.Fprintf(&builder, "%d", authority)
+	if authority >= 1<<32 {
+		fmt.Fprintf(&builder, "0x%012x", authority)
+	} else {
+		fmt.Fprintf(&builder, "%d", authority)
+	}
 	for _, v := range subAuthorities {
 		fmt.Fprintf(&builder, "-%d", v)
 	}
