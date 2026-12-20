@@ -2387,7 +2387,13 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			_, _ = io.CopyN(io.Discard, resp.Body, drainReqSize)
 			_ = resp.Body.Close()
 		}
-		output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(), request.traceDetail(generatedRequest, timeStart, 0, -1), err)
+		// a response can come with an error (a redirect wait that failed): its
+		// status is still reported, its body is already closed
+		errStatus := 0
+		if resp != nil {
+			errStatus = resp.StatusCode
+		}
+		output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(), request.traceDetail(generatedRequest, timeStart, time.Since(timeStart), errStatus, -1), err)
 
 		// In case of interactsh markers and request times out, still send
 		// a callback event so in case we receive an interaction, correlation is possible.
@@ -2477,6 +2483,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	replayed := false
 	// The chain is walked from the final response back through its redirects.
 	finalResponse := true
+	// the trace log's duration ends once the final response is read, before
+	// an analyzer sends its own probes
+	var traceElapsed time.Duration
 
 	onceFunc := sync.OnceFunc(func() {
 		// if nuclei-project is enabled store the response if not previously done
@@ -2492,9 +2501,12 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		// fill buffers, read response body and reuse connection
 		if err := respChain.Fill(); err != nil {
 			if !traced {
-				output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(), request.traceDetail(generatedRequest, timeStart, resp.StatusCode, -1), err)
+				output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(), request.traceDetail(generatedRequest, timeStart, time.Since(timeStart), resp.StatusCode, -1), err)
 			}
 			return errors.Wrap(err, "could not generate response chain")
+		}
+		if !traced && traceElapsed == 0 {
+			traceElapsed = time.Since(timeStart)
 		}
 
 		// Cache response strings once per Fill() to avoid repeated allocs.
@@ -2608,7 +2620,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		outputEvent["curl-command"] = curlCommand
 
 		if !traced {
-			output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(), request.traceDetail(generatedRequest, timeStart, statusCode, respChain.Body().Len()), nil)
+			output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(), request.traceDetail(generatedRequest, timeStart, traceElapsed, statusCode, respChain.Body().Len()), nil)
 			traced = true
 		}
 		outputEvent["ip"] = outputIP(input.MetaInput.CustomIP, targetHost, hostname, getDialedIP)
@@ -3130,9 +3142,9 @@ func (request *Request) getEffectiveReadLimit() int {
 }
 
 // traceDetail returns what the trace log writes about a sent request with
-// -trace-log-detail, or nil without it. responseBytes is -1 when no response
-// body was read.
-func (request *Request) traceDetail(generatedRequest *generatedRequest, sentAt time.Time, statusCode, responseBytes int) *output.RequestDetail {
+// -trace-log-detail, or nil without it. elapsed runs from sentAt to the end of
+// the exchange; responseBytes is -1 when no response body was read.
+func (request *Request) traceDetail(generatedRequest *generatedRequest, sentAt time.Time, elapsed time.Duration, statusCode, responseBytes int) *output.RequestDetail {
 	if !request.options.Options.TraceLogDetail {
 		return nil
 	}
@@ -3147,7 +3159,7 @@ func (request *Request) traceDetail(generatedRequest *generatedRequest, sentAt t
 		Method:        method,
 		StatusCode:    statusCode,
 		ResponseBytes: responseBytes,
-		Duration:      time.Since(sentAt),
+		Duration:      elapsed,
 		SentAt:        sentAt,
 	}
 }
