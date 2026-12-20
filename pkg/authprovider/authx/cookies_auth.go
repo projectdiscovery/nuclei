@@ -23,29 +23,20 @@ func NewCookiesAuthStrategy(data *Secret) *CookiesAuthStrategy {
 
 // Apply applies the cookies auth strategy to the request
 func (s *CookiesAuthStrategy) Apply(req *http.Request) {
-	var names []string
-	for _, cookie := range s.Data.Cookies {
-		c := &http.Cookie{
-			Name:  cookie.Key,
-			Value: cookie.Value,
-		}
-		req.AddCookie(c)
-		names = append(names, cookie.Key)
-	}
-	markCookieAuth(req, names)
+	applyCookies(req, s.Data.Cookies)
 }
 
 // ApplyOnRR applies the cookies auth strategy to the retryable request
 func (s *CookiesAuthStrategy) ApplyOnRR(req *retryablehttp.Request) {
-	existingCookies := req.Cookies()
+	applyCookies(req.Request, s.Data.Cookies)
+}
 
-	for _, newCookie := range s.Data.Cookies {
-		for i, existing := range existingCookies {
-			if existing.Name == newCookie.Key {
-				existingCookies = slices.Delete(existingCookies, i, i+1)
-				break
-			}
-		}
+func applyCookies(req *http.Request, cookies []Cookie) {
+	existingCookies := req.Cookies()
+	for _, newCookie := range cookies {
+		existingCookies = slices.DeleteFunc(existingCookies, func(existing *http.Cookie) bool {
+			return existing.Name == newCookie.Key
+		})
 	}
 
 	// Clear and reset remaining cookies
@@ -55,12 +46,12 @@ func (s *CookiesAuthStrategy) ApplyOnRR(req *retryablehttp.Request) {
 	}
 	// Add new cookies
 	var names []string
-	for _, cookie := range s.Data.Cookies {
+	for _, cookie := range cookies {
 		req.AddCookie(&http.Cookie{
 			Name:  cookie.Key,
 			Value: cookie.Value,
 		})
 		names = append(names, cookie.Key)
 	}
-	markCookieAuth(req.Request, names)
+	markCookieAuth(req, names)
 }
