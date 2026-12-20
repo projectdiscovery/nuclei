@@ -198,13 +198,8 @@ func TestRecordExclusionCountsATargetItCouldNotRemove(t *testing.T) {
 func TestExclusionsCoverTargetsAddedLater(t *testing.T) {
 	input := newExcludeTestProvider(t, "https://kept.test/")
 
-	excluded := contextargs.NewMetaInput()
-	excluded.Input = "https://example.com/"
-	key, err := excluded.MarshalString()
-	require.NoError(t, err)
-
-	// Apply the exclusion the way the provider does, with the entry present.
-	input.excludedHosts[key] = struct{}{}
+	// Nothing stored matches, so no key is removed: only the exclusion index can
+	// refuse the later target.
 	input.excludeTargets([]string{"example.com"})
 
 	later := contextargs.NewMetaInput()
