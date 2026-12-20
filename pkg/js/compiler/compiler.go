@@ -3,6 +3,7 @@ package compiler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/projectdiscovery/goja"
@@ -88,6 +89,16 @@ type ExportedList []interface{}
 // ExportedJSON is a list element the script already encoded, kept as that string
 // so the protocol emits it as it is instead of encoding the Go value again.
 type ExportedJSON string
+
+// MarshalJSON writes the encoded element as it is. Without it a list holding one
+// encodes it as a JSON string, so an element that is an object reaches a matcher
+// as `"{\"a\":1}"` and no field of it can be read.
+func (e ExportedJSON) MarshalJSON() ([]byte, error) {
+	if json.Valid([]byte(e)) {
+		return []byte(e), nil
+	}
+	return json.Marshal(string(e))
+}
 
 // ExportedLists returns the lists a script exported with ExportAsList, keyed by
 // export name. Everything else a script exported is left out.

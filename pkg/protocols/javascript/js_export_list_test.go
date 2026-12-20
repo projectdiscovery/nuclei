@@ -262,3 +262,26 @@ func TestExportStillEmitsASingleEvent(t *testing.T) {
 	require.Contains(t, events[0].InternalEvent, "users")
 	require.IsType(t, "", events[0].InternalEvent["users"])
 }
+
+// A hole in the exported array is a null element, not a panic: three elements
+// still make three events, and the hole carries null.
+func TestExportAsListHoleIsANullElement(t *testing.T) {
+	request := &javascript.Request{
+		ID: "export-as-list-hole",
+		Code: `
+			const users = [{name: "a"}, , {name: "c"}];
+			ExportAsList("users", users);
+			Export("3 users");
+		`,
+	}
+
+	events, err := runJavascriptRequest(t, request)
+	require.NoError(t, err)
+	require.Len(t, events, 3)
+
+	var elements []string
+	for _, event := range events {
+		elements = append(elements, event.InternalEvent["users"].(string))
+	}
+	require.Equal(t, []string{`{"name":"a"}`, "null", `{"name":"c"}`}, elements)
+}

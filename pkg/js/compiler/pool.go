@@ -399,6 +399,11 @@ func createNewRuntime() *goja.Runtime {
 // sees it, so its fields keep the names the script and ExportAs use instead of
 // the json tags json.Marshal would write.
 func exportedListElement(element goja.Value, runtime *goja.Runtime) interface{} {
+	// A hole in the exported array has no value at that index, and reading it
+	// gives nil rather than undefined: it is a null element, not a panic.
+	if element == nil {
+		return ExportedJSON("null")
+	}
 	exported := element.Export()
 	switch typed := exported.(type) {
 	case string:
