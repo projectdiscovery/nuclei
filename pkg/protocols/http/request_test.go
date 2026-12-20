@@ -1920,6 +1920,10 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	if compiledThreads != 20 || maximum.Load() <= 1 {
 		t.Fatalf("memory guard applied more than once: compiled threads=%d, maximum concurrent requests=%d", compiledThreads, maximum.Load())
 	}
+	// The guarded peak is measured in this run, so the comparison below holds on
+	// any machine: how many requests a runner can put in flight at once depends
+	// on its cores, and a fixed floor measures the runner instead of the guard.
+	guardedMax := maximum.Load()
 
 	protocolstate.OverrideLowMemory(false)
 	maximum.Store(0)
@@ -1937,7 +1941,8 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	))
 	require.Equal(t, int32(8), total.Load())
 	require.Equal(t, int32(8), matched.Load())
-	require.Greater(t, maximum.Load(), int32(4))
+	require.Greater(t, maximum.Load(), guardedMax,
+		"the unguarded phase must put more requests in flight than the guarded one: guarded=%d unguarded=%d", guardedMax, maximum.Load())
 }
 
 func TestDefaultPayloadConcurrencyRespectsMemoryPressure(t *testing.T) {
