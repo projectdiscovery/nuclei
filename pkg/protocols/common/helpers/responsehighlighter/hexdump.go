@@ -119,9 +119,14 @@ func highlightAsciiSection(hexDump HighlightableHexDump, snippetToColor string) 
 // replaced every occurrence of each matched run in the whole dump rather than
 // the position the pattern found. Replacing a run a second time finds nothing
 // left to do, so each distinct run is replaced once instead of once per match,
-// which is the same bytes for a fraction of the work. A run whose coloured form
-// still contains the run ("32" becomes "ESC[32m3...") does not have that
-// property, and there the previous loop is followed match by match.
+// which is the same bytes for a fraction of the work.
+//
+// A run whose coloured form still contains the run ("32" becomes "ESC[32m3...")
+// is the one case where the output changes on purpose. The previous
+// implementation replaced those occurrences again on every later match, doubling
+// the text per match, which is exponential in the number of matches and is what
+// a remote response would choose. Such a run is coloured once at its own
+// position, like a one-character snippet, which bounds the output.
 func highlight(values []string, snippetCharactersMatchPattern string, replaceToFunc func(v string) string) []string {
 	rows := strings.Join(values, "\n")
 	compiledPattern := regexp.MustCompile(snippetCharactersMatchPattern)
