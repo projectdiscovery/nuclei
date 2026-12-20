@@ -1773,11 +1773,14 @@ func rewindRequestBody(req *retryablehttp.Request) {
 	req.Body = body
 }
 
-// sendDeadline bounds the exchange with a host. It is a timer rather than a
-// context deadline because a redirect takes its rate-limit slot inside the
-// request: the queueing a hop serves is the limiter's time, not the host's, so
-// the deadline moves out by the wait that actually happened. A hop that never
-// waited adds nothing, so no request is held longer than the exchange it has.
+// sendDeadline bounds the exchange with a host, and it is the one place the
+// reasoning for the whole chain lives: a redirect takes its rate-limit slot
+// inside the request, and that queueing is the limiter's time, not the host's. A
+// client clock would charge it to the exchange, and reserving room for it up
+// front would charge hops that never wait. So the chain runs on the caller's
+// deadline instead, as a timer rather than a context deadline, and the deadline
+// moves out by the wait a hop actually served: a hop that never waited adds
+// nothing, and no request is held longer than the exchange it has.
 type sendDeadline struct {
 	mu       sync.Mutex
 	deadline time.Time
@@ -1808,6 +1811,28 @@ func (d *sendDeadline) extend(waited time.Duration) {
 func (d *sendDeadline) stop() {
 	d.timer.Stop()
 	d.cancel(nil)
+}
+
+// chainBudget is the budget a request's redirect chain gets when the client no
+// longer keeps a clock of its own. It is the client's clock, which is what
+// chainTimeout reports, except for a request that brought a deadline of its
+// own: an @timeout is the request's, and the client's clock never shortened it,
+// since the annotation used to raise the client's budget to its value.
+func (request *Request) chainBudget(budget time.Duration, cause error) time.Duration {
+	if cause == ErrTimeoutAnnotationDeadline {
+		return budget
+	}
+
+	chain := request.chainTimeout()
+	if chain <= 0 {
+		return budget
+	}
+
+	if budget <= 0 || chain < budget {
+		return chain
+	}
+
+	return budget
 }
 
 // chainTimeout is the budget a client used to put on a whole redirect chain, in
@@ -1845,18 +1870,14 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		}
 		defer releaseBody()
 	}
-	// A redirect takes its rate-limit slot inside the request, so the chain has
-	// to keep the budget it had without counting that queueing: the deadline
-	// below moves out by the wait each hop actually serves. A request whose
-	// client keeps its own clock is unaffected, and a hop that never waits adds
-	// nothing.
+	// The chain keeps the budget it had without counting the queueing a hop
+	// serves: the deadline below moves out by the wait that happened (see
+	// sendDeadline). A request whose client keeps its own clock is unaffected.
 	sendBudget, sendCause := generatedRequest.sendTimeout, generatedRequest.sendTimeoutCause
 	if request.connConfiguration != nil && request.connConfiguration.NoChainTimeout {
-		if chain := request.chainTimeout(); chain > 0 && (sendBudget <= 0 || chain < sendBudget) {
-			sendBudget = chain
-			if sendCause == nil {
-				sendCause = ErrHttpEngineRequestDeadline
-			}
+		sendBudget = request.chainBudget(sendBudget, sendCause)
+		if sendCause == nil && sendBudget > 0 {
+			sendCause = ErrHttpEngineRequestDeadline
 		}
 	}
 	if sendBudget > 0 && generatedRequest.request != nil {

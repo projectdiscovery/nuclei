@@ -246,11 +246,8 @@ type Configuration struct {
 	// NoTimeout disables http request timeout for context based usage
 	NoTimeout bool
 	// NoChainTimeout leaves the client without a clock of its own, so the
-	// caller's deadline is the only bound on the whole redirect chain. A
-	// redirect takes its rate-limit slot inside the request, and that queueing
-	// is the limiter's time rather than the host's: a clock here would charge
-	// it to the exchange, and reserving room for it up front would charge hops
-	// that never wait.
+	// caller's deadline is the only bound on the whole redirect chain. The
+	// reasoning is on sendDeadline in pkg/protocols/http.
 	NoChainTimeout bool
 	// DisableCookie disables cookie reuse for the http client (cookiejar impl)
 	DisableCookie bool
@@ -443,10 +440,9 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 	if configuration.ResponseHeaderTimeout > 0 && configuration.ResponseHeaderTimeout > retryableHttpOptions.Timeout {
 		retryableHttpOptions.Timeout = configuration.ResponseHeaderTimeout
 	}
-	// A redirect takes its rate-limit slot inside the request, so the queueing a
-	// hop waits for would be charged to whichever clock here covers the chain.
-	// The caller owns that deadline instead: it moves out by the wait that
-	// actually happened, and nothing is reserved for hops that never wait.
+	// A clock here would charge a hop's rate-limit queueing to the exchange, so
+	// the caller's deadline covers the chain instead (see sendDeadline in
+	// pkg/protocols/http).
 	if configuration.NoChainTimeout {
 		retryableHttpOptions.Timeout = 0
 	}
