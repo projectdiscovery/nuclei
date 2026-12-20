@@ -57,6 +57,13 @@ func TestReadsRevoked(t *testing.T) {
 		{name: "matcher part revoked", operators: operators.Operators{Matchers: []*matchers.Matcher{{Type: matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher}, Part: "revoked", Words: []string{"true"}}}}, wantChecks: true},
 		{name: "json extractor reads revoked", operators: operators.Operators{Extractors: []*extractors.Extractor{{Type: extractors.ExtractorTypeHolder{ExtractorType: extractors.JSONExtractor}, JSON: []string{".revoked"}}}}, wantChecks: true},
 		{name: "json extractor on other field", operators: operators.Operators{Extractors: []*extractors.Extractor{{Type: extractors.ExtractorTypeHolder{ExtractorType: extractors.JSONExtractor}, JSON: []string{".issuer_org[0]"}}}}},
+		{name: "json extractor of the whole response", operators: operators.Operators{Extractors: []*extractors.Extractor{{Type: extractors.ExtractorTypeHolder{ExtractorType: extractors.JSONExtractor}, JSON: []string{"."}}}}, wantChecks: true},
+		{name: "dsl extractor of the response", operators: operators.Operators{Extractors: []*extractors.Extractor{{Type: extractors.ExtractorTypeHolder{ExtractorType: extractors.DSLExtractor}, DSL: []string{"response"}}}}, wantChecks: true},
+		{name: "word matcher on the response", operators: operators.Operators{Matchers: []*matchers.Matcher{{Type: matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher}, Words: []string{"nginx"}}}}, wantChecks: true},
+		{name: "hex word matcher on the response", operators: operators.Operators{Matchers: []*matchers.Matcher{{Type: matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher}, Part: "response", Encoding: "hex", Words: []string{"227265766f6b6564223a74727565"}}}}, wantChecks: true},
+		{name: "word matcher on another field", operators: operators.Operators{Matchers: []*matchers.Matcher{{Type: matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher}, Part: "subject_cn", Words: []string{"nginx"}}}}},
+		{name: "llm matcher with inputs", operators: operators.Operators{Matchers: []*matchers.Matcher{{Type: matchers.MatcherTypeHolder{MatcherType: matchers.LLMMatcher}, Prompt: "same certificate?", Inputs: []string{"{{subject_cn}}", "{{issuer_cn}}"}}}}, wantChecks: true},
+		{name: "llm prompt reads revoked", operators: operators.Operators{Matchers: []*matchers.Matcher{{Type: matchers.MatcherTypeHolder{MatcherType: matchers.LLMMatcher}, Part: "subject_cn", Prompt: "is {{revoked}} true?"}}}, wantChecks: true},
 		{name: "multi-protocol template", multi: true, wantChecks: true},
 		{name: "flow template", flow: "ssl()", wantChecks: true},
 	}
@@ -70,6 +77,14 @@ func TestReadsRevoked(t *testing.T) {
 			require.Equal(t, tt.wantChecks, request.readsRevoked())
 		})
 	}
+}
+
+func TestClusterKeySeparatesRevocationReaders(t *testing.T) {
+	newRequest := func(expression string) *Request {
+		return &Request{Address: "{{Hostname}}", Operators: operators.Operators{Matchers: []*matchers.Matcher{dslMatcher(expression)}}}
+	}
+	require.Equal(t, newRequest("expired == true").TmplClusterKey(), newRequest("self_signed == true").TmplClusterKey())
+	require.NotEqual(t, newRequest("expired == true").TmplClusterKey(), newRequest("revoked == true").TmplClusterKey())
 }
 
 // TestRevocationCheckOnlyWhenRead serves a certificate whose CRL distribution
