@@ -75,10 +75,10 @@ var DefaultOptions = &types.Options{
 	CustomHeaders:         []string{},
 	InteractshURL:         "https://oast.fun",
 	InteractionsCacheSize: 5000,
-	InteractionsEviction:  1,
-	// Closing an interactsh client waits for the cooldown and pending request
-	// eviction deadlines. Unit tests use a fake server that never sends
-	// callbacks, so keep both short to avoid waiting for nothing.
+	InteractionsEviction:  60,
+	// Closing an interactsh client sleeps for the cooldown, waiting on callbacks
+	// that a unit test never receives, so every test generating an oast url paid
+	// five seconds for nothing.
 	InteractionsCoolDownPeriod: 0,
 	InteractionsPollDuration:   5,
 	GitHubTemplateRepo:         []string{},

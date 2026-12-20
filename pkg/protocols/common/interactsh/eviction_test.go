@@ -82,27 +82,6 @@ func TestClientCloseWaitsForPendingEvictionDeadline(t *testing.T) {
 	require.Less(t, elapsed, 2*time.Second)
 }
 
-func TestClientCloseWaitsForDefaultEvictionDeadline(t *testing.T) {
-	t.Parallel()
-
-	options := DefaultOptions(nil, nil, nil)
-	options.CooldownPeriod = 0
-	options.Eviction = 75 * time.Millisecond
-	client, err := New(options)
-	require.NoError(t, err)
-	client.setHostname("oast.example")
-
-	client.RequestEvent([]string{"pending.oast.example"}, &RequestData{
-		Event: &output.InternalWrappedEvent{InternalEvent: output.InternalEvent{}},
-	})
-
-	start := time.Now()
-	client.Close()
-	elapsed := time.Since(start)
-	require.GreaterOrEqual(t, elapsed, 50*time.Millisecond)
-	require.Less(t, elapsed, 2*time.Second)
-}
-
 func TestRequestScopeCloseWaitsForItsEvictionDeadline(t *testing.T) {
 	t.Parallel()
 

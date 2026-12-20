@@ -422,9 +422,9 @@ func (c *Client) URL() (string, error) {
 const closeWaitPollInterval = 100 * time.Millisecond
 
 // waitForPending waits until minimumWait has passed and the pending
-// registrations in ids are gone from the request cache, or their eviction
-// deadlines have passed. Each registration is waited on at most until its
-// own deadline.
+// registrations in ids with a per-request deadline are gone from the request
+// cache or past their deadline. Each such registration is waited on at most
+// until its own deadline.
 func (c *Client) waitForPending(ids []string, minimumWait time.Duration) {
 	var minimumUntil time.Time
 	if minimumWait > 0 {
@@ -599,7 +599,10 @@ func (c *Client) RequestEvent(interactshURLs []string, data *RequestData) {
 	c.initializeCaches()
 	c.dropExpiredRequests()
 	eviction := c.evictionFor(data)
-	data.deadline = time.Now().Add(eviction)
+	// Only a template's own eviction extends the wait on close.
+	if data.Eviction > 0 {
+		data.deadline = time.Now().Add(eviction)
+	}
 	for _, interactshURL := range interactshURLs {
 		id := strings.TrimRight(strings.TrimSuffix(interactshURL, c.getHostname()), ".")
 
