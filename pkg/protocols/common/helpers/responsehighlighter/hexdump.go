@@ -33,11 +33,22 @@ func (hexDump HighlightableHexDump) len() int {
 }
 
 func (hexDump HighlightableHexDump) String() string {
-	var result string
+	// Sized up front: a dump built with += costs the square of its row count.
+	size := 0
 	for i := 0; i < hexDump.len(); i++ {
-		result += hexDump.index[i] + hexDump.hex[i] + "|" + hexDump.ascii[i] + "|\n"
+		size += len(hexDump.index[i]) + len(hexDump.hex[i]) + len(hexDump.ascii[i]) + 3
 	}
-	return result
+
+	var result strings.Builder
+	result.Grow(size)
+	for i := 0; i < hexDump.len(); i++ {
+		result.WriteString(hexDump.index[i])
+		result.WriteString(hexDump.hex[i])
+		result.WriteString("|")
+		result.WriteString(hexDump.ascii[i])
+		result.WriteString("|\n")
+	}
+	return result.String()
 }
 
 func toHighLightedHexDump(hexDump, snippetToHighlight string) (HighlightableHexDump, error) {
@@ -97,19 +108,40 @@ func highlightAsciiSection(hexDump HighlightableHexDump, snippetToColor string) 
 	return hexDump
 }
 
+// highlight colours every match of the pattern in the joined rows. The matches
+// are walked once and the result is built in one pass: replacing the whole text
+// once per match, as this did, costs the square of the dump size, and a 10 KB
+// body is already about 500 rows.
 func highlight(values []string, snippetCharactersMatchPattern string, replaceToFunc func(v string) string) []string {
 	rows := strings.Join(values, "\n")
 	compiledPattern := regexp.MustCompile(snippetCharactersMatchPattern)
-	for _, submatch := range compiledPattern.FindAllStringSubmatch(rows, -1) {
-		var replaceTo string
-		var replaceFrom string
-		for _, matchedValueWithSuffix := range submatch[1:] {
-			replaceFrom += matchedValueWithSuffix
-			replaceTo += replaceToFunc(matchedValueWithSuffix)
-		}
-		rows = strings.ReplaceAll(rows, replaceFrom, replaceTo)
+	matches := compiledPattern.FindAllStringSubmatchIndex(rows, -1)
+	if len(matches) == 0 {
+		return strings.Split(rows, "\n")
 	}
-	return strings.Split(rows, "\n")
+
+	var result strings.Builder
+	result.Grow(len(rows))
+	written := 0
+	for _, match := range matches {
+		// A match that starts inside one already written belongs to a coloured
+		// run, which the pattern cannot match again.
+		if match[0] < written {
+			continue
+		}
+
+		result.WriteString(rows[written:match[0]])
+		for group := 2; group+1 < len(match); group += 2 {
+			if match[group] < 0 {
+				continue
+			}
+			result.WriteString(replaceToFunc(rows[match[group]:match[group+1]]))
+		}
+		written = match[1]
+	}
+	result.WriteString(rows[written:])
+
+	return strings.Split(result.String(), "\n")
 }
 
 func HasBinaryContent(input string) bool {
