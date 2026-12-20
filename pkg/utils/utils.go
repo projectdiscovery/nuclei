@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -55,13 +56,57 @@ type RemoteTemplateSnapshotStore interface {
 	SetRemoteTemplateSnapshot(rawURL string, data []byte) []byte
 }
 
+// RemoteTemplateSnapshots holds accepted remote template responses for one
+// validation policy so stores sharing a parser can reuse them without sharing
+// entries across different allowlists.
+type RemoteTemplateSnapshots struct {
+	snapshots sync.Map
+}
+
+func (s *RemoteTemplateSnapshots) GetRemoteTemplateSnapshot(rawURL string) ([]byte, bool) {
+	if s == nil {
+		return nil, false
+	}
+	v, ok := s.snapshots.Load(rawURL)
+	if !ok {
+		return nil, false
+	}
+	data, ok := v.([]byte)
+	return data, ok
+}
+
+func (s *RemoteTemplateSnapshots) SetRemoteTemplateSnapshot(rawURL string, data []byte) []byte {
+	if s == nil {
+		return data
+	}
+	stored, _ := s.snapshots.LoadOrStore(rawURL, append([]byte(nil), data...))
+	if existing, ok := stored.([]byte); ok {
+		return existing
+	}
+	return data
+}
+
+// RemoteTemplatePolicyKey returns a stable key for an effective domain allowlist.
+func RemoteTemplatePolicyKey(domains []string) string {
+	normalized := make([]string, 0, len(domains))
+	for _, domain := range domains {
+		domain = strings.ToLower(strings.TrimSpace(domain))
+		if domain != "" {
+			normalized = append(normalized, domain)
+		}
+	}
+	slices.Sort(normalized)
+	normalized = slices.Compact(normalized)
+	return strings.Join(normalized, "\n")
+}
+
 // RemoteValidatingCatalog wraps a catalog.Catalog with a RemoteURLValidator so
 // remote URL fetches validate every redirect hop against the active policy and
 // retain execution-local snapshots of accepted remote templates.
 type RemoteValidatingCatalog struct {
 	catalog.Catalog
 	Validate  func(rawURL string) error
-	snapshots sync.Map
+	snapshots *RemoteTemplateSnapshots
 }
 
 func (c *RemoteValidatingCatalog) ValidateRemoteURL(rawURL string) error {
@@ -75,35 +120,36 @@ func (c *RemoteValidatingCatalog) GetRemoteTemplateSnapshot(rawURL string) ([]by
 	if c == nil {
 		return nil, false
 	}
-	v, ok := c.snapshots.Load(rawURL)
-	if !ok {
-		return nil, false
-	}
-	data, ok := v.([]byte)
-	return data, ok
+	return c.snapshots.GetRemoteTemplateSnapshot(rawURL)
 }
 
 func (c *RemoteValidatingCatalog) SetRemoteTemplateSnapshot(rawURL string, data []byte) []byte {
 	if c == nil {
 		return data
 	}
-	stored, _ := c.snapshots.LoadOrStore(rawURL, append([]byte(nil), data...))
-	if existing, ok := stored.([]byte); ok {
-		return existing
-	}
-	return data
+	return c.snapshots.SetRemoteTemplateSnapshot(rawURL, data)
 }
 
 // WithRemoteURLValidator binds cat to validate, unwrapping any prior
 // RemoteValidatingCatalog so stale allowlist callbacks are never preserved.
 func WithRemoteURLValidator(cat catalog.Catalog, validate func(string) error) *RemoteValidatingCatalog {
+	return WithRemoteURLValidatorSnapshots(cat, validate, nil)
+}
+
+// WithRemoteURLValidatorSnapshots binds cat to validate with shared snapshots
+// for the active validation policy. A nil snapshots store creates a fresh one.
+func WithRemoteURLValidatorSnapshots(cat catalog.Catalog, validate func(string) error, snapshots *RemoteTemplateSnapshots) *RemoteValidatingCatalog {
 	base := cat
 	if existing, ok := cat.(*RemoteValidatingCatalog); ok {
 		base = existing.Catalog
 	}
+	if snapshots == nil {
+		snapshots = &RemoteTemplateSnapshots{}
+	}
 	return &RemoteValidatingCatalog{
-		Catalog:  base,
-		Validate: validate,
+		Catalog:   base,
+		Validate:  validate,
+		snapshots: snapshots,
 	}
 }
 

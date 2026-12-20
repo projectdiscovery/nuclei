@@ -339,3 +339,52 @@ http:
 		t.Fatalf("expected only remotetag from accepted snapshot, got %v", shadowTags)
 	}
 }
+
+func TestSharedParserReusesRemoteTemplateSnapshotAcrossStores(t *testing.T) {
+	const validTemplate = `id: shared-remote-snapshot
+info:
+  name: Shared Remote Snapshot
+  author: tester
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(validTemplate))
+	}))
+	defer srv.Close()
+
+	baseStore, _ := newWorkflowValidateStore(t, "shared-remote-snapshot-base", nil)
+	tplURL := srv.URL + "/shared.yaml"
+	newStore := func(id string) *Store {
+		options := baseStore.config.ExecutorOptions.Options.Copy()
+		options.RemoteTemplateDomainList = []string{serverHost(t, srv.URL)}
+		options.Templates = []string{tplURL}
+		cfg := NewConfig(options, baseStore.config.ExecutorOptions.Catalog, baseStore.config.ExecutorOptions)
+		cfg.StoreId = id
+		store, err := New(cfg)
+		if err != nil {
+			t.Fatalf("unexpected New error for %s: %v", id, err)
+		}
+		return store
+	}
+
+	first := newStore("shared-remote-store-1")
+	second := newStore("shared-remote-store-2")
+	if err := first.LoadTemplatesOnlyMetadata(); err != nil {
+		t.Fatalf("unexpected first LoadTemplatesOnlyMetadata error: %v", err)
+	}
+	if err := second.LoadTemplatesOnlyMetadata(); err != nil {
+		t.Fatalf("unexpected second LoadTemplatesOnlyMetadata error: %v", err)
+	}
+	if len(first.Templates()) != 1 || len(second.Templates()) != 1 {
+		t.Fatalf("expected both stores to load the remote template, got %d and %d", len(first.Templates()), len(second.Templates()))
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("expected shared parser stores to fetch the URL once, got %d", got)
+	}
+}

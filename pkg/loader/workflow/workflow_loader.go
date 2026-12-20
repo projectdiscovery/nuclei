@@ -74,6 +74,10 @@ func NewLoader(options *protocols.ExecutorOptions) (model.WorkflowLoader, error)
 		configuredDomains = options.Options.RemoteTemplateDomainList
 	}
 	allowedDomains := config.EffectiveRemoteTemplateDomains(configuredDomains)
+	var snapshots *utils.RemoteTemplateSnapshots
+	if parser, ok := options.Parser.(*templates.Parser); ok && parser != nil {
+		snapshots = parser.RemoteSnapshots(utils.RemoteTemplatePolicyKey(allowedDomains))
+	}
 	loader := &workflowLoader{
 		pathFilter:     pathFilter,
 		tagFilter:      tagFilter,
@@ -81,9 +85,9 @@ func NewLoader(options *protocols.ExecutorOptions) (model.WorkflowLoader, error)
 		options:        options,
 		parsed:         make(map[string]*templates.Template),
 		allowedDomains: allowedDomains,
-		remoteCatalog: utils.WithRemoteURLValidator(options.Catalog, func(rawURL string) error {
+		remoteCatalog: utils.WithRemoteURLValidatorSnapshots(options.Catalog, func(rawURL string) error {
 			return config.ValidateRemoteTemplateURL(rawURL, allowedDomains)
-		}),
+		}, snapshots),
 	}
 	loader.templatesDirectoryPaths = sync.OnceValue(loader.listTemplatesDirectory)
 	return loader, nil

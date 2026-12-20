@@ -119,9 +119,13 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 		}); ok && provider.MatchesRemoteTemplateDomains(allowedDomains) {
 			parseOpts.Catalog = provider.RemoteCatalog()
 		} else {
-			parseOpts.Catalog = utils.WithRemoteURLValidator(parseOpts.Catalog, func(rawURL string) error {
+			var snapshots *utils.RemoteTemplateSnapshots
+			if parser, ok := parseOpts.Parser.(*Parser); ok && parser != nil {
+				snapshots = parser.RemoteSnapshots(utils.RemoteTemplatePolicyKey(allowedDomains))
+			}
+			parseOpts.Catalog = utils.WithRemoteURLValidatorSnapshots(parseOpts.Catalog, func(rawURL string) error {
 				return config.ValidateRemoteTemplateURL(rawURL, allowedDomains)
-			})
+			}, snapshots)
 		}
 		template, err := Parse(path, preprocessor, parseOpts)
 		if err != nil {

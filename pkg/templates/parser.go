@@ -36,6 +36,10 @@ type Parser struct {
 
 	compiledTemplatesLoadGroup singleflight.Group
 
+	// remoteSnapshots holds accepted remote template responses per validation
+	// policy so stores sharing this parser avoid refetching the same URL.
+	remoteSnapshots map[string]*utils.RemoteTemplateSnapshots
+
 	sync.Mutex
 }
 
@@ -83,6 +87,23 @@ func (p *Parser) Purge() {
 	defer p.Unlock()
 	p.parsedTemplatesCache.Purge()
 	p.compiledTemplatesCache.Purge()
+	p.remoteSnapshots = nil
+}
+
+// RemoteSnapshots returns the remote template snapshot store shared by all
+// callers using this parser under the same validation policy.
+func (p *Parser) RemoteSnapshots(policyKey string) *utils.RemoteTemplateSnapshots {
+	p.Lock()
+	defer p.Unlock()
+	if p.remoteSnapshots == nil {
+		p.remoteSnapshots = make(map[string]*utils.RemoteTemplateSnapshots)
+	}
+	snapshots, ok := p.remoteSnapshots[policyKey]
+	if !ok {
+		snapshots = &utils.RemoteTemplateSnapshots{}
+		p.remoteSnapshots[policyKey] = snapshots
+	}
+	return snapshots
 }
 
 // PurgeCompiled releases execution-specific compiled templates without

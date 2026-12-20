@@ -165,10 +165,16 @@ func New(cfg *Config) (*Store, error) {
 	validateRemoteURL := func(rawURL string) error {
 		return config.ValidateRemoteTemplateURL(rawURL, effectiveDomains)
 	}
+	var snapshots *utils.RemoteTemplateSnapshots
+	if cfg.ExecutorOptions != nil {
+		if parser, ok := cfg.ExecutorOptions.Parser.(*templates.Parser); ok && parser != nil {
+			snapshots = parser.RemoteSnapshots(utils.RemoteTemplatePolicyKey(effectiveDomains))
+		}
+	}
 	if cfg.Catalog != nil {
-		cfg.Catalog = utils.WithRemoteURLValidator(cfg.Catalog, validateRemoteURL)
+		cfg.Catalog = utils.WithRemoteURLValidatorSnapshots(cfg.Catalog, validateRemoteURL, snapshots)
 	} else if cfg.ExecutorOptions != nil && cfg.ExecutorOptions.Catalog != nil {
-		cfg.Catalog = utils.WithRemoteURLValidator(cfg.ExecutorOptions.Catalog, validateRemoteURL)
+		cfg.Catalog = utils.WithRemoteURLValidatorSnapshots(cfg.ExecutorOptions.Catalog, validateRemoteURL, snapshots)
 	}
 
 	store := &Store{
