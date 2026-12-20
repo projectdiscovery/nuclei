@@ -56,7 +56,7 @@ func toBytes(v any) ([]byte, error) {
 		for i, elem := range data {
 			b, ok := toByte(elem)
 			if !ok {
-				return nil, fmt.Errorf("invalid byte value at index %d: %v (%T)", i, elem, elem)
+				return nil, fmt.Errorf("invalid byte value at index %d (%T)", i, elem)
 			}
 			out[i] = b
 		}

@@ -93,6 +93,7 @@ func TestNewBufferRejectsInvalidInputs(t *testing.T) {
 		{"array byte overflow", `new Buffer([256])`},
 		{"array fractional number", `new Buffer([1.5])`},
 		{"array non-numeric element", `new Buffer(["a"])`},
+		{"cyclic array", `const a = []; a[0] = a; new Buffer(a)`},
 	}
 
 	for _, tc := range tests {
