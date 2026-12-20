@@ -80,12 +80,10 @@ func (r *requestGenerator) defaultRequestVars(parsed *urlutil.URL, hasTrailingSl
 	seen := r.lastDefaultVarsKey == key
 	r.lastDefaultVarsKey = key
 	if seen && len(r.defaultVars) < maxCachedDefaultVars {
-		if _, exists := r.defaultVars[key]; !exists {
-			if r.defaultVars == nil {
-				r.defaultVars = make(map[defaultVarsKey]map[string]interface{}, 1)
-			}
-			r.defaultVars[key] = maps.Clone(vars)
+		if r.defaultVars == nil {
+			r.defaultVars = make(map[defaultVarsKey]map[string]interface{}, 1)
 		}
+		r.defaultVars[key] = maps.Clone(vars)
 	}
 	return vars
 }
