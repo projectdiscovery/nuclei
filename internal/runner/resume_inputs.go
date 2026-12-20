@@ -9,7 +9,6 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
-	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
 // inputsDigest identifies the ordered list of inputs a scan iterates, which is
@@ -108,9 +107,9 @@ func (r *Runner) applyInputsDigest() {
 		return
 	}
 
-	// The dropped positions took the skip ranges with them. Without this the
-	// scan would still skip the targets of a list it no longer iterates.
-	r.resumeCfg.Compile()
+	// The dropped entries took their skip ranges with them: the checkpoint now
+	// holds no positions, so nothing has to be recompiled for the scan to run
+	// every target of the list it iterates.
 	if r.Logger != nil {
 		r.Logger.Warning().Msgf("The input list changed since the resume file was written: running every target, and dropping the saved progress of %d template(s)", dropped)
 	}
@@ -140,44 +139,9 @@ func (r *Runner) savedInputsDigest() string {
 // resumeInputsDigestMu, so it can keep the list unchanged until the checkpoint
 // that pairs the digest with positions has been taken.
 func (r *Runner) savedInputsDigestLocked() string {
-	if r.resumeInputsDigest == "" && !r.resumeCfgLoaded && !r.inputProviderClosed && r.inputProvider != nil {
+	if r.resumeInputsDigest == "" && !r.resumeCfgLoaded && r.inputProvider != nil {
 		r.resumeInputsDigest = inputsDigest(r.inputProvider)
 	}
 
 	return r.resumeInputsDigest
-}
-
-// hasPendingResumeProgress reports whether the scan has progress that a
-// checkpoint would save. A scan that finished every template has none, so
-// Close does not walk the input list for a digest no checkpoint will use.
-func hasPendingResumeProgress(cfg *types.ResumeCfg) bool {
-	if cfg == nil {
-		return false
-	}
-	cfg.RLock()
-	defer cfg.RUnlock()
-
-	for _, info := range cfg.Current {
-		if info == nil {
-			continue
-		}
-		info.RLock()
-		pending := !info.Completed || len(info.InFlight) > 0
-		info.RUnlock()
-		if pending {
-			return true
-		}
-	}
-	for _, info := range cfg.ResumeFrom {
-		if info == nil {
-			continue
-		}
-		info.RLock()
-		pending := len(info.InFlight) > 0
-		info.RUnlock()
-		if pending {
-			return true
-		}
-	}
-	return false
 }

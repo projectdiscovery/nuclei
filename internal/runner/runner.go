@@ -133,9 +133,6 @@ type Runner struct {
 	// resumeCfgLoaded records that New loaded an existing checkpoint, whose
 	// positions and digest must stay together until the final list is known.
 	resumeCfgLoaded bool
-	// inputProviderClosed records that Close has closed inputProvider, so the
-	// save path does not iterate it after it is closed.
-	inputProviderClosed bool
 	// resumeInputsDigestMu guards the digest and changes to the input provider:
 	// preflight replaces it, -uncover adds to it, and Close closes it while an
 	// interrupt may save the checkpoint from another goroutine.
@@ -586,17 +583,13 @@ func (r *Runner) Close() {
 	if r.projectFile != nil {
 		r.projectFile.Close()
 	}
+	// A checkpoint is saved before Close, never after it: both callers in
+	// cmd/nuclei check the runner is still open under shutdownMu, so the digest
+	// a save needs is taken there. Close only closes the provider.
 	r.resumeInputsDigestMu.Lock()
-	// A fresh scan whose interrupt saves after Close still needs the digest, so
-	// take it before the provider is closed. A finished scan has no progress
-	// left to describe, so Close skips the pass.
-	if r.resumeCfg != nil && r.resumeInputsDigest == "" && !r.resumeCfgLoaded && r.inputProvider != nil && hasPendingResumeProgress(r.resumeCfg) {
-		r.resumeInputsDigest = inputsDigest(r.inputProvider)
-	}
 	if r.inputProvider != nil {
 		r.inputProvider.Close()
 	}
-	r.inputProviderClosed = true
 	r.resumeInputsDigestMu.Unlock()
 	protocolinit.Close(r.options.ExecutionId)
 	if r.pprofServer != nil {
