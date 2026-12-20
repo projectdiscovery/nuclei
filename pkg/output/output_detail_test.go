@@ -1,0 +1,75 @@
+package output
+
+import (
+	"bytes"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
+)
+
+type bufferCloser struct{ bytes.Buffer }
+
+func (b *bufferCloser) Close() error { return nil }
+
+func TestRequestWithDetailWritesTheDetail(t *testing.T) {
+	trace := &bufferCloser{}
+	w := &StandardWriter{traceFile: trace}
+	sentAt := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+
+	LogRequest(w, "t.yaml", "https://example.com/a", "http", &RequestDetail{
+		Method: "GET", StatusCode: 403, ResponseBytes: 12, Duration: 1500 * time.Millisecond, SentAt: sentAt,
+	}, nil)
+
+	var got map[string]interface{}
+	require.NoError(t, json.Unmarshal(trace.Bytes(), &got))
+	require.Equal(t, "GET", got["method"])
+	require.EqualValues(t, 403, got["status_code"])
+	require.EqualValues(t, 12, got["response_bytes"])
+	require.EqualValues(t, 1500, got["duration_ms"])
+	require.Equal(t, "2026-12-20T10:00:00Z", got["sent_at"])
+	require.Equal(t, "example.com:443", got["address"])
+}
+
+func TestRequestWithDetailWithoutResponse(t *testing.T) {
+	trace := &bufferCloser{}
+	w := &StandardWriter{traceFile: trace}
+
+	LogRequest(w, "t.yaml", "https://example.com/a", "http", &RequestDetail{Method: "GET", ResponseBytes: -1}, errors.New("connection refused"))
+
+	var got map[string]interface{}
+	require.NoError(t, json.Unmarshal(trace.Bytes(), &got))
+	require.Equal(t, "GET", got["method"])
+	require.NotContains(t, got, "status_code")
+	require.NotContains(t, got, "response_bytes")
+}
+
+func TestRequestWithoutDetailIsUnchanged(t *testing.T) {
+	trace := &bufferCloser{}
+	w := &StandardWriter{traceFile: trace}
+
+	LogRequest(w, "t.yaml", "https://example.com/a", "http", nil, nil)
+
+	var got map[string]interface{}
+	require.NoError(t, json.Unmarshal(trace.Bytes(), &got))
+	for _, key := range []string{"method", "status_code", "response_bytes", "duration_ms", "sent_at"} {
+		require.NotContains(t, got, key)
+	}
+}
+
+func TestMultiWriterForwardsTheDetail(t *testing.T) {
+	first, second := &bufferCloser{}, &bufferCloser{}
+	mw := NewMultiWriter(&StandardWriter{traceFile: first}, &StandardWriter{traceFile: second})
+
+	LogRequest(mw, "t.yaml", "https://example.com/a", "http", &RequestDetail{Method: "HEAD", StatusCode: 200, ResponseBytes: 0}, nil)
+
+	for _, trace := range []*bufferCloser{first, second} {
+		var got map[string]interface{}
+		require.NoError(t, json.Unmarshal(trace.Bytes(), &got))
+		require.Equal(t, "HEAD", got["method"])
+		require.EqualValues(t, 0, got["response_bytes"])
+	}
+}
