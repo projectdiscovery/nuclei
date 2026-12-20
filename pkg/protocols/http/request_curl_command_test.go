@@ -261,3 +261,27 @@ func TestCurlCommandRecordedForReplay(t *testing.T) {
 	require.NotNil(t, result)
 	require.Equal(t, types.ToString(recorded["curl-command"]), result.CURLCommand)
 }
+
+// TestCompileRecordsACurlCommandReader pins that a reader of the part is found
+// once, in Compile, next to the raw-response check. The check on each response
+// is then a field read, where looking for the reader there would marshal the
+// request's operators and fields for every response of the template.
+func TestCompileRecordsACurlCommandReader(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "curl-reader"})
+
+	reader := curlTestRequest("curl-reader", "{{BaseURL}}/", http.StatusOK)
+	reader.Matchers = []*matchers.Matcher{{
+		Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+		Part:  "curl-command",
+		Words: []string{"X-Curl-Test: one"},
+	}}
+	require.NoError(t, reader.Compile(executerOpts))
+	require.True(t, reader.requireCurlCommand, "Compile records the matcher as a reader of the part")
+
+	plain := curlTestRequest("curl-plain", "{{URL}}/", http.StatusOK)
+	require.NoError(t, plain.Compile(executerOpts))
+	require.False(t, plain.requireCurlCommand, "a request that reads no part stays lazy")
+}

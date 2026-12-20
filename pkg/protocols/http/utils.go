@@ -325,18 +325,14 @@ func (g *generatedRequest) body() []byte {
 const curlCommandPart = "curl-command"
 
 // readsCurlCommand reports whether an event this request produces has to
-// carry its curl command before the operators run: a matcher or extractor of
-// the request can read the field by name, and a global matcher is run against
-// every event it is given, so it can read the field from this one.
+// carry its curl command before the operators run. Compile records a reader of
+// the part once, so this is a field read per response; a global matcher is run
+// against every event it is given, so it can read the field from this one.
 func (request *Request) readsCurlCommand() bool {
 	if request == nil {
 		return false
 	}
-	if request.requireCurlCommand {
-		return true
-	}
-	return reads(request, request.options.Flow, curlCommandPart) ||
-		request.options.GlobalMatchers.Reads(curlCommandPart)
+	return request.requireCurlCommand || request.options.GlobalMatchers.Reads(curlCommandPart)
 }
 
 // curlCommandBuilds counts the curl commands built for reporting. Tests in
@@ -345,10 +341,12 @@ func (request *Request) readsCurlCommand() bool {
 var curlCommandBuilds atomic.Int64
 
 // curlCommandFor builds the curl command a reported result carries. It is
-// called only for an event that can produce a result: one that matched, or one
-// kept for a later interactsh callback. The command is a reporting field, read
-// when a Result is built (operators.go, MakeResultEvent) and exported by the
-// JSON and CSV writers, and a scan sends far more requests than it reports.
+// called for an event that matched, and before the operators run when the
+// command is read from the event itself: by a matcher or extractor of the
+// part, a cluster member, a later interactsh callback, or a recorder. The
+// command is a reporting field, read when a Result is built (operators.go,
+// MakeResultEvent) and exported by the JSON and CSV writers, and a scan sends
+// far more requests than it reports.
 func (request *Request) curlCommandFor(generatedRequest *generatedRequest, resp *http.Response) string {
 	if request == nil || generatedRequest == nil || generatedRequest.request == nil ||
 		resp == nil || resp.Request == nil || request.Unsafe || request.Race {

@@ -2911,7 +2911,9 @@ func (request *Request) FullResponseRequired() bool {
 	return request != nil && request.requireFullResponse
 }
 
-// CurlCommandRequired reports whether RequireCurlCommand has been set.
+// CurlCommandRequired reports whether the event has to carry the curl command
+// before the operators run, whether Compile recorded a reader of the part or
+// RequireCurlCommand was called.
 func (request *Request) CurlCommandRequired() bool {
 	return request != nil && request.requireCurlCommand
 }
