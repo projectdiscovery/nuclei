@@ -27,12 +27,21 @@ func main() {
 		_ = file.Close()
 	}()
 
-	err = filepath.WalkDir(templatesDirectory, func(path string, d fs.DirEntry, err error) error {
+	if err := generateChecksums(templatesDirectory, file); err != nil {
+		log.Fatalf("Could not walk directory: %s\n", err)
+	}
+}
+
+func generateChecksums(templatesDirectory string, file io.StringWriter) error {
+	return filepath.WalkDir(templatesDirectory, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}
-		pathIndex := path[strings.Index(path, "nuclei-templates/")+17:]
-		pathIndex = strings.TrimPrefix(pathIndex, "nuclei-templates/")
+		pathIndex, err := filepath.Rel(templatesDirectory, path)
+		if err != nil {
+			return err
+		}
+		pathIndex = filepath.ToSlash(pathIndex)
 		// Ignore items starting with dots
 		if strings.HasPrefix(pathIndex, ".") {
 			return nil
@@ -51,7 +60,4 @@ func main() {
 		_, _ = file.WriteString("\n")
 		return nil
 	})
-	if err != nil {
-		log.Fatalf("Could not walk directory: %s\n", err)
-	}
 }
