@@ -75,9 +75,13 @@ func (t *Tracker) TrackErrorKind(errKind string) {
 }
 
 // namesAWAF reports whether the WAF detector matches a header line on its own,
-// which the cache key needs before it drops that line.
+// which the cache key needs before it drops that line. The detector's work on
+// that line is counted like any other: the key runs it on every response, so a
+// metric that left it out under-reported what a scan spent on WAF analysis.
 func (t *Tracker) namesAWAF(line string) bool {
-	_, matched := t.wafDetector.DetectWAF(line)
+	_, matched, stats := t.wafDetector.DetectWAFWithStats(line)
+	t.wafRegexes.Add(uint64(stats.RegexEvaluations))
+	t.wafSkips.Add(uint64(stats.PrefilterSkips))
 	return matched
 }
 
@@ -86,18 +90,22 @@ func (t *Tracker) namesAWAF(line string) bool {
 // First it detects if a waf is running and if so, it increments
 // the counter for the waf.
 func (t *Tracker) TrackWAFDetected(httpResponse string) {
+	// The timer starts before the key is computed: fingerprinting the response
+	// runs the detector over its volatile header lines, and that is analysis
+	// time the metrics were leaving out.
+	started := time.Now()
 	key, bodyLength := t.wafCache.key(httpResponse, t.namesAWAF)
 	if entry, ok := t.wafCache.get(key, bodyLength); ok {
 		t.wafCalls.Add(1)
 		t.wafBytes.Add(uint64(len(httpResponse)))
 		t.wafHits.Add(1)
+		t.wafDuration.Add(uint64(time.Since(started)))
 		if entry.found {
 			t.incrementCounter(t.wafDetected, entry.id)
 		}
 		return
 	}
 
-	started := time.Now()
 	id, ok, detectionStats := t.wafDetector.DetectWAFWithStats(httpResponse)
 	t.wafCalls.Add(1)
 	t.wafBytes.Add(uint64(len(httpResponse)))

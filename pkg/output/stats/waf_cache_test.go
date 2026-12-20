@@ -131,8 +131,14 @@ func TestTrackWAFDetectedHitsOnRealBlockPages(t *testing.T) {
 	require.Equal(t, requests, tracker.GetStats().WAFStats["CloudFlare"], "every blocked request still counts")
 	require.EqualValues(t, requests-1, metrics.CacheHits, "every response after the first is answered from the page")
 
-	// One regex pass for the first response only: the other 199 did not run it.
-	require.Less(t, metrics.RegexEvaluations, uint64(requests), "the regexes ran once, not once per request")
+	// The body is analysed once. The key's own detector run over the volatile
+	// header lines happens on every response and is counted now, so the total is
+	// compared against what a body pass per response would cost.
+	one := NewTracker()
+	one.TrackWAFDetected(wafResponse("req-0", "Mon, 14 Dec 2026 00:00:00 GMT", "8f0a1", 1024))
+	perResponse := one.GetWAFMetrics().RegexEvaluations
+	require.Less(t, metrics.RegexEvaluations, perResponse*uint64(requests),
+		"the body pass ran once, not once per request")
 }
 
 // A page whose body differs is not mistaken for the cached one, even when the
@@ -299,4 +305,19 @@ func TestWAFCacheStillHitsWhenOnlyAPerRequestValueChanges(t *testing.T) {
 
 	require.Empty(t, tracker.GetStats().WAFStats)
 	require.EqualValues(t, 1, tracker.GetWAFMetrics().CacheHits, "the second response reused the first one's verdict")
+}
+
+// The cache key asks the detector about every volatile header line before it
+// drops one, and that run is analysis work on every response. It is counted now:
+// asking about one line moves the counters, which they did not before.
+func TestTheCacheKeysHeaderLineWorkIsCounted(t *testing.T) {
+	tracker := NewTracker()
+	before := tracker.GetWAFMetrics()
+
+	matched := tracker.namesAWAF("X-Request-Id: yunsuo_session")
+
+	after := tracker.GetWAFMetrics()
+	require.True(t, matched, "the detector names a WAF in this header value")
+	require.Greater(t, after.RegexEvaluations+after.PrefilterSkips, before.RegexEvaluations+before.PrefilterSkips,
+		"the detector work the cache key does on a volatile header line is counted")
 }
