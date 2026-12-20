@@ -321,7 +321,7 @@ func sharedRequestKey(req *http.Request) string {
 		key.WriteByte(':')
 		key.WriteString(sni)
 	}
-	pickedUserAgent, _ := req.Context().Value(pickedUserAgentKey{}).(string)
+	pickedUserAgent := PickedUserAgent(req.Context())
 	for _, name := range slices.Sorted(maps.Keys(req.Header)) {
 		values := req.Header[name]
 		if name == "User-Agent" && pickedUserAgent != "" && len(values) == 1 && values[0] == pickedUserAgent {
