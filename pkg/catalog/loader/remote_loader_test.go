@@ -340,6 +340,62 @@ http:
 	}
 }
 
+func TestReadTemplateFromURIDisplayValidatesRedirects(t *testing.T) {
+	const validTemplate = `id: display-redirect
+info:
+  name: Display Redirect
+  author: tester
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+	unlistedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(validTemplate))
+	}))
+	defer unlistedSrv.Close()
+
+	allowedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(validTemplate))
+	}))
+	defer allowedSrv.Close()
+
+	entrySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/allowed.yaml":
+			http.Redirect(w, r, allowedSrv.URL+"/template.yaml", http.StatusFound)
+		case "/blocked.yaml":
+			http.Redirect(w, r, unlistedSrv.URL+"/template.yaml", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer entrySrv.Close()
+
+	baseStore, _ := newWorkflowValidateStore(t, "display-redirect-base", nil)
+	options := baseStore.config.ExecutorOptions.Options.Copy()
+	options.RemoteTemplateDomainList = []string{serverHost(t, entrySrv.URL), serverHost(t, allowedSrv.URL)}
+	cfg := NewConfig(options, baseStore.config.ExecutorOptions.Catalog, baseStore.config.ExecutorOptions)
+	cfg.StoreId = "display-redirect-store"
+	store, err := New(cfg)
+	if err != nil {
+		t.Fatalf("unexpected New error: %v", err)
+	}
+
+	body, err := store.ReadTemplateFromURI(entrySrv.URL+"/allowed.yaml", true)
+	if err != nil {
+		t.Fatalf("expected allowlisted redirect to load, got %v", err)
+	}
+	if string(body) != validTemplate {
+		t.Fatalf("expected redirected template body, got %q", string(body))
+	}
+
+	if _, err := store.ReadTemplateFromURI(entrySrv.URL+"/blocked.yaml", true); err == nil {
+		t.Fatalf("expected display redirect to an unlisted host to be rejected")
+	}
+}
+
 func TestSharedParserReusesRemoteTemplateSnapshotAcrossStores(t *testing.T) {
 	const validTemplate = `id: shared-remote-snapshot
 info:

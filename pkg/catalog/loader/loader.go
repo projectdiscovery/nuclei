@@ -29,7 +29,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/stats"
 	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
-	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/errkit"
 	mapsutil "github.com/projectdiscovery/utils/maps"
 	sliceutil "github.com/projectdiscovery/utils/slice"
@@ -337,7 +336,11 @@ func (store *Store) ReadTemplateFromURI(uri string, remote bool) ([]byte, error)
 			return nil, errkit.Wrapf(err, "Could not load template %s: got %v", uri, remoteTemplates)
 		}
 
-		resp, err := retryablehttp.Get(remoteTemplates[0])
+		effectiveDomains := config.EffectiveRemoteTemplateDomains(store.config.RemoteTemplateDomainList)
+		client := utils.NewRemoteHTTPClient(func(target string) error {
+			return config.ValidateRemoteTemplateURL(target, effectiveDomains)
+		})
+		resp, err := client.Get(remoteTemplates[0])
 		if err != nil {
 			return nil, err
 		}
