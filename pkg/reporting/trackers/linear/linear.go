@@ -110,7 +110,7 @@ func (i *Integration) CreateIssue(event *output.ResultEvent) (*filters.CreateIss
 			IssueURL: types.ToString(createdIssue.URL),
 		}, nil
 	} else {
-		if existingIssue.State.Name == "Done" {
+		if isClosedStateType(string(existingIssue.State.Type)) && i.options.OpenStateID != "" {
 			// Update the issue state to open
 			var issueUpdateInput struct {
 				StateID string `json:"stateId"`
@@ -129,6 +129,9 @@ func (i *Integration) CreateIssue(event *output.ResultEvent) (*filters.CreateIss
 			err := i.doGraphqlRequest(ctx, existingIssueUpdateStateMutation, &resp, variables, "IssueUpdate")
 			if err != nil {
 				return nil, fmt.Errorf("error reopening issue %s: %s", existingIssue.ID, err)
+			}
+			if !resp.IssueUpdate.Success {
+				return nil, fmt.Errorf("error reopening issue %s: Linear rejected the update", existingIssue.ID)
 			}
 		}
 
@@ -430,8 +433,9 @@ type addHeaderTransport struct {
 }
 
 func (adt *addHeaderTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	req.Header.Add("Authorization", adt.Key)
-	return adt.T.RoundTrip(req)
+	clone := req.Clone(req.Context())
+	clone.Header.Set("Authorization", adt.Key)
+	return adt.T.RoundTrip(clone)
 }
 
 const (
