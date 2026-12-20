@@ -250,9 +250,8 @@ const dumpSlack = 64
 func dumpCapacity(req *http.Request, body []byte) int {
 	size := len(body) + len(req.Method) + len(req.Proto) + dumpSlack
 	if req.URL != nil {
-		// the parts rather than URL.String(): measuring does not need the
-		// string, and building it allocated once per dump. Escaping that makes
-		// the path longer than this estimate only grows the buffer.
+		// Summing the parts avoids the string URL.String() would allocate.
+		// Escaping that makes the written path longer only grows the buffer.
 		size += len(req.URL.Host) + len(req.URL.Opaque) + len(req.URL.Path) + len(req.URL.RawQuery) + 1
 	}
 	size += len(req.Host)
