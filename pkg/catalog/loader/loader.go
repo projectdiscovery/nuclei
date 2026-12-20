@@ -485,9 +485,9 @@ func templateFileHasIncludes(templatePath string) (hasIncludes bool, known bool)
 }
 
 // metadataValidForParser reports whether the index entry describes the file the
-// parser would read now. An entry validated under a different syntax policy does
-// not, and neither does an entry for a parse that expanded an include, which
-// cacheValidatedMetadata records as unvalidated.
+// parser would read now, and so may decide anything about it: an entry validated
+// under a different syntax policy does not, and neither does an entry for a parse
+// that expanded an include, which cacheValidatedMetadata records as unvalidated.
 func (store *Store) metadataValidForParser(metadata *index.Metadata) bool {
 	parser, ok := store.config.ExecutorOptions.Parser.(*templates.Parser)
 
@@ -513,19 +513,6 @@ func stampTemplateFile(templatePath string) fileStamp {
 	}
 
 	return fileStamp{modTime: info.ModTime(), size: info.Size(), ok: true}
-}
-
-// metadataDescribesFile reports whether the entry may decide anything about the
-// file for this parser: an entry validated under another syntax policy, or one
-// recorded for a parse that expanded an include, does not describe the text the
-// parser would read now, so it cannot be used to filter the template out.
-func (store *Store) metadataDescribesFile(metadata *index.Metadata) bool {
-	parser, ok := store.config.ExecutorOptions.Parser.(*templates.Parser)
-	if !ok {
-		return false
-	}
-
-	return metadata.IsValidatedFor(!parser.NoStrictSyntax)
 }
 
 // templateSource returns the source the parser cached for a template, when it is
@@ -567,7 +554,7 @@ func (store *Store) LoadTemplateTags() (map[string]int, error) {
 			if metadata, found := store.metadataIndex.Get(templatePath); found {
 				// An entry that does not describe the file must not decide the
 				// filter either: the parse below answers both questions.
-				if !store.metadataDescribesFile(metadata) {
+				if !store.metadataValidForParser(metadata) {
 					metadata = nil
 				}
 
@@ -693,7 +680,7 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 				// An entry that does not describe the file must not decide the
 				// filter: the parse below answers both questions from what the file
 				// holds now.
-				if !store.metadataDescribesFile(metadata) {
+				if !store.metadataValidForParser(metadata) {
 					metadata = nil
 				}
 
@@ -740,7 +727,7 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 			continue
 		}
 
-		// An entry that survived metadataDescribesFile above already describes the
+		// An entry that survived metadataValidForParser above already describes the
 		// file as it is now, and the filter was applied to it, so only a template
 		// with no entry is recorded again here.
 		if cachedMetadata == nil {
@@ -1160,7 +1147,7 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 					// filter here either: a template that expands an include takes
 					// part of its info from a file the entry does not cover, so the
 					// parse below answers from what the files hold now.
-					if !store.metadataDescribesFile(cachedMetadata) {
+					if !store.metadataValidForParser(cachedMetadata) {
 						cachedMetadata = nil
 					}
 					metadata = cachedMetadata
