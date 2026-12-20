@@ -130,11 +130,9 @@ func TestTrackWAFDetectedHitsOnRealBlockPages(t *testing.T) {
 	metrics := tracker.GetWAFMetrics()
 	require.Equal(t, requests, tracker.GetStats().WAFStats["CloudFlare"], "every blocked request still counts")
 	require.EqualValues(t, requests-1, metrics.CacheHits, "every response after the first is answered from the page")
-	require.Equal(t, metrics.RegexEvaluations, metrics.RegexEvaluations, "sanity")
-	first := tracker.GetWAFMetrics()
 
 	// One regex pass for the first response only: the other 199 did not run it.
-	require.Less(t, first.RegexEvaluations, uint64(requests), "the regexes ran once, not once per request")
+	require.Less(t, metrics.RegexEvaluations, uint64(requests), "the regexes ran once, not once per request")
 }
 
 // A page whose body differs is not mistaken for the cached one, even when the
@@ -150,9 +148,9 @@ func TestTrackWAFDetectedMissesOnDifferentBodies(t *testing.T) {
 	require.Zero(t, tracker.GetWAFMetrics().CacheHits, "a different body is fingerprinted on its own")
 }
 
-// The key of a response is cheap: it hashes the headers that say something
-// about the page and a bounded slice of the body, so a miss does not pay to
-// hash a multi-megabyte response.
+// BenchmarkWAFCacheKey measures the key of a 64 KB response: the header lines
+// that say something about the page and the whole body. A miss pays for hashing
+// the body, so the number is the cost of one body hash at this size.
 func BenchmarkWAFCacheKey(b *testing.B) {
 	response := wafResponse("req-1", "Mon, 14 Dec 2026 00:00:00 GMT", "8f1a1", 64<<10)
 	cache := newWAFCache()

@@ -163,12 +163,12 @@ var wafVolatileHeaders = []string{
 }
 
 // key fingerprints a response by its header lines with the per-request ones
-// dropped, the start and end of its body, and the body's length. Hashing the
-// whole response is what made a real block page miss: the headers differ on
-// every request, so the page a scan sees a thousand times was fingerprinted a
-// thousand times. Hashing the whole body instead would keep the hits and cost
-// 6 microseconds on every response that is not cached; this costs a few hundred
-// nanoseconds and a page that differs only in its per-request headers hits.
+// dropped, its body, and the body's length. Hashing the whole response is what
+// made a real block page miss: the headers differ on every request, so the page
+// a scan sees a thousand times was fingerprinted a thousand times. The header
+// pass is what keeps a real page hitting, so the body is hashed only on a miss,
+// and it is hashed whole rather than sampled: a signature can sit anywhere, and
+// a page that differs only in the middle is a different verdict.
 func (c *wafCache) key(response string) (uint64, int) {
 	headers, body := splitWAFResponse(response)
 
