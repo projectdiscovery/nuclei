@@ -2,6 +2,7 @@ package hostratelimit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -25,6 +26,10 @@ type PerHostRateLimitPool struct {
 	misses    atomic.Uint64
 	evictions atomic.Uint64
 
+	// closed is set by Close. A GetOrCreate that was waiting on mu while the pool
+	// shut down would otherwise create a limiter after the drain, and a request
+	// that queued on it would never be released.
+	closed bool
 	// evicted holds the limiters the cache dropped without stopping them.
 	// Capacity and TTL eviction must not release a waiter mid-scan, or a host
 	// whose workers are all queued would skip its budget, but nothing else will
@@ -338,6 +343,10 @@ func (p *PerHostRateLimitPool) GetOrCreate(
 	// At this point we have the lock and need to create a new entry
 	defer p.mu.Unlock()
 
+	if p.closed {
+		return nil, ErrPoolClosed
+	}
+
 	// Double-check after acquiring lock (another goroutine might have created it)
 	if entry, ok := p.cache.Peek(normalizedHost); ok {
 		// Check maxLifetime
@@ -416,10 +425,16 @@ func (p *PerHostRateLimitPool) EvictHost(host string) bool {
 	return existed
 }
 
+// ErrPoolClosed is returned by GetOrCreate once the pool has been closed: a
+// limiter created after the shutdown drain would keep its waiters until their own
+// timers fired.
+var ErrPoolClosed = errors.New("per-host rate limit pool is closed")
+
 func (p *PerHostRateLimitPool) EvictAll() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	p.closed = true
 	keys := p.cache.Keys()
 	for _, key := range keys {
 		if entry, ok := p.cache.Peek(key); ok && entry != nil && entry.limiter != nil {

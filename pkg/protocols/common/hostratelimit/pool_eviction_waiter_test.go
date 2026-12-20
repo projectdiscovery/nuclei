@@ -2,6 +2,7 @@ package hostratelimit
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -139,4 +140,67 @@ func TestCloseReleasesTheWaiterOfAnEvictedLimiter(t *testing.T) {
 	pool.Close()
 
 	requireReleased(t, waiting, "Close")
+}
+
+// TestGetOrCreateDuringCloseDoesNotLeaveAWaiterHanging covers the race the
+// drain cannot win on its own: a GetOrCreate that was waiting on the pool's lock
+// while Close ran would otherwise create a limiter after the drain, and a
+// request that queued on it would sit on its budget until its own timer fired.
+// A closed pool refuses to create one.
+func TestGetOrCreateDuringCloseDoesNotLeaveAWaiterHanging(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		pool := NewPerHostRateLimitPool(4, time.Hour, time.Hour, slowPoolOptions())
+
+		created := make(chan *PerHostRateLimiter, 1)
+		failed := make(chan error, 1)
+		go func() {
+			limiter, err := pool.GetOrCreate("http://late.example.com")
+			if err != nil {
+				failed <- err
+				return
+			}
+			created <- limiter
+		}()
+
+		pool.Close()
+
+		select {
+		case limiter := <-created:
+			// Created before the drain: the pool stopped it, so nothing can queue
+			// on it for a budget that will never admit.
+			t.Cleanup(limiter.Stop)
+			select {
+			case <-limiter.ctx.Done():
+			case <-time.After(time.Second):
+				t.Fatal("a limiter created around Close is still admitting requests")
+			}
+		case err := <-failed:
+			if !errors.Is(err, ErrPoolClosed) {
+				t.Fatalf("unexpected error from a create racing Close: %s", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("GetOrCreate did not return around Close")
+		}
+	}
+}
+
+// TestGetOrCreateAfterCloseIsRefused is the contract the race above rests on: a
+// pool that has been closed creates no limiters, so nothing can queue on one
+// after the drain.
+func TestGetOrCreateAfterCloseIsRefused(t *testing.T) {
+	pool := NewPerHostRateLimitPool(4, time.Hour, time.Hour, slowPoolOptions())
+	pool.Close()
+
+	limiter, err := pool.GetOrCreate("http://after.example.com")
+	requireNilLimiter(t, limiter)
+	if !errors.Is(err, ErrPoolClosed) {
+		t.Fatalf("a closed pool must refuse to create a limiter, got %v", err)
+	}
+}
+
+func requireNilLimiter(t *testing.T, limiter *PerHostRateLimiter) {
+	t.Helper()
+	if limiter != nil {
+		t.Fatalf("a refused create returned a limiter: %+v", limiter)
+	}
 }
