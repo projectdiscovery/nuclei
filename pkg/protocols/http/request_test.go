@@ -1877,8 +1877,16 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 		// peak is a real overlap and not a scheduling accident
 		hold = 150 * time.Millisecond
 	)
+	// The limit is pinned here rather than read from the environment:
+	// MEMGUARDIAN_THREADS sets MaxThreadsOnLowMemory at init, and a value at or
+	// above threads would leave nothing to release, failing the test on a valid
+	// configuration.
+	previousMaxThreads := protocolstate.MaxThreadsOnLowMemory
+	protocolstate.MaxThreadsOnLowMemory = 4
+	t.Cleanup(func() { protocolstate.MaxThreadsOnLowMemory = previousMaxThreads })
+
 	limit := protocolstate.GuardThreadsOrDefault(threads)
-	require.Less(t, limit, threads, "the guard has to leave something to release")
+	require.Equal(t, 4, limit, "the limit this test runs under")
 
 	var active atomic.Int32
 	var maximum atomic.Int32
