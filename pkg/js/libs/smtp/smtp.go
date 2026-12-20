@@ -75,7 +75,8 @@ func NewSMTPClient(call goja.ConstructorCall, runtime *goja.Runtime) *goja.Objec
 	executionId := c.nj.ExecutionId()
 
 	// check if this is allowed address
-	c.nj.Require(protocolstate.IsHostAllowed(executionId, host), protocolstate.ErrHostDenied.Msgf(host).Error())
+	addr := net.JoinHostPort(host, port)
+	c.nj.Require(protocolstate.IsHostAllowed(executionId, addr), protocolstate.ErrHostDenied.Msgf(addr).Error())
 
 	// Link Constructor to Client and return
 	return utils.LinkConstructor(call, runtime, c)

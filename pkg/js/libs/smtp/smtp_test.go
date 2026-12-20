@@ -244,6 +244,42 @@ func TestNewSMTPClientDeniesIPv6LoopbackUnderPolicy(t *testing.T) {
 	}
 }
 
+func TestNewSMTPClientDeniesExcludedHostPortEndpoints(t *testing.T) {
+	tests := []struct {
+		name    string
+		exclude string
+		host    string
+		port    any
+	}{
+		{"ipv4 host:port", "127.0.0.1:25", "127.0.0.1", "25"},
+		{"ipv4 host:port numeric", "127.0.0.1:25", "127.0.0.1", 25},
+		{"ipv6 host:port unbracketed", "[::1]:25", "::1", "25"},
+		{"ipv6 host:port bracketed", "[::1]:25", "[::1]", 25},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			execID := "smtp-exclude-endpoint-" + strings.NewReplacer("/", "-", " ", "-", ":", "-").Replace(t.Name())
+			if err := protocolstate.Init(&types.Options{ExecutionId: execID, ExcludeTargets: []string{tt.exclude}}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { protocolstate.Close(execID) })
+
+			runtime := goja.New()
+			runtime.SetContextValue("executionId", execID)
+			runtime.SetContextValue("ctx", context.Background())
+
+			_, err := runtime.New(runtime.ToValue(NewSMTPClient), runtime.ToValue(tt.host), runtime.ToValue(tt.port))
+			if err == nil {
+				t.Fatalf("expected NewSMTPClient(%q, %v) to be denied by ExcludeTargets %q", tt.host, tt.port, tt.exclude)
+			}
+			if !strings.Contains(err.Error(), "dropped by network policy") {
+				t.Fatalf("unexpected error for NewSMTPClient(%q, %v): %v", tt.host, tt.port, err)
+			}
+		})
+	}
+}
+
 func TestNewSMTPClientAcceptsNumericPortAndBracketedIPv6(t *testing.T) {
 	execID := "smtp-ctor-args"
 	if err := protocolstate.Init(&types.Options{ExecutionId: execID}); err != nil {
