@@ -102,8 +102,6 @@ func TestParseSMBTargetRejectsInvalidHostAndPort(t *testing.T) {
 		`smb://fs01:99999/share/a.txt`,
 		`///etc/passwd`,
 		`\\\etc\passwd`,
-		`\\fs01\\share\a.txt`,
-		`//fs01//share/a.txt`,
 	}
 	for _, raw := range cases {
 		t.Run(raw, func(t *testing.T) {

@@ -110,20 +110,20 @@ func parseUNC(raw string) (*SMBTarget, error) {
 		return nil, fmt.Errorf("UNC path missing host: %q", raw)
 	}
 	parts := strings.Split(s, "/")
-	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
-		return nil, fmt.Errorf("UNC path requires \\\\host\\share: %q", raw)
-	}
-	host := parts[0]
-	share := parts[1]
-	relParts := make([]string, 0, len(parts)-2)
-	for _, p := range parts[2:] {
+	cleaned := make([]string, 0, len(parts))
+	for _, p := range parts {
 		if p != "" {
-			relParts = append(relParts, p)
+			cleaned = append(cleaned, p)
 		}
 	}
+	if len(cleaned) < 2 {
+		return nil, fmt.Errorf("UNC path requires \\\\host\\share: %q", raw)
+	}
+	host := cleaned[0]
+	share := cleaned[1]
 	rel := "."
-	if len(relParts) > 0 {
-		rel = strings.Join(relParts, "/")
+	if len(cleaned) > 2 {
+		rel = strings.Join(cleaned[2:], "/")
 	}
 	if err := smbsession.RequireShareName(share); err != nil {
 		return nil, err
