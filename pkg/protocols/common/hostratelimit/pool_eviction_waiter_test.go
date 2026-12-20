@@ -23,6 +23,9 @@ func waitingRequest(t *testing.T, pool *PerHostRateLimitPool, host string) <-cha
 	if err != nil {
 		t.Fatalf("create limiter for %s: %s", host, err)
 	}
+	// An evicted limiter is no longer in the pool, so Close never stops it and a
+	// waiter would sit on its hour-long timer until the binary exits.
+	t.Cleanup(limiter.Stop)
 	if err := limiter.Wait(context.Background()); err != nil {
 		t.Fatalf("first request to %s: %s", host, err)
 	}
@@ -63,6 +66,9 @@ func TestCapacityEvictionKeepsTheWaitingRequestInItsBudget(t *testing.T) {
 
 	if _, err := pool.GetOrCreate("http://other.example.com"); err != nil {
 		t.Fatalf("second host: %s", err)
+	}
+	if _, ok := pool.GetLimiterForHost("http://slow.example.com"); ok {
+		t.Fatal("the slow host was not evicted, so this test checks nothing")
 	}
 
 	select {
