@@ -195,7 +195,12 @@ func (e *Engine) runWorkflowStep(
 							// clone the Input so that other parallel executions won't overwrite the shared variables when subsequent templates are running
 							subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
 
-							stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, pending, release, extracted)
+							// A subtemplate's extracts stay in its own input: the
+							// workflow store receives the extracts of the step the
+							// workflow declares, and a child that recorded into this
+							// step's tracker would leak them to the next step, with
+							// the value depending on whether the child finished first.
+							stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, pending, release, nil)
 							if stepErr != nil {
 								gologger.Warning().Msgf(workflowStepExecutionError, subtemplate.Template, stepErr)
 							}
@@ -235,7 +240,8 @@ func (e *Engine) runWorkflowStep(
 				// create a new context with the same input but with unset callbacks
 				subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
 
-				stepErr := e.runWorkflowStep(template, subCtx, results, swg, pending, release, extracted)
+				// The child keeps its extracts in its cloned input, as above.
+				stepErr := e.runWorkflowStep(template, subCtx, results, swg, pending, release, nil)
 				if stepErr != nil {
 					gologger.Warning().Msgf(workflowStepExecutionError, template.Template, stepErr)
 				}

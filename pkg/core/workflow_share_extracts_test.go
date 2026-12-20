@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -16,6 +17,10 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/stringslice"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
@@ -372,4 +377,64 @@ func mustWorkflowValue(t *testing.T, input *contextargs.Context, key string) int
 	value, ok := input.Get(key)
 	require.True(t, ok, "the workflow store has no %s", key)
 	return value
+}
+
+// A subtemplate is a step of its own: what it extracts stays in its input. The
+// root step's tracker is what the workflow store receives, so a child that
+// recorded into it would put its value in front of the next root step, with the
+// value depending on whether the child happened to finish before the root
+// returned.
+//
+//nolint:paralleltest // testutils state is shared
+func TestWorkflowSubtemplateExtractsStayOutOfTheNextStep(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+	options := func(id string) *protocols.ExecutorOptions {
+		return &protocols.ExecutorOptions{TemplateID: id, Progress: progressBar}
+	}
+
+	child := &mockExecuter{result: true, executeScanHook: func(ctx *scan.ScanContext) {
+		ctx.LogEvent(&output.InternalWrappedEvent{
+			OperatorsResult: &operators.Result{Extracts: map[string][]string{"token": {"from-child"}}},
+			Results:         []*output.ResultEvent{{}},
+		})
+	}}
+	root := &mockExecuter{result: true, outputs: []*output.InternalWrappedEvent{{
+		OperatorsResult: &operators.Result{
+			Matches:  map[string][]string{"tomcat": {}},
+			Extracts: map[string][]string{"root": {"from-root"}},
+		},
+		Results: []*output.ResultEvent{{}},
+	}}}
+	// The root step keeps running after it started the child, so the child has
+	// recorded before the root returns and its tracker is snapshotted.
+	slow := &mockExecuter{result: true, executeScanHook: func(*scan.ScanContext) {
+		time.Sleep(150 * time.Millisecond)
+	}}
+
+	workflow := &workflows.Workflow{
+		Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 10}},
+		Workflows: []*workflows.WorkflowTemplate{{
+			Executers: []*workflows.ProtocolExecuterPair{
+				{Executer: root, Options: options("parent-template")},
+				{Executer: slow, Options: options("parent-template-slow")},
+			},
+			Matchers: []*workflows.Matcher{{
+				Name: stringslice.StringSlice{Value: "tomcat"},
+				Subtemplates: []*workflows.WorkflowTemplate{{
+					Executers: []*workflows.ProtocolExecuterPair{{Executer: child, Options: options("child-template")}},
+				}},
+			}},
+		}},
+	}
+
+	engine := &Engine{}
+	input := contextargs.NewWithInput(context.Background(), "https://test.com")
+	ctx := scan.NewScanContext(context.Background(), input)
+	require.True(t, engine.executeWorkflow(ctx, workflow))
+
+	value, ok := input.Get("root")
+	require.True(t, ok, "the step's own extract reaches the workflow store")
+	require.Equal(t, "from-root", value)
+	_, ok = input.Get("token")
+	require.False(t, ok, "a subtemplate's extract stays in the subtemplate")
 }
