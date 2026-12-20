@@ -427,7 +427,7 @@ func (r *requestGenerator) staleValues(authored, payloadText, urlValues map[stri
 		}
 	}
 
-	r.request.options.Variables.ForEach(mark)
+	r.request.options.Variables.ForEachInOrder(mark)
 
 	for name, text := range payloadText {
 		mark(name, text)
@@ -794,7 +794,7 @@ func (r *requestGenerator) fillRequest(req *retryablehttp.Request, values map[st
 
 func (r *requestGenerator) renderText(text string, values map[string]interface{}) (string, error) {
 	result, err := render.Render(render.Input{
-		Options:      r.options.GetOptions(),
+		EvalContext:  r.options.EvalContext(),
 		Text:         text,
 		Values:       values,
 		Interactsh:   r.options.Interactsh,

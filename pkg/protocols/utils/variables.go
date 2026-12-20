@@ -146,10 +146,23 @@ func generateVariables(inputURL *urlutil.URL, removeTrailingSlash bool) map[stri
 			port = "80"
 		}
 	}
-	if removeTrailingSlash {
-		parsed.Path = strings.TrimSuffix(parsed.Path, "/")
-	}
 	escapedPath := parsed.EscapedPath()
+	// A relative path keeps its escapes in Path, and RawPath is stale there, so
+	// EscapedPath would escape the percent signs a second time.
+	escapedURLPath := escapedPath
+	if parsed.IsRelative {
+		escapedURLPath = parsed.Path
+		if escapedURLPath != "" && !strings.HasPrefix(escapedURLPath, "/") {
+			escapedURLPath = "/" + escapedURLPath
+		}
+	}
+	if removeTrailingSlash {
+		// Trim the slash on the escaped path: the decoded path treats an
+		// encoded %2F at the end as a trailing slash too and drops the escape.
+		escapedPath = strings.TrimSuffix(escapedPath, "/")
+		escapedURLPath = strings.TrimSuffix(escapedURLPath, "/")
+	}
+	escapedURL := escapedPathURL(parsed, escapedURLPath)
 	requestPath := path.Dir(escapedPath)
 	if requestPath == "." {
 		requestPath = ""
@@ -169,7 +182,7 @@ func generateVariables(inputURL *urlutil.URL, removeTrailingSlash bool) map[stri
 	for k, v := range KnownVariables {
 		switch k {
 		case BaseURL:
-			knownVariables[v] = parsed.String()
+			knownVariables[v] = escapedURL
 		case RootURL:
 			if parsed.Scheme != "" {
 				knownVariables[v] = fmt.Sprintf("%s://%s", parsed.Scheme, parsed.Host)
@@ -195,8 +208,23 @@ func generateVariables(inputURL *urlutil.URL, removeTrailingSlash bool) map[stri
 		case Scheme:
 			knownVariables[v] = parsed.Scheme
 		case Input:
-			knownVariables[v] = parsed.String()
+			knownVariables[v] = escapedURL
 		}
 	}
 	return generators.MergeMaps(knownVariables, GenerateDNSVariables(parsed.Hostname()))
+}
+
+// escapedPathURL returns u as a string with escapedPath as its path. The parser
+// decodes a percent escape into Path, and the string is built from the decoded
+// path, so a target written with %2F would go out as a segment separator and %3F
+// as the start of a query: the request would not be the one the target names.
+// {{BaseURL}} is what a template builds its request from, so the escape has to
+// survive here.
+func escapedPathURL(u *urlutil.URL, escapedPath string) string {
+	// urlutil writes Path verbatim and appends only a non-empty Params and the
+	// fragment, so the copy carries the escape and nothing else.
+	withPath := u.Clone()
+	withPath.Path = escapedPath
+	withPath.RawPath = ""
+	return withPath.String()
 }
