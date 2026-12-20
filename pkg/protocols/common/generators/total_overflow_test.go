@@ -89,8 +89,13 @@ func TestClusterbombGeneratorTotalDoesNotWrap(t *testing.T) {
 // in map order, so the emptiness has to be checked before the product can
 // saturate: a saturated count over a zero-size set divides by zero on the first
 // combination.
+//
+// Five 60,000-line sets, not four: 60,000^4 is about 1.3e19, which still fits a
+// uint64, so a product-first loop reaches the empty set and returns 0 for the
+// right answer by luck. The fifth set saturates the product first, which is the
+// case the guard exists for.
 func TestClusterbombEmptyPayloadSetCountsZero(t *testing.T) {
-	iterator := newTestIterator(ClusterBombAttack, 60_000, 60_000, 60_000, 60_000, 0)
+	iterator := newTestIterator(ClusterBombAttack, 60_000, 60_000, 60_000, 60_000, 60_000, 0)
 
 	require.Equal(t, uint64(0), iterator.totalExact)
 	require.Equal(t, 0, iterator.Total())
