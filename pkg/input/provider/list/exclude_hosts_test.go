@@ -209,3 +209,32 @@ func TestExclusionsCoverTargetsAddedLater(t *testing.T) {
 	require.EqualValues(t, 1, input.skippedCount, "the subdomain falls under the exclusion")
 	require.Equal(t, []string{"https://kept.test/"}, remainingInputs(input))
 }
+
+// TestExclusionCoversWebSocketDefaultPorts pins the default ports the index
+// stores for ws and wss against the port an input is read with. The index keeps
+// 80 for ws://example.com and 443 for wss://example.com, so an input written the
+// same way has to answer with the same port or the exclusion never matches, and
+// an input on an explicit port still has to stay uncovered.
+func TestExclusionCoversWebSocketDefaultPorts(t *testing.T) {
+	for _, tc := range []struct {
+		excluded string
+		covered  string
+		open     string
+	}{
+		{"ws://example.com", "ws://example.com", "ws://example.com:8080"},
+		{"wss://example.com", "wss://example.com", "wss://example.com:8443"},
+	} {
+		t.Run(tc.excluded, func(t *testing.T) {
+			index := newExcludeIndex()
+			index.addValue(tc.excluded)
+
+			covered := contextargs.NewMetaInput()
+			covered.Input = tc.covered
+			require.True(t, index.matchInput(covered), "%s is excluded by %s", tc.covered, tc.excluded)
+
+			open := contextargs.NewMetaInput()
+			open.Input = tc.open
+			require.False(t, index.matchInput(open), "%s carries its own port and is not covered", tc.open)
+		})
+	}
+}

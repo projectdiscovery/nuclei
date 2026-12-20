@@ -209,10 +209,13 @@ func effectivePort(parsed *urlutil.URL) string {
 	if port := parsed.Port(); port != "" {
 		return port
 	}
+	// The index stores a default port for a value written with a scheme, so an
+	// input has to be read the same way: an exclusion written ws://example.com
+	// holds 80, and an input written the same way has to answer 80 as well.
 	switch strings.ToLower(parsed.Scheme) {
-	case "http":
+	case "http", "ws":
 		return "80"
-	case "https":
+	case "https", "wss":
 		return "443"
 	}
 	return ""
