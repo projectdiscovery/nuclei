@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"net"
 	"strings"
+	"time"
 
 	"github.com/miekg/dns"
 
@@ -72,9 +73,22 @@ func referralGlue(msg *dns.Msg) map[string][]string {
 	return glue
 }
 
-// callWithContext runs a call that takes no context and returns early when the
-// context is done. The call's own timeout bounds the goroutine.
-func callWithContext[T any](ctx context.Context, call func() (T, error)) (T, error) {
+// traceContextErr returns the context's error once it is done or its deadline
+// has passed. The socket deadline of a trace lookup is the context deadline, so
+// a read can time out a moment before the context reports itself done.
+func traceContextErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// traceCallWithContext runs a call that takes no context and returns early
+// when the context is done. The call's own timeout bounds the goroutine.
+func traceCallWithContext[T any](ctx context.Context, call func() (T, error)) (T, error) {
 	type result struct {
 		value T
 		err   error
@@ -108,10 +122,10 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 	// every round is one query to the root servers, so a depth of N runs N
 	// rounds; the depth the request sets is the number of queries
 	for range maxRecursion {
-		if err := ctx.Err(); err != nil {
+		if err := traceContextErr(ctx); err != nil {
 			return nil, err
 		}
-		responses, err := callWithContext(ctx, func() ([]*retryabledns.DNSData, error) {
+		responses, err := traceCallWithContext(ctx, func() ([]*retryabledns.DNSData, error) {
 			return client.QueryParallel(host, requestType, servers)
 		})
 		if err != nil {
@@ -149,8 +163,8 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 			}
 		}
 		for _, ns := range sliceutil.Dedupe(nsNames) {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+			if err := traceContextErr(ctx); err != nil {
+				return nil, err
 			}
 			key := dns.CanonicalName(ns)
 			addresses := glue[key]
@@ -165,8 +179,8 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 					// resolve through the scan resolvers (-r), not the system resolver
 					nsData, err := client.QueryMultipleContext(ctx, ns, []uint16{dns.TypeA})
 					if err != nil {
-						if ctx.Err() != nil {
-							return nil, ctx.Err()
+						if ctxErr := traceContextErr(ctx); ctxErr != nil {
+							return nil, ctxErr
 						}
 						resolvedNS[key] = nil
 						continue
@@ -202,6 +216,9 @@ func trace(ctx context.Context, executionID string, client *dnsclientpool.Client
 			}
 			host = nextCname
 		}
+	}
+	if err := traceContextErr(ctx); err != nil {
+		return nil, err
 	}
 	return &traceData, nil
 }
