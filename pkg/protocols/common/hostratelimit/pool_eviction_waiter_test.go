@@ -2,6 +2,7 @@ package hostratelimit
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,19 +31,21 @@ func waitingRequest(t *testing.T, pool *PerHostRateLimitPool, host string) (<-ch
 		t.Fatalf("first request to %s: %s", host, err)
 	}
 
+	// The request signals when it is blocked on its budget, not when it has
+	// merely arrived: the counter goes up before the admission select, so a
+	// request paused there would be released by the eviction for free and the
+	// test would pass without ever testing a waiter.
+	blocked := make(chan struct{})
+	var once sync.Once
+	limiter.onBlocked = func() { once.Do(func() { close(blocked) }) }
+
 	waiting := make(chan error, 1)
 	go func() { waiting <- limiter.Wait(context.Background()) }()
 
-	// The limiter counts the requests queued on it, so the test acts on a waiter
-	// that is known to be waiting rather than on a sleep: a request that had not
-	// arrived yet would be released by the eviction for free, and the test would
-	// pass without ever testing a waiter.
-	deadline := time.Now().Add(2 * time.Second)
-	for limiter.Waiting() == 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the second request to %s never queued on its limiter", host)
-		}
-		time.Sleep(time.Millisecond)
+	select {
+	case <-blocked:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("the second request to %s never blocked on its budget", host)
 	}
 
 	return waiting, limiter
@@ -71,7 +74,7 @@ func TestCapacityEvictionKeepsTheWaitingRequestInItsBudget(t *testing.T) {
 	pool := NewPerHostRateLimitPool(1, time.Hour, time.Hour, slowPoolOptions())
 	t.Cleanup(pool.Close)
 
-	waiting, _ := waitingRequest(t, pool, "http://slow.example.com")
+	waiting, limiter := waitingRequest(t, pool, "http://slow.example.com")
 
 	if _, err := pool.GetOrCreate("http://other.example.com"); err != nil {
 		t.Fatalf("second host: %s", err)
@@ -90,6 +93,13 @@ func TestCapacityEvictionKeepsTheWaitingRequestInItsBudget(t *testing.T) {
 		case err := <-waiting:
 			t.Fatalf("capacity eviction released the queued request early (err: %v), so it went out past the host budget", err)
 		default:
+		}
+		// The result is published by the worker, not by Wait: a Wait that has
+		// returned but whose worker has not sent yet would look like a waiter
+		// that is still blocked. The counter drops before the send, so zero here
+		// means the request was released after all.
+		if limiter.Waiting() == 0 {
+			t.Fatal("capacity eviction released the queued request early: nothing is waiting on the limiter any more, so it went out past the host budget")
 		}
 	}
 }

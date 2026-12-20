@@ -60,6 +60,11 @@ type PerHostRateLimiter struct {
 	// counted so a caller can tell a request that is waiting from one that has
 	// not arrived yet; nothing in the pool decides anything from it.
 	waiting atomic.Int64
+	// onBlocked, when a test sets it, is called by a request that has passed
+	// admission and is about to wait for its token. The counter above cannot
+	// tell a request that is blocked from one that is about to be, and a test
+	// that evicts on the counter alone can miss the state it means to test.
+	onBlocked func()
 }
 
 // Waiting is the number of requests currently queued on this host's budget,
@@ -114,6 +119,9 @@ func (l *PerHostRateLimiter) Wait(ctx context.Context) error {
 
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
+	if l.onBlocked != nil {
+		l.onBlocked()
+	}
 	select {
 	case <-timer.C:
 		return nil
