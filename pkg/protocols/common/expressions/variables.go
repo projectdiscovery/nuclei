@@ -1014,15 +1014,10 @@ func unresolvedMarkerNamesIn(data string, known func(string) bool) []string {
 
 		// A name that holds a section marker is a name, not an expression the
 		// engine can solve: it is what the request carries, so the marker is
-		// reported instead of being read as an operator. An expression the engine
-		// can solve is skipped above, so a quoted section character inside one,
-		// such as md5('§'), is left alone.
-		if strings.Contains(match[1], "§") {
-			markers = append(markers, foundMarker{pos: pos, name: match[1]})
-
-			continue
-		}
-
+		// reported instead of being read as an operator. The numeric-expression
+		// skip above leaves such a name alone for the same reason, so an
+		// expression the engine can solve never reaches this append, and a quoted
+		// section character inside one, such as md5('§'), is left alone there.
 		markers = append(markers, foundMarker{pos: pos, name: match[1]})
 	}
 	sectionMarkers, leftBehind := scanSectionMarkers(data, braceSpans, known)
@@ -1055,24 +1050,6 @@ type sectionDelimiter struct {
 	origin int
 }
 
-// scanSectionMarkers reads the §name§ markers of data. It returns the markers
-// the text carries, and the ones a name the caller knows took the closing
-// delimiter of.
-//
-// A name the caller knows is substituted and its two delimiters leave the
-// text. The replacer resolves a pair and continues past the delimiter that
-// closed it, and a pair that fails leaves its opener and asks again from that
-// delimiter, so which delimiters survive depends on the names. The markers are
-// read from the delimiters that are left, paired in order, which joins the
-// ones a resolved marker ends up between: §first§known§last§ renders as
-// §firstvaluelast§ and is reported as first§known§last.
-//
-// A marker that fails loses the delimiter that would have closed it when the
-// next name resolves, because that delimiter opens the next marker. The text
-// then carries §missing<value>, a section sign with no closer, and its name is
-// returned as left behind. Text between two markers is not left behind: it is
-// written with the spaces around it, and a name a template declares does not
-// hold them.
 // braceSpansIn returns the spans of the {{...}} markers in data, so a section
 // character inside one is left to that expression instead of opening a marker.
 func braceSpansIn(data string) []markerSpan {
@@ -1093,6 +1070,24 @@ func braceSpansIn(data string) []markerSpan {
 	return spans
 }
 
+// scanSectionMarkers reads the §name§ markers of data. It returns the markers
+// the text carries, and the ones a name the caller knows took the closing
+// delimiter of.
+//
+// A name the caller knows is substituted and its two delimiters leave the
+// text. The replacer resolves a pair and continues past the delimiter that
+// closed it, and a pair that fails leaves its opener and asks again from that
+// delimiter, so which delimiters survive depends on the names. The markers are
+// read from the delimiters that are left, paired in order, which joins the
+// ones a resolved marker ends up between: §first§known§last§ renders as
+// §firstvaluelast§ and is reported as first§known§last.
+//
+// A marker that fails loses the delimiter that would have closed it when the
+// next name resolves, because that delimiter opens the next marker. The text
+// then carries §missing<value>, a section sign with no closer, and its name is
+// returned as left behind. Text between two markers is not left behind: it is
+// written with the spaces around it, and a name a template declares does not
+// hold them.
 func scanSectionMarkers(data string, braceSpans []markerSpan, known func(string) bool) (markers, leftBehind []foundMarker) {
 	decoded, origin := decodedSectionMarkers(data)
 	// A marker the braces already carry belongs to that name: the brace pass
