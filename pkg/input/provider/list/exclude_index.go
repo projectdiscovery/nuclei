@@ -119,11 +119,6 @@ func (x *excludeIndex) empty() bool {
 	return len(x.hosts) == 0 && len(x.ips) == 0 && len(x.prefixes) == 0 && len(x.regexes) == 0
 }
 
-// matches reports whether a stored input falls under the exclusions. host is
-// the input's hostname lowercased and without its trailing dot, port the port
-// the input effectively uses, hostWithPort its Host as written, which regex
-// values match against as before, and customIP the address the input is pinned
-// to, if any.
 // matchInput reports whether an input falls under the exclusion values, with
 // the same host, port and pinned-address reading the stored entries are matched
 // with.
@@ -143,6 +138,11 @@ func (x *excludeIndex) matchInput(metaInput *contextargs.MetaInput) bool {
 	return x.matches(host, effectivePort(parsed), parsed.Host, metaInput.CustomIP)
 }
 
+// matches reports whether a stored input falls under the exclusions. host is
+// the input's hostname lowercased and without its trailing dot, port the port
+// the input effectively uses, hostWithPort its Host as written, which regex
+// values match against as before, and customIP the address the input is pinned
+// to, if any.
 func (x *excludeIndex) matches(host, port, hostWithPort, customIP string) bool {
 	for _, pattern := range x.regexes {
 		if pattern.MatchString(hostWithPort) {

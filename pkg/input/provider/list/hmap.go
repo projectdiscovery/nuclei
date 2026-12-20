@@ -733,15 +733,9 @@ func (i *ListInputProvider) excludeTargets(values []string) {
 		if err != nil {
 			return nil
 		}
-		tmpUrl, err := urlutil.ParseURL(tmpMetaInput.Input, true)
-		if err != nil {
-			return nil
-		}
-		host := strings.ToLower(strings.TrimSuffix(tmpUrl.Hostname(), "."))
-		if host == "" {
-			host = strings.ToLower(tmpUrl.Host)
-		}
-		if index.matches(host, effectivePort(tmpUrl), tmpUrl.Host, tmpMetaInput.CustomIP) {
+		// The index reads the input the same way for a stored entry and for one
+		// added later, so the two cannot drift apart.
+		if index.matchInput(&tmpMetaInput) {
 			keysToDelete = append(keysToDelete, tmpKey)
 		}
 		return nil
