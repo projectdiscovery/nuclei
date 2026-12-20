@@ -79,8 +79,9 @@ func TestHighlightMatchesThePreviousImplementation(t *testing.T) {
 		"a|b with a separator",
 		"binary \x00\x01\x02 bytes and text",
 		strings.Repeat("x", 200),
+		strings.Repeat("a", 32),
 	}
-	snippets := []string{"defghij", "abc", "a|b", "same", "\x00\x01", "again and again", "z"}
+	snippets := []string{"defghij", "abc", "aaa", "a|b", "same", "\x00\x01", "again and again", "z"}
 
 	hexColor := func(v string) string { return hexValuePattern.ReplaceAllString(v, addColor("$1")) }
 	asciiColor := func(v string) string {
@@ -110,6 +111,28 @@ func TestHighlightMatchesThePreviousImplementation(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestHighlightMatchesThePreviousImplementationOnARepeatedRun covers the case a
+// repeated character exposes: the previous implementation replaced the whole
+// text once per match, so a run that matches at shifted positions was coloured
+// where the match began, not only where the pattern found it. The repeated
+// "a" body with the "aaa" snippet is that case, and the golden below pins it.
+func TestHighlightMatchesThePreviousImplementationOnARepeatedRun(t *testing.T) {
+	values := hexSectionValues(hex.Dump([]byte(strings.Repeat("a", 32))))
+	hexColor := func(v string) string { return hexValuePattern.ReplaceAllString(v, addColor("$1")) }
+	asciiValues := asciiSectionValues(hex.Dump([]byte(strings.Repeat("a", 32))))
+	asciiColor := func(v string) string {
+		if len(v) > 1 {
+			return addColor(string(v[0])) + v[1:]
+		}
+		return addColor(v)
+	}
+
+	require.Equal(t, legacyHighlight(values, hexSectionPattern("aaa"), hexColor),
+		highlight(values, hexSectionPattern("aaa"), hexColor))
+	require.Equal(t, legacyHighlight(asciiValues, asciiSectionPattern("aaa"), asciiColor),
+		highlight(asciiValues, asciiSectionPattern("aaa"), asciiColor))
 }
 
 // TestHexDumpHighlightIsStable pins that highlighting the same body twice gives

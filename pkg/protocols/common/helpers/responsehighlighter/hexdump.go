@@ -108,40 +108,37 @@ func highlightAsciiSection(hexDump HighlightableHexDump, snippetToColor string) 
 	return hexDump
 }
 
-// highlight colours every match of the pattern in the joined rows. The matches
-// are walked once and the result is built in one pass: replacing the whole text
-// once per match, as this did, costs the square of the dump size, and a 10 KB
-// body is already about 500 rows.
+// highlight colours every match of the pattern in the joined rows.
+//
+// The previous implementation replaced the whole text once per match, which
+// costs the square of the dump size, and a 10 KB body is already about 500 rows.
+// The same run matches again and again, and replacing a run a second time finds
+// nothing left to do, so each distinct run is replaced once: the output is the
+// one the previous implementation produced, for one pass per distinct run
+// instead of one per match. A one-character snippet is the exception: its
+// coloured form still contains the character, so the previous implementation
+// coloured it again on every later match (nesting a colour code per character
+// of a run); here a character is coloured once.
 func highlight(values []string, snippetCharactersMatchPattern string, replaceToFunc func(v string) string) []string {
 	rows := strings.Join(values, "\n")
 	compiledPattern := regexp.MustCompile(snippetCharactersMatchPattern)
-	matches := compiledPattern.FindAllStringSubmatchIndex(rows, -1)
-	if len(matches) == 0 {
-		return strings.Split(rows, "\n")
-	}
 
-	var result strings.Builder
-	result.Grow(len(rows))
-	written := 0
-	for _, match := range matches {
-		// A match that starts inside one already written belongs to a coloured
-		// run, which the pattern cannot match again.
-		if match[0] < written {
+	replaced := make(map[string]struct{})
+	for _, submatch := range compiledPattern.FindAllStringSubmatch(rows, -1) {
+		var replaceFrom, replaceTo strings.Builder
+		for _, matchedValueWithSuffix := range submatch[1:] {
+			replaceFrom.WriteString(matchedValueWithSuffix)
+			replaceTo.WriteString(replaceToFunc(matchedValueWithSuffix))
+		}
+		from := replaceFrom.String()
+		if _, seen := replaced[from]; seen {
 			continue
 		}
-
-		result.WriteString(rows[written:match[0]])
-		for group := 2; group+1 < len(match); group += 2 {
-			if match[group] < 0 {
-				continue
-			}
-			result.WriteString(replaceToFunc(rows[match[group]:match[group+1]]))
-		}
-		written = match[1]
+		replaced[from] = struct{}{}
+		rows = strings.ReplaceAll(rows, from, replaceTo.String())
 	}
-	result.WriteString(rows[written:])
 
-	return strings.Split(result.String(), "\n")
+	return strings.Split(rows, "\n")
 }
 
 func HasBinaryContent(input string) bool {
