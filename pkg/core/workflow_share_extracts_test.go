@@ -488,3 +488,49 @@ func TestWorkflowStepDropsAliasesReplacedInTheSameStep(t *testing.T) {
 	_, ok = input.Get("paths1")
 	require.False(t, ok, "the second value of the replaced extract is gone")
 }
+
+// An extract can be named like the alias of another one: paths: [alpha, beta]
+// also writes paths0 and paths1, and a step may extract paths1 on its own.
+// Replacing paths afterwards drops the aliases that value left behind, but the
+// extract that took the name over is not one of them.
+//
+//nolint:paralleltest // testutils state is shared
+func TestWorkflowStepKeepsAnExtractNamedLikeAnAlias(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+	options := func(id string) *protocols.ExecutorOptions {
+		return &protocols.ExecutorOptions{TemplateID: id, Progress: progressBar}
+	}
+	extracting := func(values map[string][]string) *mockExecuter {
+		return &mockExecuter{result: true, executeScanHook: func(ctx *scan.ScanContext) {
+			ctx.LogEvent(&output.InternalWrappedEvent{
+				OperatorsResult: &operators.Result{Extracts: values},
+				Results:         []*output.ResultEvent{{}},
+			})
+		}}
+	}
+
+	workflow := &workflows.Workflow{
+		Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 10}},
+		Workflows: []*workflows.WorkflowTemplate{{
+			Executers: []*workflows.ProtocolExecuterPair{
+				{Executer: extracting(map[string][]string{"paths": {"alpha", "beta"}}), Options: options("share-alias-many")},
+				{Executer: extracting(map[string][]string{"paths1": {"other"}}), Options: options("share-alias-named")},
+				{Executer: extracting(map[string][]string{"paths": {"gamma"}}), Options: options("share-alias-replaced")},
+			},
+		}},
+	}
+
+	engine := &Engine{}
+	input := contextargs.NewWithInput(context.Background(), "https://test.com")
+	ctx := scan.NewScanContext(context.Background(), input)
+	require.True(t, engine.executeWorkflow(ctx, workflow))
+
+	value, ok := input.Get("paths")
+	require.True(t, ok)
+	require.Equal(t, "gamma", value)
+	value, ok = input.Get("paths1")
+	require.True(t, ok, "the extract named paths1 survives the replacement of paths")
+	require.Equal(t, "other", value)
+	_, ok = input.Get("paths0")
+	require.False(t, ok, "the alias the replaced value left behind is gone")
+}

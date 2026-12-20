@@ -305,10 +305,14 @@ func setWorkflowExtracts(input *contextargs.Context, extracts map[string][]strin
 type stepExtracts struct {
 	mu     sync.Mutex
 	values map[string]interface{}
+	// aliasOwner names the extract that wrote each numeric alias, so a value
+	// that replaces another one prunes only the aliases it left behind and not
+	// an extract of that name written after it.
+	aliasOwner map[string]string
 }
 
 func newStepExtracts() *stepExtracts {
-	return &stepExtracts{values: make(map[string]interface{})}
+	return &stepExtracts{values: make(map[string]interface{}), aliasOwner: make(map[string]string)}
 }
 
 func (s *stepExtracts) record(written map[string]interface{}) {
@@ -317,9 +321,26 @@ func (s *stepExtracts) record(written map[string]interface{}) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// the aliases this call writes and the extract each one belongs to
+	aliases := make(map[string]string, len(written))
+	for key, value := range written {
+		values, ok := value.([]string)
+		if !ok {
+			continue
+		}
+		for index := range values {
+			aliases[fmt.Sprintf("%s%d", key, index)] = key
+		}
+	}
 	for key, value := range written {
 		s.pruneAliases(key, value)
+	}
+	for key, value := range written {
 		s.values[key] = value
+		s.aliasOwner[key] = key
+		if owner, ok := aliases[key]; ok {
+			s.aliasOwner[key] = owner
+		}
 	}
 }
 
@@ -327,7 +348,8 @@ func (s *stepExtracts) record(written map[string]interface{}) {
 // tracker and this value does not cover. A step can record the same extract
 // twice (two executers, two requests): the second write of paths: [gamma] must
 // not leave paths1 from the earlier paths: [alpha, beta] behind, or promotion
-// publishes a value the workflow no longer holds.
+// publishes a value the workflow no longer holds. An alias another extract has
+// written since then belongs to that extract and stays.
 func (s *stepExtracts) pruneAliases(key string, value interface{}) {
 	previous, ok := s.values[key]
 	if !ok {
@@ -342,7 +364,12 @@ func (s *stepExtracts) pruneAliases(key string, value interface{}) {
 		written = len(values)
 	}
 	for index := written; index < len(previousValues); index++ {
-		delete(s.values, fmt.Sprintf("%s%d", key, index))
+		alias := fmt.Sprintf("%s%d", key, index)
+		if owner, taken := s.aliasOwner[alias]; taken && owner != key {
+			continue
+		}
+		delete(s.values, alias)
+		delete(s.aliasOwner, alias)
 	}
 }
 
