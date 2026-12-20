@@ -2,6 +2,7 @@ package expressions
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -25,6 +26,10 @@ func isNumericalExpression(data string) bool {
 
 	return true
 }
+
+// ErrUnresolvedVariables is wrapped by every error that reports unresolved
+// template variables, so callers can classify it with errors.Is.
+var ErrUnresolvedVariables = errors.New("unresolved variables")
 
 // brace reports whether data[i:] starts an opening or closing brace unit and
 // returns its length: a raw brace or a URL-encoded one (%7B/%7b, %7D/%7d).
@@ -941,7 +946,7 @@ func ContainsUnresolvedVariables(items ...string) error {
 			unresolvedVariables = append(unresolvedVariables, match[1])
 		}
 		if len(unresolvedVariables) > 0 {
-			return errors.New("unresolved variables found: " + strings.Join(unresolvedVariables, ","))
+			return fmt.Errorf("%w found: %s", ErrUnresolvedVariables, strings.Join(unresolvedVariables, ","))
 		}
 	}
 
@@ -986,7 +991,7 @@ func ContainsVariablesWithNames(names map[string]interface{}, items ...string) e
 			}
 		}
 		if len(unresolvedVariables) > 0 {
-			return errors.New("unresolved variables with values found: " + strings.Join(unresolvedVariables, ","))
+			return fmt.Errorf("%w with values found: %s", ErrUnresolvedVariables, strings.Join(unresolvedVariables, ","))
 		}
 	}
 
@@ -1034,7 +1039,7 @@ func ContainsVariablesWithIgnoreList(skipNames map[string]interface{}, items ...
 	}
 
 	if len(unresolvedVariables) > 0 {
-		return errors.New("unresolved variables with values found: " + strings.Join(unresolvedVariables, ","))
+		return fmt.Errorf("%w with values found: %s", ErrUnresolvedVariables, strings.Join(unresolvedVariables, ","))
 	}
 
 	return nil
