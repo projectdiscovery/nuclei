@@ -80,8 +80,9 @@ func TestHighlightMatchesThePreviousImplementation(t *testing.T) {
 		"binary \x00\x01\x02 bytes and text",
 		strings.Repeat("x", 200),
 		strings.Repeat("a", 32),
+		"3232",
 	}
-	snippets := []string{"defghij", "abc", "aaa", "a|b", "same", "\x00\x01", "again and again", "z"}
+	snippets := []string{"defghij", "abc", "aaa", "a|b", "same", "32", "\x00\x01", "again and again", "z"}
 
 	hexColor := func(v string) string { return hexValuePattern.ReplaceAllString(v, addColor("$1")) }
 	asciiColor := func(v string) string {
@@ -216,6 +217,41 @@ func BenchmarkHighlightPrevious(b *testing.B) {
 			for b.Loop() {
 				_ = legacyHighlight(rows, pattern, color)
 			}
+		})
+	}
+}
+
+// TestHighlightDoesNotNestColoursAcrossRows covers the single-character cases a
+// row boundary exposes: the pattern captures "x\n" on one row and "x" on the
+// next, so the runs differ and a replacement keyed on the run colours the second
+// one inside the first one's wrapper. A character is coloured once here, and the
+// codes stay well formed even when the character appears in one ("0" is in the
+// reset code "ESC[0m").
+func TestHighlightDoesNotNestColoursAcrossRows(t *testing.T) {
+	asciiColor := func(v string) string {
+		if len(v) > 1 {
+			return addColor(string(v[0])) + v[1:]
+		}
+		return addColor(v)
+	}
+
+	cases := []struct {
+		name    string
+		body    string
+		snippet string
+		colours int
+	}{
+		{"a run ending at the row edge", strings.Repeat("b", 15) + "xx", "x", 2},
+		{"a character inside a reset code", strings.Repeat("x", 15) + "00xxx", "0", 2},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			values := asciiSectionValues(hex.Dump([]byte(c.body)))
+			got := strings.Join(highlight(values, asciiSectionPattern(c.snippet), asciiColor), "\n")
+
+			require.Equal(t, c.colours, strings.Count(got, "\x1b[32m"), "each matched character is coloured once")
+			require.Equal(t, c.colours, strings.Count(got, "\x1b[0m"), "every colour is closed once")
 		})
 	}
 }

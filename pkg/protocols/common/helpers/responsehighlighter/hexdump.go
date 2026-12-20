@@ -110,18 +110,25 @@ func highlightAsciiSection(hexDump HighlightableHexDump, snippetToColor string) 
 
 // highlight colours every match of the pattern in the joined rows.
 //
-// The previous implementation replaced the whole text once per match, which
-// costs the square of the dump size, and a 10 KB body is already about 500 rows.
-// The same run matches again and again, and replacing a run a second time finds
-// nothing left to do, so each distinct run is replaced once: the output is the
-// one the previous implementation produced, for one pass per distinct run
-// instead of one per match. A one-character snippet is the exception: its
-// coloured form still contains the character, so the previous implementation
-// coloured it again on every later match (nesting a colour code per character
-// of a run); here a character is coloured once.
+// A one-character snippet is the documented exception. Its coloured form
+// contains the character, so the previous implementation coloured it again on
+// every later match, nesting a colour code per character of a run; each match is
+// coloured once here, at its own position.
+//
+// A longer snippet keeps the output the previous implementation produced, which
+// replaced every occurrence of each matched run in the whole dump rather than
+// the position the pattern found. Replacing a run a second time finds nothing
+// left to do, so each distinct run is replaced once instead of once per match,
+// which is the same bytes for a fraction of the work. A run whose coloured form
+// still contains the run ("32" becomes "ESC[32m3...") does not have that
+// property, and there the previous loop is followed match by match.
 func highlight(values []string, snippetCharactersMatchPattern string, replaceToFunc func(v string) string) []string {
 	rows := strings.Join(values, "\n")
 	compiledPattern := regexp.MustCompile(snippetCharactersMatchPattern)
+
+	if compiledPattern.NumSubexp() == 1 {
+		return highlightOnce(rows, compiledPattern, replaceToFunc)
+	}
 
 	replaced := make(map[string]struct{})
 	for _, submatch := range compiledPattern.FindAllStringSubmatch(rows, -1) {
@@ -130,15 +137,47 @@ func highlight(values []string, snippetCharactersMatchPattern string, replaceToF
 			replaceFrom.WriteString(matchedValueWithSuffix)
 			replaceTo.WriteString(replaceToFunc(matchedValueWithSuffix))
 		}
-		from := replaceFrom.String()
-		if _, seen := replaced[from]; seen {
-			continue
+		from, to := replaceFrom.String(), replaceTo.String()
+		if !strings.Contains(to, from) {
+			if _, seen := replaced[from]; seen {
+				continue
+			}
+			replaced[from] = struct{}{}
 		}
-		replaced[from] = struct{}{}
-		rows = strings.ReplaceAll(rows, from, replaceTo.String())
+		rows = strings.ReplaceAll(rows, from, to)
 	}
 
 	return strings.Split(rows, "\n")
+}
+
+// highlightOnce writes the coloured form of every match at its own position, so
+// a character is coloured once however many times the pattern matches it inside
+// the codes written before it.
+func highlightOnce(rows string, compiledPattern *regexp.Regexp, replaceToFunc func(v string) string) []string {
+	matches := compiledPattern.FindAllStringSubmatchIndex(rows, -1)
+	if len(matches) == 0 {
+		return strings.Split(rows, "\n")
+	}
+
+	var result strings.Builder
+	result.Grow(len(rows))
+	written := 0
+	for _, match := range matches {
+		if match[0] < written {
+			continue
+		}
+		result.WriteString(rows[written:match[0]])
+		for group := 2; group+1 < len(match); group += 2 {
+			if match[group] < 0 {
+				continue
+			}
+			result.WriteString(replaceToFunc(rows[match[group]:match[group+1]]))
+		}
+		written = match[1]
+	}
+	result.WriteString(rows[written:])
+
+	return strings.Split(result.String(), "\n")
 }
 
 func HasBinaryContent(input string) bool {
