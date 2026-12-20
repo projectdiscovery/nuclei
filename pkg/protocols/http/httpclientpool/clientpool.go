@@ -810,34 +810,40 @@ func waitRedirectRateLimit(req *http.Request) error {
 	if take == nil {
 		return nil
 	}
+	// The wait is the limiter's time, not the host's, so the caller's clock stops
+	// for it and starts again with the wait added back. Left running, the clock
+	// would cancel a hop whose wait is longer than what is left of the budget,
+	// and the redirect target would never be requested.
+	deadline, _ := req.Context().Value(redirectDeadlineKey{}).(RedirectDeadline)
+	if deadline != nil {
+		deadline.Pause()
+	}
 	started := time.Now()
 	err := take(req.Context(), req.URL.String())
-	extendRedirectDeadline(req.Context(), time.Since(started))
+	waited := time.Since(started)
+	if deadline != nil {
+		deadline.Resume(waited)
+	}
 	return err
 }
 
 type redirectDeadlineKey struct{}
 
-// WithRedirectDeadline attaches the caller's chain deadline to ctx so a redirect
-// that waited for its slot can move that deadline out by the wait it served. The
-// wait is the limiter's time, not the host's, and only the wait that happened is
-// charged this way.
-func WithRedirectDeadline(ctx context.Context, extend func(time.Duration)) context.Context {
-	if extend == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, redirectDeadlineKey{}, extend)
+// RedirectDeadline is the caller's chain deadline as a redirect sees it. The
+// wait a hop serves for its rate-limit slot is the limiter's time, not the
+// host's, so the clock stops for it and starts again with the wait added back;
+// only the wait that happened is charged this way.
+type RedirectDeadline interface {
+	Pause()
+	Resume(waited time.Duration)
 }
 
-func extendRedirectDeadline(ctx context.Context, waited time.Duration) {
-	if waited <= 0 {
-		return
+// WithRedirectDeadline attaches the caller's chain deadline to ctx.
+func WithRedirectDeadline(ctx context.Context, deadline RedirectDeadline) context.Context {
+	if deadline == nil {
+		return ctx
 	}
-	extend, _ := ctx.Value(redirectDeadlineKey{}).(func(time.Duration))
-	if extend == nil {
-		return
-	}
-	extend(waited)
+	return context.WithValue(ctx, redirectDeadlineKey{}, deadline)
 }
 
 func waitRedirectBackoff(req *http.Request, via []*http.Request) error {

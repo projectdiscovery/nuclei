@@ -1786,6 +1786,7 @@ type sendDeadline struct {
 	deadline time.Time
 	timer    *time.Timer
 	cancel   context.CancelCauseFunc
+	paused   bool
 }
 
 func newSendDeadline(ctx context.Context, budget time.Duration, cause error) (context.Context, *sendDeadline) {
@@ -1793,6 +1794,32 @@ func newSendDeadline(ctx context.Context, budget time.Duration, cause error) (co
 	deadline := &sendDeadline{deadline: time.Now().Add(budget), cancel: cancel}
 	deadline.timer = time.AfterFunc(budget, func() { cancel(cause) })
 	return ctx, deadline
+}
+
+// Pause stops the clock while a redirect waits for its rate-limit slot. That
+// wait is the limiter's time, not the host's, and it can outlast what is left of
+// the deadline: with the clock running, the wait would cancel the hop before it
+// was ever sent.
+func (d *sendDeadline) Pause() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.paused = true
+	d.timer.Stop()
+}
+
+// Resume restarts the clock and moves the deadline out by waited, the time the
+// redirect spent queueing for its slot. A hop that never waited adds nothing.
+func (d *sendDeadline) Resume(waited time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.paused {
+		return
+	}
+	d.paused = false
+	if waited > 0 {
+		d.deadline = d.deadline.Add(waited)
+	}
+	d.timer.Reset(time.Until(d.deadline))
 }
 
 // extend moves the deadline out by waited, the time a redirect spent queueing
@@ -1884,7 +1911,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		ctx, deadline := newSendDeadline(generatedRequest.request.Context(), sendBudget, sendCause)
 		defer deadline.stop()
 		generatedRequest.request = generatedRequest.request.WithContext(
-			httpclientpool.WithRedirectDeadline(ctx, deadline.extend))
+			httpclientpool.WithRedirectDeadline(ctx, deadline))
 	}
 
 	// wrap one more callback for validation and fixing event
