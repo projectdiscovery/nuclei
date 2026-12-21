@@ -154,6 +154,40 @@ func (result *Result) hasItem(name string, m map[string][]string) bool {
 	return false
 }
 
+// matchesForWrite returns the matcher results map, creating it on first use so
+// a response that matches nothing allocates nothing.
+func (result *Result) matchesForWrite() map[string][]string {
+	if result.Matches == nil {
+		result.Matches = make(map[string][]string)
+	}
+	return result.Matches
+}
+
+// extractsForWrite returns the extractor results map, creating it on first use.
+func (result *Result) extractsForWrite() map[string][]string {
+	if result.Extracts == nil {
+		result.Extracts = make(map[string][]string)
+	}
+	return result.Extracts
+}
+
+// dynamicValuesForWrite returns the dynamic values map, creating it on first use.
+func (result *Result) dynamicValuesForWrite() map[string][]string {
+	if result.DynamicValues == nil {
+		result.DynamicValues = make(map[string][]string)
+	}
+	return result.DynamicValues
+}
+
+// outputUniqueForWrite returns the set that keeps OutputExtracts free of
+// duplicates, creating it on first use.
+func (result *Result) outputUniqueForWrite() map[string]struct{} {
+	if result.outputUnique == nil {
+		result.outputUnique = make(map[string]struct{})
+	}
+	return result.outputUnique
+}
+
 // MakeDynamicValuesCallback takes an input dynamic values map and calls
 // the callback function with all variations of the data in input in form
 // of map[string]string (interface{}).
@@ -217,10 +251,10 @@ func (r *Result) Merge(result *Result) {
 	}
 
 	for k, v := range result.Matches {
-		r.Matches[k] = sliceutil.Dedupe(append(r.Matches[k], v...))
+		r.matchesForWrite()[k] = sliceutil.Dedupe(append(r.Matches[k], v...))
 	}
 	for k, v := range result.Extracts {
-		r.Extracts[k] = sliceutil.Dedupe(append(r.Extracts[k], v...))
+		r.extractsForWrite()[k] = sliceutil.Dedupe(append(r.Extracts[k], v...))
 	}
 
 	r.outputUnique = make(map[string]struct{})
@@ -240,10 +274,13 @@ func (r *Result) Merge(result *Result) {
 	}
 	for k, v := range result.DynamicValues {
 		if _, ok := r.DynamicValues[k]; !ok {
-			r.DynamicValues[k] = v
+			r.dynamicValuesForWrite()[k] = v
 		} else {
 			r.DynamicValues[k] = sliceutil.Dedupe(append(r.DynamicValues[k], v...))
 		}
+	}
+	if r.PayloadValues == nil && len(result.PayloadValues) > 0 {
+		r.PayloadValues = make(map[string]interface{}, len(result.PayloadValues))
 	}
 	maps.Copy(r.PayloadValues, result.PayloadValues)
 }
@@ -259,12 +296,11 @@ func (operators *Operators) Execute(data map[string]interface{}, match MatchFunc
 	matcherCondition := operators.GetMatchersCondition()
 
 	var matches bool
+	// The maps below are built on the first value that goes into them. Most
+	// templates carry a single matcher and no extractors, so a response that
+	// misses allocates none of them.
 	result := &Result{
-		Matches:       make(map[string][]string),
-		Extracts:      make(map[string][]string),
-		DynamicValues: make(map[string][]string),
-		outputUnique:  make(map[string]struct{}),
-		Operators:     operators,
+		Operators: operators,
 	}
 
 	// Seed the audit map before extractors may trigger MergeMaps below. That
@@ -293,19 +329,19 @@ func (operators *Operators) Execute(data map[string]interface{}, match MatchFunc
 
 			if extractor.Internal {
 				if data, ok := result.DynamicValues[extractor.Name]; !ok {
-					result.DynamicValues[extractor.Name] = []string{match}
+					result.dynamicValuesForWrite()[extractor.Name] = []string{match}
 				} else {
 					result.DynamicValues[extractor.Name] = append(data, match)
 				}
 			} else {
 				if _, ok := result.outputUnique[match]; !ok {
 					result.OutputExtracts = append(result.OutputExtracts, match)
-					result.outputUnique[match] = struct{}{}
+					result.outputUniqueForWrite()[match] = struct{}{}
 				}
 			}
 		}
 		if len(extractorResults) > 0 && !extractor.Internal && extractor.Name != "" {
-			result.Extracts[extractor.Name] = extractorResults
+			result.extractsForWrite()[extractor.Name] = extractorResults
 		}
 		// update data with whatever was extracted doesn't matter if it is internal or not (skip unless it empty)
 		if len(extractorResults) > 0 {
@@ -360,10 +396,10 @@ func (operators *Operators) Execute(data map[string]interface{}, match MatchFunc
 		if isMatch, matched := match(data, matcher); isMatch {
 			if isDebug { // matchers without an explicit name or with AND condition should only be made visible if debug is enabled
 				matcherName := GetMatcherName(matcher, matcherIndex)
-				result.Matches[matcherName] = matched
+				result.matchesForWrite()[matcherName] = matched
 			} else { // if it's a "named" matcher with OR condition, then display it
 				if matcherCondition == matchers.ORCondition && matcher.Name != "" {
-					result.Matches[matcher.Name] = matched
+					result.matchesForWrite()[matcher.Name] = matched
 				} else if matcherCondition == matchers.ORCondition && matcher.GetType() == matchers.LLMMatcher {
 					// An unnamed OR result has no matcher name, so its audit is
 					// looked up under the empty name. Record the deciding
