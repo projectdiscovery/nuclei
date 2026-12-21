@@ -164,7 +164,7 @@ func findDSLStringMarkers(expression string, data map[string]interface{}, string
 				return nil, fmt.Errorf("unresolved DSL placeholder %q is not inside a string literal", expr)
 			}
 
-			got := dslStringMarker{start: index, end: end, expr: unescapeForLiteral(expr, stringSpan.quote), quote: stringSpan.quote}
+			got := dslStringMarker{start: index, end: end, expr: UnescapeForLiteral(expr, stringSpan.quote), quote: stringSpan.quote}
 			markers = append(markers, got)
 			occupiedSpans = append(occupiedSpans, textSpan{start: index, end: end})
 			start = end
@@ -184,7 +184,7 @@ func findDSLStringMarkers(expression string, data map[string]interface{}, string
 		markers = append(markers, dslStringMarker{
 			start: match[0],
 			end:   match[1],
-			expr:  unescapeForLiteral(expression[match[2]:match[3]], stringSpan.quote),
+			expr:  UnescapeForLiteral(expression[match[2]:match[3]], stringSpan.quote),
 			quote: stringSpan.quote,
 		})
 	}
@@ -250,14 +250,14 @@ func markersInLiterals(expression string, stringSpans []stringLiteralSpan) []dsl
 			// left to the expression language. An escaped pair inside one of the
 			// helper's quoted arguments is a literal the helper reads, not text
 			// the expression owns, so the marker still resolves.
-			if escapedOpenerOutsideLiteral(unescapeForLiteral(expression[index+2:end-2], span.quote)) {
+			if escapedOpenerOutsideLiteral(UnescapeForLiteral(expression[index+2:end-2], span.quote)) {
 				continue
 			}
 
 			markers = append(markers, dslStringMarker{
 				start: index,
 				end:   end,
-				expr:  unescapeForLiteral(expression[index+2:end-2], span.quote),
+				expr:  UnescapeForLiteral(expression[index+2:end-2], span.quote),
 				quote: span.quote,
 			})
 			index = end - 1
@@ -356,10 +356,12 @@ func unescapeLiteralWithOffsets(raw string, quote byte) (string, []int) {
 	return string(decoded), ends
 }
 
-// unescapeForLiteral undoes the escapes the marker source carries for the string
+// UnescapeForLiteral undoes the escapes the marker source carries for the string
 // literal it sits in, so a marker inside a double-quoted literal renders the
-// helper expression it names rather than one holding literal backslashes.
-func unescapeForLiteral(expr string, quote byte) string {
+// helper expression it names rather than one holding literal backslashes. A caller
+// that scans a quoted part's source text for markers uses this first, so the text
+// it scans is the expression the resolver reads. With no quote it changes nothing.
+func UnescapeForLiteral(expr string, quote byte) string {
 	if quote == 0 {
 		return expr
 	}
@@ -456,4 +458,25 @@ func escapedOpenerOutsideLiteral(expression string) bool {
 	}
 
 	return false
+}
+
+// StringLiteralSpan is one quoted part of an expression: the offsets of its text,
+// without the quotes, and the byte that quotes it.
+type StringLiteralSpan struct {
+	Start int
+	End   int
+	Quote byte
+}
+
+// StringLiteralSpans returns the quoted parts of an expression, in order. A caller
+// that needs the quoting rule without the marker resolution uses this instead of
+// carrying its own scanner, so the rule lives in one place. The quote byte comes
+// with each part because a caller that reads the part's source text decodes its
+// escapes first, and which escapes exist depends on the quote.
+func StringLiteralSpans(expression string) []StringLiteralSpan {
+	var spans []StringLiteralSpan
+	for _, span := range findStringLiteralSpans(expression) {
+		spans = append(spans, StringLiteralSpan{Start: span.start, End: span.end, Quote: span.quote})
+	}
+	return spans
 }
