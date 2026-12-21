@@ -510,9 +510,21 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 	// Iterate over all the expressions accepted as valid
 	for i, expression := range matcher.dslCompiled {
 		if dslmarkers.HasMarkers(expression.String()) {
-			resolvedExpression, err := dslmarkers.Resolve(expression.String(), data, ctx)
+			resolvedExpression, emptyNeedle, err := dslmarkers.ResolveForMatch(expression.String(), data, ctx)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
+				if matcher.condition == ANDCondition {
+					return false
+				}
+				continue
+			}
+			// An empty needle is not a check. A marker that rendered to the empty
+			// string leaves contains(body, '') or regex(''), which is true for every
+			// response, so the expression cannot decide a match: it is skipped
+			// under or and fails under and. A negative matcher keeps the old path,
+			// because inverting a match that was never a check would turn it into
+			// one that matches everything.
+			if emptyNeedle && !matcher.Negative {
 				if matcher.condition == ANDCondition {
 					return false
 				}
