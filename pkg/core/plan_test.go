@@ -13,6 +13,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	tmpltypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 	"github.com/stretchr/testify/require"
 )
 
@@ -239,4 +240,31 @@ func TestPlanEntrySaturatesAClampedRequestCount(t *testing.T) {
 	}
 	require.Equal(t, math.MaxInt, planEntry(headless, &contextargs.MetaInput{Input: "t"}, nil).Cost,
 		"a clamped count times a protocol weight clamps")
+}
+
+func TestPlanAndOrderingSkipNilWorkflowEntries(t *testing.T) {
+	tpl := &templates.Template{
+		ID: "nil-workflow-entries",
+		Workflow: workflows.Workflow{
+			Workflows: []*workflows.WorkflowTemplate{
+				nil,
+				{
+					Executers: []*workflows.ProtocolExecuterPair{
+						nil,
+						{
+							Executer:     &mockExecuter{},
+							TemplateType: tmpltypes.HTTPProtocol,
+						},
+					},
+				},
+			},
+		},
+	}
+	tpl.CompiledWorkflow = &tpl.Workflow
+
+	require.NotPanics(t, func() {
+		_ = workflowTier(tpl)
+		entry := planEntry(tpl, &contextargs.MetaInput{Input: "https://test.com"}, nil)
+		require.Equal(t, 1, entry.Requests)
+	})
 }

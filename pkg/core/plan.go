@@ -118,7 +118,13 @@ func planEntry(template *templates.Template, value *contextargs.MetaInput, selec
 		// on what it matches
 		entry.Requests = 0
 		for _, workflow := range template.CompiledWorkflow.Workflows {
+			if workflow == nil {
+				continue
+			}
 			for _, executer := range workflow.Executers {
+				if executer == nil || executer.Executer == nil {
+					continue
+				}
 				requests := executer.Executer.Requests()
 				// A template's request count is clamped at MaxInt, so a sum or a
 				// weighted product has to saturate rather than wrap negative and
