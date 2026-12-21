@@ -390,3 +390,21 @@ variables:
 	got := variables.Evaluate(map[string]interface{}{"Host": "example.com"})
 	require.Equal(t, "example.com", got["alias"])
 }
+
+// A map-valued variable is not carried as data: both evaluation paths keep only
+// a []interface{} and render the rest through types.ToString, so a marker inside
+// a map names another variable and the variable it names has to be evaluated
+// first.
+func TestOrderPutsTheVariableAMapValueNamesFirst(t *testing.T) {
+	// Set directly rather than through YAML: decoding a nested mapping into a
+	// variable stringifies it, and the value here has to stay a map.
+	variables := decodeVariables(t, `
+variables:
+  first: "placeholder"
+`)
+	variables.Set("first", map[string]interface{}{"key": "{{second}}-tail"})
+	variables.Set("second", "value")
+
+	require.Equal(t, []string{"second", "first"}, variables.orderByReference(),
+		"a map value is rendered, so the variable it names comes first")
+}

@@ -1,7 +1,6 @@
 package variables
 
 import (
-	"reflect"
 	"regexp"
 	"strings"
 
@@ -617,16 +616,15 @@ func hasUndefinedParams(value string, variables *Variable) bool {
 }
 
 // isDataValue reports whether a variable value is carried as data rather than
-// rendered as text when it is evaluated.
+// rendered as text when it is evaluated. Both evaluation paths keep only a
+// []interface{} as data; everything else, a map included, is rendered through
+// types.ToString, so a marker inside it is a dependency of this variable.
 func isDataValue(value interface{}) bool {
 	if value == nil {
 		return false
 	}
 
-	switch reflect.ValueOf(value).Kind() {
-	case reflect.Slice, reflect.Array, reflect.Map:
-		return true
-	default:
-		return false
-	}
+	_, ok := value.([]interface{})
+
+	return ok
 }
