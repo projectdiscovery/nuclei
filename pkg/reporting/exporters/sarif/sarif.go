@@ -288,10 +288,9 @@ func (exporter *Exporter) Close() error {
 	exporter.mutex.Lock()
 	defer exporter.mutex.Unlock()
 
-	if len(exporter.rules) == 0 {
-		// no output if there are no results
-		return nil
-	}
+	// A scan that found nothing still ends with a report, as csv, json and
+	// jsonl do: the file then describes the tool that ran and carries no
+	// findings, instead of holding nothing a downstream tool can read (#8946).
 	// links results and rules/templates
 	exporter.addToolDetails()
 

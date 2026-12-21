@@ -323,15 +323,6 @@ func TestNew_InitializesEmpty(t *testing.T) {
 	require.Empty(t, exp.rulemap)
 }
 
-func TestClose_NoEventsWritesNoFile(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "report.sarif")
-	exp, err := New(&Options{File: out})
-	require.NoError(t, err)
-	require.NoError(t, exp.Close())
-	_, statErr := os.Stat(out)
-	require.True(t, os.IsNotExist(statErr))
-}
-
 func TestClose_ReportFileURI(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("checks a unix file URI")
