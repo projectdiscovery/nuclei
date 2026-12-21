@@ -786,6 +786,12 @@ func readExactly(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) 
 			return buffer, nil
 		case os.IsTimeout(err) && len(buffer) > 0:
 			return buffer, nil
+		case len(buffer) > 0:
+			// The prompt arrived and the connection failed after it. Those bytes are
+			// what the peer sent, and a read that returned them is what this step got
+			// before it waited for the whole prompt, so they still reach matching. A
+			// failure with nothing read keeps its error.
+			return buffer, nil
 		default:
 			return nil, err
 		}

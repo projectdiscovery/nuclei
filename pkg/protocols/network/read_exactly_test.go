@@ -1,6 +1,7 @@
 package network
 
 import (
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -43,3 +44,40 @@ func TestReadExactlyRejectsAReadAboveTheReaderLimit(t *testing.T) {
 	_, err := readExactly(client, reader.MaxReadSize+1, time.Second)
 	require.ErrorIs(t, err, reader.ErrTooLarge)
 }
+
+// A prompt that arrives and is then followed by a connection failure still
+// reaches matching. One read used to return whatever the peer had sent and the
+// failure after it was never seen; waiting for the whole prompt must not turn
+// that failure into a lost prompt.
+func TestReadExactlyKeepsAPromptFollowedByAConnectionFailure(t *testing.T) {
+	conn := &failingAfterOneSegmentConn{
+		segment: []byte("220 ready\r\n"),
+		err:     errors.New("connection reset by peer"),
+	}
+
+	got, err := readExactly(conn, 1024, time.Second)
+	require.NoError(t, err)
+	require.Equal(t, "220 ready\r\n", string(got))
+}
+
+// failingAfterOneSegmentConn hands out one segment and then fails every read.
+type failingAfterOneSegmentConn struct {
+	net.Conn
+	segment []byte
+	err     error
+}
+
+func (c *failingAfterOneSegmentConn) Read(p []byte) (int, error) {
+	if c.segment == nil {
+		return 0, c.err
+	}
+
+	n := copy(p, c.segment)
+	c.segment = nil
+
+	return n, nil
+}
+
+func (c *failingAfterOneSegmentConn) SetDeadline(time.Time) error      { return nil }
+func (c *failingAfterOneSegmentConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *failingAfterOneSegmentConn) SetWriteDeadline(time.Time) error { return nil }
