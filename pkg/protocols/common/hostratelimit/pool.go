@@ -235,17 +235,18 @@ func (l *PerHostRateLimiter) Wait(ctx context.Context) error {
 	if l == nil || l.ctx == nil {
 		return nil
 	}
+	if l.isStopped() {
+		// A stopped limiter has no budget to give. Admitting here would let the
+		// request through unthrottled, which is the opposite of what this
+		// limiter exists for. The check sits ahead of the unlimited fast path so
+		// a released limiter is refused whether or not it had a budget.
+		return ErrLimiterStopped
+	}
 	l.mu.RLock()
 	unlimited := l.unlimited
 	l.mu.RUnlock()
 	if unlimited {
 		return nil
-	}
-	if l.isStopped() {
-		// A stopped limiter has no budget to give. Admitting here would let the
-		// request through unthrottled, which is the opposite of what this
-		// limiter exists for.
-		return ErrLimiterStopped
 	}
 
 	select {
