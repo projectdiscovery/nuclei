@@ -39,9 +39,8 @@ func BenchmarkExecuteWordMatch(b *testing.B) {
 	operators := newWordOperator(b, "admin")
 	data := map[string]interface{}{"body": "welcome to the admin panel"}
 	b.ReportAllocs()
-	b.ResetTimer()
 
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		operators.Execute(data, wordMatch, noExtract, false)
 	}
 }
@@ -50,9 +49,8 @@ func BenchmarkExecuteWordMiss(b *testing.B) {
 	operators := newWordOperator(b, "admin")
 	data := map[string]interface{}{"body": "nothing of interest here"}
 	b.ReportAllocs()
-	b.ResetTimer()
 
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		operators.Execute(data, wordMatch, noExtract, false)
 	}
 }
