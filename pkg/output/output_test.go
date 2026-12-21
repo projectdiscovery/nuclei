@@ -462,3 +462,24 @@ func TestWriteKeepsDistinctMetadataKeys(t *testing.T) {
 	require.Contains(t, string(data), `"ratio":0.1`, "json prints the value the way it did before")
 	require.NotContains(t, string(data), "0.100000001")
 }
+
+// The metadata pass runs for every result, so a template whose metadata needs
+// no change must not pay for a copy of it.
+func BenchmarkWriteScreenWithMetadata(b *testing.B) {
+	metadata := map[string]interface{}{
+		"refs":   []interface{}{"https://a.example", "https://b.example"},
+		"ports":  []interface{}{80, 443},
+		"extra":  map[string]interface{}{"b": 2, "a": "q|r"},
+		"legacy": map[interface{}]interface{}{"k": []interface{}{1, 2}},
+		"tags":   []string{"one", "two"},
+		"ratio":  float32(0.1),
+		"weight": 1.5,
+	}
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		event := &ResultEvent{TemplateID: "bench", Info: model.Info{Metadata: metadata}}
+		if got := sanitizeNonFiniteMetadata(event.Info.Metadata); len(got) != len(metadata) {
+			b.Fatalf("metadata lost entries")
+		}
+	}
+}

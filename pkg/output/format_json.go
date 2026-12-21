@@ -51,43 +51,106 @@ func sanitizeMetadataForJSON(m map[string]interface{}) map[string]interface{} {
 // an int key 1 apart from a string key "1", so converting keys here would drop
 // one of them before they see the map. Only the JSON encoder needs string keys,
 // and formatJSON does that conversion on its own.
+//
+// The pass runs for every result, so a metadata value that needs no change is
+// returned as it is and the copy is only made along the path that changed.
 func sanitizeNonFiniteMetadata(m map[string]interface{}) map[string]interface{} {
 	if len(m) == 0 {
 		return m
 	}
-	sanitized := make(map[string]interface{}, len(m))
+
+	var sanitized map[string]interface{}
 	for k, v := range m {
-		sanitized[k] = sanitizeNonFiniteValue(v)
+		value, changed := sanitizeNonFiniteValue(v)
+		if !changed {
+			continue
+		}
+		if sanitized == nil {
+			sanitized = make(map[string]interface{}, len(m))
+			for key, item := range m {
+				sanitized[key] = item
+			}
+		}
+		sanitized[k] = value
+	}
+	if sanitized == nil {
+		return m
 	}
 	return sanitized
 }
 
-func sanitizeNonFiniteValue(v interface{}) interface{} {
+// sanitizeNonFiniteValue returns v with non-finite floats written as text, and
+// whether anything changed. An unchanged value is the caller's own value, so
+// the common case copies nothing.
+func sanitizeNonFiniteValue(v interface{}) (interface{}, bool) {
 	switch typed := v.(type) {
 	case map[interface{}]interface{}:
-		converted := make(map[interface{}]interface{}, len(typed))
+		var converted map[interface{}]interface{}
 		for k, val := range typed {
-			converted[k] = sanitizeNonFiniteValue(val)
+			value, changed := sanitizeNonFiniteValue(val)
+			if !changed {
+				continue
+			}
+			if converted == nil {
+				converted = make(map[interface{}]interface{}, len(typed))
+				for key, item := range typed {
+					converted[key] = item
+				}
+			}
+			converted[k] = value
 		}
-		return converted
+		if converted == nil {
+			return v, false
+		}
+		return converted, true
 	case map[string]interface{}:
-		converted := make(map[string]interface{}, len(typed))
+		var converted map[string]interface{}
 		for k, val := range typed {
-			converted[k] = sanitizeNonFiniteValue(val)
+			value, changed := sanitizeNonFiniteValue(val)
+			if !changed {
+				continue
+			}
+			if converted == nil {
+				converted = make(map[string]interface{}, len(typed))
+				for key, item := range typed {
+					converted[key] = item
+				}
+			}
+			converted[k] = value
 		}
-		return converted
+		if converted == nil {
+			return v, false
+		}
+		return converted, true
 	case []interface{}:
-		converted := make([]interface{}, len(typed))
+		var converted []interface{}
 		for i, val := range typed {
-			converted[i] = sanitizeNonFiniteValue(val)
+			value, changed := sanitizeNonFiniteValue(val)
+			if !changed {
+				continue
+			}
+			if converted == nil {
+				converted = make([]interface{}, len(typed))
+				copy(converted, typed)
+			}
+			converted[i] = value
 		}
-		return converted
+		if converted == nil {
+			return v, false
+		}
+		return converted, true
 	case float64:
-		return jsonSafeFloat(typed)
+		if safe := jsonSafeFloat(typed); safe != typed {
+			return safe, true
+		}
+		return v, false
 	case float32:
-		return jsonSafeFloat32(typed)
+		if safe := jsonSafeFloat32(typed); safe != typed {
+			return safe, true
+		}
+		return v, false
 	default:
-		return v
+		return v, false
 	}
 }
 
