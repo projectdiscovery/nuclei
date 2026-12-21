@@ -269,12 +269,11 @@ type Options struct {
 	// target service (web templates on non-HTTP ports, network templates on
 	// closed ports).
 	StrictProbe bool
-	// TechFilter is an opt-in heuristic (CLI: -tf). When false (default), scan
-	// behavior matches pre-tech-filter nuclei: no fingerprinting, no product-tag
-	// skipping, no scan-scoped HTTP response cache. When true, fingerprints HTTP
-	// targets (Wappalyzer) and skips templates whose product/macro tags cannot
-	// match the host. Fail-open on unknown hosts and unbound templates. No-op
-	// when no templates are tech-bound.
+	// TechFilter is an opt-in heuristic (CLI: -tf). When false (default), tech
+	// fingerprinting, product-tag skipping and the scan-scoped HTTP response
+	// cache stay off. When true, fingerprints HTTP targets (Wappalyzer) and skips
+	// templates whose product/macro tags cannot match the host. Fail-open on
+	// unknown hosts and unbound templates. No-op when no templates are tech-bound.
 	TechFilter bool
 	// AutoTech runs the tech templates first and skips, on each target, the
 	// templates bound to products they did not detect there.
