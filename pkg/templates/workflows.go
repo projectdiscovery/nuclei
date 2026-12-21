@@ -17,9 +17,7 @@ func compileWorkflow(path string, preprocessor Preprocessor, options *protocols.
 	for _, step := range workflow.Workflows {
 		if err := parseWorkflow(path, preprocessor, step, options, loader); err != nil {
 			gologger.Warning().Msgf("Could not parse workflow %s: %v\n", path, err)
-			if step == nil {
-				continue
-			}
+			continue
 		}
 		if step != nil {
 			kept = append(kept, step)

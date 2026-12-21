@@ -149,3 +149,34 @@ func TestCompileWorkflowPreservesNestedStepOnMatcherCompileError(t *testing.T) {
 	require.Equal(t, []string{"valid-matcher"}, nested.Matchers[0].Name.ToSlice())
 	require.Len(t, nested.Matchers[0].Subtemplates, 1)
 }
+
+func TestCompileWorkflowDropsStepWithoutTemplateOrTags(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	execOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "rejected-root-workflow",
+		Info: model.Info{Name: "Rejected Root Workflow"},
+	})
+	execOpts.Catalog = disk.NewCatalog(t.TempDir())
+	execOpts.Parser = NewParser()
+
+	wf := &workflows.Workflow{
+		Options: execOpts,
+		Workflows: []*workflows.WorkflowTemplate{
+			{
+				Matchers:     []*workflows.Matcher{nil},
+				Subtemplates: []*workflows.WorkflowTemplate{nil},
+			},
+			{Template: "kept-root.yaml"},
+		},
+	}
+
+	require.NotPanics(t, func() {
+		compileWorkflow("rejected-root.yaml", nil, execOpts, wf, noopWorkflowLoader{})
+	})
+
+	require.Len(t, wf.Workflows, 1)
+	require.Equal(t, "kept-root.yaml", wf.Workflows[0].Template)
+}
