@@ -34,6 +34,7 @@ import (
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
 	iputil "github.com/projectdiscovery/utils/ip"
 	mapsutil "github.com/projectdiscovery/utils/maps"
@@ -288,7 +289,7 @@ func (request *Request) Requests() int {
 		perPort = request.generator.NewIterator().Total() + pre_conditions
 	}
 	// ExecuteWithResults runs the whole request once per port
-	return perPort * max(1, len(request.getPorts()))
+	return utils.SaturatingMulInt(perPort, max(1, len(request.getPorts())))
 }
 
 // GetID returns the ID for the request if any.
