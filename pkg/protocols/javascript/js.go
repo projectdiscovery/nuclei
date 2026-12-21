@@ -286,7 +286,7 @@ func (request *Request) Requests() int {
 	}
 	perPort := 1 + pre_conditions
 	if request.generator != nil {
-		perPort = request.generator.NewIterator().Total() + pre_conditions
+		perPort = utils.SaturatingAddInt(request.generator.NewIterator().Total(), pre_conditions)
 	}
 	// ExecuteWithResults runs the whole request once per port
 	return utils.SaturatingMulInt(perPort, max(1, len(request.getPorts())))

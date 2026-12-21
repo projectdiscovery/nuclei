@@ -29,3 +29,17 @@ func TestRequestsCountsAnOrdinaryTemplate(t *testing.T) {
 
 	require.Equal(t, 2, request.Requests())
 }
+
+// A precondition adds one more run per port on top of the combinations, and that
+// addition wraps too when the total is clamped: the count has to stay readable.
+func TestRequestsSaturatesAClampedGeneratorWithAPrecondition(t *testing.T) {
+	payloads := make(map[string]interface{}, 4)
+	for _, name := range []string{"a", "b", "c", "d"} {
+		payloads[name] = make([]string, 60_000)
+	}
+	generator, err := generators.New(payloads, generators.ClusterBombAttack, "", nil, "", nil)
+	require.NoError(t, err)
+
+	request := &Request{PreCondition: "true", Args: map[string]interface{}{"Port": "80,443"}, generator: generator}
+	require.Equal(t, math.MaxInt, request.Requests())
+}
