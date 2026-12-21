@@ -71,3 +71,10 @@ ue = "ue"
 ine = "ine"
 ines = "ines"
 hae = "hae"
+
+[type.hex_case_fold_test]
+# caf is the first three bytes of the expected "cafÉ" in this test file, not a word.
+extend-glob = ["**/match_hex_text_word_test.go"]
+
+[type.hex_case_fold_test.extend-words]
+caf = "caf"

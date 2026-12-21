@@ -49,16 +49,14 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 				return matcherStatus.Load()
 			}
 			req := f.allProtocols[opts.protoName][index]
-			// transform input if required
-			inputItem := f.ctx.Input.Clone()
-			if f.options.InputHelper != nil && f.ctx.Input.MetaInput.Input != "" && !utils.HasOfflineHTTPResponse(f.ctx.Input.MetaInput, req.Type()) {
-				if inputItem.MetaInput.Input = f.options.InputHelper.TransformPinned(inputItem.MetaInput.Input, inputItem.MetaInput.CustomIP, req.Type()); inputItem.MetaInput.Input == "" {
-					f.ctx.LogError(fmt.Errorf("failed to transform input for protocol %s", req.Type()))
-					return false
-				}
+			err := f.runner.Run(f.ctx, req, f.requestValues(req), f.protocolResultCallback(req, matcherStatus, opts))
+			if errors.Is(err, utils.ErrNoInput) {
+				// this block has nothing to send for this target; the requests
+				// after it still run, and the scan still records the block it
+				// could not run, as it did when this ended the flow
+				f.ctx.LogError(fmt.Errorf("failed to transform input for protocol %s", req.Type()))
+				continue
 			}
-			err := req.ExecuteWithResults(inputItem, f.requestValues(req), output.InternalEvent{}, f.protocolResultCallback(req, matcherStatus, opts))
-			f.executions[req].Add(1)
 
 			if f.logUnresponsiveSkip(err) {
 				if shouldStop() {
@@ -104,16 +102,14 @@ func (f *FlowExecutor) requestExecutor(runtime *goja.Runtime, reqMap mapsutil.Ma
 			}
 			return matcherStatus.Load()
 		}
-		// transform input if required
-		inputItem := f.ctx.Input.Clone()
-		if f.options.InputHelper != nil && f.ctx.Input.MetaInput.Input != "" && !utils.HasOfflineHTTPResponse(f.ctx.Input.MetaInput, req.Type()) {
-			if inputItem.MetaInput.Input = f.options.InputHelper.TransformPinned(inputItem.MetaInput.Input, inputItem.MetaInput.CustomIP, req.Type()); inputItem.MetaInput.Input == "" {
-				f.ctx.LogError(fmt.Errorf("failed to transform input for protocol %s", req.Type()))
-				return false
-			}
+		err := f.runner.Run(f.ctx, req, f.requestValues(req), f.protocolResultCallback(req, matcherStatus, opts))
+		if errors.Is(err, utils.ErrNoInput) {
+			// this block has nothing to send for this target; the next id still
+			// runs, and the scan still records the block it could not run, as it
+			// did when this ended the flow
+			f.ctx.LogError(fmt.Errorf("failed to transform input for protocol %s", req.Type()))
+			continue
 		}
-		err := req.ExecuteWithResults(inputItem, f.requestValues(req), output.InternalEvent{}, f.protocolResultCallback(req, matcherStatus, opts))
-		f.executions[req].Add(1)
 
 		if f.logUnresponsiveSkip(err) {
 			continue

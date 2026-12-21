@@ -476,6 +476,9 @@ func New(options *types.Options) (*Runner, error) {
 	} else {
 		runner.rateLimiter = utils.GetRateLimiter(context.Background(), options.RateLimit, options.RateLimitDuration)
 	}
+	if runner.httpApiEndpoint != nil {
+		runner.httpApiEndpoint.SetRateLimiter(runner.rateLimiter)
+	}
 
 	// Initialization successful, disable cleanup on error
 	cleanupOnError = false
@@ -604,6 +607,19 @@ func (r *Runner) setupPDCPUpload(writer output.Writer) output.Writer {
 	return output.NewMultiWriter(writer, uploadWriter)
 }
 
+// logUnresolvedSummary prints how many requests were skipped because of
+// unresolved variables. Nothing is printed when no request was skipped.
+func (r *Runner) logUnresolvedSummary() {
+	if counter, ok := r.progress.(progress.UnresolvedCounter); ok && counter.SkippedUnresolved() > 0 {
+		skipped := counter.SkippedUnresolved()
+		msg := fmt.Sprintf("Skipped %d request(s) or fuzz rule run(s) due to unresolved variables", skipped)
+		if !r.options.LogUnresolved {
+			msg += " (use -log-unresolved to see details)"
+		}
+		r.Logger.Info().Msg(msg)
+	}
+}
+
 // RunEnumeration sets up the input layer for giving input nuclei.
 // binary and runs the actual enumeration
 func (r *Runner) RunEnumeration() error {
@@ -667,7 +683,9 @@ func (r *Runner) RunEnumeration() error {
 
 		r.dastServer = dastServer
 
-		return dastServer.Start()
+		err = dastServer.Start()
+		r.logUnresolvedSummary()
+		return err
 	}
 
 	// If user asked for new templates to be executed, collect the list from the templates' directory.
@@ -974,6 +992,8 @@ func (r *Runner) RunEnumeration() error {
 
 	r.progress.Stop()
 	timeTaken := time.Since(now)
+
+	r.logUnresolvedSummary()
 
 	// Print pool/tracker stats if available (single dialers lookup, reads under lock)
 	if dialers := protocolstate.GetDialersWithId(r.options.ExecutionId); dialers != nil {
