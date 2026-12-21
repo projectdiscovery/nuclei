@@ -98,7 +98,7 @@ func TestTraceDetailWithoutResponse(t *testing.T) {
 
 	writer := runThreeGets(t, target, true)
 
-	require.NotEmpty(t, writer.details)
+	require.Len(t, writer.details, 3, "one detail per request")
 	require.Zero(t, writer.plain, "no plain line besides the detail")
 	for _, detail := range writer.details {
 		require.Equal(t, "GET", detail.Method)
