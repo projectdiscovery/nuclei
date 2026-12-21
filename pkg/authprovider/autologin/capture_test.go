@@ -95,3 +95,27 @@ func TestCaptureOnce_Validation(t *testing.T) {
 	_, err = CaptureOnce(context.Background(), Config{}, func(context.Context) error { return nil })
 	require.Error(t, err, "missing login-url must error")
 }
+
+func TestCaptureOnce_NetworkPolicyBlocksLoginPage(t *testing.T) {
+	requireChrome(t)
+	requireDisplay(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<html><body>login</body></html>")
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	readyCalled := false
+	_, err := CaptureOnce(ctx, Config{
+		LoginURL:      srv.URL + "/login",
+		IsHostAllowed: func(string) bool { return false },
+	}, func(context.Context) error {
+		readyCalled = true
+		return nil
+	})
+	require.ErrorContains(t, err, "blocked by network policy")
+	require.False(t, readyCalled, "the ready callback must not run when the login page is blocked")
+}

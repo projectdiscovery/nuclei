@@ -79,7 +79,17 @@ func CaptureOnce(ctx context.Context, cfg Config, ready func(context.Context) er
 		}
 	}
 
+	// Enforce the scan's network policy on every request the manual login makes.
+	// The user drives cross-origin navigation, so the replay check is off.
+	guard, err := guardLoginRequests(page, true, cfg.IsHostAllowed)
+	if err != nil {
+		return nil, errkit.Wrap(err, "auto-login(capture): failed to enable request interception")
+	}
+
 	if err := page.Navigate(cfg.LoginURL); err != nil {
+		if blocked := guard.policyBlockedURL(); blocked != "" {
+			return nil, errkit.Newf("auto-login(capture): login request to %s was blocked by network policy", blocked)
+		}
 		return nil, errkit.Wrap(err, "auto-login(capture): failed to navigate to login page")
 	}
 	_ = page.WaitLoad()
