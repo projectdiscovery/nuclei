@@ -219,6 +219,7 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 
 	if e.parser == nil {
 		e.parser = templates.NewParser()
+		e.parser.NoStrictSyntax = e.opts.NoStrictSyntax
 		e.ownsParser = true
 	}
 	e.compiledParser = e.parser
@@ -227,7 +228,7 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 		// cache private while the caller-owned parser provides the parsed cache.
 		e.compiledParser = templates.NewParserWithParsedCache(e.parser.Cache())
 		e.compiledParser.ShouldValidate = e.parser.ShouldValidate
-		e.compiledParser.NoStrictSyntax = e.parser.NoStrictSyntax
+		e.compiledParser.NoStrictSyntax = e.parser.NoStrictSyntax || e.opts.NoStrictSyntax
 	}
 
 	if protocolstate.ShouldInit(e.opts.ExecutionId) {
@@ -371,6 +372,7 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 	// Create a new parser if necessary
 	if e.parser == nil {
 		op := templates.NewParser()
+		op.NoStrictSyntax = e.opts.NoStrictSyntax
 		e.parser = op
 		e.ownsParser = true
 		e.opts.Parser = op
