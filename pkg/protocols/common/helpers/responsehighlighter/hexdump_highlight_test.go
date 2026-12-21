@@ -135,12 +135,24 @@ func TestHighlightDoesNotNestColours(t *testing.T) {
 	require.NotContains(t, highlighted[0], addColor(addColor("x")), "a character is coloured once")
 }
 
-func benchmarkRows(count int) []string {
+func benchmarkRowsOf(count int, row string) []string {
 	rows := make([]string, count)
 	for i := range rows {
-		rows[i] = "ok abc abc abc ok"
+		rows[i] = row
 	}
 	return rows
+}
+
+// benchmarkShapes are the two row layouts the scaling numbers cover: a row that
+// repeats the snippet, and a row where the snippet sits at both ends with a gap
+// between them, so a match at the row edge and a long unmatched run are measured
+// as well.
+var benchmarkShapes = []struct {
+	name string
+	row  string
+}{
+	{name: "snippet", row: "ok abc abc abc ok"},
+	{name: "spread", row: "abc..........abc"},
 }
 
 // BenchmarkHighlight measures the ascii section of a dump with the same snippet
@@ -149,14 +161,16 @@ func benchmarkRows(count int) []string {
 func BenchmarkHighlight(b *testing.B) {
 	pattern := asciiSectionPattern("abc")
 	color := func(v string) string { return addColor(v) }
-	for _, count := range []int{200, 800} {
-		b.Run(fmt.Sprintf("rows=%d", count), func(b *testing.B) {
-			rows := benchmarkRows(count)
-			b.ReportAllocs()
-			for b.Loop() {
-				_ = highlight(rows, pattern, color)
-			}
-		})
+	for _, shape := range benchmarkShapes {
+		for _, count := range []int{200, 800} {
+			b.Run(fmt.Sprintf("%s/rows=%d", shape.name, count), func(b *testing.B) {
+				rows := benchmarkRowsOf(count, shape.row)
+				b.ReportAllocs()
+				for b.Loop() {
+					_ = highlight(rows, pattern, color)
+				}
+			})
+		}
 	}
 }
 
@@ -165,14 +179,16 @@ func BenchmarkHighlight(b *testing.B) {
 func BenchmarkHighlightPrevious(b *testing.B) {
 	pattern := asciiSectionPattern("abc")
 	color := func(v string) string { return addColor(v) }
-	for _, count := range []int{200, 800} {
-		b.Run(fmt.Sprintf("rows=%d", count), func(b *testing.B) {
-			rows := benchmarkRows(count)
-			b.ReportAllocs()
-			for b.Loop() {
-				_ = legacyHighlight(rows, pattern, color)
-			}
-		})
+	for _, shape := range benchmarkShapes {
+		for _, count := range []int{200, 800} {
+			b.Run(fmt.Sprintf("%s/rows=%d", shape.name, count), func(b *testing.B) {
+				rows := benchmarkRowsOf(count, shape.row)
+				b.ReportAllocs()
+				for b.Loop() {
+					_ = legacyHighlight(rows, pattern, color)
+				}
+			})
+		}
 	}
 }
 
