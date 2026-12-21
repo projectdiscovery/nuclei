@@ -45,11 +45,12 @@ func dslMatcher(expressions ...string) *matchers.Matcher {
 
 func TestReadsRevoked(t *testing.T) {
 	tests := []struct {
-		name       string
-		operators  operators.Operators
-		multi      bool
-		flow       string
-		wantChecks bool
+		name        string
+		operators   operators.Operators
+		multi       bool
+		flow        string
+		description string
+		wantChecks  bool
 	}{
 		{name: "no operators"},
 		{name: "dsl on other fields", operators: operators.Operators{Matchers: []*matchers.Matcher{dslMatcher(`contains(subject_an, "nginx")`, "expired == true")}}},
@@ -73,12 +74,15 @@ func TestReadsRevoked(t *testing.T) {
 		{name: "llm prompt reads revoked", operators: operators.Operators{Matchers: []*matchers.Matcher{{Type: matchers.MatcherTypeHolder{MatcherType: matchers.LLMMatcher}, Part: "subject_cn", Prompt: "is {{revoked}} true?"}}}, wantChecks: true},
 		{name: "multi-protocol template", multi: true, wantChecks: true},
 		{name: "flow template", flow: "ssl()", wantChecks: true},
+		{name: "info placeholder reads revoked", operators: operators.Operators{Matchers: []*matchers.Matcher{dslMatcher("expired == true")}}, description: "revoked: {{revoked}}", wantChecks: true},
+		{name: "info placeholder of another field", operators: operators.Operators{Matchers: []*matchers.Matcher{dslMatcher("expired == true")}}, description: "issuer: {{issuer_cn}}"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			executerOpts := revocationTestOptions(t)
 			executerOpts.IsMultiProtocol = tt.multi
 			executerOpts.Flow = tt.flow
+			executerOpts.TemplateInfo.Description = tt.description
 			request := &Request{Address: "{{Hostname}}", Operators: tt.operators}
 			request.options = executerOpts
 			require.Equal(t, tt.wantChecks, request.readsRevoked())

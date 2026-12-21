@@ -221,10 +221,14 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 // readsRevoked reports whether the template may read the revoked field. Filling
 // it downloads and parses the CRL of every certificate, and some CA CRLs are
 // hundreds of MB, so it is only filled when something can read it: an operator
-// of this request (see operatorsReadRevoked), or a later request of a
+// of this request (see operatorsReadRevoked), a placeholder in the template info
+// (filled from the event for each finding), or a later request of a
 // multi-protocol or flow template.
 func (request *Request) readsRevoked() bool {
-	if request.options != nil && (request.options.IsMultiProtocol || request.options.Flow != "") {
+	if request.options != nil && (request.options.IsMultiProtocol || request.options.Flow != "" ||
+		slices.ContainsFunc(request.options.TemplateInfo.PlaceholderFields(), func(field model.TextField) bool {
+			return mentionsRevoked([]string{*field.Value})
+		})) {
 		return true
 	}
 	return request.operatorsReadRevoked()
@@ -237,9 +241,8 @@ func (request *Request) readsRevoked() bool {
 // read "body", which ssl events do not have, so it cannot see the field.
 func (request *Request) operatorsReadRevoked() bool {
 	for _, matcher := range request.Matchers {
-		if mentionsRevoked(append([]string{matcher.Part, matcher.Prompt}, slices.Concat(matcher.DSL, matcher.Words, matcher.Regex, matcher.Binary, matcher.XPath, matcher.Inputs)...)) ||
-			len(matcher.Inputs) > 0 || matcher.NeedsResponse() ||
-			(matcher.GetType() != matchers.DSLMatcher && matcher.Part != "" && readsWholeResponse(matcher.Part)) {
+		if mentionsRevoked(append([]string{matcher.Part, matcher.Prompt}, slices.Concat(matcher.DSL, matcher.Words, matcher.Regex, matcher.Binary, matcher.XPath)...)) ||
+			len(matcher.Inputs) > 0 || matcher.NeedsResponse() {
 			return true
 		}
 	}
