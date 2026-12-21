@@ -229,12 +229,12 @@ func LoginHeadless(ctx context.Context, cfg Config) (*Session, error) {
 				finalParsed, _ = url.Parse(session.FinalURL)
 			}
 			if _, derr := DetectLoginForm(html, finalParsed); derr == nil {
-				return nil, errkit.Wrapf(ErrLoginFailed, "still presented a login form at %s", session.FinalURL)
+				return nil, errkit.Wrapf(ErrLoginFailed, "still presented a login form at %s", redactURL(session.FinalURL))
 			}
 		}
 	}
 	if len(session.Cookies) == 0 && session.Token == "" && len(session.LocalStorage) == 0 && len(session.SessionStorage) == 0 {
-		return nil, errkit.Wrapf(ErrLoginFailed, "no cookies, token or web storage captured at %s", session.FinalURL)
+		return nil, errkit.Wrapf(ErrLoginFailed, "no cookies, token or web storage captured at %s", redactURL(session.FinalURL))
 	}
 	return session, nil
 }
@@ -351,8 +351,12 @@ func blockRedirectReplay(method, from string, known bool, to string) bool {
 	return !sameOrigin(fromURL, toURL)
 }
 
+// redactURL returns a URL safe to print in logs and errors: userinfo password
+// redacted and query removed, since GET login forms carry credentials there.
 func redactURL(raw string) string {
 	if u, err := url.Parse(raw); err == nil {
+		u.RawQuery = ""
+		u.ForceQuery = false
 		return u.Redacted()
 	}
 	return raw

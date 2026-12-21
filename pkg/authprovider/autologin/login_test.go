@@ -537,6 +537,53 @@ func TestLogin_GETSubmitFailureDoesNotLeakPassword(t *testing.T) {
 	require.NotContains(t, err.Error(), "s3cret")
 }
 
+// A rejected GET form response lands on the action URL with credentials in the
+// query. Every failure message must print that URL without the query.
+func TestLogin_GETRejectedResponseDoesNotLeakPassword(t *testing.T) {
+	const page = `<html><body><form method="get" action="/session">
+		<input type="text" name="username">
+		<input type="password" name="password">
+	</form></body></html>`
+	tests := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{name: "unauthorized", status: http.StatusUnauthorized, body: "unauthorized"},
+		{name: "login form", status: http.StatusOK, body: page},
+		{name: "no session", status: http.StatusOK, body: "plain page"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/login" {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(strings.NewReader(page)),
+						Request:    r,
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: tt.status,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(tt.body)),
+					Request:    r,
+				}, nil
+			})}
+
+			_, err := Login(context.Background(), base, Config{
+				LoginURL: "https://app.example.com/login",
+				Username: "alice",
+				Password: "s3cret-pass",
+			})
+			require.Error(t, err)
+			require.NotContains(t, err.Error(), "s3cret-pass")
+			require.Contains(t, err.Error(), "https://app.example.com/session")
+		})
+	}
+}
+
 func TestCredentialOriginAllowed(t *testing.T) {
 	parse := func(raw string) *url.URL {
 		u, err := url.Parse(raw)

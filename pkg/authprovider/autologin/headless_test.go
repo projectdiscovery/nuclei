@@ -269,6 +269,40 @@ func TestLoginHeadless_WrongPasswordFails(t *testing.T) {
 	require.ErrorIs(t, err, ErrLoginFailed)
 }
 
+func TestLoginHeadless_RejectedGETFormDoesNotLeakPassword(t *testing.T) {
+	requireChrome(t)
+
+	const page = `<html><body><form method="get" action="/session">
+		<input type="text" name="username">
+		<input type="password" name="password">
+		<button type="submit">Sign in</button>
+	</form></body></html>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, page)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	_, err := LoginHeadless(ctx, Config{
+		LoginURL:   srv.URL + "/login",
+		Username:   "alice",
+		Password:   "s3cret-headless",
+		SettleTime: 1000 * time.Millisecond,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "still presented a login form")
+	require.NotContains(t, err.Error(), "s3cret-headless")
+}
+
+func TestRedactURLStripsQuery(t *testing.T) {
+	require.Equal(t,
+		"https://app.example.com/session",
+		redactURL("https://app.example.com/session?username=alice&password=s3cret"),
+	)
+}
+
 // disabledSubmitPage mimics a framework-validated form (e.g. Angular/Juice
 // Shop): the submit button starts disabled and is only enabled once both fields
 // have received input events. A naive click-immediately submitter hangs on the

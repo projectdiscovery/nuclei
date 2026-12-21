@@ -283,7 +283,7 @@ func Login(ctx context.Context, base *http.Client, cfg Config) (*Session, error)
 	// Auth failure statuses with a pre-login CSRF cookie must not count as a
 	// successful session — reject 401/403 before treating cookies as material.
 	if finalStatus == http.StatusUnauthorized || finalStatus == http.StatusForbidden {
-		return nil, errkit.Wrapf(ErrLoginFailed, "final status %d at %s", finalStatus, finalURLStr)
+		return nil, errkit.Wrapf(ErrLoginFailed, "final status %d at %s", finalStatus, redactURL(finalURLStr))
 	}
 
 	// "Captured a cookie" is NOT a sufficient signal: servers commonly set a
@@ -300,13 +300,13 @@ func Login(ctx context.Context, base *http.Client, cfg Config) (*Session, error)
 			finalURLParsed = u
 		}
 		if _, derr := DetectLoginForm(finalBody, finalURLParsed); derr == nil {
-			return nil, errkit.Wrapf(ErrLoginFailed, "still presented a login form (final status %d at %s)", finalStatus, finalURLStr)
+			return nil, errkit.Wrapf(ErrLoginFailed, "still presented a login form (final status %d at %s)", finalStatus, redactURL(finalURLStr))
 		}
 	}
 
 	// A session must ultimately carry at least one cookie or an extracted token.
 	if len(session.Cookies) == 0 && session.Token == "" {
-		return nil, errkit.Wrapf(ErrLoginFailed, "final status %d at %s", finalStatus, finalURLStr)
+		return nil, errkit.Wrapf(ErrLoginFailed, "final status %d at %s", finalStatus, redactURL(finalURLStr))
 	}
 	return session, nil
 }
