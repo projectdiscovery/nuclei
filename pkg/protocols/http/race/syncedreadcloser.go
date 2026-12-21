@@ -108,10 +108,13 @@ func (s *SyncedReadCloser) Read(p []byte) (n int, err error) {
 		return 0, nil
 	}
 	// If the read would consume the tail of the body it blocks awaiting the sync
-	// instruction. An empty body is all tail: httpbody.SetString installs a
-	// non-nil body even for an empty request, so without this an empty POST read
-	// EOF before the gate opened and the race copies lost their hold.
-	if s.blocking.Load() && (len(s.data) == 0 || s.p+int64(len(p)) >= int64(len(s.data))) {
+	// instruction. An empty body is all tail, so the same bound covers it: the
+	// position is never negative and the buffer is not empty here, which makes
+	// the sum at least one against a body of zero bytes. httpbody.SetString
+	// installs a non-nil body even for an empty request, so without the wait an
+	// empty POST read EOF before the gate opened and the race copies lost their
+	// hold.
+	if s.blocking.Load() && s.p+int64(len(p)) >= int64(len(s.data)) {
 		<-s.open
 		// Once the gate opens, disable blocking so that subsequent reads
 		// (e.g. after the retryablehttp client seeks back and re-reads)

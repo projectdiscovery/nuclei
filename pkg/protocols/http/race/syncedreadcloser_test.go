@@ -199,7 +199,7 @@ func TestNewSyncedReadCloserReportsReadError(t *testing.T) {
 
 // An empty request body is still a race copy's body: it has to wait for the gate
 // too, or the copy that finishes first reports EOF before the others are
-// released (CodeRabbit on #9074).
+// released.
 func TestEmptyBodyWaitsForTheGate(t *testing.T) {
 	r := newBody(t, "")
 
