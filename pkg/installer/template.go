@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/rand"
+	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
@@ -101,13 +102,13 @@ func (t *TemplateManager) latestRelease() (templateRelease, error) {
 // FreshInstallIfNotExists installs templates if they are not already installed
 // if templates directory already exists, it does nothing
 func (t *TemplateManager) FreshInstallIfNotExists() error {
-	if fileutil.FolderExists(config.DefaultConfig.TemplatesDirectory) {
+	if fileutil.FolderExists(config.DefaultConfig.GetTemplateDir()) {
 		return nil
 	}
 
 	gologger.Info().Msgf("nuclei-templates are not installed, installing...")
-	if err := t.installTemplatesAt(config.DefaultConfig.TemplatesDirectory); err != nil {
-		return errkit.Wrapf(err, "failed to install templates at %s", config.DefaultConfig.TemplatesDirectory)
+	if err := t.installTemplatesAt(config.DefaultConfig.GetTemplateDir()); err != nil {
+		return errkit.Wrapf(err, "failed to install templates at %s", config.DefaultConfig.GetTemplateDir())
 	}
 
 	if t.CustomTemplates != nil {
@@ -119,19 +120,19 @@ func (t *TemplateManager) FreshInstallIfNotExists() error {
 
 // UpdateIfOutdated updates templates if they are outdated
 func (t *TemplateManager) UpdateIfOutdated() error {
-	return withTemplatesUpdateLock(config.DefaultConfig.TemplatesDirectory, t.updateIfOutdatedLocked)
+	return withTemplatesUpdateLock(config.DefaultConfig.GetTemplateDir(), t.updateIfOutdatedLocked)
 }
 
 // updateIfOutdatedLocked installs or updates the templates when they are
 // outdated. It must be called while holding the templates update lock.
 func (t *TemplateManager) updateIfOutdatedLocked() error {
 	// if the templates folder does not exist, it's a fresh installation and do not update
-	if !fileutil.FolderExists(config.DefaultConfig.TemplatesDirectory) {
+	if !fileutil.FolderExists(config.DefaultConfig.GetTemplateDir()) {
 		return t.FreshInstallIfNotExists()
 	}
 
-	if err := recoverTemplateOwnership(config.DefaultConfig.TemplatesDirectory); err != nil {
-		return errkit.Wrapf(err, "failed to recover template ownership at %s", config.DefaultConfig.TemplatesDirectory)
+	if err := recoverTemplateOwnership(config.DefaultConfig.GetTemplateDir()); err != nil {
+		return errkit.Wrapf(err, "failed to recover template ownership at %s", config.DefaultConfig.GetTemplateDir())
 	}
 
 	// the version in memory predates the lock; a process that held it before
@@ -146,7 +147,7 @@ func (t *TemplateManager) updateIfOutdatedLocked() error {
 			return err
 		}
 		if needsUpdate {
-			return t.updateTemplatesAt(config.DefaultConfig.TemplatesDirectory)
+			return t.updateTemplatesAt(config.DefaultConfig.GetTemplateDir())
 		}
 		return nil
 	}
@@ -172,7 +173,7 @@ func (t *TemplateManager) updateIfOutdatedLocked() error {
 	}
 
 	if needsUpdate {
-		return t.updateTemplatesAt(config.DefaultConfig.TemplatesDirectory)
+		return t.updateTemplatesAt(config.DefaultConfig.GetTemplateDir())
 	}
 	return nil
 }
@@ -236,7 +237,7 @@ func commitTemplateVersion(cfg *config.Config, version string) error {
 }
 
 func (t *TemplateManager) finalizeTemplateRelease(cfg *config.Config, writtenOutputs map[string]string, version string) (map[string]string, error) {
-	dir := cfg.TemplatesDirectory
+	dir := cfg.GetTemplateDir()
 
 	var finalizationErr error
 
@@ -262,7 +263,7 @@ func (t *TemplateManager) finalizeTemplateRelease(cfg *config.Config, writtenOut
 
 func (t *TemplateManager) finalizeTemplateWrite(cfg *config.Config, writtenOutputs map[string]string, version string, writeErr error) (map[string]string, error) {
 	if writeErr != nil {
-		if ownershipErr := recordPartialTemplateOwnership(cfg.TemplatesDirectory, writtenOutputs); ownershipErr != nil {
+		if ownershipErr := recordPartialTemplateOwnership(cfg.GetTemplateDir(), writtenOutputs); ownershipErr != nil {
 			writeErr = errors.Join(writeErr, fmt.Errorf("record ownership for partially written templates: %w", ownershipErr))
 		}
 
@@ -517,7 +518,7 @@ func (t *TemplateManager) summarizeChanges(old, new map[string]string) *template
 func (t *TemplateManager) getTemplateOutputLocation(templateDir, uri string, f fs.FileInfo) (string, string) {
 	// overwrite .nuclei-ignore every time nuclei-templates are downloaded
 	if f.Name() == config.NucleiIgnoreFileName {
-		return config.DefaultConfig.TemplatesDirectory, config.DefaultConfig.GetActiveIgnoreFilePath()
+		return config.DefaultConfig.GetTemplateDir(), config.DefaultConfig.GetActiveIgnoreFilePath()
 	}
 
 	// skip all meta files
@@ -813,7 +814,7 @@ func (w *templateOutputWriter) write(writePath string, contents []byte, mode fs.
 
 // regenerateTemplateMetadata rebuilds the index and checksums from the finalized on-disk tree.
 func (t *TemplateManager) regenerateTemplateMetadata(cfg *config.Config) (map[string]string, error) {
-	dir := cfg.TemplatesDirectory
+	dir := cfg.GetTemplateDir()
 
 	// Purge empty directories before rebuilding metadata.
 	PurgeEmptyDirectories(dir)
@@ -871,18 +872,78 @@ func (t *TemplateManager) getChecksumFromDir(dir string) (map[string]string, err
 		if err == nil {
 			allChecksums := make(map[string]string)
 			checksumStr := string(checksums)
+			trimmed := strings.TrimSpace(checksumStr)
+			if trimmed == "" {
+				return t.calculateChecksumMap(dir)
+			}
+			// A quote means the writer wrote CSV, and a file cut inside a quoted
+			// path can still end with a ';', so this is decided before the
+			// trailing semicolon says anything. Anything a quoted file cannot
+			// parse is recomputed rather than read as legacy content.
+			if strings.Contains(checksumStr, "\"") {
+				reader := csv.NewReader(strings.NewReader(checksumStr))
+				reader.FieldsPerRecord = 2
+				records, err := reader.ReadAll()
+				if err != nil {
+					return t.calculateChecksumMap(dir)
+				}
+				for _, record := range records {
+					if !isLowerHex(record[1], 32) {
+						return t.calculateChecksumMap(dir)
+					}
+					allChecksums[record[0]] = record[1]
+				}
+				return allChecksums, nil
+			}
+			// Unquoted content may still be CSV, written for a path that holds
+			// only a ';', so it is tried as CSV unless the final ';' marks it as
+			// a legacy file. A file that lost its final ';' may have had its last
+			// record cut short, so only complete records are kept; content with no
+			// separator at all is a single cut record.
+			truncated := !strings.HasSuffix(trimmed, ";")
+			if truncated {
+				reader := csv.NewReader(strings.NewReader(checksumStr))
+				reader.FieldsPerRecord = 2
+				records, err := reader.ReadAll()
+				if err == nil {
+					for _, record := range records {
+						if !isLowerHex(record[1], 32) {
+							return t.calculateChecksumMap(dir)
+						}
+						allChecksums[record[0]] = record[1]
+					}
+					return allChecksums, nil
+				}
+				if !strings.Contains(checksumStr, ";") {
+					return t.calculateChecksumMap(dir)
+				}
+			}
 			for v := range strings.SplitSeq(checksumStr, ";") {
 				v = strings.TrimSpace(v)
-				// Strict two-field parse: paths may contain commas (Cut would parse wrong).
-				tmparr := strings.Split(v, ",")
-				if len(tmparr) != 2 {
+				// Paths may contain commas, so the last comma separates the
+				// path from the md5.
+				if v == "" {
 					continue
 				}
+				idx := strings.LastIndex(v, ",")
+				// A record with no comma, or with a hash that runs into a
+				// newline, is a CSV file cut inside a path rather than legacy
+				// content, so the whole file is recomputed.
+				if idx < 0 || strings.ContainsAny(v[idx+1:], "\r\n") {
+					return t.calculateChecksumMap(dir)
+				}
+				// A record whose hash is cut short is a truncated write, not
+				// legacy content, and the rest of the file cannot be trusted.
+				if truncated && !isLowerHex(v[idx+1:], 32) {
+					return t.calculateChecksumMap(dir)
+				}
 
-				allChecksums[tmparr[0]] = tmparr[1]
+				allChecksums[v[:idx]] = v[idx+1:]
 			}
 
-			return allChecksums, nil
+			if len(allChecksums) > 0 {
+				return allChecksums, nil
+			}
 		}
 	}
 
@@ -903,11 +964,34 @@ func (t *TemplateManager) writeChecksumFileInDir(dir string) error {
 func writeChecksumMap(cfg *config.Config, checksumMap map[string]string) error {
 	var buff bytes.Buffer
 
-	for k, v := range checksumMap {
-		buff.WriteString(k)
-		buff.WriteString(",")
-		buff.WriteString(v)
-		buff.WriteString(";")
+	// The legacy format holds a comma in a path, because the last comma is the
+	// one before the hash, and it holds a CRLF, which a quoted CSV field would
+	// turn into a single newline. Only a semicolon or a quote needs CSV.
+	useCSV := false
+	for k := range checksumMap {
+		if strings.ContainsAny(k, ";\"") {
+			useCSV = true
+			break
+		}
+	}
+	if useCSV {
+		writer := csv.NewWriter(&buff)
+		for k, v := range checksumMap {
+			if err := writer.Write([]string{k, v}); err != nil {
+				return err
+			}
+		}
+		writer.Flush()
+		if err := writer.Error(); err != nil {
+			return err
+		}
+	} else {
+		for k, v := range checksumMap {
+			buff.WriteString(k)
+			buff.WriteString(",")
+			buff.WriteString(v)
+			buff.WriteString(";")
+		}
 	}
 
 	return os.WriteFile(cfg.GetChecksumFilePath(), buff.Bytes(), checkSumFilePerm)
@@ -965,6 +1049,15 @@ func (t *TemplateManager) calculateChecksumMap(dir string) (map[string]string, e
 
 		// current implementations calculates checksums of all files (including .yaml,.txt,.md,.json etc)
 		if !d.IsDir() {
+			// Reading a named pipe or a device blocks until the other end is
+			// opened, and this walk runs while an update is in progress.
+			info, statErr := os.Stat(path)
+			if statErr != nil {
+				return statErr
+			}
+			if !info.Mode().IsRegular() {
+				return nil
+			}
 			checksum, err := getChecksum(path)
 			if err != nil {
 				return err

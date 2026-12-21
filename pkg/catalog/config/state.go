@@ -11,6 +11,7 @@ import (
 
 type templatesState struct {
 	TemplatesDirectory           string `json:"nuclei-templates-directory,omitempty"`
+	TemplatesDirectoryCanonical  string `json:"nuclei-templates-directory-canonical,omitempty"`
 	TemplateVersion              string `json:"nuclei-templates-version,omitempty"`
 	LatestNucleiVersion          string `json:"nuclei-latest-version"`
 	LatestNucleiTemplatesVersion string `json:"nuclei-templates-latest-version"`
@@ -44,8 +45,12 @@ func (c *Config) ReadTemplatesConfig() error {
 		return fmt.Errorf("decode templates state %q: templates directory is empty", statePath)
 	}
 
+	currentCanonical := CanonicalTemplatesPath(state.TemplatesDirectory)
 	c.setTemplatesDir(state.TemplatesDirectory)
 	c.TemplateVersion = state.TemplateVersion
+	if state.TemplatesDirectoryCanonical != "" && state.TemplatesDirectoryCanonical != currentCanonical {
+		c.TemplateVersion = ""
+	}
 
 	c.LatestNucleiVersion = state.LatestNucleiVersion
 	c.LatestNucleiTemplatesVersion = state.LatestNucleiTemplatesVersion
@@ -87,8 +92,11 @@ func (c *Config) ReloadTemplateVersion() error {
 
 	// compare the resolved directory, so state written through a symlink is
 	// visible to a process using the real path, and the other way around
-	if CanonicalTemplatesPath(state.TemplatesDirectory) == CanonicalTemplatesPath(c.TemplatesDirectory) {
+	currentCanonical := CanonicalTemplatesPath(c.TemplatesDirectory)
+	if CanonicalTemplatesPath(state.TemplatesDirectory) == currentCanonical &&
+		(state.TemplatesDirectoryCanonical == "" || state.TemplatesDirectoryCanonical == currentCanonical) {
 		c.TemplateVersion = state.TemplateVersion
+		c.templatesDirCanonical = currentCanonical
 	}
 	return nil
 }
@@ -126,8 +134,17 @@ func (c *Config) WriteTemplatesConfig() error {
 // state-file readers, which Windows requires (a rename over a file another
 // goroutine holds open fails with a sharing violation).
 func (c *Config) writeTemplatesConfigLocked(version string) error {
+	// The recorded root is the one the version belongs to, not whatever the
+	// path resolves to now: a symlink retargeted while this process runs would
+	// otherwise pair the old version with the new target, and the next start
+	// would keep it and skip the update.
+	canonicalRoot := c.templatesDirCanonical
+	if canonicalRoot == "" && c.TemplatesDirectory != "" {
+		canonicalRoot = CanonicalTemplatesPath(c.TemplatesDirectory)
+	}
 	state := templatesState{
 		TemplatesDirectory:           c.TemplatesDirectory,
+		TemplatesDirectoryCanonical:  canonicalRoot,
 		TemplateVersion:              version,
 		LatestNucleiVersion:          c.LatestNucleiVersion,
 		LatestNucleiTemplatesVersion: c.LatestNucleiTemplatesVersion,

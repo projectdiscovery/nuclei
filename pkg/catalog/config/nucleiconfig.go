@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/csv"
 	"errors"
 	"os"
 	"path/filepath"
@@ -55,14 +56,15 @@ type Config struct {
 	Logger                 *gologger.Logger `json:"-"` // logger
 
 	// internal / unexported fields
-	disableUpdates    bool     `json:"-"` // disable updates both version check and template updates
-	configDir         string   `json:"-"` //  Nuclei Global Config Directory
-	stateDir          string   `json:"-"` // Restart-persistent operational state
-	cacheDir          string   `json:"-"` // Regenerable cached data
-	dataHome          string   `json:"-"` // User template data
-	dataDirs          []string `json:"-"` // Template data, in preference order
-	debugArgs         []string `json:"-"` // debug args
-	initializationErr error    `json:"-"`
+	disableUpdates        bool     `json:"-"` // disable updates both version check and template updates
+	templatesDirCanonical string   `json:"-"` // resolved active templates root
+	configDir             string   `json:"-"` //  Nuclei Global Config Directory
+	stateDir              string   `json:"-"` // Restart-persistent operational state
+	cacheDir              string   `json:"-"` // Regenerable cached data
+	dataHome              string   `json:"-"` // User template data
+	dataDirs              []string `json:"-"` // Template data, in preference order
+	debugArgs             []string `json:"-"` // debug args
+	initializationErr     error    `json:"-"`
 
 	m sync.Mutex
 }
@@ -74,24 +76,43 @@ type Config struct {
 // it is also considered custom. This function assumes that template paths are either absolute
 // or relative to the same base as the paths configured in DefaultConfig.
 func (c *Config) IsCustomTemplate(templatePath string) bool {
-	customDirs := []string{
-		c.CustomS3TemplatesDirectory,
-		c.CustomGitHubTemplatesDirectory,
-		c.CustomGitLabTemplatesDirectory,
-		c.CustomAzureTemplatesDirectory,
+	resolvedPath := containmentPath(templatePath)
+
+	if strings.TrimSpace(c.templatesRoot()) == "" {
+		// The provider directories only exist under a root, so there is nothing
+		// to classify a template against.
+		return false
 	}
 
-	for _, dir := range customDirs {
-		if dir != "" && filepathutil.IsPathWithinDirectory(templatePath, dir) {
+	// The provider directories sit under the root the catalog opens. The cached
+	// fields are written when the root is configured, so a symlink retargeted
+	// since then would leave them pointing at the old target: the root is asked
+	// again here, the same way the containment check asks it.
+	root := c.GetTemplateDir()
+	for _, name := range []string{CustomS3TemplatesDirName, CustomGitHubTemplatesDirName, CustomGitLabTemplatesDirName, CustomAzureTemplatesDirName} {
+		if filepathutil.IsPathWithinDirectory(resolvedPath, filepath.Join(root, name)) {
 			return true
 		}
 	}
 
-	if c.TemplatesDirectory == "" {
-		return false
+	// The containment check compares against the root the catalog opens, which
+	// is the resolved one when the spelling holds a .. that a symlink renames. A
+	// public template under that root is not custom, and a custom one has its
+	// body written into the output.
+	return !filepathutil.IsPathWithinDirectory(resolvedPath, root)
+}
+
+// containmentPath resolves a template path the way GetTemplateDir resolves the
+// root. A path holding a .. is resolved component by component, because the
+// symlink in front of it names a different directory once it is followed and
+// filepath.Abs cleans the .. before that happens. A plain path keeps its
+// spelling so both operands stay comparable.
+func containmentPath(path string) string {
+	if !hasParentComponent(path) {
+		return path
 	}
 
-	return !filepathutil.IsPathWithinDirectory(templatePath, c.TemplatesDirectory)
+	return CanonicalTemplatesPath(path)
 }
 
 // WriteVersionCheckData writes version check data to config file.
@@ -130,11 +151,62 @@ func (c *Config) WriteVersionCheckData(ignoreHash, nucleiVersion, templatesVersi
 	return nil
 }
 
+// hasParentComponent reports whether path holds a .. component. A name such as
+// templates..backup holds the characters but is an ordinary directory, and
+// resolving it would change the spelling the callers report their paths against.
+func hasParentComponent(path string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
+		if part == ".." {
+			return true
+		}
+	}
+
+	return false
+}
+
+// templatesRoot returns the configured root as it is stored. The field is
+// written under the config lock, so it is read under it too.
+func (c *Config) templatesRoot() string {
+	c.m.Lock()
+	defer c.m.Unlock()
+
+	return c.templatesRootLocked()
+}
+
+// templatesRootLocked returns the configured root while c.m is held.
+func (c *Config) templatesRootLocked() string {
+	return c.TemplatesDirectory
+}
+
 // GetTemplateDir returns the nuclei templates directory absolute path
 func (c *Config) GetTemplateDir() string {
-	val, _ := filepath.Abs(c.TemplatesDirectory)
+	return resolveTemplateDir(c.templatesRoot())
+}
 
-	return val
+// getTemplateDirLocked resolves the templates directory while c.m is held.
+func (c *Config) getTemplateDirLocked() string {
+	return resolveTemplateDir(c.templatesRootLocked())
+}
+
+func resolveTemplateDir(root string) string {
+	if strings.TrimSpace(root) == "" {
+		val, _ := filepath.Abs(root)
+
+		return val
+	}
+
+	// A .. in the path can name a different directory once the symlink in front
+	// of it is followed, and filepath.Abs cleans it before that happens. Only
+	// then is the path resolved the way CanonicalTemplatesPath does: a plain path
+	// keeps its spelling, because callers report template paths relative to this
+	// one and a resolved temp directory would not match theirs.
+	if !hasParentComponent(root) {
+		val, _ := filepath.Abs(root)
+
+		return val
+	}
+
+	return CanonicalTemplatesPath(root)
 }
 
 // DisableUpdateCheck disables update check and template updates
@@ -208,16 +280,21 @@ func (c *Config) GetIgnoreFilePath() string {
 // GetActiveIgnoreFilePath returns the ignore file in the active public template
 // root.
 func (c *Config) GetActiveIgnoreFilePath() string {
-	return filepath.Join(c.TemplatesDirectory, NucleiIgnoreFileName)
+	return filepath.Join(c.GetTemplateDir(), NucleiIgnoreFileName)
 }
 
 func (c *Config) GetTemplateIndexFilePath() string {
-	return filepath.Join(c.TemplatesDirectory, NucleiTemplatesIndexFileName)
+	return filepath.Join(c.GetTemplateDir(), NucleiTemplatesIndexFileName)
+}
+
+// getTemplateIndexFilePathLocked returns the index path while c.m is held.
+func (c *Config) getTemplateIndexFilePathLocked() string {
+	return filepath.Join(c.getTemplateDirLocked(), NucleiTemplatesIndexFileName)
 }
 
 // GetChecksumFilePath returns checksum file path of nuclei templates
 func (c *Config) GetChecksumFilePath() string {
-	return filepath.Join(c.TemplatesDirectory, NucleiTemplatesCheckSumFileName)
+	return filepath.Join(c.GetTemplateDir(), NucleiTemplatesCheckSumFileName)
 }
 
 // GetFlagsConfigFilePath returns the nuclei cli config file path
@@ -230,7 +307,7 @@ func (c *Config) GetFlagsConfigFilePath() string {
 func (c *Config) GetNewAdditions() []string {
 	arr := []string{}
 
-	newAdditionsPath := filepath.Join(c.TemplatesDirectory, NewTemplateAdditionsFileName)
+	newAdditionsPath := filepath.Join(c.GetTemplateDir(), NewTemplateAdditionsFileName)
 	if !fileutil.FileExists(newAdditionsPath) {
 		return arr
 	}
@@ -293,17 +370,53 @@ func (c *Config) SetTemplatesDir(dirPath string) {
 }
 
 func (c *Config) setTemplatesDir(dirPath string) {
-	if dirPath != "" && !filepath.IsAbs(dirPath) {
+	if dirPath != "" && !hasParentComponent(dirPath) {
+		// A plain path is cleaned: -ud ./templates and -ud templates/ name the
+		// same directory, and a listing that reports its paths relative to this
+		// root needs the cleaned spelling.
+		if abs, err := filepath.Abs(dirPath); err == nil {
+			dirPath = abs
+		}
+	} else if dirPath != "" && !filepath.IsAbs(dirPath) {
 		cwd, _ := os.Getwd()
-		dirPath = filepath.Join(cwd, dirPath)
+		// Joined by hand: filepath.Join cleans the path, and a .. that follows a
+		// symlink has to be collapsed after the symlink is resolved. The root is
+		// compared canonically, so the components are kept as written here.
+		dirPath = cwd + string(filepath.Separator) + dirPath
+	}
+
+	c.m.Lock()
+	defer c.m.Unlock()
+
+	previousCanonical := c.templatesDirCanonical
+	if previousCanonical == "" {
+		previousCanonical = CanonicalTemplatesPath(c.TemplatesDirectory)
+	}
+	newCanonical := CanonicalTemplatesPath(dirPath)
+
+	// The recorded version describes the templates installed at the previous
+	// root, so a different root cannot inherit it: for a root that already
+	// exists, the installer reads a non-empty version as "this root is up to
+	// date" and skips the update, so the new root stays empty. A symlink and
+	// its target are the same root, so the comparison uses their identity. A
+	// config that has no root yet records no version to invalidate.
+	if c.TemplatesDirectory != "" && previousCanonical != newCanonical {
+		c.TemplateVersion = ""
 	}
 
 	c.TemplatesDirectory = dirPath
-	// Update the custom templates directory
-	c.CustomGitHubTemplatesDirectory = filepath.Join(dirPath, CustomGitHubTemplatesDirName)
-	c.CustomS3TemplatesDirectory = filepath.Join(dirPath, CustomS3TemplatesDirName)
-	c.CustomGitLabTemplatesDirectory = filepath.Join(dirPath, CustomGitLabTemplatesDirName)
-	c.CustomAzureTemplatesDirectory = filepath.Join(dirPath, CustomAzureTemplatesDirName)
+	c.templatesDirCanonical = newCanonical
+	// The custom provider directories sit in the root the catalog opens, which
+	// is the resolved one when the spelling holds a .. that a symlink in front
+	// of it renames.
+	customRoot := dirPath
+	if hasParentComponent(dirPath) {
+		customRoot = newCanonical
+	}
+	c.CustomGitHubTemplatesDirectory = filepath.Join(customRoot, CustomGitHubTemplatesDirName)
+	c.CustomS3TemplatesDirectory = filepath.Join(customRoot, CustomS3TemplatesDirName)
+	c.CustomGitLabTemplatesDirectory = filepath.Join(customRoot, CustomGitLabTemplatesDirName)
+	c.CustomAzureTemplatesDirectory = filepath.Join(customRoot, CustomAzureTemplatesDirName)
 }
 
 // SetTemplatesVersion sets the new nuclei templates version. The state is
@@ -313,8 +426,21 @@ func (c *Config) SetTemplatesVersion(version string) error {
 	c.m.Lock()
 	defer c.m.Unlock()
 
+	// The version describes what was just installed, and an install writes to
+	// the templates path as it resolves now, so the version belongs to that root
+	// even when a symlink was retargeted since the last one was recorded. A
+	// metadata write that carries the same version leaves the root alone.
+	previousCanonical := c.templatesDirCanonical
+	if c.TemplatesDirectory != "" {
+		c.templatesDirCanonical = CanonicalTemplatesPath(c.TemplatesDirectory)
+	}
+
 	// write config to disk
 	if err := c.writeTemplatesConfigLocked(version); err != nil {
+		// The version on disk and in memory still belongs to the previous root,
+		// so the recorded root goes back with it: a later write must not pair
+		// the old version with a target it was never installed for.
+		c.templatesDirCanonical = previousCanonical
 		return errkit.Newf("could not write nuclei config file at %s: %v", c.getTemplatesConfigFilePath(), err)
 	}
 
@@ -323,17 +449,47 @@ func (c *Config) SetTemplatesVersion(version string) error {
 	return nil
 }
 
-// WriteTemplatesIndex writes the nuclei templates index file
+// WriteTemplatesIndex writes the nuclei templates index file.
+//
+// The index is CSV: GetNucleiTemplatesIndex reads it back with encoding/csv, so
+// it is written with the same package. A template id or path holding a comma or
+// a quote is then quoted and escaped instead of splitting the record, which a
+// hand-built line does for every templates root whose name contains one.
+//
+// The file is replaced atomically because another nuclei process may read the
+// index while this one rewrites it, and a half-written file sends that process
+// back to walking the whole templates tree.
 func (c *Config) WriteTemplatesIndex(index map[string]string) error {
-	indexFile := c.GetTemplateIndexFilePath()
+	c.m.Lock()
+	defer c.m.Unlock()
+
+	return c.writeTemplatesIndexLocked(index)
+}
+
+// writeTemplatesIndexLocked writes the index while c.m is held.
+func (c *Config) writeTemplatesIndexLocked(index map[string]string) error {
+	indexFile := c.getTemplateIndexFilePathLocked()
 
 	var buff bytes.Buffer
 
+	writer := csv.NewWriter(&buff)
 	for k, v := range index {
-		_, _ = buff.WriteString(k + "," + v + "\n")
+		if err := writer.Write([]string{k, v}); err != nil {
+			return errkit.Newf("encode templates index entry %q: %v", k, err)
+		}
 	}
 
-	return os.WriteFile(indexFile, buff.Bytes(), 0600)
+	writer.Flush()
+
+	if err := writer.Error(); err != nil {
+		return errkit.Newf("encode templates index %q: %v", indexFile, err)
+	}
+
+	if err := atomicWriteFile(indexFile, buff.Bytes(), 0o600); err != nil {
+		return errkit.Newf("write templates index %q: %v", indexFile, err)
+	}
+
+	return nil
 }
 
 // createConfigDirIfNotExists creates the nuclei config directory if not exists
@@ -464,11 +620,7 @@ func (c *Config) applyDefaultConfig() error {
 		return err
 	}
 
-	rootChanged := filepath.Clean(c.TemplatesDirectory) != filepath.Clean(root)
 	c.setTemplatesDir(root)
-	if rootChanged {
-		c.TemplateVersion = ""
-	}
 
 	return nil
 }

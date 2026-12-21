@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -263,4 +264,26 @@ func GetRateLimiter(ctx context.Context, maxTokens int, duration time.Duration) 
 		return ratelimit.NewUnlimited(ctx)
 	}
 	return ratelimit.New(ctx, uint(maxTokens), duration)
+}
+
+// UpdateRateLimiter changes a running limiter, built by GetRateLimiter with
+// curMaxTokens and curDuration, to maxTokens per duration. Both must be
+// positive, so the limiter never becomes unlimited. The new rate applies from
+// the limiter's next window, at most one duration later; a limiter that was
+// unlimited stays unlimited until then.
+func UpdateRateLimiter(limiter *ratelimit.Limiter, curMaxTokens int, curDuration time.Duration, maxTokens int, duration time.Duration) error {
+	if maxTokens <= 0 || int64(maxTokens) > math.MaxUint32 {
+		return fmt.Errorf("rate limit must be between 1 and %d, got %d", uint32(math.MaxUint32), maxTokens)
+	}
+	if duration <= 0 {
+		return fmt.Errorf("rate limit duration must be positive, got %s", duration)
+	}
+	// An unlimited limiter needs its window before its limit, or SetLimit
+	// sizes the window to 1ms. SetDuration also restarts the current window,
+	// so it is skipped when the window stays the same.
+	if curMaxTokens == 0 || curDuration == 0 || duration != curDuration {
+		limiter.SetDuration(duration)
+	}
+	limiter.SetLimit(uint(maxTokens))
+	return nil
 }

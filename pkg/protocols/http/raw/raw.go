@@ -12,6 +12,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
+	httputil "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils/http"
 	"github.com/projectdiscovery/rawhttp/client"
 	"github.com/projectdiscovery/utils/errkit"
 	urlutil "github.com/projectdiscovery/utils/url"
@@ -467,7 +468,28 @@ func (r *Request) ApplyAuthStrategy(strategy authx.AuthStrategy) {
 				}
 			}
 			if found {
-				r.Headers[target] = strings.TrimSuffix(strings.TrimSpace(r.Headers[target]), ";") + "; " + buff.String()
+				existing := strings.TrimSuffix(strings.TrimSpace(r.Headers[target]), ";")
+				configured := make(map[string]struct{}, len(s.Data.Cookies))
+				for _, cookie := range s.Data.Cookies {
+					configured[cookie.Key] = struct{}{}
+				}
+				var kept []string
+				for _, part := range httputil.SplitCookieHeader(existing) {
+					name, _, _ := strings.Cut(part, "=")
+					name = strings.TrimSpace(name)
+					if _, ok := configured[name]; ok {
+						continue
+					}
+					if part = strings.TrimSpace(part); part != "" {
+						kept = append(kept, part)
+					}
+				}
+				existing = strings.Join(kept, "; ")
+				if existing != "" {
+					r.Headers[target] = existing + "; " + buff.String()
+				} else {
+					r.Headers[target] = buff.String()
+				}
 			} else {
 				r.Headers["Cookie"] = buff.String()
 			}
