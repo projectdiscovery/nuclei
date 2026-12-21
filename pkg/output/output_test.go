@@ -447,8 +447,17 @@ func TestWriteKeepsDistinctMetadataKeys(t *testing.T) {
 	require.Equal(t, float32(0.1), ratio)
 	require.Equal(t, "0.1", types.ToString(event.Info.Metadata["ratio"]))
 
+	// The JSON encoder rejects a map whose keys print alike, so the float32
+	// check runs on metadata that has no such pair.
 	w.json = true
-	data, err := w.formatJSON(event)
+	jsonEvent := &ResultEvent{
+		TemplateID: "finite-float32-metadata",
+		Info: model.Info{Metadata: map[string]interface{}{
+			"ratio": float32(0.1),
+			"nan":   math.NaN(),
+		}},
+	}
+	data, err := w.formatJSON(jsonEvent)
 	require.NoError(t, err)
 	require.Contains(t, string(data), `"ratio":0.1`, "json prints the value the way it did before")
 	require.NotContains(t, string(data), "0.100000001")
