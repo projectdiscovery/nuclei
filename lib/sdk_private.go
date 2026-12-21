@@ -3,6 +3,7 @@ package nuclei
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -145,10 +146,19 @@ func (e *NucleiEngine) applyRequiredDefaults(ctx context.Context) {
 			e.opts.RateLimitDuration = time.Minute
 		}
 
-		if e.opts.RateLimit > 0 && e.opts.RateLimitDuration == 0 {
+		if !e.opts.PerHostRateLimit && e.opts.RateLimit > 0 && e.opts.RateLimitDuration == 0 {
 			e.opts.RateLimitDuration = time.Second
 		}
-		e.rateLimiter = nucleiUtils.GetRateLimiter(ctx, e.opts.RateLimit, e.opts.RateLimitDuration)
+		if e.opts.PerHostRateLimit {
+			e.rateLimiter = nucleiUtils.GetRateLimiter(ctx, 0, 0)
+		} else {
+			e.rateLimiter = nucleiUtils.GetRateLimiter(ctx, e.opts.RateLimit, e.opts.RateLimitDuration)
+		}
+	} else if e.opts.PerHostRateLimit {
+		if e.rateLimiter.GetLimit() != math.MaxUint32 {
+			e.rateLimiter.Stop()
+			e.rateLimiter = nucleiUtils.GetRateLimiter(ctx, 0, 0)
+		}
 	}
 
 	if e.opts.ExcludeTags == nil {
@@ -352,10 +362,10 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 			e.opts.RateLimit = e.opts.RateLimitMinute
 			e.opts.RateLimitDuration = time.Minute
 		}
-		if e.opts.RateLimit > 0 && e.opts.RateLimitDuration == 0 {
+		if !e.opts.PerHostRateLimit && e.opts.RateLimit > 0 && e.opts.RateLimitDuration == 0 {
 			e.opts.RateLimitDuration = time.Second
 		}
-		if e.opts.RateLimit == 0 && e.opts.RateLimitDuration == 0 {
+		if e.opts.PerHostRateLimit || (e.opts.RateLimit == 0 && e.opts.RateLimitDuration == 0) {
 			e.executerOpts.RateLimiter = ratelimit.NewUnlimited(ctx)
 		} else {
 			e.executerOpts.RateLimiter = ratelimit.New(ctx, uint(e.opts.RateLimit), e.opts.RateLimitDuration)

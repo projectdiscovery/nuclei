@@ -64,6 +64,27 @@ func TestRateLimitTakeContextCancelsPerHostWait(t *testing.T) {
 	require.ErrorIs(t, <-result, context.Canceled)
 }
 
+func TestRateLimitTakePerHostSharesNormalizedHostKey(t *testing.T) {
+	options := types.DefaultOptions()
+	options.SetExecutionID(t.Name())
+	options.PerHostRateLimit = true
+	options.PerHostRateLimitPoolSize = -1
+	options.RateLimit = 1
+	options.RateLimitDuration = 250 * time.Millisecond
+	require.NoError(t, protocolstate.Init(options))
+	t.Cleanup(func() { protocolstate.Close(options.ExecutionId) })
+
+	global := utils.GetRateLimiter(context.Background(), 0, 0)
+	t.Cleanup(global.Stop)
+	executor := &protocols.ExecutorOptions{Options: options, RateLimiter: global}
+
+	start := time.Now()
+	require.NoError(t, executor.RateLimitTakeContext(context.Background(), "http://EXAMPLE.com/start"))
+	require.NoError(t, executor.RateLimitTakeContext(context.Background(), "http://example.com:80/final"))
+	require.GreaterOrEqual(t, time.Since(start), 180*time.Millisecond,
+		"spellings of one host share its bucket")
+}
+
 func TestRateLimitTakeContextCancelsGlobalWait(t *testing.T) {
 	global := utils.GetRateLimiter(context.Background(), 1, time.Hour)
 	t.Cleanup(global.Stop)

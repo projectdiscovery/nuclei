@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,9 +34,12 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/ratelimit"
+	"github.com/projectdiscovery/rawhttp/clientpipeline"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/memguardian"
 )
@@ -3166,4 +3170,164 @@ func TestHTTPToHTTPSUnrelated400IsNotRetried(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, matched, "an ordinary 400 is still a response the matcher can see")
 	require.Equal(t, int32(0), tlsHits.Load())
+}
+
+func perHostRequestOptions(t *testing.T, rateLimit int, duration time.Duration) *types.Options {
+	t.Helper()
+
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	options.PerHostRateLimit = true
+	options.PerHostRateLimitPoolSize = -1
+	options.RateLimit = rateLimit
+	options.RateLimitDuration = duration
+	options.RestrictLocalNetworkAccess = false
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	return options
+}
+
+func requirePerHostPoolSize(t *testing.T, options *types.Options, want int) {
+	t.Helper()
+
+	dialers := protocolstate.GetDialersWithId(options.ExecutionId)
+	require.NotNil(t, dialers)
+	dialers.Lock()
+	pool, ok := dialers.PerHostRateLimitPool.(*hostratelimit.PerHostRateLimitPool)
+	dialers.Unlock()
+	require.True(t, ok, "the request path must create the per-host rate limit pool")
+	require.Equal(t, want, pool.Size())
+}
+
+//nolint:paralleltest // testutils.Init state is shared
+func TestPerHostRateLimitPacesRaceCopies(t *testing.T) {
+	options := perHostRequestOptions(t, 2, 300*time.Millisecond)
+
+	var (
+		mu       sync.Mutex
+		arrivals []time.Time
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		arrivals = append(arrivals, time.Now())
+		mu.Unlock()
+		_, _ = fmt.Fprint(writer, "ok")
+	}))
+	defer server.Close()
+
+	request := &Request{
+		ID:                 "race-per-host-rate-limit",
+		Method:             HTTPMethodTypeHolder{MethodType: HTTPGet},
+		Path:               []string{"{{BaseURL}}/"},
+		Race:               true,
+		RaceNumberRequests: 4,
+	}
+	executerOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   request.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	executerOptions.RateLimiter = nil
+	require.NoError(t, request.Compile(executerOptions))
+	require.NoError(t, request.ExecuteWithResults(
+		contextargs.NewWithInput(context.Background(), server.URL),
+		make(output.InternalEvent),
+		make(output.InternalEvent),
+		func(*output.InternalWrappedEvent) {},
+	))
+
+	mu.Lock()
+	got := append([]time.Time(nil), arrivals...)
+	mu.Unlock()
+	require.Len(t, got, 4)
+	require.Less(t, got[1].Sub(got[0]), 200*time.Millisecond,
+		"the copies within the burst limit still send together")
+	require.GreaterOrEqual(t, got[2].Sub(got[1]), 100*time.Millisecond,
+		"copies beyond the burst limit must wait for a per-host token")
+	require.GreaterOrEqual(t, got[3].Sub(got[2]), 100*time.Millisecond,
+		"each later copy must wait for its own token")
+	requirePerHostPoolSize(t, options, 1)
+}
+
+//nolint:paralleltest // testutils.Init state is shared
+func TestPerHostRateLimitPacesPipelineRequests(t *testing.T) {
+	options := perHostRequestOptions(t, 1, 250*time.Millisecond)
+
+	var (
+		mu       sync.Mutex
+		arrivals []time.Time
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		arrivals = append(arrivals, time.Now())
+		mu.Unlock()
+		_, _ = fmt.Fprint(writer, "ok")
+	}))
+	t.Cleanup(server.Close)
+
+	request := &Request{
+		ID:                            "pipeline-per-host-rate-limit",
+		Method:                        HTTPMethodTypeHolder{MethodType: HTTPGet},
+		Path:                          []string{"{{BaseURL}}/?p={{v}}"},
+		Pipeline:                      true,
+		PipelineConcurrentConnections: 1,
+		PipelineRequestsPerConnection: 3,
+		Payloads:                      map[string]interface{}{"v": []string{"1", "2", "3"}},
+	}
+	executerOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   request.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	executerOptions.RateLimiter = nil
+	require.NoError(t, request.Compile(executerOptions))
+	require.NoError(t, request.ExecuteWithResults(
+		contextargs.NewWithInput(context.Background(), server.URL),
+		make(output.InternalEvent),
+		make(output.InternalEvent),
+		func(*output.InternalWrappedEvent) {},
+	))
+
+	mu.Lock()
+	got := append([]time.Time(nil), arrivals...)
+	mu.Unlock()
+	require.Len(t, got, 3)
+	require.GreaterOrEqual(t, got[1].Sub(got[0]), 150*time.Millisecond,
+		"the second pipelined request must wait for a per-host token")
+	require.GreaterOrEqual(t, got[2].Sub(got[0]), 350*time.Millisecond,
+		"the third pipelined request must wait for another token")
+	requirePerHostPoolSize(t, options, 1)
+
+	// Closing the server ends the raw pipeline connection, so the client's
+	// goroutines exit promptly after the test.
+	awaitPipelineClientShutdown(t)
+}
+
+// awaitPipelineClientShutdown blocks until the goroutines of every rawhttp
+// pipeline client have exited. rawhttp exposes no way to release a pipeline
+// client, so they retire only when its idle timer fires.
+func awaitPipelineClientShutdown(t *testing.T) {
+	t.Helper()
+
+	deadline := time.Now().Add(clientpipeline.DefaultMaxIdleConnDuration + 30*time.Second)
+	for {
+		stacks := goroutineStacks()
+		if !strings.Contains(stacks, "rawhttp/clientpipeline.(*pipelineConnClient)") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("rawhttp pipeline goroutines are still running after the idle timeout:\n%s", stacks)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func goroutineStacks() string {
+	buf := make([]byte, 64*1024)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			return string(buf[:n])
+		}
+		buf = make([]byte, 2*len(buf))
+	}
 }

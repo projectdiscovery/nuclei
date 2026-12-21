@@ -34,6 +34,29 @@ func TestPerHostRateLimitPoolDoesNotCreateGoroutinePerHost(t *testing.T) {
 	require.Equal(t, 0, pool.Size(), "Close must empty the pool")
 }
 
+func TestPerHostRateLimitBurstEqualsLimit(t *testing.T) {
+	limiter, err := newPerHostRateLimiter(&types.Options{
+		RateLimit:         4,
+		RateLimitDuration: 400 * time.Millisecond,
+	})
+	require.NoError(t, err)
+	t.Cleanup(limiter.Stop)
+
+	started := time.Now()
+	for range 4 {
+		require.NoError(t, limiter.Wait(context.Background()))
+	}
+	require.Less(t, time.Since(started), 200*time.Millisecond,
+		"a full burst of limit requests is admitted together")
+
+	waited := time.Now()
+	require.NoError(t, limiter.Wait(context.Background()))
+	elapsed := time.Since(waited)
+	require.GreaterOrEqual(t, elapsed, 70*time.Millisecond,
+		"the request past the burst waits for a token refill")
+	require.Less(t, elapsed, time.Second)
+}
+
 func TestPerHostRateLimitPoolSmoothsLowRates(t *testing.T) {
 	opts := &types.Options{RateLimit: 50, RateLimitDuration: time.Second}
 	pool := NewPerHostRateLimitPool(1, time.Hour, time.Hour, opts)

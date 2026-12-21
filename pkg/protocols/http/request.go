@@ -344,7 +344,12 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 				return
 			}
 			waitCtx, cancelWait := stopWithHandler(requestInput.Context(), spmHandler)
-			err := request.waitHostBackoff(waitCtx, hostBackoffKey(httpRequest, requestInput))
+			var err error
+			if request.options.Options != nil && request.options.Options.PerHostRateLimit {
+				err = request.rateLimitTake(waitCtx, hostBackoffKey(httpRequest, requestInput))
+			} else {
+				err = request.waitHostBackoff(waitCtx, hostBackoffKey(httpRequest, requestInput))
+			}
 			cancelWait()
 			if err != nil || spmHandler.FoundFirstMatch() || spmHandler.Cancelled() {
 				if err != nil {
@@ -844,7 +849,12 @@ func (request *Request) executeTurboHTTP(input *contextargs.Context, dynamicValu
 				return
 			}
 			waitCtx, cancelWait := stopWithHandler(requestInput.Context(), spmHandler)
-			err := request.waitHostBackoff(waitCtx, hostBackoffKey(httpRequest, requestInput))
+			var err error
+			if request.options.Options != nil && request.options.Options.PerHostRateLimit {
+				err = request.rateLimitTake(waitCtx, hostBackoffKey(httpRequest, requestInput))
+			} else {
+				err = request.waitHostBackoff(waitCtx, hostBackoffKey(httpRequest, requestInput))
+			}
 			cancelWait()
 			if err != nil || spmHandler.FoundFirstMatch() || spmHandler.Cancelled() {
 				if err != nil {
