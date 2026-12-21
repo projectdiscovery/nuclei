@@ -250,7 +250,7 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 			u.Logger.Error().Msgf("Failed to upload scan results on cloud: %v", err)
 			return false
 		}
-		u.counter.Add(int64(pending))
+		u.counter.Add(int32(pending))
 		pending = 0
 		return true
 	}
