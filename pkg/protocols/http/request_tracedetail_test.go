@@ -105,6 +105,7 @@ func TestTraceDetailWithoutResponse(t *testing.T) {
 		require.Zero(t, detail.StatusCode)
 		require.Equal(t, -1, detail.ResponseBytes)
 		require.False(t, detail.SentAt.IsZero())
+		require.Positive(t, detail.Duration)
 	}
 }
 
