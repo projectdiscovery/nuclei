@@ -10,6 +10,7 @@
 package e2e
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
@@ -83,6 +85,35 @@ func run(t *testing.T, name string, gr fuzz.GeneratedRequest, client *retryableh
 	})
 	require.NoError(t, err)
 	return matched, reason
+}
+
+// An error from RateLimitTake, such as a host stopped while the analysis ran,
+// keeps the probe from being sent.
+func TestRateLimitErrorEndsAnalysis_E2E(t *testing.T) {
+	refused := errors.New("host stopped")
+	for _, name := range []string{"sqli_error", "ssti", "lfi", "cmdi", "ssrf", "crlf", "open_redirect", "cors", "host_header_injection"} {
+		t.Run(name, func(t *testing.T) {
+			var hits atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				_, _ = fmt.Fprint(w, "ok")
+			}))
+			defer ts.Close()
+
+			a := analyzers.GetAnalyzer(name)
+			require.NotNil(t, a, "analyzer %q must be registered", name)
+			matched, _, err := a.Analyze(&analyzers.Options{
+				FuzzGenerated: newGeneratedRequest(t, ts.URL, "q", "seed"),
+				HttpClient:    newClient(false),
+				RateLimitTake: func() error { return refused },
+			})
+			if err != nil {
+				require.ErrorIs(t, err, refused)
+			}
+			require.False(t, matched)
+			require.Zero(t, hits.Load(), "no probe is sent")
+		})
+	}
 }
 
 func qparam(r *http.Request) string { return r.URL.Query().Get("q") }
