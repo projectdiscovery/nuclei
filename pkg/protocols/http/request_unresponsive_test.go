@@ -969,6 +969,57 @@ func TestPostAdmissionUnresponsiveSkip(t *testing.T) {
 	ticket.Release(hostlimit.Outcome{})
 }
 
+// Unsafe race copies leave together even when the block is larger than the
+// endpoint limit, so they do not queue behind each other.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; testutils.Init state is shared
+func TestUnsafeRaceRequestsBypassEndpointAdmission(t *testing.T) {
+	const copies = 4
+
+	arrived := make(chan struct{}, copies)
+	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		arrived <- struct{}{}
+		<-release
+		_, _ = fmt.Fprint(w, skipOK)
+	}))
+	t.Cleanup(server.Close)
+
+	limiter := hostlimit.New(hostlimit.Config{Initial: 2, Min: 2, Max: 2})
+	request := &httpprotocol.Request{
+		ID: "unsafe-race-admission", Unsafe: true, Race: true, RaceNumberRequests: copies,
+		Raw: []string{"GET / HTTP/1.1\r\nHost: {{Hostname}}\r\n\r\n"},
+	}
+	compileWithHostLimit(t, request, newDownHostErrorsCache(false), limiter)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- request.ExecuteWithResults(
+			contextargs.NewWithInput(context.Background(), server.URL),
+			make(output.InternalEvent), make(output.InternalEvent),
+			func(*output.InternalWrappedEvent) {})
+	}()
+
+	for i := 0; i < copies; i++ {
+		select {
+		case <-arrived:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("only %d of %d unsafe race copies reached the server", i, copies)
+		}
+	}
+	releaseOnce()
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the unsafe race block did not return")
+	}
+}
+
 // A first match cancels a worker queued on a full endpoint, and its request is
 // not sent once the slot frees.
 //
