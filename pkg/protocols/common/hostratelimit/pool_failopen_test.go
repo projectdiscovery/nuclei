@@ -10,56 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A request waiting on a limiter that the retained tail drops must not be
-// admitted: the wait fails closed instead of letting it through unthrottled.
-func TestDroppedRetainedLimiterDoesNotAdmitItsWaiter(t *testing.T) {
-	options := &types.Options{RateLimit: 1, RateLimitDuration: time.Hour}
-	pool := NewPerHostRateLimitPool(1, time.Hour, time.Hour, options)
-	t.Cleanup(pool.Close)
-
-	a, err := pool.GetOrCreate("a.example:80")
-	require.NoError(t, err)
-	a.Take()
-
-	// A second request on the same limiter waits for the next token.
-	waited := make(chan error, 1)
-	go func() { waited <- a.Wait(t.Context()) }()
-	require.Eventually(t, func() bool { return len(a.admission) == 1 }, time.Second, time.Millisecond)
-
-	// Filling the pool retains A, and a further host pushes it out of the tail
-	// and stops it.
-	_, err = pool.GetOrCreate("b.example:80")
-	require.NoError(t, err)
-	_, err = pool.GetOrCreate("c.example:80")
-	require.NoError(t, err)
-
-	require.ErrorIs(t, <-waited, ErrLimiterStopped, "a cancelled waiter is not admitted")
-}
-
-// Shrinking the pool drops retained limiters too, and their waiters are refused
-// the same way.
-func TestResizeDoesNotAdmitWaitersOfDroppedLimiters(t *testing.T) {
-	options := &types.Options{RateLimit: 1, RateLimitDuration: time.Hour}
-	pool := NewPerHostRateLimitPool(4, time.Hour, time.Hour, options)
-	t.Cleanup(pool.Close)
-
-	a, err := pool.GetOrCreate("a.example:80")
-	require.NoError(t, err)
-	a.Take()
-
-	waited := make(chan error, 1)
-	go func() { waited <- a.Wait(t.Context()) }()
-	require.Eventually(t, func() bool { return len(a.admission) == 1 }, time.Second, time.Millisecond)
-
-	for i := 0; i < 5; i++ {
-		_, err := pool.GetOrCreate(fmt.Sprintf("host-%d.example:80", i))
-		require.NoError(t, err)
-	}
-	pool.Resize(1)
-
-	require.ErrorIs(t, <-waited, ErrLimiterStopped)
-}
-
 // Closing the pool while hosts are being created must not leave a live entry
 // whose limiter is stopped.
 func TestEvictAllDoesNotLeaveStoppedLiveEntries(t *testing.T) {

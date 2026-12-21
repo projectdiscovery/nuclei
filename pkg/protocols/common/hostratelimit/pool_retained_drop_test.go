@@ -1,0 +1,109 @@
+package hostratelimit
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/stretchr/testify/require"
+)
+
+// A request that is already waiting on a host's limiter keeps the budget it is
+// waiting for when the host leaves the retained tail. Stopping the limiter on
+// the way out failed that request with ErrLimiterStopped and stopped its
+// template, which is not what a bounded tail is for: the limiter's context
+// belongs to the scan, so dropping it costs nothing.
+func TestDroppedTailEntryKeepsItsWaiter(t *testing.T) {
+	options := &types.Options{RateLimit: 1, RateLimitDuration: time.Hour}
+	pool := NewPerHostRateLimitPool(1, time.Hour, time.Hour, options)
+	t.Cleanup(pool.Close)
+
+	limiter, err := pool.GetOrCreate("x.example:80")
+	require.NoError(t, err)
+	limiter.Take()
+	require.Less(t, limiter.limiter.Tokens(), 0.001, "the host has spent its window")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	waited := make(chan error, 1)
+	go func() { waited <- limiter.Wait(ctx) }()
+	require.Eventually(t, func() bool { return len(limiter.admission) == 1 }, 5*time.Second, time.Millisecond,
+		"the waiter holds the admission slot and waits for the budget")
+
+	// Evict x into the size-one tail, then overflow the tail twice over, so the
+	// entry is dropped rather than kept.
+	for _, host := range []string{"a", "b", "c", "d"} {
+		_, err := pool.GetOrCreate(host + ".example:80")
+		require.NoError(t, err)
+	}
+	pool.retained.mu.Lock()
+	_, kept := pool.retained.items["x.example:80"]
+	pool.retained.mu.Unlock()
+	require.False(t, kept, "the host was dropped out of the tail by the churn")
+
+	select {
+	case err := <-waited:
+		t.Fatalf("the waiter lost its budget when its host left the retained tail: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	cancel()
+	require.ErrorIs(t, <-waited, context.Canceled, "the waiter is still waiting on its own budget")
+}
+
+// Shrinking the pool drops retained limiters too, and their waiters keep the
+// budget they are waiting for.
+func TestResizeKeepsTheWaiterOfADroppedLimiter(t *testing.T) {
+	options := &types.Options{RateLimit: 1, RateLimitDuration: time.Hour}
+	pool := NewPerHostRateLimitPool(4, time.Hour, time.Hour, options)
+	t.Cleanup(pool.Close)
+
+	limiter, err := pool.GetOrCreate("a.example:80")
+	require.NoError(t, err)
+	limiter.Take()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	waited := make(chan error, 1)
+	go func() { waited <- limiter.Wait(ctx) }()
+	require.Eventually(t, func() bool { return len(limiter.admission) == 1 }, 5*time.Second, time.Millisecond)
+
+	for i := 0; i < 5; i++ {
+		_, err := pool.GetOrCreate(fmt.Sprintf("host-%d.example:80", i))
+		require.NoError(t, err)
+	}
+	pool.Resize(1)
+
+	select {
+	case err := <-waited:
+		t.Fatalf("the waiter lost its budget when the tail shrank: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	cancel()
+	require.ErrorIs(t, <-waited, context.Canceled)
+}
+
+// Dropping an entry out of the tail leaves its limiter running; only an
+// explicit eviction or EvictAll releases one.
+func TestDroppedTailLimiterIsNotStopped(t *testing.T) {
+	tail := newRetainedBudgets(1)
+
+	first, err := newPerHostRateLimiter(&types.Options{RateLimit: 1, RateLimitDuration: time.Hour})
+	require.NoError(t, err)
+	second, err := newPerHostRateLimiter(&types.Options{RateLimit: 1, RateLimitDuration: time.Hour})
+	require.NoError(t, err)
+	third, err := newPerHostRateLimiter(&types.Options{RateLimit: 1, RateLimitDuration: time.Hour})
+	require.NoError(t, err)
+
+	tail.add("a.example:80", &rateLimitEntry{limiter: first, createdAt: time.Now()})
+	tail.add("b.example:80", &rateLimitEntry{limiter: second, createdAt: time.Now()})
+	require.False(t, first.isStopped(), "an entry that leaves the tail keeps serving its waiter")
+
+	tail.resize(0)
+	require.False(t, second.isStopped(), "shrinking the tail drops an entry without stopping it")
+
+	tail.add("c.example:80", &rateLimitEntry{limiter: third, createdAt: time.Now()})
+	require.Zero(t, tail.len())
+	require.False(t, third.isStopped(), "a tail that keeps nothing still leaves the limiter running")
+}
