@@ -8,6 +8,8 @@ import (
 	"slices"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
+	"github.com/projectdiscovery/nuclei/v3/pkg/input/targetprofile"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 )
 
@@ -21,9 +23,17 @@ import (
 // different lists hash alike.
 func inputsDigest(target provider.InputProvider) string {
 	digest := sha256.New()
+	profiles := digestTargetProfiles(target)
 	target.Iterate(func(value *contextargs.MetaInput) bool {
 		writeDigestField(digest, value.Input)
 		writeDigestField(digest, value.CustomIP)
+		// Which templates a target runs is part of what its position means.
+		// When a profile changes the templates two targets run, the same
+		// positions now describe another work list, and a resumed scan would
+		// skip the target that should run.
+		if profiles != nil {
+			writeDigestField(digest, selectionKey(profiles.For(value)))
+		}
 		// A raw request is more than its URL: -im openapi and burp inputs carry
 		// the method, body and raw request, and the engine runs those, not the
 		// bare URL. Two lists that differ only in a method are two lists.
@@ -60,6 +70,32 @@ func inputsDigest(target provider.InputProvider) string {
 	})
 
 	return hex.EncodeToString(digest.Sum(nil))
+}
+
+// digestTargetProfiles returns the per-target profiles of the input provider, or
+// nil when no target carries one.
+func digestTargetProfiles(target provider.InputProvider) *targetprofile.Registry {
+	profiled, ok := target.(interface {
+		TargetProfiles() *targetprofile.Registry
+	})
+	if !ok {
+		return nil
+	}
+	profiles := profiled.TargetProfiles()
+	if profiles == nil || !profiles.Scoped() {
+		return nil
+	}
+	return profiles
+}
+
+// selectionKey is the identity of one target's template selection, empty when
+// every template applies to it.
+func selectionKey(selection protocols.TemplateSelection) string {
+	keyed, ok := selection.(interface{ Key() string })
+	if !ok {
+		return ""
+	}
+	return keyed.Key()
 }
 
 // writeDigestField writes one length-prefixed field of the digest input.

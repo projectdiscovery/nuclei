@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
+	"github.com/projectdiscovery/nuclei/v3/pkg/input/targetprofile"
 	inputtypes "github.com/projectdiscovery/nuclei/v3/pkg/input/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -543,4 +544,38 @@ func TestFreshScanSaveBeforePreflightDoesNotKeepTheOldDigest(t *testing.T) {
 	require.Equal(t, inputsDigest(runner.inputProvider), runner.savedInputsDigest(),
 		"the checkpoint describes the list the engine iterates, not the one saved before preflight")
 	require.NotEqual(t, early, runner.savedInputsDigest())
+}
+
+// A target's template selection is part of the work list: the same two targets
+// with the profiles swapped run another set of templates at each position, so a
+// resumed scan must not reuse the saved positions.
+func TestInputsDigestFollowsPerTargetTemplateSelection(t *testing.T) {
+	t.Parallel()
+
+	inputs := []*contextargs.MetaInput{contextargs.NewMetaInput(), contextargs.NewMetaInput()}
+	inputs[0].Input = "https://one.example"
+	inputs[1].Input = "https://two.example"
+
+	digestFor := func(firstLine, secondLine string) string {
+		profiles := targetprofile.NewRegistry(t.TempDir())
+		for i, line := range []string{firstLine, secondLine} {
+			parsed, err := profiles.ParseLine(line)
+			require.NoError(t, err)
+			profiles.Bind(inputs[i], parsed.Selection)
+		}
+		return inputsDigest(profiledInput{
+			InputProvider: &metaInputProvider{values: inputs},
+			profiles:      profiles,
+		})
+	}
+
+	before := digestFor(
+		`{"target":"https://one.example","tags":["php"]}`,
+		`{"target":"https://two.example","tags":["wordpress"]}`,
+	)
+	after := digestFor(
+		`{"target":"https://one.example","tags":["wordpress"]}`,
+		`{"target":"https://two.example","tags":["php"]}`,
+	)
+	require.NotEqual(t, before, after)
 }
