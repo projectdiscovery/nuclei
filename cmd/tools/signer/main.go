@@ -28,15 +28,17 @@ var (
 )
 
 var (
-	template string
-	cert     string
-	privKey  string
+	template       string
+	cert           string
+	privKey        string
+	noStrictSyntax bool
 )
 
 func main() {
 	flag.StringVar(&template, "template", "", "template to sign (file only)")
 	flag.StringVar(&cert, "cert", defaultCertFile, "certificate file")
 	flag.StringVar(&privKey, "priv-key", defaultPrivKey, "private key file")
+	flag.BoolVar(&noStrictSyntax, "nss", false, "sign a template holding fields the strict reader refuses")
 	flag.Parse()
 
 	config.DefaultConfig.LogAllEvents = true
@@ -127,6 +129,7 @@ func main() {
 func defaultExecutorOpts(templatePath string) (*protocols.ExecutorOptions, error) {
 	// use parsed options when initializing signer instead of default options
 	options := types.DefaultOptions()
+	options.NoStrictSyntax = noStrictSyntax
 	templates.UseOptionsForSigner(options)
 	// Reading a template compiles its requests, and every protocol pool a compile
 	// reaches is registered against the execution id. A scan does this in its
