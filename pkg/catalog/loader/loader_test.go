@@ -1472,6 +1472,48 @@ func TestWorkflowContainsProtocolSkipsEmptyEntries(t *testing.T) {
 	require.NotPanics(t, func() {
 		require.True(t, workflowContainsProtocol(httpWorkflow))
 	})
+
+	tpl := &templates.Template{
+		Workflow: workflows.Workflow{
+			Workflows: []*workflows.WorkflowTemplate{{Template: "raw.yaml"}},
+		},
+		CompiledWorkflow: &workflows.Workflow{
+			Workflows: httpWorkflow,
+		},
+	}
+	store := &Store{workflows: []*templates.Template{tpl}}
+	require.True(t, IsHTTPBasedProtocolUsed(store))
+
+	directChildHTTP := []*workflows.WorkflowTemplate{
+		{
+			Executers: []*workflows.ProtocolExecuterPair{{TemplateType: templateTypes.DNSProtocol}},
+			Subtemplates: []*workflows.WorkflowTemplate{
+				nil,
+				{Executers: []*workflows.ProtocolExecuterPair{{TemplateType: templateTypes.HTTPProtocol}}},
+			},
+		},
+	}
+	require.True(t, workflowContainsProtocol(directChildHTTP))
+
+	directChildMatcherHTTP := []*workflows.WorkflowTemplate{
+		{
+			Executers: []*workflows.ProtocolExecuterPair{{TemplateType: templateTypes.DNSProtocol}},
+			Subtemplates: []*workflows.WorkflowTemplate{
+				{
+					Executers: []*workflows.ProtocolExecuterPair{{TemplateType: templateTypes.DNSProtocol}},
+					Matchers: []*workflows.Matcher{
+						nil,
+						{
+							Subtemplates: []*workflows.WorkflowTemplate{
+								{Executers: []*workflows.ProtocolExecuterPair{{TemplateType: templateTypes.HTTPProtocol}}},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	require.True(t, workflowContainsProtocol(directChildMatcherHTTP))
 }
 
 // TestValidateTemplatesAcceptsStepWithTagsAndUnusedTemplatePath covers a step
