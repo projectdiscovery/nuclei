@@ -18,6 +18,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hoststop"
@@ -32,7 +33,8 @@ type stopRun struct {
 
 // runBlockedGets runs a template of three GETs against the handler, whose
 // matcher (any 403) matches a block page too, with the stop cache in place.
-func runBlockedGets(t *testing.T, handler http.HandlerFunc, detail bool, cache hosterrorscache.CacheInterface) stopRun {
+// setup, when given, runs before the requests are sent.
+func runBlockedGets(t *testing.T, handler http.HandlerFunc, detail bool, cache hosterrorscache.CacheInterface, setup ...func(*protocols.ExecutorOptions, *contextargs.Context)) stopRun {
 	t.Helper()
 	options := testutils.DefaultOptions
 	testutils.Init(options)
@@ -70,6 +72,9 @@ func runBlockedGets(t *testing.T, handler http.HandlerFunc, detail bool, cache h
 
 	var events []*output.InternalWrappedEvent
 	ctxArgs := contextargs.NewWithInput(context.Background(), ts.URL)
+	for _, prepare := range setup {
+		prepare(executerOpts, ctxArgs)
+	}
 	err := req.ExecuteWithResults(ctxArgs, make(output.InternalEvent), make(output.InternalEvent), func(event *output.InternalWrappedEvent) {
 		if event.HasOperatorResult() {
 			events = append(events, event)
@@ -186,4 +191,31 @@ func TestHostStopOnRawBodyRule(t *testing.T) {
 	rule, ok := cache.Stopped(run.target)
 	require.True(t, ok)
 	require.Equal(t, "raw-block-page", rule)
+}
+
+// A rule reads the response as received, not a template context value of the
+// same name (a flow's set("body", ...)) merged over it.
+func TestHostStopReadsTheResponseNotTheTemplateContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rules.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(`
+- name: block-page
+  matchers:
+    - type: word
+      part: body
+      words: ["Access denied"]
+`), 0o600))
+	rules, err := hoststop.Load(path)
+	require.NoError(t, err)
+	cache := hoststop.New(nil, rules)
+
+	run := runBlockedGets(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("Access denied"))
+	}, false, cache, func(opts *protocols.ExecutorOptions, target *contextargs.Context) {
+		opts.GetTemplateCtx(target.MetaInput).Set("body", "saved by the flow")
+	})
+
+	require.Equal(t, int32(1), run.hits, "nothing is sent after the block")
+	_, ok := cache.Stopped(run.target)
+	require.True(t, ok)
 }

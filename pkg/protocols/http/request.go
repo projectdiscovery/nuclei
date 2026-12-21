@@ -1820,8 +1820,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	}
 
 	// A request that fails from here on counts as one error, so its caller
-	// counts the request only. A skipped request counts as neither an error nor
-	// a failure of the host.
+	// counts the request only. A skipped request, such as a variable left
+	// unresolved or an address found down after the body budget wait, counts as
+	// neither an error nor a failure of the host.
 	defer func() {
 		if err != nil && !errors.Is(err, ErrMissingVars) && !errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 			request.options.Progress.IncrementErrorsBy(1)
@@ -2594,6 +2595,13 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			outputEvent["raw_body"] = respChain.RawBodyString()
 			outputEvent["raw_response"] = respChain.RawFullResponseString()
 		}
+		// host stop rules read the response as received, before the template
+		// context (a flow's set("body", ...)) is merged over it
+		var stopped string
+		stopCache, stopRules := request.options.HostErrorsCache.(*hoststop.Cache)
+		if stopRules && finalResponse {
+			stopped = stopCache.Match(outputEvent, request.Match)
+		}
 		// add response fields to template context and merge templatectx variables to output event
 		request.options.AddTemplateVars(input.MetaInput, request.Type(), request.ID, outputEvent)
 		if request.options.HasTemplateCtx(input.MetaInput) {
@@ -2607,17 +2615,13 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		// a response that matches a host stop rule stops the host: nothing more is
 		// sent to it, not even an analyzer's probes, and nothing is matched on the
 		// block page
-		var stopped string
-		stopCache, stopRules := request.options.HostErrorsCache.(*hoststop.Cache)
-		if stopRules && finalResponse {
-			if stopped = stopCache.Match(outputEvent, request.Match); stopped != "" {
-				// the address the checks before sending use, which follows a @Host
-				// override and the request's scheme; in-flight responses that match
-				// too do not repeat the warning
-				target := contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())
-				if stopCache.Stop(target, stopped) {
-					gologger.Warning().Msgf("[%s] Stopped all requests to %s: the response matched host stop rule %q", request.options.TemplateID, target.MetaInput.Address(), stopped)
-				}
+		if stopped != "" {
+			// the address the checks before sending use, which follows a @Host
+			// override and the request's scheme; in-flight responses that match
+			// too do not repeat the warning
+			target := contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())
+			if stopCache.Stop(target, stopped) {
+				gologger.Warning().Msgf("[%s] Stopped all requests to %s: the response matched host stop rule %q", request.options.TemplateID, target.MetaInput.Address(), stopped)
 			}
 		}
 		if !traced {
