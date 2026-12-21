@@ -55,6 +55,7 @@ import (
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/nucleierr"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
 	"github.com/projectdiscovery/rawhttp"
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -909,6 +910,17 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	return request.executeSequentialHTTP(input, dynamicValues, previous, callback, request.newGenerator(false), nil, nil)
 }
 
+// unsentAfterStop is the number of requests an execution leaves unsent when it
+// stops: the generator's remaining count, plus this request when it was not
+// processed. The remaining count is clamped at MaxInt, so the addition saturates
+// rather than wrapping negative and skipping the cleanup update entirely.
+func unsentAfterStop(remaining int, processed bool) int {
+	if processed {
+		return remaining
+	}
+	return utils.SaturatingAddInt(remaining, 1)
+}
+
 func (request *Request) executeSequentialHTTP(input *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback, generator *requestGenerator, accounted *atomic.Int64, stopOnMatch *atomic.Bool) error {
 	countAccounted := func(count int64) {
 		if accounted != nil {
@@ -957,10 +969,7 @@ executionLoop:
 					return
 				}
 
-				unsent := generator.Remaining()
-				if !processed {
-					unsent++
-				}
+				unsent := unsentAfterStop(generator.Remaining(), processed)
 
 				if unsent > 0 {
 					countAccounted(int64(unsent))

@@ -23,6 +23,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/flow"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/generic"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/multiproto"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
 )
 
@@ -108,7 +109,9 @@ func (e *TemplateExecuter) ProtocolRequests() []protocols.Request {
 func (e *TemplateExecuter) Requests() int {
 	var count int
 	for _, request := range e.requests {
-		count += request.Requests()
+		// A block's count is clamped at MaxInt, so the sum of several of them
+		// has to saturate rather than wrap into a negative total.
+		count = utils.SaturatingAddInt(count, request.Requests())
 	}
 	return count
 }

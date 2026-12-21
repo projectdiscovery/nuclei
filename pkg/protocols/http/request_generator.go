@@ -1,10 +1,9 @@
 package http
 
 import (
-	"math"
-
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 )
 
 // requestGenerator generates requests sequentially based on various
@@ -173,7 +172,7 @@ func (r *requestGenerator) Remaining() int {
 	// Total remaining = remaining in current pass + (remaining payload sets * requests per full pass)
 	// The payload count is clamped at MaxInt, so the multiplication saturates
 	// rather than wrapping into a negative number of requests.
-	return saturatingAddInt(remainingInCurrentPass, saturatingMulInt(numRemainingPayloadSets, totalValidInSequence))
+	return utils.SaturatingAddInt(remainingInCurrentPass, utils.SaturatingMulInt(numRemainingPayloadSets, totalValidInSequence))
 }
 
 func (r *requestGenerator) Total() int {
@@ -205,29 +204,5 @@ func (r *requestGenerator) Total() int {
 	// fit an int, so a sequence with more than one entry has to saturate rather
 	// than wrap: a negative total made the dependent-payload accounting report
 	// more requests than it planned.
-	return saturatingAddInt(saturatingMulInt(applicableRequests, r.payloadIterator.Total()), additionalRequests)
-}
-
-// saturatingMulInt multiplies two request counts, saturating at MaxInt instead
-// of wrapping. Both counts are non-negative.
-func saturatingMulInt(a, b int) int {
-	if a == 0 || b == 0 {
-		return 0
-	}
-
-	if a > math.MaxInt/b {
-		return math.MaxInt
-	}
-
-	return a * b
-}
-
-// saturatingAddInt adds two request counts, saturating at MaxInt instead of
-// wrapping.
-func saturatingAddInt(a, b int) int {
-	if b > 0 && a > math.MaxInt-b {
-		return math.MaxInt
-	}
-
-	return a + b
+	return utils.SaturatingAddInt(utils.SaturatingMulInt(applicableRequests, r.payloadIterator.Total()), additionalRequests)
 }

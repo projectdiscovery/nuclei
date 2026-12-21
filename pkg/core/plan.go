@@ -11,6 +11,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 )
 
 // PlanEntry is one unit of work a scan runs: a template, a cluster of
@@ -119,8 +120,11 @@ func planEntry(template *templates.Template, value *contextargs.MetaInput, selec
 		for _, workflow := range template.CompiledWorkflow.Workflows {
 			for _, executer := range workflow.Executers {
 				requests := executer.Executer.Requests()
-				entry.Requests += requests
-				entry.Cost += requests * weight(executer.TemplateType)
+				// A template's request count is clamped at MaxInt, so a sum or a
+				// weighted product has to saturate rather than wrap negative and
+				// read as a plan already exceeded.
+				entry.Requests = utils.SaturatingAddInt(entry.Requests, requests)
+				entry.Cost = utils.SaturatingAddInt(entry.Cost, utils.SaturatingMulInt(requests, weight(executer.TemplateType)))
 			}
 		}
 		entry.Dynamic = true
@@ -129,15 +133,15 @@ func planEntry(template *templates.Template, value *contextargs.MetaInput, selec
 		// TotalRequests of a cluster counts only its http and dns requests,
 		// so an ssl cluster would show none
 		entry.Requests = cluster.Requests()
-		entry.Cost = entry.Requests * weight(template.Type())
+		entry.Cost = utils.SaturatingMulInt(entry.Requests, weight(template.Type()))
 	case len(template.RequestsQueue) > 0:
 		// each block is weighted by its own protocol, so a template mixing
 		// http with javascript is not priced as all http
 		for _, request := range template.RequestsQueue {
-			entry.Cost += request.Requests() * weight(request.Type())
+			entry.Cost = utils.SaturatingAddInt(entry.Cost, utils.SaturatingMulInt(request.Requests(), weight(request.Type())))
 		}
 	default:
-		entry.Cost = entry.Requests * weight(template.Type())
+		entry.Cost = utils.SaturatingMulInt(entry.Requests, weight(template.Type()))
 	}
 	return entry
 }

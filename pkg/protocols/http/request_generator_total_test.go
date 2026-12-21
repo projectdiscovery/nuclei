@@ -33,3 +33,16 @@ func TestRequestGeneratorTotalSaturatesOverASequence(t *testing.T) {
 	require.Equal(t, math.MaxInt, requestGenerator.Remaining(),
 		"the remaining count saturates too")
 }
+
+// TestUnsentAfterStopSaturates covers the cleanup count: the generator's
+// remaining count is clamped at MaxInt, so adding this request wrapped negative
+// and the cleanup skipped its progress update for every abandoned request.
+func TestUnsentAfterStopSaturates(t *testing.T) {
+	require.Equal(t, 5, unsentAfterStop(4, false))
+	require.Equal(t, 4, unsentAfterStop(4, true), "a processed request is not counted again")
+	require.Equal(t, math.MaxInt, unsentAfterStop(math.MaxInt, false), "the count saturates")
+	require.Equal(t, math.MaxInt, unsentAfterStop(math.MaxInt, true))
+
+	remaining := math.MaxInt
+	require.Negative(t, remaining+1, "the wrap this replaces")
+}
