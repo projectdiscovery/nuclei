@@ -430,3 +430,44 @@ func TestDuplicateArtifactPathsThroughASymlinkedParentAreRefused(t *testing.T) {
 	require.NoError(t, err, "distinct files in the same resolved parent must still be allowed")
 	distinct.Close()
 }
+
+// TestDuplicateArtifactPathsSkipsDevices covers -o /dev/stdout -elog /dev/stderr:
+// both resolve to the same terminal, and a device has nothing to truncate, so
+// the duplicate check must not refuse them.
+func TestDuplicateArtifactPathsSkipsDevices(t *testing.T) {
+	info, err := os.Stat(os.DevNull)
+	if err != nil || info.Mode().IsRegular() {
+		t.Skipf("%s is not a device on this platform", os.DevNull)
+	}
+
+	options := &types.Options{Output: os.DevNull, ErrorLogFile: os.DevNull}
+	writer, err := NewStandardWriter(options)
+	require.NoError(t, err, "a device has nothing to truncate")
+	writer.Close()
+}
+
+// TestArtifactFailuresAreRecordedPerArtifact covers two artifacts failing in one
+// request: each failure is kept under its own artifact, so the exit path reports
+// both instead of the first one hiding the second.
+func TestArtifactFailuresAreRecordedPerArtifact(t *testing.T) {
+	if _, err := os.Stat("/dev/full"); err != nil {
+		t.Skip("/dev/full is how a write fails without filling a disk")
+	}
+
+	options := &types.Options{
+		Output:       filepath.Join(t.TempDir(), "report.jsonl"),
+		TraceLogFile: "/dev/full",
+		ErrorLogFile: "/dev/full",
+	}
+	writer, err := NewStandardWriter(options)
+	require.NoError(t, err)
+	t.Cleanup(writer.Close)
+
+	// the trace write and the error-log write both fail on the device
+	writer.Request("template.yaml", "https://example.com", "http", errors.New("request failed"))
+
+	err = writer.Err()
+	require.Error(t, err)
+	require.Equal(t, 2, strings.Count(err.Error(), "no space left on device"),
+		"each artifact keeps its own failure: %s", err)
+}

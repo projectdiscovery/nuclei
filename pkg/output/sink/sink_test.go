@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 )
@@ -267,4 +268,31 @@ func TestReplaceCommitsANameAtTheLengthLimit(t *testing.T) {
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, "new\n", string(data))
+}
+
+// TestTempPatternCutsOnRuneBoundary covers a long non-ASCII report name: the
+// temp name repeats the basename cut to maxTempBaseName bytes, and a filesystem
+// that refuses a name which is not valid UTF-8 (APFS does) rejects a cut through
+// the middle of a multi-byte character.
+func TestTempPatternCutsOnRuneBoundary(t *testing.T) {
+	// the four bytes of the rune straddle the cut at maxTempBaseName
+	base := strings.Repeat("a", maxTempBaseName-2) + "😀" + ".json"
+	require.Less(t, maxTempBaseName, len(base))
+	require.False(t, utf8.RuneStart(base[maxTempBaseName]), "the rune starts before the cut and ends after it")
+
+	pattern := tempPattern(filepath.Join(t.TempDir(), base))
+	require.True(t, utf8.ValidString(pattern), "the cut leaves a whole character: %q", pattern)
+
+	// and the name it builds is still the one the filesystem accepts
+	dir := t.TempDir()
+	file, err := os.CreateTemp(dir, pattern)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	require.True(t, utf8.ValidString(file.Name()))
+}
+
+// A name short enough to repeat whole is left alone, so the pattern a user can
+// recognise stays.
+func TestTempPatternKeepsAShortNameWhole(t *testing.T) {
+	require.Equal(t, tempPrefix+"report.jsonl.tmp-", tempPattern("report.jsonl"))
 }
