@@ -414,9 +414,9 @@ func TestJSONOutputKeepsNonFiniteMetadata(t *testing.T) {
 	require.Equal(t, map[string]interface{}{"nested": []interface{}{"NaN"}}, decoded.Meta)
 }
 
-// A metadata map can hold both an int key 1 and a string key "1". The write
-// path used to stringify every key before the screen and markdown renderers saw
-// the map, so one of the two entries disappeared and the report lost a value.
+// A metadata map can hold both an int key 1 and a string key "1". Stringifying
+// every key before the screen and markdown renderers see the map makes one of
+// the two entries disappear, and the report loses a value.
 func TestWriteKeepsDistinctMetadataKeys(t *testing.T) {
 	w, err := NewStandardWriter(&types.Options{})
 	require.NoError(t, err)
@@ -465,7 +465,7 @@ func TestWriteKeepsDistinctMetadataKeys(t *testing.T) {
 
 // The metadata pass runs for every result, so a template whose metadata needs
 // no change must not pay for a copy of it.
-func BenchmarkWriteScreenWithMetadata(b *testing.B) {
+func BenchmarkSanitizeNonFiniteMetadata(b *testing.B) {
 	metadata := map[string]interface{}{
 		"refs":   []interface{}{"https://a.example", "https://b.example"},
 		"ports":  []interface{}{80, 443},
@@ -476,9 +476,8 @@ func BenchmarkWriteScreenWithMetadata(b *testing.B) {
 		"weight": 1.5,
 	}
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		event := &ResultEvent{TemplateID: "bench", Info: model.Info{Metadata: metadata}}
-		if got := sanitizeNonFiniteMetadata(event.Info.Metadata); len(got) != len(metadata) {
+	for b.Loop() {
+		if got := sanitizeNonFiniteMetadata(metadata); len(got) != len(metadata) {
 			b.Fatalf("metadata lost entries")
 		}
 	}
@@ -529,8 +528,9 @@ func TestNonFiniteValuesInTypedContainersAreWrittenAsText(t *testing.T) {
 			event := &ResultEvent{TemplateID: "typed-containers", Info: model.Info{Metadata: tc.metadata}}
 			require.NoError(t, w.Write(event))
 
-			// The JSON encoder rejects a non-finite float, so a finding carrying
-			// one used to be dropped instead of written.
+			// The JSON encoder rejects a non-finite float, so one such value fails
+			// the whole encode: the finding is reported and then written nowhere
+			// with -json or -jsonl.
 			w.json = true
 			data, err := w.formatJSON(&ResultEvent{TemplateID: "typed-containers", Info: model.Info{Metadata: tc.metadata}})
 			require.NoError(t, err, "the finding must not be dropped")
