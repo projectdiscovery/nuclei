@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	stderrors "errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/url"
@@ -564,7 +565,7 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		}
 
 		if input.Read > 0 {
-			buffer, err := ConnReadNWithTimeout(conn, int64(input.Read), request.options.Options.GetTimeouts().TcpReadTimeout)
+			buffer, err := readExactly(conn, int64(input.Read), request.options.Options.GetTimeouts().TcpReadTimeout)
 			if err != nil {
 				request.options.Progress.IncrementFailedRequestsBy(1)
 				return errkit.Wrap(err, "could not read response from connection")
@@ -753,6 +754,38 @@ func getAddress(toTest string) (string, error) {
 		}
 	}
 	return toTest, nil
+}
+
+// readExactly reads n bytes of a step's prompt, waiting for the segments it
+// arrives in. A step that asks for n bytes means n bytes: one Read returns only
+// what one segment carried, so a server that writes its prompt in two pieces
+// would otherwise leave the next step matching against the first half.
+func readExactly(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) {
+	buffer := make([]byte, 0, n)
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	defer func() {
+		_ = conn.SetDeadline(time.Time{})
+	}()
+
+	chunk := make([]byte, n)
+	for int64(len(buffer)) < n {
+		read, err := conn.Read(chunk[:n-int64(len(buffer))])
+		buffer = append(buffer, chunk[:read]...)
+		switch {
+		case err == nil:
+			if read == 0 {
+				return buffer, nil
+			}
+		case stderrors.Is(err, io.EOF) && len(buffer) > 0:
+			return buffer, nil
+		case os.IsTimeout(err) && len(buffer) > 0:
+			return buffer, nil
+		default:
+			return nil, err
+		}
+	}
+
+	return buffer, nil
 }
 
 func ConnReadNWithTimeout(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) {
