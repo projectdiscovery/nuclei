@@ -319,7 +319,7 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 	// Host spray keeps a pool of its own: -c is per host in this mode, as
 	// lib/config.go documents TemplateConcurrency and HeadlessTemplateConcurrency,
 	// so these templates take slots of this target's pool. Self-contained
-	// templates and template spray share the engine's pool instead.
+	// templates take slots of the scan's pool instead.
 	wp := NewWorkPool(e.GetWorkPoolConfig())
 	defer wp.Wait()
 

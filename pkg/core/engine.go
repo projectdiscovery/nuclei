@@ -128,15 +128,7 @@ func (e *Engine) ExecuterOptions() *protocols.ExecutorOptions {
 
 // WorkPool returns the worker pool for the engine
 func (e *Engine) WorkPool() *WorkPool {
-	return e.workPoolWithContext(context.Background())
-}
-
-// workPoolWithContext is WorkPool for a dispatch that has to stop when its scan
-// does. Shrinking the pool waits for in-flight slots to come back, and only the
-// scan's context can cut that wait short, so a dispatch passes its own context
-// instead of the background one.
-func (e *Engine) workPoolWithContext(ctx context.Context) *WorkPool {
-	return e.scanPool(ctx, e.workPool)
+	return e.scanPool(context.Background(), e.workPool)
 }
 
 // scanPool refreshes a scan's pool against the engine's current concurrency

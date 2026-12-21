@@ -537,7 +537,7 @@ func TestWorkPoolRefreshStopsWhenTheDispatchContextIsCancelled(t *testing.T) {
 	refreshed := make(chan struct{})
 	go func() {
 		defer close(refreshed)
-		engine.workPoolWithContext(ctx)
+		engine.scanPool(ctx, pool)
 	}()
 
 	time.Sleep(50 * time.Millisecond)
@@ -548,7 +548,7 @@ func TestWorkPoolRefreshStopsWhenTheDispatchContextIsCancelled(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		pool.Default.Done()
 		pool.Default.Done()
-		t.Fatal("workPoolWithContext stayed blocked after the dispatch context was cancelled")
+		t.Fatal("the pool refresh stayed blocked after the dispatch context was cancelled")
 	}
 
 	pool.Default.Done()
