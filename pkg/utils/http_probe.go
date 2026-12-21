@@ -126,11 +126,7 @@ func escapeBracketedZone(input string) string {
 }
 
 func isPercentEscape(s string) bool {
-	if len(s) < 3 || s[0] != '%' {
-		return false
-	}
-	_, err := strconv.ParseUint(s[1:3], 16, 8)
-	return err == nil
+	return strings.HasPrefix(s, "%25")
 }
 
 func splitAuthorityAndSuffix(input string) (authority, suffix string) {
