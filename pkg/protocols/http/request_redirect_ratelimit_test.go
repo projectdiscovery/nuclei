@@ -21,6 +21,8 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	httpprotocol "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 )
@@ -231,4 +233,65 @@ func TestRedirectToSilentHostKeepsTheExchangeTimeout(t *testing.T) {
 
 	require.Less(t, elapsed, 3*time.Second,
 		"the request held its worker for %s under a one-second timeout, so a redirect reserved time for hops that never waited", elapsed)
+}
+
+// A chain that runs out of time is a host that never answered, not a request
+// that was called off. The send clock cancels its context instead of expiring
+// it, so the client hands the error back as context.Canceled, and the governor
+// dropped that as a cancelled sibling: under the default -rl a redirect
+// following request that timed out never slowed its host.
+//
+//nolint:paralleltest // testutils.Init state is shared
+func TestRedirectToSilentHostRecordsTheTimeoutOnTheHost(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/0" {
+			http.Redirect(w, r, "/1", http.StatusFound)
+			return
+		}
+		// the destination is reached and then says nothing
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(release); server.Close() })
+
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	options.RateLimit = 150 // the default limit, one second period
+	options.RateLimitDuration = time.Second
+	options.Timeout = 1
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	//nolint:exhaustruct,exhaustruct_v5 // fixtures keep zero-value defaults
+	request := &httpprotocol.Request{
+		ID:        "redirect-silent-host-backoff",
+		Path:      []string{"{{BaseURL}}/0"},
+		Redirects: true,
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Type:   matchers.MatcherTypeHolder{MatcherType: matchers.StatusMatcher},
+				Status: []int{http.StatusOK},
+			}},
+		},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   request.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "redirect-silent-host-backoff"},
+	})
+	t.Cleanup(executerOpts.RateLimiter.Stop)
+	executerOpts.HostErrorsCache = newDownHostErrorsCache(false)
+	governor := hostbackoff.New(hostbackoff.Config{Step: 30 * time.Second})
+	executerOpts.HostBackoff = governor
+	require.NoError(t, request.Compile(executerOpts))
+
+	_ = request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), server.URL),
+		make(output.InternalEvent), make(output.InternalEvent),
+		func(_ *output.InternalWrappedEvent) {})
+
+	key := hostratelimit.NormalizeHostPort(server.URL)
+	require.NotZero(t, governor.Delay(key),
+		"the chain ran out of time and the host it never answered was not slowed")
 }

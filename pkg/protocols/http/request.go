@@ -1922,9 +1922,15 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			sendCause = ErrHttpEngineRequestDeadline
 		}
 	}
+	// The clock below cancels its context rather than expiring it, so a chain
+	// that runs out of time comes back from the client as context.Canceled.
+	// Keep the context so the outcome can be given back the cause the clock
+	// carried (see the mapping before observeHostBackoff).
+	var sendClockCtx context.Context
 	if sendBudget > 0 && generatedRequest.request != nil {
 		ctx, deadline := newSendDeadline(generatedRequest.request.Context(), sendBudget, sendCause)
 		defer deadline.stop()
+		sendClockCtx = ctx
 		generatedRequest.request = generatedRequest.request.WithContext(
 			httpclientpool.WithRedirectDeadline(ctx, deadline))
 	}
@@ -2275,6 +2281,16 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				rewindRequestBody(generatedRequest.request)
 				resp, err = executingClient.Do(generatedRequest.request)
 			}
+		}
+	}
+	// A chain that ran out of time is a host that never answered, not a request
+	// that was called off. The clock above cancels its context, so the client
+	// hands the error back as context.Canceled and observeHostBackoff drops it
+	// as a cancelled sibling; give it the cause the clock carried so the host
+	// is slowed the way the old client clock slowed it.
+	if err != nil && resp == nil && sendClockCtx != nil && stderrors.Is(err, context.Canceled) {
+		if cause := context.Cause(sendClockCtx); cause != nil && !stderrors.Is(cause, context.Canceled) {
+			err = cause
 		}
 	}
 	// A project-file hit never sets sent, and a pure HTTP cache hit did not
