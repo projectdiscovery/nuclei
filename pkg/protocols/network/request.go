@@ -275,7 +275,7 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 		failErr error
 	)
 
-	for _, kv := range request.addresses {
+	for i, kv := range request.addresses {
 		select {
 		case <-input.Context().Done():
 			return input.Context().Err()
@@ -292,7 +292,7 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 		visited.Set(key, struct{}{})
 
 		started++
-		addressErr := request.executeAddress(variables, actualAddress, address, input, kv.tls, previous,
+		addressErr := request.executeAddress(variables, actualAddress, address, input, kv.tls, i+1, previous,
 			interactshURLs, wrappedCallback)
 
 		switch {
@@ -328,7 +328,7 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 }
 
 // executeAddress executes the request for an address
-func (request *Request) executeAddress(variables map[string]interface{}, actualAddress, address string, input *contextargs.Context, shouldUseTLS bool, previous output.InternalEvent, interactshURLs []string, callback protocols.OutputEventCallback) error {
+func (request *Request) executeAddress(variables map[string]interface{}, actualAddress, address string, input *contextargs.Context, shouldUseTLS bool, probeIndex int, previous output.InternalEvent, interactshURLs []string, callback protocols.OutputEventCallback) error {
 	// A request the loop below doesn't start counts as processed: a payload it
 	// skips, one that fails to render, and the rest after a cancel or a skip.
 	started := 0
@@ -423,7 +423,7 @@ func (request *Request) executeAddress(variables map[string]interface{}, actualA
 			go func(vars map[string]interface{}, urls []string) {
 				defer swg.Done()
 
-				err := request.executeRequestWithPayloads(variables, actualAddress, address, input, shouldUseTLS, vars,
+				err := request.executeRequestWithPayloads(variables, actualAddress, address, input, shouldUseTLS, probeIndex, vars,
 					previous, urls, callback)
 				if stderrors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 					skipped.Store(true)
@@ -450,7 +450,7 @@ func (request *Request) executeAddress(variables map[string]interface{}, actualA
 	} else {
 		value := maps.Clone(payloads)
 		started++
-		if err := request.executeRequestWithPayloads(variables, actualAddress, address, input, shouldUseTLS, value, previous, interactshURLs, callback); err != nil {
+		if err := request.executeRequestWithPayloads(variables, actualAddress, address, input, shouldUseTLS, probeIndex, value, previous, interactshURLs, callback); err != nil {
 			return err
 		}
 	}
@@ -458,7 +458,7 @@ func (request *Request) executeAddress(variables map[string]interface{}, actualA
 	return nil
 }
 
-func (request *Request) executeRequestWithPayloads(variables map[string]interface{}, actualAddress, address string, input *contextargs.Context, shouldUseTLS bool, payloads map[string]interface{}, previous output.InternalEvent, interactshURLs []string, callback protocols.OutputEventCallback) error {
+func (request *Request) executeRequestWithPayloads(variables map[string]interface{}, actualAddress, address string, input *contextargs.Context, shouldUseTLS bool, probeIndex int, payloads map[string]interface{}, previous output.InternalEvent, interactshURLs []string, callback protocols.OutputEventCallback) error {
 	var (
 		hostname string
 		conn     net.Conn
@@ -647,15 +647,20 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 	if request.options.Interactsh != nil {
 		request.options.Interactsh.MakePlaceholders(interactshURLs, outputEvent)
 	}
+	probeID := request.GetRequestProbeID(probeIndex)
 
 	var event *output.InternalWrappedEvent
 	if len(interactshURLs) == 0 {
 		event = eventcreator.CreateEventWithAdditionalOptions(request, generators.MergeMaps(payloads, outputEvent), request.options.Options.Debug || request.options.Options.DebugResponse, func(wrappedEvent *output.InternalWrappedEvent) {
 			wrappedEvent.OperatorsResult.PayloadValues = payloads
+			wrappedEvent.RequestProbeIndex = probeIndex
+			wrappedEvent.RequestProbeID = probeID
 		})
+		event.RequestProbeIndex = probeIndex
+		event.RequestProbeID = probeID
 		callback(event)
 	} else if request.options.Interactsh != nil {
-		event = &output.InternalWrappedEvent{InternalEvent: outputEvent}
+		event = &output.InternalWrappedEvent{InternalEvent: outputEvent, RequestProbeIndex: probeIndex, RequestProbeID: probeID}
 		request.options.RegisterInteractshRequest(interactshURLs, &interactsh.RequestData{
 			MakeResultFunc: request.MakeResultEvent,
 			Event:          event,
