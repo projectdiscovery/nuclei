@@ -186,7 +186,6 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 			if err != nil {
 				return
 			}
-			u.counter.Add(1)
 			// Both bounds wait for the uploader instead of dropping the
 			// record: a scan that outruns the cloud slows down, which is what
 			// a -cloud-upload user expects, and nothing is lost. A record
@@ -213,18 +212,27 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 		}
 	}()
 
+	// pending counts the records in buff. A record counts as uploaded when the
+	// server accepts the chunk it went out in, not when the reader queued it.
+	pending := 0
+	// finalFlushFailed says the last chunk was refused, so the summary cannot
+	// claim the scan reached the cloud.
+	finalFlushFailed := false
+
 	// done is signalled once, after the final flush and after the summary line
 	// that says how much of the scan reached the cloud. Close waits on it, so
 	// that line, and any error the final flush logged, is written before the
 	// process is allowed to exit: a scan that ends right after Close would
 	// otherwise cut them off.
 	defer func() {
-		// counter counts the records read from the pipe and queued for upload;
-		// a cancelled scan stops reading, and those records are not counted.
+		// counter counts the records the server accepted; records read after a
+		// cancelled scan stops reading never reach it.
 		uploaded := int64(u.counter.Load())
 		// if no scanid is generated no results were uploaded
 		if scanID := u.getScanID(); scanID == "" {
 			u.Logger.Verbose().Msgf("Scan results upload to cloud skipped, no results found to upload")
+		} else if finalFlushFailed {
+			u.Logger.Error().Msgf("Failed to upload the last chunk of scan results to cloud: %v records were uploaded, the rest were not; you can view the uploaded results at %v", uploaded, getScanDashBoardURL(scanID, u.getTeamID()))
 		} else {
 			u.Logger.Info().Msgf("%v Scan results uploaded to cloud, you can view scan results at %v", uploaded, getScanDashBoardURL(scanID, u.getTeamID()))
 		}
@@ -242,6 +250,8 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 			u.Logger.Error().Msgf("Failed to upload scan results on cloud: %v", err)
 			return false
 		}
+		u.counter.Add(int64(pending))
+		pending = 0
 		return true
 	}
 	ticker := time.NewTicker(flushTimer)
@@ -250,14 +260,18 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 		select {
 		case <-ctx.Done():
 			// flush before exit
-			flush()
+			if !flush() {
+				finalFlushFailed = true
+			}
 			return
 		case <-ticker.C:
 			// flush the buffer
 			flush()
 		case line, ok := <-ch:
 			if !ok {
-				flush()
+				if !flush() {
+					finalFlushFailed = true
+				}
 				return
 			}
 			u.queuedBytes.Add(-int64(len(line)))
@@ -269,9 +283,11 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 				if !flush() {
 					u.Logger.Error().Msgf("Dropping %d bytes of scan results that could not be uploaded", buff.Len())
 					buff.Reset()
+					pending = 0
 				}
 			}
 			buff.WriteString(line)
+			pending++
 		}
 	}
 }
