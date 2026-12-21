@@ -179,7 +179,6 @@ func (exporter *Exporter) appendSequentialLocked(obj []byte) error {
 	return nil
 }
 
-// openLocked creates the report file and writes the empty array it starts from.
 // openLocked creates the report. The result reports whether a failure left the
 // target in a state a later result cannot write to: a file handle that failed to
 // take the empty array is closed here, so the next result opens it again, while a
