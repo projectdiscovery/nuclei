@@ -76,6 +76,8 @@ func TestReadsRevoked(t *testing.T) {
 		{name: "flow template", flow: "ssl()", wantChecks: true},
 		{name: "info placeholder reads revoked", operators: operators.Operators{Matchers: []*matchers.Matcher{dslMatcher("expired == true")}}, description: "revoked: {{revoked}}", wantChecks: true},
 		{name: "info placeholder of another field", operators: operators.Operators{Matchers: []*matchers.Matcher{dslMatcher("expired == true")}}, description: "issuer: {{issuer_cn}}"},
+		{name: "info text without placeholders", operators: operators.Operators{Matchers: []*matchers.Matcher{dslMatcher("expired == true")}}, description: "Expired certificates should be revoked."},
+		{name: "info placeholder of the whole response", operators: operators.Operators{Matchers: []*matchers.Matcher{dslMatcher("expired == true")}}, description: "details: {{response}}", wantChecks: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
