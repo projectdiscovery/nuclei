@@ -60,6 +60,34 @@ func TestRequestEventStoresWithPerRequestEviction(t *testing.T) {
 	}, time.Second, 10*time.Millisecond)
 }
 
+func TestCloseSkipsDefaultEvictionWait(t *testing.T) {
+	t.Parallel()
+
+	options := DefaultOptions(nil, nil, nil)
+	options.CooldownPeriod = 0
+	options.Eviction = 5 * time.Second
+	client, err := New(options)
+	require.NoError(t, err)
+	client.setHostname("oast.example")
+
+	scope := client.NewRequestScope()
+	client.RequestEvent([]string{"scoped.oast.example"}, &RequestData{
+		Event: &output.InternalWrappedEvent{InternalEvent: output.InternalEvent{}},
+		Scope: scope,
+	})
+	client.RequestEvent([]string{"default.oast.example"}, &RequestData{
+		Event: &output.InternalWrappedEvent{InternalEvent: output.InternalEvent{}},
+	})
+
+	start := time.Now()
+	scope.Close()
+	require.Less(t, time.Since(start), 2*time.Second)
+
+	start = time.Now()
+	client.Close()
+	require.Less(t, time.Since(start), 2*time.Second)
+}
+
 func TestClientCloseWaitsForPendingEvictionDeadline(t *testing.T) {
 	t.Parallel()
 
