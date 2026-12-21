@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
@@ -22,6 +24,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hoststop"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
 )
 
 type stopRun struct {
@@ -218,4 +221,125 @@ func TestHostStopReadsTheResponseNotTheTemplateContext(t *testing.T) {
 	require.Equal(t, int32(1), run.hits, "nothing is sent after the block")
 	_, ok := cache.Stopped(run.target)
 	require.True(t, ok)
+}
+
+func stopCacheWith(t *testing.T, rules string) *hoststop.Cache {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "rules.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(rules), 0o600))
+	loaded, err := hoststop.Load(path)
+	require.NoError(t, err)
+	return hoststop.New(nil, loaded)
+}
+
+// A shared response arrives at once, so a rule on the duration would judge
+// the copy's timing, not the host's.
+func TestHostStopDurationRuleTurnsOffResponseSharing(t *testing.T) {
+	compile := func(cache hosterrorscache.CacheInterface) *Request {
+		options := testutils.DefaultOptions
+		testutils.Init(options)
+		req := &Request{
+			ID:     "one-get",
+			Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
+			Path:   []string{"{{BaseURL}}/a"},
+			Operators: operators.Operators{Matchers: []*matchers.Matcher{{
+				Type:   matchers.MatcherTypeHolder{MatcherType: matchers.StatusMatcher},
+				Status: []int{200},
+			}}},
+		}
+		executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+			ID:   "one-get",
+			Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+		})
+		executerOpts.HostErrorsCache = cache
+		require.NoError(t, req.Compile(executerOpts))
+		return req
+	}
+
+	require.True(t, compile(challengeStopCache(t)).sharesResponse, "a rule that does not read the duration keeps sharing")
+	require.False(t, compile(stopCacheWith(t, `
+- name: slow-block
+  matchers-condition: and
+  matchers:
+    - type: status
+      status: [403]
+    - type: dsl
+      dsl: ["duration < 0.1"]
+`)).sharesResponse)
+}
+
+// stopOnFirstRequest returns a server whose first request stops its host in
+// cache, as a block page another request got would, and the count of requests
+// it received.
+func stopOnFirstRequest(t *testing.T, cache *hoststop.Cache, body string) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var hits atomic.Int32
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			cache.Stop(contextargs.NewWithInput(context.Background(), ts.URL), "other-request")
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(ts.Close)
+	return ts, &hits
+}
+
+// An analyzer sends no probe to a host another request stopped while this
+// request's response was on its way.
+func TestHostStopEndsAnalyzerProbes(t *testing.T) {
+	run := func(cache *hoststop.Cache, stop bool) int32 {
+		options := testutils.DefaultOptions
+		testutils.Init(options)
+		var hits atomic.Int32
+		var ts *httptest.Server
+		ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// the fuzzed request is the one whose response the analyzer follows
+			if hits.Add(1) == 1 && stop {
+				require.Contains(t, r.URL.RawQuery, "1337")
+				cache.Stop(contextargs.NewWithInput(context.Background(), ts.URL), "other-request")
+			}
+			_, _ = w.Write([]byte("ok"))
+		}))
+		t.Cleanup(ts.Close)
+
+		req := &Request{
+			ID:     "dast-crlf",
+			Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
+			Path:   []string{"{{BaseURL}}"},
+			Fuzzing: []*fuzz.Rule{{
+				Type: "replace", Part: "query", Mode: "single", Keys: []string{"q"},
+				Fuzz: fuzz.SliceOrMapSlice{Value: []string{"1337"}},
+			}},
+			Analyzer: &analyzers.AnalyzerTemplate{Name: "crlf"},
+			Operators: operators.Operators{Matchers: []*matchers.Matcher{{
+				Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher},
+				DSL:  []string{"analyzer == true"},
+			}}},
+		}
+		executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+			ID:   "dast-crlf",
+			Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.High}, Name: "dast-crlf"},
+		})
+		executerOpts.HostErrorsCache = cache
+		require.NoError(t, req.Compile(executerOpts))
+		err := req.ExecuteWithResults(contextargs.NewWithInput(context.Background(), ts.URL+"/?q=seed"), output.InternalEvent{}, output.InternalEvent{}, func(*output.InternalWrappedEvent) {})
+		require.True(t, err == nil || errors.Is(err, hosterrorscache.ErrUnresponsiveHost), "unexpected error: %v", err)
+		return hits.Load()
+	}
+
+	require.Greater(t, run(challengeStopCache(t), false), int32(1), "the analyzer probes a host that is not stopped")
+	require.Equal(t, int32(1), run(challengeStopCache(t), true), "no probe follows the stop")
+}
+
+// Catch-all calibration sends no probe to a host another request stopped, and
+// with nothing to compare, the match stands.
+func TestHostStopEndsCatchAllProbes(t *testing.T) {
+	cache := challengeStopCache(t)
+	ts, hits := stopOnFirstRequest(t, cache, appShell)
+
+	require.True(t, matchesEnv(t, ts.URL, catchall.New(0), "exposure", "<html", func(opts *protocols.ExecutorOptions) {
+		opts.HostErrorsCache = cache
+	}))
+	require.EqualValues(t, 1, hits.Load(), "no calibration probe follows the stop")
 }

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
 	"github.com/projectdiscovery/retryablehttp-go"
 	httpUtils "github.com/projectdiscovery/utils/http"
@@ -14,8 +16,10 @@ import (
 // catchAllCheck returns the lazy check for whether resp is the page the host
 // serves for any missing path, or nil when calibration cannot judge this
 // request. Fuzzed and raced requests target real endpoints on purpose, and
-// only GET and HEAD are probed so that calibration never sends a body.
-func (request *Request) catchAllCheck(client *retryablehttp.Client, generated *generatedRequest, resp catchall.Response, rateLimitKey string) func() bool {
+// only GET and HEAD are probed so that calibration never sends a body. No
+// probe goes to address once it is stopped or unresponsive: a probe that is
+// not sent fails, and calibration then discounts nothing.
+func (request *Request) catchAllCheck(client *retryablehttp.Client, generated *generatedRequest, resp catchall.Response, rateLimitKey string, address *contextargs.Context) func() bool {
 	detector := request.options.CatchAll
 	sent := generated.request
 	if detector == nil || client == nil || sent == nil || sent.URL == nil || generated.fuzzGeneratedRequest.Request != nil || request.Race {
@@ -35,6 +39,9 @@ func (request *Request) catchAllCheck(client *retryablehttp.Client, generated *g
 	probe := func(ctx context.Context, path string) (catchall.Response, error) {
 		if err := request.rateLimitTake(ctx, rateLimitKey); err != nil {
 			return catchall.Response{}, err
+		}
+		if request.isUnresponsiveAddress(address) {
+			return catchall.Response{}, hosterrorscache.ErrUnresponsiveHost
 		}
 		target := requestURL
 		target.Path, target.RawPath, target.RawQuery = path, "", ""

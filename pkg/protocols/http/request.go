@@ -2612,14 +2612,14 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		hostname = hostWithoutPort(hostname)
 		outputEvent["curl-command"] = curlCommand
 
+		// the address the checks before sending use, which follows a @Host
+		// override and the request's scheme
+		target := contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())
 		// a response that matches a host stop rule stops the host: nothing more is
 		// sent to it, not even an analyzer's probes, and nothing is matched on the
 		// block page
 		if stopped != "" {
-			// the address the checks before sending use, which follows a @Host
-			// override and the request's scheme; in-flight responses that match
-			// too do not repeat the warning
-			target := contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())
+			// in-flight responses that match too do not repeat the warning
 			if stopCache.Stop(target, stopped) {
 				gologger.Warning().Msgf("[%s] Stopped all requests to %s: the response matched host stop rule %q", request.options.TemplateID, target.MetaInput.Address(), stopped)
 			}
@@ -2650,11 +2650,19 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					ResponseTimeDelay:  duration,
 					AnalyzerParameters: request.Analyzer.Parameters,
 					// Analyzer probes share the scan's rate limit and host backoff.
-					RateLimitTake: func() {
-						_ = request.rateLimitTake(input.Context(), hostBackoffKey(generatedRequest, input))
+					// Another request may stop the address while the analysis
+					// runs, so each probe checks it after its wait.
+					RateLimitTake: func() error {
+						if err := request.rateLimitTake(input.Context(), hostBackoffKey(generatedRequest, input)); err != nil {
+							return err
+						}
+						if request.isUnresponsiveAddress(target) {
+							return hosterrorscache.ErrUnresponsiveHost
+						}
+						return nil
 					},
 				})
-				if err != nil {
+				if err != nil && !errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 					gologger.Warning().Msgf("Could not analyze response: %v\n", err)
 				}
 				if analysisMatched {
@@ -2719,7 +2727,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				StatusCode: statusCode,
 				Location:   respChain.Response().Header.Get("Location"),
 				Body:       bodyStr,
-			}, backoffKey)
+			}, backoffKey, target)
 		}
 		if event.CatchAll != nil && event.OperatorsResult != nil && catchall.Applies(request.options.TemplateInfo, request.CompiledOperators) && event.CatchAll() {
 			gologger.Verbose().Msgf("[%s] Dropped match on %s: the host serves this page for any missing path", request.options.TemplateID, formedURL)

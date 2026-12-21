@@ -79,17 +79,21 @@ type Options struct {
 	// permits another request. Each analyzer issues several probes per call, so
 	// wiring the same limiter the rest of the scan uses keeps DAST analysis
 	// within the user's configured rate budget instead of bursting unthrottled
-	// traffic at the target. It is safe to leave nil (e.g. in unit tests).
-	RateLimitTake func()
+	// traffic at the target. An error means the probe must not be sent, such
+	// as one to a host that was stopped while the analysis ran.
+	// It is safe to leave nil (e.g. in unit tests).
+	RateLimitTake func() error
 }
 
-// RateLimit blocks until the scan's rate limiter allows another request. It is a
-// no-op when no limiter was wired (RateLimitTake is nil), so analyzers can call
-// it unconditionally before every probe.
-func (o *Options) RateLimit() {
+// RateLimit blocks until the scan's rate limiter allows another request, and
+// returns an error when the probe must not be sent. It is a no-op when no
+// limiter was wired (RateLimitTake is nil), so analyzers can call it
+// unconditionally before every probe.
+func (o *Options) RateLimit() error {
 	if o != nil && o.RateLimitTake != nil {
-		o.RateLimitTake()
+		return o.RateLimitTake()
 	}
+	return nil
 }
 
 // SetValueAndRebuild sets value on the fuzzed component, rebuilds the request,
@@ -231,7 +235,9 @@ func SendValueAndReadBody(options *Options, value string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	options.RateLimit()
+	if err := options.RateLimit(); err != nil {
+		return "", err
+	}
 	_, body, err := DoAndReadBody(options.HttpClient, rebuilt)
 	return body, err
 }

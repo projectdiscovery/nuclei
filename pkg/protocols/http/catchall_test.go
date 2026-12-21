@@ -16,6 +16,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
 )
@@ -41,7 +42,8 @@ func singlePageApp(t *testing.T, files map[string]string) (*httptest.Server, *at
 
 // matchesEnv runs a loose .env template, the kind that fires on any HTML page,
 // and reports whether it produced a result.
-func matchesEnv(t *testing.T, target string, detector *catchall.Detector, tags string, word string) bool {
+// setup, when given, adjusts the executor options before the template is compiled.
+func matchesEnv(t *testing.T, target string, detector *catchall.Detector, tags string, word string, setup ...func(*protocols.ExecutorOptions)) bool {
 	t.Helper()
 	options := testutils.DefaultOptions.Copy()
 	options.SetExecutionID(t.Name())
@@ -53,6 +55,9 @@ func matchesEnv(t *testing.T, target string, detector *catchall.Detector, tags s
 		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.High}, Name: "loose-env", Tags: stringslice.StringSlice{Value: []string{tags}}},
 	})
 	executerOpts.CatchAll = detector
+	for _, prepare := range setup {
+		prepare(executerOpts)
+	}
 	request := &Request{
 		Path:   []string{"{{BaseURL}}/.env"},
 		Method: HTTPMethodTypeHolder{MethodType: HTTPGet},

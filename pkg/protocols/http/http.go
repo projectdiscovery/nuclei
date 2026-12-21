@@ -712,8 +712,14 @@ func (request *Request) keepsRawResponse() bool {
 // canShareResponse reports whether a response another template got for the
 // same request is as good as sending it again. A shared response arrives at
 // once, so nothing that measures time may take one: race requests, timing
-// analyzers, and a request whose operators or flow read the duration.
+// analyzers, a request whose operators or flow read the duration, and any
+// request while a host stop rule may read it.
 func canShareResponse(request *Request, flow string) bool {
+	if request.options != nil {
+		if stopCache, ok := request.options.HostErrorsCache.(*hoststop.Cache); ok && stopCache.Reads("duration") {
+			return false
+		}
+	}
 	return !request.Race && request.Analyzer == nil && !reads(request, flow, "duration")
 }
 
