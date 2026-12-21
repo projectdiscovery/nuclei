@@ -646,7 +646,11 @@ func (r *requestGenerator) generateRawRequest(ctx context.Context, rawRequest st
 	// override the body with a new one that will be used to read the request body in parallel threads
 	// for race condition testing
 	if r.request.Threads > 0 && r.request.Race {
-		req.Body = race.NewOpenGateWithTimeout(req.Body, time.Duration(2)*time.Second)
+		gated, gatedErr := race.NewOpenGateWithTimeout(req.Body, time.Duration(2)*time.Second)
+		if gatedErr != nil {
+			return nil, gatedErr
+		}
+		req.Body = gated
 	}
 
 	// net/http sends req.Host as the Host header and would send a header named
