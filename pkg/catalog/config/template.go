@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,6 +20,8 @@ import (
 var (
 	knownConfigFiles     = []string{"cves.json", "contributors.json", "TEMPLATES-STATS.json"}
 	knownMiscDirectories = []string{".git", ".github", "helpers"}
+	// TrustedTemplateDomains lists remote hosts allowed for remote templates without extra config.
+	TrustedTemplateDomains = []string{"cloud.projectdiscovery.io"}
 )
 
 // TemplateFormat
@@ -102,6 +105,97 @@ func GetSupportTemplateFileExtensions() []string {
 // URL accepted here always has a format to decode with.
 func IsTemplateURL(rawURL string) bool {
 	return slices.Contains(GetSupportTemplateFileExtensions(), templateExtension(rawURL))
+}
+
+// IsRemoteTemplateURL reports whether rawURL is an http(s) URL targeting a supported template file.
+func IsRemoteTemplateURL(rawURL string) bool {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	if !strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https") {
+		return false
+	}
+	return IsTemplateURL(rawURL)
+}
+
+// EffectiveRemoteTemplateDomains returns configured domains combined with built-in trusted domains.
+func EffectiveRemoteTemplateDomains(configured []string) []string {
+	return slices.Concat(configured, TrustedTemplateDomains)
+}
+
+// ValidateRemoteTemplateURL validates that rawURL uses http(s) and targets
+// a host present in remoteTemplateDomainList.
+func ValidateRemoteTemplateURL(rawURL string, remoteTemplateDomainList []string) error {
+	parsedURL, err := url.Parse(rawURL)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(parsedURL.Scheme, "http") && !strings.EqualFold(parsedURL.Scheme, "https") {
+		return fmt.Errorf("remote template URL %s has an unsupported scheme %q", rawURL, parsedURL.Scheme)
+	}
+	if !isAllowedRemoteTemplateHost(parsedURL, remoteTemplateDomainList) {
+		return fmt.Errorf("remote template URL host (%s) is not present in the `remote-template-domain` list in nuclei config", parsedURL.Host)
+	}
+	return nil
+}
+
+// ValidateRemoteTemplateStepURL validates that rawURL targets an http(s) template file
+// hosted on an allowlisted remote template domain.
+func ValidateRemoteTemplateStepURL(rawURL string, remoteTemplateDomainList []string) error {
+	if !IsRemoteTemplateURL(rawURL) {
+		return fmt.Errorf("remote template URL %s has an unsupported scheme or format", rawURL)
+	}
+	return ValidateRemoteTemplateURL(rawURL, remoteTemplateDomainList)
+}
+
+// isAllowedRemoteTemplateHost reports whether the host of the URL is in the
+// allowlist. Host names are case-insensitive. An entry without a port admits
+// only the scheme's default port, so another service on the same host needs
+// its own entry; an entry with a port admits exactly that port.
+func isAllowedRemoteTemplateHost(parsedURL *url.URL, remoteTemplateDomainList []string) bool {
+	hostname := parsedURL.Hostname()
+	port := parsedURL.Port()
+	if port == "" {
+		port = defaultRemoteTemplatePort(parsedURL.Scheme)
+	}
+	for _, entry := range remoteTemplateDomainList {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		entryHost, entryPort := splitAllowlistEntry(entry)
+		if !strings.EqualFold(entryHost, hostname) {
+			continue
+		}
+		if entryPort == "" {
+			if port == defaultRemoteTemplatePort(parsedURL.Scheme) {
+				return true
+			}
+			continue
+		}
+		if entryPort == port {
+			return true
+		}
+	}
+	return false
+}
+
+// defaultRemoteTemplatePort returns the default port for an http(s) scheme.
+func defaultRemoteTemplatePort(scheme string) string {
+	if strings.EqualFold(scheme, "http") {
+		return "80"
+	}
+	return "443"
+}
+
+// splitAllowlistEntry splits a host or host:port allowlist entry into host and
+// optional port, stripping brackets from bare IPv6 literals.
+func splitAllowlistEntry(entry string) (string, string) {
+	if host, port, err := net.SplitHostPort(entry); err == nil {
+		return host, port
+	}
+	return strings.Trim(entry, "[]"), ""
 }
 
 // IsTemplate returns true if the file is a template based on its path.
