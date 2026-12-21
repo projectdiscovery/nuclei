@@ -11,19 +11,30 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 )
 
-// compileWorkflow compiles the workflow for execution
+// compileWorkflow compiles the workflow for execution, dropping empty steps.
 func compileWorkflow(path string, preprocessor Preprocessor, options *protocols.ExecutorOptions, workflow *workflows.Workflow, loader model.WorkflowLoader) {
-	for _, workflow := range workflow.Workflows {
-		if err := parseWorkflow(path, preprocessor, workflow, options, loader); err != nil {
+	kept := workflow.Workflows[:0]
+	for _, step := range workflow.Workflows {
+		if err := parseWorkflow(path, preprocessor, step, options, loader); err != nil {
 			gologger.Warning().Msgf("Could not parse workflow %s: %v\n", path, err)
 			continue
 		}
+		if step != nil {
+			kept = append(kept, step)
+		}
 	}
+	workflow.Workflows = kept
 }
 
 // parseWorkflow parses and compiles all templates of the workflow at path
 // recursively.
 func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.WorkflowTemplate, options *protocols.ExecutorOptions, loader model.WorkflowLoader) error {
+	// A workflow file can carry an empty step or an empty subtemplate, which
+	// the scan cannot run. Report it rather than dereferencing it.
+	if workflow == nil {
+		return errors.New("invalid empty workflow step")
+	}
+
 	if workflow.Template == "" && workflow.Tags.IsEmpty() {
 		return errors.New("invalid workflow with no templates or tags")
 	}
@@ -32,29 +43,46 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 	// filters is loaded only when one of its subtemplates was loaded, as
 	// subtemplates run only after it
 	shouldNotValidate := false
-	for _, subtemplates := range workflow.Subtemplates {
-		if err := parseWorkflow(path, preprocessor, subtemplates, options, loader); err != nil {
+	keptSubs := workflow.Subtemplates[:0]
+	for _, subtemplate := range workflow.Subtemplates {
+		if err := parseWorkflow(path, preprocessor, subtemplate, options, loader); err != nil {
 			gologger.Warning().Msgf("Could not parse workflow: %v\n", err)
 			continue
 		}
-		shouldNotValidate = shouldNotValidate || len(subtemplates.Executers) > 0
+		keptSubs = append(keptSubs, subtemplate)
+		shouldNotValidate = shouldNotValidate || len(subtemplate.Executers) > 0
 	}
-	var matcherErr error
+	workflow.Subtemplates = keptSubs
+
+	if len(workflow.Matchers) > 0 {
+		workflow.ConfiguredMatchers = true
+	}
+	keptMatchers := workflow.Matchers[:0]
 	for _, matcher := range workflow.Matchers {
+		if matcher == nil {
+			gologger.Warning().Msgf("Could not parse workflow %s: invalid empty workflow matcher\n", path)
+			continue
+		}
 		if len(matcher.Name.ToSlice()) > 0 {
 			if err := matcher.Compile(); err != nil {
-				matcherErr = errors.Wrap(err, "could not compile workflow matcher")
-				break
+				gologger.Warning().Msgf("Could not parse workflow %s: could not compile workflow matcher: %v\n", path, err)
+				continue
 			}
 		}
-		for _, subtemplates := range matcher.Subtemplates {
-			if err := parseWorkflow(path, preprocessor, subtemplates, options, loader); err != nil {
+		keptMatcherSubs := matcher.Subtemplates[:0]
+		for _, subtemplate := range matcher.Subtemplates {
+			if err := parseWorkflow(path, preprocessor, subtemplate, options, loader); err != nil {
 				gologger.Warning().Msgf("Could not parse workflow: %v\n", err)
 				continue
 			}
-			shouldNotValidate = shouldNotValidate || len(subtemplates.Executers) > 0
+			keptMatcherSubs = append(keptMatcherSubs, subtemplate)
+			shouldNotValidate = shouldNotValidate || len(subtemplate.Executers) > 0
 		}
+		matcher.Subtemplates = keptMatcherSubs
+		keptMatchers = append(keptMatchers, matcher)
 	}
+	workflow.Matchers = keptMatchers
+
 	if err := parseWorkflowTemplate(workflow, preprocessor, options, loader, shouldNotValidate); err != nil {
 		return err
 	}
@@ -64,7 +92,7 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 		gologger.Warning().Msgf("Workflow %s: step %s loaded no templates, so its subtemplates will not run",
 			path, describeWorkflowStep(workflow))
 	}
-	return matcherErr
+	return nil
 }
 
 // describeWorkflowStep names a workflow step by the templates it selects.
@@ -114,17 +142,15 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 			continue
 		}
 
-		if template.HasCodeRequest() && !template.Verified {
-			// unverified code templates are not allowed in workflows
-			stats.Increment(SkippedUnverifiedCodeTemplateStats)
-			gologger.Warning().Msgf("Skipping unverified code template(s) from workflow: %v\n", path)
-			continue
-		}
-
-		if template.IsUnsignedJavascriptTemplate() {
-			// unverified javascript templates are not allowed in workflows
-			stats.Increment(SkippedUnverifiedJavascriptTemplateStats)
-			gologger.Warning().Msgf("Skipping unverified javascript template(s) from workflow: %v\n", path)
+		// The scan's own unsigned gates decide which templates a workflow may run,
+		// so a gate that changes there changes here too.
+		if reason := template.UnsignedSkipReason(); reason == UnsignedSkipCode || reason == UnsignedSkipJavascript {
+			if reason == UnsignedSkipCode {
+				stats.Increment(SkippedUnverifiedCodeTemplateStats)
+			} else {
+				stats.Increment(SkippedUnverifiedJavascriptTemplateStats)
+			}
+			gologger.Warning().Msgf("Skipping unverified %s template(s) from workflow: %v\n", reason, path)
 			continue
 		}
 
@@ -136,7 +162,7 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 			continue
 		}
 
-		if template.UsesRequestSignature() && !template.Verified {
+		if template.UnsignedSkipReason() == UnsignedSkipRequestSignature {
 			stats.Increment(SkippedRequestSignatureTemplateStats)
 			continue
 		}

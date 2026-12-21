@@ -11,14 +11,16 @@ import (
 
 // Templates is a cache for caching and storing templates for reuse.
 type Cache struct {
-	items *mapsutil.SyncLockMap[string, parsedTemplate]
-	loads singleflight.Group
+	items    *mapsutil.SyncLockMap[string, parsedTemplate]
+	laxItems *mapsutil.SyncLockMap[string, parsedTemplate]
+	loads    singleflight.Group
 }
 
 // New returns a new templates cache
 func NewCache() *Cache {
 	return &Cache{
-		items: mapsutil.NewSyncLockMap[string, parsedTemplate](),
+		items:    mapsutil.NewSyncLockMap[string, parsedTemplate](),
+		laxItems: mapsutil.NewSyncLockMap[string, parsedTemplate](),
 	}
 }
 
@@ -52,25 +54,57 @@ func (p *parsedTemplate) isValid(templatePath string) bool {
 	return stat.ModTime().Equal(p.modTime)
 }
 
-// Has returns true if the cache has a template. The template
-// is returned along with any errors if found.
-func (t *Cache) Has(template string) (*Template, []byte, error) {
-	value, ok := t.items.Get(template)
+func lookupValid(store *mapsutil.SyncLockMap[string, parsedTemplate], template string) (*Template, []byte, error, bool) {
+	if store == nil {
+		return nil, nil, nil, false
+	}
+	value, ok := store.Get(template)
 	if !ok {
-		return nil, nil, nil
+		return nil, nil, nil, false
 	}
 
 	if !value.isValid(template) {
-		t.items.Delete(template)
-
-		return nil, nil, nil
+		store.Delete(template)
+		return nil, nil, nil, false
 	}
 
-	return value.template, conversion.Bytes(value.raw), value.err
+	return value.template, conversion.Bytes(value.raw), value.err, true
+}
+
+// Has returns true if the cache has a template. The template
+// is returned along with any errors if found.
+func (t *Cache) Has(template string) (*Template, []byte, error) {
+	if tpl, raw, err, ok := lookupValid(t.items, template); ok {
+		return tpl, raw, err
+	}
+	if tpl, raw, err, ok := lookupValid(t.laxItems, template); ok {
+		return tpl, raw, err
+	}
+	return nil, nil, nil
 }
 
 // Store stores a template with data and error
 func (t *Cache) Store(id string, tpl *Template, raw []byte, err error) {
+	t.storeIn(t.items, id, tpl, raw, err)
+}
+
+// StoreWithoutRaw stores a template without raw data for memory efficiency
+func (t *Cache) StoreWithoutRaw(id string, tpl *Template, err error) {
+	t.storeIn(t.items, id, tpl, nil, err)
+}
+
+// StoreForSyntax stores a template with the parser strictness it was parsed
+// under, so strict and lax entries do not evict each other or leak across
+// strictness boundaries.
+func (t *Cache) StoreForSyntax(id string, tpl *Template, raw []byte, err error, noStrictSyntax bool) {
+	if noStrictSyntax {
+		t.storeIn(t.laxItems, id, tpl, raw, err)
+		return
+	}
+	t.storeIn(t.items, id, tpl, raw, err)
+}
+
+func (t *Cache) storeIn(store *mapsutil.SyncLockMap[string, parsedTemplate], id string, tpl *Template, raw []byte, err error) {
 	entry := parsedTemplate{
 		template: tpl,
 		err:      err,
@@ -79,32 +113,55 @@ func (t *Cache) Store(id string, tpl *Template, raw []byte, err error) {
 	}
 
 	entry.setModTime(id)
-	_ = t.items.Set(id, entry)
+	_ = store.Set(id, entry)
 }
 
-// StoreWithoutRaw stores a template without raw data for memory efficiency
-func (t *Cache) StoreWithoutRaw(id string, tpl *Template, err error) {
-	entry := parsedTemplate{
-		template: tpl,
-		err:      err,
-		raw:      "",
-		filePath: id,
+// HasForSyntax returns a cached template compatible with the requested
+// strictness. A strict (or unrecorded legacy) entry satisfies both strict and
+// lax lookups; a lax entry only satisfies lax lookups.
+func (t *Cache) HasForSyntax(template string, noStrictSyntax bool) (*Template, []byte, error) {
+	if noStrictSyntax {
+		if tpl, raw, err, ok := lookupValid(t.laxItems, template); ok {
+			return tpl, raw, err
+		}
+		if tpl, raw, err, ok := lookupValid(t.items, template); ok {
+			return tpl, raw, err
+		}
+		return nil, nil, nil
 	}
 
-	entry.setModTime(id)
-	_ = t.items.Set(id, entry)
+	if tpl, raw, err, ok := lookupValid(t.items, template); ok {
+		return tpl, raw, err
+	}
+	return nil, nil, nil
 }
 
 // Get returns only the template without raw bytes
 func (t *Cache) Get(id string) (*Template, error) {
-	value, ok := t.items.Get(id)
-	if !ok {
-		return nil, nil
+	if value, ok := t.items.Get(id); ok {
+		return value.template, value.err
 	}
-	return value.template, value.err
+	if value, ok := t.laxItems.Get(id); ok {
+		return value.template, value.err
+	}
+	return nil, nil
+}
+
+func (t *Cache) count() int {
+	seen := make(map[string]struct{})
+	_ = t.items.Iterate(func(k string, _ parsedTemplate) error {
+		seen[k] = struct{}{}
+		return nil
+	})
+	_ = t.laxItems.Iterate(func(k string, _ parsedTemplate) error {
+		seen[k] = struct{}{}
+		return nil
+	})
+	return len(seen)
 }
 
 // Purge the cache
 func (t *Cache) Purge() {
 	t.items.Clear()
+	t.laxItems.Clear()
 }
