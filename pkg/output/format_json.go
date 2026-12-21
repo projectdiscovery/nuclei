@@ -2,6 +2,8 @@ package output
 
 import (
 	"fmt"
+	"math"
+	"strconv"
 
 	json "github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
@@ -64,7 +66,22 @@ func sanitizeJSONValue(v interface{}) interface{} {
 			converted[i] = sanitizeJSONValue(val)
 		}
 		return converted
+	case float64:
+		return jsonSafeFloat(typed)
+	case float32:
+		return jsonSafeFloat(float64(typed))
 	default:
 		return v
 	}
+}
+
+// jsonSafeFloat keeps NaN and infinities, which encoding/json rejects, as text
+// so one such value cannot drop the whole finding. YAML decodes `.nan` and
+// `.inf` in template metadata to these values, and the markdown report already
+// writes them the same way (#8945).
+func jsonSafeFloat(f float64) interface{} {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return strconv.FormatFloat(f, 'g', -1, 64)
+	}
+	return f
 }

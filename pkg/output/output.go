@@ -406,6 +406,17 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 
 	event.Timestamp = time.Now()
 
+	// Metadata that JSON cannot encode (a `.nan` or `.inf` value from YAML) is
+	// written as text once, before any consumer sees it: the json and jsonl
+	// writer below, and the exporters that marshal the event themselves, would
+	// otherwise drop the whole finding (#8945).
+	if len(event.Info.Metadata) > 0 {
+		event.Info.Metadata = sanitizeMetadataForJSON(event.Info.Metadata)
+	}
+	if len(event.Metadata) > 0 {
+		event.Metadata = sanitizeMetadataForJSON(event.Metadata)
+	}
+
 	var data []byte
 	var err error
 

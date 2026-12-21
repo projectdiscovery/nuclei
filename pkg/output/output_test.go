@@ -2,6 +2,7 @@ package output
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -286,7 +287,6 @@ func (w testWriteCloser) Close() error {
 	return nil
 }
 
-
 func TestFormatJSONSanitizesNestedMetadataMaps(t *testing.T) {
 	w, err := NewStandardWriter(&types.Options{})
 	require.NoError(t, err)
@@ -375,4 +375,41 @@ func TestFormatJSONNormalizesSharedMetadataWithOmitRaw(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, map[string]interface{}{"k": "v"}, event.Metadata["nested"], "omitRaw=%v", omitRaw)
 	}
+}
+
+// YAML decodes `.nan` and `.inf` in template metadata to non-finite floats,
+// which encoding/json rejects. One such value used to fail the whole encode,
+// so the finding was reported and then written nowhere with -json or -jsonl.
+// The markdown report already writes those values as text.
+func TestJSONOutputKeepsNonFiniteMetadata(t *testing.T) {
+	w := &StandardWriter{json: true}
+
+	event := &ResultEvent{
+		TemplateID: "non-finite-metadata",
+		Info: model.Info{Metadata: map[string]interface{}{
+			"nan":  math.NaN(),
+			"inf":  math.Inf(1),
+			"ninf": math.Inf(-1),
+			"ok":   1.5,
+		}},
+		Metadata: map[string]interface{}{"nested": []interface{}{math.NaN()}},
+	}
+
+	data, err := w.formatJSON(event)
+	require.NoError(t, err, "a non-finite metadata value must not fail the encode")
+
+	var decoded struct {
+		Info struct {
+			Metadata map[string]interface{} `json:"metadata"`
+		} `json:"info"`
+		Meta map[string]interface{} `json:"meta"`
+	}
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	require.Equal(t, map[string]interface{}{
+		"nan":  "NaN",
+		"inf":  "+Inf",
+		"ninf": "-Inf",
+		"ok":   1.5,
+	}, decoded.Info.Metadata)
+	require.Equal(t, map[string]interface{}{"nested": []interface{}{"NaN"}}, decoded.Meta)
 }
