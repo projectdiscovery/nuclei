@@ -1937,6 +1937,12 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	// on its cores, and a fixed floor measures the runner instead of the guard.
 	guardedMax := maximum.Load()
 
+	// The comparison below is relative, so the guarded peak also has to hold to
+	// the policy itself: a guard that let six of eight through would still beat
+	// nothing and pass a relative check alone.
+	require.LessOrEqual(t, guardedMax, int32(protocolstate.GuardThreadsOrDefault(compiledThreads)),
+		"the guarded phase must not exceed the default guard limit: guarded=%d", guardedMax)
+
 	memguardian.DefaultMemGuardian.Warning.Store(false)
 	maximum.Store(0)
 	total.Store(0)
