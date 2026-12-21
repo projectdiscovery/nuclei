@@ -32,17 +32,45 @@ func TestReadExactlyWaitsForTheWholePrompt(t *testing.T) {
 		"a step that asks for 11 bytes has to get all 11, not the first segment")
 }
 
-// The size comes from the template, so it is bounded: a step that asks for more
-// than the reader package allows gets its error instead of a buffer that size.
-func TestReadExactlyRejectsAReadAboveTheReaderLimit(t *testing.T) {
+// A reply shorter than the step asked for is an upper bound reached, not a peer
+// that is still writing: the step must not sit on the read deadline for it.
+func TestReadExactlyReturnsAShortReplyWithoutWaitingForTheTimeout(t *testing.T) {
 	client, server := net.Pipe()
 	t.Cleanup(func() {
 		_ = client.Close()
 		_ = server.Close()
 	})
 
-	_, err := readExactly(client, reader.MaxReadSize+1, time.Second)
-	require.ErrorIs(t, err, reader.ErrTooLarge)
+	go func() {
+		_, _ = server.Write([]byte("220 ready\r\n"))
+		// The peer keeps the connection open and sends nothing more.
+		time.Sleep(3 * time.Second)
+	}()
+
+	started := time.Now()
+	got, err := readExactly(client, 1024, 5*time.Second)
+	elapsed := time.Since(started)
+
+	require.NoError(t, err)
+	require.Equal(t, "220 ready\r\n", string(got))
+	require.Less(t, elapsed, 2*time.Second,
+		"a 10-byte reply to a 1024-byte read must not wait out the 5s timeout")
+}
+
+// The size comes from the template, so it is bounded by the same limit Compile
+// enforces: a read Compile accepts must not be rejected here at run time.
+func TestReadExactlyRejectsAReadAboveTheCompileLimit(t *testing.T) {
+	require.LessOrEqual(t, int64(reader.MaxReadSize), int64(maxReadSize),
+		"a read Compile accepts must not be rejected by readExactly")
+
+	client, server := net.Pipe()
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = server.Close()
+	})
+
+	_, err := readExactly(client, maxReadSize+1, time.Second)
+	require.ErrorContains(t, err, "invalid read")
 }
 
 // A prompt that arrives and is then followed by a connection failure still

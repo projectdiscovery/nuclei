@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	stderrors "errors"
 	"fmt"
-	"io"
 	"maps"
 	"net"
 	"net/url"
@@ -756,15 +755,19 @@ func getAddress(toTest string) (string, error) {
 	return toTest, nil
 }
 
+// readSegmentIdleTimeout is how long a step waits for a further segment once the
+// prompt has started to arrive. A reply shorter than the read is an upper bound
+// reached, so the wait for more of it is short rather than the step's timeout.
+const readSegmentIdleTimeout = 250 * time.Millisecond
+
 // readExactly reads n bytes of a step's prompt, waiting for the segments it
 // arrives in. A step that asks for n bytes means n bytes: one Read returns only
 // what one segment carried, so a server that writes its prompt in two pieces
 // would otherwise leave the next step matching against the first half.
 func readExactly(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) {
-	// A template sets the size, so it is bounded the way the reader package bounds
-	// a read-all: a step cannot ask for a buffer larger than that.
-	if n > reader.MaxReadSize {
-		return nil, reader.ErrTooLarge
+	// Compile rejects a larger read; this guards direct callers.
+	if n > maxReadSize {
+		return nil, fmt.Errorf("invalid read %d: maximum is %d bytes", n, maxReadSize)
 	}
 
 	buffer := make([]byte, 0, n)
@@ -775,6 +778,14 @@ func readExactly(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) 
 
 	chunk := make([]byte, n)
 	for int64(len(buffer)) < n {
+		// The first read waits the step's whole timeout, because the peer may still
+		// be answering. A later one waits only a short idle window: a reply shorter
+		// than the step asked for has already arrived, and holding the step for the
+		// full timeout would make every such template wait for nothing.
+		if len(buffer) > 0 && timeout > readSegmentIdleTimeout {
+			_ = conn.SetReadDeadline(time.Now().Add(readSegmentIdleTimeout))
+		}
+
 		read, err := conn.Read(chunk[:n-int64(len(buffer))])
 		buffer = append(buffer, chunk[:read]...)
 		switch {
@@ -782,15 +793,11 @@ func readExactly(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) 
 			if read == 0 {
 				return buffer, nil
 			}
-		case stderrors.Is(err, io.EOF) && len(buffer) > 0:
-			return buffer, nil
-		case os.IsTimeout(err) && len(buffer) > 0:
-			return buffer, nil
 		case len(buffer) > 0:
-			// The prompt arrived and the connection failed after it. Those bytes are
-			// what the peer sent, and a read that returned them is what this step got
-			// before it waited for the whole prompt, so they still reach matching. A
-			// failure with nothing read keeps its error.
+			// Any error with the prompt in hand returns the bytes: the peer said
+			// what it was going to say, and a reset or an idle window that closes
+			// after it ends the step's prompt. A failure with nothing read keeps
+			// its error.
 			return buffer, nil
 		default:
 			return nil, err
