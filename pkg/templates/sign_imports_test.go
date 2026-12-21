@@ -95,8 +95,6 @@ func TestSignTemplateReportsAnUnreadableImport(t *testing.T) {
 	require.NotContains(t, string(body), "# digest: ")
 }
 
-// The imports the signature binds are reported, so a user can see what was
-// signed rather than guessing.
 const importWithPayloadTemplate = `id: sign-import-payload
 
 info:
@@ -141,6 +139,8 @@ func TestSignTemplateImportsLeavesPayloadFilesOut(t *testing.T) {
 	require.Empty(t, imports, "a payload file is not part of the signed content")
 }
 
+// The imports the signature binds are reported, so a user can see what was
+// signed rather than guessing.
 func TestSignTemplateImportsReportsWhatItBound(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	testutils.Init(options)

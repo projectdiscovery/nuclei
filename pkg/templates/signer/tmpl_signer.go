@@ -141,9 +141,7 @@ func isHexByte(char byte) bool {
 
 func isHex(data []byte) bool {
 	for _, char := range data {
-		switch {
-		case char >= '0' && char <= '9', char >= 'a' && char <= 'f', char >= 'A' && char <= 'F':
-		default:
+		if !isHexByte(char) {
 			return false
 		}
 	}
