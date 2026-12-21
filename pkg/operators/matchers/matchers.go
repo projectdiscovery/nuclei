@@ -278,8 +278,18 @@ func MentionsResponse(values ...[]string) bool {
 			if !strings.Contains(value, marker.ParenthesisOpen) && !strings.Contains(value, marker.General) {
 				continue
 			}
-			for _, expression := range templateMarkers(value) {
-				if mentionsResponseIdentifier(WithoutStringLiterals(expression)) {
+			for _, expression := range templateExpressions(value) {
+				if mentionsResponseIdentifier(withoutStringLiterals(expression, true)) {
+					return true
+				}
+			}
+			// A general marker holds a placeholder key rather than an expression:
+			// the replacer looks the whole candidate up, so the text between two
+			// markers is a read only when all of it is a response variable. A word
+			// split out of it, as in `§body§ response §body§`, is text the replacer
+			// leaves alone.
+			for _, key := range generalMarkerContents(value) {
+				if IsResponseVar(key) {
 					return true
 				}
 			}
@@ -296,35 +306,58 @@ func MentionsResponse(values ...[]string) bool {
 // once the expression is compiled and are the reason this is only a fallback.
 func DSLMentionsResponse(expressions []string) bool {
 	for _, expression := range expressions {
-		if mentionsResponseIdentifier(WithoutStringLiterals(expression)) {
+		if mentionsResponseIdentifier(withoutStringLiterals(expression, true)) {
 			return true
 		}
 	}
 	return false
 }
 
-// templateMarkers returns the expressions a value carries inside template markers,
-// in both the {{...}} form and the §...§ form.
-func templateMarkers(value string) []string {
-	var markers []string
+// templateExpressions returns the expressions a value carries inside curly
+// markers. The general §...§ form holds placeholder keys rather than expressions,
+// and `generalMarkerContents` reads those.
+func templateExpressions(value string) []string {
+	var expressions []string
+
+	// A marker inside a quoted part writes its own quotes escaped, so the part's
+	// escapes are decoded before the marker is read: `'{{contains(body, \'x\')}}'`
+	// and `'{{contains(body, "x")}}'` are the same expression, and only the second
+	// spelling reads as written.
+	literals := dslmarkers.StringLiteralSpans(value)
 
 	for rest := value; ; {
 		open := strings.Index(rest, marker.ParenthesisOpen)
 		if open < 0 {
 			break
 		}
+		start := len(value) - len(rest) + open
 		inner := rest[open+len(marker.ParenthesisOpen):]
 		closing := markerCloseIndex(inner)
 		if closing < 0 {
 			break
 		}
-		markers = append(markers, inner[:closing])
+		end := start + len(marker.ParenthesisOpen) + closing + len(marker.ParenthesisClose)
+		expression := inner[:closing]
+		if quote, ok := quotedPartAt(literals, start, end); ok {
+			expression = dslmarkers.UnescapeForLiteral(expression, quote)
+		}
+		expressions = append(expressions, expression)
 		rest = inner[closing+len(marker.ParenthesisClose):]
 	}
 
-	markers = append(markers, generalMarkerContents(value)...)
+	return expressions
+}
 
-	return markers
+// quotedPartAt returns the byte quoting the part that holds the span from start to
+// end, when the span sits inside one of the value's quoted parts.
+func quotedPartAt(literals []dslmarkers.StringLiteralSpan, start, end int) (byte, bool) {
+	for _, literal := range literals {
+		if start >= literal.Start && end <= literal.End {
+			return literal.Quote, true
+		}
+	}
+
+	return 0, false
 }
 
 // generalMarkerContents returns the text between each neighbouring pair of
@@ -423,13 +456,20 @@ func mentionsResponseIdentifier(expression string) bool {
 // because the marker expression is code: `'{{contains(body, "response")}}'` reads
 // body and mentions response only as data.
 func WithoutStringLiterals(expression string) string {
+	return withoutStringLiterals(expression, false)
+}
+
+// withoutStringLiterals is WithoutStringLiterals with the reading the response
+// check needs: a general marker inside a quoted part counts only when the whole
+// of it is a response variable, because that is how the replacer looks it up.
+func withoutStringLiterals(expression string, responseKeysOnly bool) string {
 	var builder strings.Builder
 
 	last := 0
 	for _, span := range dslmarkers.StringLiteralSpans(expression) {
-		builder.WriteString(expression[last : span[0]-1])
-		builder.WriteString(markersWithoutLiterals(expression[span[0]:span[1]]))
-		last = span[1]
+		builder.WriteString(expression[last : span.Start-1])
+		builder.WriteString(markersWithoutLiterals(expression[span.Start:span.End], span.Quote, responseKeysOnly))
+		last = span.End
 		if last < len(expression) {
 			last++
 		}
@@ -441,10 +481,16 @@ func WithoutStringLiterals(expression string) string {
 
 // markersWithoutLiterals returns the template markers a quoted part carries, each
 // with the literals inside it removed.
-func markersWithoutLiterals(quoted string) string {
+//
+// The quoted part is source text, so it is decoded with the literal-unescape rule
+// before the markers are found: inside a single-quoted literal a marker writes its
+// own quotes as \', and read undecoded the escape hides the quotes of its
+// arguments and the words inside them count as variables.
+func markersWithoutLiterals(quoted string, quote byte, responseKeysOnly bool) string {
 	var builder strings.Builder
 
-	rest := quoted
+	decoded := dslmarkers.UnescapeForLiteral(quoted, quote)
+	rest := decoded
 	for {
 		open := strings.Index(rest, marker.ParenthesisOpen)
 		if open < 0 {
@@ -456,7 +502,7 @@ func markersWithoutLiterals(quoted string) string {
 			break
 		}
 		builder.WriteString(marker.ParenthesisOpen)
-		builder.WriteString(WithoutStringLiterals(inner[:closing]))
+		builder.WriteString(withoutStringLiterals(inner[:closing], responseKeysOnly))
 		builder.WriteString(marker.ParenthesisClose)
 		rest = inner[closing+len(marker.ParenthesisClose):]
 	}
@@ -464,9 +510,12 @@ func markersWithoutLiterals(quoted string) string {
 	// The general form is a marker too, and it is substituted inside the quoted
 	// part before the expression is evaluated, so the reads it names are reads of
 	// the value. Dropping it here loses them.
-	for _, content := range generalMarkerContents(quoted) {
+	for _, content := range generalMarkerContents(decoded) {
+		if responseKeysOnly && !IsResponseVar(content) {
+			continue
+		}
 		builder.WriteString(" ")
-		builder.WriteString(WithoutStringLiterals(content))
+		builder.WriteString(withoutStringLiterals(content, responseKeysOnly))
 		builder.WriteString(" ")
 	}
 

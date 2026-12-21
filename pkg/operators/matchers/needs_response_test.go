@@ -159,3 +159,28 @@ func TestMentionsResponseDoesNotAllocateForWordsWithoutMarkers(t *testing.T) {
 	})
 	require.Zero(t, allocs, "scanning words that carry no marker allocates nothing")
 }
+
+// The replacer looks a general marker up as a whole placeholder key, so the text
+// between two markers is a candidate key too, and it is a response read only when
+// the whole of it is a response variable. A word of `§body§ response §body§`
+// renders "B response B" with body in the values: the word between the markers is
+// never substituted, so the matcher does not need the full response for it.
+func TestGeneralMarkerCandidateIsAKeyNotAnExpression(t *testing.T) {
+	require.False(t, MentionsResponse([]string{"§body§ response §body§"}),
+		`" response " is not a placeholder key, so the word inside it is text`)
+	require.True(t, MentionsResponse([]string{"§a§ §response§"}),
+		"a marker that resolves nothing is skipped at run time and the next pair is the read")
+}
+
+// A marker inside a quoted literal carries its own quotes escaped, so the quoted
+// part is decoded before its closing marker is searched for. Read as source text,
+// the escape hides the argument's quotes and the word inside them counts as a
+// variable.
+func TestQuotedMarkerIsDecodedBeforeItsClosingMarkerIsFound(t *testing.T) {
+	require.False(t, MentionsResponse([]string{`'{{contains(body, \'response\')}}'`}),
+		"the escaped spelling reads body and holds response as data")
+	require.False(t, MentionsResponse([]string{`'{{contains(body, "response")}}'`}),
+		"the plain spelling is the same expression, so it reads the same")
+	require.True(t, MentionsResponse([]string{`'{{response}}'`}),
+		"a quoted marker naming the response is a read")
+}
