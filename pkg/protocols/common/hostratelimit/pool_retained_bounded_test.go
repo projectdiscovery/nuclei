@@ -17,9 +17,16 @@ func TestRetainedBudgetsStayBounded(t *testing.T) {
 	pool := NewPerHostRateLimitPool(poolSize, time.Hour, time.Hour, options)
 	t.Cleanup(pool.Close)
 
+	var firstHostLimiter *PerHostRateLimiter
 	for i := 0; i < 50; i++ {
-		_, err := pool.GetOrCreate(fmt.Sprintf("host-%d.example:80", i))
+		limiter, err := pool.GetOrCreate(fmt.Sprintf("host-%d.example:80", i))
 		require.NoError(t, err)
+		if i == 0 {
+			// Spend the first host's budget, so a stale limiter cannot pass the
+			// fresh-budget assertion below by still holding its token.
+			firstHostLimiter = limiter
+			limiter.Take()
+		}
 		require.LessOrEqual(t, pool.retained.len(), poolSize, "retained limiters stay bounded")
 		require.LessOrEqual(t, pool.Size(), poolSize, "live limiters stay bounded")
 	}
@@ -28,5 +35,6 @@ func TestRetainedBudgetsStayBounded(t *testing.T) {
 	// starts with a full budget again rather than growing the pool.
 	first, err := pool.GetOrCreate("host-0.example:80")
 	require.NoError(t, err)
+	require.NotSame(t, firstHostLimiter, first, "a host outside both generations starts over")
 	require.Equal(t, 1.0, first.limiter.Tokens())
 }

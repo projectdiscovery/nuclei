@@ -23,6 +23,9 @@ type PerHostRateLimitPool struct {
 
 	retained *retainedBudgets
 
+	forgetMu   sync.Mutex
+	forgetting map[string]struct{}
+
 	hits      atomic.Uint64
 	misses    atomic.Uint64
 	evictions atomic.Uint64
@@ -101,6 +104,33 @@ func (r *retainedBudgets) add(host string, entry *rateLimitEntry) {
 	}
 }
 
+// resize changes how many retained limiters are kept, stopping the ones that no
+// longer fit.
+func (r *retainedBudgets) resize(capacity int) {
+	if r == nil {
+		return
+	}
+	if capacity < 0 {
+		capacity = 0
+	}
+	r.mu.Lock()
+	r.capacity = capacity
+	var dropped []*rateLimitEntry
+	for len(r.order) > r.capacity {
+		oldest := r.order[0]
+		r.order = r.order[1:]
+		if entry, ok := r.items[oldest]; ok {
+			delete(r.items, oldest)
+			dropped = append(dropped, entry)
+		}
+	}
+	r.mu.Unlock()
+
+	for _, entry := range dropped {
+		entry.limiter.Stop()
+	}
+}
+
 // take removes the retained entry for host, so it is not stopped when it is
 // restored into the pool.
 func (r *retainedBudgets) take(host string) (*rateLimitEntry, bool) {
@@ -114,7 +144,19 @@ func (r *retainedBudgets) take(host string) (*rateLimitEntry, bool) {
 		return nil, false
 	}
 	delete(r.items, host)
+	r.dropOrderLocked(host)
 	return entry, true
+}
+
+// dropOrderLocked removes host from the FIFO so a stale slot cannot evict a
+// limiter that was retained again after this one was taken.
+func (r *retainedBudgets) dropOrderLocked(host string) {
+	for i, queued := range r.order {
+		if queued == host {
+			r.order = append(r.order[:i], r.order[i+1:]...)
+			return
+		}
+	}
 }
 
 func (r *retainedBudgets) remove(host string) bool {
@@ -125,6 +167,7 @@ func (r *retainedBudgets) remove(host string) bool {
 	entry, ok := r.items[host]
 	if ok {
 		delete(r.items, host)
+		r.dropOrderLocked(host)
 	}
 	r.mu.Unlock()
 	if ok && entry != nil {
@@ -337,12 +380,13 @@ func NewPerHostRateLimitPool(size int, maxIdleTime, maxLifetime time.Duration, o
 	// had is kept, so the same number of hosts is remembered on either side of
 	// the eviction: at most size live limiters and size retained ones.
 	pool.retained = newRetainedBudgets(size)
+	pool.forgetting = make(map[string]struct{})
 	pool.cache = expirable.NewLRU[string, *rateLimitEntry](
 		size,
 		func(key string, value *rateLimitEntry) {
 			gologger.Debug().Msgf("[perhost-ratelimit-pool] Evicted rate limiter for %s (age: %v, accesses: %d)",
 				key, time.Since(value.createdAt), value.accessCount.Load())
-			pool.retained.add(key, value)
+			pool.retain(key, value)
 		},
 		ttl,
 	)
@@ -350,6 +394,36 @@ func NewPerHostRateLimitPool(size int, maxIdleTime, maxLifetime time.Duration, o
 	pool.cache.Purge()
 
 	return pool
+}
+
+// retain hands an evicted limiter to the retained tail, unless the eviction was
+// an explicit request to forget the host: forgetting one host must not disturb
+// the budget another host is still holding in the tail.
+func (p *PerHostRateLimitPool) retain(host string, entry *rateLimitEntry) {
+	p.forgetMu.Lock()
+	_, forgetting := p.forgetting[host]
+	if forgetting {
+		delete(p.forgetting, host)
+	}
+	p.forgetMu.Unlock()
+
+	if forgetting {
+		entry.limiter.Stop()
+		return
+	}
+	p.retained.add(host, entry)
+}
+
+func (p *PerHostRateLimitPool) forget(host string) {
+	p.forgetMu.Lock()
+	p.forgetting[host] = struct{}{}
+	p.forgetMu.Unlock()
+}
+
+func (p *PerHostRateLimitPool) endForget(host string) {
+	p.forgetMu.Lock()
+	delete(p.forgetting, host)
+	p.forgetMu.Unlock()
 }
 
 func (p *PerHostRateLimitPool) GetOrCreate(
@@ -368,7 +442,9 @@ func (p *PerHostRateLimitPool) GetOrCreate(
 			if entry, ok := p.cache.Peek(normalizedHost); ok {
 				// Check maxLifetime again (entry might have been replaced)
 				if time.Since(entry.createdAt) > p.maxLifetime {
+					p.forget(normalizedHost)
 					p.cache.Remove(normalizedHost)
+					p.endForget(normalizedHost)
 					p.evictions.Add(1)
 					// Fall through to create new entry
 				} else {
@@ -399,7 +475,9 @@ func (p *PerHostRateLimitPool) GetOrCreate(
 		// Check maxLifetime
 		if p.maxLifetime > 0 && time.Since(entry.createdAt) > p.maxLifetime {
 			// Entry is too old, evict it
+			p.forget(normalizedHost)
 			p.cache.Remove(normalizedHost)
+			p.endForget(normalizedHost)
 			p.evictions.Add(1)
 		} else {
 			// Entry exists and is valid
@@ -479,9 +557,12 @@ func newPerHostRateLimiter(options *types.Options) (*PerHostRateLimiter, error) 
 func (p *PerHostRateLimitPool) EvictHost(host string) bool {
 	normalizedHost := NormalizeHostPort(host)
 
-	existed := p.cache.Remove(normalizedHost)
 	// An explicit eviction forgets the host, including a retained budget: the
-	// caller asked for the host to be forgotten, not to keep its window.
+	// caller asked for the host to be forgotten, not to keep its window. The
+	// marker keeps the eviction callback from retaining it on the way out.
+	p.forget(normalizedHost)
+	existed := p.cache.Remove(normalizedHost)
+	p.endForget(normalizedHost)
 	if p.retained.remove(normalizedHost) {
 		existed = true
 	}
@@ -579,6 +660,9 @@ func (p *PerHostRateLimitPool) GetAllRateLimitInfo() []*RateLimitInfo {
 func (p *PerHostRateLimitPool) Resize(size int) int {
 	evicted := p.cache.Resize(size)
 	p.capacity = size
+	// The retained tail is bounded by the same number, so shrinking the pool
+	// shrinks it too.
+	p.retained.resize(size)
 	return evicted
 }
 
