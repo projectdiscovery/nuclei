@@ -185,3 +185,17 @@ func TestStopDuringWaitDoesNotAdmit(t *testing.T) {
 
 	require.ErrorIs(t, <-waited, ErrLimiterStopped)
 }
+
+// A limiter with no budget to enforce is still refused once it is released: the
+// unlimited fast path used to return before the stopped check, so a held
+// reference to a released limiter admitted every request.
+func TestReleasedUnlimitedLimiterDoesNotAdmit(t *testing.T) {
+	options := &types.Options{RateLimit: 0, RateLimitDuration: time.Hour}
+	limiter, err := newPerHostRateLimiter(options)
+	require.NoError(t, err)
+	require.NoError(t, limiter.Wait(t.Context()), "an unlimited limiter admits while it is live")
+
+	limiter.Stop()
+
+	require.ErrorIs(t, limiter.Wait(t.Context()), ErrLimiterStopped)
+}
