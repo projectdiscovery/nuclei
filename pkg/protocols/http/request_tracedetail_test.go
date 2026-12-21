@@ -1,10 +1,13 @@
 package http
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -103,6 +106,37 @@ func TestTraceDetailWithoutResponse(t *testing.T) {
 	for _, detail := range writer.details {
 		require.Equal(t, "GET", detail.Method)
 		require.Zero(t, detail.StatusCode)
+		require.Equal(t, -1, detail.ResponseBytes)
+		require.False(t, detail.SentAt.IsZero())
+		require.Positive(t, detail.Duration)
+	}
+}
+
+// A response whose body cannot be read, here gzip with a wrong checksum, is
+// logged with its status and no size.
+func TestTraceDetailOnUnreadableBody(t *testing.T) {
+	var compressed bytes.Buffer
+	zw := gzip.NewWriter(&compressed)
+	_, err := zw.Write([]byte("hello"))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	body := compressed.Bytes()
+	body[len(body)-8] ^= 0xff // the CRC-32 in the trailer no longer matches
+
+	var hits atomic.Int32
+	writer := runThreeGets(t, serve(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(http.StatusTeapot)
+		_, _ = w.Write(body)
+	}), true)
+
+	require.Positive(t, hits.Load())
+	require.Len(t, writer.details, int(hits.Load()), "one detail per request")
+	require.Zero(t, writer.plain, "no plain line besides the detail")
+	for _, detail := range writer.details {
+		require.Equal(t, "GET", detail.Method)
+		require.Equal(t, http.StatusTeapot, detail.StatusCode)
 		require.Equal(t, -1, detail.ResponseBytes)
 		require.False(t, detail.SentAt.IsZero())
 		require.Positive(t, detail.Duration)

@@ -1972,6 +1972,10 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	// refused reports that an attempt was answered with a status the limiter
 	// reads as overload, even when a Retry-After resend then got another answer.
 	refused := false
+	// exchangeStarted is when the last exchange began, the send time the trace
+	// log reports. A response from the project file has no exchange and keeps
+	// the time its lookup began.
+	exchangeStarted := time.Now()
 	if generatedRequest.original.Pipeline {
 		// if request is a pipeline request, use the pipelined client
 		var ticket *hostlimit.Ticket
@@ -2007,6 +2011,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 
 			resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
 				exchangeStart := time.Now()
+				exchangeStarted = exchangeStart
 				resp, err := generatedRequest.pipelinedClient.DoRaw(
 					generatedRequest.rawRequest.Method, rawURL, generatedRequest.rawRequest.Path,
 					generators.ExpandMapValues(generatedRequest.rawRequest.Headers),
@@ -2027,6 +2032,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				generatedRequest.request.WithContext(pipelineBase)
 				startSendTimeout()
 				exchangeStart := time.Now()
+				exchangeStarted = exchangeStart
 				if sentOnce {
 					rewindRequestBody(generatedRequest.request)
 				}
@@ -2095,6 +2101,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		}
 		resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
 			exchangeStart := time.Now()
+			exchangeStarted = exchangeStart
 			// the body is built per attempt, so a resend sends the whole payload
 			// rather than the reader the refused attempt exhausted
 			attempt := *rawOpts
@@ -2255,6 +2262,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				startSendTimeout()
 				retriesBefore := generatedRequest.request.Metrics.Retries
 				exchangeStart := time.Now()
+				exchangeStarted = exchangeStart
 				resp, err := executingClient.Do(generatedRequest.request)
 				exchangeDuration = time.Since(exchangeStart)
 				refused = refused || throttled(resp)
@@ -2313,6 +2321,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				// would report a fraction of the time the host actually took.
 				startSendTimeout()
 				revertStart := time.Now()
+				exchangeStarted = revertStart
 				resp, err = executingClient.Do(generatedRequest.request)
 				exchangeDuration = time.Since(revertStart)
 			}
@@ -2393,7 +2402,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		if resp != nil {
 			errStatus = resp.StatusCode
 		}
-		output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(), request.traceDetail(generatedRequest, timeStart, time.Since(timeStart), errStatus, -1), err)
+		output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(), request.traceDetail(generatedRequest, exchangeStarted, time.Since(exchangeStarted), errStatus, -1), err)
 
 		// In case of interactsh markers and request times out, still send
 		// a callback event so in case we receive an interaction, correlation is possible.
@@ -2501,12 +2510,12 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		// fill buffers, read response body and reuse connection
 		if err := respChain.Fill(); err != nil {
 			if !traced {
-				output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(), request.traceDetail(generatedRequest, timeStart, time.Since(timeStart), resp.StatusCode, -1), err)
+				output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(), request.traceDetail(generatedRequest, exchangeStarted, time.Since(exchangeStarted), resp.StatusCode, -1), err)
 			}
 			return errors.Wrap(err, "could not generate response chain")
 		}
 		if !traced && traceElapsed == 0 {
-			traceElapsed = time.Since(timeStart)
+			traceElapsed = time.Since(exchangeStarted)
 		}
 
 		// Cache response strings once per Fill() to avoid repeated allocs.
@@ -2620,7 +2629,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		outputEvent["curl-command"] = curlCommand
 
 		if !traced {
-			output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(), request.traceDetail(generatedRequest, timeStart, traceElapsed, statusCode, respChain.Body().Len()), nil)
+			output.LogRequest(request.options.Output, request.options.TemplatePath, formedURL, request.Type().String(), request.traceDetail(generatedRequest, exchangeStarted, traceElapsed, statusCode, respChain.Body().Len()), nil)
 			traced = true
 		}
 		outputEvent["ip"] = outputIP(input.MetaInput.CustomIP, targetHost, hostname, getDialedIP)
