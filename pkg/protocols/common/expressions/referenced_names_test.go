@@ -66,12 +66,48 @@ func TestReferencedNamesExactKey(t *testing.T) {
 	require.NotContains(t, ReferencedNames("{{concat(first, second)}}"), "concat(first, second)")
 }
 
+// TestReferencedNamesNestedMarker covers a marker inside a helper's string
+// argument. The scan stops at the first closing brace, so the outer marker's text
+// is not a name; the name that matters is the inner one, and a value that reads it
+// has to be evaluated after it.
+func TestReferencedNamesNestedMarker(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  []string
+	}{
+		{value: `{{to_upper('{{second}}')}}`, want: []string{"second"}},
+		{value: `{{to_upper('x{{second}}y')}}`, want: []string{"second"}},
+		{value: `{{concat('{{first}}', '{{second}}')}}`, want: []string{"first", "second"}},
+		{value: `{{to_upper('{{second}}')}}-{{third}}`, want: []string{"second", "third"}},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			require.Equal(t, tc.want, ReferencedNames(tc.value))
+		})
+	}
+}
+
 // TestReferencedNamesNestedMarkers covers names read by a marker nested in an
 // expression's string argument. The inner marker is replaced before the outer
 // expression runs, so the names it reads are dependencies of the outer value.
 func TestReferencedNamesNestedMarkers(t *testing.T) {
 	require.Equal(t, []string{"alias"}, ReferencedNames("{{md5('{{alias}}')}}"))
 	require.Equal(t, []string{"body", "needle"}, ReferencedNames("{{contains(body, '{{needle}}')}}"))
+}
+
+// TestReferencedNamesNestedMarkerBraces covers a nested marker whose helper
+// arguments hold a single brace. A pattern that excludes braces cannot see the
+// outer marker at all, so the name inside it was lost and the value that read it
+// ran before it.
+func TestReferencedNamesNestedMarkerBraces(t *testing.T) {
+	require.Equal(t, []string{"second"}, ReferencedNames(`{{concat('{', '{{second}}')}}`))
+	require.Equal(t, []string{"second"}, ReferencedNames(`{{concat('{{second}}', '}')}}`))
+}
+
+// TestReferencedNamesOuterBareNames covers names the outer expression reads
+// beside the markers nested in it: they are not markers, so only the outer
+// expression names them.
+func TestReferencedNamesOuterBareNames(t *testing.T) {
+	require.ElementsMatch(t, []string{"first", "second"}, ReferencedNames(`{{concat('{{first}}', second)}}`))
 }
 
 // TestReferencedNamesSharedSectionDelimiter covers two section markers that share
@@ -163,4 +199,16 @@ func TestAnalyzeValueIncompleteScan(t *testing.T) {
 	require.True(t, AnalyzeValue("{{md5(secret)}}").CallsHelper)
 	require.True(t, AnalyzeValue("{{hostname}}/{{path}}").Complete)
 	require.True(t, AnalyzeValue("plain text").Complete)
+}
+
+// TestCallsHelperBesideANestedMarker covers a helper call next to a nested
+// marker. The reading stopped at the nested marker's closing braces, so the
+// outer call was not a call and the value looked fixed: it was evaluated once at
+// decode and every input reused that one result.
+func TestCallsHelperBesideANestedMarker(t *testing.T) {
+	require.True(t, CallsHelper(`{{concat('{{base}}', rand_int(1, 1000000))}}`))
+	require.True(t, CallsHelper(`{{to_upper('{{second}}')}}`))
+	require.True(t, CallsHelper(`{{sha256('{"method":"GET","url":"' + esc_url + '"}')}}`))
+	require.False(t, CallsHelper(`{{base}}`))
+	require.False(t, CallsHelper(`{{first + second}}`))
 }

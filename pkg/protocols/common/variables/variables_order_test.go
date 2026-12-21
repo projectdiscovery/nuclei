@@ -274,6 +274,21 @@ variables:
 	require.Equal(t, "example.com-tail", got["first"])
 }
 
+// TestEvaluateNestedMarkerReadsLaterVariable covers a value that reads another
+// variable through a marker inside a helper's string argument. The dependency is
+// inside the outer marker's own text, so missing it evaluates the value first and
+// leaves the unresolved marker where the value belongs.
+func TestEvaluateNestedMarkerReadsLaterVariable(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  outer: "{{to_upper('{{second}}')}}"
+  second: "value"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "VALUE", got["outer"], "the helper reads the value of second")
+}
+
 // TestEvaluateResolvesSectionMarkerAfterText covers a section marker that follows
 // text: the delimiter that opens the second marker is the one that closed the
 // first, so the text between them must not make the scan skip it.
