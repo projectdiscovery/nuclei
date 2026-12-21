@@ -214,8 +214,8 @@ func TestWorkflowStepRunsItsOwnSubtemplatesWhenAMatcherDoesNotMatch(t *testing.T
 	require.Contains(t, got, "/step-sub", "the step's own subtemplates run because the step's template matched")
 }
 
-// A step that names matchers stops when its template errors, so neither the
-// matcher's subtemplates nor the step's own run on a failed step.
+// A step whose template fails without a result runs neither the matcher's
+// subtemplates nor its own.
 func TestWorkflowStepWithAFailedTemplateRunsNoSubtemplates(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	testutils.Init(options)
