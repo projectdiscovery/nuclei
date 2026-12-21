@@ -1867,6 +1867,11 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 	require.NotNil(t, memguardian.DefaultMemGuardian)
+	// MEMGUARDIAN_THREADS would put both phases under the same worker limit, and
+	// the comparison below needs the guard's default policy, so pin it here.
+	previousMaxThreads := protocolstate.MaxThreadsOnLowMemory
+	protocolstate.MaxThreadsOnLowMemory = 0
+	t.Cleanup(func() { protocolstate.MaxThreadsOnLowMemory = previousMaxThreads })
 	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(true)
 	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
 
@@ -1960,6 +1965,11 @@ func TestDefaultPayloadConcurrencyRespectsMemoryPressure(t *testing.T) {
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 	require.NotNil(t, memguardian.DefaultMemGuardian)
+	// MEMGUARDIAN_THREADS would raise the limit the guard applies, so pin the
+	// default policy this test asserts against.
+	previousMaxThreads := protocolstate.MaxThreadsOnLowMemory
+	protocolstate.MaxThreadsOnLowMemory = 0
+	t.Cleanup(func() { protocolstate.MaxThreadsOnLowMemory = previousMaxThreads })
 	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(true)
 	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
 
