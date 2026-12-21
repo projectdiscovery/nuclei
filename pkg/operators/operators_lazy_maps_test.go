@@ -9,11 +9,14 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 )
 
-// Execute builds its result maps on first write, so a caller must see a usable
-// Result whether or not anything matched, extracted or was recorded.
+// Execute builds its result maps on first write. A miss under an AND condition
+// still returns a Result, which is where the lazy allocation is observable: the
+// result has to carry no maps at all, not empty ones. A default-OR miss returns
+// no Result, so it cannot tell the two apart.
 
 func TestExecuteLeavesUnusedMapsNil(t *testing.T) {
 	operators := &Operators{
+		MatchersCondition: "and",
 		Matchers: []*matchers.Matcher{{
 			Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
 			Words: []string{"admin"},
@@ -24,8 +27,13 @@ func TestExecuteLeavesUnusedMapsNil(t *testing.T) {
 
 	data := map[string]interface{}{"body": "nothing of interest"}
 	result, matched := operators.Execute(data, wordMatch, noExtract, false)
+	require.NotNil(t, result)
 	require.False(t, matched)
-	require.Nil(t, result)
+	require.False(t, result.Matched)
+	require.Nil(t, result.Matches)
+	require.Nil(t, result.Extracts)
+	require.Nil(t, result.DynamicValues)
+	require.Empty(t, result.OutputExtracts)
 }
 
 func TestExecuteNamedMatcherRecordsMatch(t *testing.T) {
