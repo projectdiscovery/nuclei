@@ -475,17 +475,22 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 		payloadThreads int
 		minimumActive  int32
 		maximumActive  int32
-		lowMemory      bool
+		// latch is how many requests a case holds open at once before the server
+		// answers any of them. It is above the ceiling in the guarded case, so a
+		// guard that was skipped fills it and the ceiling catches the peak, while
+		// the phase deadline bounds the wait when the guard is on.
+		latch     int32
+		lowMemory bool
 	}{
-		{name: "serial", minimumActive: 1, maximumActive: 1},
-		{name: "guarded", payloadThreads: 10, minimumActive: 1, maximumActive: 2, lowMemory: true},
-		{name: "grouped", payloadThreads: 10, minimumActive: 5},
+		{name: "serial", minimumActive: 1, maximumActive: 1, latch: 1},
+		{name: "guarded", payloadThreads: 10, minimumActive: 1, maximumActive: 2, latch: 3, lowMemory: true},
+		{name: "grouped", payloadThreads: 10, minimumActive: 5, latch: 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Cleanup(protocolstate.OverrideLowMemory(tc.lowMemory))
 			maximum.Store(0)
 			served.Store(0)
-			wanted.Store(tc.minimumActive)
+			wanted.Store(tc.latch)
 			caseDeadline.Store(time.Now().Add(time.Second).UnixNano())
 			keysMu.Lock()
 			clear(keys)

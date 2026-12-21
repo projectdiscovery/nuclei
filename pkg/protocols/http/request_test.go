@@ -1971,7 +1971,11 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 		require.Equal(t, int32(payloads), matched.Load())
 	}
 
-	run(2)
+	// The guarded phase asks for one more request than the limit, so a guard that
+	// was skipped fills the latch and shows up as a peak above the limit; with the
+	// guard on, the extra request never arrives and the phase deadline bounds the
+	// wait.
+	run(int32(limit) + 1)
 	if compiledThreads != threads {
 		t.Fatalf("memory guard applied more than once: compiled threads=%d, want %d", compiledThreads, threads)
 	}
@@ -1982,8 +1986,8 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	require.LessOrEqual(t, guardedMax, int32(limit),
 		"the guarded phase must stay within the guard's limit: limit=%d peak=%d", limit, guardedMax)
 	// A guard applied twice on the fraction path drops the limit to 1, which a
-	// ceiling alone would accept. The guarded phase waits for two requests to be
-	// open at once, so reaching two is what shows the limit was not cut to one.
+	// ceiling alone would accept, so the phase also has to reach more than one
+	// request to show the limit was not cut to one.
 	require.Greater(t, guardedMax, int32(1),
 		"the guarded phase must reach more than one request, or the guard ran twice: peak=%d", guardedMax)
 
