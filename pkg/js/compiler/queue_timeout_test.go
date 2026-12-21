@@ -81,13 +81,13 @@ func TestExecutionTimeoutAfterAdmission(t *testing.T) {
 
 			t.Run("quick-script-after-queue", func(t *testing.T) {
 				// The same script succeeds without contention.
-				result, err := execute(t.Context(), quick, 300*time.Millisecond, nil)
+				result, err := execute(t.Context(), quick, quickScriptBudget, nil)
 				require.NoError(t, err)
 				require.True(t, result.GetSuccess())
 
 				pool.Add()
 				released := make(chan struct{})
-				timer := time.AfterFunc(200*time.Millisecond, func() {
+				timer := time.AfterFunc(quickQueueRelease, func() {
 					pool.Done()
 					close(released)
 				})
@@ -100,11 +100,11 @@ func TestExecutionTimeoutAfterAdmission(t *testing.T) {
 				}()
 				started := false
 				begin := time.Now()
-				result, err = execute(t.Context(), quick, 300*time.Millisecond, func(*goja.Runtime) error {
+				result, err = execute(t.Context(), quick, quickScriptBudget, func(*goja.Runtime) error {
 					started = true
 					return nil
 				})
-				t.Logf("queue release=200ms, JS budget=300ms, elapsed=%s, started=%v, result=%v, error=%v", time.Since(begin), started, result, err)
+				t.Logf("queue release=%s, JS budget=%s, elapsed=%s, started=%v, result=%v, error=%v", quickQueueRelease, quickScriptBudget, time.Since(begin), started, result, err)
 				require.NoError(t, err)
 				require.True(t, started)
 				require.True(t, result.GetSuccess())
