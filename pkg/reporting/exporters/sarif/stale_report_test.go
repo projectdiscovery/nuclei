@@ -3,6 +3,7 @@ package sarif
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -31,6 +32,18 @@ func TestOpeningWithoutAReportIsNotAnError(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "report.sarif")
 
 	exporter, err := New(&Options{File: file})
+	require.NoError(t, err)
+	require.NoError(t, exporter.Close())
+}
+
+// -sarif-export /dev/null is a working invocation: the report goes to a
+// character device, which must not stop the exporter from opening.
+func TestOpeningACharacterDeviceIsNotAnError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no character device to open")
+	}
+
+	exporter, err := New(&Options{File: os.DevNull})
 	require.NoError(t, err)
 	require.NoError(t, exporter.Close())
 }
