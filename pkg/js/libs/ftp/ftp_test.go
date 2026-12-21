@@ -500,3 +500,219 @@ func TestFTPClient_ConnectClearsPreviousConnOnFailure(t *testing.T) {
 		require.False(t, <-sawDataA)
 	})
 }
+
+func TestIsFTP_SMTPGreetingReturnsFalse(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = fmt.Fprint(conn, "220 mail.example.com ESMTP Postfix\r\n")
+		line, err := bufio.NewReader(conn).ReadString('\n')
+		if err == nil && strings.HasPrefix(strings.ToUpper(line), "SYST") {
+			_, _ = fmt.Fprint(conn, "500 5.5.1 Command unrecognized\r\n")
+		}
+	}()
+
+	ctx := initFTPTestContext(t, "ftp-smtp-greeting")
+	isFTP, err := IsFTP(ctx, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
+	require.NoError(t, err)
+	require.False(t, isFTP)
+}
+
+func TestFTPClient_ContextCancellationUnblocksRead(t *testing.T) {
+	t.Run("connect greeting", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ln.Close() })
+		accepted := make(chan struct{})
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			close(accepted)
+			buf := make([]byte, 1)
+			_, _ = conn.Read(buf)
+		}()
+
+		ctx := initFTPTestContext(t, "ftp-cancel-connect")
+		cancelCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		result := make(chan error, 1)
+		go func() {
+			client := &Client{}
+			_, err := client.Connect(cancelCtx, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port, ConnectOptions{Timeout: 5})
+			result <- err
+		}()
+		<-accepted
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+		select {
+		case err := <-result:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-time.After(2 * time.Second):
+			t.Fatal("Connect did not return after context cancellation")
+		}
+	})
+
+	t.Run("IsFTP greeting", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ln.Close() })
+		accepted := make(chan struct{})
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			close(accepted)
+			buf := make([]byte, 1)
+			_, _ = conn.Read(buf)
+		}()
+
+		ctx := initFTPTestContext(t, "ftp-cancel-isftp")
+		cancelCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		result := make(chan error, 1)
+		go func() {
+			_, err := IsFTP(cancelCtx, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
+			result <- err
+		}()
+		<-accepted
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+		select {
+		case err := <-result:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-time.After(2 * time.Second):
+			t.Fatal("IsFTP did not return after context cancellation")
+		}
+	})
+
+	t.Run("command", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ln.Close() })
+		received := make(chan struct{})
+		release := make(chan struct{})
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_, _ = fmt.Fprint(conn, "220 mock-ftp Ready\r\n")
+			if _, err := bufio.NewReader(conn).ReadString('\n'); err == nil {
+				close(received)
+			}
+			<-release
+		}()
+
+		ctx := initFTPTestContext(t, "ftp-cancel-command")
+		client := &Client{}
+		res, err := client.Connect(ctx, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port, ConnectOptions{Timeout: 5})
+		require.NoError(t, err)
+		require.True(t, res.Success)
+		t.Cleanup(func() { _ = client.Close() })
+		t.Cleanup(func() { close(release) })
+
+		cancelCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		result := make(chan error, 1)
+		go func() {
+			_, err := client.Command(cancelCtx, "STAT")
+			result <- err
+		}()
+		<-received
+		cancel()
+		select {
+		case err := <-result:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-time.After(2 * time.Second):
+			t.Fatal("Command did not return after context cancellation")
+		}
+	})
+}
+
+func TestFTPClient_PlainNon220ClosesConnection(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	sawClientData := make(chan bool, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = fmt.Fprint(conn, "421 Service not available.\r\n")
+		buf := make([]byte, 32)
+		n, _ := conn.Read(buf)
+		sawClientData <- n > 0
+	}()
+
+	ctx := initFTPTestContext(t, "ftp-plain-non220")
+	client := &Client{}
+	res, err := client.Connect(ctx, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
+	require.NoError(t, err)
+	require.False(t, res.Success)
+	require.Equal(t, 421, res.Code)
+
+	_, err = client.Login(ctx, "admin", "secret")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "not connected")
+	require.False(t, <-sawClientData)
+}
+
+func TestReadResponse_RejectsUnterminatedReply(t *testing.T) {
+	inputs := []string{
+		"230 Logged in",
+		"220-Welcome\r\n220 Done",
+	}
+	for _, input := range inputs {
+		code, msg, lines, err := readResponse(bufio.NewReaderSize(strings.NewReader(input), 4096))
+		require.Error(t, err, input)
+		require.Zero(t, code, input)
+		require.Empty(t, msg, input)
+		require.Nil(t, lines, input)
+	}
+}
+
+func TestFTPClient_LoginRejectsUnterminatedReply(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = fmt.Fprint(conn, "220 mock-ftp Ready\r\n")
+		if _, err := bufio.NewReader(conn).ReadString('\n'); err != nil {
+			return
+		}
+		_, _ = fmt.Fprint(conn, "230 Logged in")
+	}()
+
+	ctx := initFTPTestContext(t, "ftp-unterminated-reply")
+	client := &Client{}
+	res, err := client.Connect(ctx, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
+	require.NoError(t, err)
+	require.True(t, res.Success)
+	t.Cleanup(func() { _ = client.Close() })
+
+	ok, err := client.Login(ctx, "admin", "secret")
+	require.Error(t, err)
+	require.False(t, ok)
+}

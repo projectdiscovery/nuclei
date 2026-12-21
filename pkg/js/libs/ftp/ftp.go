@@ -110,6 +110,26 @@ func effectiveDeadline(ctx context.Context, timeout time.Duration) time.Time {
 	return dl
 }
 
+// armDeadline sets the connection deadline and expires it when ctx is cancelled
+// so an in-flight read does not wait for the full timeout.
+func armDeadline(ctx context.Context, conn net.Conn, timeout time.Duration) func() {
+	_ = conn.SetDeadline(effectiveDeadline(ctx, timeout))
+	if ctx == nil {
+		return func() {}
+	}
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	return func() { stop() }
+}
+
+func contextErr(ctx context.Context, err error) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
 func upgradeTLS(ctx context.Context, conn net.Conn, host string, insecure bool) (net.Conn, error) {
 	tlsConn := tls.Client(conn, &tls.Config{
 		InsecureSkipVerify: insecure,
@@ -182,9 +202,12 @@ func readResponse(r *bufio.Reader) (int, string, []string, error) {
 		}
 		line, err := readLineBounded(r, maxResponseBytes-totalBytes)
 		totalBytes += len(line)
-		if err != nil && len(line) == 0 {
-			if errors.Is(err, io.EOF) {
+		if err != nil {
+			if len(line) == 0 && errors.Is(err, io.EOF) {
 				return 0, "", nil, io.EOF
+			}
+			if errors.Is(err, io.EOF) {
+				return 0, "", nil, io.ErrUnexpectedEOF
 			}
 			return 0, "", nil, err
 		}
@@ -216,10 +239,6 @@ func readResponse(r *bufio.Reader) (int, string, []string, error) {
 			if strings.HasPrefix(trimmed, prefix) || trimmed == fmt.Sprintf("%03d", expectedCode) {
 				return expectedCode, formatMultiLineMessage(expectedCode, lines), lines, nil
 			}
-		}
-
-		if err != nil {
-			return 0, "", nil, err
 		}
 	}
 
@@ -266,11 +285,36 @@ func IsFTP(ctx context.Context, host string, port int) (bool, error) {
 
 	// A peer that sends no well-formed FTP reply is not FTP; only a cancelled
 	// or expired ctx is reported as an error.
-	code, _, _, err := readResponse(bufio.NewReaderSize(conn, 4096))
+	reader := bufio.NewReaderSize(conn, 4096)
+	stop := armDeadline(ctx, conn, defaultTimeout)
+	code, _, _, err := readResponse(reader)
+	stop()
 	if err != nil {
-		return false, ctx.Err()
+		if ctx != nil && ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return false, nil
 	}
-	return code == 220, nil
+	if code != 220 {
+		return false, nil
+	}
+
+	// An SMTP server also greets with 220. Confirm FTP with an FTP-specific
+	// command and its reply before reporting the service as FTP.
+	stop = armDeadline(ctx, conn, defaultTimeout)
+	_, err = fmt.Fprintf(conn, "SYST\r\n")
+	var systCode int
+	if err == nil {
+		systCode, _, _, err = readResponse(reader)
+	}
+	stop()
+	if err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return false, nil
+	}
+	return systCode == 215, nil
 }
 
 // GrabBanner connects to an FTP server and returns its 220 greeting banner.
@@ -349,10 +393,12 @@ func (c *Client) Connect(ctx context.Context, host string, port int, opts ...Con
 	}
 
 	reader := bufio.NewReaderSize(conn, 4096)
+	stop := armDeadline(ctx, conn, timeout)
 	code, msg, _, err := readResponse(reader)
+	stop()
 	if err != nil {
 		_ = conn.Close()
-		return ConnectResult{}, err
+		return ConnectResult{}, contextErr(ctx, err)
 	}
 
 	result := ConnectResult{
@@ -363,20 +409,26 @@ func (c *Client) Connect(ctx context.Context, host string, port int, opts ...Con
 		TLSEnabled: useTLS,
 	}
 
-	if startTLS && !useTLS && code != 220 {
+	if code != 220 {
 		_ = conn.Close()
 		return result, nil
 	}
-	if code == 220 && startTLS && !useTLS {
-		_ = conn.SetDeadline(effectiveDeadline(ctx, timeout))
-		if _, err := fmt.Fprintf(conn, "AUTH TLS\r\n"); err != nil {
-			_ = conn.Close()
-			return ConnectResult{}, err
+	if startTLS && !useTLS {
+		stop = armDeadline(ctx, conn, timeout)
+		_, writeErr := fmt.Fprintf(conn, "AUTH TLS\r\n")
+		var authCode int
+		var authMsg string
+		if writeErr == nil {
+			authCode, authMsg, _, err = readResponse(reader)
 		}
-		authCode, authMsg, _, err := readResponse(reader)
+		stop()
+		if writeErr != nil {
+			_ = conn.Close()
+			return ConnectResult{}, contextErr(ctx, writeErr)
+		}
 		if err != nil {
 			_ = conn.Close()
-			return ConnectResult{}, err
+			return ConnectResult{}, contextErr(ctx, err)
 		}
 		if authCode != 234 {
 			_ = conn.Close()
@@ -391,7 +443,7 @@ func (c *Client) Connect(ctx context.Context, host string, port int, opts ...Con
 		tlsConn, err := upgradeTLS(ctx, conn, host, insecure)
 		if err != nil {
 			_ = conn.Close()
-			return ConnectResult{}, fmt.Errorf("AUTH TLS handshake failed: %w", err)
+			return ConnectResult{}, fmt.Errorf("AUTH TLS handshake failed: %w", contextErr(ctx, err))
 		}
 		conn = tlsConn
 		reader = bufio.NewReaderSize(conn, 4096)
@@ -427,10 +479,11 @@ func (c *Client) sendAndReadLocked(ctx context.Context, cmd string) (int, string
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
-	_ = c.conn.SetDeadline(effectiveDeadline(ctx, timeout))
+	stop := armDeadline(ctx, c.conn, timeout)
+	defer stop()
 	if _, err := fmt.Fprintf(c.conn, "%s\r\n", cmd); err != nil {
 		c.invalidateLocked()
-		return 0, "", nil, err
+		return 0, "", nil, contextErr(ctx, err)
 	}
 	code, msg, lines, err := readResponse(c.reader)
 	// A 1yz reply is preliminary (RFC 959 4.2); the final reply follows it.
@@ -439,7 +492,7 @@ func (c *Client) sendAndReadLocked(ctx context.Context, cmd string) (int, string
 	}
 	if err != nil {
 		c.invalidateLocked()
-		return 0, "", nil, err
+		return 0, "", nil, contextErr(ctx, err)
 	}
 	return code, msg, lines, nil
 }
