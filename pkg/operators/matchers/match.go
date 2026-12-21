@@ -539,6 +539,13 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 			// TIME constant, as the expression language reads it.
 			resolvedExpression, values = dslmarkers.BindTimeLiterals(source, resolvedExpression, data, compiledExpression.Vars())
 			expression, err = govaluate.NewEvaluableExpressionWithFunctions(resolvedExpression, dsl.HelperFunctions)
+			if err != nil {
+				logExpressionEvaluationFailure(matcher.Name, err)
+				if matcher.condition == ANDCondition {
+					return false
+				}
+				continue
+			}
 		}
 
 		result, err := dsl.EvalWithContext(expression, values, ctx)
