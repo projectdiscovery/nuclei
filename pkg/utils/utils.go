@@ -201,13 +201,35 @@ func NewRemoteHTTPClient(validateRedirect func(string) error) *http.Client {
 func NewRemoteRetryableHTTPClient(validateRedirect func(string) error) *retryablehttp.Client {
 	options := retryablehttp.DefaultOptionsSingle
 	if validateRedirect != nil {
-		baseClient := retryablehttp.DefaultPooledClient()
+		// Keep-alives stay off, as with the shared client the base used, so a
+		// client built per fetch leaves no idle connections behind.
+		baseClient := retryablehttp.DefaultClient()
 		client := *baseClient
-		client.CheckRedirect = remoteCheckRedirect(validateRedirect, baseClient.CheckRedirect)
+		client.CheckRedirect = remoteCheckRedirect(func(rawURL string) error {
+			if err := validateRedirect(rawURL); err != nil {
+				return &rejectedRedirectError{err: err}
+			}
+			return nil
+		}, baseClient.CheckRedirect)
 		options.HttpClient = &client
+		// A redirect the policy rejected fails the same way on every attempt.
+		defaultRetry := retryablehttp.DefaultRetryPolicy()
+		options.CheckRetry = func(ctx context.Context, resp *http.Response, err error) (bool, error) {
+			var rejected *rejectedRedirectError
+			if errors.As(err, &rejected) {
+				return false, nil
+			}
+			return defaultRetry(ctx, resp, err)
+		}
 	}
 	return retryablehttp.NewClient(options)
 }
+
+// rejectedRedirectError marks a redirect target refused by the remote URL policy.
+type rejectedRedirectError struct{ err error }
+
+func (e *rejectedRedirectError) Error() string { return e.err.Error() }
+func (e *rejectedRedirectError) Unwrap() error { return e.err }
 
 // ReaderFromPathOrURL reads and returns the contents of a file or url.
 func ReaderFromPathOrURL(templatePath string, catalog catalog.Catalog) (io.ReadCloser, error) {

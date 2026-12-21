@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 )
@@ -391,8 +392,14 @@ http:
 		t.Fatalf("expected redirected template body, got %q", string(body))
 	}
 
+	start := time.Now()
 	if _, err := store.ReadTemplateFromURI(entrySrv.URL+"/blocked.yaml", true); err == nil {
 		t.Fatalf("expected display redirect to an unlisted host to be rejected")
+	} else if !strings.Contains(err.Error(), "remote-template-domain") {
+		t.Fatalf("expected the allowlist error, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("rejected display redirect was retried for %s", elapsed)
 	}
 }
 
