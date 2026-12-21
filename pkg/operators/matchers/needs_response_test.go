@@ -148,7 +148,7 @@ func TestNeedsResponseOnlyForRealResponseReads(t *testing.T) {
 
 // A word with no marker is skipped before the marker scan, which allocates a
 // mask the length of the value. This runs for every word of every matcher on
-// every response, so a word list used to pay one allocation per word.
+// every response.
 func TestMentionsResponseDoesNotAllocateForWordsWithoutMarkers(t *testing.T) {
 	words := []string{"x-response-format", "content-type", "application/json", "response-code"}
 
