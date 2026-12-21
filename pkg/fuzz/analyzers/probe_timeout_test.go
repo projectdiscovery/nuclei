@@ -1,6 +1,7 @@
 package analyzers
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -115,14 +116,20 @@ func TestDoWithinEndsAProbeAtItsTimeout(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		resp, err := DoWithin(client, req, 200*time.Millisecond)
-		if resp != nil && resp.Body != nil {
-			_ = resp.Body.Close()
+		if err != nil {
+			done <- err
+			return
 		}
+		defer func() {
+			_ = resp.Body.Close()
+		}()
+		_, err = io.ReadAll(resp.Body)
 		done <- err
 	}()
 
 	select {
-	case <-done:
+	case err := <-done:
+		require.Error(t, err, "a body that never ends has to end at the probe timeout")
 	case <-time.After(5 * time.Second):
 		t.Fatal("a probe on a host that never finishes its response has to end at its probe timeout")
 	}
