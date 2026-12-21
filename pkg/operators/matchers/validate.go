@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/antchfx/xpath"
@@ -47,13 +48,13 @@ func (matcher *Matcher) Validate() error {
 		expectedFields = append(commonExpectedFields, "Size", "Part")
 	case WordsMatcher:
 		requiredField, valueCount = "words", len(matcher.Words)
-		expectedFields = append(commonExpectedFields, "Words", "Part", "Encoding", "CaseInsensitive")
+		expectedFields = append(commonExpectedFields, "Words", "Part", "Encoding", "CaseInsensitive", "Offset")
 	case BinaryMatcher:
 		requiredField, valueCount = "binary", len(matcher.Binary)
-		expectedFields = append(commonExpectedFields, "Binary", "Part", "Encoding", "CaseInsensitive")
+		expectedFields = append(commonExpectedFields, "Binary", "Part", "Encoding", "CaseInsensitive", "Offset")
 	case RegexMatcher:
 		requiredField, valueCount = "regex", len(matcher.Regex)
-		expectedFields = append(commonExpectedFields, "Regex", "Part", "Encoding", "CaseInsensitive")
+		expectedFields = append(commonExpectedFields, "Regex", "Part", "Encoding", "CaseInsensitive", "Offset")
 	case XPathMatcher:
 		requiredField, valueCount = "xpath", len(matcher.XPath)
 		expectedFields = append(commonExpectedFields, "XPath", "Part")
@@ -70,8 +71,15 @@ func (matcher *Matcher) Validate() error {
 		return err
 	}
 
+	if matcher.Offset != nil && *matcher.Offset < 0 {
+		return fmt.Errorf("offset must be >= 0 (got %d)", *matcher.Offset)
+	}
 	if requiredField != "" && valueCount == 0 {
 		return fmt.Errorf("%s matcher requires at least one %s value", matcher.matcherType, requiredField)
+	}
+
+	if err := matcher.validatePatternValues(); err != nil {
+		return err
 	}
 
 	// validate the XPath query
@@ -80,6 +88,34 @@ func (matcher *Matcher) Validate() error {
 			if _, err = xpath.Compile(query); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// validatePatternValues rejects an empty binary or regex value.
+//
+// Both match every response: an empty binary pattern is contained in every
+// corpus, and an empty regex matches at every position, so a template that
+// carries one is an always-true check and the finding it produces is
+// indistinguishable from a real one.
+//
+// An empty word is deliberately not rejected. It matches every response the same
+// way, but published templates use it on purpose as an always-true matcher, so
+// rejecting it would stop them loading. Empty regex and binary values have no
+// published users.
+func (matcher *Matcher) validatePatternValues() error {
+	checks := []struct {
+		field  string
+		values []string
+		reason string
+	}{
+		{"binary", matcher.Binary, "an empty binary pattern matches every response"},
+		{"regex", matcher.Regex, "an empty regex matches every response"},
+	}
+	for _, check := range checks {
+		if index := slices.Index(check.values, ""); index >= 0 {
+			return fmt.Errorf("%s matcher value %d is empty: %s", check.field, index+1, check.reason)
 		}
 	}
 	return nil
@@ -128,8 +164,8 @@ func (matcher *Matcher) validateLLM() error {
 	if matcher.Negative {
 		return fmt.Errorf("llm matcher cannot be negative")
 	}
-	if matcher.MinConfidence < 0 || matcher.MinConfidence > 1 {
-		return fmt.Errorf("llm matcher min-confidence must be between 0 and 1, got %v", matcher.MinConfidence)
+	if matcher.MinConfidence != nil && (*matcher.MinConfidence < 0 || *matcher.MinConfidence > 1) {
+		return fmt.Errorf("llm matcher min-confidence must be between 0 and 1, got %v", *matcher.MinConfidence)
 	}
 	if matcher.MaxInputTokens < 0 {
 		return fmt.Errorf("llm matcher max-input-tokens cannot be negative, got %d", matcher.MaxInputTokens)

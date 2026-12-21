@@ -45,6 +45,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/unresolvedvars"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpcache"
@@ -243,6 +244,10 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 	ctx := input.Context()
 	requestForDump, err := generator.Make(ctx, input, inputData, payloads, dynamicValues)
 	if err != nil {
+		if unresolvedvars.Is(err) {
+			unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+			return nil
+		}
 		return err
 	}
 	request.setCustomHeaders(requestForDump)
@@ -279,6 +284,10 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 		ctx := input.Context()
 		generatedRequest, err := generator.Make(ctx, input, inputData, payloads, dynamicValues)
 		if err != nil {
+			if unresolvedvars.Is(err) {
+				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+				return nil
+			}
 			return err
 		}
 		generatedRequests = append(generatedRequests, generatedRequest)
@@ -516,6 +525,11 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 						}
 						wrappedCallback(event)
 					}, 0)
+					// Unresolved variables were counted as a skip by executeRequest.
+					if errors.Is(err, ErrMissingVars) {
+						spmHandler.Release()
+						return false
+					}
 					select {
 					case <-spmHandler.Done():
 						spmHandler.Release()
@@ -593,6 +607,10 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 		// stop, so the wait has to end with them.
 		generatedHttpRequest, reservation, err := request.makeReserved(workerCtx, generator, input, inputData, payloads, dynamicValues)
 		if err != nil {
+			if unresolvedvars.Is(err) {
+				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+				continue
+			}
 			if workerCtx.Err() != nil {
 				stopWorkers()
 				if spmHandler.FoundFirstMatch() {
@@ -773,6 +791,10 @@ func (request *Request) executeTurboHTTP(input *contextargs.Context, dynamicValu
 		ctx := spmHandler.Context()
 		generatedHttpRequest, reservation, err := request.makeReserved(ctx, generator, input, inputData, payloads, dynamicValues)
 		if err != nil {
+			if unresolvedvars.Is(err) {
+				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+				continue
+			}
 			// A first match cancels the handler and ends the wait, and so does a
 			// result that finds the address down, in a block that cannot send
 			// elsewhere. The block then ends as at the check above, noting the
@@ -833,6 +855,10 @@ func (request *Request) executeTurboHTTP(input *contextargs.Context, dynamicValu
 				return
 			}
 			err = request.executeRequest(requestInput, httpRequest, previous, false, wrappedCallback, 0)
+			// Unresolved variables were counted as a skip by executeRequest.
+			if errors.Is(err, ErrMissingVars) {
+				return
+			}
 			select {
 			case <-spmHandler.Done():
 				return
@@ -976,6 +1002,10 @@ executionLoop:
 			ctx := input.Context()
 			generatedHttpRequest, reservation, err := request.makeReserved(ctx, generator, input, data, payloads, dynamicValue)
 			if err != nil {
+				if unresolvedvars.Is(err) {
+					unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+					return false, true, nil, nil
+				}
 				return false, true, nil, err
 			}
 			defer reservation.done()
@@ -1804,11 +1834,26 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		}
 		defer releaseBody()
 	}
-	if generatedRequest.sendTimeout > 0 && generatedRequest.request != nil {
-		ctx, cancel := context.WithTimeoutCause(
-			generatedRequest.request.Context(), generatedRequest.sendTimeout, generatedRequest.sendTimeoutCause)
-		defer cancel()
-		generatedRequest.request = generatedRequest.request.WithContext(ctx)
+	// Start sendTimeout right before the network exchange so pre-send work
+	// (dumping, variable checks, auth, and client pool setup) does not eat
+	// into the HTTP request deadline.
+	var cancelSendTimeout context.CancelFunc
+	defer func() {
+		if cancelSendTimeout != nil {
+			cancelSendTimeout()
+		}
+	}()
+	startSendTimeout := func() {
+		if generatedRequest.sendTimeout > 0 && generatedRequest.request != nil {
+			// a resend starts its own deadline once the refused attempt is done
+			if cancelSendTimeout != nil {
+				cancelSendTimeout()
+			}
+			var ctx context.Context
+			ctx, cancelSendTimeout = context.WithTimeoutCause(
+				generatedRequest.request.Context(), generatedRequest.sendTimeout, generatedRequest.sendTimeoutCause)
+			generatedRequest.request = generatedRequest.request.WithContext(ctx)
+		}
 	}
 
 	// wrap one more callback for validation and fixing event
@@ -1897,7 +1942,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				varErr = expressions.ContainsUnresolvedVariables(item)
 			}
 			if varErr != nil && !request.SkipVariablesCheck {
-				gologger.Warning().Msgf("[%s] Could not make http request for %s: %v\n", request.options.TemplateID, input.MetaInput.Input, varErr)
+				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, varErr)
 				return ErrMissingVars
 			}
 		}
@@ -1953,7 +1998,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				hostname = generatedRequest.request.URL.Host
 			}
 			sentOnce := false
+			pipelineBase := generatedRequest.request.Context()
 			resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
+				// each attempt gets its own deadline on the original context
+				generatedRequest.request.WithContext(pipelineBase)
+				startSendTimeout()
 				exchangeStart := time.Now()
 				if sentOnce {
 					rewindRequestBody(generatedRequest.request)
@@ -2160,6 +2209,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					rewindRequestBody(generatedRequest.request)
 				}
 				attempt++
+				startSendTimeout()
 				retriesBefore := generatedRequest.request.Metrics.Retries
 				exchangeStart := time.Now()
 				resp, err := executingClient.Do(generatedRequest.request)
@@ -2217,6 +2267,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				// The reverted attempt is the answer the template gets, so it is
 				// what `duration` measures: timing only the refused https attempt
 				// would report a fraction of the time the host actually took.
+				startSendTimeout()
 				revertStart := time.Now()
 				resp, err = executingClient.Do(generatedRequest.request)
 				exchangeDuration = time.Since(revertStart)

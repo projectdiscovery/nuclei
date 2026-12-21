@@ -159,7 +159,14 @@ func executerTier(executer protocols.Executer) int {
 // subtemplates are left to the workflow.
 func workflowTier(template *templates.Template) int {
 	tier := max(tierRecon, classifiedTier(template.Path, template.Info))
-	for _, root := range template.Workflows {
+	roots := template.Workflows
+	if template.CompiledWorkflow != nil {
+		roots = template.CompiledWorkflow.Workflows
+	}
+	for _, root := range roots {
+		if root == nil {
+			continue
+		}
 		for _, pair := range root.Executers {
 			if pair == nil || pair.Executer == nil {
 				continue
