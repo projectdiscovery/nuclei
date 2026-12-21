@@ -73,6 +73,48 @@ func toByte(v any) (byte, bool) {
 			return 0, false
 		}
 		return byte(n), true
+	case int:
+		if n < 0 || n > 255 {
+			return 0, false
+		}
+		return byte(n), true
+	case int8:
+		if n < 0 {
+			return 0, false
+		}
+		return byte(n), true
+	case int16:
+		if n < 0 || n > 255 {
+			return 0, false
+		}
+		return byte(n), true
+	case int32:
+		if n < 0 || n > 255 {
+			return 0, false
+		}
+		return byte(n), true
+	case uint:
+		if n > 255 {
+			return 0, false
+		}
+		return byte(n), true
+	case uint8:
+		return byte(n), true
+	case uint16:
+		if n > 255 {
+			return 0, false
+		}
+		return byte(n), true
+	case uint32:
+		if n > 255 {
+			return 0, false
+		}
+		return byte(n), true
+	case uint64:
+		if n > 255 {
+			return 0, false
+		}
+		return byte(n), true
 	case float64:
 		if math.IsNaN(n) || math.IsInf(n, 0) || n != math.Trunc(n) || n < 0 || n > 255 {
 			return 0, false
