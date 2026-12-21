@@ -78,6 +78,11 @@ func Load(path string) ([]*Rule, error) {
 			if matcher == nil {
 				return nil, fmt.Errorf("host stop matchers %s: rule %q has an empty matcher", path, rule.Name)
 			}
+			// an llm matcher needs the scan's client, which only a template's
+			// operators receive: without it the rule would load and never match
+			if matcher.GetType() == matchers.LLMMatcher {
+				return nil, fmt.Errorf("host stop matchers %s: rule %q: llm matchers are not supported in host stop rules", path, rule.Name)
+			}
 			if err := matcher.CompileMatchers(); err != nil {
 				return nil, fmt.Errorf("host stop matchers %s: rule %q: %w", path, rule.Name, err)
 			}

@@ -200,3 +200,9 @@ func TestWithInner(t *testing.T) {
 	require.False(t, without.Check("http", failing), "host errors come from the inner cache only")
 	require.Equal(t, "challenge", without.Match(response(403, "cf-mitigated: challenge", ""), match))
 }
+
+// An llm matcher would load and never match, as host stop rules get no llm client.
+func TestLoadRefusesLLMRules(t *testing.T) {
+	_, err := Load(writeRules(t, "- name: x\n  matchers: [{type: llm, part: body, prompt: 'is this a block page?'}]"))
+	require.ErrorContains(t, err, "llm matchers are not supported")
+}

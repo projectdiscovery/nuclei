@@ -2080,6 +2080,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			return err
 		}
 		defer releaseBody()
+		// a large body can wait for the budget while another response stops
+		// or fails the address, so it is checked again before sending
+		if request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
+			return hosterrorscache.ErrUnresponsiveHost
+		}
 	}
 	// The chain keeps the budget it had without counting the queueing a hop
 	// serves: the deadline below moves out by the wait that happened (see
