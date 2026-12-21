@@ -335,6 +335,10 @@ func markersInLiterals(expression string, stringSpans []stringLiteralSpan) []dsl
 			continue
 		}
 		lastClose += span.start
+		// One pass records the closing pair of every opener in the span. Scanning
+		// the span from each opener instead costs a scan per opener, which is
+		// quadratic for a long run of openers that only closes at its end.
+		ends := literalMarkerEnds(expression, span)
 
 		for index := span.start; index+1 < span.end; index++ {
 			if expression[index] != '{' || expression[index+1] != '{' || isEscapedAt(expression, index) {
@@ -344,8 +348,8 @@ func markersInLiterals(expression string, stringSpans []stringLiteralSpan) []dsl
 				break
 			}
 
-			end := markerEndIn(expression, index, span.end, span.quote)
-			if end < 0 {
+			end, closed := ends[index]
+			if !closed {
 				continue
 			}
 
@@ -374,21 +378,23 @@ func markersInLiterals(expression string, stringSpans []stringLiteralSpan) []dsl
 	return markers
 }
 
-// markerEndIn returns the offset just past the marker that opens at start,
-// counting nested braces and stopping at the end of the literal. A brace pair
-// inside a string argument of a helper call belongs to that argument, so it is
-// skipped while the nested string is open.
-func markerEndIn(expression string, start, limit int, outerQuote byte) int {
-	depth := 0
+// literalMarkerEnds records, for every opener in the span that has a matching
+// closing pair, the offset just past that pair. It walks the span once with a
+// stack of openers: a quote opens a string argument only inside a helper call,
+// and a backslash before a backslash or the literal's quote is an escape.
+func literalMarkerEnds(expression string, span stringLiteralSpan) map[int]int {
+	ends := make(map[int]int)
+	openers := make([]int, 0, 8)
 	parenDepth := 0
 	var quote byte
 	escaped := false
-	for index := start; index < limit; {
+
+	for index := span.start; index < span.end; {
 		char := expression[index]
 		step := 1
-		if char == '\\' && index+1 < limit {
+		if char == '\\' && index+1 < span.end {
 			next := expression[index+1]
-			if next == '\\' || next == outerQuote {
+			if next == '\\' || next == span.quote {
 				char = next
 				step = 2
 			}
@@ -407,9 +413,6 @@ func markerEndIn(expression string, start, limit int, outerQuote byte) int {
 			continue
 		}
 
-		// A quote only opens a string argument inside a helper call. A plain key
-		// can hold one ({{user's key}}), and reading it as a quote would hide the
-		// marker's closing pair.
 		if (char == '"' || char == '\'') && parenDepth > 0 {
 			quote = char
 			index += step
@@ -428,15 +431,15 @@ func markerEndIn(expression string, start, limit int, outerQuote byte) int {
 		}
 
 		next := index + step
-		if next < limit && char == '{' && expression[next] == '{' {
-			depth++
+		if next < span.end && char == '{' && expression[next] == '{' {
+			openers = append(openers, index)
 			index = next + 1
 			continue
 		}
-		if next < limit && char == '}' && expression[next] == '}' {
-			depth--
-			if depth == 0 {
-				return next + 1
+		if next < span.end && char == '}' && expression[next] == '}' {
+			if len(openers) > 0 {
+				ends[openers[len(openers)-1]] = next + 1
+				openers = openers[:len(openers)-1]
 			}
 			index = next + 1
 			continue
@@ -445,7 +448,7 @@ func markerEndIn(expression string, start, limit int, outerQuote byte) int {
 		index += step
 	}
 
-	return -1
+	return ends
 }
 
 // UnescapeForLiteral undoes the escapes the marker source carries for the string

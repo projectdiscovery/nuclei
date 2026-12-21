@@ -326,6 +326,23 @@ func TestMarkersInLiteralsDoesNotRescanARunOfOpeners(t *testing.T) {
 	require.Less(t, elapsed, time.Second, "the literal is scanned once, not once per opener")
 }
 
+// TestMarkersInLiteralsDoesNotRescanWhenTheRunFinallyCloses covers the same run
+// with one closing pair at the end: every opener in the run fails to close, and
+// without a single pass each one rescans the rest of the literal, which is
+// quadratic in the run length.
+func TestMarkersInLiteralsDoesNotRescanWhenTheRunFinallyCloses(t *testing.T) {
+	expression := `concat('` + strings.Repeat("{{", 60000) + `}}')`
+
+	start := time.Now()
+	markers := markersInLiterals(expression, findStringLiteralSpans(expression))
+	elapsed := time.Since(start)
+
+	// Only the innermost opener of the run closes; the rest stay open.
+	require.Len(t, markers, 1)
+	require.Equal(t, strings.LastIndex(expression, "{{"), markers[0].start)
+	require.Less(t, elapsed, time.Second, "the literal is scanned once, not once per opener")
+}
+
 // TestResolveLeavesAnEscapedOpenerAlone covers a span whose inner opener is
 // escaped. Substituting the name inside it would change the literal the author
 // wrote, so the span is not a marker: HasMarkers says no and the caller runs the
