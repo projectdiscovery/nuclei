@@ -21,3 +21,13 @@ func TestSaturatingCountsClampAtMaxInt(t *testing.T) {
 	remaining := math.MaxInt
 	require.Negative(t, remaining+1, "an int count that passes MaxInt wraps negative")
 }
+
+func TestSaturatingInt64CountsClampAtMaxInt64(t *testing.T) {
+	require.Equal(t, int64(3), SaturatingAddInt64(1, 2))
+	require.Equal(t, int64(math.MaxInt64), SaturatingAddInt64(math.MaxInt64, 1), "a sum past the largest int64 clamps")
+	require.Equal(t, int64(math.MaxInt64), SaturatingAddInt64(math.MaxInt64, math.MaxInt64))
+
+	require.Equal(t, int64(6), SaturatingMulInt64(2, 3))
+	require.Equal(t, int64(0), SaturatingMulInt64(0, math.MaxInt64))
+	require.Equal(t, int64(math.MaxInt64), SaturatingMulInt64(math.MaxInt64, 2), "a product past the largest int64 clamps")
+}

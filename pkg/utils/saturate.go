@@ -23,3 +23,24 @@ func SaturatingMulInt(a, b int) int {
 	}
 	return a * b
 }
+
+// SaturatingAddInt64 is SaturatingAddInt for the scan-wide totals, which are
+// counted in int64.
+func SaturatingAddInt64(a, b int64) int64 {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+// SaturatingMulInt64 is SaturatingMulInt for the scan-wide totals, which are
+// counted in int64.
+func SaturatingMulInt64(a, b int64) int64 {
+	if a == 0 || b == 0 {
+		return 0
+	}
+	if a > math.MaxInt64/b {
+		return math.MaxInt64
+	}
+	return a * b
+}
