@@ -3,6 +3,7 @@ package output
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"strconv"
 
 	json "github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
@@ -148,8 +149,103 @@ func sanitizeNonFiniteValue(v interface{}) (interface{}, bool) {
 		}
 		return v, false
 	default:
+		// The types metadata carries most often cannot hold a float, so they
+		// skip the reflection walk entirely.
+		switch v.(type) {
+		case string, bool, int, int64, uint64, []byte, []string, map[string]string:
+			return v, false
+		}
+		if converted, changed := sanitizeReflectValue(reflect.ValueOf(v), false); changed {
+			return converted, true
+		}
 		return v, false
 	}
+}
+
+// sanitizeReflectValue walks a value the explicit cases above do not cover: a
+// typed container such as []float64, [4]float32 or map[string]float64 holds a
+// non-finite float that no recursion over []interface{} reaches. It returns the
+// rebuilt value and whether anything changed; an unchanged value is left to the
+// caller, so the common case allocates nothing.
+func sanitizeReflectValue(rv reflect.Value, stringifyKeys bool) (interface{}, bool) {
+	if !valueNeedsSanitizing(rv) {
+		return nil, false
+	}
+
+	switch rv.Kind() {
+	case reflect.Interface:
+		return sanitizeNonFiniteValue(rv.Elem().Interface())
+	case reflect.Slice, reflect.Array:
+		converted := make([]interface{}, rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			converted[i] = sanitizeReflectElement(rv.Index(i), stringifyKeys)
+		}
+		return converted, true
+	case reflect.Map:
+		keys := rv.MapKeys()
+		if stringifyKeys {
+			converted := make(map[string]interface{}, len(keys))
+			for _, key := range keys {
+				converted[fmt.Sprint(key.Interface())] = sanitizeReflectElement(rv.MapIndex(key), stringifyKeys)
+			}
+			return converted, true
+		}
+		converted := make(map[interface{}]interface{}, len(keys))
+		for _, key := range keys {
+			converted[key.Interface()] = sanitizeReflectElement(rv.MapIndex(key), stringifyKeys)
+		}
+		return converted, true
+	case reflect.Float64:
+		return jsonSafeFloat(rv.Float()), true
+	case reflect.Float32:
+		return jsonSafeFloat32(float32(rv.Float())), true
+	default:
+		return nil, false
+	}
+}
+
+// sanitizeReflectElement returns the element as it should be written, keeping
+// the value untouched when it needs no change.
+func sanitizeReflectElement(rv reflect.Value, stringifyKeys bool) interface{} {
+	if !valueNeedsSanitizing(rv) {
+		return rv.Interface()
+	}
+	converted, changed := sanitizeReflectValue(rv, stringifyKeys)
+	if !changed {
+		return rv.Interface()
+	}
+	return converted
+}
+
+// valueNeedsSanitizing reports whether a value holds a non-finite float, at any
+// depth, without allocating.
+func valueNeedsSanitizing(rv reflect.Value) bool {
+	if !rv.IsValid() {
+		return false
+	}
+	switch rv.Kind() {
+	case reflect.Float32, reflect.Float64:
+		value := rv.Float()
+		return math.IsNaN(value) || math.IsInf(value, 0)
+	case reflect.Interface:
+		if rv.IsNil() {
+			return false
+		}
+		return valueNeedsSanitizing(rv.Elem())
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < rv.Len(); i++ {
+			if valueNeedsSanitizing(rv.Index(i)) {
+				return true
+			}
+		}
+	case reflect.Map:
+		for _, key := range rv.MapKeys() {
+			if valueNeedsSanitizing(rv.MapIndex(key)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func sanitizeJSONValue(v interface{}) interface{} {
@@ -177,6 +273,9 @@ func sanitizeJSONValue(v interface{}) interface{} {
 	case float32:
 		return jsonSafeFloat32(typed)
 	default:
+		if converted, changed := sanitizeReflectValue(reflect.ValueOf(v), true); changed {
+			return converted
+		}
 		return v
 	}
 }

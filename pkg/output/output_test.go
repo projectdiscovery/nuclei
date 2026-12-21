@@ -503,3 +503,38 @@ func TestWriteKeepsNaNKeyedMetadataToOneEntry(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, legacy, 2, "the NaN entry is replaced, not duplicated")
 }
+
+// A non-finite float can sit inside a typed container, which the generic
+// recursion never reaches: []float64, an array, or a typed map. Each of them
+// must reach the output as text instead of failing the encode.
+func TestNonFiniteValuesInTypedContainersAreWrittenAsText(t *testing.T) {
+	cases := []struct {
+		name     string
+		metadata map[string]interface{}
+	}{
+		{"typed slice", map[string]interface{}{"samples": []float64{math.NaN(), 1}}},
+		{"typed array", map[string]interface{}{"samples": [2]float64{1, math.Inf(1)}}},
+		{"typed map", map[string]interface{}{"samples": map[string]float64{"x": math.NaN()}}},
+		{"typed float32 slice", map[string]interface{}{"samples": []float32{float32(math.Inf(-1))}}},
+		{"nested typed slice", map[string]interface{}{"outer": []interface{}{[]float64{math.NaN()}}}},
+		{"typed map in a typed slice", map[string]interface{}{"outer": []map[string]float64{{"x": math.NaN()}}}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w, err := NewStandardWriter(&types.Options{})
+			require.NoError(t, err)
+			w.DisableStdout = true
+
+			event := &ResultEvent{TemplateID: "typed-containers", Info: model.Info{Metadata: tc.metadata}}
+			require.NoError(t, w.Write(event))
+
+			// The JSON encoder rejects a non-finite float, so a finding carrying
+			// one used to be dropped instead of written.
+			w.json = true
+			data, err := w.formatJSON(&ResultEvent{TemplateID: "typed-containers", Info: model.Info{Metadata: tc.metadata}})
+			require.NoError(t, err, "the finding must not be dropped")
+			require.Regexp(t, `"(NaN|\+Inf|-Inf)"`, string(data), "the value is written as text")
+		})
+	}
+}
