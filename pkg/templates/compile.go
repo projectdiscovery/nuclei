@@ -844,14 +844,33 @@ func parseTemplateNoVerify(data []byte, srcOptions *protocols.ExecutorOptions) (
 
 	var err error
 
+	// A template read from a reader follows the same strict syntax setting as
+	// one read from a file: unknown fields and duplicate keys are rejected
+	// unless strict syntax is off. Without this the reader accepted templates
+	// that the parser rejects, so the two entry points disagreed (#8942).
+	strict := yaml.StrictSyntax
+
 	switch config.GetTemplateFormatFromExt(template.Path) {
 	case config.JSON:
-		err = json.Unmarshal(data, template)
+		if strict {
+			err = template.unmarshalJSONStrict(data)
+		} else {
+			err = json.Unmarshal(data, template)
+		}
 	case config.YAML:
-		err = yaml.Unmarshal(data, template)
+		if strict {
+			err = yaml.UnmarshalStrict(data, template)
+		} else {
+			err = yaml.Unmarshal(data, template)
+		}
 	default:
 		// assume its yaml
-		if err = yaml.Unmarshal(data, template); err != nil {
+		if strict {
+			err = yaml.UnmarshalStrict(data, template)
+		} else {
+			err = yaml.Unmarshal(data, template)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
