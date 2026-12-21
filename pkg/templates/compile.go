@@ -209,7 +209,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 	var err error
 
 	if !options.DoNotCache {
-		parsed, raw, cachedErr := parser.parsedTemplatesCache.Has(filePath)
+		parsed, raw, cachedErr := parser.parsedTemplatesCache.HasForSyntax(filePath, parser.NoStrictSyntax)
 		if cachedErr != nil {
 			return nil, cachedErr
 		}
@@ -234,7 +234,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 			return nil, readErr
 		}
 
-		template, cacheableTemplate, err = parseTemplateFromData(data, preprocessor, options)
+		template, cacheableTemplate, err = parseTemplateFromData(data, preprocessor, options, false)
 	}
 
 	if err != nil {
@@ -245,16 +245,7 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 	}
 
 	if template.isGlobalMatchersEnabled() {
-		item := &globalmatchers.Item{
-			TemplateID:   template.ID,
-			TemplatePath: filePath,
-			TemplateInfo: template.Info,
-		}
-
-		for _, request := range template.RequestsHTTP {
-			item.Operators = append(item.Operators, request.CompiledOperators)
-		}
-
+		item := newGlobalMatcherItem(template, filePath)
 		options.GlobalMatchers.AddOperator(item)
 
 		return nil, nil
@@ -262,11 +253,13 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 
 	// Compile the workflow request
 	if len(template.Workflows) > 0 {
-		compiled := &template.Workflow
+		compiled := &workflows.Workflow{
+			Workflows: cloneWorkflowDefinitions(template.Workflows),
+			Options:   options,
+		}
 
 		compileWorkflow(filePath, preprocessor, options, compiled, options.WorkflowLoader)
 		template.CompiledWorkflow = compiled
-		template.CompiledWorkflow.Options = options
 	}
 
 	template.Path = filePath
@@ -385,7 +378,7 @@ func cloneWorkflowMatchers(items []*workflows.Matcher) []*workflows.Matcher {
 
 func parseCachedTemplate(cached *Template, data []byte, preprocessor Preprocessor, options *protocols.ExecutorOptions) (*Template, *Template, error) {
 	if hasTemplatePreprocessor(data, preprocessor) {
-		return parseTemplateFromData(data, preprocessor, options)
+		return parseTemplateFromData(data, preprocessor, options, false)
 	}
 
 	template, err := prepareTemplate(cloneTemplate(cached), options)
@@ -492,6 +485,7 @@ func parseCompiledTemplateFromCache(filePath string, preprocessor Preprocessor, 
 	// Update options for all request types
 	updateRequestOptions(&tplCopy)
 	template := &tplCopy
+	template.Path = filePath
 
 	if template.isGlobalMatchersEnabled() {
 		if err := template.compileProtocolRequests(template.Options); err != nil {
@@ -504,16 +498,7 @@ func parseCompiledTemplateFromCache(filePath string, preprocessor Preprocessor, 
 			template.TotalRequests = template.Executer.Requests()
 		}
 
-		item := &globalmatchers.Item{
-			TemplateID:   template.ID,
-			TemplatePath: filePath,
-			TemplateInfo: template.Info,
-		}
-
-		for _, request := range template.RequestsHTTP {
-			item.Operators = append(item.Operators, request.CompiledOperators)
-		}
-
+		item := newGlobalMatcherItem(template, filePath)
 		options.GlobalMatchers.AddOperator(item)
 
 		return nil, true, nil
@@ -521,10 +506,12 @@ func parseCompiledTemplateFromCache(filePath string, preprocessor Preprocessor, 
 
 	// Compile the workflow request
 	if len(template.Workflows) > 0 {
-		compiled := &template.Workflow
+		compiled := &workflows.Workflow{
+			Workflows: cloneWorkflowDefinitions(template.Workflows),
+			Options:   tplCopy.Options,
+		}
 		compileWorkflow(filePath, preprocessor, tplCopy.Options, compiled, tplCopy.Options.WorkflowLoader)
 		template.CompiledWorkflow = compiled
-		template.CompiledWorkflow.Options = tplCopy.Options
 	} else if err := template.compileProtocolRequests(template.Options); err != nil {
 		return nil, true, err
 	} else if template.Executer != nil {
@@ -540,6 +527,24 @@ func parseCompiledTemplateFromCache(filePath string, preprocessor Preprocessor, 
 	}
 
 	return nil, false, nil
+}
+
+// newGlobalMatcherItem builds the global matcher entry for template, binding
+// its operators to the template request's own evaluation sandbox.
+func newGlobalMatcherItem(template *Template, filePath string) *globalmatchers.Item {
+	item := &globalmatchers.Item{
+		TemplateID:   template.ID,
+		TemplatePath: filePath,
+		TemplateInfo: template.Info,
+	}
+	for _, request := range template.RequestsHTTP {
+		item.Operators = append(item.Operators, request.CompiledOperators)
+		if item.Match == nil {
+			item.Match = request.Match
+			item.Extract = request.Extract
+		}
+	}
+	return item
 }
 
 // isGlobalMatchersEnabled checks if any of requests in the template
@@ -717,6 +722,11 @@ mainLoop:
 		operatorsList = append(operatorsList, &req.Operators)
 	}
 	if len(operatorsList) > 0 {
+		// offline requests have no id, so validate the original HTTP blocks
+		// before conversion drops their ids
+		if err := tmplexec.CheckDuplicateRequestIDs(template.convertRequestToProtocolsRequest(template.RequestsHTTP), options.Flow != ""); err != nil {
+			return err
+		}
 		options.Operators = operatorsList
 		requests := []protocols.Request{&offlinehttp.Request{}}
 		if options.Flow != "" {
@@ -747,13 +757,15 @@ func ParseTemplateFromReader(reader io.Reader, preprocessor Preprocessor, option
 		return nil, err
 	}
 
-	template, _, err := parseTemplateFromData(data, preprocessor, options)
+	template, _, err := parseTemplateFromData(data, preprocessor, options, true)
 	return template, err
 }
 
 // parseTemplateFromData parses and compiles template data while also returning
 // the prepared pre-compilation template definition that is safe to cache.
-func parseTemplateFromData(data []byte, preprocessor Preprocessor, options *protocols.ExecutorOptions) (*Template, *Template, error) {
+// honourParserStrictness is true for [ParseTemplateFromReader]; file parsing
+// keeps its historical lax decoding.
+func parseTemplateFromData(data []byte, preprocessor Preprocessor, options *protocols.ExecutorOptions, honourParserStrictness bool) (*Template, *Template, error) {
 	// a preprocessor is a variable like
 	// {{randstr}} which is replaced before unmarshalling
 	// as it is known to be a random static value per template
@@ -765,7 +777,7 @@ func parseTemplateFromData(data []byte, preprocessor Preprocessor, options *prot
 
 	if !hasPreprocessor {
 		// if no preprocessors exists parse template and exit
-		template, err := parseTemplateNoVerify(data, format, options)
+		template, err := parseTemplateNoVerify(data, format, options, honourParserStrictness)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -795,7 +807,7 @@ func parseTemplateFromData(data []byte, preprocessor Preprocessor, options *prot
 		generatedConstants = generators.MergeMaps(generatedConstants, replaced)
 	}
 
-	template, err := parseTemplateNoVerify(processedData, format, options)
+	template, err := parseTemplateNoVerify(processedData, format, options, honourParserStrictness)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -839,8 +851,18 @@ func verifyAndCompileTemplate(template *Template, data []byte) error {
 // parseTemplateNoVerify parses the template without applying any verification.
 // The caller supplies the template's format: data-sourced templates have no
 // path here for the extension to answer for them (see templateFormatForData).
-func parseTemplateNoVerify(data []byte, format config.TemplateFormat, srcOptions *protocols.ExecutorOptions) (*Template, error) {
+// When honourParserStrictness is true, as on the [ParseTemplateFromReader]
+// path, decoding follows the driving parser's strictness so reader templates
+// reject unknown fields and duplicate keys the same way the strict file parser
+// does. A template holding a preprocessor is decoded here rather than by
+// [Parser.parseTemplate]. File parsing passes false to keep its historical lax
+// decoding of YAML. JSON never took that path before, so it is strict on both.
+func parseTemplateNoVerify(data []byte, format config.TemplateFormat, srcOptions *protocols.ExecutorOptions, honourParserStrictness bool) (*Template, error) {
 	template := &Template{}
+	noStrictSyntax := true
+	if honourParserStrictness {
+		noStrictSyntax = templateNoStrictSyntax(srcOptions)
+	}
 
 	var err error
 
@@ -849,26 +871,30 @@ func parseTemplateNoVerify(data []byte, format config.TemplateFormat, srcOptions
 		// The format decision tolerates a UTF-8 byte order mark, so the JSON
 		// decoder has to as well: encoding/json rejects it.
 		data = bytes.TrimPrefix(data, utf8BOM)
-		// The reader path is as strict as the file path: a field the template
-		// model does not know is a typo the scan would silently ignore, and the
-		// lax decoder accepts it. -no-strict-syntax turns the check off for both,
-		// and callers that configure a parser directly set its flag instead.
-		noStrictSyntax := srcOptions != nil && srcOptions.Options != nil && srcOptions.Options.NoStrictSyntax
-		if !noStrictSyntax && srcOptions != nil {
+		// JSON data is decoded as strictly as the file path decodes a JSON
+		// file, whichever path it arrives by: a field the template model does
+		// not know is a typo the scan would silently ignore, and the lax decoder
+		// accepts it. -no-strict-syntax turns the check off for both, and
+		// callers that configure a parser directly set its flag instead.
+		lenientJSON := srcOptions != nil && srcOptions.Options != nil && srcOptions.Options.NoStrictSyntax
+		if !lenientJSON && srcOptions != nil {
 			if parser, ok := srcOptions.Parser.(*Parser); ok && parser != nil && parser.NoStrictSyntax {
-				noStrictSyntax = true
+				lenientJSON = true
 			}
 		}
-		if noStrictSyntax {
+		if lenientJSON {
 			err = json.NewDecoder(bytes.NewReader(data)).Decode(template)
 		} else {
 			err = template.unmarshalJSONStrict(data)
 		}
-	case config.YAML:
-		err = yaml.Unmarshal(data, template)
 	default:
-		// assume its yaml
-		if err = yaml.Unmarshal(data, template); err != nil {
+		// YAML, the format of every data-sourced template that is not JSON
+		if noStrictSyntax {
+			err = yaml.Unmarshal(data, template)
+		} else {
+			err = yaml.UnmarshalStrict(data, template)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -885,6 +911,25 @@ func parseTemplateNoVerify(data []byte, format config.TemplateFormat, srcOptions
 	}
 
 	return prepareTemplate(template, srcOptions)
+}
+
+// templateNoStrictSyntax reports the strictness of a parse. An SDK caller sets
+// [types.Options.NoStrictSyntax] on its own options and leaves the engine's
+// parser strict, so that setting is honoured first. Options without a [Parser]
+// (hand-built ExecutorOptions, tests) keep the historical lax behaviour rather
+// than guessing a setting.
+func templateNoStrictSyntax(options *protocols.ExecutorOptions) bool {
+	if options == nil {
+		return true
+	}
+	if options.Options != nil && options.Options.NoStrictSyntax {
+		return true
+	}
+	parser, ok := options.Parser.(*Parser)
+	if !ok || parser == nil {
+		return true
+	}
+	return parser.NoStrictSyntax
 }
 
 func prepareTemplate(template *Template, srcOptions *protocols.ExecutorOptions) (*Template, error) {

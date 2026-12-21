@@ -138,7 +138,7 @@ func compileFuzzTemplate(data []byte) (*Template, error) {
 	// the same way ParseTemplateFromReader decides it. The harness path is
 	// synthetic: asking it for the format would pin every input to YAML and the
 	// JSON decoder would never see one.
-	template, err := parseTemplateNoVerify(data, detectTemplateFormat(data), options)
+	template, err := parseTemplateNoVerify(data, detectTemplateFormat(data), options, false)
 	if err != nil {
 		return nil, err
 	}

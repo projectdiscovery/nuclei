@@ -115,10 +115,13 @@ func TestPooledExecutionIsolatesGlobalsPrototypesAndBuiltins(t *testing.T) {
 		require.NoError(t, out.err)
 		assertClean(out.rt, out.res)
 	}
-	require.Less(t, created.Load(), int64(2+concurrency), "clean pooled runtimes should be reused")
+	if !raceEnabled {
+		// sync.Pool randomly discards Put calls under -race, so reuse is only asserted without it
+		require.Less(t, created.Load(), int64(2+concurrency), "clean pooled runtimes should be reused")
+	}
 }
 
-func TestPooledExecutionDiscardsIrreversiblyMutatedRuntime(t *testing.T) {
+func TestPooledExecutionContainsIrreversiblyMutatedGlobals(t *testing.T) {
 	previousPool := gojapool
 	gojapool = &sync.Pool{
 		New: func() any {
@@ -138,21 +141,22 @@ func TestPooledExecutionDiscardsIrreversiblyMutatedRuntime(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name string
-		src  string
+		name   string
+		mutate string
 	}{
 		{
-			name: "non-configurable global",
-			src:  `Object.defineProperty(globalThis, "stuck", { value: "secret", configurable: false }); ExportAs("ok", "1"); true;`,
+			name:   "non-configurable global",
+			mutate: `Object.defineProperty(globalThis, "stuck", { value: "secret", configurable: false });`,
 		},
 		{
-			name: "non-extensible globalThis",
-			src:  `Object.preventExtensions(globalThis); ExportAs("ok", "1"); true;`,
+			name:   "non-extensible globalThis",
+			mutate: `Object.preventExtensions(globalThis);`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			src := tc.mutate + ` ExportAs("ok", "1"); true;`
 			var badRT *goja.Runtime
-			_, err := c.ExecuteWithOptions(t.Context(), mustCompileAuto(t, tc.src), NewExecuteArgs(), execOpts(tc.src, func(rt *goja.Runtime) error {
+			_, err := c.ExecuteWithOptions(t.Context(), mustCompileAuto(t, src), NewExecuteArgs(), execOpts(src, func(rt *goja.Runtime) error {
 				badRT = rt
 				return nil
 			}))
@@ -160,15 +164,19 @@ func TestPooledExecutionDiscardsIrreversiblyMutatedRuntime(t *testing.T) {
 			require.NotNil(t, badRT)
 
 			checkSrc := `ExportAs("stuck", typeof stuck); ExportAs("ext", String(Object.isExtensible(globalThis))); true;`
-			var nextRT *goja.Runtime
-			res, err := c.ExecuteWithOptions(t.Context(), mustCompileAuto(t, checkSrc), NewExecuteArgs(), execOpts(checkSrc, func(rt *goja.Runtime) error {
-				nextRT = rt
-				return nil
-			}))
+			res, err := c.ExecuteWithOptions(t.Context(), mustCompileAuto(t, checkSrc), NewExecuteArgs(), execOpts(checkSrc, nil))
 			require.NoError(t, err)
-			require.NotSame(t, badRT, nextRT, "irreversibly mutated runtime must be discarded")
 			require.Equal(t, "undefined", res["stuck"])
 			require.Equal(t, "true", res["ext"])
+
+			// the mutation was written to the global object of the execution, so the
+			// runtime it ran on carries none of it and runs the next execution as it
+			// is. Asserted on a runtime held directly, because sync.Pool may drop a
+			// runtime it was given back and GC may do so on its own.
+			runtime := createNewRuntime()
+			runOnPooledRuntime(t, runtime, tc.mutate)
+			require.Equal(t, "undefined", readOnPooledRuntime(t, runtime, `typeof stuck`))
+			require.Equal(t, "true", readOnPooledRuntime(t, runtime, `String(Object.isExtensible(globalThis))`))
 		})
 	}
 }

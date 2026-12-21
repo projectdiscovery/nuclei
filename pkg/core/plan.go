@@ -117,7 +117,13 @@ func planEntry(template *templates.Template, value *contextargs.MetaInput, selec
 		// on what it matches
 		entry.Requests = 0
 		for _, workflow := range template.CompiledWorkflow.Workflows {
+			if workflow == nil {
+				continue
+			}
 			for _, executer := range workflow.Executers {
+				if executer == nil || executer.Executer == nil {
+					continue
+				}
 				requests := executer.Executer.Requests()
 				entry.Requests += requests
 				entry.Cost += requests * weight(executer.TemplateType)

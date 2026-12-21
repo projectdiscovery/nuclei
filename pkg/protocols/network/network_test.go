@@ -88,6 +88,73 @@ func TestCompileDeduplicatesPorts(t *testing.T) {
 	require.Equal(t, []string{"21", "22"}, request.ports)
 }
 
+// Compile refuses a read-size below -1, because any negative size other than -1
+// (read all) would panic the read allocation at scan time. -1 and a positive
+// size still compile.
+func TestCompileRejectsReadSizeBelowMinusOne(t *testing.T) {
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	templateID := "testing-network-readsize"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	newRequest := func(readSize int) *Request {
+		return &Request{
+			ID:       templateID,
+			Address:  []string{"{{Host}}"},
+			Port:     "80",
+			ReadSize: readSize,
+			Inputs:   []*Input{{Data: "test-data"}},
+		}
+	}
+
+	err := newRequest(-2).Compile(executerOpts)
+	require.ErrorContains(t, err, "invalid read-size")
+
+	require.NoError(t, newRequest(-1).Compile(executerOpts))
+	require.NoError(t, newRequest(1024).Compile(executerOpts))
+}
+
+// Compile keeps accepting the positive sizes that worked before, including
+// reads above 8 MiB, and refuses a read-size or per-input read above
+// maxReadSize.
+func TestCompileRejectsReadSizeAboveMax(t *testing.T) {
+	options := testutils.DefaultOptions
+	testutils.Init(options)
+
+	templateID := "testing-network-readsize-max"
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   templateID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	newRequest := func(readSize, inputRead int) *Request {
+		return &Request{
+			ID:       templateID,
+			Address:  []string{"{{Host}}"},
+			Port:     "80",
+			ReadSize: readSize,
+			Inputs:   []*Input{{Data: "test-data", Read: inputRead}},
+		}
+	}
+
+	require.NoError(t, newRequest(8388608, 0).Compile(executerOpts))
+	require.NoError(t, newRequest(16777216, 0).Compile(executerOpts))
+	require.NoError(t, newRequest(0, 8388608).Compile(executerOpts))
+	require.NoError(t, newRequest(0, 16777216).Compile(executerOpts))
+	require.NoError(t, newRequest(maxReadSize, 0).Compile(executerOpts))
+	require.ErrorContains(t, newRequest(maxReadSize+1, 0).Compile(executerOpts), "invalid read-size")
+	require.NoError(t, newRequest(0, maxReadSize).Compile(executerOpts))
+	require.ErrorContains(t, newRequest(0, maxReadSize+1).Compile(executerOpts), "invalid read")
+
+	// read-all replaces the size with -1 before the read, so the size is not
+	// used and a large one is not refused.
+	readAll := newRequest(maxReadSize+1, 0)
+	readAll.ReadAll = true
+	require.NoError(t, readAll.Compile(executerOpts))
+}
+
 func TestRequestsIncludesPayloadExecutions(t *testing.T) {
 	options := testutils.DefaultOptions
 	testutils.Init(options)
