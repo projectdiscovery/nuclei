@@ -213,11 +213,11 @@ func (u *UploadWriter) autoCommit(ctx context.Context, r *io.PipeReader) {
 		}
 	}()
 
-	// done is signalled once, after the final flush and after the lines that
-	// say what the scan lost. Close waits on it, so a warning about dropped
-	// results is written before the process is allowed to exit: a scan that
-	// ends right after Close would otherwise cut it off, and the only sign of
-	// lost results would be gone.
+	// done is signalled once, after the final flush and after the summary line
+	// that says how much of the scan reached the cloud. Close waits on it, so
+	// that line, and any error the final flush logged, is written before the
+	// process is allowed to exit: a scan that ends right after Close would
+	// otherwise cut them off.
 	defer func() {
 		// counter counts the records read from the pipe and queued for upload;
 		// a cancelled scan stops reading, and those records are not counted.
