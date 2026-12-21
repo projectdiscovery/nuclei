@@ -172,15 +172,23 @@ func TestGeneralMarkerCandidateIsAKeyNotAnExpression(t *testing.T) {
 		"a marker that resolves nothing is skipped at run time and the next pair is the read")
 }
 
-// A marker inside a quoted literal carries its own quotes escaped, so the quoted
-// part is decoded before its closing marker is searched for. Read as source text,
-// the escape hides the argument's quotes and the word inside them counts as a
-// variable.
-func TestQuotedMarkerIsDecodedBeforeItsClosingMarkerIsFound(t *testing.T) {
-	require.False(t, MentionsResponse([]string{`'{{contains(body, \'response\')}}'`}),
+// A marker inside a DSL string literal carries its own quotes escaped, so the
+// quoted part is decoded before its markers are read. The two spellings below are
+// one expression, and reading the source text as written is what made them
+// disagree.
+func TestQuotedMarkerInDSLIsDecodedBeforeItsClosingMarkerIsFound(t *testing.T) {
+	require.False(t, DSLMentionsResponse([]string{`'{{contains(body, \'response\')}}' == 'true'`}),
 		"the escaped spelling reads body and holds response as data")
-	require.False(t, MentionsResponse([]string{`'{{contains(body, "response")}}'`}),
+	require.False(t, DSLMentionsResponse([]string{`'{{contains(body, "response")}}' == 'true'`}),
 		"the plain spelling is the same expression, so it reads the same")
-	require.True(t, MentionsResponse([]string{`'{{response}}'`}),
+	require.True(t, DSLMentionsResponse([]string{`'{{response}}' != ''`}),
 		"a quoted marker naming the response is a read")
+}
+
+// The quotes around a marker in a word are output text rather than a quoting
+// layer: the doubled backslash inside the marker's own literal stays doubled, so
+// the response it reads is still a read.
+func TestWordQuotesAreNotAQuotingLayer(t *testing.T) {
+	require.True(t, MentionsResponse([]string{`"{{contains('\\', response)}}"`}),
+		"the literal holds a backslash and the marker reads the response")
 }

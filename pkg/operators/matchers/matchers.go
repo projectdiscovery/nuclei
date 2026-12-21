@@ -319,45 +319,26 @@ func DSLMentionsResponse(expressions []string) bool {
 func templateExpressions(value string) []string {
 	var expressions []string
 
-	// A marker inside a quoted part writes its own quotes escaped, so the part's
-	// escapes are decoded before the marker is read: `'{{contains(body, \'x\')}}'`
-	// and `'{{contains(body, "x")}}'` are the same expression, and only the second
-	// spelling reads as written.
-	literals := dslmarkers.StringLiteralSpans(value)
+	// The value is a word, a regex or an llm input: a template rather than a DSL
+	// expression, so the quotes around a marker are output text and not a quoting
+	// layer. The marker's own expression is decoded where it is read as code, in
+	// withoutStringLiterals.
 
 	for rest := value; ; {
 		open := strings.Index(rest, marker.ParenthesisOpen)
 		if open < 0 {
 			break
 		}
-		start := len(value) - len(rest) + open
 		inner := rest[open+len(marker.ParenthesisOpen):]
 		closing := markerCloseIndex(inner)
 		if closing < 0 {
 			break
 		}
-		end := start + len(marker.ParenthesisOpen) + closing + len(marker.ParenthesisClose)
-		expression := inner[:closing]
-		if quote, ok := quotedPartAt(literals, start, end); ok {
-			expression = dslmarkers.UnescapeForLiteral(expression, quote)
-		}
-		expressions = append(expressions, expression)
+		expressions = append(expressions, inner[:closing])
 		rest = inner[closing+len(marker.ParenthesisClose):]
 	}
 
 	return expressions
-}
-
-// quotedPartAt returns the byte quoting the part that holds the span from start to
-// end, when the span sits inside one of the value's quoted parts.
-func quotedPartAt(literals []dslmarkers.StringLiteralSpan, start, end int) (byte, bool) {
-	for _, literal := range literals {
-		if start >= literal.Start && end <= literal.End {
-			return literal.Quote, true
-		}
-	}
-
-	return 0, false
 }
 
 // generalMarkerContents returns the text between each neighbouring pair of
