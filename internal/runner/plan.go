@@ -76,9 +76,6 @@ func (r *Runner) writePlan(store *loader.Store, engine *core.Engine) error {
 	return nil
 }
 
-// estimateSeconds estimates the scan duration. Headless templates run in
-// their own, smaller pool, so their cost is spread over it separately.
-
 // addPlanEntry folds one planned entry into the run's totals. The counts
 // saturate: an entry whose requests were clamped at math.MaxInt must not make
 // the plan total wrap negative, which reads as a plan with no work left.
@@ -92,6 +89,8 @@ func addPlanEntry(summary *planSummary, headlessCost, longest *int, entry core.P
 	}
 }
 
+// estimateSeconds estimates the scan duration. Headless templates run in
+// their own, smaller pool, so their cost is spread over it separately.
 func (r *Runner) estimateSeconds(requests, cost, headlessCost, longest int) int {
 	seconds := float64(longest) * httpRequestSeconds
 	if r.options.RateLimit > 0 && r.options.RateLimitDuration > 0 {
