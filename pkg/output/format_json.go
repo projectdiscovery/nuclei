@@ -155,7 +155,7 @@ func sanitizeNonFiniteValue(v interface{}) (interface{}, bool) {
 		case string, bool, int, int64, uint64, []byte, []string, map[string]string:
 			return v, false
 		}
-		if converted, changed := sanitizeReflectValue(reflect.ValueOf(v), false); changed {
+		if converted, changed := sanitizeReflectValue(reflect.ValueOf(v)); changed {
 			return converted, true
 		}
 		return v, false
@@ -167,7 +167,7 @@ func sanitizeNonFiniteValue(v interface{}) (interface{}, bool) {
 // non-finite float that no recursion over []interface{} reaches. It returns the
 // rebuilt value and whether anything changed; an unchanged value is left to the
 // caller, so the common case allocates nothing.
-func sanitizeReflectValue(rv reflect.Value, stringifyKeys bool) (interface{}, bool) {
+func sanitizeReflectValue(rv reflect.Value) (interface{}, bool) {
 	if !valueNeedsSanitizing(rv) {
 		return nil, false
 	}
@@ -178,21 +178,14 @@ func sanitizeReflectValue(rv reflect.Value, stringifyKeys bool) (interface{}, bo
 	case reflect.Slice, reflect.Array:
 		converted := make([]interface{}, rv.Len())
 		for i := 0; i < rv.Len(); i++ {
-			converted[i] = sanitizeReflectElement(rv.Index(i), stringifyKeys)
+			converted[i] = sanitizeReflectElement(rv.Index(i))
 		}
 		return converted, true
 	case reflect.Map:
 		keys := rv.MapKeys()
-		if stringifyKeys {
-			converted := make(map[string]interface{}, len(keys))
-			for _, key := range keys {
-				converted[fmt.Sprint(key.Interface())] = sanitizeReflectElement(rv.MapIndex(key), stringifyKeys)
-			}
-			return converted, true
-		}
 		converted := make(map[interface{}]interface{}, len(keys))
 		for _, key := range keys {
-			converted[key.Interface()] = sanitizeReflectElement(rv.MapIndex(key), stringifyKeys)
+			converted[key.Interface()] = sanitizeReflectElement(rv.MapIndex(key))
 		}
 		return converted, true
 	case reflect.Float64:
@@ -206,11 +199,11 @@ func sanitizeReflectValue(rv reflect.Value, stringifyKeys bool) (interface{}, bo
 
 // sanitizeReflectElement returns the element as it should be written, keeping
 // the value untouched when it needs no change.
-func sanitizeReflectElement(rv reflect.Value, stringifyKeys bool) interface{} {
+func sanitizeReflectElement(rv reflect.Value) interface{} {
 	if !valueNeedsSanitizing(rv) {
 		return rv.Interface()
 	}
-	converted, changed := sanitizeReflectValue(rv, stringifyKeys)
+	converted, changed := sanitizeReflectValue(rv)
 	if !changed {
 		return rv.Interface()
 	}
@@ -268,15 +261,47 @@ func sanitizeJSONValue(v interface{}) interface{} {
 			converted[i] = sanitizeJSONValue(val)
 		}
 		return converted
-	case float64:
-		return jsonSafeFloat(typed)
-	case float32:
-		return jsonSafeFloat32(typed)
 	default:
-		if converted, changed := sanitizeReflectValue(reflect.ValueOf(v), true); changed {
+		if converted, changed := stringifyKeysValue(reflect.ValueOf(v)); changed {
 			return converted
 		}
 		return v
+	}
+}
+
+// stringifyKeysValue rebuilds a typed container with string keys, which is what
+// the JSON encoder needs. Non-finite floats are not its business: the write
+// path has already replaced them before this runs.
+func stringifyKeysValue(rv reflect.Value) (interface{}, bool) {
+	if !rv.IsValid() {
+		return nil, false
+	}
+	switch rv.Kind() {
+	case reflect.Interface:
+		return stringifyKeysValue(rv.Elem())
+	case reflect.Slice, reflect.Array:
+		converted := make([]interface{}, rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			if value, changed := stringifyKeysValue(rv.Index(i)); changed {
+				converted[i] = value
+			} else {
+				converted[i] = rv.Index(i).Interface()
+			}
+		}
+		return converted, true
+	case reflect.Map:
+		keys := rv.MapKeys()
+		converted := make(map[string]interface{}, len(keys))
+		for _, key := range keys {
+			if value, changed := stringifyKeysValue(rv.MapIndex(key)); changed {
+				converted[fmt.Sprint(key.Interface())] = value
+			} else {
+				converted[fmt.Sprint(key.Interface())] = rv.MapIndex(key).Interface()
+			}
+		}
+		return converted, true
+	default:
+		return nil, false
 	}
 }
 

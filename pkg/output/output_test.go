@@ -382,7 +382,11 @@ func TestFormatJSONNormalizesSharedMetadataWithOmitRaw(t *testing.T) {
 // so the finding was reported and then written nowhere with -json or -jsonl.
 // The markdown report already writes those values as text.
 func TestJSONOutputKeepsNonFiniteMetadata(t *testing.T) {
-	w := &StandardWriter{json: true}
+	w, err := NewStandardWriter(&types.Options{JSONL: true})
+	require.NoError(t, err)
+	outputFile := &testWriteCloser{}
+	w.outputFile = outputFile
+	w.DisableStdout = true
 
 	event := &ResultEvent{
 		TemplateID: "non-finite-metadata",
@@ -395,8 +399,8 @@ func TestJSONOutputKeepsNonFiniteMetadata(t *testing.T) {
 		Metadata: map[string]interface{}{"nested": []interface{}{math.NaN()}},
 	}
 
-	data, err := w.formatJSON(event)
-	require.NoError(t, err, "a non-finite metadata value must not fail the encode")
+	require.NoError(t, w.Write(event), "a non-finite metadata value must not fail the encode")
+	data := []byte(outputFile.String())
 
 	var decoded struct {
 		Info struct {
@@ -450,17 +454,18 @@ func TestWriteKeepsDistinctMetadataKeys(t *testing.T) {
 	// The JSON encoder rejects a map whose keys print alike, so the float32
 	// check runs on metadata that has no such pair.
 	w.json = true
-	jsonEvent := &ResultEvent{
+	outputFile := &testWriteCloser{}
+	w.outputFile = outputFile
+	require.NoError(t, w.Write(&ResultEvent{
 		TemplateID: "finite-float32-metadata",
 		Info: model.Info{Metadata: map[string]interface{}{
 			"ratio": float32(0.1),
 			"nan":   math.NaN(),
 		}},
-	}
-	data, err := w.formatJSON(jsonEvent)
-	require.NoError(t, err)
-	require.Contains(t, string(data), `"ratio":0.1`, "json prints the value the way it did before")
-	require.NotContains(t, string(data), "0.100000001")
+	}))
+	data := outputFile.String()
+	require.Contains(t, data, `"ratio":0.1`, "json prints the value the way it did before")
+	require.NotContains(t, data, "0.100000001")
 }
 
 // The metadata pass runs for every result, so a template whose metadata needs
@@ -525,16 +530,16 @@ func TestNonFiniteValuesInTypedContainersAreWrittenAsText(t *testing.T) {
 			require.NoError(t, err)
 			w.DisableStdout = true
 
-			event := &ResultEvent{TemplateID: "typed-containers", Info: model.Info{Metadata: tc.metadata}}
-			require.NoError(t, w.Write(event))
-
 			// The JSON encoder rejects a non-finite float, so one such value fails
 			// the whole encode: the finding is reported and then written nowhere
 			// with -json or -jsonl.
 			w.json = true
-			data, err := w.formatJSON(&ResultEvent{TemplateID: "typed-containers", Info: model.Info{Metadata: tc.metadata}})
-			require.NoError(t, err, "the finding must not be dropped")
-			require.Regexp(t, `"(NaN|\+Inf|-Inf)"`, string(data), "the value is written as text")
+			outputFile := &testWriteCloser{}
+			w.outputFile = outputFile
+
+			event := &ResultEvent{TemplateID: "typed-containers", Info: model.Info{Metadata: tc.metadata}}
+			require.NoError(t, w.Write(event), "the finding must not be dropped")
+			require.Regexp(t, `"(NaN|\+Inf|-Inf)"`, outputFile.String(), "the value is written as text")
 		})
 	}
 }
