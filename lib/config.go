@@ -789,14 +789,6 @@ func WithTemporaryDirectory(parentDir string) NucleiSDKOptions {
 	}
 }
 
-// WithPerHostRateLimit applies the rate limit per host instead of globally.
-func WithPerHostRateLimit(enabled bool) NucleiSDKOptions {
-	return func(e *NucleiEngine) error {
-		e.opts.PerHostRateLimit = enabled
-		return nil
-	}
-}
-
 // EnableStrictProbe skips templates whose target service is unreachable: web
 // templates on hosts that do not speak HTTP and network templates on closed
 // ports. It is the SDK form of -strict-probe.
