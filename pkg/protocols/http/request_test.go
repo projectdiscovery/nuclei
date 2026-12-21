@@ -1878,7 +1878,14 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 		current := active.Add(1)
 		for previous := maximum.Load(); current > previous && !maximum.CompareAndSwap(previous, current); previous = maximum.Load() {
 		}
-		time.Sleep(40 * time.Millisecond)
+		// Wait for a fifth request, or for the timeout, so the peak is set by how
+		// many requests the request may run at once and not by how fast the
+		// runner dispatches them: the guarded phase runs four and waits the
+		// timeout out, the unguarded one fills the fifth.
+		deadline := time.Now().Add(250 * time.Millisecond)
+		for active.Load() < 5 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
 		active.Add(-1)
 		total.Add(1)
 		writer.WriteHeader(http.StatusOK)
