@@ -1940,8 +1940,11 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	// The comparison below is relative, so the guarded peak also has to hold to
 	// the policy itself: a guard that let six of eight through would still beat
 	// nothing and pass a relative check alone.
-	require.LessOrEqual(t, guardedMax, int32(protocolstate.GuardThreadsOrDefault(compiledThreads)),
-		"the guarded phase must not exceed the default guard limit: guarded=%d", guardedMax)
+	// Threads: 20 under the pinned default policy is a limit of 4, written out
+	// rather than computed from the helper so a helper that returned 6 fails
+	// here too.
+	require.LessOrEqual(t, guardedMax, int32(4),
+		"the guarded phase must not exceed the default guard limit of 4: guarded=%d", guardedMax)
 
 	memguardian.DefaultMemGuardian.Warning.Store(false)
 	maximum.Store(0)
