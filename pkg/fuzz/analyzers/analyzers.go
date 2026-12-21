@@ -1,6 +1,7 @@
 package analyzers
 
 import (
+	"context"
 	"io"
 	"math/rand"
 	"net/http"
@@ -216,6 +217,21 @@ const MaxResponseBodyBytes = 10 * 1024 * 1024 // 10 MiB
 // so callers may still inspect resp.Header afterwards. resp is nil only when the
 // request itself failed.
 func DoAndReadBody(client *retryablehttp.Client, req *retryablehttp.Request) (*http.Response, string, error) {
+	return DoAndReadBodyWithin(client, req, 0)
+}
+
+// DoAndReadBodyWithin is DoAndReadBody with a probe deadline. The client an
+// analyzer reuses may carry no clock of its own, so a probe whose response body
+// never finishes would hold the analyzer, and the worker behind it, for the rest
+// of the scan; a timeout bounds it. Zero keeps the probe unbounded.
+func DoAndReadBodyWithin(client *retryablehttp.Client, req *retryablehttp.Request, timeout time.Duration) (*http.Response, string, error) {
+	if timeout > 0 {
+		ctx, cancel := context.WithTimeout(req.Context(), timeout)
+		defer cancel()
+
+		req = req.WithContext(ctx)
+	}
+
 	resp, err := client.Do(req)
 	if err != nil {
 		return resp, "", err
@@ -238,7 +254,7 @@ func SendValueAndReadBody(options *Options, value string) (string, error) {
 		return "", err
 	}
 	options.RateLimit()
-	_, body, err := DoAndReadBody(options.HttpClient, rebuilt)
+	_, body, err := DoAndReadBodyWithin(options.HttpClient, rebuilt, options.ProbeTimeout)
 	return body, err
 }
 
