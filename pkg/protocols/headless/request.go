@@ -28,6 +28,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/unresolvedvars"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
@@ -120,6 +121,13 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 	return nil
 }
 
+// recordUnresolved counts a headless run skipped for unresolved variables as
+// processed, as in http and network, and not as an error.
+func (request *Request) recordUnresolved(input *contextargs.Context, err error) {
+	unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+	request.options.Progress.IncrementRequests()
+}
+
 // This function extracts the base URL from actions.
 func extractBaseURLFromActions(steps []*engine.Action) (string, error) {
 	for _, action := range steps {
@@ -202,6 +210,10 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 	timeStart := time.Now()
 	out, createdPage, err := instance.Run(input, request.Steps, payloads, options)
 	runDuration := time.Since(timeStart)
+	if unresolvedvars.Is(err) {
+		request.recordUnresolved(input, err)
+		return nil
+	}
 	if err != nil {
 		request.options.Output.Request(request.options.TemplatePath, input.MetaInput.Input, request.Type().String(), err)
 		request.options.Progress.IncrementFailedRequestsBy(1)
