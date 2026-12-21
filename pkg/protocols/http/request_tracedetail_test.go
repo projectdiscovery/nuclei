@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -13,11 +12,8 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
-	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
-	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
-	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
 )
 
 // detailWriter records the trace log lines of every request: with detail, and plain.
@@ -40,15 +36,10 @@ func (w *detailWriter) RequestWithDetail(_, _, _ string, detail *output.RequestD
 	w.details = append(w.details, *detail)
 }
 
-type templateRun struct {
-	writer *detailWriter
-	events []*output.InternalWrappedEvent
-	hits   int32
-	target *contextargs.Context
-}
-
-// runThreeGets runs a template of three GETs against the handler, whose matcher (any 403) matches a block page too.
-func runThreeGets(t *testing.T, handler http.HandlerFunc, detail bool, cache hosterrorscache.CacheInterface) templateRun {
+// runThreeGets runs a template of three GETs against target and returns its
+// trace log lines. Requests that get no response end with an error, which the
+// trace log records and the test does not need.
+func runThreeGets(t *testing.T, target string, detail bool) *detailWriter {
 	t.Helper()
 	options := testutils.DefaultOptions
 	testutils.Init(options)
@@ -56,24 +47,11 @@ func runThreeGets(t *testing.T, handler http.HandlerFunc, detail bool, cache hos
 	options.TraceLogDetail = detail
 	t.Cleanup(func() { options.TraceLogDetail = previousDetail })
 
-	var hits atomic.Int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		handler(w, r)
-	}))
-	t.Cleanup(ts.Close)
-
 	templateID := "three-gets"
 	req := &Request{
 		ID:     templateID,
 		Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
 		Path:   []string{"{{BaseURL}}/a", "{{BaseURL}}/b", "{{BaseURL}}/c"},
-		Operators: operators.Operators{
-			Matchers: []*matchers.Matcher{{
-				Type:   matchers.MatcherTypeHolder{MatcherType: matchers.StatusMatcher},
-				Status: []int{403},
-			}},
-		},
 	}
 	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
 		ID:   templateID,
@@ -81,25 +59,25 @@ func runThreeGets(t *testing.T, handler http.HandlerFunc, detail bool, cache hos
 	})
 	writer := &detailWriter{MockOutputWriter: testutils.NewMockOutputWriter(false)}
 	executerOpts.Output = writer
-	executerOpts.HostErrorsCache = cache
 	require.NoError(t, req.Compile(executerOpts))
 
-	var events []*output.InternalWrappedEvent
-	ctxArgs := contextargs.NewWithInput(context.Background(), ts.URL)
-	err := req.ExecuteWithResults(ctxArgs, make(output.InternalEvent), make(output.InternalEvent), func(event *output.InternalWrappedEvent) {
-		if event.HasOperatorResult() {
-			events = append(events, event)
-		}
-	})
-	require.NoError(t, err)
-	return templateRun{writer: writer, events: events, hits: hits.Load(), target: ctxArgs}
+	ctxArgs := contextargs.NewWithInput(context.Background(), target)
+	_ = req.ExecuteWithResults(ctxArgs, make(output.InternalEvent), make(output.InternalEvent), func(*output.InternalWrappedEvent) {})
+	return writer
+}
+
+func serve(t *testing.T, handler http.HandlerFunc) string {
+	t.Helper()
+	ts := httptest.NewServer(handler)
+	t.Cleanup(ts.Close)
+	return ts.URL
 }
 
 func TestTraceDetail(t *testing.T) {
-	writer := runThreeGets(t, func(w http.ResponseWriter, r *http.Request) {
+	writer := runThreeGets(t, serve(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTeapot)
 		_, _ = w.Write([]byte("12345"))
-	}, true, nil).writer
+	}), true)
 
 	require.Len(t, writer.details, 3, "one detail per request")
 	require.Zero(t, writer.plain, "no plain line besides the detail")
@@ -111,10 +89,29 @@ func TestTraceDetail(t *testing.T) {
 	}
 }
 
+// A request that gets no response is logged with its detail: method and send
+// time, no status, no size.
+func TestTraceDetailWithoutResponse(t *testing.T) {
+	ts := httptest.NewServer(http.NotFoundHandler())
+	target := ts.URL
+	ts.Close() // nothing listens: every request fails to connect
+
+	writer := runThreeGets(t, target, true)
+
+	require.NotEmpty(t, writer.details)
+	require.Zero(t, writer.plain, "no plain line besides the detail")
+	for _, detail := range writer.details {
+		require.Equal(t, "GET", detail.Method)
+		require.Zero(t, detail.StatusCode)
+		require.Equal(t, -1, detail.ResponseBytes)
+		require.False(t, detail.SentAt.IsZero())
+	}
+}
+
 func TestTraceWithoutDetailIsUnchanged(t *testing.T) {
-	writer := runThreeGets(t, func(w http.ResponseWriter, r *http.Request) {
+	writer := runThreeGets(t, serve(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("ok"))
-	}, false, nil).writer
+	}), false)
 
 	require.Empty(t, writer.details)
 	require.Equal(t, 3, writer.plain)
