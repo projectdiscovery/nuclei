@@ -426,3 +426,35 @@ variables:
 	require.Equal(t, []string{"second", "first"}, variables.orderByReference(),
 		"a map value is rendered, so the variable it names comes first")
 }
+
+// TestEvaluateOrdersOnArrayContentsUnlessItCycles covers the two ways a
+// reference inside an array is read. Array contents are rendered when the
+// variable is evaluated, so a marker inside one orders the variable that holds
+// it. When that would close a cycle with a value that reads the array, the edge
+// from the contents is the one dropped, because the contents are data while the
+// value that reads the array is a plain string the template names.
+func TestEvaluateOrdersOnArrayContentsUnlessItCycles(t *testing.T) {
+	ordered := decodeVariables(t, `
+variables:
+  items:
+    - "{{name}}"
+  name: "alice"
+`)
+
+	require.Equal(t, []string{"name", "items"}, ordered.evalOrder)
+
+	got := ordered.Evaluate(map[string]interface{}{})
+	require.Equal(t, []interface{}{"alice"}, got["items"])
+
+	cycled := decodeVariables(t, `
+variables:
+  alias: "{{len(items)}}"
+  items:
+    - "{{alias}}"
+`)
+
+	require.Equal(t, []string{"items", "alias"}, cycled.evalOrder)
+
+	evaluated := cycled.Evaluate(map[string]interface{}{})
+	require.Equal(t, "1", evaluated["alias"])
+}
