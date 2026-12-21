@@ -38,6 +38,9 @@ func (e *Engine) executeWorkflow(ctx *scan.ScanContext, w *workflows.Workflow) b
 	// Root steps run one after another, and each waits for its own branch
 	// before it returns, so the tree is finished when the loop is.
 	for _, template := range w.Workflows {
+		if template == nil {
+			continue
+		}
 		newCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
 		// Root steps do not own a waitgroup slot.
 		err := e.runWorkflowStep(template, newCtx, results, swg, nil)
@@ -72,6 +75,9 @@ func (e *Engine) runWorkflowStep(
 	template *workflows.WorkflowTemplate, ctx *scan.ScanContext, results *atomic.Bool,
 	swg *syncutil.AdaptiveWaitGroup, releaseSlot func(),
 ) error {
+	if template == nil {
+		return nil
+	}
 	// A step's branch finishes before the next step starts, so the next step
 	// sees the cookies and host errors the branch left behind. Subtemplates in
 	// one branch still run in parallel with each other.
@@ -81,9 +87,13 @@ func (e *Engine) runWorkflowStep(
 	var firstMatched bool
 	var err error
 	var mainErr error
+	matcherMode := template.ConfiguredMatchers || len(template.Matchers) > 0
 
-	if len(template.Matchers) == 0 {
+	if !matcherMode {
 		for _, executer := range template.Executers {
+			if executer == nil || executer.Executer == nil {
+				continue
+			}
 			e.syncWorkflowInputToTemplateCtx(executer, ctx.Input)
 			executer.Options.Progress.AddToTotal(int64(executer.Executer.Requests()))
 
@@ -122,11 +132,14 @@ func (e *Engine) runWorkflowStep(
 			}
 		}
 	}
-	if len(template.Subtemplates) == 0 {
+	if !matcherMode && len(template.Subtemplates) == 0 {
 		results.CompareAndSwap(false, firstMatched)
 	}
-	if len(template.Matchers) > 0 {
+	if matcherMode && len(template.Matchers) > 0 {
 		for _, executer := range template.Executers {
+			if executer == nil || executer.Executer == nil {
+				continue
+			}
 			e.syncWorkflowInputToTemplateCtx(executer, ctx.Input)
 			executer.Options.Progress.AddToTotal(int64(executer.Executer.Requests()))
 
@@ -140,7 +153,7 @@ func (e *Engine) runWorkflowStep(
 				}
 
 				for _, matcher := range template.Matchers {
-					if !matcher.Match(event.OperatorsResult) {
+					if matcher == nil || !matcher.Match(event.OperatorsResult) {
 						continue
 					}
 
@@ -149,6 +162,9 @@ func (e *Engine) runWorkflowStep(
 						releaseSlot()
 					}
 					for _, subtemplate := range matcher.Subtemplates {
+						if subtemplate == nil {
+							continue
+						}
 						if err := swg.AddWithContext(ctx.Context()); err != nil {
 							return
 						}
@@ -187,6 +203,9 @@ func (e *Engine) runWorkflowStep(
 			releaseSlot()
 		}
 		for _, subtemplate := range template.Subtemplates {
+			if subtemplate == nil {
+				continue
+			}
 			if err := swg.AddWithContext(ctx.Context()); err != nil {
 				return err
 			}
