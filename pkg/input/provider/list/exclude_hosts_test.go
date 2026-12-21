@@ -238,3 +238,29 @@ func TestExclusionCoversWebSocketDefaultPorts(t *testing.T) {
 		})
 	}
 }
+
+// A target pinned to an excluded address is covered even when its own host is a
+// name: -eh on an address has to reach a target that only reaches it through
+// -ip, and the port the exclusion carries applies to the pinned address the
+// same way it does to an address literal.
+func TestExclusionCoversAPinnedAddress(t *testing.T) {
+	index := newExcludeIndex()
+	index.addValue("192.0.2.7")
+
+	pinned := contextargs.NewMetaInput()
+	pinned.Input = "https://pinned.test/"
+	pinned.CustomIP = "192.0.2.7"
+	require.True(t, index.matchInput(pinned), "the target is pinned to the excluded address")
+
+	other := contextargs.NewMetaInput()
+	other.Input = "https://pinned.test/"
+	other.CustomIP = "192.0.2.8"
+	require.False(t, index.matchInput(other), "another pinned address is not excluded")
+
+	scoped := newExcludeIndex()
+	scoped.addValue("192.0.2.7:8443")
+	onAnotherPort := contextargs.NewMetaInput()
+	onAnotherPort.Input = "https://pinned.test/"
+	onAnotherPort.CustomIP = "192.0.2.7"
+	require.False(t, scoped.matchInput(onAnotherPort), "the exclusion's port applies to the pinned address too")
+}

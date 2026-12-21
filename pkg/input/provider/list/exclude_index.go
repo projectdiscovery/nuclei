@@ -174,9 +174,21 @@ func (x *excludeIndex) matches(host, port, hostWithPort, customIP string) bool {
 			}
 		}
 	}
-	if len(x.ips) > 0 && isIP {
-		if ports, ok := x.ips[addr]; ok && ports.covers(port) {
-			return true
+	if len(x.ips) > 0 {
+		if isIP {
+			if ports, ok := x.ips[addr]; ok && ports.covers(port) {
+				return true
+			}
+		}
+		// a target pinned to an address reaches that address even when its own
+		// host is a name, and the exclusion's port applies to it as it does to
+		// an address literal
+		if customIP != "" {
+			if pinned, err := netip.ParseAddr(customIP); err == nil {
+				if ports, ok := x.ips[pinned.Unmap()]; ok && ports.covers(port) {
+					return true
+				}
+			}
 		}
 	}
 	return false
