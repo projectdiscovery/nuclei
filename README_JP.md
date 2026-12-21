@@ -10,7 +10,8 @@
   <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_JP.md">`日本語`</a> •
   <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_PT-BR.md">`Portuguese`</a> •
   <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_TR.md">`Türkçe`</a> •
-  <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_FA.md">`فارسی`</a>
+  <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_FA.md">`فارسی`</a> •
+  <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_AR.md">`العربية`</a>
   
 </div>
 
@@ -56,7 +57,7 @@
 - [**`Nuclei テンプレート、コミュニティと報奨`**](#nuclei-テンプレートコミュニティと報奨-) 💎
 - [**`私たちのミッション`**](#私たちのミッション)
 - [**`コントリビューター`**](#コントリビューター-heart) ❤
-- [**`ライセンス`**](#ライセンス)
+- [**`ライセンス`**](https://github.com/projectdiscovery/nuclei/blob/main/LICENSE.md)
 
 <br>
 <br>
@@ -479,7 +480,7 @@ Nuclei テンプレートは、深刻度評価や検出方法といった重要�
 
 | ユースケース                                | Nuclei テンプレート                                  |
 | :----------------------------------------- | :------------------------------------------------- |
-| 既知の CVE を検出                          | **[CVE-2021-44228 (Log4Shell)](https://cloud.projectdiscovery.io/public/CVE-2021-45046)**                     |
+| 既知の CVE を検出                          | **[CVE-2021-44228 (Log4Shell)](https://cloud.projectdiscovery.io/public/CVE-2021-44228)**                     |
 | 帯域外 (Out-of-Band) の脆弱性を特定        | **[Blind SQL Injection via OOB](https://cloud.projectdiscovery.io/public/CVE-2024-22120)**                    |
 | SQL インジェクションの検出                 | **[Generic SQL Injection](https://cloud.projectdiscovery.io/public/CVE-2022-34265)**                          |
 | クロスサイトスクリプティング (XSS)         | **[Reflected XSS Detection](https://cloud.projectdiscovery.io/public/CVE-2023-4173)**                        |
