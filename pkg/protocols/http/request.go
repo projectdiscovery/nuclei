@@ -1936,8 +1936,8 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			// carry several, and one that extracts a value for the next must not
 			// be refused for the marker that next request is meant to resolve.
 			rawBody := ""
-			if request.Body == "" && generatedRequest.rawRequest != nil {
-				rawBody = generatedRequest.rawRequest.Data
+			if request.Body == "" {
+				rawBody = generatedRequest.authoredRawBody()
 			}
 			if authored := authoredBodyText(request.Body, rawBody); authored != "" {
 				known := authoredBodyKnownNames(ignoreList, request.Payloads, &request.options.Variables)

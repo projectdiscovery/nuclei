@@ -226,3 +226,50 @@ func TestAwsSignedRawTemplateIsCheckedPerRequest(t *testing.T) {
 	// stop returns no error at all for a single request.
 	require.Error(t, err, "the first raw request must reach the signer, not be refused for the second request's marker")
 }
+
+// TestAwsSignedSafeRawTemplateBodyIsChecked covers a raw template that is not
+// sent through the unsafe client: it has no rawRequest, so the authored body has
+// to come from the raw text itself. Without that the check is skipped and a body
+// carrying an unresolved section marker reaches the signer.
+func TestAwsSignedSafeRawTemplateBodyIsChecked(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(server.Close)
+
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   "aws-raw-safe-body",
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "aws-raw-safe-body"},
+	})
+
+	request := &httpprotocol.Request{
+		Raw: []string{
+			"POST /safe HTTP/1.1\nHost: {{Hostname}}\n\n§missing§region§",
+		},
+		Signature: httpprotocol.SignatureTypeHolder{Value: httpprotocol.AWSSignature},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Part:  "body",
+				Words: []string{"ok"},
+			}},
+		},
+	}
+	require.NoError(t, request.Compile(executerOpts))
+
+	err := request.ExecuteWithResults(
+		contextargs.NewWithInput(context.Background(), server.URL),
+		nil,
+		nil,
+		func(event *output.InternalWrappedEvent) {},
+	)
+
+	require.NoError(t, err, "the guard stops the request before the signer runs")
+	require.Zero(t, hits.Load(), "a body carrying an unresolved section marker must not reach the target")
+}
