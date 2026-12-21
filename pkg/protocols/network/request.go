@@ -761,6 +761,12 @@ func getAddress(toTest string) (string, error) {
 // what one segment carried, so a server that writes its prompt in two pieces
 // would otherwise leave the next step matching against the first half.
 func readExactly(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) {
+	// A template sets the size, so it is bounded the way the reader package bounds
+	// a read-all: a step cannot ask for a buffer larger than that.
+	if n > reader.MaxReadSize {
+		return nil, reader.ErrTooLarge
+	}
+
 	buffer := make([]byte, 0, n)
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 	defer func() {
