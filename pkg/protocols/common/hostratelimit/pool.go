@@ -56,7 +56,10 @@ type rateLimitEntry struct {
 // that comes back inside the same scan keeps the budget it has already spent.
 // The pool itself is bounded, so evicting a host used to hand it a fresh window
 // the next time it was seen; this keeps a bounded tail of evicted limiters for
-// that case and stops the limiter of any host that falls out of it.
+// that case. A limiter that falls out of the tail is dropped without stopping
+// it: a request already waiting on it still holds the budget it is waiting for,
+// and the limiter's context belongs to the scan, so dropping it costs nothing.
+// Only an explicit eviction or EvictAll releases a limiter.
 type retainedBudgets struct {
 	mu       sync.Mutex
 	order    []string
@@ -79,34 +82,25 @@ func (r *retainedBudgets) add(host string, entry *rateLimitEntry) {
 		return
 	}
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.capacity == 0 {
-		r.mu.Unlock()
-		entry.limiter.Stop()
+		// The tail keeps nothing, so the entry is dropped here and left running.
 		return
 	}
 	if _, ok := r.items[host]; !ok {
 		r.order = append(r.order, host)
 	}
 	r.items[host] = entry
-	var dropped []*rateLimitEntry
 	for len(r.order) > r.capacity {
 		oldest := r.order[0]
 		r.order = r.order[1:]
-		if evicted, ok := r.items[oldest]; ok {
-			delete(r.items, oldest)
-			dropped = append(dropped, evicted)
-		}
-	}
-	r.mu.Unlock()
-
-	// Stopping outside the lock: Stop cancels a context and releases waiters.
-	for _, evicted := range dropped {
-		evicted.limiter.Stop()
+		delete(r.items, oldest)
 	}
 }
 
-// resize changes how many retained limiters are kept, stopping the ones that no
-// longer fit.
+// resize changes how many retained limiters are kept. The ones that no longer
+// fit are dropped without being stopped, so a request waiting on one of them
+// still gets its budget.
 func (r *retainedBudgets) resize(capacity int) {
 	if r == nil {
 		return
@@ -115,20 +109,12 @@ func (r *retainedBudgets) resize(capacity int) {
 		capacity = 0
 	}
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.capacity = capacity
-	var dropped []*rateLimitEntry
 	for len(r.order) > r.capacity {
 		oldest := r.order[0]
 		r.order = r.order[1:]
-		if entry, ok := r.items[oldest]; ok {
-			delete(r.items, oldest)
-			dropped = append(dropped, entry)
-		}
-	}
-	r.mu.Unlock()
-
-	for _, entry := range dropped {
-		entry.limiter.Stop()
+		delete(r.items, oldest)
 	}
 }
 
