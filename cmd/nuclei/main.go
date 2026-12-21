@@ -281,6 +281,11 @@ func main() {
 		}
 	}
 	nucleiRunner.Close()
+	// A sink that failed to close still left a file behind, but not all of it.
+	// Report it instead of exiting 0 over an output the run did not finish.
+	if err := nucleiRunner.OutputError(); err != nil {
+		fatalf("Could not write output: %s\n", err)
+	}
 	// Returning now exits with status 0, possibly before the handler has written
 	// the resume file, and deleting the file would drop the progress it saved.
 	// The handler ends the process with status 1.

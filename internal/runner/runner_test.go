@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,9 +19,38 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/input"
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
+
+// closeFailingWriter stands in for an output writer whose sinks failed while
+// they closed: only WriteError is read here, so the rest of the interface is
+// left to the embedded value.
+type closeFailingWriter struct {
+	output.Writer
+	err error
+}
+
+func (w closeFailingWriter) WriteError() error { return w.err }
+
+// TestOutputErrorReportsAWriterFailure covers the end of a scan: Close is the
+// last thing that touches the output sinks, so the error it records has to be
+// readable afterwards or the run reports success over an incomplete file.
+func TestOutputErrorReportsAWriterFailure(t *testing.T) {
+	errClose := errors.New("could not close output: close failed")
+
+	r := &Runner{output: closeFailingWriter{err: errClose}}
+
+	require.ErrorIs(t, r.OutputError(), errClose)
+}
+
+// TestOutputErrorWithoutAWriter covers a runner that never built a writer, and
+// a writer that records nothing.
+func TestOutputErrorWithoutAWriter(t *testing.T) {
+	require.NoError(t, (&Runner{}).OutputError())
+	require.NoError(t, (&Runner{output: closeFailingWriter{}}).OutputError())
+}
 
 func TestCreateReportingOptions(t *testing.T) {
 	var options types.Options

@@ -2,6 +2,7 @@ package output
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -280,6 +281,47 @@ func TestWriteTruncatesAfterRedaction(t *testing.T) {
 
 type testWriteCloser struct {
 	strings.Builder
+}
+
+// failingCloseSink is a sink whose Close fails, so a test can prove that a sink
+// that cannot be closed is reported instead of ending a scan with success.
+type failingCloseSink struct {
+	io.Writer
+	err error
+}
+
+func (s failingCloseSink) Close() error { return s.err }
+
+// TestCloseRecordsASinkCloseFailure covers the end of a scan: Close is the last
+// thing that touches the sinks, so a close error has to be kept for the caller
+// to read, or the run exits 0 over a file that is missing its last records.
+func TestCloseRecordsASinkCloseFailure(t *testing.T) {
+	errClose := errors.New("close failed")
+
+	w, err := NewStandardWriter(&types.Options{})
+	require.NoError(t, err)
+	w.outputFile = failingCloseSink{Writer: io.Discard, err: errClose}
+
+	w.Close()
+
+	require.ErrorIs(t, w.WriteError(), errClose)
+}
+
+// TestCloseKeepsTheFirstFailure covers a close error that arrives after a write
+// error: the first failure is the one a scan reports, so the close error must
+// not replace it.
+func TestCloseKeepsTheFirstFailure(t *testing.T) {
+	errWrite := errors.New("write failed")
+	errClose := errors.New("close failed")
+
+	w, err := NewStandardWriter(&types.Options{})
+	require.NoError(t, err)
+	w.outputFile = failingCloseSink{Writer: io.Discard, err: errClose}
+	w.recordFailure(errWrite)
+
+	w.Close()
+
+	require.ErrorIs(t, w.WriteError(), errWrite)
 }
 
 func (w testWriteCloser) Close() error {

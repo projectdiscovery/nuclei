@@ -1019,6 +1019,20 @@ func (r *Runner) RunEnumeration() (err error) {
 	return err
 }
 
+// OutputError returns the first error the output writer recorded while it
+// wrote results or closed its sinks. A scan reads it after Close, so a sink
+// whose close fails is an error the run reports instead of a clean exit over an
+// output file that is missing its last records.
+func (r *Runner) OutputError() error {
+	if r.output == nil {
+		return nil
+	}
+	if reporter, ok := r.output.(interface{ WriteError() error }); ok {
+		return reporter.WriteError()
+	}
+	return nil
+}
+
 // flushOutput flushes the writers that buffer results and returns the first
 // error recorded while results were written, so a scan can end with it instead
 // of reporting success over an output it did not finish.
