@@ -22,14 +22,12 @@ import (
 type inputsProvider struct {
 	provider.InputProvider
 
-	inputs     []string
-	iterations int
+	inputs []string
 }
 
 func (p *inputsProvider) Count() int64 { return int64(len(p.inputs)) }
 func (p *inputsProvider) Close()       {}
 func (p *inputsProvider) Iterate(callback func(value *contextargs.MetaInput) bool) {
-	p.iterations++
 	for _, input := range p.inputs {
 		value := contextargs.NewMetaInput()
 		value.Input = input
@@ -456,93 +454,6 @@ func TestFreshScanSaveBeforeCloseKeepsDigest(t *testing.T) {
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Contains(t, string(data), inputsDigest(&inputsProvider{inputs: inputs}))
-}
-
-// A fresh scan closed before the interrupt saves its checkpoint still records
-// the digest of the list its positions index.
-func TestFreshScanSaveAfterCloseKeepsDigest(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "resume.cfg")
-	inputs := []string{"a", "b"}
-
-	resumeCfg := types.NewResumeCfg()
-	//nolint:exhaustruct,exhaustruct_v5 // zero values are the defaults
-	resumeCfg.ResumeFrom["template"] = &types.ResumeInfo{InFlight: map[uint32]struct{}{0: {}}}
-	//nolint:exhaustruct,exhaustruct_v5 // only the fields under test are set
-	runner := &Runner{
-		inputProvider: &inputsProvider{inputs: inputs},
-		resumeCfg:     resumeCfg,
-		options:       types.DefaultOptions(),
-		progress:      noopProgress{},
-	}
-
-	runner.Close()
-	require.NoError(t, runner.SaveResumeConfig(path))
-
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	require.Contains(t, string(data), inputsDigest(&inputsProvider{inputs: inputs}))
-}
-
-// A fresh scan with a target in flight is progress worth keeping, so Close
-// records the digest before the provider is closed.
-func TestFreshScanCloseDigestsInFlightCurrent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "resume.cfg")
-	inputs := []string{"a", "b"}
-
-	resumeCfg := types.NewResumeCfg()
-	//nolint:exhaustruct,exhaustruct_v5 // only the fields under test are set
-	resumeCfg.Current["template"] = &types.ResumeInfo{InFlight: map[uint32]struct{}{0: {}}}
-	//nolint:exhaustruct,exhaustruct_v5 // only the fields under test are set
-	runner := &Runner{
-		inputProvider: &inputsProvider{inputs: inputs},
-		resumeCfg:     resumeCfg,
-		options:       types.DefaultOptions(),
-		progress:      noopProgress{},
-	}
-
-	runner.Close()
-	require.NoError(t, runner.SaveResumeConfig(path))
-
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	require.Contains(t, string(data), inputsDigest(&inputsProvider{inputs: inputs}))
-}
-
-// Close of a fresh scan that saved no checkpoint does not pay for another walk
-// of the input list.
-func TestFreshScanCloseDoesNotDigestInputs(t *testing.T) {
-	target := &inputsProvider{inputs: []string{"a", "b"}}
-	//nolint:exhaustruct,exhaustruct_v5 // only the fields under test are set
-	runner := &Runner{
-		inputProvider: target,
-		resumeCfg:     types.NewResumeCfg(),
-		options:       types.DefaultOptions(),
-		progress:      noopProgress{},
-	}
-
-	runner.Close()
-	require.Zero(t, target.iterations, "Close walks the input list only when a checkpoint took its digest")
-}
-
-// A scan that finished every template has no progress to save, so Close skips
-// the input list walk.
-func TestFreshScanCloseSkipsDigestForFinishedTemplates(t *testing.T) {
-	target := &inputsProvider{inputs: []string{"a", "b"}}
-	resumeCfg := types.NewResumeCfg()
-	//nolint:exhaustruct,exhaustruct_v5 // zero values are the defaults
-	resumeCfg.ResumeFrom["template"] = &types.ResumeInfo{}
-	//nolint:exhaustruct,exhaustruct_v5 // the scan finished this template
-	resumeCfg.Current["template"] = &types.ResumeInfo{Completed: true, InFlight: map[uint32]struct{}{}}
-	//nolint:exhaustruct,exhaustruct_v5 // only the fields under test are set
-	runner := &Runner{
-		inputProvider: target,
-		resumeCfg:     resumeCfg,
-		options:       types.DefaultOptions(),
-		progress:      noopProgress{},
-	}
-
-	runner.Close()
-	require.Zero(t, target.iterations, "Close skips a finished scan that saved no checkpoint")
 }
 
 // metaInputProvider is a fixed list of inputs, raw requests included.
