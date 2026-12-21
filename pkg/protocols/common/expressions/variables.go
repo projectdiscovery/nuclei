@@ -696,9 +696,12 @@ func braceReferences(data string, matches [][]string, declared map[string]struct
 		// "{{x-csrf-token}}" as a subtraction and would report "token" as a
 		// dependency, which closes a cycle when a declared key of that spelling
 		// exists, even though the renderer substitutes the whole name by exact
-		// lookup. A marker that names the value being read is the exception: it
-		// holds an expression whose operands are still dependencies.
-		if _, isDeclared := declared[match[1]]; (isDeclared && match[1] != self) || markerNameOnly(match[1]) {
+		// lookup. A marker that names the value being read is the exception, and
+		// it stays one when the name is spelled with a hyphen or a dot: while
+		// that value is being evaluated its exact key is missing, so the renderer
+		// falls back to the expression the text parses to and the operands are
+		// dependencies.
+		if _, isDeclared := declared[match[1]]; match[1] != self && (isDeclared || markerNameOnly(match[1])) {
 			reads = append(reads, referencedName{pos: pos, name: match[1]})
 
 			continue

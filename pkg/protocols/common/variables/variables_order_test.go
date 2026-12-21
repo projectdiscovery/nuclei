@@ -395,6 +395,24 @@ variables:
 // a []interface{} and render the rest through types.ToString, so a marker inside
 // a map names another variable and the variable it names has to be evaluated
 // first.
+// TestOrderPutsAHyphenatedValueThatNamesItselfAfterItsOperands covers a key
+// spelled with a hyphen whose value names that same key. The marker is not a
+// plain placeholder: while the value is evaluated its exact key is missing, so
+// the renderer reads it as the expression the text parses to, a - b, and a and
+// b have to be there first. Ordering it on its own name puts it first and the
+// operands are never seen.
+func TestOrderPutsAHyphenatedValueThatNamesItselfAfterItsOperands(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  "a-b": "{{a-b}}"
+  a: "5"
+  b: "2"
+`)
+
+	require.Equal(t, []string{"a", "b", "a-b"}, variables.orderByReference(),
+		"a hyphenated value that names itself is ordered after its operands")
+}
+
 func TestOrderPutsTheVariableAMapValueNamesFirst(t *testing.T) {
 	// Set directly rather than through YAML: decoding a nested mapping into a
 	// variable stringifies it, and the value here has to stay a map.
