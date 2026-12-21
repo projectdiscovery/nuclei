@@ -81,62 +81,60 @@ func sanitizeNonFiniteMetadata(m map[string]interface{}) map[string]interface{} 
 
 // sanitizeNonFiniteValue returns v with non-finite floats written as text, and
 // whether anything changed. An unchanged value is the caller's own value, so
-// the common case copies nothing.
+// the common case copies nothing; a changed one is rebuilt in a single pass,
+// because a map with a NaN key cannot be copied and then patched: NaN is not
+// equal to itself, so the patch would add an entry instead of replacing one.
 func sanitizeNonFiniteValue(v interface{}) (interface{}, bool) {
 	switch typed := v.(type) {
 	case map[interface{}]interface{}:
-		var converted map[interface{}]interface{}
-		for k, val := range typed {
-			value, changed := sanitizeNonFiniteValue(val)
-			if !changed {
-				continue
+		changed := false
+		for _, val := range typed {
+			if _, itemChanged := sanitizeNonFiniteValue(val); itemChanged {
+				changed = true
+				break
 			}
-			if converted == nil {
-				converted = make(map[interface{}]interface{}, len(typed))
-				for key, item := range typed {
-					converted[key] = item
-				}
-			}
-			converted[k] = value
 		}
-		if converted == nil {
+		if !changed {
 			return v, false
+		}
+		converted := make(map[interface{}]interface{}, len(typed))
+		for key, val := range typed {
+			value, _ := sanitizeNonFiniteValue(val)
+			converted[key] = value
 		}
 		return converted, true
 	case map[string]interface{}:
-		var converted map[string]interface{}
-		for k, val := range typed {
-			value, changed := sanitizeNonFiniteValue(val)
-			if !changed {
-				continue
+		changed := false
+		for _, val := range typed {
+			if _, itemChanged := sanitizeNonFiniteValue(val); itemChanged {
+				changed = true
+				break
 			}
-			if converted == nil {
-				converted = make(map[string]interface{}, len(typed))
-				for key, item := range typed {
-					converted[key] = item
-				}
-			}
-			converted[k] = value
 		}
-		if converted == nil {
+		if !changed {
 			return v, false
+		}
+		converted := make(map[string]interface{}, len(typed))
+		for key, val := range typed {
+			value, _ := sanitizeNonFiniteValue(val)
+			converted[key] = value
 		}
 		return converted, true
 	case []interface{}:
-		var converted []interface{}
-		for i, val := range typed {
-			value, changed := sanitizeNonFiniteValue(val)
-			if !changed {
-				continue
+		changed := false
+		for _, val := range typed {
+			if _, itemChanged := sanitizeNonFiniteValue(val); itemChanged {
+				changed = true
+				break
 			}
-			if converted == nil {
-				converted = make([]interface{}, len(typed))
-				copy(converted, typed)
-			}
-			converted[i] = value
 		}
-		if converted == nil {
+		if !changed {
 			return v, false
+		}
+		converted := make([]interface{}, len(typed))
+		for i, val := range typed {
+			value, _ := sanitizeNonFiniteValue(val)
+			converted[i] = value
 		}
 		return converted, true
 	case float64:

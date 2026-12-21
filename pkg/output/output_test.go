@@ -483,3 +483,23 @@ func BenchmarkWriteScreenWithMetadata(b *testing.B) {
 		}
 	}
 }
+
+// A NaN key is not equal to itself, so a map carrying one cannot be copied and
+// then patched: the patch adds a second entry instead of replacing the first.
+func TestWriteKeepsNaNKeyedMetadataToOneEntry(t *testing.T) {
+	w, err := NewStandardWriter(&types.Options{})
+	require.NoError(t, err)
+	w.DisableStdout = true
+
+	event := &ResultEvent{
+		TemplateID: "nan-key-metadata",
+		Info: model.Info{Metadata: map[string]interface{}{
+			"legacy": map[interface{}]interface{}{math.NaN(): math.NaN(), "k": 1},
+		}},
+	}
+	require.NoError(t, w.Write(event))
+
+	legacy, ok := event.Info.Metadata["legacy"].(map[interface{}]interface{})
+	require.True(t, ok)
+	require.Len(t, legacy, 2, "the NaN entry is replaced, not duplicated")
+}
