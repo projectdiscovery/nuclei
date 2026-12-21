@@ -1863,6 +1863,12 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = t.Name()
 	options.RestrictLocalNetworkAccess = false
+	// The request timeout is well past the phase deadline below, so a phase that
+	// never reaches its count fails on the assertion that names it rather than on
+	// a transport timeout.
+	timeouts := *options.GetTimeouts()
+	timeouts.HttpTimeout = 30 * time.Second
+	options.SetTimeouts(&timeouts)
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 	// the pressure is injected rather than read from the machine: the guardian
@@ -1877,7 +1883,7 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 		// peak is a real overlap and not a scheduling accident. The deadline
 		// belongs to the phase, so a guard that is too restrictive costs one
 		// wait rather than one per request.
-		overlapWait = 5 * time.Second
+		overlapWait = time.Second
 	)
 	// The limit is pinned here rather than read from the environment:
 	// MEMGUARDIAN_THREADS sets MaxThreadsOnLowMemory at init, and a value at or
