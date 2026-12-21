@@ -444,3 +444,46 @@ func TestBodyFormComponentKeepsParametersNamedLikeDuplicateAliases(t *testing.T)
 	require.NoError(t, err)
 	require.Equal(t, "address=home&address_1=fuzz", string(newBody), "unexpected body")
 }
+
+// TestBodyFormContentTypeMatching pins how a body is decided to be form
+// encoded. The media type is matched case-insensitively and its parameters are
+// not part of it, and a form token that appears only inside another media
+// type's parameter does not make the body a form.
+func TestBodyFormContentTypeMatching(t *testing.T) {
+	tests := []struct {
+		name        string
+		contentType string
+		form        bool
+	}{
+		{name: "lower case form type", contentType: "application/x-www-form-urlencoded", form: true},
+		{name: "mixed case form type", contentType: "Application/X-WWW-Form-UrlEncoded", form: true},
+		{name: "form type with a charset", contentType: "application/x-www-form-urlencoded; charset=UTF-8", form: true},
+		{name: "form token in a text/plain parameter", contentType: "text/plain; note=application/x-www-form-urlencoded", form: false},
+		{name: "plain text", contentType: "text/plain", form: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			req, err := retryablehttp.NewRequest("POST", "https://example.com", strings.NewReader("a=1&b=2"))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", test.contentType)
+
+			body := New(RequestBodyComponent)
+			parsed, err := body.Parse(req)
+			require.NoError(t, err)
+			require.True(t, parsed)
+
+			var keys []string
+			require.NoError(t, body.Iterate(func(key string, value interface{}) error {
+				keys = append(keys, key)
+				return nil
+			}))
+
+			if test.form {
+				require.ElementsMatch(t, []string{"a", "b"}, keys, "a form body is fuzzed per parameter")
+				return
+			}
+			require.NotContains(t, keys, "a", "a body that is not a form is not split into parameters")
+		})
+	}
+}
