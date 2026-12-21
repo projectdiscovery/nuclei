@@ -164,6 +164,17 @@ func TestTierOf(t *testing.T) {
 		require.Equal(t, []*templates.Template{panel, cluster}, ordered, "the one-request panel runs before the 51-request cluster")
 	})
 
+	t.Run("workflow tier inspects CompiledWorkflow roots", func(t *testing.T) {
+		wf := orderingTemplate("workflows/compiled-cve.yaml", severity.Info, 0)
+		wf.Workflows = []*workflows.WorkflowTemplate{{Template: "http/cves/2021/CVE-2021-1.yaml"}}
+		wf.CompiledWorkflow = &workflows.Workflow{
+			Workflows: []*workflows.WorkflowTemplate{
+				orderingRoot(orderingTemplate("http/cves/2021/CVE-2021-1.yaml", severity.Critical, 1, "cve")),
+			},
+		}
+		require.Equal(t, tierNames[tierCVE], tierNames[placementOf(wf).tier])
+	})
+
 	t.Run("cluster skips unclassified members", func(t *testing.T) {
 		cve := func() *templates.Template {
 			return orderingTemplate("http/cves/2021/CVE-2021-1.yaml", severity.High, 1, "cve")

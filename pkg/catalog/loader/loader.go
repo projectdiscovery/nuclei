@@ -1171,7 +1171,11 @@ func IsHTTPBasedProtocolUsed(store *Store) bool {
 		}
 
 		if template.HasWorkflows() {
-			if workflowContainsProtocol(template.Workflows) {
+			wfSteps := template.Workflows
+			if template.CompiledWorkflow != nil {
+				wfSteps = template.CompiledWorkflow.Workflows
+			}
+			if workflowContainsProtocol(wfSteps) {
 				return true
 			}
 		}
@@ -1192,15 +1196,13 @@ func workflowContainsProtocol(workflow []*workflows.WorkflowTemplate) bool {
 				return true
 			}
 		}
-		for _, template := range workflow.Subtemplates {
-			if template == nil {
-				continue
-			}
-			if workflowContainsProtocol(template.Subtemplates) {
-				return true
-			}
+		if workflowContainsProtocol(workflow.Subtemplates) {
+			return true
 		}
 		for _, executer := range workflow.Executers {
+			if executer == nil {
+				continue
+			}
 			if executer.TemplateType == templateTypes.HTTPProtocol || executer.TemplateType == templateTypes.HeadlessProtocol {
 				return true
 			}
