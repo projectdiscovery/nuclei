@@ -264,3 +264,19 @@ func TestExclusionCoversAPinnedAddress(t *testing.T) {
 	onAnotherPort.CustomIP = "192.0.2.7"
 	require.False(t, scoped.matchInput(onAnotherPort), "the exclusion's port applies to the pinned address too")
 }
+
+// The same pinned-address rule has to hold for a target inserted after the
+// exclusions are applied, which is the path a later input takes.
+func TestExclusionsCoverAPinnedTargetAddedLater(t *testing.T) {
+	input := newExcludeTestProvider(t, "https://kept.test/")
+
+	input.excludeTargets([]string{"192.0.2.7"})
+
+	later := contextargs.NewMetaInput()
+	later.Input = "https://pinned.test/"
+	later.CustomIP = "192.0.2.7"
+	input.setItem(later, nil)
+
+	require.EqualValues(t, 1, input.skippedCount, "the pinned target falls under the exclusion")
+	require.Equal(t, []string{"https://kept.test/"}, remainingInputs(input))
+}
