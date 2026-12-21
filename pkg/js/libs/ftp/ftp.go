@@ -117,10 +117,29 @@ func armDeadline(ctx context.Context, conn net.Conn, timeout time.Duration) func
 	if ctx == nil {
 		return func() {}
 	}
+	done := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
+		defer close(done)
 		_ = conn.SetDeadline(time.Now())
 	})
-	return func() { stop() }
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			if !stop() {
+				<-done
+			}
+		})
+	}
+}
+
+func probeFTPCommand(ctx context.Context, conn net.Conn, reader *bufio.Reader, cmd string) (int, error) {
+	stop := armDeadline(ctx, conn, defaultTimeout)
+	defer stop()
+	if _, err := fmt.Fprintf(conn, "%s\r\n", cmd); err != nil {
+		return 0, err
+	}
+	code, _, _, err := readResponse(reader)
+	return code, err
 }
 
 func contextErr(ctx context.Context, err error) error {
@@ -299,22 +318,33 @@ func IsFTP(ctx context.Context, host string, port int) (bool, error) {
 		return false, nil
 	}
 
-	// An SMTP server also greets with 220. Confirm FTP with an FTP-specific
-	// command and its reply before reporting the service as FTP.
-	stop = armDeadline(ctx, conn, defaultTimeout)
-	_, err = fmt.Fprintf(conn, "SYST\r\n")
-	var systCode int
-	if err == nil {
-		systCode, _, _, err = readResponse(reader)
+	// An SMTP server also greets with 220. Confirm FTP using FTP-specific
+	// commands and reply codes: SYST (215), falling back to FEAT (211, RFC 2389)
+	// and NOOP (200, RFC 959; SMTP replies 250) when SYST is unsupported.
+	probes := []struct {
+		cmd      string
+		wantCode int
+	}{
+		{cmd: "SYST", wantCode: 215},
+		{cmd: "FEAT", wantCode: 211},
+		{cmd: "NOOP", wantCode: 200},
 	}
-	stop()
-	if err != nil {
-		if ctx != nil && ctx.Err() != nil {
-			return false, ctx.Err()
+	for _, p := range probes {
+		probeCode, err := probeFTPCommand(ctx, conn, reader, p.cmd)
+		if err != nil {
+			if ctx != nil && ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			return false, nil
 		}
-		return false, nil
+		if probeCode == p.wantCode {
+			return true, nil
+		}
+		if probeCode != 500 && probeCode != 502 && probeCode != 530 {
+			return false, nil
+		}
 	}
-	return systCode == 215, nil
+	return false, nil
 }
 
 // GrabBanner connects to an FTP server and returns its 220 greeting banner.
@@ -522,7 +552,7 @@ func (c *Client) Login(ctx context.Context, username, password string) (bool, er
 		return false, err
 	}
 
-	if code == 230 || code == 202 {
+	if code == 230 {
 		return true, nil
 	}
 	if code != 331 && code != 332 {

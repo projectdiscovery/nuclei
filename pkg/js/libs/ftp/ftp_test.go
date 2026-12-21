@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -715,4 +716,198 @@ func TestFTPClient_LoginRejectsUnterminatedReply(t *testing.T) {
 	ok, err := client.Login(ctx, "admin", "secret")
 	require.Error(t, err)
 	require.False(t, ok)
+}
+
+type blockingDeadlineConn struct {
+	net.Conn
+	calls    atomic.Int32
+	entered  chan struct{}
+	release  chan struct{}
+	finished atomic.Bool
+}
+
+func (b *blockingDeadlineConn) SetDeadline(time.Time) error {
+	if b.calls.Add(1) == 2 {
+		close(b.entered)
+		<-b.release
+		b.finished.Store(true)
+	}
+	return nil
+}
+
+func TestArmDeadline_WaitsForStartedCallback(t *testing.T) {
+	conn := &blockingDeadlineConn{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stop := armDeadline(ctx, conn, time.Second)
+
+	cancel()
+	<-conn.entered
+
+	stopped := make(chan struct{})
+	go func() {
+		stop()
+		close(stopped)
+	}()
+
+	select {
+	case <-stopped:
+		t.Fatal("stop returned before started cancellation callback finished")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	close(conn.release)
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("stop did not return after cancellation callback finished")
+	}
+	require.True(t, conn.finished.Load())
+
+	// Repeated stop calls must be safe and non-blocking.
+	stop()
+}
+
+func TestIsFTP_FallbackWhenSYSTUnsupported(t *testing.T) {
+	tests := []struct {
+		name      string
+		greeting  string
+		responses map[string]string
+		wantFTP   bool
+	}{
+		{
+			name:     "SYST 502 falls back to FEAT 211",
+			greeting: "220 hardened-ftp Ready\r\n",
+			responses: map[string]string{
+				"SYST": "502 Command not implemented\r\n",
+				"FEAT": "211-Features:\r\n UTF8\r\n211 End\r\n",
+			},
+			wantFTP: true,
+		},
+		{
+			name:     "SYST and FEAT 502 fall back to NOOP 200",
+			greeting: "220 minimal-ftp Ready\r\n",
+			responses: map[string]string{
+				"SYST": "502 Command not implemented\r\n",
+				"FEAT": "502 Command not implemented\r\n",
+				"NOOP": "200 Command okay\r\n",
+			},
+			wantFTP: true,
+		},
+		{
+			name:     "SMTP server replying 250 to NOOP is rejected",
+			greeting: "220 mail.example.com ESMTP Postfix\r\n",
+			responses: map[string]string{
+				"SYST": "500 5.5.1 Command unrecognized\r\n",
+				"FEAT": "500 5.5.1 Command unrecognized\r\n",
+				"NOOP": "250 2.0.0 Ok\r\n",
+			},
+			wantFTP: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = ln.Close() })
+
+			go func() {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				_, _ = fmt.Fprint(conn, tt.greeting)
+				r := bufio.NewReader(conn)
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					cmd := strings.ToUpper(strings.TrimSpace(line))
+					reply, ok := tt.responses[cmd]
+					if !ok {
+						return
+					}
+					_, _ = fmt.Fprint(conn, reply)
+				}
+			}()
+
+			ctx := initFTPTestContext(t, "ftp-fallback-"+strings.ReplaceAll(tt.name, " ", "-"))
+			isFTP, err := IsFTP(ctx, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
+			require.NoError(t, err)
+			require.Equal(t, tt.wantFTP, isFTP)
+		})
+	}
+}
+
+func TestFTPClient_LoginUSER202RejectedAndPASS202Accepted(t *testing.T) {
+	t.Run("USER 202 is rejected", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ln.Close() })
+
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_, _ = fmt.Fprint(conn, "220 mock-ftp Ready\r\n")
+			if _, err := bufio.NewReader(conn).ReadString('\n'); err != nil {
+				return
+			}
+			_, _ = fmt.Fprint(conn, "202 Command not implemented, superfluous at this site.\r\n")
+		}()
+
+		ctx := initFTPTestContext(t, "ftp-user-202")
+		client := &Client{}
+		res, err := client.Connect(ctx, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
+		require.NoError(t, err)
+		require.True(t, res.Success)
+		t.Cleanup(func() { _ = client.Close() })
+
+		ok, err := client.Login(ctx, "admin", "secret")
+		require.Error(t, err)
+		require.False(t, ok)
+	})
+
+	t.Run("PASS 202 is accepted", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ln.Close() })
+
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_, _ = fmt.Fprint(conn, "220 mock-ftp Ready\r\n")
+			r := bufio.NewReader(conn)
+			if _, err := r.ReadString('\n'); err != nil {
+				return
+			}
+			_, _ = fmt.Fprint(conn, "331 Password required.\r\n")
+			if _, err := r.ReadString('\n'); err != nil {
+				return
+			}
+			_, _ = fmt.Fprint(conn, "202 Command not implemented, superfluous at this site.\r\n")
+		}()
+
+		ctx := initFTPTestContext(t, "ftp-pass-202")
+		client := &Client{}
+		res, err := client.Connect(ctx, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
+		require.NoError(t, err)
+		require.True(t, res.Success)
+		t.Cleanup(func() { _ = client.Close() })
+
+		ok, err := client.Login(ctx, "admin", "secret")
+		require.NoError(t, err)
+		require.True(t, ok)
+	})
 }
