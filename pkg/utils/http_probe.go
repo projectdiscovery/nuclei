@@ -80,7 +80,10 @@ func ProbeURLWithContext(ctx context.Context, input string, httpxclient *httpx.H
 
 // normalizeProbeInput rewrites unbracketed IPv6 literals to bracketed host form.
 func normalizeProbeInput(input string) string {
-	if strings.Contains(input, "://") || strings.HasPrefix(input, "[") {
+	if strings.HasPrefix(input, "[") {
+		return escapeBracketedZone(input)
+	}
+	if hasURLScheme(input) {
 		return input
 	}
 	host, suffix := splitAuthorityAndSuffix(input)
@@ -88,7 +91,46 @@ func normalizeProbeInput(input string) string {
 	if err != nil || !addr.Is6() {
 		return input
 	}
-	return fmt.Sprintf("[%s]%s", addr.String(), suffix)
+	return fmt.Sprintf("[%s]%s", escapeZone(addr.String()), suffix)
+}
+
+// hasURLScheme reports whether input has :// before any path, query, or
+// fragment delimiter.
+func hasURLScheme(input string) bool {
+	idx := strings.Index(input, "://")
+	if idx < 0 {
+		return false
+	}
+	delimiter := strings.IndexAny(input, "/?#")
+	return delimiter < 0 || idx < delimiter
+}
+
+func escapeZone(host string) string {
+	percent := strings.IndexByte(host, '%')
+	if percent < 0 || isPercentEscape(host[percent:]) {
+		return host
+	}
+	return host[:percent] + "%25" + escapeZone(host[percent+1:])
+}
+
+func escapeBracketedZone(input string) string {
+	end := strings.IndexByte(input, ']')
+	if end < 0 {
+		return input
+	}
+	percent := strings.IndexByte(input[:end], '%')
+	if percent < 0 || isPercentEscape(input[percent:end]) {
+		return input
+	}
+	return input[:percent] + "%25" + input[percent+1:]
+}
+
+func isPercentEscape(s string) bool {
+	if len(s) < 3 || s[0] != '%' {
+		return false
+	}
+	_, err := strconv.ParseUint(s[1:3], 16, 8)
+	return err == nil
 }
 
 func splitAuthorityAndSuffix(input string) (authority, suffix string) {
