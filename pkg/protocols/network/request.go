@@ -31,6 +31,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/replacer"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/unresolvedvars"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network/networkclientpool"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
@@ -541,10 +542,9 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		interactshURLs = result.InteractURLs
 
 		if err := expressions.ContainsUnresolvedVariables(data); err != nil {
-			gologger.Warning().Msgf("[%s] Could not make network request for %s: %v\n", request.options.TemplateID, actualAddress, err)
+			unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, actualAddress, err)
 			// Unresolved variables are a skip, not an error, as in http.
 			request.options.Progress.IncrementRequests()
-
 			return nil
 		}
 
@@ -766,6 +766,15 @@ func ConnReadNWithTimeout(conn net.Conn, n int64, timeout time.Duration) ([]byte
 		return reader.ConnReadNWithTimeout(conn, -1, timeout)
 	case 0:
 		n = 4096 // default buffer size
+	}
+	// Compile rejects a read-size below -1, but this function is exported, so a
+	// negative size other than -1 (read all) is refused here instead of letting
+	// make panic on it.
+	if n < 0 {
+		return nil, fmt.Errorf("invalid read size %d", n)
+	}
+	if n > maxReadSize {
+		return nil, fmt.Errorf("invalid read size %d: maximum is %d bytes", n, maxReadSize)
 	}
 	b := make([]byte, n)
 	_ = conn.SetDeadline(time.Now().Add(timeout))
