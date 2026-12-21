@@ -1822,22 +1822,40 @@ func (d *sendDeadline) Resume(waited time.Duration) {
 	d.timer.Reset(time.Until(d.deadline))
 }
 
-// extend moves the deadline out by waited, the time a redirect spent queueing
-// for its rate-limit slot before it was sent.
-func (d *sendDeadline) extend(waited time.Duration) {
-	if waited <= 0 {
-		return
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.deadline = d.deadline.Add(waited)
-	d.timer.Reset(time.Until(d.deadline))
-}
-
 // stop ends the deadline and releases the context.
 func (d *sendDeadline) stop() {
 	d.timer.Stop()
 	d.cancel(nil)
+}
+
+// sendDeadlineError is the error of an exchange the send clock ended. It matches
+// context.DeadlineExceeded, which is what the client's own clock reported before
+// the chain moved to a timer, and it still names the cause the clock fired with.
+type sendDeadlineError struct {
+	cause error
+}
+
+func (e *sendDeadlineError) Error() string { return e.cause.Error() }
+
+func (e *sendDeadlineError) Unwrap() []error {
+	return []error{context.DeadlineExceeded, e.cause}
+}
+
+// sendClockError classifies a failed exchange when the send clock is the one that
+// fired. The clock cancels its context rather than expiring it, so the client
+// hands the expiry back as context.Canceled, where callers read a deadline: give
+// it one back. A scan that stopped carries its own cancellation, which stays
+// context.Canceled.
+func sendClockError(sendClockCtx context.Context, err error) error {
+	if err == nil || sendClockCtx == nil || !stderrors.Is(err, context.Canceled) {
+		return err
+	}
+	cause := context.Cause(sendClockCtx)
+	if cause == nil || stderrors.Is(cause, context.Canceled) {
+		return err
+	}
+
+	return &sendDeadlineError{cause: cause}
 }
 
 // analyzerProbeTimeout bounds a probe the way the request itself is bounded:
@@ -1848,11 +1866,18 @@ func (request *Request) analyzerProbeTimeout(sendBudget time.Duration) time.Dura
 	if sendBudget > 0 {
 		return sendBudget
 	}
-	if request.options != nil && request.options.Options != nil {
-		return time.Duration(request.options.Options.Timeout) * time.Second
+	return request.clientClockTimeout()
+}
+
+// clientClockTimeout is the clock a client put on a whole exchange before the
+// chain moved to a deadline of its own: HttpTimeout, which stays set when
+// -timeout 0 leaves the chain with no budget of its own.
+func (request *Request) clientClockTimeout() time.Duration {
+	if request.options == nil || request.options.Options == nil {
+		return 0
 	}
 
-	return 0
+	return request.options.Options.GetTimeouts().HttpTimeout
 }
 
 // chainBudget is the budget a request's redirect chain gets when the client no
@@ -1866,6 +1891,12 @@ func (request *Request) chainBudget(budget time.Duration, cause error) time.Dura
 	}
 
 	chain := request.chainTimeout()
+	if chain <= 0 {
+		// -timeout 0 leaves the chain with no budget of its own, and the client
+		// keeps no clock: keep the bound the client clock gave, or the exchange
+		// would have none at all.
+		chain = request.clientClockTimeout()
+	}
 	if chain <= 0 {
 		return budget
 	}
@@ -2285,13 +2316,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	}
 	// A chain that ran out of time is a host that never answered, not a request
 	// that was called off. The clock above cancels its context, so the client
-	// hands the error back as context.Canceled and observeHostBackoff drops it
-	// as a cancelled sibling; give it the cause the clock carried so the host
-	// is slowed the way the old client clock slowed it.
-	if err != nil && resp == nil && sendClockCtx != nil && stderrors.Is(err, context.Canceled) {
-		if cause := context.Cause(sendClockCtx); cause != nil && !stderrors.Is(cause, context.Canceled) {
-			err = cause
-		}
+	// hands the error back as context.Canceled; give it the deadline
+	// classification the old client clock reported, and the cause the clock
+	// carried, so the host is slowed the way it was then.
+	if resp == nil {
+		err = sendClockError(sendClockCtx, err)
 	}
 	// A project-file hit never sets sent, and a pure HTTP cache hit did not
 	// contact the origin, so neither can move the delay. Record before dump

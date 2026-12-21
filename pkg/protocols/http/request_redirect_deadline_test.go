@@ -18,8 +18,9 @@ func TestSendDeadlineMovesOutByTheWaitThatHappened(t *testing.T) {
 	ctx, deadline := newSendDeadline(t.Context(), 300*time.Millisecond, nil)
 	t.Cleanup(deadline.stop)
 
+	deadline.Pause()
 	time.Sleep(150 * time.Millisecond)
-	deadline.extend(2 * time.Second)
+	deadline.Resume(2 * time.Second)
 
 	time.Sleep(300 * time.Millisecond)
 	require.NoError(t, ctx.Err(),
@@ -34,7 +35,10 @@ func TestSendDeadlineWithoutAWaitKeepsItsBudget(t *testing.T) {
 	ctx, deadline := newSendDeadline(t.Context(), 100*time.Millisecond, nil)
 	t.Cleanup(deadline.stop)
 
-	deadline.extend(0)
+	// the path a hop that never waits takes: the clock stops for a slot wait that
+	// lasted no time and restarts with nothing added
+	deadline.Pause()
+	deadline.Resume(0)
 
 	select {
 	case <-ctx.Done():
