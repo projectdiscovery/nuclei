@@ -110,14 +110,22 @@ func Resolve(expression string, data map[string]interface{}, ctx *dsl.EvalContex
 // empty are dropped from the returned expression, so the needles that are still
 // there decide the call.
 func ResolveForMatch(expression string, data map[string]interface{}, ctx *dsl.EvalContext) (string, bool, error) {
+	resolved, _, emptyNeedle, err := ResolveForMatchWithSource(expression, data, ctx)
+	return resolved, emptyNeedle, err
+}
+
+// ResolveForMatchWithSource is ResolveForMatch for callers that also bind
+// resolved date literals. It returns the source expression with the same
+// arguments dropped, so a source literal still pairs with its resolved literal.
+func ResolveForMatchWithSource(expression string, data map[string]interface{}, ctx *dsl.EvalContext) (string, string, bool, error) {
 	resolved, emptySpans, err := resolve(expression, data, ctx)
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 
-	rewritten, emptyNeedle := dropEmptyNeedles(expression, resolved, emptySpans)
+	rewritten, source, emptyNeedle := dropEmptyNeedles(expression, resolved, emptySpans)
 
-	return rewritten, emptyNeedle, nil
+	return rewritten, source, emptyNeedle, nil
 }
 
 // resolve returns the expression with its markers replaced, and the string
@@ -556,8 +564,8 @@ func spanStartsInsideLiteral(spans []stringLiteralSpan, start int) bool {
 
 // literalMarkerEnds records, for every opener in the span that has a matching
 // closing pair, the offset just past that pair. It walks the span once with a
-// stack of openers: a quote opens a string argument only inside a helper call,
-// and a backslash before a backslash or the literal's quote is an escape.
+// stack of openers: a quote opens a string argument only inside a helper call
+// of a marker, and a backslash before a quote or another backslash is an escape.
 func literalMarkerEnds(expression string, span stringLiteralSpan) map[int]int {
 	ends := make(map[int]int)
 	openers := make([]int, 0, 8)
@@ -570,7 +578,7 @@ func literalMarkerEnds(expression string, span stringLiteralSpan) map[int]int {
 		step := 1
 		if char == '\\' && index+1 < span.end {
 			next := expression[index+1]
-			if next == '\\' || next == span.quote {
+			if next == '\\' || next == '\'' || next == '"' {
 				char = next
 				step = 2
 			}
@@ -584,41 +592,60 @@ func literalMarkerEnds(expression string, span stringLiteralSpan) map[int]int {
 				escaped = true
 			case char == quote:
 				quote = 0
+				escaped = false
 			}
 			index += step
 			continue
 		}
 
-		if (char == '"' || char == '\'') && parenDepth > 0 {
-			quote = char
-			index += step
-			continue
-		}
+		if char == '{' && index+1 < span.end && expression[index+1] == '{' {
+			if isEscapedAt(expression, index) {
+				index++
 
-		if char == '(' {
-			parenDepth++
-			index += step
-			continue
-		}
-		if char == ')' && parenDepth > 0 {
-			parenDepth--
-			index += step
-			continue
-		}
-
-		next := index + step
-		if next < span.end && char == '{' && expression[next] == '{' {
+				continue
+			}
 			openers = append(openers, index)
-			index = next + 1
+			index += 2
+
 			continue
 		}
-		if next < span.end && char == '}' && expression[next] == '}' {
+		if char == '}' && index+1 < span.end && expression[index+1] == '}' {
 			if len(openers) > 0 {
-				ends[openers[len(openers)-1]] = next + 1
+				ends[openers[len(openers)-1]] = index + 2
 				openers = openers[:len(openers)-1]
+				if len(openers) == 0 {
+					parenDepth = 0
+					escaped = false
+				}
 			}
-			index = next + 1
+			index += 2
+
 			continue
+		}
+
+		// Literal text before a marker is not part of any helper call: a quote or
+		// parenthesis there must not keep a helper argument open past the marker's
+		// own quotes and braces.
+		if len(openers) > 0 {
+			if (char == '"' || char == '\'') && parenDepth > 0 {
+				quote = char
+				escaped = false
+				index += step
+
+				continue
+			}
+			if char == '(' {
+				parenDepth++
+				index += step
+
+				continue
+			}
+			if char == ')' && parenDepth > 0 {
+				parenDepth--
+				index += step
+
+				continue
+			}
 		}
 
 		index += step

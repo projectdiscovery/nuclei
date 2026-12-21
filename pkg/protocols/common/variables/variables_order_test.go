@@ -473,3 +473,96 @@ variables:
 	evaluated := cycled.Evaluate(map[string]interface{}{})
 	require.Equal(t, "1", evaluated["alias"])
 }
+
+// TestScopeSuppliedSelfKeyResolvesDependents covers a hyphenated value that
+// names itself when the scope supplies that exact key: the supplied key
+// resolves by lookup, so its operand edges are not a cycle and dependents still
+// resolve it.
+func TestScopeSuppliedSelfKeyResolvesDependents(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  alias: "{{first}}"
+  first: "{{a-b}}"
+  a-b: "{{a-b}}"
+  a: "{{alias}}"
+  b: "2"
+`)
+
+	require.Equal(t, []string{"b", "a-b", "first", "alias", "a"}, variables.evalOrder)
+
+	got := variables.EvaluateScope(NewScope().AddData(map[string]interface{}{"a-b": "saved"})).Values
+	require.Equal(t, "saved", got["alias"])
+	require.Equal(t, "saved", got["first"])
+	require.Equal(t, "saved", got["a-b"])
+	require.Equal(t, "saved", got["a"])
+	require.Equal(t, "2", got["b"])
+}
+
+// TestScopeSuppliedKeyResolvesNestedSelfMarker covers a value that holds its own
+// key in a nested marker inside a helper call: with the scope supplying that
+// key, the nested marker resolves by lookup and the dependents get the supplied
+// value.
+func TestScopeSuppliedKeyResolvesNestedSelfMarker(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  alias: "{{first}}"
+  first: "{{a-b}}"
+  a-b: "{{concat('{{a-b}}', '-x')}}"
+  a: "{{alias}}"
+  b: "2"
+`)
+
+	require.Equal(t, []string{"a-b", "b", "first", "alias", "a"}, variables.evalOrder)
+
+	got := variables.EvaluateScope(NewScope().AddData(map[string]interface{}{"a-b": "saved"})).Values
+	require.Equal(t, "saved", got["alias"])
+	require.Equal(t, "saved", got["first"])
+	require.Equal(t, "saved", got["a-b"])
+	require.Equal(t, "saved", got["a"])
+	require.Equal(t, "2", got["b"])
+}
+
+// TestOrderIncludesMapKeys covers a top-level map value whose key names another
+// variable: both evaluation paths stringify the whole map, so the key is a
+// dependency and the variable it names comes first.
+func TestOrderIncludesMapKeys(t *testing.T) {
+	for name, value := range map[string]interface{}{
+		"string map":    map[string]interface{}{"{{second}}": "v"},
+		"interface map": map[interface{}]interface{}{"{{second}}": "v"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			variables := decodeVariables(t, `
+variables:
+  first: "placeholder"
+`)
+			variables.Set("first", value)
+			variables.Set("second", "value")
+
+			require.Equal(t, []string{"second", "first"}, variables.orderByReference())
+
+			got := variables.Evaluate(map[string]interface{}{})
+			require.Equal(t, "map[value:v]", got["first"])
+		})
+	}
+}
+
+// TestArrayDependencyOutsideCycleIsKept covers an array edge that is not part of
+// the cycle between another array and the length it reads: only the cyclic array
+// edge is dropped, so the array that reads a later string still renders after
+// it.
+func TestArrayDependencyOutsideCycleIsKept(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  other: ["{{after}}"]
+  after: "{{alias}}-tail"
+  alias: "{{len(items)}}"
+  items: ["{{alias}}"]
+`)
+
+	require.Equal(t, []string{"items", "alias", "after", "other"}, variables.evalOrder)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "1", got["alias"])
+	require.Equal(t, "1-tail", got["after"])
+	require.Equal(t, []interface{}{"1-tail"}, got["other"])
+}

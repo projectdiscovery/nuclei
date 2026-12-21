@@ -724,7 +724,7 @@ func braceReferences(data string, matches [][]string, declared map[string]struct
 				if nameOffset < 0 {
 					nameOffset = 0
 				}
-				nestedReads = braceReferences(match[1], nestedMatches, declared, self)
+				nestedReads = braceReferences(match[1], nestedMatches, declared, "")
 				for index := range nestedReads {
 					nestedReads[index].pos += pos + nameOffset
 				}

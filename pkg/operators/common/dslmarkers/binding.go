@@ -92,6 +92,12 @@ func BindTimeLiterals(source, expression string, data map[string]interface{}, so
 		if _, isTime := result.(float64); !isTime {
 			continue
 		}
+		// date_time reads its optional second argument as a Unix time value,
+		// which the expression language gives a date literal directly. Binding it
+		// as a text parameter would turn the date into a string it cannot parse.
+		if isDateTimeTimeArgument(expression, start) {
+			continue
+		}
 
 		if usedNames == nil {
 			usedNames = resolvedStringParameterNames(expression)
@@ -159,6 +165,67 @@ const resolvedStringParameterPrefix = "nucleiResolvedString"
 // binding written next to it would be read as one longer name.
 func isParameterNameByte(b byte) bool {
 	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+}
+
+// isDateTimeTimeArgument reports whether the literal starting at literalStart
+// is the optional second argument of a date_time call.
+func isDateTimeTimeArgument(expression string, literalStart int) bool {
+	type callFrame struct {
+		name string
+		arg  int
+	}
+
+	var stack []callFrame
+	for index := 0; index < literalStart; {
+		char := expression[index]
+		if char == '\'' || char == '"' {
+			index++
+			for index < literalStart {
+				if expression[index] == '\\' && index+1 < literalStart {
+					index += 2
+					continue
+				}
+				if expression[index] == char {
+					index++
+					break
+				}
+				index++
+			}
+			continue
+		}
+
+		switch char {
+		case '(':
+			nameEnd := index - 1
+			for nameEnd >= 0 && (expression[nameEnd] == ' ' || expression[nameEnd] == '\t' || expression[nameEnd] == '\n' || expression[nameEnd] == '\r') {
+				nameEnd--
+			}
+			nameStart := nameEnd + 1
+			for nameEnd >= 0 && isParameterNameByte(expression[nameEnd]) {
+				nameEnd--
+			}
+			stack = append(stack, callFrame{name: expression[nameEnd+1 : nameStart]})
+		case ',':
+			if len(stack) > 0 {
+				stack[len(stack)-1].arg++
+			}
+		case ')':
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+		}
+		index++
+	}
+
+	for index := len(stack) - 1; index >= 0; index-- {
+		if stack[index].name == "" {
+			continue
+		}
+
+		return stack[index].arg == 1 && normalizeFunctionName(stack[index].name) == "datetime"
+	}
+
+	return false
 }
 
 // markedStringLiterals reports for each string literal in the source

@@ -77,6 +77,9 @@ func (variables *Variable) UnmarshalYAML(unmarshal func(interface{}) error) erro
 	evaluated := variables.Evaluate(map[string]interface{}{})
 
 	for k, v := range evaluated {
+		if original, ok := variables.Get(k); ok && keepUnresolvedValue(original, v) {
+			continue
+		}
 		variables.setDecoded(k, v)
 	}
 
@@ -102,10 +105,24 @@ func (variables *Variable) UnmarshalJSON(data []byte) error {
 	evaluated := variables.Evaluate(map[string]interface{}{})
 
 	for k, v := range evaluated {
+		if original, ok := variables.Get(k); ok && keepUnresolvedValue(original, v) {
+			continue
+		}
 		variables.setDecoded(k, v)
 	}
 
 	return nil
+}
+
+// keepUnresolvedValue reports whether an eager evaluation still holds a complete
+// marker, so the written value stays available for a later evaluation.
+func keepUnresolvedValue(original, evaluated interface{}) bool {
+	originalText := types.ToString(original)
+	evaluatedText := types.ToString(evaluated)
+
+	return strings.Contains(originalText, marker.ParenthesisOpen) &&
+		strings.Contains(evaluatedText, marker.ParenthesisOpen) &&
+		strings.Contains(evaluatedText, marker.ParenthesisClose)
 }
 
 // Evaluate returns a finished map of variables based on set values
@@ -473,8 +490,10 @@ func (variables *Variable) runtimeDependent() map[string]bool {
 	})
 
 	index := make(map[string]int, len(names))
+	declared := make(map[string]struct{}, len(names))
 	for i, name := range names {
 		index[name] = i
+		declared[name] = struct{}{}
 	}
 
 	reads := make([][]int, len(names))
@@ -490,7 +509,7 @@ func (variables *Variable) runtimeDependent() map[string]bool {
 			runtime[i] = true
 		}
 
-		for _, reference := range analysis.Names {
+		for _, reference := range expressions.ReferencedNamesForValue(values[name], declared, name) {
 			j, ok := index[reference]
 			if !ok {
 				runtime[i] = true
@@ -539,24 +558,24 @@ func (variables *Variable) runtimeDependent() map[string]bool {
 func (variables *Variable) orderByReference() []string {
 	names := make([]string, 0, variables.Len())
 	values := make(map[string]string, variables.Len())
-	ownValues := make(map[string]string, variables.Len())
+	arrayNodes := make([]bool, 0, variables.Len())
 
 	variables.ForEach(func(key string, value interface{}) {
 		names = append(names, key)
 
-		// An array's elements are rendered when the variable is evaluated, so a
-		// marker inside one is a dependency of this variable and has to be
-		// resolved before it. A dependency a template cannot honour, because it
-		// closes a cycle with a value that reads this one, is dropped below.
-		values[key] = renderableText(value)
-
+		// An array's elements are rendered as data, so a marker inside one
+		// depends on the variables its string elements name. A map value is
+		// rendered through types.ToString, which includes its keys too, so a
+		// marker in a key is a dependency of the variable that holds it.
 		if isDataValue(value) {
-			ownValues[key] = ""
+			values[key] = renderableText(value)
+			arrayNodes = append(arrayNodes, true)
 
 			return
 		}
 
-		ownValues[key] = types.ToString(value)
+		values[key] = types.ToString(value)
+		arrayNodes = append(arrayNodes, false)
 	})
 
 	index := make(map[string]int, len(names))
@@ -567,24 +586,31 @@ func (variables *Variable) orderByReference() []string {
 	}
 
 	reads := make([][]int, len(names))
-	strongReads := make([][]int, len(names))
+	selfEdges := make([][]int, len(names))
 	for i, name := range names {
-		for _, reference := range expressions.ReferencedNamesForValue(values[name], declared, name) {
+		for _, reference := range expressions.ReferencedNamesWithDeclared(values[name], declared) {
 			if j, ok := index[reference]; ok && j != i {
 				reads[i] = append(reads[i], j)
 			}
 		}
 
-		for _, reference := range expressions.ReferencedNamesForValue(ownValues[name], declared, name) {
-			if j, ok := index[reference]; ok && j != i {
-				strongReads[i] = append(strongReads[i], j)
+		// A marker whose whole text names the variable itself reads its operands
+		// as an expression while its exact key is missing. Those edges are only
+		// needed when no cycle blocks them, so they are dropped on a cycle fallback.
+		for _, reference := range expressions.ReferencedNamesForValue(values[name], declared, name) {
+			j, ok := index[reference]
+			if !ok || j == i || containsIndex(reads[i], j) {
+				continue
 			}
+			reads[i] = append(reads[i], j)
+			selfEdges[i] = append(selfEdges[i], j)
 		}
 	}
 
 	order := make([]string, 0, len(names))
 	done := make([]bool, len(names))
-	droppedArrayReads := false
+	droppedArrayCycles := false
+	droppedSelfEdges := false
 
 	for len(order) < len(names) {
 		progressed := false
@@ -603,15 +629,25 @@ func (variables *Variable) orderByReference() []string {
 			continue
 		}
 
-		// What is left reads itself in a cycle. An edge that only comes from the
-		// contents of an array is dropped first: those contents are rendered as
-		// data, and a cycle through them cannot resolve, while the value that
-		// reads the array is written as a plain string and can.
-		if !droppedArrayReads {
-			droppedArrayReads = true
-			reads = strongReads
+		// What is left reads itself in a cycle. An edge from an array's contents
+		// that is part of a cycle is dropped first: those contents are rendered
+		// as data, while a value that reads the array can still resolve. An array
+		// edge outside the cycle is kept so its dependency still orders it.
+		if !droppedArrayCycles {
+			droppedArrayCycles = true
+			if dropCyclicArrayEdges(reads, arrayNodes) {
+				continue
+			}
+		}
 
-			continue
+		// A self-named marker whose operands close a cycle is next: when the scope
+		// supplies the exact key, the marker resolves by that key and does not
+		// read its operands, so dropping those edges breaks the false cycle.
+		if !droppedSelfEdges {
+			droppedSelfEdges = true
+			if dropEdges(reads, selfEdges) {
+				continue
+			}
 		}
 
 		// What is left reads itself in a cycle: keep the written order.
@@ -626,6 +662,104 @@ func (variables *Variable) orderByReference() []string {
 	}
 
 	return order
+}
+
+// dropCyclicArrayEdges removes the array-content edges that close a cycle.
+func dropCyclicArrayEdges(reads [][]int, arrayNodes []bool) bool {
+	drops := make([][]int, len(reads))
+	changed := false
+
+	for i, targets := range reads {
+		if !arrayNodes[i] {
+			continue
+		}
+		for _, j := range targets {
+			if readReaches(reads, j, i) {
+				drops[i] = append(drops[i], j)
+				changed = true
+			}
+		}
+	}
+
+	if !changed {
+		return false
+	}
+
+	for i, targets := range drops {
+		if len(targets) == 0 {
+			continue
+		}
+		kept := make([]int, 0, len(reads[i]))
+		for _, j := range reads[i] {
+			if !containsIndex(targets, j) {
+				kept = append(kept, j)
+			}
+		}
+		reads[i] = kept
+	}
+
+	return changed
+}
+
+// readReaches reports whether target is reachable from start through reads.
+func readReaches(reads [][]int, start, target int) bool {
+	if start == target {
+		return true
+	}
+
+	visited := make([]bool, len(reads))
+	visited[start] = true
+	stack := []int{start}
+
+	for len(stack) > 0 {
+		last := len(stack) - 1
+		node := stack[last]
+		stack = stack[:last]
+
+		for _, next := range reads[node] {
+			if next == target {
+				return true
+			}
+			if !visited[next] {
+				visited[next] = true
+				stack = append(stack, next)
+			}
+		}
+	}
+
+	return false
+}
+
+// dropEdges removes the listed edges from reads and reports whether any went.
+func dropEdges(reads, edges [][]int) bool {
+	changed := false
+
+	for i, targets := range edges {
+		if len(targets) == 0 {
+			continue
+		}
+		kept := make([]int, 0, len(reads[i]))
+		for _, j := range reads[i] {
+			if containsIndex(targets, j) {
+				changed = true
+				continue
+			}
+			kept = append(kept, j)
+		}
+		reads[i] = kept
+	}
+
+	return changed
+}
+
+func containsIndex(list []int, target int) bool {
+	for _, item := range list {
+		if item == target {
+			return true
+		}
+	}
+
+	return false
 }
 
 // readsResolved reports whether every variable a value reads has been evaluated.

@@ -169,3 +169,54 @@ func TestExtractDSLReadsAMarkerAfterACrossLiteralCandidate(t *testing.T) {
 	got := extractor.ExtractDSL(map[string]interface{}{"name": "alice"})
 	require.Equal(t, map[string]struct{}{"{{ALICE}}alice": {}}, got)
 }
+
+// TestExtractDSLDateTimeKeepsTemplateDateAsTime covers a marker that resolves
+// to a date inside the optional time argument of date_time: the argument has to
+// keep the time value the expression language gives the literal.
+func TestExtractDSLDateTimeKeepsTemplateDateAsTime(t *testing.T) {
+	extractor := compileDSLExtractor(t, `date_time('%Y', '{{date}}') == '2026'`)
+
+	got := extractor.ExtractDSL(map[string]interface{}{"date": "2026-01-01"})
+	require.Equal(t, map[string]struct{}{"true": {}}, got)
+}
+
+// TestExtractDSLReadsMarkerAfterLiteralPrefix covers a marker that follows a
+// literal holding a quote and a parenthesis: state from the literal before the
+// marker must not leave the marker's helper call open.
+func TestExtractDSLReadsMarkerAfterLiteralPrefix(t *testing.T) {
+	extractor := compileDSLExtractor(t, `contains(body, "('{{concat(\"{\", name)}}")`)
+
+	got := extractor.ExtractDSL(map[string]interface{}{"name": "alice", "body": "('{alice"})
+	require.Equal(t, map[string]struct{}{"true": {}}, got)
+}
+
+// TestExtractDSLReadsMarkerAfterEscapedOpener covers an escaped opening brace
+// pair followed by a marker whose opener overlaps it: the escaped pair is
+// skipped one byte at a time so the real opener is still found.
+func TestExtractDSLReadsMarkerAfterEscapedOpener(t *testing.T) {
+	extractor := compileDSLExtractor(t, `contains(body, "\{{{concat(\"{\", name)}}")`)
+
+	got := extractor.ExtractDSL(map[string]interface{}{"name": "alice", "body": "{{alice"})
+	require.Equal(t, map[string]struct{}{"true": {}}, got)
+}
+
+// TestExtractDSLDecodesOtherQuoteEscapes covers escaped quotes of the other kind
+// inside a marker literal and inside a helper argument, so the marker's closing
+// pair is still recorded.
+func TestExtractDSLDecodesOtherQuoteEscapes(t *testing.T) {
+	data := map[string]interface{}{"name": "alice", "body": "{alice"}
+	for _, tc := range []struct {
+		expression string
+		want       string
+	}{
+		{expression: `to_upper("{{concat(\'{{\', name)}}")`, want: "{{ALICE"},
+		{expression: `contains(body, '{{concat(\"{\", name)}}')`, want: "true"},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			extractor := compileDSLExtractor(t, tc.expression)
+
+			got := extractor.ExtractDSL(data)
+			require.Equal(t, map[string]struct{}{tc.want: {}}, got)
+		})
+	}
+}

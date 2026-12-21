@@ -513,7 +513,7 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 		source := expression.String()
 		values := data
 		if dslmarkers.HasMarkers(source) {
-			resolvedExpression, emptyNeedle, err := dslmarkers.ResolveForMatch(source, data, ctx)
+			resolvedExpression, bindingSource, emptyNeedle, err := dslmarkers.ResolveForMatchWithSource(source, data, ctx)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
 				if matcher.condition == ANDCondition {
@@ -537,7 +537,7 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 			// read a date-shaped value as a TIME constant, so the literal is bound
 			// as a string parameter instead. A literal the template wrote stays a
 			// TIME constant, as the expression language reads it.
-			resolvedExpression, values = dslmarkers.BindTimeLiterals(source, resolvedExpression, data, compiledExpression.Vars())
+			resolvedExpression, values = dslmarkers.BindTimeLiterals(bindingSource, resolvedExpression, data, compiledExpression.Vars())
 			expression, err = govaluate.NewEvaluableExpressionWithFunctions(resolvedExpression, dsl.HelperFunctions)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
