@@ -2,8 +2,9 @@ package authx
 
 import (
 	"net/http"
-	"slices"
+	"strings"
 
+	httputil "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils/http"
 	"github.com/projectdiscovery/retryablehttp-go"
 )
 
@@ -32,26 +33,43 @@ func (s *CookiesAuthStrategy) ApplyOnRR(req *retryablehttp.Request) {
 }
 
 func applyCookies(req *http.Request, cookies []Cookie) {
-	existingCookies := req.Cookies()
-	for _, newCookie := range cookies {
-		existingCookies = slices.DeleteFunc(existingCookies, func(existing *http.Cookie) bool {
-			return existing.Name == newCookie.Key
-		})
+	configured := make(map[string]struct{}, len(cookies))
+	for _, cookie := range cookies {
+		configured[cookie.Key] = struct{}{}
 	}
 
-	// Clear and reset remaining cookies
-	req.Header.Del("Cookie")
-	for _, cookie := range existingCookies {
-		req.AddCookie(cookie)
+	// Filter raw header parts so differently cased Cookie headers are found
+	// and unrelated values that net/http cannot parse survive unchanged.
+	var retained []string
+	for key, values := range req.Header {
+		if !strings.EqualFold(key, "Cookie") {
+			continue
+		}
+		delete(req.Header, key)
+		for _, value := range values {
+			for _, part := range httputil.SplitCookieHeader(value) {
+				name, _, _ := strings.Cut(part, "=")
+				name = strings.TrimSpace(name)
+				if _, ok := configured[name]; ok {
+					continue
+				}
+				if part = strings.TrimSpace(part); part != "" {
+					retained = append(retained, part)
+				}
+			}
+		}
 	}
-	// Add new cookies
+
 	var names []string
 	for _, cookie := range cookies {
-		req.AddCookie(&http.Cookie{
+		retained = append(retained, (&http.Cookie{
 			Name:  cookie.Key,
 			Value: cookie.Value,
-		})
+		}).String())
 		names = append(names, cookie.Key)
+	}
+	if len(retained) > 0 {
+		req.Header.Set("Cookie", strings.Join(retained, "; "))
 	}
 	markCookieAuth(req, names)
 }
