@@ -815,3 +815,54 @@ func TestExecuteAllSelfContainedCallbackReportsMatchOnlyWithResults(t *testing.T
 		})
 	}
 }
+
+// The template goroutine holds a slot of the scan's pool while it runs, so
+// refreshing the pool there makes a shrinking resize wait for that slot, and
+// the scan stops until its context is cancelled. The input size comes from the
+// pool's config instead, which the dispatcher refreshed before it dispatched.
+func TestExecuteTemplateWithTargetsDoesNotWaitOnTheSlotItHolds(t *testing.T) {
+	opts := &types.Options{
+		TemplateThreads:         2,
+		HeadlessTemplateThreads: 1,
+		BulkSize:                1,
+		HeadlessBulkSize:        1,
+		Logger:                  gologger.DefaultLogger,
+	}
+	e := New(opts)
+	e.SetExecuterOptions(&protocols.ExecutorOptions{Logger: e.Logger, ResumeCfg: types.NewResumeCfg(), ProtocolType: tmpltypes.HTTPProtocol})
+	pool := e.GetWorkPool()
+
+	// the scan runs with every slot of its pool taken, as it does at full load,
+	// and this template is one of the holders
+	ctx := context.Background()
+	slots := pool.Default.Size
+	for range slots {
+		if err := pool.Default.AddWithContext(ctx); err != nil {
+			t.Fatalf("could not take a slot: %s", err)
+		}
+	}
+	defer func() {
+		for range slots {
+			pool.Default.Done()
+		}
+	}()
+
+	// -c drops to 1 while the template runs
+	opts.TemplateThreads = 1
+
+	tpl := &templates.Template{}
+	tpl.Executer = &slowExecuter{}
+
+	var matched atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		e.executeTemplateWithTargets(ctx, pool, tpl, &fakeTargetProvider{}, &matched)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("executeTemplateWithTargets waited on the slot it holds")
+	}
+}
