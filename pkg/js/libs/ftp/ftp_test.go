@@ -807,6 +807,37 @@ func TestIsFTP_FallbackWhenSYSTUnsupported(t *testing.T) {
 			},
 			wantFTP: false,
 		},
+		{
+			name:     "SYST 530 falls back to FEAT 211",
+			greeting: "220 ftp Ready\r\n",
+			responses: map[string]string{
+				"SYST": "530 Please login with USER and PASS.\r\n",
+				"FEAT": "211-Features:\r\n UTF8\r\n211 End\r\n",
+			},
+			wantFTP: true,
+		},
+		{
+			name:     "530 to every command before login is confirmed by USER 331",
+			greeting: "220 locked-ftp Ready\r\n",
+			responses: map[string]string{
+				"SYST":           "530 Please login with USER and PASS.\r\n",
+				"FEAT":           "530 Please login with USER and PASS.\r\n",
+				"NOOP":           "530 Please login with USER and PASS.\r\n",
+				"USER ANONYMOUS": "331 Please specify the password.\r\n",
+			},
+			wantFTP: true,
+		},
+		{
+			name:     "SMTP server replying 530 to every command is rejected",
+			greeting: "220 mail.example.com ESMTP\r\n",
+			responses: map[string]string{
+				"SYST":           "530 5.7.0 Must issue a STARTTLS command first\r\n",
+				"FEAT":           "530 5.7.0 Must issue a STARTTLS command first\r\n",
+				"NOOP":           "530 5.7.0 Must issue a STARTTLS command first\r\n",
+				"USER ANONYMOUS": "530 5.7.0 Must issue a STARTTLS command first\r\n",
+			},
+			wantFTP: false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -843,6 +874,50 @@ func TestIsFTP_FallbackWhenSYSTUnsupported(t *testing.T) {
 			require.Equal(t, tt.wantFTP, isFTP)
 		})
 	}
+}
+
+func TestIsFTP_SharesOneDeadlineAcrossProbes(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	// Each reply arrives within a single probe timeout, but SYST and FEAT
+	// together take longer than defaultTimeout.
+	delay := defaultTimeout*6/10 + 100*time.Millisecond
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = fmt.Fprint(conn, "220 slow-ftp Ready\r\n")
+		r := bufio.NewReader(conn)
+		replies := map[string]string{
+			"SYST": "502 Command not implemented\r\n",
+			"FEAT": "211-Features:\r\n UTF8\r\n211 End\r\n",
+		}
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				return
+			}
+			reply, ok := replies[strings.ToUpper(strings.TrimSpace(line))]
+			if !ok {
+				return
+			}
+			time.Sleep(delay)
+			if _, err := fmt.Fprint(conn, reply); err != nil {
+				return
+			}
+		}
+	}()
+
+	ctx := initFTPTestContext(t, "ftp-shared-deadline")
+	start := time.Now()
+	isFTP, err := IsFTP(ctx, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
+	require.NoError(t, err)
+	require.False(t, isFTP)
+	require.Less(t, time.Since(start), defaultTimeout+2*time.Second)
 }
 
 func TestFTPClient_LoginUSER202RejectedAndPASS202Accepted(t *testing.T) {

@@ -132,8 +132,8 @@ func armDeadline(ctx context.Context, conn net.Conn, timeout time.Duration) func
 	}
 }
 
-func probeFTPCommand(ctx context.Context, conn net.Conn, reader *bufio.Reader, cmd string) (int, error) {
-	stop := armDeadline(ctx, conn, defaultTimeout)
+func probeFTPCommand(ctx context.Context, conn net.Conn, reader *bufio.Reader, cmd string, timeout time.Duration) (int, error) {
+	stop := armDeadline(ctx, conn, timeout)
 	defer stop()
 	if _, err := fmt.Fprintf(conn, "%s\r\n", cmd); err != nil {
 		return 0, err
@@ -305,6 +305,8 @@ func IsFTP(ctx context.Context, host string, port int) (bool, error) {
 	// A peer that sends no well-formed FTP reply is not FTP; only a cancelled
 	// or expired ctx is reported as an error.
 	reader := bufio.NewReaderSize(conn, 4096)
+	// One deadline bounds the greeting and every probe together.
+	deadline := time.Now().Add(defaultTimeout)
 	stop := armDeadline(ctx, conn, defaultTimeout)
 	code, _, _, err := readResponse(reader)
 	stop()
@@ -329,8 +331,9 @@ func IsFTP(ctx context.Context, host string, port int) (bool, error) {
 		{cmd: "FEAT", wantCode: 211},
 		{cmd: "NOOP", wantCode: 200},
 	}
+	var probeCode int
 	for _, p := range probes {
-		probeCode, err := probeFTPCommand(ctx, conn, reader, p.cmd)
+		probeCode, err = probeFTPCommand(ctx, conn, reader, p.cmd, time.Until(deadline))
 		if err != nil {
 			if ctx != nil && ctx.Err() != nil {
 				return false, ctx.Err()
@@ -343,6 +346,18 @@ func IsFTP(ctx context.Context, host string, port int) (bool, error) {
 		if probeCode != 500 && probeCode != 502 && probeCode != 530 {
 			return false, nil
 		}
+	}
+	// A server that requires login before any other command replies 530 to
+	// all of the above; its reply to USER (331, 332 or 230) still marks it FTP.
+	if probeCode == 530 {
+		probeCode, err = probeFTPCommand(ctx, conn, reader, "USER anonymous", time.Until(deadline))
+		if err != nil {
+			if ctx != nil && ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			return false, nil
+		}
+		return probeCode == 331 || probeCode == 332 || probeCode == 230, nil
 	}
 	return false, nil
 }
