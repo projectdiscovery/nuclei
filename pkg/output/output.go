@@ -713,7 +713,7 @@ func (w *StandardWriter) Request(templatePath, input, requestType string, reques
 		w.recordArtifactError("trace-log", traceErr)
 	} else if trace != nil {
 		if _, err := trace.Write(data); err != nil {
-			w.recordArtifactError("output", err)
+			w.recordArtifactError("trace-log", err)
 		}
 	}
 
@@ -722,7 +722,7 @@ func (w *StandardWriter) Request(templatePath, input, requestType string, reques
 			w.recordArtifactError("error-log", errorErr)
 		} else if errorLog != nil {
 			if _, err := errorLog.Write(data); err != nil {
-				w.recordArtifactError("output", err)
+				w.recordArtifactError("error-log", err)
 			}
 		}
 	}
@@ -790,9 +790,18 @@ func (w *StandardWriter) Close() {
 	// A scan that found nothing still leaves the empty output file the flags
 	// asked for, so every artifact is opened once here, then closed with the
 	// rest of the scan's files by the registry.
-	for _, pending := range []*artifact{w.outputArtifact, w.traceArtifact, w.errorArtifact} {
-		if _, err := pending.open(); err != nil {
-			w.recordArtifactError("output", err)
+	// Each artifact keeps its own failure: one shared key would report the first
+	// and hide the rest.
+	for _, pending := range []struct {
+		artifact *artifact
+		name     string
+	}{
+		{w.outputArtifact, "output"},
+		{w.traceArtifact, "trace-log"},
+		{w.errorArtifact, "error-log"},
+	} {
+		if _, err := pending.artifact.open(); err != nil {
+			w.recordArtifactError(pending.name, err)
 		}
 	}
 	if w.store != nil {
