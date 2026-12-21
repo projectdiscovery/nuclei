@@ -301,7 +301,7 @@ func (r *requestGenerator) makeSelfContainedRequest(ctx context.Context, input *
 	if err := expressions.ContainsUnresolvedVariables(data); err != nil && !r.request.SkipVariablesCheck {
 		// early exit: if there are any unresolved variables in `path` after evaluation
 		// then return early since this will definitely fail
-		return nil, errkit.Newf("unresolved variables `%v` found in request", data)
+		return nil, fmt.Errorf("%w `%v` found in request", expressions.ErrUnresolvedVariables, data)
 	}
 
 	urlx, err := urlutil.ParseURL(data, true)
@@ -427,7 +427,7 @@ func (r *requestGenerator) staleValues(authored, payloadText, urlValues map[stri
 		}
 	}
 
-	r.request.options.Variables.ForEach(mark)
+	r.request.options.Variables.ForEachInOrder(mark)
 
 	for name, text := range payloadText {
 		mark(name, text)
@@ -445,7 +445,7 @@ func (r *requestGenerator) requestLineURL(line string) (*urlutil.URL, error) {
 	}
 
 	if err := expressions.ContainsUnresolvedVariables(parts[1]); err != nil && !r.request.SkipVariablesCheck {
-		return nil, errkit.Newf("unresolved variables `%v` found in request", parts[1])
+		return nil, fmt.Errorf("%w `%v` found in request", expressions.ErrUnresolvedVariables, parts[1])
 	}
 
 	parsed, err := urlutil.ParseURL(parts[1], true)
@@ -794,7 +794,7 @@ func (r *requestGenerator) fillRequest(req *retryablehttp.Request, values map[st
 
 func (r *requestGenerator) renderText(text string, values map[string]interface{}) (string, error) {
 	result, err := render.Render(render.Input{
-		Options:      r.options.GetOptions(),
+		EvalContext:  r.options.EvalContext(),
 		Text:         text,
 		Values:       values,
 		Interactsh:   r.options.Interactsh,
