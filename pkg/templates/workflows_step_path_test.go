@@ -1,0 +1,44 @@
+package templates
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestStepPathFromWorkflow(t *testing.T) {
+	cases := []struct {
+		name         string
+		workflowPath string
+		stepPath     string
+		want         string
+	}{
+		{"a step next to its workflow", "templates/workflows/a.yaml", "leaf.yaml", "templates/workflows/leaf.yaml"},
+		{"a step in a subdirectory", "templates/workflows/a.yaml", "sub/leaf.yaml", "templates/workflows/sub/leaf.yaml"},
+		{"an absolute step is left alone", "templates/workflows/a.yaml", "/opt/leaf.yaml", "/opt/leaf.yaml"},
+		{"a step url is left alone", "templates/workflows/a.yaml", "https://example.com/leaf.yaml", "https://example.com/leaf.yaml"},
+		// The parser fetches a URL as given, so a scheme written in upper case
+		// still names a URL and must not be resolved against the workflow.
+		{"a step url in upper case is left alone", "templates/workflows/a.yaml", "HTTP://example.com/leaf.yaml", "HTTP://example.com/leaf.yaml"},
+		{"a workflow url leaves the step alone", "https://example.com/a.yaml", "leaf.yaml", "leaf.yaml"},
+		{"a workflow url in upper case leaves the step alone", "HTTPS://example.com/a.yaml", "leaf.yaml", "leaf.yaml"},
+		{"no step", "templates/workflows/a.yaml", "", ""},
+		{"no workflow", "", "leaf.yaml", "leaf.yaml"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, stepPathFromWorkflow(tc.workflowPath, tc.stepPath))
+		})
+	}
+}
+
+// A workflow path from an FS-backed catalog names its file with slashes, and the
+// joined path is resolved through the same catalog, so the separator stays a
+// slash rather than becoming an OS separator on Windows.
+func TestStepPathFromWorkflowKeepsCatalogSlashes(t *testing.T) {
+	got := stepPathFromWorkflow("templates/workflows/a.yaml", "leaf.yaml")
+
+	require.Equal(t, "templates/workflows/leaf.yaml", got)
+	require.NotContains(t, got, `\`, "the catalog resolves slash-separated names")
+}

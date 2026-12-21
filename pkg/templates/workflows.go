@@ -1,6 +1,7 @@
 package templates
 
 import (
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -113,12 +114,22 @@ func stepPathFromWorkflow(workflowPath, stepPath string) string {
 	if isTemplateURL(stepPath) || isTemplateURL(workflowPath) {
 		return stepPath
 	}
+	if !strings.ContainsRune(workflowPath, '\\') {
+		// A workflow named with slashes comes from an FS-backed catalog, which
+		// names its files the same way, and the joined path is resolved through
+		// it: joining with the OS separator would name a file the catalog does
+		// not have on Windows.
+		return path.Join(path.Dir(workflowPath), filepath.ToSlash(stepPath))
+	}
 	return filepath.Join(filepath.Dir(workflowPath), stepPath)
 }
 
 // isTemplateURL reports whether a workflow or a step names its template by URL.
+// The scheme is matched without regard to case, as the catalog does: the parser
+// fetches the URL as written.
 func isTemplateURL(path string) bool {
-	return strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://")
+	lower := strings.ToLower(path)
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
 
 // catalogFindsTemplate reports whether the catalog resolves a template path to
