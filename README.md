@@ -358,6 +358,7 @@ DEBUG:
    -rp, -replay-proxy string  http/socks5 proxy to re-send requests that produced a finding through (e.g. burp)
    -ldf, -list-dsl-function   list all supported DSL function signatures
    -tlog, -trace-log string   file to write sent requests trace log
+   -tld, -trace-log-detail    add method, status code, response size, duration and send time of each http request to the trace log
    -elog, -error-log string   file to write sent requests error log
    -version                   show nuclei version
    -hm, -hang-monitor         enable nuclei hang monitoring

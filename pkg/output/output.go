@@ -643,7 +643,8 @@ type RequestDetail struct {
 	Method string
 	// StatusCode is 0 when no response was received.
 	StatusCode int
-	// ResponseBytes is the size of the response body read, -1 when no response was received.
+	// ResponseBytes is the size of the response body as read (decompressed, as
+	// matchers see it), -1 when no response was received or its body could not be read.
 	ResponseBytes int
 	Duration      time.Duration
 	SentAt        time.Time
