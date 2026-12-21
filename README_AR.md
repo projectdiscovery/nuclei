@@ -60,7 +60,7 @@
 - [**`قوالب Nuclei والمجتمع والمكافآت`**](#قوالب-nuclei-والمجتمع-والمكافآت-) 💎
 - [**`مهمتنا`**](#مهمتنا)
 - [**`المساهمون`**](#المساهمون-heart) ❤
-- [**`الترخيص`**](#license)
+- [**`الترخيص`**](https://github.com/projectdiscovery/nuclei/blob/main/LICENSE.md)
 
 <br>
 <br>
@@ -526,7 +526,7 @@ nuclei -target https://example.com -dashboard
 
 | حالة الاستخدام                             | قالب Nuclei                                    |
 | :----------------------------------- | :------------------------------------------------- |
-| كشف ثغرات CVE المعروفة                    | **[CVE-2021-44228 (Log4Shell)](https://cloud.projectdiscovery.io/public/CVE-2021-45046)**                     |
+| كشف ثغرات CVE المعروفة                    | **[CVE-2021-44228 (Log4Shell)](https://cloud.projectdiscovery.io/public/CVE-2021-44228)**                     |
 | تحديد ثغرات خارج النطاق (Out-of-Band) | **[Blind SQL Injection via OOB](https://cloud.projectdiscovery.io/public/CVE-2024-22120)**                    |
 | كشف حقن SQL              | **[Generic SQL Injection](https://cloud.projectdiscovery.io/public/CVE-2022-34265)**                          |
 | البرمجة النصية عبر المواقع (XSS)           | **[Reflected XSS Detection](https://cloud.projectdiscovery.io/public/CVE-2023-4173)**                        |

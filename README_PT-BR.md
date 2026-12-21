@@ -57,7 +57,7 @@
 - [**`Templates do Nuclei, Comunidade e Recompensas`**](#templates-do-nuclei-comunidade-e-recompensas-) 💎
 - [**`Nossa Missão`**](#nossa-missão)
 - [**`Contribuidores`**](#contribuidores-heart) ❤
-- [**`Licença`**](#licença)
+- [**`Licença`**](https://github.com/projectdiscovery/nuclei/blob/main/LICENSE.md)
 
 <br>
 <br>
@@ -480,7 +480,7 @@ Visite [**nossa documentação**](https://docs.projectdiscovery.io/templates/int
 
 | Caso de uso                                | Template do Nuclei                                 |
 | :----------------------------------------- | :------------------------------------------------- |
-| Detectar CVEs conhecidas                   | **[CVE-2021-44228 (Log4Shell)](https://cloud.projectdiscovery.io/public/CVE-2021-45046)**                     |
+| Detectar CVEs conhecidas                   | **[CVE-2021-44228 (Log4Shell)](https://cloud.projectdiscovery.io/public/CVE-2021-44228)**                     |
 | Identificar vulnerabilidades Out-of-Band   | **[Blind SQL Injection via OOB](https://cloud.projectdiscovery.io/public/CVE-2024-22120)**                    |
 | Detecção de SQL Injection                  | **[Generic SQL Injection](https://cloud.projectdiscovery.io/public/CVE-2022-34265)**                          |
 | Cross-Site Scripting (XSS)                 | **[Reflected XSS Detection](https://cloud.projectdiscovery.io/public/CVE-2023-4173)**                        |

@@ -57,7 +57,7 @@
 - [**`Nuclei Şablonları, Topluluk ve Ödüller`**](#nuclei-şablonları-topluluk-ve-ödüller-) 💎
 - [**`Misyonumuz`**](#misyonumuz)
 - [**`Katkıda Bulunanlar`**](#katkıda-bulunanlar-heart) ❤
-- [**`Lisans`**](#lisans)
+- [**`Lisans`**](https://github.com/projectdiscovery/nuclei/blob/main/LICENSE.md)
 
 <br>
 <br>
@@ -480,7 +480,7 @@ Kullanım durumları ve fikirler için [**dokümantasyonumuzu**](https://docs.pr
 
 | Kullanım durumu                              | Nuclei şablonu                                     |
 | :------------------------------------------- | :------------------------------------------------- |
-| Bilinen CVE'leri tespit et                   | **[CVE-2021-44228 (Log4Shell)](https://cloud.projectdiscovery.io/public/CVE-2021-45046)**                     |
+| Bilinen CVE'leri tespit et                   | **[CVE-2021-44228 (Log4Shell)](https://cloud.projectdiscovery.io/public/CVE-2021-44228)**                     |
 | Bant Dışı (Out-of-Band) zafiyetlerini belirle| **[Blind SQL Injection via OOB](https://cloud.projectdiscovery.io/public/CVE-2024-22120)**                    |
 | SQL Injection tespiti                        | **[Generic SQL Injection](https://cloud.projectdiscovery.io/public/CVE-2022-34265)**                          |
 | Siteler Arası Komut Dosyası Çalıştırma (XSS) | **[Reflected XSS Detection](https://cloud.projectdiscovery.io/public/CVE-2023-4173)**                        |
