@@ -45,6 +45,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/unresolvedvars"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpcache"
@@ -238,6 +239,10 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 	ctx := input.Context()
 	requestForDump, err := generator.Make(ctx, input, inputData, payloads, dynamicValues)
 	if err != nil {
+		if unresolvedvars.Is(err) {
+			unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+			return nil
+		}
 		return err
 	}
 	request.setCustomHeaders(requestForDump)
@@ -274,6 +279,10 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 		ctx := input.Context()
 		generatedRequest, err := generator.Make(ctx, input, inputData, payloads, dynamicValues)
 		if err != nil {
+			if unresolvedvars.Is(err) {
+				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+				return nil
+			}
 			return err
 		}
 		generatedRequests = append(generatedRequests, generatedRequest)
@@ -511,6 +520,11 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 						}
 						wrappedCallback(event)
 					}, 0)
+					// Unresolved variables were counted as a skip by executeRequest.
+					if errors.Is(err, ErrMissingVars) {
+						spmHandler.Release()
+						return false
+					}
 					select {
 					case <-spmHandler.Done():
 						spmHandler.Release()
@@ -588,6 +602,10 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 		// stop, so the wait has to end with them.
 		generatedHttpRequest, reservation, err := request.makeReserved(workerCtx, generator, input, inputData, payloads, dynamicValues)
 		if err != nil {
+			if unresolvedvars.Is(err) {
+				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+				continue
+			}
 			if workerCtx.Err() != nil {
 				stopWorkers()
 				if spmHandler.FoundFirstMatch() {
@@ -768,6 +786,10 @@ func (request *Request) executeTurboHTTP(input *contextargs.Context, dynamicValu
 		ctx := spmHandler.Context()
 		generatedHttpRequest, reservation, err := request.makeReserved(ctx, generator, input, inputData, payloads, dynamicValues)
 		if err != nil {
+			if unresolvedvars.Is(err) {
+				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+				continue
+			}
 			// A first match cancels the handler and ends the wait, and so does a
 			// result that finds the address down, in a block that cannot send
 			// elsewhere. The block then ends as at the check above, noting the
@@ -828,6 +850,10 @@ func (request *Request) executeTurboHTTP(input *contextargs.Context, dynamicValu
 				return
 			}
 			err = request.executeRequest(requestInput, httpRequest, previous, false, wrappedCallback, 0)
+			// Unresolved variables were counted as a skip by executeRequest.
+			if errors.Is(err, ErrMissingVars) {
+				return
+			}
 			select {
 			case <-spmHandler.Done():
 				return
@@ -971,6 +997,10 @@ executionLoop:
 			ctx := input.Context()
 			generatedHttpRequest, reservation, err := request.makeReserved(ctx, generator, input, data, payloads, dynamicValue)
 			if err != nil {
+				if unresolvedvars.Is(err) {
+					unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+					return false, true, nil, nil
+				}
 				return false, true, nil, err
 			}
 			defer reservation.done()
@@ -2052,7 +2082,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				varErr = expressions.ContainsUnresolvedVariables(item)
 			}
 			if varErr != nil && !request.SkipVariablesCheck {
-				gologger.Warning().Msgf("[%s] Could not make http request for %s: %v\n", request.options.TemplateID, input.MetaInput.Input, varErr)
+				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, varErr)
 				return ErrMissingVars
 			}
 		}
