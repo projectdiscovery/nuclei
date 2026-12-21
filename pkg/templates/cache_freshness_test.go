@@ -334,3 +334,42 @@ http:
 	require.NoError(t, err)
 	require.True(t, loaded, "the restored include has to be read again")
 }
+
+// TestLoadTemplateWarmUpDoesNotServeTheOldBytes covers the order the loader uses
+// and the compiled cache follows: LoadTemplate warms the parsed cache, the file
+// changes, and the parse that compiles has to come from the file as it is now.
+// A compiled entry built from the warm-up's bytes is served for content that is
+// gone, and every later parse recompiles those same old bytes.
+func TestLoadTemplateWarmUpDoesNotServeTheOldBytes(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	dir := t.TempDir()
+	templatePath := filepath.Join(dir, "warm-up.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(templateWithPath("/aaaa")), 0o600))
+
+	// the loader parses the template before anything compiles it
+	parser := templates.NewParser()
+	tagFilter, err := templates.NewTagFilter(&templates.TagFilterConfig{})
+	require.NoError(t, err)
+	loaded, err := parser.LoadTemplate(templatePath, tagFilter, nil, disk.NewCatalog(dir))
+	require.NoError(t, err)
+	require.True(t, loaded)
+
+	// the file is replaced with different content of the same size, keeping its
+	// modification time
+	rewriteKeepingStamp(t, templatePath, templateWithPath("/bbbb"))
+
+	first := parseWithParser(t, options, templatePath, dir, parser)
+	require.Equal(t, "/bbbb", first.RequestsHTTP[0].Path[0],
+		"the parse must come from the file, not from the bytes the warm-up left")
+
+	// the same parser again: an engine keeps one for its lifetime, so the second
+	// parse must not fall back to the entry the first one compiled from.
+	second := parseWithParser(t, options, templatePath, dir, parser)
+	require.Equal(t, "/bbbb", second.RequestsHTTP[0].Path[0],
+		"a later parse must not serve the compiled requests of the old bytes")
+}
