@@ -31,20 +31,24 @@ type parsedTemplate struct {
 	err      error
 	filePath string
 	modTime  time.Time
+	size     int64
 	// digest is the content the entry was built from. A compiled entry keeps no
 	// raw bytes, so it stores the digest of the source it was compiled from.
 	digest [sha256.Size]byte
 }
 
-// setModTime sets the modification time of the file if it exists.
-func (p *parsedTemplate) setModTime(id string) {
+// setStat records the size and modification time of the file if it exists.
+func (p *parsedTemplate) setStat(id string) {
 	if stat, err := os.Stat(id); err == nil {
 		p.modTime = stat.ModTime()
+		p.size = stat.Size()
 	}
 }
 
 // isValid checks if the cached template is still valid based on the file's
-// modification time.
+// size and modification time, the same stat data the metadata index compares.
+// A rewrite that keeps both is still caught for a parsed entry, which is
+// checked against the bytes that were parsed.
 func (p *parsedTemplate) isValid(templatePath string) bool {
 	if p.modTime.IsZero() {
 		return true
@@ -55,7 +59,7 @@ func (p *parsedTemplate) isValid(templatePath string) bool {
 		return false
 	}
 
-	return stat.ModTime().Equal(p.modTime)
+	return stat.ModTime().Equal(p.modTime) && stat.Size() == p.size
 }
 
 func lookupValid(store *mapsutil.SyncLockMap[string, parsedTemplate], template string) (*Template, []byte, error, bool) {
@@ -119,7 +123,9 @@ func (t *Cache) Digest(id string) ([sha256.Size]byte, bool) {
 	return value.digest, true
 }
 
-// Delete drops an entry that no longer describes the file it is keyed by.
+// Delete drops an entry from both stores, for content that no longer matches
+// the file it is keyed by. Without it the stat-based lookups keep serving a
+// parse of the bytes that are gone.
 func (t *Cache) Delete(id string) {
 	t.items.Delete(id)
 	t.laxItems.Delete(id)
@@ -140,8 +146,8 @@ func (t *Cache) storeIn(store *mapsutil.SyncLockMap[string, parsedTemplate], id 
 	_ = store.Set(id, newParsedTemplate(id, tpl, raw, err))
 }
 
-// newParsedTemplate builds a cache entry with the file's current modification
-// time, so a caller can publish it in one write.
+// newParsedTemplate builds a cache entry with the file's current stat data, so a
+// caller can publish it in one write.
 func newParsedTemplate(id string, tpl *Template, raw []byte, err error) parsedTemplate {
 	entry := parsedTemplate{
 		template: tpl,
@@ -150,7 +156,7 @@ func newParsedTemplate(id string, tpl *Template, raw []byte, err error) parsedTe
 		filePath: id,
 	}
 
-	entry.setModTime(id)
+	entry.setStat(id)
 
 	return entry
 }
@@ -159,8 +165,6 @@ func newParsedTemplate(id string, tpl *Template, raw []byte, err error) parsedTe
 // lookup, so a concurrent replacement cannot pair one entry's template with
 // another's digest.
 func (t *Cache) HasWithDigest(id string) (*Template, [sha256.Size]byte, bool) {
-	// One read per store: a second Get could see a Delete and a StoreCompiled in
-	// between and pair one entry's template with another entry's digest.
 	for _, store := range []*mapsutil.SyncLockMap[string, parsedTemplate]{t.items, t.laxItems} {
 		if store == nil {
 			continue
