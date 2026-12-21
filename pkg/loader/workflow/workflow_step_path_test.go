@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -79,8 +80,8 @@ func TestWorkflowStepPathsResolveAgainstTheWorkflowFile(t *testing.T) {
 	template, err := templates.Parse(workflowPath, nil, executerOptions)
 	require.NoError(t, err, "could not parse the workflow")
 	require.NotNil(t, template)
-	require.Len(t, template.Workflows, 1, "the workflow has one step")
-	require.NotEmpty(t, template.Workflows[0].Executers,
+	require.Len(t, template.CompiledWorkflow.Workflows, 1, "the workflow has one step")
+	require.NotEmpty(t, template.CompiledWorkflow.Workflows[0].Executers,
 		"the step's subtemplate is loaded when the path is relative to the workflow")
 }
 
@@ -142,8 +143,8 @@ func TestWorkflowStepFilteredOutIsNotResolvedAgainstTheWorkflow(t *testing.T) {
 	template, err := templates.Parse(workflowPath, nil, executerOptions)
 	require.NoError(t, err, "could not parse the workflow")
 	require.NotNil(t, template)
-	require.Len(t, template.Workflows, 1, "the workflow has one step")
-	require.Empty(t, template.Workflows[0].Executers,
+	require.Len(t, template.CompiledWorkflow.Workflows, 1, "the workflow has one step")
+	require.Empty(t, template.CompiledWorkflow.Workflows[0].Executers,
 		"a step the severity filter drops is not reloaded from the workflow directory")
 }
 
@@ -164,16 +165,42 @@ workflows:
 //
 //nolint:paralleltest // it changes the working directory
 func TestWorkflowStepURLIsNotJoinedOntoTheWorkflowDirectory(t *testing.T) {
+	template := parseWorkflowWithURLStep(t, true)
+	require.Len(t, template.CompiledWorkflow.Workflows, 1, "the workflow has one step")
+	require.NotEmpty(t, template.CompiledWorkflow.Workflows[0].Executers,
+		"a step that names a template URL is loaded from the URL")
+}
+
+// The step path resolution leaves a URL step to the remote-template-domain
+// allowlist: a host that is not listed is refused, as it is for any step URL.
+//
+//nolint:paralleltest // it changes the working directory
+func TestWorkflowStepURLOutsideTheAllowlistIsRefused(t *testing.T) {
+	template := parseWorkflowWithURLStep(t, false)
+	require.Len(t, template.CompiledWorkflow.Workflows, 1, "the workflow has one step")
+	require.Empty(t, template.CompiledWorkflow.Workflows[0].Executers,
+		"a step URL whose host is not in the allowlist is not loaded")
+}
+
+// parseWorkflowWithURLStep parses a workflow whose only step names a template
+// served by a local test server, which the allowlist admits when allowHost is
+// set.
+func parseWorkflowWithURLStep(t *testing.T, allowHost bool) *templates.Template {
+	t.Helper()
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(stepPathTemplateSource))
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 
 	root := t.TempDir()
 	workflowPath := filepath.Join(root, "workflow.yaml")
 	require.NoError(t, os.WriteFile(workflowPath, []byte(fmt.Sprintf(stepPathURLWorkflowSource, server.URL+"/leaf.yaml")), 0o600))
 
 	options := testutils.DefaultOptions.Copy()
+	if allowHost {
+		options.RemoteTemplateDomainList = []string{strings.TrimPrefix(server.URL, "http://")}
+	}
 	testutils.Init(options)
 	catalog := disk.NewCatalog("")
 	parser := templates.NewParser()
@@ -192,7 +219,5 @@ func TestWorkflowStepURLIsNotJoinedOntoTheWorkflowDirectory(t *testing.T) {
 	template, err := templates.Parse(workflowPath, nil, executerOptions)
 	require.NoError(t, err, "could not parse the workflow")
 	require.NotNil(t, template)
-	require.Len(t, template.Workflows, 1, "the workflow has one step")
-	require.NotEmpty(t, template.Workflows[0].Executers,
-		"a step that names a template URL is loaded from the URL")
+	return template
 }
