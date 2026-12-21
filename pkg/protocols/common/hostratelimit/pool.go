@@ -58,12 +58,18 @@ func newEvictedLimiters() *evictedLimiters {
 // remember keeps a limiter the cache dropped while requests wait on it, so Close
 // can release them. Nothing waiting means nothing to release.
 func (e *evictedLimiters) remember(l *PerHostRateLimiter) {
-	if l == nil || l.Waiting() == 0 {
+	if l == nil {
 		return
 	}
+	// The count is read under the same lock a leaving waiter takes, so the two
+	// are ordered: either this sees the waiter and holds the limiter, or the
+	// waiter's forget runs after this inserted it and drops it.
 	e.mu.Lock()
+	defer e.mu.Unlock()
+	if l.Waiting() == 0 {
+		return
+	}
 	e.limiters[l] = struct{}{}
-	e.mu.Unlock()
 }
 
 // forget drops a limiter once nothing waits on it any more. A request that
@@ -130,9 +136,9 @@ type PerHostRateLimiter struct {
 	mu        sync.RWMutex
 	limit     uint
 	duration  time.Duration
-	// waiting is the number of requests queued on this host's budget. It is
-	// counted so a caller can tell a request that is waiting from one that has
-	// not arrived yet; nothing in the pool decides anything from it.
+	// waiting is the number of requests queued on this host's budget. The pool
+	// keeps an evicted limiter for Close only while this is above zero, and a
+	// caller can read it to tell a waiting request from one that has not arrived.
 	waiting atomic.Int64
 	// onBlocked, when a test sets it, is called by a request that has passed
 	// admission and is about to wait for its token. The counter above cannot
