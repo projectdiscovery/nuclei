@@ -1880,9 +1880,10 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	// The limit is pinned here rather than read from the environment:
 	// MEMGUARDIAN_THREADS sets MaxThreadsOnLowMemory at init, and a value at or
 	// above threads would leave nothing to release, failing the test on a valid
-	// configuration.
+	// configuration. 0 is the default, so the guard derives the limit from the
+	// thread count as it does for a scan that sets nothing.
 	previousMaxThreads := protocolstate.MaxThreadsOnLowMemory
-	protocolstate.MaxThreadsOnLowMemory = 4
+	protocolstate.MaxThreadsOnLowMemory = 0
 	t.Cleanup(func() { protocolstate.MaxThreadsOnLowMemory = previousMaxThreads })
 
 	limit := protocolstate.GuardThreadsOrDefault(threads)
@@ -1892,10 +1893,10 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	var maximum atomic.Int32
 	var total atomic.Int32
 	var matched atomic.Int32
-	// holdUntil asks the handler to keep its request in flight until more than
-	// limit requests are open at once, or until the hold expires. The guarded
-	// phase never reaches that, so its peak is the guard's doing; the released
-	// phase reaches it, so the peak there is the limit being lifted.
+	// The handler keeps its request in flight until more than limit requests
+	// are open at once, or until the hold expires. The guarded phase never
+	// reaches that, so its peak is the guard's doing; the released phase
+	// reaches it, so the peak there is the limit being lifted.
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		current := active.Add(1)
 		for previous := maximum.Load(); current > previous && !maximum.CompareAndSwap(previous, current); previous = maximum.Load() {
@@ -1965,6 +1966,10 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	guardedMax := maximum.Load()
 	require.LessOrEqual(t, guardedMax, int32(limit),
 		"the guarded phase must stay within the guard's limit: limit=%d peak=%d", limit, guardedMax)
+	// A guard applied twice on the fraction path drops the limit to 1, which a
+	// ceiling alone would accept.
+	require.Greater(t, guardedMax, int32(1),
+		"the guarded phase must reach more than one request, or the guard ran twice: peak=%d", guardedMax)
 
 	protocolstate.OverrideLowMemory(false)
 	run()
