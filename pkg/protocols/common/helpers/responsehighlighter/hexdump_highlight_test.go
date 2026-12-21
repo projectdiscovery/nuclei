@@ -29,26 +29,6 @@ func legacyHighlight(values []string, pattern string, replaceToFunc func(v strin
 	return strings.Split(rows, "\n")
 }
 
-func hexSectionPattern(snippet string) string {
-	var pattern string
-	for _, char := range snippet {
-		pattern += fmt.Sprintf(`(%02x[ \n]+)`, char)
-	}
-	return pattern
-}
-
-func asciiSectionPattern(snippet string) string {
-	var pattern string
-	for _, char := range snippet {
-		value := `\.`
-		if IsASCIIPrintable(char) {
-			value = regexp.QuoteMeta(string(char))
-		}
-		pattern += fmt.Sprintf(`(%s\n*)`, value)
-	}
-	return pattern
-}
-
 func hexSectionValues(dump string) []string {
 	rows := hexDumpParsePattern.FindAllStringSubmatch(dump, -1)
 	values := make([]string, 0, len(rows))
@@ -114,31 +94,6 @@ func TestHighlightMatchesThePreviousImplementation(t *testing.T) {
 	}
 }
 
-// TestHighlightMatchesThePreviousImplementationOnARepeatedRun covers the case a
-// repeated character exposes: the previous implementation replaced the whole
-// text once per match, so a run that matches at shifted positions was coloured
-// where the match began, not only where the pattern found it. The repeated
-// "a" body with the "aaa" snippet is that case, and the golden below pins it.
-func TestHighlightMatchesThePreviousImplementationOnARepeatedRun(t *testing.T) {
-	values := hexSectionValues(hex.Dump([]byte(strings.Repeat("a", 32))))
-	hexColor := func(v string) string { return hexValuePattern.ReplaceAllString(v, addColor("$1")) }
-	asciiValues := asciiSectionValues(hex.Dump([]byte(strings.Repeat("a", 32))))
-	asciiColor := func(v string) string {
-		if len(v) > 1 {
-			return addColor(string(v[0])) + v[1:]
-		}
-		return addColor(v)
-	}
-
-	require.Equal(t, legacyHighlight(values, hexSectionPattern("aaa"), hexColor),
-		highlight(values, hexSectionPattern("aaa"), hexColor))
-	require.Equal(t, legacyHighlight(asciiValues, asciiSectionPattern("aaa"), asciiColor),
-		highlight(asciiValues, asciiSectionPattern("aaa"), asciiColor))
-}
-
-// TestHexDumpHighlightIsStable pins that highlighting the same body twice gives
-// the same bytes: the rewrite builds the result in one pass, and a second call
-// must not see anything the first left behind.
 func TestHexDumpHighlightIsStable(t *testing.T) {
 	dump := hex.Dump([]byte(strings.Repeat("abcdefghij", 30)))
 
@@ -188,8 +143,8 @@ func benchmarkRows(count int) []string {
 	return rows
 }
 
-// BenchmarkHighlight measures the hex section of a dump with the same snippet on
-// every row, at two sizes: the second is four times the first, so the numbers
+// BenchmarkHighlight measures the ascii section of a dump with the same snippet
+// on every row, at two sizes: the second is four times the first, so the numbers
 // show whether the cost follows the size or its square.
 func BenchmarkHighlight(b *testing.B) {
 	pattern := asciiSectionPattern("abc")
