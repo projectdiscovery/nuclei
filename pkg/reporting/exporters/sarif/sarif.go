@@ -66,6 +66,13 @@ func New(options *Options) (*Exporter, error) {
 	if err := exportfile.CheckWritable(opts.File); err != nil {
 		return nil, err
 	}
+	// A scan that finds nothing writes no report, so the file is cleared when
+	// the exporter is opened, the way csv, json and jsonl truncate theirs.
+	// Otherwise the report of an earlier scan stays on disk and downstream
+	// tools read its findings as this scan's result (#8946).
+	if err := exportfile.Clear(opts.File); err != nil {
+		return nil, err
+	}
 	options = opts
 	report := sarif.NewReport()
 	exporter := &Exporter{
