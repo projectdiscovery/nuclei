@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/rod/lib/cdp"
 	"github.com/projectdiscovery/rod/lib/launcher"
 	"github.com/stretchr/testify/require"
 )
@@ -301,6 +302,29 @@ func TestRedactURLStripsQuery(t *testing.T) {
 		"https://app.example.com/session",
 		redactURL("https://app.example.com/session?username=alice&password=s3cret"),
 	)
+}
+
+func TestLaunchBrowser_CDPEndpointCleanupClosesConnection(t *testing.T) {
+	requireChrome(t)
+	path, ok := launcher.LookPath()
+	require.True(t, ok)
+
+	l := launcher.New().Bin(path).Headless(true).Leakless(false)
+	endpoint, err := l.Launch()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		l.Kill()
+		l.Cleanup()
+	})
+
+	browser, cleanup, err := launchBrowser(Config{CDPEndpoint: endpoint})
+	require.NoError(t, err)
+	_, err = browser.Version()
+	require.NoError(t, err)
+
+	cleanup()
+	_, err = browser.Version()
+	require.ErrorIs(t, err, cdp.ErrConnClosed, "cleanup must close the CDP connection")
 }
 
 // disabledSubmitPage mimics a framework-validated form (e.g. Angular/Juice

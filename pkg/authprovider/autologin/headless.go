@@ -15,6 +15,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/rod"
+	"github.com/projectdiscovery/rod/lib/cdp"
 	"github.com/projectdiscovery/rod/lib/input"
 	"github.com/projectdiscovery/rod/lib/launcher"
 	"github.com/projectdiscovery/rod/lib/proto"
@@ -425,13 +426,19 @@ func detectStorageJWT(stores ...map[string]string) string {
 // triggering a managed-browser download.
 func launchBrowser(cfg Config) (*rod.Browser, func(), error) {
 	if cfg.CDPEndpoint != "" {
-		b := rod.New().ControlURL(cfg.CDPEndpoint)
+		client, err := cdp.StartWithURL(context.Background(), cfg.CDPEndpoint, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		b := rod.New().Client(client)
 		if err := b.Connect(); err != nil {
+			_ = client.Close()
 			return nil, nil, err
 		}
 		// A connected browser belongs to the user: LoginHeadless/CaptureOnce
-		// dispose their own incognito context instead of closing it.
-		return b, func() {}, nil
+		// dispose their own incognito context and cleanup closes only our CDP
+		// connection so the browser stays open.
+		return b, func() { _ = client.Close() }, nil
 	}
 
 	l := launcher.New().
