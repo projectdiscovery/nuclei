@@ -1072,6 +1072,8 @@ func TestStopAtFirstMatchCancelsQueuedEndpointWaiter(t *testing.T) {
 		StopAtFirstMatch: true,
 	}
 	compileWithHostLimit(t, request, cache, limiter)
+	// One worker must queue on the full endpoint while the other reaches the match.
+	disableLowMemoryWarning(t)
 
 	matched := make(chan struct{}, 1)
 	var matches atomic.Int32
