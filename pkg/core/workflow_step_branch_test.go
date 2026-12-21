@@ -140,7 +140,31 @@ func TestWorkflowNestedSubtemplatesFinishWithOneThread(t *testing.T) {
 	testutils.Init(options)
 	options.TemplateThreads = 1
 
-	server, requestedPaths := subValueServer(t)
+	// Both nested steps have to be inside their request before either is
+	// answered: with the two slots occupied together, a step that kept its slot
+	// while waiting for its leaf has nothing left to run the leaf on.
+	var pathsMu sync.Mutex
+	var paths []string
+	innerArrived := make(chan struct{}, 2)
+	innerRelease := make(chan struct{})
+	var innerOnce sync.Once
+	t.Cleanup(func() { innerOnce.Do(func() { close(innerRelease) }) })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pathsMu.Lock()
+		paths = append(paths, r.URL.Path)
+		pathsMu.Unlock()
+		if r.URL.Path == "/inner" {
+			innerArrived <- struct{}{}
+			<-innerRelease
+		}
+		_, _ = io.WriteString(w, "ok")
+	}))
+	t.Cleanup(server.Close)
+	requestedPaths := func() []string {
+		pathsMu.Lock()
+		defer pathsMu.Unlock()
+		return append([]string(nil), paths...)
+	}
 
 	dir := t.TempDir()
 	step, stepOptions := newWorkflowStepExecuter(t, options, dir, "sub-matcher-step", matcherStepSource)
@@ -180,6 +204,15 @@ func TestWorkflowNestedSubtemplatesFinishWithOneThread(t *testing.T) {
 		defer close(done)
 		engine.executeWorkflow(ctx, workflow)
 	}()
+
+	for range 2 {
+		select {
+		case <-innerArrived:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the second nested step never ran: the first is holding the slot it needs")
+		}
+	}
+	innerOnce.Do(func() { close(innerRelease) })
 
 	select {
 	case <-done:
@@ -235,18 +268,39 @@ func TestWorkflowNextStepStartsAfterTheBranchFinishes(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	testutils.Init(options)
 
-	var branchDone, ordered atomic.Bool
+	// The branch is held open until the test releases it, so the window in which
+	// a step that did not wait would reach the server is the test's to control
+	// rather than a sleep's.
+	var early atomic.Bool
+	var pathsMu sync.Mutex
+	var paths []string
+	subStarted := make(chan struct{}, 1)
+	releaseBranch := make(chan struct{})
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(releaseBranch) }) })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pathsMu.Lock()
+		paths = append(paths, r.URL.Path)
+		pathsMu.Unlock()
 		switch r.URL.Path {
 		case "/sub":
-			time.Sleep(200 * time.Millisecond)
-			branchDone.Store(true)
+			subStarted <- struct{}{}
+			<-releaseBranch
 		case "/after":
-			ordered.Store(branchDone.Load())
+			select {
+			case <-releaseBranch:
+			default:
+				early.Store(true)
+			}
 		}
 		_, _ = io.WriteString(w, "ok")
 	}))
 	t.Cleanup(server.Close)
+	pathsSeen := func() []string {
+		pathsMu.Lock()
+		defer pathsMu.Unlock()
+		return append([]string(nil), paths...)
+	}
 
 	dir := t.TempDir()
 	step, stepOptions := newWorkflowStepExecuter(t, options, dir, "sub-matcher-step", matcherStepSource)
@@ -278,11 +332,22 @@ func TestWorkflowNextStepStartsAfterTheBranchFinishes(t *testing.T) {
 	}()
 
 	select {
+	case <-subStarted:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the branch never reached the server")
+	}
+	// A step that did not wait has this window to reach the server while the
+	// branch is still held open.
+	time.Sleep(200 * time.Millisecond)
+	releaseOnce.Do(func() { close(releaseBranch) })
+
+	select {
 	case <-done:
 	case <-time.After(30 * time.Second):
 		t.Fatal("the workflow did not finish")
 	}
 
-	require.True(t, ordered.Load(),
+	require.False(t, early.Load(),
 		"the step after the branch reached the server before the branch finished")
+	require.Contains(t, pathsSeen(), "/after", "the later step still runs once the branch is done")
 }
