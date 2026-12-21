@@ -413,3 +413,27 @@ func TestJSONOutputKeepsNonFiniteMetadata(t *testing.T) {
 	}, decoded.Info.Metadata)
 	require.Equal(t, map[string]interface{}{"nested": []interface{}{"NaN"}}, decoded.Meta)
 }
+
+// A metadata map can hold both an int key 1 and a string key "1". The write
+// path used to stringify every key before the screen and markdown renderers saw
+// the map, so one of the two entries disappeared and the report lost a value.
+func TestWriteKeepsDistinctMetadataKeys(t *testing.T) {
+	w, err := NewStandardWriter(&types.Options{})
+	require.NoError(t, err)
+	w.DisableStdout = true
+
+	event := &ResultEvent{
+		TemplateID: "distinct-metadata-keys",
+		Info: model.Info{Metadata: map[string]interface{}{
+			"legacy": map[interface{}]interface{}{1: "int-key", "1": "string-key", "nan": math.NaN()},
+		}},
+	}
+	require.NoError(t, w.Write(event))
+
+	legacy, ok := event.Info.Metadata["legacy"].(map[interface{}]interface{})
+	require.True(t, ok, "keys keep their types")
+	require.Len(t, legacy, 3, "no entry is lost")
+	require.Equal(t, "int-key", legacy[1])
+	require.Equal(t, "string-key", legacy["1"])
+	require.Equal(t, "NaN", legacy["nan"])
+}

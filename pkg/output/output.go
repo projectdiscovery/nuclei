@@ -411,10 +411,10 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 	// writer below, and the exporters that marshal the event themselves, would
 	// otherwise drop the whole finding (#8945).
 	if len(event.Info.Metadata) > 0 {
-		event.Info.Metadata = sanitizeMetadataForJSON(event.Info.Metadata)
+		event.Info.Metadata = sanitizeNonFiniteMetadata(event.Info.Metadata)
 	}
 	if len(event.Metadata) > 0 {
-		event.Metadata = sanitizeMetadataForJSON(event.Metadata)
+		event.Metadata = sanitizeNonFiniteMetadata(event.Metadata)
 	}
 
 	var data []byte

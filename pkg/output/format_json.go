@@ -46,6 +46,51 @@ func sanitizeMetadataForJSON(m map[string]interface{}) map[string]interface{} {
 	return m
 }
 
+// sanitizeNonFiniteMetadata replaces non-finite floats with text and leaves
+// everything else alone, keys included: the screen and markdown renderers tell
+// an int key 1 apart from a string key "1", so converting keys here would drop
+// one of them before they see the map. Only the JSON encoder needs string keys,
+// and formatJSON does that conversion on its own.
+func sanitizeNonFiniteMetadata(m map[string]interface{}) map[string]interface{} {
+	if len(m) == 0 {
+		return m
+	}
+	sanitized := make(map[string]interface{}, len(m))
+	for k, v := range m {
+		sanitized[k] = sanitizeNonFiniteValue(v)
+	}
+	return sanitized
+}
+
+func sanitizeNonFiniteValue(v interface{}) interface{} {
+	switch typed := v.(type) {
+	case map[interface{}]interface{}:
+		converted := make(map[interface{}]interface{}, len(typed))
+		for k, val := range typed {
+			converted[k] = sanitizeNonFiniteValue(val)
+		}
+		return converted
+	case map[string]interface{}:
+		converted := make(map[string]interface{}, len(typed))
+		for k, val := range typed {
+			converted[k] = sanitizeNonFiniteValue(val)
+		}
+		return converted
+	case []interface{}:
+		converted := make([]interface{}, len(typed))
+		for i, val := range typed {
+			converted[i] = sanitizeNonFiniteValue(val)
+		}
+		return converted
+	case float64:
+		return jsonSafeFloat(typed)
+	case float32:
+		return jsonSafeFloat(float64(typed))
+	default:
+		return v
+	}
+}
+
 func sanitizeJSONValue(v interface{}) interface{} {
 	switch typed := v.(type) {
 	case map[interface{}]interface{}:
