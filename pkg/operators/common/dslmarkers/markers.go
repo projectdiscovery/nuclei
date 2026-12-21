@@ -249,7 +249,7 @@ func findDSLStringMarkers(expression string, data map[string]interface{}, string
 				return nil, fmt.Errorf("unresolved DSL placeholder %q is not inside a string literal", expr)
 			}
 
-			got := dslStringMarker{start: index, end: end, expr: unescapeForLiteral(expr, stringSpan.quote), quote: stringSpan.quote}
+			got := dslStringMarker{start: index, end: end, expr: UnescapeForLiteral(expr, stringSpan.quote), quote: stringSpan.quote}
 			markers = append(markers, got)
 			occupiedSpans = append(occupiedSpans, textSpan{start: index, end: end})
 			start = end
@@ -277,7 +277,7 @@ func findDSLStringMarkers(expression string, data map[string]interface{}, string
 		markers = append(markers, dslStringMarker{
 			start: match[0],
 			end:   match[1],
-			expr:  unescapeForLiteral(expression[match[2]:match[3]], stringSpan.quote),
+			expr:  UnescapeForLiteral(expression[match[2]:match[3]], stringSpan.quote),
 			quote: stringSpan.quote,
 		})
 	}
@@ -349,7 +349,7 @@ func markersInLiterals(expression string, stringSpans []stringLiteralSpan) []dsl
 				continue
 			}
 
-			expr := unescapeForLiteral(expression[index+2:end-2], span.quote)
+			expr := UnescapeForLiteral(expression[index+2:end-2], span.quote)
 
 			// An opening pair escaped inside the span is not a marker of this
 			// template. The renderer would substitute the name it encloses and
@@ -448,10 +448,57 @@ func markerEndIn(expression string, start, limit int, outerQuote byte) int {
 	return -1
 }
 
-// unescapeForLiteral undoes the escapes the marker source carries for the string
+// unescapeLiteralWithOffsets decodes a literal's escapes the way
+// UnescapeForLiteral does and returns, for each decoded prefix length, the
+// number of raw bytes it came from.
+func unescapeLiteralWithOffsets(raw string, quote byte) (string, []int) {
+	if quote == 0 {
+		ends := make([]int, len(raw)+1)
+		for index := range ends {
+			ends[index] = index
+		}
+		return raw, ends
+	}
+
+	type decodedByte struct {
+		value  byte
+		rawEnd int
+	}
+
+	first := make([]decodedByte, 0, len(raw))
+	for index := 0; index < len(raw); {
+		if raw[index] == '\\' && index+1 < len(raw) && raw[index+1] == '\\' {
+			first = append(first, decodedByte{'\\', index + 2})
+			index += 2
+			continue
+		}
+		first = append(first, decodedByte{raw[index], index + 1})
+		index++
+	}
+
+	decoded := make([]byte, 0, len(first))
+	ends := make([]int, 1, len(first)+1)
+	for index := 0; index < len(first); {
+		if first[index].value == '\\' && index+1 < len(first) && first[index+1].value == quote {
+			decoded = append(decoded, quote)
+			ends = append(ends, first[index+1].rawEnd)
+			index += 2
+			continue
+		}
+		decoded = append(decoded, first[index].value)
+		ends = append(ends, first[index].rawEnd)
+		index++
+	}
+
+	return string(decoded), ends
+}
+
+// UnescapeForLiteral undoes the escapes the marker source carries for the string
 // literal it sits in, so a marker inside a double-quoted literal renders the
-// helper expression it names rather than one holding literal backslashes.
-func unescapeForLiteral(expr string, quote byte) string {
+// helper expression it names rather than one holding literal backslashes. A caller
+// that scans a quoted part's source text for markers uses this first, so the text
+// it scans is the expression the resolver reads. With no quote it changes nothing.
+func UnescapeForLiteral(expr string, quote byte) string {
 	if quote == 0 {
 		return expr
 	}
@@ -620,4 +667,25 @@ func spanStartsInsideLiteral(spans []stringLiteralSpan, start int) bool {
 	}
 
 	return false
+}
+
+// StringLiteralSpan is one quoted part of an expression: the offsets of its text,
+// without the quotes, and the byte that quotes it.
+type StringLiteralSpan struct {
+	Start int
+	End   int
+	Quote byte
+}
+
+// StringLiteralSpans returns the quoted parts of an expression, in order. A caller
+// that needs the quoting rule without the marker resolution uses this instead of
+// carrying its own scanner, so the rule lives in one place. The quote byte comes
+// with each part because a caller that reads the part's source text decodes its
+// escapes first, and which escapes exist depends on the quote.
+func StringLiteralSpans(expression string) []StringLiteralSpan {
+	var spans []StringLiteralSpan
+	for _, span := range findStringLiteralSpans(expression) {
+		spans = append(spans, StringLiteralSpan{Start: span.start, End: span.end, Quote: span.quote})
+	}
+	return spans
 }
