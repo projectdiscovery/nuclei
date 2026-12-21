@@ -34,12 +34,18 @@ func main() {
 
 func generateChecksums(templatesDirectory string, file io.StringWriter) error {
 	return filepath.WalkDir(templatesDirectory, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
 			return nil
 		}
 		pathIndex, err := filepath.Rel(templatesDirectory, path)
 		if err != nil {
 			return err
+		}
+		if pathIndex == "." {
+			pathIndex = filepath.Base(templatesDirectory)
 		}
 		pathIndex = filepath.ToSlash(pathIndex)
 		// Ignore items starting with dots
@@ -48,16 +54,15 @@ func generateChecksums(templatesDirectory string, file io.StringWriter) error {
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return nil
+			return err
 		}
 		h := sha1.New()
 		_, _ = io.Copy(h, bytes.NewReader(data))
 		hash := hex.EncodeToString(h.Sum(nil))
 
-		_, _ = file.WriteString(pathIndex)
-		_, _ = file.WriteString(":")
-		_, _ = file.WriteString(hash)
-		_, _ = file.WriteString("\n")
+		if _, err := file.WriteString(pathIndex + ":" + hash + "\n"); err != nil {
+			return err
+		}
 		return nil
 	})
 }
