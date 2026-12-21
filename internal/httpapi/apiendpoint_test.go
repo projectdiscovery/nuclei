@@ -178,7 +178,8 @@ func TestPutRejectsInvalidRate(t *testing.T) {
 		{name: "zero duration", rateLimit: 10, duration: time.Second, body: `{"threads":99,"rate_limit_duration":"0s"}`, code: http.StatusBadRequest},
 		{name: "unparsable duration", rateLimit: 10, duration: time.Second, body: `{"threads":99,"rate_limit_duration":"soon"}`, code: http.StatusBadRequest},
 		{name: "limit without a duration", rateLimit: 0, duration: 0, body: `{"threads":99,"rate_limit":5}`, code: http.StatusBadRequest},
-		{name: "zero duration on a scan without one", rateLimit: 0, duration: 0, body: `{"threads":99,"rate_limit_duration":"0s"}`, code: http.StatusBadRequest},
+		{name: "limit with zero duration", rateLimit: 0, duration: 0, body: `{"threads":99,"rate_limit":5,"rate_limit_duration":"0s"}`, code: http.StatusBadRequest},
+		{name: "limit without a duration with per-host", rateLimit: 0, duration: 0, perHost: true, body: `{"threads":99,"rate_limit":5}`, code: http.StatusBadRequest},
 		{name: "per-host rate limit", rateLimit: 10, duration: time.Second, perHost: true, body: `{"threads":99,"rate_limit":5}`, code: http.StatusConflict},
 	}
 	for _, tt := range tests {
@@ -207,12 +208,31 @@ func TestPutRejectsInvalidRate(t *testing.T) {
 	})
 }
 
+func TestPutAcceptsZeroDurationFromGet(t *testing.T) {
+	opts := &types.Options{RateLimit: 0, RateLimitDuration: 0, TemplateThreads: 25}
+	srv := newTestServer(opts, utils.GetRateLimiter(context.Background(), 0, 0))
+	settings := getSettings(t, srv)
+	require.Equal(t, 0, settings.RateLimit)
+	require.Equal(t, "0s", settings.RateLimitDuration)
+
+	body := fmt.Sprintf(`{"threads":30,"rate_limit":%d,"rate_limit_duration":%q}`, settings.RateLimit, settings.RateLimitDuration)
+	rec := httptest.NewRecorder()
+	srv.handleConcurrency(rec, newRequest(http.MethodPut, body))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, 30, opts.TemplateThreads)
+	settings = getSettings(t, srv)
+	require.Equal(t, 0, settings.RateLimit)
+	require.Equal(t, "0s", settings.RateLimitDuration)
+}
+
 func TestRateLimiterSetAfterStart(t *testing.T) {
 	// The runner starts the server before it builds the limiter.
 	opts := &types.Options{RateLimitMinute: 600, TemplateThreads: 25}
 	srv := New("", opts)
 
-	require.Equal(t, http.StatusServiceUnavailable, putSettings(srv, `{"threads":99,"rate_limit":5}`))
+	require.Equal(t, http.StatusBadRequest, putSettings(srv, `{"threads":99,"rate_limit":5}`))
+	require.Equal(t, 25, opts.TemplateThreads, "a rejected PUT changes nothing")
+	require.Equal(t, http.StatusServiceUnavailable, putSettings(srv, `{"threads":99,"rate_limit":5,"rate_limit_duration":"1s"}`))
 	require.Equal(t, 25, opts.TemplateThreads, "a rejected PUT changes nothing")
 	require.Equal(t, http.StatusOK, putSettings(srv, `{"threads":99}`))
 	require.Equal(t, 99, opts.TemplateThreads)
@@ -227,7 +247,7 @@ func TestRateLimiterSetAfterStart(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for ctx.Err() == nil {
-				code := putSettings(srv, `{"threads":31,"rate_limit":7}`)
+				code := putSettings(srv, `{"threads":31,"rate_limit":7,"rate_limit_duration":"1m"}`)
 				if code != http.StatusOK && code != http.StatusServiceUnavailable {
 					t.Errorf("unexpected status %d", code)
 					return

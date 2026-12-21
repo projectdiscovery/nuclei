@@ -189,10 +189,13 @@ func (s *Server) requestedRate(c Concurrency) (int, time.Duration, error) {
 		if err != nil {
 			return 0, 0, fmt.Errorf("invalid rate_limit_duration %q: %w", c.RateLimitDuration, err)
 		}
-		if duration <= 0 {
+		if duration < 0 || (duration == 0 && s.rateLimitDuration != 0) {
 			return 0, 0, fmt.Errorf("rate_limit_duration must be positive, got %q", c.RateLimitDuration)
 		}
 		rateLimitDuration = duration
+	}
+	if c.RateLimit > 0 && rateLimitDuration <= 0 {
+		return 0, 0, fmt.Errorf("rate_limit_duration must be positive when rate_limit is set")
 	}
 	return rateLimit, rateLimitDuration, nil
 }
