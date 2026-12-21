@@ -3,9 +3,9 @@ package authx
 import (
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
+	httputil "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils/http"
 	"github.com/projectdiscovery/retryablehttp-go"
 )
 
@@ -25,65 +25,65 @@ func NewCookiesAuthStrategy(data *Secret) *CookiesAuthStrategy {
 
 // Apply applies the cookies auth strategy to the request
 func (s *CookiesAuthStrategy) Apply(req *http.Request) {
-	var names []string
-	for _, cookie := range s.Data.Cookies {
-		if !cookieAppliesToRequest(cookie, req.URL) {
-			continue
-		}
-		c := &http.Cookie{
-			Name:   cookie.Key,
-			Value:  cookie.Value,
-			Domain: cookie.Domain,
-			Path:   cookie.Path,
-			Secure: cookie.Secure,
-		}
-		req.AddCookie(c)
-		names = append(names, cookie.Key)
-	}
-	markCookieAuth(req, names)
+	applyCookies(req, req.URL, s.Data.Cookies)
 }
 
 // ApplyOnRR applies the cookies auth strategy to the retryable request
 func (s *CookiesAuthStrategy) ApplyOnRR(req *retryablehttp.Request) {
-	existingCookies := req.Cookies()
 	var reqURL *url.URL
 	if req.URL != nil {
 		reqURL = req.URL.URL
 	}
+	applyCookies(req.Request, reqURL, s.Data.Cookies)
+}
 
-	for _, newCookie := range s.Data.Cookies {
-		if !cookieAppliesToRequest(newCookie, reqURL) {
+// applyCookies sets the configured cookies that are in scope for reqURL and
+// drops any same-name cookies already on the request.
+func applyCookies(req *http.Request, reqURL *url.URL, cookies []Cookie) {
+	var inScope []Cookie
+	configured := make(map[string]struct{}, len(cookies))
+	for _, cookie := range cookies {
+		if !cookieAppliesToRequest(cookie, reqURL) {
 			continue
 		}
-		for i, existing := range existingCookies {
-			if existing.Name == newCookie.Key {
-				existingCookies = slices.Delete(existingCookies, i, i+1)
-				break
+		inScope = append(inScope, cookie)
+		configured[cookie.Key] = struct{}{}
+	}
+
+	// Filter raw header parts so differently cased Cookie headers are found
+	// and unrelated values that net/http cannot parse survive unchanged.
+	var retained []string
+	for key, values := range req.Header {
+		if !strings.EqualFold(key, "Cookie") {
+			continue
+		}
+		delete(req.Header, key)
+		for _, value := range values {
+			for _, part := range httputil.SplitCookieHeader(value) {
+				name, _, _ := strings.Cut(part, "=")
+				name = strings.TrimSpace(name)
+				if _, ok := configured[name]; ok {
+					continue
+				}
+				if part = strings.TrimSpace(part); part != "" {
+					retained = append(retained, part)
+				}
 			}
 		}
 	}
 
-	// Clear and reset remaining cookies
-	req.Header.Del("Cookie")
-	for _, cookie := range existingCookies {
-		req.AddCookie(cookie)
-	}
-	// Add new cookies that match this request's scope
 	var names []string
-	for _, cookie := range s.Data.Cookies {
-		if !cookieAppliesToRequest(cookie, reqURL) {
-			continue
-		}
-		req.AddCookie(&http.Cookie{
-			Name:   cookie.Key,
-			Value:  cookie.Value,
-			Domain: cookie.Domain,
-			Path:   cookie.Path,
-			Secure: cookie.Secure,
-		})
+	for _, cookie := range inScope {
+		retained = append(retained, (&http.Cookie{
+			Name:  cookie.Key,
+			Value: cookie.Value,
+		}).String())
 		names = append(names, cookie.Key)
 	}
-	markCookieAuth(req.Request, names)
+	if len(retained) > 0 {
+		req.Header.Set("Cookie", strings.Join(retained, "; "))
+	}
+	markCookieAuth(req, names)
 }
 
 // cookieAppliesToRequest reports whether a captured/configured cookie should be

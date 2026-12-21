@@ -80,8 +80,11 @@ type generatedRequest struct {
 	meta            map[string]any
 	pipelinedClient *rawhttp.PipelineClient
 	request         *retryablehttp.Request
-	dynamicValues   map[string]any
-	interactshURLs  []string
+	// ctx is the context the request was built with, which carries the wait
+	// cancellation for sends without a retryablehttp request.
+	ctx            context.Context
+	dynamicValues  map[string]any
+	interactshURLs []string
 	// sendTimeout bounds the exchange with the host, and sendTimeoutCause is
 	// the error it ends with. executeRequest starts it after the rate-limit
 	// and backoff waits and the body budget, so no wait uses it up.
@@ -196,6 +199,18 @@ func (g *generatedRequest) URL() string {
 	return ""
 }
 
+// retryContext returns the context used for waits of sends that have no
+// retryablehttp request (raw and pipelined requests).
+func (g *generatedRequest) retryContext() context.Context {
+	if g != nil && g.ctx != nil {
+		return g.ctx
+	}
+	if g != nil && g.request != nil && g.request.Request != nil {
+		return g.request.Context()
+	}
+	return context.Background()
+}
+
 // Make creates a http request for the provided input.
 func (r *requestGenerator) Make(ctx context.Context, input *contextargs.Context, reqData string, payloads, dynamicValues map[string]interface{}) (gr *generatedRequest, err error) {
 	origReqData := reqData
@@ -203,6 +218,7 @@ func (r *requestGenerator) Make(ctx context.Context, input *contextargs.Context,
 	defer func() {
 		if gr != nil {
 			gr.setReqURLPattern(origReqData)
+			gr.ctx = ctx
 		}
 	}()
 	// value of `reqData` depends on the type of request specified in template
@@ -338,7 +354,7 @@ func (r *requestGenerator) makeSelfContainedRequest(ctx context.Context, input *
 	if err := expressions.ContainsUnresolvedVariables(data); err != nil && !r.request.SkipVariablesCheck {
 		// early exit: if there are any unresolved variables in `path` after evaluation
 		// then return early since this will definitely fail
-		return nil, errkit.Newf("unresolved variables `%v` found in request", data)
+		return nil, fmt.Errorf("%w `%v` found in request", expressions.ErrUnresolvedVariables, data)
 	}
 
 	urlx, err := urlutil.ParseURL(data, true)
@@ -482,7 +498,7 @@ func (r *requestGenerator) requestLineURL(line string) (*urlutil.URL, error) {
 	}
 
 	if err := expressions.ContainsUnresolvedVariables(parts[1]); err != nil && !r.request.SkipVariablesCheck {
-		return nil, errkit.Newf("unresolved variables `%v` found in request", parts[1])
+		return nil, fmt.Errorf("%w `%v` found in request", expressions.ErrUnresolvedVariables, parts[1])
 	}
 
 	parsed, err := urlutil.ParseURL(parts[1], true)
