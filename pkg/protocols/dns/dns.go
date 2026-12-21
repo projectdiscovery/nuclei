@@ -147,6 +147,11 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		recursion := true
 		request.Recursion = &recursion
 	}
+	if request.Trace && request.TraceMaxRecursion <= 0 {
+		// a trace without a depth queries nothing at all, so default it the way
+		// retries and recursion are defaulted here
+		request.TraceMaxRecursion = 100
+	}
 	// Create a dns client for the class
 	client, err := request.getDnsClient(options, nil)
 	if err != nil {
@@ -273,7 +278,7 @@ func (request *Request) getDnsClient(options *protocols.ExecutorOptions, metadat
 					// Defer resolution to the per-request runtime path.
 					continue
 				}
-				result, err := render.Render(render.Input{Options: options.GetOptions(), Text: resolver, Values: metadata})
+				result, err := render.Render(render.Input{EvalContext: options.EvalContext(), Text: resolver, Values: metadata})
 				if err != nil {
 					return nil, errors.Wrap(err, "could not resolve resolvers expressions")
 				}

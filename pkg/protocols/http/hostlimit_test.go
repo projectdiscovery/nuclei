@@ -197,3 +197,24 @@ func TestHostLimitWaitHonoursCancel(t *testing.T) {
 	}
 	assert.Zero(t, hits.Load(), "nothing was sent")
 }
+
+// Under the queue scheduler the host's limit is the only Retry-After handling:
+// a throttled answer is sent once more, not once more by the Retry-After loop
+// and again by the limit.
+//
+//nolint:paralleltest // shares the protocol state testutils.Init sets up
+func TestHostLimitOwnsRetryAfter(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+
+	//nolint:exhaustruct,exhaustruct_v5 // zero values are the template defaults
+	request := &Request{Path: []string{"{{BaseURL}}/x"}, RetryAfter: true, Operators: okMatcher()}
+	runWithHostLimit(t, request, server, hostlimit.New(hostlimit.Config{MaxLimit: 4}))
+
+	assert.Equal(t, int32(2), hits.Load(), "the throttled request is sent once more, by the limit only")
+}

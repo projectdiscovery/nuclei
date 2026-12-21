@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,6 +41,7 @@ import (
 	sliceutil "github.com/projectdiscovery/utils/slice"
 	syncutil "github.com/projectdiscovery/utils/sync"
 	urlutil "github.com/projectdiscovery/utils/url"
+	"golang.org/x/net/idna"
 )
 
 // Request is a request for the javascript protocol
@@ -272,6 +274,17 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	return nil
 }
 
+func isFirstValueOfList(existing, reduced interface{}) bool {
+	switch values := existing.(type) {
+	case []string:
+		return len(values) > 0 && reflect.DeepEqual(values[0], reduced)
+	case []interface{}:
+		return len(values) > 0 && reflect.DeepEqual(values[0], reduced)
+	default:
+		return false
+	}
+}
+
 // Options returns executer options for http request
 func (r *Request) Options() *protocols.ExecutorOptions {
 	return r.options
@@ -320,9 +333,102 @@ func (request *Request) ExecuteWithResults(target *contextargs.Context, dynamicV
 	return errkit.Join(errs...)
 }
 
+// dialedAddressHost returns the host of a dialed address, without its port.
+func dialedAddressHost(address string) string {
+	if host, _, err := net.SplitHostPort(address); err == nil {
+		return host
+	}
+
+	return address
+}
+
+// dialScope records the dials a script makes to the input's host. A url target
+// reports the address its own script reached, so a dial to another host, or a
+// dial another script left in the history, must not become its address.
+type dialScope struct {
+	mu     sync.Mutex
+	host   string
+	dialed string
+}
+
+func newDialScope(input string) *dialScope {
+	host := inputDialHost(input)
+	if ascii, err := idna.ToASCII(host); err == nil && ascii != "" {
+		host = ascii
+	}
+	return &dialScope{host: host}
+}
+
+// observe is installed as the dial observer of the execution it belongs to.
+func (scope *dialScope) observe(address string, err error) {
+	if err != nil {
+		return
+	}
+	host := dialedAddressHost(address)
+	if scope.host != "" && host != scope.host {
+		return
+	}
+	scope.mu.Lock()
+	if scope.dialed == "" {
+		scope.dialed = host
+	}
+	scope.mu.Unlock()
+}
+
+// dialedIP returns the address recorded for the input's host, or the host
+// itself when the dialer recorded no address for it. A script that dialed no
+// such host reports nothing.
+func (scope *dialScope) dialedIP(executionId string) string {
+	scope.mu.Lock()
+	host := scope.dialed
+	scope.mu.Unlock()
+	if host == "" {
+		return ""
+	}
+	if dialers := protocolstate.GetDialersWithId(executionId); dialers != nil {
+		if ip := dialers.Fastdialer.GetDialedIP(host); ip != "" {
+			return ip
+		}
+	}
+	return host
+}
+
+// inputDialHost returns the host an event looks its address up by: the input's
+// hostname, or the bare host of a scheme-less input.
+func inputDialHost(input string) string {
+	if parsed, parseErr := urlutil.Parse(input); parseErr == nil && parsed.Hostname() != "" {
+		return parsed.Hostname()
+	}
+	return rawHostname(input)
+}
+
+// targetHasScheme reports whether the input starts with a scheme, as in
+// https://host/path. A scheme further in, such as the one in
+// intranet/redirect?url=http://host, belongs to the path or the query: the
+// target itself is still a bare host that the dns fallback can resolve.
+func targetHasScheme(input string) bool {
+	scheme, _, found := strings.Cut(input, "://")
+	if !found || scheme == "" {
+		return false
+	}
+
+	for index := 0; index < len(scheme); index++ {
+		char := scheme[index]
+		switch {
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z':
+		case index > 0 && (char >= '0' && char <= '9' || char == '+' || char == '-' || char == '.'):
+		default:
+			return false
+		}
+	}
+
+	return true
+}
+
 // executeWithResults executes the request
 func (request *Request) executeWithResults(port string, target *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
 	input := target.Clone()
+	targetIsURL := targetHasScheme(input.MetaInput.Input)
 	// use network port updates input with new port requested in template file
 	// and it is ignored if input port is not standard http(s) ports like 80,8080,8081 etc
 	// idea is to reduce redundant dials to http ports
@@ -335,7 +441,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 		request.options.Progress.IncrementFailedRequestsBy(1)
 		return err
 	}
-	hostname, port, _ := net.SplitHostPort(hostPort)
+	hostname, _, _ := net.SplitHostPort(hostPort)
 	if hostname == "" {
 		hostname = hostPort
 	}
@@ -348,11 +454,26 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 
 	payloadValues["Hostname"] = hostPort
 	payloadValues["Host"] = hostname
-	payloadValues["Port"] = port
+	payloadValues["Port"] = input.Port()
 
 	hostnameVariables := protocolutils.GenerateDNSVariables(hostname)
 	scope := request.options.NewVariablesScope(payloadValues, hostnameVariables, request.options.Constants)
 	request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
+	if request.options.Flow != "" {
+		// A flow request receives one value per key, so a template variable that
+		// aliases a multi-value extract resolves to its first value here rather
+		// than to the whole list. The list stays in the template context, which
+		// is what the flow script reads.
+		firstValues := make(map[string]interface{}, len(dynamicValues))
+		for key, value := range dynamicValues {
+			if existing, ok := templateCtx.Get(key); ok && isFirstValueOfList(existing, value) {
+				firstValues[key] = value
+			}
+		}
+		if len(firstValues) > 0 {
+			scope.AddData(firstValues)
+		}
+	}
 
 	var interactshURLs []string
 
@@ -375,7 +496,21 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 	payloadValues = generators.MergeMaps(variablesMap, payloadValues, request.options.Constants, hostnameVariables)
 
 	// export all variables to template context
-	templateCtx.Merge(payloadValues)
+	valuesForTemplateCtx := payloadValues
+	if request.options.Flow != "" {
+		// A flow request receives flattened scalars in dynamicValues while the
+		// template context keeps a multi-value extract as a list for the flow
+		// script. Keep that list in the shared context while the scalar is
+		// still rendered into the request args.
+		valuesForTemplateCtx = generators.CopyMap(payloadValues)
+		for key, value := range dynamicValues {
+			existing, ok := templateCtx.Get(key)
+			if ok && isFirstValueOfList(existing, value) {
+				valuesForTemplateCtx[key] = existing
+			}
+		}
+	}
+	templateCtx.Merge(valuesForTemplateCtx)
 	templateCtx.MergeTemplateVariables(templateVariables)
 
 	if vardump.EnableVarDump {
@@ -407,7 +542,11 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 		interactshURLs = append(interactshURLs, argURLs...)
 		argsCopy.TemplateCtx = templateCtx.GetAll()
 
-		result, err := request.options.JsCompiler.ExecuteWithOptions(target.Context(), request.preConditionCompiled, argsCopy,
+		// A precondition that fails still produces an event, and its dials are the
+		// only address that event can report.
+		preConditionDials := newDialScope(input.MetaInput.Input)
+		preConditionCtx := protocolstate.WithDialObserver(target.Context(), preConditionDials.observe)
+		result, err := request.options.JsCompiler.ExecuteWithOptions(preConditionCtx, request.preConditionCompiled, argsCopy,
 			&compiler.ExecuteOptions{
 				ExecutionId:     requestOptions.Options.ExecutionId,
 				TimeoutVariants: requestOptions.Options.GetTimeouts(),
@@ -450,7 +589,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 			results["error"] = outError.Error()
 
 			// generate and return failed event
-			data, genErr := request.generateEventData(input, results, hostPort)
+			data, genErr := request.generateEventData(input, targetIsURL, results, hostPort, preConditionDials.dialedIP(requestOptions.Options.ExecutionId))
 			if genErr != nil {
 				return genErr
 			}
@@ -468,7 +607,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 	}
 
 	if request.generator != nil && request.Threads > 1 {
-		return request.executeRequestParallel(target.Context(), hostPort, hostname, input, payloadValues, callback, interactshURLs)
+		return request.executeRequestParallel(target.Context(), hostPort, hostname, input, targetIsURL, payloadValues, callback, interactshURLs)
 	}
 
 	var gotMatches bool
@@ -488,7 +627,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 			}
 
 			renderedValue, err := render.RenderMap(render.MapInput{
-				Options:      request.options.GetOptions(),
+				EvalContext:  request.options.EvalContext(),
 				Source:       value,
 				Data:         payloadValues,
 				Values:       generators.MergeMaps(value, payloadValues),
@@ -499,7 +638,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 				return errors.Wrap(err, "could not evaluate payload helper expressions")
 			}
 
-			if err := request.executeRequestWithPayloads(hostPort, input, hostname, renderedValue.Values, nil, func(result *output.InternalWrappedEvent) {
+			if err := request.executeRequestWithPayloads(hostPort, input, targetIsURL, hostname, renderedValue.Values, nil, func(result *output.InternalWrappedEvent) {
 				if result.OperatorsResult != nil && result.OperatorsResult.Matched {
 					gotMatches = true
 				}
@@ -518,10 +657,10 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 			}
 		}
 	}
-	return request.executeRequestWithPayloads(hostPort, input, hostname, nil, payloadValues, callback, requestOptions, interactshURLs)
+	return request.executeRequestWithPayloads(hostPort, input, targetIsURL, hostname, nil, payloadValues, callback, requestOptions, interactshURLs)
 }
 
-func (request *Request) executeRequestParallel(ctxParent context.Context, hostPort, hostname string, input *contextargs.Context, payloadValues map[string]interface{}, callback protocols.OutputEventCallback, interactshURLs []string) error {
+func (request *Request) executeRequestParallel(ctxParent context.Context, hostPort, hostname string, input *contextargs.Context, targetIsURL bool, payloadValues map[string]interface{}, callback protocols.OutputEventCallback, interactshURLs []string) error {
 	threads := request.Threads
 	if threads == 0 {
 		threads = 1
@@ -582,7 +721,7 @@ func (request *Request) executeRequestParallel(ctxParent context.Context, hostPo
 			}
 
 			renderedValue, err := render.RenderMap(render.MapInput{
-				Options:      request.options.GetOptions(),
+				EvalContext:  request.options.EvalContext(),
 				Source:       value,
 				Data:         payloadValues,
 				Values:       generators.MergeMaps(value, payloadValues),
@@ -606,7 +745,7 @@ func (request *Request) executeRequestParallel(ctxParent context.Context, hostPo
 				}
 
 				shouldStopAtFirstMatch := request.options.Options.StopAtFirstMatch || request.StopAtFirstMatch
-				if err := request.executeRequestWithPayloads(hostPort, input, hostname, value, nil, func(result *output.InternalWrappedEvent) {
+				if err := request.executeRequestWithPayloads(hostPort, input, targetIsURL, hostname, value, nil, func(result *output.InternalWrappedEvent) {
 					if result.OperatorsResult != nil && result.OperatorsResult.Matched {
 						gotmatches.Store(true)
 					}
@@ -639,6 +778,7 @@ func (request *Request) executeRequestParallel(ctxParent context.Context, hostPo
 func (request *Request) executeRequestWithPayloads(
 	hostPort string,
 	input *contextargs.Context,
+	targetIsURL bool,
 	_ string,
 	payload map[string]interface{},
 	previous output.InternalEvent,
@@ -671,10 +811,20 @@ func (request *Request) executeRequestWithPayloads(
 	}
 
 	ctx := input.Context()
-	if request.options.HostBackoff != nil || request.options.HostLimit != nil {
-		// the script's own dials are the only signal: report them as they happen
-		ctx = protocolstate.WithDialObserver(ctx, request.options.HostBackoffObserveDial)
-	}
+	// A url target reports the address this script dialed, so record the dials
+	// it makes here: the dialer history is keyed by hostname and shared across
+	// the execution, so an entry for the same host can come from another script.
+	scriptDials := newDialScope(input.MetaInput.Input)
+	ctx = protocolstate.WithDialObserver(ctx, func(address string, err error) {
+		// The observer reports the address as dialed, which is the host the event
+		// looks its address up by; the lookup itself happens after the script,
+		// when the dialer has recorded it.
+		scriptDials.observe(address, err)
+		if request.options.HostBackoff != nil || request.options.HostLimit != nil {
+			// the script's own dials are the only signal: report them as they happen
+			request.options.HostBackoffObserveDial(address, err)
+		}
+	})
 	results, err := request.options.JsCompiler.ExecuteWithOptions(ctx, request.scriptCompiled, argsCopy,
 		&compiler.ExecuteOptions{
 			ExecutionId:     requestOptions.Options.ExecutionId,
@@ -711,8 +861,11 @@ func (request *Request) executeRequestWithPayloads(
 	}
 
 	values := mapsutil.Merge(payloadValues, results)
+	// Only the host this script dialed is looked up, so an entry another script
+	// left for the same host does not become this event's address.
+	scriptDialedIP := scriptDials.dialedIP(request.options.Options.ExecutionId)
 	// generate event data
-	data, genErr := request.generateEventData(input, values, hostPort)
+	data, genErr := request.generateEventData(input, targetIsURL, values, hostPort, scriptDialedIP)
 	if genErr != nil {
 		return genErr
 	}
@@ -762,8 +915,26 @@ func (request *Request) executeRequestWithPayloads(
 	return nil
 }
 
+// rawHostname extracts the host from inputs urlutil.Parse treats as relative
+// or rejects, such as single-label URLs and non-http schemes.
+func rawHostname(input string) string {
+	if scheme, rest, ok := strings.Cut(input, "://"); ok && !strings.ContainsAny(scheme, "/?#") {
+		input = rest
+	}
+	if i := strings.IndexAny(input, "/?#"); i >= 0 {
+		input = input[:i]
+	}
+	if i := strings.LastIndex(input, "@"); i >= 0 {
+		input = input[i+1:]
+	}
+	if host, _, err := net.SplitHostPort(input); err == nil {
+		return host
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(input, "["), "]")
+}
+
 // generateEventData generates event data for the request
-func (request *Request) generateEventData(input *contextargs.Context, values map[string]interface{}, matched string) (map[string]interface{}, error) {
+func (request *Request) generateEventData(input *contextargs.Context, targetIsURL bool, values map[string]interface{}, matched string, scriptDialedIP string) (map[string]interface{}, error) {
 	dialers := protocolstate.GetDialersWithId(request.options.Options.ExecutionId)
 	if dialers == nil {
 		return nil, fmt.Errorf("dialers not initialized for %s", request.options.Options.ExecutionId)
@@ -787,36 +958,48 @@ func (request *Request) generateEventData(input *contextargs.Context, values map
 		data["ip"] = input.MetaInput.CustomIP
 	} else {
 		// context: https://github.com/projectdiscovery/nuclei/issues/5021
+		// Dialer history is keyed by bare hostname, so drop the scheme, port,
+		// path, and IPv6 brackets before the lookup.
 		hostname := input.MetaInput.Input
-		if strings.Contains(hostname, ":") {
-			host, _, err := net.SplitHostPort(hostname)
-			if err == nil {
-				hostname = host
-			} else {
-				// naive way
-				if !strings.Contains(hostname, "]") {
-					hostname = hostname[:strings.LastIndex(hostname, ":")]
-				}
-			}
+		if host := inputDialHost(hostname); host != "" {
+			hostname = host
 		}
-		data["ip"] = dialers.Fastdialer.GetDialedIP(hostname)
-		// if input itself was an ip, use it
-		if iputil.IsIP(hostname) {
-			data["ip"] = hostname
+		if targetIsURL {
+			// A url target reports the address this script dialed, and nothing
+			// when it dialed nothing: an entry in the history for the same host
+			// can come from another script under the same execution. An input
+			// that is an address reports itself.
+			if iputil.IsIP(hostname) {
+				data["ip"] = hostname
+			} else {
+				data["ip"] = scriptDialedIP
+			}
+		} else {
+			data["ip"] = dialers.Fastdialer.GetDialedIP(hostname)
+			// if input itself was an ip, use it
+			if iputil.IsIP(hostname) {
+				data["ip"] = hostname
+			}
 		}
 
 		// if ip is not found,this is because ssh and other protocols do not use fastdialer
 		// although its not perfect due to its use case dial and get ip
-		dnsData, err := dialers.Fastdialer.GetDNSData(hostname)
-		if err == nil {
-			for _, v := range dnsData.A {
-				data["ip"] = v
-				break
-			}
-			if data["ip"] == "" {
-				for _, v := range dnsData.AAAA {
+		//
+		// Resolving the host is a live lookup, so it stays on the input this
+		// fallback was written for: a bare host, optionally with a port. A URL
+		// target gets its ip from the dial the script made, if it made one.
+		if data["ip"] == "" && !targetIsURL {
+			dnsData, err := dialers.Fastdialer.GetDNSData(hostname)
+			if err == nil {
+				for _, v := range dnsData.A {
 					data["ip"] = v
 					break
+				}
+				if data["ip"] == "" {
+					for _, v := range dnsData.AAAA {
+						data["ip"] = v
+						break
+					}
 				}
 			}
 		}
@@ -851,7 +1034,7 @@ mainLoop:
 	for k, v := range request.Args {
 		if vVal, ok := v.(string); ok && strings.Contains(vVal, "{") {
 			result, dataErr := render.Render(render.Input{
-				Options:      request.options.GetOptions(),
+				EvalContext:  request.options.EvalContext(),
 				Text:         vVal,
 				Values:       payloadValues,
 				Interactsh:   request.options.Interactsh,

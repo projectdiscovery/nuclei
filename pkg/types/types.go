@@ -299,6 +299,10 @@ type Options struct {
 	VerboseVerbose bool
 	// ShowVarDump displays variable dump
 	ShowVarDump bool
+	// LogUnresolved enables per-request warnings when a request is skipped because
+	// template variables could not be resolved. By default those skips are counted
+	// and summarized once at the end of the scan instead of flooding the log.
+	LogUnresolved bool
 	// VarDumpLimit limits the number of characters displayed in var dump
 	VarDumpLimit int
 	// No-Color disables the colored output.
@@ -765,6 +769,7 @@ func (options *Options) Copy() *Options {
 		Verbose:                        options.Verbose,
 		VerboseVerbose:                 options.VerboseVerbose,
 		ShowVarDump:                    options.ShowVarDump,
+		LogUnresolved:                  options.LogUnresolved,
 		VarDumpLimit:                   options.VarDumpLimit,
 		NoColor:                        options.NoColor,
 		UpdateTemplates:                options.UpdateTemplates,
@@ -1105,6 +1110,13 @@ func (options *Options) defaultLoadHelperFile(helperFile, templatePath string, c
 			return nil, errkit.Newf("access to helper file %v denied (hard link)", helperFile)
 		}
 		helperFile = absPath
+	}
+	info, err := os.Stat(helperFile)
+	if err != nil {
+		return nil, errkit.Wrapf(err, "could not stat file %v", helperFile)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errkit.Newf("helper file %v is not a regular file", helperFile)
 	}
 	f, err := os.Open(helperFile)
 	if err != nil {
