@@ -107,17 +107,20 @@ func (s *SyncedReadCloser) Read(p []byte) (n int, err error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	if s.p >= int64(len(s.data)) {
-		s.p = 0
-		return 0, io.EOF
-	}
-	// If the data fits in the buffer blocks awaiting the sync instruction
-	if s.blocking.Load() && s.p+int64(len(p)) >= int64(len(s.data)) {
+	// If the read would consume the tail of the body it blocks awaiting the sync
+	// instruction. An empty body is all tail: httpbody.SetString installs a
+	// non-nil body even for an empty request, so without this an empty POST read
+	// EOF before the gate opened and the race copies lost their hold.
+	if s.blocking.Load() && (len(s.data) == 0 || s.p+int64(len(p)) >= int64(len(s.data))) {
 		<-s.open
 		// Once the gate opens, disable blocking so that subsequent reads
 		// (e.g. after the retryablehttp client seeks back and re-reads)
 		// pass through without deadlocking.
 		s.blocking.Store(false)
+	}
+	if s.p >= int64(len(s.data)) {
+		s.p = 0
+		return 0, io.EOF
 	}
 	n = copy(p, s.data[s.p:])
 	s.p += int64(n)

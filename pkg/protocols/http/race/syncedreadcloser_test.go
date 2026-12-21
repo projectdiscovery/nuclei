@@ -117,12 +117,14 @@ func TestSeekRejectsPositionsOutsideTheBody(t *testing.T) {
 func TestOpenGateReleasesBlockedReader(t *testing.T) {
 	r := newBody(t, "payload")
 
+	// Recorded before the opener launches: a pause between the two would let the
+	// gate open first and make the elapsed check fail on a working gate.
+	start := time.Now()
 	go func() {
 		time.Sleep(20 * time.Millisecond)
 		r.OpenGate()
 	}()
 
-	start := time.Now()
 	body, err := io.ReadAll(r)
 	if err != nil {
 		t.Fatalf("read: %v", err)
@@ -193,4 +195,55 @@ func TestNewSyncedReadCloserReportsReadError(t *testing.T) {
 	if r != nil {
 		t.Fatalf("NewSyncedReadCloser returned a reader alongside an error")
 	}
+}
+
+// An empty request body is still a race copy's body: it has to wait for the gate
+// too, or the copy that finishes first reports EOF before the others are
+// released (CodeRabbit on #9074).
+func TestEmptyBodyWaitsForTheGate(t *testing.T) {
+	r := newBody(t, "")
+
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() {
+		_, err := io.ReadAll(r)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		t.Fatalf("the empty body read returned after %s without waiting for the gate: %v", time.Since(start), err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	r.OpenGate()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the empty body read did not finish after the gate opened")
+	}
+}
+
+// A zero-length destination read is not a read of the body and must not block.
+func TestZeroLengthReadDoesNotWaitForTheGate(t *testing.T) {
+	r := newBody(t, "payload")
+
+	done := make(chan struct{})
+	go func() {
+		if n, err := r.Read(nil); n != 0 || err != nil {
+			t.Errorf("Read(nil) = %d, %v", n, err)
+		}
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("a zero-length read waited for the gate")
+	}
+	r.OpenGate()
 }
