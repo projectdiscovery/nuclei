@@ -152,6 +152,7 @@ func TestResolveDecodesLiteralEscapes(t *testing.T) {
 		{expression: `to_upper("{{to_lower(\"alice\")}}")`, want: `to_upper("alice")`},
 		{expression: `to_upper("{{to_lower(\'alice\')}}")`, want: `to_upper("alice")`},
 		{expression: `to_upper('{{to_lower(\"alice\")}}')`, want: `to_upper('alice')`},
+		{expression: `to_upper("{{concat(\"it's\", 'it\'s')}}")`, want: `to_upper("it'sit's")`},
 	} {
 		t.Run(tc.expression, func(t *testing.T) {
 			resolved, err := Resolve(tc.expression, map[string]interface{}{}, nil)

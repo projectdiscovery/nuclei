@@ -1005,3 +1005,16 @@ func TestMatcherMatchDSLResolvesDoubleQuotedBracePairs(t *testing.T) {
 		})
 	}
 }
+
+// TestMatcherMatchDSLResolvesQuotesInHelperArguments covers an escaped outer
+// quote around a helper argument that holds an apostrophe: the closing outer
+// quote has to close the helper string instead of leaving it open.
+func TestMatcherMatchDSLResolvesQuotesInHelperArguments(t *testing.T) {
+	matcher := &Matcher{
+		Type: MatcherTypeHolder{MatcherType: DSLMatcher},
+		DSL:  []string{`to_upper("{{concat(\"it's\", 'it\'s')}}") == "IT'SIT'S"`},
+	}
+	require.NoError(t, matcher.CompileMatchers())
+
+	require.True(t, matcher.MatchDSL(map[string]interface{}{}))
+}

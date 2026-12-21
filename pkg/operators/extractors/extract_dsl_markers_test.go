@@ -37,6 +37,7 @@ func TestExtractDSLResolvesMarkers(t *testing.T) {
 		{expression: `to_upper("{{to_lower(\'alice\')}}")`, want: "ALICE"},
 		{expression: `to_upper('{{concat("a\"b", name)}}')`, want: `A"BALICE`},
 		{expression: `to_upper("{{concat('a\'b', name)}}")`, want: `A'BALICE`},
+		{expression: `to_upper("{{concat(\"it's\", 'it\'s')}}")`, want: `IT'SIT'S`},
 		// A brace pair in the helper argument belongs to the argument, not to
 		// the marker's closing braces.
 		{expression: `to_upper("{{concat(\"}}\", name)}}")`, want: "}}ALICE"},

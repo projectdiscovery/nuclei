@@ -463,35 +463,59 @@ func unescapeForLiteral(expr string, quote byte) string {
 	var builder strings.Builder
 	builder.Grow(len(expr))
 	var helperQuote byte
+	var helperEscaped bool
+	var trailingBackslash bool
+	write := func(char byte) {
+		builder.WriteByte(char)
+		trailingBackslash = char == '\\' && !trailingBackslash
+	}
 	for i := 0; i < len(expr); i++ {
 		char := expr[i]
 		if char == '\\' && i+1 < len(expr) {
 			next := expr[i+1]
-			if helperQuote != 0 && next == helperQuote {
-				builder.WriteByte(char)
-				builder.WriteByte(next)
-				i++
-				continue
-			}
 			// An escaped opener is the renderer's escape for a literal {{, not
 			// the lexer's, so its backslash stays for the renderer to read.
 			if next == '{' && i+2 < len(expr) && expr[i+2] == '{' {
-				builder.WriteByte(char)
+				write(char)
+				continue
+			}
+			if next == '\'' || next == '"' {
+				if helperQuote != 0 && next == helperQuote && !helperEscaped && !trailingBackslash {
+					write(char)
+					write(next)
+					i++
+					continue
+				}
+				i++
+				escaped := trailingBackslash
+				write(next)
+				if !escaped {
+					switch helperQuote {
+					case 0:
+						helperQuote = next
+						helperEscaped = true
+					case next:
+						helperQuote = 0
+						helperEscaped = false
+					}
+				}
 				continue
 			}
 			i++
-			builder.WriteByte(expr[i])
+			write(expr[i])
 			continue
 		}
 		if char == '\'' || char == '"' {
 			switch helperQuote {
 			case 0:
 				helperQuote = char
+				helperEscaped = false
 			case char:
 				helperQuote = 0
+				helperEscaped = false
 			}
 		}
-		builder.WriteByte(char)
+		write(char)
 	}
 
 	return builder.String()
