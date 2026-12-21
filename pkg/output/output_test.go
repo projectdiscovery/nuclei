@@ -436,4 +436,20 @@ func TestWriteKeepsDistinctMetadataKeys(t *testing.T) {
 	require.Equal(t, "int-key", legacy[1])
 	require.Equal(t, "string-key", legacy["1"])
 	require.Equal(t, "NaN", legacy["nan"])
+
+	// A finite float32 is not a value this pass needs to touch: widening it to
+	// float64 changes how it prints (float32(0.1) becomes 0.10000000149011612).
+	event.Info.Metadata["ratio"] = float32(0.1)
+	require.NoError(t, w.Write(event))
+
+	ratio, ok := event.Info.Metadata["ratio"].(float32)
+	require.True(t, ok, "a finite float32 keeps its type")
+	require.Equal(t, float32(0.1), ratio)
+	require.Equal(t, "0.1", types.ToString(event.Info.Metadata["ratio"]))
+
+	w.json = true
+	data, err := w.formatJSON(event)
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"ratio":0.1`, "json prints the value the way it did before")
+	require.NotContains(t, string(data), "0.100000001")
 }

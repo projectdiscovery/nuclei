@@ -85,7 +85,7 @@ func sanitizeNonFiniteValue(v interface{}) interface{} {
 	case float64:
 		return jsonSafeFloat(typed)
 	case float32:
-		return jsonSafeFloat(float64(typed))
+		return jsonSafeFloat32(typed)
 	default:
 		return v
 	}
@@ -114,10 +114,20 @@ func sanitizeJSONValue(v interface{}) interface{} {
 	case float64:
 		return jsonSafeFloat(typed)
 	case float32:
-		return jsonSafeFloat(float64(typed))
+		return jsonSafeFloat32(typed)
 	default:
 		return v
 	}
+}
+
+// jsonSafeFloat32 is jsonSafeFloat for a float32 value. A finite float32 is
+// returned untouched: widening it to float64 changes how it prints, so
+// float32(0.1) would come out as 0.10000000149011612 where it used to be 0.1.
+func jsonSafeFloat32(f float32) interface{} {
+	if math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) {
+		return jsonSafeFloat(float64(f))
+	}
+	return f
 }
 
 // jsonSafeFloat keeps NaN and infinities, which encoding/json rejects, as text
