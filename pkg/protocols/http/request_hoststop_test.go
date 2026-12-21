@@ -161,3 +161,29 @@ func TestHostStopOnFullResponseRule(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "block-page", rule)
 }
+
+// A rule on the raw body stops the host although no template matcher reads raw parts.
+func TestHostStopOnRawBodyRule(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rules.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(`
+- name: raw-block-page
+  matchers:
+    - type: word
+      part: raw_body
+      words: ["Access denied"]
+`), 0o600))
+	rules, err := hoststop.Load(path)
+	require.NoError(t, err)
+	cache := hoststop.New(nil, rules)
+
+	run := runBlockedGets(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("Access denied"))
+	}, false, cache)
+
+	require.Equal(t, int32(1), run.hits, "nothing is sent after the block")
+	require.Empty(t, run.events)
+	rule, ok := cache.Stopped(run.target)
+	require.True(t, ok)
+	require.Equal(t, "raw-block-page", rule)
+}

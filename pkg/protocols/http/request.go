@@ -2607,9 +2607,12 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		if stopRules && finalResponse {
 			if stopped = stopCache.Match(outputEvent, request.Match); stopped != "" {
 				// the address the checks before sending use, which follows a @Host
-				// override and the request's scheme
-				stopCache.Stop(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL()), stopped)
-				gologger.Warning().Msgf("[%s] Stopped all requests to %s: the response matched host stop rule %q", request.options.TemplateID, input.MetaInput.Input, stopped)
+				// override and the request's scheme; in-flight responses that match
+				// too do not repeat the warning
+				target := contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())
+				if stopCache.Stop(target, stopped) {
+					gologger.Warning().Msgf("[%s] Stopped all requests to %s: the response matched host stop rule %q", request.options.TemplateID, target.MetaInput.Address(), stopped)
+				}
 			}
 		}
 		if !traced {

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,8 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hoststop"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
@@ -205,8 +208,9 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templ
 
 		// Skip if the host has had errors
 		var hostDown bool
+		var downAt *contextargs.Context
 		if inScope {
-			hostDown, _ = e.hostDown(ctx, template, scannedValue)
+			hostDown, _, downAt = e.hostDownAt(ctx, template, scannedValue)
 		}
 		// in-scope pairs that never reach executeTemplateOnInput are done here:
 		// those done by the resumed scan and those of an unresponsive host
@@ -221,7 +225,7 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templ
 				Type:          template.Type().String(),
 				Host:          scannedValue.Input,
 				MatcherStatus: false,
-				Error:         "host was skipped as it was found unresponsive",
+				Error:         e.skipError(downAt),
 				Timestamp:     time.Now(),
 			}
 
@@ -372,7 +376,7 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 
 		// Check whether the target has already been marked as permanently
 		// unresponsive by HostErrorsCache before spawning another goroutine.
-		if down, perTemplate := e.hostDown(ctx, tpl, target); down {
+		if down, perTemplate, downAt := e.hostDownAt(ctx, tpl, target); down {
 			reported = reported || !perTemplate
 
 			skipEvent := &output.ResultEvent{
@@ -382,7 +386,7 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 				Type:          tpl.Type().String(),
 				Host:          target.Input,
 				MatcherStatus: false,
-				Error:         "host was skipped as it was found unresponsive",
+				Error:         e.skipError(downAt),
 				Timestamp:     time.Now(),
 			}
 			if e.Callback != nil {
@@ -444,18 +448,27 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 func (e *Engine) hostDown(
 	ctx context.Context, template *templates.Template, value *contextargs.MetaInput,
 ) (bool, bool) {
+	down, perTemplate, _ := e.hostDownAt(ctx, template, value)
+	return down, perTemplate
+}
+
+// hostDownAt is hostDown that also returns the address found down, for the
+// skip event to name why.
+func (e *Engine) hostDownAt(
+	ctx context.Context, template *templates.Template, value *contextargs.MetaInput,
+) (bool, bool, *contextargs.Context) {
 	cache := e.executerOpts.HostErrorsCache
 	if cache == nil || !sendsOnlyToTarget(template) {
-		return false, false
+		return false, false, nil
 	}
 
 	protoType := template.Type().String()
-	if cache.Check(protoType, contextargs.NewWithMetaInput(ctx, value)) {
-		return true, false
+	if at := contextargs.NewWithMetaInput(ctx, value); cache.Check(protoType, at) {
+		return true, false, at
 	}
 
 	if strings.Contains(value.Input, "://") {
-		return false, false
+		return false, false, nil
 	}
 
 	target := value.Input
@@ -469,8 +482,20 @@ func (e *Engine) hostDown(
 
 	httpValue := value.Clone()
 	httpValue.Input = target
+	at := contextargs.NewWithMetaInput(ctx, httpValue)
 
-	return cache.Check(protoType, contextargs.NewWithMetaInput(ctx, httpValue)), true
+	return cache.Check(protoType, at), true, at
+}
+
+// skipError is the error of the event for a target skipped at the address at:
+// the host stop rule that stopped it, or an unresponsive host.
+func (e *Engine) skipError(at *contextargs.Context) string {
+	if stopCache, ok := e.executerOpts.HostErrorsCache.(*hoststop.Cache); ok && at != nil {
+		if rule, stopped := stopCache.Stopped(at); stopped {
+			return fmt.Sprintf("host was skipped as a response matched host stop rule %q", rule)
+		}
+	}
+	return hosterrorscache.ErrUnresponsiveHost.Error()
 }
 
 // onlyHTTP reports whether all requests of template are http.

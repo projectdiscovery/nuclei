@@ -544,7 +544,7 @@ on extensive configurability, massive extensibility and ease of use.`)
 			&options.MaxHostError, "max-host-error", "mhe", defaultMaxHostError,
 			"max http errors for a host:port before skipping requests to it",
 		),
-		flagSet.StringVarP(&options.HostStopMatchersFile, "host-stop-matchers", "hsm", "", "file of matcher rules: an http response that matches one stops all further requests to its host"),
+		flagSet.StringVarP(&options.HostStopMatchersFile, "host-stop-matchers", "hsm", "", "file of matcher rules: an http response that matches one stops all further requests to its host:port"),
 		flagSet.StringSliceVarP(&options.TrackError, "track-error", "te", nil, "adds given error to max-host-error watchlist (standard, file)", goflags.FileStringSliceOptions),
 		flagSet.BoolVarP(&options.NoHostErrors, "no-mhe", "nmhe", false, "disable skipping host from scan based on errors"),
 		flagSet.BoolVar(&options.Project, "project", false, "use a project folder to avoid sending same request multiple times"),

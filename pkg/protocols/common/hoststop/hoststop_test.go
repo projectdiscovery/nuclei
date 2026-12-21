@@ -153,3 +153,50 @@ func TestNeedsResponse(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, New(nil, rules).NeedsResponse())
 }
+
+func TestReads(t *testing.T) {
+	rules, err := Load(writeRules(t, rulesYAML))
+	require.NoError(t, err)
+	require.False(t, New(nil, rules).Reads("raw_body", "raw_response"))
+
+	rules, err = Load(writeRules(t, `
+- name: raw
+  matchers:
+    - type: word
+      part: raw_body
+      words: ["Access denied"]
+`))
+	require.NoError(t, err)
+	require.True(t, New(nil, rules).Reads("raw_body", "raw_response"))
+}
+
+func TestStopReportsTheFirstStop(t *testing.T) {
+	cache := New(nil, nil)
+	ctx := contextargs.NewWithInput(context.Background(), "https://example.com")
+	require.True(t, cache.Stop(ctx, "first"))
+	require.False(t, cache.Stop(ctx, "second"), "a host is stopped once")
+	rule, _ := cache.Stopped(ctx)
+	require.Equal(t, "first", rule)
+}
+
+// WithInner keeps the rules and the stopped hosts and swaps the host errors cache.
+func TestWithInner(t *testing.T) {
+	rules, err := Load(writeRules(t, rulesYAML))
+	require.NoError(t, err)
+	inner := hosterrorscache.New(1, hosterrorscache.DefaultMaxHostsCount, nil)
+	cache := New(inner, rules)
+	without := cache.WithInner(nil)
+
+	blocked := contextargs.NewWithInput(context.Background(), "https://blocked.example")
+	cache.Stop(blocked, "challenge")
+	_, ok := without.Stopped(blocked)
+	require.True(t, ok, "stops are shared")
+
+	failing := contextargs.NewWithInput(context.Background(), "https://failing.example")
+	for range 3 {
+		cache.MarkFailedOrRemove("http", failing, errors.New("i/o timeout"))
+	}
+	require.True(t, cache.Check("http", failing))
+	require.False(t, without.Check("http", failing), "host errors come from the inner cache only")
+	require.Equal(t, "challenge", without.Match(response(403, "cf-mitigated: challenge", ""), match))
+}
