@@ -316,7 +316,9 @@ func (s *Sink) removeStaleTemps() {
 // WriteLine writes one record as one line, in a single write, so a record is
 // never interleaved with another and a killed run leaves whole lines.
 func (s *Sink) WriteLine(line []byte) error {
-	record := make([]byte, 0, len(line)+1)
+	// The capacity is a hint and stops at the line itself: sizing it len(line)+1
+	// makes the allocation expression overflow for a maximum-length slice.
+	record := make([]byte, 0, len(line))
 	record = append(record, line...)
 	record = append(record, '\n')
 

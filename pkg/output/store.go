@@ -74,7 +74,9 @@ func (s *responseStore) Write(host, templateID, eventType, data string) error {
 	const maxRetainedRecord = 64 * 1024
 	record := s.record[:0]
 	if len(data) >= maxRetainedRecord {
-		record = make([]byte, 0, len(data)+1)
+		// len(data)+1 as an allocation size overflows for a maximum-length
+		// slice, so the hint stops at the data and append grows for the newline.
+		record = make([]byte, 0, len(data))
 	}
 	record = append(record, data...)
 	record = append(record, '\n')
