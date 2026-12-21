@@ -334,6 +334,13 @@ func CheckLogin(ctx context.Context, host string, port int, username, password s
 // log(res.Success, res.Banner);
 // ```
 func (c *Client) Connect(ctx context.Context, host string, port int, opts ...ConnectOptions) (ConnectResult, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// Close and clear any existing connection before dialing so an early return
+	// cannot leave a stale socket usable by subsequent Login/Command calls.
+	c.invalidateLocked()
+
 	useTLS, startTLS, insecure, timeout := resolveOptions(opts...)
 
 	conn, err := dialFTP(ctx, host, port, useTLS, insecure, timeout)
@@ -391,15 +398,10 @@ func (c *Client) Connect(ctx context.Context, host string, port int, opts ...Con
 		result.TLSEnabled = true
 	}
 
-	c.mu.Lock()
-	if c.conn != nil {
-		_ = c.conn.Close()
-	}
 	c.conn = conn
 	c.reader = reader
 	c.tlsEnabled = result.TLSEnabled
 	c.timeout = timeout
-	c.mu.Unlock()
 
 	return result, nil
 }
@@ -411,6 +413,7 @@ func (c *Client) invalidateLocked() {
 	}
 	c.reader = nil
 	c.tlsEnabled = false
+	c.timeout = 0
 }
 
 func (c *Client) sendAndReadLocked(ctx context.Context, cmd string) (int, string, []string, error) {

@@ -413,3 +413,90 @@ func TestFTPClient_StartTLSClosesOnNon220Greeting(t *testing.T) {
 	require.Contains(t, err.Error(), "not connected")
 	require.False(t, <-sawClientData)
 }
+
+func TestFTPClient_ConnectClearsPreviousConnOnFailure(t *testing.T) {
+	startPlainTarget := func(t *testing.T) (int, <-chan bool) {
+		t.Helper()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ln.Close() })
+
+		sawPostGreetingData := make(chan bool, 1)
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				sawPostGreetingData <- false
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_, _ = fmt.Fprint(conn, "220 target-a Ready\r\n")
+			buf := make([]byte, 32)
+			n, _ := conn.Read(buf)
+			sawPostGreetingData <- n > 0
+		}()
+		return ln.Addr().(*net.TCPAddr).Port, sawPostGreetingData
+	}
+
+	t.Run("refused AUTH TLS clears prior plaintext connection", func(t *testing.T) {
+		portA, sawDataA := startPlainTarget(t)
+
+		lnB, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = lnB.Close() })
+		go func() {
+			conn, err := lnB.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_, _ = fmt.Fprint(conn, "220 target-b Ready\r\n")
+			r := bufio.NewReader(conn)
+			_, _ = r.ReadString('\n') // AUTH TLS
+			_, _ = fmt.Fprint(conn, "502 AUTH TLS not implemented\r\n")
+		}()
+
+		ctx := initFTPTestContext(t, "ftp-reconnect-refused-starttls")
+		client := &Client{}
+		t.Cleanup(func() { _ = client.Close() })
+
+		res, err := client.Connect(ctx, "127.0.0.1", portA)
+		require.NoError(t, err)
+		require.True(t, res.Success)
+
+		res, err = client.Connect(ctx, "127.0.0.1", lnB.Addr().(*net.TCPAddr).Port, ConnectOptions{StartTLS: true})
+		require.NoError(t, err)
+		require.False(t, res.Success)
+		require.Equal(t, 502, res.Code)
+
+		_, err = client.Login(ctx, "admin", "secret")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "not connected")
+		require.False(t, <-sawDataA)
+	})
+
+	t.Run("dial error clears prior connection", func(t *testing.T) {
+		portA, sawDataA := startPlainTarget(t)
+
+		// Reserve and immediately close a port so dialing fails predictably.
+		closedLn, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		closedPort := closedLn.Addr().(*net.TCPAddr).Port
+		require.NoError(t, closedLn.Close())
+
+		ctx := initFTPTestContext(t, "ftp-reconnect-dial-error")
+		client := &Client{}
+		t.Cleanup(func() { _ = client.Close() })
+
+		res, err := client.Connect(ctx, "127.0.0.1", portA)
+		require.NoError(t, err)
+		require.True(t, res.Success)
+
+		_, err = client.Connect(ctx, "127.0.0.1", closedPort)
+		require.Error(t, err)
+
+		_, err = client.Login(ctx, "admin", "secret")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "not connected")
+		require.False(t, <-sawDataA)
+	})
+}
