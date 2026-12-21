@@ -22,6 +22,8 @@
 package hoststop
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"sync"
@@ -29,6 +31,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/yaml"
 )
 
@@ -104,16 +107,46 @@ func (rule *Rule) matches(data map[string]interface{}, match MatchFunc) bool {
 // skipped for the rest of the scan, whatever its later responses or errors.
 type Cache struct {
 	// inner is the host errors cache, nil when -max-host-error is off.
-	inner   hosterrorscache.CacheInterface
-	rules   []*Rule
-	stopped sync.Map // host:port -> rule name
+	inner hosterrorscache.CacheInterface
+	rules []*Rule
+	// matchers is the rules' matchers as JSON, to tell which parts they read
+	matchers []byte
+	// stopped (host:port -> rule name) is shared by the caches WithInner returns
+	stopped *sync.Map
 }
 
 var _ hosterrorscache.CacheInterface = (*Cache)(nil)
 
 // New wraps the host errors cache (nil when there is none) with the rules.
 func New(inner hosterrorscache.CacheInterface, rules []*Rule) *Cache {
-	return &Cache{inner: inner, rules: rules}
+	all := make([]*matchers.Matcher, 0, len(rules))
+	for _, rule := range rules {
+		all = append(all, rule.Matchers...)
+	}
+	// a matcher that cannot be encoded is taken to read every part
+	encoded, err := json.Marshal(all)
+	if err != nil {
+		encoded = nil
+	}
+	return &Cache{inner: inner, rules: rules, matchers: encoded, stopped: &sync.Map{}}
+}
+
+// WithInner returns a cache with the same rules and the same stopped hosts
+// over another host errors cache (nil for none): an SDK execution whose own
+// options turn host errors off still honours the engine's stops.
+func (c *Cache) WithInner(inner hosterrorscache.CacheInterface) *Cache {
+	return &Cache{inner: inner, rules: c.rules, matchers: c.matchers, stopped: c.stopped}
+}
+
+// Reads reports whether a rule may read one of the response parts, such as
+// raw_body, which the http protocol keeps only when something reads it.
+func (c *Cache) Reads(parts ...string) bool {
+	for _, part := range parts {
+		if c.matchers == nil || bytes.Contains(c.matchers, []byte(part)) {
+			return true
+		}
+	}
+	return false
 }
 
 // Match returns the name of the first rule the response data matches, or "".
@@ -139,9 +172,11 @@ func (c *Cache) NeedsResponse() bool {
 	return false
 }
 
-// Stop stops every further request to the input's host.
-func (c *Cache) Stop(ctx *contextargs.Context, rule string) {
-	c.stopped.LoadOrStore(key(ctx), rule)
+// Stop stops every further request to the input's host:port. It reports
+// whether this call stopped it, false when it was stopped already.
+func (c *Cache) Stop(ctx *contextargs.Context, rule string) bool {
+	_, loaded := c.stopped.LoadOrStore(key(ctx), rule)
+	return !loaded
 }
 
 // Stopped returns the rule that stopped the input's host, if one did.
@@ -154,7 +189,7 @@ func (c *Cache) Stopped(ctx *contextargs.Context) (string, bool) {
 }
 
 func key(ctx *contextargs.Context) string {
-	return (&hosterrorscache.Cache{}).NormalizeCacheValue(ctx.MetaInput.Address())
+	return hostratelimit.NormalizeHostPort(ctx.MetaInput.Address())
 }
 
 // SetVerbose implements hosterrorscache.CacheInterface.
