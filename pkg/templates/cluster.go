@@ -220,6 +220,7 @@ type clusteredOperator struct {
 	templateID       string
 	templatePath     string
 	templateVerifier string
+	templateEncoded  string
 	templateInfo     model.Info
 	operator         *operators.Operators
 	request          protocols.Request
@@ -244,12 +245,18 @@ func NewClusterExecuter(requests []*Template, options *protocols.ExecutorOptions
 		operator.TemplateID = req.ID
 		operator.ExcludeMatchers = options.ExcludeMatchers
 
+		var templateEncoded string
+		if req.Options != nil && req.Options.Options != nil {
+			templateEncoded = req.Options.EncodeTemplate()
+		}
+
 		executer.operators = append(executer.operators, &clusteredOperator{
 			operator:         operator,
 			templateID:       req.ID,
 			templateInfo:     req.Info,
 			templatePath:     req.Path,
 			templateVerifier: req.TemplateVerifier,
+			templateEncoded:  templateEncoded,
 			request:          request,
 		})
 	}
@@ -428,6 +435,7 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 				clonedEvent.Results = e.requests.MakeResultEvent(clonedEvent)
 				for _, res := range clonedEvent.Results {
 					res.TemplateVerifier = operator.templateVerifier
+					res.TemplateEncoded = operator.templateEncoded
 				}
 				results = true
 
@@ -456,6 +464,7 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 						TemplateID:       operator.templateID,
 						TemplatePath:     operator.templatePath,
 						TemplateVerifier: operator.templateVerifier,
+						TemplateEncoded:  operator.templateEncoded,
 						Info:             operator.templateInfo,
 						Type:             e.templateType.String(),
 						Host:             fields.Host,
@@ -521,6 +530,7 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 				clonedEvent.Results = e.requests.MakeResultEvent(clonedEvent)
 				for _, res := range clonedEvent.Results {
 					res.TemplateVerifier = operator.templateVerifier
+					res.TemplateEncoded = operator.templateEncoded
 				}
 				ctx.LogEvent(clonedEvent)
 			}
