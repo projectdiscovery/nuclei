@@ -192,6 +192,7 @@ type Matcher struct {
 	condition     ConditionType // todo: this field should be the one used for overridden marshal ops
 	matcherType   MatcherType
 	binaryDecoded []string
+	hexWords      []bool
 	regexCompiled []*regexp.Regexp
 	// offsetRegexCompiled holds the anchored variant of each regex used when
 	// Offset is set, in the same order as regexCompiled

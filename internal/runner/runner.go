@@ -497,6 +497,9 @@ func New(options *types.Options) (*Runner, error) {
 	} else {
 		runner.rateLimiter = utils.GetRateLimiter(context.Background(), options.RateLimit, options.RateLimitDuration)
 	}
+	if runner.httpApiEndpoint != nil {
+		runner.httpApiEndpoint.SetRateLimiter(runner.rateLimiter)
+	}
 
 	// Initialization successful, disable cleanup on error
 	cleanupOnError = false
