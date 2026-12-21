@@ -2,6 +2,7 @@ package hostratelimit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -218,6 +219,11 @@ type PerHostRateLimiter struct {
 	stopped   atomic.Bool
 }
 
+// afterAdmissionHook runs after a request takes the admission slot and before
+// its reservation is checked. Tests set it to fire a Stop inside that window,
+// which is otherwise a scheduler race.
+var afterAdmissionHook func()
+
 // Wait blocks until the host budget admits one request or ctx is canceled.
 func (l *PerHostRateLimiter) Wait(ctx context.Context) error {
 	if ctx == nil {
@@ -261,6 +267,17 @@ func (l *PerHostRateLimiter) Wait(ctx context.Context) error {
 	if !reservation.OK() {
 		return fmt.Errorf("host rate limiter cannot reserve one request")
 	}
+	if afterAdmissionHook != nil {
+		afterAdmissionHook()
+	}
+	// A Stop that landed while this request held the admission slot leaves both
+	// the admission send and the cancellation ready, so the select above can
+	// take either of them. The budget is checked again here, before the request
+	// is admitted: a stopped limiter has nothing to give.
+	if l.isStopped() {
+		reservation.Cancel()
+		return ErrLimiterStopped
+	}
 	delay := reservation.Delay()
 	if delay <= 0 {
 		return nil
@@ -270,6 +287,11 @@ func (l *PerHostRateLimiter) Wait(ctx context.Context) error {
 	defer timer.Stop()
 	select {
 	case <-timer.C:
+		// The same race applies after the wait: the timer and the cancellation
+		// can both be ready.
+		if l.isStopped() {
+			return ErrLimiterStopped
+		}
 		return nil
 	case <-ctx.Done():
 		reservation.Cancel()
@@ -282,9 +304,13 @@ func (l *PerHostRateLimiter) Wait(ctx context.Context) error {
 
 // Take waits for one request using a non-cancelable context.
 func (l *PerHostRateLimiter) Take() {
-	if err := l.Wait(context.Background()); err != nil {
-		gologger.Warning().Msgf("Could not take per-host rate limit: %s", err)
+	err := l.Wait(context.Background())
+	if err == nil || errors.Is(err, ErrLimiterStopped) {
+		// A limiter released while a request was waiting is expected at shutdown,
+		// not something to warn about.
+		return
 	}
+	gologger.Warning().Msgf("Could not take per-host rate limit: %s", err)
 }
 
 // CanTake reports whether the limiter can admit a request immediately.

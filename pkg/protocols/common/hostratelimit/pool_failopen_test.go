@@ -146,3 +146,42 @@ func TestRestoreEvictionIsCounted(t *testing.T) {
 
 	require.Greater(t, pool.Stats().Evictions, before, "the eviction of B is counted")
 }
+
+// A Stop that lands while a request holds the admission slot leaves both the
+// admission send and the cancellation ready, so the select can take either.
+// The request must still be refused: with a token available, the reservation
+// delay is zero and it would otherwise be admitted on a stopped limiter.
+func TestStopRacingAdmissionDoesNotAdmitWithTokenAvailable(t *testing.T) {
+	options := &types.Options{RateLimit: 1, RateLimitDuration: time.Hour}
+	limiter, err := newPerHostRateLimiter(options)
+	require.NoError(t, err)
+
+	// The token is available, so admission does not block on the budget.
+	require.Greater(t, limiter.limiter.Tokens(), 0.5)
+
+	afterAdmissionHook = func() {
+		afterAdmissionHook = nil
+		limiter.Stop()
+	}
+	t.Cleanup(func() { afterAdmissionHook = nil })
+
+	require.ErrorIs(t, limiter.Wait(t.Context()), ErrLimiterStopped)
+}
+
+// The same shape after the wait: a timer and a cancellation that are both ready
+// must not resolve to admission.
+func TestStopDuringWaitDoesNotAdmit(t *testing.T) {
+	options := &types.Options{RateLimit: 1, RateLimitDuration: time.Hour}
+	limiter, err := newPerHostRateLimiter(options)
+	require.NoError(t, err)
+
+	// Spend the only token so the next request has to wait for the refill.
+	require.NoError(t, limiter.Wait(t.Context()))
+
+	waited := make(chan error, 1)
+	go func() { waited <- limiter.Wait(t.Context()) }()
+	require.Eventually(t, func() bool { return len(limiter.admission) == 1 }, time.Second, time.Millisecond)
+	limiter.Stop()
+
+	require.ErrorIs(t, <-waited, ErrLimiterStopped)
+}
