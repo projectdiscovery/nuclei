@@ -164,16 +164,11 @@ func ShouldBypassTemplateCache(templatePath string, cat catalog.Catalog) bool {
 	return ok
 }
 
-// NewRemoteHTTPClient returns an HTTP client that validates each redirect target
-// when validateRedirect is non-nil.
-func NewRemoteHTTPClient(validateRedirect func(string) error) *http.Client {
-	baseClient := retryablehttp.DefaultClient()
+func remoteCheckRedirect(validateRedirect func(string) error, baseCheckRedirect func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
 	if validateRedirect == nil {
-		return baseClient
+		return baseCheckRedirect
 	}
-	client := *baseClient
-	baseCheckRedirect := baseClient.CheckRedirect
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return errors.New("stopped after 10 redirects")
 		}
@@ -185,7 +180,32 @@ func NewRemoteHTTPClient(validateRedirect func(string) error) *http.Client {
 		}
 		return nil
 	}
+}
+
+// NewRemoteHTTPClient returns an HTTP client that validates each redirect target
+// when validateRedirect is non-nil.
+func NewRemoteHTTPClient(validateRedirect func(string) error) *http.Client {
+	baseClient := retryablehttp.DefaultClient()
+	if validateRedirect == nil {
+		return baseClient
+	}
+	client := *baseClient
+	client.CheckRedirect = remoteCheckRedirect(validateRedirect, baseClient.CheckRedirect)
 	return &client
+}
+
+// NewRemoteRetryableHTTPClient returns a retryable HTTP client using the
+// default single-host retry and timeout options that validates each redirect
+// target when validateRedirect is non-nil.
+func NewRemoteRetryableHTTPClient(validateRedirect func(string) error) *retryablehttp.Client {
+	options := retryablehttp.DefaultOptionsSingle
+	if validateRedirect != nil {
+		baseClient := retryablehttp.DefaultPooledClient()
+		client := *baseClient
+		client.CheckRedirect = remoteCheckRedirect(validateRedirect, baseClient.CheckRedirect)
+		options.HttpClient = &client
+	}
+	return retryablehttp.NewClient(options)
 }
 
 // ReaderFromPathOrURL reads and returns the contents of a file or url.

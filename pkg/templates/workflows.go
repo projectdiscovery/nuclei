@@ -120,7 +120,7 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 			parseOpts.Catalog = provider.RemoteCatalog()
 		} else {
 			var snapshots *utils.RemoteTemplateSnapshots
-			if parser, ok := parseOpts.Parser.(*Parser); ok && parser != nil {
+			if parser, ok := parseOpts.Parser.(*Parser); ok && parser != nil && !parseOpts.DoNotCache {
 				snapshots = parser.RemoteSnapshots(utils.RemoteTemplatePolicyKey(allowedDomains))
 			}
 			parseOpts.Catalog = utils.WithRemoteURLValidatorSnapshots(parseOpts.Catalog, func(rawURL string) error {

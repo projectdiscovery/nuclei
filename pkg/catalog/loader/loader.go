@@ -166,7 +166,7 @@ func New(cfg *Config) (*Store, error) {
 	}
 	var snapshots *utils.RemoteTemplateSnapshots
 	if cfg.ExecutorOptions != nil {
-		if parser, ok := cfg.ExecutorOptions.Parser.(*templates.Parser); ok && parser != nil {
+		if parser, ok := cfg.ExecutorOptions.Parser.(*templates.Parser); ok && parser != nil && !cfg.ExecutorOptions.DoNotCache {
 			snapshots = parser.RemoteSnapshots(utils.RemoteTemplatePolicyKey(effectiveDomains))
 		}
 	}
@@ -337,9 +337,12 @@ func (store *Store) ReadTemplateFromURI(uri string, remote bool) ([]byte, error)
 		}
 
 		effectiveDomains := config.EffectiveRemoteTemplateDomains(store.config.RemoteTemplateDomainList)
-		client := utils.NewRemoteHTTPClient(func(target string) error {
+		client := utils.NewRemoteRetryableHTTPClient(func(target string) error {
 			return config.ValidateRemoteTemplateURL(target, effectiveDomains)
 		})
+		if client == nil {
+			return nil, errors.New("could not create remote HTTP client")
+		}
 		resp, err := client.Get(remoteTemplates[0])
 		if err != nil {
 			return nil, err

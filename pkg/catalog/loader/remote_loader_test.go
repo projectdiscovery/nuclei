@@ -444,3 +444,121 @@ http:
 		t.Fatalf("expected shared parser stores to fetch the URL once, got %d", got)
 	}
 }
+
+func TestReadTemplateFromURIDisplayRetriesTransientError(t *testing.T) {
+	const validTemplate = `id: display-retry
+info:
+  name: Display Retry
+  author: tester
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) == 1 {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		_, _ = w.Write([]byte(validTemplate))
+	}))
+	defer srv.Close()
+
+	baseStore, _ := newWorkflowValidateStore(t, "display-retry-base", nil)
+	options := baseStore.config.ExecutorOptions.Options.Copy()
+	options.RemoteTemplateDomainList = []string{serverHost(t, srv.URL)}
+	cfg := NewConfig(options, baseStore.config.ExecutorOptions.Catalog, baseStore.config.ExecutorOptions)
+	cfg.StoreId = "display-retry-store"
+	store, err := New(cfg)
+	if err != nil {
+		t.Fatalf("unexpected New error: %v", err)
+	}
+
+	body, err := store.ReadTemplateFromURI(srv.URL+"/retry.yaml", true)
+	if err != nil {
+		t.Fatalf("expected retryable display fetch to succeed, got %v", err)
+	}
+	if string(body) != validTemplate {
+		t.Fatalf("expected template body, got %q", string(body))
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("expected display fetch to retry once, got %d attempts", got)
+	}
+}
+
+func TestDisabledTemplateCacheFetchesFreshRemoteTemplateAcrossStores(t *testing.T) {
+	const firstTemplate = `id: disabled-cache-one
+info:
+  name: Disabled Cache One
+  author: tester
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+	const secondTemplate = `id: disabled-cache-two
+info:
+  name: Disabled Cache Two
+  author: tester
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			_, _ = w.Write([]byte(firstTemplate))
+			return
+		}
+		_, _ = w.Write([]byte(secondTemplate))
+	}))
+	defer srv.Close()
+
+	baseStore, _ := newWorkflowValidateStore(t, "disabled-cache-base", nil)
+	sharedParser := baseStore.config.ExecutorOptions.Parser
+	tplURL := srv.URL + "/fresh.yaml"
+	newStore := func(id string) *Store {
+		options := baseStore.config.ExecutorOptions.Options.Copy()
+		options.RemoteTemplateDomainList = []string{serverHost(t, srv.URL)}
+		options.Templates = []string{tplURL}
+		options.DoNotCacheTemplates = true
+		execOpts := baseStore.config.ExecutorOptions.Copy()
+		execOpts.Options = options
+		execOpts.Parser = sharedParser
+		execOpts.DoNotCache = true
+		cfg := NewConfig(options, baseStore.config.ExecutorOptions.Catalog, execOpts)
+		cfg.StoreId = id
+		store, err := New(cfg)
+		if err != nil {
+			t.Fatalf("unexpected New error for %s: %v", id, err)
+		}
+		return store
+	}
+
+	first := newStore("disabled-cache-store-1")
+	if err := first.LoadTemplatesOnlyMetadata(); err != nil {
+		t.Fatalf("unexpected first LoadTemplatesOnlyMetadata error: %v", err)
+	}
+	if len(first.Templates()) != 1 || first.Templates()[0].ID != "disabled-cache-one" {
+		t.Fatalf("expected first template disabled-cache-one, got %+v", first.Templates())
+	}
+
+	second := newStore("disabled-cache-store-2")
+	if err := second.LoadTemplatesOnlyMetadata(); err != nil {
+		t.Fatalf("unexpected second LoadTemplatesOnlyMetadata error: %v", err)
+	}
+	if len(second.Templates()) != 1 || second.Templates()[0].ID != "disabled-cache-two" {
+		t.Fatalf("expected second template disabled-cache-two, got %+v", second.Templates())
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("expected disabled template cache to fetch remote bytes again, got %d request(s)", got)
+	}
+}

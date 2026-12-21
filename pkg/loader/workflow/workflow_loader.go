@@ -75,7 +75,7 @@ func NewLoader(options *protocols.ExecutorOptions) (model.WorkflowLoader, error)
 	}
 	allowedDomains := config.EffectiveRemoteTemplateDomains(configuredDomains)
 	var snapshots *utils.RemoteTemplateSnapshots
-	if parser, ok := options.Parser.(*templates.Parser); ok && parser != nil {
+	if parser, ok := options.Parser.(*templates.Parser); ok && parser != nil && !options.DoNotCache {
 		snapshots = parser.RemoteSnapshots(utils.RemoteTemplatePolicyKey(allowedDomains))
 	}
 	loader := &workflowLoader{

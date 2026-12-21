@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
@@ -408,4 +409,69 @@ http:
 	require.NoError(t, err)
 	require.Equal(t, "snapshot-clean", compiled.ID)
 	require.Equal(t, 1, hits, "compilation must reuse the snapshot accepted by workflow filtering")
+}
+
+func TestWorkflowLoaderDisabledTemplateCacheFetchesFreshRemoteTemplate(t *testing.T) {
+	const firstTemplate = `id: workflow-fresh-one
+info:
+  name: Workflow Fresh One
+  author: tester
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+	const secondTemplate = `id: workflow-fresh-two
+info:
+  name: Workflow Fresh Two
+  author: tester
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			_, _ = w.Write([]byte(firstTemplate))
+			return
+		}
+		_, _ = w.Write([]byte(secondTemplate))
+	}))
+	defer srv.Close()
+
+	srvURL, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	sharedParser := templates.NewParser()
+	stepURL := srv.URL + "/step.yaml"
+
+	newLoader := func() *workflowLoader {
+		options := types.DefaultOptions()
+		options.RemoteTemplateDomainList = []string{srvURL.Host}
+		options.DoNotCacheTemplates = true
+		loader, err := NewLoader(&protocols.ExecutorOptions{
+			Options:    options,
+			Catalog:    &recordingURLCatalog{},
+			Parser:     sharedParser,
+			DoNotCache: true,
+		})
+		require.NoError(t, err)
+		return loader.(*workflowLoader)
+	}
+
+	firstLoader := newLoader()
+	require.Equal(t, []string{stepURL}, firstLoader.GetTemplatePaths([]string{stepURL}, false))
+	require.Equal(t, int32(1), hits.Load())
+
+	secondLoader := newLoader()
+	require.Equal(t, []string{stepURL}, secondLoader.GetTemplatePaths([]string{stepURL}, false))
+	require.Equal(t, int32(2), hits.Load())
+
+	parsed, err := sharedParser.ParseTemplate(stepURL, secondLoader.remoteCatalog)
+	require.NoError(t, err)
+	template, ok := parsed.(*templates.Template)
+	require.True(t, ok)
+	require.Equal(t, "workflow-fresh-two", template.ID)
 }
