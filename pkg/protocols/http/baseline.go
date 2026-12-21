@@ -40,17 +40,18 @@ func (request *Request) baselineMatched(input *contextargs.Context, generatedReq
 	if generatedRequest != nil {
 		target = generatedRequest.URL()
 	}
-	return request.baselineMatchedWith(input, request.CompiledOperators, target)
+	return request.baselineMatchedWith(input, request.CompiledOperators, request.Match, request.Extract, target)
 }
 
 // BaselineMatched reports whether ops also fire against the host's catch-all
 // baseline for input. ClusterExecuter uses it to replay each member's own
-// operators instead of inheriting the shared request's result.
-func (request *Request) BaselineMatched(input *contextargs.Context, ops *operators.Operators) bool {
-	return request.baselineMatchedWith(input, ops, "")
+// operators with the member's own match and extract functions, instead of
+// inheriting the shared request's result or its sandbox.
+func (request *Request) BaselineMatched(input *contextargs.Context, ops *operators.Operators, match operators.MatchFunc, extract operators.ExtractFunc) bool {
+	return request.baselineMatchedWith(input, ops, match, extract, "")
 }
 
-func (request *Request) baselineMatchedWith(input *contextargs.Context, ops *operators.Operators, target string) bool {
+func (request *Request) baselineMatchedWith(input *contextargs.Context, ops *operators.Operators, match operators.MatchFunc, extract operators.ExtractFunc, target string) bool {
 	if request.options.BaselineCache == nil || ops == nil {
 		return false
 	}
@@ -79,7 +80,7 @@ func (request *Request) baselineMatchedWith(input *contextargs.Context, ops *ope
 		return false
 	}
 
-	result, matched := ops.Execute(maps.Clone(baselineMap), request.Match, request.Extract, false)
+	result, matched := ops.Execute(maps.Clone(baselineMap), match, extract, false)
 	return matched && result != nil && result.Matched
 }
 

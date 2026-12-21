@@ -434,7 +434,7 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 				continue
 			}
 			if matched && result != nil {
-				if httpRequest != nil && httpRequest.BaselineMatched(inputItem, operator.operator) {
+				if httpRequest != nil && httpRequest.BaselineMatched(inputItem, operator.operator, request.Match, request.Extract) {
 					clonedEvent.InternalEvent[baseline.BaselineMatchedKey] = true
 				}
 				clonedEvent.OperatorsResult = result
@@ -530,7 +530,7 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 				continue
 			}
 			if matched && result != nil {
-				if httpRequest != nil && httpRequest.BaselineMatched(inputItem, operator.operator) {
+				if httpRequest != nil && httpRequest.BaselineMatched(inputItem, operator.operator, request.Match, request.Extract) {
 					clonedEvent.InternalEvent[baseline.BaselineMatchedKey] = true
 				}
 				clonedEvent.OperatorsResult = result
