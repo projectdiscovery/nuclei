@@ -4,11 +4,11 @@ import (
 	"net"
 	"strings"
 
-	"github.com/projectdiscovery/goja"
 	kclient "github.com/jcmturner/gokrb5/v8/client"
 	kconfig "github.com/jcmturner/gokrb5/v8/config"
 	"github.com/jcmturner/gokrb5/v8/iana/errorcode"
 	"github.com/jcmturner/gokrb5/v8/messages"
+	"github.com/projectdiscovery/goja"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	ConversionUtil "github.com/projectdiscovery/utils/conversion"
@@ -157,7 +157,10 @@ func NewKerberosClient(call goja.ConstructorCall, runtime *goja.Runtime) *goja.O
 }
 
 // NewKerberosClientFromString creates a new kerberos client from a string
-// by parsing krb5.conf
+// by parsing krb5.conf.
+//
+// Implemented as a goja-native function so the calling runtime's executionId
+// and context are captured on Client.nj.
 // @example
 // ```javascript
 // const kerberos = require('nuclei/kerberos');
@@ -167,12 +170,34 @@ func NewKerberosClient(call goja.ConstructorCall, runtime *goja.Runtime) *goja.O
 // dns_lookup_kdc = true
 // `);
 // ```
-func NewKerberosClientFromString(cfg string) (*Client, error) {
+func NewKerberosClientFromString(call goja.FunctionCall, runtime *goja.Runtime) goja.Value {
+	nj := utils.NewNucleiJS(runtime)
+	nj.ObjectSig = "NewKerberosClientFromString(cfg)"
+
+	cfg, ok := nj.GetArg(call.Arguments, 0).(string)
+	nj.Require(ok, "cfg must be a string")
+
 	config, err := kconfig.NewFromString(cfg)
-	if err != nil {
-		return nil, err
+	nj.HandleError(err, "failed to parse krb5 config")
+
+	realm := config.LibDefaults.DefaultRealm
+	if realm == "" {
+		for _, r := range config.Realms {
+			if r.Realm != "" {
+				realm = r.Realm
+				break
+			}
+		}
 	}
-	return &Client{Krb5Config: config}, nil
+	c := &Client{
+		nj:         nj,
+		Krb5Config: config,
+		Realm:      realm,
+	}
+	if runtime == nil {
+		return goja.Undefined()
+	}
+	return runtime.ToValue(c)
 }
 
 // SetConfig sets additional config for the kerberos client
@@ -267,27 +292,34 @@ func (c *Client) GetServiceTicket(User, Pass, SPN string) (TGS, error) {
 
 	executionId := c.nj.ExecutionId()
 
-	if len(c.Krb5Config.Realms) > 0 {
-		// this means dc address was given
-		for _, r := range c.Krb5Config.Realms {
-			for _, kdc := range r.KDC {
-				if !protocolstate.IsHostAllowed(executionId, kdc) {
-					c.nj.Throw("KDC address %v blacklisted by network policy", kdc)
-				}
-			}
-			for _, kpasswd := range r.KPasswdServer {
-				if !protocolstate.IsHostAllowed(executionId, kpasswd) {
-					c.nj.Throw("Kpasswd address %v blacklisted by network policy", kpasswd)
-				}
+	hasStaticKDC := false
+	for _, r := range c.Krb5Config.Realms {
+		if r.Realm == c.Realm && len(r.KDC) > 0 {
+			hasStaticKDC = true
+		}
+		for _, kdc := range r.KDC {
+			if !protocolstate.IsHostAllowed(executionId, kdc) {
+				c.nj.Throw("KDC address %v blacklisted by network policy", kdc)
 			}
 		}
-	} else {
+		for _, kpasswd := range r.KPasswdServer {
+			if !protocolstate.IsHostAllowed(executionId, kpasswd) {
+				c.nj.Throw("Kpasswd address %v blacklisted by network policy", kpasswd)
+			}
+		}
+	}
+	if !hasStaticKDC {
 		// here net.Dialer is used instead of fastdialer hence get possible addresses
 		// and check if they are allowed by network policy
-		_, kdcs, _ := c.Krb5Config.GetKDCs(c.Realm, true)
-		for _, v := range kdcs {
-			if !protocolstate.IsHostAllowed(executionId, v) {
-				c.nj.Throw("KDC address %v blacklisted by network policy", v)
+		for _, tcp := range []bool{true, false} {
+			if !tcp && c.Krb5Config.LibDefaults.UDPPreferenceLimit == 1 {
+				continue
+			}
+			_, kdcs, _ := c.Krb5Config.GetKDCs(c.Realm, tcp)
+			for _, v := range kdcs {
+				if !protocolstate.IsHostAllowed(executionId, v) {
+					c.nj.Throw("KDC address %v blacklisted by network policy", v)
+				}
 			}
 		}
 	}
