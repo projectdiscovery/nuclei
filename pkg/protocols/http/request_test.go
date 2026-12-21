@@ -1873,9 +1873,11 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	const (
 		threads  = 20
 		payloads = 40
-		// how long a handler waits for the other requests of its batch, so a
-		// peak is a real overlap and not a scheduling accident
-		hold = 150 * time.Millisecond
+		// how long a phase waits for the requests it needs open at once, so a
+		// peak is a real overlap and not a scheduling accident. The deadline
+		// belongs to the phase, so a guard that is too restrictive costs one
+		// wait rather than one per request.
+		overlapWait = 5 * time.Second
 	)
 	// The limit is pinned here rather than read from the environment:
 	// MEMGUARDIAN_THREADS sets MaxThreadsOnLowMemory at init, and a value at or
@@ -1893,16 +1895,21 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	var maximum atomic.Int32
 	var total atomic.Int32
 	var matched atomic.Int32
-	// The handler keeps its request in flight until more than limit requests
-	// are open at once, or until the hold expires. The guarded phase never
-	// reaches that, so its peak is the guard's doing; the released phase
-	// reaches it, so the peak there is the limit being lifted.
+	// wanted is the number of requests the running phase holds open at once: two
+	// for the guarded phase, so a guard applied twice shows up as a peak of one,
+	// and limit+1 for the released phase, so the peak there is the limit being
+	// lifted. Handlers wait for that count rather than for a fixed hold, so the
+	// overlap does not depend on how the runner schedules them.
+	var wanted atomic.Int32
+	var phaseDeadline atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		current := active.Add(1)
 		for previous := maximum.Load(); current > previous && !maximum.CompareAndSwap(previous, current); previous = maximum.Load() {
 		}
-		deadline := time.Now().Add(hold)
-		for active.Load() <= int32(limit) && time.Now().Before(deadline) {
+		// maximum only grows within a phase, so waiting on it is a latch: once the
+		// phase's count has been open at once, every handler of the phase is free
+		// to finish, and a handler that arrives later does not wait at all.
+		for maximum.Load() < wanted.Load() && time.Now().UnixNano() < phaseDeadline.Load() {
 			time.Sleep(time.Millisecond)
 		}
 		active.Add(-1)
@@ -1937,11 +1944,13 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	require.NoError(t, request.Compile(executerOptions))
 	compiledThreads := request.Threads
 
-	run := func() {
+	run := func(want int32) {
 		t.Helper()
 		maximum.Store(0)
 		total.Store(0)
 		matched.Store(0)
+		wanted.Store(want)
+		phaseDeadline.Store(time.Now().Add(overlapWait).UnixNano())
 		require.NoError(t, request.ExecuteWithResults(
 			contextargs.NewWithInput(t.Context(), server.URL),
 			make(output.InternalEvent),
@@ -1956,7 +1965,7 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 		require.Equal(t, int32(payloads), matched.Load())
 	}
 
-	run()
+	run(2)
 	if compiledThreads != threads {
 		t.Fatalf("memory guard applied more than once: compiled threads=%d, want %d", compiledThreads, threads)
 	}
@@ -1967,12 +1976,13 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	require.LessOrEqual(t, guardedMax, int32(limit),
 		"the guarded phase must stay within the guard's limit: limit=%d peak=%d", limit, guardedMax)
 	// A guard applied twice on the fraction path drops the limit to 1, which a
-	// ceiling alone would accept.
+	// ceiling alone would accept. The guarded phase waits for two requests to be
+	// open at once, so reaching two is what shows the limit was not cut to one.
 	require.Greater(t, guardedMax, int32(1),
 		"the guarded phase must reach more than one request, or the guard ran twice: peak=%d", guardedMax)
 
 	protocolstate.OverrideLowMemory(false)
-	run()
+	run(int32(limit) + 1)
 	require.Greater(t, maximum.Load(), int32(limit),
 		"the released phase must exceed the guard's limit, or the test cannot tell the guard apart: limit=%d peak=%d", limit, maximum.Load())
 }
