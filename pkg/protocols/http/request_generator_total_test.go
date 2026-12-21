@@ -30,6 +30,6 @@ func TestRequestGeneratorTotalSaturatesOverASequence(t *testing.T) {
 
 	require.Equal(t, math.MaxInt, requestGenerator.Total(),
 		"two requests over a clamped payload total saturate instead of wrapping")
-	require.GreaterOrEqual(t, requestGenerator.Remaining(), 0,
+	require.Equal(t, math.MaxInt, requestGenerator.Remaining(),
 		"the remaining count saturates too")
 }
