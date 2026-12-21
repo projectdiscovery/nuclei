@@ -282,8 +282,11 @@ func main() {
 	}
 	nucleiRunner.Close()
 	// A sink that failed to close still left a file behind, but not all of it.
-	// Report it instead of exiting 0 over an output the run did not finish.
-	if err := nucleiRunner.OutputError(); err != nil {
+	// Report it instead of exiting 0 over an output the run did not finish. An
+	// interrupted scan is the exception: the handler closed the sinks while the
+	// scan unwound, so a write after that records os.ErrClosed, and that is the
+	// interrupt rather than a failed output.
+	if err := outputFailure(nucleiRunner.OutputError(), interrupted.Load()); err != nil {
 		fatalf("Could not write output: %s\n", err)
 	}
 	// Returning now exits with status 0, possibly before the handler has written
@@ -296,6 +299,18 @@ func main() {
 	if fileutil.FileExists(resumeFileName) {
 		_ = os.Remove(resumeFileName)
 	}
+}
+
+// outputFailure returns the error a finished run fails with when its output is
+// incomplete, or nil when the run was interrupted. An interrupted scan is the
+// exception: the handler closes the sinks while the scan unwinds, so a result
+// written after that records os.ErrClosed, and that is the interrupt rather
+// than a failed output.
+func outputFailure(err error, interrupted bool) error {
+	if interrupted {
+		return nil
+	}
+	return err
 }
 
 // readConfig defines the cli flags and loads them from the command line and
