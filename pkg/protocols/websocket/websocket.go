@@ -259,7 +259,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 
 	requestOptions := request.options
 	header, dialerHost, subprotocols, err := handshakeHeaders(request.options.Options.CustomHeaders, request.Headers, func(text string) (string, error) {
-		result, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: text, Values: payloadValues})
+		result, dataErr := render.Render(render.Input{EvalContext: request.options.EvalContext(), Text: text, Values: payloadValues})
 		if dataErr != nil {
 			return "", errors.Wrap(dataErr, evaluateTemplateExpressionErrorMessage)
 		}
@@ -313,7 +313,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		gologger.Debug().Msgf("WebSocket Protocol request variables: %s\n", vardump.DumpVariables(payloadValues))
 	}
 
-	addressResult, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: request.Address, Values: payloadValues})
+	addressResult, dataErr := render.Render(render.Input{EvalContext: request.options.EvalContext(), Text: request.Address, Values: payloadValues})
 	if dataErr != nil {
 		requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), dataErr)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
@@ -490,7 +490,7 @@ func (request *Request) readWriteInputWebsocket(ctx context.Context, conn net.Co
 	for _, req := range request.Inputs {
 		reqBuilder.Grow(len(req.Data))
 
-		result, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: req.Data, Values: payloadValues})
+		result, dataErr := render.Render(render.Input{EvalContext: request.options.EvalContext(), Text: req.Data, Values: payloadValues})
 		if dataErr != nil {
 			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), dataErr)
 			requestOptions.Progress.IncrementFailedRequestsBy(1)

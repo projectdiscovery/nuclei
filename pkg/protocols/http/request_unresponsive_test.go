@@ -60,6 +60,7 @@ type skipProgress struct {
 
 	requests atomic.Int64
 	errors   atomic.Int64
+	skipped  atomic.Int64
 	// onRequest, when set before the request runs, is called with the count
 	// after each IncrementRequests.
 	onRequest func(count int64)
@@ -71,6 +72,10 @@ func (p *skipProgress) IncrementRequests() {
 		p.onRequest(count)
 	}
 }
+
+func (p *skipProgress) IncrementSkippedUnresolved(count int64) { p.skipped.Add(count) }
+
+func (p *skipProgress) SkippedUnresolved() uint64 { return uint64(p.skipped.Load()) }
 
 func (p *skipProgress) SetRequests(count uint64) {
 	p.requests.Add(int64(count)) //nolint:gosec // test counters stay small

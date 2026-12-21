@@ -13,10 +13,10 @@ import (
 )
 
 // admitToEndpoint waits for room on the request's endpoint when adaptive
-// concurrency is on. The wait uses the request's own context, which carries the
-// worker's cancellation, and happens before the send timeout is applied so a
-// queued request does not time out before it is sent. Race requests are exempt:
-// they must leave together.
+// concurrency is on. The wait ends with the worker that built the request, or
+// with the request's own context when no worker did, and happens before the
+// send timeout is applied so a queued request does not time out before it is
+// sent. Race requests are exempt: they must leave together.
 func (request *Request) admitToEndpoint(req *generatedRequest) (*hostlimit.Ticket, error) {
 	if request.options == nil || request.options.HostLimit == nil || req == nil || req.request == nil || req.request.Request == nil {
 		return nil, nil
@@ -24,7 +24,11 @@ func (request *Request) admitToEndpoint(req *generatedRequest) (*hostlimit.Ticke
 	if req.original != nil && req.original.Race {
 		return nil, nil
 	}
-	return request.options.HostLimit.Acquire(req.request.Context(), endpointKey(req.request.Request.URL))
+	ctx := req.request.Context()
+	if req.waitCtx != nil {
+		ctx = req.waitCtx
+	}
+	return request.options.HostLimit.Acquire(ctx, endpointKey(req.request.Request.URL))
 }
 
 // admitURLToEndpoint is admitToEndpoint for a request whose URL has not been
@@ -44,18 +48,28 @@ func (request *Request) admitURLToEndpoint(ctx context.Context, rawURL string, r
 	return request.options.HostLimit.Acquire(ctx, endpointKey(parsed.URL))
 }
 
+// throttled reports whether resp is the answer the limiter reads as overload.
+func throttled(resp *http.Response) bool {
+	return resp != nil && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable)
+}
+
 // releaseEndpoint returns the slot and tells the limiter how the request went.
-func (request *Request) releaseEndpoint(ticket *hostlimit.Ticket, req *generatedRequest, resp *http.Response, err error) {
+// refused is set when an attempt was throttled, even if a resend after its
+// Retry-After got another answer: the endpoint strained, and the time since
+// admission includes the wait, so it is no latency sample.
+func (request *Request) releaseEndpoint(ticket *hostlimit.Ticket, req *generatedRequest, resp *http.Response, err error, refused bool) {
 	if ticket == nil {
 		return
 	}
 	custom := request.hasCustomTimeout(req)
 	o := hostlimit.Outcome{Latency: ticket.Since()}
 	switch {
+	case refused:
+		o.Overload = true
 	case err != nil:
 		// A timeout the template asked for is not the endpoint struggling.
 		o.Overload = !custom && hostlimit.IsOverload(err)
-	case resp != nil && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable):
+	case throttled(resp):
 		o.Overload = true
 	default:
 		o.Sample = !custom
