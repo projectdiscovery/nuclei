@@ -94,7 +94,9 @@ func TestPerHostRateLimitCancellationAdvancesQueuedWaiter(t *testing.T) {
 	require.Less(t, time.Since(started), 850*time.Millisecond)
 }
 
-func TestPerHostRateLimitStopReleasesWaitersWithoutError(t *testing.T) {
+// A stopped limiter refuses admission. Returning nil here admitted the request
+// unthrottled, because the reservation is cancelled on stop.
+func TestPerHostRateLimitStopRefusesWaiters(t *testing.T) {
 	opts := &types.Options{RateLimit: 1, RateLimitDuration: time.Second}
 	limiter, err := newPerHostRateLimiter(opts)
 	require.NoError(t, err)
@@ -105,8 +107,8 @@ func TestPerHostRateLimitStopReleasesWaitersWithoutError(t *testing.T) {
 	require.Eventually(t, func() bool { return len(limiter.admission) == 1 }, time.Second, time.Millisecond)
 	limiter.Stop()
 
-	require.NoError(t, <-result)
-	require.NoError(t, limiter.Wait(context.Background()))
+	require.ErrorIs(t, <-result, ErrLimiterStopped)
+	require.ErrorIs(t, limiter.Wait(context.Background()), ErrLimiterStopped)
 }
 
 func TestPerHostRateLimiterZeroValueIsUnlimited(t *testing.T) {
