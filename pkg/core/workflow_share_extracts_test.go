@@ -392,11 +392,13 @@ func TestWorkflowSubtemplateExtractsStayOutOfTheNextStep(t *testing.T) {
 		return &protocols.ExecutorOptions{TemplateID: id, Progress: progressBar}
 	}
 
+	childLogged := make(chan struct{})
 	child := &mockExecuter{result: true, executeScanHook: func(ctx *scan.ScanContext) {
 		ctx.LogEvent(&output.InternalWrappedEvent{
 			OperatorsResult: &operators.Result{Extracts: map[string][]string{"token": {"from-child"}}},
 			Results:         []*output.ResultEvent{{}},
 		})
+		close(childLogged)
 	}}
 	root := &mockExecuter{result: true, outputs: []*output.InternalWrappedEvent{{
 		OperatorsResult: &operators.Result{
@@ -405,10 +407,15 @@ func TestWorkflowSubtemplateExtractsStayOutOfTheNextStep(t *testing.T) {
 		},
 		Results: []*output.ResultEvent{{}},
 	}}}
-	// The root step keeps running after it started the child, so the child has
-	// recorded before the root returns and its tracker is snapshotted.
+	// The root step waits for the child to record before it returns, so a child
+	// that recorded into the root's tracker would be in the snapshot. Waiting on
+	// the child rather than sleeping keeps that independent of scheduling.
 	slow := &mockExecuter{result: true, executeScanHook: func(*scan.ScanContext) {
-		time.Sleep(150 * time.Millisecond)
+		select {
+		case <-childLogged:
+		case <-time.After(5 * time.Second):
+			t.Error("the subtemplate never ran")
+		}
 	}}
 
 	workflow := &workflows.Workflow{
