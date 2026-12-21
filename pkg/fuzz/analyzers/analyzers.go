@@ -244,6 +244,50 @@ func DoAndReadBodyWithin(client *retryablehttp.Client, req *retryablehttp.Reques
 	return resp, string(body), nil
 }
 
+// DoWithin sends a probe and gives up at its timeout, headers and body alike.
+// The client an analyzer reuses may carry no clock of its own, since a chain that
+// runs on its own deadline leaves it without one, and a host that never answers
+// would otherwise hold the analyzer, and the worker behind it, for good. The body
+// stays readable until the caller closes it. With no timeout the probe is sent as
+// it is.
+func DoWithin(client *retryablehttp.Client, req *retryablehttp.Request, timeout time.Duration) (*http.Response, error) {
+	if timeout <= 0 || req == nil {
+		return client.Do(req)
+	}
+
+	ctx, cancel := context.WithTimeout(req.Context(), timeout)
+	resp, err := client.Do(req.WithContext(ctx))
+	if err != nil {
+		cancel()
+
+		return resp, err
+	}
+	if resp == nil || resp.Body == nil {
+		cancel()
+
+		return resp, nil
+	}
+
+	resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
+
+	return resp, nil
+}
+
+// cancelOnCloseBody releases a probe's context when the caller closes the body,
+// so the body stays readable until then.
+type cancelOnCloseBody struct {
+	io.ReadCloser
+
+	cancel context.CancelFunc
+}
+
+func (b *cancelOnCloseBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+
+	return err
+}
+
 // SendValueAndReadBody sets value on the fuzzed component, rebuilds the request
 // (restoring auth headers Rebuild drops), sends it, and returns the response
 // body. This is the shared path for body-signature analyzers (sqli, cmdi, ssti,

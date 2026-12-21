@@ -101,3 +101,48 @@ func TestSendValueAndReadBodyBoundsItsProbe(t *testing.T) {
 		t.Fatal("the shared probe path waited for a response body that never ended")
 	}
 }
+
+// The analyzers that only read response headers (cors, crlf, redirect) send
+// through DoWithin for the same reason: the client they reuse may carry no clock,
+// so a host that never answers would hold the analyzer for good.
+func TestDoWithinEndsAProbeAtItsTimeout(t *testing.T) {
+	server := unfinishedResponse(t)
+
+	req, err := retryablehttp.NewRequest(http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+	client := retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle)
+
+	done := make(chan error, 1)
+	go func() {
+		resp, err := DoWithin(client, req, 200*time.Millisecond)
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		done <- err
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a probe on a host that never finishes its response has to end at its probe timeout")
+	}
+}
+
+// A probe with no budget is sent as it is, so a caller that has no bound to give
+// keeps the behaviour it had.
+func TestDoWithinWithoutATimeoutSendsTheProbeAsItIs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Probe", "answered")
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+
+	req, err := retryablehttp.NewRequest(http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+	client := retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle)
+
+	resp, err := DoWithin(client, req, 0)
+	require.NoError(t, err)
+	require.Equal(t, "answered", resp.Header.Get("X-Probe"))
+	_ = resp.Body.Close()
+}
