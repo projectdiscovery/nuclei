@@ -10,7 +10,8 @@
   <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_JP.md">`日本語`</a> •
   <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_PT-BR.md">`Portuguese`</a> •
   <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_TR.md">`Türkçe`</a> •
-  <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_FA.md">`فارسی`</a>
+  <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_FA.md">`فارسی`</a> •
+  <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_AR.md">`العربية`</a>
 
 </div>
 
@@ -60,7 +61,7 @@
 - [**`قالب‌های Nuclei، جامعه کاربری و پاداش‌ها`**](#قالب‌های-nuclei-جامعه-و-پاداش‌ها-) 💎
 - [**`ماموریت ما`**](#ماموریت-ما)
 - [**`مشارکت‌کنندگان`**](#مشارکت‌کنندگان-) ❤
-- [**`مجوز استفاده`**](#license)
+- [**`مجوز استفاده`**](https://github.com/projectdiscovery/nuclei/blob/main/LICENSE.md)
 
 <br>
 <br>
@@ -519,7 +520,7 @@ nuclei -target https://example.com -dashboard
 
 | قالب Nuclei | مورد استفاده |
 | ---: | ---: |
-| **[CVE-2021-44228 (Log4Shell)](https://cloud.projectdiscovery.io/public/CVE-2021-45046)** | شناسایی CVEهای شناخته‌شده |
+| **[CVE-2021-44228 (Log4Shell)](https://cloud.projectdiscovery.io/public/CVE-2021-44228)** | شناسایی CVEهای شناخته‌شده |
 | **[Blind SQL Injection via OOB](https://cloud.projectdiscovery.io/public/CVE-2024-22120)** | شناسایی آسیب‌پذیری‌های Out-of-Band |
 | **[Generic SQL Injection](https://cloud.projectdiscovery.io/public/CVE-2022-34265)** | شناسایی SQL Injection |
 | **[Reflected XSS Detection](https://cloud.projectdiscovery.io/public/CVE-2023-4173)** | Cross-Site Scripting (XSS) |

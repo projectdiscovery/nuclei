@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -27,6 +28,9 @@ import (
 
 var (
 	dialers *mapsutil.SyncLockMap[string, *Dialers]
+	// dialerAttempts tracks, per execution id, the work that is using the shared
+	// dialer and can outlive the request that started it.
+	dialerAttempts sync.Map
 )
 
 func init() {
@@ -70,6 +74,7 @@ func Init(options *types.Options) error {
 			!slices.Equal(existingDialers.ExcludeTargets, options.ExcludeTargets)
 		existingDialers.Unlock()
 		if policyChanged {
+			waitForDialerAttempts(options.ExecutionId)
 			if existingDialers.Fastdialer != nil {
 				existingDialers.Fastdialer.Close()
 			}
@@ -250,6 +255,12 @@ func initDialers(options *types.Options) error {
 
 	_ = dialers.Set(options.ExecutionId, dialersInstance)
 
+	// The id has a dialer again, so the tracker that Close marked as closing is
+	// dropped: an id that is initialized again starts from a clean tracker, and
+	// its next Close waits for the attempts it counts. A registration that
+	// arrives after Close and before this point is still refused.
+	dialerAttempts.Delete(options.ExecutionId)
+
 	// Set a custom dialer for the "nucleitcp" protocol.  This is just plain TCP, but it's registered
 	// with a different name so that we do not clobber the "tcp" dialer in the event that nuclei is
 	// being included as a package in another application.
@@ -353,8 +364,129 @@ func interfaceAddresses(interfaceName string) ([]net.Addr, error) {
 	return addrs, nil
 }
 
+// dialerAttemptTracker counts the uses of the shared dialer of one execution that
+// can outlive the request that started them, and remembers when the dialer is
+// closing so no attempt can register after the wait.
+type dialerAttemptTracker struct {
+	mu      sync.Mutex
+	cond    *sync.Cond
+	active  int
+	closing bool
+}
+
+func newDialerAttemptTracker() *dialerAttemptTracker {
+	tracker := &dialerAttemptTracker{}
+	tracker.cond = sync.NewCond(&tracker.mu)
+	return tracker
+}
+
+// TrackDialerAttempt registers a use of the shared dialer of executionId that can
+// outlive the request that started it, and returns the function that ends it.
+// Close waits for the tracked attempts before it closes the dialer, so work a
+// cancelled request left behind cannot dial through a closed dialer.
+//
+// It reports false when the dialer of executionId is already closing. An attempt
+// registered then would not be waited for, so the caller must not use the dialer.
+// Registration and the start of the wait take the same lock, so an attempt is
+// either counted or refused, never missed.
+func TrackDialerAttempt(executionId string) (done func(), ok bool) {
+	// An id with no open dialer has nothing for this attempt to use: its Close
+	// has already returned, so counting the attempt here would let it slip past
+	// the wait that ended and run on a closed dialer. Close removes the dialer
+	// only after waitForDialerAttempts returns, so an attempt that registered
+	// before it is still waited for.
+	if _, present := dialers.Get(executionId); !present {
+		return nil, false
+	}
+	value, created := dialerAttempts.LoadOrStore(executionId, newDialerAttemptTracker())
+	tracker := value.(*dialerAttemptTracker)
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	if tracker.closing {
+		return nil, false
+	}
+	// The dialer can close between the check above and this registration: Close
+	// deletes it, and the Close of another execution drops the tracker this id
+	// kept, so the LoadOrStore above can hand back a fresh one. Checking again
+	// under the lock Close takes before it marks the tracker closing means the
+	// attempt is either counted before that wait starts, and so waited for, or
+	// refused here, never counted on a dialer that is already gone.
+	if _, present := dialers.Get(executionId); !present {
+		if created {
+			dialerAttempts.CompareAndDelete(executionId, value)
+		}
+		return nil, false
+	}
+	tracker.active++
+	return func() {
+		tracker.mu.Lock()
+		defer tracker.mu.Unlock()
+		tracker.active--
+		if tracker.active == 0 {
+			tracker.cond.Broadcast()
+		}
+	}, true
+}
+
+// waitForDialerAttempts marks the tracker of executionId as closing and waits for
+// the tracked attempts to end. The tracker is left in place, so a registration
+// that arrives afterwards is refused instead of slipping past this wait.
+func waitForDialerAttempts(executionId string) {
+	forgetClosedDialerAttempts(executionId)
+	value, _ := dialerAttempts.LoadOrStore(executionId, newDialerAttemptTracker())
+	tracker := value.(*dialerAttemptTracker)
+	tracker.mu.Lock()
+	tracker.closing = true
+	for tracker.active > 0 {
+		tracker.cond.Wait()
+	}
+	tracker.mu.Unlock()
+}
+
+// forgetClosedDialerAttempts drops the trackers of executions other than keepId
+// that are closed and have no attempt in flight. A closed tracker has to outlive
+// its own Close, so a registration that arrives afterwards is refused instead of
+// being accepted into a wait that already ended, but once another execution
+// closes that one is finished. Keeping it would leave one entry per engine for
+// the life of the process, which an SDK that creates engines in a loop never
+// gets back.
+func forgetClosedDialerAttempts(keepId string) {
+	dialerAttempts.Range(func(key, value any) bool {
+		id, ok := key.(string)
+		if !ok || id == keepId {
+			return true
+		}
+		tracker, ok := value.(*dialerAttemptTracker)
+		if !ok {
+			return true
+		}
+		// Only a tracker whose dialer is gone can be dropped. Close waits, then
+		// closes and deletes the dialer, so a closing tracker whose dialer is
+		// still open belongs to a Close that has not finished: dropping it would
+		// let a registration build a fresh tracker and be counted against a wait
+		// that already ended.
+		if _, present := dialers.Get(id); present {
+			return true
+		}
+		tracker.mu.Lock()
+		idle := tracker.closing && tracker.active == 0
+		tracker.mu.Unlock()
+		// A tracker that is closing refuses registrations, so it cannot gain an
+		// attempt between the check and the delete. CompareAndDelete keeps this
+		// from dropping a tracker another Init has already replaced.
+		if idle {
+			dialerAttempts.CompareAndDelete(key, value)
+		}
+		return true
+	})
+}
+
 // Close closes the global shared fastdialer
 func Close(executionId string) {
+	// An attempt a cancelled request left behind still uses the dialer, so it
+	// ends before the dialer does.
+	waitForDialerAttempts(executionId)
+
 	dialersInstance, ok := dialers.Get(executionId)
 	if !ok {
 		return

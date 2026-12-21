@@ -98,16 +98,41 @@ func isEscapedAt(expression string, index int) bool {
 // anywhere else in the expression belongs to the expression language, not to the
 // template.
 func Resolve(expression string, data map[string]interface{}, ctx *dsl.EvalContext) (string, error) {
+	resolved, _, err := resolve(expression, data, ctx)
+	return resolved, err
+}
+
+// ResolveForMatch is Resolve for a matcher expression. It also reports whether
+// the expression checks with an empty needle, which happens when a marker that
+// rendered to the empty string is the argument of the one call the expression
+// makes. An empty needle is true for every response, so the caller must not
+// treat it as a check. The arguments of a variadic needle call that rendered
+// empty are dropped from the returned expression, so the needles that are still
+// there decide the call.
+func ResolveForMatch(expression string, data map[string]interface{}, ctx *dsl.EvalContext) (string, bool, error) {
+	resolved, emptySpans, err := resolve(expression, data, ctx)
+	if err != nil {
+		return "", false, err
+	}
+
+	rewritten, emptyNeedle := dropEmptyNeedles(expression, resolved, emptySpans)
+
+	return rewritten, emptyNeedle, nil
+}
+
+// resolve returns the expression with its markers replaced, and the string
+// literals that held nothing but markers that all rendered empty.
+func resolve(expression string, data map[string]interface{}, ctx *dsl.EvalContext) (string, []textSpan, error) {
 	// Resolve only marker spans already present in the compiled DSL source.
 	// Values are escaped for the surrounding string literal before recompilation.
 	stringSpans := findStringLiteralSpans(expression)
 	markers, err := findDSLStringMarkers(expression, data, stringSpans)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	if len(markers) == 0 {
-		return "", fmt.Errorf("unresolved DSL placeholders must be inside string literals")
+		return "", nil, fmt.Errorf("unresolved DSL placeholders must be inside string literals")
 	}
 
 	sort.Slice(markers, func(i, j int) bool {
@@ -115,6 +140,11 @@ func Resolve(expression string, data map[string]interface{}, ctx *dsl.EvalContex
 	})
 
 	resolved := expression
+	type literalState struct {
+		covered  int
+		nonEmpty bool
+	}
+	literalStates := make(map[textSpan]*literalState)
 	for _, marker := range markers {
 		result, err := render.Render(render.Input{
 			Text:        "{{" + marker.expr + "}}",
@@ -122,14 +152,39 @@ func Resolve(expression string, data map[string]interface{}, ctx *dsl.EvalContex
 			EvalContext: ctx,
 		})
 		if err != nil {
-			return "", err
+			return "", nil, err
+		}
+
+		// A literal whose markers are its whole content renders to nothing when
+		// every marker is empty, which leaves an empty needle behind. A literal
+		// with text of its own keeps that text as the needle, so it is still a
+		// real check.
+		if span, ok := stringLiteralForSpan(stringSpans, marker.start, marker.end); ok {
+			key := textSpan{start: span.start, end: span.end}
+			state := literalStates[key]
+			if state == nil {
+				state = &literalState{}
+				literalStates[key] = state
+			}
+			state.covered += marker.end - marker.start
+			if result.Text != "" {
+				state.nonEmpty = true
+			}
 		}
 
 		replacement := expressions.EscapeStringValue(result.Text, marker.quote)
 		resolved = resolved[:marker.start] + replacement + resolved[marker.end:]
 	}
 
-	return resolved, nil
+	var emptySpans []textSpan
+	for _, span := range stringSpans {
+		key := textSpan{start: span.start, end: span.end}
+		if state := literalStates[key]; state != nil && state.covered == span.end-span.start && !state.nonEmpty {
+			emptySpans = append(emptySpans, key)
+		}
+	}
+
+	return resolved, emptySpans, nil
 }
 
 func findDSLStringMarkers(expression string, data map[string]interface{}, stringSpans []stringLiteralSpan) ([]dslStringMarker, error) {
@@ -164,7 +219,7 @@ func findDSLStringMarkers(expression string, data map[string]interface{}, string
 				return nil, fmt.Errorf("unresolved DSL placeholder %q is not inside a string literal", expr)
 			}
 
-			got := dslStringMarker{start: index, end: end, expr: unescapeForLiteral(expr, stringSpan.quote), quote: stringSpan.quote}
+			got := dslStringMarker{start: index, end: end, expr: UnescapeForLiteral(expr, stringSpan.quote), quote: stringSpan.quote}
 			markers = append(markers, got)
 			occupiedSpans = append(occupiedSpans, textSpan{start: index, end: end})
 			start = end
@@ -184,7 +239,7 @@ func findDSLStringMarkers(expression string, data map[string]interface{}, string
 		markers = append(markers, dslStringMarker{
 			start: match[0],
 			end:   match[1],
-			expr:  unescapeForLiteral(expression[match[2]:match[3]], stringSpan.quote),
+			expr:  UnescapeForLiteral(expression[match[2]:match[3]], stringSpan.quote),
 			quote: stringSpan.quote,
 		})
 	}
@@ -250,14 +305,14 @@ func markersInLiterals(expression string, stringSpans []stringLiteralSpan) []dsl
 			// left to the expression language. An escaped pair inside one of the
 			// helper's quoted arguments is a literal the helper reads, not text
 			// the expression owns, so the marker still resolves.
-			if escapedOpenerOutsideLiteral(unescapeForLiteral(expression[index+2:end-2], span.quote)) {
+			if escapedOpenerOutsideLiteral(UnescapeForLiteral(expression[index+2:end-2], span.quote)) {
 				continue
 			}
 
 			markers = append(markers, dslStringMarker{
 				start: index,
 				end:   end,
-				expr:  unescapeForLiteral(expression[index+2:end-2], span.quote),
+				expr:  UnescapeForLiteral(expression[index+2:end-2], span.quote),
 				quote: span.quote,
 			})
 			index = end - 1
@@ -356,10 +411,12 @@ func unescapeLiteralWithOffsets(raw string, quote byte) (string, []int) {
 	return string(decoded), ends
 }
 
-// unescapeForLiteral undoes the escapes the marker source carries for the string
+// UnescapeForLiteral undoes the escapes the marker source carries for the string
 // literal it sits in, so a marker inside a double-quoted literal renders the
-// helper expression it names rather than one holding literal backslashes.
-func unescapeForLiteral(expr string, quote byte) string {
+// helper expression it names rather than one holding literal backslashes. A caller
+// that scans a quoted part's source text for markers uses this first, so the text
+// it scans is the expression the resolver reads. With no quote it changes nothing.
+func UnescapeForLiteral(expr string, quote byte) string {
 	if quote == 0 {
 		return expr
 	}
@@ -456,4 +513,25 @@ func escapedOpenerOutsideLiteral(expression string) bool {
 	}
 
 	return false
+}
+
+// StringLiteralSpan is one quoted part of an expression: the offsets of its text,
+// without the quotes, and the byte that quotes it.
+type StringLiteralSpan struct {
+	Start int
+	End   int
+	Quote byte
+}
+
+// StringLiteralSpans returns the quoted parts of an expression, in order. A caller
+// that needs the quoting rule without the marker resolution uses this instead of
+// carrying its own scanner, so the rule lives in one place. The quote byte comes
+// with each part because a caller that reads the part's source text decodes its
+// escapes first, and which escapes exist depends on the quote.
+func StringLiteralSpans(expression string) []StringLiteralSpan {
+	var spans []StringLiteralSpan
+	for _, span := range findStringLiteralSpans(expression) {
+		spans = append(spans, StringLiteralSpan{Start: span.start, End: span.end, Quote: span.quote})
+	}
+	return spans
 }
