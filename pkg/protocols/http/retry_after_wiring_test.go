@@ -242,7 +242,7 @@ func itoa(n int) string {
 	return string(digits)
 }
 
-func TestMakeReservedBuildsRequestWithWaitContext(t *testing.T) {
+func TestMakeReservedBuildsRequestWithInputContext(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = t.Name()
 	testutils.Init(options)
