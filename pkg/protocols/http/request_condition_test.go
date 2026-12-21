@@ -442,6 +442,13 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 	var served atomic.Int32
 	var keysMu sync.Mutex
 	keys := make(map[string]int)
+	// wanted is the overlap the running case needs, and the wait latches on
+	// maximum, which only grows within a case: a handler holds until the case has
+	// had that many requests open at once, so the peak does not depend on how the
+	// runner schedules them. The deadline bounds the wait, so a case that never
+	// reaches its overlap fails the assertion instead of hanging.
+	var wanted atomic.Int32
+	var caseDeadline atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		current := active.Add(1)
 		for old := maximum.Load(); current > old && !maximum.CompareAndSwap(old, current); old = maximum.Load() {
@@ -450,7 +457,9 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 		keysMu.Lock()
 		keys[key]++
 		keysMu.Unlock()
-		time.Sleep(5 * time.Millisecond)
+		for maximum.Load() < wanted.Load() && time.Now().UnixNano() < caseDeadline.Load() {
+			time.Sleep(time.Millisecond)
+		}
 		active.Add(-1)
 		served.Add(1)
 		writer.WriteHeader(http.StatusInternalServerError)
@@ -476,6 +485,8 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 			t.Cleanup(protocolstate.OverrideLowMemory(tc.lowMemory))
 			maximum.Store(0)
 			served.Store(0)
+			wanted.Store(tc.minimumActive)
+			caseDeadline.Store(time.Now().Add(time.Second).UnixNano())
 			keysMu.Lock()
 			clear(keys)
 			keysMu.Unlock()
