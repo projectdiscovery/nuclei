@@ -219,10 +219,13 @@ type ClusterExecuter struct {
 }
 
 type clusteredOperator struct {
-	templateID   string
-	templatePath string
-	templateInfo model.Info
-	operator     *operators.Operators
+	templateID       string
+	templatePath     string
+	templateVerifier string
+	templateEncoded  string
+	templateInfo     model.Info
+	operator         *operators.Operators
+	request          protocols.Request
 }
 
 var _ protocols.Executer = &ClusterExecuter{}
@@ -240,30 +243,38 @@ func NewClusterExecuter(requests []*Template, options *protocols.ExecutorOptions
 		executer.templateType = types.SSLProtocol
 		executer.requests = requests[0].RequestsSSL[0]
 	}
-	appendOperator := func(req *Template, operator *operators.Operators) {
+	appendOperator := func(req *Template, request protocols.Request, operator *operators.Operators) {
 		operator.TemplateID = req.ID
 		operator.ExcludeMatchers = options.ExcludeMatchers
 
+		var templateEncoded string
+		if req.Options != nil && req.Options.Options != nil {
+			templateEncoded = req.Options.EncodeTemplate()
+		}
+
 		executer.operators = append(executer.operators, &clusteredOperator{
-			operator:     operator,
-			templateID:   req.ID,
-			templateInfo: req.Info,
-			templatePath: req.Path,
+			operator:         operator,
+			templateID:       req.ID,
+			templateInfo:     req.Info,
+			templatePath:     req.Path,
+			templateVerifier: req.TemplateVerifier,
+			templateEncoded:  templateEncoded,
+			request:          request,
 		})
 	}
 	for _, req := range requests {
 		switch executer.templateType {
 		case types.DNSProtocol:
 			if req.RequestsDNS[0].CompiledOperators != nil {
-				appendOperator(req, req.RequestsDNS[0].CompiledOperators)
+				appendOperator(req, req.RequestsDNS[0], req.RequestsDNS[0].CompiledOperators)
 			}
 		case types.HTTPProtocol:
 			if req.RequestsHTTP[0].CompiledOperators != nil {
-				appendOperator(req, req.RequestsHTTP[0].CompiledOperators)
+				appendOperator(req, req.RequestsHTTP[0], req.RequestsHTTP[0].CompiledOperators)
 			}
 		case types.SSLProtocol:
 			if req.RequestsSSL[0].CompiledOperators != nil {
-				appendOperator(req, req.RequestsSSL[0].CompiledOperators)
+				appendOperator(req, req.RequestsSSL[0], req.RequestsSSL[0].CompiledOperators)
 			}
 		}
 	}
@@ -272,6 +283,15 @@ func NewClusterExecuter(requests []*Template, options *protocols.ExecutorOptions
 	// request has to know about sibling operators before the first scan.
 	executer.markClusteredResponse()
 	return executer
+}
+
+// operatorRequest returns the request whose options root the operator's
+// template sandbox, falling back to the cluster request when absent.
+func (e *ClusterExecuter) operatorRequest(operator *clusteredOperator) protocols.Request {
+	if operator.request != nil {
+		return operator.request
+	}
+	return e.requests
 }
 
 // markClusteredResponse builds the full response when any clustered template
@@ -406,10 +426,12 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		for _, operator := range clusterOperators {
 			clonedEvent := event.CloneShallow()
 
-			result, matched := operator.operator.Execute(clonedEvent.InternalEvent, e.requests.Match, e.requests.Extract, e.options.Options.Debug || e.options.Options.DebugResponse)
+			request := e.operatorRequest(operator)
+			result, matched := operator.operator.Execute(clonedEvent.InternalEvent, request.Match, request.Extract, e.options.Options.Debug || e.options.Options.DebugResponse)
 			clonedEvent.InternalEvent["template-id"] = operator.templateID
 			clonedEvent.InternalEvent["template-path"] = operator.templatePath
 			clonedEvent.InternalEvent["template-info"] = operator.templateInfo
+			clonedEvent.InternalEvent["template-verifier"] = operator.templateVerifier
 
 			if matched && result != nil && onCatchAllPage(event, operator, ctx.Input.MetaInput.Input) {
 				continue
@@ -417,6 +439,10 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 			if matched && result != nil {
 				clonedEvent.OperatorsResult = result
 				clonedEvent.Results = e.requests.MakeResultEvent(clonedEvent)
+				for _, res := range clonedEvent.Results {
+					res.TemplateVerifier = operator.templateVerifier
+					res.TemplateEncoded = operator.templateEncoded
+				}
 				results.Store(true)
 
 				_ = writer.WriteResult(clonedEvent, e.options.Output, e.options.Progress, e.options.IssuesClient)
@@ -441,17 +467,19 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 			fakeEvent := &output.InternalWrappedEvent{
 				Results: []*output.ResultEvent{
 					{
-						TemplateID:   operator.templateID,
-						TemplatePath: operator.templatePath,
-						Info:         operator.templateInfo,
-						Type:         e.templateType.String(),
-						Host:         fields.Host,
-						Port:         fields.Port,
-						Scheme:       fields.Scheme,
-						URL:          fields.URL,
-						Path:         fields.Path,
-						Timestamp:    time.Now(),
-						Error:        errMsg,
+						TemplateID:       operator.templateID,
+						TemplatePath:     operator.templatePath,
+						TemplateVerifier: operator.templateVerifier,
+						TemplateEncoded:  operator.templateEncoded,
+						Info:             operator.templateInfo,
+						Type:             e.templateType.String(),
+						Host:             fields.Host,
+						Port:             fields.Port,
+						Scheme:           fields.Scheme,
+						URL:              fields.URL,
+						Path:             fields.Path,
+						Timestamp:        time.Now(),
+						Error:            errMsg,
 					},
 				},
 				OperatorsResult: &operators.Result{
@@ -499,7 +527,8 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 		for _, operator := range clusterOperators {
 			clonedEvent := event.CloneShallow()
 
-			result, matched := operator.operator.Execute(clonedEvent.InternalEvent, e.requests.Match, e.requests.Extract, e.options.Options.Debug || e.options.Options.DebugResponse)
+			request := e.operatorRequest(operator)
+			result, matched := operator.operator.Execute(clonedEvent.InternalEvent, request.Match, request.Extract, e.options.Options.Debug || e.options.Options.DebugResponse)
 			if matched && result != nil && onCatchAllPage(event, operator, ctx.Input.MetaInput.Input) {
 				continue
 			}
@@ -508,7 +537,12 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 				clonedEvent.InternalEvent["template-id"] = operator.templateID
 				clonedEvent.InternalEvent["template-path"] = operator.templatePath
 				clonedEvent.InternalEvent["template-info"] = operator.templateInfo
+				clonedEvent.InternalEvent["template-verifier"] = operator.templateVerifier
 				clonedEvent.Results = e.requests.MakeResultEvent(clonedEvent)
+				for _, res := range clonedEvent.Results {
+					res.TemplateVerifier = operator.templateVerifier
+					res.TemplateEncoded = operator.templateEncoded
+				}
 				ctx.LogEvent(clonedEvent)
 			}
 		}

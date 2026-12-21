@@ -2,12 +2,16 @@ package headless
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -124,4 +128,38 @@ func TestStringOutputDoesNotPanicOnNonString(t *testing.T) {
 		require.Equal(t, "", stringOutput(out, "missing"))
 		require.Equal(t, "ok", stringOutput(out, "text"))
 	})
+}
+
+type unresolvedSkipProgress struct {
+	testutils.MockProgressClient
+	requests atomic.Int64
+	skipped  atomic.Int64
+}
+
+func (p *unresolvedSkipProgress) IncrementRequests() { p.requests.Add(1) }
+func (p *unresolvedSkipProgress) IncrementSkippedUnresolved(count int64) {
+	p.skipped.Add(count)
+}
+func (p *unresolvedSkipProgress) SkippedUnresolved() uint64 {
+	return uint64(p.skipped.Load())
+}
+
+// A headless run skipped for unresolved variables counts as a processed
+// request, with no error, as http and network requests do.
+func TestUnresolvedVariableSkipCountsRequest(t *testing.T) {
+	prog := &unresolvedSkipProgress{}
+	request := &Request{options: &protocols.ExecutorOptions{
+		TemplateID: "unresolved-headless",
+		Options:    &types.Options{},
+		Progress:   prog,
+	}}
+	input := contextargs.NewWithInput(context.Background(), "http://127.0.0.1")
+
+	err := expressions.ContainsUnresolvedVariables("{{missing}}")
+	require.Error(t, err)
+
+	request.recordUnresolved(input, err)
+
+	require.Equal(t, int64(1), prog.requests.Load())
+	require.Equal(t, uint64(1), prog.SkippedUnresolved())
 }

@@ -36,6 +36,9 @@ ExludedDastTmplStats = "ExludedDastTmplStats"
 [default.extend-words]
 # SMTP greeting command
 HELO = "HELO"
+# DNS presentation escape fixture: "caf" is the escaped form of a word the
+# spell checker knows as "calf", used to pin IDNA conversion of escaped UTF-8.
+caf = "caf"
 # External package API (fileutil.IsWriteable)
 Writeable = "Writeable" # TODO(dwisiswant0): Fix in upstream.
 # Variable name used for flow annotations
@@ -68,3 +71,10 @@ ue = "ue"
 ine = "ine"
 ines = "ines"
 hae = "hae"
+
+[type.hex_case_fold_test]
+# caf is the first three bytes of the expected "cafÉ" in this test file, not a word.
+extend-glob = ["**/match_hex_text_word_test.go"]
+
+[type.hex_case_fold_test.extend-words]
+caf = "caf"
