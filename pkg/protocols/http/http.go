@@ -250,6 +250,11 @@ type Request struct {
 	// Deprecated: request condition will be detected automatically (https://github.com/projectdiscovery/nuclei/issues/2393)
 	ReqCondition bool `yaml:"req-condition,omitempty" json:"req-condition,omitempty" jsonschema:"title=preserve request history,description=Automatically assigns numbers to requests and preserves their history"`
 	// description: |
+	//   RetryAfter sends the request again when the host answers 429 or 503 with
+	//   a Retry-After header, after waiting what the header asks for. Off by
+	//   default, so a template that matches a rate-limit status still sees it.
+	RetryAfter bool `yaml:"retry-after,omitempty" json:"retry-after,omitempty" jsonschema:"title=send the request again when the host asks for it,description=Send the request again when the host answers 429 or 503 with a Retry-After header"`
+	// description: |
 	//   StopAtFirstMatch stops the execution of the requests and template as soon as a match is found.
 	StopAtFirstMatch bool `yaml:"stop-at-first-match,omitempty" json:"stop-at-first-match,omitempty" jsonschema:"title=stop at first match,description=Stop the execution after a match is found"`
 	// description: |
