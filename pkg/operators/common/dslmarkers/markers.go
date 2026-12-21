@@ -448,51 +448,6 @@ func markerEndIn(expression string, start, limit int, outerQuote byte) int {
 	return -1
 }
 
-// unescapeLiteralWithOffsets decodes a literal's escapes the way
-// UnescapeForLiteral does and returns, for each decoded prefix length, the
-// number of raw bytes it came from.
-func unescapeLiteralWithOffsets(raw string, quote byte) (string, []int) {
-	if quote == 0 {
-		ends := make([]int, len(raw)+1)
-		for index := range ends {
-			ends[index] = index
-		}
-		return raw, ends
-	}
-
-	type decodedByte struct {
-		value  byte
-		rawEnd int
-	}
-
-	first := make([]decodedByte, 0, len(raw))
-	for index := 0; index < len(raw); {
-		if raw[index] == '\\' && index+1 < len(raw) && raw[index+1] == '\\' {
-			first = append(first, decodedByte{'\\', index + 2})
-			index += 2
-			continue
-		}
-		first = append(first, decodedByte{raw[index], index + 1})
-		index++
-	}
-
-	decoded := make([]byte, 0, len(first))
-	ends := make([]int, 1, len(first)+1)
-	for index := 0; index < len(first); {
-		if first[index].value == '\\' && index+1 < len(first) && first[index+1].value == quote {
-			decoded = append(decoded, quote)
-			ends = append(ends, first[index+1].rawEnd)
-			index += 2
-			continue
-		}
-		decoded = append(decoded, first[index].value)
-		ends = append(ends, first[index].rawEnd)
-		index++
-	}
-
-	return string(decoded), ends
-}
-
 // UnescapeForLiteral undoes the escapes the marker source carries for the string
 // literal it sits in, so a marker inside a double-quoted literal renders the
 // helper expression it names rather than one holding literal backslashes. A caller
