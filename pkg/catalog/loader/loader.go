@@ -562,7 +562,9 @@ func (store *Store) LoadTemplateTags() (map[string]int, error) {
 					continue
 				}
 
-				if metadata != nil && !requiresTemplateParse && store.metadataValidForParser(metadata) {
+				// metadata is nil unless it passed metadataValidForParser above, so
+				// the entry that reaches here already describes the file.
+				if metadata != nil && !requiresTemplateParse {
 					for _, tag := range metadata.Tags {
 						tagsMap[tag]++
 					}
@@ -698,7 +700,7 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 		// expansion takes part of its info from a file the index does not
 		// describe.
 		if isListOrDisplay && !jsonlListing && !requiresTemplateParse &&
-			cachedMetadata != nil && store.metadataValidForParser(cachedMetadata) {
+			cachedMetadata != nil {
 			if template := listingTemplate(cachedMetadata); template != nil {
 				listing[templatePath] = template
 				validPaths[templatePath] = struct{}{}
@@ -1165,7 +1167,9 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 							return
 						}
 
-						metadataReusable = store.metadataValidForParser(metadata)
+						// metadata passed the same check above, so it describes
+						// the file and one rule decides it.
+						metadataReusable = true
 					}
 				}
 			}
