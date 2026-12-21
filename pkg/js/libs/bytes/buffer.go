@@ -62,7 +62,7 @@ func toBytes(v any) ([]byte, error) {
 		}
 		return out, nil
 	default:
-		return nil, fmt.Errorf("Invalid argument type. Expected bytes/Uint8Array as input but got %T", v)
+		return nil, fmt.Errorf("invalid argument type: expected an array of bytes, Uint8Array or ArrayBuffer, got %T", v)
 	}
 }
 
