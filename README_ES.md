@@ -10,7 +10,8 @@
   <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_JP.md">`日本語`</a> •
   <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_PT-BR.md">`Portuguese`</a> •
   <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_TR.md">`Türkçe`</a> •
-  <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_FA.md">`فارسی`</a>
+  <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_FA.md">`فارسی`</a> •
+  <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_AR.md">`العربية`</a>
   
 </div>
 
@@ -56,7 +57,7 @@
 - [**`Plantillas de Nuclei, Comunidad y Recompensas`**](#plantillas-de-nuclei-comunidad-y-recompensas-) 💎
 - [**`Nuestra Misión`**](#nuestra-misión)
 - [**`Colaboradores`**](#colaboradores-heart) ❤
-- [**`Licencia`**](#licencia)
+- [**`Licencia`**](https://github.com/projectdiscovery/nuclei/blob/main/LICENSE.md)
 
 <br>
 <br>
@@ -479,7 +480,7 @@ Visita [**nuestra documentación**](https://docs.projectdiscovery.io/templates/i
 
 | Caso de uso                                | Plantilla de Nuclei                                |
 | :----------------------------------------- | :------------------------------------------------- |
-| Detectar CVEs conocidas                    | **[CVE-2021-44228 (Log4Shell)](https://cloud.projectdiscovery.io/public/CVE-2021-45046)**                     |
+| Detectar CVEs conocidas                    | **[CVE-2021-44228 (Log4Shell)](https://cloud.projectdiscovery.io/public/CVE-2021-44228)**                     |
 | Identificar vulnerabilidades Out-of-Band   | **[Blind SQL Injection via OOB](https://cloud.projectdiscovery.io/public/CVE-2024-22120)**                    |
 | Detección de SQL Injection                 | **[Generic SQL Injection](https://cloud.projectdiscovery.io/public/CVE-2022-34265)**                          |
 | Cross-Site Scripting (XSS)                 | **[Reflected XSS Detection](https://cloud.projectdiscovery.io/public/CVE-2023-4173)**                        |
