@@ -1,7 +1,9 @@
 package analyzers
 
 import (
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
@@ -262,4 +264,56 @@ func TestSetValueAndRebuildReplacesPaddedCookieName(t *testing.T) {
 	}, "new")
 	require.NoError(t, err)
 	require.Equal(t, "session=new; theme=light", rebuilt.Header.Get("Cookie"))
+}
+
+func TestSetValueAndRebuildEscapesXMLProbe(t *testing.T) {
+	raw, err := retryablehttp.NewRequest(http.MethodPost, "http://example.com/", strings.NewReader(`<r><a>x &amp; y</a></r>`))
+	require.NoError(t, err)
+	raw.Header.Set("Content-Type", "application/xml")
+
+	body := component.NewBody()
+	parsed, err := body.Parse(raw)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	rebuilt, err := SetValueAndRebuild(fuzz.GeneratedRequest{
+		Request:       raw,
+		Component:     body.Clone(),
+		Key:           "r~a",
+		OriginalValue: "x & y",
+	}, "x & y'")
+	require.NoError(t, err)
+	data, err := io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Equal(t, `<r><a>x &amp; y'</a></r>`, string(data))
+
+	rebuilt, err = SetValueAndRebuild(fuzz.GeneratedRequest{
+		Request:       raw,
+		Component:     body.Clone(),
+		Key:           "r~a",
+		OriginalValue: "x & y",
+	}, "x & y<z/>")
+	require.NoError(t, err)
+	data, err = io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Equal(t, `<r><a>x &amp; y<z/></a></r>`, string(data))
+
+	markupRaw, err := retryablehttp.NewRequest(http.MethodPost, "http://example.com/", strings.NewReader(`<r><a>&lt;b/&gt;</a></r>`))
+	require.NoError(t, err)
+	markupRaw.Header.Set("Content-Type", "application/xml")
+	markupBody := component.NewBody()
+	parsed, err = markupBody.Parse(markupRaw)
+	require.NoError(t, err)
+	require.True(t, parsed)
+
+	rebuilt, err = SetValueAndRebuild(fuzz.GeneratedRequest{
+		Request:       markupRaw,
+		Component:     markupBody.Clone(),
+		Key:           "r~a",
+		OriginalValue: "<b/>",
+	}, "<b/><z/>")
+	require.NoError(t, err)
+	data, err = io.ReadAll(rebuilt.Body)
+	require.NoError(t, err)
+	require.Equal(t, `<r><a>&lt;b/&gt;<z/></a></r>`, string(data))
 }

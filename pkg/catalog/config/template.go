@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/csv"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -184,49 +185,103 @@ func getTemplateID(filePath string) (string, error) {
 	return GetTemplateIDFromReader(file, filePath)
 }
 
+// readTemplatesIndexFile parses the index written by WriteTemplatesIndex.
+//
+// A record must hold exactly a template id and a template path. A record with
+// more fields comes from a file this package did not write, and its second
+// field is a truncated path, so the reader rejects the file and the caller
+// rebuilds the index instead of dropping entries in silence.
+func readTemplatesIndexFile(indexFile string) (map[string]string, error) {
+	file, err := os.Open(indexFile)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = file.Close()
+	}()
+
+	reader := csv.NewReader(file)
+	// The reader enforces the shape, so a record that is not exactly an id and
+	// a path fails the parse with its line number instead of being dropped.
+	reader.FieldsPerRecord = 2
+	records, err := reader.ReadAll()
+	if err != nil {
+		return nil, err
+	}
+	if len(records) == 0 {
+		return nil, fmt.Errorf("index file %q is empty", indexFile)
+	}
+
+	index := make(map[string]string, len(records))
+	for _, record := range records {
+		// Normalize path for consistent comparison (handles Windows path issues)
+		normalizedPath := filepath.Clean(record[1])
+		// Validate that the file actually exists (prevents stale entries from deleted files on Windows)
+		if fileutil.FileExists(normalizedPath) {
+			index[record[0]] = normalizedPath
+			continue
+		}
+		// A record that names a path the disk does not have means this cache is
+		// out of date, or that its path did not survive the round trip. Either
+		// way the caller has to rebuild: handing back the rest would answer for
+		// an index this file no longer describes.
+		return nil, fmt.Errorf("index record %q names a path that is not on disk: %q", record[0], normalizedPath)
+	}
+
+	return index, nil
+}
+
 // GetTemplatesIndexFile returns map[template-id]: template-file-path
 func GetNucleiTemplatesIndex() (map[string]string, error) {
-	indexFile := DefaultConfig.GetTemplateIndexFilePath()
-	index := map[string]string{}
+	DefaultConfig.m.Lock()
+	defer DefaultConfig.m.Unlock()
+
+	indexFile := DefaultConfig.getTemplateIndexFilePathLocked()
+	malformed := false
 	if fileutil.FileExists(indexFile) {
-		f, err := os.Open(indexFile)
+		index, err := readTemplatesIndexFile(indexFile)
 		if err == nil {
-			csvReader := csv.NewReader(f)
-			records, err := csvReader.ReadAll()
-			if err == nil {
-				for _, v := range records {
-					if len(v) >= 2 {
-						templateID := v[0]
-						templatePath := v[1]
-						// Normalize path for consistent comparison (handles Windows path issues)
-						normalizedPath := filepath.Clean(templatePath)
-						// Validate that the file actually exists (prevents stale entries from deleted files on Windows)
-						if fileutil.FileExists(normalizedPath) {
-							index[templateID] = normalizedPath
-						}
-					}
-				}
-				// Close file handle before returning
-				_ = f.Close()
-				return index, nil
-			}
-			_ = f.Close()
+			return index, nil
 		}
-		DefaultConfig.Logger.Error().Msgf("failed to read index file creating new one: %v", err)
+
+		// The index is derived data, so a file this reader cannot trust is
+		// rebuilt from the templates on disk rather than used in part.
+		malformed = true
+		DefaultConfig.Logger.Error().Msgf("failed to read index file %q, rebuilding it: %v", indexFile, err)
 	}
+
+	index := map[string]string{}
 
 	ignoreDirs := DefaultConfig.GetAllCustomTemplateDirs()
 
+	// The walk runs on the root the catalog opens: a symlink retargeted since the
+	// root was configured would otherwise leave the walk reading the old target.
+	root := DefaultConfig.getTemplateDirLocked()
+
 	// empty index if templates are not installed
-	if !fileutil.FolderExists(DefaultConfig.TemplatesDirectory) {
+	if !fileutil.FolderExists(root) {
 		return index, nil
 	}
-	err := filepath.WalkDir(DefaultConfig.TemplatesDirectory, func(path string, d os.DirEntry, err error) error {
+	skipped := false
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
+			skipped = true
 			DefaultConfig.Logger.Verbose().Msgf("failed to walk path=%v err=%v", path, err)
 			return nil
 		}
-		if d.IsDir() || !IsTemplateWithRoot(path, DefaultConfig.TemplatesDirectory) || filepathutil.IsPathWithinAnyDirectory(path, ignoreDirs...) {
+		if d.IsDir() || !IsTemplateWithRoot(path, root) || filepathutil.IsPathWithinAnyDirectory(path, ignoreDirs...) {
+			return nil
+		}
+		// Only a regular file can be a template. Reading a named pipe or a device
+		// blocks until someone opens the other end, and the config lock is held
+		// for this walk, so the walk must not open one. Stat does not open.
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			skipped = true
+			DefaultConfig.Logger.Verbose().Msgf("failed to stat template path=%v err=%v", path, statErr)
+			return nil
+		}
+		if !info.Mode().IsRegular() {
 			return nil
 		}
 		// Normalize path for consistent comparison (handles Windows path issues)
@@ -234,11 +289,22 @@ func GetNucleiTemplatesIndex() (map[string]string, error) {
 		// get template id from file
 		id, err := getTemplateID(normalizedPath)
 		if err != nil || id == "" {
+			skipped = true
 			DefaultConfig.Logger.Verbose().Msgf("failed to get template id from file=%v got id=%v err=%v", normalizedPath, id, err)
 			return nil
 		}
 		index[id] = normalizedPath
 		return nil
 	})
-	return index, err
+	if err != nil {
+		return index, err
+	}
+	// Only persist a complete rebuild. A walk that skipped entries would bake
+	// the gaps into a well-formed index that later reads never rebuild.
+	if malformed && !skipped {
+		if writeErr := DefaultConfig.writeTemplatesIndexLocked(index); writeErr != nil {
+			DefaultConfig.Logger.Error().Msgf("failed to write rebuilt templates index %q: %v", indexFile, writeErr)
+		}
+	}
+	return index, nil
 }
