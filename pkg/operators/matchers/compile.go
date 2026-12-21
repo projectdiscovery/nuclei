@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/projectdiscovery/govaluate"
@@ -15,6 +16,23 @@ import (
 // CompileMatchers performs the initial setup operation on a matcher
 func (matcher *Matcher) CompileMatchers() error {
 	var ok bool
+
+	// Compiling a matcher twice has to produce the same compiled values as
+	// compiling it once. The slices below are only ever appended to, and Words
+	// is rewritten in place by hex decoding and case folding, so a second pass
+	// on a compiled matcher would double every regex and decode a decoded hex
+	// word again: "4142" becomes "AB" and then the byte 0xAB. The loader never
+	// compiles a matcher twice, since every cache stores a snapshot taken before
+	// compilation, so this keeps the invariant for any caller that recompiles.
+	matcher.regexCompiled = nil
+	matcher.offsetRegexCompiled = nil
+	matcher.binaryDecoded = nil
+	matcher.dslCompiled = nil
+	if matcher.authoredWords == nil {
+		matcher.authoredWords = slices.Clone(matcher.Words)
+	} else {
+		matcher.Words = slices.Clone(matcher.authoredWords)
+	}
 
 	// Support hexadecimal encoding for matchers too. hexWords records which words
 	// decoded to raw bytes, so matching folds those as bytes and the rest as text.

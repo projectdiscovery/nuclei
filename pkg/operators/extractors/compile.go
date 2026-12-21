@@ -15,6 +15,17 @@ import (
 
 // CompileExtractors performs the initial setup operation on an extractor
 func (e *Extractor) CompileExtractors() error {
+	// Compiling an extractor twice has to produce the same compiled values as
+	// compiling it once. Each slice below is only ever appended to, so a second
+	// pass on a compiled extractor would run every regex, json query and dsl
+	// expression twice. The loader never compiles an extractor twice, since
+	// every cache stores a snapshot taken before compilation, so this keeps the
+	// invariant for any caller that recompiles.
+	e.regexCompiled = nil
+	e.jsonCompiled = nil
+	e.dslCompiled = nil
+	e.dslMarkers = nil
+
 	// Set up the extractor type
 	computedType, err := toExtractorTypes(e.GetType().String())
 	if err != nil {

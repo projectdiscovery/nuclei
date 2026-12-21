@@ -198,8 +198,12 @@ type Matcher struct {
 	// Offset is set, in the same order as regexCompiled
 	offsetRegexCompiled []*regexp.Regexp
 	dslCompiled         []*govaluate.EvaluableExpression
-	llmClient           LLMClient
-	llmAuditKey         string
+	// authoredWords holds the words as the template wrote them, before hex
+	// decoding and case folding rewrote Words in place. A second compile
+	// rebuilds from them, so it cannot decode a decoded word.
+	authoredWords []string
+	llmClient     LLMClient
+	llmAuditKey   string
 }
 
 // ConditionType is the type of condition for matcher
