@@ -484,28 +484,11 @@ func sendsOnlyToTarget(template *templates.Template) bool {
 	return onlyHTTP(template) && !slices.ContainsFunc(template.RequestsHTTP, (*http.Request).MaySendElsewhere)
 }
 
-// templateHasErrorMatchers reports whether any request of template has an error
-// matcher, so the request must run even when the host is marked unresponsive.
+// templateHasErrorMatchers reports whether any http request of template has an
+// error matcher, so the template must run even when the host is marked
+// unresponsive.
 func templateHasErrorMatchers(template *templates.Template) bool {
-	hasErrorMatchers := func(request protocols.Request) bool {
-		if request == nil {
-			return false
-		}
-		for _, compiled := range request.GetCompiledOperators() {
-			if compiled != nil && compiled.HasErrorMatchers() {
-				return true
-			}
-		}
-		return false
-	}
-	requests := template.RequestsQueue
-	if len(requests) == 0 {
-		requests = make([]protocols.Request, 0, len(template.RequestsHTTP))
-		for _, request := range template.RequestsHTTP {
-			requests = append(requests, request)
-		}
-	}
-	return slices.ContainsFunc(requests, hasErrorMatchers)
+	return slices.ContainsFunc(template.RequestsHTTP, (*http.Request).HasErrorMatchers)
 }
 
 // inScope reports whether per-target profiles select template for input.
