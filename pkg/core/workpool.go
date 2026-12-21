@@ -87,14 +87,9 @@ func (w *WorkPool) InputConcurrency(templateType types.ProtocolType) int {
 
 // InputPool returns a work pool for an input type
 func (w *WorkPool) InputPool(templateType types.ProtocolType) *syncutil.AdaptiveWaitGroup {
-	w.mu.Lock()
-	count := w.config.InputConcurrency
-	if templateType == types.HeadlessProtocol {
-		count = w.config.HeadlessInputConcurrency
-	}
-	w.mu.Unlock()
-
-	return newPool(count)
+	// newPool applies the same floor InputConcurrency does, so the size is the
+	// one the pool was built with.
+	return newPool(w.InputConcurrency(templateType))
 }
 
 func (w *WorkPool) RefreshWithConfig(config WorkPoolConfig) {
