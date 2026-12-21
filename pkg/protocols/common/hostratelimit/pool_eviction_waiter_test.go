@@ -204,3 +204,78 @@ func requireNilLimiter(t *testing.T, limiter *PerHostRateLimiter) {
 		t.Fatalf("a refused create returned a limiter: %+v", limiter)
 	}
 }
+
+// TestEvictedLimiterWithNothingWaitingIsNotHeld is the memory contract: the pool
+// drops limiters by capacity and TTL, and one nothing waits on has nothing left
+// to release, so holding it until Close would keep a limiter, its rate.Limiter
+// and its channels alive for every host a large scan saw.
+func TestEvictedLimiterWithNothingWaitingIsNotHeld(t *testing.T) {
+	pool := NewPerHostRateLimitPool(1, time.Hour, time.Hour, &types.Options{RateLimit: 10, RateLimitDuration: time.Second})
+	t.Cleanup(pool.Close)
+
+	if _, err := pool.GetOrCreate("http://idle.example.com"); err != nil {
+		t.Fatalf("first host: %s", err)
+	}
+	// the second host evicts the first by capacity, and nothing waits on it
+	if _, err := pool.GetOrCreate("http://next.example.com"); err != nil {
+		t.Fatalf("second host: %s", err)
+	}
+	if _, ok := pool.GetLimiterForHost("http://idle.example.com"); ok {
+		t.Fatal("the first host was not evicted, so this test checks nothing")
+	}
+
+	if held := pool.evicted.len(); held != 0 {
+		t.Fatalf("an evicted limiter nothing waits on is still held (%d held), so memory grows with the hosts a scan sees", held)
+	}
+}
+
+// TestEvictedLimiterIsForgottenWhenItsWaiterLeaves pins the other half: the
+// limiter is held while a request waits on it, so Close can release it, and it
+// is let go as soon as that request stops waiting.
+func TestEvictedLimiterIsForgottenWhenItsWaiterLeaves(t *testing.T) {
+	pool := NewPerHostRateLimitPool(1, time.Hour, time.Hour, slowPoolOptions())
+	t.Cleanup(pool.Close)
+
+	limiter, err := pool.GetOrCreate("http://leaving.example.com")
+	if err != nil {
+		t.Fatalf("first host: %s", err)
+	}
+	t.Cleanup(limiter.Stop)
+	if err := limiter.Wait(context.Background()); err != nil {
+		t.Fatalf("first request: %s", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	blocked := make(chan struct{})
+	var once sync.Once
+	limiter.onBlocked = func() { once.Do(func() { close(blocked) }) }
+	waiting := make(chan error, 1)
+	go func() { waiting <- limiter.Wait(ctx) }()
+
+	select {
+	case <-blocked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the second request never blocked on its budget")
+	}
+
+	if _, err := pool.GetOrCreate("http://other.example.com"); err != nil {
+		t.Fatalf("second host: %s", err)
+	}
+	if held := pool.evicted.len(); held != 1 {
+		t.Fatalf("an evicted limiter with a waiter must be held for Close, held %d", held)
+	}
+
+	cancel()
+	if err := <-waiting; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the waiter did not stop on its context: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for pool.evicted.len() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the evicted limiter is still held after its last waiter left")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
