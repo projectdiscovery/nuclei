@@ -70,6 +70,21 @@ func (w *WorkPool) Wait() {
 }
 
 // InputPool returns a work pool for an input type
+// InputConcurrency is the input concurrency a template type runs with. A caller
+// that already holds a slot of this pool reads the size this way: refreshing the
+// pool there would make a shrinking resize wait for the slot the caller holds,
+// and the scan would stop until its context was cancelled.
+func (w *WorkPool) InputConcurrency(templateType types.ProtocolType) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if templateType == types.HeadlessProtocol {
+		return w.config.HeadlessInputConcurrency
+	}
+
+	return w.config.InputConcurrency
+}
+
 func (w *WorkPool) InputPool(templateType types.ProtocolType) *syncutil.AdaptiveWaitGroup {
 	w.mu.Lock()
 	count := w.config.InputConcurrency

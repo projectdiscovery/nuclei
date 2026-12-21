@@ -96,8 +96,11 @@ func (e *Engine) executeAllSelfContained(ctx context.Context, pool *WorkPool, al
 
 // executeTemplateWithTargets executes a given template on x targets (with a internal targetpool(i.e concurrency))
 func (e *Engine) executeTemplateWithTargets(ctx context.Context, pool *WorkPool, template *templates.Template, target provider.InputProvider, results *atomic.Bool) {
-	// Bounded worker pool using input concurrency
-	workerCount := e.scanPool(ctx, pool).InputPool(template.Type()).Size
+	// Bounded worker pool using input concurrency. The dispatcher refreshed the
+	// pool before it handed this template its slot, and this goroutine holds that
+	// slot, so the size is read rather than refreshed: a shrinking resize waits
+	// for a slot to come free, and the one it would wait for is this one.
+	workerCount := pool.InputConcurrency(template.Type())
 
 	var (
 		index uint32
