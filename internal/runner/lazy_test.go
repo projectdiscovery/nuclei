@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
@@ -245,6 +246,7 @@ dynamic:
 
 	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = t.Name()
+	options.Logger = gologger.DefaultLogger
 	options.PageTimeout = 15
 	options.SecretsFile = []string{secretPath}
 	testutils.Init(options)
