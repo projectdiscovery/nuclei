@@ -33,7 +33,7 @@ func TestExportedListElementKeepsAStringAndANull(t *testing.T) {
 }
 
 // A hole in the exported array has no value at its index, so it is a null
-// element; reading it used to dereference nothing and panic.
+// element.
 func TestExportedListElementKeepsAHoleAsNull(t *testing.T) {
 	t.Parallel()
 
