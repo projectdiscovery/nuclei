@@ -26,8 +26,9 @@ const BaselineMatchedKey = "baseline_matched"
 type Map = map[string]interface{}
 
 // Cache learns and stores a per-host catch-all baseline so it can be replayed
-// against every template without re-fetching. Each host is fetched at most once,
-// even under concurrent access.
+// against every template without re-fetching. Concurrent callers share one
+// fetch per host. A successful baseline is kept, while a failed fetch is not
+// retained and is retried on a later call.
 type Cache struct {
 	mu      sync.Mutex
 	entries map[string]*entry
@@ -44,10 +45,11 @@ func New() *Cache {
 	return &Cache{entries: make(map[string]*entry)}
 }
 
-// GetOrFetch returns the baseline for host, invoking fetch exactly once per host
-// to learn it. fetch should return the DSL map of the control response; a nil
-// map or error marks the host as having no usable baseline. The second return
-// value reports whether a usable baseline is available.
+// GetOrFetch returns the baseline for host. Concurrent callers share one call
+// to fetch, which should return the DSL map of the control response. A
+// successful result is kept. A nil map or error reports no usable baseline and
+// is not kept, so a later call fetches again. The second return value reports
+// whether a usable baseline is available.
 func (c *Cache) GetOrFetch(host string, fetch func() (Map, error)) (Map, bool) {
 	if c == nil || host == "" {
 		return nil, false
