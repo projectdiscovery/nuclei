@@ -156,5 +156,5 @@ func (extractor *Extractor) NeedsResponse() bool {
 			}
 		}
 	}
-	return matchers.MentionsResponse(extractor.DSL, extractor.Regex)
+	return matchers.MentionsResponse(extractor.Regex) || matchers.DSLMentionsResponse(extractor.DSL)
 }

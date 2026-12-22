@@ -1,6 +1,7 @@
 package ssl
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net"
@@ -24,6 +25,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
@@ -247,11 +249,55 @@ func (request *Request) allowedAddress(host string) (string, error) {
 }
 
 // connect grabs the tls response, retrying with the fallback backend when one
-// is configured.
-func (request *Request) connect(host, ip, port string) (*clients.Response, error) {
+// is configured, and stops waiting as soon as ctx is done.
+//
+// tlsx takes no context, so a handshake already in flight cannot be aborted from
+// here: it ends at the deadline tlsx sets on the connection. Running it on its own
+// goroutine means a cancelled scan returns at once instead of waiting that
+// deadline out, which with cipher enumeration is one deadline per cipher. An
+// attempt the cancel abandons is registered with the dialer it uses, so closing
+// the engine waits for it instead of closing the dialer under it.
+func (request *Request) connect(ctx context.Context, host, ip, port string) (*clients.Response, error) {
+	type attempt struct {
+		response *clients.Response
+		err      error
+	}
+
+	// Buffered, so an attempt that is abandoned on cancel still exits when it
+	// finishes rather than blocking on the send.
+	done := make(chan attempt, 1)
+	go func() {
+		response, err := request.connectWithFallback(ctx, host, ip, port)
+		done <- attempt{response: response, err: err}
+	}()
+
+	select {
+	case result := <-done:
+		return result.response, result.err
+	case <-ctx.Done():
+		// Only the attempt this cancel abandons outlives the request, so only
+		// it holds up closing the dialer. A connect the request waits for ends
+		// with it.
+		finish, tracked := protocolstate.TrackDialerAttempt(request.options.Options.ExecutionId)
+		if tracked {
+			go func() {
+				<-done
+				finish()
+			}()
+		}
+		return nil, ctx.Err()
+	}
+}
+
+// connectWithFallback runs the handshake on the configured backend and retries it
+// on the fallback backend when one is configured.
+func (request *Request) connectWithFallback(ctx context.Context, host, ip, port string) (*clients.Response, error) {
 	response, err := request.tlsx.Connect(host, ip, port)
 	if err == nil || request.tlsxFallback == nil {
 		return response, err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
 	}
 	fallbackResponse, fallbackErr := request.tlsxFallback.Connect(host, ip, port)
 	if fallbackErr != nil {
@@ -279,6 +325,10 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	if request.options.HasTemplateCtx(input.MetaInput) {
 		request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
 	}
+	if request.options.Flow != "" {
+		scope.AddData(dynamicValues)
+		request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	}
 
 	scope.AddData(request.options.Constants)
 	variablesMap := request.options.Variables.EvaluateScope(scope).Values
@@ -286,13 +336,16 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	if request.options.HasTemplateCtx(input.MetaInput) {
 		payloadValues = generators.MergeMaps(payloadValues, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 	}
+	if request.options.Flow != "" {
+		payloadValues = generators.MergeMaps(payloadValues, dynamicValues, variablesMap)
+	}
 	payloadValues = generators.MergeMaps(payloadValues, request.options.Constants)
 
 	if vardump.EnableVarDump {
 		gologger.Debug().Msgf("SSL Protocol request variables: %s\n", vardump.DumpVariables(payloadValues))
 	}
 
-	result, dataErr := render.Render(render.Input{Options: request.options.GetOptions(), Text: request.Address, Values: payloadValues})
+	result, dataErr := render.Render(render.Input{EvalContext: request.options.EvalContext(), Text: request.Address, Values: payloadValues})
 	if dataErr != nil {
 		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), dataErr)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
@@ -301,6 +354,12 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	}
 
 	addressToDial := result.Text
+
+	if err := protocolstate.ValidateDialAddress(addressToDial); err != nil {
+		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), err)
+		requestOptions.Progress.IncrementFailedRequestsBy(1)
+		return err
+	}
 
 	if request.isUnresponsiveAddress(input, addressToDial) {
 		return hosterrorscache.ErrUnresponsiveHost
@@ -339,20 +398,45 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		return err
 	}
 	if err := request.options.RateLimitTakeContext(input.Context(), addressToDial); err != nil {
+		if ctxErr := input.Context().Err(); ctxErr != nil {
+			return errors.Wrap(ctxErr, "ssl scan canceled")
+		}
 		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 		return errkit.Wrap(err, "could not take rate limit")
 	}
 
+	ticket, admitErr := request.options.StreamLimit.Acquire(input.Context(), addressToDial)
+	if admitErr != nil {
+		return errkit.Wrap(admitErr, "could not admit request")
+	}
+	var dialErr error
+	defer func() { ticket.Release(hostlimit.Outcome{Overload: hostlimit.IsOverload(dialErr)}) }()
+	if request.isUnresponsiveAddress(input, addressToDial) {
+		return hosterrorscache.ErrUnresponsiveHost
+	}
+	if ctxErr := input.Context().Err(); ctxErr != nil {
+		// A cancel ends the scan. It is not a failure of this host, and every
+		// request after it would report the same one.
+		return errors.Wrap(ctxErr, "ssl scan canceled")
+	}
+
 	timeStart := time.Now()
-	response, err := request.connect(host, hostIp, port)
+	response, err := request.connect(input.Context(), host, hostIp, port)
+	dialErr = err
 	duration := time.Since(timeStart)
-	request.options.HostBackoffObserveDial(addressToDial, err)
 	if err != nil {
+		if ctxErr := input.Context().Err(); ctxErr != nil {
+			// The connect stopped because the scan was cancelled, not because the
+			// host failed, so it is not observed against the host.
+			return errors.Wrap(ctxErr, "ssl scan canceled")
+		}
+		request.options.HostBackoffObserveDial(addressToDial, err)
 		requestOptions.Output.Request(requestOptions.TemplateID, input.MetaInput.Input, request.Type().String(), err)
 		requestOptions.Progress.IncrementFailedRequestsBy(1)
 		return errkit.Wrap(err, "could not connect to server")
 	}
+	request.options.HostBackoffObserveDial(addressToDial, nil)
 
 	requestOptions.Output.Request(requestOptions.TemplateID, hostPort, request.Type().String(), err)
 	requestOptions.Progress.IncrementRequests()

@@ -60,6 +60,11 @@ func (r *Runner) executeWithDetectedTech(executorOpts *protocols.ExecutorOptions
 	engine.SetResultHook(nil)
 
 	profiles := provider.TargetProfiles()
+	// -auto-tech cannot be combined with -resume, so a scan resuming this
+	// checkpoint hashes the plain target list without the tech selection bound
+	// below. Take that digest before BindTech narrows the profiles so the saved
+	// positions still match the list the resumed scan iterates.
+	r.savedInputsDigest()
 	var bound int
 	var bindErr error
 	r.inputProvider.Iterate(func(input *contextargs.MetaInput) bool {
@@ -184,4 +189,17 @@ func (p *sharedRunProgress) IncrementTasksBy(count int64) {
 	if tracker, ok := p.Progress.(progress.TaskTracker); ok {
 		tracker.IncrementTasksBy(count)
 	}
+}
+
+func (p *sharedRunProgress) IncrementSkippedUnresolved(count int64) {
+	if counter, ok := p.Progress.(progress.UnresolvedCounter); ok {
+		counter.IncrementSkippedUnresolved(count)
+	}
+}
+
+func (p *sharedRunProgress) SkippedUnresolved() uint64 {
+	if counter, ok := p.Progress.(progress.UnresolvedCounter); ok {
+		return counter.SkippedUnresolved()
+	}
+	return 0
 }

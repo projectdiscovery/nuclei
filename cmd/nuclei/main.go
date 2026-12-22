@@ -200,12 +200,26 @@ func main() {
 		return
 	}
 
+	var shutdownMu sync.Mutex
+	runnerClosed := false
+	closeRunner := func() {
+		if !runnerClosed {
+			runnerClosed = true
+			nucleiRunner.Close()
+		}
+	}
+
 	if options.HangMonitor {
 		stackMonitor := monitor.NewStackMonitor()
 		cancel := stackMonitor.Start(10 * time.Second)
 		defer cancel()
 		stackMonitor.RegisterCallback(func(dumpID string) error {
 			resumeFileName := types.DefaultCrashResumeFilePath(dumpID)
+			shutdownMu.Lock()
+			if runnerClosed {
+				shutdownMu.Unlock()
+				return nil
+			}
 			// Save before Close: Close closes the input provider while the scan
 			// still runs, and templates that start then see no targets and would be
 			// saved as completed.
@@ -214,7 +228,8 @@ func main() {
 			if options.EnableCloudUpload {
 				options.Logger.Info().Msgf("Uploading scan results to cloud...")
 			}
-			nucleiRunner.Close()
+			closeRunner()
+			shutdownMu.Unlock()
 			if err != nil {
 				return errkit.Wrap(err, "couldn't create crash resume file")
 			}
@@ -227,8 +242,8 @@ func main() {
 	if options.Resume != "" {
 		resumeFileName = options.Resume
 	}
-	// interrupted tells the main goroutine, which may finish the scan while the
-	// handler below saves, to leave the exit to the handler.
+	// interrupted tells the main goroutine that a signal handler is doing the
+	// shutdown, so it waits for the handler to save the checkpoint first.
 	var interrupted atomic.Bool
 	c := make(chan os.Signal, 1)
 	signal.Notify(c, shutdownSignals...)
@@ -240,28 +255,34 @@ func main() {
 		interrupted.Store(true)
 		options.Logger.Info().Msgf("%s received: Exiting\n", sig)
 		if options.DASTServer {
-			nucleiRunner.Close()
+			shutdownMu.Lock()
+			closeRunner()
+			shutdownMu.Unlock()
 			cleanupInlineSecretsDirs()
 			os.Exit(1)
 		}
 
 		options.Logger.Info().Msgf("Attempting graceful shutdown...")
-		// Save before Close: Close closes the input provider and the dialers
-		// while the scan goroutines still run, and templates that start then see
-		// no targets and would be saved as completed.
-		if options.ShouldSaveResume() {
-			options.Logger.Info().Msgf("Creating resume file: %s\n", resumeFileName)
-			err := nucleiRunner.SaveResumeConfig(resumeFileName)
-			if err != nil {
-				options.Logger.Error().Msgf("Couldn't create resume file: %s\n", err)
+		shutdownMu.Lock()
+		if !runnerClosed {
+			// Save before Close: Close closes the input provider and the dialers
+			// while the scan goroutines still run, and templates that start then see
+			// no targets and would be saved as completed.
+			if options.ShouldSaveResume() {
+				options.Logger.Info().Msgf("Creating resume file: %s\n", resumeFileName)
+				err := nucleiRunner.SaveResumeConfig(resumeFileName)
+				if err != nil {
+					options.Logger.Error().Msgf("Couldn't create resume file: %s\n", err)
+				}
 			}
-		}
 
-		if options.EnableCloudUpload {
-			options.Logger.Info().Msgf("Uploading scan results to cloud...")
-		}
+			if options.EnableCloudUpload {
+				options.Logger.Info().Msgf("Uploading scan results to cloud...")
+			}
 
-		nucleiRunner.Close()
+			closeRunner()
+		}
+		shutdownMu.Unlock()
 		cleanupInlineSecretsDirs()
 		os.Exit(1)
 	}()
@@ -273,7 +294,15 @@ func main() {
 			fatalf("Could not run nuclei: %s\n", err)
 		}
 	}
-	nucleiRunner.Close()
+	shutdownMu.Lock()
+	// When an interrupt already arrived, let its handler save the checkpoint
+	// before this goroutine closes the input provider.
+	if interrupted.Load() {
+		shutdownMu.Unlock()
+		select {}
+	}
+	closeRunner()
+	shutdownMu.Unlock()
 	// Returning now exits with status 0, possibly before the handler has written
 	// the resume file, and deleting the file would drop the progress it saved.
 	// The handler ends the process with status 1.
@@ -492,12 +521,14 @@ on extensive configurability, massive extensibility and ease of use.`)
 	flagSet.CreateGroup("rate-limit", "Rate-Limit",
 		flagSet.IntVarP(&options.RateLimit, "rate-limit", "rl", 150, "maximum number of requests to send per second"),
 		flagSet.DurationVarP(&options.RateLimitDuration, "rate-limit-duration", "rld", time.Second, "maximum number of requests to send per second"),
+		flagSet.BoolVar(&options.DisableAdaptiveConcurrency, "disable-adaptive-concurrency", false, "do not adapt in-flight requests per host:port to its latency and errors"),
+		flagSet.BoolVar(&options.DisableServicePlacement, "disable-service-placement", false, "run js templates that only speak non-http protocols (smb, ssh, mysql, ...) even on ports that answer http"),
 		flagSet.BoolVar(&options.HostBackoff, "host-backoff", false, "slow down a host that starts blocking (429, repeated 403s, connection failures)"),
 		flagSet.DurationVar(&options.HostBackoffMax, "host-backoff-max", 30*time.Second, "maximum delay applied to a host that is blocking"),
 		flagSet.BoolVar(&options.PerHostRateLimit, "per-host-rate-limit", false, "enable per-host rate limiting (global rate limit becomes unlimited when enabled)"),
 		flagSet.IntVarP(&options.RateLimitMinute, "rate-limit-minute", "rlm", 0, "maximum number of requests to send per minute (DEPRECATED)"),
 		flagSet.IntVarP(&options.BulkSize, "bulk-size", "bs", 25, "maximum number of hosts to be analyzed in parallel per template"),
-		flagSet.IntVarP(&options.TemplateThreads, "concurrency", "c", 25, "maximum number of templates to be executed in parallel"),
+		flagSet.IntVarP(&options.TemplateThreads, "concurrency", "c", 0, "maximum number of templates to be executed in parallel (default 25, or 100 with adaptive concurrency)"),
 		flagSet.IntVarP(&options.HeadlessBulkSize, "headless-bulk-size", "hbs", 10, "maximum number of headless hosts to be analyzed in parallel per template"),
 		flagSet.IntVarP(&options.HeadlessTemplateThreads, "headless-concurrency", "headc", 10, "maximum number of headless templates to be executed in parallel"),
 		flagSet.IntVarP(&options.JsConcurrency, "js-concurrency", "jsc", 120, "maximum number of javascript runtimes to be executed in parallel"),
@@ -565,6 +596,7 @@ on extensive configurability, massive extensibility and ease of use.`)
 		flagSet.StringVar(&memProfile, "profile-mem", "", "generate memory (heap) profile & trace files"),
 		flagSet.BoolVar(&options.VerboseVerbose, "vv", false, "display templates loaded for scan"),
 		flagSet.BoolVarP(&options.ShowVarDump, "show-var-dump", "svd", false, "show variables dump for debugging"),
+		flagSet.BoolVarP(&options.LogUnresolved, "log-unresolved", "lu", false, "log per-request warnings for unresolved template variables (a summary is printed at scan end when requests are skipped)"),
 		flagSet.IntVarP(&options.VarDumpLimit, "var-dump-limit", "vdl", 255, "limit the number of characters displayed in var dump"),
 		flagSet.BoolVarP(&options.EnablePprof, "enable-pprof", "ep", false, "enable pprof debugging server"),
 		flagSet.CallbackVarP(printTemplateVersion, "templates-version", "tv", "shows the version of the installed nuclei-templates"),
@@ -641,6 +673,13 @@ Additional documentation is available at: https://docs.nuclei.sh/getting-started
 		fatalf("Could not load configuration: %s\n", err)
 	}
 	pdcpAuth = cliOnlyDynamicValue(flagSet, "auth", pdcpAuth)
+
+	// -c defaults to 0, meaning "not set" on the command line and in every
+	// config file. With adaptive concurrency each endpoint's own limit decides
+	// what a target receives, so a higher template concurrency is safe and keeps
+	// endpoints busy. Any explicit value wins; without the endpoint limit the
+	// historical default stays.
+	options.ResolveTemplateThreads()
 
 	if disableUpdateCheck {
 		config.DefaultConfig.DisableUpdateCheck()
