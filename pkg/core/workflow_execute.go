@@ -73,11 +73,17 @@ func (e *Engine) executeWorkflow(ctx *scan.ScanContext, w *workflows.Workflow) b
 
 	baseInput := ctx.Input
 	if baseInput != nil {
+		baseInput = baseInput.Clone()
 		if activeJar := baseInput.ActiveCookieJar(); activeJar != nil {
 			if _, ok := activeJar.(*trackingCookieJar); !ok {
-				baseInput = baseInput.Clone()
 				baseInput.SetActiveCookieJar(&trackingCookieJar{base: activeJar})
 			}
+		} else {
+			baseJar := baseInput.CookieJar
+			if baseJar == nil {
+				baseJar, _ = cookiejar.New(nil)
+			}
+			baseInput.SetActiveCookieJar(&trackingCookieJar{base: baseJar})
 		}
 	}
 
@@ -164,7 +170,7 @@ func (e *Engine) runWorkflowStep(
 			}
 
 			err = func() (execErr error) {
-				defer func() { finishOrigin(execErr == nil) }()
+				defer func() { finishOrigin(execErr == nil && !hasInputCookies(ctx.Input)) }()
 
 				e.syncWorkflowInputToTemplateCtx(executer, ctx.Input)
 				executer.Options.Progress.AddToTotal(int64(executer.Executer.Requests()))
