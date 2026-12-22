@@ -165,6 +165,13 @@ func (v *Value) setParsedValue(key, value string, stored interface{}) bool {
 		return true
 	}
 
+	// an XML element with nothing in it is yielded as a fuzz point and takes the
+	// value in place of its content; other formats keep their containers as is
+	if _, ok := origValue.(map[string]interface{}); ok && v.dataFormat == dataformat.XMLDataFormat {
+		v.parsed.Set(key, stored)
+		return true
+	}
+
 	// TODO(dwisiswant0): I'm sure that this can be simplified because
 	// `dataformat.KV.*` is a type of `mapsutil.*` where the value is `any`. So,
 	// it looks like we won't type conversion here or even have its own methods
@@ -182,10 +189,6 @@ func (v *Value) setParsedValue(key, value string, stored interface{}) bool {
 		}
 		origValue = v
 	case string, dataformat.RawXML:
-		origValue = stored
-	case map[string]interface{}:
-		// a container the component yields as a fuzz point, such as an element
-		// with nothing in it, takes the value in place of its content
 		origValue = stored
 	case json.Number:
 		if !isValidJSONNumber(value) {
