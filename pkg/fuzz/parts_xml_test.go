@@ -46,6 +46,9 @@ func TestExecuteXMLBodyEscapesOriginalAndKeepsPayload(t *testing.T) {
 		{name: "replace tag breakout payload", ruleType: "replace", payload: `</b><admin>1</admin><b>`, expected: `<r><a></b><admin>1</admin><b></a><b>1</b></r>`},
 		{name: "replace cdata payload", ruleType: "replace", payload: `<![CDATA[a & b]]>suffix`, expected: `<r><a><![CDATA[a & b]]>suffix</a><b>1</b></r>`},
 		{name: "replace-regex template markup", body: `<r><a>a b</a><b>1</b></r>`, ruleType: "replace-regex", replaceRegex: "(a) (b)", payload: `<${1}/>`, expected: `<r><a><a/></a><b>1</b></r>`},
+		// An element whose only content was a namespace declaration is empty,
+		// so a rule that adds to its content adds to nothing, not to a map.
+		{name: "prefix declaration-only element", body: `<r><a xmlns="urn:x"/><b>1</b></r>`, ruleType: "prefix", payload: "p", expected: `<r><a xmlns="urn:x">p</a><b>1</b></r>`},
 	}
 
 	for _, item := range items {

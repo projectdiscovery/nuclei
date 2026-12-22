@@ -178,6 +178,10 @@ func (v *Value) setParsedValue(key, value string, stored interface{}) bool {
 		origValue = v
 	case string, dataformat.RawXML:
 		origValue = stored
+	case map[string]interface{}:
+		// a container the component yields as a fuzz point, such as an element
+		// with nothing in it, takes the value in place of its content
+		origValue = stored
 	case json.Number:
 		if !isValidJSONNumber(value) {
 			return false

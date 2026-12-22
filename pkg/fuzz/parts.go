@@ -52,7 +52,7 @@ func (rule *Rule) executePartComponent(input *ExecuteRuleInput, payload ValueOrK
 func (rule *Rule) executePartComponentOnValues(input *ExecuteRuleInput, payloadStr, originalPayload string, ruleComponent component.Component) error {
 	var fuzzedKeys []string
 	finalErr := ruleComponent.Iterate(func(key string, value interface{}) error {
-		valueStr := types.ToString(value)
+		valueStr := componentValueString(value)
 		if !rule.matchKeyOrValue(key, valueStr) {
 			// ignore non-matching keys
 			return nil
@@ -248,6 +248,16 @@ func (rule *Rule) executeEvaluateOn(input *ExecuteRuleInput, ruleComponent compo
 	replaced := rule.executeRuleTypes(input, value, replacement, escape)
 
 	return replaced, result.InteractURLs, nil
+}
+
+// componentValueString returns the text a rule works on for a value a component
+// yields. A container with nothing in it has no text, so a payload joined to it
+// is not joined to the Go representation of an empty map.
+func componentValueString(value interface{}) string {
+	if typed, ok := value.(map[string]interface{}); ok && len(typed) == 0 {
+		return ""
+	}
+	return types.ToString(value)
 }
 
 // escapePayload escapes a plain payload for components that escape decoded
