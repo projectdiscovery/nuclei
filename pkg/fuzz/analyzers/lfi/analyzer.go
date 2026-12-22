@@ -107,6 +107,9 @@ func (a *Analyzer) Analyze(options *analyzers.Options) (bool, string, error) {
 	for _, payload := range traversalPayloads {
 		body, err := analyzers.SendValueAndReadBody(options, payload)
 		if err != nil {
+			if analyzers.IsRateLimitRefusal(err) {
+				return false, "", err
+			}
 			// A single failed probe (timeout, reset) must not abort the whole
 			// analysis; the remaining payloads may still surface the bug.
 			continue

@@ -2,6 +2,7 @@ package analyzers
 
 import (
 	"context"
+	"errors"
 	"io"
 	"math/rand"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/component"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/retryablehttp-go"
 )
 
@@ -94,6 +96,14 @@ type Options struct {
 
 // RateLimit blocks until the scan's rate limiter allows another request and
 // reports a refusal, which the caller must return instead of sending its probe.
+// IsRateLimitRefusal reports whether err is the scan's rate limiter refusing a
+// probe, rather than the probe failing in transit. A refusal ends the analysis:
+// the limiter is stopped, so every later probe would be refused too, and a
+// result that says "no bug found" would be reporting a scan that never ran.
+func IsRateLimitRefusal(err error) bool {
+	return errors.Is(err, hostratelimit.ErrLimiterStopped)
+}
+
 // It is a no-op when no limiter was wired (RateLimitTake is nil), so analyzers
 // can call it unconditionally before every probe.
 func (o *Options) RateLimit() error {
