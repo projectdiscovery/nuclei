@@ -1,6 +1,7 @@
 package templates
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -42,6 +43,19 @@ func TestStepPathFromWorkflowLeavesRootedStepsAlone(t *testing.T) {
 			require.Equal(t, stepPath, stepPathFromWorkflow("templates/workflows/a.yaml", stepPath))
 		})
 	}
+}
+
+// A workflow path rooted at the current drive carries no volume on Windows, so
+// the catalog reads the workflow from the drive root but reads a path joined to
+// it as relative, from the working directory. The step is left as written there,
+// as it was before the workflow-relative fallback existed.
+func TestStepPathFromWorkflowLeavesAStepOfARootedWorkflowAlone(t *testing.T) {
+	const workflowPath = "/workflows/a.yaml"
+	if filepath.IsAbs(workflowPath) {
+		t.Skip("a rooted path carries a volume on this OS, so the case cannot arise")
+	}
+
+	require.Equal(t, "leaf.yaml", stepPathFromWorkflow(workflowPath, "leaf.yaml"))
 }
 
 // A workflow path from an FS-backed catalog names its file with slashes, and the

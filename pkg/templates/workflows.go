@@ -106,12 +106,22 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 // the directory of the workflow that names it. A rooted path, a template URL, a
 // remote workflow and a workflow loaded from a reader are returned unchanged: a
 // URL is fetched by the parser, and joining a rooted path onto a directory would
-// name a file the step did not ask for.
+// name a file the step did not ask for. A step of a workflow that is itself
+// rooted without a volume is returned unchanged too: the catalog reads that
+// workflow as written but reads a path joined to it as relative.
 func stepPathFromWorkflow(workflowPath, stepPath string) string {
 	if stepPath == "" || workflowPath == "" || isRootedPath(stepPath) {
 		return stepPath
 	}
 	if isTemplateURL(stepPath) || isTemplateURL(workflowPath) {
+		return stepPath
+	}
+	if isRootedPath(workflowPath) && !filepath.IsAbs(workflowPath) {
+		// On Windows a workflow rooted at the current drive, such as
+		// /workflows/a.yaml, carries no volume: the catalog resolves it from
+		// the drive root but resolves a path joined to it as relative, from the
+		// working directory, which can name a file that is not the workflow's
+		// sibling. The step is left as written, as it was before this fallback.
 		return stepPath
 	}
 	if !strings.ContainsRune(workflowPath, '\\') {
