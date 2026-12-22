@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"golang.org/x/sync/singleflight"
@@ -26,13 +25,6 @@ import (
 type templateSetCache struct {
 	mu      sync.Mutex
 	entries map[string]*templateSetEntry
-	// ttl bounds how long an entry is used even when nothing on disk changed.
-	// The store logs a template it could not compile and returns the rest with
-	// no error, so a set can be partial, and a payload wordlist a template
-	// reads is not a file the fingerprint sees; the lifetime is what lets a
-	// later host try again.
-	ttl time.Duration
-	now func() time.Time
 	// flights keeps the hosts that share a tag set from loading it at the same
 	// time: the first one loads it and the rest wait for that result.
 	flights singleflight.Group
@@ -46,19 +38,10 @@ type templateSetCache struct {
 type templateSetEntry struct {
 	fingerprint string
 	templates   []*templates.Template
-	loadedAt    time.Time
 }
 
-// templateSetTTL is how long a loaded set is reused without the catalog
-// changing.
-const templateSetTTL = 30 * time.Second
-
 func newTemplateSetCache() *templateSetCache {
-	return &templateSetCache{
-		entries: make(map[string]*templateSetEntry),
-		ttl:     templateSetTTL,
-		now:     time.Now,
-	}
+	return &templateSetCache{entries: make(map[string]*templateSetEntry)}
 }
 
 // lookup returns the templates stored for key when they were stored with the
@@ -67,7 +50,7 @@ func (c *templateSetCache) lookup(key, fingerprint string) ([]*templates.Templat
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.entries[key]
-	if !ok || entry.fingerprint != fingerprint || c.expired(entry) {
+	if !ok || entry.fingerprint != fingerprint {
 		c.misses++
 		return nil, false
 	}
@@ -81,7 +64,7 @@ func (c *templateSetCache) peek(key, fingerprint string) ([]*templates.Template,
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.entries[key]
-	if !ok || entry.fingerprint != fingerprint || c.expired(entry) {
+	if !ok || entry.fingerprint != fingerprint {
 		return nil, false
 	}
 	return entry.templates, true
@@ -90,14 +73,8 @@ func (c *templateSetCache) peek(key, fingerprint string) ([]*templates.Template,
 func (c *templateSetCache) store(key, fingerprint string, loaded []*templates.Template) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries[key] = &templateSetEntry{fingerprint: fingerprint, templates: loaded, loadedAt: c.now()}
+	c.entries[key] = &templateSetEntry{fingerprint: fingerprint, templates: loaded}
 	c.loads++
-}
-
-// expired reports whether an entry has been used for its lifetime. The caller
-// holds the lock.
-func (c *templateSetCache) expired(entry *templateSetEntry) bool {
-	return c.ttl > 0 && c.now().Sub(entry.loadedAt) >= c.ttl
 }
 
 func (c *templateSetCache) stats() (hits, misses, loads int) {
