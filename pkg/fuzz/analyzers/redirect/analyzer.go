@@ -88,7 +88,9 @@ func (a *Analyzer) Analyze(options *analyzers.Options) (bool, string, error) {
 		if err != nil {
 			return false, "", err
 		}
-		options.RateLimit()
+		if err := options.RateLimit(); err != nil {
+			return false, "", err
+		}
 		resp, err := options.HttpClient.Do(rebuilt)
 		if resp == nil {
 			continue

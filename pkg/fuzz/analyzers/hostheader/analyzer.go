@@ -96,7 +96,9 @@ func (a *Analyzer) Analyze(options *analyzers.Options) (bool, string, error) {
 			rebuilt.Header.Set(header, overrideHeaderValue(header, canary))
 		}
 
-		options.RateLimit()
+		if err := options.RateLimit(); err != nil {
+			return false, "", err
+		}
 		resp, body, err := analyzers.DoAndReadBody(options.HttpClient, rebuilt)
 		if resp == nil {
 			continue

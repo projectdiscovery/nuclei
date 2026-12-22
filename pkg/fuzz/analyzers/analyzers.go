@@ -76,20 +76,24 @@ type Options struct {
 	ResponseTimeDelay  time.Duration
 	AnalyzerParameters map[string]interface{}
 	// RateLimitTake, when set, blocks until the scan's global rate limiter
-	// permits another request. Each analyzer issues several probes per call, so
-	// wiring the same limiter the rest of the scan uses keeps DAST analysis
-	// within the user's configured rate budget instead of bursting unthrottled
-	// traffic at the target. It is safe to leave nil (e.g. in unit tests).
-	RateLimitTake func()
+	// permits another request and returns why it refused one. Each analyzer
+	// issues several probes per call, so wiring the same limiter the rest of the
+	// scan uses keeps DAST analysis within the user's configured rate budget
+	// instead of bursting unthrottled traffic at the target. A refusal must stop
+	// the probe: sending it anyway is the unthrottled traffic this exists to
+	// prevent. It is safe to leave nil (e.g. in unit tests).
+	RateLimitTake func() error
 }
 
-// RateLimit blocks until the scan's rate limiter allows another request. It is a
-// no-op when no limiter was wired (RateLimitTake is nil), so analyzers can call
-// it unconditionally before every probe.
-func (o *Options) RateLimit() {
+// RateLimit blocks until the scan's rate limiter allows another request and
+// reports a refusal, which the caller must return instead of sending its probe.
+// It is a no-op when no limiter was wired (RateLimitTake is nil), so analyzers
+// can call it unconditionally before every probe.
+func (o *Options) RateLimit() error {
 	if o != nil && o.RateLimitTake != nil {
-		o.RateLimitTake()
+		return o.RateLimitTake()
 	}
+	return nil
 }
 
 // SetValueAndRebuild sets value on the fuzzed component, rebuilds the request,
@@ -231,7 +235,9 @@ func SendValueAndReadBody(options *Options, value string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	options.RateLimit()
+	if err := options.RateLimit(); err != nil {
+		return "", err
+	}
 	_, body, err := DoAndReadBody(options.HttpClient, rebuilt)
 	return body, err
 }

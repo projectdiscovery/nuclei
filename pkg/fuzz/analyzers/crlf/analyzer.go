@@ -97,7 +97,9 @@ func (a *Analyzer) Analyze(options *analyzers.Options) (bool, string, error) {
 			// skip rather than aborting the whole analysis.
 			continue
 		}
-		options.RateLimit()
+		if err := options.RateLimit(); err != nil {
+			return false, "", err
+		}
 		resp, err := options.HttpClient.Do(rebuilt)
 		if err != nil {
 			continue
