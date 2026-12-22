@@ -69,29 +69,6 @@ func newWorkflowStepExecuter(t *testing.T, options *types.Options, dir, id, sour
 	return &workflows.ProtocolExecuterPair{Executer: template.Executer, Options: executerOptions}, executerOptions
 }
 
-// subValueServer answers the requests of the fixtures above and records every
-// path it was asked for.
-func subValueServer(t *testing.T) (*httptest.Server, func() []string) {
-	t.Helper()
-
-	var pathsMu sync.Mutex
-	var paths []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		pathsMu.Lock()
-		paths = append(paths, r.URL.Path)
-		pathsMu.Unlock()
-
-		_, _ = io.WriteString(w, "ok")
-	}))
-	t.Cleanup(server.Close)
-
-	return server, func() []string {
-		pathsMu.Lock()
-		defer pathsMu.Unlock()
-		return append([]string(nil), paths...)
-	}
-}
-
 const nestedStepSource = `id: sub-nested-step
 
 info:
