@@ -220,3 +220,41 @@ http:
 	_, _, loads := service.templateSets.stats()
 	require.Equal(t, 2, loads)
 }
+
+// A tag can contain the separator the key used to join tags with, so two
+// different tag sets must not produce one key.
+func TestTemplateSetKeyDistinguishesACommaInATag(t *testing.T) {
+	require.NotEqual(t, templateSetKey([]string{"x,y"}), templateSetKey([]string{"x", "y"}))
+	require.Equal(t, templateSetKey([]string{"a", "b"}), templateSetKey([]string{"b", "a"}))
+}
+
+// The flight that loads a set must be keyed by the catalog it was loaded from,
+// so a host that saw a changed catalog does not join a flight that read the old
+// one.
+func TestTemplateSetFlightKeyIncludesTheFingerprint(t *testing.T) {
+	first := templateSetFlightKey("tags", "fingerprint-one")
+	second := templateSetFlightKey("tags", "fingerprint-two")
+	require.NotEqual(t, first, second)
+	require.Equal(t, first, templateSetFlightKey("tags", "fingerprint-one"))
+}
+
+// With template caching turned off the set has to be loaded again for every
+// host, the way it is parsed again.
+func TestTemplateSetIsReloadedWhenCachingIsDisabled(t *testing.T) {
+	dir := t.TempDir()
+	writeTemplateSet(t, dir, 1)
+	service := newTemplateSetService(t, dir)
+	service.opts.Options.DoNotCacheTemplates = true
+	service.ServiceOpts.ExecuterOpts.Options.DoNotCacheTemplates = true
+
+	first, err := service.loadTemplatesWithTags([]string{"tech-set"})
+	require.NoError(t, err)
+	second, err := service.loadTemplatesWithTags([]string{"tech-set"})
+	require.NoError(t, err)
+
+	require.NotSame(t, first[0], second[0], "a host with caching off loads its own set")
+	hits, misses, loads := service.templateSets.stats()
+	require.Equal(t, 0, hits)
+	require.Equal(t, 0, misses)
+	require.Equal(t, 0, loads)
+}

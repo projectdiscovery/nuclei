@@ -219,6 +219,11 @@ func (s *Service) executeAutomaticScanOnTarget(ctx context.Context, input *conte
 func (s *Service) loadTemplatesWithTags(tags []string) ([]*templates.Template, error) {
 	cache := s.templateSetsFor()
 	key := templateSetKey(tags)
+	// -nc parses a template again instead of reading the parser cache, so a
+	// host with it turned on loads its own set too
+	if s.opts != nil && s.opts.Options != nil && s.opts.Options.DoNotCacheTemplates {
+		return LoadTemplatesWithTags(s.ServiceOpts, s.templateDirs, tags, false)
+	}
 	fingerprint, fingerprinted := s.templateSetFingerprint()
 	if fingerprinted {
 		if loaded, ok := cache.lookup(key, fingerprint); ok {
@@ -230,7 +235,7 @@ func (s *Service) loadTemplatesWithTags(tags []string) ([]*templates.Template, e
 	}
 	// hosts that detected the same tags arrive together: the first loads the
 	// set and the others wait for it instead of loading it again
-	value, err, _ := cache.flights.Do(key, func() (interface{}, error) {
+	value, err, _ := cache.flights.Do(templateSetFlightKey(key, fingerprint), func() (interface{}, error) {
 		if loaded, ok := cache.peek(key, fingerprint); ok {
 			return loaded, nil
 		}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -83,6 +84,8 @@ func (c *templateSetCache) stats() (hits, misses, loads int) {
 }
 
 // templateSetKey names a tag set: order and duplicates do not make a new set.
+// Each tag is written with its length, so a tag that contains the separator
+// cannot make two different sets look like one.
 func templateSetKey(tags []string) string {
 	unique := make([]string, 0, len(tags))
 	seen := make(map[string]struct{}, len(tags))
@@ -94,7 +97,20 @@ func templateSetKey(tags []string) string {
 		unique = append(unique, tag)
 	}
 	sort.Strings(unique)
-	return strings.Join(unique, ",")
+	var key strings.Builder
+	for _, tag := range unique {
+		key.WriteString(strconv.Itoa(len(tag)))
+		key.WriteByte(':')
+		key.WriteString(tag)
+	}
+	return key.String()
+}
+
+// templateSetFlightKey names the load of a tag set for the catalog it was
+// fingerprinted from. A host that fingerprinted a changed catalog must not join
+// a flight that read the old one.
+func templateSetFlightKey(key, fingerprint string) string {
+	return key + "\x00" + fingerprint
 }
 
 // templateSetFingerprint identifies the template files a load would read: the
