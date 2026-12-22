@@ -168,11 +168,28 @@ func (r *Runner) runCommand(combined bool, binaryPath string, setup func(cmd *ex
 		output, err = cmd.CombinedOutput()
 	} else {
 		output, err = cmd.Output()
+		// Output keeps the child's standard error on the error when it captured
+		// the stream itself, so a case that fails before printing a result can
+		// still say why.
+		err = withCommandStderr(err)
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return output, fmt.Errorf("%w after %s: %v", ErrCommandTimeout, r.commandTimeout(), err)
 	}
 	return output, err
+}
+
+// withCommandStderr attaches what a failed command wrote to its standard error,
+// so the failure is reported with its reason instead of its exit status alone.
+func withCommandStderr(err error) error {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return err
+	}
+	if stderr := strings.TrimSpace(string(exitErr.Stderr)); stderr != "" {
+		return fmt.Errorf("%w: %s", err, stderr)
+	}
+	return err
 }
 
 func (r *Runner) buildArgs(args []string, pollDuration string) []string {
@@ -218,6 +235,9 @@ func (r *Runner) parseResults(output []byte, err error) ([]string, error) {
 	}
 
 	if (data == "" || len(parts) == 0) && err != nil {
+		if data == "" {
+			return nil, err
+		}
 		return nil, fmt.Errorf("%w: %v", err, data)
 	}
 
