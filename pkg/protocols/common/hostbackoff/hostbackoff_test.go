@@ -394,3 +394,75 @@ func TestResponseMarksHostReachableForDials(t *testing.T) {
 	g.ObserveDial("acme.test:443", errors.New("connection refused"))
 	require.Equal(t, 100*time.Millisecond, g.Delay("acme.test:443"))
 }
+
+func TestRetryAfterValueDistinguishesZeroFromAbsent(t *testing.T) {
+	zero, ok := RetryAfterValue("0")
+	require.True(t, ok, "a zero-second ask is valid")
+	require.Zero(t, zero)
+
+	seconds, ok := RetryAfterValue("5")
+	require.True(t, ok)
+	require.Equal(t, 5*time.Second, seconds)
+
+	future := time.Now().Add(30 * time.Second).UTC().Format(http.TimeFormat)
+	wait, ok := RetryAfterValue(future)
+	require.True(t, ok)
+	require.Positive(t, wait)
+
+	past := time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat)
+	wait, ok = RetryAfterValue(past)
+	require.True(t, ok, "a date in the past is still a valid header")
+	require.Zero(t, wait)
+
+	for _, header := range []string{"", "   ", "not-a-number", "-3", "1.5", "1m3s"} {
+		wait, ok = RetryAfterValue(header)
+		require.False(t, ok, "header %q must not count as a valid ask", header)
+		require.Zero(t, wait)
+	}
+}
+
+func TestWaitUntilUsesEarliestAsTheSlotStart(t *testing.T) {
+	t.Parallel()
+
+	const step = 100 * time.Millisecond
+	governor := pacedGovernor(step)
+	earliest := time.Now().Add(150 * time.Millisecond)
+
+	start := time.Now()
+	require.NoError(t, governor.WaitUntil(t.Context(), waitHost, earliest))
+	elapsed := time.Since(start)
+	require.GreaterOrEqual(t, elapsed, 140*time.Millisecond, "the wait covers the earliest slot start")
+	require.Less(t, elapsed, 240*time.Millisecond, "the earned delay is not waited on top of earliest")
+
+	// The slot ends one delay after earliest, so the next caller queues there.
+	next := time.Now()
+	require.NoError(t, governor.WaitUntil(t.Context(), waitHost, time.Time{}))
+	require.GreaterOrEqual(t, time.Since(next), 80*time.Millisecond,
+		"the next caller starts one delay after the earliest slot's start")
+}
+
+func TestWaitUntilKeepsTheEarnedDelayWhenEarliestIsSooner(t *testing.T) {
+	t.Parallel()
+
+	const step = 100 * time.Millisecond
+	governor := pacedGovernor(step)
+
+	start := time.Now()
+	require.NoError(t, governor.WaitUntil(t.Context(), waitHost, time.Now().Add(10*time.Millisecond)))
+	require.GreaterOrEqual(t, time.Since(start), 80*time.Millisecond,
+		"an earlier earliest time cannot shorten the host's earned delay")
+}
+
+func TestWaitUntilWaitsForEarliestWithoutBackoffState(t *testing.T) {
+	t.Parallel()
+
+	governor := New(Config{})
+	start := time.Now()
+	require.NoError(t, governor.WaitUntil(t.Context(), "fresh.test", time.Now().Add(60*time.Millisecond)))
+	require.GreaterOrEqual(t, time.Since(start), 50*time.Millisecond,
+		"a host with no delay still honours the caller's earliest time")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, governor.WaitUntil(ctx, "fresh.test", time.Now().Add(time.Hour)), context.Canceled)
+}
