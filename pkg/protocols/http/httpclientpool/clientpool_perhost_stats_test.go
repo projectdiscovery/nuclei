@@ -17,7 +17,7 @@ func TestPerHostConnectionStatsStayBounded(t *testing.T) {
 	}
 
 	retained := len(GetPerHostConnectionStats())
-	if retained > maxPerHostStatBuckets {
+	if retained != maxPerHostStatBuckets {
 		t.Fatalf("per-host breakdown retained %d buckets for %d hosts (cap %d)", retained, hosts, maxPerHostStatBuckets)
 	}
 	if folded := GetFoldedHostConnCount(); folded != int64(hosts-retained) {
@@ -55,7 +55,7 @@ func TestPerHostConnectionStatsCapIsExactUnderConcurrency(t *testing.T) {
 		wg.Wait()
 
 		retained := len(GetPerHostConnectionStats())
-		if retained > maxPerHostStatBuckets {
+		if retained != maxPerHostStatBuckets {
 			t.Fatalf("round %d: retained %d buckets, cap is %d", round, retained, maxPerHostStatBuckets)
 		}
 		// Every recorded host is either bucketed or folded.
