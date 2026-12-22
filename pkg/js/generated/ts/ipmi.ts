@@ -159,7 +159,7 @@ export class Client {
     * client.Close();
     * ```
     */
-    public Command(netFn: number, cmd: number, data: Uint8Array): CommandResponse | null {
+    public Command(netFn: number, cmd: number, data: any): CommandResponse | null {
         return null;
     }
     

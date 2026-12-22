@@ -7,6 +7,7 @@ import (
 	"github.com/invopop/jsonschema"
 	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
@@ -77,6 +78,9 @@ func (variables *Variable) UnmarshalYAML(unmarshal func(interface{}) error) erro
 	evaluated := variables.Evaluate(map[string]interface{}{})
 
 	for k, v := range evaluated {
+		if original, ok := variables.Get(k); ok && keepUnresolvedValue(original, v) {
+			continue
+		}
 		variables.setDecoded(k, v)
 	}
 
@@ -102,10 +106,61 @@ func (variables *Variable) UnmarshalJSON(data []byte) error {
 	evaluated := variables.Evaluate(map[string]interface{}{})
 
 	for k, v := range evaluated {
+		if original, ok := variables.Get(k); ok && keepUnresolvedValue(original, v) {
+			continue
+		}
 		variables.setDecoded(k, v)
 	}
 
 	return nil
+}
+
+// keepUnresolvedValue reports whether an eager evaluation still holds a complete
+// marker, so the written value stays available for a later evaluation.
+func keepUnresolvedValue(original, evaluated interface{}) bool {
+	originalText := types.ToString(original)
+	evaluatedText := types.ToString(evaluated)
+
+	if !strings.Contains(evaluatedText, marker.ParenthesisOpen) ||
+		!strings.Contains(evaluatedText, marker.ParenthesisClose) {
+		return false
+	}
+
+	// A value without a helper reads its marker again from the written text, so
+	// keep it for a later evaluation. A value with a helper stores the marker
+	// the helper produced, unless the written value itself held that marker.
+	if !expressions.CallsHelper(originalText) {
+		return true
+	}
+
+	// A marker written inside a helper's string literal is replaced before the
+	// helper runs. When it is still unresolved, keep the written helper so a
+	// later evaluation reads the runtime value, even when the helper changed
+	// the marker text.
+	if dslmarkers.HasMarkers(originalText) {
+		return true
+	}
+
+	found := false
+	for start := 0; ; {
+		open := strings.Index(evaluatedText[start:], marker.ParenthesisOpen)
+		if open < 0 {
+			return found
+		}
+		open += start
+
+		closeOffset := strings.Index(evaluatedText[open+len(marker.ParenthesisOpen):], marker.ParenthesisClose)
+		if closeOffset < 0 {
+			return false
+		}
+		end := open + len(marker.ParenthesisOpen) + closeOffset + len(marker.ParenthesisClose)
+		if !strings.Contains(originalText, evaluatedText[open:end]) {
+			return false
+		}
+
+		found = true
+		start = end
+	}
 }
 
 // Evaluate returns a finished map of variables based on set values
@@ -149,7 +204,7 @@ func (variables *Variable) EvaluateScope(scope *Scope) Evaluation {
 		}
 
 		if sliceValue, ok := value.([]interface{}); ok {
-			// slices cannot be evaluated
+			sliceValue = evaluateSliceValue(sliceValue, combined.Values(), combined.options)
 			result[key] = sliceValue
 			templateValues[key] = sliceValue
 			combined.AddTemplateValue(key, sliceValue)
@@ -266,7 +321,7 @@ func (variables *Variable) EvaluateWithInteractshScope(scope *Scope, interact re
 		}
 
 		if sliceValue, ok := value.([]interface{}); ok {
-			// slices cannot be evaluated
+			sliceValue, interactURLs = evaluateSliceValueWithInteractsh(sliceValue, combined.Values(), interact, interactURLs, combined.options)
 			result[key] = sliceValue
 			templateValues[key] = sliceValue
 			combined.AddTemplateValue(key, sliceValue)
@@ -314,6 +369,81 @@ func evaluateVariableValueWithMap(expression string, combinedMap map[string]inte
 	}
 
 	return result.Text
+}
+
+// evaluateSliceValue evaluates each element of a variable slice with the values
+// evaluated so far. Nested slices and maps are evaluated recursively and values
+// that are not strings are kept as written.
+func evaluateSliceValue(slice []interface{}, combinedMap map[string]interface{}, options *dsl.EvalContext) []interface{} {
+	evaluated := make([]interface{}, len(slice))
+
+	for i, item := range slice {
+		evaluated[i] = evaluateValueWithMap(item, combinedMap, options)
+	}
+
+	return evaluated
+}
+
+// evaluateValueWithMap evaluates a value nested in a variable slice or map.
+func evaluateValueWithMap(item interface{}, combinedMap map[string]interface{}, options *dsl.EvalContext) interface{} {
+	switch typed := item.(type) {
+	case string:
+		return evaluateVariableValueWithMap(typed, combinedMap, options)
+	case []interface{}:
+		return evaluateSliceValue(typed, combinedMap, options)
+	case map[interface{}]interface{}:
+		evaluated := make(map[interface{}]interface{}, len(typed))
+		for key, value := range typed {
+			evaluated[key] = evaluateValueWithMap(value, combinedMap, options)
+		}
+		return evaluated
+	case map[string]interface{}:
+		evaluated := make(map[string]interface{}, len(typed))
+		for key, value := range typed {
+			evaluated[key] = evaluateValueWithMap(value, combinedMap, options)
+		}
+		return evaluated
+	default:
+		return item
+	}
+}
+
+// evaluateSliceValueWithInteractsh evaluates each element of a variable slice
+// and keeps the interactsh URLs produced by its string elements. Nested slices
+// and maps are evaluated recursively.
+func evaluateSliceValueWithInteractsh(slice []interface{}, combinedMap map[string]interface{}, interact render.URLSource, interactURLs []string, options *dsl.EvalContext) ([]interface{}, []string) {
+	evaluated := make([]interface{}, len(slice))
+
+	for i, item := range slice {
+		evaluated[i], interactURLs = evaluateValueWithInteractsh(item, combinedMap, interact, interactURLs, options)
+	}
+
+	return evaluated, interactURLs
+}
+
+// evaluateValueWithInteractsh evaluates a value nested in a variable slice or map.
+func evaluateValueWithInteractsh(item interface{}, combinedMap map[string]interface{}, interact render.URLSource, interactURLs []string, options *dsl.EvalContext) (interface{}, []string) {
+	switch typed := item.(type) {
+	case string:
+		value, gotURLs := renderVariableValueWithInteractsh(typed, combinedMap, interact, interactURLs, options)
+		return value, gotURLs
+	case []interface{}:
+		return evaluateSliceValueWithInteractsh(typed, combinedMap, interact, interactURLs, options)
+	case map[interface{}]interface{}:
+		evaluated := make(map[interface{}]interface{}, len(typed))
+		for key, value := range typed {
+			evaluated[key], interactURLs = evaluateValueWithInteractsh(value, combinedMap, interact, interactURLs, options)
+		}
+		return evaluated, interactURLs
+	case map[string]interface{}:
+		evaluated := make(map[string]interface{}, len(typed))
+		for key, value := range typed {
+			evaluated[key], interactURLs = evaluateValueWithInteractsh(value, combinedMap, interact, interactURLs, options)
+		}
+		return evaluated, interactURLs
+	default:
+		return item, interactURLs
+	}
 }
 
 func renderVariableValueWithInteractsh(expression string, combinedMap map[string]interface{}, interact render.URLSource, interactURLs []string, options *dsl.EvalContext) (string, []string) {
@@ -370,6 +500,7 @@ func (variables *Variable) evaluateStatic() map[string]interface{} {
 		}
 
 		if sliceValue, isSlice := value.([]interface{}); isSlice {
+			sliceValue = evaluateSliceValue(sliceValue, combined.Values(), combined.options)
 			static[key] = sliceValue
 			combined.AddTemplateValue(key, sliceValue)
 
@@ -397,8 +528,10 @@ func (variables *Variable) runtimeDependent() map[string]bool {
 	})
 
 	index := make(map[string]int, len(names))
+	declared := make(map[string]struct{}, len(names))
 	for i, name := range names {
 		index[name] = i
+		declared[name] = struct{}{}
 	}
 
 	reads := make([][]int, len(names))
@@ -414,7 +547,7 @@ func (variables *Variable) runtimeDependent() map[string]bool {
 			runtime[i] = true
 		}
 
-		for _, reference := range analysis.Names {
+		for _, reference := range expressions.ReferencedNamesForValue(values[name], declared, name) {
 			j, ok := index[reference]
 			if !ok {
 				runtime[i] = true
@@ -463,11 +596,24 @@ func (variables *Variable) runtimeDependent() map[string]bool {
 func (variables *Variable) orderByReference() []string {
 	names := make([]string, 0, variables.Len())
 	values := make(map[string]string, variables.Len())
+	arrayNodes := make([]bool, 0, variables.Len())
 
 	variables.ForEach(func(key string, value interface{}) {
 		names = append(names, key)
 
+		// An array's elements are rendered as data, so a marker inside one
+		// depends on the variables its string elements name. A map value is
+		// rendered through types.ToString, which includes its keys too, so a
+		// marker in a key is a dependency of the variable that holds it.
+		if isDataValue(value) {
+			values[key] = renderableText(value)
+			arrayNodes = append(arrayNodes, true)
+
+			return
+		}
+
 		values[key] = types.ToString(value)
+		arrayNodes = append(arrayNodes, false)
 	})
 
 	index := make(map[string]int, len(names))
@@ -478,16 +624,31 @@ func (variables *Variable) orderByReference() []string {
 	}
 
 	reads := make([][]int, len(names))
+	selfEdges := make([][]int, len(names))
 	for i, name := range names {
 		for _, reference := range expressions.ReferencedNamesWithDeclared(values[name], declared) {
 			if j, ok := index[reference]; ok && j != i {
 				reads[i] = append(reads[i], j)
 			}
 		}
+
+		// A marker whose whole text names the variable itself reads its operands
+		// as an expression while its exact key is missing. Those edges are only
+		// needed when no cycle blocks them, so they are dropped on a cycle fallback.
+		for _, reference := range expressions.ReferencedNamesForValue(values[name], declared, name) {
+			j, ok := index[reference]
+			if !ok || j == i || containsIndex(reads[i], j) {
+				continue
+			}
+			reads[i] = append(reads[i], j)
+			selfEdges[i] = append(selfEdges[i], j)
+		}
 	}
 
 	order := make([]string, 0, len(names))
 	done := make([]bool, len(names))
+	droppedArrayCycles := false
+	droppedSelfEdges := false
 
 	for len(order) < len(names) {
 		progressed := false
@@ -506,6 +667,27 @@ func (variables *Variable) orderByReference() []string {
 			continue
 		}
 
+		// What is left reads itself in a cycle. An edge from an array's contents
+		// that is part of a cycle is dropped first: those contents are rendered
+		// as data, while a value that reads the array can still resolve. An array
+		// edge outside the cycle is kept so its dependency still orders it.
+		if !droppedArrayCycles {
+			droppedArrayCycles = true
+			if dropCyclicArrayEdges(reads, arrayNodes) {
+				continue
+			}
+		}
+
+		// A self-named marker whose operands close a cycle is next: when the scope
+		// supplies the exact key, the marker resolves by that key and does not
+		// read its operands, so dropping those edges breaks the false cycle.
+		if !droppedSelfEdges {
+			droppedSelfEdges = true
+			if dropEdges(reads, selfEdges) {
+				continue
+			}
+		}
+
 		// What is left reads itself in a cycle: keep the written order.
 		for i, name := range names {
 			if done[i] {
@@ -518,6 +700,104 @@ func (variables *Variable) orderByReference() []string {
 	}
 
 	return order
+}
+
+// dropCyclicArrayEdges removes the array-content edges that close a cycle.
+func dropCyclicArrayEdges(reads [][]int, arrayNodes []bool) bool {
+	drops := make([][]int, len(reads))
+	changed := false
+
+	for i, targets := range reads {
+		if !arrayNodes[i] {
+			continue
+		}
+		for _, j := range targets {
+			if readReaches(reads, j, i) {
+				drops[i] = append(drops[i], j)
+				changed = true
+			}
+		}
+	}
+
+	if !changed {
+		return false
+	}
+
+	for i, targets := range drops {
+		if len(targets) == 0 {
+			continue
+		}
+		kept := make([]int, 0, len(reads[i]))
+		for _, j := range reads[i] {
+			if !containsIndex(targets, j) {
+				kept = append(kept, j)
+			}
+		}
+		reads[i] = kept
+	}
+
+	return changed
+}
+
+// readReaches reports whether target is reachable from start through reads.
+func readReaches(reads [][]int, start, target int) bool {
+	if start == target {
+		return true
+	}
+
+	visited := make([]bool, len(reads))
+	visited[start] = true
+	stack := []int{start}
+
+	for len(stack) > 0 {
+		last := len(stack) - 1
+		node := stack[last]
+		stack = stack[:last]
+
+		for _, next := range reads[node] {
+			if next == target {
+				return true
+			}
+			if !visited[next] {
+				visited[next] = true
+				stack = append(stack, next)
+			}
+		}
+	}
+
+	return false
+}
+
+// dropEdges removes the listed edges from reads and reports whether any went.
+func dropEdges(reads, edges [][]int) bool {
+	changed := false
+
+	for i, targets := range edges {
+		if len(targets) == 0 {
+			continue
+		}
+		kept := make([]int, 0, len(reads[i]))
+		for _, j := range reads[i] {
+			if containsIndex(targets, j) {
+				changed = true
+				continue
+			}
+			kept = append(kept, j)
+		}
+		reads[i] = kept
+	}
+
+	return changed
+}
+
+func containsIndex(list []int, target int) bool {
+	for _, item := range list {
+		if item == target {
+			return true
+		}
+	}
+
+	return false
 }
 
 // readsResolved reports whether every variable a value reads has been evaluated.
@@ -604,4 +884,49 @@ func hasUndefinedParams(value string, variables *Variable) bool {
 	}
 
 	return false
+}
+
+// isDataValue reports whether a variable value is carried as data rather than
+// rendered as text when it is evaluated. Both evaluation paths keep only a
+// []interface{} as data; everything else, a map included, is rendered through
+// types.ToString, so a marker inside it is a dependency of this variable.
+func isDataValue(value interface{}) bool {
+	if value == nil {
+		return false
+	}
+
+	_, ok := value.([]interface{})
+
+	return ok
+}
+
+// renderableText returns the text a value is rendered from. A string renders as
+// itself; the elements of an array and the values of a map render too, so their
+// text is joined in.
+func renderableText(value interface{}) string {
+	switch typed := value.(type) {
+	case []interface{}:
+		parts := make([]string, 0, len(typed))
+		for _, item := range typed {
+			parts = append(parts, renderableText(item))
+		}
+
+		return strings.Join(parts, " ")
+	case map[interface{}]interface{}:
+		parts := make([]string, 0, len(typed))
+		for _, item := range typed {
+			parts = append(parts, renderableText(item))
+		}
+
+		return strings.Join(parts, " ")
+	case map[string]interface{}:
+		parts := make([]string, 0, len(typed))
+		for _, item := range typed {
+			parts = append(parts, renderableText(item))
+		}
+
+		return strings.Join(parts, " ")
+	default:
+		return types.ToString(value)
+	}
 }
