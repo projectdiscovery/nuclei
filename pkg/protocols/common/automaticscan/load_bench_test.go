@@ -83,6 +83,22 @@ func BenchmarkLoadTemplatesWithTags(b *testing.B) {
 			}
 		})
 
+		b.Run(fmt.Sprintf("service-cached templates=%d", count), func(b *testing.B) {
+			dir := writeBenchTemplates(b, count)
+			service := newTemplateSetService(b, dir)
+			if _, err := service.loadTemplatesWithTags([]string{"tech-test"}); err != nil {
+				b.Fatalf("warm: %s", err)
+			}
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				if _, err := service.loadTemplatesWithTags([]string{"tech-test"}); err != nil {
+					b.Fatalf("load: %s", err)
+				}
+			}
+		})
+
 		b.Run(fmt.Sprintf("load-only templates=%d", count), func(b *testing.B) {
 			dir := writeBenchTemplates(b, count)
 

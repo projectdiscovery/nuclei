@@ -62,6 +62,10 @@ type Service struct {
 	techTemplates      []*templates.Template
 	ServiceOpts        Options
 	hasResults         *atomic.Bool
+	// templateSets caches the templates a tag set resolves to for this service,
+	// so a scan does not load and cluster them once per host.
+	templateSets     *templateSetCache
+	templateSetsOnce sync.Once
 }
 
 // New takes options and returns a new automatic scan service
@@ -115,6 +119,7 @@ func New(opts Options) (*Service, error) {
 		techTemplates:      techDetectTemplates,
 		ServiceOpts:        opts,
 		hasResults:         &atomic.Bool{},
+		templateSets:       newTemplateSetCache(),
 	}, nil
 }
 
@@ -190,7 +195,7 @@ func (s *Service) executeAutomaticScanOnTarget(ctx context.Context, input *conte
 		gologger.Print().Msgf("Final tags identified for %v: %+v\n", input.Input, finalTags)
 	}
 
-	finalTemplates, err := LoadTemplatesWithTags(s.ServiceOpts, s.templateDirs, finalTags, false)
+	finalTemplates, err := s.loadTemplatesWithTags(finalTags)
 	if err != nil {
 		gologger.Error().Msgf("%v Error loading templates: %s\n", input.Input, err)
 		return
@@ -206,6 +211,39 @@ func (s *Service) executeAutomaticScanOnTarget(ctx context.Context, input *conte
 
 	tmp := eng.ExecuteScanWithOpts(ctx, finalTemplates, provider.NewSimpleInputProviderWithUrls(s.opts.Options.ExecutionId, input.Input), true)
 	s.hasResults.Store(tmp.Load())
+}
+
+// loadTemplatesWithTags returns the templates for tags, loading and clustering
+// them only when this service has not done so for the same tag set and the
+// templates on disk are unchanged.
+func (s *Service) loadTemplatesWithTags(tags []string) ([]*templates.Template, error) {
+	cache := s.templateSetsFor()
+	key := templateSetKey(tags)
+	fingerprint, fingerprinted := s.templateSetFingerprint()
+	if fingerprinted {
+		if loaded, ok := cache.lookup(key, fingerprint); ok {
+			return loaded, nil
+		}
+	}
+	loaded, err := LoadTemplatesWithTags(s.ServiceOpts, s.templateDirs, tags, false)
+	if err != nil {
+		return nil, err
+	}
+	if fingerprinted {
+		cache.store(key, fingerprint, loaded)
+	}
+	return loaded, nil
+}
+
+// templateSetsFor returns the service's template set cache, creating it for a
+// service built without one.
+func (s *Service) templateSetsFor() *templateSetCache {
+	s.templateSetsOnce.Do(func() {
+		if s.templateSets == nil {
+			s.templateSets = newTemplateSetCache()
+		}
+	})
+	return s.templateSets
 }
 
 type sharedProgress struct {
