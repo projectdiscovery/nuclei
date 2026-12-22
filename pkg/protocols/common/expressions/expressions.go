@@ -84,13 +84,15 @@ func evaluate(data string, base map[string]interface{}, ctx *dsl.EvalContext) (s
 			return data, err
 		}
 
-		builder.WriteString(replacer.Replace(data[last:span.start], base))
+		// The part between two expressions is replaced into the same builder, so
+		// it is read once and copied once: no intermediate string per gap.
+		replacer.AppendReplace(&builder, data[last:span.start], base)
 		builder.WriteString(result)
 
 		last = span.end
 	}
 
-	builder.WriteString(replacer.Replace(data[last:], base))
+	replacer.AppendReplace(&builder, data[last:], base)
 
 	return builder.String(), nil
 }
