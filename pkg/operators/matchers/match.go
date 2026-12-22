@@ -523,9 +523,12 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 	}
 
 	// Iterate over all the expressions accepted as valid
-	for i, expression := range matcher.dslCompiled {
+	for i, compiledExpression := range matcher.dslCompiled {
+		expression := compiledExpression
+		source := expression.String()
+		values := data
 		if matcher.hasExpressionMarkers(i) {
-			resolvedExpression, emptyNeedle, err := dslmarkers.ResolveForMatch(expression.String(), data, ctx)
+			resolvedExpression, bindingSource, emptyNeedle, err := dslmarkers.ResolveForMatchWithSource(source, data, ctx)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
 				if matcher.condition == ANDCondition {
@@ -545,6 +548,11 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 				}
 				continue
 			}
+			// A resolved marker is a string, and compiling its literal again would
+			// read a date-shaped value as a TIME constant, so the literal is bound
+			// as a string parameter instead. A literal the template wrote stays a
+			// TIME constant, as the expression language reads it.
+			resolvedExpression, values = dslmarkers.BindTimeLiterals(bindingSource, resolvedExpression, data, compiledExpression.Vars())
 			expression, err = govaluate.NewEvaluableExpressionWithFunctions(resolvedExpression, dsl.HelperFunctions)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
@@ -555,7 +563,7 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 			}
 		}
 
-		result, err := dsl.EvalWithContext(expression, data, ctx)
+		result, err := dsl.EvalWithContext(expression, values, ctx)
 		if err != nil {
 			if matcher.condition == ANDCondition {
 				return false

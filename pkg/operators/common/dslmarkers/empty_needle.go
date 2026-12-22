@@ -36,15 +36,16 @@ func checksWithEmptyNeedle(expression string, emptySpans []textSpan) bool {
 // dropEmptyNeedles removes the arguments of a variadic needle call that rendered
 // empty, so the needles that are still there decide the call, and reports whether
 // the expression is left with nothing to check. A call that still has one needle
-// left is a real check and is evaluated as written.
-func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (string, bool) {
+// left is a real check and is evaluated as written. It also returns source with
+// the same arguments removed, so its literals stay paired with the resolved ones.
+func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (string, string, bool) {
 	if len(emptySpans) == 0 {
-		return resolved, false
+		return resolved, expression, false
 	}
 
 	function, open, close, ok := soleCallParens(expression)
 	if !ok || !hasVariadicNeedles(function) {
-		return resolved, checksWithEmptyNeedle(expression, emptySpans)
+		return resolved, expression, checksWithEmptyNeedle(expression, emptySpans)
 	}
 
 	drop := make(map[int]struct{})
@@ -54,12 +55,12 @@ func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (strin
 		}
 	}
 	if len(drop) == 0 {
-		return resolved, false
+		return resolved, expression, false
 	}
 
 	_, resolvedOpen, resolvedClose, ok := soleCallParens(resolved)
 	if !ok {
-		return resolved, false
+		return resolved, expression, false
 	}
 
 	kept := 0
@@ -82,10 +83,25 @@ func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (strin
 	// without arguments would change that answer, and a negative matcher, which
 	// is not skipped, would invert the wrong one.
 	if kept <= 1 {
-		return resolved, true
+		return resolved, expression, true
 	}
 
-	return builder.String(), false
+	kept = 0
+	var source strings.Builder
+	source.WriteString(expression[:open+1])
+	for index, argument := range callArguments(expression, open, close) {
+		if _, dropped := drop[index]; dropped {
+			continue
+		}
+		if kept > 0 {
+			source.WriteString(", ")
+		}
+		source.WriteString(strings.TrimSpace(expression[argument.start:argument.end]))
+		kept++
+	}
+	source.WriteString(expression[close:])
+
+	return builder.String(), source.String(), false
 }
 
 // hasVariadicNeedles reports whether the call searches with every argument
