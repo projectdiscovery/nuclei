@@ -4,9 +4,12 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/keys"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/stats"
 	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 )
@@ -120,8 +123,29 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 	var workflowTemplates []*Template
 
 	caps := CapabilitiesFromOptions(options.Options)
+	var allowedDomains []string
+	if options.Options != nil {
+		allowedDomains = config.EffectiveRemoteTemplateDomains(options.Options.RemoteTemplateDomainList)
+	} else {
+		allowedDomains = config.EffectiveRemoteTemplateDomains(nil)
+	}
 	for _, path := range paths {
-		template, err := Parse(path, preprocessor, options.Copy())
+		parseOpts := options.Copy()
+		if provider, ok := loader.(interface {
+			RemoteCatalog() catalog.Catalog
+			MatchesRemoteTemplateDomains([]string) bool
+		}); ok && provider.MatchesRemoteTemplateDomains(allowedDomains) {
+			parseOpts.Catalog = provider.RemoteCatalog()
+		} else {
+			var snapshots *utils.RemoteTemplateSnapshots
+			if parser, ok := parseOpts.Parser.(*Parser); ok && parser != nil && !parseOpts.DoNotCache {
+				snapshots = parser.RemoteSnapshots(utils.RemoteTemplatePolicyKey(allowedDomains))
+			}
+			parseOpts.Catalog = utils.WithRemoteURLValidatorSnapshots(parseOpts.Catalog, func(rawURL string) error {
+				return config.ValidateRemoteTemplateURL(rawURL, allowedDomains)
+			}, snapshots)
+		}
+		template, err := Parse(path, preprocessor, parseOpts)
 		if err != nil {
 			gologger.Warning().Msgf("Could not parse workflow template %s: %v\n", path, err)
 			continue

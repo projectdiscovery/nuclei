@@ -2,6 +2,8 @@ package bytes
 
 import (
 	"encoding/hex"
+	"fmt"
+	"math"
 
 	"github.com/projectdiscovery/goja"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/libs/structs"
@@ -26,16 +28,101 @@ type (
 	}
 )
 
-// NewBuffer creates a new buffer from a byte slice.
+// NewBuffer creates a new buffer from a byte slice, Uint8Array, ArrayBuffer, or JS byte array.
 func NewBuffer(call goja.ConstructorCall, runtime *goja.Runtime) *goja.Object {
-	if len(call.Arguments) > 0 {
-		if arg, ok := call.Argument(0).Export().([]byte); ok {
-			return utils.LinkConstructor(call, runtime, &Buffer{buf: arg})
-		} else {
-			utils.NewNucleiJS(runtime).Throw("Invalid argument type. Expected bytes/Uint8Array as input but got %T", call.Argument(0).Export())
-		}
+	if len(call.Arguments) == 0 || goja.IsUndefined(call.Argument(0)) || goja.IsNull(call.Argument(0)) {
+		return utils.LinkConstructor(call, runtime, &Buffer{})
 	}
-	return utils.LinkConstructor(call, runtime, &Buffer{})
+	buf, err := toBytes(call.Argument(0).Export())
+	if err != nil {
+		utils.NewNucleiJS(runtime).Throw("%s", err.Error())
+	}
+	return utils.LinkConstructor(call, runtime, &Buffer{buf: buf})
+}
+
+func toBytes(v any) ([]byte, error) {
+	switch data := v.(type) {
+	case []byte:
+		out := make([]byte, len(data))
+		copy(out, data)
+		return out, nil
+	case goja.ArrayBuffer:
+		src := data.Bytes()
+		out := make([]byte, len(src))
+		copy(out, src)
+		return out, nil
+	case []interface{}:
+		out := make([]byte, len(data))
+		for i, elem := range data {
+			b, ok := toByte(elem)
+			if !ok {
+				return nil, fmt.Errorf("invalid byte value at index %d (%T)", i, elem)
+			}
+			out[i] = b
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("invalid argument type: expected an array of bytes, Uint8Array or ArrayBuffer, got %T", v)
+	}
+}
+
+func toByte(v any) (byte, bool) {
+	switch n := v.(type) {
+	case int64:
+		if n < 0 || n > 255 {
+			return 0, false
+		}
+		return byte(n), true
+	case int:
+		if n < 0 || n > 255 {
+			return 0, false
+		}
+		return byte(n), true
+	case int8:
+		if n < 0 {
+			return 0, false
+		}
+		return byte(n), true
+	case int16:
+		if n < 0 || n > 255 {
+			return 0, false
+		}
+		return byte(n), true
+	case int32:
+		if n < 0 || n > 255 {
+			return 0, false
+		}
+		return byte(n), true
+	case uint:
+		if n > 255 {
+			return 0, false
+		}
+		return byte(n), true
+	case uint8:
+		return byte(n), true
+	case uint16:
+		if n > 255 {
+			return 0, false
+		}
+		return byte(n), true
+	case uint32:
+		if n > 255 {
+			return 0, false
+		}
+		return byte(n), true
+	case uint64:
+		if n > 255 {
+			return 0, false
+		}
+		return byte(n), true
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || n != math.Trunc(n) || n < 0 || n > 255 {
+			return 0, false
+		}
+		return byte(n), true
+	default:
+		return 0, false
+	}
 }
 
 // Write appends the given data to the buffer.
