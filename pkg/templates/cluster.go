@@ -210,26 +210,27 @@ func ClusterTemplates(templatesList []*Template, options *protocols.ExecutorOpti
 // request. It is different from normal executers since the original
 // operators are all combined and post processed after making the request.
 type ClusterExecuter struct {
-	requests         protocols.Request
-	operators        []*clusteredOperator
-	templateType     types.ProtocolType
-	options          *protocols.ExecutorOptions
-	templateVerifier string
+	requests     protocols.Request
+	operators    []*clusteredOperator
+	templateType types.ProtocolType
+	options      *protocols.ExecutorOptions
 }
 
 type clusteredOperator struct {
-	templateID   string
-	templatePath string
-	templateInfo model.Info
-	operator     *operators.Operators
-	request      protocols.Request
+	templateID       string
+	templatePath     string
+	templateVerifier string
+	templateEncoded  string
+	templateInfo     model.Info
+	operator         *operators.Operators
+	request          protocols.Request
 }
 
 var _ protocols.Executer = &ClusterExecuter{}
 
 // NewClusterExecuter creates a new request executer for list of requests
 func NewClusterExecuter(requests []*Template, options *protocols.ExecutorOptions) *ClusterExecuter {
-	executer := &ClusterExecuter{options: options, templateVerifier: requests[0].TemplateVerifier}
+	executer := &ClusterExecuter{options: options}
 	if len(requests[0].RequestsDNS) == 1 {
 		executer.templateType = types.DNSProtocol
 		executer.requests = requests[0].RequestsDNS[0]
@@ -244,12 +245,19 @@ func NewClusterExecuter(requests []*Template, options *protocols.ExecutorOptions
 		operator.TemplateID = req.ID
 		operator.ExcludeMatchers = options.ExcludeMatchers
 
+		var templateEncoded string
+		if req.Options != nil && req.Options.Options != nil {
+			templateEncoded = req.Options.EncodeTemplate()
+		}
+
 		executer.operators = append(executer.operators, &clusteredOperator{
-			operator:     operator,
-			templateID:   req.ID,
-			templateInfo: req.Info,
-			templatePath: req.Path,
-			request:      request,
+			operator:         operator,
+			templateID:       req.ID,
+			templateInfo:     req.Info,
+			templatePath:     req.Path,
+			templateVerifier: req.TemplateVerifier,
+			templateEncoded:  templateEncoded,
+			request:          request,
 		})
 	}
 	for _, req := range requests {
@@ -417,7 +425,7 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 			clonedEvent.InternalEvent["template-id"] = operator.templateID
 			clonedEvent.InternalEvent["template-path"] = operator.templatePath
 			clonedEvent.InternalEvent["template-info"] = operator.templateInfo
-			clonedEvent.InternalEvent["template-verifier"] = e.templateVerifier
+			clonedEvent.InternalEvent["template-verifier"] = operator.templateVerifier
 
 			if matched && result != nil && onCatchAllPage(event, operator, ctx.Input.MetaInput.Input) {
 				continue
@@ -425,6 +433,10 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 			if matched && result != nil {
 				clonedEvent.OperatorsResult = result
 				clonedEvent.Results = e.requests.MakeResultEvent(clonedEvent)
+				for _, res := range clonedEvent.Results {
+					res.TemplateVerifier = operator.templateVerifier
+					res.TemplateEncoded = operator.templateEncoded
+				}
 				results = true
 
 				_ = writer.WriteResult(clonedEvent, e.options.Output, e.options.Progress, e.options.IssuesClient)
@@ -451,7 +463,8 @@ func (e *ClusterExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 					{
 						TemplateID:       operator.templateID,
 						TemplatePath:     operator.templatePath,
-						TemplateVerifier: e.templateVerifier,
+						TemplateVerifier: operator.templateVerifier,
+						TemplateEncoded:  operator.templateEncoded,
 						Info:             operator.templateInfo,
 						Type:             e.templateType.String(),
 						Host:             fields.Host,
@@ -513,7 +526,12 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 				clonedEvent.InternalEvent["template-id"] = operator.templateID
 				clonedEvent.InternalEvent["template-path"] = operator.templatePath
 				clonedEvent.InternalEvent["template-info"] = operator.templateInfo
+				clonedEvent.InternalEvent["template-verifier"] = operator.templateVerifier
 				clonedEvent.Results = e.requests.MakeResultEvent(clonedEvent)
+				for _, res := range clonedEvent.Results {
+					res.TemplateVerifier = operator.templateVerifier
+					res.TemplateEncoded = operator.templateEncoded
+				}
 				ctx.LogEvent(clonedEvent)
 			}
 		}

@@ -1,6 +1,7 @@
 package multiproto
 
 import (
+	"errors"
 	"strconv"
 	"sync/atomic"
 
@@ -76,7 +77,7 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 		m.options.GetTemplateCtx(ctx.Input.MetaInput).Set(key, value)
 	})
 
-	blockValues := utils.NewBlockValues()
+	runner := utils.NewRunner(m.options, m.requests)
 
 	// matched tracks a match of this execution (one target) only; the
 	// executer-wide m.results must not gate the request loop, since it is
@@ -96,21 +97,15 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 			return ctx.Context().Err()
 		default:
 		}
-		inputItem := ctx.Input.Clone()
-		if m.options.InputHelper != nil && ctx.Input.MetaInput.Input != "" && !utils.HasOfflineHTTPResponse(ctx.Input.MetaInput, req.Type()) {
-			if inputItem.MetaInput.Input = m.options.InputHelper.TransformPinned(inputItem.MetaInput.Input, inputItem.MetaInput.CustomIP, req.Type()); inputItem.MetaInput.Input == "" {
-				return nil
-			}
-		}
 		// FIXME: this hack of using hash to get templateCtx has known issues scan context based approach should be adopted ASAP
-		values := m.options.GetTemplateCtx(inputItem.MetaInput).GetAll()
-		// the callback records the block's values for the next block, and the
-		// shared block values serialize it, since a block that sends in
-		// parallel calls it from several goroutines
-		err := req.ExecuteWithResults(inputItem, output.InternalEvent(values), blockValues.Previous(), blockValues.Callback(req, func(event *output.InternalWrappedEvent) {
+		values := m.options.GetTemplateCtx(ctx.Input.MetaInput).GetAll()
+		// the runner derives the block's input, hands it the values of the
+		// blocks before it, serializes the callback and logs a failure
+		err := runner.Run(ctx, req, output.InternalEvent(values), func(event *output.InternalWrappedEvent) {
+			isGlobalMatchers := event.IsGlobalMatch()
 			// only a real match counts for stop-at-first-match: extractor-only
 			// events (the login-flow pattern) must not stop the remaining requests
-			if event.HasOperatorResult() {
+			if event.HasOperatorResult() && !isGlobalMatchers {
 				m.results.CompareAndSwap(false, true)
 				if utils.IsOutputMatch(event) {
 					matched.CompareAndSwap(false, true)
@@ -119,6 +114,11 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 
 			// log event and generate result for the event
 			ctx.LogEvent(event)
+			// a global matcher reports its own result for this response, it says
+			// nothing about whether the request of this template matched
+			if isGlobalMatchers {
+				return
+			}
 			// export dynamic values from operators (i.e internal:true)
 			if event.OperatorsResult != nil && len(event.OperatorsResult.DynamicValues) > 0 {
 				for k, v := range event.OperatorsResult.DynamicValues {
@@ -150,7 +150,13 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 			templateCtx := m.options.GetTemplateCtx(ctx.Input.MetaInput)
 			templateCtx.Merge(evaluation.Values)
 			templateCtx.MergeTemplateVariables(evaluation.TemplateValues)
-		}))
+		})
+
+		// a block with nothing to send for this target is skipped and the next
+		// one still runs, as it does after a failed request (#5995)
+		if errors.Is(err, utils.ErrNoInput) {
+			continue
+		}
 
 		// a protocol's error is logged and the next protocol still runs, so that it emits its events (#5995)
 		// a cancelled scan is the exception: the loop returns the context error
@@ -162,8 +168,6 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 				//nolint:wrapcheck // the loop returns the context error unwrapped too, and the engine prints it as is
 				return ctxErr
 			}
-			// always log errors
-			utils.LogRequestError(ctx, m.options.TemplateID, err)
 		}
 		// If a match was found and stop at first match is set, stop executing
 		// the remaining requests for this target
