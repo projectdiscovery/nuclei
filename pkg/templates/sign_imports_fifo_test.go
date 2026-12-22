@@ -13,9 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestSignTemplateRefusesAFifoImport is the FIFO case of
-// TestSignTemplateRefusesANonRegularImport: reading it would block until a
-// writer appears, so signing has to refuse it from the stat alone.
+// TestSignTemplateRefusesAFifoImport covers the import that is not a regular
+// file: reading a FIFO would block until a writer appears, so signing has to
+// refuse it from the stat alone.
 func TestSignTemplateRefusesAFifoImport(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	testutils.Init(options)

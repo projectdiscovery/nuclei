@@ -109,12 +109,16 @@ func TestSignRejectsResigningWithAFragmentlessSignatureAndASameLineComment(t *te
 	require.NotEmpty(t, fragment)
 	legacy := "# digest: " + encoded
 
-	signed := templateData
-	signed = append(signed, []byte("\n"+legacy+" # extra comment")...)
+	// Whatever separates the signature from the appended text, the token ends
+	// where the signer's own bytes end, so none of these hides the signature.
+	for _, suffix := range []string{" # extra comment", "\t# extra comment", "#note"} {
+		signed := templateData
+		signed = append(signed, []byte("\n"+legacy+suffix)...)
 
-	signature, _ := ExtractSignatureAndContent(signed)
-	require.Empty(t, signature, "an appended comment keeps the line out of the content extraction")
+		signature, _ := ExtractSignatureAndContent(signed)
+		require.Empty(t, signature, "an appended comment keeps the line out of the content extraction")
 
-	_, err = signer.Sign(signed, tmpl)
-	require.ErrorContains(t, err, "re-signing executable templates are not allowed")
+		_, err = signer.Sign(signed, tmpl)
+		require.ErrorContains(t, err, "re-signing executable templates are not allowed", "suffix %q", suffix)
+	}
 }
