@@ -148,7 +148,6 @@ func TestWorkflowNestedSubtemplatesFinishWithOneThread(t *testing.T) {
 	innerArrived := make(chan struct{}, 2)
 	innerRelease := make(chan struct{})
 	var innerOnce sync.Once
-	t.Cleanup(func() { innerOnce.Do(func() { close(innerRelease) }) })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		pathsMu.Lock()
 		paths = append(paths, r.URL.Path)
@@ -160,6 +159,9 @@ func TestWorkflowNestedSubtemplatesFinishWithOneThread(t *testing.T) {
 		_, _ = io.WriteString(w, "ok")
 	}))
 	t.Cleanup(server.Close)
+	// Registered after Close so it runs first: a handler blocked on the barrier
+	// would otherwise keep the server open and the cleanup would hang.
+	t.Cleanup(func() { innerOnce.Do(func() { close(innerRelease) }) })
 	requestedPaths := func() []string {
 		pathsMu.Lock()
 		defer pathsMu.Unlock()
@@ -277,7 +279,6 @@ func TestWorkflowNextStepStartsAfterTheBranchFinishes(t *testing.T) {
 	subStarted := make(chan struct{}, 1)
 	releaseBranch := make(chan struct{})
 	var releaseOnce sync.Once
-	t.Cleanup(func() { releaseOnce.Do(func() { close(releaseBranch) }) })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		pathsMu.Lock()
 		paths = append(paths, r.URL.Path)
@@ -296,6 +297,8 @@ func TestWorkflowNextStepStartsAfterTheBranchFinishes(t *testing.T) {
 		_, _ = io.WriteString(w, "ok")
 	}))
 	t.Cleanup(server.Close)
+	// Registered after Close so it runs first, for the same reason as above.
+	t.Cleanup(func() { releaseOnce.Do(func() { close(releaseBranch) }) })
 	pathsSeen := func() []string {
 		pathsMu.Lock()
 		defer pathsMu.Unlock()
