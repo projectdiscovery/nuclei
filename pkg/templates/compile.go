@@ -886,7 +886,10 @@ func parseTemplateNoVerify(data []byte, format config.TemplateFormat, srcOptions
 		// not know is a typo the scan would silently ignore, and the lax decoder
 		// accepts it. -no-strict-syntax turns the check off for both, and
 		// callers that configure a parser directly set its flag instead.
-		lenientJSON := srcOptions != nil && srcOptions.Options != nil && srcOptions.Options.NoStrictSyntax
+		// Options without a *Parser keep the historical lax behaviour on the
+		// reader path, as they do for YAML (see templateNoStrictSyntax).
+		lenientJSON := honourParserStrictness && noStrictSyntax
+		lenientJSON = lenientJSON || (srcOptions != nil && srcOptions.Options != nil && srcOptions.Options.NoStrictSyntax)
 		if !lenientJSON && srcOptions != nil {
 			if parser, ok := srcOptions.Parser.(*Parser); ok && parser != nil && parser.NoStrictSyntax {
 				lenientJSON = true
@@ -896,6 +899,17 @@ func parseTemplateNoVerify(data []byte, format config.TemplateFormat, srcOptions
 			err = json.NewDecoder(bytes.NewReader(data)).Decode(template)
 		} else {
 			err = template.unmarshalJSONStrict(data)
+			if err != nil {
+				// A template signed by the SDK ends with a `# digest:` line, a
+				// comment to the YAML decoder the base used for reader JSON, and
+				// trailing data to the strict JSON decoder.
+				if sig, content := signer.ExtractSignatureAndContent(data); len(sig) > 0 {
+					signed := &Template{}
+					if signedErr := signed.unmarshalJSONStrict(content); signedErr == nil {
+						template, err = signed, nil
+					}
+				}
+			}
 		}
 	default:
 		// YAML, the format of every data-sourced template that is not JSON
