@@ -5,13 +5,13 @@ import (
 	"strings"
 )
 
-// checksWithEmptyNeedle reports whether the expression does its check with one of
-// the empty literals. Only a call that is the whole expression, under at most one
-// leading "!", checks with its arguments: there an empty needle makes the call
-// true for every response. Everywhere else the empty value is a value like any
-// other, so '{{empty}}' == "" is an intentional empty-value comparison and the
-// other terms of a compound expression still decide the match.
-func checksWithEmptyNeedle(expression string, emptySpans []textSpan) bool {
+// checksWithEmptyNeedleResolved reports whether the expression does its check
+// with one of the empty literals. Only a call that is the whole expression, under
+// at most one leading "!", checks with its arguments: there an empty needle makes
+// the call true for every response. Everywhere else the empty value is a value
+// like any other, so '{{empty}}' == "" is an intentional empty-value comparison
+// and the other terms of a compound expression still decide the match.
+func checksWithEmptyNeedleResolved(expression, resolved string, emptySpans []textSpan) bool {
 	if len(emptySpans) == 0 {
 		return false
 	}
@@ -27,7 +27,7 @@ func checksWithEmptyNeedle(expression string, emptySpans []textSpan) bool {
 		return false
 	}
 
-	for _, index := range emptyLiteralArguments(expression, arguments, emptySpans) {
+	for _, index := range emptyNeedleArgumentIndexes(arguments, resolved, emptySpans) {
 		if index < len(needles) && needles[index] {
 			return true
 		}
@@ -45,13 +45,19 @@ func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (strin
 		return resolved, false
 	}
 
+	// Resolve the call's argument values before deciding whether any of them is
+	// an empty needle.
+	checksWithEmptyNeedle := func(expression string, emptySpans []textSpan) bool {
+		return checksWithEmptyNeedleResolved(expression, resolved, emptySpans)
+	}
+
 	function, open, close, ok := soleCallParens(expression)
 	if !ok || !hasVariadicNeedles(function) {
 		return resolved, checksWithEmptyNeedle(expression, emptySpans)
 	}
 
 	drop := make(map[int]struct{})
-	for _, index := range emptyLiteralArguments(expression, callArguments(expression, open, close), emptySpans) {
+	for _, index := range emptyNeedleArgumentIndexes(callArguments(expression, open, close), resolved, emptySpans) {
 		if index > 0 {
 			drop[index] = struct{}{}
 		}
@@ -125,10 +131,6 @@ var needleTable = map[string]needleSpec{
 	"regexany":       {at: []int{0}},
 }
 
-// needleFamilyStems are the name stems a needle-taking dsl function carries, so
-// the registry walk can tell which registered names the table has to hold.
-var needleFamilyStems = []string{"contains", "startswith", "endswith", "regex"}
-
 // hasVariadicNeedles reports whether the call searches with every argument
 // after the first one, each of which is a needle.
 func hasVariadicNeedles(function string) bool {
@@ -200,14 +202,26 @@ func callArguments(expression string, open, close int) []textSpan {
 	return append(arguments, textSpan{start: start, end: close})
 }
 
-// emptyLiteralArguments returns the indexes of the arguments that are exactly a
-// string literal which rendered empty, or a helper call around one that renders
-// empty. A literal that holds the empty marker next to text of its own is a value
-// like any other: '{{e}}' is an empty needle, '{{e}}' + 'admin' is not.
-func emptyLiteralArguments(expression string, arguments []textSpan, emptySpans []textSpan) []int {
+// emptyNeedleArgumentIndexes returns the indexes of the arguments that rendered
+// empty and hold one of the empty markers. The source arguments say which
+// argument a marker belongs to; the resolved expression is the one the evaluator
+// runs, so its values are the ones the helper gets.
+func emptyNeedleArgumentIndexes(sourceArguments []textSpan, resolved string, emptySpans []textSpan) []int {
+	_, resolvedOpen, resolvedClose, ok := soleCallParens(resolved)
+	if !ok {
+		return nil
+	}
+	resolvedArguments := callArguments(resolved, resolvedOpen, resolvedClose)
+	if len(sourceArguments) != len(resolvedArguments) {
+		return nil
+	}
+
 	var indexes []int
-	for index, argument := range arguments {
-		if isEmptyLiteralArgument(expression, argument, emptySpans) {
+	for index, argument := range sourceArguments {
+		if !argumentHasEmptySpan(argument, emptySpans) {
+			continue
+		}
+		if empty, _ := emptyArgumentValue(resolved, resolvedArguments[index], nil); empty {
 			indexes = append(indexes, index)
 		}
 	}
@@ -215,9 +229,14 @@ func emptyLiteralArguments(expression string, arguments []textSpan, emptySpans [
 	return indexes
 }
 
-func isEmptyLiteralArgument(expression string, argument textSpan, emptySpans []textSpan) bool {
-	empty, marker := emptyArgumentValue(expression, argument, emptySpans)
-	return empty && marker
+func argumentHasEmptySpan(argument textSpan, emptySpans []textSpan) bool {
+	for _, span := range emptySpans {
+		if span.start >= argument.start && span.end <= argument.end {
+			return true
+		}
+	}
+
+	return false
 }
 
 // emptyArgumentValue reports whether an argument evaluates to the empty string
@@ -354,13 +373,15 @@ type helperArity struct {
 // exactly. A call with a count the helper does not take is an evaluation error,
 // so it cannot be read as an empty value.
 var emptyValueHelpers = map[string]helperArity{
-	"tolower": {1, 1}, "toupper": {1, 1}, "toslug": {1, 1}, "trimspace": {1, 1},
-	"reverse": {1, 1}, "tostring": {1, 1}, "base64": {1, 1}, "base64decode": {1, 1},
-	"urldecode": {1, 1}, "hexdecode": {1, 1}, "unicodeencode": {1, 1},
-	"unicodedecode": {1, 1}, "htmlunescape": {1, 1},
-	"urlencode": {1, 0}, "htmlescape": {1, 0}, "hexencode": {1, 2},
-	"trim": {2, 2}, "trimleft": {2, 2}, "trimright": {2, 2}, "trimprefix": {2, 2},
-	"trimsuffix": {2, 2}, "removebadchars": {2, 2},
+	"tolower": {1, 1}, "toupper": {1, 1}, "toslug": {1, 1}, "totitle": {1, 0},
+	"trimspace": {1, 1}, "reverse": {1, 1}, "tostring": {1, 1},
+	"base64": {1, 1}, "base64decode": {1, 1}, "urldecode": {1, 1},
+	"hexdecode": {1, 1}, "unicodeencode": {1, 1}, "unicodedecode": {1, 1},
+	"htmlunescape": {1, 1}, "sort": {1, 1}, "uniq": {1, 1},
+	"repeat": {2, 2}, "urlencode": {1, 0}, "hexencode": {1, 2},
+	"htmlescape": {1, 0}, "trim": {2, 2}, "trimleft": {2, 2},
+	"trimright": {2, 2}, "trimprefix": {2, 2}, "trimsuffix": {2, 2},
+	"removebadchars": {2, 2},
 }
 
 func emptyHelperCallValue(expression string, start, end int, emptySpans []textSpan) (bool, bool) {
@@ -398,6 +419,11 @@ func emptyHelperCallValue(expression string, start, end int, emptySpans []textSp
 				return false, false
 			}
 		}
+		// repeat fails when its count is not a non-negative integer, so a call
+		// with another count is an error, not an empty value.
+		if function == "repeat" && !isNonNegativeIntegerArgument(expression, argument(1), emptySpans) {
+			return false, false
+		}
 		return emptyArgumentValue(expression, argument(0), emptySpans)
 	}
 
@@ -415,6 +441,11 @@ func emptyHelperCallValue(expression string, start, end int, emptySpans []textSp
 	case "replace":
 		if len(arguments) != 3 {
 			return false, false
+		}
+		for index := 1; index < len(arguments); index++ {
+			if argumentNamesMissingValue(expression, argument(index)) {
+				return false, false
+			}
 		}
 		return emptyReplaceValue(expression, argument(0), argument(1), argument(2), emptySpans)
 	case "replaceregex":
@@ -453,13 +484,35 @@ func emptyReplaceValue(expression string, input, old, replacement textSpan, empt
 	return true, inputEmptyMarker || oldEmpty && oldEmptyMarker || newEmpty && newEmptyMarker
 }
 
-// emptyReplaceRegexValue follows regexp.ReplaceAllString for an input that is
-// known to be empty: an empty input stays empty unless the pattern can match at
-// an empty position, and then the result is the replacement. An unknown pattern
-// or replacement leaves the answer open, so it is not treated as an empty value.
+// isNonNegativeIntegerArgument reports whether the argument is a literal digit
+// string, which repeat accepts as its count. A quoted count like '3' counts as
+// well, because dsl reads the count with strconv.Atoi after toString.
+func isNonNegativeIntegerArgument(expression string, argument textSpan, emptySpans []textSpan) bool {
+	start, end := trimSpan(expression, argument.start, argument.end)
+	start, end = stripWrappingParens(expression, start, end)
+	raw := expression[start:end]
+	if value, _, ok := knownLiteralValue(expression, start, end, emptySpans); ok {
+		raw = value
+	}
+	if raw == "" {
+		return false
+	}
+	for index := 0; index < len(raw); index++ {
+		if raw[index] < '0' || raw[index] > '9' {
+			return false
+		}
+	}
+
+	return true
+}
+
+// emptyReplaceRegexValue follows regexp.ReplaceAllString, so the result is the
+// replacement wherever the pattern matches and the input wherever it does not. An
+// unknown pattern or replacement leaves the answer open, so it is not treated as
+// an empty value.
 func emptyReplaceRegexValue(expression string, input, pattern, replacement textSpan, emptySpans []textSpan) (bool, bool) {
 	inputValue, inputMarker, inputKnown := knownStringValue(expression, input, emptySpans)
-	if !inputKnown || inputValue != "" {
+	if !inputKnown {
 		return false, false
 	}
 
@@ -481,7 +534,7 @@ func emptyReplaceRegexValue(expression string, input, pattern, replacement textS
 
 	// The replacement is expanded the way regexp.ReplaceAllString expands it, so
 	// a group reference that does not participate is empty here too.
-	return compiled.ReplaceAllString("", replacementValue) == "", inputMarker || patternMarker || replacementMarker
+	return compiled.ReplaceAllString(inputValue, replacementValue) == "", inputMarker || patternMarker || replacementMarker
 }
 
 func stripWrappingParens(expression string, start, end int) (int, int) {
@@ -689,15 +742,6 @@ func argumentNamesMissingValue(expression string, argument textSpan) bool {
 		return false
 	}
 
-	if quote := expression[start]; quote == '\'' || quote == '"' {
-		return false
-	}
-
-	// A number is a literal the call can use, not a name it has to resolve.
-	if expression[start] >= '0' && expression[start] <= '9' {
-		return false
-	}
-
 	for index := start; index < end; index++ {
 		char := expression[index]
 		if char == '\'' || char == '"' {
@@ -706,6 +750,14 @@ func argumentNamesMissingValue(expression string, argument textSpan) bool {
 					index++
 				}
 			}
+			continue
+		}
+		// A number is a literal the call can use, not a name it has to resolve.
+		if char >= '0' && char <= '9' {
+			for index < end && expression[index] >= '0' && expression[index] <= '9' {
+				index++
+			}
+			index--
 			continue
 		}
 		if !isIdentifierByte(char) {

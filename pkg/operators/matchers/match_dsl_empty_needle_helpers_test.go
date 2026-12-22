@@ -19,6 +19,10 @@ func TestMatchDSLEmptyNeedleHelperKeepsEmpty(t *testing.T) {
 		`contains(body, trim('{{empty}}', '-'))`,
 		`contains(body, replace_regex('{{empty}}', 'a', 'b'))`,
 		`contains(body, replace_regex('{{empty}}', '^', ''))`,
+		`contains(body, to_title('{{empty}}'))`,
+		`contains(body, sort('{{empty}}'))`,
+		`contains(body, uniq('{{empty}}'))`,
+		`contains(body, repeat('{{empty}}', 3))`,
 	} {
 		t.Run(expression, func(t *testing.T) {
 			matcher := compileDSLMatcher(t, "or", false, expression)
@@ -37,4 +41,23 @@ func TestMatchDSLEmptyNeedleHelperNotEmpty(t *testing.T) {
 
 	matcher := compileDSLMatcher(t, "or", false, `contains(body, base64_py('{{empty}}'))`)
 	require.True(t, matcher.MatchDSL(data), "base64_py of an empty value is a newline, which the body holds")
+}
+
+// TestMatchDSLEmptyNeedleHelperUnresolvedArguments covers helper arguments that
+// name something the expression has to resolve. A missing name fails the call,
+// so the empty needle is not dropped and the failing call does not match.
+func TestMatchDSLEmptyNeedleHelperUnresolvedArguments(t *testing.T) {
+	data := map[string]interface{}{"body": "hit", "empty": ""}
+
+	for _, expression := range []string{
+		`contains_all(body, replace('{{empty}}', 'a', missing), 'hit')`,
+		`contains_all(body, replace('{{empty}}', missing, 'b'), 'hit')`,
+		`contains_all(body, trim('{{empty}}', 'x' + missing), 'hit')`,
+		`contains_all(body, trim('{{empty}}', 1 + missing), 'hit')`,
+	} {
+		t.Run(expression, func(t *testing.T) {
+			matcher := compileDSLMatcher(t, "or", false, expression)
+			require.False(t, matcher.MatchDSL(data), "an unresolved argument fails the call instead of matching")
+		})
+	}
 }

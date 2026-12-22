@@ -48,6 +48,10 @@ var needleLookalikes = map[string]string{
 	"replaceregex": "replace_regex(input, pattern, replacement) with an empty pattern inserts the replacement between every character; the call returns a changed string, not a match",
 }
 
+// needleFamilyStems are the name stems a needle-taking dsl function carries, so
+// the registry walk can tell which registered names the table has to hold.
+var needleFamilyStems = []string{"contains", "startswith", "endswith", "regex"}
+
 // takesNeedleByName reports whether a dsl function name carries a needle family
 // stem, which is the test's own rule for which registered names the table must
 // hold. It is deliberately broader than the table: a new icontains_* or regex_*

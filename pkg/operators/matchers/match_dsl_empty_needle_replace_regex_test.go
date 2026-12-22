@@ -40,4 +40,40 @@ func TestMatchDSLEmptyNeedleReplaceRegexFollowsEvaluation(t *testing.T) {
 		matcher := compileDSLMatcher(t, "or", false, `contains_all(body, !replace_regex('{{empty}}', 'a', 'b'), 'hit')`)
 		require.False(t, matcher.MatchDSL(data), "negating a string fails the call instead of matching")
 	})
+
+	t.Run("a nonempty input whose replacement renders empty", func(t *testing.T) {
+		data := map[string]interface{}{"body": "anything", "empty": ""}
+		matcher := compileDSLMatcher(t, "or", false, `contains(body, replace_regex('abc', 'abc', '{{empty}}'))`)
+		require.False(t, matcher.MatchDSL(data), "the replacement removes the whole input, so the needle is empty")
+	})
+
+	t.Run("a nonempty result is still a real check", func(t *testing.T) {
+		data := map[string]interface{}{"body": "ac", "empty": ""}
+		matcher := compileDSLMatcher(t, "or", false, `contains(body, replace_regex('abc', 'b', '{{empty}}'))`)
+		require.True(t, matcher.MatchDSL(data), "the call returns ac, which the body holds")
+	})
+
+	t.Run("a pattern marker that renders nonempty cannot match an empty input", func(t *testing.T) {
+		data := map[string]interface{}{"body": "anything", "empty": "", "pat": "a"}
+		matcher := compileDSLMatcher(t, "or", false, `contains(body, replace_regex('{{empty}}', '{{pat}}', 'x'))`)
+		require.False(t, matcher.MatchDSL(data), "the pattern does not match the empty input, so the needle is empty")
+	})
+
+	t.Run("a replacement marker that renders nonempty is resolved", func(t *testing.T) {
+		data := map[string]interface{}{"body": "nothing to see here", "empty": "", "name": "bar"}
+		matcher := compileDSLMatcher(t, "or", false, `contains(body, replace_regex('{{empty}}', 'foo', '{{name}}'))`)
+		require.False(t, matcher.MatchDSL(data), "the pattern does not match the empty input, so the needle is empty")
+	})
+
+	t.Run("a matching pattern with a nonempty replacement is a real check", func(t *testing.T) {
+		data := map[string]interface{}{"body": "bar", "empty": "", "name": "bar"}
+		matcher := compileDSLMatcher(t, "or", false, `contains(body, replace_regex('{{empty}}', '^', '{{name}}'))`)
+		require.True(t, matcher.MatchDSL(data), "the call returns the replacement, which the body holds")
+	})
+
+	t.Run("an invalid pattern keeps the call", func(t *testing.T) {
+		data := map[string]interface{}{"body": "hit", "empty": ""}
+		matcher := compileDSLMatcher(t, "or", false, `contains_all(body, replace_regex('{{empty}}', '[', 'x'), 'hit')`)
+		require.False(t, matcher.MatchDSL(data), "the call fails to evaluate instead of matching")
+	})
 }

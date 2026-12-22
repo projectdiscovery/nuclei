@@ -24,6 +24,8 @@ func TestMatchDSLEmptyNeedleHelperArity(t *testing.T) {
 		`contains_all(body, hex_encode('{{empty}}', 'x', 'y'), 'hit')`,
 		// The same failing call nested in a helper the analyzer follows.
 		`contains_all(body, replace_regex(hex_encode('{{empty}}', 'x', 'y'), 'a', 'b'), 'hit')`,
+		// repeat fails when its count is not a non-negative integer.
+		`contains_all(body, repeat('{{empty}}', 'x'), 'hit')`,
 	} {
 		t.Run(expression, func(t *testing.T) {
 			matcher := compileDSLMatcher(t, "or", false, expression)
@@ -51,6 +53,7 @@ func TestMatchDSLEmptyNeedleHelperArityAccepted(t *testing.T) {
 		{"url_encode with its optional argument", `contains_any(body, url_encode('{{empty}}', true), 'absent')`, `contains_any(body, url_encode('{{empty}}', true), 'hit')`},
 		{"url_encode tolerating an extra argument", `contains_any(body, url_encode('{{empty}}', true, 'x'), 'absent')`, `contains_any(body, url_encode('{{empty}}', true, 'x'), 'hit')`},
 		{"hex_encode with its two arguments", `contains_any(body, hex_encode('{{empty}}', 'x'), 'absent')`, `contains_any(body, hex_encode('{{empty}}', 'x'), 'hit')`},
+		{"repeat with its two arguments", `contains_any(body, repeat('{{empty}}', 3), 'absent')`, `contains_any(body, repeat('{{empty}}', 3), 'hit')`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			absent := compileDSLMatcher(t, "or", false, test.absent)
