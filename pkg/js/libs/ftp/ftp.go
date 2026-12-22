@@ -138,7 +138,7 @@ func probeFTPCommand(ctx context.Context, conn net.Conn, reader *bufio.Reader, c
 	if _, err := fmt.Fprintf(conn, "%s\r\n", cmd); err != nil {
 		return 0, err
 	}
-	code, _, _, err := readResponse(reader)
+	code, _, _, err := readFinalResponse(reader)
 	return code, err
 }
 
@@ -295,6 +295,31 @@ func formatMultiLineMessage(code int, lines []string) string {
 // const isFtp = ftp.IsFTP('ftp.example.com', 21);
 // log(isFtp);
 // ```
+// isPreliminaryReply reports whether a reply is a 1yz preliminary one. It only
+// says that the final reply follows it (RFC 959 section 4.2), so a caller that
+// acts on it acts before the server has answered.
+func isPreliminaryReply(code int) bool {
+	return code >= 100 && code < 200
+}
+
+// isCompleteReply reports whether a reply says the command finished: 2yz. A 3yz
+// reply asks for more information (331 wants the password, 350 another
+// command), so the command it answers has not completed.
+func isCompleteReply(code int) bool {
+	return code >= 200 && code < 300
+}
+
+// readFinalResponse reads replies until one is not preliminary, so every caller
+// that decides on a code decides on the server's final answer. A server may send
+// 120 before its 220 greeting.
+func readFinalResponse(r *bufio.Reader) (int, string, []string, error) {
+	code, msg, lines, err := readResponse(r)
+	for err == nil && isPreliminaryReply(code) {
+		code, msg, lines, err = readResponse(r)
+	}
+	return code, msg, lines, err
+}
+
 func IsFTP(ctx context.Context, host string, port int) (bool, error) {
 	conn, err := dialFTP(ctx, host, port, false, true, defaultTimeout)
 	if err != nil {
@@ -308,7 +333,7 @@ func IsFTP(ctx context.Context, host string, port int) (bool, error) {
 	// One deadline bounds the greeting and every probe together.
 	deadline := time.Now().Add(defaultTimeout)
 	stop := armDeadline(ctx, conn, defaultTimeout)
-	code, _, _, err := readResponse(reader)
+	code, _, _, err := readFinalResponse(reader)
 	stop()
 	if err != nil {
 		if ctx != nil && ctx.Err() != nil {
@@ -343,7 +368,9 @@ func IsFTP(ctx context.Context, host string, port int) (bool, error) {
 		if probeCode == p.wantCode {
 			return true, nil
 		}
-		if probeCode != 500 && probeCode != 502 && probeCode != 530 {
+		// 500/501/502/504 all say this command is not usable here: syntax,
+		// parameter, or not implemented. The next probe still may be.
+		if probeCode != 500 && probeCode != 501 && probeCode != 502 && probeCode != 504 && probeCode != 530 {
 			return false, nil
 		}
 	}
@@ -439,7 +466,7 @@ func (c *Client) Connect(ctx context.Context, host string, port int, opts ...Con
 
 	reader := bufio.NewReaderSize(conn, 4096)
 	stop := armDeadline(ctx, conn, timeout)
-	code, msg, _, err := readResponse(reader)
+	code, msg, _, err := readFinalResponse(reader)
 	stop()
 	if err != nil {
 		_ = conn.Close()
@@ -464,7 +491,7 @@ func (c *Client) Connect(ctx context.Context, host string, port int, opts ...Con
 		var authCode int
 		var authMsg string
 		if writeErr == nil {
-			authCode, authMsg, _, err = readResponse(reader)
+			authCode, authMsg, _, err = readFinalResponse(reader)
 		}
 		stop()
 		if writeErr != nil {
@@ -530,11 +557,7 @@ func (c *Client) sendAndReadLocked(ctx context.Context, cmd string) (int, string
 		c.invalidateLocked()
 		return 0, "", nil, contextErr(ctx, err)
 	}
-	code, msg, lines, err := readResponse(c.reader)
-	// A 1yz reply is preliminary (RFC 959 4.2); the final reply follows it.
-	for err == nil && code >= 100 && code < 200 {
-		code, msg, lines, err = readResponse(c.reader)
-	}
+	code, msg, lines, err := readFinalResponse(c.reader)
 	if err != nil {
 		c.invalidateLocked()
 		return 0, "", nil, contextErr(ctx, err)
@@ -664,7 +687,7 @@ func (c *Client) Command(ctx context.Context, cmd string) (ConnectResult, error)
 		return ConnectResult{}, err
 	}
 	return ConnectResult{
-		Success:    code >= 200 && code < 400,
+		Success:    isCompleteReply(code),
 		Code:       code,
 		Message:    msg,
 		TLSEnabled: c.tlsEnabled,
