@@ -557,14 +557,6 @@ func (p *PerHostRateLimitPool) dropLocked(host string) {
 	p.forgetMu.Unlock()
 }
 
-// removeLocked removes host from the live pool and stops its limiter, without
-// retaining it. The caller holds p.mu.
-func (p *PerHostRateLimitPool) removeLocked(host string) {
-	p.forget(host)
-	p.cache.Remove(host)
-	p.endForget(host)
-}
-
 // newPerHostRateLimiter continuously refills every finite host budget instead
 // of starting one fixed-window timer goroutine per host. Apart from producing
 // steadier target pressure, this keeps a large host pool cheap and prevents
