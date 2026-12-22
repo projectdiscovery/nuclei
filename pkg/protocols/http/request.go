@@ -41,6 +41,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
@@ -185,10 +186,26 @@ func (request *Request) rateLimitTake(ctx context.Context, hostname string) erro
 	if err := request.waitHostBackoff(ctx, hostname); err != nil {
 		return err
 	}
+	// Under the queue scheduler an http request takes its host's rate when it
+	// takes its slot in executeRequest, so it isn't taken twice.
+	if request.options.HostLimit != nil {
+		return nil
+	}
 	return request.rateLimitToken(ctx, hostname)
 }
 
-// rateLimitToken takes one slot from the configured rate limit.
+// probeRateLimitTake is rateLimitTake for a request sent outside
+// executeRequest, such as a catch-all or analyzer probe. It takes no host slot,
+// so under the queue scheduler it waits for the host's rate here.
+func (request *Request) probeRateLimitTake(ctx context.Context, hostname string) error {
+	if err := request.waitHostBackoff(ctx, hostname); err != nil {
+		return err
+	}
+	return request.rateLimitToken(ctx, hostname)
+}
+
+// rateLimitToken waits for the host's rate and reports the wait to the
+// progress observer.
 func (request *Request) rateLimitToken(ctx context.Context, hostname string) error {
 	started := time.Now()
 	err := request.options.RateLimitTakeContext(ctx, hostname)
@@ -1959,6 +1976,25 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		restoreFuzzedCookieFields(generatedRequest.request.Request, fuzzed.FuzzedKeys)
 	}
 
+	// Under the queue scheduler each host has a limit on requests in flight.
+	// Race and pipelined requests must be in flight together, so only their
+	// answers are recorded. The wait comes before the exchange is timed, so
+	// it doesn't count toward the response's duration.
+	var limitKey string
+	if limit := request.options.HostLimit; limit != nil {
+		limitKey = hostlimit.RequestKey(backoffKey, input.MetaInput)
+		if !generatedRequest.original.Race && !generatedRequest.original.Pipeline {
+			release, acquireErr := limit.Acquire(input.Context(), limitKey)
+			if acquireErr != nil {
+				return acquireErr
+			}
+			defer release()
+		}
+	}
+	// resend sends the request again after a throttling answer; nil where
+	// that isn't possible
+	var resend func() (*http.Response, error)
+
 	var formedURL string
 	var hostname string
 	var sent bool
@@ -2060,17 +2096,21 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			Headers: generators.ExpandMapValues(generatedRequest.rawRequest.Headers),
 			Options: &options,
 		}
-		resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
-			exchangeStart := time.Now()
+		sendRaw := func() (*http.Response, error) {
 			// the body is built per attempt, so a resend sends the whole payload
 			// rather than the reader the refused attempt exhausted
 			attempt := *rawOpts
 			attempt.Body = strings.NewReader(generatedRequest.rawRequest.Data)
-			resp, err := httpclientpool.SendRawRequest(generatedRequest.original.rawhttpClient, &attempt)
+			return httpclientpool.SendRawRequest(generatedRequest.original.rawhttpClient, &attempt)
+		}
+		resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
+			exchangeStart := time.Now()
+			resp, err := sendRaw()
 			exchangeDuration = time.Since(exchangeStart)
 			return resp, 0, err
 		})
 		sent = true
+		resend = sendRaw
 	} else {
 		//** For Normal requests **//
 		// Use the dial target (URL.Host) rather than the optional Host-header
@@ -2272,6 +2312,15 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				resp, err = executingClient.Do(generatedRequest.request)
 				exchangeDuration = time.Since(revertStart)
 			}
+
+			resend = func() (*http.Response, error) {
+				// the first send's deadline may have passed during the pause,
+				// so the resend gets its own on the context the sends started from
+				generatedRequest.request.WithContext(baseContext)
+				startSendTimeout()
+				rewindRequestBody(generatedRequest.request)
+				return executingClient.Do(generatedRequest.request)
+			}
 		}
 	}
 	// A project-file hit never sets sent, and a pure HTTP cache hit did not
@@ -2282,6 +2331,24 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		// reported, and reporting it again would grow the delay it earned.
 		if !observed {
 			request.observeHostBackoff(backoffKey, resp, err)
+		}
+		// A host that throttles is paused. The request is sent once more when
+		// the pause ends, so the template still gets a real answer.
+		if err == nil && request.options.HostLimit.ObserveResponse(limitKey, resp) && resend != nil {
+			if resp.Body != nil {
+				_, _ = io.CopyN(io.Discard, resp.Body, drainReqSize)
+				_ = resp.Body.Close()
+			}
+			if waitErr := request.options.HostLimit.WaitResend(input.Context(), limitKey); waitErr != nil {
+				return waitErr
+			}
+			resendStart := time.Now()
+			resp, err = resend()
+			exchangeDuration = time.Since(resendStart)
+			request.observeHostBackoff(backoffKey, resp, err)
+			if err == nil {
+				request.options.HostLimit.ObserveResponse(limitKey, resp)
+			}
 		}
 		if observer, ok := request.options.Progress.(httpRequestTimingObserver); ok {
 			statusCode := 0
@@ -2529,7 +2596,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					AnalyzerParameters: request.Analyzer.Parameters,
 					// Analyzer probes share the scan's rate limit and host backoff.
 					RateLimitTake: func() {
-						_ = request.rateLimitTake(input.Context(), hostBackoffKey(generatedRequest, input))
+						_ = request.probeRateLimitTake(input.Context(), hostBackoffKey(generatedRequest, input))
 					},
 				})
 				if err != nil {

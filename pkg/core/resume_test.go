@@ -301,7 +301,7 @@ func hostSprayTemplates(first, second protocols.Executer) []*templates.Template 
 
 // resumedHostSprayRuns returns the template and input pairs that a host-spray
 // scan resumed from cfg runs, and checks that its tasks all end.
-func resumedHostSprayRuns(t *testing.T, cfg *types.ResumeCfg, inputs []string) []string {
+func resumedHostSprayRuns(t *testing.T, strategy scanstrategy.ScanStrategy, cfg *types.ResumeCfg, inputs []string) []string {
 	t.Helper()
 
 	var (
@@ -309,7 +309,7 @@ func resumedHostSprayRuns(t *testing.T, cfg *types.ResumeCfg, inputs []string) [
 		runs   []string
 	)
 
-	engine, recorder := newTaskEngine(scanstrategy.HostSpray, nil, nil, cfg)
+	engine, recorder := newTaskEngine(strategy, nil, nil, cfg)
 	tpls := hostSprayTemplates(
 		&recordingExecuter{path: "t1", mu: &runsMu, runs: &runs},
 		&recordingExecuter{path: "t2", mu: &runsMu, runs: &runs},
@@ -358,63 +358,68 @@ func startHostSprayHeldOnB(
 	return release, done
 }
 
-// A host-spray scan saves the position of the target in flight. Its resumed
-// scan runs every template on that target and the ones after it, and skips the
-// targets before it.
+// A host-spray or queue scan saves the position of the target in flight. Its
+// resumed scan runs every template on that target and the ones after it, and
+// skips the targets before it.
 //
 //nolint:paralleltest // each scan resets the shared HTTP responses of the process
 func TestHostSprayResume(t *testing.T) {
 	inputs := []string{"a", "b", "c"}
 
-	t.Run("interrupted", func(t *testing.T) {
-		cfg := types.NewResumeCfg()
-		engine, _ := newTaskEngine(scanstrategy.HostSpray, nil, nil, cfg)
-		release, done := startHostSprayHeldOnB(t.Context(), t, engine, inputs)
-		saved := savedWhenInFlight(t, cfg, hostSprayResumeID, 1)
+	for strategy, key := range map[scanstrategy.ScanStrategy]string{
+		scanstrategy.HostSpray: hostSprayResumeID,
+		scanstrategy.Queue:     queueResumeID,
+	} {
+		t.Run(strategy.String()+"/interrupted", func(t *testing.T) {
+			cfg := types.NewResumeCfg()
+			engine, _ := newTaskEngine(strategy, nil, nil, cfg)
+			release, done := startHostSprayHeldOnB(t.Context(), t, engine, inputs)
+			saved := savedWhenInFlight(t, cfg, key, 1)
 
-		release()
-		<-done
+			release()
+			<-done
 
-		got := resumedHostSprayRuns(t, resumeFromSaved(t, saved), inputs)
-		assert.ElementsMatch(t, []string{"t1@b", "t2@b", "t1@c", "t2@c"}, got, "pairs of the resumed scan")
-	})
+			got := resumedHostSprayRuns(t, strategy, resumeFromSaved(t, saved), inputs)
+			assert.ElementsMatch(t, []string{"t1@b", "t2@b", "t1@c", "t2@c"}, got, "pairs of the resumed scan")
+		})
 
-	t.Run("cancelled", func(t *testing.T) {
-		cfg := types.NewResumeCfg()
-		engine, _ := newTaskEngine(scanstrategy.HostSpray, nil, nil, cfg)
-		ctx, cancel := context.WithCancel(t.Context())
+		t.Run(strategy.String()+"/cancelled", func(t *testing.T) {
+			cfg := types.NewResumeCfg()
+			engine, _ := newTaskEngine(strategy, nil, nil, cfg)
+			ctx, cancel := context.WithCancel(t.Context())
 
-		defer cancel()
+			defer cancel()
 
-		release, done := startHostSprayHeldOnB(ctx, t, engine, inputs)
-		savedWhenInFlight(t, cfg, hostSprayResumeID, 1)
-		cancel()
-		release()
-		<-done
+			release, done := startHostSprayHeldOnB(ctx, t, engine, inputs)
+			savedWhenInFlight(t, cfg, key, 1)
+			cancel()
+			release()
+			<-done
 
-		saved := cfg.Clone()
-		require.Contains(t, saved.Current, hostSprayResumeID, "progress of the scan")
+			saved := cfg.Clone()
+			require.Contains(t, saved.Current, key, "progress of the scan")
 
-		info := saved.Current[hostSprayResumeID]
-		assert.False(t, info.Completed, "completed")
-		assert.Equal(t, []uint32{1}, slices.Sorted(maps.Keys(info.InFlight)), "positions in flight")
+			info := saved.Current[key]
+			assert.False(t, info.Completed, "completed")
+			assert.Equal(t, []uint32{1}, slices.Sorted(maps.Keys(info.InFlight)), "positions in flight")
 
-		got := resumedHostSprayRuns(t, resumeFromSaved(t, saved), inputs)
-		assert.ElementsMatch(t, []string{"t1@b", "t2@b", "t1@c", "t2@c"}, got, "pairs of the resumed scan")
-	})
+			got := resumedHostSprayRuns(t, strategy, resumeFromSaved(t, saved), inputs)
+			assert.ElementsMatch(t, []string{"t1@b", "t2@b", "t1@c", "t2@c"}, got, "pairs of the resumed scan")
+		})
 
-	t.Run("finished", func(t *testing.T) {
-		cfg := types.NewResumeCfg()
-		resumedHostSprayRuns(t, cfg, inputs)
+		t.Run(strategy.String()+"/finished", func(t *testing.T) {
+			cfg := types.NewResumeCfg()
+			resumedHostSprayRuns(t, strategy, cfg, inputs)
 
-		saved := cfg.Clone()
-		require.Contains(t, saved.Current, hostSprayResumeID, "progress of the scan")
-		assert.True(t, saved.Current[hostSprayResumeID].Completed, "completed")
-		assert.Empty(t, saved.Current[hostSprayResumeID].InFlight, "positions in flight")
+			saved := cfg.Clone()
+			require.Contains(t, saved.Current, key, "progress of the scan")
+			assert.True(t, saved.Current[key].Completed, "completed")
+			assert.Empty(t, saved.Current[key].InFlight, "positions in flight")
 
-		got := resumedHostSprayRuns(t, resumeFromSaved(t, saved), inputs)
-		assert.Empty(t, got, "pairs of a resumed scan that was complete")
-	})
+			got := resumedHostSprayRuns(t, strategy, resumeFromSaved(t, saved), inputs)
+			assert.Empty(t, got, "pairs of a resumed scan that was complete")
+		})
+	}
 }
 
 // hostSprayRuns runs a host-spray run of recording templates, one per id, on

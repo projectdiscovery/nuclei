@@ -101,7 +101,11 @@ func (request *Request) sendWithRetryAfterBudget(ctx context.Context, key string
 	resp, used, err := send(budget)
 	remaining := max(budget-used, 0)
 	for {
-		if err != nil || !request.RetryAfter {
+		// Under the queue scheduler the host's limit owns Retry-After: it pauses
+		// the host and sends the request once more, so a resend here would be a
+		// second one and the refused answers would never reach it. A pipelined
+		// request keeps this loop because the limit can't resend it.
+		if err != nil || !request.RetryAfter || (!request.Pipeline && request.options != nil && request.options.HostLimit != nil) {
 			return resp, false, remaining, err
 		}
 		wait, ok := resendAfter(resp)
