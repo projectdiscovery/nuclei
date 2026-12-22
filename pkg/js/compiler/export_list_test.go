@@ -67,3 +67,30 @@ func TestExportAsListRejectsANonArray(t *testing.T) {
 	_, err = compiler.New().ExecuteWithOptions(t.Context(), program, compiler.NewExecuteArgs(), opts)
 	require.ErrorContains(t, err, "ExportAsList expects an array")
 }
+
+// A list exported under the response key has to reach the protocol as a list:
+// the protocol refuses that key before it emits anything, and overwriting the
+// registration with the script's scalar export would hide the list and let the
+// run report a success.
+func TestExportAsListKeepsAReservedKeyForTheProtocolToReject(t *testing.T) {
+	t.Parallel()
+
+	script := `
+		ExportAsList("response", ["a", "b"]);
+		Export("ok");
+		true;
+	`
+	program, err := compiler.SourceAutoMode(script, false)
+	require.NoError(t, err)
+
+	opts := &compiler.ExecuteOptions{
+		ExecutionId:     t.Name(),
+		Source:          &script,
+		TimeoutVariants: types.NewTimeoutVariant(5),
+	}
+	result, err := compiler.New().ExecuteWithOptions(t.Context(), program, compiler.NewExecuteArgs(), opts)
+	require.NoError(t, err)
+
+	lists := result.ExportedLists()
+	require.Len(t, lists["response"], 2, "the list survives for the protocol to reject")
+}

@@ -869,13 +869,34 @@ func (request *Request) executeRequestWithPayloads(
 	// Only the host this script dialed is looked up, so an entry another script
 	// left for the same host does not become this event's address.
 	scriptDialedIP := scriptDials.dialedIP(request.options.Options.ExecutionId)
+	var listEncodeErr error
 	for key, list := range listExports {
-		values[key] = listString(list)
+		encoded, err := listString(list)
+		if err != nil {
+			listEncodeErr = err
+			continue
+		}
+		values[key] = encoded
 	}
 	// generate event data
 	data, genErr := request.generateEventData(input, targetIsURL, values, hostPort, scriptDialedIP)
 	if genErr != nil {
 		return genErr
+	}
+
+	// A list that cannot be emitted is a failure of this request, and it has to
+	// be known before the template context records the request's success: a
+	// flow's <id>_success would otherwise stay true, and a check_success matcher
+	// would report the rejected export as a match.
+	listFailure := listEncodeErr
+	if listFailure == nil && len(listExports) > 0 {
+		listFailure = validateListExportKeys(listExports)
+		if listFailure == nil {
+			_, listFailure = listEventCount(listExports)
+		}
+	}
+	if listFailure != nil {
+		data["success"] = false
 	}
 
 	// add and get values from templatectx
@@ -892,14 +913,11 @@ func (request *Request) executeRequestWithPayloads(
 		}
 	}
 
-	// A rejected list key is a list failure, and it has to be caught before the
-	// error branch below: a list exported under "error" puts its own string in
-	// data, and that branch keeps the script's success, so a success matcher
-	// would report the rejected export as a match.
-	if len(listExports) > 0 {
-		if rejectErr := validateListExportKeys(listExports); rejectErr != nil {
-			return request.emitListFailure(data, payload, rejectErr, callback)
-		}
+	// The failure is caught before the error branch below: a list exported under
+	// "error" puts its own string in data, and that branch keeps the script's
+	// success, so a success matcher would report the rejected export as a match.
+	if listFailure != nil {
+		return request.emitListFailure(data, payload, listFailure, callback)
 	}
 
 	if _, ok := data["error"]; ok {
@@ -955,7 +973,11 @@ func (request *Request) emitListEvents(data map[string]interface{}, payload map[
 		// and wins over a payload value of the same name.
 		eventData := generators.MergeMaps(data, payload)
 		for key, list := range lists {
-			eventData[key] = listElementString(list[i])
+			element, err := listElementString(list[i])
+			if err != nil {
+				return request.emitListFailure(data, payload, err, callback)
+			}
+			eventData[key] = element
 		}
 		event := eventcreator.CreateEventWithAdditionalOptions(request, eventData, request.options.Options.Debug || request.options.Options.DebugResponse, func(wrappedEvent *output.InternalWrappedEvent) {
 			wrappedEvent.OperatorsResult.PayloadValues = payload
@@ -1032,30 +1054,30 @@ func listEventCount(lists map[string][]interface{}) (int, error) {
 // is, anything else as JSON, so a json extractor or a word matcher can read the
 // fields of a structured element and a null stays distinguishable from an empty
 // string.
-func listElementString(element interface{}) string {
+func listElementString(element interface{}) (string, error) {
 	switch value := element.(type) {
 	case string:
-		return value
-	case []byte:
-		return string(value)
+		return value, nil
 	case compiler.ExportedJSON:
-		return string(value)
+		return string(value), nil
 	}
 	encoded, err := encodeListJSON(element)
 	if err != nil {
-		return types.ToString(element)
+		// Formatting the value instead would walk a self-referencing one until
+		// the process dies, and it would hide the failure from the caller.
+		return "", errkit.Wrap(err, "could not encode an exported list element")
 	}
-	return encoded
+	return encoded, nil
 }
 
 // listString is the string form of a whole exported list, used where a single
 // event carries everything.
-func listString(list []interface{}) string {
+func listString(list []interface{}) (string, error) {
 	encoded, err := encodeListJSON(list)
 	if err != nil {
-		return types.ToString(list)
+		return "", errkit.Wrap(err, "could not encode an exported list")
 	}
-	return encoded
+	return encoded, nil
 }
 
 // encodeListJSON encodes an exported element or list without HTML escaping.

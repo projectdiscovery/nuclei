@@ -188,6 +188,25 @@ func TestExportAsListRejectsReservedKeys(t *testing.T) {
 	require.IsType(t, model.Info{}, events[0].InternalEvent["template-info"])
 }
 
+// A list exported under the response key is a reserved-key failure, not a
+// success: the compiler keeps the registration and this path refuses it before
+// any row is emitted.
+func TestExportAsListRejectsTheResponseKey(t *testing.T) {
+	request := &javascript.Request{
+		ID: "export-as-list-response-key",
+		Code: `
+			ExportAsList("response", ["a", "b"]);
+			Export("ok");
+		`,
+	}
+
+	events, err := runJavascriptRequest(t, request)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Contains(t, events[0].InternalEvent["error"], "cannot use the reserved key")
+	require.Equal(t, false, events[0].InternalEvent["success"], "a rejected export is not a success")
+}
+
 // The payload keeps the precedence it has on the single-event path for a key
 // that is not an exported list, while the element still wins for its own key.
 func TestExportAsListKeepsPayloadPrecedenceForOtherKeys(t *testing.T) {
