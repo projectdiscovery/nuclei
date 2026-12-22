@@ -25,6 +25,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/loader/parser"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	llmclient "github.com/projectdiscovery/nuclei/v3/pkg/operators/common/llm"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
@@ -185,6 +186,10 @@ type ExecutorOptions struct {
 	ClusterMappings *templateTypes.ClusterMappingsMap
 	// TargetScope narrows the templates run on each target (per-target profiles)
 	TargetScope TargetScope
+
+	// evalCtx is built lazily from Options, TemplatePath and Catalog and
+	// gives the file() DSL helper its template sandbox.
+	evalCtx atomic.Pointer[dsl.EvalContext]
 }
 
 // TargetScope resolves the template selection that applies to a target.
@@ -240,14 +245,6 @@ func (e *ExecutorOptions) RateLimitTakeContext(ctx context.Context, host string)
 			return nil
 		}
 	}
-	// The code below can race and there isn't a great way to fix this without adding an idempotent
-	// function to the rate limiter implementation. For now, stick with whatever rate is already set.
-	/*
-		if e.RateLimiter.GetLimit() != uint(e.Options.RateLimit) {
-			e.RateLimiter.SetLimit(uint(e.Options.RateLimit))
-			e.RateLimiter.SetDuration(e.Options.RateLimitDuration)
-		}
-	*/
 	if e.RateLimiter != nil {
 		return e.RateLimiter.TakeContext(ctx)
 	}
@@ -324,7 +321,7 @@ func (e *ExecutorOptions) GetTemplateCtx(input *contextargs.MetaInput) *contexta
 // NewVariablesScope creates a variable evaluation scope with terminal data
 // layers applied in order.
 func (e *ExecutorOptions) NewVariablesScope(values ...map[string]interface{}) *variables.Scope {
-	return variables.NewScope().WithOptions(e.GetOptions()).AddData(values...)
+	return variables.NewScope().WithOptions(e.EvalContext()).AddData(values...)
 }
 
 // AddTemplateCtxToVariablesScope adds template context values to a variable
@@ -337,6 +334,16 @@ func (e *ExecutorOptions) AddTemplateCtxToVariablesScope(input *contextargs.Meta
 	templateCtx := e.GetTemplateCtx(input)
 	scope.AddData(templateCtx.GetAll())
 	scope.AddTemplate(templateCtx.GetTemplateVariables())
+}
+
+// AddTemplateVariablesToVariablesScope marks template variable values in the
+// scope again after request data was added, so they are evaluated with it.
+func (e *ExecutorOptions) AddTemplateVariablesToVariablesScope(input *contextargs.MetaInput, scope *variables.Scope) {
+	if input == nil || scope == nil || !e.HasTemplateCtx(input) {
+		return
+	}
+
+	scope.AddTemplate(e.GetTemplateCtx(input).GetTemplateVariables())
 }
 
 // AddTemplateVars adds vars to template context with given template type as prefix
@@ -611,7 +618,7 @@ func MakeDefaultExtractFunc(data map[string]interface{}, extractor *extractors.E
 }
 
 // MakeDefaultExtractFuncWithOptions extracts using the current scan's DSL policy.
-func MakeDefaultExtractFuncWithOptions(data map[string]interface{}, extractor *extractors.Extractor, options *types.Options) map[string]struct{} {
+func MakeDefaultExtractFuncWithOptions(data map[string]interface{}, extractor *extractors.Extractor, ctx *dsl.EvalContext) map[string]struct{} {
 	part := extractor.Part
 	if part == "" {
 		part = "response"
@@ -633,7 +640,7 @@ func MakeDefaultExtractFuncWithOptions(data map[string]interface{}, extractor *e
 	case extractors.XPathExtractor:
 		return extractor.ExtractXPath(itemStr)
 	case extractors.DSLExtractor:
-		return extractor.ExtractDSLWithOptions(data, options)
+		return extractor.ExtractDSLWithOptions(data, ctx)
 	}
 	return nil
 }
@@ -644,7 +651,7 @@ func MakeDefaultMatchFunc(data map[string]interface{}, matcher *matchers.Matcher
 }
 
 // MakeDefaultMatchFuncWithOptions matches using the current scan's DSL policy.
-func MakeDefaultMatchFuncWithOptions(data map[string]interface{}, matcher *matchers.Matcher, options *types.Options) (bool, []string) {
+func MakeDefaultMatchFuncWithOptions(data map[string]interface{}, matcher *matchers.Matcher, ctx *dsl.EvalContext) (bool, []string) {
 	part := matcher.Part
 	if part == "" {
 		part = "response"
@@ -661,13 +668,13 @@ func MakeDefaultMatchFuncWithOptions(data map[string]interface{}, matcher *match
 		result := matcher.Result(matcher.MatchSize(len(item)))
 		return result, nil
 	case matchers.WordsMatcher:
-		return matcher.ResultWithMatchedSnippet(matcher.MatchWordsWithOptions(item, nil, options))
+		return matcher.ResultWithMatchedSnippet(matcher.MatchWordsWithOptions(item, nil, ctx))
 	case matchers.RegexMatcher:
 		return matcher.ResultWithMatchedSnippet(matcher.MatchRegex(item))
 	case matchers.BinaryMatcher:
 		return matcher.ResultWithMatchedSnippet(matcher.MatchBinary(item))
 	case matchers.DSLMatcher:
-		return matcher.Result(matcher.MatchDSLWithOptions(data, options)), nil
+		return matcher.Result(matcher.MatchDSLWithOptions(data, ctx)), nil
 	case matchers.XPathMatcher:
 		return matcher.Result(matcher.MatchXPath(item)), []string{}
 	}
@@ -682,7 +689,7 @@ func MakeDefaultMatchFuncWithExecutorOptions(data map[string]interface{}, matche
 	if matcher.GetType() == matchers.LLMMatcher {
 		return MatchLLM(data, matcher, defaultOperatorPart(data, matcher.Part), e)
 	}
-	return MakeDefaultMatchFuncWithOptions(data, matcher, e.GetOptions())
+	return MakeDefaultMatchFuncWithOptions(data, matcher, e.EvalContext())
 }
 
 // MakeDefaultExtractFuncWithExecutorOptions is the extractor counterpart of
@@ -691,7 +698,7 @@ func MakeDefaultExtractFuncWithExecutorOptions(data map[string]interface{}, extr
 	if extractor.GetType() == extractors.LLMExtractor {
 		return ExtractLLM(data, extractor, defaultOperatorPart(data, extractor.Part), e)
 	}
-	return MakeDefaultExtractFuncWithOptions(data, extractor, e.GetOptions())
+	return MakeDefaultExtractFuncWithOptions(data, extractor, e.EvalContext())
 }
 
 // defaultOperatorPart resolves an operator part against a protocol event whose
@@ -753,10 +760,30 @@ func (e *ExecutorOptions) ApplyNewEngineOptions(n *ExecutorOptions) {
 	e.ClusterMappings = n.ClusterMappings.Copy()
 }
 
-// GetOptions returns scan options, or nil for an unbound executor.
-func (e *ExecutorOptions) GetOptions() *types.Options {
-	if e == nil {
+// EvalContext returns the DSL evaluation context for this executor: the scan
+// options plus the file() sandbox rooted at the template. It returns nil for
+// an executor without options. The context is rebuilt when Options or
+// TemplatePath change, so a cached template applied to a new engine does not
+// keep the previous scan's sandbox.
+func (e *ExecutorOptions) EvalContext() *dsl.EvalContext {
+	if e == nil || e.Options == nil {
 		return nil
 	}
-	return e.Options
+
+	if cached := e.evalCtx.Load(); cached != nil && cached.Options == e.Options && cached.Files != nil && cached.Files.TemplatePath == e.TemplatePath {
+		return cached
+	}
+
+	// Concurrent first calls may each build a context; any of them is valid
+	// and only the per-context file cache differs.
+	built := &dsl.EvalContext{
+		Options: e.Options,
+		Files: &dsl.FileLoadContext{
+			Options:      e.Options,
+			TemplatePath: e.TemplatePath,
+			Catalog:      e.Catalog,
+		},
+	}
+	e.evalCtx.Store(built)
+	return built
 }
