@@ -73,7 +73,13 @@ func (s *RemoteTemplateSnapshots) GetRemoteTemplateSnapshot(rawURL string) ([]by
 		return nil, false
 	}
 	data, ok := v.([]byte)
-	return data, ok
+	if !ok {
+		return nil, false
+	}
+	// Hand out a copy: the store owns its bytes, and a caller that trims or
+	// rewrites the slice it got back must not change the template the next
+	// reader parses.
+	return append([]byte(nil), data...), true
 }
 
 func (s *RemoteTemplateSnapshots) SetRemoteTemplateSnapshot(rawURL string, data []byte) []byte {
