@@ -1,6 +1,7 @@
 package templates
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -27,6 +28,7 @@ import (
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 	"github.com/projectdiscovery/utils/errkit"
 	stringsutil "github.com/projectdiscovery/utils/strings"
@@ -397,7 +399,17 @@ func parseCachedTemplate(cached *Template, data []byte, preprocessor Preprocesso
 		return parseTemplateFromData(data, preprocessor, options, false)
 	}
 
-	template, err := prepareTemplate(cloneTemplate(cached), options)
+	// A cache entry can be stored before validation: ParseTemplate fills the
+	// metadata cache and the checks run later in MatchLoadFilters. The uncached
+	// path validates at compile time, so the cached path has to as well, or a
+	// metadata read followed by a parse accepts an id the file would be refused
+	// for.
+	cachedTemplate := cloneTemplate(cached)
+	if err := validateTemplateMandatoryFields(cachedTemplate); err != nil {
+		return nil, nil, err
+	}
+
+	template, err := prepareTemplate(cachedTemplate, options)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -787,10 +799,13 @@ func parseTemplateFromData(data []byte, preprocessor Preprocessor, options *prot
 	// as it is known to be a random static value per template
 	hasPreprocessor := hasTemplatePreprocessor(data, preprocessor)
 	allPreprocessors := getPreprocessors(preprocessor)
+	// The format is decided once, from the original data: expanding a
+	// preprocessor does not change whether the template is JSON or YAML.
+	format := templateFormatForData(data, options)
 
 	if !hasPreprocessor {
 		// if no preprocessors exists parse template and exit
-		template, err := parseTemplateNoVerify(data, options, honourParserStrictness)
+		template, err := parseTemplateNoVerify(data, format, options, honourParserStrictness)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -820,7 +835,7 @@ func parseTemplateFromData(data []byte, preprocessor Preprocessor, options *prot
 		generatedConstants = generators.MergeMaps(generatedConstants, replaced)
 	}
 
-	template, err := parseTemplateNoVerify(processedData, options, honourParserStrictness)
+	template, err := parseTemplateNoVerify(processedData, format, options, honourParserStrictness)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -862,13 +877,15 @@ func verifyAndCompileTemplate(template *Template, data []byte) error {
 }
 
 // parseTemplateNoVerify parses the template without applying any verification.
+// The caller supplies the template's format: data-sourced templates have no
+// path here for the extension to answer for them (see templateFormatForData).
 // When honourParserStrictness is true, as on the [ParseTemplateFromReader]
 // path, decoding follows the driving parser's strictness so reader templates
 // reject unknown fields and duplicate keys the same way the strict file parser
 // does. A template holding a preprocessor is decoded here rather than by
 // [Parser.parseTemplate]. File parsing passes false to keep its historical lax
-// decoding.
-func parseTemplateNoVerify(data []byte, srcOptions *protocols.ExecutorOptions, honourParserStrictness bool) (*Template, error) {
+// decoding of YAML. JSON never took that path before, so it is strict on both.
+func parseTemplateNoVerify(data []byte, format config.TemplateFormat, srcOptions *protocols.ExecutorOptions, honourParserStrictness bool) (*Template, error) {
 	template := &Template{}
 	noStrictSyntax := true
 	if honourParserStrictness {
@@ -877,16 +894,43 @@ func parseTemplateNoVerify(data []byte, srcOptions *protocols.ExecutorOptions, h
 
 	var err error
 
-	// template.Path is empty here, so the format resolves to the YAML default
-	// and only the default arm runs. The JSON and YAML arms keep their strict
-	// decoders, as before.
-	switch config.GetTemplateFormatFromExt(template.Path) {
+	switch format {
 	case config.JSON:
-		err = template.unmarshalJSONStrict(data)
-	case config.YAML:
-		err = yaml.UnmarshalStrict(data, template)
+		// The format decision tolerates a UTF-8 byte order mark, so the JSON
+		// decoder has to as well: encoding/json rejects it.
+		data = bytes.TrimPrefix(data, utf8BOM)
+		// JSON data is decoded as strictly as the file path decodes a JSON
+		// file, whichever path it arrives by: a field the template model does
+		// not know is a typo the scan would silently ignore, and the lax decoder
+		// accepts it. -no-strict-syntax turns the check off for both, and
+		// callers that configure a parser directly set its flag instead.
+		// Options without a *Parser keep the historical lax behaviour on the
+		// reader path, as they do for YAML (see templateNoStrictSyntax).
+		lenientJSON := honourParserStrictness && noStrictSyntax
+		lenientJSON = lenientJSON || (srcOptions != nil && srcOptions.Options != nil && srcOptions.Options.NoStrictSyntax)
+		if !lenientJSON && srcOptions != nil {
+			if parser, ok := srcOptions.Parser.(*Parser); ok && parser != nil && parser.NoStrictSyntax {
+				lenientJSON = true
+			}
+		}
+		if lenientJSON {
+			err = json.NewDecoder(bytes.NewReader(data)).Decode(template)
+		} else {
+			err = template.unmarshalJSONStrict(data)
+			if err != nil {
+				// A template signed by the SDK ends with a `# digest:` line, a
+				// comment to the YAML decoder the base used for reader JSON, and
+				// trailing data to the strict JSON decoder.
+				if sig, content := signer.ExtractSignatureAndContent(data); len(sig) > 0 {
+					signed := &Template{}
+					if signedErr := signed.unmarshalJSONStrict(content); signedErr == nil {
+						template, err = signed, nil
+					}
+				}
+			}
+		}
 	default:
-		// assume its yaml
+		// YAML, the format of every data-sourced template that is not JSON
 		if noStrictSyntax {
 			err = yaml.Unmarshal(data, template)
 		} else {
@@ -898,6 +942,13 @@ func parseTemplateNoVerify(data []byte, srcOptions *protocols.ExecutorOptions, h
 	}
 
 	if err != nil {
+		return nil, errkit.Wrapf(err, "failed to parse %s", template.Path)
+	}
+
+	// The JSON decoder has no UnmarshalYAML to reject an ID the file path would
+	// refuse, and prepareTemplate copies template.ID into options.TemplateID, so
+	// the mandatory fields are checked here for both decoders.
+	if err := validateTemplateMandatoryFields(template); err != nil {
 		return nil, errkit.Wrapf(err, "failed to parse %s", template.Path)
 	}
 
