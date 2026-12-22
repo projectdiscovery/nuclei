@@ -107,3 +107,47 @@ func TestDroppedTailLimiterIsNotStopped(t *testing.T) {
 	require.Zero(t, tail.len())
 	require.False(t, third.isStopped(), "a tail that keeps nothing still leaves the limiter running")
 }
+
+// A request can outlive its host entry's lifetime: the entry waits in the
+// retained tail while the request is still waiting for the budget it was
+// promised, and the lifetime runs out before the host comes back. Stopping the
+// limiter there fails that request with ErrLimiterStopped and stops its
+// template, so an expired entry is dropped without being stopped.
+func TestExpiredRetainedEntryKeepsItsWaiter(t *testing.T) {
+	options := &types.Options{RateLimit: 1, RateLimitDuration: time.Hour}
+	pool := NewPerHostRateLimitPool(1, time.Hour, 20*time.Millisecond, options)
+	t.Cleanup(pool.Close)
+
+	limiter, err := pool.GetOrCreate("x.example:80")
+	require.NoError(t, err)
+	limiter.Take()
+	require.Less(t, limiter.limiter.Tokens(), 0.001, "the host has spent its window")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	waited := make(chan error, 1)
+	go func() { waited <- limiter.Wait(ctx) }()
+	require.Eventually(t, func() bool { return len(limiter.admission) == 1 }, 5*time.Second, time.Millisecond,
+		"the waiter holds the admission slot and waits for the budget")
+
+	// Evict x into the size-one tail, then let its lifetime run out and bring the
+	// host back: the tail entry is expired when it is taken.
+	_, err = pool.GetOrCreate("other.example:80")
+	require.NoError(t, err)
+	pool.retained.mu.Lock()
+	_, kept := pool.retained.items["x.example:80"]
+	pool.retained.mu.Unlock()
+	require.True(t, kept, "the host is waiting in the retained tail")
+
+	time.Sleep(50 * time.Millisecond)
+	_, err = pool.GetOrCreate("x.example:80")
+	require.NoError(t, err)
+
+	select {
+	case err := <-waited:
+		t.Fatalf("the waiter lost its budget when its entry expired: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	cancel()
+	require.ErrorIs(t, <-waited, context.Canceled, "the waiter is still waiting on its own budget")
+}
