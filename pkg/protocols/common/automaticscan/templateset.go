@@ -117,7 +117,7 @@ func (s *Service) templateSetFingerprint() (string, bool) {
 			// a file that cannot be read now is a change to the set
 			return "", false
 		}
-		fmt.Fprintf(digest, "%s\x00%d\x00%d\n", path, stat.Size(), stat.ModTime().UnixNano())
+		_, _ = fmt.Fprintf(digest, "%s\x00%d\x00%d\n", path, stat.Size(), stat.ModTime().UnixNano())
 	}
 	return hex.EncodeToString(digest.Sum(nil)), true
 }
