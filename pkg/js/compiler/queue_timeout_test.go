@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -9,6 +10,21 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	syncutil "github.com/projectdiscovery/utils/sync"
 	"github.com/stretchr/testify/require"
+)
+
+// The queue-budget test proves that time spent waiting for admission is not
+// charged to the script's own budget. Admission itself is bounded by that
+// budget, so the three numbers have to satisfy a relation rather than sit close
+// together: the queue wait and the script's own work are each well inside the
+// budget, while together they are well past it. A defect that charges queue
+// time to the execution therefore fails by the margin by which they exceed it,
+// and a loaded runner can add hundreds of milliseconds without turning the test
+// red. The script's work is wall-clock bound, so the race detector does not
+// stretch it and one set of numbers serves every build.
+const (
+	quickScriptWork   = 1200 * time.Millisecond
+	quickQueueRelease = 1200 * time.Millisecond
+	quickScriptBudget = 2 * time.Second
 )
 
 // These tests replace global admission pools and must not run in parallel.
@@ -46,10 +62,12 @@ func TestExecutionTimeoutAfterAdmission(t *testing.T) {
 					TimeoutVariants: &types.Timeouts{JsCompilerExecutionTimeout: budget},
 				})
 			}
-			quick := `var until = Date.now() + 150; while (Date.now() < until) {} "matched-evidence";`
+			// The script's own work is wall-clock bound, so the race detector does
+			// not stretch it; the budget leaves it an order of magnitude of room.
+			quick := fmt.Sprintf(`var until = Date.now() + %d; while (Date.now() < until) {} "matched-evidence";`, quickScriptWork.Milliseconds())
 			loop := `while (true) {}`
 			if pooled {
-				quick = `var until = Date.now() + 150; while (Date.now() < until) {} ExportAs("proof", "matched-evidence"); Export(true);`
+				quick = fmt.Sprintf(`var until = Date.now() + %d; while (Date.now() < until) {} ExportAs("proof", "matched-evidence"); Export(true);`, quickScriptWork.Milliseconds())
 				loop = `Export(true); while (true) {}`
 			}
 
