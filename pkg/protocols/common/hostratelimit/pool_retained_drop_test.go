@@ -14,7 +14,7 @@ import (
 // waiting for when the host leaves the retained tail. Stopping the limiter on
 // the way out failed that request with ErrLimiterStopped and stopped its
 // template, which is not what a bounded tail is for: the limiter's context
-// belongs to the scan, so dropping it costs nothing.
+// comes from context.Background(), so dropping it costs nothing.
 func TestDroppedTailEntryKeepsItsWaiter(t *testing.T) {
 	options := &types.Options{RateLimit: 1, RateLimitDuration: time.Hour}
 	pool := NewPerHostRateLimitPool(1, time.Hour, time.Hour, options)

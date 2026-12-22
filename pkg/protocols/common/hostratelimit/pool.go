@@ -61,7 +61,8 @@ type rateLimitEntry struct {
 // the next time it was seen; this keeps a bounded tail of evicted limiters for
 // that case. A limiter that falls out of the tail is dropped without stopping
 // it: a request already waiting on it still holds the budget it is waiting for,
-// and the limiter's context belongs to the scan, so dropping it costs nothing.
+// and the limiter's context comes from context.Background(), so dropping it
+// costs nothing.
 // Only an explicit eviction or EvictAll releases a limiter.
 type retainedBudgets struct {
 	mu       sync.Mutex
