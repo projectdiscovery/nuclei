@@ -66,20 +66,25 @@ func GetKnownMiscDirectories() []string {
 //
 // A URL that names the file only in its query, such as
 // https://host/download?file=t.yaml, has no extension in its path, so the
-// URL's own suffix decides. The path keeps precedence whenever it has an
-// extension, and the URL is never rewritten here because it is fetched as
-// written. Classification and decoding both read the extension through this
-// function, so a URL cannot be accepted as a template and then fail to decode
-// for want of a format.
+// query decides. A fragment is never sent to the server, but a URL that names
+// the file only there (https://host/download#t.yaml) has always been read as a
+// format hint for an endpoint without an extension, so it stays the last
+// fallback. Reading each part of the URL on its own is what keeps a fragment
+// from leaving the query's name as ".yaml#top", which is no extension at all.
+//
+// The URL is never rewritten here because it is fetched as written, and
+// classification and decoding both read the extension through this function,
+// so a URL cannot be accepted as a template and then fail to decode for want
+// of a format.
 func templateExtension(pathOrURL string) string {
 	if parsed, err := url.Parse(pathOrURL); err == nil && parsed.Scheme != "" && parsed.Host != "" {
 		if ext := strings.ToLower(filepath.Ext(parsed.Path)); ext != "" {
 			return ext
 		}
-		// A file is sometimes named only in the query ("/download?file=t.yaml"),
-		// and the server does receive that. A fragment is never sent, so a name
-		// there describes nothing the server serves.
-		return strings.ToLower(filepath.Ext(parsed.RawQuery))
+		if ext := strings.ToLower(filepath.Ext(parsed.RawQuery)); ext != "" {
+			return ext
+		}
+		return strings.ToLower(filepath.Ext(parsed.Fragment))
 	}
 	return strings.ToLower(filepath.Ext(pathOrURL))
 }
