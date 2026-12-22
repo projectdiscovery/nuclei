@@ -43,7 +43,7 @@ export function StructsCalcSize(format: string): number | null {
  * const result = structs.Unpack('H', [0]);
  * ```
  */
-export function Unpack(format: string, msg: Uint8Array): any | null {
+export function Unpack(format: string, msg: any): any | null {
     return null;
 }
 

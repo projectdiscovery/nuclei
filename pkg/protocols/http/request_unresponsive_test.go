@@ -25,6 +25,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	httpprotocol "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
@@ -99,6 +100,8 @@ type downHostErrorsCache struct {
 	downAfter int32
 	checks    atomic.Int32
 	recorded  atomic.Int32
+	// onCheck, when set, is called with the address of each Check.
+	onCheck func(address string)
 }
 
 //nolint:exhaustruct,exhaustruct_v5 // the counters start at zero
@@ -137,6 +140,9 @@ func (c *downHostErrorsCache) MarkFailedOrRemove(_ string, ctx *contextargs.Cont
 }
 
 func (c *downHostErrorsCache) Check(_ string, ctx *contextargs.Context) bool {
+	if c.onCheck != nil {
+		c.onCheck(ctx.MetaInput.Address())
+	}
 	if c.downAfter > 0 && c.checks.Add(1) > c.downAfter {
 		return true
 	}
@@ -159,10 +165,31 @@ func compileWithCache(t *testing.T, request *httpprotocol.Request, cache *downHo
 
 // compileWithBudget is compileWithCache with budget as the request-body
 // budget, unless it is nil.
-//
-//nolint:exhaustruct,exhaustruct_v5 // fixtures keep zero-value defaults
 func compileWithBudget(
 	t *testing.T, request *httpprotocol.Request, cache *downHostErrorsCache, budget *httpbody.Budget,
+) *skipProgress {
+	t.Helper()
+
+	return compileWithFeatures(t, request, cache, budget, nil)
+}
+
+// compileWithHostLimit is compileWithCache with adaptive concurrency limited
+// by hostLimit, unless it is nil.
+func compileWithHostLimit(
+	t *testing.T, request *httpprotocol.Request, cache *downHostErrorsCache, hostLimit *hostlimit.Limiter,
+) *skipProgress {
+	t.Helper()
+
+	return compileWithFeatures(t, request, cache, nil, hostLimit)
+}
+
+//nolint:exhaustruct,exhaustruct_v5 // fixtures keep zero-value defaults
+func compileWithFeatures(
+	t *testing.T,
+	request *httpprotocol.Request,
+	cache *downHostErrorsCache,
+	budget *httpbody.Budget,
+	hostLimit *hostlimit.Limiter,
 ) *skipProgress {
 	t.Helper()
 
@@ -183,6 +210,9 @@ func compileWithBudget(
 
 	if budget != nil {
 		executerOpts.RequestBodyBudget = budget
+	}
+	if hostLimit != nil {
+		executerOpts.HostLimit = hostLimit
 	}
 
 	require.NoError(t, request.Compile(executerOpts))
@@ -889,4 +919,197 @@ func TestRedirectFailureDoesNotDropOriginalTarget(t *testing.T) {
 		require.True(t, cache.Check("http", ctxB), "cached hop B must retain its prior failure count")
 		require.False(t, cache.Check("http", ctxC), "live hop C must have its prior failure count cleared")
 	})
+}
+
+// A request that passed the host errors check before waiting for an endpoint
+// slot is checked again right after admission. Once the address turns
+// unresponsive it is not sent, the slot goes back, and the skip counts as one
+// processed request, not an error or a host result.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; testutils.Init state is shared
+func TestPostAdmissionUnresponsiveSkip(t *testing.T) {
+	server, received := serverCountingHits(t)
+	cache := newDownHostErrorsCache(false)
+	cache.downAfter = 2
+	limiter := hostlimit.New(hostlimit.Config{Initial: 1, Min: 1, Max: 1})
+	request := &httpprotocol.Request{
+		ID: "post-admission-skip", Method: methodGet(), Path: []string{skipPathA},
+	}
+	progress := compileWithHostLimit(t, request, cache, limiter)
+
+	endpoint := server.Listener.Addr().String()
+	held, err := limiter.Acquire(context.Background(), endpoint)
+	require.NoError(t, err)
+	t.Cleanup(func() { held.Release(hostlimit.Outcome{}) })
+
+	var events atomic.Int32
+	done := make(chan error, 1)
+	go func() {
+		done <- request.ExecuteWithResults(
+			contextargs.NewWithInput(context.Background(), server.URL),
+			make(output.InternalEvent), make(output.InternalEvent),
+			func(*output.InternalWrappedEvent) { events.Add(1) })
+	}()
+
+	require.Eventually(t, func() bool { return cache.checks.Load() >= 2 }, time.Second, time.Millisecond,
+		"request did not reach admission")
+	held.Release(hostlimit.Outcome{})
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, hosterrorscache.ErrUnresponsiveHost)
+	case <-time.After(5 * time.Second):
+		t.Fatal("request did not return after admission")
+	}
+	require.Zero(t, events.Load())
+	require.Zero(t, received.Load(), "the request must not be sent")
+	require.EqualValues(t, 1, progress.requests.Load())
+	require.Zero(t, progress.errors.Load())
+	require.Zero(t, cache.recorded.Load(), "a skip is not a host result")
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	ticket, err := limiter.Acquire(ctx, endpoint)
+	require.NoError(t, err, "the admission slot must be released")
+	ticket.Release(hostlimit.Outcome{})
+}
+
+// Unsafe race copies leave together even when the block is larger than the
+// endpoint limit, so they do not queue behind each other.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; testutils.Init state is shared
+func TestUnsafeRaceRequestsBypassEndpointAdmission(t *testing.T) {
+	const copies = 4
+
+	arrived := make(chan struct{}, copies)
+	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		arrived <- struct{}{}
+		<-release
+		_, _ = fmt.Fprint(w, skipOK)
+	}))
+	t.Cleanup(server.Close)
+
+	limiter := hostlimit.New(hostlimit.Config{Initial: 2, Min: 2, Max: 2})
+	request := &httpprotocol.Request{
+		ID: "unsafe-race-admission", Unsafe: true, Race: true, RaceNumberRequests: copies,
+		Raw: []string{"GET / HTTP/1.1\r\nHost: {{Hostname}}\r\n\r\n"},
+	}
+	compileWithHostLimit(t, request, newDownHostErrorsCache(false), limiter)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- request.ExecuteWithResults(
+			contextargs.NewWithInput(context.Background(), server.URL),
+			make(output.InternalEvent), make(output.InternalEvent),
+			func(*output.InternalWrappedEvent) {})
+	}()
+
+	for i := 0; i < copies; i++ {
+		select {
+		case <-arrived:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("only %d of %d unsafe race copies reached the server", i, copies)
+		}
+	}
+	releaseOnce()
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the unsafe race block did not return")
+	}
+}
+
+// A first match cancels a worker queued on a full endpoint, and its request is
+// not sent once the slot frees.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; testutils.Init state is shared
+func TestStopAtFirstMatchCancelsQueuedEndpointWaiter(t *testing.T) {
+	serverA, receivedA := serverCountingHits(t)
+	endpointA := serverA.Listener.Addr().String()
+
+	aReady := make(chan struct{})
+	var aChecks atomic.Int32
+	var readyOnce sync.Once
+	serverB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case <-aReady:
+		case <-time.After(5 * time.Second):
+		}
+		time.Sleep(100 * time.Millisecond)
+		_, _ = fmt.Fprint(w, skipOK)
+	}))
+	t.Cleanup(serverB.Close)
+
+	cache := newDownHostErrorsCache(false)
+	cache.onCheck = func(address string) {
+		if address != endpointA {
+			return
+		}
+		if aChecks.Add(1) == 5 {
+			readyOnce.Do(func() { close(aReady) })
+		}
+	}
+
+	limiter := hostlimit.New(hostlimit.Config{Initial: 1, Min: 1, Max: 1})
+	held, err := limiter.Acquire(context.Background(), endpointA)
+	require.NoError(t, err)
+	t.Cleanup(func() { held.Release(hostlimit.Outcome{}) })
+
+	request := &httpprotocol.Request{
+		ID:       "stop-cancels-queued-endpoint-waiter",
+		Method:   methodGet(),
+		Path:     []string{"{{target}}"},
+		Threads:  2,
+		Payloads: map[string]any{"target": []string{"http://" + endpointA + "/", serverB.URL + "/"}},
+		Operators: operators.Operators{
+			Matchers: []*matchers.Matcher{{
+				Part:  "body",
+				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+				Words: []string{skipOK},
+			}},
+		},
+		StopAtFirstMatch: true,
+	}
+	compileWithHostLimit(t, request, cache, limiter)
+	// One worker must queue on the full endpoint while the other reaches the match.
+	disableLowMemoryWarning(t)
+
+	matched := make(chan struct{}, 1)
+	var matches atomic.Int32
+	done := make(chan error, 1)
+	go func() {
+		done <- request.ExecuteWithResults(
+			contextargs.NewWithInput(context.Background(), serverB.URL),
+			make(output.InternalEvent), make(output.InternalEvent),
+			func(event *output.InternalWrappedEvent) {
+				if event.OperatorsResult != nil && event.OperatorsResult.Matched {
+					if matches.Add(1) == 1 {
+						matched <- struct{}{}
+					}
+				}
+			})
+	}()
+
+	select {
+	case <-matched:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first request did not match")
+	}
+	time.Sleep(100 * time.Millisecond)
+	held.Release(hostlimit.Outcome{})
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the block did not return after the first match")
+	}
+	require.Equal(t, int32(1), matches.Load())
+	require.Zero(t, receivedA.Load(), "a queued request cancelled by the first match must not be sent")
 }

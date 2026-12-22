@@ -2,6 +2,7 @@ package generators
 
 import (
 	"os"
+	"sync"
 	"testing"
 )
 
@@ -24,8 +25,14 @@ func TestParseEnvVars(t *testing.T) {
 }
 
 func TestEnvVarsMemoization(t *testing.T) {
-	// reset memoized map
-	envVars = nil
+	// reset the memoized map and the guard that fills it: a run that repeats
+	// this test would otherwise find the guard spent and read a nil map.
+	resetEnvVars := func() {
+		envVars = nil
+		envVarsOnce = sync.Once{}
+	}
+	resetEnvVars()
+	t.Cleanup(resetEnvVars)
 	_ = os.Setenv("NUCLEI_TEST_MEMO", "A")
 	t.Cleanup(func() { _ = os.Unsetenv("NUCLEI_TEST_MEMO") })
 	v1 := EnvVars()["NUCLEI_TEST_MEMO"]
