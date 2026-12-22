@@ -81,7 +81,10 @@ type generatedRequest struct {
 	request         *retryablehttp.Request
 	// ctx is the context the request was built with, which carries the wait
 	// cancellation for sends without a retryablehttp request.
-	ctx            context.Context
+	ctx context.Context
+	// waitCtx ends the queue for the request's endpoint when the worker that
+	// built the request stops. It is nil for a request not built by makeReserved.
+	waitCtx        context.Context
 	dynamicValues  map[string]any
 	interactshURLs []string
 	// sendTimeout bounds the exchange with the host, and sendTimeoutCause is

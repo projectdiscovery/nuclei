@@ -27,6 +27,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
@@ -330,12 +331,14 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 
 	// Reject empty/zero ports in the dial URL host (e.g. ws://host:/path from
 	// a portless {{Port}}) before gobwas dials TCP port 0.
+	streamKey := addressToDial
 	if dialURL, parseErr := url.Parse(addressToDial); parseErr == nil && dialURL.Host != "" {
 		if err := protocolstate.ValidateDialAddress(dialURL.Host); err != nil {
 			requestOptions.Output.Request(requestOptions.TemplateID, input, request.Type().String(), err)
 			requestOptions.Progress.IncrementFailedRequestsBy(1)
 			return err
 		}
+		streamKey = dialURL.Host
 	}
 
 	if err := requestOptions.HostBackoffWait(target.Context(), addressToDial); err != nil {
@@ -351,6 +354,12 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 
 		return errors.Wrap(err, "could not take rate limit")
 	}
+
+	ticket, admitErr := requestOptions.StreamLimit.Acquire(target.Context(), streamKey)
+	if admitErr != nil {
+		return errors.Wrap(admitErr, "could not admit request")
+	}
+	defer func() { ticket.Release(hostlimit.Outcome{Overload: hostlimit.IsOverload(dialErr)}) }()
 
 	timeStart := time.Now()
 	// websocketDialer.Timeout (-timeout) bounds the whole handshake, the
