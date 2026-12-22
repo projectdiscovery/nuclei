@@ -220,3 +220,14 @@ func TestExtractDSLDecodesOtherQuoteEscapes(t *testing.T) {
 		})
 	}
 }
+
+// TestExtractDSLResolvesEscapedApostropheInHelperArgument covers an escaped
+// quote of the same kind as the helper argument: it is an escape inside that
+// argument, not a closing quote, so the marker's closing pair is still found.
+func TestExtractDSLResolvesEscapedApostropheInHelperArgument(t *testing.T) {
+	data := map[string]interface{}{"name": "alice", "body": "{it'salice"}
+	extractor := compileDSLExtractor(t, `contains(body, "{{concat(\"{\", 'it\'s', name)}}")`)
+
+	got := extractor.ExtractDSL(data)
+	require.Equal(t, map[string]struct{}{"true": {}}, got)
+}

@@ -522,6 +522,26 @@ variables:
 	require.Equal(t, "2", got["b"])
 }
 
+// TestEvaluateResolvesHelperOutputMarker covers a value whose helper builds a
+// marker string: eager decoding stores the marker the helper produced, not the
+// helper source again, so a later evaluation resolves it from the scope.
+func TestEvaluateResolvesHelperOutputMarker(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  foo: "bar"
+  x: "{{concat('{{', 'foo', '}}')}}"
+  y: "{{x}}-z"
+`)
+
+	got := variables.Evaluate(map[string]interface{}{})
+	require.Equal(t, "bar", got["x"])
+	require.Equal(t, "bar-z", got["y"])
+
+	scoped := variables.Evaluate(map[string]interface{}{"foo": "runtime"})
+	require.Equal(t, "runtime", scoped["x"])
+	require.Equal(t, "runtime-z", scoped["y"])
+}
+
 // TestOrderIncludesMapKeys covers a top-level map value whose key names another
 // variable: both evaluation paths stringify the whole map, so the key is a
 // dependency and the variable it names comes first.

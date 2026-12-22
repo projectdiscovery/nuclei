@@ -571,16 +571,19 @@ func literalMarkerEnds(expression string, span stringLiteralSpan) map[int]int {
 	openers := make([]int, 0, 8)
 	parenDepth := 0
 	var quote byte
+	quoteEscaped := false
 	escaped := false
 
 	for index := span.start; index < span.end; {
 		char := expression[index]
 		step := 1
+		escapedQuote := false
 		if char == '\\' && index+1 < span.end {
 			next := expression[index+1]
 			if next == '\\' || next == '\'' || next == '"' {
 				char = next
 				step = 2
+				escapedQuote = next != '\\'
 			}
 		}
 
@@ -590,8 +593,9 @@ func literalMarkerEnds(expression string, span stringLiteralSpan) map[int]int {
 				escaped = false
 			case char == '\\':
 				escaped = true
-			case char == quote:
+			case char == quote && (!escapedQuote || quoteEscaped):
 				quote = 0
+				quoteEscaped = false
 				escaped = false
 			}
 			index += step
@@ -615,6 +619,7 @@ func literalMarkerEnds(expression string, span stringLiteralSpan) map[int]int {
 				openers = openers[:len(openers)-1]
 				if len(openers) == 0 {
 					parenDepth = 0
+					quoteEscaped = false
 					escaped = false
 				}
 			}
@@ -629,6 +634,7 @@ func literalMarkerEnds(expression string, span stringLiteralSpan) map[int]int {
 		if len(openers) > 0 {
 			if (char == '"' || char == '\'') && parenDepth > 0 {
 				quote = char
+				quoteEscaped = escapedQuote
 				escaped = false
 				index += step
 

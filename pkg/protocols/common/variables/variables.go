@@ -120,9 +120,38 @@ func keepUnresolvedValue(original, evaluated interface{}) bool {
 	originalText := types.ToString(original)
 	evaluatedText := types.ToString(evaluated)
 
-	return strings.Contains(originalText, marker.ParenthesisOpen) &&
-		strings.Contains(evaluatedText, marker.ParenthesisOpen) &&
-		strings.Contains(evaluatedText, marker.ParenthesisClose)
+	if !strings.Contains(evaluatedText, marker.ParenthesisOpen) ||
+		!strings.Contains(evaluatedText, marker.ParenthesisClose) {
+		return false
+	}
+
+	// A value without a helper reads its marker again from the written text, so
+	// keep it for a later evaluation. A value with a helper stores the marker
+	// the helper produced, unless the written value itself held that marker.
+	if !expressions.CallsHelper(originalText) {
+		return true
+	}
+
+	found := false
+	for start := 0; ; {
+		open := strings.Index(evaluatedText[start:], marker.ParenthesisOpen)
+		if open < 0 {
+			return found
+		}
+		open += start
+
+		closeOffset := strings.Index(evaluatedText[open+len(marker.ParenthesisOpen):], marker.ParenthesisClose)
+		if closeOffset < 0 {
+			return false
+		}
+		end := open + len(marker.ParenthesisOpen) + closeOffset + len(marker.ParenthesisClose)
+		if !strings.Contains(originalText, evaluatedText[open:end]) {
+			return false
+		}
+
+		found = true
+		start = end
+	}
 }
 
 // Evaluate returns a finished map of variables based on set values
