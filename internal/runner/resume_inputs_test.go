@@ -347,7 +347,7 @@ func TestSavedInputsDigestDoesNotRaceWithClose(t *testing.T) {
 	<-target.started
 	closed := make(chan struct{})
 	go func() {
-		runner.Close()
+		_ = runner.Close()
 		close(closed)
 	}()
 
@@ -450,7 +450,7 @@ func TestFreshScanSaveBeforeCloseKeepsDigest(t *testing.T) {
 	}
 
 	require.NoError(t, runner.SaveResumeConfig(path))
-	runner.Close()
+	require.NoError(t, runner.Close())
 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
