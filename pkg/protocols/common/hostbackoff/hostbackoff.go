@@ -129,6 +129,14 @@ func (g *Governor) Delay(host string) time.Duration {
 // waiting, so a stop is not held up by a long backoff. A cancelled wait gives
 // its slot back; callers already holding later slots keep them.
 func (g *Governor) Wait(ctx context.Context, host string) error {
+	return g.WaitUntil(ctx, host, time.Time{})
+}
+
+// WaitUntil pauses until this caller's slot on the host, but never before
+// earliest. The slot starts at max(last slot end or now+delay, earliest) and
+// keeps the host paced one delay further, so a Retry-After longer than the
+// capped delay is covered by the slot itself instead of a second wait.
+func (g *Governor) WaitUntil(ctx context.Context, host string, earliest time.Time) error {
 	if g == nil || host == "" {
 		return nil
 	}
@@ -139,7 +147,7 @@ func (g *Governor) Wait(ctx context.Context, host string) error {
 	state, err := g.hosts.GetIFPresent(host)
 	if err != nil || state == nil || state.delay <= 0 {
 		g.mu.Unlock()
-		return nil
+		return waitUntil(ctx, earliest)
 	}
 	now := time.Now()
 	// A slot that already ended constrains no one.
@@ -149,6 +157,9 @@ func (g *Governor) Wait(ctx context.Context, host string) error {
 	start := now.Add(state.delay)
 	if n := len(state.slots); n > 0 {
 		start = state.slots[n-1]
+	}
+	if earliest.After(start) {
+		start = earliest
 	}
 
 	end := start.Add(state.delay)
@@ -164,6 +175,24 @@ func (g *Governor) Wait(ctx context.Context, host string) error {
 	select {
 	case <-ctx.Done():
 		g.release(state, end)
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func waitUntil(ctx context.Context, earliest time.Time) error {
+	if earliest.IsZero() {
+		return nil
+	}
+	wait := time.Until(earliest)
+	if wait <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:
 		return nil
@@ -303,23 +332,31 @@ func healthyStatus(statusCode int) bool {
 // RetryAfter parses a Retry-After header, in either its delay-seconds or
 // HTTP-date form. Delay-seconds is a non-negative decimal integer (RFC 9110);
 // fractional and compound duration strings are rejected. A digit string that
-// does not fit in a Duration saturates instead of being ignored. The result
-// is zero when the header is absent or unparsable, and never a negative wait
-// for a date already in the past.
-func RetryAfter(header string) time.Duration {
+// does not fit in a Duration saturates instead of being ignored. The boolean
+// reports whether the header was present and valid, so a zero-second ask is
+// told apart from an absent or unparsable one.
+func RetryAfterValue(header string) (time.Duration, bool) {
 	header = strings.TrimSpace(header)
 	if header == "" {
-		return 0
+		return 0, false
 	}
 	if seconds, ok := delaySeconds(header); ok {
-		return seconds
+		return seconds, true
 	}
 	if when, err := http.ParseTime(header); err == nil {
 		if wait := time.Until(when); wait > 0 {
-			return wait
+			return wait, true
 		}
+		return 0, true
 	}
-	return 0
+	return 0, false
+}
+
+// RetryAfter returns the wait a valid Retry-After header asks for, zero when
+// the header is absent, unparsable, or a date already in the past.
+func RetryAfter(header string) time.Duration {
+	wait, _ := RetryAfterValue(header)
+	return wait
 }
 
 // delaySeconds parses a Retry-After delay-seconds value. The boolean is false

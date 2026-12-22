@@ -58,6 +58,9 @@ func (request *Request) makeReserved(waitCtx context.Context, generator *request
 	if err != nil {
 		return nil, nil, err
 	}
+	// The request is built on the input's own context: waitCtx is for waiting
+	// on the budget, and putting it on the request would tie the request to a
+	// wait that a sibling's stop-at-first-match cancels.
 	generated, err := generator.Make(input.Context(), input, data, payloads, dynamicValues)
 	if err == nil {
 		err = reservation.built(waitCtx, request, generated.bodyLen())
