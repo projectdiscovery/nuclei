@@ -4,6 +4,7 @@ package compiler
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	"github.com/projectdiscovery/goja"
 	"github.com/projectdiscovery/utils/errkit"
@@ -135,17 +136,6 @@ func (c *Compiler) ExecuteWithOptions(ctx context.Context, program *goja.Program
 		e["error"] = err.Error()
 		return e, err
 	}
-	// A script may end on a promise. goja drains its job queue before the run
-	// returns, so the promise a script returns is already settled unless the
-	// script left it pending. Handing the promise back as the result would give
-	// the template an opaque object as its response with a truthy success, so a
-	// rejected async call would read as a scanner result instead of an error.
-	results, err = settleScriptResult(results)
-	if err != nil {
-		e := NewExecuteResult()
-		e["error"] = err.Error()
-		return e, err
-	}
 	var res ExecuteResult
 	if opts.exports != nil {
 		res = opts.exports
@@ -162,14 +152,17 @@ func (c *Compiler) ExecuteWithOptions(ctx context.Context, program *goja.Program
 // promise: a rejection becomes the execution error, a promise that never
 // settled is an error of its own, and a fulfilled promise contributes the value
 // it was fulfilled with. Any other value is returned unchanged.
-func settleScriptResult(value goja.Value) (goja.Value, error) {
+func settleScriptResult(runtime *goja.Runtime, value goja.Value) (goja.Value, error) {
+	if value == nil || value.ExportType() != promiseType {
+		return value, nil
+	}
 	promise, ok := value.Export().(*goja.Promise)
 	if !ok {
 		return value, nil
 	}
 	switch promise.State() {
 	case goja.PromiseStateRejected:
-		return nil, fmt.Errorf("script returned a rejected promise: %s", promiseReason(promise.Result()))
+		return nil, rejectedPromiseError(runtime, promise.Result())
 	case goja.PromiseStatePending:
 		return nil, fmt.Errorf("script returned a promise that never settled")
 	}
@@ -179,13 +172,33 @@ func settleScriptResult(value goja.Value) (goja.Value, error) {
 	return goja.Undefined(), nil
 }
 
+var promiseType = reflect.TypeOf((*goja.Promise)(nil))
+
+func rejectedPromiseError(runtime *goja.Runtime, reason goja.Value) error {
+	return fmt.Errorf("script returned a rejected promise: %s", promiseReason(runtime, reason))
+}
+
 // promiseReason renders the reason a promise was rejected with, using the
-// value's string form so a rejected Error keeps its message.
-func promiseReason(reason goja.Value) string {
+// value's string form so a rejected Error keeps its message. Converting the
+// reason runs user code (toString/valueOf), so it must go through Runtime.Try
+// and stay inside the session while the runtime is still usable.
+func promiseReason(runtime *goja.Runtime, reason goja.Value) string {
 	if reason == nil || goja.IsNull(reason) || goja.IsUndefined(reason) {
 		return "no reason given"
 	}
-	return reason.String()
+	var rendered string
+	if ex := runtime.Try(func() {
+		rendered = reason.String()
+	}); ex != nil {
+		// Formatting the exception itself runs user code on its value, which
+		// can throw again, so keep that conversion inside Try too.
+		if formatErr := runtime.Try(func() {
+			rendered = ex.Error()
+		}); formatErr != nil {
+			return "unprintable rejection reason"
+		}
+	}
+	return rendered
 }
 
 // if the script uses export/ExportAS tokens then we can run it in IIFE mode
