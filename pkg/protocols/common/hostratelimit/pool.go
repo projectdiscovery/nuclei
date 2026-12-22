@@ -678,8 +678,12 @@ func (p *PerHostRateLimitPool) Resize(size int) int {
 	evicted := p.cache.Resize(size)
 	p.capacity = size
 	// The retained tail is bounded by the same number, so shrinking the pool
-	// shrinks it too.
-	p.retained.resize(size)
+	// shrinks it too. A size of zero or less makes the live cache unbounded and
+	// evicts nothing, so the tail keeps its budgets as well: dropping them would
+	// hand those hosts a fresh window that no eviction called for.
+	if size > 0 {
+		p.retained.resize(size)
+	}
 	return evicted
 }
 

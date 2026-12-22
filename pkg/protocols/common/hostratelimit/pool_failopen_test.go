@@ -72,10 +72,10 @@ func TestConcurrentEvictionKeepsLimitersLive(t *testing.T) {
 		require.False(t, entry.limiter.isStopped(), "live entry %s holds a stopped limiter", key)
 	}
 	pool.retained.mu.Lock()
+	defer pool.retained.mu.Unlock()
 	for host, entry := range pool.retained.items {
 		require.False(t, entry.limiter.isStopped(), "retained entry %s is stopped", host)
 	}
-	pool.retained.mu.Unlock()
 }
 
 // Restoring a host evicts another one, and that eviction is counted.
