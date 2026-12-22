@@ -40,3 +40,32 @@ func TestRemoteTemplateSnapshotSetKeepsTheCallersSliceOut(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, stored, string(got))
 }
+
+func TestRemoteTemplateSnapshotSetReturnsCallerOwnedBytes(t *testing.T) {
+	const url = "https://example.test/template.yaml"
+	const original = "id: first\n"
+	const contender = "id: second\n"
+	for _, tc := range []struct {
+		name    string
+		preload bool
+	}{
+		{name: "winning caller"},
+		{name: "later caller", preload: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshots := &RemoteTemplateSnapshots{}
+			input := []byte(original)
+			if tc.preload {
+				snapshots.SetRemoteTemplateSnapshot(url, input)
+				input = []byte(contender)
+			}
+
+			returned := snapshots.SetRemoteTemplateSnapshot(url, input)
+			require.Equal(t, original, string(returned))
+			returned[0] = 'X'
+			got, ok := snapshots.GetRemoteTemplateSnapshot(url)
+			require.True(t, ok)
+			require.Equal(t, original, string(got))
+		})
+	}
+}
