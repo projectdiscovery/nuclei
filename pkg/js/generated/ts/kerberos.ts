@@ -12,7 +12,7 @@ export function ASRepToHashcat(asrep: any): string | null {
 /**
  * CheckKrbError checks if the response bytes from the KDC are a KRBError.
  */
-export function CheckKrbError(b: Uint8Array): Uint8Array | null {
+export function CheckKrbError(b: any): Uint8Array | null {
     return null;
 }
 

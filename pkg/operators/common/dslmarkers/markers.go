@@ -123,7 +123,8 @@ func ResolveForMatchWithSource(expression string, data map[string]interface{}, c
 		return "", "", false, err
 	}
 
-	rewritten, source, emptyNeedle := dropEmptyNeedles(expression, resolved, emptySpans)
+	rewritten, emptyNeedle := dropEmptyNeedles(expression, resolved, emptySpans, data)
+	source := dropEmptySource(expression, resolved, emptySpans, data)
 
 	return rewritten, source, emptyNeedle, nil
 }

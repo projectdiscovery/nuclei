@@ -25,6 +25,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
@@ -405,6 +406,15 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		return errkit.Wrap(err, "could not take rate limit")
 	}
 
+	ticket, admitErr := request.options.StreamLimit.Acquire(input.Context(), addressToDial)
+	if admitErr != nil {
+		return errkit.Wrap(admitErr, "could not admit request")
+	}
+	var dialErr error
+	defer func() { ticket.Release(hostlimit.Outcome{Overload: hostlimit.IsOverload(dialErr)}) }()
+	if request.isUnresponsiveAddress(input, addressToDial) {
+		return hosterrorscache.ErrUnresponsiveHost
+	}
 	if ctxErr := input.Context().Err(); ctxErr != nil {
 		// A cancel ends the scan. It is not a failure of this host, and every
 		// request after it would report the same one.
@@ -413,6 +423,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 
 	timeStart := time.Now()
 	response, err := request.connect(input.Context(), host, hostIp, port)
+	dialErr = err
 	duration := time.Since(timeStart)
 	if err != nil {
 		if ctxErr := input.Context().Err(); ctxErr != nil {
