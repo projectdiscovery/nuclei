@@ -207,6 +207,10 @@ func dialFTP(ctx context.Context, host string, port int, useTLS, insecure bool, 
 }
 
 // readLineBounded reads a single '\n'-terminated line without buffering more than remaining bytes in memory.
+// maxPreliminaryReplies bounds the preliminary replies a server may send before
+// its answer, so a server that never answers cannot hold the client.
+const maxPreliminaryReplies = 4
+
 func readLineBounded(r *bufio.Reader, remaining int) (string, error) {
 	var buf []byte
 	for {
@@ -230,6 +234,24 @@ func readLineBounded(r *bufio.Reader, remaining int) (string, error) {
 
 // readResponse reads a single-line or RFC 959 multi-line FTP reply, bounded by maxResponseLines and maxResponseBytes.
 func readResponse(r *bufio.Reader) (int, string, []string, error) {
+	// A 1yz reply is preliminary (RFC 959 4.2): the server's answer follows it,
+	// so the reply a caller decides on is the first one that is not preliminary.
+	for preliminary := 0; ; preliminary++ {
+		if preliminary > maxPreliminaryReplies {
+			return 0, "", nil, errors.New("FTP server sent only preliminary replies")
+		}
+		code, msg, lines, err := readReply(r)
+		if err != nil {
+			return code, msg, lines, err
+		}
+		if code < 100 || code > 199 {
+			return code, msg, lines, nil
+		}
+	}
+}
+
+// readReply reads one complete reply, a multi-line one included.
+func readReply(r *bufio.Reader) (int, string, []string, error) {
 	var lines []string
 	var totalBytes int
 	expectedCode := -1
@@ -362,7 +384,9 @@ func IsFTP(ctx context.Context, host string, port int) (bool, error) {
 		if probeCode == p.wantCode {
 			return true, nil
 		}
-		if probeCode != 500 && probeCode != 502 && probeCode != 530 {
+		// 500/501/502/504 refuse the command or its parameters and 202 calls it
+		// superfluous: the server may still answer the next probe.
+		if probeCode != 500 && probeCode != 501 && probeCode != 502 && probeCode != 504 && probeCode != 202 && probeCode != 530 {
 			return false, nil
 		}
 	}
@@ -550,10 +574,6 @@ func (c *Client) sendAndReadLocked(ctx context.Context, cmd string) (int, string
 		return 0, "", nil, contextErr(ctx, err)
 	}
 	code, msg, lines, err := readResponse(c.reader)
-	// A 1yz reply is preliminary (RFC 959 4.2); the final reply follows it.
-	for err == nil && code >= 100 && code < 200 {
-		code, msg, lines, err = readResponse(c.reader)
-	}
 	if err != nil {
 		c.invalidateLocked()
 		return 0, "", nil, contextErr(ctx, err)
@@ -682,8 +702,10 @@ func (c *Client) Command(ctx context.Context, cmd string) (ConnectResult, error)
 	if err != nil {
 		return ConnectResult{}, err
 	}
+	// Only a positive completion finishes the command: 3yz means the server
+	// awaits more input, such as the password after USER.
 	return ConnectResult{
-		Success:    code >= 200 && code < 400,
+		Success:    code >= 200 && code < 300,
 		Code:       code,
 		Message:    msg,
 		TLSEnabled: c.tlsEnabled,

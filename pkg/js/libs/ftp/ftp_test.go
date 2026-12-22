@@ -986,3 +986,123 @@ func TestFTPClient_LoginUSER202RejectedAndPASS202Accepted(t *testing.T) {
 		require.True(t, ok)
 	})
 }
+
+// A 1yz reply is preliminary (RFC 959 4.2): the greeting that follows it is the
+// server's answer, so Connect and IsFTP must not decide on the preliminary one.
+func TestFTPConnectSkipsPreliminaryGreeting(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = fmt.Fprint(conn, "120 Service ready in 2 minutes.\r\n")
+		_, _ = fmt.Fprint(conn, "220 mock-ftp Ready\r\n")
+		r := bufio.NewReader(conn)
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				return
+			}
+			if strings.HasPrefix(line, "QUIT") {
+				_, _ = fmt.Fprint(conn, "221 Goodbye.\r\n")
+				return
+			}
+		}
+	}()
+
+	ctx := initFTPTestContext(t, "ftp-preliminary-greeting")
+	client := &Client{}
+	res, err := client.Connect(ctx, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
+	require.NoError(t, err)
+	require.True(t, res.Success, "connect must read past the preliminary reply")
+	require.Equal(t, 220, res.Code)
+	t.Cleanup(func() { _ = client.Close() })
+}
+
+// IsFTP falls back to the next probe when a server refuses SYST, including the
+// syntax and parameter refusals a server may answer with.
+func TestIsFTPProbesFeatureWhenSystIsRefused(t *testing.T) {
+	for _, refusal := range []string{"501 SYST requires a parameter.\r\n", "504 SYST not implemented for that parameter.\r\n", "202 SYST superfluous.\r\n"} {
+		refusal := refusal
+		t.Run(strings.TrimSpace(refusal), func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = ln.Close() })
+
+			go func() {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				_, _ = fmt.Fprint(conn, "220 mock-ftp Ready\r\n")
+				r := bufio.NewReader(conn)
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					switch {
+					case strings.HasPrefix(line, "SYST"):
+						_, _ = fmt.Fprint(conn, refusal)
+					case strings.HasPrefix(line, "FEAT"):
+						_, _ = fmt.Fprint(conn, "211-Features:\r\n UTF8\r\n211 End\r\n")
+					default:
+						return
+					}
+				}
+			}()
+
+			ok, err := IsFTP(initFTPTestContext(t, "ftp-syst-refused"), "127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
+			require.NoError(t, err)
+			require.True(t, ok, "a server refusing SYST is still FTP when it answers FEAT")
+		})
+	}
+}
+
+// A positive intermediate reply means the server awaits more input, so a
+// command answered with 331 is not a successful command.
+func TestFTPCommandDoesNotReportIntermediateReplyAsSuccess(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = fmt.Fprint(conn, "220 mock-ftp Ready\r\n")
+		r := bufio.NewReader(conn)
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				return
+			}
+			switch {
+			case strings.HasPrefix(line, "USER"):
+				_, _ = fmt.Fprint(conn, "331 Password required for user.\r\n")
+			case strings.HasPrefix(line, "QUIT"):
+				_, _ = fmt.Fprint(conn, "221 Goodbye.\r\n")
+				return
+			}
+		}
+	}()
+
+	ctx := initFTPTestContext(t, "ftp-intermediate-reply")
+	client := &Client{}
+	_, err = client.Connect(ctx, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	res, err := client.Command(ctx, "USER anonymous")
+	require.NoError(t, err)
+	require.Equal(t, 331, res.Code)
+	require.False(t, res.Success, "331 awaits a password, it is not a finished command")
+}
