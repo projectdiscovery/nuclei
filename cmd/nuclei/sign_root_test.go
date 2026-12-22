@@ -89,3 +89,47 @@ http:
 	require.NoError(t, err)
 	require.Equal(t, "not: [yaml\n", string(ignored))
 }
+
+// A root that is a symlink to a directory is signed through the link: the walk
+// must descend into it, which it only does once the link is resolved.
+func TestSignFollowsASymlinkedTemplateRoot(t *testing.T) {
+	const childEnv = "NUCLEI_SIGN_SYMLINK_ROOT_CHILD"
+	if os.Getenv(childEnv) == "1" {
+		os.Args = []string{os.Args[0], "-sign", "-t", "link" + string(os.PathSeparator), "-nc", "-disable-update-check"}
+		main()
+		return
+	}
+
+	root := t.TempDir()
+	templateDir := filepath.Join(root, "templates", "http")
+	require.NoError(t, os.MkdirAll(templateDir, 0o700))
+	templatePath := filepath.Join(templateDir, "good.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(`id: sign-symlink-root
+info:
+  name: Sign through a symlinked root
+  author: pdteam
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`), 0o600))
+	if err := os.Symlink(filepath.Join(root, "templates"), filepath.Join(root, "link")); err != nil {
+		t.Skipf("symlink creation is not reliable on all runners: %v", err)
+	}
+
+	keyDir, err := filepath.Abs(filepath.Join("..", "..", "pkg", "templates", "signer", "testdata"))
+	require.NoError(t, err)
+	tmp := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSignFollowsASymlinkedTemplateRoot$", "-test.count=1")
+	cmd.Dir = root
+	cmd.Env = isolatedNucleiStorageEnv(root, tmp, childEnv+"=1",
+		"NUCLEI_USER_CERTIFICATE="+filepath.Join(keyDir, "ci.crt"),
+		"NUCLEI_USER_PRIVATE_KEY="+filepath.Join(keyDir, "ci-private-key.pem"))
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+
+	signed, err := os.ReadFile(templatePath)
+	require.NoError(t, err)
+	require.Contains(t, string(signed), "# digest: ", "the template behind the symlinked root was not signed")
+}

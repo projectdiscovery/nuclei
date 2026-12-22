@@ -112,6 +112,14 @@ func main() {
 		}
 		for _, item := range options.Templates {
 			root, err := filepath.Abs(item)
+			if err == nil {
+				// A root that is a symlink to a directory is walked through the
+				// link: Abs drops a trailing separator, and WalkDir then sees the
+				// link itself, which it does not descend into.
+				if resolved, resolveErr := filepath.EvalSymlinks(root); resolveErr == nil {
+					root = resolved
+				}
+			}
 			if err != nil {
 				options.Logger.Error().Msgf("could not resolve %s: %s\n", item, err)
 				errorCounter++
