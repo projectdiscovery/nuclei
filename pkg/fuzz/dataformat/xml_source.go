@@ -238,10 +238,6 @@ func (n *xmlNode) textSpan() (xmlSpan, bool) {
 	return xmlSpan{}, false
 }
 
-func xmlPath(segments ...string) string {
-	return strings.Join(segments, xmlPathSeparator)
-}
-
 func appendXMLPath(path string, segments ...string) string {
 	if path == "" {
 		return strings.Join(segments, xmlPathSeparator)
