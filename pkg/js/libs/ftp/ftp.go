@@ -139,13 +139,13 @@ func (c *Client) IsFTP() (FTPResponse, error) {
 	if code != 220 {
 		return FTPResponse{Banner: message, Code: code}, nil
 	}
-	// SMTP also greets with 220, so the greeting alone does not say this is FTP.
-	// NOOP is an FTP command and nothing else answers it with a completion.
+	// SMTP also greets with 220 and answers NOOP with 250, so only FTP's own
+	// 200 completion identifies the service.
 	noopCode, _, err := command(conversation, "NOOP")
 	if err != nil {
 		return FTPResponse{}, err
 	}
-	return FTPResponse{IsFTP: noopCode/100 == 2, Banner: message, Code: noopCode}, nil
+	return FTPResponse{IsFTP: noopCode == 200, Banner: message, Code: noopCode}, nil
 }
 
 // Login logs in with the given credentials over plain FTP.
@@ -335,6 +335,10 @@ func command(conversation *replies, line string) (int, string, error) {
 // default, which the scan can replace, with the host named for SNI.
 func tlsConfigFor(host string) *tls.Config {
 	config := fastdialer.DefaultTLSConfig.Clone()
+	// The default configuration offers HTTP/1.1 over ALPN, which belongs to a
+	// web handshake: a server that refuses the offer fails the upgrade before
+	// authentication. An FTP handshake offers no protocol at all.
+	config.NextProtos = nil
 	if config.ServerName == "" {
 		config.ServerName = host
 	}
