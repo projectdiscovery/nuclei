@@ -1,14 +1,26 @@
 package runner
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/loader"
+	"github.com/projectdiscovery/nuclei/v3/pkg/core"
+	"github.com/projectdiscovery/nuclei/v3/pkg/input/targetprofile"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	httpprotocol "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
+	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -82,4 +94,103 @@ func TestSharedRunProgressForwardsUnresolvedCounter(t *testing.T) {
 	plain := &sharedRunProgress{Progress: &recordedProgress{}}
 	require.NotPanics(t, func() { plain.IncrementSkippedUnresolved(1) })
 	require.Zero(t, plain.SkippedUnresolved())
+}
+
+const autoTechTemplateYAML = `id: tech-detect
+info:
+  name: Tech detect
+  author: pdteam
+  severity: info
+  tags: tech
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+
+type techDetectExecuter struct{}
+
+func (techDetectExecuter) Compile() error { return nil }
+func (techDetectExecuter) Requests() int  { return 1 }
+func (techDetectExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
+	ctx.LogEvent(&output.InternalWrappedEvent{Results: []*output.ResultEvent{{
+		TemplateID: "tech-detect", MatcherName: "nginx", MatcherStatus: true,
+	}}})
+	return true, nil
+}
+func (techDetectExecuter) ExecuteWithResults(*scan.ScanContext) ([]*output.ResultEvent, error) {
+	return nil, nil
+}
+
+// A scan with -auto-tech binds the tech it detects to the profiles of the
+// targets it ran on. A resumed scan cannot pass -auto-tech with -resume, so its
+// digest is the plain target list. The checkpoint written after the scan must
+// keep that digest, or resuming the same list drops the progress.
+func TestAutoTechCheckpointKeepsDigestOfThePlainTargetList(t *testing.T) { //nolint:paralleltest // shared DefaultConfig
+	root := t.TempDir()
+	cfg := config.DefaultConfig
+	oldRoot := cfg.TemplatesDirectory
+	t.Cleanup(func() { cfg.SetTemplatesDir(oldRoot) })
+	cfg.SetTemplatesDir(root)
+
+	path := filepath.Join(root, "http", "tech-detect.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(autoTechTemplateYAML), 0o600))
+
+	options := types.DefaultOptions()
+	options.ExecutionId = t.Name()
+	options.Templates = []string{path}
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executorOpts := &protocols.ExecutorOptions{
+		Options:   options,
+		Logger:    options.Logger,
+		Parser:    templates.NewParser(),
+		ResumeCfg: types.NewResumeCfg(),
+	}
+	store, err := loader.New(loader.NewConfig(options, disk.NewCatalog(root), executorOpts))
+	require.NoError(t, err)
+	require.NoError(t, store.LoadTemplatesOnlyMetadata())
+	require.Len(t, store.Templates(), 1)
+
+	template := store.Templates()[0]
+	template.Executer = techDetectExecuter{}
+	template.TotalRequests = 1
+
+	profiles := targetprofile.NewRegistry(t.TempDir())
+	input := profiledInput{
+		InputProvider: &inputsProvider{inputs: []string{"https://a.example"}},
+		profiles:      profiles,
+	}
+	before := inputsDigest(input)
+	require.False(t, profiles.Scoped())
+
+	resumeCfg := types.NewResumeCfg()
+	resumeCfg.ResumeFrom["tech-detect"] = &types.ResumeInfo{InFlight: map[uint32]struct{}{0: {}}}
+	runner := &Runner{
+		options:       options,
+		Logger:        options.Logger,
+		inputProvider: input,
+		resumeCfg:     resumeCfg,
+	}
+
+	engine := core.New(options)
+	engine.SetExecuterOptions(executorOpts)
+	_, err = runner.executeWithDetectedTech(executorOpts, store, engine)
+	require.NoError(t, err)
+	require.True(t, profiles.Scoped(), "the detected tech narrowed the target profiles")
+
+	checkpoint := filepath.Join(t.TempDir(), "resume.cfg")
+	require.NoError(t, runner.SaveResumeConfig(checkpoint))
+	data, err := os.ReadFile(checkpoint)
+	require.NoError(t, err)
+
+	saved := types.NewResumeCfg()
+	require.NoError(t, json.Unmarshal(data, &saved))
+	saved.Compile()
+	dropped, mismatch := saved.ApplyInputsDigest(before)
+	require.False(t, mismatch, "resuming the same target list keeps the saved progress")
+	require.Zero(t, dropped)
+	require.Contains(t, saved.ResumeFrom, "tech-detect")
 }
