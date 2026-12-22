@@ -581,14 +581,14 @@ type ValueAnalysis struct {
 // It reads the value the way the renderer does, so a caller can work out which
 // values have to be evaluated before it, and which of them can be kept.
 func AnalyzeValue(data string) ValueAnalysis {
-	return analyzeValue(data, nil)
+	return analyzeValue(data, nil, "")
 }
 
-func analyzeValue(data string, declared map[string]struct{}) ValueAnalysis {
+func analyzeValue(data string, declared map[string]struct{}, self string) ValueAnalysis {
 	matches, complete := scanVariableMatches(data)
 
 	return ValueAnalysis{
-		Names:       referencedNames(data, matches, declared),
+		Names:       referencedNames(data, matches, declared, self),
 		CallsHelper: callsHelper(matches),
 		Complete:    complete,
 	}
@@ -609,7 +609,15 @@ func ReferencedNames(data string) []string {
 // declared key reads only that key, so the expression tokens of a hyphenated
 // key such as {{x-csrf-token}} are not reported as separate reads.
 func ReferencedNamesWithDeclared(data string, declared map[string]struct{}) []string {
-	return analyzeValue(data, declared).Names
+	return analyzeValue(data, declared, "").Names
+}
+
+// ReferencedNamesForValue is ReferencedNamesWithDeclared for one variable's
+// value. A marker whose whole text is self names the variable itself, so it is
+// not a plain placeholder: the names its expression reads are reported, or the
+// value would be evaluated before the variables it needs.
+func ReferencedNamesForValue(data string, declared map[string]struct{}, self string) []string {
+	return analyzeValue(data, declared, self).Names
 }
 
 // CallsHelper reports whether any marker in data calls a helper. A helper can
@@ -620,8 +628,8 @@ func CallsHelper(data string) bool {
 }
 
 // referencedNames returns the names the markers in matches read.
-func referencedNames(data string, matches [][]string, declared map[string]struct{}) []string {
-	reads := braceReferences(data, matches, declared)
+func referencedNames(data string, matches [][]string, declared map[string]struct{}, self string) []string {
+	reads := braceReferences(data, matches, declared, self)
 	reads = append(reads, sectionReferences(data)...)
 	slices.SortStableFunc(reads, func(a, b referencedName) int { return a.pos - b.pos })
 
@@ -664,7 +672,7 @@ func callsHelper(matches [][]string) bool {
 
 // braceReferences returns the names read by the {{ }} markers in data, whose
 // matches are the ones scanVariableMatches found.
-func braceReferences(data string, matches [][]string, declared map[string]struct{}) []referencedName {
+func braceReferences(data string, matches [][]string, declared map[string]struct{}, self string) []referencedName {
 	var reads []referencedName
 
 	// Markers are returned in order, so each one is found after the last.
@@ -688,8 +696,12 @@ func braceReferences(data string, matches [][]string, declared map[string]struct
 		// "{{x-csrf-token}}" as a subtraction and would report "token" as a
 		// dependency, which closes a cycle when a declared key of that spelling
 		// exists, even though the renderer substitutes the whole name by exact
-		// lookup.
-		if _, isDeclared := declared[match[1]]; isDeclared || markerNameOnly(match[1]) {
+		// lookup. A marker that names the value being read is the exception, and
+		// it stays one when the name is spelled with a hyphen or a dot: while
+		// that value is being evaluated its exact key is missing, so the renderer
+		// falls back to the expression the text parses to and the operands are
+		// dependencies.
+		if _, isDeclared := declared[match[1]]; match[1] != self && (isDeclared || markerNameOnly(match[1])) {
 			reads = append(reads, referencedName{pos: pos, name: match[1]})
 
 			continue
@@ -712,7 +724,7 @@ func braceReferences(data string, matches [][]string, declared map[string]struct
 				if nameOffset < 0 {
 					nameOffset = 0
 				}
-				nestedReads = braceReferences(match[1], nestedMatches, declared)
+				nestedReads = braceReferences(match[1], nestedMatches, declared, "")
 				for index := range nestedReads {
 					nestedReads[index].pos += pos + nameOffset
 				}
