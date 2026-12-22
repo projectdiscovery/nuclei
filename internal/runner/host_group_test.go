@@ -207,6 +207,18 @@ func TestPinnedTargetReachabilityUsesProbeKey(t *testing.T) {
 	require.False(t, idx.Allow(web, other))
 }
 
+func TestProbeHostAndPortDialsPinnedIP(t *testing.T) {
+	plain := &contextargs.MetaInput{Input: "app.test:8443"}
+	host, port := probeHostAndPort(plain)
+	require.Equal(t, "app.test", host)
+	require.Equal(t, "8443", port)
+
+	pinned := &contextargs.MetaInput{Input: "app.test:8443", CustomIP: "127.0.0.2"}
+	host, port = probeHostAndPort(pinned)
+	require.Equal(t, "127.0.0.2", host, "the pinned ip is dialed, not the hostname")
+	require.Equal(t, "8443", port)
+}
+
 func TestTemplatesForHostGroupSkipsUniversal(t *testing.T) {
 	web := &templates.Template{ID: "web", RequestsHTTP: []*http.Request{{}}}
 	univ := &templates.Template{ID: "univ", RequestsNetwork: []*network.Request{{Port: ""}}}

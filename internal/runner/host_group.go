@@ -172,6 +172,20 @@ func partitionTemplates(all []*templates.Template) (web, network, universal, sel
 	return
 }
 
+// probeHostAndPort returns the host to dial for mi and its explicit port.
+// Executors dial a pinned target's ip, so that ip is probed instead of the
+// hostname, which may resolve elsewhere.
+func probeHostAndPort(mi *contextargs.MetaInput) (host, explicitPort string) {
+	host, explicitPort = hostAndExplicitPort(mi.Target())
+	if host == "" {
+		host, explicitPort = hostAndExplicitPort(mi.Input)
+	}
+	if mi.CustomIP != "" {
+		host = mi.CustomIP
+	}
+	return host, explicitPort
+}
+
 // buildHostReachability probes each target once, then returns an index for
 // single-pass filtering plus host groups for logging/estimates.
 //
@@ -264,10 +278,7 @@ func (r *Runner) buildHostReachability(tpls []*templates.Template, httpHelper *i
 	}, len(targets))
 
 	for i, mi := range targets {
-		host, explicitPort := hostAndExplicitPort(mi.Target())
-		if host == "" {
-			host, explicitPort = hostAndExplicitPort(mi.Input)
-		}
+		host, explicitPort := probeHostAndPort(mi)
 		hostMeta[i].mi = mi
 		hostMeta[i].host = host
 		hostMeta[i].explicitPort = explicitPort
