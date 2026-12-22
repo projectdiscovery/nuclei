@@ -420,7 +420,8 @@ func xmlLastSegment(path string) string {
 
 // restoreDeclarations puts the namespace declarations the decoder took out of
 // the map back into a document rebuilt from it, so a rebuilt document keeps
-// them the way it did before they stopped being fuzz points.
+// them the way it did before they stopped being fuzz points. The values come
+// back decoded, so they are escaped the way the encoder writes an attribute.
 func (s *xmlSource) restoreDeclarations(body map[string]interface{}) {
 	for path, value := range s.decls {
 		segments := strings.Split(path, xmlPathSeparator)
@@ -431,7 +432,7 @@ func (s *xmlSource) restoreDeclarations(body map[string]interface{}) {
 		if !ok {
 			continue
 		}
-		element[segments[len(segments)-1]] = value
+		element[segments[len(segments)-1]] = EscapeXML(value, true)
 	}
 }
 
