@@ -1,8 +1,12 @@
 package dslmarkers
 
 import (
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -29,6 +33,8 @@ func TestResolve(t *testing.T) {
 		{expression: `md5('{{to_lower(name)}}')`, want: `md5('alice')`},
 		{expression: `contains(body, '{{quote}}')`, want: `contains(body, 'a\'b')`},
 		{expression: `concat("{{double}}", "x")`, want: `concat("a\"b", "x")`},
+		{expression: `contains(body, '{{concat("a\"b", name)}}')`, want: `contains(body, 'a"balice')`},
+		{expression: `contains(body, "{{concat('a\'b', name)}}")`, want: `contains(body, "a'balice")`},
 		{expression: `status_code == 200`, want: ``},
 	} {
 		t.Run(tc.expression, func(t *testing.T) {
@@ -139,9 +145,21 @@ func TestResolveReplacesMarkerWithBracesInArguments(t *testing.T) {
 // expression has to be rendered without them, and the value it produces has to
 // be escaped for the literal it goes back into.
 func TestResolveDecodesLiteralEscapes(t *testing.T) {
-	resolved, err := Resolve(`to_upper("{{to_lower(\"alice\")}}")`, map[string]interface{}{}, nil)
-	require.NoError(t, err)
-	require.Equal(t, `to_upper("alice")`, resolved)
+	for _, tc := range []struct {
+		expression string
+		want       string
+	}{
+		{expression: `to_upper("{{to_lower(\"alice\")}}")`, want: `to_upper("alice")`},
+		{expression: `to_upper("{{to_lower(\'alice\')}}")`, want: `to_upper("alice")`},
+		{expression: `to_upper('{{to_lower(\"alice\")}}')`, want: `to_upper('alice')`},
+		{expression: `to_upper("{{concat(\"it's\", 'it\'s')}}")`, want: `to_upper("it'sit's")`},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			resolved, err := Resolve(tc.expression, map[string]interface{}{}, nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, resolved)
+		})
+	}
 }
 
 // TestResolveDoubleQuotedMarkerWithBraces covers a marker inside a double-quoted
@@ -157,6 +175,109 @@ func TestResolveDoubleQuotedMarkerWithBraces(t *testing.T) {
 	require.Equal(t, `contains(body, "{alice")`, resolved)
 }
 
+// TestResolveDoubleQuotedMarkerWithBracePairs covers a marker inside a
+// double-quoted literal whose helper argument holds a whole brace pair. The
+// pair belongs to the argument string, not to the marker's closing braces.
+func TestResolveDoubleQuotedMarkerWithBracePairs(t *testing.T) {
+	data := map[string]interface{}{"name": "alice"}
+
+	for _, tc := range []struct {
+		expression string
+		want       string
+	}{
+		{expression: `contains(body, "{{concat(\"}}\", name)}}")`, want: `contains(body, "}}alice")`},
+		{expression: `to_upper("{{concat(\"{{\", name)}}")`, want: `to_upper("{{alice")`},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			require.True(t, HasMarkers(tc.expression))
+
+			resolved, err := Resolve(tc.expression, data, nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, resolved)
+		})
+	}
+}
+
+// TestResolveDoubleQuotedMarkerWithEscapedHelperQuotes covers a marker whose
+// double-quoted helper arguments hold escaped quotes beside braces. The outer
+// literal's escape pairs have to be read before the helper string boundaries
+// are tracked, so an escaped quote does not end the helper string early.
+func TestResolveDoubleQuotedMarkerWithEscapedHelperQuotes(t *testing.T) {
+	data := map[string]interface{}{"name": "alice"}
+
+	for _, tc := range []struct {
+		expression string
+		want       string
+	}{
+		{expression: `to_upper("{{concat(\"\\\"{\", name)}}")`, want: `to_upper("\"{alice")`},
+		{expression: `contains(body, "{{concat(\"{\\\"\", name)}}")`, want: `contains(body, "{\"alice")`},
+		{expression: `contains(body, "{{concat(\"{\\\"key\\\":\\\"\", name)}}")`, want: `contains(body, "{\"key\":\"alice")`},
+		{expression: `contains(body, "{{concat(\"{\\\"a\\\"\", name)}}")`, want: `contains(body, "{\"a\"alice")`},
+	} {
+		t.Run(tc.expression, func(t *testing.T) {
+			require.True(t, HasMarkers(tc.expression))
+
+			resolved, err := Resolve(tc.expression, data, nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, resolved)
+
+			present, marked, err := ResolveIfPresent(tc.expression, data, nil)
+			require.NoError(t, err)
+			require.True(t, marked)
+			require.Equal(t, tc.want, present)
+		})
+	}
+}
+
+// TestResolveIfPresentSkipsScanWithoutMarkers covers the fast path for the
+// common marker-free expression: the call must not scan or allocate.
+func TestResolveIfPresentSkipsScanWithoutMarkers(t *testing.T) {
+	data := map[string]interface{}{"body": "admin"}
+	expression := `contains(body, 'admin')`
+
+	allocs := testing.AllocsPerRun(100, func() {
+		resolved, marked, err := ResolveIfPresent(expression, data, nil)
+		if err != nil || marked || resolved != expression {
+			t.Fatalf("unexpected result: resolved=%q marked=%v err=%v", resolved, marked, err)
+		}
+	})
+	require.Zero(t, allocs)
+}
+
+// TestResolveIfPresent covers the combined check-and-resolve path callers use.
+// It reports no markers for an expression without any inside a literal,
+// resolves the ones it holds, and reports an error when a marker has to be
+// refused for sitting outside a literal.
+func TestResolveIfPresent(t *testing.T) {
+	data := map[string]interface{}{"name": "alice"}
+
+	for _, tc := range []struct {
+		name         string
+		expression   string
+		wantResolved string
+		wantMarked   bool
+		wantErr      string
+	}{
+		{name: "no markers", expression: `to_upper(name)`, wantResolved: `to_upper(name)`},
+		{name: "marker", expression: `to_upper('{{name}}')`, wantResolved: `to_upper('alice')`, wantMarked: true},
+		{name: "marker outside literal only", expression: `{{name}}`, wantResolved: `{{name}}`},
+		{name: "marker outside and inside literal", expression: `{{name}} == '{{name}}'`, wantMarked: true, wantErr: "not inside a string literal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolved, marked, err := ResolveIfPresent(tc.expression, data, nil)
+			require.Equal(t, tc.wantMarked, marked)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+
+				return
+			}
+
+			require.NoError(t, err)
+			require.Equal(t, tc.wantResolved, resolved)
+		})
+	}
+}
+
 // TestResolveDecodesBackslashEscapes covers a marker whose text holds an escaped
 // backslash. Decoding the literal's escapes first keeps one backslash in the
 // value, rather than doubling it on the way through.
@@ -166,6 +287,60 @@ func TestResolveDecodesBackslashEscapes(t *testing.T) {
 	resolved, err := Resolve(`to_upper("{{concat(\"a\\\\b\", x)}}")`, data, nil)
 	require.NoError(t, err)
 	require.Equal(t, `to_upper("a\\bx")`, resolved)
+}
+
+// TestPlainKeyWithApostropheIsAMarker covers a key that holds an apostrophe: it
+// is not a helper argument, so the marker's closing pair still ends it.
+func TestPlainKeyWithApostropheIsAMarker(t *testing.T) {
+	expression := `contains(body, "{{user's {x} key}}")`
+	require.True(t, HasMarkers(expression), expression)
+
+	resolved, err := Resolve(expression, map[string]interface{}{"user's {x} key": "alice"}, nil)
+	require.NoError(t, err)
+	require.Equal(t, `contains(body, "alice")`, resolved)
+}
+
+// TestResolveReadsTheMarkerAfterBracesInSeparateArguments covers a candidate that
+// pairs the closing braces of one argument with the opening braces of the next:
+// it is not a marker, and the real marker in the following argument still
+// resolves.
+func TestResolveReadsTheMarkerAfterBracesInSeparateArguments(t *testing.T) {
+	data := map[string]interface{}{"name": "alice"}
+
+	got, err := Resolve(`concat('{{', '}}', '{{name}}')`, data, &dsl.EvalContext{Options: &types.Options{}})
+	require.NoError(t, err, "braces split across arguments are not a marker")
+	require.Equal(t, `concat('{{', '}}', 'alice')`, got)
+}
+
+// TestMarkersInLiteralsDoesNotRescanARunOfOpeners covers a literal that opens
+// many markers and never closes one: the scan must not restart at the end of the
+// literal for every opener, which is quadratic in the run length.
+func TestMarkersInLiteralsDoesNotRescanARunOfOpeners(t *testing.T) {
+	expression := `concat('` + strings.Repeat("{{", 60000) + `')`
+
+	start := time.Now()
+	markers := markersInLiterals(expression, findStringLiteralSpans(expression))
+	elapsed := time.Since(start)
+
+	require.Empty(t, markers, "an opener with no closing pair is not a marker")
+	require.Less(t, elapsed, time.Second, "the literal is scanned once, not once per opener")
+}
+
+// TestMarkersInLiteralsDoesNotRescanWhenTheRunFinallyCloses covers the same run
+// with one closing pair at the end: every opener in the run fails to close, and
+// without a single pass each one rescans the rest of the literal, which is
+// quadratic in the run length.
+func TestMarkersInLiteralsDoesNotRescanWhenTheRunFinallyCloses(t *testing.T) {
+	expression := `concat('` + strings.Repeat("{{", 60000) + `}}')`
+
+	start := time.Now()
+	markers := markersInLiterals(expression, findStringLiteralSpans(expression))
+	elapsed := time.Since(start)
+
+	// Only the innermost opener of the run closes; the rest stay open.
+	require.Len(t, markers, 1)
+	require.Equal(t, strings.LastIndex(expression, "{{"), markers[0].start)
+	require.Less(t, elapsed, time.Second, "the literal is scanned once, not once per opener")
 }
 
 // TestResolveLeavesAnEscapedOpenerAlone covers a span whose inner opener is
