@@ -407,6 +407,52 @@ const enterSubmitPage = `<html><head><title>Login</title></head><body>
   });
 </script></body></html>`
 
+func TestLoginHeadless_SlowSubmitAfterClick(t *testing.T) {
+	requireChrome(t)
+
+	app := newJSLoginApp()
+	srv := httptest.NewServer(func() http.Handler {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = fmt.Fprint(w, disabledSubmitPage)
+				return
+			}
+			_ = r.ParseForm()
+			time.Sleep(2 * time.Second)
+			if r.PostFormValue("email") != "dave@example.com" || r.PostFormValue("password") != "p@ss" {
+				_, _ = fmt.Fprint(w, disabledSubmitPage)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "sess-dave", Path: "/"})
+			app.mu.Lock()
+			app.sessions["sess-dave"] = true
+			app.mu.Unlock()
+			http.Redirect(w, r, "/dashboard", http.StatusFound)
+		})
+		mux.HandleFunc("/dashboard", app.handleDashboard)
+		return mux
+	}())
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	session, err := LoginHeadless(ctx, Config{
+		LoginURL:   srv.URL + "/login",
+		Username:   "dave@example.com",
+		Password:   "p@ss",
+		SettleTime: 500 * time.Millisecond,
+	})
+	require.NoError(t, err, "a slow response after clicking submit must not trigger a stale Enter fallback")
+
+	names := map[string]string{}
+	for _, c := range session.Cookies {
+		names[c.Name] = c.Value
+	}
+	require.Contains(t, names, "session")
+}
+
 func TestLoginHeadless_EnterSubmitFallback(t *testing.T) {
 	requireChrome(t)
 

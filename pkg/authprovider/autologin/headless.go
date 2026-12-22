@@ -553,13 +553,18 @@ func submitForm(page *rod.Page, fallbackField *rod.Element, settle time.Duration
 	}
 	if btn := findVisible(page, `button[type="submit"]`, `input[type="submit"]`, `button:not([type])`, `[role="button"]`); btn != nil {
 		// Bound the interactable-wait so a permanently-disabled button can't hang
-		// the whole login; on failure we fall through to Enter-to-submit.
+		// the whole login; on failure we fall through to Enter-to-submit. Keep the
+		// timeout off the click itself: a click that submits waits for the new page
+		// to load, which can outlast settle on a slow machine.
 		clickErr := rod.Try(func() {
-			b := btn.Timeout(clickTimeout)
-			b.MustWaitInteractable()
-			_ = b.ScrollIntoView()
-			b.MustClick()
+			btn.Timeout(clickTimeout).MustWaitInteractable()
 		})
+		if clickErr == nil {
+			clickErr = rod.Try(func() {
+				_ = btn.ScrollIntoView()
+				btn.MustClick()
+			})
+		}
 		if clickErr == nil {
 			return nil
 		}
