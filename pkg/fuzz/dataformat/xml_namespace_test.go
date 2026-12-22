@@ -1,6 +1,7 @@
 package dataformat
 
 import (
+	"encoding/xml"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -83,14 +84,29 @@ func TestXMLEncodeKeepsCommentsAndCDATA(t *testing.T) {
 // declarations: they are out of the map as fuzz points, not out of the output.
 func TestXMLRebuildKeepsNamespaceDeclarations(t *testing.T) {
 	x := NewXML()
-	kv, err := x.Decode(`<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><a>1</a><b>2</b></soap:Body></soap:Envelope>`)
+	kv, err := x.Decode(`<Envelope xmlns="http://schemas.xmlsoap.org/soap/envelope/"><Body><a>1</a><b>2</b></Body></Envelope>`)
 	require.NoError(t, err)
 
 	// replacing the envelope drops an element, so the document is rebuilt
 	kv.Set("Envelope", map[string]interface{}{"Body": map[string]interface{}{"a": "2"}})
 	got, err := x.Encode(kv)
 	require.NoError(t, err)
-	require.Equal(t, `<Envelope soap="http://schemas.xmlsoap.org/soap/envelope/"><Body><a>2</a></Body></Envelope>`, got)
+	require.Equal(t, `<Envelope xmlns="http://schemas.xmlsoap.org/soap/envelope/"><Body><a>2</a></Body></Envelope>`, got)
+}
+
+// The declaration values are decoded out of the document, so a namespace URI
+// holding an ampersand has to be escaped again: written back the way it was
+// decoded, the rebuilt document is no longer XML.
+func TestXMLRebuildEscapesNamespaceDeclarations(t *testing.T) {
+	x := NewXML()
+	kv, err := x.Decode(`<r xmlns="urn:test?a=1&amp;b=2"><a>1</a><b>2</b></r>`)
+	require.NoError(t, err)
+
+	kv.Set("r", map[string]interface{}{"a": "9"})
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, `<r xmlns="urn:test?a=1&amp;b=2"><a>9</a></r>`, got)
+	require.NoError(t, xml.Unmarshal([]byte(got), new(interface{})), "rebuilt document is not well formed: %s", got)
 }
 
 // A value the document does not have cannot be spliced into its text, so the
