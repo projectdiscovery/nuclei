@@ -95,7 +95,9 @@ func TestSaveResumeConfigReportsUnwritableDirectory(t *testing.T) {
 
 	err := resumeRunner(t, "first").SaveResumeConfig(path)
 	require.Error(t, err, "an unwritable directory must be reported")
-	require.ErrorContains(t, err, strconv.Quote(path), "the error names the file that was not written")
+	// the checkpoint's directory is created first, so a destination that cannot
+	// hold it is reported with the directory that could not be created
+	require.ErrorContains(t, err, strconv.Quote(dir), "the error names the path that was not written")
 	require.NoFileExists(t, path)
 }
 
