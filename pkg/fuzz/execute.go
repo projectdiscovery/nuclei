@@ -17,6 +17,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/unresolvedvars"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/errkit"
@@ -97,6 +98,12 @@ func (rule *Rule) Execute(input *ExecuteRuleInput) (err error) {
 	}
 	if input.BaseRequest == nil && input.Input.MetaInput.ReqResp == nil {
 		return errkit.Newf("rule not applicable: both base request and reqresp are nil for %v", input.Input.MetaInput.Input)
+	}
+	// a rule with unresolved variables can never build a request, so it is
+	// skipped and counted like any other request with unresolved variables
+	if rule.unresolvedErr != nil {
+		unresolvedvars.Skip(rule.options.Progress, rule.options.Options, rule.options.TemplateID, input.Input.MetaInput.Input, rule.unresolvedErr)
+		return nil
 	}
 
 	var finalComponentList []component.Component
@@ -459,6 +466,8 @@ func (rule *Rule) executeRuleValues(input *ExecuteRuleInput, ruleComponent compo
 
 // Compile compiles a fuzzing rule and initializes it for operation
 func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *protocols.ExecutorOptions) error {
+	// a recompiled rule must not keep the result of an earlier compile
+	rule.unresolvedErr = nil
 	// If a payload generator is specified from base request, use it
 	// for payload values.
 	if generator != nil {
@@ -506,7 +515,10 @@ func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *proto
 	for _, key := range rule.Keys {
 		evaluatedKey, err := rule.evaluateVars(key)
 		if err != nil {
-			return errors.Wrap(err, "could not evaluate key")
+			if err := rule.compileVarsError(err, "could not evaluate key"); err != nil {
+				return err
+			}
+			continue
 		}
 
 		rule.keysMap[strings.ToLower(evaluatedKey)] = struct{}{}
@@ -516,7 +528,10 @@ func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *proto
 	for _, value := range rule.ValuesRegex {
 		evaluatedValue, err := rule.evaluateVars(value)
 		if err != nil {
-			return errors.Wrap(err, "could not evaluate value regex")
+			if err := rule.compileVarsError(err, "could not evaluate value regex"); err != nil {
+				return err
+			}
+			continue
 		}
 
 		compiled, err := regexp.Compile(evaluatedValue)
@@ -531,7 +546,10 @@ func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *proto
 	for _, value := range rule.KeysRegex {
 		evaluatedValue, err := rule.evaluateVars(value)
 		if err != nil {
-			return errors.Wrap(err, "could not evaluate key regex")
+			if err := rule.compileVarsError(err, "could not evaluate key regex"); err != nil {
+				return err
+			}
+			continue
 		}
 
 		compiled, err := regexp.Compile(evaluatedValue)
@@ -553,16 +571,32 @@ func (rule *Rule) Compile(generator *generators.PayloadGenerator, options *proto
 
 		evalReplaceRegex, err := rule.evaluateVars(rule.ReplaceRegex)
 		if err != nil {
-			return errors.Wrap(err, "could not evaluate replace regex")
-		}
+			if err := rule.compileVarsError(err, "could not evaluate replace regex"); err != nil {
+				return err
+			}
+		} else {
+			compiled, err := regexp.Compile(evalReplaceRegex)
+			if err != nil {
+				return errors.Wrap(err, "could not compile replace regex")
+			}
 
-		compiled, err := regexp.Compile(evalReplaceRegex)
-		if err != nil {
-			return errors.Wrap(err, "could not compile replace regex")
+			rule.replaceRegex = compiled
 		}
-
-		rule.replaceRegex = compiled
 	}
 
 	return nil
+}
+
+// compileVarsError returns the error for a rule value that failed to evaluate
+// at compile time. Unresolved variables fail validation, while scans keep the
+// rule and skip and count every execution instead.
+func (rule *Rule) compileVarsError(err error, message string) error {
+	if unresolvedvars.Is(err) {
+		if rule.options != nil && rule.options.Options != nil && rule.options.Options.Validate {
+			return errors.Wrap(err, message)
+		}
+		rule.unresolvedErr = errors.Wrap(err, message)
+		return nil
+	}
+	return errors.Wrap(err, message)
 }

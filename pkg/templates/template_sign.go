@@ -93,6 +93,7 @@ func getTemplate(templatePath string) (*Template, []byte, error) {
 		Catalog:      catalog,
 		Options:      defaultOpts,
 		TemplatePath: templatePath,
+		Parser:       NewParser(),
 	}
 	bin, err := os.ReadFile(templatePath)
 	if err != nil {
