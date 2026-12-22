@@ -447,13 +447,6 @@ func escapeDelimiter(value string, span xmlSpan) string {
 	return strings.ReplaceAll(value, "'", "&#39;")
 }
 
-func xmlLastSegment(path string) string {
-	if i := strings.LastIndex(path, xmlPathSeparator); i >= 0 {
-		return path[i+len(xmlPathSeparator):]
-	}
-	return path
-}
-
 // restoreDeclarations puts the namespace declarations the decoder took out of
 // the map back into a document rebuilt from it, so a rebuilt document keeps
 // them the way it did before they stopped being fuzz points. The values come
