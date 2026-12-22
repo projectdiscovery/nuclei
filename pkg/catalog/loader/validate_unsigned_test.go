@@ -204,3 +204,95 @@ workflows:
 		require.NoError(t, store.ValidateTemplates())
 	})
 }
+
+const unsignedCodeTemplate = `id: unsigned-code-validate
+
+info:
+  name: Unsigned code validate
+  author: pdteam
+  severity: info
+
+code:
+  - engine:
+      - sh
+      - -c
+    source: "echo hello"
+`
+
+const unsignedJavascriptTemplate = `id: unsigned-javascript-validate
+
+info:
+  name: Unsigned javascript validate
+  author: pdteam
+  severity: info
+
+javascript:
+  - code: |
+      let value = 1;
+`
+
+// TestValidateTemplatesWarnsOnUnsignedCodeTemplate covers a template the scan
+// refuses whatever -disable-unsigned-templates says: code templates run
+// arbitrary commands, so an unsigned one is always skipped. Validation says so
+// and still passes, because signing is a later step and nuclei-templates
+// validates its templates before they are signed.
+func TestValidateTemplatesWarnsOnUnsignedCodeTemplate(t *testing.T) {
+	templatePath := filepath.Join(t.TempDir(), "unsigned-code-validate.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(unsignedCodeTemplate), 0o600))
+
+	store, output := newValidateStore(t, "loader-unsigned-code", templatePath)
+	store.config.ExecutorOptions.Options.DisableUnsignedTemplates = false
+
+	require.NoError(t, store.ValidateTemplates(), "an unsigned template is well formed, and signing is a later step")
+	require.Contains(t, output.String(), "would be skipped by the scan")
+	require.Contains(t, output.String(), "unsigned-code-validate")
+	require.Contains(t, output.String(), "Unsigned code template")
+}
+
+// TestValidateTemplatesWarnsOnUnsignedJavascriptTemplate covers the second gate
+// the scan applies regardless of -disable-unsigned-templates: an unsigned
+// javascript template exposes Go-backed modules through the runtime, so it is
+// always skipped. The warning names it; the exit stays zero.
+func TestValidateTemplatesWarnsOnUnsignedJavascriptTemplate(t *testing.T) {
+	templatePath := filepath.Join(t.TempDir(), "unsigned-javascript-validate.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(unsignedJavascriptTemplate), 0o600))
+
+	store, output := newValidateStore(t, "loader-unsigned-javascript", templatePath)
+	store.config.ExecutorOptions.Options.DisableUnsignedTemplates = false
+
+	require.NoError(t, store.ValidateTemplates())
+	require.Contains(t, output.String(), "would be skipped by the scan")
+	require.Contains(t, output.String(), "unsigned-javascript-validate")
+	require.Contains(t, output.String(), "Unsigned javascript template")
+}
+
+const unsignedRequestSignatureTemplate = `id: unsigned-request-signature-validate
+
+info:
+  name: Unsigned request signature validate
+  author: pdteam
+  severity: info
+
+signature: aws
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+
+// TestValidateTemplatesWarnsOnUnsignedRequestSignatureTemplate covers the third
+// gate the scan applies regardless of -disable-unsigned-templates: a template
+// that signs its own requests is only run when it is verified.
+func TestValidateTemplatesWarnsOnUnsignedRequestSignatureTemplate(t *testing.T) {
+	templatePath := filepath.Join(t.TempDir(), "unsigned-request-signature-validate.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(unsignedRequestSignatureTemplate), 0o600))
+
+	store, output := newValidateStore(t, "loader-unsigned-request-signature", templatePath)
+	store.config.ExecutorOptions.Options.DisableUnsignedTemplates = false
+
+	require.NoError(t, store.ValidateTemplates())
+	require.Contains(t, output.String(), "would be skipped by the scan")
+	require.Contains(t, output.String(), "unsigned-request-signature-validate")
+	require.Contains(t, output.String(), "signs its requests")
+}

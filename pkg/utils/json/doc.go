@@ -3,7 +3,8 @@
 // On supported platforms; Linux, Darwin, or Windows on amd64, or on arm64 with
 // Go >= 1.20 and <= 1.26, the package uses the high-performance [sonic] library.
 // On any other systems, it gracefully falls back to using the [go-json]
-// implementation.
+// implementation. On amd64 CPUs without PCLMULQDQ, SSSE3, or POPCNT, which
+// sonic's native code requires, it uses the standard [encoding/json] package.
 //
 // This package acts as a wrapper around the underlying JSON APIs, offering
 // standard operations such as marshaling, unmarshalling, and working with JSON

@@ -3,6 +3,7 @@ package output
 import (
 	"fmt"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	json "github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
 
@@ -12,9 +13,15 @@ func (w *StandardWriter) formatJSON(output *ResultEvent) ([]byte, error) {
 	// (mongo, for one) cannot encode map[interface{}]interface{} values, and
 	// this must not depend on -omit-raw.
 	if len(output.Info.Metadata) > 0 {
+		if _, err := types.ToJSONMap(output.Info.Metadata); err != nil {
+			return nil, err
+		}
 		output.Info.Metadata = sanitizeMetadataForJSON(output.Info.Metadata)
 	}
 	if len(output.Metadata) > 0 {
+		if _, err := types.ToJSONMap(output.Metadata); err != nil {
+			return nil, err
+		}
 		output.Metadata = sanitizeMetadataForJSON(output.Metadata)
 	}
 	if !w.jsonReqResp { // don't show request-response in json if not asked

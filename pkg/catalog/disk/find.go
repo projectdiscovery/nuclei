@@ -35,7 +35,7 @@ func (c *DiskCatalog) GetTemplatesPath(definitions []string) ([]string, map[stri
 		if config.IsKnownConfigFile(t) {
 			continue
 		}
-		if strings.Contains(t, urlutil.SchemeSeparator) && config.IsTemplateURL(t) {
+		if strings.Contains(t, urlutil.SchemeSeparator) && config.IsRemoteTemplateURL(t) {
 			if _, ok := processed[t]; !ok {
 				processed[t] = true
 				allTemplates = append(allTemplates, t)
