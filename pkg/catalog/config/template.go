@@ -76,6 +76,10 @@ func templateExtension(pathOrURL string) string {
 		if ext := strings.ToLower(filepath.Ext(parsed.Path)); ext != "" {
 			return ext
 		}
+		// A file is sometimes named only in the query ("/download?file=t.yaml"),
+		// and the server does receive that. A fragment is never sent, so a name
+		// there describes nothing the server serves.
+		return strings.ToLower(filepath.Ext(parsed.RawQuery))
 	}
 	return strings.ToLower(filepath.Ext(pathOrURL))
 }
