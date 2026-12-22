@@ -3,6 +3,7 @@ package compiler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/projectdiscovery/goja"
@@ -125,6 +126,30 @@ func (c *Compiler) ExecuteWithOptions(ctx context.Context, program *goja.Program
 
 	// execute the script
 	results, err := ExecuteProgram(ctx, program, args, opts)
+	// A script may end on a promise. The value it settles on is its result, and a
+	// rejected or never-settling promise is a failed script rather than a success
+	// with the promise object as its response.
+	if err == nil && results != nil {
+		if promise, ok := results.Export().(*goja.Promise); ok {
+			switch promise.State() {
+			case goja.PromiseStateRejected:
+				err = fmt.Errorf("script returned a rejected promise: %v", promise.Result())
+			case goja.PromiseStatePending:
+				err = errors.New("script returned a promise that never settled")
+			default:
+				if result := promise.Result(); result != nil {
+					results = result
+				} else {
+					results = goja.Undefined()
+				}
+			}
+			if err != nil {
+				e := NewExecuteResult()
+				e["error"] = err.Error()
+				return e, err
+			}
+		}
+	}
 	if err != nil {
 		if val, ok := err.(*goja.Exception); ok {
 			if x := val.Unwrap(); x != nil {

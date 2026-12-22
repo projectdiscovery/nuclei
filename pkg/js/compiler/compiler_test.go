@@ -794,3 +794,37 @@ func (n *noopWriter) Write(data []byte, level levels.Level) {
 		n.Callback(data, level)
 	}
 }
+
+// A script that ends on a promise reports what the promise settles on: a
+// rejected promise is a script error, and a promise that never settles is a
+// failure too, instead of a success carrying the promise object.
+func TestExecutePromiseResult(t *testing.T) {
+	items := []struct {
+		name     string
+		source   string
+		wantErr  string
+		response string
+	}{
+		{name: "rejected", source: `(async () => { throw new Error("boom") })()`, wantErr: "rejected promise: Error: boom"},
+		{name: "rejected directly", source: `Promise.reject(new Error("nope"))`, wantErr: "rejected promise: Error: nope"},
+		{name: "never settles", source: `new Promise(() => {})`, wantErr: "never settled"},
+		{name: "fulfilled", source: `Promise.resolve(42)`, response: "42"},
+	}
+	for _, item := range items {
+		t.Run(item.name, func(t *testing.T) {
+			program, err := SourceAutoMode(item.source, false)
+			require.NoError(t, err)
+
+			result, err := New().ExecuteWithOptions(context.Background(), program, NewExecuteArgs(), &ExecuteOptions{})
+			if item.wantErr != "" {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), item.wantErr)
+				require.Contains(t, fmt.Sprint(result["error"]), item.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, item.response, fmt.Sprint(result["response"]))
+			require.Equal(t, true, result["success"])
+		})
+	}
+}
