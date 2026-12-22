@@ -27,6 +27,11 @@ func TestCookieComponentKeepsEveryCookie(t *testing.T) {
 			header: `sid=abc; session=good; session={"x":1}`,
 			want:   `sid=abczz; session=good`,
 		},
+		{
+			name:   "cookie text in a quoted value",
+			header: `sid=abc; consent="x; consent=off; z=y"; lang=en`,
+			want:   `sid=abczz; consent="x; consent=off; z=y"; lang=en`,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

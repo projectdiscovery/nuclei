@@ -3,6 +3,7 @@ package component
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/textproto"
 	"strings"
 
@@ -40,18 +41,19 @@ func (c *Cookie) Parse(req *retryablehttp.Request) (bool, error) {
 	// Read the header here: req.Cookies() leaves out a cookie whose value holds
 	// a quote, a backslash or a non-ASCII byte, and Rebuild would then remove it.
 	parsedCookies := mapsutil.NewOrderedMap[string, any]()
+	accepted := make(map[string]bool)
 	for _, header := range req.Header.Values("Cookie") {
 		for _, pair := range httputil.SplitCookieHeader(header) {
+			// Of cookies with the same name, one that Go accepts wins.
+			if cookies, err := http.ParseCookie(pair); err == nil && len(cookies) == 1 {
+				parsedCookies.Set(cookies[0].Name, cookies[0].Value)
+				accepted[cookies[0].Name] = true
+				continue
+			}
 			name, value, _ := strings.Cut(textproto.TrimString(pair), "=")
-			if name = textproto.TrimString(name); name != "" {
+			if name = textproto.TrimString(name); name != "" && !accepted[name] {
 				parsedCookies.Set(name, value)
 			}
-		}
-	}
-	// Of cookies with the same name, one that req.Cookies() returns wins.
-	for _, cookie := range req.Cookies() {
-		if parsedCookies.Has(cookie.Name) {
-			parsedCookies.Set(cookie.Name, cookie.Value)
 		}
 	}
 	if parsedCookies.Len() == 0 {
