@@ -546,3 +546,13 @@ func TestMatchDSLEmptyNeedleCoverageForVariants(t *testing.T) {
 	kept := compileDSLMatcher(t, "and", false, `starts_with(body, '{{empty}}', 'hello')`, `status_code == 200`)
 	require.True(t, kept.MatchDSL(data), "a variadic call with a needle left is still a check")
 }
+
+// TestMatchDSLEmptyNeedleKeepsStaticDateAsTime covers a static date literal
+// that follows a dropped empty needle: the date literal is not a marker and has
+// to keep the TIME type the expression language gave it.
+func TestMatchDSLEmptyNeedleKeepsStaticDateAsTime(t *testing.T) {
+	matcher := compileDSLMatcher(t, "and", false, `contains_all(body, '{{empty}}', '2026-12-17')`)
+
+	require.False(t, matcher.MatchDSL(map[string]interface{}{"empty": "", "body": "2026-12-17"}),
+		"a static date literal is not bound as the string it looks like")
+}
