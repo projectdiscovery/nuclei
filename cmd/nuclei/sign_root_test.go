@@ -133,3 +133,73 @@ http:
 	require.NoError(t, err)
 	require.Contains(t, string(signed), "# digest: ", "the template behind the symlinked root was not signed")
 }
+
+// runSignChild runs the command in a child process with the given -t value and
+// the signer keys, and returns its combined output.
+func runSignChild(t *testing.T, root, childEnv, testName, templates string) ([]byte, error) {
+	t.Helper()
+	keyDir, err := filepath.Abs(filepath.Join("..", "..", "pkg", "templates", "signer", "testdata"))
+	require.NoError(t, err)
+	tmp := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+testName+"$", "-test.count=1")
+	cmd.Dir = root
+	cmd.Env = isolatedNucleiStorageEnv(root, tmp, childEnv+"=1",
+		"NUCLEI_USER_CERTIFICATE="+filepath.Join(keyDir, "ci.crt"),
+		"NUCLEI_USER_PRIVATE_KEY="+filepath.Join(keyDir, "ci-private-key.pem"))
+	return cmd.CombinedOutput()
+}
+
+// A file root keeps the path that was selected, so a template reached through a
+// link named .yaml is still signed: resolving the link would change the name the
+// extension filter reads.
+func TestSignKeepsAFileAliasRoot(t *testing.T) {
+	const childEnv = "NUCLEI_SIGN_FILE_ALIAS_CHILD"
+	if os.Getenv(childEnv) == "1" {
+		os.Args = []string{os.Args[0], "-sign", "-t", "alias.yaml", "-nc", "-disable-update-check"}
+		main()
+		return
+	}
+
+	root := t.TempDir()
+	payload := filepath.Join(root, "payload.txt")
+	require.NoError(t, os.WriteFile(payload, []byte(`id: sign-file-alias
+info:
+  name: Sign through a file alias
+  author: pdteam
+  severity: info
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`), 0o600))
+	if err := os.Symlink(payload, filepath.Join(root, "alias.yaml")); err != nil {
+		t.Skipf("symlink creation is not reliable on all runners: %v", err)
+	}
+
+	output, err := runSignChild(t, root, childEnv, "TestSignKeepsAFileAliasRoot", "alias.yaml")
+	require.NoError(t, err, "%s", output)
+	signed, err := os.ReadFile(payload)
+	require.NoError(t, err)
+	require.Contains(t, string(signed), "# digest: ", "the template behind the file alias was not signed")
+}
+
+// A root that cannot be resolved is a failure, even when its name gives the
+// extension filter nothing to sign: the run must not report success.
+func TestSignFailsOnARootThatCannotBeResolved(t *testing.T) {
+	const childEnv = "NUCLEI_SIGN_UNRESOLVED_ROOT_CHILD"
+	if os.Getenv(childEnv) == "1" {
+		os.Args = []string{os.Args[0], "-sign", "-t", "dangling", "-nc", "-disable-update-check"}
+		main()
+		return
+	}
+
+	root := t.TempDir()
+	if err := os.Symlink(filepath.Join(root, "gone"), filepath.Join(root, "dangling")); err != nil {
+		t.Skipf("symlink creation is not reliable on all runners: %v", err)
+	}
+
+	output, err := runSignChild(t, root, childEnv, "TestSignFailsOnARootThatCannotBeResolved", "dangling")
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr, "%s", output)
+	require.NotZero(t, exitErr.ExitCode())
+}

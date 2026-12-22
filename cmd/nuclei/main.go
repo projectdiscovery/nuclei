@@ -112,18 +112,25 @@ func main() {
 		}
 		for _, item := range options.Templates {
 			root, err := filepath.Abs(item)
-			if err == nil {
-				// A root that is a symlink to a directory is walked through the
-				// link: Abs drops a trailing separator, and WalkDir then sees the
-				// link itself, which it does not descend into.
-				if resolved, resolveErr := filepath.EvalSymlinks(root); resolveErr == nil {
-					root = resolved
-				}
-			}
 			if err != nil {
 				options.Logger.Error().Msgf("could not resolve %s: %s\n", item, err)
 				errorCounter++
 				continue
+			}
+			// A root that cannot be resolved is a path this run cannot sign, even
+			// when its name gives the extension filter nothing to look at.
+			resolved, resolveErr := filepath.EvalSymlinks(root)
+			if resolveErr != nil {
+				options.Logger.Error().Msgf("could not resolve %s: %s\n", item, resolveErr)
+				errorCounter++
+				continue
+			}
+			// A root that is a symlink to a directory is walked through the link:
+			// Abs drops a trailing separator, and WalkDir then sees the link itself,
+			// which it does not descend into. A file root keeps the selected path,
+			// so a link named .yaml is still a template the loader would sign.
+			if info, statErr := os.Stat(resolved); statErr == nil && info.IsDir() {
+				root = resolved
 			}
 			err = filepath.WalkDir(root, func(iterItem string, d fs.DirEntry, err error) error {
 				if iterItem != root && d != nil && d.IsDir() && slices.ContainsFunc(excludedDirs, func(name string) bool {
