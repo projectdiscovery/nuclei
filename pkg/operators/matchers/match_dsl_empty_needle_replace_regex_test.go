@@ -33,6 +33,12 @@ func TestMatchDSLEmptyNeedleReplaceRegexFollowsEvaluation(t *testing.T) {
 		require.False(t, matcher.MatchDSL(data), "an unresolved argument fails the call instead of matching")
 	})
 
+	t.Run("an unresolved pattern keeps the call", func(t *testing.T) {
+		data := map[string]interface{}{"body": "hit", "empty": ""}
+		matcher := compileDSLMatcher(t, "or", false, `contains_all(body, replace_regex('{{empty}}', missing, 'x'), 'hit')`)
+		require.False(t, matcher.MatchDSL(data), "an unresolved argument fails the call instead of matching")
+	})
+
 	t.Run("a negated string helper is not an empty value", func(t *testing.T) {
 		// Negating a string is an evaluation error, so the guard must not drop
 		// the argument and let the rest of the call match.
