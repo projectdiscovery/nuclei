@@ -103,12 +103,12 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 }
 
 // stepPathFromWorkflow returns the path of a step's template resolved against
-// the directory of the workflow that names it. An absolute path, a template
-// URL, a remote workflow and a workflow loaded from a reader are returned
-// unchanged: a URL is fetched by the parser, and joining it onto a directory
-// would name a local file that does not exist.
+// the directory of the workflow that names it. A rooted path, a template URL, a
+// remote workflow and a workflow loaded from a reader are returned unchanged: a
+// URL is fetched by the parser, and joining a rooted path onto a directory would
+// name a file the step did not ask for.
 func stepPathFromWorkflow(workflowPath, stepPath string) string {
-	if stepPath == "" || workflowPath == "" || filepath.IsAbs(stepPath) {
+	if stepPath == "" || workflowPath == "" || isRootedPath(stepPath) {
 		return stepPath
 	}
 	if isTemplateURL(stepPath) || isTemplateURL(workflowPath) {
@@ -122,6 +122,17 @@ func stepPathFromWorkflow(workflowPath, stepPath string) string {
 		return path.Join(path.Dir(workflowPath), filepath.ToSlash(stepPath))
 	}
 	return filepath.Join(filepath.Dir(workflowPath), stepPath)
+}
+
+// isRootedPath reports whether a step path names a location of its own rather
+// than one relative to its workflow. filepath.IsAbs alone does not say: on
+// Windows a path rooted at the current drive, such as /opt/leaf.yaml or
+// \opt\leaf.yaml, is rooted but carries no volume.
+func isRootedPath(stepPath string) bool {
+	if filepath.IsAbs(stepPath) || filepath.VolumeName(stepPath) != "" {
+		return true
+	}
+	return strings.HasPrefix(stepPath, "/") || strings.HasPrefix(stepPath, `\`)
 }
 
 // isTemplateURL reports whether a workflow or a step names its template by URL.

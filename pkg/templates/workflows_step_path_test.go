@@ -33,6 +33,17 @@ func TestStepPathFromWorkflow(t *testing.T) {
 	}
 }
 
+// A step path rooted at the current drive is rooted on Windows too, where it
+// carries no volume: filepath.IsAbs reports false for it there, and resolving it
+// against the workflow would name a file that is not the one the step asked for.
+func TestStepPathFromWorkflowLeavesRootedStepsAlone(t *testing.T) {
+	for _, stepPath := range []string{"/opt/leaf.yaml", `\opt\leaf.yaml`} {
+		t.Run(stepPath, func(t *testing.T) {
+			require.Equal(t, stepPath, stepPathFromWorkflow("templates/workflows/a.yaml", stepPath))
+		})
+	}
+}
+
 // A workflow path from an FS-backed catalog names its file with slashes, and the
 // joined path is resolved through the same catalog, so the separator stays a
 // slash rather than becoming an OS separator on Windows.
