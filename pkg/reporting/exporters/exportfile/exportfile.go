@@ -32,6 +32,15 @@ func OpenReplace(path string, logf func(string, ...any)) (*Report, error) {
 }
 
 func open(path string, mode sink.Mode, logf func(string, ...any)) (*Report, error) {
+	// A report written through a symlink, or to a device such as /dev/stdout, is
+	// written in place. Replace renames a temp file over the path, which would
+	// swap the link for a plain file and leave its target untouched, and a device
+	// or a pipe cannot be renamed over at all.
+	if mode == sink.Replace {
+		if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+			mode = sink.Stream
+		}
+	}
 	previous := os.FileMode(0)
 	if info, err := os.Stat(path); err == nil {
 		previous = info.Mode().Perm()
