@@ -304,3 +304,32 @@ func TestExportAsListHoleIsANullElement(t *testing.T) {
 	}
 	require.Equal(t, []string{`{"name":"a"}`, "null", `{"name":"c"}`}, elements)
 }
+
+// A list the encoder refuses must not reach the event: a matcher on that key
+// formats its value, and a cycle never ends. The failure is reported with the
+// key absent instead of carrying the value the encoder refused.
+func TestExportAsListEncodeErrorLeavesTheValueOut(t *testing.T) {
+	request := &javascript.Request{
+		ID: "export-as-list-cycle",
+		Code: `
+			const item = {name: "a"};
+			item.self = item;
+			ExportAsList("items", [item]);
+			Export("ok");
+		`,
+		Matchers: []*matchers.Matcher{{
+			Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+			Words: []string{"a"},
+			Part:  "items",
+		}},
+	}
+
+	events, err := runJavascriptRequest(t, request)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Contains(t, events[0].InternalEvent["error"], "cycle")
+	// the value the encoder refused is not in the event, so the matcher above
+	// has nothing to format
+	require.NotContains(t, events[0].InternalEvent, "items")
+	require.Equal(t, false, events[0].InternalEvent["success"])
+}

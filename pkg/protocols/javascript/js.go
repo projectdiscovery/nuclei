@@ -873,6 +873,9 @@ func (request *Request) executeRequestWithPayloads(
 	for key, list := range listExports {
 		encoded, err := listString(list)
 		if err != nil {
+			// The failure event must not carry a value the encoder refused: a
+			// matcher on this key formats it, and a cycle never ends.
+			delete(values, key)
 			listEncodeErr = err
 			continue
 		}
