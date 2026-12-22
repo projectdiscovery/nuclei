@@ -218,3 +218,18 @@ func TestXMLEncodeEscapesDoubleQuotedAttribute(t *testing.T) {
 	require.Equal(t, `<r id="a&quot;&amp;b"><a>1</a></r>`, got)
 	require.NoError(t, xml.Unmarshal([]byte(got), new(interface{})), "encoded document is not well formed: %s", got)
 }
+
+// A payload that carries markup is written as it is, even in a single-quoted
+// attribute: escaping the delimiter would stop a breakout payload from
+// breaking out, which is what RawXML exists for.
+func TestXMLEncodeKeepsMarkupPayloadInSingleQuotedAttribute(t *testing.T) {
+	x := NewXML()
+	kv, err := x.Decode(`<r id='old'>1</r>`)
+	require.NoError(t, err)
+
+	payload := RawXML(`'/><probe/><r id='`)
+	kv.Set("r", map[string]interface{}{"-id": payload, "#text": "1"})
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, `<r id=''/><probe/><r id=''>1</r>`, got)
+}

@@ -401,7 +401,7 @@ func (s *xmlSource) apply(data KV) (string, bool) {
 			if !ok {
 				return "", false
 			}
-			splices = append(splices, splice{span: span, text: escapeDelimiter(string(rawXML), span)})
+			splices = append(splices, splice{span: span, text: string(rawXML)})
 			continue
 		}
 		value := toStringValue(raw)
@@ -433,18 +433,15 @@ func (s *xmlSource) apply(data KV) (string, bool) {
 }
 
 // escapeXMLForSpan escapes a decoded value for the place its span covers, so a
-// value written back into a single-quoted attribute cannot end it.
+// value written back into a single-quoted attribute cannot end it. A payload
+// that carries markup is not escaped: it is written as it is, and escaping its
+// delimiter would stop a breakout payload from breaking out.
 func escapeXMLForSpan(value string, span xmlSpan) string {
-	return escapeDelimiter(EscapeXML(value, span.quote != 0), span)
-}
-
-// escapeDelimiter escapes the delimiter of a single-quoted attribute in a value
-// that is written as it is. Markup payloads keep everything else unchanged.
-func escapeDelimiter(value string, span xmlSpan) string {
+	escaped := EscapeXML(value, span.quote != 0)
 	if span.quote != '\'' {
-		return value
+		return escaped
 	}
-	return strings.ReplaceAll(value, "'", "&#39;")
+	return strings.ReplaceAll(escaped, "'", "&#39;")
 }
 
 // restoreDeclarations puts the namespace declarations the decoder took out of
