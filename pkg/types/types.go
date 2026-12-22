@@ -833,6 +833,7 @@ func (options *Options) Copy() *Options {
 		EnablePprof:                    options.EnablePprof,
 		StoreResponse:                  options.StoreResponse,
 		StoreResponseDir:               options.StoreResponseDir,
+		ConfidenceBaseline:             options.ConfidenceBaseline,
 		DisableRedirects:               options.DisableRedirects,
 		SNI:                            options.SNI,
 		InputFileMode:                  options.InputFileMode,
