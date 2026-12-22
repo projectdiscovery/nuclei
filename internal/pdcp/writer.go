@@ -18,6 +18,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	"github.com/projectdiscovery/retryablehttp-go"
 	pdcpauth "github.com/projectdiscovery/utils/auth/pdcp"
@@ -114,7 +115,11 @@ func newUploadClient() *retryablehttp.Client {
 	opts := retryablehttp.DefaultOptionsSingle
 	opts.NoAdjustTimeout = true
 	opts.Timeout = time.Duration(3) * time.Minute
-	opts.HttpClient = &http.Client{Transport: transport}
+	// the API key and team id must not follow a redirect to another host
+	opts.HttpClient = &http.Client{
+		Transport:     transport,
+		CheckRedirect: utils.DropHeadersOnCrossHostRedirect(pdcpauth.ApiKeyHeaderName, teamIDHeader),
+	}
 	// a certificate error does not go away on retry
 	defaultRetry := retryablehttp.DefaultRetryPolicy()
 	opts.CheckRetry = func(ctx context.Context, resp *http.Response, err error) (bool, error) {
