@@ -29,11 +29,18 @@ func (x *XML) Encode(data KV) (string, error) {
 	if value, ok := data.Get("#_xml_header").(string); ok {
 		header = value
 	}
+	// a document decoded from XML is written back into its own text, which
+	// keeps its namespace prefixes, declarations, order, comments and CDATA
+	if source := loadXMLSource(data); source != nil {
+		if out, ok := source.apply(data); ok {
+			return out, nil
+		}
+	}
 	// encode a copy without the header key, the caller reuses data for the
 	// next fuzzed request and must keep the XML declaration
 	body := make(map[string]interface{}, len(data.Map))
 	for key, value := range data.Map {
-		if key == "#_xml_header" {
+		if key == "#_xml_header" || key == xmlSourceKey {
 			continue
 		}
 		body[key] = escapeXMLValues(value, strings.HasPrefix(key, "-"))
@@ -251,6 +258,20 @@ func (x *XML) Decode(data string) (KV, error) {
 		return KV{}, err
 	}
 	decoded["#_xml_header"] = prefixStr
+	// record where each decoded value sits in the document, so Encode writes a
+	// changed value back in place instead of rebuilding the document
+	if root, ok := parseXMLTree(data); ok {
+		source := &xmlSource{raw: data, spans: make(map[string]xmlSpan), values: make(map[string]string)}
+		for key, value := range decoded {
+			if key == "#_xml_header" {
+				continue
+			}
+			collectXMLSpans(root, value, key, source)
+		}
+		if encoded, err := source.record(); err == nil {
+			decoded[xmlSourceKey] = encoded
+		}
+	}
 	return KVMap(decoded), nil
 }
 

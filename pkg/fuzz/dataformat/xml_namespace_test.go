@@ -58,3 +58,23 @@ func TestXMLDecodeDoesNotFuzzNamespaceDeclarations(t *testing.T) {
 	require.False(t, present, "element exposes xmlns as a fuzz point")
 	require.Equal(t, "1", add["intA"])
 }
+
+// The document the target sent is written back as it arrived, so the parts of
+// it the fuzzer never touched survive byte for byte.
+func TestXMLEncodeKeepsCommentsAndCDATA(t *testing.T) {
+	x := NewXML()
+	doc := `<root><!-- keep me --><a><![CDATA[x < y & z]]></a><b>2</b></root>`
+	kv, err := x.Decode(doc)
+	require.NoError(t, err)
+
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, doc, got)
+
+	root, ok := kv.Get("root").(map[string]interface{})
+	require.True(t, ok)
+	root["b"] = "3"
+	got, err = x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, `<root><!-- keep me --><a><![CDATA[x < y & z]]></a><b>3</b></root>`, got)
+}
