@@ -149,3 +149,18 @@ func TestXMLRebuildKeepsDeclarationOfScalarElement(t *testing.T) {
 	require.Equal(t, `<r><a xmlns="urn:test">changed</a></r>`, got)
 	require.NoError(t, xml.Unmarshal([]byte(got), new(interface{})), "rebuilt document is not well formed: %s", got)
 }
+
+// A value spliced into a single-quoted attribute keeps the delimiter the
+// document used, so an apostrophe in the value has to be escaped: written as
+// it is, it ends the attribute and the request body is not XML any more.
+func TestXMLEncodeEscapesApostropheInSingleQuotedAttribute(t *testing.T) {
+	x := NewXML()
+	kv, err := x.Decode(`<r id='old'>1</r>`)
+	require.NoError(t, err)
+
+	kv.Set("r", map[string]interface{}{"-id": "O'Reilly", "#text": "1"})
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, `<r id='O&#39;Reilly'>1</r>`, got)
+	require.NoError(t, xml.Unmarshal([]byte(got), new(interface{})), "encoded document is not well formed: %s", got)
+}

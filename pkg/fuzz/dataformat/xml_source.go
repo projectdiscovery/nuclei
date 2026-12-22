@@ -38,6 +38,9 @@ type xmlSource struct {
 type xmlSpan struct {
 	start int
 	end   int
+	// quote is the delimiter of an attribute value, so a value written back
+	// into it can be escaped for that delimiter. It is zero for text.
+	quote byte
 }
 
 // xmlSourceRecord is the form xmlSource takes in the map, so that a clone, a
@@ -47,12 +50,21 @@ type xmlSourceRecord struct {
 	Spans  map[string][2]int `json:"spans"`
 	Values map[string]string `json:"values"`
 	Decls  map[string]string `json:"decls,omitempty"`
+	// Quotes holds the delimiter of the attributes that are not double-quoted,
+	// so a value written back into one is escaped for that delimiter.
+	Quotes map[string]uint8 `json:"quotes,omitempty"`
 }
 
 func (s *xmlSource) record() (string, error) {
 	rec := xmlSourceRecord{Raw: s.raw, Spans: make(map[string][2]int, len(s.spans)), Values: s.values, Decls: s.decls}
 	for path, span := range s.spans {
 		rec.Spans[path] = [2]int{span.start, span.end}
+		if span.quote != 0 && span.quote != '"' {
+			if rec.Quotes == nil {
+				rec.Quotes = make(map[string]uint8)
+			}
+			rec.Quotes[path] = span.quote
+		}
 	}
 	encoded, err := json.Marshal(rec)
 	if err != nil {
@@ -76,7 +88,7 @@ func loadXMLSource(data KV) *xmlSource {
 	}
 	source := &xmlSource{raw: rec.Raw, spans: make(map[string]xmlSpan, len(rec.Spans)), values: rec.Values, decls: rec.Decls}
 	for path, span := range rec.Spans {
-		source.spans[path] = xmlSpan{start: span[0], end: span[1]}
+		source.spans[path] = xmlSpan{start: span[0], end: span[1], quote: rec.Quotes[path]}
 	}
 	return source
 }
@@ -197,7 +209,7 @@ func parseXMLAttributes(tag string, offset int) ([]xmlNodeAttr, bool) {
 		}
 		attrs = append(attrs, xmlNodeAttr{
 			local:       local,
-			span:        xmlSpan{start: offset + valueStart, end: offset + i},
+			span:        xmlSpan{start: offset + valueStart, end: offset + i, quote: quote},
 			declaration: declaration,
 		})
 		i++
@@ -380,7 +392,7 @@ func (s *xmlSource) apply(data KV) (string, bool) {
 			if !ok {
 				return "", false
 			}
-			splices = append(splices, splice{span: span, text: string(rawXML)})
+			splices = append(splices, splice{span: span, text: escapeDelimiter(string(rawXML), span)})
 			continue
 		}
 		value := toStringValue(raw)
@@ -393,7 +405,7 @@ func (s *xmlSource) apply(data KV) (string, bool) {
 		if !ok {
 			return "", false
 		}
-		splices = append(splices, splice{span: span, text: EscapeXML(value, strings.HasPrefix(xmlLastSegment(path), "-"))})
+		splices = append(splices, splice{span: span, text: escapeXMLForSpan(value, span)})
 	}
 	if len(splices) == 0 {
 		return s.raw, true
@@ -409,6 +421,21 @@ func (s *xmlSource) apply(data KV) (string, bool) {
 		out = out[:item.span.start] + item.text + out[item.span.end:]
 	}
 	return out, true
+}
+
+// escapeXMLForSpan escapes a decoded value for the place its span covers, so a
+// value written back into a single-quoted attribute cannot end it.
+func escapeXMLForSpan(value string, span xmlSpan) string {
+	return escapeDelimiter(EscapeXML(value, span.quote != 0), span)
+}
+
+// escapeDelimiter escapes the delimiter of a single-quoted attribute in a value
+// that is written as it is. Markup payloads keep everything else unchanged.
+func escapeDelimiter(value string, span xmlSpan) string {
+	if span.quote != '\'' {
+		return value
+	}
+	return strings.ReplaceAll(value, "'", "&#39;")
 }
 
 func xmlLastSegment(path string) string {
