@@ -45,7 +45,13 @@ func sources(templatesList []*templates.Template) []source {
 	var walk func(steps []*workflows.WorkflowTemplate)
 	walk = func(steps []*workflows.WorkflowTemplate) {
 		for _, step := range steps {
+			if step == nil {
+				continue
+			}
 			for _, pair := range step.Executers {
+				if pair == nil || pair.Executer == nil {
+					continue
+				}
 				switch executer := pair.Executer.(type) {
 				case templateExecuter:
 					options := executer.TemplateOptions()
@@ -63,6 +69,9 @@ func sources(templatesList []*templates.Template) []source {
 			}
 			walk(step.Subtemplates)
 			for _, matcher := range step.Matchers {
+				if matcher == nil {
+					continue
+				}
 				walk(matcher.Subtemplates)
 			}
 		}

@@ -19,6 +19,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -197,4 +198,76 @@ func TestRequestBodyBudgetStopAtFirstMatchReleasesQueued(t *testing.T) {
 	release, err := executerOpts.RequestBodyBudget.Acquire(ctx, budget)
 	require.NoError(t, err, "every reservation must be released")
 	release()
+}
+
+// countingRequestObserver counts the requests that finished with an error.
+type countingRequestObserver struct {
+	progress.Progress
+	mu     sync.Mutex
+	errors int
+}
+
+func (o *countingRequestObserver) ObserveHTTPRequest(_ time.Duration, _ int, err error) {
+	if err == nil {
+		return
+	}
+	o.mu.Lock()
+	o.errors++
+	o.mu.Unlock()
+}
+
+// A stop-at-first-match cancels the sibling requests that are still in flight.
+// That is the template asking to stop, not a failure: the cancellation must not
+// be reported as a request error.
+func TestRequestBodyBudgetStopAtFirstMatchDoesNotReportCancelledSiblings(t *testing.T) {
+	const budget = 16 << 20
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		time.Sleep(100 * time.Millisecond)
+		_, _ = io.WriteString(w, "match")
+	}))
+	defer ts.Close()
+
+	options := testutils.DefaultOptions.Copy()
+	options.ExecutionId = t.Name()
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	values := make([]string, 10)
+	for i := range values {
+		values[i] = fmt.Sprint(i)
+	}
+	request := &Request{
+		ID:               "body-budget-stop-first-errors",
+		Method:           HTTPMethodTypeHolder{MethodType: HTTPPost},
+		Path:             []string{"{{BaseURL}}/?v={{v}}"},
+		Body:             `{{repeat("A", 1048576)}}`,
+		Threads:          4,
+		Payloads:         map[string]interface{}{"v": values},
+		StopAtFirstMatch: true,
+		Operators: operators.Operators{Matchers: []*matchers.Matcher{{
+			Part:  "body",
+			Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+			Words: []string{"match"},
+		}}},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   request.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	executerOpts.RequestBodyBudget = httpbody.NewBudget(budget)
+	observer := &countingRequestObserver{Progress: executerOpts.Progress}
+	executerOpts.Progress = observer
+	require.NoError(t, request.Compile(executerOpts))
+
+	require.NoError(t, request.ExecuteWithResults(
+		contextargs.NewWithInput(context.Background(), ts.URL),
+		make(output.InternalEvent),
+		make(output.InternalEvent),
+		func(*output.InternalWrappedEvent) {},
+	))
+
+	observer.mu.Lock()
+	defer observer.mu.Unlock()
+	require.Equal(t, 0, observer.errors, "a sibling cancelled by stop-at-first-match is not a request error")
 }
