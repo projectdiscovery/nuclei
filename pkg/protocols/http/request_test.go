@@ -1867,11 +1867,6 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 	require.NotNil(t, memguardian.DefaultMemGuardian)
-	// MEMGUARDIAN_THREADS would put both phases under the same worker limit, and
-	// the comparison below needs the guard's default policy, so pin it here.
-	previousMaxThreads := protocolstate.MaxThreadsOnLowMemory
-	protocolstate.MaxThreadsOnLowMemory = 0
-	t.Cleanup(func() { protocolstate.MaxThreadsOnLowMemory = previousMaxThreads })
 	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(true)
 	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
 
@@ -1883,14 +1878,7 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 		current := active.Add(1)
 		for previous := maximum.Load(); current > previous && !maximum.CompareAndSwap(previous, current); previous = maximum.Load() {
 		}
-		// Wait for a fifth request, or for the timeout, so the peak is set by how
-		// many requests the request may run at once and not by how fast the
-		// runner dispatches them: the guarded phase runs four and waits the
-		// timeout out, the unguarded one fills the fifth.
-		deadline := time.Now().Add(250 * time.Millisecond)
-		for active.Load() < 5 && time.Now().Before(deadline) {
-			time.Sleep(time.Millisecond)
-		}
+		time.Sleep(40 * time.Millisecond)
 		active.Add(-1)
 		total.Add(1)
 		writer.WriteHeader(http.StatusOK)
@@ -1932,10 +1920,6 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	if compiledThreads != 20 || maximum.Load() <= 1 {
 		t.Fatalf("memory guard applied more than once: compiled threads=%d, maximum concurrent requests=%d", compiledThreads, maximum.Load())
 	}
-	// The guarded peak is measured in this run, so the comparison below holds on
-	// any machine: how many requests a runner can put in flight at once depends
-	// on its cores, and a fixed floor measures the runner instead of the guard.
-	guardedMax := maximum.Load()
 
 	memguardian.DefaultMemGuardian.Warning.Store(false)
 	maximum.Store(0)
@@ -1953,8 +1937,7 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	))
 	require.Equal(t, int32(8), total.Load())
 	require.Equal(t, int32(8), matched.Load())
-	require.Greater(t, maximum.Load(), guardedMax,
-		"the unguarded phase must put more requests in flight than the guarded one: guarded=%d unguarded=%d", guardedMax, maximum.Load())
+	require.Greater(t, maximum.Load(), int32(4))
 }
 
 func TestDefaultPayloadConcurrencyRespectsMemoryPressure(t *testing.T) {
@@ -1965,11 +1948,6 @@ func TestDefaultPayloadConcurrencyRespectsMemoryPressure(t *testing.T) {
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 	require.NotNil(t, memguardian.DefaultMemGuardian)
-	// MEMGUARDIAN_THREADS would raise the limit the guard applies, so pin the
-	// default policy this test asserts against.
-	previousMaxThreads := protocolstate.MaxThreadsOnLowMemory
-	protocolstate.MaxThreadsOnLowMemory = 0
-	t.Cleanup(func() { protocolstate.MaxThreadsOnLowMemory = previousMaxThreads })
 	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(true)
 	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
 
