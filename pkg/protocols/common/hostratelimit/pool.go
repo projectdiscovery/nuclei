@@ -61,9 +61,9 @@ func (e *evictedLimiters) remember(l *PerHostRateLimiter) {
 	if l == nil {
 		return
 	}
-	// The count is read under the same lock a leaving waiter takes, so the two
-	// are ordered: either this sees the waiter and holds the limiter, or the
-	// waiter's forget runs after this inserted it and drops it.
+	// The count is read under the same lock a leaving waiter's forget takes, so
+	// the two are ordered: a waiter that left first leaves a zero here, and one
+	// that leaves later finds the limiter in the map and drops it.
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if l.Waiting() == 0 {
