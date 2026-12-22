@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/goja"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -216,24 +217,20 @@ func (c *Client) dial(implicitTLS bool) (net.Conn, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	conn, err := dialer.Fastdialer.Dial(ctx, "tcp", net.JoinHostPort(c.host, c.port))
+	address := net.JoinHostPort(c.host, c.port)
+	// An implicit TLS connection uses the scan's TLS configuration, so FTPS
+	// follows the same policy as every other protocol instead of carrying one
+	// of its own.
+	dial := dialer.Fastdialer.Dial
+	if implicitTLS {
+		dial = dialer.Fastdialer.DialTLS
+	}
+	conn, err := dial(ctx, "tcp", address)
 	if err != nil {
 		return nil, err
 	}
 	_ = conn.SetDeadline(time.Now().Add(ftpTimeout))
-
-	if !implicitTLS {
-		return conn, nil
-	}
-	tlsConn := tls.Client(conn, &tls.Config{
-		ServerName:         c.host,
-		InsecureSkipVerify: true, // codeql[go/disabled-certificate-check]
-	})
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	return tlsConn, nil
+	return conn, nil
 }
 
 // executionId returns the scan's execution id, or "" when the runtime has none:
@@ -288,10 +285,7 @@ func loginOn(ctx context.Context, conn net.Conn, user, password string, upgradeW
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		tlsConn := tls.Client(conn, &tls.Config{
-			ServerName:         serverName,
-			InsecureSkipVerify: true, // codeql[go/disabled-certificate-check]
-		})
+		tlsConn := tls.Client(conn, tlsConfigFor(serverName))
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
 			return result, err
 		}
@@ -335,6 +329,16 @@ func command(conversation *replies, line string) (int, string, error) {
 		return 0, "", err
 	}
 	return conversation.read()
+}
+
+// tlsConfigFor returns the scan's TLS configuration for a host: the dialer's
+// default, which the scan can replace, with the host named for SNI.
+func tlsConfigFor(host string) *tls.Config {
+	config := fastdialer.DefaultTLSConfig.Clone()
+	if config.ServerName == "" {
+		config.ServerName = host
+	}
+	return config
 }
 
 // replies reads one conversation's replies under one buffer, so a reply the
