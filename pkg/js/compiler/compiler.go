@@ -135,6 +135,17 @@ func (c *Compiler) ExecuteWithOptions(ctx context.Context, program *goja.Program
 		e["error"] = err.Error()
 		return e, err
 	}
+	// A script may end on a promise. goja drains its job queue before the run
+	// returns, so the promise a script returns is already settled unless the
+	// script left it pending. Handing the promise back as the result would give
+	// the template an opaque object as its response with a truthy success, so a
+	// rejected async call would read as a scanner result instead of an error.
+	results, err = settleScriptResult(results)
+	if err != nil {
+		e := NewExecuteResult()
+		e["error"] = err.Error()
+		return e, err
+	}
 	var res ExecuteResult
 	if opts.exports != nil {
 		res = opts.exports
@@ -145,6 +156,36 @@ func (c *Compiler) ExecuteWithOptions(ctx context.Context, program *goja.Program
 	res["response"] = results.Export()
 	res["success"] = results.ToBoolean()
 	return res, nil
+}
+
+// settleScriptResult resolves the value a script returned when that value is a
+// promise: a rejection becomes the execution error, a promise that never
+// settled is an error of its own, and a fulfilled promise contributes the value
+// it was fulfilled with. Any other value is returned unchanged.
+func settleScriptResult(value goja.Value) (goja.Value, error) {
+	promise, ok := value.Export().(*goja.Promise)
+	if !ok {
+		return value, nil
+	}
+	switch promise.State() {
+	case goja.PromiseStateRejected:
+		return nil, fmt.Errorf("script returned a rejected promise: %s", promiseReason(promise.Result()))
+	case goja.PromiseStatePending:
+		return nil, fmt.Errorf("script returned a promise that never settled")
+	}
+	if settled := promise.Result(); settled != nil {
+		return settled, nil
+	}
+	return goja.Undefined(), nil
+}
+
+// promiseReason renders the reason a promise was rejected with, using the
+// value's string form so a rejected Error keeps its message.
+func promiseReason(reason goja.Value) string {
+	if reason == nil || goja.IsNull(reason) || goja.IsUndefined(reason) {
+		return "no reason given"
+	}
+	return reason.String()
 }
 
 // if the script uses export/ExportAS tokens then we can run it in IIFE mode
