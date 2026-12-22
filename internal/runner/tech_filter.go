@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -47,7 +48,7 @@ func (idx *techReachabilityIndex) Allow(t *templates.Template, mi *contextargs.M
 	if idx == nil || t == nil || mi == nil {
 		return true
 	}
-	profile, ok := idx.lookup(mi.Input)
+	profile, ok := idx.lookup(mi.Input, mi.CustomIP)
 	if !ok {
 		return true
 	}
@@ -80,14 +81,14 @@ func (idx *techReachabilityIndex) tagsFor(t *templates.Template) []string {
 	return tags
 }
 
-func (idx *techReachabilityIndex) lookup(raw string) (techfilter.HostProfile, bool) {
+func (idx *techReachabilityIndex) lookup(raw, ip string) (techfilter.HostProfile, bool) {
 	if idx == nil || idx.byInput == nil {
 		return techfilter.HostProfile{}, false
 	}
-	if p, ok := idx.byInput[normalizeInputKey(raw)]; ok {
+	if p, ok := idx.byInput[input.ProbeKey(normalizeInputKey(raw), ip)]; ok {
 		return p, true
 	}
-	if p, ok := idx.byInput[raw]; ok {
+	if p, ok := idx.byInput[input.ProbeKey(raw, ip)]; ok {
 		return p, true
 	}
 	return techfilter.HostProfile{}, false
@@ -133,23 +134,29 @@ func (r *Runner) buildTechReachability(tpls []*templates.Template, httpHelper *i
 		if mi == nil || mi.Input == "" {
 			return true
 		}
-		fpURL := fingerprintURLForInput(mi.Input, httpHelper)
+		fpURL := fingerprintURLForInput(mi.Input, mi.CustomIP, httpHelper)
 		if fpURL == "" {
 			return true
 		}
 		eligible++
 		sg.Add()
-		go func(inputKey, url string) {
+		go func(inputKey, ip, url string, ctx context.Context) {
 			defer sg.Done()
-			profile := fingerprintTarget(wapp, httpclient, url, cache)
-			key := normalizeInputKey(inputKey)
+			// A pinned target is fingerprinted at its ip, and its response is not
+			// seeded into the cache shared with unpinned requests.
+			seed := cache
+			if ip != "" {
+				seed = nil
+			}
+			profile := fingerprintTarget(ctx, wapp, httpclient, url, seed)
+			key := input.ProbeKey(normalizeInputKey(inputKey), ip)
 			mu.Lock()
 			idx.byInput[key] = profile
 			if profile.HasTags() {
 				fingerprinted++
 			}
 			mu.Unlock()
-		}(mi.Input, fpURL)
+		}(mi.Input, mi.CustomIP, fpURL, contextargs.WithCustomIP(context.Background(), mi))
 		return true
 	})
 	sg.Wait()
@@ -160,12 +167,12 @@ func (r *Runner) buildTechReachability(tpls []*templates.Template, httpHelper *i
 
 // fingerprintURLForInput returns an absolute http(s) URL to fingerprint, or "".
 // Bare hosts reuse InputsHTTP probed URLs when available.
-func fingerprintURLForInput(raw string, helper *input.Helper) string {
+func fingerprintURLForInput(raw, ip string, helper *input.Helper) string {
 	if looksLikeHTTPTarget(raw) {
 		return raw
 	}
 	if helper != nil && helper.InputsHTTP != nil {
-		if probed, ok := helper.InputsHTTP.Get(raw); ok && len(probed) > 0 {
+		if probed, ok := helper.InputsHTTP.Get(input.ProbeKey(raw, ip)); ok && len(probed) > 0 {
 			return string(probed)
 		}
 	}
@@ -177,13 +184,13 @@ func looksLikeHTTPTarget(raw string) bool {
 	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
 
-func fingerprintTarget(wapp *wappalyzer.Wappalyze, client *retryablehttp.Client, rawURL string, cache *httprespcache.Cache) techfilter.HostProfile {
+func fingerprintTarget(ctx context.Context, wapp *wappalyzer.Wappalyze, client *retryablehttp.Client, rawURL string, cache *httprespcache.Cache) techfilter.HostProfile {
 	// Prefer a trailing-slash form that matches typical {{BaseURL}}/ template URLs.
 	seedURL := rawURL
 	if !strings.HasSuffix(seedURL, "/") {
 		seedURL = seedURL + "/"
 	}
-	req, err := retryablehttp.NewRequest(http.MethodGet, seedURL, nil)
+	req, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, seedURL, nil)
 	if err != nil {
 		return techfilter.HostProfile{}
 	}
