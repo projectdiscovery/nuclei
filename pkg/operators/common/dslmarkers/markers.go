@@ -115,7 +115,7 @@ func ResolveForMatch(expression string, data map[string]interface{}, ctx *dsl.Ev
 		return "", false, err
 	}
 
-	rewritten, emptyNeedle := dropEmptyNeedles(expression, resolved, emptySpans)
+	rewritten, emptyNeedle := dropEmptyNeedles(expression, resolved, emptySpans, data)
 
 	return rewritten, emptyNeedle, nil
 }

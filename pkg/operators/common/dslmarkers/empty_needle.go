@@ -40,10 +40,17 @@ func checksWithEmptyNeedleResolved(expression, resolved string, emptySpans []tex
 // empty, so the needles that are still there decide the call, and reports whether
 // the expression is left with nothing to check. A call that still has one needle
 // left is a real check and is evaluated as written.
-func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (string, bool) {
+func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan, data map[string]interface{}) (string, bool) {
 	if len(emptySpans) == 0 {
 		return resolved, false
 	}
+
+	// The analysis reads both texts with the names that resolve from the data
+	// masked, so only a name nothing resolves counts as missing. The masks keep
+	// every offset, and the returned expression is built from the original text.
+	output := resolved
+	expression = maskResolvableNames(expression, data)
+	resolved = maskResolvableNames(resolved, data)
 
 	// Resolve the call's argument values before deciding whether any of them is
 	// an empty needle.
@@ -53,7 +60,7 @@ func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (strin
 
 	function, open, close, ok := soleCallParens(expression)
 	if !ok || !hasVariadicNeedles(function) {
-		return resolved, checksWithEmptyNeedle(expression, emptySpans)
+		return output, checksWithEmptyNeedle(expression, emptySpans)
 	}
 
 	drop := make(map[int]struct{})
@@ -63,17 +70,17 @@ func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (strin
 		}
 	}
 	if len(drop) == 0 {
-		return resolved, false
+		return output, false
 	}
 
 	_, resolvedOpen, resolvedClose, ok := soleCallParens(resolved)
 	if !ok {
-		return resolved, false
+		return output, false
 	}
 
 	kept := 0
 	var builder strings.Builder
-	builder.WriteString(resolved[:resolvedOpen+1])
+	builder.WriteString(output[:resolvedOpen+1])
 	for index, argument := range callArguments(resolved, resolvedOpen, resolvedClose) {
 		if _, dropped := drop[index]; dropped {
 			continue
@@ -81,17 +88,17 @@ func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (strin
 		if kept > 0 {
 			builder.WriteString(", ")
 		}
-		builder.WriteString(strings.TrimSpace(resolved[argument.start:argument.end]))
+		builder.WriteString(strings.TrimSpace(output[argument.start:argument.end]))
 		kept++
 	}
-	builder.WriteString(resolved[resolvedClose:])
+	builder.WriteString(output[resolvedClose:])
 
 	// Every needle went: the call has nothing to check, and the answer it gives
 	// with the empty value in place is the one it keeps. Rewriting it to a call
 	// without arguments would change that answer, and a negative matcher, which
 	// is not skipped, would invert the wrong one.
 	if kept <= 1 {
-		return resolved, true
+		return output, true
 	}
 
 	return builder.String(), false
@@ -491,19 +498,29 @@ func isNonNegativeIntegerArgument(expression string, argument textSpan, emptySpa
 	start, end := trimSpan(expression, argument.start, argument.end)
 	start, end = stripWrappingParens(expression, start, end)
 	raw := expression[start:end]
+	// A quoted count is read as it stands; an unquoted one may also be a sum or
+	// product of whole numbers, such as 1 + 2, which evaluates to a whole number.
+	arithmetic := true
 	if value, _, ok := knownLiteralValue(expression, start, end, emptySpans); ok {
 		raw = value
+		arithmetic = false
 	}
 	if raw == "" {
 		return false
 	}
+	digits := false
 	for index := 0; index < len(raw); index++ {
-		if raw[index] < '0' || raw[index] > '9' {
+		char := raw[index]
+		switch {
+		case char >= '0' && char <= '9':
+			digits = true
+		case arithmetic && (char == '+' || char == '*' || char == '(' || char == ')' || isSpaceByte(char)):
+		default:
 			return false
 		}
 	}
 
-	return true
+	return digits
 }
 
 // emptyReplaceRegexValue follows regexp.ReplaceAllString, so the result is the
