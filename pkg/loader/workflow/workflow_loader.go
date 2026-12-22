@@ -3,14 +3,18 @@ package workflow
 import (
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/loader/filter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
+	urlutil "github.com/projectdiscovery/utils/url"
 )
 
 type workflowLoader struct {
@@ -27,6 +31,8 @@ type workflowLoader struct {
 	templatesDirectoryPaths func() []string
 	parsedMu                sync.Mutex
 	parsed                  map[string]*templates.Template
+	allowedDomains          []string
+	remoteCatalog           *utils.RemoteValidatingCatalog
 }
 
 // NewLoader returns a new workflow loader structure
@@ -63,12 +69,25 @@ func NewLoader(options *protocols.ExecutorOptions) (model.WorkflowLoader, error)
 		ExcludedTemplates: options.Options.ExcludedTemplates,
 	}, options.Catalog)
 
+	var configuredDomains []string
+	if options != nil && options.Options != nil {
+		configuredDomains = options.Options.RemoteTemplateDomainList
+	}
+	allowedDomains := config.EffectiveRemoteTemplateDomains(configuredDomains)
+	var snapshots *utils.RemoteTemplateSnapshots
+	if parser, ok := options.Parser.(*templates.Parser); ok && parser != nil && !options.DoNotCache {
+		snapshots = parser.RemoteSnapshots(utils.RemoteTemplatePolicyKey(allowedDomains))
+	}
 	loader := &workflowLoader{
-		pathFilter: pathFilter,
-		tagFilter:  tagFilter,
-		exclusions: exclusions,
-		options:    options,
-		parsed:     make(map[string]*templates.Template),
+		pathFilter:     pathFilter,
+		tagFilter:      tagFilter,
+		exclusions:     exclusions,
+		options:        options,
+		parsed:         make(map[string]*templates.Template),
+		allowedDomains: allowedDomains,
+		remoteCatalog: utils.WithRemoteURLValidatorSnapshots(options.Catalog, func(rawURL string) error {
+			return config.ValidateRemoteTemplateURL(rawURL, allowedDomains)
+		}, snapshots),
 	}
 	loader.templatesDirectoryPaths = sync.OnceValue(loader.listTemplatesDirectory)
 	return loader, nil
@@ -132,16 +151,56 @@ func selectedByTags(template *templates.Template, tags []string) bool {
 	})
 }
 
+func (w *workflowLoader) allowedRemoteDomains() []string {
+	if w != nil && len(w.allowedDomains) > 0 {
+		return w.allowedDomains
+	}
+	var configured []string
+	if w != nil && w.options != nil && w.options.Options != nil {
+		configured = w.options.Options.RemoteTemplateDomainList
+	}
+	return config.EffectiveRemoteTemplateDomains(configured)
+}
+
+// RemoteCatalog returns the loader's execution-local validating catalog so
+// workflow compilation uses the same remote response snapshots and redirect
+// allowlist that workflow filtering accepted.
+func (w *workflowLoader) RemoteCatalog() catalog.Catalog {
+	return w.remoteCatalog
+}
+
+// MatchesRemoteTemplateDomains reports whether the loader's validating catalog
+// was bound to the exact effective domain allowlist.
+func (w *workflowLoader) MatchesRemoteTemplateDomains(allowedDomains []string) bool {
+	return slices.Equal(w.allowedRemoteDomains(), allowedDomains)
+}
+
 func (w *workflowLoader) GetTemplatePaths(templatesList []string, noValidate bool) []string {
-	includedTemplates, errs := w.options.Catalog.GetTemplatesPath(templatesList)
+	allowedDomains := w.allowedRemoteDomains()
+	filteredList := make([]string, 0, len(templatesList))
+	for _, entry := range templatesList {
+		if strings.Contains(entry, urlutil.SchemeSeparator) {
+			if err := config.ValidateRemoteTemplateStepURL(entry, allowedDomains); err != nil {
+				gologger.Error().Msgf("Could not find template '%s': %s", entry, err)
+				continue
+			}
+		}
+		filteredList = append(filteredList, entry)
+	}
+	if len(filteredList) == 0 {
+		return nil
+	}
+
+	includedTemplates, errs := w.options.Catalog.GetTemplatesPath(filteredList)
 	for template, err := range errs {
 		gologger.Error().Msgf("Could not find template '%s': %s", template, err)
 	}
 	templatesPathMap := w.pathFilter.Match(includedTemplates)
 
 	loadedTemplates := make([]string, 0, len(templatesPathMap))
+	loadCatalog := catalog.Catalog(w.remoteCatalog)
 	for templatePath := range templatesPathMap {
-		matched, err := w.options.Parser.LoadTemplate(templatePath, w.filters(noValidate), nil, w.options.Catalog)
+		matched, err := w.options.Parser.LoadTemplate(templatePath, w.filters(noValidate), nil, loadCatalog)
 		if err != nil && !matched {
 			gologger.Warning().Msg(err.Error())
 		} else if matched {
