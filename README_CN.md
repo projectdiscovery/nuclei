@@ -10,7 +10,8 @@
   <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_JP.md">`日本語`</a> •
   <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_PT-BR.md">`Portuguese`</a> •
   <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_TR.md">`Türkçe`</a> •
-  <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_FA.md">`فارسی`</a>
+  <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_FA.md">`فارسی`</a> •
+  <a href="https://github.com/projectdiscovery/nuclei/blob/main/README_AR.md">`العربية`</a>
   
 </div>
 
@@ -56,7 +57,7 @@
 - [**`Nuclei 模板、社区与奖励`**](#nuclei-模板社区与奖励-) 💎
 - [**`我们的使命`**](#我们的使命)
 - [**`贡献者`**](#贡献者-heart) ❤
-- [**`许可证`**](#许可证)
+- [**`许可证`**](https://github.com/projectdiscovery/nuclei/blob/main/LICENSE.md)
 
 <br>
 <br>
@@ -479,7 +480,7 @@ Nuclei 模板提供了一种简化的方式来识别和传达漏洞信息，将�
 
 | 使用场景                                  | Nuclei 模板                                          |
 | :----------------------------------------- | :------------------------------------------------- |
-| 检测已知的 CVE                             | **[CVE-2021-44228 (Log4Shell)](https://cloud.projectdiscovery.io/public/CVE-2021-45046)**                     |
+| 检测已知的 CVE                             | **[CVE-2021-44228 (Log4Shell)](https://cloud.projectdiscovery.io/public/CVE-2021-44228)**                     |
 | 识别带外（Out-of-Band）漏洞                | **[Blind SQL Injection via OOB](https://cloud.projectdiscovery.io/public/CVE-2024-22120)**                    |
 | SQL 注入检测                               | **[Generic SQL Injection](https://cloud.projectdiscovery.io/public/CVE-2022-34265)**                          |
 | 跨站脚本攻击（XSS）                        | **[Reflected XSS Detection](https://cloud.projectdiscovery.io/public/CVE-2023-4173)**                        |

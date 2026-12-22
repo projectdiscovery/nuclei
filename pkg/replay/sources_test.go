@@ -8,6 +8,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 	"github.com/stretchr/testify/require"
 )
 
@@ -47,4 +48,42 @@ func TestSourcesMatchesTemplateClusterEligibility(t *testing.T) {
 	require.False(t, got["with-const"])
 	require.False(t, got["self-contained"])
 	require.False(t, got["signed"])
+}
+
+func TestSourcesSkipsNilWorkflowEntries(t *testing.T) {
+	tests := []struct {
+		name  string
+		steps []*workflows.WorkflowTemplate
+	}{
+		{name: "nil step", steps: []*workflows.WorkflowTemplate{nil}},
+		{name: "nil executer pair", steps: []*workflows.WorkflowTemplate{{
+			Executers: []*workflows.ProtocolExecuterPair{nil},
+		}}},
+		{name: "nil matcher", steps: []*workflows.WorkflowTemplate{{
+			Matchers: []*workflows.Matcher{nil},
+		}}},
+		{name: "nil subtemplate", steps: []*workflows.WorkflowTemplate{{
+			Subtemplates: []*workflows.WorkflowTemplate{nil},
+		}}},
+		{name: "nil matcher subtemplate", steps: []*workflows.WorkflowTemplate{{
+			Matchers: []*workflows.Matcher{{
+				Subtemplates: []*workflows.WorkflowTemplate{nil},
+			}},
+		}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			template := &templates.Template{
+				ID: "workflow",
+				CompiledWorkflow: &workflows.Workflow{
+					Workflows: tc.steps,
+				},
+			}
+			var got []source
+			require.NotPanics(t, func() {
+				got = sources([]*templates.Template{template})
+			})
+			require.Empty(t, got)
+		})
+	}
 }

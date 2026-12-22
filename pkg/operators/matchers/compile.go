@@ -16,8 +16,11 @@ import (
 func (matcher *Matcher) CompileMatchers() error {
 	var ok bool
 
-	// Support hexadecimal encoding for matchers too.
+	// Support hexadecimal encoding for matchers too. hexWords records which words
+	// decoded to raw bytes, so matching folds those as bytes and the rest as text.
+	matcher.hexWords = nil
 	if matcher.Encoding == "hex" {
+		matcher.hexWords = make([]bool, len(matcher.Words))
 		for i, word := range matcher.Words {
 			// A word that does not decode is left as written. Published templates
 			// set encoding: hex next to plain words ("xfiles", "SQLDB2RA") and next
@@ -25,6 +28,7 @@ func (matcher *Matcher) CompileMatchers() error {
 			// real templates at load; the hex text simply matches as text.
 			if decoded, err := hex.DecodeString(word); err == nil && len(decoded) > 0 {
 				matcher.Words[i] = string(decoded)
+				matcher.hexWords[i] = true
 			}
 		}
 	}
@@ -119,6 +123,14 @@ func (matcher *Matcher) CompileMatchers() error {
 			return fmt.Errorf("case-insensitive flag is supported only for 'word' matchers (not '%s')", matcher.Type)
 		}
 		for i, word := range matcher.Words {
+			if matcher.isHexWord(i) && !hasTemplateMarkers(word) {
+				// A word that decoded is a byte pattern; see toLowerASCII. A word
+				// carrying a marker is left as written: folding it would fold the
+				// marker's own argument, so it renders a different value.
+				matcher.Words[i] = toLowerASCII(word)
+				continue
+			}
+			// A word that did not decode is text, so it keeps the plain word fold.
 			// Preserve casing for words containing placeholders or DSL expressions
 			// so variable names and helper arguments resolve before lowercasing at match time.
 			if !hasTemplateMarkers(word) {
