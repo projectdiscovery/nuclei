@@ -74,7 +74,7 @@ type (
 )
 
 // NewFTPClient creates a client for the given host and port.
-// Constructor: constructor(public host: string, public port: string)
+// Constructor: constructor(public host: string, public port: string | number)
 func NewFTPClient(call goja.ConstructorCall, runtime *goja.Runtime) *goja.Object {
 	c := &Client{nj: utils.NewNucleiJS(runtime)}
 	c.nj.ObjectSig = "Client(host, port)"
@@ -89,7 +89,10 @@ func NewFTPClient(call goja.ConstructorCall, runtime *goja.Runtime) *goja.Object
 	c.nj.Require(err == nil && portInt > 0 && portInt < 65536, "port must be a valid number")
 
 	executionId := c.nj.ExecutionId()
-	c.nj.Require(protocolstate.IsHostAllowed(executionId, host+":"+port), protocolstate.ErrHostDenied.Msgf(host+":"+port).Error())
+	// JoinHostPort brackets an IPv6 literal: without the brackets the policy
+	// reads ::1:21 as the address ::1:21 rather than ::1 on port 21.
+	target := net.JoinHostPort(host, port)
+	c.nj.Require(protocolstate.IsHostAllowed(executionId, target), protocolstate.ErrHostDenied.Msgf(target).Error())
 
 	c.host = host
 	c.port = port
@@ -193,7 +196,7 @@ func (c *Client) login(user, password string, useTLS, implicitTLS bool) (FTPLogi
 		_ = conn.Close()
 	}()
 
-	result, err := loginOn(c.nj.Context(), conn, user, password, useTLS && !implicitTLS, c.host)
+	result, err := loginOn(c.nj.Context(), conn, user, password, useTLS && !implicitTLS, c.serverName())
 	return loginResponseWithTLS(result, implicitTLS), err
 }
 
@@ -331,16 +334,26 @@ func command(conversation *replies, line string) (int, string, error) {
 	return conversation.read()
 }
 
+// serverName returns the name the explicit TLS handshake offers: the scan's
+// SNI override when it has one, otherwise the target host. The implicit path
+// gets the same precedence from the dialer.
+func (c *Client) serverName() string {
+	if dialers := protocolstate.GetDialersWithId(c.executionId()); dialers != nil && dialers.SNIName != "" {
+		return dialers.SNIName
+	}
+	return c.host
+}
+
 // tlsConfigFor returns the scan's TLS configuration for a host: the dialer's
-// default, which the scan can replace, with the host named for SNI.
-func tlsConfigFor(host string) *tls.Config {
+// default, which the scan can replace, with the given name for SNI.
+func tlsConfigFor(serverName string) *tls.Config {
 	config := fastdialer.DefaultTLSConfig.Clone()
 	// The default configuration offers HTTP/1.1 over ALPN, which belongs to a
 	// web handshake: a server that refuses the offer fails the upgrade before
 	// authentication. An FTP handshake offers no protocol at all.
 	config.NextProtos = nil
-	if config.ServerName == "" {
-		config.ServerName = host
+	if serverName != "" {
+		config.ServerName = serverName
 	}
 	return config
 }
