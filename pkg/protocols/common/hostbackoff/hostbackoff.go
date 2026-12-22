@@ -97,7 +97,25 @@ type hostState struct {
 	slots []time.Time
 }
 
-// Governor holds the per-host delay for a scan.
+// Pacer decides how long requests to a host wait, from how that host answered
+// before. Hosts are normalized host:port keys. Implementations must be safe for
+// concurrent use. Embedding a Governor and overriding Observe is enough to
+// change which answers slow a host down or let it recover.
+type Pacer interface {
+	// Wait pauses until the caller may send to host, or ctx is done.
+	Wait(ctx context.Context, host string) error
+	// WaitUntil is Wait, but never returns nil before earliest.
+	WaitUntil(ctx context.Context, host string, earliest time.Time) error
+	// Observe reports one response, or the transport error when there is none.
+	Observe(host string, statusCode int, retryAfter time.Duration, err error)
+	// ObserveDial reports one connection attempt, for protocols without a
+	// response status.
+	ObserveDial(host string, err error)
+}
+
+var _ Pacer = (*Governor)(nil)
+
+// Governor is the default Pacer. It holds the per-host delay for a scan.
 type Governor struct {
 	cfg   Config
 	mu    sync.Mutex

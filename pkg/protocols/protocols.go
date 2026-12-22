@@ -124,8 +124,10 @@ type ExecutorOptions struct {
 	// HostErrorsCache is an optional cache for handling host errors
 	HostErrorsCache hosterrorscache.CacheInterface
 	// HostBackoff paces a host that signals it is being overloaded, so a scan
-	// slows down for it instead of being blocked outright. Nil disables it.
-	HostBackoff *hostbackoff.Governor
+	// slows down for it instead of being blocked outright. Nil disables it; leave
+	// the field unset rather than assigning a nil *hostbackoff.Governor, which
+	// makes the interface non-nil.
+	HostBackoff hostbackoff.Pacer
 	// CatchAll discounts HTTP matches on a host's catch-all page. Nil disables it.
 	CatchAll *catchall.Detector
 	// Stop execution once first match is found (Assigned while parsing templates)
@@ -247,11 +249,17 @@ func (e *ExecutorOptions) RateLimitTakeContext(ctx context.Context, host string)
 
 // HostBackoffWait pauses for the delay address has earned with HostBackoff.
 func (e *ExecutorOptions) HostBackoffWait(ctx context.Context, address string) error {
+	if e.HostBackoff == nil {
+		return nil
+	}
 	return e.HostBackoff.Wait(ctx, hostratelimit.NormalizeHostPort(address))
 }
 
 // HostBackoffObserveDial reports a connection attempt to address to HostBackoff.
 func (e *ExecutorOptions) HostBackoffObserveDial(address string, err error) {
+	if e.HostBackoff == nil {
+		return
+	}
 	// a canceled dial is the scan stopping, not the host asking for less traffic
 	if errors.Is(err, context.Canceled) {
 		return

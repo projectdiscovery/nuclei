@@ -17,7 +17,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 )
 
-func newBackoffWebsocket(t *testing.T, address string, g *hostbackoff.Governor) *Request {
+func newBackoffWebsocket(t *testing.T, address string, g hostbackoff.Pacer) *Request {
 	t.Helper()
 	options := testutils.DefaultOptions.Copy()
 	options.SetExecutionID(t.Name())
