@@ -235,7 +235,6 @@ func readTemplateSource(templatePath string, catalog catalog.Catalog) ([]byte, e
 	return io.ReadAll(reader)
 }
 
-
 func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (any, error) {
 	bypassCache := utils.ShouldBypassTemplateCache(templatePath, catalog)
 	var sourceData []byte
