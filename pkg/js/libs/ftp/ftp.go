@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/textproto"
 	"strconv"
@@ -78,10 +79,10 @@ func NewFTPClient(call goja.ConstructorCall, runtime *goja.Runtime) *goja.Object
 	c.nj.ObjectSig = "Client(host, port)"
 
 	host, _ := c.nj.GetArg(call.Arguments, 0).(string)
-	port, _ := c.nj.GetArg(call.Arguments, 1).(string)
+	port, validPort := portArg(c.nj.GetArg(call.Arguments, 1))
 
 	c.nj.Require(host != "", "host cannot be empty")
-	c.nj.Require(port != "", "port cannot be empty")
+	c.nj.Require(validPort, "port must be a valid number")
 
 	portInt, err := strconv.Atoi(port)
 	c.nj.Require(err == nil && portInt > 0 && portInt < 65536, "port must be a valid number")
@@ -92,6 +93,24 @@ func NewFTPClient(call goja.ConstructorCall, runtime *goja.Runtime) *goja.Object
 	c.host = host
 	c.port = port
 	return utils.LinkConstructor(call, runtime, c)
+}
+
+// portArg accepts the port as a string or as the number a template writes,
+// which is what the runtime passes for `new Client('acme.com', 21)`.
+func portArg(value interface{}) (string, bool) {
+	switch port := value.(type) {
+	case string:
+		return port, port != ""
+	case int64:
+		return strconv.FormatInt(port, 10), true
+	case float64:
+		if port != math.Trunc(port) {
+			return "", false
+		}
+		return strconv.FormatInt(int64(port), 10), true
+	default:
+		return "", false
+	}
 }
 
 // IsFTP checks whether the host answers with an FTP greeting.
@@ -111,7 +130,7 @@ func (c *Client) IsFTP() (FTPResponse, error) {
 		_ = conn.Close()
 	}()
 
-	code, message, err := readReply(conn)
+	code, message, err := greeting(newReplyReader(conn))
 	if err != nil {
 		return FTPResponse{}, err
 	}
@@ -127,6 +146,8 @@ func (c *Client) IsFTP() (FTPResponse, error) {
 // log(toJSON(login));
 // ```
 func (c *Client) Login(user, password string) (FTPLoginResponse, error) {
+	c.nj.Require(validCredential(user), "user cannot contain CR or LF")
+	c.nj.Require(validCredential(password), "password cannot contain CR or LF")
 	return c.login(user, password, false, false)
 }
 
@@ -141,7 +162,15 @@ func (c *Client) Login(user, password string) (FTPLoginResponse, error) {
 // log(toJSON(login));
 // ```
 func (c *Client) LoginTLS(user, password string, implicit bool) (FTPLoginResponse, error) {
+	c.nj.Require(validCredential(user), "user cannot contain CR or LF")
+	c.nj.Require(validCredential(password), "password cannot contain CR or LF")
 	return c.login(user, password, true, implicit)
+}
+
+// validCredential reports whether a value can be written as one FTP command
+// argument: a CR or LF inside it would end the command and start another.
+func validCredential(value string) bool {
+	return !strings.ContainsAny(value, "\r\n")
 }
 
 func (c *Client) login(user, password string, useTLS, implicitTLS bool) (FTPLoginResponse, error) {
@@ -154,10 +183,16 @@ func (c *Client) login(user, password string, useTLS, implicitTLS bool) (FTPLogi
 	}()
 
 	result, err := loginOn(conn, user, password, useTLS && !implicitTLS, c.host)
-	if err != nil {
-		return result, err
+	return loginResponseWithTLS(result, implicitTLS), err
+}
+
+// loginResponseWithTLS marks a response from an implicit TLS connection, whose
+// handshake happens in dial rather than in the login conversation.
+func loginResponseWithTLS(result FTPLoginResponse, implicitTLS bool) FTPLoginResponse {
+	if implicitTLS {
+		result.TLS = true
 	}
-	return result, nil
+	return result
 }
 
 func (c *Client) dial(implicitTLS bool) (net.Conn, error) {
@@ -180,7 +215,7 @@ func (c *Client) dial(implicitTLS bool) (net.Conn, error) {
 	if !implicitTLS {
 		return conn, nil
 	}
-	tlsConn := tls.Client(conn, &tls.Config{ServerName: c.host, InsecureSkipVerify: true})
+	tlsConn := tls.Client(conn, &tls.Config{ServerName: c.host, InsecureSkipVerify: true}) // codeql[go/disabled-certificate-check]
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -200,11 +235,27 @@ func (c *Client) executionId() (id string) {
 	return c.nj.ExecutionId()
 }
 
+// greeting reads the server's first reply, skipping the 120 preliminary notice
+// a busy server sends before its 220 greeting.
+func greeting(reader *textproto.Reader) (int, string, error) {
+	for attempt := 0; attempt < 3; attempt++ {
+		code, message, err := readReply(reader)
+		if err != nil {
+			return 0, "", err
+		}
+		if code != 120 {
+			return code, message, nil
+		}
+	}
+	return 120, "", nil
+}
+
 // loginOn runs the login conversation on conn. upgradeWithAuthTLS asks the
 // server to start TLS before the credentials are sent, which is how FTPS works
 // on a port that starts plain.
 func loginOn(conn net.Conn, user, password string, upgradeWithAuthTLS bool, serverName string) (FTPLoginResponse, error) {
-	code, banner, err := readReply(conn)
+	reader := newReplyReader(conn)
+	code, banner, err := greeting(reader)
 	if err != nil {
 		return FTPLoginResponse{}, err
 	}
@@ -215,60 +266,65 @@ func loginOn(conn net.Conn, user, password string, upgradeWithAuthTLS bool, serv
 	result := FTPLoginResponse{Banner: banner}
 
 	if upgradeWithAuthTLS {
-		if code, message, err := command(conn, "AUTH TLS"); err != nil {
+		if code, message, err := command(conn, reader, "AUTH TLS"); err != nil {
 			return result, err
 		} else if code != 234 {
 			result.Code, result.Message = code, message
 			return result, nil
 		}
-		tlsConn := tls.Client(conn, &tls.Config{ServerName: serverName, InsecureSkipVerify: true})
+		tlsConn := tls.Client(conn, &tls.Config{ServerName: serverName, InsecureSkipVerify: true}) // codeql[go/disabled-certificate-check]
 		if err := tlsConn.Handshake(); err != nil {
 			return result, err
 		}
 		conn = tlsConn
+		reader = newReplyReader(conn)
 		result.TLS = true
 	}
 
-	if code, message, err := command(conn, "USER "+user); err != nil {
+	if code, message, err := command(conn, reader, "USER "+user); err != nil {
 		return result, err
 	} else if code == 230 {
 		result.Success, result.Code, result.Message = true, code, message
-		_ = quit(conn)
+		_ = quit(conn, reader)
 		return result, nil
 	} else if code != 331 {
 		result.Code, result.Message = code, message
 		return result, nil
 	}
 
-	code, message, err := command(conn, "PASS "+password)
+	code, message, err := command(conn, reader, "PASS "+password)
 	if err != nil {
 		return result, err
 	}
 	result.Code, result.Message = code, message
 	result.Success = code == 230
-	_ = quit(conn)
+	_ = quit(conn, reader)
 	return result, nil
 }
 
-func quit(conn net.Conn) error {
-	_, _, err := command(conn, "QUIT")
+func quit(conn net.Conn, reader *textproto.Reader) error {
+	_, _, err := command(conn, reader, "QUIT")
 	return err
 }
 
 // command writes one command and reads its reply.
-func command(conn net.Conn, line string) (int, string, error) {
+func command(conn net.Conn, reader *textproto.Reader, line string) (int, string, error) {
 	_ = conn.SetDeadline(time.Now().Add(ftpTimeout))
 	if _, err := conn.Write([]byte(line + "\r\n")); err != nil {
 		return 0, "", err
 	}
-	return readReply(conn)
+	return readReply(reader)
+}
+
+// newReplyReader reads replies from conn under one buffer, so a reply the
+// server already sent is not lost between two commands.
+func newReplyReader(conn net.Conn) *textproto.Reader {
+	return textproto.NewReader(bufio.NewReader(&limitedReader{reader: conn, remaining: maxReplyBytes}))
 }
 
 // readReply reads one reply, including a multiline one, without letting the
 // server decide how much memory the template spends on it.
-func readReply(conn net.Conn) (int, string, error) {
-	limited := &limitedReader{reader: conn, remaining: maxReplyBytes}
-	reader := textproto.NewReader(bufio.NewReader(limited))
+func readReply(reader *textproto.Reader) (int, string, error) {
 	code, message, err := reader.ReadResponse(0)
 	if err != nil {
 		return 0, "", err

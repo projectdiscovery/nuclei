@@ -15,11 +15,12 @@ func init() {
 	module.Set(
 		gojs.Objects{
 			// Functions
+			"NewFTPClient": lib_ftp.NewFTPClient,
 
 			// Var and consts
 
 			// Objects / Classes
-			"Client":           gojs.GetClassConstructor[lib_ftp.Client](&lib_ftp.Client{}),
+			"Client":           lib_ftp.NewFTPClient,
 			"FTPLoginResponse": gojs.GetClassConstructor[lib_ftp.FTPLoginResponse](&lib_ftp.FTPLoginResponse{}),
 			"FTPResponse":      gojs.GetClassConstructor[lib_ftp.FTPResponse](&lib_ftp.FTPResponse{}),
 		},

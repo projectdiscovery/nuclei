@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"math/big"
 	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -192,7 +193,7 @@ func TestReplyIsBounded(t *testing.T) {
 	conn := dialTest(t, listener.Addr().String(), false)
 	defer func() { _ = conn.Close() }()
 
-	_, _, err = readReply(conn)
+	_, _, err = readReply(newReplyReader(conn))
 	require.Error(t, err, "an endless reply is cut off")
 	require.Contains(t, err.Error(), "exceeded")
 }
@@ -222,4 +223,112 @@ func TestClientIsFTPFromTheRuntime(t *testing.T) {
 	require.True(t, response.IsFTP)
 	require.Equal(t, "test server", response.Banner)
 	require.Equal(t, 220, response.Code)
+}
+
+// A template writes the port as a number, which the runtime passes as an int64.
+func TestClientAcceptsANumericPort(t *testing.T) {
+	const execID = "exec-ftp-numeric-port"
+	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: execID}))
+	t.Cleanup(func() { protocolstate.Close(execID) })
+
+	address := serveFTP(t, []string{"220 test server"}, nil)
+	host, port, err := net.SplitHostPort(address)
+	require.NoError(t, err)
+	portInt, err := strconv.Atoi(port)
+	require.NoError(t, err)
+
+	runtime := goja.New()
+	runtime.SetContextValue("executionId", execID)
+	runtime.SetContextValue("ctx", context.Background())
+
+	obj, err := runtime.New(runtime.ToValue(NewFTPClient), runtime.ToValue(host), runtime.ToValue(portInt))
+	require.NoError(t, err)
+	client, ok := obj.Export().(*Client)
+	require.True(t, ok)
+	require.Equal(t, strconv.Itoa(portInt), client.port)
+
+	response, err := client.IsFTP()
+	require.NoError(t, err)
+	require.True(t, response.IsFTP)
+}
+
+// A busy server sends 120 before its 220 greeting; the greeting is the 220.
+func TestPreliminaryReplyIsNotTheGreeting(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		// The preliminary notice and the greeting both go out unprompted.
+		if _, err := conn.Write([]byte("120 service ready in 2 minutes\r\n220 test server\r\n")); err != nil {
+			return
+		}
+		reader := bufio.NewReader(conn)
+		for _, reply := range []string{"331 password please", "230 logged in", "221 bye"} {
+			if _, err := reader.ReadString('\n'); err != nil {
+				return
+			}
+			if _, err := conn.Write([]byte(reply + "\r\n")); err != nil {
+				return
+			}
+		}
+	}()
+
+	conn := dialTest(t, listener.Addr().String(), false)
+	defer func() { _ = conn.Close() }()
+
+	result, err := loginOn(conn, "user", "pass", false, "")
+	require.NoError(t, err)
+	require.True(t, result.Success)
+	require.Equal(t, "test server", result.Banner)
+}
+
+// An implicit TLS login reports the TLS it used, not only the explicit upgrade.
+func TestImplicitTLSIsReported(t *testing.T) {
+	certificate := testCert(t)
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{certificate}})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		reader := bufio.NewReader(conn)
+		for i, reply := range []string{"220 test server", "331 password please", "230 logged in", "221 bye"} {
+			if i > 0 {
+				if _, err := reader.ReadString('\n'); err != nil {
+					return
+				}
+			}
+			if _, err := conn.Write([]byte(reply + "\r\n")); err != nil {
+				return
+			}
+		}
+	}()
+
+	conn := dialTest(t, listener.Addr().String(), true)
+	defer func() { _ = conn.Close() }()
+
+	result, err := loginOn(conn, "user", "pass", false, "")
+	require.NoError(t, err)
+	require.True(t, result.Success)
+
+	// The client marks the implicit handshake on the response it returns.
+	implicit := loginResponseWithTLS(result, true)
+	require.True(t, implicit.TLS)
+}
+
+// A credential carrying a line break would end the command and start another.
+func TestCredentialLineBreaksAreRejected(t *testing.T) {
+	require.True(t, validCredential("anonymous"))
+	require.True(t, validCredential("pass word"))
+	require.False(t, validCredential("anonymous\r\nQUIT"))
+	require.False(t, validCredential("pass\nQUIT"))
 }
