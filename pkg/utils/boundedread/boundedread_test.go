@@ -3,6 +3,7 @@ package boundedread
 import (
 	"bytes"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -35,4 +36,19 @@ func TestReadFile(t *testing.T) {
 
 	_, err = ReadFile(filepath.Join(dir, "missing"), 3)
 	require.True(t, errors.Is(err, os.ErrNotExist))
+}
+
+// A caller that means "no practical limit" passes math.MaxInt64, and ReadAll
+// used to read nothing at all for it: max+1 overflowed to a negative count, so
+// io.LimitReader stopped at once and the empty result passed the size check.
+func TestReadAllAtTheLargestLimitReadsTheInput(t *testing.T) {
+	data, err := ReadAll(bytes.NewReader([]byte("12345")), math.MaxInt64)
+	require.NoError(t, err)
+	require.Equal(t, "12345", string(data))
+}
+
+// The limit is still a limit one byte below the maximum.
+func TestReadAllJustBelowTheLargestLimitStillStops(t *testing.T) {
+	_, err := ReadAll(bytes.NewReader([]byte("123456")), 5)
+	require.True(t, errors.Is(err, ErrTooLarge))
 }
