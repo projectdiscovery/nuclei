@@ -347,17 +347,18 @@ type helperArity struct {
 
 // emptyValueHelpers are the helpers whose value is empty when their first
 // argument is. Each carries the argument counts dsl accepts, taken from the
-// helper declarations in github.com/projectdiscovery/dsl. A positional helper
-// takes exactly its declared count, and a call with another count is an
-// evaluation error, so it cannot be read as an empty value. A helper declared by
-// signature takes at least its required arguments and tolerates more, so only
-// the minimum is checked.
+// helper declarations in github.com/projectdiscovery/dsl, which are three kinds.
+// A positional helper takes exactly its declared count. A helper declared by one
+// signature takes at least its required arguments and tolerates more, so only its
+// minimum is checked. A helper declared by several signatures takes one of them
+// exactly. A call with a count the helper does not take is an evaluation error,
+// so it cannot be read as an empty value.
 var emptyValueHelpers = map[string]helperArity{
 	"tolower": {1, 1}, "toupper": {1, 1}, "toslug": {1, 1}, "trimspace": {1, 1},
 	"reverse": {1, 1}, "tostring": {1, 1}, "base64": {1, 1}, "base64decode": {1, 1},
 	"urldecode": {1, 1}, "hexdecode": {1, 1}, "unicodeencode": {1, 1},
 	"unicodedecode": {1, 1}, "htmlunescape": {1, 1},
-	"urlencode": {1, 0}, "hexencode": {1, 0}, "htmlescape": {1, 0},
+	"urlencode": {1, 0}, "htmlescape": {1, 0}, "hexencode": {1, 2},
 	"trim": {2, 2}, "trimleft": {2, 2}, "trimright": {2, 2}, "trimprefix": {2, 2},
 	"trimsuffix": {2, 2}, "removebadchars": {2, 2},
 }
