@@ -107,6 +107,25 @@ func TestApplyAuthStrategy_CookiesAuth(t *testing.T) {
 	})
 }
 
+func TestApplyAuthStrategy_CookiesAuthReplacesSameName(t *testing.T) {
+	strategy := authx.NewCookiesAuthStrategy(&authx.Secret{
+		Type: "cookie",
+		Cookies: []authx.Cookie{
+			{Key: "session", Value: "new"},
+			{Key: "token", Value: "tok"},
+		},
+	})
+
+	for _, key := range []string{"Cookie", "cookie", "COOKIE"} {
+		t.Run(key, func(t *testing.T) {
+			req := &Request{Headers: map[string]string{key: `session=old; other=1; token=old; data={"a":1}`}}
+			req.ApplyAuthStrategy(strategy)
+
+			require.Equal(t, `other=1; data={"a":1}; session=new; token=tok; `, req.Headers[key])
+		})
+	}
+}
+
 func TestApplyAuthStrategy_HeadersAuth(t *testing.T) {
 	strategy := authx.NewHeadersAuthStrategy(&authx.Secret{
 		Type: "header",

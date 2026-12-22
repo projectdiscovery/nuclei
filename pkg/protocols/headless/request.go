@@ -17,6 +17,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
+	useragent "github.com/projectdiscovery/nuclei/v3/pkg/model/types/userAgent"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
@@ -27,6 +28,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/unresolvedvars"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
@@ -51,10 +53,6 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 			return err
 		}
 		input = contextargs.NewWithInput(input.Context(), url)
-	}
-
-	if request.options.Browser.UserAgent() == "" {
-		request.options.Browser.SetUserAgent(request.compiledUserAgent)
 	}
 
 	vars := protocolutils.GenerateVariablesWithContextArgs(input, false)
@@ -98,7 +96,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 			}
 
 			renderedValue, err := render.RenderMap(render.MapInput{
-				Options:      request.options.GetOptions(),
+				EvalContext:  request.options.EvalContext(),
 				Source:       value,
 				Data:         vars,
 				Values:       generators.MergeMaps(value, vars),
@@ -121,6 +119,13 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 	}
 
 	return nil
+}
+
+// recordUnresolved counts a headless run skipped for unresolved variables as
+// processed, as in http and network, and not as an error.
+func (request *Request) recordUnresolved(input *contextargs.Context, err error) {
+	unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+	request.options.Progress.IncrementRequests()
 }
 
 // This function extracts the base URL from actions.
@@ -146,10 +151,27 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		return errors.Wrap(err, errCouldNotGetHtmlElement)
 	}
 	backoffKey := hostratelimit.NormalizeHostPort(input.MetaInput.Input)
+	// User agent precedence, the same as in the http and websocket protocols: a
+	// user agent set with -H wins, then the template's own user_agent, then the
+	// browser's own agent. A template's agent belongs to that request's page, so
+	// concurrent templates never share or overwrite it. A template with the
+	// default setting names none and keeps the browser's own agent.
+	requestAgent := ""
+	switch {
+	case request.options.Browser.HasHeaderUserAgent():
+		// -H decided for the whole scan, so nothing a template says replaces it
+	case request.UserAgent.Value == useragent.Random, request.UserAgent.Value == useragent.Custom, request.UserAgent.Value == useragent.Off:
+		requestAgent = request.compiledUserAgent
+	}
+
 	options := &engine.Options{
 		Timeout:       pageTimeout,
 		DisableCookie: request.DisableCookie,
 		Options:       request.options.Options,
+		EvalContext:   request.options.EvalContext(),
+		// the user agent belongs to this request, so it travels with the page
+		// rather than through the shared browser
+		UserAgent: requestAgent,
 		// only the navigation's status speaks for the host: a failed step or
 		// a subresource from another origin does not
 		OnNavigationResponse: func(resp *http.Response) {
@@ -188,6 +210,10 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 	timeStart := time.Now()
 	out, createdPage, err := instance.Run(input, request.Steps, payloads, options)
 	runDuration := time.Since(timeStart)
+	if unresolvedvars.Is(err) {
+		request.recordUnresolved(input, err)
+		return nil
+	}
 	if err != nil {
 		request.options.Output.Request(request.options.TemplatePath, input.MetaInput.Input, request.Type().String(), err)
 		request.options.Progress.IncrementFailedRequestsBy(1)
