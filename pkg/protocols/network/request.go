@@ -771,7 +771,10 @@ func readExactly(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) 
 	}
 
 	buffer := make([]byte, 0, n)
-	_ = conn.SetDeadline(time.Now().Add(timeout))
+	// The step's deadline is absolute: a later idle window may shorten a wait
+	// but must never push the step past the timeout the template set.
+	deadline := time.Now().Add(timeout)
+	_ = conn.SetDeadline(deadline)
 	defer func() {
 		_ = conn.SetDeadline(time.Time{})
 	}()
@@ -783,7 +786,11 @@ func readExactly(conn net.Conn, n int64, timeout time.Duration) ([]byte, error) 
 		// than the step asked for has already arrived, and holding the step for the
 		// full timeout would make every such template wait for nothing.
 		if len(buffer) > 0 && timeout > readSegmentIdleTimeout {
-			_ = conn.SetReadDeadline(time.Now().Add(readSegmentIdleTimeout))
+			idle := time.Now().Add(readSegmentIdleTimeout)
+			if idle.After(deadline) {
+				idle = deadline
+			}
+			_ = conn.SetReadDeadline(idle)
 		}
 
 		read, err := conn.Read(chunk[:n-int64(len(buffer))])

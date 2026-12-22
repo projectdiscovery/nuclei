@@ -109,3 +109,33 @@ func (c *failingAfterOneSegmentConn) Read(p []byte) (int, error) {
 func (c *failingAfterOneSegmentConn) SetDeadline(time.Time) error      { return nil }
 func (c *failingAfterOneSegmentConn) SetReadDeadline(time.Time) error  { return nil }
 func (c *failingAfterOneSegmentConn) SetWriteDeadline(time.Time) error { return nil }
+
+// A peer that drips its reply one byte at a time must not hold the step past
+// its timeout: the idle window shortens each later wait, it does not restart
+// the deadline the step set.
+func TestReadExactlyDoesNotExtendTheStepDeadline(t *testing.T) {
+	client, server := net.Pipe()
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = server.Close()
+	})
+
+	go func() {
+		// One byte every 100ms: inside the 250ms idle window each time, so a
+		// deadline that moves with every read would run for 64 * 100ms.
+		for i := 0; i < 64; i++ {
+			if _, err := server.Write([]byte("x")); err != nil {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
+
+	started := time.Now()
+	got, err := readExactly(client, 64, 300*time.Millisecond)
+	elapsed := time.Since(started)
+
+	require.NoError(t, err, "the prompt read so far is kept")
+	require.Less(t, elapsed, time.Second, "the step deadline bounds the whole read")
+	require.Less(t, len(got), 64, "the dripped reply is cut at the step deadline")
+}
