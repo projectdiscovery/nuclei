@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -122,6 +123,20 @@ type Runner struct {
 	fuzzStats       *fuzzStats.Tracker
 	dastServer      *server.DASTServer
 	llmClient       llmclient.Client
+
+	// resumeInputsDigest identifies the ordered input list of this run. The
+	// resume positions are indexes into the list the checkpoint was written for,
+	// so this is what tells whether a loaded checkpoint still describes it. It
+	// is taken once the list is final, because the provider still changes after
+	// New.
+	resumeInputsDigest string
+	// resumeCfgLoaded records that New loaded an existing checkpoint, whose
+	// positions and digest must stay together until the final list is known.
+	resumeCfgLoaded bool
+	// resumeInputsDigestMu guards the digest and changes to the input provider:
+	// preflight replaces it, -uncover adds to it, and Close closes it while an
+	// interrupt may save the checkpoint from another goroutine.
+	resumeInputsDigestMu sync.Mutex
 }
 
 // New creates a new client for running the enumeration process.
@@ -332,7 +347,10 @@ func New(options *types.Options) (*Runner, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "could not create input provider")
 	}
-	runner.inputProvider = inputProvider
+	runner.setInputProvider(inputProvider)
+	// The digest of the list is not taken here: -uncover adds hosts to this
+	// provider and preflight replaces it with a filtered view, so the list is
+	// not final until the scan starts. See applyInputsDigest.
 
 	// Create the output file if asked
 	outputWriter, err := output.NewStandardWriter(options)
@@ -391,7 +409,12 @@ func New(options *types.Options) (*Runner, error) {
 			return nil, err
 		}
 
+		// The positions in the file are indexes into the list it was written
+		// for, and this run's list is not known yet: -uncover and preflight
+		// change the provider before the scan starts. The checkpoint is checked
+		// against the final list in applyInputsDigest.
 		resumeCfg.Compile()
+		runner.resumeCfgLoaded = true
 	}
 
 	runner.resumeCfg = resumeCfg
@@ -474,6 +497,9 @@ func New(options *types.Options) (*Runner, error) {
 	} else {
 		runner.rateLimiter = utils.GetRateLimiter(context.Background(), options.RateLimit, options.RateLimitDuration)
 	}
+	if runner.httpApiEndpoint != nil {
+		runner.httpApiEndpoint.SetRateLimiter(runner.rateLimiter)
+	}
 
 	// Initialization successful, disable cleanup on error
 	cleanupOnError = false
@@ -491,6 +517,25 @@ func (r *Runner) runStandardEnumeration(executerOpts *protocols.ExecutorOptions,
 	}
 
 	return r.executeTemplatesInput(store, engine)
+}
+
+// setInputProvider replaces the input provider under the lock that guards its
+// digest, so an interrupt hashing the current list sees one complete provider.
+func (r *Runner) setInputProvider(inputProvider provider.InputProvider) {
+	r.resumeInputsDigestMu.Lock()
+	r.inputProvider = inputProvider
+	r.resumeInputsDigestMu.Unlock()
+}
+
+// setInputWithExclusions adds one input under the digest lock, so an interrupt
+// hashing the list does not run while the provider is being written.
+func (r *Runner) setInputWithExclusions(executionId, value string) {
+	r.resumeInputsDigestMu.Lock()
+	defer r.resumeInputsDigestMu.Unlock()
+
+	if r.inputProvider != nil {
+		_ = r.inputProvider.SetWithExclusions(executionId, value)
+	}
 }
 
 // Close releases all the resources and cleans up
@@ -541,9 +586,14 @@ func (r *Runner) Close() {
 	if r.projectFile != nil {
 		r.projectFile.Close()
 	}
+	// A checkpoint is saved before Close, never after it: both callers in
+	// cmd/nuclei check the runner is still open under shutdownMu, so the digest
+	// a save needs is taken there. Close only closes the provider.
+	r.resumeInputsDigestMu.Lock()
 	if r.inputProvider != nil {
 		r.inputProvider.Close()
 	}
+	r.resumeInputsDigestMu.Unlock()
 	protocolinit.Close(r.options.ExecutionId)
 	if r.pprofServer != nil {
 		r.pprofServer.Stop()
@@ -902,7 +952,7 @@ func (r *Runner) RunEnumeration() error {
 		}
 		ret := uncover.GetUncoverTargetsFromMetadata(context.TODO(), store.Templates(), r.options.UncoverField, uncoverOpts)
 		for host := range ret {
-			_ = r.inputProvider.SetWithExclusions(r.options.ExecutionId, host)
+			r.setInputWithExclusions(r.options.ExecutionId, host)
 		}
 	}
 
@@ -914,6 +964,11 @@ func (r *Runner) RunEnumeration() error {
 			gologger.Warning().Msgf("preflight resolve/portscan failed, continuing without input filtering: %s", err)
 		}
 	}
+	// The input list is final now: the hosts -uncover added and the targets
+	// preflight kept are in it. A checkpoint that describes another list has its
+	// positions dropped before the engine applies them.
+	r.applyInputsDigest()
+
 	// display execution info like version , templates used etc
 	r.displayExecutionInfo(store)
 
@@ -1095,10 +1150,10 @@ func (r *Runner) executeSmartWorkflowInput(executorOpts *protocols.ExecutorOptio
 func (r *Runner) executeTemplatesInput(store *loader.Store, engine *core.Engine) (*atomic.Bool, error) {
 	if r.options.VerboseVerbose {
 		for _, template := range store.Templates() {
-			r.logAvailableTemplate(template.Path)
+			r.verboseTemplate(template)
 		}
 		for _, template := range store.Workflows() {
-			r.logAvailableTemplate(template.Path)
+			r.verboseTemplate(template)
 		}
 	}
 
@@ -1211,7 +1266,21 @@ func (r *Runner) SaveResumeConfig(path string) error {
 		}
 	}
 
-	data, err := json.MarshalIndent(r.resumeCfg.Snapshot(), "", "\t")
+	// The checkpoint says which input list its positions describe, so a resumed
+	// scan can tell whether they still apply. A loaded checkpoint keeps its
+	// digest until the final list is applied, so an early interrupt cannot pair
+	// its positions with the digest of another list.
+	// The lock is held from the digest to the snapshot: preflight and -uncover
+	// take it to change the provider, so the positions the snapshot records
+	// belong to the list the digest describes.
+	r.resumeInputsDigestMu.Lock()
+	if digest := r.savedInputsDigestLocked(); digest != "" {
+		r.resumeCfg.SetInputsDigest(digest)
+	}
+	snapshot := r.resumeCfg.Snapshot()
+	r.resumeInputsDigestMu.Unlock()
+
+	data, err := json.MarshalIndent(snapshot, "", "\t")
 	if err != nil {
 		return fmt.Errorf("encode resume configuration: %w", err)
 	}
