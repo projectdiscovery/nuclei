@@ -542,6 +542,28 @@ variables:
 	require.Equal(t, "runtime-z", scoped["y"])
 }
 
+// TestEvaluateResolvesHelperOverRuntimeNestedMarker covers a helper whose
+// string argument holds a marker supplied only at evaluation time: eager
+// decoding keeps the written helper so the later evaluation sees the value
+// instead of the marker the helper returned.
+func TestEvaluateResolvesHelperOverRuntimeNestedMarker(t *testing.T) {
+	runtime := decodeVariables(t, `
+variables:
+  outer: "{{to_upper('{{missing}}')}}"
+`)
+
+	got := runtime.Evaluate(map[string]interface{}{"missing": "alice"})
+	require.Equal(t, "ALICE", got["outer"])
+
+	scoped := decodeVariables(t, `
+variables:
+  x: "{{to_upper('{{name}}')}}"
+`)
+
+	got = scoped.EvaluateScope(NewScope().AddData(map[string]interface{}{"name": "alice"})).Values
+	require.Equal(t, "ALICE", got["x"])
+}
+
 // TestOrderIncludesMapKeys covers a top-level map value whose key names another
 // variable: both evaluation paths stringify the whole map, so the key is a
 // dependency and the variable it names comes first.

@@ -7,6 +7,7 @@ import (
 	"github.com/invopop/jsonschema"
 	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
@@ -129,6 +130,14 @@ func keepUnresolvedValue(original, evaluated interface{}) bool {
 	// keep it for a later evaluation. A value with a helper stores the marker
 	// the helper produced, unless the written value itself held that marker.
 	if !expressions.CallsHelper(originalText) {
+		return true
+	}
+
+	// A marker written inside a helper's string literal is replaced before the
+	// helper runs. When it is still unresolved, keep the written helper so a
+	// later evaluation reads the runtime value, even when the helper changed
+	// the marker text.
+	if dslmarkers.HasMarkers(originalText) {
 		return true
 	}
 
