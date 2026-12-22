@@ -466,3 +466,10 @@ func TestWaitUntilWaitsForEarliestWithoutBackoffState(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, governor.WaitUntil(ctx, "fresh.test", time.Now().Add(time.Hour)), context.Canceled)
 }
+
+func TestNilGovernorStillWaitsUntilEarliest(t *testing.T) {
+	var g *Governor
+	earliest := time.Now().Add(50 * time.Millisecond)
+	require.NoError(t, g.WaitUntil(context.Background(), "example.com:443", earliest))
+	require.False(t, time.Now().Before(earliest), "a nil governor must not cut a Retry-After short")
+}

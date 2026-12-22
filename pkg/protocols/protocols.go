@@ -124,9 +124,7 @@ type ExecutorOptions struct {
 	// HostErrorsCache is an optional cache for handling host errors
 	HostErrorsCache hosterrorscache.CacheInterface
 	// HostBackoff paces a host that signals it is being overloaded, so a scan
-	// slows down for it instead of being blocked outright. Nil disables it; leave
-	// the field unset rather than assigning a nil *hostbackoff.Governor, which
-	// makes the interface non-nil.
+	// slows down for it instead of being blocked outright. Nil disables it.
 	HostBackoff hostbackoff.Pacer
 	// CatchAll discounts HTTP matches on a host's catch-all page. Nil disables it.
 	CatchAll *catchall.Detector

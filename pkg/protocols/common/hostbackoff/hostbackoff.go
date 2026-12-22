@@ -156,7 +156,7 @@ func (g *Governor) Wait(ctx context.Context, host string) error {
 // capped delay is covered by the slot itself instead of a second wait.
 func (g *Governor) WaitUntil(ctx context.Context, host string, earliest time.Time) error {
 	if g == nil || host == "" {
-		return nil
+		return waitUntil(ctx, earliest)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
