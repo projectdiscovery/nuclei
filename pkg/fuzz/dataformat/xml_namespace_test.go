@@ -78,3 +78,43 @@ func TestXMLEncodeKeepsCommentsAndCDATA(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, `<root><!-- keep me --><a><![CDATA[x < y & z]]></a><b>3</b></root>`, got)
 }
+
+// A document that has to be rebuilt from the map keeps its namespace
+// declarations: they are out of the map as fuzz points, not out of the output.
+func TestXMLRebuildKeepsNamespaceDeclarations(t *testing.T) {
+	x := NewXML()
+	kv, err := x.Decode(`<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><a>1</a><b>2</b></soap:Body></soap:Envelope>`)
+	require.NoError(t, err)
+
+	// replacing the envelope drops an element, so the document is rebuilt
+	kv.Set("Envelope", map[string]interface{}{"Body": map[string]interface{}{"a": "2"}})
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, `<Envelope soap="http://schemas.xmlsoap.org/soap/envelope/"><Body><a>2</a></Body></Envelope>`, got)
+}
+
+// A value the document does not have cannot be spliced into its text, so the
+// document is rebuilt and the new element appears.
+func TestXMLAddedValueIsRebuilt(t *testing.T) {
+	x := NewXML()
+	kv, err := x.Decode(`<r><a>1</a></r>`)
+	require.NoError(t, err)
+
+	kv.Set("r", map[string]interface{}{"a": "1", "b": "7"})
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, `<r><a>1</a><b>7</b></r>`, got)
+}
+
+// An element whose text is split by a comment has no single span to write
+// back, and an unchanged value needs none.
+func TestXMLUnchangedSplitTextKeepsDocument(t *testing.T) {
+	x := NewXML()
+	doc := `<note>a<!--x-->b</note>`
+	kv, err := x.Decode(doc)
+	require.NoError(t, err)
+
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, doc, got)
+}

@@ -28,6 +28,9 @@ type xmlSource struct {
 	raw    string
 	spans  map[string]xmlSpan
 	values map[string]string
+	// decls holds the namespace declarations taken out of the map, so a
+	// document rebuilt from the map can keep them.
+	decls map[string]string
 }
 
 // xmlSpan is the half-open byte range of a value in the source document. A
@@ -43,10 +46,11 @@ type xmlSourceRecord struct {
 	Raw    string            `json:"raw"`
 	Spans  map[string][2]int `json:"spans"`
 	Values map[string]string `json:"values"`
+	Decls  map[string]string `json:"decls,omitempty"`
 }
 
 func (s *xmlSource) record() (string, error) {
-	rec := xmlSourceRecord{Raw: s.raw, Spans: make(map[string][2]int, len(s.spans)), Values: s.values}
+	rec := xmlSourceRecord{Raw: s.raw, Spans: make(map[string][2]int, len(s.spans)), Values: s.values, Decls: s.decls}
 	for path, span := range s.spans {
 		rec.Spans[path] = [2]int{span.start, span.end}
 	}
@@ -70,7 +74,7 @@ func loadXMLSource(data KV) *xmlSource {
 	if err := json.Unmarshal([]byte(encoded), &rec); err != nil {
 		return nil
 	}
-	source := &xmlSource{raw: rec.Raw, spans: make(map[string]xmlSpan, len(rec.Spans)), values: rec.Values}
+	source := &xmlSource{raw: rec.Raw, spans: make(map[string]xmlSpan, len(rec.Spans)), values: rec.Values, decls: rec.Decls}
 	for path, span := range rec.Spans {
 		source.spans[path] = xmlSpan{start: span[0], end: span[1]}
 	}
@@ -271,6 +275,10 @@ func collectXMLSpans(node *xmlNode, value interface{}, path string, source *xmlS
 					continue
 				}
 				if attr.declaration {
+					if source.decls == nil {
+						source.decls = make(map[string]string)
+					}
+					source.decls[appendXMLPath(path, key)] = toStringValue(child)
 					delete(typed, key)
 					continue
 				}
@@ -360,22 +368,30 @@ func (s *xmlSource) apply(data KV) (string, bool) {
 	for path, raw := range leaves {
 		original, ok := s.values[path]
 		if !ok {
-			continue
-		}
-		span, ok := s.spans[path]
-		if !ok {
+			// a value the document does not have: an element cannot be added
+			// to the text without rebuilding the document
 			return "", false
 		}
 		// RawXML is already in the form the encoder writes, so it is written
 		// in place even when it reads the same as the value it replaces: a
 		// payload that escapes to the document's own text still has to land.
 		if rawXML, isRaw := raw.(RawXML); isRaw {
+			span, ok := s.spans[path]
+			if !ok {
+				return "", false
+			}
 			splices = append(splices, splice{span: span, text: string(rawXML)})
 			continue
 		}
 		value := toStringValue(raw)
 		if original == value {
+			// unchanged values are left as the document wrote them, so a value
+			// without a single span for its text needs none
 			continue
+		}
+		span, ok := s.spans[path]
+		if !ok {
+			return "", false
 		}
 		splices = append(splices, splice{span: span, text: EscapeXML(value, strings.HasPrefix(xmlLastSegment(path), "-"))})
 	}
@@ -400,4 +416,42 @@ func xmlLastSegment(path string) string {
 		return path[i+len(xmlPathSeparator):]
 	}
 	return path
+}
+
+// restoreDeclarations puts the namespace declarations the decoder took out of
+// the map back into a document rebuilt from it, so a rebuilt document keeps
+// them the way it did before they stopped being fuzz points.
+func (s *xmlSource) restoreDeclarations(body map[string]interface{}) {
+	for path, value := range s.decls {
+		segments := strings.Split(path, xmlPathSeparator)
+		if len(segments) < 2 {
+			continue
+		}
+		element, ok := xmlElementAt(body, segments[:len(segments)-1])
+		if !ok {
+			continue
+		}
+		element[segments[len(segments)-1]] = value
+	}
+}
+
+// xmlElementAt returns the map at a path of element names and slice indexes.
+func xmlElementAt(body map[string]interface{}, segments []string) (map[string]interface{}, bool) {
+	var current interface{} = body
+	for _, segment := range segments {
+		switch typed := current.(type) {
+		case map[string]interface{}:
+			current = typed[segment]
+		case []interface{}:
+			index, err := strconv.Atoi(segment)
+			if err != nil || index < 0 || index >= len(typed) {
+				return nil, false
+			}
+			current = typed[index]
+		default:
+			return nil, false
+		}
+	}
+	element, ok := current.(map[string]interface{})
+	return element, ok
 }

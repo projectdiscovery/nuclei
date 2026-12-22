@@ -31,7 +31,8 @@ func (x *XML) Encode(data KV) (string, error) {
 	}
 	// a document decoded from XML is written back into its own text, which
 	// keeps its namespace prefixes, declarations, order, comments and CDATA
-	if source := loadXMLSource(data); source != nil {
+	source := loadXMLSource(data)
+	if source != nil {
 		if out, ok := source.apply(data); ok {
 			return out, nil
 		}
@@ -44,6 +45,9 @@ func (x *XML) Encode(data KV) (string, error) {
 			continue
 		}
 		body[key] = escapeXMLValues(value, strings.HasPrefix(key, "-"))
+	}
+	if source != nil {
+		source.restoreDeclarations(body)
 	}
 	marshalled, err := mxj.Map(body).Xml()
 	if err != nil {
@@ -261,7 +265,7 @@ func (x *XML) Decode(data string) (KV, error) {
 	// record where each decoded value sits in the document, so Encode writes a
 	// changed value back in place instead of rebuilding the document
 	if root, ok := parseXMLTree(data); ok {
-		source := &xmlSource{raw: data, spans: make(map[string]xmlSpan), values: make(map[string]string)}
+		source := &xmlSource{raw: data, spans: make(map[string]xmlSpan), values: make(map[string]string), decls: make(map[string]string)}
 		for key, value := range decoded {
 			if key == "#_xml_header" {
 				continue
