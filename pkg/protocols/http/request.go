@@ -1831,15 +1831,6 @@ func newSendDeadline(ctx context.Context, budget time.Duration, cause error) (co
 	return ctx, deadline
 }
 
-// Remaining reports how much of the deadline is left, so an attempt that starts
-// after a resend spends what is left of the chain's budget.
-func (d *sendDeadline) Remaining() time.Duration {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	return time.Until(d.deadline)
-}
-
 // Pause stops the clock while a redirect waits for its rate-limit slot. That
 // wait is the limiter's time, not the host's, and it can outlast what is left of
 // the deadline: with the clock running, the wait would cancel the hop before it
@@ -2012,31 +2003,23 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 
 	// Start sendTimeout right before the network exchange so pre-send work
 	// (dumping, variable checks, auth, and client pool setup) does not eat
-	// into the HTTP request deadline. The budget belongs to the chain: an
-	// attempt that starts after a resend re-arms what is left of it rather
-	// than taking another one.
+	// into the HTTP request deadline. Every attempt gets the budget, and the
+	// clock of the attempt before it stops: the Retry-After wait and the
+	// resend's own slot wait happen before this call, so neither is charged.
 	startSendTimeout := func() {
 		if sendBudget <= 0 || generatedRequest.request == nil {
 			return
 		}
-		budget := sendBudget
 		if sendClock != nil {
-			if left := sendClock.Remaining(); left > 0 {
-				budget = left
-			}
 			sendClock.stop()
 		}
-		ctx, deadline := newSendDeadline(generatedRequest.request.Context(), budget, sendCause)
+		ctx, deadline := newSendDeadline(generatedRequest.request.Context(), sendBudget, sendCause)
 		sendClock = deadline
 		sendClockCtx = ctx
 		generatedRequest.request = generatedRequest.request.WithContext(
 			httpclientpool.WithRedirectDeadline(ctx, deadline))
 	}
 
-	// The clock below cancels its context rather than expiring it, so a chain
-	// that runs out of time comes back from the client as context.Canceled.
-	// Keep the context so the outcome can be given back the cause the clock
-	// carried (see the mapping before observeHostBackoff).
 	// wrap one more callback for validation and fixing event
 	callback := func(event *output.InternalWrappedEvent) {
 		// validateNFixEvent performs necessary validation on generated event
@@ -2367,6 +2350,13 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			if request.options != nil && request.options.HostBackoff != nil {
 				generatedRequest.request.WithContext(httpclientpool.WithRedirectBackoff(generatedRequest.request.Context(), request.options.HostBackoffWait))
 			}
+			// Every send below, including the https-to-http revert, takes its hops
+			// through the same limiter as the request that led to them, and the chain
+			// clock stops for the slot wait rather than charging it.
+			if request.options != nil {
+				generatedRequest.request.WithContext(httpclientpool.WithRedirectRateLimit(
+					generatedRequest.request.Context(), request.options.RateLimitTakeContext))
+			}
 			baseContext := generatedRequest.request.Context()
 			attempt := 0
 			sendNormal := func(retryBudget int) (*http.Response, int, error) {
@@ -2382,12 +2372,6 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				}
 				attemptContext = context.WithValue(attemptContext, retryablehttp.RETRY_MAX, retryBudget)
 				generatedRequest.request.WithContext(attemptContext)
-				// A hop takes the same limiter as the request that led to it, and the
-				// chain clock stops for the slot wait rather than charging it.
-				if request.options != nil {
-					generatedRequest.request.WithContext(httpclientpool.WithRedirectRateLimit(
-						generatedRequest.request.Context(), request.options.RateLimitTakeContext))
-				}
 				// A resend sends the payload again, not the tail the refused
 				// attempt left unread. The first attempt keeps the body it was
 				// built with: for a race request that is the gated reader the
