@@ -299,7 +299,31 @@ func knownLiteralValue(expression string, start, end int, emptySpans []textSpan)
 	if strings.Contains(content, "{{") {
 		return "", false, false
 	}
-	return content, false, true
+	return unescapeLiteralValue(content), false, true
+}
+
+// unescapeLiteralValue returns the value govaluate's lexer gives a string
+// literal: a backslash escapes the character after it, which the lexer drops.
+// The analyzer has to read literals the way the evaluator does, or a pattern like
+// '\\A' is compiled as a literal backslash and an A here while the call receives
+// the start-of-text anchor.
+func unescapeLiteralValue(content string) string {
+	if !strings.Contains(content, "\\") {
+		return content
+	}
+
+	var builder strings.Builder
+	builder.Grow(len(content))
+	for index := 0; index < len(content); index++ {
+		if content[index] == '\\' && index+1 < len(content) {
+			index++
+			builder.WriteByte(content[index])
+			continue
+		}
+		builder.WriteByte(content[index])
+	}
+
+	return builder.String()
 }
 
 func knownStringValue(expression string, argument textSpan, emptySpans []textSpan) (string, bool, bool) {
@@ -315,6 +339,13 @@ func knownStringValue(expression string, argument textSpan, emptySpans []textSpa
 }
 
 func emptyHelperCallValue(expression string, start, end int, emptySpans []textSpan) (bool, bool) {
+	// A leading "!" negates the helper's string, which the evaluator rejects.
+	// soleCallParens skips the "!" for the outer needle call, so it is refused
+	// here rather than reading the argument as an empty value.
+	if expression[start] == '!' {
+		return false, false
+	}
+
 	function, open, close, ok := soleCallParens(expression[start:end])
 	if !ok {
 		return false, false
@@ -418,18 +449,17 @@ func emptyReplaceRegexValue(expression string, input, pattern, replacement textS
 	if err != nil {
 		return false, false
 	}
-	// A pattern that cannot match an empty input replaces nothing there, so the
-	// call returns the empty input whatever the replacement is.
-	if !compiled.MatchString("") {
-		return true, inputMarker || patternMarker
-	}
 
+	// Every argument is resolved before the call runs, so an unresolved
+	// replacement is not an empty value: the call fails instead of returning "".
 	replacementValue, replacementMarker, replacementKnown := knownStringValue(expression, replacement, emptySpans)
 	if !replacementKnown {
 		return false, false
 	}
 
-	return replacementValue == "", inputMarker || replacementMarker
+	// The replacement is expanded the way regexp.ReplaceAllString expands it, so
+	// a group reference that does not participate is empty here too.
+	return compiled.ReplaceAllString("", replacementValue) == "", inputMarker || patternMarker || replacementMarker
 }
 
 func stripWrappingParens(expression string, start, end int) (int, int) {
