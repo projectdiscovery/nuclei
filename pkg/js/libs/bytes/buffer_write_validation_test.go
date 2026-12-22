@@ -74,15 +74,21 @@ func TestWriteKeepsTypedArrayBytes(t *testing.T) {
 	}
 }
 
-// A DataView reaches Go as an opaque object with no readable bytes, so it is
-// reported rather than silently written as nothing; view.buffer is accepted.
-func TestWriteReportsADataView(t *testing.T) {
+// goja's own []byte conversion wrote the bytes a DataView views, so Write keeps
+// writing them, from the view's offset and for its length only.
+func TestWriteKeepsDataViewBytes(t *testing.T) {
 	rt := newTestRuntime(t)
-	_, err := rt.RunString(`var b = new Buffer(); b.Write(new DataView(new Uint8Array([1,2]).buffer))`)
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "expected an array of bytes or a string")
+	for _, test := range []struct{ script, want string }{
+		{`var b = new Buffer(); b.Write(new DataView(new Uint8Array([1,2]).buffer)); b.Hex()`, "0102"},
+		{`var b = new Buffer(); b.Write(new DataView(new Uint8Array([1,2,3,4]).buffer, 1, 2)); b.Hex()`, "0203"},
+		{`var v = new DataView(new ArrayBuffer(4)); v.setUint32(0, 0x01020304); var b = new Buffer(); b.Write(v); b.Hex()`, "01020304"},
+		{`var b = new Buffer(); b.Write(new DataView(new Uint8Array([1,2]).buffer).buffer); b.Hex()`, "0102"},
+	} {
+		value, err := rt.RunString(test.script)
+		require.NoError(t, err, test.script)
+		require.Equal(t, test.want, value.String(), test.script)
+	}
 
-	value, err := rt.RunString(`var b = new Buffer(); b.Write(new DataView(new Uint8Array([1,2]).buffer).buffer); b.Hex()`)
-	require.NoError(t, err)
-	require.Equal(t, "0102", value.String())
+	_, err := rt.RunString(`var b = new Buffer(); b.Write({buffer: new ArrayBuffer(2), byteOffset: 0, byteLength: 2})`)
+	require.Error(t, err, "a plain object that looks like a view is not one")
 }

@@ -102,3 +102,27 @@ func TestToBytesKeepsTypedArrayBytes(t *testing.T) {
 		})
 	}
 }
+
+// A real DataView gives the bytes it views. An object that only claims to be
+// one, with an offset or length past its buffer, is rejected without slicing
+// out of range, including when offset plus length overflows.
+func TestToBytesReadsADataView(t *testing.T) {
+	vm := goja.New()
+	value, err := vm.RunString(`new DataView(new Uint8Array([1, 2, 3, 4]).buffer, 1, 2)`)
+	require.NoError(t, err)
+	got, err := ToBytes(value)
+	require.NoError(t, err)
+	require.Equal(t, []byte{2, 3}, got)
+
+	for _, script := range []string{
+		`({[Symbol.toStringTag]: "DataView", buffer: new ArrayBuffer(4), byteOffset: 4.7e18, byteLength: 4.7e18})`,
+		`({[Symbol.toStringTag]: "DataView", buffer: new ArrayBuffer(4), byteOffset: 2, byteLength: 3})`,
+		`({[Symbol.toStringTag]: "DataView", buffer: new ArrayBuffer(4), byteOffset: -1, byteLength: 1})`,
+		`({[Symbol.toStringTag]: "DataView", buffer: [1, 2], byteOffset: 0, byteLength: 2})`,
+	} {
+		value, err := vm.RunString(script)
+		require.NoError(t, err, script)
+		require.NotPanics(t, func() { _, err = ToBytes(value) }, script)
+		require.Error(t, err, script)
+	}
+}

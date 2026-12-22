@@ -42,3 +42,18 @@ func TestWriteKeepsWorkingForBytes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, data, decoded)
 }
+
+// goja's own []byte conversion passed the bytes a DataView views, so a chunk
+// handed over as a DataView still decodes.
+func TestWriteKeepsDataViewBytes(t *testing.T) {
+	data := []byte("nuclei streaming decoder byte input")
+	d, err := NewDecoder(t.Context(), "gzip")
+	require.NoError(t, err)
+
+	vm := goja.New()
+	require.NoError(t, vm.Set("d", d))
+	require.NoError(t, vm.Set("input", vm.NewArrayBuffer(compressed(t, "gzip", data))))
+	value, err := vm.RunString(`d.Write(new DataView(input))`)
+	require.NoError(t, err)
+	require.Equal(t, data, value.Export())
+}

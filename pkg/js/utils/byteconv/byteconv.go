@@ -28,6 +28,15 @@ func ToBytes(value any) ([]byte, error) {
 	switch data := value.(type) {
 	case nil:
 		return nil, nil
+	case goja.Value:
+		// A method that takes a goja.Value sees a DataView, whose Export has
+		// no bytes: read the bytes it views, as goja's own []byte conversion did.
+		if object, ok := data.(*goja.Object); ok {
+			if viewed, ok := dataViewBytes(object); ok {
+				return viewed, nil
+			}
+		}
+		return ToBytes(data.Export())
 	case string:
 		return []byte(data), nil
 	case []byte:
@@ -84,6 +93,27 @@ func typedArrayBytes(value any) ([]byte, bool) {
 	source := unsafe.Slice((*byte)(unsafe.Pointer(slice.Index(0).UnsafeAddr())), length)
 	out := make([]byte, length)
 	copy(out, source)
+	return out, true
+}
+
+// dataViewBytes returns a copy of the bytes a DataView views, and reports
+// whether object is one.
+func dataViewBytes(object *goja.Object) ([]byte, bool) {
+	tag := object.GetSymbol(goja.SymToStringTag)
+	if tag == nil || goja.IsUndefined(tag) || tag.String() != "DataView" {
+		return nil, false
+	}
+	buffer, ok := object.Get("buffer").Export().(goja.ArrayBuffer)
+	if !ok {
+		return nil, false
+	}
+	offset, length := object.Get("byteOffset").ToInteger(), object.Get("byteLength").ToInteger()
+	source := buffer.Bytes()
+	if offset < 0 || length < 0 || offset > int64(len(source)) || length > int64(len(source))-offset {
+		return nil, false
+	}
+	out := make([]byte, length)
+	copy(out, source[offset:offset+length])
 	return out, true
 }
 

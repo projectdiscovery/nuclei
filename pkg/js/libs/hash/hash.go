@@ -12,6 +12,7 @@ import (
 	"hash"
 	"strings"
 
+	"github.com/projectdiscovery/goja"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils/byteconv"
 	"github.com/spaolacci/murmur3"
 )
@@ -61,13 +62,20 @@ func New(algorithm string) (*Hash, error) {
 // const h = hash.New('sha256');
 // h.Write([104, 105]);
 // ```
-func (h *Hash) Write(data interface{}) error {
+func (h *Hash) Write(data goja.Value) error {
 	if h.h == nil {
 		return errNotCreatedByNew
 	}
 	chunk, err := byteconv.ToBytes(data)
 	if err != nil {
 		return err
+	}
+	return h.write(chunk)
+}
+
+func (h *Hash) write(chunk []byte) error {
+	if h.h == nil {
+		return errNotCreatedByNew
 	}
 	_, _ = h.h.Write(chunk)
 	return nil
@@ -81,7 +89,7 @@ func (h *Hash) Write(data interface{}) error {
 // h.WriteString('hi');
 // ```
 func (h *Hash) WriteString(data string) error {
-	return h.Write([]byte(data))
+	return h.write([]byte(data))
 }
 
 // Sum returns the hash of the data written so far, formatted as the DSL does.

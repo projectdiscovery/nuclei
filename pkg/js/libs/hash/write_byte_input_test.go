@@ -57,8 +57,17 @@ func TestWriteKeepsWorkingForBytes(t *testing.T) {
 
 	byGoSlice, err := New("sha256")
 	require.NoError(t, err)
-	require.NoError(t, byGoSlice.Write([]byte("hi")))
+	require.NoError(t, byGoSlice.Write(vm.ToValue([]byte("hi"))))
 	sum, err = byGoSlice.Sum()
+	require.NoError(t, err)
+	require.Equal(t, want, sum)
+
+	byDataView, err := New("sha256")
+	require.NoError(t, err)
+	require.NoError(t, vm.Set("dv", byDataView))
+	_, err = vm.RunString(`dv.Write(new DataView(new Uint8Array([0, 104, 105, 0]).buffer, 1, 2))`)
+	require.NoError(t, err)
+	sum, err = byDataView.Sum()
 	require.NoError(t, err)
 	require.Equal(t, want, sum)
 }

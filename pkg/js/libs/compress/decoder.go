@@ -16,6 +16,7 @@ import (
 	"github.com/klauspost/compress/zlib"
 	"github.com/klauspost/compress/zstd"
 
+	"github.com/projectdiscovery/goja"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils/byteconv"
 )
 
@@ -147,7 +148,7 @@ func NewDecoder(ctx context.Context, encoding string) (*Decoder, error) {
 // const d = compress.NewDecoder('gzip');
 // const out = d.Write(chunk);
 // ```
-func (d *Decoder) Write(input interface{}) ([]byte, error) {
+func (d *Decoder) Write(input goja.Value) ([]byte, error) {
 	if d.done == nil {
 		return nil, errNotCreatedByNewDecoder
 	}

@@ -56,7 +56,7 @@ func NewBuffer(call goja.ConstructorCall, runtime *goja.Runtime) *goja.Object {
 // const buffer = new bytes.Buffer();
 // buffer.Write([1, 2, 3]);
 // ```
-func (b *Buffer) Write(data any) (*Buffer, error) {
+func (b *Buffer) Write(data goja.Value) (*Buffer, error) {
 	buf, err := byteconv.ToBytes(data)
 	if err != nil {
 		return b, err
