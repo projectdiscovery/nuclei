@@ -50,8 +50,8 @@ type xmlSourceRecord struct {
 	Spans  map[string][2]int `json:"spans"`
 	Values map[string]string `json:"values"`
 	Decls  map[string]string `json:"decls,omitempty"`
-	// Quotes holds the delimiter of the attributes that are not double-quoted,
-	// so a value written back into one is escaped for that delimiter.
+	// Quotes holds the delimiter of every attribute, so a value written back
+	// into one is escaped for the delimiter the document used.
 	Quotes map[string]uint8 `json:"quotes,omitempty"`
 }
 
@@ -59,7 +59,7 @@ func (s *xmlSource) record() (string, error) {
 	rec := xmlSourceRecord{Raw: s.raw, Spans: make(map[string][2]int, len(s.spans)), Values: s.values, Decls: s.decls}
 	for path, span := range s.spans {
 		rec.Spans[path] = [2]int{span.start, span.end}
-		if span.quote != 0 && span.quote != '"' {
+		if span.quote != 0 {
 			if rec.Quotes == nil {
 				rec.Quotes = make(map[string]uint8)
 			}

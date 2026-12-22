@@ -203,3 +203,18 @@ func TestXMLUnchangedEmptyElementKeepsDocument(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, doc, got)
 }
+
+// A value written back into a double-quoted attribute is escaped for that
+// delimiter: a quote in the value ends the attribute otherwise, and the
+// ampersand is escaped once.
+func TestXMLEncodeEscapesDoubleQuotedAttribute(t *testing.T) {
+	x := NewXML()
+	kv, err := x.Decode(`<r id="a&amp;b"><a>1</a></r>`)
+	require.NoError(t, err)
+
+	kv.Set("r", map[string]interface{}{"-id": `a"&b`, "a": "1"})
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, `<r id="a&quot;&amp;b"><a>1</a></r>`, got)
+	require.NoError(t, xml.Unmarshal([]byte(got), new(interface{})), "encoded document is not well formed: %s", got)
+}
