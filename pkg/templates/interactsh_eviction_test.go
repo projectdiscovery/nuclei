@@ -35,7 +35,7 @@ http:
 	require.NoError(t, yaml.Unmarshal([]byte(raw), &template))
 	require.Equal(t, 300, template.InteractshEviction)
 
-	parsed, err := parseTemplateNoVerify([]byte(raw), &protocols.ExecutorOptions{Options: types.DefaultOptions()}, false)
+	parsed, err := parseTemplateNoVerify([]byte(raw), detectTemplateFormat([]byte(raw)), &protocols.ExecutorOptions{Options: types.DefaultOptions()}, false)
 	require.NoError(t, err)
 	require.Equal(t, 300, parsed.Options.InteractshEviction)
 	require.Equal(t, 300*time.Second, parsed.Options.InteractshEvictionDuration())
