@@ -230,7 +230,7 @@ func (rule *Rule) executeEvaluateOn(input *ExecuteRuleInput, ruleComponent compo
 	}, rule.options.Options.Vars.AsMap(), input.Values)
 
 	result, err := render.Render(render.Input{
-		Options:      rule.options.GetOptions(),
+		EvalContext:  rule.options.EvalContext(),
 		Text:         payload,
 		Values:       values,
 		Interactsh:   rule.options.Interactsh,
