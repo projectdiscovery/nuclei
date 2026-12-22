@@ -3,6 +3,8 @@ package templates_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"syscall"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
@@ -248,4 +250,33 @@ func TestSignTemplateImportsReportsNothingWrittenForAVerifiedTemplate(t *testing
 	after, err := os.ReadFile(templatePath)
 	require.NoError(t, err)
 	require.Equal(t, signed, after, "the file is left as it was")
+}
+
+// TestSignTemplateRefusesANonRegularImport covers an import that is not a
+// regular file. A scan refuses such a path in defaultLoadHelperFile, and here
+// reading it would never end: a FIFO blocks until a writer appears, and a device
+// such as /dev/zero never stops producing. Signing refuses it before opening.
+func TestSignTemplateRefusesANonRegularImport(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a named pipe needs a unix system call")
+	}
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+	templates.UseOptionsForSigner(options)
+
+	templateSigner := ciTemplateSigner(t)
+	withDefaultTemplateSigner(t, templateSigner)
+
+	dir := t.TempDir()
+	helperPath := filepath.Join(dir, "helper.sh")
+	require.NoError(t, syscall.Mkfifo(helperPath, 0o600))
+	templatePath := filepath.Join(dir, "sign-import-fifo.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(importOutsideHomeTemplate), 0o600))
+
+	err := templates.SignTemplate(templateSigner, templatePath)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "is not a regular file")
 }

@@ -142,6 +142,19 @@ func getTemplate(templatePath string) (*Template, []byte, []string, error) {
 
 		var openErr error
 		for _, resolved := range candidates {
+			// Only a regular file can be an import. Reading a directory, a
+			// device or a named pipe would either fail on the read or block, and
+			// a scan refuses the same path in defaultLoadHelperFile, so signing
+			// and verifying refuse it here too instead of binding a signature to
+			// whatever the node happens to return.
+			info, statErr := os.Stat(resolved)
+			if statErr != nil {
+				openErr = statErr
+				continue
+			}
+			if !info.Mode().IsRegular() {
+				return nil, errkit.Newf("helper file %v is not a regular file", resolved)
+			}
 			file, err := os.Open(resolved)
 			if err == nil {
 				return file, nil
