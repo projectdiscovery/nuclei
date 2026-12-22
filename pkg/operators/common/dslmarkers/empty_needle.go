@@ -1,6 +1,9 @@
 package dslmarkers
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // checksWithEmptyNeedle reports whether the expression does its check with one of
 // the empty literals. Only a call that is the whole expression, under at most one
@@ -361,6 +364,11 @@ func emptyHelperCallValue(expression string, start, end int, emptySpans []textSp
 			return false, false
 		}
 		return emptyReplaceValue(expression, argument(0), argument(1), argument(2), emptySpans)
+	case "replaceregex":
+		if len(arguments) != 3 {
+			return false, false
+		}
+		return emptyReplaceRegexValue(expression, argument(0), argument(1), argument(2), emptySpans)
 	default:
 		return false, false
 	}
@@ -390,6 +398,38 @@ func emptyReplaceValue(expression string, input, old, replacement textSpan, empt
 		return false, false
 	}
 	return true, inputEmptyMarker || oldEmpty && oldEmptyMarker || newEmpty && newEmptyMarker
+}
+
+// emptyReplaceRegexValue follows regexp.ReplaceAllString for an input that is
+// known to be empty: an empty input stays empty unless the pattern can match at
+// an empty position, and then the result is the replacement. An unknown pattern
+// or replacement leaves the answer open, so it is not treated as an empty value.
+func emptyReplaceRegexValue(expression string, input, pattern, replacement textSpan, emptySpans []textSpan) (bool, bool) {
+	inputValue, inputMarker, inputKnown := knownStringValue(expression, input, emptySpans)
+	if !inputKnown || inputValue != "" {
+		return false, false
+	}
+
+	patternValue, patternMarker, patternKnown := knownStringValue(expression, pattern, emptySpans)
+	if !patternKnown {
+		return false, false
+	}
+	compiled, err := regexp.Compile(patternValue)
+	if err != nil {
+		return false, false
+	}
+	// A pattern that cannot match an empty input replaces nothing there, so the
+	// call returns the empty input whatever the replacement is.
+	if !compiled.MatchString("") {
+		return true, inputMarker || patternMarker
+	}
+
+	replacementValue, replacementMarker, replacementKnown := knownStringValue(expression, replacement, emptySpans)
+	if !replacementKnown {
+		return false, false
+	}
+
+	return replacementValue == "", inputMarker || replacementMarker
 }
 
 func stripWrappingParens(expression string, start, end int) (int, int) {
