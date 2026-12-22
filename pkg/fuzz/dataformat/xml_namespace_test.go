@@ -164,3 +164,42 @@ func TestXMLEncodeEscapesApostropheInSingleQuotedAttribute(t *testing.T) {
 	require.Equal(t, `<r id='O&#39;Reilly'>1</r>`, got)
 	require.NoError(t, xml.Unmarshal([]byte(got), new(interface{})), "encoded document is not well formed: %s", got)
 }
+
+// An empty element holds no value, but removing one still changes the document:
+// the source cannot be written back when the map no longer names it.
+func TestXMLEncodeRebuildsWhenEmptyElementIsRemoved(t *testing.T) {
+	x := NewXML()
+	kv, err := x.Decode(`<r><a/><b>1</b></r>`)
+	require.NoError(t, err)
+
+	kv.Set("r", map[string]interface{}{"b": "1"})
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, `<r><b>1</b></r>`, got)
+}
+
+// The same for an empty element the map added: it has no value to write into
+// the text, so the document is rebuilt and the element appears.
+func TestXMLEncodeRebuildsWhenEmptyElementIsAdded(t *testing.T) {
+	x := NewXML()
+	kv, err := x.Decode(`<r><b>1</b></r>`)
+	require.NoError(t, err)
+
+	kv.Set("r", map[string]interface{}{"b": "1", "c": map[string]interface{}{}})
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, `<r><b>1</b><c/></r>`, got)
+}
+
+// An element with nothing in it and nothing changed keeps the document as the
+// target sent it, declaration and self-closing tag included.
+func TestXMLUnchangedEmptyElementKeepsDocument(t *testing.T) {
+	x := NewXML()
+	doc := `<Add xmlns="urn:test"/>`
+	kv, err := x.Decode(doc)
+	require.NoError(t, err)
+
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, doc, got)
+}

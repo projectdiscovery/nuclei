@@ -301,6 +301,11 @@ func collectXMLSpans(node *xmlNode, value interface{}, path string, source *xmlS
 				collectXMLChildSpans(node, key, child, path, source)
 			}
 		}
+		if len(typed) == 0 {
+			// an element with nothing in it still has to be named by the map,
+			// or the document cannot be written back
+			source.values[path] = ""
+		}
 	}
 }
 
@@ -338,6 +343,10 @@ func toStringValue(value interface{}) string {
 func collectXMLLeaves(value interface{}, path string, leaves map[string]interface{}) {
 	switch typed := value.(type) {
 	case map[string]interface{}:
+		if len(typed) == 0 {
+			leaves[path] = ""
+			return
+		}
 		for key, child := range typed {
 			collectXMLLeaves(child, appendXMLPath(path, key), leaves)
 		}
