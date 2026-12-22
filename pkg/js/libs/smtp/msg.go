@@ -5,6 +5,9 @@ import (
 	"bytes"
 	"net/textproto"
 	"strings"
+
+	"github.com/projectdiscovery/goja"
+	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils/byteconv"
 )
 
 type (
@@ -68,9 +71,13 @@ func (s *SMTPMessage) Subject(sub string) *SMTPMessage {
 // const message = new smtp.SMTPMessage();
 // message.Body('hello');
 // ```
-func (s *SMTPMessage) Body(msg []byte) *SMTPMessage {
-	s.msg = msg
-	return s
+func (s *SMTPMessage) Body(msg goja.Value) (*SMTPMessage, error) {
+	data, err := byteconv.ToBytes(msg)
+	if err != nil {
+		return s, err
+	}
+	s.msg = data
+	return s, nil
 }
 
 // Auth when called authenticates using username and password before sending the message
