@@ -62,8 +62,7 @@ type Config struct {
 	MaxHosts        int
 	// RecoveryStatuses are status codes that shrink the delay in addition to
 	// 2xx and 3xx, such as 404 for a scan where most probes miss. None by
-	// default. An answer that counts as blocking, such as a 429 or a 503, still
-	// grows the delay when it is listed.
+	// default. 429 and 503 always grow the delay, so listing them does nothing.
 	RecoveryStatuses []int
 }
 
@@ -348,6 +347,10 @@ func (g *Governor) isBlocking(statusCode int, err error, state *hostState) bool 
 
 // isRecovery reports whether an answer is evidence the host recovered.
 func (g *Governor) isRecovery(statusCode int) bool {
+	switch statusCode {
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		return false
+	}
 	return healthyStatus(statusCode) || slices.Contains(g.cfg.RecoveryStatuses, statusCode)
 }
 

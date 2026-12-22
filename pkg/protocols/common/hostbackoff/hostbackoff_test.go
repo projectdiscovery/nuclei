@@ -492,4 +492,9 @@ func TestRecoveryStatusesShrinkTheDelay(t *testing.T) {
 	// a listed 429 is still the host asking for less traffic
 	tooMany := Config{RecoveryStatuses: []int{http.StatusTooManyRequests}}
 	require.Equal(t, 2*DefaultStep, delayAfter(tooMany, http.StatusTooManyRequests, http.StatusTooManyRequests))
+
+	// and does not restart the count of 403s in a row
+	tooMany.ForbiddenStreak = 2
+	require.Equal(t, 2*DefaultStep,
+		delayAfter(tooMany, http.StatusForbidden, http.StatusTooManyRequests, http.StatusForbidden))
 }
