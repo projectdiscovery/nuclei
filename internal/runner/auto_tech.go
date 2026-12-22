@@ -82,10 +82,35 @@ func (r *Runner) executeWithDetectedTech(executorOpts *protocols.ExecutorOptions
 		return results, nil
 	}
 	profiles.Prepare(rest)
+	if runs, requests := r.versionSkips(profiles, rest); runs > 0 {
+		r.Logger.Info().Msgf("Skipping %d template runs (%d requests) where the detected version is outside the template's affected-versions", runs, requests)
+	}
 	executorOpts.TargetScope = profiles
 	matched := engine.ExecuteScanWithOpts(context.Background(), rest, r.inputProvider, r.options.DisableClustering)
 	results.CompareAndSwap(false, matched.Load())
 	return results, nil
+}
+
+// versionSkips counts the template runs, and their requests, that profiles
+// leave out only because of the detected version. Targets share selections,
+// so each selection is checked once and counted per target.
+func (r *Runner) versionSkips(profiles *targetprofile.Registry, tpls []*templates.Template) (runs, requests int) {
+	targets := make(map[*targetprofile.Selection]int)
+	r.inputProvider.Iterate(func(input *contextargs.MetaInput) bool {
+		if selection, ok := profiles.For(input).(*targetprofile.Selection); ok {
+			targets[selection]++
+		}
+		return true
+	})
+	for selection, count := range targets {
+		for _, template := range tpls {
+			if selection.SkipsForVersion(template.Path) {
+				runs += count
+				requests += count * template.TotalRequests
+			}
+		}
+	}
+	return runs, requests
 }
 
 // detectedTech collects, per target, the names the tech templates matched:

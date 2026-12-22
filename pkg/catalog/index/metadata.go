@@ -57,6 +57,11 @@ type Metadata struct {
 	// Product is the lowercased info.metadata.product of the template.
 	Product string `gob:"product,omitempty"`
 
+	// AffectedVersions are the version constraints of info.metadata
+	// affected-versions, such as "< 1.22.1" or ">= 2.0, < 2.3.4", for the
+	// versions of Product the template applies to.
+	AffectedVersions []string `gob:"affected_versions,omitempty"`
+
 	// Verified indicates whether the template is verified.
 	Verified bool `gob:"verified"`
 
@@ -125,6 +130,8 @@ func NewMetadataFromTemplate(path string, tpl *templates.Template) *Metadata {
 		ProtocolType: tpl.Type().String(),
 		Product:      templateProduct(tpl),
 
+		AffectedVersions: templateAffectedVersions(tpl),
+
 		Verified:            tpl.Verified,
 		TemplateVerifier:    tpl.TemplateVerifier,
 		VerifierFingerprint: tpl.VerifierFingerprint(),
@@ -135,6 +142,29 @@ func NewMetadataFromTemplate(path string, tpl *templates.Template) *Metadata {
 func templateProduct(tpl *templates.Template) string {
 	product, _ := tpl.Info.Metadata["product"].(string)
 	return strings.ToLower(strings.TrimSpace(product))
+}
+
+// templateAffectedVersions reads info.metadata.affected-versions, written as
+// one constraint or a list of them.
+func templateAffectedVersions(tpl *templates.Template) []string {
+	var values []any
+	switch value := tpl.Info.Metadata["affected-versions"].(type) {
+	case string:
+		values = []any{value}
+	case []any:
+		values = value
+	case []string:
+		for _, constraint := range value {
+			values = append(values, constraint)
+		}
+	}
+	var constraints []string
+	for _, value := range values {
+		if constraint, ok := value.(string); ok && strings.TrimSpace(constraint) != "" {
+			constraints = append(constraints, strings.TrimSpace(constraint))
+		}
+	}
+	return constraints
 }
 
 // IsValid reports whether the file still has the cached size and modification

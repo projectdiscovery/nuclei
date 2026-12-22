@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/hashicorp/go-version"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/index"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
@@ -100,7 +101,7 @@ func (r *rule) matchesTech(m *index.Metadata) bool {
 		return true
 	}
 	if _, ok := r.tech[normalizeTech(m.Product)]; ok {
-		return true
+		return !r.outsideAffectedVersions(m)
 	}
 	for _, tag := range m.Tags {
 		if _, ok := r.tech[normalizeTech(tag)]; ok {
@@ -108,6 +109,35 @@ func (r *rule) matchesTech(m *index.Metadata) bool {
 		}
 	}
 	return false
+}
+
+// outsideAffectedVersions reports whether the version detected for the
+// template's product is outside every range of its affected-versions. A
+// version or range that does not parse keeps the template: skipping it on a
+// guess could hide a finding.
+func (r *rule) outsideAffectedVersions(m *index.Metadata) bool {
+	if len(m.AffectedVersions) == 0 {
+		return false
+	}
+	detected, ok := r.versions[normalizeTech(m.Product)]
+	if !ok {
+		return false
+	}
+	parsed, err := version.NewVersion(detected)
+	// go-version never matches a pre-release against a range without one,
+	// which would skip 9.0.30-RC1 for "< 9.0.31" (and reads 1.0.1e as a
+	// pre-release too); treat it as unknown
+	if err != nil || parsed.Prerelease() != "" {
+		return false
+	}
+	for _, affected := range m.AffectedVersions {
+		// the version library spells equality "=", template authors also write "=="
+		constraints, err := version.NewConstraint(strings.ReplaceAll(affected, "==", "="))
+		if err != nil || constraints.Check(parsed) {
+			return false
+		}
+	}
+	return true
 }
 
 func anyMatches(rules []*rule, m *index.Metadata) bool {
