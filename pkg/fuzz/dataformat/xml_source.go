@@ -430,10 +430,37 @@ func (s *xmlSource) restoreDeclarations(body map[string]interface{}) {
 		}
 		element, ok := xmlElementAt(body, segments[:len(segments)-1])
 		if !ok {
-			continue
+			// the fuzzer replaced the element with a plain value, which has
+			// nowhere to carry the attribute: rebuild the value as the
+			// element's text so the declaration is not dropped
+			element, ok = xmlScalarOwner(body, segments[:len(segments)-1])
+			if !ok {
+				continue
+			}
 		}
 		element[segments[len(segments)-1]] = EscapeXML(value, true)
 	}
+}
+
+// xmlScalarOwner turns an element that the map holds as a plain value into a
+// map with that value as its text, and returns it, so an attribute the
+// document had on the element can be put back on it.
+func xmlScalarOwner(body map[string]interface{}, segments []string) (map[string]interface{}, bool) {
+	if len(segments) == 0 {
+		return nil, false
+	}
+	parent, ok := xmlElementAt(body, segments[:len(segments)-1])
+	if !ok {
+		return nil, false
+	}
+	name := segments[len(segments)-1]
+	text, ok := parent[name].(string)
+	if !ok {
+		return nil, false
+	}
+	owner := map[string]interface{}{"#text": text}
+	parent[name] = owner
+	return owner, true
 }
 
 // xmlElementAt returns the map at a path of element names and slice indexes.

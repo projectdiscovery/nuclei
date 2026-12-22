@@ -134,3 +134,18 @@ func TestXMLUnchangedSplitTextKeepsDocument(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, doc, got)
 }
+
+// An element the fuzzer replaced with a plain value has nowhere to carry its
+// declaration, so the value is rebuilt as the element's text and the
+// declaration stays on the element instead of being dropped.
+func TestXMLRebuildKeepsDeclarationOfScalarElement(t *testing.T) {
+	x := NewXML()
+	kv, err := x.Decode(`<r><a xmlns="urn:test"><b>1</b></a></r>`)
+	require.NoError(t, err)
+
+	kv.Set("r", map[string]interface{}{"a": "changed"})
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, `<r><a xmlns="urn:test">changed</a></r>`, got)
+	require.NoError(t, xml.Unmarshal([]byte(got), new(interface{})), "rebuilt document is not well formed: %s", got)
+}
