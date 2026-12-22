@@ -338,6 +338,30 @@ func knownStringValue(expression string, argument textSpan, emptySpans []textSpa
 	return "", false, false
 }
 
+// helperArity is the number of arguments a helper accepts. max is 0 when the
+// helper takes any number above min.
+type helperArity struct {
+	min int
+	max int
+}
+
+// emptyValueHelpers are the helpers whose value is empty when their first
+// argument is. Each carries the argument counts dsl accepts, taken from the
+// helper declarations in github.com/projectdiscovery/dsl. A positional helper
+// takes exactly its declared count, and a call with another count is an
+// evaluation error, so it cannot be read as an empty value. A helper declared by
+// signature takes at least its required arguments and tolerates more, so only
+// the minimum is checked.
+var emptyValueHelpers = map[string]helperArity{
+	"tolower": {1, 1}, "toupper": {1, 1}, "toslug": {1, 1}, "trimspace": {1, 1},
+	"reverse": {1, 1}, "tostring": {1, 1}, "base64": {1, 1}, "base64decode": {1, 1},
+	"urldecode": {1, 1}, "hexdecode": {1, 1}, "unicodeencode": {1, 1},
+	"unicodedecode": {1, 1}, "htmlunescape": {1, 1},
+	"urlencode": {1, 0}, "hexencode": {1, 0}, "htmlescape": {1, 0},
+	"trim": {2, 2}, "trimleft": {2, 2}, "trimright": {2, 2}, "trimprefix": {2, 2},
+	"trimsuffix": {2, 2}, "removebadchars": {2, 2},
+}
+
 func emptyHelperCallValue(expression string, start, end int, emptySpans []textSpan) (bool, bool) {
 	// A leading "!" negates the helper's string, which the evaluator rejects.
 	// soleCallParens skips the "!" for the outer needle call, so it is refused
@@ -356,17 +380,11 @@ func emptyHelperCallValue(expression string, start, end int, emptySpans []textSp
 		return absoluteSpan(start, arguments[index])
 	}
 
-	switch function {
-	case "tolower", "toupper", "toslug", "trimspace", "reverse",
-		"tostring", "base64", "base64decode", "urldecode",
-		"hexdecode", "unicodeencode", "unicodedecode", "htmlunescape":
-		if len(arguments) != 1 {
-			return false, false
-		}
-		return emptyArgumentValue(expression, argument(0), emptySpans)
-	case "urlencode", "hexencode", "htmlescape", "trim", "trimleft", "trimright",
-		"trimprefix", "trimsuffix", "removebadchars":
-		if len(arguments) < 1 {
+	if arity, ok := emptyValueHelpers[function]; ok {
+		// A call with an argument count dsl does not accept fails to evaluate, so
+		// its value is not empty: reading it as one would turn that failure into a
+		// match.
+		if len(arguments) < arity.min || arity.max != 0 && len(arguments) > arity.max {
 			return false, false
 		}
 		// A helper whose other arguments name something the expression has to
@@ -380,6 +398,9 @@ func emptyHelperCallValue(expression string, start, end int, emptySpans []textSp
 			}
 		}
 		return emptyArgumentValue(expression, argument(0), emptySpans)
+	}
+
+	switch function {
 	case "concat":
 		marker := false
 		for index := range arguments {
