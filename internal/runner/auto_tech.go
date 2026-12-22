@@ -60,6 +60,11 @@ func (r *Runner) executeWithDetectedTech(executorOpts *protocols.ExecutorOptions
 	engine.SetResultHook(nil)
 
 	profiles := provider.TargetProfiles()
+	// -auto-tech cannot be combined with -resume, so a scan resuming this
+	// checkpoint hashes the plain target list without the tech selection bound
+	// below. Take that digest before BindTech narrows the profiles so the saved
+	// positions still match the list the resumed scan iterates.
+	r.savedInputsDigest()
 	var bound int
 	var bindErr error
 	r.inputProvider.Iterate(func(input *contextargs.MetaInput) bool {
