@@ -482,7 +482,9 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 		latch     int32
 		lowMemory bool
 	}{
-		{name: "serial", minimumActive: 1, maximumActive: 1, latch: 1},
+		// The serial case latches two, one above its ceiling, so a guard that was
+		// skipped lets the second request in and the ceiling catches it.
+		{name: "serial", minimumActive: 1, maximumActive: 1, latch: 2},
 		{name: "guarded", payloadThreads: 10, minimumActive: 1, maximumActive: 2, latch: 3, lowMemory: true},
 		{name: "grouped", payloadThreads: 10, minimumActive: 5, latch: 5},
 	} {
