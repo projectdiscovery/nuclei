@@ -60,6 +60,11 @@ type Config struct {
 	Decay           float64
 	ForbiddenStreak int
 	MaxHosts        int
+	// RecoveryStatuses are status codes that shrink the delay in addition to
+	// 2xx and 3xx, such as 404 for a scan where most probes miss. None by
+	// default. An answer that counts as blocking, such as a 429 or a 503, still
+	// grows the delay when it is listed.
+	RecoveryStatuses []int
 }
 
 func (c *Config) applyDefaults() {
@@ -234,7 +239,7 @@ func (g *Governor) Observe(host string, statusCode int, retryAfter time.Duration
 
 	if statusCode == http.StatusForbidden {
 		state.forbidden++
-	} else if healthyStatus(statusCode) {
+	} else if g.isRecovery(statusCode) {
 		state.forbidden = 0
 	}
 	// A 403 that names Retry-After is the host asking for a wait. The streak
@@ -244,10 +249,10 @@ func (g *Governor) Observe(host string, statusCode int, retryAfter time.Duration
 	}
 
 	if !g.isBlocking(statusCode, err, state) {
-		// Only a response that actually served (2xx/3xx) is evidence the host
-		// recovered. A 404 or 500 is what most templates get back, and treating
-		// it as healthy would wipe the delay on the next probe.
-		if healthyStatus(statusCode) {
+		// By default only a response that actually served (2xx/3xx) is evidence
+		// the host recovered. A 404 or 500 is what most templates get back, and
+		// treating it as healthy would wipe the delay on the next probe.
+		if g.isRecovery(statusCode) {
 			g.decay(state)
 		}
 		return
@@ -339,6 +344,11 @@ func (g *Governor) isBlocking(statusCode int, err error, state *hostState) bool 
 		return state.forbidden >= g.cfg.ForbiddenStreak
 	}
 	return false
+}
+
+// isRecovery reports whether an answer is evidence the host recovered.
+func (g *Governor) isRecovery(statusCode int) bool {
+	return healthyStatus(statusCode) || slices.Contains(g.cfg.RecoveryStatuses, statusCode)
 }
 
 // healthyStatus reports whether the host served a normal response. Template
