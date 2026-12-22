@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
@@ -257,4 +258,26 @@ func TestTemplateSetIsReloadedWhenCachingIsDisabled(t *testing.T) {
 	require.Equal(t, 0, hits)
 	require.Equal(t, 0, misses)
 	require.Equal(t, 0, loads)
+}
+
+// A set is reused for its lifetime at most, so a template that failed to
+// compile once, or a payload file the fingerprint does not see, is retried for
+// a later host.
+func TestTemplateSetExpiresAfterItsLifetime(t *testing.T) {
+	dir := t.TempDir()
+	writeTemplateSet(t, dir, 1)
+	service := newTemplateSetService(t, dir)
+	now := time.Now()
+	service.templateSets.now = func() time.Time { return now }
+
+	_, err := service.loadTemplatesWithTags([]string{"tech-set"})
+	require.NoError(t, err)
+
+	now = now.Add(templateSetTTL)
+	_, err = service.loadTemplatesWithTags([]string{"tech-set"})
+	require.NoError(t, err)
+
+	hits, _, loads := service.templateSets.stats()
+	require.Equal(t, 0, hits)
+	require.Equal(t, 2, loads, "the set is loaded again once its lifetime passed")
 }
