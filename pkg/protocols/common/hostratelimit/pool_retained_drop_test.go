@@ -115,7 +115,7 @@ func TestDroppedTailLimiterIsNotStopped(t *testing.T) {
 // template, so an expired entry is dropped without being stopped.
 func TestExpiredRetainedEntryKeepsItsWaiter(t *testing.T) {
 	options := &types.Options{RateLimit: 1, RateLimitDuration: time.Hour}
-	pool := NewPerHostRateLimitPool(1, time.Hour, 20*time.Millisecond, options)
+	pool := NewPerHostRateLimitPool(1, time.Hour, time.Hour, options)
 	t.Cleanup(pool.Close)
 
 	limiter, err := pool.GetOrCreate("x.example:80")
@@ -138,7 +138,14 @@ func TestExpiredRetainedEntryKeepsItsWaiter(t *testing.T) {
 	pool.retained.mu.Unlock()
 	require.True(t, kept, "the host is waiting in the retained tail")
 
-	time.Sleep(50 * time.Millisecond)
+	// Age the retained entry itself rather than the clock: the constructor ties the
+	// cache TTL to the smaller of the idle time and the lifetime, so a short
+	// lifetime would let the live entry expire and displace the one this test is
+	// about before the lookup reaches it.
+	pool.retained.mu.Lock()
+	pool.retained.items["x.example:80"].createdAt = time.Now().Add(-2 * time.Hour)
+	pool.retained.mu.Unlock()
+
 	_, err = pool.GetOrCreate("x.example:80")
 	require.NoError(t, err)
 
@@ -150,4 +157,44 @@ func TestExpiredRetainedEntryKeepsItsWaiter(t *testing.T) {
 
 	cancel()
 	require.ErrorIs(t, <-waited, context.Canceled, "the waiter is still waiting on its own budget")
+}
+
+// EvictAll releases a limiter waiting in the tail even when a live host is purged
+// next to it: the purge must not retain that host, displace the tail entry and
+// leave its waiter running after the release.
+func TestEvictAllReleasesAWaitingTailEntry(t *testing.T) {
+	options := &types.Options{RateLimit: 1, RateLimitDuration: time.Hour}
+	pool := NewPerHostRateLimitPool(2, time.Hour, time.Hour, options)
+	t.Cleanup(pool.Close)
+
+	limiter, err := pool.GetOrCreate("x.example:80")
+	require.NoError(t, err)
+	limiter.Take()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	waited := make(chan error, 1)
+	go func() { waited <- limiter.Wait(ctx) }()
+	require.Eventually(t, func() bool { return len(limiter.admission) == 1 }, 5*time.Second, time.Millisecond,
+		"the waiter holds the admission slot and waits for the budget")
+
+	// Overflow the pool so x is evicted into the tail and one host stays live.
+	for _, host := range []string{"a", "b"} {
+		_, err := pool.GetOrCreate(host + ".example:80")
+		require.NoError(t, err)
+	}
+	pool.retained.mu.Lock()
+	_, kept := pool.retained.items["x.example:80"]
+	pool.retained.mu.Unlock()
+	require.True(t, kept, "the host waits in the retained tail")
+
+	pool.EvictAll()
+
+	select {
+	case err := <-waited:
+		require.ErrorIs(t, err, ErrLimiterStopped, "EvictAll releases the tail's waiter")
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("the waiter kept its budget after EvictAll")
+	}
+
+	cancel()
 }

@@ -615,6 +615,17 @@ func (p *PerHostRateLimitPool) EvictAll() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	// Mark every live host as forgotten before the purge, so its eviction
+	// callback stops its limiter instead of retaining it. A retained limiter can
+	// displace a tail entry whose requests are still waiting, and the displaced
+	// one is dropped without being stopped, so that waiter would outlive the
+	// release.
+	p.forgetMu.Lock()
+	for _, key := range p.cache.Keys() {
+		p.forgetting[key] = struct{}{}
+	}
+	p.forgetMu.Unlock()
+
 	for _, key := range p.cache.Keys() {
 		if entry, ok := p.cache.Peek(key); ok && entry != nil && entry.limiter != nil {
 			entry.limiter.Stop()
