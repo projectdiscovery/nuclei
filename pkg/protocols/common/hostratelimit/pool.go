@@ -26,6 +26,9 @@ type PerHostRateLimitPool struct {
 
 	forgetMu   sync.Mutex
 	forgetting map[string]struct{}
+	// dropping marks a host whose entry is being removed without stopping its
+	// limiter, so the eviction callback neither keeps it nor stops it.
+	dropping map[string]struct{}
 
 	hits      atomic.Uint64
 	misses    atomic.Uint64
@@ -418,6 +421,7 @@ func NewPerHostRateLimitPool(size int, maxIdleTime, maxLifetime time.Duration, o
 	// the eviction: at most size live limiters and size retained ones.
 	pool.retained = newRetainedBudgets(size)
 	pool.forgetting = make(map[string]struct{})
+	pool.dropping = make(map[string]struct{})
 	pool.cache = expirable.NewLRU[string, *rateLimitEntry](
 		size,
 		func(key string, value *rateLimitEntry) {
@@ -449,8 +453,19 @@ func (p *PerHostRateLimitPool) retain(host string, entry *rateLimitEntry) {
 	if forgetting {
 		delete(p.forgetting, host)
 	}
+	_, dropping := p.dropping[host]
+	if dropping {
+		delete(p.dropping, host)
+	}
 	p.forgetMu.Unlock()
 
+	if dropping {
+		// An entry that ran out its lifetime is dropped without being stopped: a
+		// request may still be waiting on this limiter's budget, and stopping it
+		// would fail that request with ErrLimiterStopped and stop its template.
+		// Nothing else holds the limiter, so it is collected with its last waiter.
+		return
+	}
 	if forgetting {
 		entry.limiter.Stop()
 		return
@@ -488,7 +503,7 @@ func (p *PerHostRateLimitPool) GetOrCreate(
 			p.hits.Add(1)
 			return entry.limiter, nil
 		}
-		p.removeLocked(normalizedHost)
+		p.dropLocked(normalizedHost)
 	}
 
 	// The host may have been evicted recently and still be inside the retained
@@ -502,7 +517,9 @@ func (p *PerHostRateLimitPool) GetOrCreate(
 			p.cache.Add(normalizedHost, entry)
 			return entry.limiter, nil
 		}
-		entry.limiter.Stop()
+		// An expired entry is dropped without being stopped, as a dropped tail
+		// entry is: a request already waiting on this limiter keeps the budget it
+		// is waiting for, and a stopped one would fail it.
 	}
 
 	p.misses.Add(1)
@@ -522,6 +539,21 @@ func (p *PerHostRateLimitPool) GetOrCreate(
 	p.cache.Add(normalizedHost, entry)
 
 	return limiter, nil
+}
+
+// dropLocked removes host from the live pool without stopping its limiter and
+// without retaining it, for an entry whose lifetime has run out. The caller
+// holds p.mu.
+func (p *PerHostRateLimitPool) dropLocked(host string) {
+	p.forgetMu.Lock()
+	p.dropping[host] = struct{}{}
+	p.forgetMu.Unlock()
+
+	p.cache.Remove(host)
+
+	p.forgetMu.Lock()
+	delete(p.dropping, host)
+	p.forgetMu.Unlock()
 }
 
 // removeLocked removes host from the live pool and stops its limiter, without
