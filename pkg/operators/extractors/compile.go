@@ -10,7 +10,6 @@ import (
 	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/cache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
-	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
 )
 
 // CompileExtractors performs the initial setup operation on an extractor
@@ -91,8 +90,6 @@ func (e *Extractor) CompileExtractors() error {
 	}
 
 	for _, dslExp := range e.DSL {
-		e.dslMarkers = append(e.dslMarkers, dslmarkers.HasMarkers(dslExp))
-
 		if cached, err := cache.DSL().GetIFPresent(dslExp); err == nil && cached != nil {
 			e.dslCompiled = append(e.dslCompiled, cached)
 			continue
