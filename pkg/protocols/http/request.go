@@ -1983,7 +1983,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			if generatedRequest.rawRequest != nil && generatedRequest.rawRequest.FullURL != "" {
 				rawURL = generatedRequest.rawRequest.FullURL
 			}
-			ticket, admitErr = request.admitURLToEndpoint(input.Context(), rawURL, generatedRequest.original != nil && generatedRequest.original.Race)
+			ticket, admitErr = request.admitURLToEndpoint(input.Context(), generatedRequest, rawURL)
 		}
 		if admitErr != nil {
 			return admitErr
@@ -2051,7 +2051,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			// inputUrl should only contain scheme://host:port
 			inputUrl = url.String()
 		}
-		ticket, admitErr := request.admitURLToEndpoint(input.Context(), inputUrl, generatedRequest.original != nil && generatedRequest.original.Race)
+		ticket, admitErr := request.admitURLToEndpoint(input.Context(), generatedRequest, inputUrl)
 		if admitErr != nil {
 			return admitErr
 		}

@@ -34,11 +34,20 @@ func (request *Request) admitToEndpoint(req *generatedRequest) (*hostlimit.Ticke
 // admitURLToEndpoint is admitToEndpoint for a request whose URL has not been
 // parsed into a request object, such as an unsafe raw request. Race requests
 // are exempt for the same reason.
-func (request *Request) admitURLToEndpoint(ctx context.Context, rawURL string, race bool) (*hostlimit.Ticket, error) {
-	if request.options == nil || request.options.HostLimit == nil || ctx == nil {
+func (request *Request) admitURLToEndpoint(ctx context.Context, req *generatedRequest, rawURL string) (*hostlimit.Ticket, error) {
+	if request.options == nil || request.options.HostLimit == nil {
 		return nil, nil
 	}
-	if race {
+	if req != nil {
+		if req.original != nil && req.original.Race {
+			return nil, nil
+		}
+		// The worker that built the request ends the wait, as in admitToEndpoint.
+		if req.waitCtx != nil {
+			ctx = req.waitCtx
+		}
+	}
+	if ctx == nil {
 		return nil, nil
 	}
 	parsed, err := urlutil.ParseAbsoluteURL(rawURL, true)

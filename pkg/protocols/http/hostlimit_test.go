@@ -82,6 +82,39 @@ func TestAdmitDoesNotExtendRequestDeadline(t *testing.T) {
 	require.ErrorIs(t, gen.request.Context().Err(), context.Canceled)
 }
 
+// An unsafe or pipelined request queues on the worker's wait context, so a
+// stop-at-first-match that cancels the worker also drops the queued request.
+func TestAdmitURLWaitFollowsWorkerContext(t *testing.T) {
+	limit := hostlimit.New(hostlimit.Config{Initial: 1, Min: 1, Max: 1})
+	r := &Request{options: &protocols.ExecutorOptions{Options: &types.Options{}, HostLimit: limit}}
+	held, err := limit.Acquire(context.Background(), "example.com:80")
+	require.NoError(t, err)
+	t.Cleanup(func() { held.Release(hostlimit.Outcome{}) })
+
+	workerCtx, cancel := context.WithCancel(context.Background())
+	gen := &generatedRequest{original: &Request{Unsafe: true}, waitCtx: workerCtx}
+
+	done := make(chan error, 1)
+	go func() {
+		_, admitErr := r.admitURLToEndpoint(context.Background(), gen, "http://example.com")
+		done <- admitErr
+	}()
+
+	select {
+	case err := <-done:
+		t.Fatalf("admission returned while the endpoint was full: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("a cancelled worker stayed queued")
+	}
+}
+
 // Without adaptive concurrency admission is a no-op.
 func TestAdmitWithoutLimiter(t *testing.T) {
 	r := &Request{options: &protocols.ExecutorOptions{Options: &types.Options{}}}
