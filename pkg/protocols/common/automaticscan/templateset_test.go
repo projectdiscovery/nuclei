@@ -180,3 +180,43 @@ func TestTemplateSetIsLoadedOnceForConcurrentHosts(t *testing.T) {
 	_, _, loads := service.templateSets.stats()
 	require.Equal(t, 1, loads, "the set is loaded once for all hosts")
 }
+
+// Two different tag sets are two different sets: one is not served for the
+// other.
+func TestTemplateSetIsPerTagSet(t *testing.T) {
+	dir := t.TempDir()
+	writeTemplateSet(t, dir, 1)
+	// a second template that only the second tag set selects
+	other := filepath.Join(dir, "other.yaml")
+	require.NoError(t, os.WriteFile(other, []byte(`id: other-0
+
+info:
+  name: other template
+  author: bench
+  severity: info
+  tags: tech-other
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/other"
+    matchers:
+      - type: status
+        status:
+          - 200
+`), 0o600))
+
+	service := newTemplateSetService(t, dir)
+
+	first, err := service.loadTemplatesWithTags([]string{"tech-set"})
+	require.NoError(t, err)
+	require.Len(t, first, 1)
+
+	second, err := service.loadTemplatesWithTags([]string{"tech-other"})
+	require.NoError(t, err)
+	require.Len(t, second, 1)
+	require.NotEqual(t, first[0].ID, second[0].ID, "the second tag set got its own templates")
+
+	_, _, loads := service.templateSets.stats()
+	require.Equal(t, 2, loads)
+}
