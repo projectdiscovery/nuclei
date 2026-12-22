@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
@@ -128,6 +129,44 @@ func TestExecutorOptionsCopyPreservesInteractshScope(t *testing.T) {
 	copy := (&ExecutorOptions{Interactsh: client, InteractshScope: scope}).Copy()
 	require.Same(t, client, copy.Interactsh)
 	require.Same(t, scope, copy.InteractshScope)
+}
+
+func TestExecutorOptionsEvalContextRebuildsAfterApplyNewEngineOptions(t *testing.T) {
+	firstCatalog := disk.NewCatalog("first")
+	secondCatalog := disk.NewCatalog("second")
+	reused := &ExecutorOptions{
+		Options:      &types.Options{ExecutionId: "first"},
+		TemplatePath: "templates/example.yaml",
+		Catalog:      firstCatalog,
+	}
+
+	first := reused.EvalContext()
+	require.NotNil(t, first)
+	require.Same(t, reused.Options, first.Options)
+	require.NotNil(t, first.Files)
+	require.Equal(t, "templates/example.yaml", first.Files.TemplatePath)
+	require.Same(t, firstCatalog, first.Files.Catalog)
+	require.Same(t, first, reused.EvalContext(), "unchanged options must reuse the context")
+
+	reused.ApplyNewEngineOptions(&ExecutorOptions{
+		Options: &types.Options{ExecutionId: "second", AllowLocalFileAccess: true},
+		Catalog: secondCatalog,
+	})
+
+	second := reused.EvalContext()
+	require.NotSame(t, first, second)
+	require.Same(t, reused.Options, second.Options)
+	require.True(t, second.Options.AllowLocalFileAccess)
+	require.NotNil(t, second.Files)
+	require.Equal(t, "templates/example.yaml", second.Files.TemplatePath)
+	require.Same(t, secondCatalog, second.Files.Catalog)
+	require.Same(t, second, reused.EvalContext())
+}
+
+func TestExecutorOptionsEvalContextNilWithoutOptions(t *testing.T) {
+	var nilOptions *ExecutorOptions
+	require.Nil(t, nilOptions.EvalContext())
+	require.Nil(t, (&ExecutorOptions{}).EvalContext())
 }
 
 func TestExecutorOptionsApplyNewEngineOptionsReplacesInteractshScope(t *testing.T) {

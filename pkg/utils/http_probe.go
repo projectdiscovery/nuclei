@@ -31,7 +31,8 @@ var httpFirstSchemes = []string{
 // DetermineSchemeOrder returns the schemes to try for a scheme-less input,
 // most likely first
 func DetermineSchemeOrder(input string) []string {
-	if _, port, err := net.SplitHostPort(input); err == nil {
+	authority, _ := splitAuthorityAndSuffix(input)
+	if _, port, err := net.SplitHostPort(authority); err == nil {
 		// if input has port that is commonly used for HTTP, return http then https
 		if sliceutil.Contains(commonHttpPorts, port) {
 			return httpFirstSchemes
@@ -79,14 +80,60 @@ func ProbeURLWithContext(ctx context.Context, input string, httpxclient *httpx.H
 
 // normalizeProbeInput rewrites unbracketed IPv6 literals to bracketed host form.
 func normalizeProbeInput(input string) string {
-	if strings.Contains(input, "://") || strings.HasPrefix(input, "[") {
+	if strings.HasPrefix(input, "[") {
+		return escapeBracketedZone(input)
+	}
+	if hasURLScheme(input) {
 		return input
 	}
-	addr, err := netip.ParseAddr(input)
+	host, suffix := splitAuthorityAndSuffix(input)
+	addr, err := netip.ParseAddr(host)
 	if err != nil || !addr.Is6() {
 		return input
 	}
-	return fmt.Sprintf("[%s]", addr.String())
+	return fmt.Sprintf("[%s]%s", escapeZone(addr.String()), suffix)
+}
+
+// hasURLScheme reports whether input has :// before any path, query, or
+// fragment delimiter.
+func hasURLScheme(input string) bool {
+	idx := strings.Index(input, "://")
+	if idx < 0 {
+		return false
+	}
+	delimiter := strings.IndexAny(input, "/?#")
+	return delimiter < 0 || idx < delimiter
+}
+
+func escapeZone(host string) string {
+	percent := strings.IndexByte(host, '%')
+	if percent < 0 || isPercentEscape(host[percent:]) {
+		return host
+	}
+	return host[:percent] + "%25" + escapeZone(host[percent+1:])
+}
+
+func escapeBracketedZone(input string) string {
+	end := strings.IndexByte(input, ']')
+	if end < 0 {
+		return input
+	}
+	percent := strings.IndexByte(input[:end], '%')
+	if percent < 0 || isPercentEscape(input[percent:end]) {
+		return input
+	}
+	return input[:percent] + "%25" + input[percent+1:]
+}
+
+func isPercentEscape(s string) bool {
+	return strings.HasPrefix(s, "%25")
+}
+
+func splitAuthorityAndSuffix(input string) (authority, suffix string) {
+	if idx := strings.IndexAny(input, "/?#"); idx >= 0 {
+		return input[:idx], input[idx:]
+	}
+	return input, ""
 }
 
 type inputLivenessChecker struct {
