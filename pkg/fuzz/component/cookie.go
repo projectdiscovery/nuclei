@@ -41,16 +41,17 @@ func (c *Cookie) Parse(req *retryablehttp.Request) (bool, error) {
 	// a quote, a backslash or a non-ASCII byte, and Rebuild would then remove it.
 	parsedCookies := mapsutil.NewOrderedMap[string, any]()
 	for _, header := range req.Header.Values("Cookie") {
-		for _, pair := range strings.Split(header, ";") {
+		for _, pair := range httputil.SplitCookieHeader(header) {
 			name, value, _ := strings.Cut(textproto.TrimString(pair), "=")
-			name = textproto.TrimString(name)
-			if name == "" {
-				continue
+			if name = textproto.TrimString(name); name != "" {
+				parsedCookies.Set(name, value)
 			}
-			if len(value) > 1 && value[0] == '"' && value[len(value)-1] == '"' {
-				value = value[1 : len(value)-1]
-			}
-			parsedCookies.Set(name, value)
+		}
+	}
+	// Of cookies with the same name, one that req.Cookies() returns wins.
+	for _, cookie := range req.Cookies() {
+		if parsedCookies.Has(cookie.Name) {
+			parsedCookies.Set(cookie.Name, cookie.Value)
 		}
 	}
 	if parsedCookies.Len() == 0 {
