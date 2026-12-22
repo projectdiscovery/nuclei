@@ -88,15 +88,48 @@ func dropEmptyNeedles(expression, resolved string, emptySpans []textSpan) (strin
 	return builder.String(), false
 }
 
+// needleSpec says which arguments of a dsl call are needles: the text the call
+// looks for, where an empty value makes the call true for every response.
+type needleSpec struct {
+	// at lists the argument indexes that are needles when the call takes a fixed
+	// set of them. contains(body, needle) is {1}, regex(pattern, input) is {0}.
+	at []int
+	// fromSecond says every argument after the haystack is a needle, so an empty
+	// one can be dropped and the needles that are left decide the call.
+	fromSecond bool
+}
+
+// needleTable is the one place that says where a dsl call takes its needle.
+// Every function dsl registers that takes one belongs here. A name missing from
+// it is a call whose empty needle is trusted as a real check, which is how
+// icontains and icontains_any kept matching every response after #8857 guarded
+// their contains spellings. TestNeedleTableCoversDSLRegistry walks the dsl
+// registry and fails when a needle-taking function is not listed, so a helper
+// added to dsl cannot reopen that hole.
+var needleTable = map[string]needleSpec{
+	"contains":       {at: []int{1}},
+	"icontains":      {at: []int{1}},
+	"containsall":    {fromSecond: true},
+	"containsany":    {fromSecond: true},
+	"icontainsall":   {fromSecond: true},
+	"icontainsany":   {fromSecond: true},
+	"startswith":     {fromSecond: true},
+	"endswith":       {fromSecond: true},
+	"linestartswith": {fromSecond: true},
+	"lineendswith":   {fromSecond: true},
+	"regex":          {at: []int{0}},
+	"regexall":       {at: []int{0}},
+	"regexany":       {at: []int{0}},
+}
+
+// needleFamilyStems are the name stems a needle-taking dsl function carries, so
+// the registry walk can tell which registered names the table has to hold.
+var needleFamilyStems = []string{"contains", "startswith", "endswith", "regex"}
+
 // hasVariadicNeedles reports whether the call searches with every argument
 // after the first one, each of which is a needle.
 func hasVariadicNeedles(function string) bool {
-	switch normalizeFunctionName(function) {
-	case "containsall", "containsany", "startswith", "endswith", "linestartswith", "lineendswith":
-		return true
-	}
-
-	return false
+	return needleTable[normalizeFunctionName(function)].fromSecond
 }
 
 // normalizeFunctionName removes the underscores dsl allows to be left out of
@@ -112,14 +145,16 @@ func normalizeFunctionName(function string) string {
 // regex('^$', '{{empty}}') are real checks and keep their answer.
 func needleArguments(function string, count int) []bool {
 	needles := make([]bool, count)
-	switch normalizeFunctionName(function) {
-	case "contains", "containsall", "containsany", "startswith", "endswith", "linestartswith", "lineendswith":
-		for position := 1; position < count; position++ {
-			needles[position] = true
+	spec := needleTable[normalizeFunctionName(function)]
+	for index := 0; index < count; index++ {
+		if spec.fromSecond && index > 0 {
+			needles[index] = true
+			continue
 		}
-	case "regex", "regexall", "regexany":
-		if count > 0 {
-			needles[0] = true
+		for _, position := range spec.at {
+			if position == index {
+				needles[index] = true
+			}
 		}
 	}
 
