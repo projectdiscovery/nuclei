@@ -1,9 +1,12 @@
 package analyzers
 
 import (
+	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
@@ -316,4 +319,27 @@ func TestSetValueAndRebuildEscapesXMLProbe(t *testing.T) {
 	data, err = io.ReadAll(rebuilt.Body)
 	require.NoError(t, err)
 	require.Equal(t, `<r><a>&lt;b/&gt;<z/></a></r>`, string(data))
+}
+
+// A refusal from the scan's rate limiter must stop the probe: sending it anyway
+// is the unthrottled traffic the limiter exists to prevent.
+func TestSendValueAndReadBodyRefusesWhenTheRateLimiterRefuses(t *testing.T) {
+	var hits atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer server.Close()
+
+	raw, err := retryablehttp.NewRequest(http.MethodGet, server.URL+"/?q=x", nil)
+	require.NoError(t, err)
+	refused := errors.New("limiter stopped")
+
+	_, err = SendValueAndReadBody(&Options{
+		FuzzGenerated: fuzz.GeneratedRequest{Request: raw, Component: parsedQueryComponent(t, raw), Key: "q"},
+		HttpClient:    &retryablehttp.Client{HTTPClient: server.Client()},
+		RateLimitTake: func() error { return refused },
+	}, "probe")
+	require.ErrorIs(t, err, refused, "the refusal is returned to the caller")
+	require.Zero(t, hits.Load(), "a refused probe is not sent")
 }
