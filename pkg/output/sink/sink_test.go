@@ -231,6 +231,23 @@ func TestStreamWritesAsItGoes(t *testing.T) {
 	require.Equal(t, "first\nsecond\n", string(written))
 }
 
+// A device has nothing on disk to flush: fsync on /dev/null, a pipe or a
+// terminal fails with EINVAL, so committing a report written to one must not
+// report a lost report. -o /dev/stdout and -se /dev/stdout go through this
+// path, and a scan with findings used to exit 1 at the close for it.
+func TestCommitToADeviceIsNotAFlushError(t *testing.T) {
+	info, err := os.Stat(os.DevNull)
+	if err != nil || info.Mode().IsRegular() {
+		t.Skipf("%s is not a device on this platform", os.DevNull)
+	}
+
+	writer, err := Open(Options{Path: os.DevNull, Mode: Stream})
+	require.NoError(t, err)
+	require.NoError(t, writer.WriteLine([]byte("a finding")))
+	require.NoError(t, writer.Commit(), "a device has nothing to flush")
+	require.NoError(t, writer.Err())
+}
+
 // A report written over an existing file keeps the mode its owner gave it, the
 // same rule the stream and append modes follow. Only a file the sink creates
 // gets the private default.

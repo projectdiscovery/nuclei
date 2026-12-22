@@ -444,6 +444,7 @@ func TestDuplicateArtifactPathsSkipsDevices(t *testing.T) {
 	writer, err := NewStandardWriter(options)
 	require.NoError(t, err, "a device has nothing to truncate")
 	writer.Close()
+	require.NoError(t, writer.Err(), "closing a report written to a device is not a failure")
 }
 
 // TestArtifactFailuresAreRecordedPerArtifact covers two artifacts failing in one

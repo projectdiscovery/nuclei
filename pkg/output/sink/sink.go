@@ -366,8 +366,13 @@ func (s *Sink) Commit() error {
 
 		return s.err
 	}
-	if err := s.file.Sync(); err != nil {
-		s.err = fmt.Errorf("flush output file: %w", err)
+	// A pipe, a terminal or /dev/null has nothing on disk to flush, and fsync
+	// on one fails with EINVAL, which would report a lost report for a scan
+	// that wrote one to -o /dev/stdout.
+	if info, statErr := s.file.Stat(); statErr == nil && info.Mode().IsRegular() {
+		if err := s.file.Sync(); err != nil {
+			s.err = fmt.Errorf("flush output file: %w", err)
+		}
 	}
 	if err := s.file.Close(); err != nil && s.err == nil {
 		s.err = fmt.Errorf("close output file: %w", err)
