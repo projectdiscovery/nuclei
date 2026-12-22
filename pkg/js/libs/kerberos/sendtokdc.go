@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/jcmturner/gokrb5/v8/messages"
+	"github.com/projectdiscovery/goja"
+	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils/byteconv"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
 
@@ -39,7 +41,7 @@ func SendToKDC(kclient *Client, msg string) (string, error) {
 	response, err = sendToKDCTcp(kclient, msg)
 	if err == nil {
 		// if it related to tcp
-		bin, err := CheckKrbError(response)
+		bin, err := checkKrbError(response)
 		if err == nil {
 			return string(bin), nil
 		}
@@ -53,7 +55,7 @@ func SendToKDC(kclient *Client, msg string) (string, error) {
 	response, err = sendToKDCUdp(kclient, msg)
 	if err == nil {
 		// if it related to udp
-		bin, err := CheckKrbError(response)
+		bin, err := checkKrbError(response)
 		if err == nil {
 			return string(bin), nil
 		}
@@ -217,7 +219,15 @@ func sendTCP(conn *net.TCPConn, b []byte) ([]byte, error) {
 }
 
 // CheckKrbError checks if the response bytes from the KDC are a KRBError.
-func CheckKrbError(b []byte) ([]byte, error) {
+func CheckKrbError(response goja.Value) ([]byte, error) {
+	b, err := byteconv.ToBytes(response)
+	if err != nil {
+		return nil, err
+	}
+	return checkKrbError(b)
+}
+
+func checkKrbError(b []byte) ([]byte, error) {
 	var KRBErr messages.KRBError
 	if err := KRBErr.Unmarshal(b); err == nil {
 		return b, KRBErr
