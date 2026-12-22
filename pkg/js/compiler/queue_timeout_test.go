@@ -3,6 +3,7 @@ package compiler
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +26,11 @@ const (
 	quickScriptWork   = 1200 * time.Millisecond
 	quickQueueRelease = 1200 * time.Millisecond
 	quickScriptBudget = 2 * time.Second
+
+	// The queue wait only catches a regression if the wait plus the script's own
+	// work overruns the budget by a real margin; that overrun is what the defect
+	// has to spend, so it is asserted rather than assumed.
+	quickQueueOverrun = quickQueueRelease + quickScriptWork - quickScriptBudget
 )
 
 // These tests replace global admission pools and must not run in parallel.
@@ -105,27 +111,43 @@ func TestExecutionTimeoutAfterAdmission(t *testing.T) {
 
 				pool.Add()
 				released := make(chan struct{})
-				timer := time.AfterFunc(quickQueueRelease, func() {
-					pool.Done()
-					close(released)
-				})
-				defer func() {
-					if timer.Stop() {
+				var releaseOnce sync.Once
+				release := func() {
+					releaseOnce.Do(func() {
 						pool.Done()
-					} else {
-						<-released
+						close(released)
+					})
+				}
+				// Release only once the request is waiting for the slot. A timer
+				// started before the call would let compilation eat into the wait,
+				// and a regression charging queue time to the budget would then pass
+				// on a slow enough runner.
+				queued := make(chan time.Time, 1)
+				go func() {
+					deadline := time.Now().Add(10 * time.Second)
+					for pool.Current() < 2 && time.Now().Before(deadline) {
+						time.Sleep(time.Millisecond)
 					}
+					queued <- time.Now()
+					time.Sleep(quickQueueRelease)
+					release()
 				}()
+				defer release()
 				started := false
+				var startedAt time.Time
 				begin := time.Now()
 				result, err = execute(t.Context(), quick, quickScriptBudget, func(*goja.Runtime) error {
 					started = true
+					startedAt = time.Now()
 					return nil
 				})
 				t.Logf("queue release=%s, JS budget=%s, elapsed=%s, started=%v, result=%v, error=%v", quickQueueRelease, quickScriptBudget, time.Since(begin), started, result, err)
 				require.NoError(t, err)
 				require.True(t, started)
 				require.True(t, result.GetSuccess())
+				waited := startedAt.Sub(<-queued)
+				require.GreaterOrEqual(t, waited, quickQueueRelease, "the request must have waited out the queue release before it started")
+				require.Greater(t, quickQueueOverrun, 250*time.Millisecond, "the queue wait must overrun the script budget by a real margin, or charging it would not time the script out")
 				if pooled {
 					require.Equal(t, "matched-evidence", result["proof"])
 				} else {
