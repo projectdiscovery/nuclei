@@ -1,6 +1,7 @@
 package expressions
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -62,7 +63,10 @@ func EvaluateWithOptions(data string, base map[string]interface{}, ctx *dsl.Eval
 // Expressions can be simple (base keys) or complex (helper functions and base
 // keys). Literals such as {{2+2}} are not expressions.
 func evaluate(data string, base map[string]interface{}, ctx *dsl.EvalContext) (string, error) {
-	spans := findExpressionSpans(data, marker.ParenthesisOpen, marker.ParenthesisClose, base)
+	spans, err := findExpressionSpans(data, marker.ParenthesisOpen, marker.ParenthesisClose, base)
+	if err != nil {
+		return data, err
+	}
 	if len(spans) == 0 {
 		return replacer.Replace(data, base), nil
 	}
@@ -211,6 +215,13 @@ func EscapeStringValue(value string, quote byte) string {
 	return builder.String()
 }
 
+// ErrExpressionTooLong reports a candidate expression that closes past
+// maxExpressionLen. The scan refuses to read it, and the refusal is an error
+// rather than a skip: an expression left as text sends its markers to the
+// target. Templates that write payload helper calls run to tens of kilobytes,
+// well inside the bound.
+var ErrExpressionTooLong = errors.New("expression exceeds the maximum expression length")
+
 // maxExpressionCandidates bounds how many close markers the scan tries as the
 // end of one expression. An open marker with more close markers after it than
 // this does not close into an expression the scan can read, and trying every
@@ -236,8 +247,10 @@ const maxScanCandidates = 8192
 // FindExpressions returns the expressions in data, the text between each
 // matching OpenMarker and CloseMarker pair, in order.
 func FindExpressions(data, OpenMarker, CloseMarker string, base map[string]interface{}) []string {
-	spans := findExpressionSpans(data, OpenMarker, CloseMarker, base)
-	if len(spans) == 0 {
+	// A refused candidate has no expression to report, and this caller has no
+	// way to report the refusal itself.
+	spans, err := findExpressionSpans(data, OpenMarker, CloseMarker, base)
+	if err != nil || len(spans) == 0 {
 		return nil
 	}
 
@@ -266,11 +279,11 @@ type expressionSpan struct {
 // the markers after it cannot close an expression that starts here. A candidate
 // that names no expression spends the scan's budget, and the scan ends when the
 // budget is gone, so the expressions after that point stay unrendered.
-func findExpressionSpans(data, openMarker, closeMarker string, base map[string]any) []expressionSpan {
+func findExpressionSpans(data, openMarker, closeMarker string, base map[string]any) ([]expressionSpan, error) {
 	// An empty marker delimits nothing, and searching for it would leave the
 	// scan on the same position for ever.
 	if openMarker == "" || closeMarker == "" {
-		return nil
+		return nil, nil
 	}
 
 	var spans []expressionSpan
@@ -315,6 +328,14 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 		for search, candidates := inner, 0; candidates < maxExpressionCandidates && budget > 0; candidates++ {
 			closeAt := unquotedCloser(data[:limit], closeMarker, search)
 			if closeAt < 0 {
+				// The window ended before the closer did. A candidate that
+				// closes past it is a real expression the scan will not read,
+				// and a render that left it as text would send its markers to
+				// the target, so the refusal is reported instead of skipped.
+				if limit < len(data) && unquotedCloser(data, closeMarker, search) >= 0 {
+					return spans, ErrExpressionTooLong
+				}
+
 				break
 			}
 			search = closeAt + len(closeMarker)
@@ -342,7 +363,7 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 		}
 	}
 
-	return spans
+	return spans, nil
 }
 
 // unquotedCloser starts outside a literal or bracketed variable name.

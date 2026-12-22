@@ -2,6 +2,7 @@ package expressions
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -73,7 +74,10 @@ func legacyIsExpression(data string, base map[string]interface{}) bool {
 func spansFor(t *testing.T, data string, base map[string]any) []expressionSpan {
 	t.Helper()
 
-	return findExpressionSpans(data, "{{", "}}", base)
+	spans, err := findExpressionSpans(data, "{{", "}}", base)
+	require.NoError(t, err)
+
+	return spans
 }
 
 func TestFindExpressionSpansMatchesLegacyScan(t *testing.T) {
@@ -286,7 +290,9 @@ func TestFindExpressionSpansEmptyMarkers(t *testing.T) {
 	}
 
 	require.Empty(t, FindExpressions("{{hostname}}", "{{", "", nil), "an empty close marker delimits nothing either")
-	require.Empty(t, findExpressionSpans("{{hostname}}", "", "", nil))
+	spans, err := findExpressionSpans("{{hostname}}", "", "", nil)
+	require.NoError(t, err)
+	require.Empty(t, spans)
 }
 
 // TestFindExpressionSpansBoundsCandidateParses covers a text whose markers
@@ -320,7 +326,8 @@ func TestFindExpressionSpansBoundsCandidateParses(t *testing.T) {
 func TestFindExpressionSpansFindsExpressionAfterCandidates(t *testing.T) {
 	text := strings.Repeat("}}", maxExpressionCandidates-2) + "{{to_upper('a')}}"
 
-	spans := findExpressionSpans(text, "{{", "}}", nil)
+	spans, err := findExpressionSpans(text, "{{", "}}", nil)
+	require.NoError(t, err)
 	require.Len(t, spans, 1)
 	require.Equal(t, "to_upper('a')", spans[0].expression)
 }
@@ -358,7 +365,9 @@ func TestFindExpressionSpansStopsWhenNoCloserRemains(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		require.Empty(t, findExpressionSpans(text, "{{", "}}", nil))
+		spans, err := findExpressionSpans(text, "{{", "}}", nil)
+		require.NoError(t, err)
+		require.Empty(t, spans)
 	}()
 
 	select {
@@ -374,7 +383,8 @@ func TestFindExpressionSpansStopsWhenNoCloserRemains(t *testing.T) {
 func TestFindExpressionSpansReachesExpressionAfterQuotedClosers(t *testing.T) {
 	text := "{{to_upper('" + strings.Repeat("}}", maxExpressionCandidates+1) + "a')}}"
 
-	spans := findExpressionSpans(text, "{{", "}}", nil)
+	spans, err := findExpressionSpans(text, "{{", "}}", nil)
+	require.NoError(t, err)
 	require.Len(t, spans, 1)
 	require.Equal(t, "to_upper('"+strings.Repeat("}}", maxExpressionCandidates+1)+"a')", spans[0].expression)
 }
@@ -413,8 +423,34 @@ func TestFindExpressionSpansDoesNotSpendBudgetOnKnownNonIdentifierKeys(t *testin
 
 func TestFindExpressionSpansRespectsQuotedAndBracketedDelimiters(t *testing.T) {
 	for _, text := range []string{`{{to_upper("x\"}}y")}}`, `{{to_upper([x'"}}y])}}`} {
-		spans := findExpressionSpans(text, "{{", "}}", nil)
+		spans, err := findExpressionSpans(text, "{{", "}}", nil)
+		require.NoError(t, err)
 		require.Len(t, spans, 1, text)
 		require.Equal(t, text[2:len(text)-2], spans[0].expression)
 	}
+}
+
+// TestFindExpressionSpansReportsAnExpressionPastTheWindow covers the length
+// bound: a candidate that closes past maxExpressionLen is refused with an error
+// rather than left in the text, because a render that left it there would send
+// its markers to the target and nothing would report it.
+func TestFindExpressionSpansReportsAnExpressionPastTheWindow(t *testing.T) {
+	text := "{{len('" + strings.Repeat("a", maxExpressionLen) + "')}}"
+
+	result, err := Evaluate(text, nil)
+	require.ErrorIs(t, err, ErrExpressionTooLong)
+	require.Equal(t, text, result, "a refused render returns the data unchanged")
+
+	// just inside the window the same expression renders
+	inside := maxExpressionLen - 64
+	result, err = Evaluate("{{len('"+strings.Repeat("a", inside)+"')}}", nil)
+	require.NoError(t, err)
+	require.Equal(t, strconv.Itoa(inside), result)
+
+	// an opener with no closer at all is not a long expression: there is
+	// nothing it refused to read
+	unclosed := "{{" + strings.Repeat("a", maxExpressionLen+64)
+	result, err = Evaluate(unclosed, nil)
+	require.NoError(t, err)
+	require.Equal(t, unclosed, result)
 }
