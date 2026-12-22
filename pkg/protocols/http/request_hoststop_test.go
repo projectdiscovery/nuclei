@@ -343,3 +343,87 @@ func TestHostStopEndsCatchAllProbes(t *testing.T) {
 	}))
 	require.EqualValues(t, 1, hits.Load(), "no calibration probe follows the stop")
 }
+
+// runRetryAfterGet runs one GET that may be sent again on a Retry-After, with
+// one retry, against handler and the stop cache. It returns the requests the
+// host received and the input it ran against.
+func runRetryAfterGet(t *testing.T, cache *hoststop.Cache, handler func(w http.ResponseWriter, hit int32, target string)) (int32, *contextargs.Context) {
+	t.Helper()
+	var hits atomic.Int32
+	var ts *httptest.Server
+	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler(w, hits.Add(1), ts.URL)
+	}))
+	t.Cleanup(ts.Close)
+
+	options := testutils.DefaultOptions.Copy()
+	options.ExecutionId = t.Name()
+	options.Retries = 1
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	req := &Request{
+		ID:         "retry-after-get",
+		Method:     HTTPMethodTypeHolder{MethodType: HTTPGet},
+		Path:       []string{"{{BaseURL}}/"},
+		RetryAfter: true,
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   req.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	executerOpts.HostErrorsCache = cache
+	require.NoError(t, req.Compile(executerOpts))
+	target := contextargs.NewWithInput(context.Background(), ts.URL)
+	err := req.ExecuteWithResults(target, output.InternalEvent{}, output.InternalEvent{}, func(*output.InternalWrappedEvent) {})
+	require.True(t, err == nil || errors.Is(err, hosterrorscache.ErrUnresponsiveHost), "unexpected error: %v", err)
+	return hits.Load(), target
+}
+
+// refuseOnce answers the first request with a 429 that asks for an immediate
+// resend, with body as its page, and every later one with a 200.
+func refuseOnce(body string) func(http.ResponseWriter, int32, string) {
+	return func(w http.ResponseWriter, hit int32, _ string) {
+		if hit == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(body))
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	}
+}
+
+// A 429 that matches a stop rule is a block page: it is not sent again, and it
+// stops the host.
+func TestHostStopRuleOnRefusalIsNotResent(t *testing.T) {
+	hits, _ := runRetryAfterGet(t, challengeStopCache(t), refuseOnce("Access denied"))
+	require.Equal(t, int32(2), hits, "a refusal no rule matches is sent again")
+
+	cache := stopCacheWith(t, `
+- name: block-page
+  matchers:
+    - type: word
+      part: body
+      words: ["Access denied"]
+`)
+	hits, target := runRetryAfterGet(t, cache, refuseOnce("Access denied"))
+	require.Equal(t, int32(1), hits, "the block page is not sent again")
+	rule, ok := cache.Stopped(target)
+	require.True(t, ok)
+	require.Equal(t, "block-page", rule)
+}
+
+// A stop another request records while this one waits out a Retry-After keeps
+// the resend from going out.
+func TestHostStoppedDuringRetryAfterWaitIsNotResent(t *testing.T) {
+	cache := challengeStopCache(t)
+	refuse := refuseOnce("slow down")
+	hits, _ := runRetryAfterGet(t, cache, func(w http.ResponseWriter, hit int32, target string) {
+		if hit == 1 {
+			cache.Stop(contextargs.NewWithInput(context.Background(), target), "other-request")
+		}
+		refuse(w, hit, target)
+	})
+	require.Equal(t, int32(1), hits, "no resend follows the stop")
+}

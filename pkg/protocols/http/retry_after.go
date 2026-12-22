@@ -8,9 +8,12 @@ import (
 	"time"
 
 	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hoststop"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpcache"
+	httpUtils "github.com/projectdiscovery/utils/http"
 )
 
 // maxRetryAfterResend bounds the wait a server can ask for with Retry-After and
@@ -98,7 +101,9 @@ func (request *Request) sendWithRetryAfterBudget(ctx context.Context, key string
 			}
 		}
 	}
+	sentAt := time.Now()
 	resp, used, err := send(budget)
+	elapsed := time.Since(sentAt)
 	remaining := max(budget-used, 0)
 	for {
 		if err != nil || !request.RetryAfter {
@@ -115,6 +120,11 @@ func (request *Request) sendWithRetryAfterBudget(ctx context.Context, key string
 		// ask to resend. Hand back the refused response intact so the caller
 		// sees and reports it once.
 		if deadline, hasDeadline := ctx.Deadline(); hasDeadline && time.Until(deadline) <= wait {
+			return resp, false, remaining, nil
+		}
+		// A refusal that matches a host stop rule is a block page, not an ask
+		// to come back: it is handed back, and the caller stops the host on it.
+		if request.refusalMatchesStopRule(resp, key, elapsed) {
 			return resp, false, remaining, nil
 		}
 		observed := false
@@ -161,13 +171,70 @@ func (request *Request) sendWithRetryAfterBudget(ctx context.Context, key string
 			restoreRetryAfterBody(resp, saved)
 			return resp, observed, remaining, nil
 		}
+		// Another request may have stopped the host during the wait. The
+		// answer it gave is handed back, as when the scan stops.
+		if request.hostStopped(key) {
+			restoreRetryAfterBody(resp, saved)
+			return resp, observed, remaining, nil
+		}
 		remaining--
+		sentAt = time.Now()
 		resp, used, err = send(remaining)
+		elapsed = time.Since(sentAt)
 		if err != nil {
 			return resp, false, remaining, err
 		}
 		remaining = max(remaining-max(used, 0), 0)
 	}
+}
+
+// hostStopped reports whether a host stop rule stopped the address of key, the
+// URL the request is sent to.
+func (request *Request) hostStopped(key string) bool {
+	if request.options == nil {
+		return false
+	}
+	stopCache, ok := request.options.HostErrorsCache.(*hoststop.Cache)
+	if !ok {
+		return false
+	}
+	_, stopped := stopCache.Stopped(contextargs.NewWithInput(context.Background(), key))
+	return stopped
+}
+
+// refusalMatchesStopRule reports whether a host stop rule matches resp, a
+// refusal that asks for a resend, read as the caller would read it. elapsed is
+// how long its attempt took, for rules on the duration. The body is put back
+// afterwards, so resp can still be resent from or handed back.
+func (request *Request) refusalMatchesStopRule(resp *http.Response, key string, elapsed time.Duration) bool {
+	if request.options == nil {
+		return false
+	}
+	stopCache, ok := request.options.HostErrorsCache.(*hoststop.Cache)
+	if !ok {
+		return false
+	}
+	limit := request.retryAfterBodyLimit()
+	saved := drainPreservingBody(resp, limit)
+	defer restoreRetryAfterBody(resp, saved)
+	restoreRetryAfterBody(resp, saved)
+
+	newResponseChain := httpUtils.NewResponseChain
+	readsRaw := stopCache.Reads(rawParts...)
+	if readsRaw {
+		newResponseChain = httpUtils.NewResponseChainWithRaw
+	}
+	chain := newResponseChain(resp, limit)
+	defer chain.Close()
+	if err := chain.Fill(); err != nil {
+		return false
+	}
+	event := request.responseToDSLMap(chain.Response(), key, key, "", chain.FullResponseString(), chain.BodyString(), chain.HeadersString(), elapsed, nil)
+	if readsRaw {
+		event["raw_body"] = chain.RawBodyString()
+		event["raw_response"] = chain.RawFullResponseString()
+	}
+	return stopCache.Match(event, request.Match) != ""
 }
 
 // hostBackoffOn reports whether a per-host governor is configured, which is
