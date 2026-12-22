@@ -3,8 +3,29 @@ package structs
 import (
 	"testing"
 
+	"github.com/projectdiscovery/goja"
 	"github.com/stretchr/testify/require"
 )
+
+// goja's own []byte conversion wrapped [256, 1] to 00 01 and unpacked 1; the
+// element is reported instead, and a DataView still unpacks the bytes it views.
+func TestUnpackTakesBytesAsWritten(t *testing.T) {
+	vm := goja.New()
+	require.NoError(t, vm.Set("Unpack", Unpack))
+
+	_, err := vm.RunString(`Unpack('>H', [256, 1])`)
+	require.ErrorContains(t, err, "byte 0 is 256, outside 0-255")
+
+	for _, script := range []string{
+		`Unpack('>H', [1, 2])[0]`,
+		`Unpack('>H', new Uint8Array([1, 2]))[0]`,
+		`Unpack('>H', new DataView(new Uint8Array([9, 1, 2]).buffer, 1))[0]`,
+	} {
+		value, err := vm.RunString(script)
+		require.NoError(t, err, script)
+		require.Equal(t, int64(0x0102), value.ToInteger(), script)
+	}
+}
 
 func TestPack(t *testing.T) {
 	tests := []struct {
@@ -88,7 +109,7 @@ func TestPackDoesNotModifyArguments(t *testing.T) {
 func TestPackUnpackRoundTrip(t *testing.T) {
 	packed, err := Pack(">HIq", []interface{}{int64(513), int64(70000), int64(-2)})
 	require.NoError(t, err)
-	got, err := Unpack(">HIq", packed)
+	got, err := Unpack(">HIq", goja.New().ToValue(packed))
 	require.NoError(t, err)
 	require.Equal(t, []interface{}{int(513), int(70000), int(-2)}, got)
 }
@@ -101,7 +122,7 @@ func TestPackUnpackRoundTripHighBits(t *testing.T) {
 	for i := range data {
 		data[i] = 0xff
 	}
-	values, err := Unpack(format, data)
+	values, err := unpack(format, data)
 	require.NoError(t, err)
 	packed, err := Pack(format, values)
 	require.NoError(t, err)
