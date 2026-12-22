@@ -71,6 +71,14 @@ func init() {
 	analyzers = make(map[string]Analyzer)
 }
 
+// IsRateLimitRefusal reports whether err is the scan's rate limiter refusing a
+// probe, rather than the probe failing in transit. A refusal ends the analysis:
+// the limiter is stopped, so every later probe would be refused too, and a
+// result that says "no bug found" would be reporting a scan that never ran.
+func IsRateLimitRefusal(err error) bool {
+	return errors.Is(err, hostratelimit.ErrLimiterStopped)
+}
+
 // Options contains the options for the analyzer
 type Options struct {
 	FuzzGenerated      fuzz.GeneratedRequest
@@ -89,14 +97,6 @@ type Options struct {
 
 // RateLimit blocks until the scan's rate limiter allows another request and
 // reports a refusal, which the caller must return instead of sending its probe.
-// IsRateLimitRefusal reports whether err is the scan's rate limiter refusing a
-// probe, rather than the probe failing in transit. A refusal ends the analysis:
-// the limiter is stopped, so every later probe would be refused too, and a
-// result that says "no bug found" would be reporting a scan that never ran.
-func IsRateLimitRefusal(err error) bool {
-	return errors.Is(err, hostratelimit.ErrLimiterStopped)
-}
-
 // It is a no-op when no limiter was wired (RateLimitTake is nil), so analyzers
 // can call it unconditionally before every probe.
 func (o *Options) RateLimit() error {
