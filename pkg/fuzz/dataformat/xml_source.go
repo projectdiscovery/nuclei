@@ -511,7 +511,7 @@ func xmlScalarOwner(body map[string]interface{}, segments []string) (map[string]
 	}
 	parent, ok := xmlElementAt(body, segments[:len(segments)-1])
 	if !ok {
-		return nil, false
+		return xmlSliceItemOwner(body, segments)
 	}
 	name := segments[len(segments)-1]
 	text, ok := parent[name].(string)
@@ -520,6 +520,33 @@ func xmlScalarOwner(body map[string]interface{}, segments []string) (map[string]
 	}
 	owner := map[string]interface{}{"#text": text}
 	parent[name] = owner
+	return owner, true
+}
+
+// xmlSliceItemOwner does the same for a repeated element, which the map holds
+// as an item of a slice: the plain value at the item's index becomes a map.
+func xmlSliceItemOwner(body map[string]interface{}, segments []string) (map[string]interface{}, bool) {
+	if len(segments) < 2 {
+		return nil, false
+	}
+	index, err := strconv.Atoi(segments[len(segments)-1])
+	if err != nil {
+		return nil, false
+	}
+	holder, ok := xmlElementAt(body, segments[:len(segments)-2])
+	if !ok {
+		return nil, false
+	}
+	items, ok := holder[segments[len(segments)-2]].([]interface{})
+	if !ok || index < 0 || index >= len(items) {
+		return nil, false
+	}
+	text, ok := items[index].(string)
+	if !ok {
+		return nil, false
+	}
+	owner := map[string]interface{}{"#text": text}
+	items[index] = owner
 	return owner, true
 }
 

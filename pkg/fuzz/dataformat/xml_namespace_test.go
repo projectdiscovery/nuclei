@@ -150,6 +150,23 @@ func TestXMLRebuildKeepsDeclarationOfScalarElement(t *testing.T) {
 	require.NoError(t, xml.Unmarshal([]byte(got), new(interface{})), "rebuilt document is not well formed: %s", got)
 }
 
+// Repeated elements decode to a slice of plain values, so a declaration on one
+// of them has no map to go back on: it is put back on the slice item, or the
+// rebuilt document loses both namespaces.
+func TestXMLRebuildKeepsDeclarationOfRepeatedElements(t *testing.T) {
+	x := NewXML()
+	kv, err := x.Decode(`<r><a xmlns="urn:a"/><a xmlns="urn:b"/></r>`)
+	require.NoError(t, err)
+
+	// a new key drops the source write-back, so the document is rebuilt
+	kv.Set("r", map[string]interface{}{"a": []interface{}{"", ""}, "b": "7"})
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Contains(t, got, `xmlns="urn:a"`)
+	require.Contains(t, got, `xmlns="urn:b"`)
+	require.NoError(t, xml.Unmarshal([]byte(got), new(interface{})), "rebuilt document is not well formed: %s", got)
+}
+
 // A value spliced into a single-quoted attribute keeps the delimiter the
 // document used, so an apostrophe in the value has to be escaped: written as
 // it is, it ends the attribute and the request body is not XML any more.
