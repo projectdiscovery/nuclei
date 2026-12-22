@@ -134,9 +134,10 @@ http:
 	require.Contains(t, string(signed), "# digest: ", "the template behind the symlinked root was not signed")
 }
 
-// runSignChild runs the command in a child process with the given -t value and
-// the signer keys, and returns its combined output.
-func runSignChild(t *testing.T, root, childEnv, testName, templates string) ([]byte, error) {
+// runSignChild runs the test binary in a child process under root, with the
+// signer keys in the environment, and returns its combined output. The child
+// test sets the flags it signs with itself.
+func runSignChild(t *testing.T, root, childEnv, testName string) ([]byte, error) {
 	t.Helper()
 	keyDir, err := filepath.Abs(filepath.Join("..", "..", "pkg", "templates", "signer", "testdata"))
 	require.NoError(t, err)
@@ -176,7 +177,7 @@ http:
 		t.Skipf("symlink creation is not reliable on all runners: %v", err)
 	}
 
-	output, err := runSignChild(t, root, childEnv, "TestSignKeepsAFileAliasRoot", "alias.yaml")
+	output, err := runSignChild(t, root, childEnv, "TestSignKeepsAFileAliasRoot")
 	require.NoError(t, err, "%s", output)
 	signed, err := os.ReadFile(payload)
 	require.NoError(t, err)
@@ -198,7 +199,7 @@ func TestSignFailsOnARootThatCannotBeResolved(t *testing.T) {
 		t.Skipf("symlink creation is not reliable on all runners: %v", err)
 	}
 
-	output, err := runSignChild(t, root, childEnv, "TestSignFailsOnARootThatCannotBeResolved", "dangling")
+	output, err := runSignChild(t, root, childEnv, "TestSignFailsOnARootThatCannotBeResolved")
 	var exitErr *exec.ExitError
 	require.ErrorAs(t, err, &exitErr, "%s", output)
 	require.NotZero(t, exitErr.ExitCode())
