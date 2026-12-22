@@ -5,7 +5,7 @@
 // method runs, and that conversion wraps every element into a byte without an
 // error: [256] arrives as 0x00, [-1] as 0xFF and [1.5] as 0x01. A template that
 // builds a chunk by arithmetic then operates on different bytes than it wrote,
-// and nothing reports it. A method that takes the value as an interface{} keeps
+// and nothing reports it. A method that takes the value as a goja.Value keeps
 // the elements as written and converts them here, where an element that cannot
 // be a byte is reported.
 package byteconv
@@ -21,22 +21,114 @@ import (
 
 // ToBytes converts a JavaScript value into a copy of its bytes.
 //
-// A byte array, a string, a Uint8Array and an ArrayBuffer are accepted. Every
-// element of an array has to be a whole number between 0 and 255. The result
-// never aliases the input, so a caller cannot change the bytes through it.
+// A byte array, a string, a Uint8Array, an ArrayBuffer, a DataView and a typed
+// array are accepted. Every element of an array has to be a whole number
+// between 0 and 255. The result never aliases the input, so a caller cannot
+// change the bytes through it.
+//
+// A goja.Value is read before it is exported, so a DataView and a typed array
+// keep the bytes they view and a Go slice returned by a library is converted
+// element by element instead of from its memory layout.
 func ToBytes(value any) ([]byte, error) {
+	if data, ok := value.(goja.Value); ok {
+		return valueBytes(data)
+	}
+	return bytesOf(value)
+}
+
+func valueBytes(value goja.Value) ([]byte, error) {
+	if value == nil || goja.IsUndefined(value) || goja.IsNull(value) {
+		return nil, nil
+	}
+	if object, ok := value.(*goja.Object); ok {
+		if viewed, ok := viewBytes(object); ok {
+			return viewed, nil
+		}
+	}
+	exported := value.Export()
+	// A Go slice returned by a library reaches Go as a plain slice, not as a
+	// typed array. goja used to convert its elements to bytes one by one, so it
+	// has to be converted that way here too instead of copying its memory.
+	if data, ok, err := goSliceBytes(exported); ok || err != nil {
+		return data, err
+	}
+	return bytesOf(exported)
+}
+
+// viewBytes returns a copy of the bytes a DataView or typed array views, and
+// reports whether object is one.
+func viewBytes(object *goja.Object) ([]byte, bool) {
+	tag := object.GetSymbol(goja.SymToStringTag)
+	if tag == nil || goja.IsUndefined(tag) || goja.IsNull(tag) {
+		return nil, false
+	}
+	switch tag.String() {
+	case "DataView", "Int8Array", "Uint8Array", "Uint8ClampedArray",
+		"Int16Array", "Uint16Array", "Int32Array", "Uint32Array",
+		"Float16Array", "Float32Array", "Float64Array",
+		"BigInt64Array", "BigUint64Array":
+	default:
+		return nil, false
+	}
+	buffer, ok := object.Get("buffer").Export().(goja.ArrayBuffer)
+	if !ok {
+		return nil, false
+	}
+	offset, length := object.Get("byteOffset").ToInteger(), object.Get("byteLength").ToInteger()
+	source := buffer.Bytes()
+	if offset < 0 || length < 0 || offset > int64(len(source)) || length > int64(len(source))-offset {
+		return nil, false
+	}
+	out := make([]byte, int(length))
+	copy(out, source[int(offset):int(offset)+int(length)])
+	return out, true
+}
+
+// goSliceBytes converts the elements of a numeric Go slice into bytes,
+// rejecting an element outside 0-255.
+func goSliceBytes(value any) ([]byte, bool, error) {
+	slice := reflect.ValueOf(value)
+	if !slice.IsValid() || slice.Kind() != reflect.Slice {
+		return nil, false, nil
+	}
+	out := make([]byte, slice.Len())
+	switch slice.Type().Elem().Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		for i := range out {
+			v := slice.Index(i).Int()
+			if v < 0 || v > math.MaxUint8 {
+				return nil, true, fmt.Errorf("byte %d is %d, outside 0-255", i, v)
+			}
+			out[i] = byte(v)
+		}
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		for i := range out {
+			v := slice.Index(i).Uint()
+			if v > math.MaxUint8 {
+				return nil, true, fmt.Errorf("byte %d is %d, outside 0-255", i, v)
+			}
+			out[i] = byte(v)
+		}
+	case reflect.Float32, reflect.Float64:
+		for i := range out {
+			b, err := floatInRange(slice.Index(i).Float(), i)
+			if err != nil {
+				return nil, true, err
+			}
+			out[i] = b
+		}
+	default:
+		return nil, false, nil
+	}
+	return out, true, nil
+}
+
+func bytesOf(value any) ([]byte, error) {
 	switch data := value.(type) {
 	case nil:
 		return nil, nil
 	case goja.Value:
-		// A method that takes a goja.Value sees a DataView, whose Export has
-		// no bytes: read the bytes it views, as goja's own []byte conversion did.
-		if object, ok := data.(*goja.Object); ok {
-			if viewed, ok := dataViewBytes(object); ok {
-				return viewed, nil
-			}
-		}
-		return ToBytes(data.Export())
+		return valueBytes(data)
 	case string:
 		return []byte(data), nil
 	case []byte:
@@ -59,6 +151,9 @@ func ToBytes(value any) ([]byte, error) {
 		}
 		return out, nil
 	default:
+		if data, ok, err := intSliceBytes(value); ok || err != nil {
+			return data, err
+		}
 		// A typed array other than Uint8Array reaches Go as a slice of its
 		// element type, and goja's own conversion to []byte read the bytes the
 		// slice occupies: an Int16Array([256]) arrives as 00 01, and a
@@ -69,6 +164,36 @@ func ToBytes(value any) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("expected an array of bytes or a string, got %T", value)
 	}
+}
+
+// intSliceBytes converts a Go slice of int or uint into its byte values.
+func intSliceBytes(value any) ([]byte, bool, error) {
+	slice := reflect.ValueOf(value)
+	if !slice.IsValid() || slice.Kind() != reflect.Slice {
+		return nil, false, nil
+	}
+	out := make([]byte, slice.Len())
+	switch slice.Type().Elem().Kind() {
+	case reflect.Int:
+		for i := range out {
+			v := slice.Index(i).Int()
+			if v < 0 || v > math.MaxUint8 {
+				return nil, true, fmt.Errorf("byte %d is %d, outside 0-255", i, v)
+			}
+			out[i] = byte(v)
+		}
+	case reflect.Uint:
+		for i := range out {
+			v := slice.Index(i).Uint()
+			if v > math.MaxUint8 {
+				return nil, true, fmt.Errorf("byte %d is %d, outside 0-255", i, v)
+			}
+			out[i] = byte(v)
+		}
+	default:
+		return nil, false, nil
+	}
+	return out, true, nil
 }
 
 // typedArrayBytes returns a copy of the bytes a typed array occupies, and
@@ -93,27 +218,6 @@ func typedArrayBytes(value any) ([]byte, bool) {
 	source := unsafe.Slice((*byte)(unsafe.Pointer(slice.Index(0).UnsafeAddr())), length)
 	out := make([]byte, length)
 	copy(out, source)
-	return out, true
-}
-
-// dataViewBytes returns a copy of the bytes a DataView views, and reports
-// whether object is one.
-func dataViewBytes(object *goja.Object) ([]byte, bool) {
-	tag := object.GetSymbol(goja.SymToStringTag)
-	if tag == nil || goja.IsUndefined(tag) || tag.String() != "DataView" {
-		return nil, false
-	}
-	buffer, ok := object.Get("buffer").Export().(goja.ArrayBuffer)
-	if !ok {
-		return nil, false
-	}
-	offset, length := object.Get("byteOffset").ToInteger(), object.Get("byteLength").ToInteger()
-	source := buffer.Bytes()
-	if offset < 0 || length < 0 || offset > int64(len(source)) || length > int64(len(source))-offset {
-		return nil, false
-	}
-	out := make([]byte, length)
-	copy(out, source[offset:offset+length])
 	return out, true
 }
 

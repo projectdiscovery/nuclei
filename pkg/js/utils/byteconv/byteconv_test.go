@@ -75,6 +75,75 @@ func TestToBytesCopiesItsInput(t *testing.T) {
 	require.Equal(t, []byte{4, 5}, fromBuffer)
 	fromBuffer[0] = 9
 	require.Equal(t, byte(4), buffer.Bytes()[0])
+
+	typed := []int16{1, 2}
+	fromTyped, err := ToBytes(typed)
+	require.NoError(t, err)
+	fromTyped[0] = 9
+	require.Equal(t, int16(1), typed[0], "the conversion must not alias a typed array")
+}
+
+// A Go slice returned by a JavaScript library reaches Go as a slice of its own
+// element type. goja used to convert every element to a byte, so a slice of
+// int or uint worked and a slice of int16 wrote its values one by one, not
+// the bytes of its memory.
+func TestToBytesConvertsGoSlicesElementWise(t *testing.T) {
+	vm := goja.New()
+	require.NoError(t, vm.Set("ints", func() []int { return []int{1, 2} }))
+	require.NoError(t, vm.Set("uints", func() []uint { return []uint{3, 4} }))
+	require.NoError(t, vm.Set("int16s", func() []int16 { return []int16{5, 6} }))
+	require.NoError(t, vm.Set("uint16s", func() []uint16 { return []uint16{7, 8} }))
+	require.NoError(t, vm.Set("float64s", func() []float64 { return []float64{9, 10} }))
+	for script, want := range map[string][]byte{
+		`ints()`:     {1, 2},
+		`uints()`:    {3, 4},
+		`int16s()`:   {5, 6},
+		`uint16s()`:  {7, 8},
+		`float64s()`: {9, 10},
+	} {
+		value, err := vm.RunString(script)
+		require.NoError(t, err, script)
+		got, err := ToBytes(value)
+		require.NoError(t, err, script)
+		require.Equal(t, want, got, script)
+	}
+
+	require.NoError(t, vm.Set("tooLarge", func() []int { return []int{256} }))
+	value, err := vm.RunString(`tooLarge()`)
+	require.NoError(t, err)
+	_, err = ToBytes(value)
+	require.ErrorContains(t, err, "byte 0 is 256, outside 0-255")
+
+	got, err := ToBytes([]int{1, 2})
+	require.NoError(t, err)
+	require.Equal(t, []byte{1, 2}, got)
+	got, err = ToBytes([]uint{3, 4})
+	require.NoError(t, err)
+	require.Equal(t, []byte{3, 4}, got)
+	_, err = ToBytes([]int{-1})
+	require.ErrorContains(t, err, "byte 0 is -1, outside 0-255")
+}
+
+// A typed array keeps the bytes of the view it covers, from its offset and for
+// its length only.
+func TestToBytesReadsTypedArrayViews(t *testing.T) {
+	vm := goja.New()
+	for _, tc := range []struct {
+		script string
+		want   []byte
+	}{
+		{`new Uint8Array(new Uint8Array([9, 1, 2]).buffer, 1, 2)`, []byte{1, 2}},
+		{`new Int8Array([65, 66])`, []byte{0x41, 0x42}},
+		{`new Int16Array([256])`, []byte{0x00, 0x01}},
+		{`new Uint32Array([1, 2])`, []byte{1, 0, 0, 0, 2, 0, 0, 0}},
+		{`new Float32Array([1.5])`, []byte{0x00, 0x00, 0xc0, 0x3f}},
+	} {
+		value, err := vm.RunString(tc.script)
+		require.NoError(t, err, tc.script)
+		got, err := ToBytes(value)
+		require.NoError(t, err, tc.script)
+		require.Equal(t, tc.want, got, tc.script)
+	}
 }
 
 // A typed array other than Uint8Array reaches Go as a slice of its element

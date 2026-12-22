@@ -38,7 +38,7 @@ func NewBuffer(call goja.ConstructorCall, runtime *goja.Runtime) *goja.Object {
 	if _, isText := exported.(string); isText {
 		utils.NewNucleiJS(runtime).Throw("invalid argument type: expected an array of bytes, Uint8Array or ArrayBuffer, got string")
 	}
-	buf, err := byteconv.ToBytes(exported)
+	buf, err := byteconv.ToBytes(call.Argument(0))
 	if err != nil {
 		utils.NewNucleiJS(runtime).Throw("%s", err.Error())
 	}

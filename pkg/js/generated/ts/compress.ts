@@ -48,7 +48,7 @@ export class Decoder {
     * const out = d.Write(chunk);
     * ```
     */
-    public Write(chunk: Uint8Array | number[] | ArrayBuffer | string): Uint8Array | null {
+    public Write(chunk: any): Uint8Array | null {
         return null;
     }
     

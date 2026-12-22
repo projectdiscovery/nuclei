@@ -56,7 +56,7 @@ func TestBytesReturnsACopy(t *testing.T) {
 }
 
 // A typed array other than Uint8Array used to reach the method as a []byte of
-// the bytes it occupies. Taking the value as an interface{} keeps that: the
+// the bytes it occupies. Reading the value as a goja.Value keeps that: the
 // conversion reads the same bytes, so a template that packs a struct into a
 // typed array writes what it wrote before.
 func TestWriteKeepsTypedArrayBytes(t *testing.T) {
@@ -83,6 +83,7 @@ func TestWriteKeepsDataViewBytes(t *testing.T) {
 		{`var b = new Buffer(); b.Write(new DataView(new Uint8Array([1,2,3,4]).buffer, 1, 2)); b.Hex()`, "0203"},
 		{`var v = new DataView(new ArrayBuffer(4)); v.setUint32(0, 0x01020304); var b = new Buffer(); b.Write(v); b.Hex()`, "01020304"},
 		{`var b = new Buffer(); b.Write(new DataView(new Uint8Array([1,2]).buffer).buffer); b.Hex()`, "0102"},
+		{`new Buffer(new DataView(new Uint8Array([9,1,2]).buffer, 1, 2)).Hex()`, "0102"},
 	} {
 		value, err := rt.RunString(test.script)
 		require.NoError(t, err, test.script)
@@ -91,4 +92,14 @@ func TestWriteKeepsDataViewBytes(t *testing.T) {
 
 	_, err := rt.RunString(`var b = new Buffer(); b.Write({buffer: new ArrayBuffer(2), byteOffset: 0, byteLength: 2})`)
 	require.Error(t, err, "a plain object that looks like a view is not one")
+
+	// A Go slice returned by a library was converted element by element before
+	// this change, including []int such as ipmi.GetCipherSuites returns.
+	require.NoError(t, rt.Set("goInts", func() []int { return []int{1, 2} }))
+	value, err := rt.RunString(`var b = new Buffer(); b.Write(goInts()); b.Hex()`)
+	require.NoError(t, err)
+	require.Equal(t, "0102", value.String())
+	value, err = rt.RunString(`new Buffer(goInts()).Hex()`)
+	require.NoError(t, err)
+	require.Equal(t, "0102", value.String())
 }
