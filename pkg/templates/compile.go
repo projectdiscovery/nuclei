@@ -381,7 +381,17 @@ func parseCachedTemplate(cached *Template, data []byte, preprocessor Preprocesso
 		return parseTemplateFromData(data, preprocessor, options, false)
 	}
 
-	template, err := prepareTemplate(cloneTemplate(cached), options)
+	// A cache entry can be stored before validation: ParseTemplate fills the
+	// metadata cache and the checks run later in MatchLoadFilters. The uncached
+	// path validates at compile time, so the cached path has to as well, or a
+	// metadata read followed by a parse accepts an id the file would be refused
+	// for.
+	cachedTemplate := cloneTemplate(cached)
+	if err := validateTemplateMandatoryFields(cachedTemplate); err != nil {
+		return nil, nil, err
+	}
+
+	template, err := prepareTemplate(cachedTemplate, options)
 	if err != nil {
 		return nil, nil, err
 	}
