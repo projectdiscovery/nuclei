@@ -4,6 +4,7 @@ package exportfile
 
 import (
 	"os"
+	"path/filepath"
 
 	"github.com/pkg/errors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output/sink"
@@ -32,12 +33,18 @@ func OpenReplace(path string, logf func(string, ...any)) (*Report, error) {
 }
 
 func open(path string, mode sink.Mode, logf func(string, ...any)) (*Report, error) {
-	// A report written through a symlink, or to a device such as /dev/stdout, is
-	// written in place. Replace renames a temp file over the path, which would
-	// swap the link for a plain file and leave its target untouched, and a device
-	// or a pipe cannot be renamed over at all.
+	// A device or a pipe such as /dev/stdout cannot be renamed over, so it is
+	// written in place. A symlink is resolved first, so the rename replaces its
+	// target and the link stays: streaming through the link would truncate the
+	// previous report at the first finding, where a rename leaves it whole until
+	// Commit. A dangling link has no target to replace, so it streams and the
+	// target is created through it.
 	if mode == sink.Replace {
-		if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
+			mode = sink.Stream
+		} else if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			path = resolved
+		} else if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
 			mode = sink.Stream
 		}
 	}
