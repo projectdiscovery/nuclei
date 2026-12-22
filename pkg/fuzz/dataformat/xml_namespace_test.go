@@ -191,6 +191,33 @@ func TestXMLEncodeRebuildsWhenEmptyElementIsAdded(t *testing.T) {
 	require.Equal(t, `<r><b>1</b><c/></r>`, got)
 }
 
+// An empty optional SOAP parameter is sent as <t:filter/>. Fuzzing it fills the
+// element in place; rebuilding the document would drop the envelope's prefixes.
+func TestXMLEncodeFillsSelfClosingElementInPlace(t *testing.T) {
+	x := NewXML()
+	doc := `<soap:Envelope xmlns:soap="s" xmlns:t="u"><soap:Header><t:Tok>a</t:Tok></soap:Header>` +
+		`<soap:Body><t:Op><t:id>1</t:id><t:filter /></t:Op></soap:Body></soap:Envelope>`
+	for payload, want := range map[string]string{
+		"a<b&":  "a&lt;b&amp;",
+		"<x/>":  "<x/>",
+		"plain": "plain",
+	} {
+		kv, err := x.Decode(doc)
+		require.NoError(t, err)
+		op := kv.Get("Envelope").(map[string]interface{})["Body"].(map[string]interface{})["Op"].(map[string]interface{})
+		if payload == "<x/>" {
+			op["filter"] = RawXML(payload)
+		} else {
+			op["filter"] = payload
+		}
+		got, err := x.Encode(kv)
+		require.NoError(t, err)
+		require.Equal(t, `<soap:Envelope xmlns:soap="s" xmlns:t="u"><soap:Header><t:Tok>a</t:Tok></soap:Header>`+
+			`<soap:Body><t:Op><t:id>1</t:id><t:filter >`+want+`</t:filter></t:Op></soap:Body></soap:Envelope>`, got)
+		require.NoError(t, xml.Unmarshal([]byte(got), new(interface{})))
+	}
+}
+
 // An element with nothing in it and nothing changed keeps the document as the
 // target sent it, declaration and self-closing tag included.
 func TestXMLUnchangedEmptyElementKeepsDocument(t *testing.T) {

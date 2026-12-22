@@ -20,6 +20,10 @@ const xmlSourceKey = "#_xml_source"
 // "#text" for an element's text, the way mxj names them.
 const xmlPathSeparator = "\x00"
 
+// xmlSelfClosing marks the span of the "/>" that ends an empty element, in the
+// place of an attribute delimiter.
+const xmlSelfClosing = '/'
+
 // xmlSource is the document an XML body was decoded from, with the byte range
 // of every value in it. A document written back through it keeps its namespace
 // prefixes, declarations, element order, comments and CDATA sections, and only
@@ -39,7 +43,8 @@ type xmlSpan struct {
 	start int
 	end   int
 	// quote is the delimiter of an attribute value, so a value written back
-	// into it can be escaped for that delimiter. It is zero for text.
+	// into it can be escaped for that delimiter. It is zero for text, and
+	// xmlSelfClosing for the "/>" of an empty element.
 	quote byte
 }
 
@@ -247,7 +252,8 @@ func (n *xmlNode) textSpan() (xmlSpan, bool) {
 		return n.texts[0], true
 	case 0:
 		if n.selfClosing {
-			return xmlSpan{}, false
+			// the "/>" is what text replaces: it becomes ">text</name>"
+			return xmlSpan{start: n.contentStart - 2, end: n.contentStart, quote: xmlSelfClosing}, true
 		}
 		return xmlSpan{start: n.contentStart, end: n.contentStart}, true
 	}
@@ -401,7 +407,7 @@ func (s *xmlSource) apply(data KV) (string, bool) {
 			if !ok {
 				return "", false
 			}
-			splices = append(splices, splice{span: span, text: string(rawXML)})
+			splices = append(splices, splice{span: span, text: s.fill(span, string(rawXML))})
 			continue
 		}
 		value := toStringValue(raw)
@@ -414,7 +420,7 @@ func (s *xmlSource) apply(data KV) (string, bool) {
 		if !ok {
 			return "", false
 		}
-		splices = append(splices, splice{span: span, text: escapeXMLForSpan(value, span)})
+		splices = append(splices, splice{span: span, text: s.fill(span, escapeXMLForSpan(value, span))})
 	}
 	if len(splices) == 0 {
 		return s.raw, true
@@ -437,11 +443,25 @@ func (s *xmlSource) apply(data KV) (string, bool) {
 // that carries markup is not escaped: it is written as it is, and escaping its
 // delimiter would stop a breakout payload from breaking out.
 func escapeXMLForSpan(value string, span xmlSpan) string {
-	escaped := EscapeXML(value, span.quote != 0)
+	escaped := EscapeXML(value, span.quote != 0 && span.quote != xmlSelfClosing)
 	if span.quote != '\'' {
 		return escaped
 	}
 	return strings.ReplaceAll(escaped, "'", "&#39;")
+}
+
+// fill returns what is written over a span for a text that is already escaped.
+// The "/>" of an empty element becomes the end of the start tag, the text and an
+// end tag named like the start tag.
+func (s *xmlSource) fill(span xmlSpan, text string) string {
+	if span.quote != xmlSelfClosing {
+		return text
+	}
+	tag := s.raw[strings.LastIndexByte(s.raw[:span.start], '<')+1 : span.start]
+	if end := strings.IndexAny(tag, " \t\r\n"); end >= 0 {
+		tag = tag[:end]
+	}
+	return ">" + text + "</" + tag + ">"
 }
 
 // restoreDeclarations puts the namespace declarations the decoder took out of
