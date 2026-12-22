@@ -15,6 +15,8 @@ import (
 	"github.com/klauspost/compress/gzip"
 	"github.com/klauspost/compress/zlib"
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils/byteconv"
 )
 
 // maxDecodedChunk caps the decoded bytes one call hands back.
@@ -145,7 +147,7 @@ func NewDecoder(ctx context.Context, encoding string) (*Decoder, error) {
 // const d = compress.NewDecoder('gzip');
 // const out = d.Write(chunk);
 // ```
-func (d *Decoder) Write(chunk []byte) ([]byte, error) {
+func (d *Decoder) Write(input interface{}) ([]byte, error) {
 	if d.done == nil {
 		return nil, errNotCreatedByNewDecoder
 	}
@@ -154,6 +156,10 @@ func (d *Decoder) Write(chunk []byte) ([]byte, error) {
 	}
 	if d.state == outputFull {
 		return nil, errors.New("decoded bytes are waiting: call Read until it returns no bytes before writing more")
+	}
+	chunk, err := byteconv.ToBytes(input)
+	if err != nil {
+		return nil, err
 	}
 	if d.state == needInput && len(chunk) > 0 {
 		// The decode goroutine may still hold the chunk after Write returns.

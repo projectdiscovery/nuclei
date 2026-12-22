@@ -12,6 +12,7 @@ import (
 	"hash"
 	"strings"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils/byteconv"
 	"github.com/spaolacci/murmur3"
 )
 
@@ -60,11 +61,15 @@ func New(algorithm string) (*Hash, error) {
 // const h = hash.New('sha256');
 // h.Write([104, 105]);
 // ```
-func (h *Hash) Write(data []byte) error {
+func (h *Hash) Write(data interface{}) error {
 	if h.h == nil {
 		return errNotCreatedByNew
 	}
-	_, _ = h.h.Write(data)
+	chunk, err := byteconv.ToBytes(data)
+	if err != nil {
+		return err
+	}
+	_, _ = h.h.Write(chunk)
 	return nil
 }
 

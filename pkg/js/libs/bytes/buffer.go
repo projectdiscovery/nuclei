@@ -2,12 +2,11 @@ package bytes
 
 import (
 	"encoding/hex"
-	"fmt"
-	"math"
 
 	"github.com/projectdiscovery/goja"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/libs/structs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils/byteconv"
 )
 
 type (
@@ -33,108 +32,37 @@ func NewBuffer(call goja.ConstructorCall, runtime *goja.Runtime) *goja.Object {
 	if len(call.Arguments) == 0 || goja.IsUndefined(call.Argument(0)) || goja.IsNull(call.Argument(0)) {
 		return utils.LinkConstructor(call, runtime, &Buffer{})
 	}
-	buf, err := toBytes(call.Argument(0).Export())
+	exported := call.Argument(0).Export()
+	// The constructor takes bytes, not text: a string is rejected here rather
+	// than converted, which is the contract its callers already rely on.
+	if _, isText := exported.(string); isText {
+		utils.NewNucleiJS(runtime).Throw("invalid argument type: expected an array of bytes, Uint8Array or ArrayBuffer, got string")
+	}
+	buf, err := byteconv.ToBytes(exported)
 	if err != nil {
 		utils.NewNucleiJS(runtime).Throw("%s", err.Error())
 	}
 	return utils.LinkConstructor(call, runtime, &Buffer{buf: buf})
 }
 
-func toBytes(v any) ([]byte, error) {
-	switch data := v.(type) {
-	case []byte:
-		out := make([]byte, len(data))
-		copy(out, data)
-		return out, nil
-	case goja.ArrayBuffer:
-		src := data.Bytes()
-		out := make([]byte, len(src))
-		copy(out, src)
-		return out, nil
-	case []interface{}:
-		out := make([]byte, len(data))
-		for i, elem := range data {
-			b, ok := toByte(elem)
-			if !ok {
-				return nil, fmt.Errorf("invalid byte value at index %d (%T)", i, elem)
-			}
-			out[i] = b
-		}
-		return out, nil
-	default:
-		return nil, fmt.Errorf("invalid argument type: expected an array of bytes, Uint8Array or ArrayBuffer, got %T", v)
-	}
-}
-
-func toByte(v any) (byte, bool) {
-	switch n := v.(type) {
-	case int64:
-		if n < 0 || n > 255 {
-			return 0, false
-		}
-		return byte(n), true
-	case int:
-		if n < 0 || n > 255 {
-			return 0, false
-		}
-		return byte(n), true
-	case int8:
-		if n < 0 {
-			return 0, false
-		}
-		return byte(n), true
-	case int16:
-		if n < 0 || n > 255 {
-			return 0, false
-		}
-		return byte(n), true
-	case int32:
-		if n < 0 || n > 255 {
-			return 0, false
-		}
-		return byte(n), true
-	case uint:
-		if n > 255 {
-			return 0, false
-		}
-		return byte(n), true
-	case uint8:
-		return byte(n), true
-	case uint16:
-		if n > 255 {
-			return 0, false
-		}
-		return byte(n), true
-	case uint32:
-		if n > 255 {
-			return 0, false
-		}
-		return byte(n), true
-	case uint64:
-		if n > 255 {
-			return 0, false
-		}
-		return byte(n), true
-	case float64:
-		if math.IsNaN(n) || math.IsInf(n, 0) || n != math.Trunc(n) || n < 0 || n > 255 {
-			return 0, false
-		}
-		return byte(n), true
-	default:
-		return 0, false
-	}
-}
-
 // Write appends the given data to the buffer.
+//
+// It accepts what the constructor accepts - a byte array, Uint8Array,
+// ArrayBuffer or string - and validates it the same way, so a value that is not
+// a byte is an error here too instead of being wrapped to one silently.
 // @example
 // ```javascript
 // const bytes = require('nuclei/bytes');
 // const buffer = new bytes.Buffer();
 // buffer.Write([1, 2, 3]);
 // ```
-func (b *Buffer) Write(data []byte) *Buffer {
-	b.buf = append(b.buf, data...)
-	return b
+func (b *Buffer) Write(data any) (*Buffer, error) {
+	buf, err := byteconv.ToBytes(data)
+	if err != nil {
+		return b, err
+	}
+	b.buf = append(b.buf, buf...)
+	return b, nil
 }
 
 // WriteString appends the given string data to the buffer.
@@ -149,7 +77,8 @@ func (b *Buffer) WriteString(data string) *Buffer {
 	return b
 }
 
-// Bytes returns the byte representation of the buffer.
+// Bytes returns a copy of the buffer's bytes, so a caller that changes them
+// cannot rewrite the buffer behind it.
 // @example
 // ```javascript
 // const bytes = require('nuclei/bytes');
@@ -158,7 +87,12 @@ func (b *Buffer) WriteString(data string) *Buffer {
 // log(buffer.Bytes());
 // ```
 func (b *Buffer) Bytes() []byte {
-	return b.buf
+	if b.buf == nil {
+		return nil
+	}
+	out := make([]byte, len(b.buf))
+	copy(out, b.buf)
+	return out
 }
 
 // String returns the string representation of the buffer.
@@ -222,6 +156,6 @@ func (b *Buffer) Pack(formatStr string, msg any) error {
 	if err != nil {
 		return err
 	}
-	b.Write(bin)
+	b.buf = append(b.buf, bin...)
 	return nil
 }

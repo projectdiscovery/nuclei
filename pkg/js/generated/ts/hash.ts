@@ -39,7 +39,7 @@ export class Hash {
     * h.Write([104, 105]);
     * ```
     */
-    public Write(data: Uint8Array): void {
+    public Write(data: Uint8Array | number[] | ArrayBuffer | string): void {
         return;
     }
     
