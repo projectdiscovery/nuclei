@@ -1,0 +1,407 @@
+package dataformat
+
+import (
+	"encoding/json"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// xmlSourceKey carries the document a body was decoded from, and where each of
+// its values sits in it, through the map the fuzzer edits. It is never written
+// to a request: Encode reads it, and Body.Iterate skips "#_" keys.
+const xmlSourceKey = "#_xml_source"
+
+// xmlPathSeparator joins the segments of a value's path in the decoded map. A
+// value is addressed by the element names around it, "-" for an attribute and
+// "#text" for an element's text, the way mxj names them.
+const xmlPathSeparator = "\x00"
+
+// xmlSource is the document an XML body was decoded from, with the byte range
+// of every value in it. A document written back through it keeps its namespace
+// prefixes, declarations, element order, comments and CDATA sections, and only
+// the values the fuzzer changed are written again.
+type xmlSource struct {
+	raw    string
+	spans  map[string]xmlSpan
+	values map[string]string
+}
+
+// xmlSpan is the half-open byte range of a value in the source document. A
+// span with start == end inserts text at that position.
+type xmlSpan struct {
+	start int
+	end   int
+}
+
+// xmlSourceRecord is the form xmlSource takes in the map, so that a clone, a
+// flatten and an unflatten of the map all carry it unchanged.
+type xmlSourceRecord struct {
+	Raw    string            `json:"raw"`
+	Spans  map[string][2]int `json:"spans"`
+	Values map[string]string `json:"values"`
+}
+
+func (s *xmlSource) record() (string, error) {
+	rec := xmlSourceRecord{Raw: s.raw, Spans: make(map[string][2]int, len(s.spans)), Values: s.values}
+	for path, span := range s.spans {
+		rec.Spans[path] = [2]int{span.start, span.end}
+	}
+	encoded, err := json.Marshal(rec)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
+func loadXMLSource(data KV) *xmlSource {
+	value, ok := data.Lookup(xmlSourceKey)
+	if !ok {
+		return nil
+	}
+	encoded, ok := value.(string)
+	if !ok {
+		return nil
+	}
+	var rec xmlSourceRecord
+	if err := json.Unmarshal([]byte(encoded), &rec); err != nil {
+		return nil
+	}
+	source := &xmlSource{raw: rec.Raw, spans: make(map[string]xmlSpan, len(rec.Spans)), values: rec.Values}
+	for path, span := range rec.Spans {
+		source.spans[path] = xmlSpan{start: span[0], end: span[1]}
+	}
+	return source
+}
+
+// xmlNode is one element of the source document: the element's own name, its
+// attributes with the ranges of their values, its text runs and its children in
+// document order.
+type xmlNode struct {
+	local    string
+	attrs    []xmlNodeAttr
+	children []*xmlNode
+	texts    []xmlSpan
+	// contentStart is the offset just after the element's start tag, where text
+	// goes when the element has none. selfClosing marks an element that has no
+	// place to put text.
+	contentStart int
+	selfClosing  bool
+}
+
+type xmlNodeAttr struct {
+	local string
+	span  xmlSpan
+	// declaration marks xmlns and xmlns:* attributes, which declare namespaces
+	// instead of holding a value the target can fuzz.
+	declaration bool
+}
+
+// parseXMLTree reads the element structure of doc and the range of every value
+// in it. A document it cannot read in full is reported, and the caller falls
+// back to rebuilding the document from the map.
+func parseXMLTree(doc string) (*xmlNode, bool) {
+	decoder := xml.NewDecoder(strings.NewReader(doc))
+	root := &xmlNode{}
+	stack := []*xmlNode{root}
+	for {
+		before := int(decoder.InputOffset())
+		token, err := decoder.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, false
+		}
+		after := int(decoder.InputOffset())
+		top := stack[len(stack)-1]
+		switch element := token.(type) {
+		case xml.StartElement:
+			node := &xmlNode{local: element.Name.Local, contentStart: after}
+			node.attrs, node.selfClosing = parseXMLAttributes(doc[before:after], before)
+			top.children = append(top.children, node)
+			stack = append(stack, node)
+		case xml.EndElement:
+			if len(stack) == 1 {
+				return nil, false
+			}
+			stack = stack[:len(stack)-1]
+		case xml.CharData:
+			top.texts = append(top.texts, xmlSpan{start: before, end: after})
+		}
+	}
+	if len(stack) != 1 || len(root.children) != 1 {
+		return nil, false
+	}
+	return root.children[0], true
+}
+
+// parseXMLAttributes returns the attributes of one start tag, with the range of
+// each value in doc, given the tag's own text and where it starts in doc.
+func parseXMLAttributes(tag string, offset int) ([]xmlNodeAttr, bool) {
+	var attrs []xmlNodeAttr
+	// skip "<name"
+	i := 0
+	for i < len(tag) && tag[i] != ' ' && tag[i] != '\t' && tag[i] != '\n' && tag[i] != '\r' && tag[i] != '/' && tag[i] != '>' {
+		i++
+	}
+	for i < len(tag) {
+		for i < len(tag) && (tag[i] == ' ' || tag[i] == '\t' || tag[i] == '\n' || tag[i] == '\r') {
+			i++
+		}
+		if i >= len(tag) {
+			break
+		}
+		if tag[i] == '/' || tag[i] == '>' {
+			return attrs, tag[i] == '/' && i+1 < len(tag) && tag[i+1] == '>'
+		}
+		nameStart := i
+		for i < len(tag) && tag[i] != '=' && tag[i] != ' ' && tag[i] != '\t' && tag[i] != '\n' && tag[i] != '\r' {
+			i++
+		}
+		name := tag[nameStart:i]
+		for i < len(tag) && (tag[i] == ' ' || tag[i] == '\t' || tag[i] == '\n' || tag[i] == '\r') {
+			i++
+		}
+		if i >= len(tag) || tag[i] != '=' {
+			return nil, false
+		}
+		i++
+		for i < len(tag) && (tag[i] == ' ' || tag[i] == '\t' || tag[i] == '\n' || tag[i] == '\r') {
+			i++
+		}
+		if i >= len(tag) || (tag[i] != '"' && tag[i] != '\'') {
+			return nil, false
+		}
+		quote := tag[i]
+		i++
+		valueStart := i
+		for i < len(tag) && tag[i] != quote {
+			i++
+		}
+		if i >= len(tag) {
+			return nil, false
+		}
+		local := name
+		declaration := name == "xmlns"
+		if colon := strings.IndexByte(name, ':'); colon >= 0 {
+			local = name[colon+1:]
+			declaration = name[:colon] == "xmlns"
+		}
+		attrs = append(attrs, xmlNodeAttr{
+			local:       local,
+			span:        xmlSpan{start: offset + valueStart, end: offset + i},
+			declaration: declaration,
+		})
+		i++
+	}
+	return attrs, false
+}
+
+func (n *xmlNode) child(local string) []*xmlNode {
+	var children []*xmlNode
+	for _, child := range n.children {
+		if child.local == local {
+			children = append(children, child)
+		}
+	}
+	return children
+}
+
+func (n *xmlNode) attribute(local string) (xmlNodeAttr, bool) {
+	var found xmlNodeAttr
+	count := 0
+	for _, attr := range n.attrs {
+		if attr.local == local {
+			found = attr
+			count++
+		}
+	}
+	return found, count == 1
+}
+
+// textSpan returns the range of the element's text when the element has exactly
+// one run of it, and an empty range inside the element when it has none.
+func (n *xmlNode) textSpan() (xmlSpan, bool) {
+	switch len(n.texts) {
+	case 1:
+		return n.texts[0], true
+	case 0:
+		if n.selfClosing {
+			return xmlSpan{}, false
+		}
+		return xmlSpan{start: n.contentStart, end: n.contentStart}, true
+	}
+	return xmlSpan{}, false
+}
+
+func xmlPath(segments ...string) string {
+	return strings.Join(segments, xmlPathSeparator)
+}
+
+func appendXMLPath(path string, segments ...string) string {
+	if path == "" {
+		return strings.Join(segments, xmlPathSeparator)
+	}
+	return path + xmlPathSeparator + strings.Join(segments, xmlPathSeparator)
+}
+
+// collectXMLSpans walks the decoded map against the document's element tree and
+// records the range of every value it finds, so Encode can write a changed
+// value back where it came from. Namespace declarations are dropped from the
+// map: they are not values the target can fuzz.
+func collectXMLSpans(node *xmlNode, value interface{}, path string, source *xmlSource) {
+	switch typed := value.(type) {
+	case string:
+		source.values[path] = typed
+		if span, ok := node.textSpan(); ok {
+			source.spans[path] = span
+		}
+	case map[string]interface{}:
+		for key, child := range typed {
+			switch {
+			case key == "#text":
+				leaf := appendXMLPath(path, key)
+				source.values[leaf] = toStringValue(child)
+				if span, ok := node.textSpan(); ok {
+					source.spans[leaf] = span
+				}
+			case strings.HasPrefix(key, "-"):
+				attr, ok := node.attribute(key[1:])
+				if !ok {
+					continue
+				}
+				if attr.declaration {
+					delete(typed, key)
+					continue
+				}
+				leaf := appendXMLPath(path, key)
+				source.values[leaf] = toStringValue(child)
+				source.spans[leaf] = attr.span
+			default:
+				collectXMLChildSpans(node, key, child, path, source)
+			}
+		}
+	}
+}
+
+func collectXMLChildSpans(node *xmlNode, key string, value interface{}, path string, source *xmlSource) {
+	children := node.child(key)
+	if len(children) == 0 {
+		return
+	}
+	if list, ok := value.([]interface{}); ok {
+		for i, item := range list {
+			if i >= len(children) {
+				return
+			}
+			collectXMLSpans(children[i], item, appendXMLPath(path, key, strconv.Itoa(i)), source)
+		}
+		return
+	}
+	collectXMLSpans(children[0], value, appendXMLPath(path, key), source)
+}
+
+func toStringValue(value interface{}) string {
+	switch typed := value.(type) {
+	case string:
+		return typed
+	case RawXML:
+		return string(typed)
+	case nil:
+		return ""
+	}
+	return fmt.Sprint(value)
+}
+
+// collectXMLLeaves walks the map the fuzzer edited and returns the current
+// value of every leaf, keyed by the path it had when it was decoded.
+func collectXMLLeaves(value interface{}, path string, leaves map[string]interface{}) {
+	switch typed := value.(type) {
+	case map[string]interface{}:
+		for key, child := range typed {
+			collectXMLLeaves(child, appendXMLPath(path, key), leaves)
+		}
+	case []interface{}:
+		for i, item := range typed {
+			collectXMLLeaves(item, appendXMLPath(path, strconv.Itoa(i)), leaves)
+		}
+	default:
+		leaves[path] = value
+	}
+}
+
+// applyXMLSource writes the changed values of data back into the document they
+// were decoded from. It reports false when the map no longer matches the
+// document, for example because a value was added or an element was removed,
+// and the caller rebuilds the document from the map instead.
+func (s *xmlSource) apply(data KV) (string, bool) {
+	if len(data.Map) == 0 {
+		return "", false
+	}
+	leaves := make(map[string]interface{}, len(s.values))
+	for key, value := range data.Map {
+		if key == "#_xml_header" || key == xmlSourceKey {
+			continue
+		}
+		collectXMLLeaves(value, key, leaves)
+	}
+	// every value of the document has to still be there: the document's text
+	// keeps an element the map no longer names, and Encode cannot remove it
+	for path := range s.values {
+		if _, ok := leaves[path]; !ok {
+			return "", false
+		}
+	}
+	type splice struct {
+		span xmlSpan
+		text string
+	}
+	var splices []splice
+	for path, raw := range leaves {
+		original, ok := s.values[path]
+		if !ok {
+			continue
+		}
+		span, ok := s.spans[path]
+		if !ok {
+			return "", false
+		}
+		// RawXML is already in the form the encoder writes, so it is written
+		// in place even when it reads the same as the value it replaces: a
+		// payload that escapes to the document's own text still has to land.
+		if rawXML, isRaw := raw.(RawXML); isRaw {
+			splices = append(splices, splice{span: span, text: string(rawXML)})
+			continue
+		}
+		value := toStringValue(raw)
+		if original == value {
+			continue
+		}
+		splices = append(splices, splice{span: span, text: EscapeXML(value, strings.HasPrefix(xmlLastSegment(path), "-"))})
+	}
+	if len(splices) == 0 {
+		return s.raw, true
+	}
+	sort.Slice(splices, func(i, j int) bool {
+		if splices[i].span.start != splices[j].span.start {
+			return splices[i].span.start > splices[j].span.start
+		}
+		return splices[i].span.end > splices[j].span.end
+	})
+	out := s.raw
+	for _, item := range splices {
+		out = out[:item.span.start] + item.text + out[item.span.end:]
+	}
+	return out, true
+}
+
+func xmlLastSegment(path string) string {
+	if i := strings.LastIndex(path, xmlPathSeparator); i >= 0 {
+		return path[i+len(xmlPathSeparator):]
+	}
+	return path
+}

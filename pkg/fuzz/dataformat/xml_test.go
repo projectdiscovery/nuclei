@@ -50,9 +50,11 @@ func TestXMLEncodeEscapesValues(t *testing.T) {
 	kv, err := x.Decode(`<root id="a&amp;b"><a>x &amp; y</a><b><![CDATA[1 < 2]]></b></root>`)
 	require.NoError(t, err)
 
+	// the document is written back as it arrived: a CDATA section stays one,
+	// and only a value the fuzzer changed is written again
 	got, err := x.Encode(kv)
 	require.NoError(t, err)
-	require.Equal(t, `<root id="a&amp;b"><a>x &amp; y</a><b>1 &lt; 2</b></root>`, got)
+	require.Equal(t, `<root id="a&amp;b"><a>x &amp; y</a><b><![CDATA[1 < 2]]></b></root>`, got)
 
 	payload := `'"><x>&`
 	kv.Set("root", map[string]interface{}{"-id": payload, "a": payload})
