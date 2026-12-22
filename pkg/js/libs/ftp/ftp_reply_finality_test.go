@@ -95,6 +95,62 @@ func TestIsFTPTriesTheNextProbeAfterASyntaxError(t *testing.T) {
 	require.True(t, ok, "FEAT answers 211 after SYST is refused")
 }
 
+// Every "this command is not usable here" reply moves on to the next probe:
+// 202 superfluous, 501 parameter error, 504 not implemented.
+func TestIsFTPTriesTheNextProbeAfterAnUnusableReply(t *testing.T) {
+	for _, reply := range []string{
+		"202 Command not implemented, superfluous at this site",
+		"501 syntax error in parameters",
+		"504 command not implemented for that parameter",
+	} {
+		t.Run(reply[:3], func(t *testing.T) {
+			port := serveReplies(t, []string{"220 mock ftp"}, map[string]string{
+				"SYST": reply,
+				"FEAT": "211-Features:\r\n UTF8\r\n211 End",
+			})
+			ctx := initFTPTestContext(t, "exec-ftp-unusable-"+reply[:3])
+
+			ok, err := IsFTP(ctx, "127.0.0.1", port)
+			require.NoError(t, err)
+			require.True(t, ok, "FEAT answers 211 after SYST answers %s", reply[:3])
+		})
+	}
+}
+
+// A probe answered 120 before its final reply is decided on the final reply.
+func TestIsFTPReadsPastAPreliminaryProbeReply(t *testing.T) {
+	port := serveReplies(t, []string{"220 mock ftp"}, map[string]string{
+		"SYST": "120 wait\r\n215 UNIX Type: L8",
+	})
+	ctx := initFTPTestContext(t, "exec-ftp-120-probe")
+
+	ok, err := IsFTP(ctx, "127.0.0.1", port)
+	require.NoError(t, err)
+	require.True(t, ok, "the 215 after the 120 answers SYST")
+}
+
+// RNFR is answered 350 when accepted: the command succeeded, RNTO follows.
+func TestCommandReportsRNFRAcceptedAsSuccess(t *testing.T) {
+	port := serveReplies(t, []string{"220 mock ftp"}, map[string]string{
+		"RNFR /old": "350 ready for RNTO",
+		"RNFR /bad": "550 no such file",
+	})
+	ctx := initFTPTestContext(t, "exec-ftp-350-command")
+
+	client := &Client{}
+	t.Cleanup(func() { _ = client.Close() })
+	_, err := client.Connect(ctx, "127.0.0.1", port)
+	require.NoError(t, err)
+
+	ok, err := client.Command(ctx, "RNFR /old")
+	require.NoError(t, err)
+	require.True(t, ok.Success)
+
+	bad, err := client.Command(ctx, "RNFR /bad")
+	require.NoError(t, err)
+	require.False(t, bad.Success)
+}
+
 // A 3yz reply asks for more information, so the command has not completed: USER
 // answered 331 is the server asking for the password, not a success.
 func TestCommandDoesNotReportAPasswordPromptAsSuccess(t *testing.T) {

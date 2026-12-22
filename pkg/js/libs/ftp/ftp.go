@@ -288,13 +288,6 @@ func formatMultiLineMessage(code int, lines []string) string {
 	return strings.Join(stripped, "\n")
 }
 
-// IsFTP checks whether the target host:port is running an FTP service.
-// @example
-// ```javascript
-// const ftp = require('nuclei/ftp');
-// const isFtp = ftp.IsFTP('ftp.example.com', 21);
-// log(isFtp);
-// ```
 // isPreliminaryReply reports whether a reply is a 1yz preliminary one. It only
 // says that the final reply follows it (RFC 959 section 4.2), so a caller that
 // acts on it acts before the server has answered.
@@ -303,8 +296,8 @@ func isPreliminaryReply(code int) bool {
 }
 
 // isCompleteReply reports whether a reply says the command finished: 2yz. A 3yz
-// reply asks for more information (331 wants the password, 350 another
-// command), so the command it answers has not completed.
+// reply asks for more information (331 wants the password), so the command it
+// answers has not completed.
 func isCompleteReply(code int) bool {
 	return code >= 200 && code < 300
 }
@@ -320,6 +313,13 @@ func readFinalResponse(r *bufio.Reader) (int, string, []string, error) {
 	return code, msg, lines, err
 }
 
+// IsFTP checks whether the target host:port is running an FTP service.
+// @example
+// ```javascript
+// const ftp = require('nuclei/ftp');
+// const isFtp = ftp.IsFTP('ftp.example.com', 21);
+// log(isFtp);
+// ```
 func IsFTP(ctx context.Context, host string, port int) (bool, error) {
 	conn, err := dialFTP(ctx, host, port, false, true, defaultTimeout)
 	if err != nil {
@@ -368,9 +368,10 @@ func IsFTP(ctx context.Context, host string, port int) (bool, error) {
 		if probeCode == p.wantCode {
 			return true, nil
 		}
-		// 500/501/502/504 all say this command is not usable here: syntax,
-		// parameter, or not implemented. The next probe still may be.
-		if probeCode != 500 && probeCode != 501 && probeCode != 502 && probeCode != 504 && probeCode != 530 {
+		// 202/500/501/502/504 all say this command is not usable here:
+		// superfluous, syntax, parameter, or not implemented. The next probe
+		// still may be.
+		if probeCode != 202 && probeCode != 500 && probeCode != 501 && probeCode != 502 && probeCode != 504 && probeCode != 530 {
 			return false, nil
 		}
 	}
@@ -687,7 +688,8 @@ func (c *Client) Command(ctx context.Context, cmd string) (ConnectResult, error)
 		return ConnectResult{}, err
 	}
 	return ConnectResult{
-		Success:    isCompleteReply(code),
+		// 350 is the positive reply to RNFR and REST: the command was accepted.
+		Success:    isCompleteReply(code) || code == 350,
 		Code:       code,
 		Message:    msg,
 		TLSEnabled: c.tlsEnabled,
