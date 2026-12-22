@@ -232,16 +232,18 @@ func (n *xmlNode) child(local string) []*xmlNode {
 	return children
 }
 
+// attribute returns the last attribute with local name, as mxj keeps the last
+// one when qualified names share it.
 func (n *xmlNode) attribute(local string) (xmlNodeAttr, bool) {
 	var found xmlNodeAttr
-	count := 0
+	ok := false
 	for _, attr := range n.attrs {
 		if attr.local == local {
 			found = attr
-			count++
+			ok = true
 		}
 	}
-	return found, count == 1
+	return found, ok
 }
 
 // textSpan returns the range of the element's text when the element has exactly
@@ -271,13 +273,14 @@ func appendXMLPath(path string, segments ...string) string {
 // records the range of every value it finds, so Encode can write a changed
 // value back where it came from. Namespace declarations are dropped from the
 // map: they are not values the target can fuzz.
-func collectXMLSpans(node *xmlNode, value interface{}, path string, source *xmlSource) {
+func collectXMLSpans(node *xmlNode, value interface{}, path string, source *xmlSource) interface{} {
 	switch typed := value.(type) {
 	case string:
 		source.values[path] = typed
 		if span, ok := node.textSpan(); ok {
 			source.spans[path] = span
 		}
+		return value
 	case map[string]interface{}:
 		for key, child := range typed {
 			switch {
@@ -304,32 +307,38 @@ func collectXMLSpans(node *xmlNode, value interface{}, path string, source *xmlS
 				source.values[leaf] = toStringValue(child)
 				source.spans[leaf] = attr.span
 			default:
-				collectXMLChildSpans(node, key, child, path, source)
+				typed[key] = collectXMLChildSpans(node, key, child, path, source)
 			}
 		}
 		if len(typed) == 0 {
 			// an element with nothing in it still has to be named by the map,
 			// or the document cannot be written back
 			source.values[path] = ""
+			if span, ok := node.textSpan(); ok {
+				source.spans[path] = span
+			}
+			return ""
 		}
+		return typed
 	}
+	return value
 }
 
-func collectXMLChildSpans(node *xmlNode, key string, value interface{}, path string, source *xmlSource) {
+func collectXMLChildSpans(node *xmlNode, key string, value interface{}, path string, source *xmlSource) interface{} {
 	children := node.child(key)
 	if len(children) == 0 {
-		return
+		return value
 	}
 	if list, ok := value.([]interface{}); ok {
 		for i, item := range list {
 			if i >= len(children) {
-				return
+				break
 			}
-			collectXMLSpans(children[i], item, appendXMLPath(path, key, strconv.Itoa(i)), source)
+			list[i] = collectXMLSpans(children[i], item, appendXMLPath(path, key, strconv.Itoa(i)), source)
 		}
-		return
+		return list
 	}
-	collectXMLSpans(children[0], value, appendXMLPath(path, key), source)
+	return collectXMLSpans(children[0], value, appendXMLPath(path, key), source)
 }
 
 func toStringValue(value interface{}) string {
@@ -427,15 +436,20 @@ func (s *xmlSource) apply(data KV) (string, bool) {
 	}
 	sort.Slice(splices, func(i, j int) bool {
 		if splices[i].span.start != splices[j].span.start {
-			return splices[i].span.start > splices[j].span.start
+			return splices[i].span.start < splices[j].span.start
 		}
-		return splices[i].span.end > splices[j].span.end
+		return splices[i].span.end < splices[j].span.end
 	})
-	out := s.raw
+	var out strings.Builder
+	out.Grow(len(s.raw))
+	last := 0
 	for _, item := range splices {
-		out = out[:item.span.start] + item.text + out[item.span.end:]
+		out.WriteString(s.raw[last:item.span.start])
+		out.WriteString(item.text)
+		last = item.span.end
 	}
-	return out, true
+	out.WriteString(s.raw[last:])
+	return out.String(), true
 }
 
 // escapeXMLForSpan escapes a decoded value for the place its span covers, so a

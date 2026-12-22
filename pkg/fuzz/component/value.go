@@ -119,7 +119,12 @@ func (v *Value) Escape(key, value string) string {
 		return value
 	}
 	name := key[strings.LastIndex(key, flatOpts.Delimiter)+1:]
-	return dataformat.EscapeXML(value, strings.HasPrefix(name, "-"))
+	attribute := strings.HasPrefix(name, "-")
+	escaped := dataformat.EscapeXML(value, attribute)
+	if !attribute {
+		return escaped
+	}
+	return strings.ReplaceAll(escaped, "'", "&#39;")
 }
 
 // EscapePayload escapes a payload joined with decoded values unless the payload

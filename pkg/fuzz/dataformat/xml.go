@@ -270,7 +270,7 @@ func (x *XML) Decode(data string) (KV, error) {
 			if key == "#_xml_header" {
 				continue
 			}
-			collectXMLSpans(root, value, key, source)
+			decoded[key] = collectXMLSpans(root, value, key, source)
 		}
 		if encoded, err := source.record(); err == nil {
 			decoded[xmlSourceKey] = encoded

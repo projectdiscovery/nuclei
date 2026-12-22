@@ -2,6 +2,7 @@ package fuzz
 
 import (
 	"context"
+	"encoding/xml"
 	"io"
 	"net/http"
 	"strings"
@@ -253,6 +254,54 @@ func TestExecuteXMLBodyKeepsKVReplacementStartingWithDecodedValue(t *testing.T) 
 	got = nil
 	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~a", Value: "a & b"}, bodyComponent))
 	require.Equal(t, []string{`<r><a>a &amp; b</a><b>1</b></r>`}, got)
+}
+
+// A plain payload written by a rule into a single-quoted attribute is escaped
+// for the quote, so an apostrophe cannot end the attribute.
+func TestExecuteXMLBodyEscapesSingleQuotedAttributePayload(t *testing.T) {
+	const (
+		target = "http://127.0.0.1/xml"
+		body   = `<r id='old'>1</r>`
+	)
+	for _, tc := range []struct {
+		payload, expected string
+	}{
+		{"O'Reilly", `<r id='O&#39;Reilly'>1</r>`},
+		{"' OR 1=1--", `<r id='&#39; OR 1=1--'>1</r>`},
+		{`'/><probe/><r id='`, `<r id=''/><probe/><r id=''>1</r>`},
+	} {
+		rule := &Rule{
+			Part: component.RequestBodyComponent,
+			Type: "replace",
+			Mode: "single",
+			Keys: []string{"r~-id"},
+			Fuzz: SliceOrMapSlice{Value: []string{tc.payload}},
+		}
+		require.NoError(t, rule.Compile(nil, &protocols.ExecutorOptions{
+			Variables:  newFuzzTestVariables(),
+			Options:    &types.Options{},
+			Interactsh: &interactsh.Client{},
+		}))
+
+		req, err := retryablehttp.NewRequest(http.MethodPost, target, strings.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/xml")
+
+		var got []string
+		err = rule.Execute(&ExecuteRuleInput{
+			Input:       contextargs.NewWithInput(context.Background(), target),
+			BaseRequest: req,
+			Callback: func(gr GeneratedRequest) bool {
+				data, err := io.ReadAll(gr.Request.Body)
+				require.NoError(t, err)
+				got = append(got, string(data))
+				return true
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{tc.expected}, got)
+		require.NoError(t, xml.Unmarshal([]byte(got[0]), new(interface{})), "encoded document is not well formed: %s", got[0])
+	}
 }
 
 // A SOAP body fuzzed through a rule reaches the target as the envelope it was,

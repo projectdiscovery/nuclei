@@ -218,6 +218,86 @@ func TestXMLEncodeFillsSelfClosingElementInPlace(t *testing.T) {
 	}
 }
 
+// Two attributes that share a local name under different prefixes are valid
+// XML; mxj keeps the last one, so the rest of the document still has to be
+// written back in place instead of rebuilt.
+func TestXMLEncodeKeepsDuplicateLocalAttributeNames(t *testing.T) {
+	for _, tc := range []struct {
+		doc, afterX, afterID string
+	}{
+		{
+			doc:     `<r xmlns:a="urn:a" xmlns:b="urn:b" a:id="1" b:id="2"><x>1</x></r>`,
+			afterX:  `<r xmlns:a="urn:a" xmlns:b="urn:b" a:id="1" b:id="2"><x>7</x></r>`,
+			afterID: `<r xmlns:a="urn:a" xmlns:b="urn:b" a:id="1" b:id="9"><x>7</x></r>`,
+		},
+		{
+			doc:    `<r xml:lang="en" lang="fr"><x>1</x></r>`,
+			afterX: `<r xml:lang="en" lang="fr"><x>7</x></r>`,
+		},
+	} {
+		x := NewXML()
+		kv, err := x.Decode(tc.doc)
+		require.NoError(t, err)
+
+		r, ok := kv.Get("r").(map[string]interface{})
+		require.True(t, ok, "decoded root is %T", kv.Get("r"))
+		r["x"] = "7"
+		got, err := x.Encode(kv)
+		require.NoError(t, err)
+		require.Equal(t, tc.afterX, got)
+		if tc.afterID == "" {
+			continue
+		}
+		r["-id"] = "9"
+		got, err = x.Encode(kv)
+		require.NoError(t, err)
+		require.Equal(t, tc.afterID, got)
+	}
+}
+
+// Several changed values in one encode are written back in document order.
+func TestXMLEncodeChangesMultipleValues(t *testing.T) {
+	x := NewXML()
+	kv, err := x.Decode(soapEnvelope)
+	require.NoError(t, err)
+
+	envelope := kv.Get("Envelope").(map[string]interface{})
+	header := envelope["Header"].(map[string]interface{})
+	auth := header["Auth"].(map[string]interface{})
+	auth["Token"] = "z"
+	body := envelope["Body"].(map[string]interface{})
+	add := body["Add"].(map[string]interface{})
+	add["intA"] = "7"
+	add["intB"] = "8"
+
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	want := `<?xml version="1.0" encoding="utf-8"?>` +
+		`<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">` +
+		`<soap:Header><Auth><Token>z</Token></Auth></soap:Header>` +
+		`<soap:Body><Add xmlns="http://tempuri.org/"><intA>7</intA><intB>8</intB></Add></soap:Body>` +
+		`</soap:Envelope>`
+	require.Equal(t, want, got)
+}
+
+// An element whose only content is a namespace declaration has an empty text
+// value after decoding, so a payload fuzzed into it lands in the element and
+// keeps the declaration.
+func TestXMLEncodeFillsDeclarationOnlyElement(t *testing.T) {
+	x := NewXML()
+	kv, err := x.Decode(`<r><a xmlns="urn:test"/><b>1</b></r>`)
+	require.NoError(t, err)
+
+	r, ok := kv.Get("r").(map[string]interface{})
+	require.True(t, ok)
+	require.Equal(t, "", r["a"])
+	r["a"] = "X"
+	got, err := x.Encode(kv)
+	require.NoError(t, err)
+	require.Equal(t, `<r><a xmlns="urn:test">X</a><b>1</b></r>`, got)
+	require.NoError(t, xml.Unmarshal([]byte(got), new(interface{})), "encoded document is not well formed: %s", got)
+}
+
 // An element with nothing in it and nothing changed keeps the document as the
 // target sent it, declaration and self-closing tag included.
 func TestXMLUnchangedEmptyElementKeepsDocument(t *testing.T) {
