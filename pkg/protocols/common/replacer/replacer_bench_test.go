@@ -27,6 +27,8 @@ func BenchmarkReplace(b *testing.B) {
 		{name: "64KB non-ASCII body", template: header + strings.Repeat("Привет, мир! ", 2730)},
 		{name: "64KB unclosed markers", template: strings.Repeat(`{{`, 32768)},
 		{name: "64KB markers closed at the end", template: strings.Repeat(`{`, 65536) + `}}`},
+		{name: "48KB no placeholder", template: strings.Repeat(`{"k": "v", "n": [1, 2]} `, 2048)},
+		{name: "no known placeholder", template: strings.Repeat(`{{unknown}} `, 512)},
 	} {
 		b.Run(item.name, func(b *testing.B) {
 			b.ReportAllocs()
