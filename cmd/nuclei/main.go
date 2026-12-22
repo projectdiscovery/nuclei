@@ -293,8 +293,12 @@ func main() {
 		// Close before the process ends. fatalf exits without running deferred
 		// calls, and Close is what drains the cloud upload writer and writes the
 		// output file's last records: a scan that failed on its output must not
-		// also lose the results it did upload.
-		nucleiRunner.Close()
+		// also lose the results it did upload. It goes through the same lock and
+		// flag as every other close, so a signal handler that closes the runner
+		// at the same moment cannot close it twice.
+		shutdownMu.Lock()
+		closeRunner()
+		shutdownMu.Unlock()
 		if options.Validate {
 			fatalf("Could not validate templates: %s\n", err)
 		} else {
