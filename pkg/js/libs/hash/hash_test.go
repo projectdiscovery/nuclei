@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/projectdiscovery/dsl"
+	"github.com/projectdiscovery/goja"
 	"github.com/stretchr/testify/require"
 )
 
@@ -16,9 +17,10 @@ func TestSumMatchesDSLAcrossChunks(t *testing.T) {
 		t.Run(algorithm, func(t *testing.T) {
 			h, err := New(algorithm)
 			require.NoError(t, err)
+			vm := goja.New()
 			for chunk := data; len(chunk) > 0; {
 				n := min(len(chunk), 65521)
-				require.NoError(t, h.Write(chunk[:n]))
+				require.NoError(t, h.Write(vm.ToValue(chunk[:n])))
 				chunk = chunk[n:]
 			}
 			want, err := dsl.EvalExpr(algorithm+"(body)", map[string]interface{}{"body": string(data)})
