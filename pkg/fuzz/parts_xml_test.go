@@ -251,3 +251,53 @@ func TestExecuteXMLBodyKeepsKVReplacementStartingWithDecodedValue(t *testing.T) 
 	require.NoError(t, rule.executePartComponentOnKV(input, ValueOrKeyValue{Key: "r~a", Value: "a & b"}, bodyComponent))
 	require.Equal(t, []string{`<r><a>a &amp; b</a><b>1</b></r>`}, got)
 }
+
+// A SOAP body fuzzed through a rule reaches the target as the envelope it was,
+// with the payload in the parameter under test and nothing else changed.
+func TestExecuteXMLBodyKeepsSOAPEnvelope(t *testing.T) {
+	const (
+		target = "http://127.0.0.1/Svc.svc"
+		body   = `<?xml version="1.0" encoding="utf-8"?>` +
+			`<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">` +
+			`<soap:Header><Auth><Token>abc</Token></Auth></soap:Header>` +
+			`<soap:Body><Add xmlns="http://tempuri.org/"><intA>1</intA><intB>2</intB></Add></soap:Body>` +
+			`</soap:Envelope>`
+	)
+
+	rule := &Rule{
+		Part: component.RequestBodyComponent,
+		Type: "replace",
+		Mode: "single",
+		Keys: []string{"Envelope~Body~Add~intA"},
+		Fuzz: SliceOrMapSlice{Value: []string{"7"}},
+	}
+	require.NoError(t, rule.Compile(nil, &protocols.ExecutorOptions{
+		Variables:  newFuzzTestVariables(),
+		Options:    &types.Options{},
+		Interactsh: &interactsh.Client{},
+	}))
+
+	req, err := retryablehttp.NewRequest(http.MethodPost, target, strings.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/xml")
+
+	var got []string
+	err = rule.Execute(&ExecuteRuleInput{
+		Input:       contextargs.NewWithInput(context.Background(), target),
+		BaseRequest: req,
+		Callback: func(gr GeneratedRequest) bool {
+			data, err := io.ReadAll(gr.Request.Body)
+			require.NoError(t, err)
+			got = append(got, string(data))
+			return true
+		},
+	})
+	require.NoError(t, err)
+
+	want := `<?xml version="1.0" encoding="utf-8"?>` +
+		`<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">` +
+		`<soap:Header><Auth><Token>abc</Token></Auth></soap:Header>` +
+		`<soap:Body><Add xmlns="http://tempuri.org/"><intA>7</intA><intB>2</intB></Add></soap:Body>` +
+		`</soap:Envelope>`
+	require.Equal(t, []string{want}, got)
+}
