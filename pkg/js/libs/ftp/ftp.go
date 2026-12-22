@@ -14,6 +14,7 @@ import (
 	"time"
 
 	libnet "github.com/projectdiscovery/nuclei/v3/pkg/js/libs/net"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
 
 const (
@@ -153,12 +154,30 @@ func upgradeTLS(ctx context.Context, conn net.Conn, host string, insecure bool) 
 	tlsConn := tls.Client(conn, &tls.Config{
 		InsecureSkipVerify: insecure,
 		MinVersion:         tls.VersionTLS12,
-		ServerName:         host,
+		ServerName:         tlsServerName(ctx, host),
 	})
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		return nil, err
 	}
 	return tlsConn, nil
+}
+
+// tlsServerName is the name the handshake offers: the scan's SNI override when it
+// has one, otherwise the host. A scan that sets -sni means it, and offering the
+// host instead fails the handshake against a server that serves that name only.
+func tlsServerName(ctx context.Context, host string) string {
+	if ctx == nil {
+		return host
+	}
+	executionID, _ := ctx.Value("executionId").(string) //nolint:staticcheck // the runtime sets this key
+	if executionID == "" {
+		return host
+	}
+	dialers := protocolstate.GetDialersWithId(executionID)
+	if dialers == nil || dialers.SNIName == "" {
+		return host
+	}
+	return dialers.SNIName
 }
 
 func dialFTP(ctx context.Context, host string, port int, useTLS, insecure bool, timeout time.Duration) (net.Conn, error) {
