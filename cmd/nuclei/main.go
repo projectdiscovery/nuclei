@@ -200,12 +200,26 @@ func main() {
 		return
 	}
 
+	var shutdownMu sync.Mutex
+	runnerClosed := false
+	closeRunner := func() {
+		if !runnerClosed {
+			runnerClosed = true
+			nucleiRunner.Close()
+		}
+	}
+
 	if options.HangMonitor {
 		stackMonitor := monitor.NewStackMonitor()
 		cancel := stackMonitor.Start(10 * time.Second)
 		defer cancel()
 		stackMonitor.RegisterCallback(func(dumpID string) error {
 			resumeFileName := types.DefaultCrashResumeFilePath(dumpID)
+			shutdownMu.Lock()
+			if runnerClosed {
+				shutdownMu.Unlock()
+				return nil
+			}
 			// Save before Close: Close closes the input provider while the scan
 			// still runs, and templates that start then see no targets and would be
 			// saved as completed.
@@ -214,7 +228,8 @@ func main() {
 			if options.EnableCloudUpload {
 				options.Logger.Info().Msgf("Uploading scan results to cloud...")
 			}
-			nucleiRunner.Close()
+			closeRunner()
+			shutdownMu.Unlock()
 			if err != nil {
 				return errkit.Wrap(err, "couldn't create crash resume file")
 			}
@@ -227,8 +242,8 @@ func main() {
 	if options.Resume != "" {
 		resumeFileName = options.Resume
 	}
-	// interrupted tells the main goroutine, which may finish the scan while the
-	// handler below saves, to leave the exit to the handler.
+	// interrupted tells the main goroutine that a signal handler is doing the
+	// shutdown, so it waits for the handler to save the checkpoint first.
 	var interrupted atomic.Bool
 	c := make(chan os.Signal, 1)
 	signal.Notify(c, shutdownSignals...)
@@ -240,28 +255,34 @@ func main() {
 		interrupted.Store(true)
 		options.Logger.Info().Msgf("%s received: Exiting\n", sig)
 		if options.DASTServer {
-			nucleiRunner.Close()
+			shutdownMu.Lock()
+			closeRunner()
+			shutdownMu.Unlock()
 			cleanupInlineSecretsDirs()
 			os.Exit(1)
 		}
 
 		options.Logger.Info().Msgf("Attempting graceful shutdown...")
-		// Save before Close: Close closes the input provider and the dialers
-		// while the scan goroutines still run, and templates that start then see
-		// no targets and would be saved as completed.
-		if options.ShouldSaveResume() {
-			options.Logger.Info().Msgf("Creating resume file: %s\n", resumeFileName)
-			err := nucleiRunner.SaveResumeConfig(resumeFileName)
-			if err != nil {
-				options.Logger.Error().Msgf("Couldn't create resume file: %s\n", err)
+		shutdownMu.Lock()
+		if !runnerClosed {
+			// Save before Close: Close closes the input provider and the dialers
+			// while the scan goroutines still run, and templates that start then see
+			// no targets and would be saved as completed.
+			if options.ShouldSaveResume() {
+				options.Logger.Info().Msgf("Creating resume file: %s\n", resumeFileName)
+				err := nucleiRunner.SaveResumeConfig(resumeFileName)
+				if err != nil {
+					options.Logger.Error().Msgf("Couldn't create resume file: %s\n", err)
+				}
 			}
-		}
 
-		if options.EnableCloudUpload {
-			options.Logger.Info().Msgf("Uploading scan results to cloud...")
-		}
+			if options.EnableCloudUpload {
+				options.Logger.Info().Msgf("Uploading scan results to cloud...")
+			}
 
-		nucleiRunner.Close()
+			closeRunner()
+		}
+		shutdownMu.Unlock()
 		cleanupInlineSecretsDirs()
 		os.Exit(1)
 	}()
@@ -280,7 +301,15 @@ func main() {
 			fatalf("Could not run nuclei: %s\n", err)
 		}
 	}
-	nucleiRunner.Close()
+	shutdownMu.Lock()
+	// When an interrupt already arrived, let its handler save the checkpoint
+	// before this goroutine closes the input provider.
+	if interrupted.Load() {
+		shutdownMu.Unlock()
+		select {}
+	}
+	closeRunner()
+	shutdownMu.Unlock()
 	// A sink that failed to close still left a file behind, but not all of it.
 	// Report it instead of exiting 0 over an output the run did not finish. An
 	// interrupted scan is the exception: the handler closed the sinks while the
@@ -589,6 +618,7 @@ on extensive configurability, massive extensibility and ease of use.`)
 		flagSet.StringVar(&memProfile, "profile-mem", "", "generate memory (heap) profile & trace files"),
 		flagSet.BoolVar(&options.VerboseVerbose, "vv", false, "display templates loaded for scan"),
 		flagSet.BoolVarP(&options.ShowVarDump, "show-var-dump", "svd", false, "show variables dump for debugging"),
+		flagSet.BoolVarP(&options.LogUnresolved, "log-unresolved", "lu", false, "log per-request warnings for unresolved template variables (a summary is printed at scan end when requests are skipped)"),
 		flagSet.IntVarP(&options.VarDumpLimit, "var-dump-limit", "vdl", 255, "limit the number of characters displayed in var dump"),
 		flagSet.BoolVarP(&options.EnablePprof, "enable-pprof", "ep", false, "enable pprof debugging server"),
 		flagSet.CallbackVarP(printTemplateVersion, "templates-version", "tv", "shows the version of the installed nuclei-templates"),

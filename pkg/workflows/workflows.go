@@ -39,6 +39,8 @@ type WorkflowTemplate struct {
 	Subtemplates []*WorkflowTemplate `yaml:"subtemplates,omitempty" json:"subtemplates,omitempty" jsonschema:"title=subtemplate based result matchers,description=Subtemplates are ran if the template field Template matches"`
 	// Executers perform the actual execution for the workflow template
 	Executers []*ProtocolExecuterPair `yaml:"-" json:"-"`
+	// ConfiguredMatchers tracks whether matchers were configured even if none survived validation
+	ConfiguredMatchers bool `yaml:"-" json:"-"`
 }
 
 // ProtocolExecuterPair is a pair of protocol executer and its options
@@ -99,6 +101,9 @@ func (matcher *Matcher) Compile() error {
 
 // Match matches a name for matcher names or name
 func (matcher *Matcher) Match(result *operators.Result) bool {
+	if matcher == nil || result == nil {
+		return false
+	}
 	names := matcher.Name.ToSlice()
 	if len(names) == 0 {
 		return false

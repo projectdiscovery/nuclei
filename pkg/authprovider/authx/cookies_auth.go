@@ -2,8 +2,9 @@ package authx
 
 import (
 	"net/http"
-	"slices"
+	"strings"
 
+	httputil "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils/http"
 	"github.com/projectdiscovery/retryablehttp-go"
 )
 
@@ -23,44 +24,52 @@ func NewCookiesAuthStrategy(data *Secret) *CookiesAuthStrategy {
 
 // Apply applies the cookies auth strategy to the request
 func (s *CookiesAuthStrategy) Apply(req *http.Request) {
-	var names []string
-	for _, cookie := range s.Data.Cookies {
-		c := &http.Cookie{
-			Name:  cookie.Key,
-			Value: cookie.Value,
-		}
-		req.AddCookie(c)
-		names = append(names, cookie.Key)
-	}
-	markCookieAuth(req, names)
+	applyCookies(req, s.Data.Cookies)
 }
 
 // ApplyOnRR applies the cookies auth strategy to the retryable request
 func (s *CookiesAuthStrategy) ApplyOnRR(req *retryablehttp.Request) {
-	existingCookies := req.Cookies()
+	applyCookies(req.Request, s.Data.Cookies)
+}
 
-	for _, newCookie := range s.Data.Cookies {
-		for i, existing := range existingCookies {
-			if existing.Name == newCookie.Key {
-				existingCookies = slices.Delete(existingCookies, i, i+1)
-				break
+func applyCookies(req *http.Request, cookies []Cookie) {
+	configured := make(map[string]struct{}, len(cookies))
+	for _, cookie := range cookies {
+		configured[cookie.Key] = struct{}{}
+	}
+
+	// Filter raw header parts so differently cased Cookie headers are found
+	// and unrelated values that net/http cannot parse survive unchanged.
+	var retained []string
+	for key, values := range req.Header {
+		if !strings.EqualFold(key, "Cookie") {
+			continue
+		}
+		delete(req.Header, key)
+		for _, value := range values {
+			for _, part := range httputil.SplitCookieHeader(value) {
+				name, _, _ := strings.Cut(part, "=")
+				name = strings.TrimSpace(name)
+				if _, ok := configured[name]; ok {
+					continue
+				}
+				if part = strings.TrimSpace(part); part != "" {
+					retained = append(retained, part)
+				}
 			}
 		}
 	}
 
-	// Clear and reset remaining cookies
-	req.Header.Del("Cookie")
-	for _, cookie := range existingCookies {
-		req.AddCookie(cookie)
-	}
-	// Add new cookies
 	var names []string
-	for _, cookie := range s.Data.Cookies {
-		req.AddCookie(&http.Cookie{
+	for _, cookie := range cookies {
+		retained = append(retained, (&http.Cookie{
 			Name:  cookie.Key,
 			Value: cookie.Value,
-		})
+		}).String())
 		names = append(names, cookie.Key)
 	}
-	markCookieAuth(req.Request, names)
+	if len(retained) > 0 {
+		req.Header.Set("Cookie", strings.Join(retained, "; "))
+	}
+	markCookieAuth(req, names)
 }

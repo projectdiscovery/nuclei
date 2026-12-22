@@ -183,6 +183,17 @@ func (iwe *InternalWrappedEvent) CloneShallow() *InternalWrappedEvent {
 	}
 }
 
+// IsGlobalMatch reports whether the event comes from a global matcher. The
+// event can be registered with interactsh, which updates InternalEvent under
+// the event lock, so the lookup takes the read lock.
+func (iwe *InternalWrappedEvent) IsGlobalMatch() bool {
+	iwe.RLock()
+	defer iwe.RUnlock()
+
+	isGlobal, _ := iwe.InternalEvent["global-matchers"].(bool)
+	return isGlobal
+}
+
 func (iwe *InternalWrappedEvent) HasOperatorResult() bool {
 	iwe.RLock()
 	defer iwe.RUnlock()
@@ -292,7 +303,13 @@ type ResultEvent struct {
 }
 
 // MarshalJSON encodes the event with every map nested in Metadata keyed by
-// strings. Metadata can hold javascript args decoded from template YAML.
+// strings. Metadata can hold javascript args decoded from template YAML, and a
+// .nan or .inf there decodes to a float the encoder rejects, so those become
+// text instead of failing the whole result.
+//
+// Info.Metadata is left alone here: Info.MarshalJSON runs the same conversion,
+// and going through it keeps the key-collision check instead of collapsing 1
+// and 1.0 before it is reached.
 func (r ResultEvent) MarshalJSON() ([]byte, error) {
 	// resultEvent has the fields of ResultEvent but not this method, so marshaling it does not recurse.
 	type resultEvent ResultEvent

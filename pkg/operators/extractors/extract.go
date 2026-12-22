@@ -6,7 +6,9 @@ import (
 
 	"github.com/antchfx/htmlquery"
 	"github.com/antchfx/xmlquery"
+	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
 	"golang.org/x/net/html"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -238,11 +240,43 @@ func (e *Extractor) ExtractDSL(data map[string]interface{}) map[string]struct{} 
 }
 
 // ExtractDSLWithOptions evaluates cached expressions with the current scan's policy.
-func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, options *types.Options) map[string]struct{} {
+func (e *Extractor) ExtractDSLWithOptions(data map[string]interface{}, ctx *dsl.EvalContext) map[string]struct{} {
 	results := make(map[string]struct{})
 
 	for _, compiledExpression := range e.dslCompiled {
-		result, err := dsl.EvalWithOptions(compiledExpression, data, options)
+		expression := compiledExpression
+		source := expression.String()
+		values := data
+
+		// An expression that holds template markers is resolved from the data
+		// before it is evaluated, as a matcher's expression is.
+		if resolved, marked, err := dslmarkers.ResolveIfPresent(source, data, ctx); marked {
+			if err != nil {
+				continue
+			}
+
+			// The resolved expression is the literal the marker sat in, and a
+			// literal evaluates to its own contents. Compiling it again would
+			// read those contents the way the expression language reads them,
+			// so a date-shaped value would come back as Unix seconds instead of
+			// the date the template named.
+			if literal, ok := dslmarkers.SingleLiteral(resolved); ok {
+				if literal != "" {
+					results[literal] = struct{}{}
+				}
+				continue
+			}
+
+			resolved, values = dslmarkers.BindTimeLiterals(source, resolved, data, compiledExpression.Vars())
+			recompiled, err := govaluate.NewEvaluableExpressionWithFunctions(resolved, dsl.HelperFunctions)
+			if err != nil {
+				continue
+			}
+
+			expression = recompiled
+		}
+
+		result, err := dsl.EvalWithContext(expression, values, ctx)
 		// An expression that cannot be evaluated (missing parameters, which
 		// dns dsl hits routinely, or any other error) only affects itself;
 		// the remaining expressions still get to extract.

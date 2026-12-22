@@ -28,6 +28,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/unresolvedvars"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
@@ -95,7 +96,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 			}
 
 			renderedValue, err := render.RenderMap(render.MapInput{
-				Options:      request.options.GetOptions(),
+				EvalContext:  request.options.EvalContext(),
 				Source:       value,
 				Data:         vars,
 				Values:       generators.MergeMaps(value, vars),
@@ -118,6 +119,13 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 	}
 
 	return nil
+}
+
+// recordUnresolved counts a headless run skipped for unresolved variables as
+// processed, as in http and network, and not as an error.
+func (request *Request) recordUnresolved(input *contextargs.Context, err error) {
+	unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+	request.options.Progress.IncrementRequests()
 }
 
 // This function extracts the base URL from actions.
@@ -160,6 +168,7 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		Timeout:       pageTimeout,
 		DisableCookie: request.DisableCookie,
 		Options:       request.options.Options,
+		EvalContext:   request.options.EvalContext(),
 		// the user agent belongs to this request, so it travels with the page
 		// rather than through the shared browser
 		UserAgent: requestAgent,
@@ -201,6 +210,10 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 	timeStart := time.Now()
 	out, createdPage, err := instance.Run(input, request.Steps, payloads, options)
 	runDuration := time.Since(timeStart)
+	if unresolvedvars.Is(err) {
+		request.recordUnresolved(input, err)
+		return nil
+	}
 	if err != nil {
 		request.options.Output.Request(request.options.TemplatePath, input.MetaInput.Input, request.Type().String(), err)
 		request.options.Progress.IncrementFailedRequestsBy(1)
