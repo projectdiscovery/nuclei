@@ -48,10 +48,11 @@ func init() {
 	})
 }
 
-// NewBuffer creates a new buffer, optionally initialized with bytes.
+// NewBuffer creates a new buffer, optionally initialized with bytes. An
+// undefined or null argument creates an empty buffer.
 func NewBuffer(call goja.ConstructorCall, runtime *goja.Runtime) *goja.Object {
 	b := &Buffer{}
-	if len(call.Arguments) > 0 && !goja.IsUndefined(call.Argument(0)) {
+	if len(call.Arguments) > 0 && !goja.IsUndefined(call.Argument(0)) && !goja.IsNull(call.Argument(0)) {
 		data, err := jsutils.ToBytes(call.Argument(0))
 		if err != nil {
 			jsutils.NewNucleiJS(runtime).Throw("bytes.Buffer: %s", err)

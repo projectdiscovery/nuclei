@@ -2807,8 +2807,14 @@ func (request *Request) handleSignature(generatedRequest *generatedRequest) erro
 
 // setCustomHeaders sets the custom headers for generated request
 func (request *Request) setCustomHeaders(req *generatedRequest) {
+	if len(request.customHeaders) == 0 {
+		return
+	}
+	// Every header of one request resolves against the same values, so they are
+	// merged once here instead of once per header.
+	values := generators.MergeMaps(req.dynamicValues, req.meta)
 	for k, v := range request.customHeaders {
-		v = request.evaluateCustomHeaderValue(req, v)
+		v = evaluateCustomHeaderExpressions(request.options.TemplateID, v, values)
 		if req.rawRequest != nil {
 			req.rawRequest.Headers[k] = v
 		} else {
@@ -2824,16 +2830,6 @@ func (request *Request) setCustomHeaders(req *generatedRequest) {
 			req.request.Header[kk] = []string{vv}
 		}
 	}
-}
-
-// evaluateCustomHeaderValue resolves helper expressions inside a global custom
-// header value. It runs once per generated request, so helpers such as
-// rand_user_agent() yield a fresh value per request instead of being frozen at
-// compile time. A bad expression degrades the header instead of failing the
-// scan.
-func (request *Request) evaluateCustomHeaderValue(req *generatedRequest, value string) string {
-	values := generators.MergeMaps(req.dynamicValues, req.meta)
-	return evaluateCustomHeaderExpressions(request.options.TemplateID, value, values)
 }
 
 // evaluateCustomHeaderExpressions resolves helper expressions in a global custom

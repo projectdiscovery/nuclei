@@ -220,6 +220,8 @@ func toInt64(value any) (int64, error) {
 		return int64(v), nil
 	case uint32:
 		return int64(v), nil
+	case uint:
+		return toInt64(uint64(v))
 	case uint64:
 		if v > math.MaxInt64 {
 			return 0, fmt.Errorf("value %d is too large", v)

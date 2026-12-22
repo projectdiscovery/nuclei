@@ -151,6 +151,17 @@ func (iwe *InternalWrappedEvent) CloneShallow() *InternalWrappedEvent {
 	}
 }
 
+// IsGlobalMatch reports whether the event comes from a global matcher. The
+// event can be registered with interactsh, which updates InternalEvent under
+// the event lock, so the lookup takes the read lock.
+func (iwe *InternalWrappedEvent) IsGlobalMatch() bool {
+	iwe.RLock()
+	defer iwe.RUnlock()
+
+	isGlobal, _ := iwe.InternalEvent["global-matchers"].(bool)
+	return isGlobal
+}
+
 func (iwe *InternalWrappedEvent) HasOperatorResult() bool {
 	iwe.RLock()
 	defer iwe.RUnlock()

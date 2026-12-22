@@ -4,6 +4,7 @@ export * as crypto from './crypto';
 export * as dcerpc from './dcerpc';
 export * as dcom from './dcom';
 export * as fs from './fs';
+export * as ftp from './ftp';
 export * as goconsole from './goconsole';
 export * as grpc from './grpc';
 export * as hash from './hash';

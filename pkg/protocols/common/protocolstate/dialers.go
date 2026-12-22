@@ -29,6 +29,10 @@ type Dialers struct {
 	// Raw sockets that cannot use it (e.g. javascript UDP sockets) refuse
 	// to open instead of bypassing it.
 	SocksProxy bool
+	// SNIName is the scan's SNI override, empty when the scan has none. The
+	// dialer keeps its options unexported, so a protocol that completes its own
+	// TLS handshake reads the name here to offer the same one the dialer would.
+	SNIName string
 
 	sync.Mutex
 }
