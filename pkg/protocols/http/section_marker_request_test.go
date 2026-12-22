@@ -1,6 +1,7 @@
 package http_test
 
 import (
+	"fmt"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -227,10 +228,13 @@ func TestAwsSignedRawTemplateIsCheckedPerRequest(t *testing.T) {
 	require.Error(t, err, "the first raw request must reach the signer, not be refused for the second request's marker")
 }
 
-// TestAwsSignedSafeRawTemplateBodyIsChecked covers a raw template that is not
-// sent through the unsafe client: it has no rawRequest, so the authored body has
-// to come from the raw text itself. Without that the check is skipped and a body
-// carrying an unresolved section marker reaches the signer.
+// TestAwsSignedSafeRawTemplateBodyIsChecked covers a self-contained raw AWS
+// template: it has no rawRequest, so the authored body has to come from the raw
+// text itself. The signer's own defaults are rendered in before the request is
+// dumped, and §missing§region§ renders to §missingus-east-2, a section sign with
+// no closer, which the dump check cannot see. Without the authored body the
+// request reaches the signer: before the change it did, and the run ended on the
+// signer's credential deadline instead of stopping here.
 func TestAwsSignedSafeRawTemplateBodyIsChecked(t *testing.T) {
 	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -238,6 +242,7 @@ func TestAwsSignedSafeRawTemplateBodyIsChecked(t *testing.T) {
 		_, _ = w.Write([]byte("ok"))
 	}))
 	t.Cleanup(server.Close)
+	host := strings.TrimPrefix(server.URL, "http://")
 
 	options := testutils.DefaultOptions.Copy()
 	testutils.Init(options)
@@ -249,10 +254,9 @@ func TestAwsSignedSafeRawTemplateBodyIsChecked(t *testing.T) {
 	})
 
 	request := &httpprotocol.Request{
-		Raw: []string{
-			"POST /safe HTTP/1.1\nHost: {{Hostname}}\n\n§missing§region§",
-		},
-		Signature: httpprotocol.SignatureTypeHolder{Value: httpprotocol.AWSSignature},
+		SelfContained: true,
+		Raw:           []string{fmt.Sprintf("POST /safe HTTP/1.1\nHost: %s\n\n§missing§region§", host)},
+		Signature:     httpprotocol.SignatureTypeHolder{Value: httpprotocol.AWSSignature},
 		Operators: operators.Operators{
 			Matchers: []*matchers.Matcher{{
 				Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
