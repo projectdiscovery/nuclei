@@ -247,7 +247,18 @@ dynamic:
 	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = t.Name()
 	options.Logger = gologger.DefaultLogger
+	options.Headless = true
+	options.EnableSelfContainedTemplates = true
+	options.UseInstalledChrome = true
 	options.PageTimeout = 15
+	// ProxyFromEnvironment caches the first lookup in the process, and
+	// engine.New makes one. Match what TestNewInteractshHTTPClient expects,
+	// and keep the local server direct.
+	for _, key := range []string{"HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "https_proxy", "no_proxy"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+	t.Setenv("NO_PROXY", "127.0.0.1,localhost")
 	options.SecretsFile = []string{secretPath}
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
