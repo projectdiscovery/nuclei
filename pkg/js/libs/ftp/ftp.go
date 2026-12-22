@@ -130,11 +130,21 @@ func (c *Client) IsFTP() (FTPResponse, error) {
 		_ = conn.Close()
 	}()
 
-	code, message, err := greeting(newReplyReader(conn))
+	conversation := newReplies(conn)
+	code, message, err := greeting(conversation)
 	if err != nil {
 		return FTPResponse{}, err
 	}
-	return FTPResponse{IsFTP: code == 220, Banner: message, Code: code}, nil
+	if code != 220 {
+		return FTPResponse{Banner: message, Code: code}, nil
+	}
+	// SMTP also greets with 220, so the greeting alone does not say this is FTP.
+	// NOOP is an FTP command and nothing else answers it with a completion.
+	noopCode, _, err := command(conversation, "NOOP")
+	if err != nil {
+		return FTPResponse{}, err
+	}
+	return FTPResponse{IsFTP: noopCode/100 == 2, Banner: message, Code: noopCode}, nil
 }
 
 // Login logs in with the given credentials over plain FTP.
@@ -182,7 +192,7 @@ func (c *Client) login(user, password string, useTLS, implicitTLS bool) (FTPLogi
 		_ = conn.Close()
 	}()
 
-	result, err := loginOn(conn, user, password, useTLS && !implicitTLS, c.host)
+	result, err := loginOn(c.nj.Context(), conn, user, password, useTLS && !implicitTLS, c.host)
 	return loginResponseWithTLS(result, implicitTLS), err
 }
 
@@ -215,7 +225,10 @@ func (c *Client) dial(implicitTLS bool) (net.Conn, error) {
 	if !implicitTLS {
 		return conn, nil
 	}
-	tlsConn := tls.Client(conn, &tls.Config{ServerName: c.host, InsecureSkipVerify: true}) // codeql[go/disabled-certificate-check]
+	tlsConn := tls.Client(conn, &tls.Config{
+		ServerName:         c.host,
+		InsecureSkipVerify: true, // codeql[go/disabled-certificate-check]
+	})
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -237,9 +250,9 @@ func (c *Client) executionId() (id string) {
 
 // greeting reads the server's first reply, skipping the 120 preliminary notice
 // a busy server sends before its 220 greeting.
-func greeting(reader *textproto.Reader) (int, string, error) {
+func greeting(conversation *replies) (int, string, error) {
 	for attempt := 0; attempt < 3; attempt++ {
-		code, message, err := readReply(reader)
+		code, message, err := conversation.read()
 		if err != nil {
 			return 0, "", err
 		}
@@ -253,9 +266,9 @@ func greeting(reader *textproto.Reader) (int, string, error) {
 // loginOn runs the login conversation on conn. upgradeWithAuthTLS asks the
 // server to start TLS before the credentials are sent, which is how FTPS works
 // on a port that starts plain.
-func loginOn(conn net.Conn, user, password string, upgradeWithAuthTLS bool, serverName string) (FTPLoginResponse, error) {
-	reader := newReplyReader(conn)
-	code, banner, err := greeting(reader)
+func loginOn(ctx context.Context, conn net.Conn, user, password string, upgradeWithAuthTLS bool, serverName string) (FTPLoginResponse, error) {
+	conversation := newReplies(conn)
+	code, banner, err := greeting(conversation)
 	if err != nil {
 		return FTPLoginResponse{}, err
 	}
@@ -266,66 +279,84 @@ func loginOn(conn net.Conn, user, password string, upgradeWithAuthTLS bool, serv
 	result := FTPLoginResponse{Banner: banner}
 
 	if upgradeWithAuthTLS {
-		if code, message, err := command(conn, reader, "AUTH TLS"); err != nil {
+		if code, message, err := command(conversation, "AUTH TLS"); err != nil {
 			return result, err
 		} else if code != 234 {
 			result.Code, result.Message = code, message
 			return result, nil
 		}
-		tlsConn := tls.Client(conn, &tls.Config{ServerName: serverName, InsecureSkipVerify: true}) // codeql[go/disabled-certificate-check]
-		if err := tlsConn.Handshake(); err != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		tlsConn := tls.Client(conn, &tls.Config{
+			ServerName:         serverName,
+			InsecureSkipVerify: true, // codeql[go/disabled-certificate-check]
+		})
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
 			return result, err
 		}
-		conn = tlsConn
-		reader = newReplyReader(conn)
+		conversation = newReplies(tlsConn)
 		result.TLS = true
 	}
 
-	if code, message, err := command(conn, reader, "USER "+user); err != nil {
+	if code, message, err := command(conversation, "USER "+user); err != nil {
 		return result, err
 	} else if code == 230 {
 		result.Success, result.Code, result.Message = true, code, message
-		_ = quit(conn, reader)
+		_ = quit(conversation)
 		return result, nil
 	} else if code != 331 {
 		result.Code, result.Message = code, message
 		return result, nil
 	}
 
-	code, message, err := command(conn, reader, "PASS "+password)
+	code, message, err := command(conversation, "PASS "+password)
 	if err != nil {
 		return result, err
 	}
 	result.Code, result.Message = code, message
 	result.Success = code == 230
-	_ = quit(conn, reader)
+	_ = quit(conversation)
 	return result, nil
 }
 
-func quit(conn net.Conn, reader *textproto.Reader) error {
-	_, _, err := command(conn, reader, "QUIT")
+func quit(conversation *replies) error {
+	_, _, err := command(conversation, "QUIT")
 	return err
 }
 
 // command writes one command and reads its reply.
-func command(conn net.Conn, reader *textproto.Reader, line string) (int, string, error) {
-	_ = conn.SetDeadline(time.Now().Add(ftpTimeout))
-	if _, err := conn.Write([]byte(line + "\r\n")); err != nil {
+func command(conversation *replies, line string) (int, string, error) {
+	if !validCredential(line) {
+		return 0, "", fmt.Errorf("ftp command cannot contain CR or LF")
+	}
+	_ = conversation.conn.SetDeadline(time.Now().Add(ftpTimeout))
+	if _, err := conversation.conn.Write([]byte(line + "\r\n")); err != nil {
 		return 0, "", err
 	}
-	return readReply(reader)
+	return conversation.read()
 }
 
-// newReplyReader reads replies from conn under one buffer, so a reply the
-// server already sent is not lost between two commands.
-func newReplyReader(conn net.Conn) *textproto.Reader {
-	return textproto.NewReader(bufio.NewReader(&limitedReader{reader: conn, remaining: maxReplyBytes}))
+// replies reads one conversation's replies under one buffer, so a reply the
+// server already sent is not lost between two commands. Each reply gets the
+// full byte budget, which is why the budget lives here rather than in the
+// buffer: a long conversation must not run out of budget part way through.
+type replies struct {
+	conn    net.Conn
+	limited *limitedReader
+	reader  *textproto.Reader
 }
 
-// readReply reads one reply, including a multiline one, without letting the
+func newReplies(conn net.Conn) *replies {
+	limited := &limitedReader{reader: conn}
+	return &replies{conn: conn, limited: limited, reader: textproto.NewReader(bufio.NewReader(limited))}
+}
+
+// read returns the next reply, including a multiline one, without letting the
 // server decide how much memory the template spends on it.
-func readReply(reader *textproto.Reader) (int, string, error) {
-	code, message, err := reader.ReadResponse(0)
+func (r *replies) read() (int, string, error) {
+	r.limited.remaining = maxReplyBytes
+	code, message, err := r.reader.ReadResponse(0)
 	if err != nil {
 		return 0, "", err
 	}

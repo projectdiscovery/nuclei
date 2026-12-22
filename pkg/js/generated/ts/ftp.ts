@@ -44,7 +44,7 @@ export class FTPLoginResponse {
 export class Client {
 
     // Constructor of Client
-    constructor(public host: string, public port: string) {}
+    constructor(public host: string, public port: string | number) {}
 
     /**
      * IsFTP checks whether the host answers with an FTP greeting.

@@ -101,7 +101,7 @@ func TestLoginSucceeds(t *testing.T) {
 	conn := dialTest(t, address, false)
 	defer func() { _ = conn.Close() }()
 
-	result, err := loginOn(conn, "anonymous", "anonymous@", false, "")
+	result, err := loginOn(context.Background(), conn, "anonymous", "anonymous@", false, "")
 	require.NoError(t, err)
 	require.True(t, result.Success)
 	require.Equal(t, 230, result.Code)
@@ -115,7 +115,7 @@ func TestLoginReportsARejectedPassword(t *testing.T) {
 	conn := dialTest(t, address, false)
 	defer func() { _ = conn.Close() }()
 
-	result, err := loginOn(conn, "user", "wrong", false, "")
+	result, err := loginOn(context.Background(), conn, "user", "wrong", false, "")
 	require.NoError(t, err)
 	require.False(t, result.Success)
 	require.Equal(t, 530, result.Code)
@@ -131,7 +131,7 @@ func TestLoginUpgradesWithAuthTLS(t *testing.T) {
 	conn := dialTest(t, address, false)
 	defer func() { _ = conn.Close() }()
 
-	result, err := loginOn(conn, "user", "pass", true, "127.0.0.1")
+	result, err := loginOn(context.Background(), conn, "user", "pass", true, "127.0.0.1")
 	require.NoError(t, err)
 	require.True(t, result.Success)
 	require.True(t, result.TLS, "the credentials went over TLS")
@@ -165,7 +165,7 @@ func TestLoginOverImplicitTLS(t *testing.T) {
 	conn := dialTest(t, listener.Addr().String(), true)
 	defer func() { _ = conn.Close() }()
 
-	result, err := loginOn(conn, "user", "pass", false, "")
+	result, err := loginOn(context.Background(), conn, "user", "pass", false, "")
 	require.NoError(t, err)
 	require.True(t, result.Success)
 }
@@ -193,7 +193,7 @@ func TestReplyIsBounded(t *testing.T) {
 	conn := dialTest(t, listener.Addr().String(), false)
 	defer func() { _ = conn.Close() }()
 
-	_, _, err = readReply(newReplyReader(conn))
+	_, _, err = newReplies(conn).read()
 	require.Error(t, err, "an endless reply is cut off")
 	require.Contains(t, err.Error(), "exceeded")
 }
@@ -205,7 +205,7 @@ func TestClientIsFTPFromTheRuntime(t *testing.T) {
 	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: execID}))
 	t.Cleanup(func() { protocolstate.Close(execID) })
 
-	address := serveFTP(t, []string{"220 test server"}, nil)
+	address := serveFTP(t, []string{"220 test server", "200 noop ok"}, nil)
 	host, port, err := net.SplitHostPort(address)
 	require.NoError(t, err)
 
@@ -222,7 +222,7 @@ func TestClientIsFTPFromTheRuntime(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, response.IsFTP)
 	require.Equal(t, "test server", response.Banner)
-	require.Equal(t, 220, response.Code)
+	require.Equal(t, 200, response.Code, "the NOOP completion is what identifies the service")
 }
 
 // A template writes the port as a number, which the runtime passes as an int64.
@@ -231,7 +231,7 @@ func TestClientAcceptsANumericPort(t *testing.T) {
 	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: execID}))
 	t.Cleanup(func() { protocolstate.Close(execID) })
 
-	address := serveFTP(t, []string{"220 test server"}, nil)
+	address := serveFTP(t, []string{"220 test server", "200 noop ok"}, nil)
 	host, port, err := net.SplitHostPort(address)
 	require.NoError(t, err)
 	portInt, err := strconv.Atoi(port)
@@ -281,7 +281,7 @@ func TestPreliminaryReplyIsNotTheGreeting(t *testing.T) {
 	conn := dialTest(t, listener.Addr().String(), false)
 	defer func() { _ = conn.Close() }()
 
-	result, err := loginOn(conn, "user", "pass", false, "")
+	result, err := loginOn(context.Background(), conn, "user", "pass", false, "")
 	require.NoError(t, err)
 	require.True(t, result.Success)
 	require.Equal(t, "test server", result.Banner)
@@ -316,7 +316,7 @@ func TestImplicitTLSIsReported(t *testing.T) {
 	conn := dialTest(t, listener.Addr().String(), true)
 	defer func() { _ = conn.Close() }()
 
-	result, err := loginOn(conn, "user", "pass", false, "")
+	result, err := loginOn(context.Background(), conn, "user", "pass", false, "")
 	require.NoError(t, err)
 	require.True(t, result.Success)
 
@@ -331,4 +331,40 @@ func TestCredentialLineBreaksAreRejected(t *testing.T) {
 	require.True(t, validCredential("pass word"))
 	require.False(t, validCredential("anonymous\r\nQUIT"))
 	require.False(t, validCredential("pass\nQUIT"))
+}
+
+// The byte budget belongs to one reply, not to the conversation: a login whose
+// replies are each well under the limit must not run out of budget part way
+// through because their total is over it.
+func TestEachReplyGetsTheFullBudget(t *testing.T) {
+	long := strings.Repeat("x", 8*1024)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		reader := bufio.NewReader(conn)
+		for i, reply := range []string{"220 " + long, "331 " + long, "230 " + long, "221 " + long} {
+			if i > 0 {
+				if _, err := reader.ReadString('\n'); err != nil {
+					return
+				}
+			}
+			if _, err := conn.Write([]byte(reply + "\r\n")); err != nil {
+				return
+			}
+		}
+	}()
+
+	conn := dialTest(t, listener.Addr().String(), false)
+	defer func() { _ = conn.Close() }()
+
+	result, err := loginOn(context.Background(), conn, "user", "pass", false, "")
+	require.NoError(t, err, "each reply fits the budget on its own")
+	require.True(t, result.Success)
 }
