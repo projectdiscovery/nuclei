@@ -16,6 +16,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httprespcache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/retryablehttp-go"
 	syncutil "github.com/projectdiscovery/utils/sync"
 	unitutils "github.com/projectdiscovery/utils/unit"
@@ -108,12 +109,7 @@ func (r *Runner) buildTechReachability(tpls []*templates.Template, httpHelper *i
 	// an empty body, so the probe would detect nothing and every template bound
 	// to the undetected product would be pruned. Same-host only, so the probe
 	// never leaves the target authority.
-	httpclient, err := httpclientpool.Get(r.options, &httpclientpool.Configuration{
-		DisableCookie:         true,
-		ResponseHeaderTimeout: techFilterHTTPTimeout,
-		RedirectFlow:          httpclientpool.FollowSameHostRedirect,
-		MaxRedirects:          techFilterMaxRedirects,
-	}, "")
+	httpclient, pinnedClient, err := techFilterClients(r.options)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +144,11 @@ func (r *Runner) buildTechReachability(tpls []*templates.Template, httpHelper *i
 			if ip != "" {
 				seed = nil
 			}
-			profile := fingerprintTarget(ctx, wapp, httpclient, url, seed)
+			client := httpclient
+			if ip != "" {
+				client = pinnedClient
+			}
+			profile := fingerprintTarget(ctx, wapp, client, url, seed)
 			key := input.ProbeKey(normalizeInputKey(inputKey), ip)
 			mu.Lock()
 			idx.byInput[key] = profile
@@ -163,6 +163,29 @@ func (r *Runner) buildTechReachability(tpls []*templates.Template, httpHelper *i
 
 	gologger.Info().Msgf("tech-filter: fingerprinted=%d/%d hosts with tags (eligible=%d)", fingerprinted, len(idx.byInput), eligible)
 	return idx, nil
+}
+
+// techFilterClients returns the fingerprint client of unpinned inputs and the one
+// of pinned inputs. net/http reuses an idle keep-alive connection by URL host,
+// so a pinned request could be answered by the connection of another ip. The
+// pinned client keeps no connection alive, as the scan does with a client per
+// pinned ip.
+func techFilterClients(options *types.Options) (shared, pinned *retryablehttp.Client, err error) {
+	cfg := &httpclientpool.Configuration{
+		DisableCookie:         true,
+		ResponseHeaderTimeout: techFilterHTTPTimeout,
+		RedirectFlow:          httpclientpool.FollowSameHostRedirect,
+		MaxRedirects:          techFilterMaxRedirects,
+	}
+	if shared, err = httpclientpool.Get(options, cfg, ""); err != nil {
+		return nil, nil, err
+	}
+	pinnedCfg := *cfg
+	pinnedCfg.Connection = &httpclientpool.ConnectionConfiguration{DisableKeepAlive: true}
+	if pinned, err = httpclientpool.Get(options, &pinnedCfg, ""); err != nil {
+		return nil, nil, err
+	}
+	return shared, pinned, nil
 }
 
 // fingerprintURLForInput returns an absolute http(s) URL to fingerprint, or "".
