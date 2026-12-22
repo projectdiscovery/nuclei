@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/url"
 	"sync/atomic"
 	"testing"
 
@@ -23,6 +25,7 @@ type countingWorkflowExecuter struct {
 	outputs []*output.InternalWrappedEvent
 	result  bool
 	errFn   func(call int32) error
+	onExec  func(ctx *scan.ScanContext)
 }
 
 func (c *countingWorkflowExecuter) Compile() error { return nil }
@@ -30,6 +33,9 @@ func (c *countingWorkflowExecuter) Requests() int  { return 1 }
 
 func (c *countingWorkflowExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 	n := c.calls.Add(1)
+	if c.onExec != nil {
+		c.onExec(ctx)
+	}
 	if c.errFn != nil {
 		if err := c.errFn(n); err != nil {
 			return false, err
@@ -40,6 +46,9 @@ func (c *countingWorkflowExecuter) Execute(ctx *scan.ScanContext) (bool, error) 
 
 func (c *countingWorkflowExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.ResultEvent, error) {
 	n := c.calls.Add(1)
+	if c.onExec != nil {
+		c.onExec(ctx)
+	}
 	if c.errFn != nil {
 		if err := c.errFn(n); err != nil {
 			return nil, err
@@ -278,4 +287,68 @@ func TestWorkflowOriginScopedLeafWithWorkflowArgsRunsEveryTarget(t *testing.T) {
 	}
 
 	require.Equal(t, int32(2), leaf.calls.Load(), "origin-scoped leaf with workflow-provided variables should run for each target")
+}
+
+func TestWorkflowOriginScopedLeafAfterLoginCookieStillRuns(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+	leaf := &countingWorkflowExecuter{result: true}
+	privateURL, err := url.Parse("https://example.com/private")
+	require.NoError(t, err)
+
+	login := &countingWorkflowExecuter{
+		result: true,
+		onExec: func(ctx *scan.ScanContext) {
+			if jar := ctx.Input.ActiveCookieJar(); jar != nil {
+				jar.SetCookies(privateURL, []*http.Cookie{{Name: "session", Value: "secret", Path: "/private"}})
+			}
+		},
+		outputs: []*output.InternalWrappedEvent{
+			{
+				OperatorsResult: &operators.Result{Matched: true},
+				Results:         []*output.ResultEvent{{}},
+			},
+		},
+	}
+
+	workflow := &workflows.Workflow{
+		Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 4}},
+		Workflows: []*workflows.WorkflowTemplate{
+			{
+				Template: "leaf.yaml",
+				Executers: []*workflows.ProtocolExecuterPair{{
+					TemplateID:   "leaf",
+					OriginScoped: true,
+					Executer:     leaf,
+					Options:      &protocols.ExecutorOptions{Progress: progressBar},
+				}},
+			},
+			{
+				Template: "login.yaml",
+				Executers: []*workflows.ProtocolExecuterPair{{
+					TemplateID:   "login",
+					OriginScoped: false,
+					Executer:     login,
+					Options:      &protocols.ExecutorOptions{Progress: progressBar},
+				}},
+				Subtemplates: []*workflows.WorkflowTemplate{
+					{
+						Template: "leaf.yaml",
+						Executers: []*workflows.ProtocolExecuterPair{{
+							TemplateID:   "leaf",
+							OriginScoped: true,
+							Executer:     leaf,
+							Options:      &protocols.ExecutorOptions{Progress: progressBar},
+						}},
+					},
+				},
+			},
+		},
+	}
+
+	engine := &Engine{}
+	ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), "https://example.com/p1"))
+	engine.executeWorkflow(ctx, workflow)
+
+	require.Equal(t, int32(1), login.calls.Load(), "login parent should run once")
+	require.Equal(t, int32(2), leaf.calls.Load(), "origin-scoped leaf under login step must still run after session cookies are set")
 }
