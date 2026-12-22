@@ -543,21 +543,22 @@ func autoFillAndSubmit(ctx context.Context, page *rod.Page, cfg Config, loginURL
 
 // submitForm submits a login form. It prefers clicking a submit control, but
 // frameworks frequently keep that control disabled until the form validates, so
-// the click is bounded by interactable-wait: if the button never becomes
-// interactable (or the click fails) it falls back to pressing Enter in the
-// given field, which reliably triggers native/framework form submission.
+// the click is bounded by the interactable and enabled waits: if the button
+// never becomes ready (or the click fails) it falls back to pressing Enter in
+// the given field, which reliably triggers native/framework form submission.
 func submitForm(page *rod.Page, fallbackField *rod.Element, settle time.Duration) error {
 	clickTimeout := settle
 	if clickTimeout <= 0 {
 		clickTimeout = 5 * time.Second
 	}
 	if btn := findVisible(page, `button[type="submit"]`, `input[type="submit"]`, `button:not([type])`, `[role="button"]`); btn != nil {
-		// Bound the interactable-wait so a permanently-disabled button can't hang
-		// the whole login; on failure we fall through to Enter-to-submit. Keep the
-		// timeout off the click itself: a click that submits waits for the new page
-		// to load, which can outlast settle on a slow machine.
+		// Bound the interactable and enabled waits so a permanently-disabled
+		// button can't hang the whole login; on failure we fall through to
+		// Enter-to-submit. Keep the timeout off the click itself: a click that
+		// submits waits for the new page to load, which can outlast settle on a
+		// slow machine.
 		clickErr := rod.Try(func() {
-			btn.Timeout(clickTimeout).MustWaitInteractable()
+			btn.Timeout(clickTimeout).MustWaitInteractable().MustWaitEnabled()
 		})
 		if clickErr == nil {
 			clickErr = rod.Try(func() {
@@ -569,7 +570,7 @@ func submitForm(page *rod.Page, fallbackField *rod.Element, settle time.Duration
 			return nil
 		}
 		if fallbackField == nil {
-			return errkit.Wrapf(ErrLoginFailed, "auto-login(headless): submit button never became interactable: %s", clickErr)
+			return errkit.Wrapf(ErrLoginFailed, "auto-login(headless): submit button never became interactable and enabled: %s", clickErr)
 		}
 		// fall through to Enter-to-submit
 	}

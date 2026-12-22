@@ -453,6 +453,68 @@ func TestLoginHeadless_SlowSubmitAfterClick(t *testing.T) {
 	require.Contains(t, names, "session")
 }
 
+// disabledEnterSubmitPage is enterSubmitPage with a submit button that stays
+// disabled, so the click path times out and the engine must still fall back to
+// Enter instead of waiting out the whole login timeout.
+const disabledEnterSubmitPage = `<html><head><title>Login</title></head><body>
+<form id="f" action="/login" method="post">
+  <input type="email" name="email" id="email">
+  <input type="password" name="password" id="password">
+  <button type="submit" disabled>Sign in</button>
+</form>
+<script>
+  document.getElementById('password').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { document.getElementById('f').submit(); }
+  });
+</script></body></html>`
+
+func TestLoginHeadless_DisabledButtonEnterSubmitFallback(t *testing.T) {
+	requireChrome(t)
+
+	app := newJSLoginApp()
+	srv := httptest.NewServer(func() http.Handler {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = fmt.Fprint(w, disabledEnterSubmitPage)
+				return
+			}
+			_ = r.ParseForm()
+			if r.PostFormValue("email") != "dave@example.com" || r.PostFormValue("password") != "p@ss" {
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = fmt.Fprint(w, disabledEnterSubmitPage)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "session", Value: "sess-dave", Path: "/"})
+			app.mu.Lock()
+			app.sessions["sess-dave"] = true
+			app.mu.Unlock()
+			http.Redirect(w, r, "/dashboard", http.StatusFound)
+		})
+		mux.HandleFunc("/dashboard", app.handleDashboard)
+		return mux
+	}())
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	session, err := LoginHeadless(ctx, Config{
+		LoginURL:   srv.URL + "/login",
+		Username:   "dave@example.com",
+		Password:   "p@ss",
+		SettleTime: 500 * time.Millisecond,
+		Timeout:    10 * time.Second,
+	})
+	require.NoError(t, err, "a disabled submit button must fall back to Enter before the login timeout")
+
+	names := map[string]string{}
+	for _, c := range session.Cookies {
+		names[c.Name] = c.Value
+	}
+	require.Contains(t, names, "session", "Enter-to-submit fallback should log in")
+}
+
 func TestLoginHeadless_EnterSubmitFallback(t *testing.T) {
 	requireChrome(t)
 
