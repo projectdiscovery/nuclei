@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"golang.org/x/sync/singleflight"
 )
 
 // templateSetCache keeps the templates a tag set resolves to for the life of a
@@ -23,10 +24,14 @@ import (
 type templateSetCache struct {
 	mu      sync.Mutex
 	entries map[string]*templateSetEntry
-	// hits and misses are what the tests read to tell a reused set from a
-	// loaded one.
+	// flights keeps the hosts that share a tag set from loading it at the same
+	// time: the first one loads it and the rest wait for that result.
+	flights singleflight.Group
+	// hits, misses and loads are what the tests read to tell a reused set from
+	// a loaded one.
 	hits   int
 	misses int
+	loads  int
 }
 
 type templateSetEntry struct {
@@ -52,16 +57,29 @@ func (c *templateSetCache) lookup(key, fingerprint string) ([]*templates.Templat
 	return entry.templates, true
 }
 
+// peek is lookup without counting the outcome, for the check a loading host
+// makes after it waited for another one.
+func (c *templateSetCache) peek(key, fingerprint string) ([]*templates.Template, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok || entry.fingerprint != fingerprint {
+		return nil, false
+	}
+	return entry.templates, true
+}
+
 func (c *templateSetCache) store(key, fingerprint string, loaded []*templates.Template) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.entries[key] = &templateSetEntry{fingerprint: fingerprint, templates: loaded}
+	c.loads++
 }
 
-func (c *templateSetCache) stats() (hits, misses int) {
+func (c *templateSetCache) stats() (hits, misses, loads int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.hits, c.misses
+	return c.hits, c.misses, c.loads
 }
 
 // templateSetKey names a tag set: order and duplicates do not make a new set.

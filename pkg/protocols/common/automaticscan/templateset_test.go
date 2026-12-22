@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/projectdiscovery/gologger"
@@ -90,9 +91,10 @@ func TestTemplateSetIsLoadedOnceWhileTheTemplatesAreUnchanged(t *testing.T) {
 	require.Len(t, second, 2)
 	require.Same(t, first[0], second[0], "the second host reuses the loaded set")
 
-	hits, misses := service.templateSets.stats()
+	hits, misses, loads := service.templateSets.stats()
 	require.Equal(t, 1, hits)
 	require.Equal(t, 1, misses)
+	require.Equal(t, 1, loads)
 }
 
 func TestTemplateSetIsReloadedAfterAnEdit(t *testing.T) {
@@ -129,8 +131,9 @@ http:
 	require.NoError(t, err)
 	require.Equal(t, 2, second[0].TotalRequests, "the edited template is loaded again")
 
-	_, misses := service.templateSets.stats()
+	_, misses, loads := service.templateSets.stats()
 	require.Equal(t, 2, misses)
+	require.Equal(t, 2, loads)
 }
 
 func TestTemplateSetIsReloadedAfterARemoval(t *testing.T) {
@@ -147,4 +150,33 @@ func TestTemplateSetIsReloadedAfterARemoval(t *testing.T) {
 	second, err := service.loadTemplatesWithTags([]string{"tech-set"})
 	require.NoError(t, err)
 	require.Len(t, second, 1, "a removed template is not served from the cache")
+}
+
+// Hosts that detected the same tags reach the loader together: one of them
+// loads the set and the rest wait for that result instead of loading it again.
+func TestTemplateSetIsLoadedOnceForConcurrentHosts(t *testing.T) {
+	dir := t.TempDir()
+	writeTemplateSet(t, dir, 5)
+	service := newTemplateSetService(t, dir)
+
+	const hosts = 16
+	results := make([][]*templates.Template, hosts)
+	errs := make([]error, hosts)
+	var wg sync.WaitGroup
+	for i := 0; i < hosts; i++ {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			results[index], errs[index] = service.loadTemplatesWithTags([]string{"tech-set"})
+		}(i)
+	}
+	wg.Wait()
+
+	for i := 0; i < hosts; i++ {
+		require.NoError(t, errs[i])
+		require.Len(t, results[i], 5)
+		require.Same(t, results[0][0], results[i][0], "host %d got a different set", i)
+	}
+	_, _, loads := service.templateSets.stats()
+	require.Equal(t, 1, loads, "the set is loaded once for all hosts")
 }

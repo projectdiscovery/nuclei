@@ -225,13 +225,26 @@ func (s *Service) loadTemplatesWithTags(tags []string) ([]*templates.Template, e
 			return loaded, nil
 		}
 	}
-	loaded, err := LoadTemplatesWithTags(s.ServiceOpts, s.templateDirs, tags, false)
+	if !fingerprinted {
+		return LoadTemplatesWithTags(s.ServiceOpts, s.templateDirs, tags, false)
+	}
+	// hosts that detected the same tags arrive together: the first loads the
+	// set and the others wait for it instead of loading it again
+	value, err, _ := cache.flights.Do(key, func() (interface{}, error) {
+		if loaded, ok := cache.peek(key, fingerprint); ok {
+			return loaded, nil
+		}
+		loaded, err := LoadTemplatesWithTags(s.ServiceOpts, s.templateDirs, tags, false)
+		if err != nil {
+			return nil, err
+		}
+		cache.store(key, fingerprint, loaded)
+		return loaded, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if fingerprinted {
-		cache.store(key, fingerprint, loaded)
-	}
+	loaded, _ := value.([]*templates.Template)
 	return loaded, nil
 }
 
