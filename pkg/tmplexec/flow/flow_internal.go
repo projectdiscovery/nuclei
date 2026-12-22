@@ -149,7 +149,7 @@ func (f *FlowExecutor) protocolResultCallback(req protocols.Request, matcherStat
 			f.ctx.LogEvent(result)
 			// a global matcher reports its own result for this response, it says
 			// nothing about whether the request of this template matched
-			if isGlobal, _ := result.InternalEvent["global-matchers"].(bool); isGlobal {
+			if result.IsGlobalMatch() {
 				return
 			}
 			// export dynamic values from operators (i.e internal:true)

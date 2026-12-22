@@ -102,7 +102,7 @@ func (m *MultiProtocol) ExecuteWithResults(ctx *scan.ScanContext) error {
 		// the runner derives the block's input, hands it the values of the
 		// blocks before it, serializes the callback and logs a failure
 		err := runner.Run(ctx, req, output.InternalEvent(values), func(event *output.InternalWrappedEvent) {
-			isGlobalMatchers, _ := event.InternalEvent["global-matchers"].(bool)
+			isGlobalMatchers := event.IsGlobalMatch()
 			// only a real match counts for stop-at-first-match: extractor-only
 			// events (the login-flow pattern) must not stop the remaining requests
 			if event.HasOperatorResult() && !isGlobalMatchers {
