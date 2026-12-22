@@ -42,7 +42,10 @@ func isDomainOrSubdomain(sub, parent string) bool {
 	if sub == parent {
 		return true
 	}
-	if net.ParseIP(parent) != nil || net.ParseIP(sub) != nil {
+	// net.ParseIP rejects an IPv6 address with a zone, and a zone such as
+	// "::1%.api.example.com" would otherwise match by suffix, so a host with
+	// ":" or "%" is never a subdomain, as in net/http
+	if strings.ContainsAny(sub, ":%") || net.ParseIP(parent) != nil || net.ParseIP(sub) != nil {
 		return false
 	}
 	return strings.HasSuffix(sub, "."+parent)
@@ -51,9 +54,11 @@ func isDomainOrSubdomain(sub, parent string) bool {
 // normalizeHost lowercases host, drops one trailing root dot and converts an
 // internationalized name to its ASCII form, so that equal names compare equal.
 func normalizeHost(host string) string {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	// convert first, as net/http does before it dials: lowercasing first
+	// turns U+0130 into "i", so a name net/http dials as xn--... would
+	// compare equal to the request host
 	if ascii, err := idna.Lookup.ToASCII(host); err == nil {
-		return ascii
+		host = ascii
 	}
-	return host
+	return strings.TrimSuffix(strings.ToLower(host), ".")
 }

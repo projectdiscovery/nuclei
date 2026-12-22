@@ -51,4 +51,7 @@ func TestIsDomainOrSubdomain(t *testing.T) {
 	require.False(t, isDomainOrSubdomain("example.com", "api.example.com"))
 	require.False(t, isDomainOrSubdomain("evilapi.example.com", "api.example.com"))
 	require.False(t, isDomainOrSubdomain("1.2.3.4", "2.3.4"))
+	// a zoned IPv6 address is never a subdomain, whatever its zone says
+	require.False(t, isDomainOrSubdomain("2001:db8::1%.api.example.com", "api.example.com"))
+	require.False(t, isDomainOrSubdomain("::1%25.api.example.com", "api.example.com"))
 }
