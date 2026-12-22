@@ -46,6 +46,13 @@ type Request struct {
 	// 	 If present, specifies the WHOIS server to execute the Request on.
 	//   Otherwise, nil enables bootstrapping
 	Server string `yaml:"server,omitempty" json:"server,omitempty" jsonschema:"title=server url to execute the WHOIS request on,description=Server contains the server url to execute the WHOIS request on"`
+	// description: |
+	//   Retries is the number of times the query is sent again when it fails.
+	//
+	//   Defaults to the scan's retries value. A cancelled scan is not retried.
+	Retries *int `yaml:"retries,omitempty" json:"retries,omitempty" jsonschema:"title=number of retries for the query,description=Retries is the number of times the query is sent again when it fails"`
+	// retries is the retry count the request compiled with.
+	retries int
 	// cache any variables that may be needed for operation.
 	client          *rdapclientpool.Client
 	options         *protocols.ExecutorOptions
@@ -63,6 +70,13 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	}
 
 	request.options = options
+	request.retries = options.Options.Retries
+	if request.Retries != nil {
+		request.retries = *request.Retries
+	}
+	// retries counts the sends after the first one, and a scan without retries
+	// sends the query once.
+	request.retries = max(request.retries, 0)
 	request.client, _ = rdapclientpool.Get(options.Options, nil)
 
 	if len(request.Matchers) > 0 || len(request.Extractors) > 0 {
@@ -99,12 +113,19 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	scope := request.options.NewVariablesScope(defaultVars, optionVars, dynamicValues, previous)
 
 	request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
+	if request.options.Flow != "" {
+		scope.AddData(dynamicValues)
+		request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	}
 	scope.AddData(request.options.Constants)
 
 	vars := request.options.Variables.EvaluateScope(scope).Values
 	variables := generators.MergeMaps(vars, defaultVars, optionVars, dynamicValues, previous)
 	if request.options.HasTemplateCtx(input.MetaInput) {
 		variables = generators.MergeMaps(variables, request.options.GetTemplateCtx(input.MetaInput).GetAll())
+	}
+	if request.options.Flow != "" {
+		variables = generators.MergeMaps(variables, dynamicValues, vars)
 	}
 	variables = generators.MergeMaps(variables, request.options.Constants)
 
@@ -125,13 +146,53 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	// build an rdap request
 	rdapReq := rdap.NewAutoRequest(query)
 	rdapReq.Server = request.parsedServerURL
-	if err := request.options.RateLimitTakeContext(input.Context(), query); err != nil {
+	scanContext := input.Context()
+	if err := scanContext.Err(); err != nil {
+		return err
+	}
+	if err := request.options.RateLimitTakeContext(scanContext, query); err != nil {
 		return errors.Wrap(err, "could not take rate limit")
 	}
+
+	// Every send is bounded by the http timeout of the request, and every send
+	// belongs to the scan, so a cancelled scan stops waiting for the server
+	// instead of sitting out the timeout of the query that is in flight. A send
+	// that times out is a failed attempt: the client tries the remaining servers
+	// of the registry, and the retry count decides whether the query is sent
+	// again.
 	timeStart := time.Now()
-	res, err := request.client.Do(rdapReq)
+	var res *rdap.Response
+	var err error
+	for attempt := 0; attempt <= request.retries; attempt++ {
+		if attempt > 0 {
+			// a resend is another request, so it takes a token of its own.
+			if err := request.options.RateLimitTakeContext(scanContext, query); err != nil {
+				return errors.Wrap(err, "could not take rate limit")
+			}
+		}
+		res, err = request.client.Do(scanContext, rdapReq)
+		if err == nil {
+			break
+		}
+		// a cancelled scan is not a failed attempt.
+		if scanErr := scanContext.Err(); scanErr != nil {
+			return scanErr
+		}
+		// a 404, a body the client refused and a bootstrap answer are the
+		// server's answer, not a failed send: sending them again asks the same
+		// server the same question and doubles the requests of every whois
+		// template that gets one.
+		if rdapclientpool.ObjectDoesNotExist(err) || rdapclientpool.AnswerIsFinal(err) {
+			break
+		}
+		if attempt < request.retries {
+			gologger.Verbose().Msgf("[%s] WHOIS query for %s failed (%s), sending it again (%d/%d)", request.options.TemplateID, query, err, attempt+1, request.retries)
+		}
+	}
 	duration := time.Since(timeStart)
 	if err != nil {
+		request.options.Output.Request(request.options.TemplateID, query, request.Type().String(), err)
+		request.options.Progress.IncrementFailedRequestsBy(1)
 		return errors.Wrap(err, "could not make whois request")
 	}
 	request.options.Progress.IncrementRequests()

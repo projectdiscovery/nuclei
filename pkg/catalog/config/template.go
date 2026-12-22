@@ -2,7 +2,9 @@ package config
 
 import (
 	"encoding/csv"
+	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,6 +20,8 @@ import (
 var (
 	knownConfigFiles     = []string{"cves.json", "contributors.json", "TEMPLATES-STATS.json"}
 	knownMiscDirectories = []string{".git", ".github", "helpers"}
+	// TrustedTemplateDomains lists remote hosts allowed for remote templates without extra config.
+	TrustedTemplateDomains = []string{"cloud.projectdiscovery.io"}
 )
 
 // TemplateFormat
@@ -103,6 +107,97 @@ func IsTemplateURL(rawURL string) bool {
 	return slices.Contains(GetSupportTemplateFileExtensions(), templateExtension(rawURL))
 }
 
+// IsRemoteTemplateURL reports whether rawURL is an http(s) URL targeting a supported template file.
+func IsRemoteTemplateURL(rawURL string) bool {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	if !strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https") {
+		return false
+	}
+	return IsTemplateURL(rawURL)
+}
+
+// EffectiveRemoteTemplateDomains returns configured domains combined with built-in trusted domains.
+func EffectiveRemoteTemplateDomains(configured []string) []string {
+	return slices.Concat(configured, TrustedTemplateDomains)
+}
+
+// ValidateRemoteTemplateURL validates that rawURL uses http(s) and targets
+// a host present in remoteTemplateDomainList.
+func ValidateRemoteTemplateURL(rawURL string, remoteTemplateDomainList []string) error {
+	parsedURL, err := url.Parse(rawURL)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(parsedURL.Scheme, "http") && !strings.EqualFold(parsedURL.Scheme, "https") {
+		return fmt.Errorf("remote template URL %s has an unsupported scheme %q", rawURL, parsedURL.Scheme)
+	}
+	if !isAllowedRemoteTemplateHost(parsedURL, remoteTemplateDomainList) {
+		return fmt.Errorf("remote template URL host (%s) is not present in the `remote-template-domain` list in nuclei config", parsedURL.Host)
+	}
+	return nil
+}
+
+// ValidateRemoteTemplateStepURL validates that rawURL targets an http(s) template file
+// hosted on an allowlisted remote template domain.
+func ValidateRemoteTemplateStepURL(rawURL string, remoteTemplateDomainList []string) error {
+	if !IsRemoteTemplateURL(rawURL) {
+		return fmt.Errorf("remote template URL %s has an unsupported scheme or format", rawURL)
+	}
+	return ValidateRemoteTemplateURL(rawURL, remoteTemplateDomainList)
+}
+
+// isAllowedRemoteTemplateHost reports whether the host of the URL is in the
+// allowlist. Host names are case-insensitive. An entry without a port admits
+// only the scheme's default port, so another service on the same host needs
+// its own entry; an entry with a port admits exactly that port.
+func isAllowedRemoteTemplateHost(parsedURL *url.URL, remoteTemplateDomainList []string) bool {
+	hostname := parsedURL.Hostname()
+	port := parsedURL.Port()
+	if port == "" {
+		port = defaultRemoteTemplatePort(parsedURL.Scheme)
+	}
+	for _, entry := range remoteTemplateDomainList {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		entryHost, entryPort := splitAllowlistEntry(entry)
+		if !strings.EqualFold(entryHost, hostname) {
+			continue
+		}
+		if entryPort == "" {
+			if port == defaultRemoteTemplatePort(parsedURL.Scheme) {
+				return true
+			}
+			continue
+		}
+		if entryPort == port {
+			return true
+		}
+	}
+	return false
+}
+
+// defaultRemoteTemplatePort returns the default port for an http(s) scheme.
+func defaultRemoteTemplatePort(scheme string) string {
+	if strings.EqualFold(scheme, "http") {
+		return "80"
+	}
+	return "443"
+}
+
+// splitAllowlistEntry splits a host or host:port allowlist entry into host and
+// optional port, stripping brackets from bare IPv6 literals.
+func splitAllowlistEntry(entry string) (string, string) {
+	if host, port, err := net.SplitHostPort(entry); err == nil {
+		return host, port
+	}
+	return strings.Trim(entry, "[]"), ""
+}
+
 // IsTemplate returns true if the file is a template based on its path.
 // It used by goflags and other places to filter out non-template files.
 func IsTemplate(fpath string) bool {
@@ -184,49 +279,103 @@ func getTemplateID(filePath string) (string, error) {
 	return GetTemplateIDFromReader(file, filePath)
 }
 
+// readTemplatesIndexFile parses the index written by WriteTemplatesIndex.
+//
+// A record must hold exactly a template id and a template path. A record with
+// more fields comes from a file this package did not write, and its second
+// field is a truncated path, so the reader rejects the file and the caller
+// rebuilds the index instead of dropping entries in silence.
+func readTemplatesIndexFile(indexFile string) (map[string]string, error) {
+	file, err := os.Open(indexFile)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = file.Close()
+	}()
+
+	reader := csv.NewReader(file)
+	// The reader enforces the shape, so a record that is not exactly an id and
+	// a path fails the parse with its line number instead of being dropped.
+	reader.FieldsPerRecord = 2
+	records, err := reader.ReadAll()
+	if err != nil {
+		return nil, err
+	}
+	if len(records) == 0 {
+		return nil, fmt.Errorf("index file %q is empty", indexFile)
+	}
+
+	index := make(map[string]string, len(records))
+	for _, record := range records {
+		// Normalize path for consistent comparison (handles Windows path issues)
+		normalizedPath := filepath.Clean(record[1])
+		// Validate that the file actually exists (prevents stale entries from deleted files on Windows)
+		if fileutil.FileExists(normalizedPath) {
+			index[record[0]] = normalizedPath
+			continue
+		}
+		// A record that names a path the disk does not have means this cache is
+		// out of date, or that its path did not survive the round trip. Either
+		// way the caller has to rebuild: handing back the rest would answer for
+		// an index this file no longer describes.
+		return nil, fmt.Errorf("index record %q names a path that is not on disk: %q", record[0], normalizedPath)
+	}
+
+	return index, nil
+}
+
 // GetTemplatesIndexFile returns map[template-id]: template-file-path
 func GetNucleiTemplatesIndex() (map[string]string, error) {
-	indexFile := DefaultConfig.GetTemplateIndexFilePath()
-	index := map[string]string{}
+	DefaultConfig.m.Lock()
+	defer DefaultConfig.m.Unlock()
+
+	indexFile := DefaultConfig.getTemplateIndexFilePathLocked()
+	malformed := false
 	if fileutil.FileExists(indexFile) {
-		f, err := os.Open(indexFile)
+		index, err := readTemplatesIndexFile(indexFile)
 		if err == nil {
-			csvReader := csv.NewReader(f)
-			records, err := csvReader.ReadAll()
-			if err == nil {
-				for _, v := range records {
-					if len(v) >= 2 {
-						templateID := v[0]
-						templatePath := v[1]
-						// Normalize path for consistent comparison (handles Windows path issues)
-						normalizedPath := filepath.Clean(templatePath)
-						// Validate that the file actually exists (prevents stale entries from deleted files on Windows)
-						if fileutil.FileExists(normalizedPath) {
-							index[templateID] = normalizedPath
-						}
-					}
-				}
-				// Close file handle before returning
-				_ = f.Close()
-				return index, nil
-			}
-			_ = f.Close()
+			return index, nil
 		}
-		DefaultConfig.Logger.Error().Msgf("failed to read index file creating new one: %v", err)
+
+		// The index is derived data, so a file this reader cannot trust is
+		// rebuilt from the templates on disk rather than used in part.
+		malformed = true
+		DefaultConfig.Logger.Error().Msgf("failed to read index file %q, rebuilding it: %v", indexFile, err)
 	}
+
+	index := map[string]string{}
 
 	ignoreDirs := DefaultConfig.GetAllCustomTemplateDirs()
 
+	// The walk runs on the root the catalog opens: a symlink retargeted since the
+	// root was configured would otherwise leave the walk reading the old target.
+	root := DefaultConfig.getTemplateDirLocked()
+
 	// empty index if templates are not installed
-	if !fileutil.FolderExists(DefaultConfig.TemplatesDirectory) {
+	if !fileutil.FolderExists(root) {
 		return index, nil
 	}
-	err := filepath.WalkDir(DefaultConfig.TemplatesDirectory, func(path string, d os.DirEntry, err error) error {
+	skipped := false
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
+			skipped = true
 			DefaultConfig.Logger.Verbose().Msgf("failed to walk path=%v err=%v", path, err)
 			return nil
 		}
-		if d.IsDir() || !IsTemplateWithRoot(path, DefaultConfig.TemplatesDirectory) || filepathutil.IsPathWithinAnyDirectory(path, ignoreDirs...) {
+		if d.IsDir() || !IsTemplateWithRoot(path, root) || filepathutil.IsPathWithinAnyDirectory(path, ignoreDirs...) {
+			return nil
+		}
+		// Only a regular file can be a template. Reading a named pipe or a device
+		// blocks until someone opens the other end, and the config lock is held
+		// for this walk, so the walk must not open one. Stat does not open.
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			skipped = true
+			DefaultConfig.Logger.Verbose().Msgf("failed to stat template path=%v err=%v", path, statErr)
+			return nil
+		}
+		if !info.Mode().IsRegular() {
 			return nil
 		}
 		// Normalize path for consistent comparison (handles Windows path issues)
@@ -234,11 +383,22 @@ func GetNucleiTemplatesIndex() (map[string]string, error) {
 		// get template id from file
 		id, err := getTemplateID(normalizedPath)
 		if err != nil || id == "" {
+			skipped = true
 			DefaultConfig.Logger.Verbose().Msgf("failed to get template id from file=%v got id=%v err=%v", normalizedPath, id, err)
 			return nil
 		}
 		index[id] = normalizedPath
 		return nil
 	})
-	return index, err
+	if err != nil {
+		return index, err
+	}
+	// Only persist a complete rebuild. A walk that skipped entries would bake
+	// the gaps into a well-formed index that later reads never rebuild.
+	if malformed && !skipped {
+		if writeErr := DefaultConfig.writeTemplatesIndexLocked(index); writeErr != nil {
+			DefaultConfig.Logger.Error().Msgf("failed to write rebuilt templates index %q: %v", indexFile, writeErr)
+		}
+	}
+	return index, nil
 }

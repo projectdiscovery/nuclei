@@ -8,6 +8,7 @@ import (
 
 	"github.com/miekg/dns"
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	nucleidsl "github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolinit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
@@ -101,7 +102,7 @@ http:
 			} else {
 				require.Equal(t, `{{resolve("fixture.example")}}`, values["resolved"])
 			}
-			rendered, err := render.Render(render.Input{Text: `{{resolve("fixture.example")}}`, Options: options})
+			rendered, err := render.Render(render.Input{Text: `{{resolve("fixture.example")}}`, EvalContext: &nucleidsl.EvalContext{Options: options}})
 			if !denied {
 				require.NoError(t, err)
 				require.Equal(t, "127.0.0.1", rendered.Text)

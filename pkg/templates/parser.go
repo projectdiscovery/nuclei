@@ -36,6 +36,10 @@ type Parser struct {
 
 	compiledTemplatesLoadGroup singleflight.Group
 
+	// remoteSnapshots holds accepted remote template responses per validation
+	// policy so stores sharing this parser avoid refetching the same URL.
+	remoteSnapshots map[string]*utils.RemoteTemplateSnapshots
+
 	sync.Mutex
 }
 
@@ -83,6 +87,23 @@ func (p *Parser) Purge() {
 	defer p.Unlock()
 	p.parsedTemplatesCache.Purge()
 	p.compiledTemplatesCache.Purge()
+	p.remoteSnapshots = nil
+}
+
+// RemoteSnapshots returns the remote template snapshot store shared by all
+// callers using this parser under the same validation policy.
+func (p *Parser) RemoteSnapshots(policyKey string) *utils.RemoteTemplateSnapshots {
+	p.Lock()
+	defer p.Unlock()
+	if p.remoteSnapshots == nil {
+		p.remoteSnapshots = make(map[string]*utils.RemoteTemplateSnapshots)
+	}
+	snapshots, ok := p.remoteSnapshots[policyKey]
+	if !ok {
+		snapshots = &utils.RemoteTemplateSnapshots{}
+		p.remoteSnapshots[policyKey] = snapshots
+	}
+	return snapshots
 }
 
 // PurgeCompiled releases execution-specific compiled templates without
@@ -173,6 +194,10 @@ func MatchLoadFilters(template *Template, templatePath string, tagFilter *TagFil
 
 // ParseTemplate parses a template and returns a *templates.Template structure
 func (p *Parser) ParseTemplate(templatePath string, catalog catalog.Catalog) (any, error) {
+	if utils.ShouldBypassTemplateCache(templatePath, catalog) {
+		return p.parseTemplate(templatePath, catalog)
+	}
+
 	cached, _, err := p.parsedTemplatesCache.HasForSyntax(templatePath, p.NoStrictSyntax)
 	if cached != nil && !fileutil.FileExists(templatePath) {
 		// A source without local bytes has nothing on disk to compare against.
@@ -196,7 +221,7 @@ func (p *Parser) ParseTemplate(templatePath string, catalog catalog.Catalog) (an
 		if cached != nil && len(raw) > 0 && bytes.Equal(source, raw) {
 			return cached, cachedErr
 		}
-		return p.parseTemplateData(templatePath, source)
+		return p.parseTemplateData(templatePath, source, false)
 	})
 	return loaded, loadErr
 }
@@ -210,7 +235,41 @@ func readTemplateSource(templatePath string, catalog catalog.Catalog) ([]byte, e
 	return io.ReadAll(reader)
 }
 
-func (p *Parser) parseTemplateData(templatePath string, sourceData []byte) (any, error) {
+
+func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (any, error) {
+	bypassCache := utils.ShouldBypassTemplateCache(templatePath, catalog)
+	var sourceData []byte
+	var err error
+	if bypassCache {
+		if snapStore, ok := catalog.(utils.RemoteTemplateSnapshotStore); ok {
+			if cached, found := snapStore.GetRemoteTemplateSnapshot(templatePath); found {
+				sourceData = cached
+			}
+		}
+	}
+	if sourceData == nil {
+		reader, openErr := utils.ReaderFromPathOrURL(templatePath, catalog)
+		if openErr != nil {
+			return nil, openErr
+		}
+		defer func() {
+			_ = reader.Close()
+		}()
+
+		sourceData, err = io.ReadAll(reader)
+		if err != nil {
+			return nil, err
+		}
+		if bypassCache {
+			if snapStore, ok := catalog.(utils.RemoteTemplateSnapshotStore); ok {
+				sourceData = snapStore.SetRemoteTemplateSnapshot(templatePath, sourceData)
+			}
+		}
+	}
+	return p.parseTemplateData(templatePath, sourceData, bypassCache)
+}
+
+func (p *Parser) parseTemplateData(templatePath string, sourceData []byte, bypassCache bool) (any, error) {
 	var err error
 
 	data := sourceData
@@ -250,6 +309,10 @@ func (p *Parser) parseTemplateData(templatePath string, sourceData []byte) (any,
 	}
 	if err != nil {
 		return nil, err
+	}
+
+	if bypassCache {
+		return template, nil
 	}
 
 	if cacheSource {

@@ -1631,6 +1631,21 @@ This allows matching on them later for multi-request conditions.
 
 <div class="dd">
 
+<code>retry-after</code>  <i>bool</i>
+
+</div>
+<div class="dt">
+
+RetryAfter sends the request again when the host answers 429 or 503 with
+a Retry-After header, after waiting what the header asks for. Off by
+default, so a template that matches a rate-limit status still sees it.
+
+</div>
+
+<hr />
+
+<div class="dd">
+
 <code>stop-at-first-match</code>  <i>bool</i>
 
 </div>
@@ -2520,6 +2535,33 @@ xpath:
 
 <div class="dd">
 
+<code>offset</code>  <i>matchers.int</i>
+
+</div>
+<div class="dt">
+
+Offset is an optional byte index where the matcher must match.
+When set, word/binary values must appear exactly at this offset, and
+regex matches must start at this offset. When omitted, matching uses
+the default anywhere-in-corpus behavior.
+
+
+
+Examples:
+
+
+```yaml
+# Match MZ magic at start of file
+offset: 0
+```
+
+
+</div>
+
+<hr />
+
+<div class="dd">
+
 <code>prompt</code>  <i>string</i>
 
 </div>
@@ -2577,13 +2619,14 @@ matcher. Defaults to yes/no.
 
 <div class="dd">
 
-<code>min-confidence</code>  <i>float64</i>
+<code>min-confidence</code>  <i>matchers.float64</i>
 
 </div>
 <div class="dt">
 
 MinConfidence is the minimum confidence (0-1) an llm verdict needs to
-count as a match. Defaults to 0.
+count as a match. Defaults to 0.5. Set it to 0 to accept any stated
+confidence. A verdict that states no confidence never matches.
 
 </div>
 
@@ -3148,6 +3191,7 @@ Part Definitions:
 - <code>matched</code> - Matched is the input which was matched upon
 - <code>path</code> - Path is the path of file on local filesystem
 - <code>type</code> - Type is the type of request made
+- <code>filesize</code> - Size of the file content in bytes, after decompression
 - <code>raw,body,all,data</code> - Raw contains the raw file contents
 
 <hr />
@@ -4600,6 +4644,21 @@ description: |
 
  	 If present, specifies the WHOIS server to execute the Request on.
    Otherwise, nil enables bootstrapping
+
+</div>
+
+<hr />
+
+<div class="dd">
+
+<code>retries</code>  <i>whois.int</i>
+
+</div>
+<div class="dt">
+
+Retries is the number of times the query is sent again when it fails.
+
+Defaults to the scan's retries value. A cancelled scan is not retried.
 
 </div>
 
