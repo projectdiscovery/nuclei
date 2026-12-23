@@ -234,11 +234,10 @@ func (r *Runner) parseResults(output []byte, err error) ([]string, error) {
 		}
 	}
 
-	if (data == "" || len(parts) == 0) && err != nil {
-		if data == "" {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: %v", err, data)
+	// data is trimmed, so an empty parts list means an empty data string: one
+	// check covers both, and a failed run that wrote results still returns them.
+	if data == "" && err != nil {
+		return nil, err
 	}
 
 	return parts, nil
