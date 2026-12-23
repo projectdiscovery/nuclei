@@ -1,8 +1,6 @@
 package output
 
 import (
-	"fmt"
-
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	json "github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
@@ -11,18 +9,22 @@ import (
 func (w *StandardWriter) formatJSON(output *ResultEvent) ([]byte, error) {
 	// Normalize on the shared event: the exporters that run after the writer
 	// (mongo, for one) cannot encode map[interface{}]interface{} values, and
-	// this must not depend on -omit-raw.
+	// this must not depend on -omit-raw. ToJSONMap is the conversion
+	// MarshalJSON uses, so a key that collides once stringified is an error and
+	// a .nan or .inf in metadata becomes text instead of failing the result.
 	if len(output.Info.Metadata) > 0 {
-		if _, err := types.ToJSONMap(output.Info.Metadata); err != nil {
+		converted, err := types.ToJSONMap(output.Info.Metadata)
+		if err != nil {
 			return nil, err
 		}
-		output.Info.Metadata = sanitizeMetadataForJSON(output.Info.Metadata)
+		output.Info.Metadata = converted
 	}
 	if len(output.Metadata) > 0 {
-		if _, err := types.ToJSONMap(output.Metadata); err != nil {
+		converted, err := types.ToJSONMap(output.Metadata)
+		if err != nil {
 			return nil, err
 		}
-		output.Metadata = sanitizeMetadataForJSON(output.Metadata)
+		output.Metadata = converted
 	}
 	if !w.jsonReqResp { // don't show request-response in json if not asked
 		// The event is shared with the issue trackers and exporters that run
@@ -43,41 +45,3 @@ func (w *StandardWriter) formatJSON(output *ResultEvent) ([]byte, error) {
 	return json.Marshal((*plainResultEvent)(output))
 }
 
-// sanitizeMetadataForJSON normalizes any map[interface{}]interface{} or nested
-// collections in metadata to map[string]interface{}, ensuring JSON encoders
-// (such as sonic or standard encoding/json) can serialize them without error (#7971).
-func sanitizeMetadataForJSON(m map[string]interface{}) map[string]interface{} {
-	if len(m) == 0 {
-		return m
-	}
-	sanitized := sanitizeJSONValue(m)
-	if res, ok := sanitized.(map[string]interface{}); ok {
-		return res
-	}
-	return m
-}
-
-func sanitizeJSONValue(v interface{}) interface{} {
-	switch typed := v.(type) {
-	case map[interface{}]interface{}:
-		converted := make(map[string]interface{}, len(typed))
-		for k, val := range typed {
-			converted[fmt.Sprint(k)] = sanitizeJSONValue(val)
-		}
-		return converted
-	case map[string]interface{}:
-		converted := make(map[string]interface{}, len(typed))
-		for k, val := range typed {
-			converted[k] = sanitizeJSONValue(val)
-		}
-		return converted
-	case []interface{}:
-		converted := make([]interface{}, len(typed))
-		for i, val := range typed {
-			converted[i] = sanitizeJSONValue(val)
-		}
-		return converted
-	default:
-		return v
-	}
-}
