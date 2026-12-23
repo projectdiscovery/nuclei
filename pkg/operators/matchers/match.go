@@ -2,6 +2,7 @@ package matchers
 
 import (
 	"os"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -9,12 +10,11 @@ import (
 	"github.com/antchfx/htmlquery"
 	"github.com/antchfx/xmlquery"
 	"github.com/projectdiscovery/govaluate"
-	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/xmldecl"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
-	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dslmarkers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 )
@@ -62,9 +62,28 @@ func (matcher *Matcher) MatchWords(corpus string, data map[string]interface{}) (
 }
 
 // MatchWordsWithOptions matches words with the current scan's DSL network policy.
-func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]interface{}, options *types.Options) (bool, []string) {
-	if matcher.CaseInsensitive {
-		if len(corpus) < 64 {
+func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]interface{}, ctx *dsl.EvalContext) (bool, []string) {
+	return matcher.MatchWordsAt(corpus, data, ctx, 0)
+}
+
+// MatchWordsAt matches words against a corpus that starts at byte position
+// base of the full response, so Offset stays absolute when the response is
+// matched in chunks.
+func (matcher *Matcher) MatchWordsAt(corpus string, data map[string]interface{}, ctx *dsl.EvalContext, base int) (bool, []string) {
+	// A hex matcher holds two kinds of word. One that decoded is a byte pattern,
+	// folded on its ASCII letters only (see toLowerASCII). One that did not
+	// decode is text, folded the way a plain word matcher folds it. So the corpus
+	// is folded for the byte patterns first, and for the text words on first use.
+	var textCorpus string
+	textCorpusFolded := false
+	// With Offset set, the corpus keeps its bytes so that offsets stay valid:
+	// lowercasing can change the length, and the fold comparison below ignores
+	// case instead.
+	if matcher.CaseInsensitive && matcher.Offset == nil {
+		if matcher.Encoding == "hex" {
+			// The corpus is folded the way the hex words are; see toLowerASCII.
+			corpus = toLowerASCII(corpus)
+		} else if len(corpus) < 64 {
 			// On a short corpus, the scan below costs more than it saves.
 			corpus = strings.ToLower(corpus)
 		} else if n, upper := asciiPrefixLen(corpus); n < len(corpus) {
@@ -73,7 +92,7 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 			// With many words, the cost of each word on the fold path is more
 			// than the cost of one lowercase copy.
 			if words := len(matcher.Words); words > 0 && words <= 32 && words <= len(corpus)/16 {
-				return matcher.matchWordsFold(corpus, data, options)
+				return matcher.matchWordsFold(corpus, data, ctx)
 			}
 			corpus = toLowerASCII(corpus)
 		}
@@ -82,13 +101,16 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 	}
 
 	var matchedWords []string
+	skippedEmpty := false
+	evaluated := false
 	// Iterate over all the words accepted as valid
 	for i, word := range matcher.Words {
 		if data == nil {
 			data = make(map[string]interface{})
 		}
 
-		result, err := render.Render(render.Input{Text: word, Values: data, Options: options})
+		rawWord := word
+		result, err := render.Render(render.Input{Text: word, Values: data, EvalContext: ctx})
 		if err != nil {
 			gologger.Warning().Msgf("Error while evaluating word matcher: %q", word)
 			if matcher.condition == ANDCondition {
@@ -97,11 +119,52 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 		} else {
 			word = result.Text
 		}
+		// A word that carried a placeholder and rendered to nothing is not a
+		// check: the empty string is contained in every corpus, so such a
+		// matcher reports a finding on every target. A word written empty in the
+		// template is a different case and keeps its always-true behavior.
+		// A negative matcher skips the empty word so the remaining words decide
+		// the condition. The end of the loop returns true for AND, and for a
+		// matcher with no other words, so negation does not match every response.
+		if word == "" && rawWord != "" {
+			if matcher.Negative {
+				skippedEmpty = true
+				continue
+			}
+			if matcher.condition == ANDCondition {
+				return false, []string{}
+			}
+			continue
+		}
+		evaluated = true
+		corpusForWord := corpus
 		if matcher.CaseInsensitive {
-			word = strings.ToLower(word)
+			if matcher.Encoding == "hex" && matcher.isHexWord(i) {
+				// Fold the decoded bytes, never strings.ToLower; see toLowerASCII.
+				word = toLowerASCII(word)
+			} else {
+				word = strings.ToLower(word)
+				if matcher.Encoding == "hex" && matcher.Offset == nil {
+					// A word that did not decode is text, so it is compared with the
+					// corpus folded the way a plain word matcher folds it.
+					if !textCorpusFolded {
+						textCorpus = strings.ToLower(corpus)
+						textCorpusFolded = true
+					}
+					corpusForWord = textCorpus
+				}
+			}
 		}
 		// Continue if the word doesn't match
-		if !strings.Contains(corpus, word) {
+		matched := matcher.matchStringAt(corpusForWord, word, base)
+		if matcher.CaseInsensitive && matcher.Offset != nil {
+			if matcher.Encoding == "hex" && matcher.isHexWord(i) {
+				matched = matcher.matchFoldASCIIAt(corpus, word, base)
+			} else {
+				matched = matcher.matchFoldStringAt(corpus, word, base)
+			}
+		}
+		if !matched {
 			// If we are in an AND request and a match failed,
 			// return false as the AND condition fails on any single mismatch.
 			switch matcher.condition {
@@ -123,31 +186,41 @@ func (matcher *Matcher) MatchWordsWithOptions(corpus string, data map[string]int
 			return true, matchedWords
 		}
 	}
+	// Under AND every remaining word matched if the loop got here, so the
+	// condition is true despite the skipped word. A matcher with no evaluated
+	// word also returns true here, so Result stays false instead of matching
+	// every response.
+	if skippedEmpty && matcher.Negative && (matcher.condition == ANDCondition || !evaluated) {
+		return true, matchedWords
+	}
 	if len(matchedWords) > 0 && matcher.MatchAll {
 		return true, matchedWords
 	}
 	return false, []string{}
 }
 
-// matchWordsFold is MatchWordsWithOptions for a case-insensitive matcher on an
+// matchWordsFold is MatchWordsAt for a case-insensitive matcher on an
 // ASCII corpus that has upper case letters. The first word folds case during
 // the search, so that a match does not need a lowercase copy of the corpus.
 // The other words search a lowercase copy, because each fold search scans the
-// corpus again. The loop is a copy of the loop in MatchWordsWithOptions: a
+// corpus again. The loop is a copy of the loop in MatchWordsAt: a
 // shared loop made all matchers slower.
-func (matcher *Matcher) matchWordsFold(corpus string, data map[string]interface{}, options *types.Options) (bool, []string) {
+func (matcher *Matcher) matchWordsFold(corpus string, data map[string]interface{}, ctx *dsl.EvalContext) (bool, []string) {
 	// lowered is the lowercase copy of the corpus. The corpus is not empty, so
 	// an empty lowered means that no copy exists yet.
 	var lowered string
 
 	var matchedWords []string
+	skippedEmpty := false
+	evaluated := false
 	// Iterate over all the words accepted as valid
 	for i, word := range matcher.Words {
 		if data == nil {
 			data = make(map[string]interface{})
 		}
 
-		result, err := render.Render(render.Input{Text: word, Values: data, Options: options})
+		rawWord := word
+		result, err := render.Render(render.Input{Text: word, Values: data, EvalContext: ctx})
 		if err != nil {
 			gologger.Warning().Msgf("Error while evaluating word matcher: %q", word)
 			if matcher.condition == ANDCondition {
@@ -156,6 +229,19 @@ func (matcher *Matcher) matchWordsFold(corpus string, data map[string]interface{
 		} else {
 			word = result.Text
 		}
+		// A word that rendered to nothing matches every corpus, so it is skipped
+		// here the same way it is in MatchWordsWithOptions.
+		if word == "" && rawWord != "" {
+			if matcher.Negative {
+				skippedEmpty = true
+				continue
+			}
+			if matcher.condition == ANDCondition {
+				return false, []string{}
+			}
+			continue
+		}
+		evaluated = true
 		word = strings.ToLower(word)
 
 		var found bool
@@ -193,6 +279,13 @@ func (matcher *Matcher) matchWordsFold(corpus string, data map[string]interface{
 			return true, matchedWords
 		}
 	}
+	// Under AND every remaining word matched if the loop got here, so the
+	// condition is true despite the skipped word. A matcher with no evaluated
+	// word also returns true here, so Result stays false instead of matching
+	// every response.
+	if skippedEmpty && matcher.Negative && (matcher.condition == ANDCondition || !evaluated) {
+		return true, matchedWords
+	}
 	if len(matchedWords) > 0 && matcher.MatchAll {
 		return true, matchedWords
 	}
@@ -201,36 +294,18 @@ func (matcher *Matcher) matchWordsFold(corpus string, data map[string]interface{
 
 // MatchRegex matches a regex check against a corpus
 func (matcher *Matcher) MatchRegex(corpus string) (bool, []string) {
+	return matcher.MatchRegexAt(corpus, 0)
+}
+
+// MatchRegexAt matches regexes against a corpus that starts at byte position
+// base of the full response, so Offset stays absolute when the response is
+// matched in chunks.
+func (matcher *Matcher) MatchRegexAt(corpus string, base int) (bool, []string) {
 	var matchedRegexes []string
 	// Iterate over all the regexes accepted as valid
 	for i, regex := range matcher.regexCompiled {
-		// Literal prefix short-circuit
-		rstr := regex.String()
-		if !strings.Contains(rstr, "(?i") { // covers (?i) and (?i:
-			if prefix, ok := regex.LiteralPrefix(); ok && prefix != "" {
-				if !strings.Contains(corpus, prefix) {
-					switch matcher.condition {
-					case ANDCondition:
-						return false, []string{}
-					case ORCondition:
-						continue
-					}
-				}
-			}
-		}
-
-		// Fast OR-path: return first match without full scan
-		if matcher.condition == ORCondition && !matcher.MatchAll {
-			m := regex.FindAllString(corpus, 1)
-			if len(m) == 0 {
-				continue
-			}
-			return true, m
-		}
-
-		// Single scan: get all matches directly
-		currentMatches := regex.FindAllString(corpus, -1)
-		if len(currentMatches) == 0 {
+		currentMatches, matched := matcher.findRegexMatches(corpus, i, regex, base)
+		if !matched {
 			switch matcher.condition {
 			case ANDCondition:
 				return false, []string{}
@@ -239,7 +314,10 @@ func (matcher *Matcher) MatchRegex(corpus string) (bool, []string) {
 			}
 		}
 
-		// If the condition was an OR (and MatchAll true), we still need to gather all
+		// If the condition was an OR, return on the first match.
+		if matcher.condition == ORCondition && !matcher.MatchAll {
+			return true, currentMatches
+		}
 		matchedRegexes = append(matchedRegexes, currentMatches...)
 
 		// If we are at the end of the regex, return with true
@@ -253,12 +331,98 @@ func (matcher *Matcher) MatchRegex(corpus string) (bool, []string) {
 	return false, []string{}
 }
 
+func (matcher *Matcher) findRegexMatches(corpus string, index int, regex *regexp.Regexp, base int) ([]string, bool) {
+	if matcher.Offset != nil {
+		return matcher.findRegexMatchAtOffset(corpus, index, regex, *matcher.Offset-base)
+	}
+
+	// Literal prefix short-circuit
+	rstr := regex.String()
+	if !strings.Contains(rstr, "(?i") { // covers (?i) and (?i:
+		if prefix, ok := regex.LiteralPrefix(); ok && prefix != "" {
+			if !strings.Contains(corpus, prefix) {
+				return nil, false
+			}
+		}
+	}
+
+	if matcher.condition == ORCondition && !matcher.MatchAll {
+		m := regex.FindAllString(corpus, 1)
+		if len(m) == 0 {
+			return nil, false
+		}
+		return m, true
+	}
+
+	currentMatches := regex.FindAllString(corpus, -1)
+	if len(currentMatches) == 0 {
+		return nil, false
+	}
+	return currentMatches, true
+}
+
+// findRegexMatchAtOffset reports whether the regex has a match starting exactly
+// at offset, which is matcher.Offset made relative to the corpus. Scanning the corpus for every match is both wasteful and
+// wrong here: leftmost matching hides overlapping candidates, so a regex like
+// `ab|b` against `ab` never reports the `b` starting at offset 1. Instead the
+// anchored variant of the regex is run once over the corpus suffix that starts
+// one rune before the offset, which keeps ^, \A and word boundaries evaluated
+// against the original surrounding bytes.
+func (matcher *Matcher) findRegexMatchAtOffset(corpus string, index int, regex *regexp.Regexp, offset int) ([]string, bool) {
+	if offset < 0 || offset > len(corpus) {
+		return nil, false
+	}
+	anchored := matcher.offsetRegex(index, regex, offset)
+	if anchored == nil {
+		return nil, false
+	}
+
+	start := offset
+	if offset > 0 {
+		_, backward := utf8.DecodeLastRuneInString(corpus[:offset])
+		start = offset - backward
+		// a match can only begin on a rune boundary, so an offset landing
+		// inside a multi byte rune never matches
+		if _, forward := utf8.DecodeRuneInString(corpus[start:]); forward != backward {
+			return nil, false
+		}
+	}
+
+	loc := anchored.FindStringIndex(corpus[start:])
+	if loc == nil {
+		return nil, false
+	}
+	return []string{corpus[offset : start+loc[1]]}, true
+}
+
+// offsetRegex returns the anchored variant of the regex at the given index,
+// compiling it on demand when the matcher was not compiled with an offset or
+// when the relative offset needs the other variant (offset 0 in a later chunk).
+func (matcher *Matcher) offsetRegex(index int, regex *regexp.Regexp, offset int) *regexp.Regexp {
+	sameVariant := matcher.Offset != nil && (*matcher.Offset > 0) == (offset > 0)
+	if sameVariant && index >= 0 && index < len(matcher.offsetRegexCompiled) {
+		return matcher.offsetRegexCompiled[index]
+	}
+	compiled, err := compileOffsetRegex(regex.String(), offset)
+	if err != nil {
+		return nil
+	}
+	return compiled
+}
+
 // MatchBinary matches a binary check against a corpus
 func (matcher *Matcher) MatchBinary(corpus string) (bool, []string) {
+	return matcher.MatchBinaryAt(corpus, 0)
+}
+
+// MatchBinaryAt matches binary values against a corpus that starts at byte
+// position base of the full response, so Offset stays absolute when the
+// response is matched in chunks.
+func (matcher *Matcher) MatchBinaryAt(corpus string, base int) (bool, []string) {
 	var matchedBinary []string
 	// Iterate over all the words accepted as valid
 	for i, binary := range matcher.binaryDecoded {
-		if !strings.Contains(corpus, binary) {
+		if !matcher.matchStringAt(corpus, binary, base) {
 			// If we are in an AND request and a match failed,
 			// return false as the AND condition fails on any single mismatch.
 			switch matcher.condition {
@@ -288,21 +452,68 @@ func (matcher *Matcher) MatchBinary(corpus string) (bool, []string) {
 	return false, []string{}
 }
 
+// matchStringAt reports whether needle is present in corpus, optionally pinned
+// to matcher.Offset when that field is set. base is the position of corpus in
+// the full response.
+func (matcher *Matcher) matchStringAt(corpus, needle string, base int) bool {
+	if matcher.Offset == nil {
+		return strings.Contains(corpus, needle)
+	}
+	offset := *matcher.Offset - base
+	if offset < 0 || offset > len(corpus) || offset+len(needle) > len(corpus) {
+		return false
+	}
+	return corpus[offset:offset+len(needle)] == needle
+}
+
+// matchFoldStringAt compares the same number of Unicode code points at the
+// configured byte offset without lowercasing the corpus and shifting offsets.
+func (matcher *Matcher) matchFoldStringAt(corpus, needle string, base int) bool {
+	offset := *matcher.Offset - base
+	if offset < 0 || offset > len(corpus) {
+		return false
+	}
+	end := offset
+	for range needle {
+		if end == len(corpus) {
+			return false
+		}
+		_, size := utf8.DecodeRuneInString(corpus[end:])
+		end += size
+	}
+	return strings.EqualFold(corpus[offset:end], needle)
+}
+
+// matchFoldASCIIAt is matchFoldStringAt for a hex word, which is a byte
+// pattern: it folds only ASCII letters, since EqualFold reads the bytes as
+// UTF-8 and treats every invalid byte as the same character. needle is already
+// folded.
+func (matcher *Matcher) matchFoldASCIIAt(corpus, needle string, base int) bool {
+	offset := *matcher.Offset - base
+	if offset < 0 || offset > len(corpus) || offset+len(needle) > len(corpus) {
+		return false
+	}
+	return toLowerASCII(corpus[offset:offset+len(needle)]) == needle
+}
+
 // MatchDSL matches on a generic map result
 func (matcher *Matcher) MatchDSL(data map[string]interface{}) bool {
 	return matcher.MatchDSLWithOptions(data, nil)
 }
 
 // MatchDSLWithOptions evaluates cached expressions with the current scan's policy.
-func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, options *types.Options) bool {
+func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *dsl.EvalContext) bool {
 	logExpressionEvaluationFailure := func(matcherName string, err error) {
 		gologger.Warning().Msgf("Could not evaluate expression: %s, error: %s", matcherName, err.Error())
 	}
 
 	// Iterate over all the expressions accepted as valid
-	for i, expression := range matcher.dslCompiled {
-		if varErr := expressions.ContainsUnresolvedVariables(expression.String()); varErr != nil {
-			resolvedExpression, err := resolveDSLStringMarkers(expression.String(), data, options)
+	for i, compiledExpression := range matcher.dslCompiled {
+		expression := compiledExpression
+		source := expression.String()
+		values := data
+		if dslmarkers.HasMarkers(source) {
+			resolvedExpression, bindingSource, emptyNeedle, err := dslmarkers.ResolveForMatchWithSource(source, data, ctx)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
 				if matcher.condition == ANDCondition {
@@ -310,6 +521,23 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, options
 				}
 				continue
 			}
+			// An empty needle is not a check. A marker that rendered to the empty
+			// string leaves contains(body, '') or regex(''), which is true for every
+			// response, so the expression cannot decide a match: it is skipped
+			// under or and fails under and. A negative matcher keeps the old path,
+			// because inverting a match that was never a check would turn it into
+			// one that matches everything.
+			if emptyNeedle && !matcher.Negative {
+				if matcher.condition == ANDCondition {
+					return false
+				}
+				continue
+			}
+			// A resolved marker is a string, and compiling its literal again would
+			// read a date-shaped value as a TIME constant, so the literal is bound
+			// as a string parameter instead. A literal the template wrote stays a
+			// TIME constant, as the expression language reads it.
+			resolvedExpression, values = dslmarkers.BindTimeLiterals(bindingSource, resolvedExpression, data, compiledExpression.Vars())
 			expression, err = govaluate.NewEvaluableExpressionWithFunctions(resolvedExpression, dsl.HelperFunctions)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)
@@ -320,7 +548,7 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, options
 			}
 		}
 
-		result, err := dsl.EvalWithOptions(expression, data, options)
+		result, err := dsl.EvalWithContext(expression, values, ctx)
 		if err != nil {
 			if matcher.condition == ANDCondition {
 				return false
@@ -559,6 +787,12 @@ func toLowerFrom(s string, n int, upper bool) string {
 	return b.String()
 }
 
+// isHexWord reports whether the word at i decoded from hex, so it is a byte
+// pattern rather than text.
+func (matcher *Matcher) isHexWord(i int) bool {
+	return i < len(matcher.hexWords) && matcher.hexWords[i]
+}
+
 // isASCII reports whether s has only ASCII bytes.
 func isASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
@@ -635,13 +869,20 @@ func containsFoldASCII(s, word string) (found bool, lowered string) {
 	return false, ""
 }
 
-// toLowerASCII returns s, which holds only ASCII and an upper case letter, in
-// lowercase. It converts 64 bytes at a time in a local buffer, so the cost
-// does not depend on how many letters change.
+// toLowerASCII returns s with its ASCII upper case letters folded to lower
+// case and every other byte left as it is. It converts 64 bytes at a time in a
+// local buffer, so the cost does not depend on how many letters change. A hex
+// word is a byte pattern, so it folds with this instead of strings.ToLower:
+// that decodes the bytes as UTF-8, replaces each byte above 0x7F that is not
+// part of a valid sequence with U+FFFD, and remaps the ones that are, so the
+// pattern stops describing the bytes the template encoded.
 func toLowerASCII(s string) string {
 	pos := 0
 	for pos < len(s) && (s[pos] < 'A' || s[pos] > 'Z') {
 		pos++
+	}
+	if pos == len(s) {
+		return s
 	}
 	var b strings.Builder
 	b.Grow(len(s))

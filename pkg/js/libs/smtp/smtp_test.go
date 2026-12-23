@@ -24,7 +24,10 @@ func TestSendMailDeliversTheMessage(t *testing.T) {
 	received := serveOneSMTPSession(listener)
 	client := newSMTPClientForTest(t, context.Background(), listener.Addr().String())
 
-	msg := (&SMTPMessage{}).From("scanner@example.com").To("admin@example.org").Subject("hello").Body([]byte("world"))
+	msg, err := (&SMTPMessage{}).From("scanner@example.com").To("admin@example.org").Subject("hello").Body(goja.New().ToValue("world"))
+	if err != nil {
+		t.Fatalf("Body() = %v", err)
+	}
 	sent, err := client.SendMail(msg)
 	if err != nil || !sent {
 		t.Fatalf("SendMail() = %v, %v; want true, nil", sent, err)

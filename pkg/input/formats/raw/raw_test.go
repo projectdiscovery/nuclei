@@ -117,3 +117,35 @@ func TestFormatInterface(t *testing.T) {
 	var format formats.Format = New()
 	require.Equal(t, "http", format.Name())
 }
+
+func TestParseStripsLeadingUTF8BOM(t *testing.T) {
+	t.Run("bom before request line", func(t *testing.T) {
+		got := parseAll(t, "\xef\xbb\xbfGET /api/items HTTP/1.1\r\nHost: example.com\r\n\r\n")
+		require.Len(t, got, 1)
+		require.Equal(t, "GET", got[0].Request.Method)
+		require.Equal(t, "https://example.com/api/items", got[0].URL.String())
+	})
+
+	t.Run("bom before leading separator", func(t *testing.T) {
+		got := parseAll(t, "\xef\xbb\xbf### first request\r\nGET /api/items HTTP/1.1\r\nHost: example.com\r\n\r\n")
+		require.Len(t, got, 1)
+		require.Equal(t, "GET", got[0].Request.Method)
+		require.Equal(t, "https://example.com/api/items", got[0].URL.String())
+	})
+}
+
+func TestParseCRLFTerminatesHeadersCleanly(t *testing.T) {
+	t.Run("crlf requests without blank line before separator or eof", func(t *testing.T) {
+		got := parseAll(t, "GET /one HTTP/1.1\r\nHost: example.com\r\n###\r\nGET /two HTTP/1.1\r\nHost: example.com\r\n")
+		require.Len(t, got, 2)
+		require.Equal(t, "GET /one HTTP/1.1\r\nHost: example.com\r\n\r\n", got[0].Request.Raw)
+		require.Equal(t, "GET /two HTTP/1.1\r\nHost: example.com\r\n\r\n", got[1].Request.Raw)
+	})
+
+	t.Run("crlf single-line absolute requests", func(t *testing.T) {
+		got := parseAll(t, "GET https://example.com/one HTTP/1.1\r\n###\r\nGET https://example.com/two HTTP/1.1\r\n")
+		require.Len(t, got, 2)
+		require.Equal(t, "GET https://example.com/one HTTP/1.1\r\n\r\n", got[0].Request.Raw)
+		require.Equal(t, "GET https://example.com/two HTTP/1.1\r\n\r\n", got[1].Request.Raw)
+	})
+}
