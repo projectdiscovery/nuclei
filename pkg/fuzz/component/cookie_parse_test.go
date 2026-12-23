@@ -28,6 +28,16 @@ func TestCookieComponentKeepsEveryCookie(t *testing.T) {
 			want:   `sid=abczz; session=good`,
 		},
 		{
+			name:   "same name with a space before the equals sign",
+			header: `sid=abc; session =good; session={"x":1}`,
+			want:   `sid=abczz; session=good`,
+		},
+		{
+			name:   "same name without a value",
+			header: `sid=abc; session; session={"x":1}`,
+			want:   `sid=abczz; session=`,
+		},
+		{
 			name:   "cookie text in a quoted value",
 			header: `sid=abc; consent="x; consent=off; z=y"; lang=en`,
 			want:   `sid=abczz; consent="x; consent=off; z=y"; lang=en`,

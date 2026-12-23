@@ -44,14 +44,16 @@ func (c *Cookie) Parse(req *retryablehttp.Request) (bool, error) {
 	accepted := make(map[string]bool)
 	for _, header := range req.Header.Values("Cookie") {
 		for _, pair := range httputil.SplitCookieHeader(header) {
-			// Of cookies with the same name, one that Go accepts wins.
-			if cookies, err := http.ParseCookie(pair); err == nil && len(cookies) == 1 {
-				parsedCookies.Set(cookies[0].Name, cookies[0].Value)
-				accepted[cookies[0].Name] = true
+			name, value, _ := strings.Cut(textproto.TrimString(pair), "=")
+			name = textproto.TrimString(name)
+			if name == "" {
 				continue
 			}
-			name, value, _ := strings.Cut(textproto.TrimString(pair), "=")
-			if name = textproto.TrimString(name); name != "" && !accepted[name] {
+			// Of cookies with the same name, one that Go accepts wins.
+			if cookies, err := http.ParseCookie(name + "=" + value); err == nil && len(cookies) == 1 {
+				parsedCookies.Set(name, cookies[0].Value)
+				accepted[name] = true
+			} else if !accepted[name] {
 				parsedCookies.Set(name, value)
 			}
 		}
