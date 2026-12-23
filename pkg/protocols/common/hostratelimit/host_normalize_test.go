@@ -67,7 +67,7 @@ func TestNormalizeHostPortEdgeCases(t *testing.T) {
 func TestNormalizeHostPortZoneEscapes(t *testing.T) {
 	// a zone identifier can itself contain a percent sign, and only the address
 	// in front of the first one is case insensitive
-	if got, want := lowerHost("fe80::1%Eth%2"), "fe80::1%Eth%2"; got != want {
+	if got, want := lowerHost("fe80::1%Eth%2", true), "fe80::1%Eth%2"; got != want {
 		t.Errorf("lowerHost = [%s], want [%s]", got, want)
 	}
 

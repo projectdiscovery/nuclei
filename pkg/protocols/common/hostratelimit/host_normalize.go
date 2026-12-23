@@ -11,8 +11,24 @@ import (
 // NormalizeHostPort extracts and normalizes "hostname:port" from a URL or
 // host[:port] string. Default ports (80/443) are derived from the scheme when
 // missing. It is shared by the per-host rate limit pool and the HTTP-to-HTTPS
-// port tracker so that both group entries by the same key.
+// port tracker so that both group entries by the same key. A host name loses
+// one trailing dot, the fully qualified spelling of the same name, so a target
+// list holding both draws one per-host budget.
 func NormalizeHostPort(rawURL string) string {
+	return normalizeHostPort(rawURL, true)
+}
+
+// NormalizeHostPortExact is NormalizeHostPort without that fold: the trailing
+// dot stays, so the two spellings get two keys. A caller that drops a target for
+// the rest of the scan has to use it. The dialer resolves a name with a trailing
+// dot as absolute and does not apply the search domains to it, so with
+// system-resolvers and a search domain configured, "service" and "service." can
+// be two different endpoints, and a failure at one must not skip the other.
+func NormalizeHostPortExact(rawURL string) string {
+	return normalizeHostPort(rawURL, false)
+}
+
+func normalizeHostPort(rawURL string, foldFQDN bool) string {
 	if rawURL == "" {
 		return ""
 	}
@@ -20,7 +36,7 @@ func NormalizeHostPort(rawURL string) string {
 	parsed, err := urlutil.Parse(rawURL)
 	if err != nil {
 		// If parsing fails, try to extract host:port manually
-		return extractHostPort(rawURL)
+		return extractHostPort(rawURL, foldFQDN)
 	}
 
 	// The host is case insensitive: the same target written in two ways has to
@@ -47,7 +63,7 @@ func NormalizeHostPort(rawURL string) string {
 	}
 
 	if hostname == "" {
-		return extractHostPort(rawURL)
+		return extractHostPort(rawURL, foldFQDN)
 	}
 
 	port := parsed.Port()
@@ -58,15 +74,15 @@ func NormalizeHostPort(rawURL string) string {
 	// Return just hostname:port (no scheme prefix), with the brackets an IPv6
 	// host needs so the key is unambiguous. The parser has already decoded the
 	// zone separator, so only the brackets and the case are left to normalize.
-	return net.JoinHostPort(lowerHost(trimHostBrackets(hostname)), port)
+	return net.JoinHostPort(lowerHost(trimHostBrackets(hostname), foldFQDN), port)
 }
 
 // canonicalHost turns a host read from raw URL text into the form the key uses:
 // no brackets, the zone separator decoded and a lower case address. It is not
 // for a host the URL parser returned: that one is already decoded, and decoding
 // it again would turn the zone "25Eth0" into "Eth0".
-func canonicalHost(host string) string {
-	return lowerHost(unescapeZone(trimHostBrackets(host)))
+func canonicalHost(host string, foldFQDN bool) string {
+	return lowerHost(unescapeZone(trimHostBrackets(host)), foldFQDN)
 }
 
 // lowerHost puts a host into the form the key uses. The zone of an IPv6 link
@@ -74,10 +90,10 @@ func canonicalHost(host string) string {
 // sensitive and may itself contain a percent sign, so it is kept as written.
 // An IPv6 address is printed in the RFC 5952 form, lower case, compressed and
 // without leading zeros, so that two spellings of one address do not become
-// two buckets. A host name is lowercased and loses one trailing dot, the fully
-// qualified spelling of the same host: otherwise one target written two ways
-// lands in two buckets and draws two per-host budgets.
-func lowerHost(host string) string {
+// two buckets. A host name is lowercased, and loses one trailing dot when
+// foldFQDN says so: the fully qualified spelling then shares the bare name's
+// bucket instead of drawing a second per-host budget.
+func lowerHost(host string, foldFQDN bool) string {
 	addr, zone := host, ""
 	if i := strings.IndexByte(host, '%'); i >= 0 {
 		addr, zone = host[:i], host[i:]
@@ -86,7 +102,7 @@ func lowerHost(host string) string {
 		return parsed.String() + zone
 	}
 	// A lone "." is not a host, so it is kept rather than becoming an empty name.
-	if len(addr) > 1 {
+	if foldFQDN && len(addr) > 1 {
 		addr = strings.TrimSuffix(addr, ".")
 	}
 	return strings.ToLower(addr) + zone
@@ -109,7 +125,7 @@ func trimHostBrackets(host string) string {
 }
 
 // extractHostPort attempts to extract host:port from a string when URL parsing fails
-func extractHostPort(s string) string {
+func extractHostPort(s string, foldFQDN bool) string {
 	original := s
 	scheme := "http"
 
@@ -146,10 +162,10 @@ func extractHostPort(s string) string {
 			port = defaultPort(scheme)
 		}
 		// Return just host:port (no scheme prefix)
-		return net.JoinHostPort(canonicalHost(host), port)
+		return net.JoinHostPort(canonicalHost(host, foldFQDN), port)
 	}
 
-	return net.JoinHostPort(canonicalHost(s), defaultPort(scheme))
+	return net.JoinHostPort(canonicalHost(s, foldFQDN), defaultPort(scheme))
 }
 
 func defaultPort(scheme string) string {

@@ -7,21 +7,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestCacheTrailingDotSpellingsCountAsOneHost pins that the two spellings of one
-// host share an error budget. The cache keys hosts through
-// hostratelimit.NormalizeHostPort, so a target list holding both spellings used
-// to give one host two entries and twice the tolerance before it was skipped.
-func TestCacheTrailingDotSpellingsCountAsOneHost(t *testing.T) {
+// TestCacheKeepsTheFullyQualifiedSpellingApart pins that the error cache does
+// not fold the trailing dot. A name with a trailing dot is resolved as absolute
+// and the search domains are not applied to it, so with system-resolvers and a
+// search domain configured, "host.example.com" and "host.example.com." can be
+// two different endpoints: one of them failing must not drop the other for the
+// rest of the scan. The per-host rate limit pool still folds them, because
+// sharing a budget there only throttles.
+func TestCacheKeepsTheFullyQualifiedSpellingApart(t *testing.T) {
 	cache := New(2, DefaultMaxHostsCount, nil)
 	t.Cleanup(cache.Close)
 
 	err := errors.New("net/http: timeout awaiting response headers")
 
-	cache.MarkFailed(protoType, newCtxArgs("http://host.example.com"), err)
+	cache.MarkFailed(protoType, newCtxArgs("http://host.example.com."), err)
 	cache.MarkFailed(protoType, newCtxArgs("http://host.example.com."), err)
 
-	require.True(t, cache.Check(protoType, newCtxArgs("http://host.example.com")),
-		"both spellings must count toward one host's error budget")
 	require.True(t, cache.Check(protoType, newCtxArgs("http://host.example.com.")),
-		"the fully qualified spelling must see the same entry")
+		"the spelling that failed twice must be skipped")
+	require.False(t, cache.Check(protoType, newCtxArgs("http://host.example.com")),
+		"the other spelling must still be tried")
 }
