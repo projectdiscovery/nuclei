@@ -144,6 +144,16 @@ func TestDetectSMBGhostRejectsInvalidNetBIOSHeader(t *testing.T) {
 		require.Error(t, err)
 		require.False(t, vuln)
 	})
+
+	t.Run("length below minimum rejected", func(t *testing.T) {
+		host, port := startSMBGhostTestServer(t, func(c net.Conn) {
+			_, _ = c.Write(append([]byte{0x00, 0x00, 0x00, 0x10}, make([]byte, 0x10)...))
+		})
+
+		vuln, err := detectSMBGhost(context.Background(), execID, host, port)
+		require.Error(t, err)
+		require.False(t, vuln)
+	})
 }
 
 func TestDetectSMBGhostRespectsContextCancellation(t *testing.T) {

@@ -52,15 +52,15 @@ func detectSMBGhost(ctx context.Context, executionId string, host string, port i
 		_ = conn.Close()
 	}()
 
-	deadline := time.Now().Add(smbGhostTimeout)
-	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
-		deadline = ctxDeadline
-	}
-	_ = conn.SetDeadline(deadline)
+	_ = conn.SetDeadline(time.Now().Add(smbGhostTimeout))
 	stop := context.AfterFunc(ctx, func() {
 		_ = conn.SetDeadline(time.Now())
 	})
 	defer stop()
+
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 
 	if _, err = conn.Write([]byte(pkt)); err != nil {
 		if ctx.Err() != nil {
