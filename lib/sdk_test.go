@@ -166,6 +166,41 @@ func TestWithOptionsPerHostRateLimitUsesUnlimitedGlobal(t *testing.T) {
 	require.Equal(t, uint(math.MaxUint32), execOpts.RateLimiter.GetLimit(), "global limiter should be unlimited in per-host mode")
 }
 
+func TestHostRateLimitThenWithOptionsUsesFinalGlobalLimit(t *testing.T) {
+	opts := types.DefaultOptions().Copy()
+	opts.RateLimit = 50
+	opts.RateLimitDuration = time.Second
+
+	ne, err := nuclei.NewNucleiEngineCtx(context.Background(),
+		nuclei.WithHostRateLimit(context.Background(), 7, 2*time.Second),
+		nuclei.WithOptions(opts),
+		nuclei.DisableUpdateCheck())
+	require.NoError(t, err, "could not create nuclei engine")
+	t.Cleanup(ne.Close)
+
+	execOpts := ne.GetExecuterOptions()
+	require.NotNil(t, execOpts.RateLimiter)
+	require.Equal(t, uint(50), execOpts.RateLimiter.GetLimit(), "final global limit applies")
+}
+
+func TestWithOptionsThenHostRateLimitKeepsGlobalUnlimited(t *testing.T) {
+	opts := types.DefaultOptions().Copy()
+	opts.RateLimit = 50
+	opts.RateLimitDuration = time.Second
+
+	ne, err := nuclei.NewNucleiEngineCtx(context.Background(),
+		nuclei.WithOptions(opts),
+		nuclei.WithHostRateLimit(context.Background(), 7, 2*time.Second),
+		nuclei.DisableUpdateCheck())
+	require.NoError(t, err, "could not create nuclei engine")
+	t.Cleanup(ne.Close)
+
+	require.True(t, ne.Options().PerHostRateLimit)
+	execOpts := ne.GetExecuterOptions()
+	require.NotNil(t, execOpts.RateLimiter)
+	require.Equal(t, uint(math.MaxUint32), execOpts.RateLimiter.GetLimit(), "global limiter unlimited in per-host mode")
+}
+
 // TestIgnoreFileFilesSectionIsApplied verifies the SDK applies BOTH sections of
 // .nuclei-ignore, matching the CLI runner. The files section suppresses
 // templates known to have weak matchers, so skipping it hands SDK consumers

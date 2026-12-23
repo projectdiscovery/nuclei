@@ -146,16 +146,15 @@ func TestWithHostRateLimitOption(t *testing.T) {
 	require.True(t, opts.PerHostRateLimit)
 	require.Equal(t, 7, opts.RateLimit)
 	require.Equal(t, 2*time.Second, opts.RateLimitDuration)
-	require.NotNil(t, ne.rateLimiter)
-	require.Equal(t, uint(math.MaxUint32), ne.rateLimiter.GetLimit())
+	// No limiter is installed here: init builds it from the final options.
+	require.Nil(t, ne.rateLimiter)
 
-	// A global option after the host option leaves the per-host budget alone
-	// and keeps the global limiter unlimited.
+	// A global option after the host option leaves the per-host budget alone.
 	require.NoError(t, WithGlobalRateLimitCtx(ctx, 50, time.Second)(ne))
 	require.True(t, opts.PerHostRateLimit)
 	require.Equal(t, 7, opts.RateLimit)
 	require.Equal(t, 2*time.Second, opts.RateLimitDuration)
-	require.Equal(t, uint(math.MaxUint32), ne.rateLimiter.GetLimit())
+	require.Nil(t, ne.rateLimiter)
 
 	// The host option after a global option replaces the global limiter.
 	opts = pkgtypes.DefaultOptions()
@@ -170,7 +169,7 @@ func TestWithHostRateLimitOption(t *testing.T) {
 	require.NoError(t, WithHostRateLimit(ctx, 3, time.Second)(ne))
 	require.True(t, opts.PerHostRateLimit)
 	require.Equal(t, 3, opts.RateLimit)
-	require.Equal(t, uint(math.MaxUint32), ne.rateLimiter.GetLimit())
+	require.Nil(t, ne.rateLimiter)
 
 	// Negative values fail before changing the options.
 	opts = pkgtypes.DefaultOptions()
