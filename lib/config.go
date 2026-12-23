@@ -227,6 +227,8 @@ func WithHostRateLimit(_ context.Context, maxTokens int, duration time.Duration)
 		e.opts.PerHostRateLimit = true
 		e.opts.RateLimit = maxTokens
 		e.opts.RateLimitDuration = duration
+		// The explicit host budget wins over an earlier per-minute value.
+		e.opts.RateLimitMinute = 0
 		e.resetRateLimiter()
 		return nil
 	}

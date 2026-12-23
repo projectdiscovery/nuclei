@@ -180,6 +180,17 @@ func TestWithHostRateLimitOption(t *testing.T) {
 	require.Nil(t, ne.rateLimiter)
 }
 
+func TestWithHostRateLimitOverridesRateLimitMinute(t *testing.T) {
+	opts := pkgtypes.DefaultOptions()
+	opts.RateLimitMinute = 600
+	ne := &NucleiEngine{opts: opts}
+	require.NoError(t, WithHostRateLimit(context.Background(), 7, 2*time.Second)(ne))
+	// init only replaces the budget when RateLimitMinute is set.
+	require.Zero(t, ne.opts.RateLimitMinute)
+	require.Equal(t, 7, ne.opts.RateLimit)
+	require.Equal(t, 2*time.Second, ne.opts.RateLimitDuration)
+}
+
 func TestCreateEphemeralObjectsUsesUnlimitedGlobalWhenPerHost(t *testing.T) {
 	opts := pkgtypes.DefaultOptions().Copy()
 	opts.PerHostRateLimit = true
