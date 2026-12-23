@@ -68,3 +68,42 @@ func TestExecuteListValueUsesLastElement(t *testing.T) {
 		})
 	}
 }
+
+func TestExecuteRestoresRepeatedHeader(t *testing.T) {
+	const target = "http://127.0.0.1/list"
+
+	rule := &Rule{
+		Part: component.RequestHeaderComponent,
+		Type: "postfix",
+		Mode: "single",
+		Keys: []string{"X-A", "X-B"},
+		Fuzz: SliceOrMapSlice{Value: []string{"zz"}},
+	}
+	require.NoError(t, rule.Compile(nil, &protocols.ExecutorOptions{
+		Variables:  newFuzzTestVariables(),
+		Options:    &types.Options{},
+		Interactsh: &interactsh.Client{},
+	}))
+
+	req, err := retryablehttp.NewRequest(http.MethodGet, target, nil)
+	require.NoError(t, err)
+	// Headers are fuzzed in random order. Both are repeated, so the second
+	// request always shows how the first header was restored.
+	req.Header["X-A"] = []string{"a", "b"}
+	req.Header["X-B"] = []string{"c", "d"}
+
+	var got [][][]string
+	err = rule.Execute(&ExecuteRuleInput{
+		Input:       contextargs.NewWithInput(context.Background(), target),
+		BaseRequest: req,
+		Callback: func(gr GeneratedRequest) bool {
+			got = append(got, [][]string{gr.Request.Header.Values("X-A"), gr.Request.Header.Values("X-B")})
+			return true
+		},
+	})
+	require.NoError(t, err)
+	require.ElementsMatch(t, [][][]string{
+		{{"a", "bzz"}, {"c", "d"}},
+		{{"a", "b"}, {"c", "dzz"}},
+	}, got)
+}
