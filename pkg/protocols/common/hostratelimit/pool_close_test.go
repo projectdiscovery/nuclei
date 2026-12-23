@@ -209,6 +209,27 @@ func TestUnboundedPerHostRateLimitPoolRetainsBudgetsBeyondDefaultCapacity(t *tes
 	require.Zero(t, pool.Stats().Evictions)
 }
 
+func TestPerHostRateLimitPoolSeparatesBucketsByCallerLimits(t *testing.T) {
+	pool := NewPerHostRateLimitPool(16, time.Hour, time.Hour, &types.Options{RateLimit: 5, RateLimitDuration: time.Second})
+	t.Cleanup(pool.Close)
+
+	const host = "https://shared.example.com"
+	first, err := pool.GetOrCreateFor(host, &types.Options{RateLimit: 5, RateLimitDuration: time.Second})
+	require.NoError(t, err)
+	same, err := pool.GetOrCreateFor(host, &types.Options{RateLimit: 5, RateLimitDuration: time.Second})
+	require.NoError(t, err)
+	require.Same(t, first, same, "same limits share one bucket")
+	def, err := pool.GetOrCreate(host)
+	require.NoError(t, err)
+	require.Same(t, first, def, "the default key still works")
+
+	other, err := pool.GetOrCreateFor(host, &types.Options{RateLimit: 2, RateLimitDuration: time.Minute})
+	require.NoError(t, err)
+	require.NotSame(t, first, other, "different limits get their own bucket")
+	require.Equal(t, uint(5), first.GetLimit())
+	require.Equal(t, uint(2), other.GetLimit())
+}
+
 func TestPerHostRateLimitPoolRejectsNegativeSettings(t *testing.T) {
 	tests := []struct {
 		name    string

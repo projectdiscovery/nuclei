@@ -43,7 +43,7 @@ func GetPerHostRateLimiter(options *types.Options, hostname string) (*PerHostRat
 		return nil, nil
 	}
 
-	return pool.GetOrCreate(hostname)
+	return pool.GetOrCreateFor(hostname, options)
 }
 
 // RecordPerHostRateLimitRequest records a request for pps stats calculation
