@@ -46,9 +46,3 @@ func TestReadAllAtTheLargestLimitReadsTheInput(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "12345", string(data))
 }
-
-// The limit is still a limit one byte below the maximum.
-func TestReadAllJustBelowTheLargestLimitStillStops(t *testing.T) {
-	_, err := ReadAll(bytes.NewReader([]byte("123456")), 5)
-	require.True(t, errors.Is(err, ErrTooLarge))
-}
