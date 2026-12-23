@@ -59,8 +59,10 @@ func (p *Page) routingRuleHandler(httpClient *http.Client) func(ctx *rod.Hijack)
 		// each http request is performed via the native go http client
 		// we first inject the shared cookies
 		if !p.options.DisableCookie {
-			if cookies := p.ctx.CookieJar.Cookies(req.URL); len(cookies) > 0 {
-				httpClient.Jar.SetCookies(req.URL, cookies)
+			if jar := p.ctx.ActiveCookieJar(); jar != nil {
+				if cookies := jar.Cookies(req.URL); len(cookies) > 0 {
+					httpClient.Jar.SetCookies(req.URL, cookies)
+				}
 			}
 		}
 
@@ -72,8 +74,10 @@ func (p *Page) routingRuleHandler(httpClient *http.Client) func(ctx *rod.Hijack)
 		if !p.options.DisableCookie {
 			// retrieve the updated cookies from the native http client and inject them into the shared cookie jar
 			// keeps existing one if not present
-			if cookies := httpClient.Jar.Cookies(req.URL); len(cookies) > 0 {
-				p.ctx.CookieJar.SetCookies(req.URL, cookies)
+			if jar := p.ctx.ActiveCookieJar(); jar != nil {
+				if cookies := httpClient.Jar.Cookies(req.URL); len(cookies) > 0 {
+					jar.SetCookies(req.URL, cookies)
+				}
 			}
 		}
 

@@ -161,16 +161,28 @@ func (e *Engine) runWorkflowStep(
 			// origin. A step with children must run for every input so its
 			// children are scheduled, and a step receiving upstream workflow
 			// extracts or cookies may render different requests per input.
+			// Namespace workflow keys separately from standalone template runs
+			// so a standalone execution cannot settle a workflow step's origin.
 			isLeaf := len(template.Subtemplates) == 0
 			hasWorkflowArgs := ctx.Input != nil && ctx.Input.HasArgs()
 			hasWorkflowCookies := hasInputCookies(ctx.Input)
-			finishOrigin, runOrigin := e.claimOriginScopedKey(executer.TemplateID, executer.OriginScoped && isLeaf && !hasWorkflowArgs && !hasWorkflowCookies, ctx.Input.MetaInput)
+			finishOrigin, runOrigin := e.claimOriginScopedKey("workflow\x00"+executer.TemplateID, executer.OriginScoped && isLeaf && !hasWorkflowArgs && !hasWorkflowCookies, ctx.Input.MetaInput)
 			if !runOrigin {
 				continue
 			}
 
 			err = func() (execErr error) {
-				defer func() { finishOrigin(execErr == nil && !hasInputCookies(ctx.Input)) }()
+				var scanErrBefore string
+				if prevErr := ctx.GenerateErrorMessage(); prevErr != nil {
+					scanErrBefore = prevErr.Error()
+				}
+				defer func() {
+					var scanErrAfter string
+					if curErr := ctx.GenerateErrorMessage(); curErr != nil {
+						scanErrAfter = curErr.Error()
+					}
+					finishOrigin(execErr == nil && scanErrAfter == scanErrBefore && !hasInputCookies(ctx.Input))
+				}()
 
 				e.syncWorkflowInputToTemplateCtx(executer, ctx.Input)
 				executer.Options.Progress.AddToTotal(int64(executer.Executer.Requests()))

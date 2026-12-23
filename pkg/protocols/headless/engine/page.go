@@ -193,29 +193,31 @@ func (i *Instance) Run(ctx *contextargs.Context, actions []*Action, payloads map
 	}
 
 	if !options.DisableCookie {
-		if cookies := ctx.CookieJar.Cookies(URL); len(cookies) > 0 {
-			var NetworkCookies []*proto.NetworkCookie
-			for _, cookie := range cookies {
-				networkCookie := &proto.NetworkCookie{
-					Name:     cookie.Name,
-					Value:    cookie.Value,
-					Domain:   cookie.Domain,
-					Path:     cookie.Path,
-					HTTPOnly: cookie.HttpOnly,
-					Secure:   cookie.Secure,
-					Expires:  proto.TimeSinceEpoch(cookie.Expires.Unix()),
-					SameSite: proto.NetworkCookieSameSite(GetSameSite(cookie)),
-					Priority: proto.NetworkCookiePriorityLow,
+		if jar := ctx.ActiveCookieJar(); jar != nil {
+			if cookies := jar.Cookies(URL); len(cookies) > 0 {
+				var NetworkCookies []*proto.NetworkCookie
+				for _, cookie := range cookies {
+					networkCookie := &proto.NetworkCookie{
+						Name:     cookie.Name,
+						Value:    cookie.Value,
+						Domain:   cookie.Domain,
+						Path:     cookie.Path,
+						HTTPOnly: cookie.HttpOnly,
+						Secure:   cookie.Secure,
+						Expires:  proto.TimeSinceEpoch(cookie.Expires.Unix()),
+						SameSite: proto.NetworkCookieSameSite(GetSameSite(cookie)),
+						Priority: proto.NetworkCookiePriorityLow,
+					}
+					NetworkCookies = append(NetworkCookies, networkCookie)
 				}
-				NetworkCookies = append(NetworkCookies, networkCookie)
-			}
-			params := proto.CookiesToParams(NetworkCookies)
-			for _, param := range params {
-				param.URL = ctx.MetaInput.Input
-			}
-			err := page.SetCookies(params)
-			if err != nil {
-				return nil, nil, err
+				params := proto.CookiesToParams(NetworkCookies)
+				for _, param := range params {
+					param.URL = ctx.MetaInput.Input
+				}
+				err := page.SetCookies(params)
+				if err != nil {
+					return nil, nil, err
+				}
 			}
 		}
 	}
@@ -254,7 +256,9 @@ func (i *Instance) Run(ctx *contextargs.Context, actions []*Action, payloads map
 		}
 	}
 	if !options.DisableCookie && len(httpCookies) > 0 {
-		ctx.CookieJar.SetCookies(URL, httpCookies)
+		if jar := ctx.ActiveCookieJar(); jar != nil {
+			jar.SetCookies(URL, httpCookies)
+		}
 	}
 
 	if resp := createdPage.FirstResponse(); resp != nil {

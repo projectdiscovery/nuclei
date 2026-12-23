@@ -352,3 +352,108 @@ func TestWorkflowOriginScopedLeafAfterLoginCookieStillRuns(t *testing.T) {
 	require.Equal(t, int32(1), login.calls.Load(), "login parent should run once")
 	require.Equal(t, int32(2), leaf.calls.Load(), "origin-scoped leaf under login step must still run after session cookies are set")
 }
+
+func TestWorkflowOriginScopedLeafSettingCookieDoesNotSettleOrigin(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+	privateURL, err := url.Parse("https://example.com/private")
+	require.NoError(t, err)
+
+	leaf := &countingWorkflowExecuter{
+		result: true,
+		onExec: func(ctx *scan.ScanContext) {
+			if jar := ctx.Input.ActiveCookieJar(); jar != nil {
+				jar.SetCookies(privateURL, []*http.Cookie{{Name: "session", Value: "secret", Path: "/private"}})
+			}
+		},
+	}
+
+	workflow := &workflows.Workflow{
+		Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 4}},
+		Workflows: []*workflows.WorkflowTemplate{
+			{
+				Template: "leaf.yaml",
+				Executers: []*workflows.ProtocolExecuterPair{{
+					TemplateID:   "leaf",
+					OriginScoped: true,
+					Executer:     leaf,
+					Options:      &protocols.ExecutorOptions{Progress: progressBar},
+				}},
+			},
+		},
+	}
+
+	engine := &Engine{}
+	for _, target := range []string{"https://example.com/p1", "https://example.com/p2"} {
+		ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), target))
+		engine.executeWorkflow(ctx, workflow)
+	}
+
+	require.Equal(t, int32(2), leaf.calls.Load(), "origin-scoped leaf that sets a cookie must not settle the origin for subsequent targets")
+}
+
+func TestWorkflowOriginScopedIsolatedFromStandaloneClaim(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+	leaf := &countingWorkflowExecuter{result: true}
+
+	workflow := &workflows.Workflow{
+		Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 4}},
+		Workflows: []*workflows.WorkflowTemplate{
+			{
+				Template: "leaf.yaml",
+				Executers: []*workflows.ProtocolExecuterPair{{
+					TemplateID:   "leaf",
+					OriginScoped: true,
+					Executer:     leaf,
+					Options:      &protocols.ExecutorOptions{Progress: progressBar},
+				}},
+			},
+		},
+	}
+
+	engine := &Engine{}
+	// Simulate a standalone template run settling the same TemplateID on the origin.
+	finishStandalone, runStandalone := engine.claimOriginScopedKey("leaf", true, &contextargs.MetaInput{Input: "https://example.com/p1"})
+	require.True(t, runStandalone)
+	finishStandalone(true)
+
+	// Workflow execution must use its own claim namespace and still run once per origin.
+	for _, target := range []string{"https://example.com/p1", "https://example.com/p2"} {
+		ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), target))
+		engine.executeWorkflow(ctx, workflow)
+	}
+
+	require.Equal(t, int32(1), leaf.calls.Load(), "workflow leaf should not be skipped by a standalone claim and should still deduplicate across workflow targets")
+}
+
+func TestWorkflowOriginScopedLeafWithLoggedScanErrorDoesNotSettleOrigin(t *testing.T) {
+	progressBar, _ := progress.NewStatsTicker(0, false, false, false, 0)
+	leaf := &countingWorkflowExecuter{
+		result: false,
+		onExec: func(ctx *scan.ScanContext) {
+			ctx.LogError(errors.New("request failed"))
+		},
+	}
+
+	workflow := &workflows.Workflow{
+		Options: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 4}},
+		Workflows: []*workflows.WorkflowTemplate{
+			{
+				Template: "leaf.yaml",
+				Executers: []*workflows.ProtocolExecuterPair{{
+					TemplateID:   "leaf",
+					OriginScoped: true,
+					Executer:     leaf,
+					Options:      &protocols.ExecutorOptions{Progress: progressBar},
+				}},
+			},
+		},
+	}
+
+	engine := &Engine{}
+	for _, target := range []string{"https://example.com/p1", "https://example.com/p2"} {
+		ctx := scan.NewScanContext(context.Background(), contextargs.NewWithInput(context.Background(), target))
+		engine.executeWorkflow(ctx, workflow)
+	}
+
+	require.Equal(t, int32(2), leaf.calls.Load(), "origin-scoped leaf that logs a scan error must not settle the origin")
+}
