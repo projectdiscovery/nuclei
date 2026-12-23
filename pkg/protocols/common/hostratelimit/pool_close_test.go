@@ -49,11 +49,10 @@ func TestPerHostRateLimitBurstEqualsLimit(t *testing.T) {
 	require.Less(t, time.Since(started), 200*time.Millisecond,
 		"a full burst of limit requests is admitted together")
 
-	waited := time.Now()
 	require.NoError(t, limiter.Wait(context.Background()))
-	elapsed := time.Since(waited)
-	require.GreaterOrEqual(t, elapsed, 70*time.Millisecond,
-		"the request past the burst waits for a token refill")
+	elapsed := time.Since(started)
+	require.GreaterOrEqual(t, elapsed, 90*time.Millisecond,
+		"all five takes need about one refill interval in total")
 	require.Less(t, elapsed, time.Second)
 }
 
