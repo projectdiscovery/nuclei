@@ -57,10 +57,14 @@ func NewSelector(g *Graph) *Selector {
 }
 
 // productSignals are generic tokens that a detection still reports as a
-// product. Resolve looks them up and also returns them as unresolved, so the
-// templates tagged with them run by tag overlap as on the legacy path.
+// product or platform. Resolve looks them up and also returns them as
+// unresolved, so the templates tagged with them run by tag overlap as on the
+// legacy path.
 var productSignals = map[string]bool{
 	"memcached": true, "kubernetes": true, "k8s": true, "docker": true,
+	"linux": true, "windows": true, "macos": true, "unix": true,
+	"android": true, "ios": true, "aws": true, "azure": true, "gcp": true,
+	"alibaba": true, "mobile": true,
 }
 
 // Resolve maps detected signal tokens (wappalyzer names, detection tags, cpe
@@ -79,7 +83,10 @@ func (s *Selector) Resolve(signals []string) (techIDs, unresolved []string) {
 				seenTech[id] = struct{}{}
 				techIDs = append(techIDs, id)
 			}
-			if !productSignals[tok] {
+			// A node with no templates (an anchor-only technology such as
+			// nginx) still falls back to tag overlap, so its templates are
+			// not lost just because the artifact linked none to the node.
+			if t := s.g.Techs[id]; !productSignals[tok] && t != nil && len(t.Templates) > 0 {
 				continue
 			}
 		}

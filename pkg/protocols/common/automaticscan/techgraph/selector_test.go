@@ -121,14 +121,31 @@ func TestResolveVendorWithSeveralProducts(t *testing.T) {
 	}
 }
 
-// Products listed among the generic tokens are not dropped.
+// Products and platforms listed among the generic tokens are not dropped.
 func TestResolveProductSignals(t *testing.T) {
-	g := &Graph{Techs: map[string]*Tech{"memcached": {ID: "memcached", Product: "memcached"}}}
-	techs, unres := NewSelector(g).Resolve([]string{"memcached", "docker", "kubernetes", "cve"})
-	if !reflect.DeepEqual(techs, []string{"memcached"}) {
-		t.Fatalf("techs: got %v", techs)
+	g := &Graph{Techs: map[string]*Tech{
+		"memcached": {ID: "memcached", Product: "memcached", Templates: []TemplateRef{{ID: "memcached-cve"}}},
+		"windows":   {ID: "windows", Product: "windows", Templates: []TemplateRef{{ID: "windows-cve"}}},
+	}}
+	techs, unres := NewSelector(g).Resolve([]string{"memcached", "windows", "docker", "linux", "kubernetes", "cve"})
+	if want := []string{"memcached", "windows"}; !reflect.DeepEqual(techs, want) {
+		t.Fatalf("techs: want %v, got %v", want, techs)
 	}
-	if want := []string{"docker", "kubernetes", "memcached"}; !reflect.DeepEqual(unres, want) {
+	if want := []string{"docker", "kubernetes", "linux", "memcached", "windows"}; !reflect.DeepEqual(unres, want) {
+		t.Fatalf("unresolved: want %v, got %v", want, unres)
+	}
+}
+
+// A technology whose node carries no templates falls back to tag overlap.
+func TestResolveEmptyNodeFallsBackToTag(t *testing.T) {
+	g := &Graph{Techs: map[string]*Tech{
+		"nginx": {ID: "nginx", Vendor: "nginx", Product: "nginx", Aliases: []string{"nginx"}},
+	}, Synonyms: map[string]string{"nginx": "nginx"}}
+	techs, unres := NewSelector(g).Resolve([]string{"nginx"})
+	if want := []string{"nginx"}; !reflect.DeepEqual(techs, want) {
+		t.Fatalf("techs: want %v, got %v", want, techs)
+	}
+	if want := []string{"nginx"}; !reflect.DeepEqual(unres, want) {
 		t.Fatalf("unresolved: want %v, got %v", want, unres)
 	}
 }
@@ -145,5 +162,11 @@ func TestEmbeddedGraphResolvesCommonTargets(t *testing.T) {
 	}
 	if techs, unres := s.Resolve([]string{"apache", "http", "server"}); len(techs) != 0 || !reflect.DeepEqual(unres, []string{"apache"}) {
 		t.Fatalf("apache http server: got %v %v", techs, unres)
+	}
+	if techs, unres := s.Resolve([]string{"nginx"}); !reflect.DeepEqual(techs, []string{"nginx"}) || !reflect.DeepEqual(unres, []string{"nginx"}) {
+		t.Fatalf("nginx: got %v %v", techs, unres)
+	}
+	if techs, unres := s.Resolve([]string{"windows", "linux", "memcached"}); !reflect.DeepEqual(techs, []string{"linux:linux_kernel", "memcached", "microsoft:windows"}) || len(unres) != 3 {
+		t.Fatalf("platforms: got %v %v", techs, unres)
 	}
 }
