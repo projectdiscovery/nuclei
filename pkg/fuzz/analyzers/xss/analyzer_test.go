@@ -1,6 +1,48 @@
 package xss
 
-import "testing"
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/analyzers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/component"
+	"github.com/projectdiscovery/retryablehttp-go"
+	"github.com/stretchr/testify/require"
+)
+
+func TestAnalyzePathDecodedReflection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// reflects the decoded path, as most servers do
+		_, _ = fmt.Fprintf(w, "<html><body><p>%s</p></body></html>", r.URL.Path)
+	}))
+	defer srv.Close()
+
+	req, err := retryablehttp.NewRequest(http.MethodGet, srv.URL+"/a%20b", nil)
+	require.NoError(t, err)
+
+	path := component.NewPath()
+	_, err = path.Parse(req)
+	require.NoError(t, err)
+
+	client := retryablehttp.NewClient(retryablehttp.DefaultOptionsSingle)
+	found, details, err := (&XSSAnalyzer{}).Analyze(&analyzers.Options{
+		HttpClient: client,
+		FuzzGenerated: fuzz.GeneratedRequest{
+			Request:       req,
+			Component:     path,
+			Key:           "1",
+			Value:         "a%20bMARK",
+			DecodedValue:  "a bMARK",
+			OriginalValue: "a%20b",
+		},
+	})
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Contains(t, details, "xss-reflected")
+}
 
 func TestAnalyzeReflectionContext(t *testing.T) {
 	const marker = "FUZZ1337MARKER"
