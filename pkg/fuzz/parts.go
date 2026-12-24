@@ -52,12 +52,12 @@ func (rule *Rule) executePartComponent(input *ExecuteRuleInput, payload ValueOrK
 func (rule *Rule) executePartComponentOnValues(input *ExecuteRuleInput, payloadStr, originalPayload string, ruleComponent component.Component) error {
 	var fuzzedKeys []string
 	finalErr := ruleComponent.Iterate(func(key string, value interface{}) error {
-		valueStr := types.ToString(value)
-		if !rule.matchKeyOrValue(key, valueStr) {
+		if !rule.matchKeyOrValue(key, types.ToString(value)) {
 			// ignore non-matching keys
 			return nil
 		}
 
+		valueStr := currentValue(value)
 		var evaluated, originalEvaluated string
 		var err error
 
@@ -92,7 +92,7 @@ func (rule *Rule) executePartComponentOnValues(input *ExecuteRuleInput, payloadS
 				return qerr
 			}
 
-			err = ruleComponent.SetValue(key, restoreComponentValue(ruleComponent, value, valueStr)) // change back to previous value for temp
+			err = ruleComponent.SetValue(key, valueStr) // change back to previous value for temp
 			if err != nil {
 				return err
 			}
@@ -160,7 +160,7 @@ func (rule *Rule) executePartComponentOnKV(input *ExecuteRuleInput, payload Valu
 
 			// after building change back to original value to avoid repeating it in further requests
 			if origKey != "" {
-				err = ruleComponent.SetValue(origKey, restoreComponentValue(ruleComponent, origValue, types.ToString(origValue))) // change back to previous value for temp
+				err = ruleComponent.SetValue(origKey, currentValue(origValue)) // change back to previous value for temp
 				if err != nil {
 					return err
 				}
@@ -259,17 +259,14 @@ func escapePayload(ruleComponent component.Component, key, value string) string 
 	return value
 }
 
-// restoreComponentValue returns the value to set to restore a component value.
-// Components that escape decoded values keep repeated elements as a slice whose
-// last element is the one SetValue changes, so restore that element instead of
-// the string form of the whole slice.
-func restoreComponentValue(ruleComponent component.Component, value interface{}, fallback string) string {
-	if _, ok := ruleComponent.(component.ValueEscaper); ok {
-		if list, ok := value.([]interface{}); ok && len(list) > 0 {
-			return types.ToString(list[len(list)-1])
-		}
+// currentValue returns the string a rule reads from a component value. A
+// repeated value, such as a JSON array or a multipart file field, is a slice.
+// SetValue changes only its last element, so that element is the value.
+func currentValue(value interface{}) string {
+	if list, ok := component.IsTypedSlice(value); ok && len(list) > 0 {
+		return types.ToString(list[len(list)-1])
 	}
-	return fallback
+	return types.ToString(value)
 }
 
 // setEvaluatedValue sets a value returned by executeEvaluateOn for
