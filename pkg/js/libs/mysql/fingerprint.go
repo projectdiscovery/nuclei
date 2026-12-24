@@ -12,9 +12,10 @@ import (
 )
 
 const (
-	mysqlProtocolVersion10  = 0x0a
-	mysqlErrorHeader        = 0xff
-	mysqlFingerprintTimeout = 5 * time.Second
+	mysqlProtocolVersion10    = 0x0a
+	mysqlErrorHeader          = 0xff
+	mysqlFingerprintTimeout   = 5 * time.Second
+	maxMySQLGreetingPacketLen = 64 * 1024
 
 	clientLongPassword               = 1 << 0
 	clientFoundRows                  = 1 << 1
@@ -148,7 +149,7 @@ func recvMySQLPacket(conn net.Conn, timeout time.Duration) ([]byte, error) {
 		return nil, err
 	}
 	length := int(uint32(header[0]) | uint32(header[1])<<8 | uint32(header[2])<<16)
-	if length <= 0 || length > 16*1024*1024 {
+	if length <= 0 || length > maxMySQLGreetingPacketLen {
 		return nil, fmt.Errorf("invalid mysql packet length %d", length)
 	}
 	payload := make([]byte, length)
@@ -322,18 +323,9 @@ func enrichMySQLHandshake(info *HandshakeInfo, packet []byte, versionEnd int) {
 	info.Status = decodeStatusFlags(status)
 	info.AuthPluginDataLen = authDataLen
 
-	part2Len := 13
-	if authDataLen > 8 {
-		part2Len = authDataLen - 8
-	}
-	if part2Len < 0 {
-		part2Len = 0
-	}
+	part2Len := max(13, authDataLen-8)
 	if pos+part2Len > len(payload) {
 		part2Len = len(payload) - pos
-	}
-	if part2Len < 0 {
-		part2Len = 0
 	}
 	saltPart2 := append([]byte(nil), payload[pos:pos+part2Len]...)
 	pos += part2Len
