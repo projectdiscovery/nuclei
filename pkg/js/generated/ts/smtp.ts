@@ -138,7 +138,7 @@ export class SMTPMessage {
     * message.Body('hello');
     * ```
     */
-    public Body(msg: Uint8Array): SMTPMessage {
+    public Body(msg: any): SMTPMessage {
         return this;
     }
     
