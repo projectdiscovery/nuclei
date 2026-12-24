@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -1454,6 +1455,19 @@ func (j *isolatedCookieJar) Cookies(u *url.URL) []*http.Cookie {
 	return merged
 }
 
+// dependentPayloadMissing returns the planned requests the dependent payload
+// run did not account for. A clamped plan can be smaller than the exact count
+// the iterator ran, so reaching the clamped total is complete, not an overrun.
+func dependentPayloadMissing(planned int, accounted int64) int64 {
+	missing := int64(planned) - accounted
+	if missing < 0 && int64(planned) == int64(math.MaxInt) {
+		return 0
+	}
+	return missing
+}
+
+// executeDependentPayloads runs every payload group concurrently, each group
+// executing the request sequence in order.
 func (request *Request) executeDependentPayloads(input *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
 	workers := min(request.dependentPayloadThreads, defaultMaxWorkers)
 	if request.options.Options.PayloadConcurrency > 0 {
@@ -1578,7 +1592,7 @@ enqueue:
 			parentCtx.MergeTemplateVariables(vars)
 		}
 	}
-	missing := int64(request.Requests()) - accounted.Load()
+	missing := dependentPayloadMissing(request.Requests(), accounted.Load())
 	if missing < 0 {
 		return fmt.Errorf("dependent payload request accounting exceeded planned requests by %d", -missing)
 	}

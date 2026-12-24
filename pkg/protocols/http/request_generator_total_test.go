@@ -46,3 +46,20 @@ func TestUnsentAfterStopSaturates(t *testing.T) {
 	remaining := math.MaxInt
 	require.Negative(t, remaining+1, "the wrap this replaces")
 }
+
+// A dependent payload run stops accounting at the clamped plan instead of
+// reporting that it exceeded it. On a 32-bit build three 1300-line payload sets
+// have 2,197,000,000 exact combinations while the plan clamps at MaxInt32.
+func TestDependentPayloadMissingClampsAtPlannedLimit(t *testing.T) {
+	const exact32 = 2_197_000_000
+	if int64(math.MaxInt) < exact32 {
+		require.Equal(t, int64(0), dependentPayloadMissing(math.MaxInt, exact32))
+		require.Negative(t, int64(math.MaxInt)-exact32, "the overrun this replaces")
+	}
+
+	require.Equal(t, int64(3), dependentPayloadMissing(10, 7))
+	require.Equal(t, int64(0), dependentPayloadMissing(10, 10))
+	require.Equal(t, int64(-2), dependentPayloadMissing(10, 12), "real over-accounting is still reported")
+	require.Equal(t, int64(0), dependentPayloadMissing(math.MaxInt, int64(math.MaxInt)),
+		"a saturated account completes a clamped plan")
+}
