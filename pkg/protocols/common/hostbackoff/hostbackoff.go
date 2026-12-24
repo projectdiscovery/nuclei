@@ -105,6 +105,10 @@ type hostState struct {
 // before. Hosts are normalized host:port keys. Implementations must be safe for
 // concurrent use. Embedding a Governor and overriding Observe is enough to
 // change which answers slow a host down or let it recover.
+//
+// SDK users install one by setting HostBackoff on the options returned by
+// NucleiEngine.GetExecuterOptions, before loading templates.
+// ThreadSafeNucleiEngine has no way to set one yet.
 type Pacer interface {
 	// Wait pauses until the caller may send to host, or ctx is done.
 	Wait(ctx context.Context, host string) error
