@@ -198,24 +198,41 @@ func (p *Parser) ParseTemplate(templatePath string, catalog catalog.Catalog) (an
 		return p.parseTemplate(templatePath, catalog)
 	}
 
-	value, _, err := p.parsedTemplatesCache.HasForSyntax(templatePath, p.NoStrictSyntax)
-	if value != nil {
-		return value, err
+	cached, _, err := p.parsedTemplatesCache.HasForSyntax(templatePath, p.NoStrictSyntax)
+	if cached != nil && !fileutil.FileExists(templatePath) {
+		// A source without local bytes has nothing on disk to compare against.
+		return cached, err
 	}
 
-	// Multiple engine executions can share the parsed cache. Coalesce their
-	// concurrent first access so an immutable template is read and parsed once.
-	// Recheck inside the flight because another caller may have populated the
-	// cache between the optimistic lookup above and becoming the flight leader.
+	// Coalesce concurrent reads and parses of the same source. For a local file,
+	// stat data alone cannot justify reusing parsed metadata: the loader applies
+	// tag and severity filters before compilation checks the source.
 	key := fmt.Sprintf("%t:%s", p.NoStrictSyntax, templatePath)
 	loaded, loadErr, _ := p.parsedTemplatesCache.loads.Do(key, func() (any, error) {
-		cached, _, cachedErr := p.parsedTemplatesCache.HasForSyntax(templatePath, p.NoStrictSyntax)
-		if cached != nil {
+		cached, raw, cachedErr := p.parsedTemplatesCache.HasForSyntax(templatePath, p.NoStrictSyntax)
+
+		source, err := readTemplateSource(templatePath, catalog)
+		if err != nil {
+			return nil, err
+		}
+		// An entry without source bytes was parsed from expanded content, which
+		// also comes from included files this file does not describe. Reuse it
+		// only when its bytes are the file's own and unchanged.
+		if cached != nil && len(raw) > 0 && bytes.Equal(source, raw) {
 			return cached, cachedErr
 		}
-		return p.parseTemplate(templatePath, catalog)
+		return p.parseTemplateData(templatePath, source, false)
 	})
 	return loaded, loadErr
+}
+
+func readTemplateSource(templatePath string, catalog catalog.Catalog) ([]byte, error) {
+	reader, err := utils.ReaderFromPathOrURL(templatePath, catalog)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = reader.Close() }()
+	return io.ReadAll(reader)
 }
 
 func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (any, error) {
@@ -248,6 +265,11 @@ func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (an
 			}
 		}
 	}
+	return p.parseTemplateData(templatePath, sourceData, bypassCache)
+}
+
+func (p *Parser) parseTemplateData(templatePath string, sourceData []byte, bypassCache bool) (any, error) {
+	var err error
 
 	data := sourceData
 	cacheSource := true
@@ -259,7 +281,11 @@ func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (an
 			return nil, err
 		}
 
-		cacheSource = bytes.Equal(data, sourceData)
+		// A directive whose file was missing is left in place by preprocessing,
+		// so the bytes match while the parse still depends on a file that may
+		// appear later. Those bytes cannot answer for the parse: the entry is
+		// read again instead.
+		cacheSource = bytes.Equal(data, sourceData) && !yamlutil.HasIncludes(sourceData)
 	}
 
 	template := &Template{}
@@ -292,6 +318,9 @@ func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (an
 	if cacheSource {
 		p.parsedTemplatesCache.StoreForSyntax(templatePath, template, sourceData, nil, p.NoStrictSyntax)
 	} else {
+		// The parse came from data the source was expanded into, so these bytes
+		// cannot rebuild it and are not kept: the entry is read again instead of
+		// being compared with the file that was expanded.
 		p.parsedTemplatesCache.StoreForSyntax(templatePath, template, nil, nil, p.NoStrictSyntax)
 	}
 
