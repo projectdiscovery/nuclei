@@ -5,6 +5,7 @@ package jsonexporter
 import (
 	"bytes"
 	stderrors "errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -95,4 +96,60 @@ func TestPipeReportClosesAfterRecoveredOpenFailure(t *testing.T) {
 	require.NoError(t, json.Unmarshal(drainPipe(t, readEnd, closeReport), &rows))
 	require.Len(t, rows, 1)
 	require.Equal(t, "host-2.example.com", rows[0].Host)
+}
+
+// A reader that goes away makes the next write return EPIPE without writing
+// anything. That leaves the array appendable, so a new reader gets the next
+// result and Close still writes the closing bracket.
+func TestPipeReportKeepsWritingAfterZeroByteFailure(t *testing.T) {
+	path := fifoReportPath(t)
+	readEnd, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	require.NoError(t, err)
+
+	exporter, err := New(&Options{File: path})
+	require.NoError(t, err)
+	require.NoError(t, exporter.Export(reportEvent(1, "first")))
+
+	// Consume the first result before the reader leaves, since a pipe drops
+	// unread data when its last reader closes.
+	buf := make([]byte, 4096)
+	n, err := readEnd.Read(buf)
+	require.NoError(t, err)
+	first := buf[:n]
+	require.NoError(t, readEnd.Close())
+
+	require.ErrorContains(t, exporter.Export(reportEvent(2, "lost")), "failed to append to JSON report")
+
+	// A new reader attaches before the next result arrives.
+	readEnd, err = os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = readEnd.Close() })
+
+	require.NoError(t, exporter.Export(reportEvent(3, "third")),
+		"a write that put nothing on the pipe leaves the array appendable")
+	require.ErrorContains(t, exporter.Close(), "failed to append to JSON report",
+		"the result that never reached the pipe is still reported at Close")
+
+	data := append(first, drainPipe(t, readEnd, closeReport)...)
+	var rows []output.ResultEvent
+	require.NoErrorf(t, json.Unmarshal(data, &rows), "the closed array must parse: %s", string(data))
+	require.Len(t, rows, 2)
+	require.Equal(t, "host-1.example.com", rows[0].Host)
+	require.Equal(t, "host-3.example.com", rows[1].Host)
+}
+
+// A write of the opening bracket that puts nothing on the pipe leaves the
+// target empty, so a later result can open it again instead of being refused.
+func TestPipeReportRetriesOpenAfterZeroByteFailure(t *testing.T) {
+	readEnd, writeEnd, err := os.Pipe()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = writeEnd.Close() })
+	require.NoError(t, readEnd.Close())
+
+	exporter, err := New(&Options{File: fmt.Sprintf("/dev/fd/%d", writeEnd.Fd())})
+	require.NoError(t, err)
+	require.ErrorContains(t, exporter.Export(reportEvent(1, "lost")), "failed to create JSON report")
+	require.Nil(t, exporter.broken, "a zero-byte open failure leaves nothing on the target to repair")
+	require.Nil(t, exporter.file)
+	_ = exporter.Close()
 }

@@ -170,10 +170,17 @@ func (exporter *Exporter) appendSequentialLocked(obj []byte) error {
 		payload = append(payload, ',')
 	}
 	payload = append(payload, obj...)
-	if _, err := exporter.file.Write(payload); err != nil {
+	written, err := exporter.file.Write(payload)
+	if err != nil {
+		appendErr := errors.Wrap(err, "failed to append to JSON report")
+		if written == 0 {
+			// Nothing reached the target, so the array is still whole and the
+			// next result can append after the last one.
+			return exporter.failLocked(appendErr, false)
+		}
 		// A target written in order cannot be rolled back, so half a result
 		// stays where it is and the array cannot be closed.
-		return exporter.failLocked(errors.Wrap(err, "failed to append to JSON report"), true)
+		return exporter.failLocked(appendErr, true)
 	}
 	exporter.rows++
 	return nil
@@ -182,7 +189,8 @@ func (exporter *Exporter) appendSequentialLocked(obj []byte) error {
 // openLocked creates the report. The result reports whether a failure left the
 // target in a state a later result cannot write to: a file handle that failed to
 // take the empty array is closed here, so the next result opens it again, while a
-// target written in order may already hold part of the opening bracket.
+// target written in order that took part of the opening bracket cannot be opened
+// again without repeating it.
 func (exporter *Exporter) openLocked() (opened bool, err error) {
 	// Write only: the exporter never reads the handle, and a report file that
 	// is write-only is still a report file it can keep.
@@ -194,12 +202,19 @@ func (exporter *Exporter) openLocked() (opened bool, err error) {
 	exporter.size = 0
 	exporter.seekable = exportfile.IsSeekable(file)
 	if !exporter.seekable {
-		if _, err := file.Write([]byte(openReport)); err != nil {
+		written, err := file.Write([]byte(openReport))
+		if err != nil {
 			_ = file.Close()
 			exporter.file = nil
+			createErr := errors.Wrap(err, "failed to create JSON report")
+			if written == 0 {
+				// Nothing reached the target, so the next result can open it
+				// again without a second opening bracket.
+				return false, createErr
+			}
 			// A target written in order may already hold part of the opening
 			// bracket, and a second result would append another one.
-			return true, errors.Wrap(err, "failed to create JSON report")
+			return true, createErr
 		}
 		return true, nil
 	}
