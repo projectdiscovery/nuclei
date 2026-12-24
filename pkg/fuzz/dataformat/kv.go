@@ -21,6 +21,26 @@ type KV struct {
 	// parameters (foo_1, foo_2, ...), so they can be told apart from real
 	// parameters that only look like them.
 	duplicateAliases map[string]duplicateAlias
+
+	// bareKeys records the parameters that were written without an "=" in the
+	// form they were decoded from ("?flag"), as opposed to an empty value
+	// ("?flag="). Both decode to the empty string, so the encoder needs the
+	// difference to write them back the way they came.
+	bareKeys map[string]struct{}
+}
+
+// setBareKey records that key was written without an "=".
+func (kv *KV) setBareKey(key string) {
+	if kv.bareKeys == nil {
+		kv.bareKeys = map[string]struct{}{}
+	}
+	kv.bareKeys[key] = struct{}{}
+}
+
+// isBareKey reports whether key was written without an "=".
+func (kv *KV) isBareKey(key string) bool {
+	_, ok := kv.bareKeys[key]
+	return ok
 }
 
 // duplicateAlias describes a generated key standing in for an earlier value of
@@ -40,7 +60,7 @@ func (kv *KV) setDuplicateAlias(key, base string, index int) {
 
 // Clones the current state of the KV struct
 func (kv *KV) Clone() KV {
-	newKV := KV{duplicateAliases: maps.Clone(kv.duplicateAliases)}
+	newKV := KV{duplicateAliases: maps.Clone(kv.duplicateAliases), bareKeys: maps.Clone(kv.bareKeys)}
 	if kv.OrderedMap == nil {
 		newKV.Map = maps.Clone(kv.Map)
 		return newKV

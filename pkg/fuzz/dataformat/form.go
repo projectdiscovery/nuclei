@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 
 	mapsutil "github.com/projectdiscovery/utils/maps"
 	urlutil "github.com/projectdiscovery/utils/url"
@@ -42,8 +43,20 @@ func (f *Form) IsType(data string) bool {
 // a real parameter that merely looks like an alias (address_1 next to address)
 // keeps its own name.
 func (f *Form) Encode(data KV) (string, error) {
-	params := urlutil.NewOrderedParams()
-
+	var entries []string
+	// An empty value keeps the "=" only when the form it was decoded from wrote
+	// one: "b=" stays "b=", and a bare "flag" stays "flag". Writing both as a
+	// bare key, or both with an "=", changes a parameter the fuzz rule never
+	// touched.
+	add := func(name, kvKey string, value any) {
+		encodedKey := urlutil.ParamEncode(name)
+		encodedValue := urlutil.ParamEncode(fmt.Sprint(value))
+		if encodedValue == "" && data.isBareKey(kvKey) {
+			entries = append(entries, encodedKey)
+			return
+		}
+		entries = append(entries, encodedKey+"="+encodedValue)
+	}
 	// group the aliases by the base key they stand in for
 	groups := map[string][]duplicateAlias{}
 	data.Iterate(func(key string, _ any) bool {
@@ -66,10 +79,10 @@ func (f *Form) Encode(data KV) (string, error) {
 		}
 		emitted[base] = struct{}{}
 		for _, alias := range groups[base] {
-			params.Add(base, fmt.Sprint(data.Get(alias.key)))
+			add(base, alias.key, data.Get(alias.key))
 		}
 		if _, ok := data.Lookup(base); ok {
-			params.Add(base, fmt.Sprint(data.Get(base)))
+			add(base, base, data.Get(base))
 		}
 	}
 
@@ -82,11 +95,11 @@ func (f *Form) Encode(data KV) (string, error) {
 			emitGroup(key)
 			return true
 		}
-		params.Add(key, fmt.Sprint(value))
+		add(key, key, value)
 		return true
 	})
 
-	return params.Encode(), nil
+	return strings.Join(entries, "&"), nil
 }
 
 // Decode decodes the data from Form format
@@ -101,11 +114,31 @@ func (f *Form) Decode(data string) (KV, error) {
 		return true
 	})
 
+	// Which occurrences were written without an "=", in the order they were
+	// written. OrderedParams keeps a key as it was written, so a bare "%66lag"
+	// is recorded under "%66lag", and the values of a repeated parameter keep
+	// their order, so the first of them is the one the first alias stands in
+	// for.
+	bare := map[string][]bool{}
+	for _, segment := range strings.Split(data, "&") {
+		key := segment
+		if eq := strings.Index(segment, "="); eq >= 0 {
+			key = segment[:eq]
+		}
+		bare[key] = append(bare[key], key == segment)
+	}
+	isBare := func(key string, occurrence int) bool {
+		return occurrence < len(bare[key]) && bare[key][occurrence]
+	}
+
 	values := mapsutil.NewOrderedMap[string, any]()
 	kv := KVOrderedMap(&values)
 	ordered_params.Iterate(func(key string, value []string) bool {
 		if len(value) == 1 {
 			values.Set(key, value[0])
+			if isBare(key, 0) {
+				kv.setBareKey(key)
+			}
 		} else {
 			// in case of multiple query params in form data
 			// last value is considered and previous values are exposed with _1, _2, _3 etc.
@@ -123,8 +156,14 @@ func (f *Form) Decode(data string) (KV, error) {
 				taken[aliasKey] = struct{}{}
 				values.Set(aliasKey, value[i])
 				kv.setDuplicateAlias(aliasKey, key, i)
+				if isBare(key, i) {
+					kv.setBareKey(aliasKey)
+				}
 			}
 			values.Set(key, value[len(value)-1])
+			if isBare(key, len(value)-1) {
+				kv.setBareKey(key)
+			}
 		}
 		return true
 	})
