@@ -498,3 +498,16 @@ func TestExtraRecoveryStatusesShrinkTheDelay(t *testing.T) {
 	require.Equal(t, 2*DefaultStep,
 		delayAfter(tooMany, http.StatusForbidden, http.StatusTooManyRequests, http.StatusForbidden))
 }
+
+func TestNewCopiesExtraRecoveryStatuses(t *testing.T) {
+	const host = "example.com:443"
+	statuses := []int{http.StatusNotFound}
+	g := New(Config{ExtraRecoveryStatuses: statuses})
+	statuses[0] = http.StatusBadRequest
+
+	g.Observe(host, http.StatusTooManyRequests, 0, nil)
+	g.Observe(host, http.StatusBadRequest, 0, nil)
+	require.Equal(t, DefaultStep, g.Delay(host))
+	g.Observe(host, http.StatusNotFound, 0, nil)
+	require.Zero(t, g.Delay(host))
+}

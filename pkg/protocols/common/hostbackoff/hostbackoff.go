@@ -129,6 +129,7 @@ type Governor struct {
 // New returns a governor using cfg, with unset fields defaulted.
 func New(cfg Config) *Governor {
 	cfg.applyDefaults()
+	cfg.ExtraRecoveryStatuses = slices.Clone(cfg.ExtraRecoveryStatuses)
 	return &Governor{cfg: cfg, hosts: gcache.New[string, *hostState](cfg.MaxHosts).ARC().Build()}
 }
 
