@@ -293,6 +293,34 @@ func TestParseRawRequestAbsoluteTargetQueryIsNotPath(t *testing.T) {
 	require.NotContains(t, rr.URL.RawPath, "login")
 }
 
+// The request built from a raw request sends the target path as written,
+// without escaping its percent-escapes again.
+func TestParseRawRequestBuildKeepsTargetPath(t *testing.T) {
+	tests := []struct {
+		target string
+		uri    string
+	}{
+		{target: "/a%2Fb/c%2520d/item?k=v", uri: "/a%2Fb/c%2520d/item?k=v"},
+		{target: "/a%20b/c", uri: "/a%20b/c"},
+		{target: "/plain/item?k=v", uri: "/plain/item?k=v"},
+		{target: "/bad%zz/x", uri: "/bad%25zz/x"},
+		{target: "http://example.com/a%2Fb/c%2520d?k=v", uri: "/a%2Fb/c%2520d?k=v"},
+		{target: "http://example.com?next=/login", uri: "/?next=/login"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.target, func(t *testing.T) {
+			rr, err := ParseRawRequest("GET " + tt.target + " HTTP/1.1\r\nHost: example.com\r\n\r\n")
+			require.NoError(t, err)
+			req, err := rr.BuildRequest()
+			require.NoError(t, err)
+			require.Equal(t, tt.uri, req.URL.RequestURI())
+			dump, err := req.Dump()
+			require.NoError(t, err)
+			require.True(t, strings.HasPrefix(string(dump), "GET "+tt.uri+" HTTP/1.1\r\n"), string(dump))
+		})
+	}
+}
+
 // A header line without a colon is not a header, and must not be mistaken for
 // the start of the body.
 func TestParseRawRequestRejectsMalformedHeader(t *testing.T) {

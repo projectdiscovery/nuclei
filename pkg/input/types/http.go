@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"net/textproto"
+	"net/url"
 	"strings"
 	"sync"
 
@@ -309,6 +310,13 @@ func ParseRawRequest(raw string) (rr *RequestResponse, err error) {
 	// as %2F or %2520 are neither decoded nor escaped again later
 	if strings.HasPrefix(rawPath, "/") {
 		urlx.RawPath = rawPath
+		// origin-form targets leave Path as written; decode it so Path and
+		// RawPath agree and the request line sends RawPath unchanged
+		if urlx.Path == rawPath {
+			if decoded, err := url.PathUnescape(rawPath); err == nil {
+				urlx.Path = decoded
+			}
+		}
 	}
 	rr.URL = *urlx
 
