@@ -36,6 +36,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network/networkclientpool"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
 	mapsutil "github.com/projectdiscovery/utils/maps"
 	"github.com/projectdiscovery/utils/reader"
@@ -135,7 +136,7 @@ func (request *Request) ExecuteWithResults(target *contextargs.Context, metadata
 	// as processed: one the port check finds closed, or one the loop doesn't reach.
 	started := 0
 	defer func() {
-		request.countUnsent((len(request.ports) - started) * len(request.addresses) * request.requestsPerAddress())
+		request.countUnsent(utils.SaturatingMulInt(utils.SaturatingMulInt(len(request.ports)-started, len(request.addresses)), request.requestsPerAddress()))
 	}()
 
 	// get open ports from list of ports provided in template
@@ -218,7 +219,7 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 	// skips a visited address or returns on a cancel or an error.
 	started := 0
 	defer func() {
-		request.countUnsent((len(request.addresses) - started) * request.requestsPerAddress())
+		request.countUnsent(utils.SaturatingMulInt(len(request.addresses)-started, request.requestsPerAddress()))
 	}()
 
 	var address string

@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bufio"
+	"math"
 	"os"
 	"slices"
 
@@ -101,6 +102,9 @@ func (r *Runner) estimateSeconds(requests, cost, headlessCost, longest int) int 
 	}
 	if slots := r.options.HeadlessTemplateThreads * r.options.HeadlessBulkSize; slots > 0 {
 		seconds = max(seconds, float64(headlessCost)*httpRequestSeconds/float64(slots))
+	}
+	if seconds+0.5 >= float64(math.MaxInt) {
+		return math.MaxInt
 	}
 	return int(seconds + 0.5)
 }

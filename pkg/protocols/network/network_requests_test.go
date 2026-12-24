@@ -2,6 +2,7 @@ package network
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
@@ -39,4 +40,26 @@ func TestRequestsCountsAnOrdinaryTemplate(t *testing.T) {
 	request := &Request{Address: []string{"{{Host}}:{{Port}}"}, ports: []string{"80", "443"}}
 
 	require.Equal(t, 2, request.Requests())
+}
+
+// Ports the request never sends to count as processed. With a clamped
+// generator, the unsent count saturates instead of wrapping negative, which
+// would skip the progress update for every abandoned request.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestUnstartedPortsSaturateAClampedGenerator(t *testing.T) {
+	request := &Request{
+		Address: []string{addressTemplate},
+		Port:    strings.Join(serverPorts(t, []bool{false, false}), ","),
+		Inputs:  []*Input{{Data: pingData}},
+		Threads: 1,
+	}
+	compileWithCache(t, request)
+	request.generator = clampedGenerator(t)
+	progress := countRequests(request)
+
+	_, err := executeCounting(request, "127.0.0.1")
+
+	require.Error(t, err)
+	require.Equal(t, int64(math.MaxInt), progress.requests.Load())
 }

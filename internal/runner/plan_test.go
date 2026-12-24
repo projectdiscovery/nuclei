@@ -58,3 +58,12 @@ func TestPlanSummaryKeepsOrdinaryTotals(t *testing.T) {
 	require.Equal(t, 9, headlessCost)
 	require.Equal(t, 9, longest)
 }
+
+// A clamped request total at a low rate limit is a duration past the int
+// range; the estimate saturates instead of converting to a negative int.
+func TestEstimateSecondsSaturatesAClampedTotal(t *testing.T) {
+	r := &Runner{options: &types.Options{RateLimit: 1, RateLimitDuration: time.Second}}
+	require.Equal(t, math.MaxInt, r.estimateSeconds(math.MaxInt, 0, 0, 0))
+	r.options.RateLimitDuration = time.Minute
+	require.Equal(t, math.MaxInt, r.estimateSeconds(math.MaxInt, 0, 0, 0))
+}
