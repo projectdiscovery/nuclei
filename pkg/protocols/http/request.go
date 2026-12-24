@@ -2019,7 +2019,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				rawURL = formedURL
 			}
 
-			resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
+			resp, err, observed = request.sendWithRetryAfterLimit(generatedRequest.retryContext(), backoffKey, limitKey, func(retryBudget int) (*http.Response, int, error) {
 				exchangeStart := time.Now()
 				resp, err := generatedRequest.pipelinedClient.DoRaw(
 					generatedRequest.rawRequest.Method, rawURL, generatedRequest.rawRequest.Path,
@@ -2035,7 +2035,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			}
 			sentOnce := false
 			pipelineBase := generatedRequest.request.Context()
-			resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
+			resp, err, observed = request.sendWithRetryAfterLimit(generatedRequest.retryContext(), backoffKey, limitKey, func(retryBudget int) (*http.Response, int, error) {
 				// each attempt gets its own deadline on the original context
 				generatedRequest.request.WithContext(pipelineBase)
 				startSendTimeout()

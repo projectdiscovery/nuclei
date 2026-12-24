@@ -111,7 +111,9 @@ func TestPipelineRawRequestRetriesWithRetryAfter(t *testing.T) {
 // The queue scheduler's limit can't resend a pipelined request, so the
 // Retry-After loop still does.
 func TestPipelineRawRequestRetriesWithRetryAfterUnderHostLimit(t *testing.T) {
-	testPipelineRawRequestRetriesWithRetryAfter(t, hostlimit.New(hostlimit.Config{MaxLimit: 4}))
+	limit := hostlimit.New(hostlimit.Config{MaxLimit: 4, DefaultPause: 50 * time.Millisecond, MaxPause: 100 * time.Millisecond})
+	testPipelineRawRequestRetriesWithRetryAfter(t, limit)
+	require.Equal(t, uint64(1), limit.Stats().Throttled, "the refused answer reaches the host limit")
 }
 
 func testPipelineRawRequestRetriesWithRetryAfter(t *testing.T, hostLimit *hostlimit.Controller) {
