@@ -435,9 +435,9 @@ func TestWaitUntilUsesEarliestAsTheSlotStart(t *testing.T) {
 	require.Less(t, elapsed, 240*time.Millisecond, "the earned delay is not waited on top of earliest")
 
 	// The slot ends one delay after earliest, so the next caller queues there.
-	next := time.Now()
+	// Measured from earliest, since the first wait may wake up late.
 	require.NoError(t, governor.WaitUntil(t.Context(), waitHost, time.Time{}))
-	require.GreaterOrEqual(t, time.Since(next), 80*time.Millisecond,
+	require.GreaterOrEqual(t, time.Since(earliest), step,
 		"the next caller starts one delay after the earliest slot's start")
 }
 
