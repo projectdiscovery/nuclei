@@ -255,10 +255,20 @@ type Configuration struct {
 	Connection *ConnectionConfiguration
 	// ResponseHeaderTimeout is the timeout for response body to be read from the server
 	ResponseHeaderTimeout time.Duration
+
+	// sealedKey caches Hash() for a configuration that will not change again.
+	// It is written once by Seal, before the configuration is shared with the
+	// requests that read it, so Hash() stays a read on the hot path.
+	sealedKey string
 }
 
 func (c *Configuration) Clone() *Configuration {
 	clone := *c
+	// The copy exists to be changed (a per-request jar, timeout or keep-alive
+	// override), so it must not carry the key of the configuration it came
+	// from: two clients that differ only in Connection would otherwise collide
+	// on one cache entry. The copy rebuilds its key on first use instead.
+	clone.sealedKey = ""
 	if c.Connection != nil {
 		cloneConnection := &ConnectionConfiguration{
 			DisableKeepAlive: c.Connection.DisableKeepAlive,
@@ -277,8 +287,24 @@ func (c *Configuration) Clone() *Configuration {
 	return &clone
 }
 
-// Hash returns the hash of the configuration to allow client pooling
+// Seal records the pooling key of a configuration that will not be changed
+// again, so the requests that share it do not rebuild the key on every lookup.
+// Call it after the last field write: a configuration sealed and then changed
+// would pool its clients under the key it had when it was sealed.
+func (c *Configuration) Seal() {
+	c.sealedKey = c.hash()
+}
+
+// Hash returns the hash of the configuration to allow client pooling.
 func (c *Configuration) Hash() string {
+	if c.sealedKey != "" {
+		return c.sealedKey
+	}
+	return c.hash()
+}
+
+// hash builds the pooling key from the configuration's fields.
+func (c *Configuration) hash() string {
 	builder := &strings.Builder{}
 	builder.Grow(16)
 	builder.WriteString("t")
