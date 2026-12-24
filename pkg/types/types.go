@@ -270,6 +270,9 @@ type Options struct {
 	LeaveDefaultPorts bool
 	// AutomaticScan enables automatic tech based template execution
 	AutomaticScan bool
+	// AutomaticScanCoverage tunes automatic scan selection breadth:
+	// "lean" (dependents only), "balanced" (default), or "thorough".
+	AutomaticScanCoverage string
 	// AutoTech runs the tech templates first and skips, on each target, the
 	// templates bound to products they did not detect there.
 	AutoTech bool
@@ -772,6 +775,7 @@ func (options *Options) Copy() *Options {
 		AutoCalibrate:                  options.AutoCalibrate,
 		LeaveDefaultPorts:              options.LeaveDefaultPorts,
 		AutomaticScan:                  options.AutomaticScan,
+		AutomaticScanCoverage:          options.AutomaticScanCoverage,
 		AutoTech:                       options.AutoTech,
 		Silent:                         options.Silent,
 		Validate:                       options.Validate,
