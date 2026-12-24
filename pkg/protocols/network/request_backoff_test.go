@@ -16,7 +16,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 )
 
-func newBackoffRequest(t *testing.T, address string, g *hostbackoff.Governor) (*Request, *protocols.ExecutorOptions) {
+func newBackoffRequest(t *testing.T, address string, g hostbackoff.Pacer) (*Request, *protocols.ExecutorOptions) {
 	t.Helper()
 	options := testutils.DefaultOptions.Copy()
 	options.SetExecutionID(t.Name())

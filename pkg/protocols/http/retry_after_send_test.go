@@ -33,7 +33,7 @@ func retryAfterResponse(status int, retryAfter, body string) *http.Response {
 	}
 }
 
-func retryAfterTestRequest(retries int, governor *hostbackoff.Governor) *Request {
+func retryAfterTestRequest(retries int, governor hostbackoff.Pacer) *Request {
 	return &Request{
 		RetryAfter: true,
 		options: &protocols.ExecutorOptions{
