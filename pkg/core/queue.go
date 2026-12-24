@@ -22,6 +22,10 @@ const queueResumeID = "@queue"
 // workers and per-host cap.
 const (
 	queueClassDefault = iota
+	// queueClassUngated holds the templates whose protocols never report an
+	// answer to the per-host limit (dns, file, code, whois), so the limit
+	// would keep them at its starting value for the whole scan
+	queueClassUngated
 	queueClassHeadless
 	queueClassCount
 )
@@ -61,8 +65,11 @@ func (e *Engine) executeQueue(ctx context.Context, templatesList []*templates.Te
 	var classes [queueClassCount][]*templates.Template
 	for _, tpl := range templatesList {
 		class := queueClassDefault
-		if tpl.Type() == types.HeadlessProtocol {
+		switch tpl.Type() {
+		case types.HeadlessProtocol:
 			class = queueClassHeadless
+		case types.DNSProtocol, types.FileProtocol, types.CodeProtocol, types.WHOISProtocol, types.OfflineHTTPProtocol:
+			class = queueClassUngated
 		}
 		classes[class] = append(classes[class], tpl)
 	}
@@ -72,6 +79,12 @@ func (e *Engine) executeQueue(ctx context.Context, templatesList []*templates.Te
 	config := scheduler.Config{Classes: []scheduler.ClassConfig{
 		queueClassDefault: {
 			Templates: len(classes[queueClassDefault]),
+			Workers:   threads * max(1, e.options.BulkSize),
+			HostCap:   threads,
+		},
+		// these never report an answer, so they keep the fixed cap
+		queueClassUngated: {
+			Templates: len(classes[queueClassUngated]),
 			Workers:   threads * max(1, e.options.BulkSize),
 			HostCap:   threads,
 		},
@@ -224,5 +237,9 @@ func (e *Engine) runQueueItem(ctx context.Context, template *templates.Template,
 // address it is pinned to, or else its hostname, whatever the scheme, port
 // or path. The per-host limit uses the same key.
 func queueHostKey(value *contextargs.MetaInput) string {
-	return hostlimit.Key(value.Input, value.CustomIP)
+	// a target that names no host, such as a file path, is a host of its own
+	if key := hostlimit.Key(value.Input, value.CustomIP); key != "" {
+		return key
+	}
+	return value.Input
 }

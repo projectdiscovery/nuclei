@@ -9,6 +9,8 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/file"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless"
 	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
@@ -214,10 +216,68 @@ func TestQueueHostKey(t *testing.T) {
 		{input: "https://user:pass@example.com:8443", want: "example.com"},
 		{input: "example.com/r?u=http://other.test", want: "example.com"},
 		{input: "https://example.com", customIP: "10.0.0.2", want: "10.0.0.2"},
+		// a path names no host, so each file is a host of its own
+		{input: "/tmp/a.txt", want: "/tmp/a.txt"},
+		{input: "/tmp/b.txt", want: "/tmp/b.txt"},
 	}
 	for _, test := range tests {
 		//nolint:exhaustruct,exhaustruct_v5 // only the input and its pinned address matter
 		value := &contextargs.MetaInput{Input: test.input, CustomIP: test.customIP}
 		assert.Equal(t, test.want, queueHostKey(value), "host of %q pinned to %q", test.input, test.customIP)
 	}
+}
+
+// concurrentExecuter counts the runs in flight and holds each until the
+// others have joined it or the wait ends.
+type concurrentExecuter struct {
+	running, peak atomic.Int32
+	want          int32
+}
+
+func (c *concurrentExecuter) Compile() error { return nil }
+func (c *concurrentExecuter) Requests() int  { return 1 }
+func (c *concurrentExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
+	now := c.running.Add(1)
+	defer c.running.Add(-1)
+	for {
+		if p := c.peak.Load(); now <= p || c.peak.CompareAndSwap(p, now) {
+			break
+		}
+	}
+	deadline := time.After(time.Second)
+	for c.running.Load() < c.want {
+		select {
+		case <-deadline:
+			return false, nil
+		case <-ctx.Context().Done():
+			return false, nil
+		case <-time.After(time.Millisecond):
+		}
+	}
+	return false, nil
+}
+func (c *concurrentExecuter) ExecuteWithResults(*scan.ScanContext) ([]*output.ResultEvent, error) {
+	return nil, nil
+}
+
+// Templates of protocols that never report an answer to the per-host limit
+// (file here) run up to -c at a time on a host, not at the limit's starting
+// value of 2 for the whole scan.
+func TestQueueUnreportingProtocolsKeepToTheFixedCap(t *testing.T) {
+	engine, _ := newTaskEngine(scanstrategy.Queue, nil, nil, nil)
+	engine.options.TemplateThreads = 4
+	engine.executerOpts.HostLimit = hostlimit.ForOptions(engine.options)
+	require.NotNil(t, engine.executerOpts.HostLimit)
+
+	executer := &concurrentExecuter{want: 4}
+	list := make([]*templates.Template, 4)
+	for i := range list {
+		//nolint:exhaustruct,exhaustruct_v5 // zero values are the defaults
+		list[i] = &templates.Template{
+			ID: string(rune('a' + i)), Path: string(rune('a' + i)), TotalRequests: 1, Executer: executer,
+			RequestsFile: []*file.Request{{}},
+		}
+	}
+	<-runQueueScan(t.Context(), engine, list, targetsOf("/tmp/a.txt"))
+	assert.Equal(t, int32(4), executer.peak.Load(), "file templates on one target ran at once")
 }
