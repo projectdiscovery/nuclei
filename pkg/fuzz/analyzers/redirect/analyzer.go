@@ -89,7 +89,7 @@ func (a *Analyzer) Analyze(options *analyzers.Options) (bool, string, error) {
 			return false, "", err
 		}
 		options.RateLimit()
-		resp, err := options.HttpClient.Do(rebuilt)
+		resp, err := analyzers.DoWithin(options.HttpClient, rebuilt, options.ProbeTimeout)
 		if resp == nil {
 			continue
 		}
