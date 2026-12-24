@@ -474,7 +474,7 @@ func TestNilGovernorStillWaitsUntilEarliest(t *testing.T) {
 	require.False(t, time.Now().Before(earliest), "a nil governor must not cut a Retry-After short")
 }
 
-func TestRecoveryStatusesShrinkTheDelay(t *testing.T) {
+func TestExtraRecoveryStatusesShrinkTheDelay(t *testing.T) {
 	const host = "example.com:443"
 	delayAfter := func(cfg Config, statuses ...int) time.Duration {
 		g := New(cfg)
@@ -483,14 +483,14 @@ func TestRecoveryStatusesShrinkTheDelay(t *testing.T) {
 		}
 		return g.Delay(host)
 	}
-	notFound := Config{RecoveryStatuses: []int{http.StatusNotFound}}
+	notFound := Config{ExtraRecoveryStatuses: []int{http.StatusNotFound}}
 
 	require.Equal(t, DefaultStep, delayAfter(Config{}, http.StatusTooManyRequests, http.StatusNotFound))
 	require.Zero(t, delayAfter(notFound, http.StatusTooManyRequests, http.StatusNotFound))
 	require.Equal(t, DefaultStep, delayAfter(notFound, http.StatusTooManyRequests, http.StatusBadRequest))
 
 	// a listed 429 is still the host asking for less traffic
-	tooMany := Config{RecoveryStatuses: []int{http.StatusTooManyRequests}}
+	tooMany := Config{ExtraRecoveryStatuses: []int{http.StatusTooManyRequests}}
 	require.Equal(t, 2*DefaultStep, delayAfter(tooMany, http.StatusTooManyRequests, http.StatusTooManyRequests))
 
 	// and does not restart the count of 403s in a row

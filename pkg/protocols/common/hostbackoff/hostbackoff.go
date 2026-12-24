@@ -60,10 +60,10 @@ type Config struct {
 	Decay           float64
 	ForbiddenStreak int
 	MaxHosts        int
-	// RecoveryStatuses are status codes that shrink the delay in addition to
+	// ExtraRecoveryStatuses are status codes that shrink the delay in addition to
 	// 2xx and 3xx, such as 404 for a scan where most probes miss. None by
 	// default. 429 and 503 always grow the delay, so listing them does nothing.
-	RecoveryStatuses []int
+	ExtraRecoveryStatuses []int
 }
 
 func (c *Config) applyDefaults() {
@@ -351,7 +351,7 @@ func (g *Governor) isRecovery(statusCode int) bool {
 	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
 		return false
 	}
-	return healthyStatus(statusCode) || slices.Contains(g.cfg.RecoveryStatuses, statusCode)
+	return healthyStatus(statusCode) || slices.Contains(g.cfg.ExtraRecoveryStatuses, statusCode)
 }
 
 // healthyStatus reports whether the host served a normal response. Template
