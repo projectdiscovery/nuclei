@@ -3,6 +3,7 @@ package dsl
 import (
 	"errors"
 	"fmt"
+	"regexp"
 
 	"github.com/projectdiscovery/dsl"
 	"github.com/projectdiscovery/gologger"
@@ -19,6 +20,9 @@ var (
 	FunctionNames             []string
 	// knownPorts is a list of known ports for protocols implemented in nuclei
 	knowPorts = []string{"80", "443", "8080", "8081", "8443", "53"}
+	// compareVersionsEqualsRegex matches a standalone == constraint operator: one
+	// that is not part of !==, >==, <==, === or ~==.
+	compareVersionsEqualsRegex = regexp.MustCompile(`(^|[^!<>=~])==`)
 )
 
 func init() {
@@ -69,6 +73,33 @@ func init() {
 			return nil, fmt.Errorf("%s: %w", name, ErrNetworkHelpersDisabled)
 		}
 	}
+	// compare_versions reads the operators a template author writes. The version
+	// library spells equality "=" and rejects "==", which is the operator most
+	// authors reach for first, so a standalone "==" is rewritten before the
+	// constraint is parsed. Every other operator passes through untouched, and a
+	// malformed sequence such as "!==" or ">==" is left for the parser to reject
+	// instead of being repaired into something valid.
+	for _, name := range []string{"compare_versions", "compareversions"} {
+		compareVersions, ok := HelperFunctions[name]
+		if !ok {
+			continue
+		}
+
+		HelperFunctions[name] = func(args ...interface{}) (interface{}, error) {
+			if len(args) < 2 {
+				return nil, dsl.ErrInvalidDslFunction
+			}
+
+			normalized := make([]interface{}, 0, len(args))
+			normalized = append(normalized, args[0])
+			for _, constraint := range args[1:] {
+				normalized = append(normalized, compareVersionsEqualsRegex.ReplaceAllString(types.ToString(constraint), "${1}="))
+			}
+
+			return compareVersions(normalized...)
+		}
+	}
+
 	FunctionNames = dsl.GetFunctionNames(HelperFunctions)
 }
 
