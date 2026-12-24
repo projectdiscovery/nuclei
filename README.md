@@ -326,6 +326,7 @@ OPTIMIZATIONS:
    -retries int                     number of times to retry a failed request (default 1)
    -ldp, -leave-default-ports       leave default HTTP/HTTPS ports (eg. host:80,host:443)
    -mhe, -max-host-error int        max http errors for a host:port before skipping requests to it (default 30)
+   -hsm, -host-stop-matchers string file of matcher rules: an http response that matches one stops all further requests to its host:port
    -te, -track-error string[]       adds given error to max-host-error watchlist (standard, file)
    -nmhe, -no-mhe                   disable skipping host from scan based on errors
    -project                         use a project folder to avoid sending same request multiple times
@@ -358,6 +359,7 @@ DEBUG:
    -rp, -replay-proxy string  http/socks5 proxy to re-send requests that produced a finding through (e.g. burp)
    -ldf, -list-dsl-function   list all supported DSL function signatures
    -tlog, -trace-log string   file to write sent requests trace log
+   -tld, -trace-log-detail    add method, status code, response size, duration and send time of each http request to the trace log
    -elog, -error-log string   file to write sent requests error log
    -version                   show nuclei version
    -hm, -hang-monitor         enable nuclei hang monitoring

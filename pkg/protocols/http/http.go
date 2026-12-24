@@ -31,6 +31,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hoststop"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/raw" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network/networkclientpool"
@@ -698,16 +699,27 @@ func KeepRawResponses(requests []*Request, flow string) {
 }
 
 // keepsRawResponse reports whether responses keep their bytes as received,
-// for this request's raw parts or for global matchers reading its events.
+// for this request's raw parts, or for global matchers or host stop rules
+// reading its events.
 func (request *Request) keepsRawResponse() bool {
-	return request.readsRawResponse || request.options.GlobalMatchers.Reads(rawParts...)
+	if request.readsRawResponse || request.options.GlobalMatchers.Reads(rawParts...) {
+		return true
+	}
+	stopCache, ok := request.options.HostErrorsCache.(*hoststop.Cache)
+	return ok && stopCache.Reads(rawParts...)
 }
 
 // canShareResponse reports whether a response another template got for the
 // same request is as good as sending it again. A shared response arrives at
 // once, so nothing that measures time may take one: race requests, timing
-// analyzers, and a request whose operators or flow read the duration.
+// analyzers, a request whose operators or flow read the duration, and any
+// request while a host stop rule may read it.
 func canShareResponse(request *Request, flow string) bool {
+	if request.options != nil {
+		if stopCache, ok := request.options.HostErrorsCache.(*hoststop.Cache); ok && stopCache.Reads("duration") {
+			return false
+		}
+	}
 	return !request.Race && request.Analyzer == nil && !reads(request, flow, "duration")
 }
 
