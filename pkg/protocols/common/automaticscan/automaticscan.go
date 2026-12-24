@@ -317,10 +317,18 @@ func (s *Service) selectWithGraph(input *contextargs.MetaInput, finalTags []stri
 		}
 	}
 
+	// Tags the user passed with -tags select by tag overlap as on the legacy
+	// path, whatever the tier, since Resolve drops generic ones such as cve.
+	var fuzzyTags []string
+	if s.tier != techgraph.TierLean {
+		fuzzyTags = append(fuzzyTags, unresolved...)
+	}
+	fuzzyTags = append(fuzzyTags, s.opts.Options.Tags...)
+
 	fuzzy := 0
-	if s.tier != techgraph.TierLean && len(unresolved) > 0 {
+	if len(fuzzyTags) > 0 {
 		want := map[string]struct{}{}
-		for _, tag := range unresolved {
+		for _, tag := range fuzzyTags {
 			want[strings.ToLower(tag)] = struct{}{}
 		}
 		for id, t := range universe {
@@ -349,9 +357,35 @@ func (s *Service) selectWithGraph(input *contextargs.MetaInput, finalTags []stri
 	}
 
 	if !s.opts.Options.DisableClustering {
-		out, _, _ = templates.ClusterTemplates(out, s.opts)
+		// ClusterTemplates writes the cluster id into the first template's
+		// requests, so it must not run on the universe shared by every target.
+		if fresh := s.reloadTemplates(out); len(fresh) > 0 {
+			out, _, _ = templates.ClusterTemplates(fresh, s.opts)
+		}
 	}
 	return out
+}
+
+// reloadTemplates parses the selected templates again so that clustering works
+// on instances owned by this target, as the legacy path does. It returns nil
+// when they can't all be loaded, and the caller runs them unclustered.
+func (s *Service) reloadTemplates(selected []*templates.Template) []*templates.Template {
+	if s.store == nil || len(selected) == 0 {
+		return nil
+	}
+	paths := make([]string, 0, len(selected))
+	for _, t := range selected {
+		if t.Path == "" {
+			return nil
+		}
+		paths = append(paths, t.Path)
+	}
+	fresh, err := s.store.LoadTemplates(paths)
+	if err != nil || len(fresh) != len(selected) {
+		return nil
+	}
+	sort.Slice(fresh, func(i, j int) bool { return fresh[i].ID < fresh[j].ID })
+	return fresh
 }
 
 type sharedProgress struct {
