@@ -316,6 +316,34 @@ func TestFormatJSONSanitizesNestedMetadataMaps(t *testing.T) {
 	require.Contains(t, string(data), `"labels":{"en":"Hello","nested_list":[{"inner_key":"inner_val"}]}`)
 }
 
+// A javascript result's request is the template script; it is shown as
+// written while the response and other protocols are still redacted.
+func TestStandardWriterKeepsJavascriptSource(t *testing.T) {
+	w, err := NewStandardWriter(&types.Options{})
+	require.NoError(t, err)
+	w.DisableStdout = true
+
+	const script = "const COOKIE = 'monster';\nres.cookie = COOKIE;\nExport(JSON.stringify(res));"
+	js := &ResultEvent{Type: "javascript", Request: script, Response: "Cookie: session=abc"}
+	httpEvent := &ResultEvent{Type: "http", Request: "GET / HTTP/1.1\r\nCookie: session=abc\r\n\r\n"}
+	require.NoError(t, w.Write(js))
+	require.NoError(t, w.Write(httpEvent))
+
+	require.Equal(t, script, js.Request)
+	require.Equal(t, "Cookie: ***", js.Response)
+	require.Equal(t, "GET / HTTP/1.1\r\nCookie: ***\r\n\r\n", httpEvent.Request)
+
+	// keys the user asked to redact still apply to the script
+	w, err = NewStandardWriter(&types.Options{Redact: []string{"api_token"}})
+	require.NoError(t, err)
+	w.DisableStdout = true
+	const withToken = "const api_token = 'secret-value';\nconst cookie = 'x';"
+	js = &ResultEvent{Type: "javascript", Request: withToken}
+	require.NoError(t, w.Write(js))
+	require.NotContains(t, js.Request, "secret-value")
+	require.Contains(t, js.Request, "const cookie = 'x';")
+}
+
 // -omit-raw only drops the request and response from the emitted JSON line.
 // The event is shared with the issue trackers and exporters that run after the
 // writer, so they must still see both.

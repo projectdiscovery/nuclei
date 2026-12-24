@@ -15,6 +15,8 @@ func init() {
 	module.Set(
 		gojs.Objects{
 			// Functions
+			"Decode":     lib_compress.Decode,
+			"Encode":     lib_compress.Encode,
 			"NewDecoder": lib_compress.NewDecoder,
 
 			// Var and consts

@@ -1,20 +1,6 @@
 
 
 /**
- * NewExecDialer returns a *gptransport.Dialer whose DialFn is bound to the
- * given executionId. Every connection made through the returned dialer is
- * validated against the execution's network policy and routed through the
- * matching fastdialer. Pass it into goimpacket constructors such as
- * smb.NewClientWithDialer or dcerpc.DialTCPWithDialer to guarantee the
- * connection cannot leak across executions.
- */
-export function NewExecDialer(execID: string): Dialer | null {
-    return null;
-}
-
-
-
-/**
  * Client is a stateful DCE/RPC + SMB client backed by projectdiscovery/goimpacket.
  * One Client wraps one authenticated SMB session against the target host;
  * individual RPC interfaces (SAMR, LSARPC, EPMAPPER, ...) are bound on
@@ -117,7 +103,7 @@ export class Client {
     * for (const e of eps) { log(e.UUID + ' ' + e.Annotation); }
     * ```
     */
-    public RpcDump(ctx: any): Endpoint[] | null {
+    public RpcDump(): Endpoint[] | null {
         return null;
     }
     
@@ -135,67 +121,6 @@ export class Client {
     public SamrEnumerateUsers(): DomainUser[] | null {
         return null;
     }
-
-    /**
-    * EnumServices lists Win32 services on the target via SVCCTL
-    * (nmap: smb-enum-services).
-    * @example
-    * ```javascript
-    * const c = new dcerpc.Client('dc01.acme.local', 'acme.local', 'admin', 'P@ssw0rd');
-    * const services = c.EnumServices();
-    * for (const s of services) {
-    *   if (s.State === 'RUNNING') { log(s.Name + ' => ' + s.DisplayName); }
-    * }
-    * ```
-    */
-    public EnumServices(): ServiceEntry[] | null {
-        return null;
-    }
-
-    /**
-    * EnumSessions lists SMB sessions known to the server via SRVSVC
-    * (nmap: smb-enum-sessions).
-    * @example
-    * ```javascript
-    * const c = new dcerpc.Client('fs01.acme.local', 'acme.local', 'admin', 'P@ssw0rd');
-    * const sessions = c.EnumSessions();
-    * for (const s of sessions) {
-    *   log(s.Username + '@' + s.Client + ' active=' + s.Active + 's');
-    * }
-    * ```
-    */
-    public EnumSessions(): SessionEntry[] | null {
-        return null;
-    }
-
-    /**
-    * EnumProcesses lists running processes via the Terminal Services Legacy API
-    * (nmap smb-enum-processes analogue).
-    * @example
-    * ```javascript
-    * const c = new dcerpc.Client('dc01.acme.local', 'acme.local', 'admin', 'P@ssw0rd');
-    * const procs = c.EnumProcesses();
-    * for (const p of procs) {
-    *   log(p.PID + ' ' + p.Name + ' session=' + p.SessionID);
-    * }
-    * ```
-    */
-    public EnumProcesses(): ProcessEntry[] | null {
-        return null;
-    }
-
-    /**
-    * EnumLoggedOnUsers lists users known to the workstation service (WKSSVC).
-    * @example
-    * ```javascript
-    * const c = new dcerpc.Client('ws01.acme.local', 'acme.local', 'admin', 'P@ssw0rd');
-    * const users = c.EnumLoggedOnUsers();
-    * for (const u of users) { log(u.LogonDomain + '\\' + u.Username); }
-    * ```
-    */
-    public EnumLoggedOnUsers(): LoggedOnUser[] | null {
-        return null;
-    }
     
 
     /**
@@ -207,7 +132,7 @@ export class Client {
     * c.SamrAddComputer('NUCLEI$', 'C0mputerP@ss!');
     * ```
     */
-    public SamrAddComputer(name: string): void {
+    public SamrAddComputer(name: string, password: string): void {
         return;
     }
     
@@ -229,7 +154,7 @@ export class Client {
     * log(r.output);
     * ```
     */
-    public SmbExec(command: string): SmbExecResult | null {
+    public SmbExec(command: string, share: string): SmbExecResult | null {
         return null;
     }
     
@@ -241,6 +166,9 @@ export class Client {
     * command's stdout/stderr is captured into %windir%\Temp on the chosen share
     * (default ADMIN$) and read back over SMB. Local admin equivalent rights are
     * required on the target.
+    * All the heavy lifting (task XML, register / run / poll / cleanup) lives in
+    * goimpacket's pkg/atexec library; this wrapper only handles the JS-facing
+    * validation and the per-execution network policy enforcement.
     * command - the command line to run (wrapped in cmd.exe /C ... by default).
     * share   - writable share to retrieve the output file from (default "ADMIN$").
     * @example
@@ -251,31 +179,6 @@ export class Client {
     * ```
     */
     public AtExec(command: string, share: string): AtExecResult | null {
-        return null;
-    }
-    
-
-    /**
-    * WmiExec executes a Windows command on the target host using DCOM
-    * Win32_Process.Create over the WMI IWbemServices interface (impacket:
-    * wmiexec.py). The command is launched as a fresh process by the WMI host
-    * process and its stdout/stderr is redirected into a temp file on the chosen
-    * share (default ADMIN$) which is then read back over SMB. WmiExec is
-    * stealthier than SmbExec / AtExec because it does not create a service or a
-    * scheduled task, but Win32_Process.Create itself does not return any captured
-    * output - the file-tailing roundtrip is required to recover stdout.
-    * command - the command line to run; wrapped in cmd.exe /Q /c by default.
-    * share   - writable share to retrieve the output file from (default "ADMIN$").
-    * Authentication: NTLM with password or pass-the-hash via SetHash. Kerberos is
-    * not yet supported on this code path.
-    * @example
-    * ```javascript
-    * const c = new dcerpc.Client('dc01', 'acme.local', 'admin', 'P@ss');
-    * const r = c.WmiExec('whoami /all', 'ADMIN$');
-    * log(r.output);
-    * ```
-    */
-    public WmiExec(command: string, share: string): WmiExecResult | null {
         return null;
     }
     
@@ -296,6 +199,7 @@ export class Client {
     /**
     * SmbCat reads the contents of a single file from the given share. The path
     * is interpreted relative to the share root (use forward slashes).
+    * Prefer nuclei/smb.ReadFile for new templates; this remains for dcerpc sessions.
     * @example
     * ```javascript
     * const c = new dcerpc.Client('dc01', 'acme.local', 'admin', 'P@ss');
@@ -303,7 +207,7 @@ export class Client {
     * log(txt);
     * ```
     */
-    public SmbCat(share: string): string | null {
+    public SmbCat(share: string, file: string): string | null {
         return null;
     }
     
@@ -311,7 +215,7 @@ export class Client {
     /**
     * SmbLs Method
     */
-    public SmbLs(share: string): FileEntry[] | null {
+    public SmbLs(share: string, dir: string): FileEntry[] | null {
         return null;
     }
     
@@ -331,6 +235,120 @@ export class Client {
     }
     
 
+    /**
+    * EnumServices lists Win32 services on the target via SVCCTL
+    * (nmap: smb-enum-services). Requires an authenticated session with rights
+    * to open the Service Control Manager.
+    * @example
+    * ```javascript
+    * const dcerpc = require('nuclei/dcerpc');
+    * const c = new dcerpc.Client('dc01.acme.local', 'acme.local', 'admin', 'P@ssw0rd');
+    * const services = c.EnumServices();
+    * 	for (const s of services) {
+    * 	  if (s.State === 'RUNNING') { log(s.Name + ' => ' + s.DisplayName); }
+    * 	}
+    * ```
+    */
+    public EnumServices(): ServiceEntry[] | null {
+        return null;
+    }
+    
+
+    /**
+    * EnumSessions lists SMB sessions known to the server via SRVSVC
+    * (nmap: smb-enum-sessions). Often requires administrative rights.
+    * @example
+    * ```javascript
+    * const dcerpc = require('nuclei/dcerpc');
+    * const c = new dcerpc.Client('fs01.acme.local', 'acme.local', 'admin', 'P@ssw0rd');
+    * const sessions = c.EnumSessions();
+    * 	for (const s of sessions) {
+    * 	  log(s.Username + '@' + s.Client + ' active=' + s.Active + 's');
+    * 	}
+    * ```
+    */
+    public EnumSessions(): SessionEntry[] | null {
+        return null;
+    }
+    
+
+    /**
+    * EnumProcesses lists running processes via the Terminal Services Legacy API
+    * (Ctx_WinStation_API_service). This is the goimpacket-backed analogue of
+    * nmap smb-enum-processes (which reads winreg performance counters). Requires
+    * rights to open the WinStation server handle; TermService should be running.
+    * @example
+    * ```javascript
+    * const dcerpc = require('nuclei/dcerpc');
+    * const c = new dcerpc.Client('dc01.acme.local', 'acme.local', 'admin', 'P@ssw0rd');
+    * const procs = c.EnumProcesses();
+    * 	for (const p of procs) {
+    * 	  log(p.PID + ' ' + p.Name + ' session=' + p.SessionID);
+    * 	}
+    * ```
+    */
+    public EnumProcesses(): ProcessEntry[] | null {
+        return null;
+    }
+    
+
+    /**
+    * EnumLoggedOnUsers lists users currently known to the workstation service
+    * via WKSSVC NetrWkstaUserEnum. Complements SamrEnumerateUsers (domain DB)
+    * and EnumSessions (SMB sessions).
+    * @example
+    * ```javascript
+    * const dcerpc = require('nuclei/dcerpc');
+    * const c = new dcerpc.Client('ws01.acme.local', 'acme.local', 'admin', 'P@ssw0rd');
+    * const users = c.EnumLoggedOnUsers();
+    * for (const u of users) { log(u.LogonDomain + '\\' + u.Username); }
+    * ```
+    */
+    public EnumLoggedOnUsers(): LoggedOnUser[] | null {
+        return null;
+    }
+    
+
+    /**
+    * WmiExec executes a Windows command on the target host using DCOM
+    * Win32_Process.Create over the WMI IWbemServices interface (impacket:
+    * wmiexec.py). The command is launched as a fresh process by the WMI host
+    * process and its stdout/stderr is redirected into a temp file on the chosen
+    * share (default ADMIN$) which is then read back over SMB. WmiExec is
+    * stealthier than SmbExec / AtExec because it does not create a service or a
+    * scheduled task, but Win32_Process.Create itself does not return any captured
+    * output - the file-tailing roundtrip is required to recover stdout.
+    * The DCOM bootstrap, NTLM/SPNEGO negotiation and Win32_Process.Create call
+    * live in goimpacket's pkg/wmiexec library; this wrapper only handles the
+    * JS-facing validation, the per-execution network policy enforcement, and
+    * wires nuclei's fastdialer into go-msrpc.
+    * command - the command line to run; wrapped in cmd.exe /Q /c by default.
+    * share   - writable share to retrieve the output file from (default "ADMIN$").
+    * Authentication: NTLM with password or pass-the-hash via SetHash. Kerberos is
+    * not yet supported on this code path.
+    * @example
+    * ```javascript
+    * const c = new dcerpc.Client('dc01', 'acme.local', 'admin', 'P@ss');
+    * const r = c.WmiExec('whoami /all', 'ADMIN$');
+    * log(r.output);
+    * ```
+    */
+    public WmiExec(command: string, share: string): WmiExecResult | null {
+        return null;
+    }
+    
+
+}
+
+
+
+/**
+ */
+export interface AtExecResult {
+    
+    TaskName?: string,
+    
+    Output?: string,
 }
 
 
@@ -347,55 +365,64 @@ export interface Dialer {
 
 /**
  */
-export interface FileEntry {
+export interface LoggedOnUser {
     
-    Name?: string,
-    
-    Size?: number,
-    
-    IsDir?: boolean,
-}
-
-/**
- * ServiceEntry is a flat SVCCTL service record (nmap smb-enum-services).
- */
-export interface ServiceEntry {
-    Name?: string,
-    DisplayName?: string,
-    State?: string,
-    StateCode?: number,
-    Controls?: number,
-}
-
-/**
- * SessionEntry is a flat SRVSVC session record (nmap smb-enum-sessions).
- */
-export interface SessionEntry {
-    Client?: string,
     Username?: string,
-    Active?: number,
-    Idle?: number,
+    
+    LogonDomain?: string,
+    
+    OthDomains?: string,
+    
+    LogonServer?: string,
 }
 
+
+
 /**
- * ProcessEntry is a running process (nmap smb-enum-processes analogue via WinStation).
  */
 export interface ProcessEntry {
+    
     Name?: string,
+    
     PID?: number,
+    
     SessionID?: number,
+    
     WorkingSetSize?: number,
+    
     SID?: string,
 }
 
+
+
 /**
- * LoggedOnUser is a WKSSVC workstation user record.
  */
-export interface LoggedOnUser {
+export interface ServiceEntry {
+    
+    Name?: string,
+    
+    DisplayName?: string,
+    
+    State?: string,
+    
+    StateCode?: number,
+    
+    Controls?: number,
+}
+
+
+
+/**
+ */
+export interface SessionEntry {
+    
+    Client?: string,
+    
     Username?: string,
-    LogonDomain?: string,
-    OthDomains?: string,
-    LogonServer?: string,
+    
+    Active?: number,
+    
+    Idle?: number,
 }
 
 
@@ -405,17 +432,6 @@ export interface LoggedOnUser {
 export interface SmbExecResult {
     
     ServiceName?: string,
-    
-    Output?: string,
-}
-
-
-
-/**
- */
-export interface AtExecResult {
-    
-    TaskName?: string,
     
     Output?: string,
 }

@@ -15,7 +15,8 @@ func init() {
 	module.Set(
 		gojs.Objects{
 			// Functions
-			"New": lib_hash.New,
+			"Digest": lib_hash.Digest,
+			"New":    lib_hash.New,
 
 			// Var and consts
 

@@ -84,3 +84,100 @@ func TestLoadImportedPackagesMissing(t *testing.T) {
 	require.ErrorAs(t, p.loadImportedPackages(), &pkgErr)
 	require.Contains(t, pkgErr.Msg, "example.com/tsgentest/missing")
 }
+
+func TestExtractParametersAndReturns(t *testing.T) {
+	const src = `package example
+
+import "context"
+
+// BytesLike and Uint8Array mirror the javascript value aliases in pkg/js/utils.
+type BytesLike = any
+type Uint8Array = any
+
+// Join joins two byte values.
+func Join(ctx context.Context, a, b BytesLike) (Uint8Array, error) { return nil, nil }
+
+// Decode decodes data with an optional encoding.
+func Decode(data BytesLike, encoding ...string) (string, error) { return "", nil }
+
+// Concat joins any number of byte values.
+func Concat(ctx context.Context, parts ...BytesLike) Uint8Array { return nil }
+
+// Race takes a slice of byte values.
+func Race(ctx context.Context, payloads []BytesLike) []Uint8Array { return nil }
+
+// Login takes grouped parameters.
+func Login(host string, port int, user, pass string) bool { return true }
+`
+	p, err := NewEntityParser(writeModule(t, src))
+	require.NoError(t, err)
+	require.NoError(t, p.Parse())
+
+	functions := map[string]Entity{}
+	for _, e := range p.GetEntities() {
+		functions[e.Name] = e
+	}
+	params := func(name string) []Parameter { return functions[name].Function.Parameters }
+	bytesLike := "Uint8Array | ArrayBuffer | ArrayBufferView | number[] | string"
+
+	// context.Context is injected by the runtime and grouped names are all kept
+	require.Equal(t, []Parameter{{Name: "a", Type: bytesLike}, {Name: "b", Type: bytesLike}}, params("Join"))
+	require.Equal(t, "Uint8Array | null", functions["Join"].Function.Returns)
+
+	// variadic parameters become rest parameters
+	require.Equal(t, []Parameter{{Name: "data", Type: bytesLike}, {Name: "...encoding", Type: "string[]"}}, params("Decode"))
+	require.Equal(t, []Parameter{{Name: "...parts", Type: "(" + bytesLike + ")[]"}}, params("Concat"))
+	require.Equal(t, "Uint8Array", functions["Concat"].Function.Returns)
+
+	require.Equal(t, []Parameter{{Name: "payloads", Type: "(" + bytesLike + ")[]"}}, params("Race"))
+	require.Equal(t, "Uint8Array[]", functions["Race"].Function.Returns)
+
+	require.Equal(t, []Parameter{
+		{Name: "host", Type: "string"},
+		{Name: "port", Type: "number"},
+		{Name: "user", Type: "string"},
+		{Name: "pass", Type: "string"},
+	}, params("Login"))
+}
+
+func TestFilterUnboundFunctions(t *testing.T) {
+	dir := t.TempDir()
+	binding := `package net
+
+func init() {
+	module.Set(
+		gojs.Objects{
+			// Functions
+			"Open":    lib_net.Open,
+			"OpenTLS": lib_net.OpenTLS,
+
+			// Objects / Classes
+			"NetConn": gojs.GetClassConstructor[lib_net.NetConn](&lib_net.NetConn{}),
+		},
+	).Register()
+}
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "net.go"), []byte(binding), 0o600))
+	bound, err := BoundNames(dir)
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{"Open": true, "OpenTLS": true, "NetConn": true}, bound)
+
+	entities := []Entity{
+		{Name: "Open", Type: "function"},
+		{Name: "Dial", Type: "function"}, // exported for go callers, not bound
+		{Name: "NetConn", Type: "class"},
+		{Name: "Options", Type: "interface"},
+	}
+	var names []string
+	for _, e := range FilterUnboundFunctions(entities, bound) {
+		names = append(names, e.Name)
+	}
+	require.Equal(t, []string{"Open", "NetConn", "Options"}, names)
+
+	// modules without bindings keep everything
+	missing, err := BoundNames(filepath.Join(dir, "missing"))
+	require.NoError(t, err)
+	require.Len(t, FilterUnboundFunctions(entities, missing), 4)
+
+	require.Equal(t, "number", toTsTypes("byte"))
+}

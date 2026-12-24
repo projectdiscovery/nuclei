@@ -202,3 +202,25 @@ func serveOneSMTPSession(listener net.Listener) <-chan receivedMail {
 	}()
 	return received
 }
+
+func TestBodyAcceptsBytes(t *testing.T) {
+	rt := goja.New()
+	for code, want := range map[string]string{
+		`'hello'`:                    "hello",
+		`new Uint8Array([104, 105])`: "hi",
+		`[0xff, 0x41]`:               "\xffA",
+	} {
+		v, err := rt.RunString(code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg, err := (&SMTPMessage{}).Body(v)
+		if err != nil || string(msg.msg) != want {
+			t.Fatalf("Body(%s) = %q, %v; want %q", code, msg.msg, err, want)
+		}
+	}
+	v, _ := rt.RunString(`[256]`)
+	if _, err := (&SMTPMessage{}).Body(v); err == nil || !strings.Contains(err.Error(), "out of byte range") {
+		t.Fatalf("Body([256]) error = %v; want out of byte range", err)
+	}
+}

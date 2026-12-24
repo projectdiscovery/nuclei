@@ -4,12 +4,14 @@ import (
 	"testing"
 
 	"github.com/projectdiscovery/goja"
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/stretchr/testify/require"
 )
 
 func newTestRuntime(t *testing.T) *goja.Runtime {
 	t.Helper()
 	rt := goja.New()
+	rt.SetContextValue(jsutils.RuntimeContextKey, rt)
 	require.NoError(t, rt.Set("Buffer", NewBuffer))
 	return rt
 }
@@ -69,7 +71,7 @@ func TestNewBufferAcceptsJSByteInputs(t *testing.T) {
 			require.NoError(t, err)
 			buf, ok := val.Export().(*Buffer)
 			require.True(t, ok, "expected *Buffer, got %T", val.Export())
-			require.Equal(t, tc.want, buf.Bytes())
+			require.Equal(t, tc.want, buf.buf)
 		})
 	}
 }
@@ -121,7 +123,6 @@ func TestNewBufferRejectsInvalidInputs(t *testing.T) {
 		name   string
 		script string
 	}{
-		{"string", `new Buffer("hello")`},
 		{"number", `new Buffer(123)`},
 		{"object", `new Buffer({})`},
 		{"array negative byte", `new Buffer([-1])`},

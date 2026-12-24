@@ -43,8 +43,11 @@ var (
 )
 
 // parseScanError parses given scan error and only returning the cause
-// instead of inefficient one
-func parseScanError(msg string) string {
+// instead of inefficient one. keepContext leaves messages that mention a
+// read intact: javascript errors are the script's own text (e.g. "bind on
+// port 135: ... read tcp ...: i/o timeout") and cutting them at the last
+// colon would leave only "i/o timeout".
+func parseScanError(msg string, keepContext bool) string {
 	if msg == "" {
 		return ""
 	}
@@ -53,7 +56,7 @@ func parseScanError(msg string) string {
 		parts := strings.Split(msg, ":")
 		msg = strings.TrimSpace(parts[len(parts)-1])
 	}
-	if strings.Contains(msg, "read ") {
+	if !keepContext && strings.Contains(msg, "read ") {
 		// same here
 		parts := strings.Split(msg, ":")
 		msg = strings.TrimSpace(parts[len(parts)-1])

@@ -7,19 +7,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// goja converts a JavaScript array to []byte before the Go method runs, and
-// that conversion wraps each element into a byte without an error: [256]
-// arrives as 0x00, [-1] as 0xFF and [1.5] as 0x01. A chunk built by arithmetic
-// in a template then hashes something other than what the template wrote, and
-// nothing reports it, so the write rejects the element instead.
+// goja's own conversion of a JavaScript array to []byte wraps each element
+// into a byte without an error: [256] arrives as 0x00, [-1] as 0xFF and [1.5]
+// as 0x01. A chunk built by arithmetic in a template would then hash something
+// other than what the template wrote, and nothing would report it, so Write
+// reads the value itself and rejects the element instead.
 func TestWriteRejectsValueThatIsNotAByte(t *testing.T) {
 	for _, tc := range []struct{ script, want string }{
-		{`h.Write([256])`, "byte 0 is 256, outside 0-255"},
-		{`h.Write([-1])`, "byte 0 is -1, outside 0-255"},
-		{`h.Write([1.5])`, "byte 0 is 1.5, not an integer"},
-		{`h.Write([256.7])`, "byte 0 is 256.7, not an integer"},
-		{`h.Write([104, 300])`, "byte 1 is 300, outside 0-255"},
-		{`h.Write({})`, "expected an array of bytes or a string"},
+		{`h.Write([256])`, "index 0: value 256 is out of byte range 0-255"},
+		{`h.Write([-1])`, "index 0: value -1 is out of byte range 0-255"},
+		{`h.Write([1.5])`, "index 0: value 1.5 is not an integer"},
+		{`h.Write([256.7])`, "index 0: value 256.7 is not an integer"},
+		{`h.Write([104, 300])`, "index 1: value 300 is out of byte range 0-255"},
+		{`h.Write({})`, "expected bytes"},
 	} {
 		t.Run(tc.script, func(t *testing.T) {
 			vm := goja.New()
