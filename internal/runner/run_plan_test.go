@@ -35,7 +35,7 @@ func TestPlanRunResumesFromItsDoneLog(t *testing.T) {
 
 	log, err := os.ReadFile(planDoneLog(planFile))
 	require.NoError(t, err)
-	require.Equal(t, "00000000000000b1\n00000000\n00000000000000a1\n", string(log), "the partial line is not extended")
+	require.Equal(t, "00000000000000b1\n00000000000000a1\n", string(log), "the cut-off id is dropped, not extended")
 
 	again, err := openPlanRun(planFile)
 	require.NoError(t, err)

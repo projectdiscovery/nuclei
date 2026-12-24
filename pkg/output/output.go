@@ -30,13 +30,14 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output/sink"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/honeypotdetector"
 	protocolUtils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/nucleierr"
+	filepathutil "github.com/projectdiscovery/nuclei/v3/pkg/utils/filepath"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	"github.com/projectdiscovery/utils/errkit"
-	fileutil "github.com/projectdiscovery/utils/file"
 	unitutils "github.com/projectdiscovery/utils/unit"
 	urlutil "github.com/projectdiscovery/utils/url"
 )
@@ -67,20 +68,31 @@ type Writer interface {
 
 // StandardWriter is a writer writing output to file and screen for results.
 type StandardWriter struct {
-	json                  bool
-	jsonReqResp           bool
-	timestamp             bool
-	noMetadata            bool
-	matcherStatus         bool
-	responseSaveSize      int
-	honeypotDetector      *honeypotdetector.Detector
-	suppressHoneypot      bool
-	honeypotThreshold     int
-	mutex                 *sync.Mutex
-	aurora                *aurora.Aurora
-	outputFile            io.WriteCloser
-	traceFile             io.WriteCloser
-	errorFile             io.WriteCloser
+	json              bool
+	jsonReqResp       bool
+	timestamp         bool
+	noMetadata        bool
+	matcherStatus     bool
+	responseSaveSize  int
+	honeypotDetector  *honeypotdetector.Detector
+	suppressHoneypot  bool
+	honeypotThreshold int
+	mutex             *sync.Mutex
+	aurora            *aurora.Aurora
+	outputFile        io.WriteCloser
+	traceFile         io.WriteCloser
+	errorFile         io.WriteCloser
+	// pointers: artifact holds a sync.Once, which must not be copied
+	outputArtifact        *artifact
+	traceArtifact         *artifact
+	errorArtifact         *artifact
+	store                 *responseStore
+	storeMu               sync.Mutex
+	artifacts             *sink.Registry
+	openMu                sync.Mutex
+	closeStreamsOnce      sync.Once
+	artifactErrMu         sync.Mutex
+	artifactErrs          map[string]error
 	severityColors        func(severity.Severity) string
 	storeResponse         bool
 	storeResponseDir      string
@@ -300,34 +312,33 @@ func NewStandardWriter(options *types.Options) (*StandardWriter, error) {
 
 	auroraColorizer := aurora.New(aurora.WithColors(!options.NoColor))
 
-	var outputFile io.WriteCloser
-	if options.Output != "" {
-		output, err := newFileOutputWriter(options.Output, resumeBool)
-		if err != nil {
-			return nil, errors.Wrap(err, "could not create output file")
-		}
-		outputFile = output
+	// The files are opened when the scan writes its first record, not here: a
+	// template that fails to compile must not truncate the previous report, and
+	// a writer that is created and dropped must not hold a descriptor.
+	lineMode := sink.Stream
+	if resumeBool {
+		lineMode = sink.Append
 	}
-	var traceOutput io.WriteCloser
-	if options.TraceLogFile != "" {
-		output, err := newFileOutputWriter(options.TraceLogFile, resumeBool)
-		if err != nil {
-			return nil, errors.Wrap(err, "could not create output file")
-		}
-		traceOutput = output
+	logf := func(format string, args ...any) { gologger.Warning().Msgf(format, args...) }
+
+	registry := sink.NewRegistry()
+	outputArtifact := &artifact{opts: sink.Options{Path: options.Output, Mode: lineMode, Logf: logf}, registry: registry}
+	traceArtifact := &artifact{opts: sink.Options{Path: options.TraceLogFile, Mode: lineMode, Logf: logf}, registry: registry}
+	errorArtifact := &artifact{opts: sink.Options{Path: options.ErrorLogFile, Mode: lineMode, Logf: logf}, registry: registry}
+
+	// Two artifacts on one path would truncate each other: the results are
+	// written as the scan runs, and Close opens a log that was never used over
+	// them. Refuse the combination at startup.
+	if err := checkDistinctArtifactPaths(outputArtifact, traceArtifact, errorArtifact); err != nil {
+		return nil, err
 	}
-	var errorOutput io.WriteCloser
-	if options.ErrorLogFile != "" {
-		output, err := newFileOutputWriter(options.ErrorLogFile, resumeBool)
-		if err != nil {
-			return nil, errors.Wrap(err, "could not create error file")
-		}
-		errorOutput = output
-	}
-	// Try to create output folder if it doesn't exist
-	if options.StoreResponse && !fileutil.FolderExists(options.StoreResponseDir) {
-		if err := fileutil.CreateFolder(options.StoreResponseDir); err != nil {
-			gologger.Fatal().Msgf("Could not create output directory '%s': %s\n", options.StoreResponseDir, err)
+
+	// A path that cannot be written has to fail here, at startup, the way the
+	// files did when this constructor opened them: a scan that discovers it at
+	// the first record has already done the work.
+	for _, artifact := range []*artifact{outputArtifact, traceArtifact, errorArtifact} {
+		if err := artifact.Check(); err != nil {
+			return nil, err
 		}
 	}
 
@@ -342,9 +353,10 @@ func NewStandardWriter(options *types.Options) (*StandardWriter, error) {
 		honeypotThreshold: options.HoneypotThreshold,
 		aurora:            auroraColorizer,
 		mutex:             &sync.Mutex{},
-		outputFile:        outputFile,
-		traceFile:         traceOutput,
-		errorFile:         errorOutput,
+		outputArtifact:    outputArtifact,
+		traceArtifact:     traceArtifact,
+		errorArtifact:     errorArtifact,
+		artifacts:         registry,
 		severityColors:    colorizer.New(auroraColorizer),
 		storeResponse:     options.StoreResponse,
 		storeResponseDir:  options.StoreResponseDir,
@@ -353,6 +365,9 @@ func NewStandardWriter(options *types.Options) (*StandardWriter, error) {
 		NoRedact:          options.NoRedact,
 	}
 
+	if options.StoreResponse {
+		writer.store = newResponseStore(options.StoreResponseDir, defaultStoreHandles)
+	}
 	if v := os.Getenv("DISABLE_STDOUT"); v == "true" || v == "1" {
 		writer.DisableStdout = true
 	}
@@ -445,15 +460,23 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 		_, _ = os.Stdout.Write([]byte("\n"))
 	}
 
-	if w.outputFile != nil {
+	if w.outputFile != nil || w.outputArtifact.configured() {
+		output, err := w.resolve(w.outputArtifact, &w.outputFile)
+		if err != nil {
+			w.recordArtifactError("output", err)
+
+			return errors.Wrap(err, "could not open output file")
+		}
 		if !w.json {
 			data = decolorizerRegex.ReplaceAll(data, []byte(""))
 		}
-		if _, writeErr := w.outputFile.Write(data); writeErr != nil {
+		if _, writeErr := output.Write(data); writeErr != nil {
+			w.recordArtifactError("output", writeErr)
+
 			return errors.Wrap(writeErr, "could not write to output")
 		}
 		if w.AddNewLinesOutputFile && w.json {
-			_, _ = w.outputFile.Write([]byte("\n"))
+			_, _ = output.Write([]byte("\n"))
 		}
 	}
 	w.resultCount.Add(1)
@@ -630,9 +653,60 @@ type JSONLogRequest struct {
 	Attrs     interface{} `json:"attrs,omitempty"`
 }
 
+// logFilesConfigured reports whether a log file is already open. The handles are
+// set by resolve under openMu, so they are read under the same lock here: the
+// first log write of a scan can open one while another request reads this.
+func (w *StandardWriter) logFilesConfigured() bool {
+	w.openMu.Lock()
+	defer w.openMu.Unlock()
+
+	return w.traceFile != nil || w.errorFile != nil
+}
+
+// checkDistinctArtifactPaths refuses two artifacts that name the same file, since
+// the one opened last truncates what the other has written. A path that exists is
+// compared by file identity to catch hard links. Resolve existing path parents
+// too, since the file itself may not have been created yet.
+func checkDistinctArtifactPaths(artifacts ...*artifact) error {
+	type known struct {
+		path string
+		info os.FileInfo
+	}
+
+	seen := make([]known, 0, len(artifacts))
+	for _, artifact := range artifacts {
+		if !artifact.configured() {
+			continue
+		}
+		path, err := filepath.Abs(artifact.opts.Path)
+		if err != nil {
+			path = filepath.Clean(artifact.opts.Path)
+		}
+		// Stat follows a symlink, so info is the file the path resolves to.
+		info, statErr := os.Stat(path)
+		for _, other := range seen {
+			// A device has nothing to truncate: -o /dev/stdout and -elog
+			// /dev/stderr are the same tty in a terminal and are still fine.
+			device := statErr == nil && !info.Mode().IsRegular()
+			samePath := !device && filepathutil.PathsResolveToSameLocation(other.path, path)
+			sameFile := !device && statErr == nil && other.info != nil && os.SameFile(other.info, info)
+			if samePath || sameFile {
+				return fmt.Errorf("the output file and a log file cannot be the same path: %s", artifact.opts.Path)
+			}
+		}
+		entry := known{path: path}
+		if statErr == nil {
+			entry.info = info
+		}
+		seen = append(seen, entry)
+	}
+
+	return nil
+}
+
 // Request writes a log the requests trace log
 func (w *StandardWriter) Request(templatePath, input, requestType string, requestErr error) {
-	if w.traceFile == nil && w.errorFile == nil && w.JSONLogRequestHook == nil {
+	if !w.logFilesConfigured() && !w.traceArtifact.configured() && !w.errorArtifact.configured() && w.JSONLogRequestHook == nil {
 		return
 	}
 
@@ -650,12 +724,24 @@ func (w *StandardWriter) Request(templatePath, input, requestType string, reques
 		w.JSONLogRequestHook(request)
 	}
 
-	if w.traceFile != nil {
-		_, _ = w.traceFile.Write(data)
+	// A log write that fails is kept and reported once at exit: dropping it
+	// silently is how a scan loses the record of what it did.
+	if trace, traceErr := w.resolve(w.traceArtifact, &w.traceFile); traceErr != nil {
+		w.recordArtifactError("trace-log", traceErr)
+	} else if trace != nil {
+		if _, err := trace.Write(data); err != nil {
+			w.recordArtifactError("trace-log", err)
+		}
 	}
 
-	if requestErr != nil && w.errorFile != nil {
-		_, _ = w.errorFile.Write(data)
+	if requestErr != nil {
+		if errorLog, errorErr := w.resolve(w.errorArtifact, &w.errorFile); errorErr != nil {
+			w.recordArtifactError("error-log", errorErr)
+		} else if errorLog != nil {
+			if _, err := errorLog.Write(data); err != nil {
+				w.recordArtifactError("error-log", err)
+			}
+		}
 	}
 }
 
@@ -718,14 +804,53 @@ func (w *StandardWriter) Colorizer() *aurora.Aurora {
 
 // Close closes the output writing interface
 func (w *StandardWriter) Close() {
-	if w.outputFile != nil {
-		_ = w.outputFile.Close()
+	// A scan that found nothing still leaves the empty output file the flags
+	// asked for, so every artifact is opened once here, then closed with the
+	// rest of the scan's files by the registry.
+	// Each artifact keeps its own failure: one shared key would report the first
+	// and hide the rest.
+	for _, pending := range []struct {
+		artifact *artifact
+		name     string
+	}{
+		{w.outputArtifact, "output"},
+		{w.traceArtifact, "trace-log"},
+		{w.errorArtifact, "error-log"},
+	} {
+		if _, err := pending.artifact.open(); err != nil {
+			w.recordArtifactError(pending.name, err)
+		}
 	}
-	if w.traceFile != nil {
-		_ = w.traceFile.Close()
+	if w.store != nil {
+		w.recordArtifactError("store", w.store.Close())
 	}
-	if w.errorFile != nil {
-		_ = w.errorFile.Close()
+	if w.artifacts != nil {
+		w.recordArtifactError("artifacts", w.artifacts.CloseAll())
+	}
+	// NewWriter takes streams that are not owned by the artifact registry.
+	w.closeStreamsOnce.Do(func() {
+		for _, pair := range []struct {
+			artifact *artifact
+			stream   io.WriteCloser
+		}{
+			{w.outputArtifact, w.outputFile},
+			{w.traceArtifact, w.traceFile},
+			{w.errorArtifact, w.errorFile},
+		} {
+			if pair.stream != nil && !pair.artifact.configured() {
+				w.recordArtifactError("streams", pair.stream.Close())
+			}
+		}
+	})
+	// the error is kept, not logged here: the exit path reports it once, after
+	// Close, and turns it into the status the scan exits with
+	if w.artifacts == nil {
+		// A writer built by NewWriter has no exit path to read Err(): the SDK
+		// closes it at lib/sdk.go:277 and never asks. Report it here so a
+		// failed close is not silent for those callers.
+		if err := w.Err(); err != nil {
+			gologger.Error().Msgf("Could not finalize the output files: %s", err)
+		}
 	}
 }
 
@@ -879,24 +1004,28 @@ func shortDigest(value string) string {
 	return fmt.Sprintf("%x", sum[:4])
 }
 func (w *StandardWriter) WriteStoreDebugData(host, templateID, eventType string, data string) {
-	if w.storeResponse {
-		// the name is bounded and marked by sanitizeFileName: cutting the
-		// host and the id here split multi-byte characters and could not
-		// keep two long names apart
-		filename := sanitizeFileName(fmt.Sprintf("%s_%s", host, templateID))
-		subFolder := filepath.Join(w.storeResponseDir, sanitizeFileName(eventType))
-		if !fileutil.FolderExists(subFolder) {
-			_ = fileutil.CreateFolder(subFolder)
-		}
-		filename = filepath.Join(subFolder, fmt.Sprintf("%s.txt", filename))
-		f, err := os.OpenFile(filename, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0644)
-		if err != nil {
-			gologger.Error().Msgf("Could not open debug output file: %s", err)
-			return
-		}
-		_, _ = fmt.Fprintln(f, data)
-		_ = f.Close()
+	store := w.responseStore()
+	if store == nil {
+		return
 	}
+	// the store returns what went wrong instead of logging it per response; the
+	// exit path reports the first error once.
+	w.recordArtifactError("response-store", store.Write(host, templateID, eventType, data))
+}
+
+// responseStore returns the store for -sresp, creating it on first use so a
+// writer built by hand works as well as one built by the constructor.
+func (w *StandardWriter) responseStore() *responseStore {
+	if !w.storeResponse {
+		return nil
+	}
+	w.storeMu.Lock()
+	defer w.storeMu.Unlock()
+	if w.store == nil {
+		w.store = newResponseStore(w.storeResponseDir, defaultStoreHandles)
+	}
+
+	return w.store
 }
 
 // tryParseCause tries to parse the cause of given error

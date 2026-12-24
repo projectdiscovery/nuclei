@@ -76,6 +76,19 @@ func normalizeHeaderValue(s string) string {
 // like CTRL+C does.
 var shutdownSignals = []os.Signal{os.Interrupt, syscall.SIGTERM}
 
+// closeScan closes the scan and returns the status the process exits with. A
+// scan whose report is incomplete must not look like a clean one: every
+// artifact that could not be finished is named on its own line, with the path
+// and what failed.
+func closeScan(nucleiRunner interface{ Close() error }) int {
+	if err := nucleiRunner.Close(); err != nil {
+		options.Logger.Error().Msgf("Could not finish the scan artifacts:\n%s", err)
+		return 1
+	}
+
+	return 0
+}
+
 func main() {
 	options.Logger = gologger.DefaultLogger
 
@@ -202,10 +215,13 @@ func main() {
 
 	var shutdownMu sync.Mutex
 	runnerClosed := false
+	// closeCode is the status the scan exits with when its artifacts could not
+	// all be finished, decided by the close itself.
+	closeCode := 0
 	closeRunner := func() {
 		if !runnerClosed {
 			runnerClosed = true
-			nucleiRunner.Close()
+			closeCode = closeScan(nucleiRunner)
 		}
 	}
 
@@ -231,6 +247,11 @@ func main() {
 			closeRunner()
 			shutdownMu.Unlock()
 			if err != nil {
+				// the crash file is the only record of what this scan finished,
+				// so say which file is missing and what it costs, here and in
+				// the error the monitor reports
+				options.Logger.Error().Msgf("Couldn't create crash resume file %s: %s (progress of this scan is lost)\n", resumeFileName, err)
+
 				return errkit.Wrap(err, "couldn't create crash resume file")
 			}
 			return nil
@@ -272,7 +293,9 @@ func main() {
 				options.Logger.Info().Msgf("Creating resume file: %s\n", resumeFileName)
 				err := nucleiRunner.SaveResumeConfig(resumeFileName)
 				if err != nil {
-					options.Logger.Error().Msgf("Couldn't create resume file: %s\n", err)
+					// the file is written on the way out, so a failure here is the
+					// last chance to say the progress was not kept
+					options.Logger.Error().Msgf("Couldn't create resume file %s: %s (progress of this scan is lost)\n", resumeFileName, err)
 				}
 			}
 
@@ -308,6 +331,14 @@ func main() {
 	// The handler ends the process with status 1.
 	if interrupted.Load() {
 		select {}
+	}
+	// An artifact that could not be finished leaves the report incomplete, so
+	// the scan does not exit like one that wrote everything it found.
+	if closeCode != 0 {
+		// os.Exit skips the deferred cleanup, and a profile's inline secrets
+		// file is owned by main from here on: remove it before leaving.
+		cleanupInlineSecretsDirs()
+		os.Exit(closeCode)
 	}
 	// on successful execution remove the resume file in case it exists
 	if fileutil.FileExists(resumeFileName) {
@@ -348,7 +379,7 @@ on extensive configurability, massive extensibility and ease of use.`)
 		flagSet.StringVarP(&options.TargetsFilePath, "list", "l", "", "path to file containing a list of target URLs/hosts to scan (one per line)"),
 		flagSet.StringVarP(&options.InlineTargetsList, "targets-inline", "", "", "inline multiline target list (for use in template profiles)"),
 		flagSet.StringSliceVarP(&options.ExcludeTargets, "exclude-hosts", "eh", nil, "hosts to exclude to scan from the input list (ip, cidr, hostname)", goflags.FileNormalizedOriginalStringSliceOptions),
-		flagSet.StringVar(&options.Resume, "resume", "", "resume scan from and save to specified file"),
+		flagSet.StringVar(&options.Resume, "resume", "", "resume scan from and save to specified file. The -o file is appended to, and a record the previous run left without its newline is dropped"),
 		flagSet.BoolVarP(&options.ScanAllIPs, "scan-all-ips", "sa", false, "scan all the IP's associated with dns record"),
 		flagSet.StringSliceVarP(&options.IPVersion, "ip-version", "iv", nil, "IP version to scan of hostname (4,6); default uses dialer fallback, -sa scans all addresses", goflags.CommaSeparatedStringSliceOptions),
 		flagSet.BoolVarP(&options.DisableURLNormalization, "disable-url-normalization", "dun", false, "keep targets exactly as supplied instead of collapsing urls that address the same resource"),
@@ -416,7 +447,7 @@ on extensive configurability, massive extensibility and ease of use.`)
 	)
 
 	flagSet.CreateGroup("output", "Output",
-		flagSet.StringVarP(&options.Output, "output", "o", "", "output file to write found issues/vulnerabilities"),
+		flagSet.StringVarP(&options.Output, "output", "o", "", "output file to write found issues/vulnerabilities. A new file is private (0600) and its directory is created (0700); the file is truncated when the first result is written and still created when nothing is found"),
 		flagSet.BoolVarP(&options.StoreResponse, "store-resp", "sresp", false, "store all request/response passed through nuclei to output directory"),
 		flagSet.StringVarP(&options.StoreResponseDir, "store-resp-dir", "srd", runner.DefaultDumpTrafficOutputFolder, "store all request/response passed through nuclei to custom directory"),
 		flagSet.StringVar(&options.StoreEvents, "store-events", "", "store what the matchers of every request see, for any protocol, to a jsonl file for -replay (holds raw traffic, credentials included)"),

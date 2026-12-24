@@ -41,7 +41,7 @@ func TestCommandLineOmitRawReachesSplunkExporter(t *testing.T) {
 	}, "", true)
 	require.NoError(t, err)
 	require.NoError(t, client.CreateIssue(rawEvent()))
-	client.Close()
+	_ = client.Close()
 
 	require.NotEmpty(t, posted, "the exporter must have sent the event")
 	require.NotContains(t, string(posted), "GET / HTTP/1.1", "the raw request must not reach the endpoint with -or")
@@ -70,7 +70,7 @@ func TestCommandLineOmitRawReachesElasticsearchExporter(t *testing.T) {
 	}, "", true)
 	require.NoError(t, err)
 	require.NoError(t, client.CreateIssue(rawEvent()))
-	client.Close()
+	_ = client.Close()
 
 	require.NotEmpty(t, posted, "the exporter must have sent the event")
 	require.NotContains(t, string(posted), "GET / HTTP/1.1", "the raw request must not reach the endpoint with -or")

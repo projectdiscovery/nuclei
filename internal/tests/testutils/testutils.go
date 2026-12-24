@@ -140,6 +140,9 @@ func NewMockOutputWriter(omomitTemplate bool) *MockOutputWriter {
 // Close closes the output writer interface.
 func (m *MockOutputWriter) Close() {}
 
+// Err reports nothing: the mock writes no artifact.
+func (m *MockOutputWriter) Err() error { return nil }
+
 // Colorizer returns the colorizer instance for writer.
 func (m *MockOutputWriter) Colorizer() *aurora.Aurora {
 	return m.aurora

@@ -324,11 +324,15 @@ func (exporter *Exporter) Close() error {
 	if err != nil {
 		return errors.Wrap(err, "failed to generate sarif report")
 	}
-	if err := os.WriteFile(exporter.options.File, bin, 0644); err != nil {
+	report, err := exportfile.OpenReplace(exporter.options.File, nil)
+	if err != nil {
 		return errors.Wrap(err, "failed to create sarif file")
 	}
+	if _, err := report.Write(bin); err != nil {
+		return errors.Wrap(err, "failed to write sarif file")
+	}
 
-	return nil
+	return report.Commit()
 }
 
 // resolveReportDir resolves the directory components of path the way the
