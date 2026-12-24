@@ -53,7 +53,8 @@ type RemoteURLValidator interface {
 type RemoteTemplateSnapshotStore interface {
 	GetRemoteTemplateSnapshot(rawURL string) ([]byte, bool)
 	// SetRemoteTemplateSnapshot records data for rawURL only if no snapshot has
-	// already been accepted for it, and returns the winning snapshot bytes.
+	// already been accepted for it, and returns the winning snapshot bytes
+	// without sharing the copy held by the store.
 	SetRemoteTemplateSnapshot(rawURL string, data []byte) []byte
 }
 
@@ -73,16 +74,24 @@ func (s *RemoteTemplateSnapshots) GetRemoteTemplateSnapshot(rawURL string) ([]by
 		return nil, false
 	}
 	data, ok := v.([]byte)
-	return data, ok
+	if !ok {
+		return nil, false
+	}
+	// Hand out a copy: the store owns its bytes, and a caller that trims or
+	// rewrites the slice it got back must not change the template the next
+	// reader parses.
+	return append([]byte(nil), data...), true
 }
 
 func (s *RemoteTemplateSnapshots) SetRemoteTemplateSnapshot(rawURL string, data []byte) []byte {
 	if s == nil {
 		return data
 	}
-	stored, _ := s.snapshots.LoadOrStore(rawURL, append([]byte(nil), data...))
-	if existing, ok := stored.([]byte); ok {
-		return existing
+	stored, loaded := s.snapshots.LoadOrStore(rawURL, append([]byte(nil), data...))
+	if loaded {
+		if existing, ok := stored.([]byte); ok {
+			return append([]byte(nil), existing...)
+		}
 	}
 	return data
 }
