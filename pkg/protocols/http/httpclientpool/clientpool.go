@@ -794,6 +794,7 @@ func waitRedirectBackoff(req *http.Request, via []*http.Request) error {
 func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRedirectFunc {
 	policy := makeCheckRedirectPolicyFunc(redirectType, maxRedirects)
 	return func(req *http.Request, via []*http.Request) error {
+		stripRedirectSensitiveHeaders(req, via)
 		if err := policy(req, via); err != nil {
 			return err
 		}

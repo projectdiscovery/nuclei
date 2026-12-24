@@ -101,6 +101,9 @@ type generatedRequest struct {
 	historyKeys []string
 
 	fuzzGeneratedRequest fuzz.GeneratedRequest
+	// redirectSensitiveHeaders are header names supplied by -H or a secrets
+	// file. They must not follow a redirect to another host.
+	redirectSensitiveHeaders map[string]struct{}
 }
 
 // setReqURLPattern sets the url request pattern for the generated request
@@ -135,10 +138,12 @@ func (g *generatedRequest) ApplyAuth(provider authprovider.AuthProvider) {
 		return
 	}
 	if g.request != nil {
+		before := headerSnapshot(g.request.Header)
 		authStrategies := provider.LookupURLX(g.request.URL)
 		for _, strategy := range authStrategies {
 			strategy.ApplyOnRR(g.request)
 		}
+		g.markChangedRedirectSensitiveHeaders(before, g.request.Header)
 	}
 	if g.rawRequest != nil {
 		parsed, err := urlutil.ParseAbsoluteURL(g.rawRequest.FullURL, true)
