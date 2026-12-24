@@ -25,30 +25,31 @@ import (
 // Executors are low level executors that deals with template execution on a target
 
 // executeAllSelfContained executes all self contained templates that do not use `target`
-func (e *Engine) executeAllSelfContained(ctx context.Context, alltemplates []*templates.Template, results *atomic.Bool, sg *sync.WaitGroup) {
+func (e *Engine) executeAllSelfContained(ctx context.Context, pool *WorkPool, alltemplates []*templates.Template, results *atomic.Bool, sg *sync.WaitGroup) {
 	// A self-contained template is a template execution like any other, so the
 	// template pools bound it too: -c and -headc limit the templates running in
 	// parallel, and without a slot every self-contained template of the scan
-	// would start at once.
-	wp := e.GetWorkPool()
+	// would start at once. The pool is the scan's, so a self-contained template
+	// and a template running on targets share one budget: a pool of their own
+	// would let -c 1 run two templates at once.
 	for _, v := range alltemplates {
 		select {
 		case <-ctx.Done():
 			return
 		default:
 		}
-		wp.RefreshWithConfigContext(ctx, e.GetWorkPoolConfig())
-		pool := wp.Default
+		wp := e.scanPool(ctx, pool)
+		slots := wp.Default
 		if v.Type() == types.HeadlessProtocol {
-			pool = wp.Headless
+			slots = wp.Headless
 		}
-		if err := pool.AddWithContext(ctx); err != nil {
+		if err := slots.AddWithContext(ctx); err != nil {
 			return
 		}
 		usesSharedTemplateBudget := v.Type() != types.HeadlessProtocol
 		if usesSharedTemplateBudget {
 			if err := e.options.AcquireTemplateThread(ctx); err != nil {
-				pool.Done()
+				slots.Done()
 				return
 			}
 		}
@@ -89,17 +90,17 @@ func (e *Engine) executeAllSelfContained(ctx context.Context, alltemplates []*te
 				planned()
 			}
 			results.CompareAndSwap(false, match)
-		}(v, usesSharedTemplateBudget, pool)
+		}(v, usesSharedTemplateBudget, slots)
 	}
 }
 
 // executeTemplateWithTargets executes a given template on x targets (with a internal targetpool(i.e concurrency))
-func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templates.Template, target provider.InputProvider, results *atomic.Bool) {
-	if e.workPool == nil {
-		e.workPool = e.GetWorkPool()
-	}
-	// Bounded worker pool using input concurrency
-	workerCount := e.workPool.InputPool(template.Type()).Size
+func (e *Engine) executeTemplateWithTargets(ctx context.Context, pool *WorkPool, template *templates.Template, target provider.InputProvider, results *atomic.Bool) {
+	// Bounded worker pool using input concurrency. The dispatcher refreshed the
+	// pool before it handed this template its slot, and this goroutine holds that
+	// slot, so the size is read rather than refreshed: a shrinking resize waits
+	// for a slot to come free, and the one it would wait for is this one.
+	workerCount := pool.InputConcurrency(template.Type())
 
 	var (
 		index uint32
@@ -341,10 +342,11 @@ func (e *Engine) hostSprayResumeInfo() (*generalTypes.ResumeInfo, *generalTypes.
 func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*templates.Template, target *contextargs.MetaInput, results *atomic.Bool) {
 	// all templates are executed on single target
 
-	// wp is workpool that contains different waitgroups for
-	// headless and non-headless templates
-	// global waitgroup should not be used here
-	wp := e.GetWorkPool()
+	// Host spray keeps a pool of its own: -c is per host in this mode, as
+	// lib/config.go documents TemplateConcurrency and HeadlessTemplateConcurrency,
+	// so these templates take slots of this target's pool. Self-contained
+	// templates take slots of the scan's pool instead.
+	wp := NewWorkPool(e.GetWorkPoolConfig())
 	defer wp.Wait()
 
 	// reported is set once a skip event stands for the target's own address

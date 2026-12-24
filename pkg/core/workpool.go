@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
@@ -17,7 +18,12 @@ import (
 type WorkPool struct {
 	Headless *syncutil.AdaptiveWaitGroup
 	Default  *syncutil.AdaptiveWaitGroup
+
+	// mu guards both the desired config and ownership of the resize. A
+	// dispatcher that finds a resize running only publishes its config.
+	mu       sync.Mutex
 	config   WorkPoolConfig
+	resizing bool
 }
 
 // WorkPoolConfig is the configuration for work pool
@@ -63,16 +69,27 @@ func (w *WorkPool) Wait() {
 	w.Headless.Wait()
 }
 
-// InputPool returns a work pool for an input type
-func (w *WorkPool) InputPool(templateType types.ProtocolType) *syncutil.AdaptiveWaitGroup {
-	var count int
+// InputConcurrency is the input concurrency a template type runs with, at least
+// one, as the pool newPool builds for it is. A caller that already holds a slot
+// of this pool reads the size this way: refreshing the pool there would make a
+// shrinking resize wait for the slot the caller holds, and the scan would stop
+// until its context was cancelled.
+func (w *WorkPool) InputConcurrency(templateType types.ProtocolType) int {
+	w.mu.Lock()
+	count := w.config.InputConcurrency
 	if templateType == types.HeadlessProtocol {
 		count = w.config.HeadlessInputConcurrency
-	} else {
-		count = w.config.InputConcurrency
 	}
+	w.mu.Unlock()
 
-	return newPool(count)
+	return max(count, 1)
+}
+
+// InputPool returns a work pool for an input type
+func (w *WorkPool) InputPool(templateType types.ProtocolType) *syncutil.AdaptiveWaitGroup {
+	// newPool applies the same floor InputConcurrency does, so the size is the
+	// one the pool was built with.
+	return newPool(w.InputConcurrency(templateType))
 }
 
 func (w *WorkPool) RefreshWithConfig(config WorkPoolConfig) {
@@ -80,25 +97,44 @@ func (w *WorkPool) RefreshWithConfig(config WorkPoolConfig) {
 }
 
 func (w *WorkPool) RefreshWithConfigContext(ctx context.Context, config WorkPoolConfig) {
-	if w.config.TypeConcurrency != config.TypeConcurrency {
-		w.config.TypeConcurrency = config.TypeConcurrency
-	}
-	if w.config.HeadlessTypeConcurrency != config.HeadlessTypeConcurrency {
-		w.config.HeadlessTypeConcurrency = config.HeadlessTypeConcurrency
-	}
-	if w.config.InputConcurrency != config.InputConcurrency {
-		w.config.InputConcurrency = config.InputConcurrency
-	}
-	if w.config.HeadlessInputConcurrency != config.HeadlessInputConcurrency {
-		w.config.HeadlessInputConcurrency = config.HeadlessInputConcurrency
-	}
+	w.mu.Lock()
+	w.config = config
+	w.mu.Unlock()
+
 	w.Refresh(ctx)
 }
 
 func (w *WorkPool) Refresh(ctx context.Context) {
+	w.mu.Lock()
+	if w.resizing {
+		w.mu.Unlock()
+		return
+	}
+	w.resizing = true
+
+	for {
+		config := w.config
+		w.mu.Unlock()
+		w.resize(ctx, config)
+		cancelled := ctx.Err() != nil
+		w.mu.Lock()
+
+		// Decide whether to stop and release resize ownership under the
+		// same lock. A newer dispatcher can either hand its configuration
+		// to this owner or take ownership itself, but not fall in between.
+		if cancelled || w.config == config {
+			w.resizing = false
+			w.mu.Unlock()
+			return
+		}
+	}
+}
+
+// resize sets both pools to the sizes in config.
+func (w *WorkPool) resize(ctx context.Context, config WorkPoolConfig) {
 	// newPool sized the pools to at least 1, so compare against the same bound.
-	typeConcurrency := max(w.config.TypeConcurrency, 1)
-	headlessTypeConcurrency := max(w.config.HeadlessTypeConcurrency, 1)
+	typeConcurrency := max(config.TypeConcurrency, 1)
+	headlessTypeConcurrency := max(config.HeadlessTypeConcurrency, 1)
 
 	if w.Default.Size != typeConcurrency {
 		err := w.Default.Resize(ctx, typeConcurrency)
