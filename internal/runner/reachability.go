@@ -1,0 +1,144 @@
+package runner
+
+import (
+	"context"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/network"
+	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	sliceutil "github.com/projectdiscovery/utils/slice"
+)
+
+type probeResult int
+
+const (
+	portClosed  probeResult = iota // connection refused / host unreachable
+	portOpen                       // connect succeeded
+	portUnknown                    // timeout / filtered — treat as possibly open
+)
+
+const reachabilityProbeTimeout = 750 * time.Millisecond
+
+// strictProbeEnabled reports whether the lossless reachability prune
+// applies to this run. It is limited to standard target inputs; request-shaped
+// (DAST / multi-format) inputs are never pruned, because probing a request
+// template as a live service is meaningless and could drop coverage.
+func (r *Runner) strictProbeEnabled() bool {
+	return r.options.StrictProbe &&
+		!r.options.DisableHTTPProbe &&
+		r.inputProvider != nil &&
+		r.inputProvider.InputType() != provider.MultiFormatInputProvider
+}
+
+// tcpNetworkOnlyPorts returns the concrete numeric TCP ports of a single-protocol
+// network template, or ok=false if the template is ineligible for port pruning.
+func tcpNetworkOnlyPorts(t *templates.Template) ([]string, bool) {
+	if len(t.RequestsNetwork)+len(t.RequestsWithTCP) == 0 {
+		return nil, false
+	}
+	// must be network-only (no other protocol request could still be reachable)
+	otherReqs := len(t.RequestsHTTP) + len(t.RequestsWithHTTP) + len(t.RequestsHeadless) +
+		len(t.RequestsDNS) + len(t.RequestsFile) + len(t.RequestsSSL) +
+		len(t.RequestsCode) + len(t.RequestsJavascript) + len(t.Workflows)
+	if otherReqs > 0 {
+		return nil, false
+	}
+	reqs := make([]*network.Request, 0, len(t.RequestsNetwork)+len(t.RequestsWithTCP))
+	reqs = append(reqs, t.RequestsNetwork...)
+	reqs = append(reqs, t.RequestsWithTCP...)
+
+	var ports []string
+	for _, req := range reqs {
+		for _, addr := range req.Address {
+			if strings.Contains(strings.ToLower(addr), "udp://") {
+				return nil, false // UDP: a TCP probe cannot prove unreachability
+			}
+		}
+		pp := splitPorts(req.Port)
+		if len(pp) == 0 {
+			return nil, false // empty/dynamic port (uses input port) — keep
+		}
+		for _, p := range pp {
+			if !isNumericPort(p) {
+				return nil, false // service name or template var — keep
+			}
+			ports = append(ports, p)
+		}
+	}
+	if len(ports) == 0 {
+		return nil, false
+	}
+	return sliceutil.Dedupe(ports), true
+}
+
+func isNumericPort(p string) bool {
+	n, err := strconv.Atoi(p)
+	return err == nil && n > 0 && n < 65536
+}
+
+// hostAndExplicitPort splits a target into host and explicit port (port empty if
+// the target is a bare host).
+func hostAndExplicitPort(input string) (string, string) {
+	if strings.Contains(input, "://") {
+		if u, err := url.Parse(input); err == nil && u.Hostname() != "" {
+			return u.Hostname(), u.Port()
+		}
+	}
+	if host, port, err := net.SplitHostPort(input); err == nil {
+		return host, port
+	}
+	return input, ""
+}
+
+// probe classifies reachability of host:port WITHIN the scan's network policy.
+// Security first: it never dials a target the policy forbids and never bypasses
+// the sandbox — all probing goes through the execution's fastdialer, which
+// enforces the same DenyList (‑lna, exclude-targets, private/metadata ranges,
+// DNS-rebind protection) as the scan itself.
+//
+// It reconciles security with losslessness by mapping every uncertain case to
+// portUnknown ("keep, don't dial"): a policy-denied host, a missing dialer, or a
+// timeout all leave templates in place. Pruning happens only on a definitive,
+// policy-permitted, refused connection.
+func (r *Runner) probe(host, port string) probeResult {
+	if !protocolstate.IsHostAllowed(r.options.ExecutionId, host) {
+		// Policy denies this host: do not dial (security), do not prune (lossless).
+		return portUnknown
+	}
+	dialers := protocolstate.GetDialersWithId(r.options.ExecutionId)
+	if dialers == nil || dialers.Fastdialer == nil {
+		// No policy-enforcing dialer available: never fall back to a raw dial.
+		return portUnknown
+	}
+	return classifyDial(dialers.Fastdialer.Dial, net.JoinHostPort(host, port), reachabilityProbeTimeout)
+}
+
+type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// classifyDial performs one connect via the supplied (policy-enforcing) dialer.
+func classifyDial(dial dialFunc, addr string, timeout time.Duration) probeResult {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	conn, err := dial(ctx, "tcp", addr)
+	if err == nil {
+		_ = conn.Close()
+		return portOpen
+	}
+	if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		return portUnknown
+	}
+	msg := strings.ToLower(err.Error())
+	// Only definitive negatives prune. DNS blips / temporary dialer errors must
+	// stay unknown so mixed-fleet probing under load remains lossless.
+	if strings.Contains(msg, "refused") || strings.Contains(msg, "unreachable") ||
+		strings.Contains(msg, "no route to host") || strings.Contains(msg, "network is unreachable") {
+		return portClosed
+	}
+	return portUnknown
+}

@@ -85,6 +85,7 @@ func (r *Runner) executeWithDetectedTech(executorOpts *protocols.ExecutorOptions
 	}
 	profiles.Prepare(rest)
 	executorOpts.TargetScope = profiles
+	defer r.attachScanPlan(engine, rest)()
 	matched := engine.ExecuteScanWithOpts(context.Background(), rest, r.inputProvider, r.options.DisableClustering)
 	results.CompareAndSwap(false, matched.Load())
 	return results, nil
