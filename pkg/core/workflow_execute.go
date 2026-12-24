@@ -43,6 +43,11 @@ func (e *Engine) executeWorkflow(ctx *scan.ScanContext, w *workflows.Workflow) b
 		if template == nil {
 			continue
 		}
+		// A cancelled scan starts no further step. Each one would set up its own
+		// context and report a step warning for work the operator stopped.
+		if ctx.Context().Err() != nil {
+			break
+		}
 		newCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
 		// Root steps do not own a waitgroup slot.
 		err := e.runWorkflowStep(template, newCtx, results, swg, &pending, nil)
@@ -171,20 +176,24 @@ func (e *Engine) runWorkflowStep(
 						}
 						pending.Add(1)
 
-						go func(subtemplate *workflows.WorkflowTemplate) {
+						// The input is cloned here, on the goroutine that reports this
+						// match, and not inside the child: a step reports one result
+						// per response, so the next response would overwrite the
+						// extracts of this one before the child read them, and the
+						// subtemplate would see the values of whichever response
+						// came last.
+						subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
+
+						go func(subtemplate *workflows.WorkflowTemplate, subCtx *scan.ScanContext) {
 							defer pending.Done()
 							release := slotRelease(swg)
 							defer release()
-
-							// create a new context with the same input but with unset callbacks
-							// clone the Input so that other parallel executions won't overwrite the shared variables when subsequent templates are running
-							subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
 
 							stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, pending, release)
 							if stepErr != nil {
 								gologger.Warning().Msgf(workflowStepExecutionError, subtemplate.Template, stepErr)
 							}
-						}(subtemplate)
+						}(subtemplate, subCtx)
 					}
 				}
 			}
