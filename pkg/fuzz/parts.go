@@ -4,6 +4,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/component"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
@@ -313,7 +314,7 @@ func (rule *Rule) executeRuleTypes(_ *ExecuteRuleInput, value, replacement strin
 			builder.WriteString(replacement)
 			returnValue = builder.String()
 		} else {
-			middleIndex := len(value) / 2
+			middleIndex := middleRuneOffset(value)
 			builder.WriteString(original(value[:middleIndex]))
 			builder.WriteString(replacement)
 			builder.WriteString(original(value[middleIndex:]))
@@ -349,4 +350,25 @@ func (rule *Rule) executeRuleTypes(_ *ExecuteRuleInput, value, replacement strin
 		returnValue = string(append(replaced, escape(value[last:])...))
 	}
 	return returnValue
+}
+
+// middleRuneOffset returns the byte offset of the middle rune of value, so a
+// value split there keeps every rune whole. A middle taken in bytes cuts a
+// multi-byte rune in half, which sends invalid UTF-8 in the request and prints
+// a mangled value in the output.
+func middleRuneOffset(value string) int {
+	middle := utf8.RuneCountInString(value) / 2
+	if middle == 0 {
+		// A single rune has no middle to split at. Returning the end of the value
+		// puts the payload after it, which is where the ASCII guard sends "a".
+		return len(value)
+	}
+	index := 0
+	for offset := range value {
+		if index == middle {
+			return offset
+		}
+		index++
+	}
+	return len(value)
 }
