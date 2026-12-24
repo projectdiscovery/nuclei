@@ -232,6 +232,31 @@ func registerExportHelpers(runtime *goja.Runtime, opts *ExecuteOptions, buff *by
 			return goja.Null()
 		},
 	})
+	// register ExportAsList function
+	_ = gojs.RegisterFuncWithSignature(runtime, gojs.FuncOpts{
+		Name:        "ExportAsList",
+		Signatures:  []string{"ExportAsList(key string,value any)"},
+		Description: "Exports an array with the specified key, keeping its elements, so the protocol emits one event per element",
+		FuncDecl: func(call goja.FunctionCall, runtime *goja.Runtime) goja.Value {
+			if len(call.Arguments) != 2 {
+				panic(runtime.ToValue("ExportAsList expects 2 arguments"))
+			}
+			key := call.Argument(0).String()
+			exported := call.Argument(1).Export()
+			value := reflect.ValueOf(exported)
+			if !value.IsValid() || value.Kind() != reflect.Slice {
+				// an event per element needs a value that has elements
+				panic(runtime.ToValue("ExportAsList expects an array as its second argument"))
+			}
+			elements := make([]interface{}, value.Len())
+			array := call.Argument(1).ToObject(runtime)
+			for i := range elements {
+				elements[i] = exportedListElement(array.Get(fmt.Sprintf("%d", i)), runtime)
+			}
+			opts.exports[key] = ExportedList(elements)
+			return goja.Null()
+		},
+	})
 }
 
 // Internal purposes i.e generating bindings
@@ -436,6 +461,49 @@ func newRuntimeBase() *goja.Runtime {
 		gologger.Error().Msgf("Could not register scripts: %s\n", err)
 	}
 	return runtime
+}
+
+// exportedListElement is what a list export keeps for one element of the array.
+// A string and bytes are kept as they are, and a struct is encoded as the script
+// sees it, so its fields keep the names the script and ExportAs use instead of
+// the json tags json.Marshal would write.
+func exportedListElement(element goja.Value, runtime *goja.Runtime) interface{} {
+	// A hole in the exported array has no value at that index, and reading it
+	// gives nil rather than undefined: it is a null element, not a panic.
+	if element == nil {
+		return ExportedJSON("null")
+	}
+	exported := element.Export()
+	switch typed := exported.(type) {
+	case string:
+		return typed
+	case []byte:
+		return typed
+	case nil:
+		return ExportedJSON("null")
+	}
+	if !isStructValue(exported) {
+		return exported
+	}
+	jsonStringify, ok := goja.AssertFunction(runtime.Get("JSON").ToObject(runtime).Get("stringify"))
+	if !ok {
+		return exported
+	}
+	encoded, err := jsonStringify(goja.Undefined(), element)
+	if err != nil {
+		return exported
+	}
+	return ExportedJSON(encoded.String())
+}
+
+// isStructValue reports whether a value is a struct or a pointer to one, the
+// values json.Marshal writes with their json tags.
+func isStructValue(value interface{}) bool {
+	kind := reflect.TypeOf(value).Kind()
+	if kind == reflect.Struct {
+		return true
+	}
+	return kind == reflect.Pointer && reflect.ValueOf(value).Elem().Kind() == reflect.Struct
 }
 
 // stringify converts a given value to string
