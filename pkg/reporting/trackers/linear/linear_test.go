@@ -17,10 +17,12 @@ import (
 
 type fakeLinear struct {
 	mu            sync.Mutex
+	stateName     string
 	stateType     string
 	rejectUpdates bool
 	holdStates    chan struct{}
 	mutations     []map[string]any
+	comments      []map[string]any
 	searches      []map[string]any
 	stateQuery    int
 }
@@ -51,9 +53,16 @@ func (f *fakeLinear) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			success = "false"
 		}
 		_, _ = w.Write([]byte(`{"data":{"issueUpdate":{"lastSyncId":1,"success":` + success + `}}}`))
+	case strings.Contains(body.Query, "commentCreate"):
+		f.comments = append(f.comments, body.Variables)
+		_, _ = w.Write([]byte(`{"data":{"commentCreate":{"lastSyncId":1}}}`))
 	default:
 		f.searches = append(f.searches, body.Variables)
-		_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[{"id":"issue-1","title":"t","identifier":"ENG-1","state":{"name":"Todo","type":"` + f.stateType + `"},"url":"u"}]}}}`))
+		stateName := f.stateName
+		if stateName == "" {
+			stateName = "Todo"
+		}
+		_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[{"id":"issue-1","title":"t","identifier":"ENG-1","state":{"name":"` + stateName + `","type":"` + f.stateType + `"},"url":"u"}]}}}`))
 	}
 }
 
@@ -137,4 +146,80 @@ func TestCloseIssueFailsWhenLinearRejectsTheUpdate(t *testing.T) {
 	integration := newTestIntegration(t, fake)
 
 	require.ErrorContains(t, integration.CloseIssue(testEvent()), "Linear rejected the update")
+}
+
+func TestCreateIssueReopensAnyClosedStateType(t *testing.T) {
+	for _, tc := range []struct {
+		stateName string
+		stateType string
+	}{
+		{stateName: "Resolved", stateType: "completed"},
+		{stateName: "Canceled", stateType: "canceled"},
+		{stateName: "Duplicate", stateType: "duplicate"},
+	} {
+		t.Run(tc.stateType, func(t *testing.T) {
+			fake := &fakeLinear{stateName: tc.stateName, stateType: tc.stateType}
+			integration := newTestIntegration(t, fake)
+			integration.options.DuplicateIssueCheck = true
+			integration.options.OpenStateID = "state-open"
+
+			resp, err := integration.CreateIssue(testEvent())
+			require.NoError(t, err)
+			require.Equal(t, "issue-1", resp.IssueID)
+			require.Len(t, fake.mutations, 1)
+			require.Equal(t, map[string]any{"stateId": "state-open"}, fake.mutations[0]["issueUpdateInput"])
+			require.Len(t, fake.comments, 1)
+		})
+	}
+}
+
+func TestCreateIssueSkipsReopenWithoutOpenStateID(t *testing.T) {
+	fake := &fakeLinear{stateName: "Done", stateType: "completed"}
+	integration := newTestIntegration(t, fake)
+	integration.options.DuplicateIssueCheck = true
+
+	resp, err := integration.CreateIssue(testEvent())
+	require.NoError(t, err)
+	require.Equal(t, "issue-1", resp.IssueID)
+	require.Empty(t, fake.mutations)
+	require.Len(t, fake.comments, 1)
+}
+
+func TestCreateIssueFailsWhenReopenIsRejected(t *testing.T) {
+	fake := &fakeLinear{stateName: "Done", stateType: "completed", rejectUpdates: true}
+	integration := newTestIntegration(t, fake)
+	integration.options.DuplicateIssueCheck = true
+	integration.options.OpenStateID = "state-open"
+
+	_, err := integration.CreateIssue(testEvent())
+	require.ErrorContains(t, err, "Linear rejected the update")
+	require.Empty(t, fake.comments)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestAddHeaderTransportClonesRequestAndSetsAuthorization(t *testing.T) {
+	var seenAuth []string
+	transport := &addHeaderTransport{
+		Key: "api-key",
+		T: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			seenAuth = append([]string(nil), r.Header.Values("Authorization")...)
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		}),
+	}
+
+	req, err := http.NewRequest(http.MethodPost, "https://api.linear.app/graphql", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "stale-key")
+
+	resp, err := transport.RoundTrip(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+
+	require.Equal(t, []string{"api-key"}, seenAuth)
+	require.Equal(t, []string{"stale-key"}, req.Header.Values("Authorization"))
 }
