@@ -1,6 +1,7 @@
 package output
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	stderrors "errors"
@@ -67,26 +68,31 @@ type Writer interface {
 
 // StandardWriter is a writer writing output to file and screen for results.
 type StandardWriter struct {
-	json                  bool
-	jsonReqResp           bool
-	timestamp             bool
-	noMetadata            bool
-	matcherStatus         bool
-	responseSaveSize      int
-	honeypotDetector      *honeypotdetector.Detector
-	suppressHoneypot      bool
-	honeypotThreshold     int
-	mutex                 *sync.Mutex
-	aurora                *aurora.Aurora
-	outputFile            io.WriteCloser
-	traceFile             io.WriteCloser
-	errorFile             io.WriteCloser
-	severityColors        func(severity.Severity) string
-	storeResponse         bool
-	storeResponseDir      string
-	omitTemplate          bool
-	DisableStdout         bool
-	AddNewLinesOutputFile bool // by default this is only done for stdout
+	json              bool
+	jsonReqResp       bool
+	timestamp         bool
+	noMetadata        bool
+	matcherStatus     bool
+	responseSaveSize  int
+	honeypotDetector  *honeypotdetector.Detector
+	suppressHoneypot  bool
+	honeypotThreshold int
+	mutex             *sync.Mutex
+	aurora            *aurora.Aurora
+	outputFile        io.WriteCloser
+	traceFile         io.WriteCloser
+	errorFile         io.WriteCloser
+	severityColors    func(severity.Severity) string
+	storeResponse     bool
+	storeResponseDir  string
+	omitTemplate      bool
+	DisableStdout     bool
+	// stdout is where screen and JSON records go unless DisableStdout is set.
+	// It is a field so a caller, and a test, can supply a sink that fails.
+	stdout                io.Writer
+	// AddNewLinesOutputFile ends each result record with a newline on every
+	// sink, the output file included; stdout is the default.
+	AddNewLinesOutputFile bool
 	KeysToRedact          []string
 	// NoRedact skips the default credential keys; KeysToRedact still apply.
 	NoRedact bool
@@ -105,6 +111,35 @@ type StandardWriter struct {
 	JSONLogRequestHook func(*JSONLogRequest)
 
 	resultCount atomic.Int32
+
+	// writeFailure is the first error a sink returned while a result was being
+	// written, kept so a scan cannot report success over an output file it did
+	// not finish.
+	writeFailure atomic.Pointer[writeFailure]
+}
+
+// writeFailure is the first failure to persist a result.
+type writeFailure struct {
+	err error
+}
+
+// errorReporter is implemented by writers that keep the first error they hit
+// while persisting a result. A scan reads it when it ends, so a full disk or a
+// closed pipe is an error the user sees instead of a warning between results.
+type errorReporter interface {
+	WriteError() error
+}
+
+// flusher is implemented by writers that buffer records. A caller that wants
+// every record on disk before the sink closes flushes it first.
+type flusher interface {
+	Flush() error
+}
+
+// recordBufferPool holds the buffers a single record is built in, so the write
+// path does not allocate a buffer for every result.
+var recordBufferPool = sync.Pool{
+	New: func() any { return new(bytes.Buffer) },
 }
 
 var _ Writer = &StandardWriter{}
@@ -341,6 +376,7 @@ func NewStandardWriter(options *types.Options) (*StandardWriter, error) {
 		suppressHoneypot:  options.SuppressHoneypotResults,
 		honeypotThreshold: options.HoneypotThreshold,
 		aurora:            auroraColorizer,
+		stdout:            os.Stdout,
 		mutex:             &sync.Mutex{},
 		outputFile:        outputFile,
 		traceFile:         traceOutput,
@@ -351,6 +387,9 @@ func NewStandardWriter(options *types.Options) (*StandardWriter, error) {
 		omitTemplate:      options.OmitTemplate,
 		KeysToRedact:      options.Redact,
 		NoRedact:          options.NoRedact,
+		// Every record ends with one separator, whoever the sink is: the file
+		// sink writes the bytes it is given and adds none of its own.
+		AddNewLinesOutputFile: true,
 	}
 
 	if v := os.Getenv("DISABLE_STDOUT"); v == "true" || v == "1" {
@@ -423,41 +462,126 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 
 	event.Timestamp = time.Now()
 
-	var data []byte
-	var err error
-
+	// A JSON record is the marshaled event, which is already a buffer of its
+	// own; the screen form is built in a pooled buffer so a scan does not
+	// allocate one per result.
+	var record []byte
 	if w.json {
-		data, err = w.formatJSON(event)
+		data, err := w.formatJSON(event)
+		if err != nil {
+			return errors.Wrap(err, "could not format output")
+		}
+		record = data
 	} else {
-		data = w.formatScreen(event)
+		buffer := w.recordBuffer()
+		defer w.putRecordBuffer(buffer)
+		w.formatScreenTo(buffer, event)
+		record = buffer.Bytes()
 	}
-	if err != nil {
-		return errors.Wrap(err, "could not format output")
-	}
-	if len(data) == 0 {
+	if len(record) == 0 {
 		return nil
 	}
+	// The separator is the writer's, not the sink's: the file sink writes the
+	// bytes it is given, so a trace log, a screen line and a JSON record all
+	// end the same way whichever sink they reach.
+	var separator []byte
+	if w.AddNewLinesOutputFile {
+		separator = []byte{'\n'}
+	}
+
 	w.mutex.Lock()
 	defer w.mutex.Unlock()
 
+	// A failing sink must not cost the record its other sinks: stdout being
+	// full says nothing about the output file.
+	var writeErrs []error
 	if !w.DisableStdout {
-		_, _ = os.Stdout.Write(data)
-		_, _ = os.Stdout.Write([]byte("\n"))
+		if err := writeRecord(w.stdoutWriter(), record, separator); err != nil {
+			writeErrs = append(writeErrs, err)
+		}
 	}
 
 	if w.outputFile != nil {
+		data := record
 		if !w.json {
-			data = decolorizerRegex.ReplaceAll(data, []byte(""))
+			data = decolorizerRegex.ReplaceAll(data, nil)
 		}
-		if _, writeErr := w.outputFile.Write(data); writeErr != nil {
-			return errors.Wrap(writeErr, "could not write to output")
+		if err := writeRecord(w.outputFile, data, separator); err != nil {
+			writeErrs = append(writeErrs, err)
 		}
-		if w.AddNewLinesOutputFile && w.json {
-			_, _ = w.outputFile.Write([]byte("\n"))
-		}
+	}
+	if len(writeErrs) > 0 {
+		// One record was lost, however many of its sinks failed.
+		err := multierr.Combine(writeErrs...)
+		w.recordFailure(err)
+		return err
 	}
 	w.resultCount.Add(1)
 	return nil
+}
+
+// stdoutWriter returns the sink for records written to stdout.
+func (w *StandardWriter) stdoutWriter() io.Writer {
+	if w.stdout != nil {
+		return w.stdout
+	}
+	return os.Stdout
+}
+
+// recordBuffer returns a reusable buffer for one record.
+func (w *StandardWriter) recordBuffer() *bytes.Buffer {
+	buffer := recordBufferPool.Get().(*bytes.Buffer)
+	buffer.Reset()
+	return buffer
+}
+
+// putRecordBuffer returns a record buffer to the pool. A buffer that grew past
+// maxPooledRecordBytes is dropped: one huge response must not pin its memory
+// for the rest of the scan.
+func (w *StandardWriter) putRecordBuffer(buffer *bytes.Buffer) {
+	if buffer.Cap() > maxPooledRecordBytes {
+		return
+	}
+	buffer.Reset()
+	recordBufferPool.Put(buffer)
+}
+
+// maxPooledRecordBytes is the largest record buffer the pool keeps.
+const maxPooledRecordBytes = 1 << 20
+
+func (w *StandardWriter) recordFailure(err error) {
+	if err == nil {
+		return
+	}
+	w.writeFailure.CompareAndSwap(nil, &writeFailure{err: err})
+}
+
+// WriteError returns the first error that stopped a result from being written,
+// or nil when every record reached its sinks.
+func (w *StandardWriter) WriteError() error {
+	if failure := w.writeFailure.Load(); failure != nil {
+		return failure.err
+	}
+	return nil
+}
+
+// Flush writes any buffered records to their sinks. A scan flushes before it
+// reports how it ended, so the last records are on disk when the count is
+// printed and a flush error is still reported.
+func (w *StandardWriter) Flush() error {
+	var errs []error
+	for _, sink := range []io.Writer{w.outputFile, w.traceFile, w.errorFile} {
+		buffer, ok := sink.(flusher)
+		if !ok {
+			continue
+		}
+		if err := buffer.Flush(); err != nil {
+			wrapped := errors.Wrap(err, "could not flush output")
+			w.recordFailure(wrapped)
+			errs = append(errs, wrapped)
+		}
+	}
+	return multierr.Combine(errs...)
 }
 
 // defaultRedactKeys are header and parameter names that are redacted from
@@ -651,12 +775,36 @@ func (w *StandardWriter) Request(templatePath, input, requestType string, reques
 	}
 
 	if w.traceFile != nil {
-		_, _ = w.traceFile.Write(data)
+		_ = writeLine(w.traceFile, data)
 	}
 
 	if requestErr != nil && w.errorFile != nil {
-		_, _ = w.errorFile.Write(data)
+		_ = writeLine(w.errorFile, data)
 	}
+}
+
+// writeRecord writes one result record and then its separator. The file sink
+// adds no separator of its own, so every sink receives the same line.
+func writeRecord(sink io.Writer, data, separator []byte) error {
+	if _, err := sink.Write(data); err != nil {
+		return err
+	}
+	if len(separator) == 0 {
+		return nil
+	}
+	_, err := sink.Write(separator)
+	return err
+}
+
+// writeLine writes one record and its separator in a single write. Trace and
+// error logs are written by concurrent requests without a lock around the pair,
+// so two writes could interleave two records into one line.
+func writeLine(sink io.Writer, data []byte) error {
+	line := make([]byte, 0, len(data)+1)
+	line = append(line, data...)
+	line = append(line, '\n')
+	_, err := sink.Write(line)
+	return err
 }
 
 func getJSONLogRequestFromError(templatePath, input, requestType string, requestErr error) *JSONLogRequest {
@@ -716,16 +864,19 @@ func (w *StandardWriter) Colorizer() *aurora.Aurora {
 	return w.aurora
 }
 
-// Close closes the output writing interface
+// Close closes the output writing interface. It flushes first, so records
+// still buffered when a scan ends are written, and it records the first error
+// of a flush or close so the scan can report that its output is incomplete.
 func (w *StandardWriter) Close() {
-	if w.outputFile != nil {
-		_ = w.outputFile.Close()
-	}
-	if w.traceFile != nil {
-		_ = w.traceFile.Close()
-	}
-	if w.errorFile != nil {
-		_ = w.errorFile.Close()
+	_ = w.Flush()
+
+	for _, sink := range []io.Closer{w.outputFile, w.traceFile, w.errorFile} {
+		if sink == nil {
+			continue
+		}
+		if err := sink.Close(); err != nil {
+			w.recordFailure(errors.Wrap(err, "could not close output"))
+		}
 	}
 }
 

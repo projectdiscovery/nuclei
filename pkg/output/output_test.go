@@ -2,6 +2,7 @@ package output
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -35,7 +36,7 @@ func TestStandardWriterRequest(t *testing.T) {
 		require.NoError(t, err)
 		w.Request("path", "input", "http", nil)
 
-		require.Equal(t, `{"template":"path","type":"http","input":"input","address":"input","error":"none"}`, traceWriter.String())
+		require.Equal(t, "{\"template\":\"path\",\"type\":\"http\",\"input\":\"input\",\"address\":\"input\",\"error\":\"none\"}\n", traceWriter.String())
 		require.Empty(t, errorWriter.String())
 	})
 
@@ -52,7 +53,7 @@ func TestStandardWriterRequest(t *testing.T) {
 			fmt.Errorf("GET https://example.com/tcpconfig.html/tcpconfig.html giving up after 2 attempts: %w", errors.New("context deadline exceeded (Client.Timeout exceeded while awaiting headers)")),
 		)
 
-		require.Equal(t, `{"template":"misconfiguration/tcpconfig.yaml","type":"http","input":"https://example.com/tcpconfig.html","address":"example.com:443","error":"cause=\"context deadline exceeded (Client.Timeout exceeded while awaiting headers)\"","kind":"unknown-error"}`, errorWriter.String())
+		require.Equal(t, "{\"template\":\"misconfiguration/tcpconfig.yaml\",\"type\":\"http\",\"input\":\"https://example.com/tcpconfig.html\",\"address\":\"example.com:443\",\"error\":\"cause=\\\"context deadline exceeded (Client.Timeout exceeded while awaiting headers)\\\"\",\"kind\":\"unknown-error\"}\n", errorWriter.String())
 	})
 }
 
@@ -282,10 +283,50 @@ type testWriteCloser struct {
 	strings.Builder
 }
 
+// failingCloseSink is a sink whose Close fails, so a test can prove that a sink
+// that cannot be closed is reported instead of ending a scan with success.
+type failingCloseSink struct {
+	io.Writer
+	err error
+}
+
+func (s failingCloseSink) Close() error { return s.err }
+
+// TestCloseRecordsASinkCloseFailure covers the end of a scan: Close is the last
+// thing that touches the sinks, so a close error has to be kept for the caller
+// to read, or the run exits 0 over a file that is missing its last records.
+func TestCloseRecordsASinkCloseFailure(t *testing.T) {
+	errClose := errors.New("close failed")
+
+	w, err := NewStandardWriter(&types.Options{})
+	require.NoError(t, err)
+	w.outputFile = failingCloseSink{Writer: io.Discard, err: errClose}
+
+	w.Close()
+
+	require.ErrorIs(t, w.WriteError(), errClose)
+}
+
+// TestCloseKeepsTheFirstFailure covers a close error that arrives after a write
+// error: the first failure is the one a scan reports, so the close error must
+// not replace it.
+func TestCloseKeepsTheFirstFailure(t *testing.T) {
+	errWrite := errors.New("write failed")
+	errClose := errors.New("close failed")
+
+	w, err := NewStandardWriter(&types.Options{})
+	require.NoError(t, err)
+	w.outputFile = failingCloseSink{Writer: io.Discard, err: errClose}
+	w.recordFailure(errWrite)
+
+	w.Close()
+
+	require.ErrorIs(t, w.WriteError(), errWrite)
+}
+
 func (w testWriteCloser) Close() error {
 	return nil
 }
-
 
 func TestFormatJSONSanitizesNestedMetadataMaps(t *testing.T) {
 	w, err := NewStandardWriter(&types.Options{})

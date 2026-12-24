@@ -44,11 +44,39 @@ func sanitizeMetadataForJSON(m map[string]interface{}) map[string]interface{} {
 	if len(m) == 0 {
 		return m
 	}
+	// Metadata that is already keyed by strings needs no copy: the walk only
+	// looks for a map keyed by something else, and the record keeps the map the
+	// template wrote instead of a deep copy of it per result.
+	if !needsSanitizing(m) {
+		return m
+	}
 	sanitized := sanitizeJSONValue(m)
 	if res, ok := sanitized.(map[string]interface{}); ok {
 		return res
 	}
 	return m
+}
+
+// needsSanitizing reports whether a value holds a map keyed by anything other
+// than a string, at any depth. It allocates nothing.
+func needsSanitizing(v interface{}) bool {
+	switch typed := v.(type) {
+	case map[interface{}]interface{}:
+		return true
+	case map[string]interface{}:
+		for _, value := range typed {
+			if needsSanitizing(value) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, value := range typed {
+			if needsSanitizing(value) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func sanitizeJSONValue(v interface{}) interface{} {
