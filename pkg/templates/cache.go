@@ -30,17 +30,20 @@ type parsedTemplate struct {
 	err      error
 	filePath string
 	modTime  time.Time
+	size     int64
 }
 
-// setModTime sets the modification time of the file if it exists.
+// setModTime sets the modification time and size of the file if it exists.
 func (p *parsedTemplate) setModTime(id string) {
 	if stat, err := os.Stat(id); err == nil {
 		p.modTime = stat.ModTime()
+		p.size = stat.Size()
 	}
 }
 
 // isValid checks if the cached template is still valid based on the file's
-// modification time.
+// modification time and size. A rewrite that keeps the modification time but
+// changes the length is a different template, and the cached parse is not it.
 func (p *parsedTemplate) isValid(templatePath string) bool {
 	if p.modTime.IsZero() {
 		return true
@@ -51,7 +54,7 @@ func (p *parsedTemplate) isValid(templatePath string) bool {
 		return false
 	}
 
-	return stat.ModTime().Equal(p.modTime)
+	return stat.ModTime().Equal(p.modTime) && stat.Size() == p.size
 }
 
 func lookupValid(store *mapsutil.SyncLockMap[string, parsedTemplate], template string) (*Template, []byte, error, bool) {
