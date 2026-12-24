@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
@@ -97,12 +99,14 @@ func TestUnresponsiveDialedAddressIsSkipped(t *testing.T) {
 	address := strings.TrimPrefix(server.URL, "https://")
 
 	tests := []struct {
-		name     string
-		down     string
-		wantDial bool
+		name         string
+		down         string
+		errorMatcher bool
+		wantDial     bool
 	}{
 		{name: "another address down", down: "127.0.0.1:443", wantDial: true},
 		{name: "dialed address down", down: address, wantDial: false},
+		{name: "dialed address down with error matcher", down: address, errorMatcher: true, wantDial: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -123,6 +127,14 @@ func TestUnresponsiveDialedAddressIsSkipped(t *testing.T) {
 			executerOpts.HostErrorsCache = cache
 
 			request := &Request{ID: "ssl-unresponsive", Address: dialedAddress}
+			if test.errorMatcher {
+				request.Operators = operators.Operators{
+					Matchers: []*matchers.Matcher{{
+						Type:   matchers.MatcherTypeHolder{MatcherType: matchers.ErrorMatcher},
+						Errors: []string{"connection"},
+					}},
+				}
+			}
 			require.NoError(t, request.Compile(executerOpts))
 
 			input := contextargs.NewWithInput(context.Background(), address)

@@ -364,7 +364,7 @@ func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*t
 		// A target whose own address is down gets one event, not one per
 		// template (#7049). That address stays down, so after the event the
 		// templates that send only to the target are skipped without one.
-		if reported && sendsOnlyToTarget(tpl) {
+		if reported && sendsOnlyToTarget(tpl) && !templateHasErrorMatchers(tpl) {
 			e.tasksDone(1)
 
 			continue
@@ -445,7 +445,7 @@ func (e *Engine) hostDown(
 	ctx context.Context, template *templates.Template, value *contextargs.MetaInput,
 ) (bool, bool) {
 	cache := e.executerOpts.HostErrorsCache
-	if cache == nil || !sendsOnlyToTarget(template) {
+	if cache == nil || !sendsOnlyToTarget(template) || templateHasErrorMatchers(template) {
 		return false, false
 	}
 
@@ -482,6 +482,13 @@ func onlyHTTP(template *templates.Template) bool {
 // none of them may go to an address other than its target's.
 func sendsOnlyToTarget(template *templates.Template) bool {
 	return onlyHTTP(template) && !slices.ContainsFunc(template.RequestsHTTP, (*http.Request).MaySendElsewhere)
+}
+
+// templateHasErrorMatchers reports whether any http request of template has an
+// error matcher, so the template must run even when the host is marked
+// unresponsive.
+func templateHasErrorMatchers(template *templates.Template) bool {
+	return slices.ContainsFunc(template.RequestsHTTP, (*http.Request).HasErrorMatchers)
 }
 
 // inScope reports whether per-target profiles select template for input.

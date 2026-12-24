@@ -23,6 +23,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/writer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils/requesterr"
 	"github.com/projectdiscovery/nuclei/v3/pkg/reporting"
 	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/errkit"
@@ -298,7 +299,13 @@ func (c *Client) processInteractionForRequest(interaction *interactshTypes.Inter
 	data.Event.InternalEvent["interactsh_response"] = interaction.RawResponse
 	data.Event.InternalEvent["interactsh_ip"] = interaction.RemoteAddress
 	if data.Operators != nil {
+		if data.Event.RequestError {
+			requesterr.Mark(data.Event.InternalEvent)
+		}
 		result, matched = data.Operators.Execute(data.Event.InternalEvent, data.MatchFunc, data.ExtractFunc, c.options.Debug || c.options.DebugRequest || c.options.DebugResponse)
+		if data.Event.RequestError {
+			requesterr.Unmark(data.Event.InternalEvent)
+		}
 	} else {
 		// this is most likely a bug so error instead of warning
 		if data.Event.InternalEvent != nil {

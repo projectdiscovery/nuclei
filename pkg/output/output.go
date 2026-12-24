@@ -132,6 +132,9 @@ type InternalWrappedEvent struct {
 	// Only applicable if interactsh is used
 	// This is used to avoid duplicate successful interactsh events
 	InteractshMatched atomic.Bool
+	// RequestError reports whether the event came from a failed request, so
+	// later operator runs, such as interactsh correlation, keep error provenance.
+	RequestError bool
 	// CatchAll reports whether the response is the page the host serves for
 	// any missing path. It probes the host on first call, so it is only asked
 	// once a template matched. Nil when calibration is off or does not apply.
@@ -144,6 +147,7 @@ func (iwe *InternalWrappedEvent) CloneShallow() *InternalWrappedEvent {
 		Results:         nil,
 		OperatorsResult: nil,
 		UsesInteractsh:  iwe.UsesInteractsh,
+		RequestError:    iwe.RequestError,
 		CatchAll:        iwe.CatchAll,
 	}
 }
@@ -374,7 +378,9 @@ func (w *StandardWriter) ResultCount() int {
 
 // Write writes the event to file and/or screen.
 func (w *StandardWriter) Write(event *ResultEvent) error {
-	if event.Error != "" && !w.matcherStatus {
+	// failure events (skipped or errored requests) are only written with -ms;
+	// a matched result can carry the request error, e.g. from an error matcher
+	if event.Error != "" && !event.MatcherStatus && !w.matcherStatus {
 		return nil
 	}
 

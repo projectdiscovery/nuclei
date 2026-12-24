@@ -167,6 +167,9 @@ func TestCodeProtocolFailingScript(t *testing.T) {
 	require.NotEmpty(t, gotEvent, "event should still be generated on script failure")
 	require.Contains(t, gotEvent["stderr"], "fail-message")
 	require.Empty(t, gotEvent["response"], "stdout should be empty when script only writes to stderr")
+	require.NotContains(t, gotEvent, "error", "a non-zero exit is not a request error")
+	require.NotContains(t, gotEvent, "error_type")
+	require.NotContains(t, gotEvent, "timeout")
 }
 
 func TestCodeProtocolMixedOutput(t *testing.T) {
