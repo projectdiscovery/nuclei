@@ -211,8 +211,10 @@ func parseRSAPEM(text string) (*rsa.PublicKey, error) {
 }
 
 func parseRSADER(raw []byte) (*rsa.PublicKey, error) {
-	if pub, ok := parseSSHRSA(raw); ok {
-		return pub, nil
+	if pub, err := parseSSHRSA(raw); err != nil {
+		return nil, err
+	} else if pub != nil {
+		return validateRSAKey(pub)
 	}
 	if pub, err := x509.ParsePKIXPublicKey(raw); err == nil {
 		rsaPub, ok := pub.(*rsa.PublicKey)
@@ -237,21 +239,21 @@ func validateRSAKey(pub *rsa.PublicKey) (*rsa.PublicKey, error) {
 }
 
 // parseSSHRSA reads an SSH wire format key: string "ssh-rsa", mpint e, mpint n.
-func parseSSHRSA(raw []byte) (*rsa.PublicKey, bool) {
+// A nil key with a nil error means the bytes are not an ssh-rsa key.
+func parseSSHRSA(raw []byte) (*rsa.PublicKey, error) {
 	var fields [][]byte
 	for len(raw) >= 4 && len(fields) < 3 {
 		n := binary.BigEndian.Uint32(raw)
 		if uint64(n) > uint64(len(raw)-4) {
-			return nil, false
+			return nil, nil
 		}
 		fields = append(fields, raw[4:4+n])
 		raw = raw[4+n:]
 	}
 	if len(fields) != 3 || string(fields[0]) != "ssh-rsa" {
-		return nil, false
+		return nil, nil
 	}
-	pub, err := newRSAKey(new(big.Int).SetBytes(fields[2]), new(big.Int).SetBytes(fields[1]))
-	return pub, err == nil
+	return newRSAKey(new(big.Int).SetBytes(fields[2]), new(big.Int).SetBytes(fields[1]))
 }
 
 func newRSAKey(n, e *big.Int) (*rsa.PublicKey, error) {

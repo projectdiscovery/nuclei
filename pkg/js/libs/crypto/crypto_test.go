@@ -320,8 +320,13 @@ func TestRSA(t *testing.T) {
 	}{n, 65537})
 	require.NoError(t, err)
 	require.NoError(t, rt.Set("BIGDER", hex.EncodeToString(bigDER)))
+	bigSSH := sshString([]byte("ssh-rsa"))
+	bigSSH = append(bigSSH, sshString(big.NewInt(65537).Bytes())...)
+	bigSSH = append(bigSSH, sshString(append([]byte{0}, n.Bytes()...))...)
+	require.NoError(t, rt.Set("BIGSSH", hex.EncodeToString(bigSSH)))
 	expectErrors(t, rt, map[string]string{
 		`crypto.RSAEncrypt(h(BIGDER), [1], 'none')`: "at most 16384 bits",
+		`crypto.RSAEncrypt(h(BIGSSH), [1], 'none')`: "at most 16384 bits",
 	})
 }
 
