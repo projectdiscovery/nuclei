@@ -19,7 +19,7 @@ type JsonFields struct {
 	URL    string `json:"url,omitempty"`
 }
 
-// GetJsonFields returns the json fields for the request
+// GetJsonFieldsFromURL extracts metadata from a URL for JSON output.
 func GetJsonFieldsFromURL(URL string) JsonFields {
 	parsed, err := urlutil.Parse(URL)
 	if err != nil {

@@ -329,7 +329,7 @@ func healthyStatus(statusCode int) bool {
 	return statusCode >= http.StatusOK && statusCode < http.StatusBadRequest
 }
 
-// RetryAfter parses a Retry-After header, in either its delay-seconds or
+// RetryAfterValue parses a Retry-After header in either its delay-seconds or
 // HTTP-date form. Delay-seconds is a non-negative decimal integer (RFC 9110);
 // fractional and compound duration strings are rejected. A digit string that
 // does not fit in a Duration saturates instead of being ignored. The boolean
