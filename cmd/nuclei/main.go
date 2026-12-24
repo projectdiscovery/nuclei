@@ -113,14 +113,27 @@ func main() {
 					return nil
 				}
 
-				if err := templates.SignTemplate(tsigner, iterItem); err != nil {
+				imports, written, err := templates.SignTemplateImports(tsigner, iterItem)
+				if err != nil {
 					if err != templates.ErrNotATemplate {
 						// skip warnings and errors as given items are not templates
 						errorCounter++
 						options.Logger.Error().Msgf("could not sign '%s': %s\n", iterItem, err)
 					}
+				} else if !written {
+					// already verified, so nothing was written and nothing was
+					// signed by this run
+					successCounter++
+					options.Logger.Info().Msgf("already verified '%s'\n", iterItem)
 				} else {
 					successCounter++
+					// the imports are part of what the signature binds, so the
+					// user can see which files it covers
+					if len(imports) == 0 {
+						options.Logger.Info().Msgf("signed '%s' imports=none\n", iterItem)
+					} else {
+						options.Logger.Info().Msgf("signed '%s' imports=%s\n", iterItem, strings.Join(imports, ", "))
+					}
 				}
 
 				return nil
@@ -382,7 +395,7 @@ on extensive configurability, massive extensibility and ease of use.`)
 		flagSet.BoolVar(&options.TagList, "tgl", false, "list all available tags"),
 		flagSet.StringSliceVarConfigOnly(&options.RemoteTemplateDomainList, "remote-template-domain", []string{"cloud.projectdiscovery.io"}, "allowed domain list to load remote templates from"),
 		flagSet.BoolVar(&options.SignTemplates, "sign", false,
-			"signs the templates with the key in NUCLEI_USER_PRIVATE_KEY and NUCLEI_USER_CERTIFICATE, or in the keys folder"),
+			"signs the templates with the key in NUCLEI_USER_PRIVATE_KEY and NUCLEI_USER_CERTIFICATE, or in the keys folder; the files a template imports are read and bound by the signature"),
 		flagSet.BoolVar(&options.EnableCodeTemplates, "code", false, "enable loading code protocol-based templates"),
 		flagSet.BoolVarP(&options.DisableUnsignedTemplates, "disable-unsigned-templates", "dut", false, "disable running unsigned templates or templates with mismatched signature"),
 		flagSet.BoolVarP(&options.EnableSelfContainedTemplates, "enable-self-contained", "esc", false, "enable loading self-contained templates"),

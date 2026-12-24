@@ -6,10 +6,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/md5"
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -230,8 +233,57 @@ func TestTemplateSignerRejectsMismatchedImportedContentSnapshot(t *testing.T) {
 
 func TestTemplateSignerRejectsResigningJavascriptWithForeignSigner(t *testing.T) {
 	tmpl := &mockSignableTemplate{hasJavascript: true}
-	templateData := []byte("id: javascript-template\n# digest: 00:foreign-signer")
+	templateData := []byte("id: javascript-template")
 
-	_, err := signer.Sign(templateData, tmpl)
+	foreignSignature, err := foreignSigner(t).Sign(templateData, tmpl)
+	require.NoError(t, err)
+	signedData := append(templateData, []byte("\n"+foreignSignature)...)
+
+	_, err = signer.Sign(signedData, tmpl)
 	require.ErrorContains(t, err, "re-signing executable templates are not allowed")
+}
+
+// A legacy signature carries no fragment. Text appended to the same line must
+// not hide it from the guard: a foreign executable template would then be
+// re-signed, and the signer writes only hex digits and ':', so anything else
+// ends the token.
+func TestTemplateSignerRejectsResigningWithTextAppendedToAFragmentlessSignature(t *testing.T) {
+	tmpl := &mockSignableTemplate{hasJavascript: true}
+	templateData := []byte("id: javascript-template")
+
+	foreignSignature, err := foreignSigner(t).Sign(templateData, tmpl)
+	require.NoError(t, err)
+	fragmentless := foreignSignature[:strings.LastIndex(foreignSignature, ":")]
+	require.True(t, strings.HasPrefix(fragmentless, SignaturePattern))
+
+	for _, appended := range []string{"\t# note", "# note", " # note", "\u00a0note"} {
+		t.Run(strconv.Quote(appended), func(t *testing.T) {
+			signedData := append(templateData, []byte("\n"+fragmentless+appended)...)
+
+			_, err := signer.Sign(signedData, tmpl)
+			require.ErrorContains(t, err, "re-signing executable templates are not allowed")
+		})
+	}
+}
+
+// foreignSigner returns a signer whose key pair is not the CI one, so a
+// signature it wrote carries a fragment that the CI signer does not own.
+func foreignSigner(t *testing.T) *TemplateSigner {
+	t.Helper()
+
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	handler := &KeyHandler{}
+	handler.UserCert, err = handler.generateCertWithKey("foreign-signer", privateKey)
+	require.NoError(t, err)
+	previousNoUserPassphrase := noUserPassphrase
+	noUserPassphrase = true
+	handler.PrivateKey, err = handler.marshalPrivateKey(privateKey)
+	noUserPassphrase = previousNoUserPassphrase
+	require.NoError(t, err)
+	require.NoError(t, handler.ParseUserCert())
+	require.NoError(t, handler.ParsePrivateKey())
+
+	return &TemplateSigner{handler: handler}
 }

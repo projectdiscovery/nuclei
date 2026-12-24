@@ -7,6 +7,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/boundedread"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/gologger/levels"
@@ -99,8 +100,14 @@ func main() {
 	if !tmpl.Verified {
 		gologger.Info().Msgf("------------------------")
 		gologger.Info().Msg("Template is not verified, signing template")
-		if err := templates.SignTemplate(tmplSigner, template); err != nil {
+		imports, _, err := templates.SignTemplateImports(tmplSigner, template)
+		if err != nil {
 			gologger.Fatal().Msgf("Failed to sign template: %s", err)
+		}
+		if len(imports) == 0 {
+			gologger.Info().Msgf("Imports bound by the signature: none")
+		} else {
+			gologger.Info().Msgf("Imports bound by the signature: %s", strings.Join(imports, ", "))
 		}
 		// verify again by reading file what the new signature and hash is
 		bin2, err := os.ReadFile(template)
