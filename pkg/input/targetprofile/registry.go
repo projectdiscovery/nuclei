@@ -263,7 +263,7 @@ func (r *Registry) internSelection(rules []*rule) *Selection {
 	if selection, ok := r.selections[key]; ok {
 		return selection
 	}
-	selection := &Selection{registry: r, rules: rules}
+	selection := &Selection{registry: r, rules: rules, decisions: new(sync.Map)}
 	r.selections[key] = selection
 	return selection
 }
@@ -281,9 +281,11 @@ func (r *Registry) union(a, b *Selection) *Selection {
 // Selection is the template selection of one or more targets: a template is
 // selected when any of its rules selects it.
 type Selection struct {
-	registry  *Registry
-	rules     []*rule
-	decisions sync.Map
+	registry *Registry
+	rules    []*rule
+	// decisions caches Allows per template path. Selections may share one map,
+	// so it never holds a decision that depends on a detected version.
+	decisions *sync.Map
 }
 
 var _ protocols.TemplateSelection = (*Selection)(nil)
@@ -302,13 +304,18 @@ func (s *Selection) SkipsForVersion(templatePath string) bool {
 // Allows reports whether the template loaded from templatePath is selected.
 // Templates unknown to Prepare are allowed rather than silently dropped.
 func (s *Selection) Allows(templatePath string) bool {
-	if allowed, ok := s.decisions.Load(templatePath); ok {
-		return allowed.(bool)
-	}
-
 	s.registry.mu.RLock()
 	m := s.registry.metadata[templatePath]
 	s.registry.mu.RUnlock()
+
+	// a detected version decides this one, so the cache cannot hold it
+	if m != nil && len(m.AffectedVersions) > 0 && slices.ContainsFunc(s.rules, func(r *rule) bool { return len(r.versions) > 0 }) {
+		return anyMatches(s.rules, m)
+	}
+
+	if allowed, ok := s.decisions.Load(templatePath); ok {
+		return allowed.(bool)
+	}
 
 	allowed := m == nil || anyMatches(s.rules, m)
 	s.decisions.Store(templatePath, allowed)

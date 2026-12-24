@@ -358,3 +358,36 @@ func TestBindTechSkipsTemplatesOutsideAffectedVersions(t *testing.T) {
 	require.False(t, patched.SkipsForVersion(tomcatPanel.Path))
 	require.False(t, patched.SkipsForVersion(thinkphpRCE.Path), "unknown to Prepare")
 }
+
+func TestAllowsIgnoresSharedDecisionsForVersionedTemplates(t *testing.T) {
+	tomcatCVE := withAffectedVersions(newTemplate("http/cves/tomcat-cve.yaml", "tomcat-cve", severity.High, "tomcat", "cve", "tomcat"), "< 9.0.31")
+	for _, patchedFirst := range []bool{true, false} {
+		r := NewRegistry(templatesDir)
+		require.NoError(t, r.BindTech(input("https://patched.example"), []string{"tomcat"}, map[string][]string{"tomcat": {"10.1.0"}}))
+		require.NoError(t, r.BindTech(input("https://vulnerable.example"), []string{"tomcat"}, map[string][]string{"tomcat": {"9.0.30"}}))
+		r.Prepare([]*templates.Template{tomcatCVE, tomcatPanel})
+
+		patched := r.For(input("https://patched.example")).(*Selection)
+		vulnerable := r.For(input("https://vulnerable.example")).(*Selection)
+		require.NotSame(t, patched, vulnerable)
+		vulnerable.decisions = patched.decisions // as selections that differ only in versions would share
+
+		check := func() {
+			require.False(t, patched.Allows(tomcatCVE.Path))
+			require.True(t, vulnerable.Allows(tomcatCVE.Path))
+			require.True(t, patched.SkipsForVersion(tomcatCVE.Path))
+			require.False(t, vulnerable.SkipsForVersion(tomcatCVE.Path))
+		}
+		if patchedFirst {
+			patched.Allows(tomcatCVE.Path)
+		} else {
+			vulnerable.Allows(tomcatCVE.Path)
+		}
+		check()
+		require.True(t, patched.Allows(tomcatPanel.Path), "a template without ranges still uses the cache")
+		_, cached := patched.decisions.Load(tomcatPanel.Path)
+		require.True(t, cached)
+		_, cached = patched.decisions.Load(tomcatCVE.Path)
+		require.False(t, cached, "a version-dependent decision is never stored")
+	}
+}
