@@ -334,6 +334,15 @@ variables:
 	require.Equal(t, "example.com example.com", got["alias"])
 }
 
+func TestEvaluateOrdersQuotedPlaceholderRead(t *testing.T) {
+	variables := decodeVariables(t, `
+variables:
+  result: "{{concat('{{sample-key}}', '')}}"
+  "sample-key": "value"
+`)
+	require.Equal(t, "value", variables.Evaluate(nil)["result"])
+}
+
 // TestEvaluateDoesNotOrderOnArrayContents covers a variable that reads the length
 // of an array whose own contents read that variable. The array's contents are
 // data rather than a value rendered at its own turn, so they are not a dependency
