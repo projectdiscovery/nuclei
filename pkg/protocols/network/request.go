@@ -538,7 +538,24 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 	inputEvents := make(map[string]interface{})
 	var stepDurations []time.Duration
 
+	scanContext := input.Context()
 	for _, input := range request.Inputs {
+		// A cancelled scan stops between the steps of the request. The step in
+		// flight is allowed to finish, because it has already been sent, but
+		// the steps after it are not started: each of them would wait out the
+		// read timeout of a scan that is already over.
+		//
+		// The final read after this loop belongs to that step in flight, not to
+		// a step of its own: it reads the response to data that has already
+		// been sent, and a matcher reads those bytes, so it is not skipped
+		// here. A one-step request therefore still waits out the read timeout
+		// once when the scan is cancelled, which is the same bound the step in
+		// flight already has.
+		if err := scanContext.Err(); err != nil {
+			// a skipped request is a processed request, not a failure.
+			request.options.Progress.IncrementRequests()
+			return err
+		}
 		result, err := render.Render(render.Input{
 			EvalContext:  request.options.EvalContext(),
 			Text:         input.Data,
@@ -584,6 +601,12 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		if input.Read > 0 {
 			buffer, err := ConnReadNWithTimeout(conn, int64(input.Read), request.options.Options.GetTimeouts().TcpReadTimeout)
 			if err != nil {
+				// A read that ends on a cancelled scan is the cancellation, not a
+				// failed request of a scan that is already over.
+				if ctxErr := scanContext.Err(); ctxErr != nil {
+					request.options.Progress.IncrementRequests()
+					return ctxErr
+				}
 				request.options.Progress.IncrementFailedRequestsBy(1)
 				return errkit.Wrap(err, "could not read response from connection")
 			}
