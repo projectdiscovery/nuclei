@@ -62,10 +62,14 @@ func createEphemeralObjects(ctx context.Context, base *NucleiEngine, opts *types
 		opts.RateLimit = opts.RateLimitMinute
 		opts.RateLimitDuration = time.Minute
 	}
-	if opts.RateLimit > 0 && opts.RateLimitDuration == 0 {
+	if !opts.PerHostRateLimit && opts.RateLimit > 0 && opts.RateLimitDuration == 0 {
 		opts.RateLimitDuration = time.Second
 	}
-	u.executerOpts.RateLimiter = utils.GetRateLimiter(ctx, opts.RateLimit, opts.RateLimitDuration)
+	if opts.PerHostRateLimit {
+		u.executerOpts.RateLimiter = utils.GetRateLimiter(ctx, 0, 0)
+	} else {
+		u.executerOpts.RateLimiter = utils.GetRateLimiter(ctx, opts.RateLimit, opts.RateLimitDuration)
+	}
 	return u, nil
 }
 

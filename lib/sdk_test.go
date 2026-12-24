@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -127,6 +128,77 @@ func TestWithOptionsRateLimitSetsRuntimeLimiter(t *testing.T) {
 	require.NotNil(t, execOpts, "executor options should be initialized")
 	require.NotNil(t, execOpts.RateLimiter, "rate limiter should be initialized")
 	require.Equal(t, opts.RateLimit, int(execOpts.RateLimiter.GetLimit()), "runtime limiter should match rate limit from WithOptions")
+}
+
+func TestWithHostRateLimitSetsRuntimeLimiter(t *testing.T) {
+	ne, err := nuclei.NewNucleiEngineCtx(
+		context.Background(),
+		nuclei.WithHostRateLimit(context.Background(), 7, 2*time.Second),
+		nuclei.DisableUpdateCheck(),
+	)
+	require.NoError(t, err, "could not create nuclei engine")
+	t.Cleanup(ne.Close)
+
+	opts := ne.Options()
+	require.True(t, opts.PerHostRateLimit, "per-host rate limiting should be enabled")
+	require.Equal(t, 7, opts.RateLimit)
+	require.Equal(t, 2*time.Second, opts.RateLimitDuration)
+
+	execOpts := ne.GetExecuterOptions()
+	require.NotNil(t, execOpts, "executor options should be initialized")
+	require.NotNil(t, execOpts.RateLimiter, "rate limiter should be initialized")
+	require.Equal(t, uint(math.MaxUint32), execOpts.RateLimiter.GetLimit(), "global limiter should be unlimited in per-host mode")
+}
+
+func TestWithOptionsPerHostRateLimitUsesUnlimitedGlobal(t *testing.T) {
+	opts := types.DefaultOptions().Copy()
+	opts.PerHostRateLimit = true
+	opts.RateLimit = 5
+	opts.RateLimitDuration = time.Second
+
+	ne, err := nuclei.NewNucleiEngineCtx(context.Background(), nuclei.WithOptions(opts), nuclei.DisableUpdateCheck())
+	require.NoError(t, err, "could not create nuclei engine")
+	t.Cleanup(ne.Close)
+
+	execOpts := ne.GetExecuterOptions()
+	require.NotNil(t, execOpts, "executor options should be initialized")
+	require.NotNil(t, execOpts.RateLimiter, "rate limiter should be initialized")
+	require.Equal(t, uint(math.MaxUint32), execOpts.RateLimiter.GetLimit(), "global limiter should be unlimited in per-host mode")
+}
+
+func TestHostRateLimitThenWithOptionsUsesFinalGlobalLimit(t *testing.T) {
+	opts := types.DefaultOptions().Copy()
+	opts.RateLimit = 50
+	opts.RateLimitDuration = time.Second
+
+	ne, err := nuclei.NewNucleiEngineCtx(context.Background(),
+		nuclei.WithHostRateLimit(context.Background(), 7, 2*time.Second),
+		nuclei.WithOptions(opts),
+		nuclei.DisableUpdateCheck())
+	require.NoError(t, err, "could not create nuclei engine")
+	t.Cleanup(ne.Close)
+
+	execOpts := ne.GetExecuterOptions()
+	require.NotNil(t, execOpts.RateLimiter)
+	require.Equal(t, uint(50), execOpts.RateLimiter.GetLimit(), "final global limit applies")
+}
+
+func TestWithOptionsThenHostRateLimitKeepsGlobalUnlimited(t *testing.T) {
+	opts := types.DefaultOptions().Copy()
+	opts.RateLimit = 50
+	opts.RateLimitDuration = time.Second
+
+	ne, err := nuclei.NewNucleiEngineCtx(context.Background(),
+		nuclei.WithOptions(opts),
+		nuclei.WithHostRateLimit(context.Background(), 7, 2*time.Second),
+		nuclei.DisableUpdateCheck())
+	require.NoError(t, err, "could not create nuclei engine")
+	t.Cleanup(ne.Close)
+
+	require.True(t, ne.Options().PerHostRateLimit)
+	execOpts := ne.GetExecuterOptions()
+	require.NotNil(t, execOpts.RateLimiter)
+	require.Equal(t, uint(math.MaxUint32), execOpts.RateLimiter.GetLimit(), "global limiter unlimited in per-host mode")
 }
 
 // TestIgnoreFileFilesSectionIsApplied verifies the SDK applies BOTH sections of

@@ -34,6 +34,28 @@ func TestPerHostRateLimitPoolDoesNotCreateGoroutinePerHost(t *testing.T) {
 	require.Equal(t, 0, pool.Size(), "Close must empty the pool")
 }
 
+func TestPerHostRateLimitBurstEqualsLimit(t *testing.T) {
+	limiter, err := newPerHostRateLimiter(&types.Options{
+		RateLimit:         4,
+		RateLimitDuration: 400 * time.Millisecond,
+	})
+	require.NoError(t, err)
+	t.Cleanup(limiter.Stop)
+
+	started := time.Now()
+	for range 4 {
+		require.NoError(t, limiter.Wait(context.Background()))
+	}
+	require.Less(t, time.Since(started), 200*time.Millisecond,
+		"a full burst of limit requests is admitted together")
+
+	require.NoError(t, limiter.Wait(context.Background()))
+	elapsed := time.Since(started)
+	require.GreaterOrEqual(t, elapsed, 90*time.Millisecond,
+		"all five takes need about one refill interval in total")
+	require.Less(t, elapsed, time.Second)
+}
+
 func TestPerHostRateLimitPoolSmoothsLowRates(t *testing.T) {
 	opts := &types.Options{RateLimit: 50, RateLimitDuration: time.Second}
 	pool := NewPerHostRateLimitPool(1, time.Hour, time.Hour, opts)
@@ -184,6 +206,27 @@ func TestUnboundedPerHostRateLimitPoolRetainsBudgetsBeyondDefaultCapacity(t *tes
 	require.Same(t, first, again, "large scans must not receive a fresh host budget after table churn")
 	require.Equal(t, 2049, pool.Size())
 	require.Zero(t, pool.Stats().Evictions)
+}
+
+func TestPerHostRateLimitPoolSeparatesBucketsByCallerLimits(t *testing.T) {
+	pool := NewPerHostRateLimitPool(16, time.Hour, time.Hour, &types.Options{RateLimit: 5, RateLimitDuration: time.Second})
+	t.Cleanup(pool.Close)
+
+	const host = "https://shared.example.com"
+	first, err := pool.GetOrCreateFor(host, &types.Options{RateLimit: 5, RateLimitDuration: time.Second})
+	require.NoError(t, err)
+	same, err := pool.GetOrCreateFor(host, &types.Options{RateLimit: 5, RateLimitDuration: time.Second})
+	require.NoError(t, err)
+	require.Same(t, first, same, "same limits share one bucket")
+	def, err := pool.GetOrCreate(host)
+	require.NoError(t, err)
+	require.Same(t, first, def, "the default key still works")
+
+	other, err := pool.GetOrCreateFor(host, &types.Options{RateLimit: 2, RateLimitDuration: time.Minute})
+	require.NoError(t, err)
+	require.NotSame(t, first, other, "different limits get their own bucket")
+	require.Equal(t, uint(5), first.GetLimit())
+	require.Equal(t, uint(2), other.GetLimit())
 }
 
 func TestPerHostRateLimitPoolRejectsNegativeSettings(t *testing.T) {

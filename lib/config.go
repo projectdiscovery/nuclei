@@ -201,10 +201,45 @@ func WithGlobalRateLimit(maxTokens int, duration time.Duration) NucleiSDKOptions
 // WithGlobalRateLimitCtx allows setting a global rate limit for the entire engine
 func WithGlobalRateLimitCtx(ctx context.Context, maxTokens int, duration time.Duration) NucleiSDKOptions {
 	return func(e *NucleiEngine) error {
+		if e.opts.PerHostRateLimit {
+			e.resetRateLimiter()
+			return nil
+		}
 		e.opts.RateLimit = maxTokens
 		e.opts.RateLimitDuration = duration
 		e.rateLimiter = utils.GetRateLimiter(ctx, e.opts.RateLimit, e.opts.RateLimitDuration)
 		return nil
+	}
+}
+
+// WithHostRateLimit enables per-host rate limiting. Each host gets its own
+// bucket of maxTokens requests per duration, and the global limiter stays
+// unlimited so one slow host does not throttle the others. A zero maxTokens or
+// duration leaves the per-host buckets unlimited.
+func WithHostRateLimit(_ context.Context, maxTokens int, duration time.Duration) NucleiSDKOptions {
+	return func(e *NucleiEngine) error {
+		if maxTokens < 0 {
+			return errors.New("host rate limit must not be negative")
+		}
+		if duration < 0 {
+			return errors.New("host rate limit duration must not be negative")
+		}
+		e.opts.PerHostRateLimit = true
+		e.opts.RateLimit = maxTokens
+		e.opts.RateLimitDuration = duration
+		// The explicit host budget wins over an earlier per-minute value.
+		e.opts.RateLimitMinute = 0
+		e.resetRateLimiter()
+		return nil
+	}
+}
+
+// resetRateLimiter drops the current global limiter so engine init builds it
+// from the final options, instead of keeping one that outlives a later WithOptions.
+func (e *NucleiEngine) resetRateLimiter() {
+	if e.rateLimiter != nil {
+		e.rateLimiter.Stop()
+		e.rateLimiter = nil
 	}
 }
 

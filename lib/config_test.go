@@ -1,11 +1,15 @@
 package nuclei
 
 import (
+	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	pkgtypes "github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
 )
@@ -126,4 +130,77 @@ func TestWithExecutionOrder(t *testing.T) {
 	ne := &NucleiEngine{opts: pkgtypes.DefaultOptions()}
 	require.Error(t, WithExecutionOrder("tierd")(ne), "a misspelled order is rejected")
 	require.Empty(t, ne.opts.ExecutionOrder)
+}
+
+func TestWithHostRateLimitOption(t *testing.T) {
+	ctx := context.Background()
+	opts := pkgtypes.DefaultOptions()
+
+	ne := &NucleiEngine{opts: opts}
+	t.Cleanup(func() {
+		if ne.rateLimiter != nil {
+			ne.rateLimiter.Stop()
+		}
+	})
+	require.NoError(t, WithHostRateLimit(ctx, 7, 2*time.Second)(ne))
+	require.True(t, opts.PerHostRateLimit)
+	require.Equal(t, 7, opts.RateLimit)
+	require.Equal(t, 2*time.Second, opts.RateLimitDuration)
+	// No limiter is installed here: init builds it from the final options.
+	require.Nil(t, ne.rateLimiter)
+
+	// A global option after the host option leaves the per-host budget alone.
+	require.NoError(t, WithGlobalRateLimitCtx(ctx, 50, time.Second)(ne))
+	require.True(t, opts.PerHostRateLimit)
+	require.Equal(t, 7, opts.RateLimit)
+	require.Equal(t, 2*time.Second, opts.RateLimitDuration)
+	require.Nil(t, ne.rateLimiter)
+
+	// The host option after a global option replaces the global limiter.
+	opts = pkgtypes.DefaultOptions()
+	ne = &NucleiEngine{opts: opts}
+	t.Cleanup(func() {
+		if ne.rateLimiter != nil {
+			ne.rateLimiter.Stop()
+		}
+	})
+	require.NoError(t, WithGlobalRateLimitCtx(ctx, 50, time.Second)(ne))
+	require.Equal(t, uint(50), ne.rateLimiter.GetLimit())
+	require.NoError(t, WithHostRateLimit(ctx, 3, time.Second)(ne))
+	require.True(t, opts.PerHostRateLimit)
+	require.Equal(t, 3, opts.RateLimit)
+	require.Nil(t, ne.rateLimiter)
+
+	// Negative values fail before changing the options.
+	opts = pkgtypes.DefaultOptions()
+	ne = &NucleiEngine{opts: opts}
+	require.Error(t, WithHostRateLimit(ctx, -1, time.Second)(ne))
+	require.Error(t, WithHostRateLimit(ctx, 1, -time.Second)(ne))
+	require.False(t, opts.PerHostRateLimit)
+	require.Nil(t, ne.rateLimiter)
+}
+
+func TestWithHostRateLimitOverridesRateLimitMinute(t *testing.T) {
+	opts := pkgtypes.DefaultOptions()
+	opts.RateLimitMinute = 600
+	ne := &NucleiEngine{opts: opts}
+	require.NoError(t, WithHostRateLimit(context.Background(), 7, 2*time.Second)(ne))
+	// init only replaces the budget when RateLimitMinute is set.
+	require.Zero(t, ne.opts.RateLimitMinute)
+	require.Equal(t, 7, ne.opts.RateLimit)
+	require.Equal(t, 2*time.Second, ne.opts.RateLimitDuration)
+}
+
+func TestCreateEphemeralObjectsUsesUnlimitedGlobalWhenPerHost(t *testing.T) {
+	opts := pkgtypes.DefaultOptions().Copy()
+	opts.PerHostRateLimit = true
+	opts.RateLimit = 5
+	opts.RateLimitDuration = 2 * time.Second
+
+	base := &NucleiEngine{executerOpts: &protocols.ExecutorOptions{}}
+	u, err := createEphemeralObjects(context.Background(), base, opts, nil)
+	require.NoError(t, err)
+	require.NotNil(t, u.executerOpts.RateLimiter)
+	t.Cleanup(u.executerOpts.RateLimiter.Stop)
+	require.Equal(t, uint(math.MaxUint32), u.executerOpts.RateLimiter.GetLimit())
 }
