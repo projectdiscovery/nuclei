@@ -183,6 +183,11 @@ func (e *Engine) runWorkflowStep(
 						// subtemplate would see the values of whichever response
 						// came last.
 						subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
+						// Protocols read these values from the template context, which
+						// is keyed by template and target: without a scan of its own,
+						// every child of this matcher would share one context and read
+						// the value of whichever match merged into it last.
+						subCtx.Input.MetaInput.SeparateScan()
 
 						go func(subtemplate *workflows.WorkflowTemplate, subCtx *scan.ScanContext) {
 							defer pending.Done()
@@ -231,6 +236,7 @@ func (e *Engine) runWorkflowStep(
 
 				// create a new context with the same input but with unset callbacks
 				subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
+				subCtx.Input.MetaInput.SeparateScan()
 
 				stepErr := e.runWorkflowStep(template, subCtx, results, swg, pending, release)
 				if stepErr != nil {
