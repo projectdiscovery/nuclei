@@ -84,6 +84,9 @@ func NewIndex(cacheDir string) (*Index, error) {
 			for _, tag := range value.Tags {
 				weight += len(tag)
 			}
+			for _, constraint := range value.AffectedVersions {
+				weight += len(constraint)
+			}
 
 			return uint32(weight)
 		},

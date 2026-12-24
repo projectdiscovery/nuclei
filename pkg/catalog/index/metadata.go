@@ -99,6 +99,7 @@ func (m *Metadata) clone() *Metadata {
 	cloned := *m
 	cloned.Authors = slices.Clone(m.Authors)
 	cloned.Tags = slices.Clone(m.Tags)
+	cloned.AffectedVersions = slices.Clone(m.AffectedVersions)
 
 	return &cloned
 }
