@@ -1,6 +1,7 @@
 package kerberos
 
 import (
+	"net"
 	"strings"
 
 	"github.com/projectdiscovery/goja"
@@ -12,6 +13,17 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	ConversionUtil "github.com/projectdiscovery/utils/conversion"
 )
+
+// splitController returns the host and port of a domain controller address.
+// The address may be a host name or an IPv4 or IPv6 address, with or without a
+// port, and an IPv6 address with a port is written in brackets. Without a port
+// the Kerberos port 88 is used.
+func splitController(controller string) (host, port string) {
+	if h, p, err := net.SplitHostPort(controller); err == nil {
+		return h, p
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(controller, "["), "]"), "88"
+}
 
 type (
 	// EnumerateUserResponse is the response from EnumerateUser
@@ -114,18 +126,16 @@ func NewKerberosClient(call goja.ConstructorCall, runtime *goja.Runtime) *goja.O
 			c.nj.Throw("domain controller address blacklisted by network policy")
 		}
 
-		tmp := strings.Split(controller, ":")
-		if len(tmp) == 1 {
-			tmp = append(tmp, "88")
-		}
+		host, port := splitController(controller)
+		kdc := net.JoinHostPort(host, port)
 		realm := strings.ToUpper(domain)
 		cfg.LibDefaults.DefaultRealm = realm // set default realm
 		cfg.Realms = []kconfig.Realm{
 			{
 				Realm:         realm,
-				KDC:           []string{tmp[0] + ":" + tmp[1]},
-				AdminServer:   []string{tmp[0] + ":" + tmp[1]},
-				KPasswdServer: []string{tmp[0] + ":464"}, // default password server port
+				KDC:           []string{kdc},
+				AdminServer:   []string{kdc},
+				KPasswdServer: []string{net.JoinHostPort(host, "464")}, // default password server port
 			},
 		}
 		cfg.DomainRealm = make(kconfig.DomainRealm)
