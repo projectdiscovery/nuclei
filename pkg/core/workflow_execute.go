@@ -86,6 +86,10 @@ func (e *Engine) runWorkflowStep(
 		return nil
 	}
 	var firstMatched bool
+	// parentMatched records that the step's own template matched, which is what
+	// runs the step's own subtemplates; firstMatched stays what the workflow
+	// reports as its result.
+	var parentMatched bool
 	var err error
 	var mainErr error
 	matcherMode := template.ConfiguredMatchers || len(template.Matchers) > 0
@@ -148,6 +152,9 @@ func (e *Engine) runWorkflowStep(
 				if event.OperatorsResult == nil {
 					return
 				}
+				if len(event.Results) > 0 {
+					parentMatched = true
+				}
 
 				if event.OperatorsResult.Extracts != nil {
 					setWorkflowExtracts(ctx.Input, event.OperatorsResult.Extracts)
@@ -198,9 +205,10 @@ func (e *Engine) runWorkflowStep(
 				continue
 			}
 		}
-		return mainErr
 	}
-	if len(template.Subtemplates) > 0 && firstMatched {
+	// A step's own subtemplates run when its template matched. Workflow
+	// matchers only add their own subtemplates; they don't gate these.
+	if len(template.Subtemplates) > 0 && (firstMatched || parentMatched) {
 		// Free this step's slot before blocking on child acquires so nested
 		// matching steps cannot exhaust TemplateThreads and deadlock (#8074).
 		if releaseSlot != nil {
