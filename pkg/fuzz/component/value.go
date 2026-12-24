@@ -119,7 +119,12 @@ func (v *Value) Escape(key, value string) string {
 		return value
 	}
 	name := key[strings.LastIndex(key, flatOpts.Delimiter)+1:]
-	return dataformat.EscapeXML(value, strings.HasPrefix(name, "-"))
+	attribute := strings.HasPrefix(name, "-")
+	escaped := dataformat.EscapeXML(value, attribute)
+	if !attribute {
+		return escaped
+	}
+	return strings.ReplaceAll(escaped, "'", "&#39;")
 }
 
 // EscapePayload escapes a payload joined with decoded values unless the payload
@@ -156,6 +161,13 @@ func (v *Value) setParsedValue(key, value string, stored interface{}) bool {
 
 	origValue := v.parsed.Get(key)
 	if origValue == nil {
+		v.parsed.Set(key, stored)
+		return true
+	}
+
+	// an XML element with nothing in it is yielded as a fuzz point and takes the
+	// value in place of its content; other formats keep their containers as is
+	if _, ok := origValue.(map[string]interface{}); ok && v.dataFormat == dataformat.XMLDataFormat {
 		v.parsed.Set(key, stored)
 		return true
 	}
