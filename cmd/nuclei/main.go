@@ -643,7 +643,7 @@ Additional documentation is available at: https://docs.nuclei.sh/getting-started
 	pdcpAuth = cliOnlyDynamicValue(flagSet, "auth", pdcpAuth)
 	// an explicit -rl 150 is a choice too; other values are told apart from
 	// the default by Options itself
-	options.RateLimitSet = flagWasSet(flagSet, "rate-limit", "rl", "rate-limit-minute", "rlm")
+	options.RateLimitSet = rateLimitWasSet(flagSet)
 
 	if disableUpdateCheck {
 		config.DefaultConfig.DisableUpdateCheck()
@@ -901,6 +901,12 @@ func setInlineSecretsTempDir(dir string) {
 
 // flagWasSet reports whether any of names was given on the command line or in
 // a config file, rather than left at its default.
+// rateLimitWasSet reports whether the user chose any part of the rate limit,
+// including its duration: -rld changes the limit per second and so counts too.
+func rateLimitWasSet(flagSet *goflags.FlagSet) bool {
+	return flagWasSet(flagSet, "rate-limit", "rl", "rate-limit-duration", "rld", "rate-limit-minute", "rlm")
+}
+
 func flagWasSet(flagSet *goflags.FlagSet, names ...string) bool {
 	found := false
 	flagSet.CommandLine.Visit(func(current *flag.Flag) {
