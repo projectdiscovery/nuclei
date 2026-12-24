@@ -541,13 +541,24 @@ func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates
 	// Running it once per origin sends exactly the same traffic, minus the
 	// repeats. The reservation is kept only when execution succeeds, so a
 	// failed attempt leaves the origin free for a later target.
-	finish, run := e.claimOriginScoped(template, value)
+	finish, run := e.claimOriginScoped(ctx, template, value)
 	if !run {
 		return false, nil
 	}
-	defer func() { finish(err == nil) }()
+	// The claim is released even when the scan stopped while this target waited,
+	// and it is released as unsuccessful: a claim that ran nothing must not settle
+	// the origin, or a later scan that reuses this engine would skip it.
+	started := false
+	defer func() { finish(started && err == nil) }()
 	finished := e.templateExecutionStarted(template, value.Input)
 	defer func() { finished(ctx.Err()) }()
+	if ctx.Err() != nil {
+		// A scan that stopped starts nothing, even when the origin came free
+		// before the cancellation was visible to this target. The execution still
+		// reports that it finished, with the context error.
+		return false, nil
+	}
+	started = true
 	// every protocol dials the target's host through its pinned ip, if any
 	pinnedCtx := contextargs.WithCustomIP(ctx, value)
 	ctxArgs := contextargs.New(pinnedCtx)
@@ -580,19 +591,43 @@ func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates
 }
 
 // originAttempt is one origin-scoped execution. done is set only after a
-// successful run. While inflight is set, other callers wait, then retry if
-// that attempt failed.
+// successful run. While inflight is set, other callers wait for released, then
+// retry if that attempt failed. released is closed and replaced by every
+// release, so a waiter can wait for it and for the scan to stop at the same
+// time: a cancelled scan releases its waiters instead of electing one of them
+// to run the template on a cancelled context.
 type originAttempt struct {
 	mu       sync.Mutex
-	cond     *sync.Cond
+	released chan struct{}
 	inflight bool
 	done     bool
 }
 
 func newOriginAttempt() *originAttempt {
-	attempt := &originAttempt{}
-	attempt.cond = sync.NewCond(&attempt.mu)
-	return attempt
+	return &originAttempt{released: make(chan struct{})}
+}
+
+// settledOrigin stands for an origin whose template already ran. A settled origin
+// only has to be remembered, so every one of them shares this marker instead of
+// keeping an attempt with its mutex and its channel.
+var settledOrigin = &originAttempt{done: true}
+
+// release ends the attempt in flight. A successful one settles the origin; a
+// failed one leaves it free for a later target. Releasing an attempt that is not
+// in flight is a no-op, so the caller of finish cannot close a wait twice.
+func (a *originAttempt) release(success bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if !a.inflight {
+		return
+	}
+	a.inflight = false
+	if success {
+		a.done = true
+	}
+	close(a.released)
+	a.released = make(chan struct{})
 }
 
 // originScopeKey returns the key an origin-scoped template runs once per, and
@@ -613,7 +648,7 @@ func originScopeKey(template *templates.Template, value *contextargs.MetaInput) 
 // claim so a later target, including one that waited, can try again. Templates
 // whose requests depend on the target path always run. CustomIP is part of the
 // key so each address selected for one URL is tested on its own.
-func (e *Engine) claimOriginScoped(template *templates.Template, value *contextargs.MetaInput) (finish func(bool), run bool) {
+func (e *Engine) claimOriginScoped(ctx context.Context, template *templates.Template, value *contextargs.MetaInput) (finish func(bool), run bool) {
 	noop := func(bool) {}
 	key, scoped := originScopeKey(template, value)
 	if !scoped {
@@ -621,9 +656,14 @@ func (e *Engine) claimOriginScoped(template *templates.Template, value *contexta
 	}
 	actual, _ := e.originScoped.LoadOrStore(key, newOriginAttempt())
 	slot := actual.(*originAttempt)
+	// A settled origin answers without taking the shared marker's lock, which
+	// every settled origin in the process would otherwise contend on.
+	if slot == settledOrigin {
+		return noop, false
+	}
 
-	slot.mu.Lock()
 	for {
+		slot.mu.Lock()
 		if slot.done {
 			slot.mu.Unlock()
 			return noop, false
@@ -632,15 +672,24 @@ func (e *Engine) claimOriginScoped(template *templates.Template, value *contexta
 			slot.inflight = true
 			slot.mu.Unlock()
 			return func(success bool) {
-				slot.mu.Lock()
-				slot.inflight = false
+				slot.release(success)
 				if success {
-					slot.done = true
+					// The origin is settled and its attempt state is not needed
+					// again, so the entry shrinks to the shared marker.
+					e.originScoped.CompareAndSwap(key, slot, settledOrigin)
 				}
-				slot.cond.Broadcast()
-				slot.mu.Unlock()
 			}, true
 		}
-		slot.cond.Wait()
+		// The attempt in flight owns the origin. Wait for it to end, or for the
+		// scan to stop: a cancelled scan releases its waiters with the context
+		// error instead of letting one of them take the origin over.
+		released := slot.released
+		slot.mu.Unlock()
+
+		select {
+		case <-released:
+		case <-ctx.Done():
+			return noop, false
+		}
 	}
 }
