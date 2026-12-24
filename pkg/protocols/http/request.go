@@ -2334,7 +2334,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		}
 		// A host that throttles is paused. The request is sent once more when
 		// the pause ends, so the template still gets a real answer.
-		if err == nil && request.options.HostLimit.ObserveResponse(limitKey, resp) && resend != nil {
+		// A race copy is only observed: sent alone after the pause it would no
+		// longer race the others.
+		if err == nil && request.options.HostLimit.ObserveResponse(limitKey, resp) && resend != nil && !generatedRequest.original.Race {
 			if resp.Body != nil {
 				_, _ = io.CopyN(io.Discard, resp.Body, drainReqSize)
 				_ = resp.Body.Close()

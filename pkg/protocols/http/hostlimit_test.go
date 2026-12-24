@@ -91,6 +91,28 @@ func TestThrottledRequestIsResent(t *testing.T) {
 	}
 }
 
+// A race copy answered with a 429 is not sent again: alone after the pause it
+// would no longer race the others.
+//
+//nolint:paralleltest // shares the protocol state testutils.Init sets up
+func TestThrottledRaceRequestIsNotResent(t *testing.T) {
+	var hits atomic.Int32
+	server := throttleOnce(&hits)
+	defer server.Close()
+	limit := hostlimit.New(hostlimit.Config{MaxLimit: 5, DefaultPause: 50 * time.Millisecond})
+
+	//nolint:exhaustruct,exhaustruct_v5 // zero values are the template defaults
+	request := &Request{
+		Raw:                []string{"GET /x HTTP/1.1\nHost: {{Hostname}}\n\n"},
+		Race:               true,
+		RaceNumberRequests: 3,
+		Operators:          okMatcher(),
+	}
+	runWithHostLimit(t, request, server, limit)
+	assert.Equal(t, int32(3), hits.Load(), "only the race copies were sent")
+	assert.Equal(t, uint64(0), limit.Stats().Resent)
+}
+
 // Without a per-host limit, as in template-spray and host-spray, a 429 is
 // not resent: those strategies behave as before.
 //
