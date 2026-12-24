@@ -2,6 +2,7 @@ package hostratelimit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -24,6 +25,85 @@ type PerHostRateLimitPool struct {
 	hits      atomic.Uint64
 	misses    atomic.Uint64
 	evictions atomic.Uint64
+
+	// closed is set by Close. A GetOrCreate that was waiting on mu while the pool
+	// shut down would otherwise create a limiter after the drain, and a request
+	// that queued on it would never be released.
+	closed bool
+	// evicted holds the limiters the cache dropped without stopping them.
+	// Capacity and TTL eviction must not release a waiter mid-scan, or a host
+	// whose workers are all queued would skip its budget, but nothing else will
+	// ever stop them either: the pool keeps them so Close can release them.
+	evicted *evictedLimiters
+}
+
+// evictedLimiters remembers the limiters the cache dropped. It is a value of its
+// own rather than a field read through the pool, because the cache's eviction
+// callback holds it and the cache outlives the pool: the expiration goroutine of
+// the LRU never stops, so a callback that captured the pool would keep the pool
+// and its options alive for every engine lifecycle in the process.
+//
+// A limiter is only held while requests wait on it. Once the last of them
+// leaves, the recorder forgets it and the GC takes it: a scan over a million
+// hosts would otherwise hold every limiter its cache ever dropped until Close.
+type evictedLimiters struct {
+	mu       sync.Mutex
+	limiters map[*PerHostRateLimiter]struct{}
+}
+
+func newEvictedLimiters() *evictedLimiters {
+	return &evictedLimiters{limiters: make(map[*PerHostRateLimiter]struct{})}
+}
+
+// remember keeps a limiter the cache dropped while requests wait on it, so Close
+// can release them. Nothing waiting means nothing to release.
+func (e *evictedLimiters) remember(l *PerHostRateLimiter) {
+	if l == nil {
+		return
+	}
+	// The count is read under the same lock a leaving waiter's forget takes, so
+	// the two are ordered: a waiter that left first leaves a zero here, and one
+	// that leaves later finds the limiter in the map and drops it.
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if l.Waiting() == 0 {
+		return
+	}
+	e.limiters[l] = struct{}{}
+}
+
+// forget drops a limiter once nothing waits on it any more. A request that
+// queued again while this ran keeps it: the counter is read under the lock the
+// queueing request added itself under.
+func (e *evictedLimiters) forget(l *PerHostRateLimiter) {
+	if l == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if l.Waiting() > 0 {
+		return
+	}
+	delete(e.limiters, l)
+}
+
+// release stops every remembered limiter and forgets it. The pool is going away,
+// so no request may stay blocked on a budget that will never admit it.
+func (e *evictedLimiters) release() {
+	e.mu.Lock()
+	limiters := e.limiters
+	e.limiters = make(map[*PerHostRateLimiter]struct{}, len(limiters))
+	e.mu.Unlock()
+	for l := range limiters {
+		l.Stop()
+	}
+}
+
+// len is the number of limiters still held for their waiters.
+func (e *evictedLimiters) len() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.limiters)
 }
 
 // ppsWindowSize is the number of recent request timestamps tracked per host
@@ -56,6 +136,25 @@ type PerHostRateLimiter struct {
 	mu        sync.RWMutex
 	limit     uint
 	duration  time.Duration
+	// waiting is the number of requests queued on this host's budget. The pool
+	// keeps an evicted limiter for Close only while this is above zero, and a
+	// caller can read it to tell a waiting request from one that has not arrived.
+	waiting atomic.Int64
+	// onBlocked, when a test sets it, is called by a request that has passed
+	// admission and is about to wait for its token. The counter above cannot
+	// tell a request that is blocked from one that is about to be, and a test
+	// that evicts on the counter alone can miss the state it means to test.
+	onBlocked func()
+	// evicted is the recorder of the pool that dropped this limiter from its
+	// cache. A request that queues on it after that puts it back, and the last
+	// one to leave takes it out again.
+	evicted atomic.Pointer[evictedLimiters]
+}
+
+// Waiting is the number of requests currently queued on this host's budget,
+// including the one holding the admission slot while it waits for its token.
+func (l *PerHostRateLimiter) Waiting() int64 {
+	return l.waiting.Load()
 }
 
 // Wait blocks until the host budget admits one request or ctx is canceled.
@@ -76,6 +175,19 @@ func (l *PerHostRateLimiter) Wait(ctx context.Context) error {
 		return nil
 	}
 
+	l.waiting.Add(1)
+	defer func() {
+		if l.waiting.Add(-1) == 0 {
+			if evicted := l.evicted.Load(); evicted != nil {
+				evicted.forget(l)
+			}
+		}
+	}()
+	// The cache may have dropped this limiter before the request queued, so it
+	// is put back for Close to release while the request waits.
+	if evicted := l.evicted.Load(); evicted != nil {
+		evicted.remember(l)
+	}
 	select {
 	case l.admission <- struct{}{}:
 		defer func() { <-l.admission }()
@@ -102,6 +214,9 @@ func (l *PerHostRateLimiter) Wait(ctx context.Context) error {
 
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
+	if l.onBlocked != nil {
+		l.onBlocked()
+	}
 	select {
 	case <-timer.C:
 		return nil
@@ -212,18 +327,25 @@ func NewPerHostRateLimitPool(size int, maxIdleTime, maxLifetime time.Duration, o
 		ttl = maxLifetime
 	}
 
+	evicted := newEvictedLimiters()
+	cache := expirable.NewLRU[string, *rateLimitEntry](
+		size,
+		func(key string, value *rateLimitEntry) {
+			gologger.Debug().Msgf("[perhost-ratelimit-pool] Evicted rate limiter for %s (age: %v, accesses: %d)",
+				key, time.Since(value.createdAt), value.accessCount.Load())
+			if value != nil && value.limiter != nil {
+				value.limiter.evicted.Store(evicted)
+				evicted.remember(value.limiter)
+			}
+		},
+		ttl,
+	)
 	pool := &PerHostRateLimitPool{
-		cache: expirable.NewLRU[string, *rateLimitEntry](
-			size,
-			func(key string, value *rateLimitEntry) {
-				gologger.Debug().Msgf("[perhost-ratelimit-pool] Evicted rate limiter for %s (age: %v, accesses: %d)",
-					key, time.Since(value.createdAt), value.accessCount.Load())
-			},
-			ttl,
-		),
+		cache:       cache,
 		capacity:    size,
 		options:     options,
 		maxLifetime: maxLifetime,
+		evicted:     evicted,
 	}
 
 	pool.cache.Purge()
@@ -272,6 +394,10 @@ func (p *PerHostRateLimitPool) GetOrCreate(
 
 	// At this point we have the lock and need to create a new entry
 	defer p.mu.Unlock()
+
+	if p.closed {
+		return nil, ErrPoolClosed
+	}
 
 	// Double-check after acquiring lock (another goroutine might have created it)
 	if entry, ok := p.cache.Peek(normalizedHost); ok {
@@ -351,7 +477,15 @@ func (p *PerHostRateLimitPool) EvictHost(host string) bool {
 	return existed
 }
 
+// ErrPoolClosed is returned by GetOrCreate once the pool has been closed: a
+// limiter created after the shutdown drain would keep its waiters until their own
+// timers fired.
+var ErrPoolClosed = errors.New("per-host rate limit pool is closed")
+
 func (p *PerHostRateLimitPool) EvictAll() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
 	keys := p.cache.Keys()
 	for _, key := range keys {
 		if entry, ok := p.cache.Peek(key); ok && entry != nil && entry.limiter != nil {
@@ -359,8 +493,13 @@ func (p *PerHostRateLimitPool) EvictAll() {
 		}
 	}
 	count := p.cache.Len()
+	// Purge fires the eviction callback for whatever is left, which is what
+	// remembers the limiters it drops, so the drain comes after it: draining
+	// first would leave the limiters Purge drops waiting on a budget that never
+	// admits them.
 	p.cache.Purge()
 	p.evictions.Add(uint64(count))
+	p.evicted.release()
 }
 
 func (p *PerHostRateLimitPool) Size() int {
@@ -376,7 +515,17 @@ func (p *PerHostRateLimitPool) Stats() RateLimitPoolStats {
 	}
 }
 
+// Close stops the pool: no limiter is created after it, and every request still
+// waiting on one is released. EvictAll alone leaves the pool usable, which is
+// what the callers that purge mid-scan expect.
 func (p *PerHostRateLimitPool) Close() {
+	// The flag is set before the drain so a create that is waiting on the lock
+	// cannot slip a limiter in after it. That create returns ErrPoolClosed, and
+	// one that got the lock first has its limiter in the cache for EvictAll.
+	p.mu.Lock()
+	p.closed = true
+	p.mu.Unlock()
+
 	p.EvictAll()
 }
 
