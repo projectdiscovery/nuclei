@@ -2,6 +2,7 @@ package extractors
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/antchfx/htmlquery"
@@ -198,7 +199,11 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 
 	var jsonObj interface{}
 
-	if err := json.Unmarshal([]byte(corpus), &jsonObj); err != nil {
+	// Decode numbers as json.Number, not float64: a float64 holds integers
+	// exactly only up to 2^53, so an id like 741234567890123456 would read back
+	// as 741234567890123500. gojq turns a json.Number into an int or a
+	// *big.Int, which keeps every digit.
+	if err := json.UnmarshalUseNumber([]byte(corpus), &jsonObj); err != nil {
 		return results
 	}
 
@@ -217,6 +222,12 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 			// trusted and the next compiled query starts from the top.
 			if _, ok := v.(error); ok {
 				break
+			}
+			// gojq turns a decimal or exponent literal too large for a float64,
+			// such as 1e400, into an infinity. Skip any result that carries one
+			// instead of reporting "+Inf"; the other results still extract.
+			if hasNonFinite(v) {
+				continue
 			}
 			var result string
 			if res, err := types.JSONScalarToString(v); err == nil {
@@ -370,6 +381,29 @@ func xmlHasAttr(n *xmlquery.Node, name string) bool {
 	for _, attr := range n.Attr {
 		if attr.Name.Local == local && attr.Name.Space == space {
 			return true
+		}
+	}
+	return false
+}
+
+// hasNonFinite reports whether a result carries an infinity or a NaN, directly or
+// inside a map or a slice. A composite result reaches the same place a scalar
+// does, and a value that cannot be marshaled would be printed by fmt instead.
+func hasNonFinite(value interface{}) bool {
+	switch typed := value.(type) {
+	case float64:
+		return math.IsInf(typed, 0) || math.IsNaN(typed)
+	case map[string]interface{}:
+		for _, item := range typed {
+			if hasNonFinite(item) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, item := range typed {
+			if hasNonFinite(item) {
+				return true
+			}
 		}
 	}
 	return false
