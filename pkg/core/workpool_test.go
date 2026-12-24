@@ -299,8 +299,8 @@ type blockingSelfContainedExecuter struct {
 	runs    atomic.Int32
 }
 
-func (b *blockingSelfContainedExecuter) Compile() error              { return nil }
-func (b *blockingSelfContainedExecuter) Requests() int                 { return 1 }
+func (b *blockingSelfContainedExecuter) Compile() error                      { return nil }
+func (b *blockingSelfContainedExecuter) Requests() int                       { return 1 }
 func (b *blockingSelfContainedExecuter) Options() *protocols.ExecutorOptions { return nil }
 func (b *blockingSelfContainedExecuter) Execute(_ *scan.ScanContext) (bool, error) {
 	if b.runs.Add(1) == 1 {

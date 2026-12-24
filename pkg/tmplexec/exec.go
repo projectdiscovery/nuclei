@@ -181,7 +181,16 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		}
 	}
 
+	// A caller can install a callback before running a template: a workflow
+	// step collects the extracts a later step may reference that way. The
+	// template's own callback is installed over it below, so the caller's is
+	// kept here and called with every event first.
+	callerOnResult := ctx.OnResult
+
 	ctx.OnResult = func(event *output.InternalWrappedEvent) {
+		if callerOnResult != nil {
+			callerOnResult(event)
+		}
 		callbackCalled.Store(true)
 		if event == nil {
 			// something went wrong

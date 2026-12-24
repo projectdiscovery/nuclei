@@ -114,6 +114,26 @@ func ResolveOverride(ctx context.Context, hostname string) string {
 	return ip
 }
 
+// ReplaceValues drops every key in drop, then sets every value in values, so a
+// key that is in both keeps its new value.
+func (ctx *Context) ReplaceValues(values map[string]interface{}, drop []string) {
+	ctx.args.Lock()
+	for _, key := range drop {
+		delete(ctx.args.Map, key)
+	}
+	for key, value := range values {
+		ctx.args.Map[key] = value
+	}
+	ctx.args.Unlock()
+
+	for _, key := range drop {
+		ctx.clearTemplateVariable(key)
+	}
+	for key := range values {
+		ctx.clearTemplateVariable(key)
+	}
+}
+
 // Set the specific key-value pair
 func (ctx *Context) Set(key string, value interface{}) {
 	_ = ctx.args.Set(key, value)
