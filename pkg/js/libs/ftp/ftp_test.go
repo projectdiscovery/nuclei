@@ -986,3 +986,31 @@ func TestFTPClient_LoginUSER202RejectedAndPASS202Accepted(t *testing.T) {
 		require.True(t, ok)
 	})
 }
+
+// A server that only sends preliminary replies has not answered, and the client
+// says so instead of reading until its deadline expires.
+func TestFTPConnectBoundsPreliminaryReplies(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	// the server answers every read with another preliminary reply
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		for {
+			if _, err := fmt.Fprint(conn, "120 Service ready in 2 minutes.\r\n"); err != nil {
+				return
+			}
+		}
+	}()
+
+	ctx := initFTPTestContext(t, "ftp-preliminary-bound")
+	client := &Client{}
+	_, err = client.Connect(ctx, "127.0.0.1", ln.Addr().(*net.TCPAddr).Port)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "preliminary replies")
+}
