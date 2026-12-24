@@ -34,6 +34,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/baseline"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
@@ -2640,6 +2641,14 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			internalWrappedEvent.OperatorsResult.PayloadValues = generatedRequest.meta
 			if internalWrappedEvent.InternalEvent["response"] == "" || internalWrappedEvent.InternalEvent["response"] == nil {
 				internalWrappedEvent.InternalEvent["response"] = getFullResponse()
+			}
+			// only worth a control request when there is an actual match; if the
+			// same matchers also fire against the host's catch-all baseline the
+			// finding is likely a false positive, so flag it for the scorer.
+			if request.options.BaselineCache != nil && internalWrappedEvent.OperatorsResult.Matched {
+				if request.baselineMatched(input, generatedRequest) {
+					internalWrappedEvent.InternalEvent[baseline.BaselineMatchedKey] = true
+				}
 			}
 		})
 
