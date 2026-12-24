@@ -11,7 +11,7 @@ type fileWriter struct {
 	mu   sync.Mutex
 }
 
-// NewFileOutputWriter creates a new buffered writer for a file
+// newFileOutputWriter opens the output file for appending when resume is true and truncates it otherwise.
 func newFileOutputWriter(file string, resume bool) (*fileWriter, error) {
 	var output *os.File
 	var err error
@@ -26,7 +26,7 @@ func newFileOutputWriter(file string, resume bool) (*fileWriter, error) {
 	return &fileWriter{file: output}, nil
 }
 
-// WriteString writes an output to the underlying file
+// Write writes data followed by a newline to the underlying file.
 func (w *fileWriter) Write(data []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
