@@ -20,6 +20,9 @@ import (
 // the Kerberos port 88 is used.
 func splitController(controller string) (host, port string) {
 	if h, p, err := net.SplitHostPort(controller); err == nil {
+		if p == "" {
+			p = "88"
+		}
 		return h, p
 	}
 	return strings.TrimSuffix(strings.TrimPrefix(controller, "["), "]"), "88"
@@ -120,14 +123,15 @@ func NewKerberosClient(call goja.ConstructorCall, runtime *goja.Runtime) *goja.O
 	cfg := kconfig.New()
 
 	if controller != "" {
+		host, port := splitController(controller)
+		kdc := net.JoinHostPort(host, port)
+
 		// validate controller hostport
 		executionId := c.nj.ExecutionId()
-		if !protocolstate.IsHostAllowed(executionId, controller) {
+		if !protocolstate.IsHostAllowed(executionId, kdc) {
 			c.nj.Throw("domain controller address blacklisted by network policy")
 		}
 
-		host, port := splitController(controller)
-		kdc := net.JoinHostPort(host, port)
 		realm := strings.ToUpper(domain)
 		cfg.LibDefaults.DefaultRealm = realm // set default realm
 		cfg.Realms = []kconfig.Realm{

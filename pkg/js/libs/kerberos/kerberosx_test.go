@@ -21,6 +21,8 @@ func TestSplitController(t *testing.T) {
 		{"2001:db8::10", "2001:db8::10", "88", "[2001:db8::10]:88"},
 		{"[2001:db8::10]", "2001:db8::10", "88", "[2001:db8::10]:88"},
 		{"[2001:db8::10]:8888", "2001:db8::10", "8888", "[2001:db8::10]:8888"},
+		{"dc.acme.com:", "dc.acme.com", "88", "dc.acme.com:88"},
+		{"[2001:db8::10]:", "2001:db8::10", "88", "[2001:db8::10]:88"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.controller, func(t *testing.T) {
