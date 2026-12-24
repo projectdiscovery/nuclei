@@ -1,8 +1,13 @@
 package http
 
 import (
+	"maps"
+
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
+	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
+	urlutil "github.com/projectdiscovery/utils/url"
 )
 
 // requestGenerator generates requests sequentially based on various
@@ -20,6 +25,67 @@ type requestGenerator struct {
 	payloadIterator  *generators.Iterator
 	interactshURLs   []string
 	onceFlow         map[string]struct{}
+	// defaultVars caches the per-target variables ({{BaseURL}}, {{Hostname}},
+	// {{Path}} and the rest), keyed by the target they were built for. A template
+	// with payloads builds one request per payload combination from the same
+	// target, and the map is the same for every one of them.
+	defaultVars map[defaultVarsKey]map[string]interface{}
+	// lastDefaultVarsKey is the key of the previous call, so the cache is
+	// populated only once a target is asked for a second time.
+	lastDefaultVarsKey defaultVarsKey
+}
+
+// maxCachedDefaultVars caps the per-generator cache. A generator serves one
+// input, so its keys differ only by the literal port and trailing slash of each
+// path; past the bound the variables are computed as before.
+const maxCachedDefaultVars = 32
+
+// defaultVarsKey identifies the variables built for one target. It holds the
+// input as given, which fixes the scheme, host and path, plus the port the
+// request resolves to (a template can spell a port into its path, and
+// UpdateURLPortFromPayload applies it), the trailing-slash state and the custom
+// IP the input is pinned to.
+type defaultVarsKey struct {
+	target string
+	port   string
+	slash  bool
+	ip     string
+}
+
+// defaultRequestVars returns the variables a request is built from, reusing the
+// map computed for the same target. The key holds every input the map is built
+// from, so two iterations that resolve to different hosts or ports never share
+// one.
+func (r *requestGenerator) defaultRequestVars(parsed *urlutil.URL, hasTrailingSlash bool, input *contextargs.Context) map[string]interface{} {
+	key := defaultVarsKey{
+		target: input.MetaInput.Input,
+		port:   parsed.Port(),
+		slash:  hasTrailingSlash,
+		ip:     input.MetaInput.CustomIP,
+	}
+
+	cached, ok := r.defaultVars[key]
+	if ok {
+		// Hand out a copy: the caller merges and renders from this map, and a
+		// shared one would carry one iteration's writes into the next.
+		return maps.Clone(cached)
+	}
+
+	vars := protocolutils.GenerateVariables(parsed, hasTrailingSlash, contextargs.GenerateVariables(input))
+
+	// Cache from the second request for a target onwards. A template that sends
+	// one request per target, which is most of them, would otherwise pay for a
+	// copy it never uses; a template that sends one request per payload value
+	// pays one extra build and then reads the map for every iteration after it.
+	seen := r.lastDefaultVarsKey == key
+	r.lastDefaultVarsKey = key
+	if seen && len(r.defaultVars) < maxCachedDefaultVars {
+		if r.defaultVars == nil {
+			r.defaultVars = make(map[defaultVarsKey]map[string]interface{}, 1)
+		}
+		r.defaultVars[key] = maps.Clone(vars)
+	}
+	return vars
 }
 
 // LeaveDefaultPorts skips normalization of default standard ports
