@@ -306,7 +306,7 @@ func (s *Service) selectWithGraph(input *contextargs.MetaInput, finalTags []stri
 			candidates = append(candidates, techgraph.Candidate{
 				ID:       id,
 				Tags:     t.Info.Tags.ToSlice(),
-				Category: categoryFromPath(t.Path),
+				Category: candidateCategory(t.Path),
 			})
 		}
 		for _, id := range s.selector.AbsentDependents(techIDs, candidates) {
@@ -386,6 +386,20 @@ func (s *Service) reloadTemplates(selected []*templates.Template) []*templates.T
 	}
 	sort.Slice(fresh, func(i, j int) bool { return fresh[i].ID < fresh[j].ID })
 	return fresh
+}
+
+// candidateCategory is categoryFromPath, except that a template passed with -t
+// outside the templates directory, whose path names no category, counts as
+// "custom" so that its tags can still link it to a detected tech.
+func candidateCategory(path string) string {
+	if category := categoryFromPath(path); category != "" {
+		return category
+	}
+	root := filepath.Clean(config.DefaultConfig.GetTemplateDir())
+	if rel, err := filepath.Rel(root, filepath.Clean(path)); err == nil && !strings.HasPrefix(rel, "..") {
+		return ""
+	}
+	return "custom"
 }
 
 type sharedProgress struct {

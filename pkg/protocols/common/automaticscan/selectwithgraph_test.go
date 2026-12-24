@@ -130,3 +130,27 @@ func TestSelectWithGraphHonoursUserTags(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{"some-cve", "wp-cve"}, ids)
 }
+
+// A -t template outside the templates directory, tagged with a detected tech,
+// is selected as on the legacy path although the graph doesn't know it.
+func TestSelectWithGraphKeepsCustomTemplates(t *testing.T) {
+	dir := t.TempDir()
+	writeTemplate(t, dir, "wp-one", "wordpress")
+	writeTemplate(t, dir, "my-wp-check", "wordpress")
+
+	graph := &techgraph.Graph{Techs: map[string]*techgraph.Tech{
+		"wordpress": {ID: "wordpress", Product: "wordpress", Aliases: []string{"wordpress"}, Templates: []techgraph.TemplateRef{{ID: "wp-one"}}},
+	}}
+	service := newGraphService(t, dir, graph, techgraph.TierBalanced, nil)
+	service.opts.Options.DisableClustering = true
+
+	input := contextargs.NewMetaInput()
+	input.Input = "http://127.0.0.1"
+
+	out := service.selectWithGraph(input, []string{"wordpress"})
+	ids := make([]string, 0, len(out))
+	for _, tpl := range out {
+		ids = append(ids, tpl.ID)
+	}
+	require.ElementsMatch(t, []string{"my-wp-check", "wp-one"}, ids)
+}
