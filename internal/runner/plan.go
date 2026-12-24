@@ -8,6 +8,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/loader"
 	"github.com/projectdiscovery/nuclei/v3/pkg/core"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
 
@@ -59,13 +60,7 @@ func (r *Runner) writePlan(store *loader.Store, engine *core.Engine) error {
 			summary.Alternatives++
 			return
 		}
-		summary.Entries++
-		summary.Requests += entry.Requests
-		summary.Cost += entry.Cost
-		longest = max(longest, entry.Cost)
-		if entry.Protocol == types.HeadlessProtocol.String() {
-			headlessCost += entry.Cost
-		}
+		addPlanEntry(&summary, &headlessCost, &longest, entry)
 	})
 	if encodeErr != nil {
 		return encodeErr
@@ -79,6 +74,19 @@ func (r *Runner) writePlan(store *loader.Store, engine *core.Engine) error {
 	}
 	r.Logger.Info().Msgf("Plan written to %s: %d template runs, up to %d requests, about %ds", r.options.PlanFile, summary.Entries, summary.Requests, summary.EstimatedSeconds)
 	return nil
+}
+
+// addPlanEntry folds one planned entry into the run's totals. The counts
+// saturate: an entry whose requests were clamped at math.MaxInt must not make
+// the plan total wrap negative, which reads as a plan with no work left.
+func addPlanEntry(summary *planSummary, headlessCost, longest *int, entry core.PlanEntry) {
+	summary.Entries++
+	summary.Requests = utils.SaturatingAddInt(summary.Requests, entry.Requests)
+	summary.Cost = utils.SaturatingAddInt(summary.Cost, entry.Cost)
+	*longest = max(*longest, entry.Cost)
+	if entry.Protocol == types.HeadlessProtocol.String() {
+		*headlessCost = utils.SaturatingAddInt(*headlessCost, entry.Cost)
+	}
 }
 
 // estimateSeconds estimates the scan duration. Headless templates run in

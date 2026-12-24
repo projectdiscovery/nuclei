@@ -14,6 +14,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	generalTypes "github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/scanstrategy"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 	syncutil "github.com/projectdiscovery/utils/sync"
 )
@@ -39,11 +40,11 @@ func (e *Engine) ExecuteScanWithOpts(ctx context.Context, templatesList []*templ
 	selfcontainedWg := &sync.WaitGroup{}
 	httpclientpool.ResetSharedResponses(e.options)
 
-	totalReqBeforeCluster := getRequestCount(templatesList) * int(target.Count())
+	totalReqBeforeCluster := utils.SaturatingMulInt(getRequestCount(templatesList), int(target.Count()))
 
 	finalTemplates, clusterCount := e.clusterTemplates(templatesList, noCluster)
 
-	totalReqAfterClustering := getRequestCount(finalTemplates) * int(target.Count())
+	totalReqAfterClustering := utils.SaturatingMulInt(getRequestCount(finalTemplates), int(target.Count()))
 
 	if !noCluster && totalReqAfterClustering < totalReqBeforeCluster {
 		e.Logger.Info().Msgf("Templates clustered: %d (Reduced %d Requests)", clusterCount, totalReqBeforeCluster-totalReqAfterClustering)
@@ -260,8 +261,8 @@ func (e *Engine) expectedWork(templatesList, targetBound []*templates.Template, 
 		return true
 	})
 	for selection, count := range targets {
-		requests += count * int64(getSelectedRequestCount(templatesList, selection))
-		tasks += count * int64(getSelectedCount(targetBound, selection))
+		requests = utils.SaturatingAddInt64(requests, utils.SaturatingMulInt64(count, int64(getSelectedRequestCount(templatesList, selection))))
+		tasks = utils.SaturatingAddInt64(tasks, utils.SaturatingMulInt64(count, int64(getSelectedCount(targetBound, selection))))
 	}
 	return requests, tasks
 }
@@ -299,7 +300,7 @@ func getSelectedRequestCount(templates []*templates.Template, selection protocol
 		if selection != nil && !template.SelectedBy(selection) {
 			continue
 		}
-		count += template.TotalRequests
+		count = utils.SaturatingAddInt(count, template.TotalRequests)
 	}
 	return count
 }
