@@ -48,6 +48,8 @@ type ProtocolExecuterPair struct {
 	Executer     protocols.Executer
 	Options      *protocols.ExecutorOptions
 	TemplateType templateTypes.ProtocolType
+	TemplateID   string
+	OriginScoped bool
 }
 
 // Matcher performs conditional matching on the workflow template results.

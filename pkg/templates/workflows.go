@@ -212,6 +212,8 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 			Executer:     template.Executer,
 			Options:      options,
 			TemplateType: template.Type(),
+			TemplateID:   template.ID,
+			OriginScoped: template.IsOriginScoped(),
 		})
 	}
 

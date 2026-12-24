@@ -2,7 +2,9 @@ package core
 
 import (
 	"fmt"
+	"net/http"
 	"net/http/cookiejar"
+	"net/url"
 	"sync"
 	"sync/atomic"
 
@@ -16,6 +18,49 @@ import (
 
 const workflowStepExecutionError = "[%s] Could not execute workflow step: %s\n"
 
+// trackingCookieJar wraps an http.CookieJar and records whether any workflow
+// step has stored cookies into the shared jar.
+type trackingCookieJar struct {
+	base  http.CookieJar
+	dirty atomic.Bool
+}
+
+func (t *trackingCookieJar) SetCookies(u *url.URL, cookies []*http.Cookie) {
+	if len(cookies) > 0 {
+		t.dirty.Store(true)
+	}
+	t.base.SetCookies(u, cookies)
+}
+
+func (t *trackingCookieJar) Cookies(u *url.URL) []*http.Cookie {
+	return t.base.Cookies(u)
+}
+
+func hasInputCookies(input *contextargs.Context) bool {
+	if input == nil {
+		return false
+	}
+	jar := input.ActiveCookieJar()
+	if jar == nil {
+		return false
+	}
+	if tracker, ok := jar.(*trackingCookieJar); ok && tracker.dirty.Load() {
+		return true
+	}
+	if input.MetaInput == nil || input.MetaInput.Input == "" {
+		return false
+	}
+	u, err := url.Parse(input.MetaInput.Input)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return false
+	}
+	if len(jar.Cookies(u)) > 0 {
+		return true
+	}
+	rootURL := &url.URL{Scheme: u.Scheme, Host: u.Host, Path: "/"}
+	return len(jar.Cookies(rootURL)) > 0
+}
+
 // executeWorkflow runs a workflow on an input and returns true or false
 func (e *Engine) executeWorkflow(ctx *scan.ScanContext, w *workflows.Workflow) bool {
 	results := &atomic.Bool{}
@@ -25,6 +70,22 @@ func (e *Engine) executeWorkflow(ctx *scan.ScanContext, w *workflows.Workflow) b
 	ctxArgs := contextargs.New(ctx.Context())
 	ctxArgs.MetaInput = ctx.Input.MetaInput
 	ctxArgs.CookieJar = workflowCookieJar
+
+	baseInput := ctx.Input
+	if baseInput != nil {
+		baseInput = baseInput.Clone()
+		if activeJar := baseInput.ActiveCookieJar(); activeJar != nil {
+			if _, ok := activeJar.(*trackingCookieJar); !ok {
+				baseInput.SetActiveCookieJar(&trackingCookieJar{base: activeJar})
+			}
+		} else {
+			baseJar := baseInput.CookieJar
+			if baseJar == nil {
+				baseJar, _ = cookiejar.New(nil)
+			}
+			baseInput.SetActiveCookieJar(&trackingCookieJar{base: baseJar})
+		}
+	}
 
 	// we can know the nesting level only at runtime, so the best we can do here is increase template threads by one unit in case it's equal to 1 to allow
 	// at least one subtemplate to go through, which it's idempotent to one in-flight template as the parent one is in an idle state
@@ -43,7 +104,7 @@ func (e *Engine) executeWorkflow(ctx *scan.ScanContext, w *workflows.Workflow) b
 		if template == nil {
 			continue
 		}
-		newCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
+		newCtx := scan.NewScanContext(ctx.Context(), baseInput.Clone())
 		// Root steps do not own a waitgroup slot.
 		err := e.runWorkflowStep(template, newCtx, results, swg, &pending, nil)
 		if err != nil {
@@ -95,31 +156,61 @@ func (e *Engine) runWorkflowStep(
 			if executer == nil || executer.Executer == nil {
 				continue
 			}
-			e.syncWorkflowInputToTemplateCtx(executer, ctx.Input)
-			executer.Options.Progress.AddToTotal(int64(executer.Executer.Requests()))
+			// Only a leaf step without workflow-provided variables or session
+			// cookies writes its own results and depends solely on the target
+			// origin. A step with children must run for every input so its
+			// children are scheduled, and a step receiving upstream workflow
+			// extracts or cookies may render different requests per input.
+			// Namespace workflow keys separately from standalone template runs
+			// so a standalone execution cannot settle a workflow step's origin.
+			isLeaf := len(template.Subtemplates) == 0
+			hasWorkflowArgs := ctx.Input != nil && ctx.Input.HasArgs()
+			hasWorkflowCookies := hasInputCookies(ctx.Input)
+			finishOrigin, runOrigin := e.claimOriginScopedKey("workflow\x00"+executer.TemplateID, executer.OriginScoped && isLeaf && !hasWorkflowArgs && !hasWorkflowCookies, ctx.Input.MetaInput)
+			if !runOrigin {
+				continue
+			}
 
-			// Don't print results with subtemplates, only print results on template.
-			if len(template.Subtemplates) > 0 {
-				ctx.OnResult = func(result *output.InternalWrappedEvent) {
-					if result.OperatorsResult == nil {
-						return
+			err = func() (execErr error) {
+				var scanErrBefore string
+				if prevErr := ctx.GenerateErrorMessage(); prevErr != nil {
+					scanErrBefore = prevErr.Error()
+				}
+				defer func() {
+					var scanErrAfter string
+					if curErr := ctx.GenerateErrorMessage(); curErr != nil {
+						scanErrAfter = curErr.Error()
 					}
-					if len(result.Results) > 0 {
+					finishOrigin(execErr == nil && scanErrAfter == scanErrBefore && !hasInputCookies(ctx.Input))
+				}()
+
+				e.syncWorkflowInputToTemplateCtx(executer, ctx.Input)
+				executer.Options.Progress.AddToTotal(int64(executer.Executer.Requests()))
+
+				// Don't print results with subtemplates, only print results on template.
+				if len(template.Subtemplates) > 0 {
+					ctx.OnResult = func(result *output.InternalWrappedEvent) {
+						if result.OperatorsResult == nil {
+							return
+						}
+						if len(result.Results) > 0 {
+							firstMatched = true
+						}
+
+						if result.OperatorsResult != nil && result.OperatorsResult.Extracts != nil {
+							setWorkflowExtracts(ctx.Input, result.OperatorsResult.Extracts)
+						}
+					}
+					_, execErr = executer.Executer.ExecuteWithResults(ctx)
+				} else {
+					var matched bool
+					matched, execErr = executer.Executer.Execute(ctx)
+					if matched {
 						firstMatched = true
 					}
-
-					if result.OperatorsResult != nil && result.OperatorsResult.Extracts != nil {
-						setWorkflowExtracts(ctx.Input, result.OperatorsResult.Extracts)
-					}
 				}
-				_, err = executer.Executer.ExecuteWithResults(ctx)
-			} else {
-				var matched bool
-				matched, err = executer.Executer.Execute(ctx)
-				if matched {
-					firstMatched = true
-				}
-			}
+				return execErr
+			}()
 			// Each request records its own result in the host errors cache. A
 			// step can return nil when all its requests failed, and recording
 			// that nil would clear the host after every step (#8177).
