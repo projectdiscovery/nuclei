@@ -198,8 +198,13 @@ type Matcher struct {
 	// Offset is set, in the same order as regexCompiled
 	offsetRegexCompiled []*regexp.Regexp
 	dslCompiled         []*govaluate.EvaluableExpression
-	llmClient           LLMClient
-	llmAuditKey         string
+	// dslMarkers says, for each compiled expression, whether its text still
+	// holds template markers and so has to be resolved before it is evaluated.
+	// A matcher is evaluated for every response, and the answer depends on the
+	// expression alone, so it is worked out when the matcher is compiled.
+	dslMarkers  []bool
+	llmClient   LLMClient
+	llmAuditKey string
 }
 
 // ConditionType is the type of condition for matcher

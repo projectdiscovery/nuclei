@@ -34,7 +34,12 @@ func TestCompileExpressionDoesNotCacheFailures(t *testing.T) {
 	require.Error(t, err, "an unregistered helper should not compile")
 
 	dsl.HelperFunctions[name] = func(args ...interface{}) (interface{}, error) { return "ok", nil }
-	t.Cleanup(func() { delete(dsl.HelperFunctions, name) })
+	t.Cleanup(func() {
+		delete(dsl.HelperFunctions, name)
+		// The successful parse of this source must not outlive the helper, or a
+		// repeated run of the test finds it cached and the first parse succeeds.
+		compiledCache.entries.Delete(source)
+	})
 
 	compiled, err := compileExpression(source)
 	require.NoError(t, err, "a helper registered after a failed parse must compile")

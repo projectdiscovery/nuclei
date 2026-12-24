@@ -3,20 +3,33 @@ package expressions
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/projectdiscovery/govaluate"
-	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 )
+
+// isNumericalExpression reports whether data is made of digits and punctuation
+// only, the same set ^[0-9+\-/\W]+$ matches: no ASCII letter and no underscore.
+func isNumericalExpression(data string) bool {
+	if data == "" {
+		return false
+	}
+
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
+			return false
+		}
+	}
+
+	return true
+}
 
 // ErrUnresolvedVariables is wrapped by every error that reports unresolved
 // template variables, so callers can classify it with errors.Is.
 var ErrUnresolvedVariables = errors.New("unresolved variables")
-
-var numericalExpressionRegex = regexp.MustCompile(`^[0-9+\-/\W]+$`)
 
 // brace reports whether data[i:] starts an opening or closing brace unit and
 // returns its length: a raw brace or a URL-encoded one (%7B/%7b, %7D/%7d).
@@ -317,10 +330,29 @@ func scanVariableMatchesCounting(data string) (matches [][]string, complete bool
 		}
 		rawOpen := !ea && !eb
 		if a == 0 || b == 0 {
-			i++
+			// Only a raw brace or a %7 escape can start the next marker, so the
+			// scan jumps to the next one instead of reading every byte.
+			next := strings.IndexAny(data[i+1:], "{%")
+			if next < 0 {
+				break
+			}
+			i += 1 + next
 			continue
 		}
 		nameStart := i + a + b
+		// A marker that is a plain name closed by two raw braces, which is the
+		// shape almost every template writes, needs no scan at all.
+		if !ea && !eb {
+			if nameEnd, ok := plainNameEnd(data, nameStart); ok {
+				end := nameEnd + len("}}")
+				for end < len(data) && strings.IndexByte(`"')}`, data[end]) >= 0 {
+					end++
+				}
+				matches = append(matches, []string{data[i:end], data[nameStart:nameEnd]})
+				i = end
+				continue
+			}
+		}
 		// Strictest reading first; a marker that does not close that way falls
 		// back to a looser one (any closing pair, quotes ignored).
 		var name string
@@ -592,6 +624,28 @@ func analyzeValue(data string, declared map[string]struct{}, self string) ValueA
 		CallsHelper: callsHelper(matches),
 		Complete:    complete,
 	}
+}
+
+// plainNameEnd returns the index of the closing pair that follows a plain
+// marker name at data[start:], when the name is made of letters, digits and
+// underscores and the pair is two raw braces.
+func plainNameEnd(data string, start int) (int, bool) {
+	i := start
+	for i < len(data) {
+		c := data[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+			i++
+			continue
+		}
+
+		break
+	}
+
+	if i == start || i+1 >= len(data) || data[i] != '}' || data[i+1] != '}' {
+		return 0, false
+	}
+
+	return i, true
 }
 
 // ReferencedNames returns the names data reads: the name of every plain
@@ -884,7 +938,7 @@ func ContainsUnresolvedVariables(items ...string) error {
 				continue
 			}
 			// Skip if the match is an expression
-			if numericalExpressionRegex.MatchString(match[1]) {
+			if isNumericalExpression(match[1]) {
 				continue
 			}
 			// Text that holds a lone } and a space or a parenthesis is the
@@ -932,7 +986,7 @@ func ContainsVariablesWithNames(names map[string]interface{}, items ...string) e
 				continue
 			}
 			// Skip if the match is an expression
-			if numericalExpressionRegex.MatchString(matchName) {
+			if isNumericalExpression(matchName) {
 				continue
 			}
 			// Text that is the target's own templating names no declared
@@ -977,7 +1031,7 @@ func ContainsVariablesWithIgnoreList(skipNames map[string]interface{}, items ...
 				continue
 			}
 			// Skip if the match is an expression
-			if numericalExpressionRegex.MatchString(matchName) {
+			if isNumericalExpression(matchName) {
 				continue
 			}
 			// Text that is the target's own templating is not a name the
@@ -1008,7 +1062,7 @@ func ContainsVariablesWithIgnoreList(skipNames map[string]interface{}, items ...
 // parses the marker but does not evaluate it.
 func ReferencesVariables(data string, names map[string]interface{}) bool {
 	for _, match := range findVariableMatches(data) {
-		expr, err := govaluate.NewEvaluableExpressionWithFunctions(match[1], dsl.HelperFunctions)
+		expr, err := compileExpression(match[1])
 		if err != nil {
 			continue
 		}
@@ -1035,12 +1089,16 @@ func isTargetTemplateText(name string) bool {
 // variable to resolve and never target-side templating, even when it holds a
 // closing brace and a space or a parenthesis.
 func parsesAsExpression(data string) bool {
-	expr, err := govaluate.NewEvaluableExpressionWithFunctions(data, dsl.HelperFunctions)
+	expr, err := compileExpression(data)
 	return err == nil && expr != nil
 }
 
+// hasLiteralsOnly reports whether data parses as an expression that reads no
+// value. The parse is shared with the rest of the package, because a request is
+// checked for unresolved variables on every build and asks about the same
+// markers every time.
 func hasLiteralsOnly(data string) bool {
-	expr, err := govaluate.NewEvaluableExpressionWithFunctions(data, dsl.HelperFunctions)
+	expr, err := compileExpression(data)
 	if err != nil {
 		return false
 	}

@@ -14,6 +14,9 @@ import (
 // a value cannot pull in another value, alone or together with the template
 // text around it. Text that does not form a known placeholder is kept as is.
 func Replace(template string, values map[string]interface{}) string {
+	// A text with no values, or with no placeholder to resolve, is returned as
+	// is: the caller that renders every template text through Replace does not
+	// pay a copy for the ones it leaves unchanged.
 	if len(values) == 0 {
 		return template
 	}
@@ -27,30 +30,79 @@ func Replace(template string, values map[string]interface{}) string {
 
 	var builder strings.Builder
 
-	builder.Grow(len(template))
+	if !scan.appendReplaced(&builder, start) {
+		return template
+	}
 
-	written := 0 // template[:written] is already in builder
+	return builder.String()
+}
+
+// AppendReplace writes template to builder, substituting each {{key}} and §key§
+// placeholder whose key is in values, and reports whether it replaced anything.
+// It is Replace without the copy: a caller that writes a longer text around the
+// placeholders appends the parts between them into the builder it already has.
+func AppendReplace(builder *strings.Builder, template string, values map[string]interface{}) bool {
+	if len(values) == 0 {
+		builder.WriteString(template)
+		return false
+	}
+
+	scan := newScanner(template, values)
+
+	start := scan.nextPlaceholder(0)
+	if start < 0 {
+		builder.WriteString(template)
+		return false
+	}
+
+	if !scan.appendReplaced(builder, start) {
+		builder.WriteString(template)
+		return false
+	}
+
+	return true
+}
+
+// appendReplaced substitutes into builder the placeholders of template that
+// are in values, from the placeholder at start, and reports whether it replaced
+// at least one of them. It writes nothing when none of them resolve.
+func (s *scanner) appendReplaced(builder *strings.Builder, start int) bool {
+	var (
+		written  int  // template[:written] is already in builder
+		replaced bool // a placeholder was substituted
+	)
 
 	for pos := start; pos >= 0; {
-		value, end, ok := scan.resolve(pos)
+		value, end, ok := s.resolve(pos)
 		if !ok {
 			// Not a known placeholder: keep it as text and look again one
 			// byte later, so a placeholder nested in it still resolves.
-			pos = scan.nextPlaceholder(pos + 1)
+			pos = s.nextPlaceholder(pos + 1)
 
 			continue
 		}
 
-		builder.WriteString(template[written:pos])
+		if !replaced {
+			// The first substitution is the first byte written, so a text
+			// whose placeholders are all unknown still costs no buffer.
+			builder.Grow(len(s.template))
+		}
+
+		builder.WriteString(s.template[written:pos])
 		builder.WriteString(value)
 
 		written = end
-		pos = scan.nextPlaceholder(end)
+		replaced = true
+		pos = s.nextPlaceholder(end)
 	}
 
-	builder.WriteString(template[written:])
+	if !replaced {
+		return false
+	}
 
-	return builder.String()
+	builder.WriteString(s.template[written:])
+
+	return true
 }
 
 // directLookupLimit is the longest candidate key that resolve looks up in

@@ -1,6 +1,7 @@
 package replacer
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -196,6 +197,83 @@ func TestReplacerReplaceOne(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			require.Equal(t, test.expected, ReplaceOne(test.template, test.key, test.value))
+		})
+	}
+}
+
+func TestAppendReplaceReportsWhetherItReplaced(t *testing.T) {
+	tests := []struct {
+		name     string
+		template string
+		values   map[string]interface{}
+		expected string
+		replaced bool
+	}{
+		{
+			name:     "No values",
+			template: "{{test}}",
+			values:   nil,
+			expected: "{{test}}",
+			replaced: false,
+		},
+		{
+			name:     "No placeholder",
+			template: "Nothing to replace",
+			values:   map[string]interface{}{"test": "random"},
+			expected: "Nothing to replace",
+			replaced: false,
+		},
+		{
+			name:     "Unknown key",
+			template: "{{missing}}",
+			values:   map[string]interface{}{"test": "random"},
+			expected: "{{missing}}",
+			replaced: false,
+		},
+		{
+			name:     "Replaced",
+			template: "a {{test}} b §hello§",
+			values:   map[string]interface{}{"test": "random", "hello": "world"},
+			expected: "a random b world",
+			replaced: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var builder strings.Builder
+
+			replaced := AppendReplace(&builder, test.template, test.values)
+
+			require.Equal(t, test.expected, builder.String())
+			require.Equal(t, test.replaced, replaced)
+			require.Equal(t, test.expected, Replace(test.template, test.values))
+		})
+	}
+}
+
+// TestReplaceUnchangedTextDoesNotAllocate pins the early returns: evaluate
+// renders every text of a template through Replace, and the ones that hold no
+// placeholder must not cost a copy of the text.
+func TestReplaceUnchangedTextDoesNotAllocate(t *testing.T) {
+	values := map[string]interface{}{"Hostname": "example.com", "token": "abc"}
+	text := strings.Repeat(`{"k": "v", "n": [1, 2]} `, 4096)
+
+	for _, item := range []struct {
+		name     string
+		template string
+		values   map[string]interface{}
+	}{
+		{name: "No placeholder", template: text, values: values},
+		{name: "No values", template: "{{Hostname}}", values: nil},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			allocs := testing.AllocsPerRun(100, func() {
+				if got := Replace(item.template, item.values); got != item.template {
+					t.Fatalf("Replace returned %q, want the template unchanged", got)
+				}
+			})
+			require.Zero(t, allocs)
 		})
 	}
 }
