@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/pem"
@@ -263,6 +264,15 @@ func TestRSA(t *testing.T) {
 		sshBlob = append(sshBlob, sshString(big.NewInt(int64(key.E)).Bytes())...)
 		sshBlob = append(sshBlob, sshString(append([]byte{0}, key.N.Bytes()...))...)
 		require.NoError(t, rt.Set("SSH", hex.EncodeToString(sshBlob)))
+		require.NoError(t, rt.Set("NHEX", hex.EncodeToString(key.N.Bytes())))
+		require.Equal(t,
+			eval(t, rt, `hex(crypto.RSAEncrypt(PEM, [1], 'none'))`),
+			eval(t, rt, `hex(crypto.RSAEncrypt(new DataView(h(DER).buffer), [1], 'none'))`),
+		)
+		require.Equal(t,
+			eval(t, rt, `hex(crypto.RSAEncrypt(PEM, [1], 'none'))`),
+			eval(t, rt, `hex(crypto.RSAEncrypt({ N: new DataView(h(NHEX).buffer), E: 65537 }, [1], 'none'))`),
+		)
 
 		for _, k := range []string{"PEM", "PKCS1PEM", "h(DER)", "h(SSH)"} {
 			out := eval(t, rt, `hex(crypto.RSAEncrypt(`+k+`, 'secret', 'oaep', 'sha256'))`)
@@ -300,6 +310,19 @@ func TestRSA(t *testing.T) {
 	})
 	// textbook RSA: n = 61 * 53, e = 17, m = 65 -> c = 2790
 	require.Equal(t, "2790", eval(t, rt, `String(bytes.ToBigInt(crypto.RSAEncrypt({ N: 3233n, E: 17 }, [65], 'none')))`))
+
+	// The modulus bound applies to keys parsed from DER, PEM and ssh-rsa too.
+	n := new(big.Int).Lsh(big.NewInt(1), 16384)
+	n.Add(n, big.NewInt(1))
+	bigDER, err := asn1.Marshal(struct {
+		N *big.Int
+		E int
+	}{n, 65537})
+	require.NoError(t, err)
+	require.NoError(t, rt.Set("BIGDER", hex.EncodeToString(bigDER)))
+	expectErrors(t, rt, map[string]string{
+		`crypto.RSAEncrypt(h(BIGDER), [1], 'none')`: "at most 16384 bits",
+	})
 }
 
 func sshString(b []byte) []byte {
@@ -354,6 +377,7 @@ func TestKeyAgreement(t *testing.T) {
 		`crypto.ModPow(3, -1, 11)`:                 "4",
 		`typeof crypto.ModPow(2, 3, 5)`:            "bigint",
 		`crypto.ModPow([1, 0], [2], [0x27, 0x10])`: "5536", // 256^2 mod 10000
+		`crypto.DHComputeSecret({ P: new DataView(h('0f').buffer), G: 2n }, 1n, 3n).length`: "1",
 	})
 	expectErrors(t, rt, map[string]string{
 		`crypto.ECDH('x448', [1], [2])`:                                             "unsupported curve",
@@ -361,6 +385,7 @@ func TestKeyAgreement(t *testing.T) {
 		// X25519 refuses a low-order point (all-zero shared secret)
 		`crypto.ECDH('x25519', crypto.GenerateKeyPair('x25519').PrivateKey, new Uint8Array(32))`: "",
 		`crypto.DHGroup('modp3')`:                                              "unknown dh group",
+		`crypto.DHComputeSecret({ P: 15n, G: 2n }, -1n, 3n)`:                   "must not be negative",
 		`crypto.DHComputeSecret('modp2', [5], [1])`:                            "outside (1, p-1)",
 		`crypto.DHComputeSecret('modp2', [5], crypto.DHGroup('modp2').P - 1n)`: "outside (1, p-1)",
 		// the exponent is bounded like ModPow's

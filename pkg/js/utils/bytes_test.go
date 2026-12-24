@@ -171,4 +171,17 @@ func TestFlattenToBytes(t *testing.T) {
 		_, err := FlattenToBytes(jsValue(t, rt, code).Export())
 		require.ErrorContains(t, err, msg, code)
 	}
+
+	// goja values are accepted directly too, including DataView which exports
+	// as a plain object.
+	got, err := FlattenToBytes(jsValue(t, rt, `new DataView(new Uint8Array([1, 2, 3, 4]).buffer, 1, 2)`))
+	require.NoError(t, err)
+	require.Equal(t, []byte{2, 3}, got)
+
+	got, err = FlattenToBytes(jsValue(t, rt, `[0x41, new Uint8Array([0x42, 0x43])]`))
+	require.NoError(t, err)
+	require.Equal(t, []byte{0x41, 0x42, 0x43}, got)
+
+	_, err = FlattenToBytes(jsValue(t, rt, `var a = []; a.push(a); a`))
+	require.ErrorContains(t, err, "cyclic array")
 }

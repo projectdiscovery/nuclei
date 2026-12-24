@@ -95,7 +95,12 @@ func openers(encoding string) (func(io.Reader) (io.Reader, func(), error), error
 		case "zstd":
 			opens = append(opens, func(r io.Reader) (io.Reader, func(), error) {
 				// One goroutine so no background workers outlive the stream.
-				zr, err := zstd.NewReader(r, zstd.WithDecoderConcurrency(1))
+				// A frame header can declare a window as large as 512 MiB;
+				// clamp it to the script allocation limit.
+				zr, err := zstd.NewReader(r,
+					zstd.WithDecoderConcurrency(1),
+					zstd.WithDecoderMaxMemory(jsutils.MaxAllocation),
+				)
 				if err != nil {
 					return nil, nil, err
 				}

@@ -1,4 +1,5 @@
 // TextEncoder encodes strings as UTF-8 bytes (WHATWG Encoding API subset).
+(function () {
 globalThis.TextEncoder = class TextEncoder {
   get encoding() {
     return "utf-8";
@@ -70,3 +71,4 @@ globalThis.TextDecoder = class TextDecoder {
     return odd ? text + "\ufffd" : text;
   }
 };
+})();

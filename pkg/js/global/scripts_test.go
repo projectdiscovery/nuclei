@@ -130,10 +130,11 @@ func TestTextEncoderDecoder(t *testing.T) {
 		`new TextDecoder('utf-16be').decode([0, 0x68, 0, 0x69])`:                       "hi",
 		`new TextDecoder('utf-16le').decode([0x3d, 0xd8, 0x00, 0xde]) === '\u{1F600}'`: "true",
 		// a byte order mark is skipped; a dangling odd byte becomes U+FFFD
-		`new TextDecoder('utf-16le').decode([0xff, 0xfe, 0x41, 0])`:         "A",
-		`new TextDecoder().decode([0xef, 0xbb, 0xbf, 0x41])`:                "A",
-		`new TextDecoder('utf-16le').decode([0x41, 0, 0x42]) === 'A\ufffd'`: "true",
-		`new TextDecoder('utf-16le').decode()`:                              "",
+		`new TextDecoder('utf-16le').decode([0xff, 0xfe, 0x41, 0])`:                                       "A",
+		`new TextDecoder().decode([0xef, 0xbb, 0xbf, 0x41])`:                                              "A",
+		`new TextDecoder('utf-16le').decode([0x41, 0, 0x42]) === 'A\ufffd'`:                               "true",
+		`new TextDecoder('utf-16le').decode()`:                                                            "",
+		`(function(){ textDecoderLabels = {'utf-8': 'utf-16be'}; return new TextDecoder().encoding; })()`: "utf-8",
 	} {
 		if got := evalString(t, runtime, code); got != want {
 			t.Errorf("%s = %q, want %q", code, got, want)
@@ -182,6 +183,9 @@ func TestSleepAndPerformanceNow(t *testing.T) {
 	}
 	if got := evalString(t, runtime, `attempt(() => sleep(-1))`); !strings.Contains(got, "cannot be negative") {
 		t.Fatalf("sleep(-1) = %q", got)
+	}
+	if got := evalString(t, runtime, `attempt(() => sleep(9223372036855))`); !strings.Contains(got, "too large") {
+		t.Fatalf("sleep overflow = %q", got)
 	}
 
 	// a script timeout ends a long sleep instead of waiting for it

@@ -158,33 +158,30 @@ func parseRSAKey(key goja.Value) (*rsa.PublicKey, error) {
 	if isMissing(key) {
 		return nil, fmt.Errorf("rsa key is required")
 	}
-	switch k := key.Export().(type) {
-	case string:
-		return parseRSAPEM(k)
-	case map[string]any:
-		n, ok := k["N"]
-		if !ok {
-			return nil, fmt.Errorf("rsa key object needs N (modulus) and E (exponent)")
-		}
-		modulus, err := exportedBig("N", n)
-		if err != nil {
-			return nil, err
-		}
-		e, ok := k["E"]
-		if !ok {
-			return nil, fmt.Errorf("rsa key object needs N (modulus) and E (exponent)")
-		}
-		exponent, err := exportedBig("E", e)
-		if err != nil {
-			return nil, err
-		}
-		return newRSAKey(modulus, exponent)
+	if s, ok := key.Export().(string); ok {
+		return parseRSAPEM(s)
 	}
-	raw, err := jsutils.ToBytes(key)
+	raw, bytesErr := jsutils.ToBytes(key)
+	if bytesErr == nil {
+		return parseRSADER(raw)
+	}
+	obj, ok := key.(*goja.Object)
+	if !ok {
+		return nil, fmt.Errorf("rsa key: %w", bytesErr)
+	}
+	nValue, eValue := obj.Get("N"), obj.Get("E")
+	if isMissing(nValue) || isMissing(eValue) {
+		return nil, fmt.Errorf("rsa key object needs N (modulus) and E (exponent)")
+	}
+	modulus, err := bigArg("N", nValue)
 	if err != nil {
-		return nil, fmt.Errorf("rsa key: %w", err)
+		return nil, err
 	}
-	return parseRSADER(raw)
+	exponent, err := bigArg("E", eValue)
+	if err != nil {
+		return nil, err
+	}
+	return newRSAKey(modulus, exponent)
 }
 
 func parseRSAPEM(text string) (*rsa.PublicKey, error) {
@@ -202,9 +199,13 @@ func parseRSAPEM(text string) (*rsa.PublicKey, error) {
 		if !ok {
 			return nil, fmt.Errorf("certificate key is %T, not rsa", cert.PublicKey)
 		}
-		return pub, nil
+		return validateRSAKey(pub)
 	case "RSA PUBLIC KEY":
-		return x509.ParsePKCS1PublicKey(block.Bytes)
+		pub, err := x509.ParsePKCS1PublicKey(block.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		return validateRSAKey(pub)
 	}
 	return parseRSADER(block.Bytes)
 }
@@ -214,20 +215,25 @@ func parseRSADER(raw []byte) (*rsa.PublicKey, error) {
 		return pub, nil
 	}
 	if pub, err := x509.ParsePKIXPublicKey(raw); err == nil {
-		if rsaPub, ok := pub.(*rsa.PublicKey); ok {
-			return rsaPub, nil
+		rsaPub, ok := pub.(*rsa.PublicKey)
+		if !ok {
+			return nil, fmt.Errorf("public key is %T, not rsa", pub)
 		}
-		return nil, fmt.Errorf("public key is %T, not rsa", pub)
+		return validateRSAKey(rsaPub)
 	}
 	if pub, err := x509.ParsePKCS1PublicKey(raw); err == nil {
-		return pub, nil
+		return validateRSAKey(pub)
 	}
 	if cert, err := x509.ParseCertificate(raw); err == nil {
 		if pub, ok := cert.PublicKey.(*rsa.PublicKey); ok {
-			return pub, nil
+			return validateRSAKey(pub)
 		}
 	}
 	return nil, fmt.Errorf("rsa key bytes are not a PKIX, PKCS#1, certificate or ssh-rsa key")
+}
+
+func validateRSAKey(pub *rsa.PublicKey) (*rsa.PublicKey, error) {
+	return newRSAKey(pub.N, big.NewInt(int64(pub.E)))
 }
 
 // parseSSHRSA reads an SSH wire format key: string "ssh-rsa", mpint e, mpint n.
@@ -396,6 +402,9 @@ func DHComputeSecret(ctx context.Context, group goja.Value, privateKey, peerPubl
 	if err != nil {
 		return nil, err
 	}
+	if x.Sign() < 0 {
+		return nil, fmt.Errorf("private key must not be negative")
+	}
 	// same bound as ModPow, so a huge exponent cannot stall a scan
 	if x.BitLen() > maxModulusBits {
 		return nil, fmt.Errorf("private key must be at most %d bits", maxModulusBits)
@@ -409,6 +418,9 @@ func DHComputeSecret(ctx context.Context, group goja.Value, privateKey, peerPubl
 		return nil, fmt.Errorf("peer public key is outside (1, p-1)")
 	}
 	z := new(big.Int).Exp(y, x, p)
+	if z == nil {
+		return nil, fmt.Errorf("private key has no inverse modulo the group prime")
+	}
 	return jsutils.BytesToValue(ctx, z.FillBytes(make([]byte, (p.BitLen()+7)/8)))
 }
 
@@ -461,32 +473,32 @@ func dhGroupArg(group goja.Value) (*big.Int, *big.Int, error) {
 	if isMissing(group) {
 		return nil, nil, fmt.Errorf("dh group is required")
 	}
-	switch v := group.Export().(type) {
-	case string:
-		return namedGroup(v)
-	case map[string]any:
-		rawP, okP := v["P"]
-		rawG, okG := v["G"]
-		if !okP || !okG {
-			return nil, nil, fmt.Errorf("dh group object needs P and G")
-		}
-		p, err := exportedBig("P", rawP)
-		if err != nil {
-			return nil, nil, err
-		}
-		g, err := exportedBig("G", rawG)
-		if err != nil {
-			return nil, nil, err
-		}
-		if p.Cmp(big.NewInt(5)) < 0 || p.BitLen() > maxModulusBits {
-			return nil, nil, fmt.Errorf("dh prime must be between 5 and %d bits", maxModulusBits)
-		}
-		if g.Cmp(big.NewInt(1)) <= 0 || g.Cmp(p) >= 0 {
-			return nil, nil, fmt.Errorf("dh generator must be in (1, p)")
-		}
-		return p, g, nil
+	if name, ok := group.Export().(string); ok {
+		return namedGroup(name)
 	}
-	return nil, nil, fmt.Errorf("dh group must be a name such as 'modp14' or { P, G }")
+	obj, ok := group.(*goja.Object)
+	if !ok {
+		return nil, nil, fmt.Errorf("dh group must be a name such as 'modp14' or { P, G }")
+	}
+	pValue, gValue := obj.Get("P"), obj.Get("G")
+	if isMissing(pValue) || isMissing(gValue) {
+		return nil, nil, fmt.Errorf("dh group object needs P and G")
+	}
+	p, err := bigArg("P", pValue)
+	if err != nil {
+		return nil, nil, err
+	}
+	g, err := bigArg("G", gValue)
+	if err != nil {
+		return nil, nil, err
+	}
+	if p.Cmp(big.NewInt(5)) < 0 || p.BitLen() > maxModulusBits {
+		return nil, nil, fmt.Errorf("dh prime must be between 5 and %d bits", maxModulusBits)
+	}
+	if g.Cmp(big.NewInt(1)) <= 0 || g.Cmp(p) >= 0 {
+		return nil, nil, fmt.Errorf("dh generator must be in (1, p)")
+	}
+	return p, g, nil
 }
 
 // bigArg converts a number, BigInt or big-endian bytes argument.
@@ -505,25 +517,6 @@ func bigArg(name string, value goja.Value) (*big.Int, error) {
 		return nil, fmt.Errorf("%s: pass a number, BigInt or bytes, not a string", name)
 	}
 	raw, err := jsutils.ToBytes(value)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
-	}
-	return new(big.Int).SetBytes(raw), nil
-}
-
-// exportedBig converts an exported object field (number, BigInt or bytes).
-func exportedBig(name string, value any) (*big.Int, error) {
-	switch v := value.(type) {
-	case *big.Int, int64, float64, int:
-		n, err := structfmt.Integer(v)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
-		}
-		return n, nil
-	case string:
-		return nil, fmt.Errorf("%s: pass a number, BigInt or bytes, not a string", name)
-	}
-	raw, err := jsutils.ExportedToBytes(value)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}

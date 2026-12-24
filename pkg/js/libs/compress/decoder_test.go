@@ -262,6 +262,19 @@ func TestDecodeOneShot(t *testing.T) {
 	require.ErrorContains(t, err, "decoded output exceeds")
 }
 
+func TestZstdFrameWindowRespectsAllocationLimit(t *testing.T) {
+	// A valid zstd frame of one byte that declares a 512 MiB window.
+	frame := []byte{0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x98, 0x09, 0x00, 0x00, 0x41}
+
+	_, err := decodeAll("zstd", frame)
+	require.Error(t, err)
+
+	d, err := NewDecoder(t.Context(), "zstd")
+	require.NoError(t, err)
+	_, err = decodeInChunks(t, d, frame)
+	require.Error(t, err)
+}
+
 func TestJSDecodeReturnsUint8Array(t *testing.T) {
 	rt := goja.New()
 	rt.SetContextValue(jsutils.RuntimeContextKey, rt)

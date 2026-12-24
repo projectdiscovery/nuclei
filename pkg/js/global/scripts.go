@@ -256,6 +256,9 @@ func initBuiltInFunc(runtime *goja.Runtime) {
 			if ms < 0 {
 				return errkit.Newf("sleep: duration cannot be negative (got %d)", ms)
 			}
+			if int64(ms) > int64(1<<63-1)/int64(time.Millisecond) {
+				return errkit.Newf("sleep: duration is too large (got %d ms)", ms)
+			}
 			timer := time.NewTimer(time.Duration(ms) * time.Millisecond)
 			defer timer.Stop()
 			select {

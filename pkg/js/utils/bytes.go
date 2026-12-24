@@ -147,10 +147,34 @@ func ExportedToBytes(value any) ([]byte, error) {
 // the same rules and anything else must be bytes-like. A value that is not
 // an array is converted with ExportedToBytes.
 func FlattenToBytes(value any) ([]byte, error) {
+	return flattenToBytes(value, make(map[sliceKey]bool))
+}
+
+type sliceKey struct {
+	ptr uintptr
+	len int
+}
+
+func flattenToBytes(value any, seen map[sliceKey]bool) ([]byte, error) {
+	if v, ok := value.(goja.Value); ok {
+		exported := v.Export()
+		if arr, isArray := exported.([]any); isArray {
+			value = arr
+		} else {
+			return ToBytes(v)
+		}
+	}
 	items, ok := value.([]any)
 	if !ok {
 		return ExportedToBytes(value)
 	}
+	key := sliceKey{ptr: reflect.ValueOf(items).Pointer(), len: len(items)}
+	if seen[key] {
+		return nil, fmt.Errorf("cyclic array")
+	}
+	seen[key] = true
+	defer delete(seen, key)
+
 	out := []byte{}
 	for i, item := range items {
 		if v, ok := item.(goja.Value); ok {
@@ -172,7 +196,7 @@ func FlattenToBytes(value any) ([]byte, error) {
 			n, err = toByte(v)
 			b = []byte{n}
 		case []any:
-			b, err = FlattenToBytes(v)
+			b, err = flattenToBytes(v, seen)
 		default:
 			b, err = ExportedToBytes(item)
 		}

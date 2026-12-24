@@ -570,10 +570,11 @@ func TestNetConnSendWire(t *testing.T) {
 		`conn.Send(new bytes.Buffer([0xff, 0x00]).Bytes());`: "ff00",
 		`conn.Send(new Uint8Array([1, 2, 3]).buffer);`:       "010203",
 		// SendArray: numbers are bytes (previously "652551"), strings are text
-		`conn.SendArray([0x41, 0xff, 1]);`:                           "41ff01",
-		`conn.SendArray(['hello', 'world']);`:                        "68656c6c6f776f726c64",
-		`conn.SendArray([0x16, 'ab', new Uint8Array([1]), [2, 3]]);`: "16616201" + "0203",
-		`conn.SendArray(new Uint8Array([9]));`:                       "09",
+		`conn.SendArray([0x41, 0xff, 1]);`:                                   "41ff01",
+		`conn.SendArray(['hello', 'world']);`:                                "68656c6c6f776f726c64",
+		`conn.SendArray([0x16, 'ab', new Uint8Array([1]), [2, 3]]);`:         "16616201" + "0203",
+		`conn.SendArray(new Uint8Array([9]));`:                               "09",
+		`conn.SendArray(new DataView(new Uint8Array([0x41, 0xff]).buffer));`: "41ff",
 		// SendHex ignores whitespace and accepts a Buffer holding hex text
 		`conn.SendHex('de ad\nbe ef');`:                         "deadbeef",
 		`conn.SendHex(new bytes.Buffer().WriteString('cafe'));`: "cafe",
@@ -586,11 +587,12 @@ func TestNetConnSendWire(t *testing.T) {
 	}
 
 	errors := map[string]string{
-		`return attempt(() => conn.Send([256]));`:         "index 0: value 256 is out of byte range",
-		`return attempt(() => conn.Send(42));`:            "expected bytes",
-		`return attempt(() => conn.SendArray([1, 300]));`: "index 1: value 300 is out of byte range",
-		`return attempt(() => conn.SendArray([{}]));`:     "index 0",
-		`return attempt(() => conn.SendHex('zz'));`:       "invalid byte",
+		`return attempt(() => conn.Send([256]));`:                                                     "index 0: value 256 is out of byte range",
+		`return attempt(() => conn.Send(42));`:                                                        "expected bytes",
+		`return attempt(() => conn.SendArray([1, 300]));`:                                             "index 1: value 300 is out of byte range",
+		`return attempt(() => conn.SendArray([{}]));`:                                                 "index 0",
+		`return (function(){ const a = []; a.push(a); return attempt(() => conn.SendArray(a)); })();`: "cyclic array",
+		`return attempt(() => conn.SendHex('zz'));`:                                                   "invalid byte",
 	}
 	for code, msg := range errors {
 		got, wire := runWire(t, rt, received, `conn.RecvFull(7); `+code)

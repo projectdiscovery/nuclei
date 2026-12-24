@@ -576,7 +576,7 @@ func (c *NetConn) SendArray(data jsutils.BytesLike) error {
 	if data == nil || goja.IsUndefined(data) || goja.IsNull(data) {
 		return fmt.Errorf("invalid SendArray data: expected an array, got %v", data)
 	}
-	input, err := jsutils.FlattenToBytes(data.Export())
+	input, err := jsutils.FlattenToBytes(data)
 	if err != nil {
 		return fmt.Errorf("invalid SendArray data: %w", err)
 	}
