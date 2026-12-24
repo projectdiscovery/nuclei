@@ -51,10 +51,17 @@ type ListInputProvider struct {
 	patternSkippedCount int64
 	hostMap             *hybrid.HybridMap
 	excludedHosts       map[string]struct{}
-	hostMapStream       *filekv.FileDB
-	hostMapStreamOnce   sync.Once
-	profiles            *targetprofile.Registry
-	pinned              bool
+	// exclusionsIncomplete is set when a removal failed, so an entry the
+	// exclusion named is still in the map and has to be filtered by key.
+	exclusionsIncomplete bool
+	// exclusions holds the -exclude-targets values that were applied, so a
+	// target added after them is refused by the same rule the stored ones were
+	// matched with, not only when its key was removed.
+	exclusions        *excludeIndex
+	hostMapStream     *filekv.FileDB
+	hostMapStreamOnce sync.Once
+	profiles          *targetprofile.Registry
+	pinned            bool
 	// normalizeURLs collapses targets that address the same resource onto one
 	// form before they are deduplicated.
 	normalizeURLs bool
@@ -153,8 +160,12 @@ func (i *ListInputProvider) Iterate(callback func(value *contextargs.MetaInput) 
 			return err
 		}
 		// `-eh` removes entries from the hostMap, but stream mode iterates its
-		// own file, which cannot drop a single entry once written.
-		if i.isExcludedInput(metaInput) {
+		// own file, which cannot drop a single entry once written. The same check
+		// is needed when a removal failed: that entry is still in the map, and
+		// scanning it would run the target the exclusion named. Otherwise the
+		// removed entries are already gone, and asking per entry would marshal
+		// every input on every pass, which the engine makes once per template.
+		if (i.hostMapStream != nil || i.exclusionsIncomplete) && i.isExcludedInput(metaInput) {
 			return nil
 		}
 		if !callback(metaInput) {
@@ -389,21 +400,24 @@ func (i *ListInputProvider) initializeInputSources(opts *Options) error {
 	}
 
 	if len(options.ExcludeTargets) > 0 {
+		// All values go into one index so the input is walked once. Walking it
+		// once per value costs the number of inputs times the number of
+		// exclusions.
+		values := make([]string, 0, len(options.ExcludeTargets))
 		for _, target := range options.ExcludeTargets {
 			switch {
 			case iputil.IsCIDR(target):
-				i.removeTargets([]string{target})
+				values = append(values, target)
 			case asn.IsASN(target):
 				cidrs, _ := asn.GetCIDRsForASNNum(target)
-				cidrStrs := make([]string, 0, len(cidrs))
 				for _, cidr := range cidrs {
-					cidrStrs = append(cidrStrs, cidr.String())
+					values = append(values, cidr.String())
 				}
-				i.removeTargets(cidrStrs)
 			default:
-				i.Del(options.ExecutionId, target)
+				values = append(values, i.normalizeTargetValue(target))
 			}
 		}
+		i.excludeTargets(values)
 	}
 
 	return nil
@@ -507,6 +521,9 @@ func (i *ListInputProvider) isExcluded(URL string) bool {
 // recorded under their deduplication key, while stream mode stores the target
 // as supplied, so both forms are checked.
 func (i *ListInputProvider) isExcludedInput(metaInput *contextargs.MetaInput) bool {
+	if i.exclusions != nil && i.exclusions.matchInput(metaInput) {
+		return true
+	}
 	if len(i.excludedHosts) == 0 {
 		return false
 	}
@@ -525,40 +542,15 @@ func (i *ListInputProvider) isExcludedInput(metaInput *contextargs.MetaInput) bo
 	return false
 }
 
-func (i *ListInputProvider) Del(executionId string, value string) {
+// Del removes the inputs an exclusion value names. The value is matched by
+// host, address, network or pattern, so the address an input is pinned to does
+// not narrow what it matches.
+func (i *ListInputProvider) Del(_ string, value string) {
 	URL := i.normalizeTargetValue(value)
 	if URL == "" {
 		return
 	}
-	// parse hostname if url is given
-	urlx, err := urlutil.Parse(URL)
-	if err != nil || (urlx != nil && urlx.Host == "") {
-		gologger.Debug().Label("url").MsgFunc(func() string {
-			if err != nil {
-				return fmt.Sprintf("failed to parse url %v got %v skipping ip selection", URL, err)
-			}
-			return fmt.Sprintf("got empty hostname for %v skipping ip selection", URL)
-		})
-		metaInput := contextargs.NewMetaInput()
-		metaInput.Input = URL
-		i.delItem(metaInput)
-		return
-	}
-
-	// Check if input is ip or hostname
-	if iputil.IsIP(urlx.Hostname()) {
-		metaInput := contextargs.NewMetaInput()
-		metaInput.Input = URL
-		i.delItem(metaInput)
-		return
-	}
-
-	for _, ip := range i.selectedIPs(executionId, urlx.Hostname()) {
-		metaInput := contextargs.NewMetaInput()
-		metaInput.Input = URL
-		metaInput.CustomIP = ip
-		i.delItem(metaInput)
-	}
+	i.excludeTargets([]string{URL})
 }
 
 // setItem in the kv store
@@ -566,6 +558,13 @@ func (i *ListInputProvider) setItem(metaInput *contextargs.MetaInput, selection 
 	key, err := metaInput.MarshalString()
 	if err != nil {
 		gologger.Warning().Msgf("%s\n", err)
+		return
+	}
+	// An input added after the exclusions were applied is refused here rather
+	// than on every pass: an excluded entry was removed from the map, and a
+	// later insert that collapses onto its key would otherwise reach the scan.
+	if i.isExcludedInput(metaInput) {
+		i.skippedCount++
 		return
 	}
 	// A crawled list routinely holds the same resource several times over,
@@ -627,8 +626,6 @@ func (i *ListInputProvider) normalizedKey(metaInput *contextargs.MetaInput) stri
 	}
 	return key
 }
-
-const removeTargetsChunkSize = 5000
 
 // excludeTarget is one parsed -eh value: a hostname or ip literal, optionally
 // scoped to a port, or a regular expression.
@@ -725,32 +722,17 @@ func hostExcludeTarget(host, port string) excludeTarget {
 	return excludeTarget{host: host, port: port}
 }
 
-// matches reports whether a stored target falls under the exclusion. host is
-// the target's hostname, port its explicit port, hostWithPort its Host as
-// written, which regex entries match against as before.
-func (e excludeTarget) matches(host, port, hostWithPort string) bool {
-	if e.regex != nil {
-		return e.regex.MatchString(hostWithPort)
+// excludeTargets removes every stored input that falls under any of the given
+// exclusion values, in a single pass over the input.
+func (i *ListInputProvider) excludeTargets(values []string) {
+	if i.exclusions == nil {
+		i.exclusions = newExcludeIndex()
 	}
-	if e.port != "" && e.port != port {
-		return false
+	for _, value := range values {
+		i.exclusions.addValue(value)
 	}
-	if e.ip != nil {
-		tip := net.ParseIP(host)
-		return tip != nil && tip.Equal(e.ip)
-	}
-	return host == e.host || strings.HasSuffix(host, "."+e.host)
-}
-
-// delItem removes all hostMap entries matching any of the given targets in a single scan.
-func (i *ListInputProvider) delItem(targets ...*contextargs.MetaInput) {
-	var parsed []excludeTarget
-	for _, mi := range targets {
-		if et, ok := parseExcludeTarget(mi.Input); ok {
-			parsed = append(parsed, et)
-		}
-	}
-	if len(parsed) == 0 {
+	index := i.exclusions
+	if index.empty() {
 		return
 	}
 
@@ -764,39 +746,31 @@ func (i *ListInputProvider) delItem(targets ...*contextargs.MetaInput) {
 		if err != nil {
 			return nil
 		}
-		tmpUrl, err := urlutil.ParseURL(tmpMetaInput.Input, true)
-		if err != nil {
-			return nil
-		}
-		host := strings.ToLower(strings.TrimSuffix(tmpUrl.Hostname(), "."))
-		if host == "" {
-			host = strings.ToLower(tmpUrl.Host)
-		}
-		// A normalized target drops a default port; compare exclusions
-		// against the effective port of the stored URL instead.
-		port := tmpUrl.Port()
-		if port == "" {
-			switch strings.ToLower(tmpUrl.Scheme) {
-			case "http":
-				port = "80"
-			case "https":
-				port = "443"
-			}
-		}
-		for _, pt := range parsed {
-			if pt.matches(host, port, tmpUrl.Host) {
-				keysToDelete = append(keysToDelete, tmpKey)
-				break
-			}
+		// The index reads the input the same way for a stored entry and for one
+		// added later, so the two cannot drift apart.
+		if index.matchInput(&tmpMetaInput) {
+			keysToDelete = append(keysToDelete, tmpKey)
 		}
 		return nil
 	})
 
 	for _, key := range keysToDelete {
-		_ = i.hostMap.Del(key)
-		i.excludedHosts[key] = struct{}{}
-		i.excludedCount++
-		i.inputCount--
+		i.recordExclusion(key)
+	}
+}
+
+// recordExclusion counts a target as excluded and drops its entry. The count
+// follows the exclusion, not the removal: a target the map could not drop is
+// still kept out of the scan, so counting it here keeps Count in step with what
+// Iterate yields.
+func (i *ListInputProvider) recordExclusion(key string) {
+	i.excludedHosts[key] = struct{}{}
+	i.excludedCount++
+	i.inputCount--
+	if err := i.hostMap.Del(key); err != nil {
+		// The entry survived the removal, so the iteration filters it by key.
+		// The flag keeps the zero-filtering pass for every other run.
+		i.exclusionsIncomplete = true
 	}
 }
 
@@ -812,75 +786,4 @@ func (i *ListInputProvider) addTargets(executionId string, targets []string, sel
 	for _, target := range targets {
 		i.set(executionId, target, selection)
 	}
-}
-
-func (i *ListInputProvider) removeTargets(targets []string) {
-	var cidrs []*net.IPNet
-	var otherTargets []string
-
-	for _, t := range targets {
-		if _, ipnet, err := net.ParseCIDR(t); err == nil {
-			cidrs = append(cidrs, ipnet)
-		} else {
-			otherTargets = append(otherTargets, t)
-		}
-	}
-
-	// CIDR targets: single scan with containment check
-	if len(cidrs) > 0 {
-		var keysToDelete []string
-		i.hostMap.Scan(func(k, _ []byte) error {
-			var mi contextargs.MetaInput
-			if err := mi.Unmarshal(string(k)); err != nil {
-				return nil
-			}
-			key, err := mi.MarshalString()
-			if err != nil {
-				return nil
-			}
-			parsed, err := urlutil.ParseURL(mi.Input, true)
-			if err != nil {
-				return nil
-			}
-			if matchesCIDR(parsed.Hostname(), cidrs) || (mi.CustomIP != "" && matchesCIDR(mi.CustomIP, cidrs)) {
-				keysToDelete = append(keysToDelete, key)
-			}
-			return nil
-		})
-		for _, key := range keysToDelete {
-			_ = i.hostMap.Del(key)
-			i.excludedHosts[key] = struct{}{}
-			i.excludedCount++
-			i.inputCount--
-		}
-	}
-
-	// other targets: chunked delItem with existing hostname+regex matching
-	for start := 0; start < len(otherTargets); start += removeTargetsChunkSize {
-		end := start + removeTargetsChunkSize
-		if end > len(otherTargets) {
-			end = len(otherTargets)
-		}
-		chunk := otherTargets[start:end]
-		metaInputs := make([]*contextargs.MetaInput, 0, len(chunk))
-		for _, target := range chunk {
-			mi := contextargs.NewMetaInput()
-			mi.Input = target
-			metaInputs = append(metaInputs, mi)
-		}
-		i.delItem(metaInputs...)
-	}
-}
-
-func matchesCIDR(host string, cidrs []*net.IPNet) bool {
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return false
-	}
-	for _, ipnet := range cidrs {
-		if ipnet.Contains(ip) {
-			return true
-		}
-	}
-	return false
 }

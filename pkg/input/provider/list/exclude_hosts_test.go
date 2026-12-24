@@ -132,3 +132,151 @@ func TestExcludeHostPortAndIPLiteral(t *testing.T) {
 		})
 	}
 }
+
+// An input added after the exclusions were applied is refused when it collapses
+// onto an excluded entry, whatever form the caller passes: the entry is gone
+// from the map, so a later insert would otherwise reach the scan.
+func TestSetWithExclusionsRefusesACollapsedExclusion(t *testing.T) {
+	input := newExcludeTestProvider(t, "https://keep.example.com/", "https://drop.example.com/")
+	input.Del("", "drop.example.com")
+
+	require.NoError(t, input.SetWithExclusions("", "https://Drop.Example.com:443/"))
+	require.Equal(t, []string{"https://keep.example.com/"}, remainingInputs(input))
+}
+
+// TestIterateFiltersWhenAnExclusionRemovalFails covers the state a failed
+// removal leaves behind: the key is recorded as excluded but its entry is still
+// in the map, so the iteration has to filter it by key instead of trusting that
+// the entry is gone. A store cannot be made to fail one delete while still
+// scanning its entries, so the state is set here rather than provoked.
+func TestIterateFiltersWhenAnExclusionRemovalFails(t *testing.T) {
+	input := newExcludeTestProvider(t, "https://excluded.test/", "https://kept.test/")
+
+	meta := contextargs.NewMetaInput()
+	meta.Input = "https://excluded.test/"
+	key, err := meta.MarshalString()
+	require.NoError(t, err)
+
+	input.excludedHosts[key] = struct{}{}
+
+	// Without a failed removal the entry would have been deleted, so the fast
+	// path is what answers when the map still holds it.
+	require.Equal(t, []string{"https://excluded.test/", "https://kept.test/"}, remainingInputs(input))
+
+	input.exclusionsIncomplete = true
+	require.Equal(t, []string{"https://kept.test/"}, remainingInputs(input),
+		"an entry whose removal failed is still excluded from the scan")
+}
+
+// TestRecordExclusionCountsATargetItCouldNotRemove covers the count a failed
+// removal leaves behind. The target is excluded from the scan either way, so it
+// has to leave the loaded count too, or Count reports more targets than the
+// iteration yields.
+func TestRecordExclusionCountsATargetItCouldNotRemove(t *testing.T) {
+	input := newExcludeTestProvider(t, "https://excluded.test/")
+
+	meta := contextargs.NewMetaInput()
+	meta.Input = "https://excluded.test/"
+	key, err := meta.MarshalString()
+	require.NoError(t, err)
+
+	// Closing the store makes the removal fail, which is what a write that
+	// cannot reach the disk looks like to the provider.
+	require.NoError(t, input.hostMap.Close())
+
+	input.recordExclusion(key)
+
+	require.True(t, input.exclusionsIncomplete, "the removal failed and the entry is still there")
+	require.EqualValues(t, 0, input.Count(), "an excluded target is not loaded work")
+	require.EqualValues(t, 1, input.excludedCount)
+}
+
+// TestExclusionsCoverTargetsAddedLater covers a target that arrives after the
+// exclusions were applied, which is what the Uncover metadata path does. It
+// matches an exclusion by subdomain, so its key is not one that was removed,
+// and it still has to be refused rather than stored and scanned.
+func TestExclusionsCoverTargetsAddedLater(t *testing.T) {
+	input := newExcludeTestProvider(t, "https://kept.test/")
+
+	// Nothing stored matches, so no key is removed: only the exclusion index can
+	// refuse the later target.
+	input.excludeTargets([]string{"example.com"})
+
+	later := contextargs.NewMetaInput()
+	later.Input = "https://api.example.com/"
+	input.setItem(later, nil)
+
+	require.EqualValues(t, 1, input.skippedCount, "the subdomain falls under the exclusion")
+	require.Equal(t, []string{"https://kept.test/"}, remainingInputs(input))
+}
+
+// TestExclusionCoversWebSocketDefaultPorts pins the default ports the index
+// stores for ws and wss against the port an input is read with. The index keeps
+// 80 for ws://example.com and 443 for wss://example.com, so an input written the
+// same way has to answer with the same port or the exclusion never matches, and
+// an input on an explicit port still has to stay uncovered.
+func TestExclusionCoversWebSocketDefaultPorts(t *testing.T) {
+	for _, tc := range []struct {
+		excluded string
+		covered  string
+		open     string
+	}{
+		{"ws://example.com", "ws://example.com", "ws://example.com:8080"},
+		{"wss://example.com", "wss://example.com", "wss://example.com:8443"},
+	} {
+		t.Run(tc.excluded, func(t *testing.T) {
+			index := newExcludeIndex()
+			index.addValue(tc.excluded)
+
+			covered := contextargs.NewMetaInput()
+			covered.Input = tc.covered
+			require.True(t, index.matchInput(covered), "%s is excluded by %s", tc.covered, tc.excluded)
+
+			open := contextargs.NewMetaInput()
+			open.Input = tc.open
+			require.False(t, index.matchInput(open), "%s carries its own port and is not covered", tc.open)
+		})
+	}
+}
+
+// A target pinned to an excluded address is covered even when its own host is a
+// name: -eh on an address has to reach a target that only reaches it through
+// -ip, and the port the exclusion carries applies to the pinned address the
+// same way it does to an address literal.
+func TestExclusionCoversAPinnedAddress(t *testing.T) {
+	index := newExcludeIndex()
+	index.addValue("192.0.2.7")
+
+	pinned := contextargs.NewMetaInput()
+	pinned.Input = "https://pinned.test/"
+	pinned.CustomIP = "192.0.2.7"
+	require.True(t, index.matchInput(pinned), "the target is pinned to the excluded address")
+
+	other := contextargs.NewMetaInput()
+	other.Input = "https://pinned.test/"
+	other.CustomIP = "192.0.2.8"
+	require.False(t, index.matchInput(other), "another pinned address is not excluded")
+
+	scoped := newExcludeIndex()
+	scoped.addValue("192.0.2.7:8443")
+	onAnotherPort := contextargs.NewMetaInput()
+	onAnotherPort.Input = "https://pinned.test/"
+	onAnotherPort.CustomIP = "192.0.2.7"
+	require.False(t, scoped.matchInput(onAnotherPort), "the exclusion's port applies to the pinned address too")
+}
+
+// The same pinned-address rule has to hold for a target inserted after the
+// exclusions are applied, which is the path a later input takes.
+func TestExclusionsCoverAPinnedTargetAddedLater(t *testing.T) {
+	input := newExcludeTestProvider(t, "https://kept.test/")
+
+	input.excludeTargets([]string{"192.0.2.7"})
+
+	later := contextargs.NewMetaInput()
+	later.Input = "https://pinned.test/"
+	later.CustomIP = "192.0.2.7"
+	input.setItem(later, nil)
+
+	require.EqualValues(t, 1, input.skippedCount, "the pinned target falls under the exclusion")
+	require.Equal(t, []string{"https://kept.test/"}, remainingInputs(input))
+}
