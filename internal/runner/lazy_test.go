@@ -2,13 +2,26 @@ package runner
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	headlessprotocol "github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
 	httpprotocol "github.com/projectdiscovery/nuclei/v3/pkg/protocols/http"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/projectdiscovery/rod/lib/launcher"
 	"github.com/stretchr/testify/require"
 )
 
@@ -150,17 +163,138 @@ func TestSkipSecretFileOnAuthTemplate(t *testing.T) {
 	t.Run("sets skip during fetch and restores previous values", func(t *testing.T) {
 		alreadySkipped := &httpprotocol.Request{SkipSecretFile: true}
 		needsSkip := &httpprotocol.Request{}
+		headlessSkipped := &headlessprotocol.Request{SkipSecretFile: true}
+		headlessNeedsSkip := &headlessprotocol.Request{}
 		tmpl := &templates.Template{
-			RequestsHTTP: []*httpprotocol.Request{alreadySkipped, needsSkip},
+			RequestsHTTP:     []*httpprotocol.Request{alreadySkipped, needsSkip},
+			RequestsHeadless: []*headlessprotocol.Request{headlessSkipped, headlessNeedsSkip},
 		}
-		tmpl.RequestsQueue = []protocols.Request{alreadySkipped, needsSkip}
+		tmpl.RequestsQueue = []protocols.Request{alreadySkipped, needsSkip, headlessSkipped, headlessNeedsSkip}
 
 		restore := skipSecretFileOnAuthTemplate(tmpl)
 		require.True(t, alreadySkipped.SkipSecretFile)
 		require.True(t, needsSkip.SkipSecretFile)
+		require.True(t, headlessSkipped.SkipSecretFile)
+		require.True(t, headlessNeedsSkip.SkipSecretFile)
 
 		restore()
 		require.True(t, alreadySkipped.SkipSecretFile, "templates that already skipped secret-file must stay skipped")
 		require.False(t, needsSkip.SkipSecretFile, "scan-time ApplyAuth must remain enabled after login fetch")
+		require.True(t, headlessSkipped.SkipSecretFile, "headless templates that already skipped secret-file must stay skipped")
+		require.False(t, headlessNeedsSkip.SkipSecretFile, "headless scan-time ApplyAuth must remain enabled after login fetch")
 	})
+}
+
+// Prefetching a headless login template must not deadlock: the login page must
+// run with the secret-file provider off, and the fetch owner must be able to
+// call the dynamic secret's storage hooks without waiting on its fetch lock.
+func TestPrefetchHeadlessLoginTemplateDoesNotDeadlock(t *testing.T) {
+	if _, ok := launcher.LookPath(); !ok {
+		t.Skip("no system chrome/chromium found; skipping headless login template test")
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<html><body>tok-abc123</body></html>")
+	}))
+	defer server.Close()
+	u, err := url.Parse(server.URL)
+	require.NoError(t, err)
+
+	root := t.TempDir()
+	tmplPath := filepath.Join(root, "headless-login.yaml")
+	tmpl := fmt.Sprintf(`id: headless-login
+info:
+  name: headless-login
+  author: test
+  severity: info
+self-contained: true
+headless:
+  - steps:
+      - action: navigate
+        args:
+          url: "%s/login"
+      - action: waitload
+    extractors:
+      - type: regex
+        name: token
+        part: body
+        regex:
+          - 'tok-[a-z0-9]+'
+`, server.URL)
+	require.NoError(t, os.WriteFile(tmplPath, []byte(tmpl), 0o600))
+
+	secretPath := filepath.Join(root, "secrets.yaml")
+	secret := fmt.Sprintf(`id: headless-login-secret
+info:
+  name: test
+  author: test
+  severity: info
+dynamic:
+  - template: %s
+    variables:
+      - key: username
+        value: test
+    type: Header
+    domains:
+      - "%s"
+    headers:
+      - key: Authorization
+        value: "Bearer {{token}}"
+`, tmplPath, u.Host)
+	require.NoError(t, os.WriteFile(secretPath, []byte(secret), 0o600))
+
+	options := testutils.DefaultOptions.Copy()
+	options.ExecutionId = t.Name()
+	options.Logger = gologger.DefaultLogger
+	options.Headless = true
+	options.EnableSelfContainedTemplates = true
+	options.UseInstalledChrome = true
+	options.PageTimeout = 15
+	// ProxyFromEnvironment caches the first lookup in the process, and
+	// engine.New makes one. Match what TestNewInteractshHTTPClient expects,
+	// and keep the local server direct.
+	for _, key := range []string{"HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "https_proxy", "no_proxy"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+	t.Setenv("NO_PROXY", "127.0.0.1,localhost")
+	options.SecretsFile = []string{secretPath}
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	executerOpts.Parser = templates.NewParser()
+	browser, err := engine.New(options)
+	require.NoError(t, err)
+	executerOpts.Browser = browser
+	t.Cleanup(func() { browser.Close() })
+
+	store, err := GetAuthTmplStore(options, disk.NewCatalog(root), executerOpts)
+	require.NoError(t, err)
+	provider, err := authprovider.NewAuthProvider(&authprovider.AuthProviderOptions{
+		SecretsFiles: []string{secretPath},
+		LazyFetchSecret: GetLazyAuthFetchCallback(&AuthLazyFetchOptions{
+			TemplateStore: store,
+			ExecOpts:      executerOpts,
+		}),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = authprovider.Close(provider) })
+
+	done := make(chan error, 1)
+	go func() { done <- provider.PreFetchSecrets() }()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("prefetching a headless login template deadlocked")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, "http://"+u.Host+"/", nil)
+	require.NoError(t, err)
+	for _, strategy := range provider.LookupAddr(u.Host) {
+		strategy.Apply(req)
+	}
+	require.Equal(t, "Bearer tok-abc123", req.Header.Get("Authorization"))
 }

@@ -329,6 +329,13 @@ func (e *NucleiEngine) init(ctx context.Context) error {
 			TemplateStore: authTmplStore,
 			ExecOpts:      e.executerOpts,
 		})
+		autoLoginOpts := runner.BuildAutoLoginRuntimeOptions(e.opts)
+		autoLoginClient, err := runner.AutoLoginHTTPClient(e.opts)
+		if err != nil {
+			return errors.Wrap(err, "could not create auto-login http client")
+		}
+		autoLoginOpts.HTTPClient = autoLoginClient
+		authOpts.AutoLoginOptions = autoLoginOpts
 		// initialize auth provider
 		provider, err := authprovider.NewAuthProvider(authOpts)
 		if err != nil {
