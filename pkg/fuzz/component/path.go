@@ -201,10 +201,9 @@ func (q *Path) Rebuild() (*retryablehttp.Request, error) {
 	cloned := q.req.Clone(context.Background())
 	if decoded, err := url.PathUnescape(rebuiltPath); err == nil {
 		cloned.Path = decoded
-		cloned.RawPath = ""
-		if cloned.EscapedPath() != rebuiltPath {
-			cloned.RawPath = rebuiltPath
-		}
+		// Keep RawPath even when EscapedPath would match it, since the URL
+		// wrapper serializes Path without escaping when RawPath is empty.
+		cloned.RawPath = rebuiltPath
 	} else {
 		cloned.Path = rebuiltPath
 		cloned.RawPath = ""

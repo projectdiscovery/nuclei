@@ -53,7 +53,7 @@ func (rule *Rule) matchComponentKeyOrValue(comp component.Component, key, value 
 // components are returned as they are.
 func decodeComponentValue(comp component.Component, value string) string {
 	if comp != nil && comp.Name() == component.RequestPathComponent {
-		if decoded, err := url.PathUnescape(value); err == nil {
+		if decoded, err := url.PathUnescape(component.EscapeInvalidPercentEscapes(value)); err == nil {
 			return decoded
 		}
 	}

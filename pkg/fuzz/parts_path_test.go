@@ -1260,6 +1260,15 @@ func TestPathRuleGeneratedRequestDecodedValueForAnalyzers(t *testing.T) {
 			expectedDec:   "a/bMARK",
 			expectedURI:   "/a%2FbMARK",
 		},
+		{
+			name:          "replace with mixed valid and invalid escapes decodes for reflection",
+			targetURL:     "https://example.com/seg",
+			ruleType:      "replace",
+			payload:       "a%20b%MARK",
+			expectedValue: "a%20b%MARK",
+			expectedDec:   "a b%MARK",
+			expectedURI:   "/a%20b%25MARK",
+		},
 	}
 
 	for _, tt := range tests {

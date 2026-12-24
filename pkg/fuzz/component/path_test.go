@@ -406,6 +406,20 @@ func TestURLComponent_EdgeCasePaths(t *testing.T) {
 	})
 }
 
+func TestURLComponent_RebuiltStringKeepsEscapes(t *testing.T) {
+	req, err := retryablehttp.NewRequest(http.MethodGet, "https://example.com/user/1?q=1", nil)
+	require.NoError(t, err)
+
+	p := NewPath()
+	_, err = p.Parse(req)
+	require.NoError(t, err)
+	require.NoError(t, p.SetValue("2", "x?y"))
+
+	rebuilt, err := p.Rebuild()
+	require.NoError(t, err)
+	require.Equal(t, "https://example.com/user/x%3Fy?q=1", rebuilt.String())
+}
+
 func TestURLComponent_RawRequestKeepsEscapes(t *testing.T) {
 	for _, target := range []string{
 		"/a%2Fb/c%2520d/item?k=v",

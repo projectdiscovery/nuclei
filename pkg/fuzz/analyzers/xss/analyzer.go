@@ -57,6 +57,12 @@ func (a *XSSAnalyzer) Analyze(options *analyzers.Options) (bool, string, error) 
 	if err != nil {
 		return false, "", err
 	}
+	if ctx == ContextUnknown && marker != payload {
+		ctx, err = AnalyzeReflectionContext(body, payload)
+		if err != nil {
+			return false, "", err
+		}
+	}
 	if ctx == ContextUnknown {
 		return false, "", nil
 	}
