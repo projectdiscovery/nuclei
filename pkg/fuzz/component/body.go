@@ -1,9 +1,7 @@
 package component
 
 import (
-	"bytes"
 	"context"
-	"io"
 	"strconv"
 	"strings"
 
@@ -12,6 +10,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/dataformat"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
 	"github.com/projectdiscovery/retryablehttp-go"
+	convUtil "github.com/projectdiscovery/utils/conversion"
 )
 
 // Body is a component for a request body
@@ -47,12 +46,14 @@ func (b *Body) Parse(req *retryablehttp.Request) (bool, error) {
 
 	contentType := req.Header.Get("Content-Type")
 
-	data, err := io.ReadAll(req.Body)
+	// View returns the bytes of an httpbody.Body without copying them; any
+	// other body is read once through GetBody. The string aliases those bytes,
+	// which nothing mutates, so the parse does not make a second copy.
+	data, err := httpbody.View(req)
 	if err != nil {
 		return false, errors.Wrap(err, "could not read body")
 	}
-	req.Body = io.NopCloser(bytes.NewReader(data))
-	dataStr := string(data)
+	dataStr := convUtil.String(data)
 
 	if dataStr == "" {
 		return false, nil
