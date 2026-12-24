@@ -3,6 +3,8 @@ package component
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/textproto"
 	"strings"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz/dataformat"
@@ -33,15 +35,28 @@ func (c *Cookie) Name() string {
 // Parse parses the component and returns the
 // parsed component
 func (c *Cookie) Parse(req *retryablehttp.Request) (bool, error) {
-	if len(req.Cookies()) == 0 {
-		return false, nil
-	}
 	c.req = req
 	c.value = NewValue("")
 
+	// Read the header here: req.Cookies() leaves out a cookie whose value holds
+	// a quote, a backslash or a non-ASCII byte, and Rebuild would then remove it.
 	parsedCookies := mapsutil.NewOrderedMap[string, any]()
-	for _, cookie := range req.Cookies() {
-		parsedCookies.Set(cookie.Name, cookie.Value)
+	accepted := make(map[string]bool)
+	for _, header := range req.Header.Values("Cookie") {
+		for _, pair := range httputil.SplitCookieHeader(header) {
+			name, value, _ := strings.Cut(textproto.TrimString(pair), "=")
+			name = textproto.TrimString(name)
+			if name == "" {
+				continue
+			}
+			// Of cookies with the same name, one that Go accepts wins.
+			if cookies, err := http.ParseCookie(name + "=" + value); err == nil && len(cookies) == 1 {
+				parsedCookies.Set(name, cookies[0].Value)
+				accepted[name] = true
+			} else if !accepted[name] {
+				parsedCookies.Set(name, value)
+			}
+		}
 	}
 	if parsedCookies.Len() == 0 {
 		return false, nil
