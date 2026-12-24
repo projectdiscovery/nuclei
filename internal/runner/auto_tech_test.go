@@ -55,7 +55,7 @@ func TestDetectedTechRecordsVersions(t *testing.T) {
 	detected.add(metaInput("https://a.example/app"), []*output.ResultEvent{{TemplateID: "root-detect", MatcherName: "jetty", MatcherStatus: true, ExtractorName: "version", ExtractedResults: []string{"10.0.0"}}})
 
 	_, versions := detected.of(metaInput("https://a.example/app"))
-	require.Equal(t, map[string][]string{"jenkins": {"2.150.1"}, "wordpress": {"6.4.2"}, "akismet": {"5.3"}, "root": {"10.0.0"}, "jetty": {"9.4.0", "10.0.0"}}, versions)
+	require.Equal(t, map[string][]string{"jenkins": {"2.150.1"}, "wordpress": {"6.4.2"}, "akismet": {"5.3"}, "root": {"10.0.0"}, "jetty": {"9.4.0", "10.0.0"}, "php": {"8.1.0", "8.2.0"}}, versions)
 	_, versions = detected.of(metaInput("https://a.example/other"))
 	require.Equal(t, map[string][]string{"root": {"10.0.0"}, "jetty": {"10.0.0"}}, versions, "a sibling gets what its origin showed")
 }
@@ -161,4 +161,22 @@ func TestVersionSkipsCountsEveryTargetOfASelection(t *testing.T) {
 	runs, requests := r.versionSkips(profiles, []*templates.Template{cve})
 	require.Equal(t, 2, runs, "both patched targets share one selection and both count")
 	require.Equal(t, 4, requests)
+}
+
+func TestDetectedTechKeepsAnAmbiguousVersionUnknown(t *testing.T) {
+	cve := &templates.Template{ID: "php-cve", Path: "/templates/http/cves/php-cve.yaml", Info: model.Info{
+		Metadata: map[string]any{"product": "php", "affected-versions": []any{">= 8.2.0, < 8.2.5"}},
+	}}
+	detected := newDetectedTech(nil)
+	php := model.Info{Metadata: map[string]any{"product": "php"}}
+	detected.add(metaInput("https://a.example"), []*output.ResultEvent{
+		{TemplateID: "php-detect", MatcherStatus: true, Info: php, ExtractorName: "version", ExtractedResults: []string{"8.1.0", "8.2.0"}},
+		{TemplateID: "php-banner-detect", MatcherStatus: true, Info: php, ExtractorName: "version", ExtractedResults: []string{"8.1.0"}},
+	})
+	tech, versions := detected.of(metaInput("https://a.example"))
+
+	profiles := targetprofile.NewRegistry("/templates")
+	require.NoError(t, profiles.BindTech(metaInput("https://a.example"), tech, versions))
+	profiles.Prepare([]*templates.Template{cve})
+	require.True(t, profiles.For(metaInput("https://a.example")).Allows(cve.Path), "a result with several versions leaves php's version unknown")
 }

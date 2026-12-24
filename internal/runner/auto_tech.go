@@ -116,7 +116,7 @@ func (r *Runner) versionSkips(profiles *targetprofile.Registry, tpls []*template
 // detectedTech collects, per target, the names the tech templates matched:
 // matcher names (tech-detect reports products that way), declared products,
 // and template ids without -detect. Extra names only select more templates.
-// A result of a version extractor (see detectedVersion) also records that
+// A result of a version extractor (see detectedVersions) also records that
 // version for its names.
 //
 // An origin-scoped template runs once per origin, so what it detects is kept
@@ -203,7 +203,7 @@ func (d *detectedTech) add(input *contextargs.MetaInput, results []*output.Resul
 			byKey[key] = facts
 		}
 		facts.names = append(facts.names, tech...)
-		if version := d.detectedVersion(result); version != "" {
+		for _, version := range d.detectedVersions(result) {
 			for _, name := range tech {
 				facts.addVersion(name, version)
 			}
@@ -211,31 +211,27 @@ func (d *detectedTech) add(input *contextargs.MetaInput, results []*output.Resul
 	}
 }
 
-// detectedVersion is the version a result reports, or "" when it reports
-// none or several. Only a version extractor counts, named as the tech
+// detectedVersions are the distinct versions a result reports. Several are
+// all kept, so the target profile drops that version as unknown rather than
+// trusting a single one another result reports. Only a version extractor counts, named as the tech
 // templates name them: version, detected_version, or version_ and a suffix
 // (version_by_generator). A result of a named matcher carries no extractor
 // name and every extractor's values mixed, so it counts only when the
 // template's one visible extractor is a version extractor, as in the
 // WordPress plugin templates, whose outdated_version matcher fires exactly
 // on the targets a version matters for.
-func (d *detectedTech) detectedVersion(result *output.ResultEvent) string {
+func (d *detectedTech) detectedVersions(result *output.ResultEvent) []string {
 	_, versionOnly := d.versionOnly[result.TemplateID]
 	if !isVersionExtractor(result.ExtractorName) && (result.ExtractorName != "" || !versionOnly) {
-		return ""
+		return nil
 	}
-	var version string
+	var versions []string
 	for _, value := range result.ExtractedResults {
-		value = strings.TrimSpace(value)
-		switch {
-		case value == "" || value == version:
-		case version == "":
-			version = value
-		default:
-			return ""
+		if value = strings.TrimSpace(value); value != "" && !slices.Contains(versions, value) {
+			versions = append(versions, value)
 		}
 	}
-	return version
+	return versions
 }
 
 func isVersionExtractor(name string) bool {
