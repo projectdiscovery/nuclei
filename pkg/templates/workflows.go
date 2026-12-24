@@ -1,6 +1,9 @@
 package templates
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/pkg/errors"
 
 	"github.com/projectdiscovery/gologger"
@@ -121,6 +124,10 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 	}
 
 	var workflowTemplates []*Template
+	// A scan drops a subtemplate it may not run. Validation names each one in a
+	// warning once the step has been walked, so a workflow whose steps will never
+	// execute does not pass silently.
+	var skippedSubtemplates []string
 
 	caps := CapabilitiesFromOptions(options.Options)
 	var allowedDomains []string
@@ -175,6 +182,7 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 				stats.Increment(SkippedUnverifiedJavascriptTemplateStats)
 			}
 			gologger.Warning().Msgf("Skipping unverified %s template(s) from workflow: %v\n", reason, path)
+			skippedSubtemplates = append(skippedSubtemplates, fmt.Sprintf("%s: unsigned %s template", path, reason))
 			continue
 		}
 
@@ -188,6 +196,7 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 
 		if template.UnsignedSkipReason() == UnsignedSkipRequestSignature {
 			stats.Increment(SkippedRequestSignatureTemplateStats)
+			skippedSubtemplates = append(skippedSubtemplates, fmt.Sprintf("%s: unsigned template that signs its requests", path))
 			continue
 		}
 
@@ -204,6 +213,19 @@ func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Pr
 			RecordSignature(Unsigned)
 		}
 		workflowTemplates = append(workflowTemplates, template)
+	}
+
+	// A scan drops a step it may not run and carries on, so validation reports the
+	// same step the same way: a warning that names what will not run. The exit
+	// status stays with the structural errors, which is what -validate does for a
+	// template the scan skips when it is named directly.
+	if options.Options.Validate && len(skippedSubtemplates) > 0 {
+		message := fmt.Sprintf("Workflow step %s selects templates a scan would skip: %s", describeWorkflowStep(workflow), strings.Join(skippedSubtemplates, "; "))
+		if options.Logger != nil {
+			options.Logger.Warning().Msgf("%s\n", message)
+		} else {
+			gologger.Warning().Msgf("%s\n", message)
+		}
 	}
 
 	finalTemplates, _, _ := ClusterTemplates(workflowTemplates, options.Copy())

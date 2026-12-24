@@ -296,3 +296,115 @@ func TestValidateTemplatesWarnsOnUnsignedRequestSignatureTemplate(t *testing.T) 
 	require.Contains(t, output.String(), "unsigned-request-signature-validate")
 	require.Contains(t, output.String(), "signs its requests")
 }
+
+const unsignedCodeSubtemplate = `id: unsigned-code-subtemplate
+
+info:
+  name: Unsigned code subtemplate
+  author: pdteam
+  severity: info
+
+code:
+  - engine:
+      - sh
+      - -c
+    source: "echo hello"
+`
+
+func writeUnsignedCodeWorkflow(t *testing.T) (string, string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	subPath := filepath.Join(dir, "unsigned-code-subtemplate.yaml")
+	require.NoError(t, os.WriteFile(subPath, []byte(unsignedCodeSubtemplate), 0o600))
+
+	workflow := fmt.Sprintf(`id: workflow-unsigned-code
+
+info:
+  name: Workflow unsigned code
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: %s
+`, subPath)
+	workflowPath := filepath.Join(dir, "workflow.yaml")
+	require.NoError(t, os.WriteFile(workflowPath, []byte(workflow), 0o600))
+
+	return workflowPath, subPath
+}
+
+// TestValidateTemplatesWarnsOnWorkflowWithUnsignedCodeSubtemplate covers a
+// workflow whose only step a scan drops: validation used to report it valid
+// without a word, so a CI gate passed on a workflow that runs nothing. It now
+// names the dropped step, and passes like -validate does for the same template
+// named directly.
+func TestValidateTemplatesWarnsOnWorkflowWithUnsignedCodeSubtemplate(t *testing.T) {
+	workflowPath, subPath := writeUnsignedCodeWorkflow(t)
+
+	store, output := newValidateStore(t, "loader-workflow-unsigned-code", workflowPath)
+
+	require.NoError(t, store.ValidateTemplates(), "a dropped step is a warning, as it is for a template named directly")
+	require.Contains(t, output.String(), subPath)
+	require.Contains(t, output.String(), "unsigned code template")
+	require.Contains(t, output.String(), "would skip")
+}
+
+// TestScanStillRunsWorkflowWithUnsignedCodeSubtemplate keeps the change to
+// validation: a scan drops the step and carries on instead of failing, so the
+// workflow still loads.
+func TestScanStillRunsWorkflowWithUnsignedCodeSubtemplate(t *testing.T) {
+	workflowPath, _ := writeUnsignedCodeWorkflow(t)
+
+	store, _ := newValidateStore(t, "loader-workflow-unsigned-code-scan", workflowPath)
+	store.config.ExecutorOptions.Options.Validate = false
+
+	loaded := store.LoadWorkflows([]string{workflowPath})
+	require.Len(t, loaded, 1, "a scan still loads the workflow rather than failing on the dropped step")
+	require.Len(t, loaded[0].Workflows, 1)
+	require.Empty(t, loaded[0].Workflows[0].Executers, "the unverified code step is still dropped")
+}
+
+const nestedBaseTemplate = `id: nested-base
+
+info:
+  name: Nested base
+  author: pdteam
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+`
+
+// TestValidateTemplatesWarnsOnNestedUnsignedCodeSubtemplate covers the usual
+// workflow shape: the unsigned code template is named by a step nested under
+// another step, which a scan drops without a word.
+func TestValidateTemplatesWarnsOnNestedUnsignedCodeSubtemplate(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base.yaml")
+	require.NoError(t, os.WriteFile(base, []byte(nestedBaseTemplate), 0o600))
+	subPath := filepath.Join(dir, "unsigned-code-subtemplate.yaml")
+	require.NoError(t, os.WriteFile(subPath, []byte(unsignedCodeSubtemplate), 0o600))
+
+	workflowPath := filepath.Join(dir, "nested.yaml")
+	require.NoError(t, os.WriteFile(workflowPath, []byte(fmt.Sprintf(`id: workflow-nested-unsigned-code
+
+info:
+  name: Workflow nested unsigned code
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: %s
+    subtemplates:
+      - template: %s
+`, base, subPath)), 0o600))
+
+	store, output := newValidateStore(t, "loader-workflow-nested-unsigned-code", workflowPath)
+
+	require.NoError(t, store.ValidateTemplates())
+	require.Contains(t, output.String(), subPath)
+	require.Contains(t, output.String(), "unsigned code template")
+}
