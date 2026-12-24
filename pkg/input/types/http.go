@@ -414,13 +414,27 @@ func addRawHeader(headers *mapsutil.OrderedMap[string, string], key, value strin
 	headers.Set(key, value)
 }
 
-// escapeRawPath escapes bytes that net/url.URL.RawPath cannot carry literally
-// as percent triplets. A bare or incomplete % is escaped as %25, control and
-// non-ASCII bytes are escaped as %XX, and valid escapes and other bytes are
-// left as written.
+// escapeRawPath escapes every byte that net/url.URL.RawPath does not accept
+// literally as percent triplets. Valid %XX escapes stay as written, a bare or
+// incomplete % becomes %25, and all other rejected bytes are escaped as %XX.
 func escapeRawPath(s string) string {
 	isHex := func(c byte) bool {
 		return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+	}
+	// validEncoded allows RFC 3986 unreserved and sub-delims, ':', '@', '/',
+	// '[', ']' and percent triplets. Every other byte must be escaped.
+	canCarry := func(c byte) bool {
+		switch {
+		case (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'):
+			return true
+		case c == '-', c == '_', c == '.', c == '~':
+			return true
+		case c == '!', c == '$', c == '&', c == '\'', c == '(', c == ')', c == '*', c == '+', c == ',', c == ';', c == '=', c == ':', c == '@':
+			return true
+		case c == '/', c == '[', c == ']':
+			return true
+		}
+		return false
 	}
 	const upperHex = "0123456789ABCDEF"
 	var b strings.Builder
@@ -431,13 +445,13 @@ func escapeRawPath(s string) string {
 			b.WriteString("%25")
 			continue
 		}
-		if c < 0x20 || c >= 0x7f {
-			b.WriteByte('%')
-			b.WriteByte(upperHex[c>>4])
-			b.WriteByte(upperHex[c&0x0f])
+		if c == '%' || canCarry(c) {
+			b.WriteByte(c)
 			continue
 		}
-		b.WriteByte(c)
+		b.WriteByte('%')
+		b.WriteByte(upperHex[c>>4])
+		b.WriteByte(upperHex[c&0x0f])
 	}
 	return b.String()
 }
