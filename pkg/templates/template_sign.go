@@ -142,11 +142,11 @@ func getTemplate(templatePath string) (*Template, []byte, []string, error) {
 
 		var openErr error
 		for _, resolved := range candidates {
-			// Only a regular file can be an import. Reading a directory, a
-			// device or a named pipe would either fail on the read or block, and
-			// a scan refuses the same path in defaultLoadHelperFile, so signing
-			// and verifying refuse it here too instead of binding a signature to
-			// whatever the node happens to return.
+			// Only a regular file can be an import. A directory fails on the
+			// read, a named pipe blocks until a writer appears, and a device such
+			// as /dev/zero never reaches EOF. A scan refuses the same path in
+			// defaultLoadHelperFile, so signing and verifying refuse it here too
+			// instead of binding a signature to whatever the node returns.
 			info, statErr := os.Stat(resolved)
 			if statErr != nil {
 				openErr = statErr
