@@ -93,7 +93,7 @@ func dumpRequest(req *retryablehttp.Request, maxBody int) (requestDump, error) {
 
 	capture := &cappedWriter{headerEnd: -1, maxBody: maxBody}
 	if maxBody <= 0 {
-		capture.buf = make([]byte, 0, len(body)+dumpHeaderRoom)
+		capture.buf = make([]byte, 0, dumpCapacity(clone, body))
 	}
 	if err := clone.Write(capture); err != nil {
 		return requestDump{}, err
@@ -125,7 +125,9 @@ func dumpPipelinedRequest(req *retryablehttp.Request, maxBody int) (requestDump,
 
 	capture := &cappedWriter{buf: nil, headerEnd: -1, maxBody: maxBody, dropped: 0}
 	if maxBody <= 0 {
-		capture.buf = make([]byte, 0, len(body)+dumpHeaderRoom)
+		// the pipeline writer emits the same request line, headers, Host and
+		// Content-Length lines the transport does, so it sizes the same way
+		capture.buf = make([]byte, 0, dumpCapacity(req.Request, body))
 	}
 
 	writer := bufio.NewWriter(capture)
@@ -236,7 +238,30 @@ const contentLengthHeader = "Content-Length"
 
 var acceptEncodingGzip = []byte("Accept-Encoding: gzip\r\n")
 
-const dumpHeaderRoom = 8 * 1024
+// dumpSlack is the room left over for the request line's ending, the Host and
+// Content-Length lines and the Accept-Encoding the transport adds. A dump that
+// needs more grows as it is written.
+const dumpSlack = 64
+
+// dumpCapacity is the size the dump of this request needs: its request line, its
+// headers and its body, with room for the lines http.Transport adds when it
+// writes the request. Starting from the real size rather than a fixed room keeps
+// a small request from allocating space for headers it does not have.
+func dumpCapacity(req *http.Request, body []byte) int {
+	size := len(body) + len(req.Method) + len(req.Proto) + dumpSlack
+	if req.URL != nil {
+		// Summing the parts avoids the string URL.String() would allocate.
+		// Escaping that makes the written path longer only grows the buffer.
+		size += len(req.URL.Host) + len(req.URL.Opaque) + len(req.URL.Path) + len(req.URL.RawQuery) + 1
+	}
+	size += len(req.Host)
+	for name, values := range req.Header {
+		for _, value := range values {
+			size += len(name) + len(value) + 4
+		}
+	}
+	return size
+}
 
 // cappedWriter keeps the request line and headers in full and at most
 // maxBody bytes of the body that follows, counting the rest.
