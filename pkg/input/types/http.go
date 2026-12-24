@@ -309,10 +309,16 @@ func ParseRawRequest(raw string) (rr *RequestResponse, err error) {
 	// keep the path as written in the request target so percent-escapes such
 	// as %2F or %2520 are neither decoded nor escaped again later
 	if strings.HasPrefix(rawPath, "/") {
+		asWritten := rawPath
+		// a bare % is escaped so RawPath stays valid and the valid escapes
+		// next to it are not escaped again
+		if _, err := url.PathUnescape(rawPath); err != nil {
+			rawPath = escapeBarePercent(rawPath)
+		}
 		urlx.RawPath = rawPath
 		// origin-form targets leave Path as written; decode it so Path and
 		// RawPath agree and the request line sends RawPath unchanged
-		if urlx.Path == rawPath {
+		if urlx.Path == asWritten {
 			if decoded, err := url.PathUnescape(rawPath); err == nil {
 				urlx.Path = decoded
 			}
@@ -408,4 +414,21 @@ func addRawHeader(headers *mapsutil.OrderedMap[string, string], key, value strin
 		}
 	}
 	headers.Set(key, value)
+}
+
+// escapeBarePercent escapes every % that does not start a valid %XX escape as
+// %25 and leaves the valid escapes as they are.
+func escapeBarePercent(s string) string {
+	isHex := func(c byte) bool {
+		return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && !(i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2])) {
+			b.WriteString("%25")
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }

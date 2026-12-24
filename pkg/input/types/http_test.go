@@ -304,6 +304,9 @@ func TestParseRawRequestBuildKeepsTargetPath(t *testing.T) {
 		{target: "/a%20b/c", uri: "/a%20b/c"},
 		{target: "/plain/item?k=v", uri: "/plain/item?k=v"},
 		{target: "/bad%zz/x", uri: "/bad%25zz/x"},
+		{target: "/a%2Fb/bad%zz", uri: "/a%2Fb/bad%25zz"},
+		{target: "/a%20b/%zz/c%2520d?k=v", uri: "/a%20b/%25zz/c%2520d?k=v"},
+		{target: "/x%/a%2F", uri: "/x%25/a%2F"},
 		{target: "http://example.com/a%2Fb/c%2520d?k=v", uri: "/a%2Fb/c%2520d?k=v"},
 		{target: "http://example.com?next=/login", uri: "/?next=/login"},
 	}
