@@ -18,7 +18,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
-	"github.com/projectdiscovery/useragent"
 )
 
 // Templates send many requests another template already sent to the same
@@ -262,17 +261,26 @@ func (s *storedResponse) copyFor(req *http.Request) *http.Response {
 	return &resp
 }
 
-// randomUserAgents are the values nuclei picks a User-Agent from for every
-// request a template does not set one for. Two templates sending the same
-// request almost never pick the same one, and either could have picked the
-// other's, so a picked User-Agent is left out of the key.
-var randomUserAgents = sync.OnceValue(func() map[string]struct{} {
-	values := make(map[string]struct{}, len(useragent.UserAgents))
-	for _, userAgent := range useragent.UserAgents {
-		values[userAgent.Raw] = struct{}{}
-	}
-	return values
-})
+// pickedUserAgentKey carries the User-Agent nuclei picked for a request.
+type pickedUserAgentKey struct{}
+
+// WithPickedUserAgent marks the request of a template that does not set a
+// User-Agent, so the one nuclei picked for it is left out of the key: two
+// templates sending the same request almost never pick the same value, and
+// either could have picked the other's. Only that exact value is left out, so
+// a User-Agent the template sets, or a custom header or a payload that
+// replaces the pick, is part of the request as usual.
+func WithPickedUserAgent(ctx context.Context, value string) context.Context {
+	return context.WithValue(ctx, pickedUserAgentKey{}, value)
+}
+
+// PickedUserAgent returns the User-Agent nuclei picked for this request, or ""
+// when the template set its own. Only a picked value is left out of the shared
+// request key.
+func PickedUserAgent(ctx context.Context) string {
+	picked, _ := ctx.Value(pickedUserAgentKey{}).(string)
+	return picked
+}
 
 // dialIPOverride returns the canonical dial IP override for req, matching
 // fastdialer.pinnedIP precedence (fastdialer.IP over per-host ResolveOverride).
@@ -313,9 +321,10 @@ func sharedRequestKey(req *http.Request) string {
 		key.WriteByte(':')
 		key.WriteString(sni)
 	}
+	pickedUserAgent := PickedUserAgent(req.Context())
 	for _, name := range slices.Sorted(maps.Keys(req.Header)) {
 		values := req.Header[name]
-		if _, picked := randomUserAgents()[req.Header.Get("User-Agent")]; name == "User-Agent" && len(values) == 1 && picked {
+		if name == "User-Agent" && pickedUserAgent != "" && len(values) == 1 && values[0] == pickedUserAgent {
 			continue
 		}
 		for _, value := range values {
