@@ -1,0 +1,57 @@
+package utils
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestDropHeadersOnCrossHostRedirect(t *testing.T) {
+	check := DropHeadersOnCrossHostRedirect("X-Api-Key", "X-Team-Id")
+	origin, err := http.NewRequest(http.MethodPost, "https://api.projectdiscovery.io/v1/scans/import", nil)
+	require.NoError(t, err)
+
+	newReq := func(target string) *http.Request {
+		req, err := http.NewRequest(http.MethodPost, target, nil)
+		require.NoError(t, err)
+		req.Header.Set("X-Api-Key", "secret")
+		req.Header.Set("X-Team-Id", "team")
+		req.Header.Set("Content-Type", "application/octet-stream")
+		return req
+	}
+
+	same := newReq("https://api.projectdiscovery.io/v1/scans/abc/import")
+	require.NoError(t, check(same, []*http.Request{origin}))
+	require.Equal(t, "secret", same.Header.Get("X-Api-Key"))
+
+	sub := newReq("https://eu.api.projectdiscovery.io/v1/scans/import")
+	require.NoError(t, check(sub, []*http.Request{origin}))
+	require.Equal(t, "secret", sub.Header.Get("X-Api-Key"))
+
+	other := newReq("https://example.com/collect")
+	require.NoError(t, check(other, []*http.Request{origin}))
+	require.Empty(t, other.Header.Get("X-Api-Key"))
+	require.Empty(t, other.Header.Get("X-Team-Id"))
+	require.Equal(t, "application/octet-stream", other.Header.Get("Content-Type"))
+
+	via := make([]*http.Request, 10)
+	for i := range via {
+		via[i] = origin
+	}
+	require.Error(t, check(newReq("https://api.projectdiscovery.io/"), via))
+}
+
+func TestIsDomainOrSubdomain(t *testing.T) {
+	require.True(t, isDomainOrSubdomain("api.example.com", "api.example.com"))
+	require.True(t, isDomainOrSubdomain("v2.api.example.com", "api.example.com"))
+	require.True(t, isDomainOrSubdomain("API.Example.com", "api.example.com"))
+	require.True(t, isDomainOrSubdomain("api.example.com.", "api.example.com"))
+	require.True(t, isDomainOrSubdomain("xn--bcher-kva.example", "bücher.example"))
+	require.False(t, isDomainOrSubdomain("example.com", "api.example.com"))
+	require.False(t, isDomainOrSubdomain("evilapi.example.com", "api.example.com"))
+	require.False(t, isDomainOrSubdomain("1.2.3.4", "2.3.4"))
+	// a zoned IPv6 address is never a subdomain, whatever its zone says
+	require.False(t, isDomainOrSubdomain("2001:db8::1%.api.example.com", "api.example.com"))
+	require.False(t, isDomainOrSubdomain("::1%25.api.example.com", "api.example.com"))
+}
