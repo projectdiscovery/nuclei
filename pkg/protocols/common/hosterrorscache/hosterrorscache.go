@@ -470,7 +470,12 @@ var reLocalResource = regexp.MustCompile(`too many open files|(can't|cannot) ass
 
 // reUnreachable matches the dial failures that really mean the address can't
 // be reached: the port refused the connection, or there is no route to it.
-var reUnreachable = regexp.MustCompile(`connection refused|no route to host|network is unreachable|host is unreachable`)
+// Windows words them as "actively refused it" and "attempted to an
+// unreachable host" or "network".
+var reUnreachable = regexp.MustCompile(`connection refused|no route to host|network is unreachable|host is unreachable|actively refused|unreachable (host|network)`)
+
+// reReset matches a reset connection, in the Unix and the Windows wording.
+var reReset = regexp.MustCompile(`connection reset by peer|forcibly closed by the remote host`)
 
 // reDropped matches a connection the host accepted and closed without
 // answering. net/http reports it as a bare EOF (over TLS too, where the close
@@ -531,7 +536,7 @@ func (c *Cache) classify(protoType string, err error) failure {
 		// An unsafe request can be malformed on purpose, and a server closes
 		// the connection on bytes it can't parse. That says nothing about
 		// the host, so a reset or a close after a raw request isn't counted.
-		if strings.Contains(rawhttpCause, "connection reset by peer") || reDropped.MatchString(strings.TrimSpace(rawhttpCause)) {
+		if reReset.MatchString(rawhttpCause) || reDropped.MatchString(strings.TrimSpace(rawhttpCause)) {
 			return notCounted
 		}
 		// the rest of a rawhttp cause is the error itself
@@ -551,7 +556,7 @@ func (c *Cache) classify(protoType string, err error) failure {
 	if reDropped.MatchString(cause) || reDropped.MatchString(msg) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return counted
 	}
-	if reCheckError.MatchString(cause) {
+	if reCheckError.MatchString(cause) || reReset.MatchString(cause) {
 		return counted
 	}
 	return notCounted

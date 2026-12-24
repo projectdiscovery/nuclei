@@ -49,6 +49,8 @@ func TestClassify(t *testing.T) {
 		{"success", nil, notCounted},
 		{"refused", dialFailure(syscall.ECONNREFUSED), permanent},
 		{"no route to host", dialFailure(syscall.EHOSTUNREACH), permanent},
+		{"refused on windows", dialFailure(errors.New("connectex: No connection could be made because the target machine actively refused it.")), permanent},
+		{"no route on windows", dialFailure(errors.New("connectex: A socket operation was attempted to an unreachable host.")), permanent},
 		{"name doesn't resolve", errkit.New("no address found for host").SetKind(errkit.ErrKindNetworkPermanent), permanent},
 
 		// fastdialer wraps these as "port closed or filtered" too
@@ -65,6 +67,7 @@ func TestClassify(t *testing.T) {
 		{"keep-alive race", errors.New("http: server closed idle connection"), notCounted},
 
 		{"reset", httpFailure("http://h/x", errors.New("read tcp 1.2.3.4:1->5.6.7.8:80: read: connection reset by peer")), counted},
+		{"reset on windows", httpFailure("http://h/x", errors.New("read tcp 1.2.3.4:1->5.6.7.8:80: wsarecv: An existing connection was forcibly closed by the remote host.")), counted},
 		{"no response headers in time", errors.New("net/http: timeout awaiting response headers"), counted},
 		{"temporary", errkit.New("timeout").SetKind(errkit.ErrKindNetworkTemporary), counted},
 		{"tracked by -track-error", errors.New("custom tracked failure"), counted},
@@ -73,6 +76,7 @@ func TestClassify(t *testing.T) {
 		// it says nothing about the host
 		{"raw request closed", errors.New("ReadStatusLine: EOF"), notCounted},
 		{"raw request reset", errors.New("ReadStatusLine: read tcp 1.2.3.4:1->5.6.7.8:80: read: connection reset by peer"), notCounted},
+		{"raw request reset on windows", errors.New("ReadStatusLine: read tcp 1.2.3.4:1->5.6.7.8:80: wsarecv: An existing connection was forcibly closed by the remote host."), notCounted},
 		{"raw request timed out", errors.New("ReadStatusLine: read tcp 1.2.3.4:1->5.6.7.8:80: i/o timeout"), counted},
 
 		{"cancelled", httpFailure("http://h/x", context.Canceled), notCounted},
