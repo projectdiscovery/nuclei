@@ -179,6 +179,8 @@ func TestFileHelperContextIsPerEvaluation(t *testing.T) {
 	elevated := &FileLoadContext{
 		Options: &types.Options{
 			AllowLocalFileAccess: true,
+			// -lfa only reaches the roots the hook allows.
+			LocalFileAllowed: func(p string) bool { return p == secretPath },
 		},
 		TemplatePath: templatePath,
 		Catalog:      disk.NewCatalog(templatesDir),
@@ -206,6 +208,8 @@ func TestFileHelperCacheDoesNotCrossContexts(t *testing.T) {
 	elevated := &FileLoadContext{
 		Options: &types.Options{
 			AllowLocalFileAccess: true,
+			// -lfa only reaches the roots the hook allows.
+			LocalFileAllowed: func(p string) bool { return p == secretPath },
 		},
 		TemplatePath: templatePath,
 		Catalog:      disk.NewCatalog(templatesDir),

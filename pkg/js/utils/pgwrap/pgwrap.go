@@ -27,24 +27,16 @@ func (p *pgDial) Dial(network, address string) (net.Conn, error) {
 	if !protocolstate.IsHostAllowed(p.executionId, address) {
 		return nil, protocolstate.ErrHostDenied.Msgf(address)
 	}
-	dialers := protocolstate.GetDialersWithId(p.executionId)
-	if dialers == nil {
-		return nil, fmt.Errorf("dialers not initialized for %s", p.executionId)
-	}
 	ctx := p.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return dialers.Fastdialer.Dial(ctx, network, address)
+	return protocolstate.DialAllowedWithExecutionID(ctx, p.executionId, network, address)
 }
 
 func (p *pgDial) DialTimeout(network, address string, timeout time.Duration) (net.Conn, error) {
 	if !protocolstate.IsHostAllowed(p.executionId, address) {
 		return nil, protocolstate.ErrHostDenied.Msgf(address)
-	}
-	dialers := protocolstate.GetDialersWithId(p.executionId)
-	if dialers == nil {
-		return nil, fmt.Errorf("dialers not initialized for %s", p.executionId)
 	}
 	baseCtx := p.ctx
 	if baseCtx == nil {
@@ -52,7 +44,7 @@ func (p *pgDial) DialTimeout(network, address string, timeout time.Duration) (ne
 	}
 	ctx, cancel := context.WithTimeoutCause(baseCtx, timeout, fastdialer.ErrDialTimeout)
 	defer cancel()
-	return dialers.Fastdialer.Dial(ctx, network, address)
+	return protocolstate.DialAllowedWithExecutionID(ctx, p.executionId, network, address)
 }
 
 func (p *pgDial) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
@@ -65,11 +57,7 @@ func (p *pgDial) DialContext(ctx context.Context, network, address string) (net.
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	dialers := protocolstate.GetDialersWithId(p.executionId)
-	if dialers == nil {
-		return nil, fmt.Errorf("dialers not initialized for %s", p.executionId)
-	}
-	return dialers.Fastdialer.Dial(ctx, network, address)
+	return protocolstate.DialAllowedWithExecutionID(ctx, p.executionId, network, address)
 }
 
 func OpenDB(ctx context.Context, executionId string, dsn string) (*sql.DB, error) {

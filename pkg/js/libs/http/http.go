@@ -274,11 +274,6 @@ func (c *Client) do(ctx context.Context, method, rawURL, body string) (*Response
 		return nil, protocolstate.ErrHostDenied.Msgf(host)
 	}
 
-	dialers := protocolstate.GetDialersWithId(executionID)
-	if dialers == nil {
-		return nil, fmt.Errorf("dialers not initialized for %s", executionID)
-	}
-
 	tlsConfig := &tls.Config{
 		InsecureSkipVerify: true,
 		MinVersion:         tls.VersionTLS10,
@@ -302,10 +297,14 @@ func (c *Client) do(ctx context.Context, method, rawURL, body string) (*Response
 	transport := &http.Transport{
 		Proxy: proxy,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return dialers.Fastdialer.Dial(ctx, network, addr)
+			return protocolstate.DialAllowedWithExecutionID(ctx, executionID, network, addr)
 		},
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return dialers.Fastdialer.DialTLSWithConfig(ctx, network, addr, tlsConfig)
+			cfg := tlsConfig.Clone()
+			if h, _, err := net.SplitHostPort(addr); err == nil && h != "" && net.ParseIP(h) == nil {
+				cfg.ServerName = h
+			}
+			return protocolstate.DialTLSAllowedWithExecutionID(ctx, executionID, network, addr, cfg)
 		},
 		TLSClientConfig:       tlsConfig,
 		ForceAttemptHTTP2:     !c.DisableHTTP2,

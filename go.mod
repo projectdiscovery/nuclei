@@ -61,6 +61,7 @@ require (
 	github.com/julienschmidt/httprouter v1.3.0
 	github.com/kitabisa/go-ci v1.0.3
 	github.com/klauspost/compress v1.20.3
+	github.com/landlock-lsm/go-landlock v0.9.0
 	github.com/leslie-qiwa/flat v0.0.0-20230424180412-f9d1cf014baa
 	github.com/lib/pq v1.12.3
 	github.com/logrusorgru/aurora/v4 v4.0.0
@@ -88,7 +89,7 @@ require (
 	github.com/projectdiscovery/gologger v1.1.80
 	github.com/projectdiscovery/gostruct v0.0.2
 	github.com/projectdiscovery/govaluate v0.0.0-20261208164851-3660bd5ec956
-	github.com/projectdiscovery/gozero v0.1.1
+	github.com/projectdiscovery/gozero v0.1.2-0.20261209195312-a635d876e0d3
 	github.com/projectdiscovery/hmap v0.0.109
 	github.com/projectdiscovery/httpx v1.13.1
 	github.com/projectdiscovery/interactsh v1.4.2-0.20261211162655-52d9b9af7b41
@@ -453,6 +454,7 @@ require (
 	gopkg.in/corvus-ch/zbase32.v1 v1.0.0 // indirect
 	gopkg.in/ini.v1 v1.68.0 // indirect
 	gopkg.in/warnings.v0 v0.1.2 // indirect
+	kernel.org/pub/linux/libs/security/libcap/psx v1.2.77 // indirect
 	mellium.im/sasl v0.3.2 // indirect
 	software.sslmate.com/src/go-pkcs12 v0.7.2 // indirect
 )
