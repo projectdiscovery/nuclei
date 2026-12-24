@@ -28,3 +28,21 @@ func TestCacheKeepsTheFullyQualifiedSpellingApart(t *testing.T) {
 	require.False(t, cache.Check(protoType, newCtxArgs("http://host.example.com")),
 		"the other spelling must still be tried")
 }
+
+// TestNormalizeCacheValueKeepsTheTrailingDot pins the key itself rather than the
+// skip it produces: the bucket the fully qualified spelling counts its failures
+// in is not the plain spelling's bucket, while case and IPv6 spelling still fold
+// into one as before.
+func TestNormalizeCacheValueKeepsTheTrailingDot(t *testing.T) {
+	cache := New(30, DefaultMaxHostsCount, nil)
+	t.Cleanup(cache.Close)
+
+	plain := cache.NormalizeCacheValue("http://host.example.com")
+	dotted := cache.NormalizeCacheValue("http://host.example.com.")
+
+	require.Equal(t, "host.example.com:80", plain)
+	require.Equal(t, "host.example.com.:80", dotted)
+	require.NotEqual(t, plain, dotted, "the two spellings must be two buckets")
+	require.Equal(t, dotted, cache.NormalizeCacheValue("http://HOST.example.com."),
+		"case still folds into the same dotted bucket")
+}
