@@ -117,6 +117,9 @@ func (e *Engine) executeQueue(ctx context.Context, templatesList []*templates.Te
 	// Targets before the lowest one in flight at the interrupt are done. The
 	// ones in flight run again in full.
 	currentInfo, resumeFromInfo := e.runResumeInfo(queueResumeID)
+	// the window indexes this run's target list, as it does for the other
+	// strategies
+	resumeFromInfo = e.resumeWindowOrNone(queueResumeID, target.Count(), resumeFromInfo)
 
 	stop := context.AfterFunc(ctx, sched.Stop)
 	defer stop()
