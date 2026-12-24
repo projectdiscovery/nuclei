@@ -3,6 +3,7 @@ package file
 import (
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/js/libs/smbsession"
@@ -37,7 +38,8 @@ func IsSMBPath(input string) bool {
 	if strings.HasPrefix(lower, "smb://") {
 		return true
 	}
-	if strings.HasPrefix(input, `\\`) || strings.HasPrefix(input, "//") {
+	if (strings.HasPrefix(input, `\\`) || strings.HasPrefix(input, "//")) &&
+		len(input) > 2 && input[2] != '/' && input[2] != '\\' {
 		return true
 	}
 	return false
@@ -64,16 +66,17 @@ func parseSMBURL(raw string) (*SMBTarget, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse smb url: %w", err)
 	}
-	if u.Host == "" {
+	host := u.Hostname()
+	if host == "" {
 		return nil, fmt.Errorf("smb url missing host")
 	}
-	host := u.Hostname()
 	port := 445
 	if p := u.Port(); p != "" {
-		var n int
-		if _, err := fmt.Sscanf(p, "%d", &n); err == nil && n > 0 {
-			port = n
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, fmt.Errorf("invalid smb port %q", p)
 		}
+		port = n
 	}
 	user, pass, domain := "", "", ""
 	if u.User != nil {
@@ -103,6 +106,9 @@ func parseSMBURL(raw string) (*SMBTarget, error) {
 func parseUNC(raw string) (*SMBTarget, error) {
 	s := strings.ReplaceAll(raw, `\`, `/`)
 	s = strings.TrimPrefix(s, "//")
+	if strings.HasPrefix(s, "/") {
+		return nil, fmt.Errorf("UNC path missing host: %q", raw)
+	}
 	parts := strings.Split(s, "/")
 	cleaned := make([]string, 0, len(parts))
 	for _, p := range parts {
