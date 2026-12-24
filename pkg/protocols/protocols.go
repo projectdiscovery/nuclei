@@ -234,7 +234,7 @@ func (e *ExecutorOptions) RateLimitTakeContext(ctx context.Context, host string)
 	// Under the queue scheduler the per-host limit is the rate limit, for
 	// every protocol: -rl applies to each host, and a paused host waits.
 	if e.HostLimit != nil && host != "" {
-		return e.HostLimit.WaitRate(ctx, hostlimit.Key(host, ""))
+		return e.HostLimit.WaitRate(ctx, hostlimit.KeyForContext(ctx, host))
 	}
 	if e.Options != nil && e.Options.PerHostRateLimit && host != "" {
 		limiter, err := hostratelimit.GetPerHostRateLimiter(e.Options, host)
@@ -263,12 +263,18 @@ func (e *ExecutorOptions) HostBackoffWait(ctx context.Context, address string) e
 // HostBackoffObserveDial reports a connection attempt to address to HostBackoff
 // and HostLimit.
 func (e *ExecutorOptions) HostBackoffObserveDial(address string, err error) {
+	e.HostBackoffObserveDialContext(context.Background(), address, err)
+}
+
+// HostBackoffObserveDialContext reports a connection attempt to address made
+// under ctx to HostBackoff and HostLimit.
+func (e *ExecutorOptions) HostBackoffObserveDialContext(ctx context.Context, address string, err error) {
 	// a canceled dial is the scan stopping, not the host asking for less traffic
 	if errors.Is(err, context.Canceled) {
 		return
 	}
 	e.HostBackoff.ObserveDial(hostratelimit.NormalizeHostPort(address), err)
-	e.HostLimit.ObserveDial(address, err)
+	e.HostLimit.ObserveDialContext(ctx, address, err)
 }
 
 // GetThreadsForNPayloadRequests returns the number of threads to use as default for

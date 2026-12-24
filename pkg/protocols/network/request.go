@@ -84,7 +84,7 @@ func (request *Request) getOpenPorts(target *contextargs.Context) ([]string, err
 			return nil, err
 		}
 		conn, err := request.dialer.Dial(target.Context(), "tcp", addr)
-		request.options.HostBackoffObserveDial(addr, err)
+		request.options.HostBackoffObserveDialContext(target.Context(), addr, err)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -494,7 +494,7 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 	}
 	// DialTLS fails the handshake after TCP has connected. Backoff follows the
 	// TCP result; the request still returns the handshake error.
-	request.options.HostBackoffObserveDial(actualAddress, tcpDialError(err))
+	request.options.HostBackoffObserveDialContext(input.Context(), actualAddress, tcpDialError(err))
 	// adds it to unresponsive address list if applicable
 	request.markHostError(updatedTarget, err)
 	if err != nil {

@@ -822,7 +822,7 @@ func (request *Request) executeRequestWithPayloads(
 		scriptDials.observe(address, err)
 		if request.options.HostBackoff != nil || request.options.HostLimit != nil {
 			// the script's own dials are the only signal: report them as they happen
-			request.options.HostBackoffObserveDial(address, err)
+			request.options.HostBackoffObserveDialContext(input.Context(), address, err)
 		}
 	})
 	results, err := request.options.JsCompiler.ExecuteWithOptions(ctx, request.scriptCompiled, argsCopy,

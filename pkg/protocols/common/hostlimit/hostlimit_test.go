@@ -54,6 +54,44 @@ func TestKeys(t *testing.T) {
 	assert.Equal(t, "example.com", RequestKey("https://example.com/", nil))
 }
 
+func TestKeyForContext(t *testing.T) {
+	//nolint:exhaustruct // only the input and its pinned address matter
+	pinned := contextargs.WithCustomIP(context.Background(), &contextargs.MetaInput{Input: "https://Example.com:8443/x", CustomIP: "10.0.0.2"})
+	assert.Equal(t, "10.0.0.2", KeyForContext(pinned, "example.com:22"), "the target's own hostname uses its pinned address")
+	assert.Equal(t, "10.0.0.2", KeyForContext(pinned, "https://example.com:8443/path"))
+	assert.Equal(t, "10.0.0.2", KeyForContext(pinned, "EXAMPLE.COM.:22"), "case and trailing dot match the target")
+	assert.Equal(t, "other.test", KeyForContext(pinned, "https://OTHER.test:443/x"), "another hostname keeps its own name")
+	assert.Equal(t, "example.com", KeyForContext(context.Background(), "https://example.com:8443/x"))
+
+	//nolint:exhaustruct // only the input and its pinned address matter
+	idna := contextargs.WithCustomIP(context.Background(), &contextargs.MetaInput{Input: "https://bücher.test:8443/x", CustomIP: "10.0.0.3"})
+	assert.Equal(t, "10.0.0.3", KeyForContext(idna, "xn--bcher-kva.test:22"))
+	//nolint:exhaustruct // only the input and its pinned address matter
+	ipv6 := contextargs.WithCustomIP(context.Background(), &contextargs.MetaInput{Input: "https://[2001:db8::1]:8443", CustomIP: "10.0.0.4"})
+	assert.Equal(t, "10.0.0.4", KeyForContext(ipv6, "[2001:db8::1]:22"))
+}
+
+func TestObserveDialContextUsesPinnedIP(t *testing.T) {
+	c := New(Config{MaxLimit: 5})
+	//nolint:exhaustruct // only the input and its pinned address matter
+	pinned := contextargs.WithCustomIP(context.Background(), &contextargs.MetaInput{Input: "https://example.com", CustomIP: "10.0.0.2"})
+	var heard []string
+	unsubscribe := c.Subscribe(func(key string) { heard = append(heard, key) })
+	defer unsubscribe()
+
+	c.ObserveDialContext(pinned, "example.com:22", nil)
+	assert.Equal(t, 3, c.Limit("10.0.0.2"), "the opened dial raised the pinned address state")
+	assert.Equal(t, DefaultInitialLimit, c.Limit("example.com"), "the hostname state was untouched")
+	assert.Contains(t, heard, "10.0.0.2", "the scheduler hears about the pinned address")
+
+	c.ObserveDialContext(pinned, "example.com:22", errors.New("refused"))
+	assert.Equal(t, 3, c.Limit("10.0.0.2"), "a failed dial is no answer")
+
+	c.ObserveDialContext(pinned, "other.test:22", nil)
+	assert.Equal(t, 3, c.Limit("other.test"))
+	assert.Equal(t, 3, c.Limit("10.0.0.2"))
+}
+
 // A host that has not answered gets the initial limit; each answer raises it
 // by one until it reaches the maximum.
 func TestLimitOpensAsTheHostAnswers(t *testing.T) {

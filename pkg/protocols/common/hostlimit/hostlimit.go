@@ -177,6 +177,17 @@ func RequestKey(rawURL string, target *contextargs.MetaInput) string {
 	return name
 }
 
+// KeyForContext returns the host whose limit a request to rawURL uses under
+// ctx: the address the target is pinned to when rawURL names the target's own
+// hostname, or else its hostname.
+func KeyForContext(ctx context.Context, rawURL string) string {
+	name := hostname(rawURL)
+	if customIP := contextargs.ResolveOverride(ctx, name); customIP != "" {
+		return customIP
+	}
+	return name
+}
+
 // hostname returns the lowercased hostname of a URL or host[:port].
 func hostname(raw string) string {
 	authority := raw
@@ -488,10 +499,18 @@ func (c *Controller) Observe(key string, statusCode int, retryAfterHeader string
 // ObserveDial records a connection attempt to address, a host[:port] or URL.
 // A connection that opened is an answer; a failed one changes nothing.
 func (c *Controller) ObserveDial(address string, err error) {
+	c.ObserveDialContext(context.Background(), address, err)
+}
+
+// ObserveDialContext records a connection attempt to address made under ctx.
+// The target's pinned address applies only when address names the target's own
+// hostname. A connection that opened is an answer; a failed one changes
+// nothing.
+func (c *Controller) ObserveDialContext(ctx context.Context, address string, err error) {
 	if c == nil || err != nil {
 		return
 	}
-	c.answered(Key(address, ""))
+	c.answered(KeyForContext(ctx, address))
 }
 
 // answered records that key answered without complaint.
