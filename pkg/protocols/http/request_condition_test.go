@@ -26,8 +26,8 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/progress"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
-	"github.com/projectdiscovery/utils/memguardian"
 )
 
 func TestIndexedResponsePayloadCannotUseIndependentRequestThreads(t *testing.T) {
@@ -128,9 +128,10 @@ func TestIndexedResponsePayloadThreadsKeepPairsOrdered(t *testing.T) {
 	options.RestrictLocalNetworkAccess = false
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
-	require.NotNil(t, memguardian.DefaultMemGuardian)
-	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(false)
-	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
+	// the pressure is injected: the guardian refreshes its own flag from the
+	// machine's memory on a timer, so on a loaded runner it comes back on by
+	// itself and the test measures something else
+	t.Cleanup(protocolstate.OverrideLowMemory(false))
 
 	var firstStarted atomic.Int32
 	var firstActive atomic.Int32
@@ -351,9 +352,10 @@ func TestIndexedResponsePayloadThreadsStopAfterFirstMatch(t *testing.T) {
 	options.RestrictLocalNetworkAccess = false
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
-	require.NotNil(t, memguardian.DefaultMemGuardian)
-	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(false)
-	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
+	// the pressure is injected: the guardian refreshes its own flag from the
+	// machine's memory on a timer, so on a loaded runner it comes back on by
+	// itself and the test measures something else
+	t.Cleanup(protocolstate.OverrideLowMemory(false))
 
 	// Miss payloads are held until the match is reported, otherwise a slow
 	// match worker lets the other worker drain every miss before the stop.
@@ -430,15 +432,23 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 	options.RestrictLocalNetworkAccess = false
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
-	require.NotNil(t, memguardian.DefaultMemGuardian)
-	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(false)
-	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
+	// the pressure is injected: the guardian refreshes its own flag from the
+	// machine's memory on a timer, so on a loaded runner it comes back on by
+	// itself and the test measures something else
+	t.Cleanup(protocolstate.OverrideLowMemory(false))
 
 	var active atomic.Int32
 	var maximum atomic.Int32
 	var served atomic.Int32
 	var keysMu sync.Mutex
 	keys := make(map[string]int)
+	// wanted is the overlap the running case needs, and the wait latches on
+	// maximum, which only grows within a case: a handler holds until the case has
+	// had that many requests open at once, so the peak does not depend on how the
+	// runner schedules them. The deadline bounds the wait, so a case that never
+	// reaches its overlap fails the assertion instead of hanging.
+	var wanted atomic.Int32
+	var caseDeadline atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		current := active.Add(1)
 		for old := maximum.Load(); current > old && !maximum.CompareAndSwap(old, current); old = maximum.Load() {
@@ -447,7 +457,9 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 		keysMu.Lock()
 		keys[key]++
 		keysMu.Unlock()
-		time.Sleep(5 * time.Millisecond)
+		for maximum.Load() < wanted.Load() && time.Now().UnixNano() < caseDeadline.Load() {
+			time.Sleep(time.Millisecond)
+		}
 		active.Add(-1)
 		served.Add(1)
 		writer.WriteHeader(http.StatusInternalServerError)
@@ -463,16 +475,25 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 		payloadThreads int
 		minimumActive  int32
 		maximumActive  int32
-		lowMemory      bool
+		// latch is how many requests a case holds open at once before the server
+		// answers any of them. It is above the ceiling in the guarded case, so a
+		// guard that was skipped fills it and the ceiling catches the peak, while
+		// the phase deadline bounds the wait when the guard is on.
+		latch     int32
+		lowMemory bool
 	}{
-		{name: "serial", minimumActive: 1, maximumActive: 1},
-		{name: "guarded", payloadThreads: 10, minimumActive: 1, maximumActive: 2, lowMemory: true},
-		{name: "grouped", payloadThreads: 10, minimumActive: 5},
+		// The serial case latches two, one above its ceiling, so a guard that was
+		// skipped lets the second request in and the ceiling catches it.
+		{name: "serial", minimumActive: 1, maximumActive: 1, latch: 2},
+		{name: "guarded", payloadThreads: 10, minimumActive: 1, maximumActive: 2, latch: 3, lowMemory: true},
+		{name: "grouped", payloadThreads: 10, minimumActive: 5, latch: 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			memguardian.DefaultMemGuardian.Warning.Store(tc.lowMemory)
+			t.Cleanup(protocolstate.OverrideLowMemory(tc.lowMemory))
 			maximum.Store(0)
 			served.Store(0)
+			wanted.Store(tc.latch)
+			caseDeadline.Store(time.Now().Add(time.Second).UnixNano())
 			keysMu.Lock()
 			clear(keys)
 			keysMu.Unlock()
@@ -540,9 +561,10 @@ func TestIndexedResponsePayloadThreadsPreserveCachePoisoningDetection(t *testing
 	options.RestrictLocalNetworkAccess = false
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
-	require.NotNil(t, memguardian.DefaultMemGuardian)
-	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(false)
-	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
+	// the pressure is injected: the guardian refreshes its own flag from the
+	// machine's memory on a timer, so on a loaded runner it comes back on by
+	// itself and the test measures something else
+	t.Cleanup(protocolstate.OverrideLowMemory(false))
 
 	var mu sync.Mutex
 	cache := make(map[string]string)

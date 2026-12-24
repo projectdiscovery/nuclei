@@ -37,7 +37,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/ratelimit"
 	"github.com/projectdiscovery/retryablehttp-go"
-	"github.com/projectdiscovery/utils/memguardian"
 )
 
 func executeDynamicHTTPTestRequest(t *testing.T, request *Request, target string) {
@@ -1864,34 +1863,79 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	options.ExecutionId = t.Name()
 	options.RestrictLocalNetworkAccess = false
+	// The request timeout is well past the phase deadline below, so a phase that
+	// never reaches its count fails on the assertion that names it rather than on
+	// a transport timeout.
+	timeouts := *options.GetTimeouts()
+	timeouts.HttpTimeout = 30 * time.Second
+	options.SetTimeouts(&timeouts)
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
-	require.NotNil(t, memguardian.DefaultMemGuardian)
-	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(true)
-	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
+	// the pressure is injected rather than read from the machine: the guardian
+	// refreshes its own flag from real memory on a timer, so on a loaded runner
+	// the flag comes back on its own and the second phase cannot prove release
+	t.Cleanup(protocolstate.OverrideLowMemory(true))
+
+	const (
+		threads  = 20
+		payloads = 40
+		// how long a phase waits for the requests it needs open at once, so a
+		// peak is a real overlap and not a scheduling accident. The deadline
+		// belongs to the phase, so a guard that is too restrictive costs one
+		// wait rather than one per request.
+		overlapWait = time.Second
+	)
+	// The limit is pinned here rather than read from the environment:
+	// MEMGUARDIAN_THREADS sets MaxThreadsOnLowMemory at init, and a value at or
+	// above threads would leave nothing to release, failing the test on a valid
+	// configuration. 0 is the default, so the guard derives the limit from the
+	// thread count as it does for a scan that sets nothing.
+	previousMaxThreads := protocolstate.MaxThreadsOnLowMemory
+	protocolstate.MaxThreadsOnLowMemory = 0
+	t.Cleanup(func() { protocolstate.MaxThreadsOnLowMemory = previousMaxThreads })
+
+	limit := protocolstate.GuardThreadsOrDefault(threads)
+	require.Equal(t, 4, limit, "the limit this test runs under")
 
 	var active atomic.Int32
 	var maximum atomic.Int32
 	var total atomic.Int32
 	var matched atomic.Int32
+	// wanted is the number of requests the running phase holds open at once: two
+	// for the guarded phase, so a guard applied twice shows up as a peak of one,
+	// and limit+1 for the released phase, so the peak there is the limit being
+	// lifted. Handlers wait for that count rather than for a fixed hold, so the
+	// overlap does not depend on how the runner schedules them.
+	var wanted atomic.Int32
+	var phaseDeadline atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		current := active.Add(1)
 		for previous := maximum.Load(); current > previous && !maximum.CompareAndSwap(previous, current); previous = maximum.Load() {
 		}
-		time.Sleep(40 * time.Millisecond)
+		// maximum only grows within a phase, so waiting on it is a latch: once the
+		// phase's count has been open at once, every handler of the phase is free
+		// to finish, and a handler that arrives later does not wait at all.
+		for maximum.Load() < wanted.Load() && time.Now().UnixNano() < phaseDeadline.Load() {
+			time.Sleep(time.Millisecond)
+		}
 		active.Add(-1)
 		total.Add(1)
 		writer.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
 
+	values := make([]string, 0, payloads)
+	for i := 0; i < payloads; i++ {
+		values = append(values, strconv.Itoa(i))
+	}
+
 	request := &Request{
 		ID:      "memory-guard-payload-concurrency",
 		Method:  HTTPMethodTypeHolder{MethodType: HTTPGet},
 		Path:    []string{"{{BaseURL}}/test?payload={{v}}"},
-		Threads: 20,
+		Threads: threads,
 		Payloads: map[string]interface{}{
-			"v": []string{"1", "2", "3", "4", "5", "6", "7", "8"},
+			"v": values,
 		},
 		Operators: operators.Operators{Matchers: []*matchers.Matcher{{
 			Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher},
@@ -1905,39 +1949,52 @@ func TestPayloadConcurrencyIsGuardedOnceUnderMemoryPressure(t *testing.T) {
 	executerOptions.RateLimiter = nil
 	require.NoError(t, request.Compile(executerOptions))
 	compiledThreads := request.Threads
-	require.NoError(t, request.ExecuteWithResults(
-		contextargs.NewWithInput(t.Context(), server.URL),
-		make(output.InternalEvent),
-		make(output.InternalEvent),
-		func(event *output.InternalWrappedEvent) {
-			if event.OperatorsResult != nil && event.OperatorsResult.Matched {
-				matched.Add(1)
-			}
-		},
-	))
-	require.Equal(t, int32(8), total.Load())
-	require.Equal(t, int32(8), matched.Load())
-	if compiledThreads != 20 || maximum.Load() <= 1 {
-		t.Fatalf("memory guard applied more than once: compiled threads=%d, maximum concurrent requests=%d", compiledThreads, maximum.Load())
+
+	run := func(want int32) {
+		t.Helper()
+		maximum.Store(0)
+		total.Store(0)
+		matched.Store(0)
+		wanted.Store(want)
+		phaseDeadline.Store(time.Now().Add(overlapWait).UnixNano())
+		require.NoError(t, request.ExecuteWithResults(
+			contextargs.NewWithInput(t.Context(), server.URL),
+			make(output.InternalEvent),
+			make(output.InternalEvent),
+			func(event *output.InternalWrappedEvent) {
+				if event.OperatorsResult != nil && event.OperatorsResult.Matched {
+					matched.Add(1)
+				}
+			},
+		))
+		require.Equal(t, int32(payloads), total.Load())
+		require.Equal(t, int32(payloads), matched.Load())
 	}
 
-	memguardian.DefaultMemGuardian.Warning.Store(false)
-	maximum.Store(0)
-	total.Store(0)
-	matched.Store(0)
-	require.NoError(t, request.ExecuteWithResults(
-		contextargs.NewWithInput(t.Context(), server.URL),
-		make(output.InternalEvent),
-		make(output.InternalEvent),
-		func(event *output.InternalWrappedEvent) {
-			if event.OperatorsResult != nil && event.OperatorsResult.Matched {
-				matched.Add(1)
-			}
-		},
-	))
-	require.Equal(t, int32(8), total.Load())
-	require.Equal(t, int32(8), matched.Load())
-	require.Greater(t, maximum.Load(), int32(4))
+	// The guarded phase asks for one more request than the limit, so a guard that
+	// was skipped fills the latch and shows up as a peak above the limit; with the
+	// guard on, the extra request never arrives and the phase deadline bounds the
+	// wait.
+	run(int32(limit) + 1)
+	if compiledThreads != threads {
+		t.Fatalf("memory guard applied more than once: compiled threads=%d, want %d", compiledThreads, threads)
+	}
+	// The guarded peak is checked against the guard's own limit, not against the
+	// other phase: a peak of 3 under a limit of 4 proves nothing if the guard was
+	// skipped, and the phase cannot exceed its limit while the guard is on.
+	guardedMax := maximum.Load()
+	require.LessOrEqual(t, guardedMax, int32(limit),
+		"the guarded phase must stay within the guard's limit: limit=%d peak=%d", limit, guardedMax)
+	// A guard applied twice on the fraction path drops the limit to 1, which a
+	// ceiling alone would accept, so the phase also has to reach more than one
+	// request to show the limit was not cut to one.
+	require.Greater(t, guardedMax, int32(1),
+		"the guarded phase must reach more than one request, or the guard ran twice: peak=%d", guardedMax)
+
+	protocolstate.OverrideLowMemory(false)
+	run(int32(limit) + 1)
+	require.Greater(t, maximum.Load(), int32(limit),
+		"the released phase must exceed the guard's limit, or the test cannot tell the guard apart: limit=%d peak=%d", limit, maximum.Load())
 }
 
 func TestDefaultPayloadConcurrencyRespectsMemoryPressure(t *testing.T) {
@@ -1947,9 +2004,10 @@ func TestDefaultPayloadConcurrencyRespectsMemoryPressure(t *testing.T) {
 	options.PayloadConcurrency = 25
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
-	require.NotNil(t, memguardian.DefaultMemGuardian)
-	previousWarning := memguardian.DefaultMemGuardian.Warning.Swap(true)
-	t.Cleanup(func() { memguardian.DefaultMemGuardian.Warning.Store(previousWarning) })
+	// the pressure is injected rather than read from the machine: the guardian
+	// refreshes its own flag from real memory on a timer, so on an idle runner
+	// the flag can turn off on its own and the guard never applies
+	t.Cleanup(protocolstate.OverrideLowMemory(true))
 
 	var active atomic.Int32
 	var maximum atomic.Int32
