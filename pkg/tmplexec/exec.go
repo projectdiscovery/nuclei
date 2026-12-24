@@ -1,6 +1,8 @@
 package tmplexec
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -89,11 +91,63 @@ func (e *TemplateExecuter) Compile() error {
 			return err
 		}
 	}
+	// A block after this one reads its values as <request-id>_<part>, and a
+	// request cannot know that from its own fields and operators.
+	e.keepCurlCommands()
 	if e.engine == nil && e.options.Flow != "" {
 		// this is true for flow executor
 		return nil
 	}
 	return e.engine.Compile()
+}
+
+// curlCommandPart is the event field a reported result carries its curl command
+// in. A block reads it by name, a block after it reads it as
+// <request-id>_curl-command, and with req-condition as curl-command_<n>.
+const curlCommandPart = "curl-command"
+
+// curlCommandRequirer is a request whose curl command is a reporting field it
+// builds lazily; RequireCurlCommand makes it build the command with its event.
+type curlCommandRequirer interface {
+	RequireCurlCommand()
+}
+
+// keepCurlCommands makes every request that builds a curl command build it with
+// its event when any block of the template, whatever its protocol, or the flow
+// reads the part. A later block reads an earlier one's command as
+// <request-id>_curl-command, which the earlier request's own fields and
+// operators do not mention. A template that reads no command stays lazy.
+func (e *TemplateExecuter) keepCurlCommands() {
+	if !e.readsCurlCommand() {
+		return
+	}
+	for _, request := range e.requests {
+		if requirer, ok := request.(curlCommandRequirer); ok {
+			requirer.RequireCurlCommand()
+		}
+	}
+}
+
+// readsCurlCommand reports whether the flow or any block of the template reads
+// the curl command. Each request is searched whole, so a new field that can
+// read a part is covered without being listed.
+func (e *TemplateExecuter) readsCurlCommand() bool {
+	if strings.Contains(e.options.Flow, curlCommandPart) {
+		return true
+	}
+	needle := []byte(curlCommandPart)
+	for _, request := range e.requests {
+		data, err := json.Marshal(request)
+		if err != nil {
+			// A block whose fields cannot be inspected is taken to read the
+			// part, so the command is built rather than lost.
+			return true
+		}
+		if bytes.Contains(data, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // TemplateOptions returns the options of the template the requests belong

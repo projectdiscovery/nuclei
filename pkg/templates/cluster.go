@@ -292,13 +292,16 @@ func (e *ClusterExecuter) operatorRequest(operator *clusteredOperator) protocols
 	return e.requests
 }
 
-// markClusteredResponse builds the full response when any clustered template
-// matches on it. Only the first template's operators live on the request.
+// markClusteredResponse marks the shared request for the work the cluster's
+// members need from its event: every member's operators match that event and
+// their results are built from it directly, so the curl command has to be in it,
+// and a member that reads the full response needs the response kept.
 func (e *ClusterExecuter) markClusteredResponse() {
 	httpRequest, ok := e.requests.(*http.Request)
 	if !ok {
 		return
 	}
+	httpRequest.RequireCurlCommand()
 	for _, operator := range e.operators {
 		if operator != nil && operator.operator != nil && operator.operator.NeedsResponse() {
 			httpRequest.RequireFullResponse()

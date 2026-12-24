@@ -189,6 +189,10 @@ type Request struct {
 	// requireFullResponse is set for a clustered request when a sibling template
 	// reads the full response. Those operators are not on this request.
 	requireFullResponse bool `yaml:"-" json:"-"`
+	// requireCurlCommand is set when the event has to carry the curl command
+	// before the operators run: the request or its flow reads the part, or the
+	// request is a cluster member whose event every member's operators match.
+	requireCurlCommand bool `yaml:"-" json:"-"`
 
 	// description: |
 	//   SkipSecretFile skips the authentication or authorization configured in the secret file.
@@ -636,6 +640,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.sharesResponse = canShareResponse(request, options.Flow)
 	request.readsDuration = !request.sharesResponse && reads(request, options.Flow, "duration")
 	request.readsRawResponse = request.readsRawResponse || reads(request, options.Flow, rawParts...)
+	request.requireCurlCommand = request.requireCurlCommand || reads(request, options.Flow, curlCommandPart)
 	request.maySendElsewhere = sendsElsewhere(request)
 	return nil
 }
