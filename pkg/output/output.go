@@ -89,7 +89,7 @@ type StandardWriter struct {
 	DisableStdout     bool
 	// stdout is where screen and JSON records go unless DisableStdout is set.
 	// It is a field so a caller, and a test, can supply a sink that fails.
-	stdout                io.Writer
+	stdout io.Writer
 	// AddNewLinesOutputFile ends each result record with a newline on every
 	// sink, the output file included; stdout is the default.
 	AddNewLinesOutputFile bool
@@ -484,10 +484,7 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 	// The separator is the writer's, not the sink's: the file sink writes the
 	// bytes it is given, so a trace log, a screen line and a JSON record all
 	// end the same way whichever sink they reach.
-	var separator []byte
-	if w.AddNewLinesOutputFile {
-		separator = []byte{'\n'}
-	}
+	separator := w.recordSeparator()
 
 	w.mutex.Lock()
 	defer w.mutex.Unlock()
@@ -517,6 +514,18 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 		return err
 	}
 	w.resultCount.Add(1)
+	return nil
+}
+
+// newlineSeparator ends a result record. It is shared, so a record does not
+// allocate its separator.
+var newlineSeparator = []byte{'\n'}
+
+// recordSeparator returns the bytes written after each result record.
+func (w *StandardWriter) recordSeparator() []byte {
+	if w.AddNewLinesOutputFile {
+		return newlineSeparator
+	}
 	return nil
 }
 

@@ -335,3 +335,23 @@ func TestFileWriterFlushAfterCloseIsClean(t *testing.T) {
 	_, err = sink.Write([]byte("after close\n"))
 	require.ErrorIs(t, err, os.ErrClosed, "a write after the close is still reported")
 }
+
+// A record and its separator are written without allocating a separator per
+// record.
+func TestRecordSeparatorDoesNotAllocate(t *testing.T) {
+	writer := &StandardWriter{AddNewLinesOutputFile: true}
+	sink := &bytes.Buffer{}
+	record := []byte("record")
+	sink.Grow(1 << 16)
+	allocs := testing.AllocsPerRun(100, func() {
+		sink.Reset()
+		if err := writeRecord(sink, record, writer.recordSeparator()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	require.Zero(t, allocs)
+	require.Equal(t, "record\n", sink.String())
+
+	writer.AddNewLinesOutputFile = false
+	require.Empty(t, writer.recordSeparator())
+}
