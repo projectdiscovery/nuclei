@@ -173,16 +173,22 @@ func ToStringMap(i interface{}) map[string]interface{} {
 	}
 }
 
-// ToJSONValue returns a copy of value in which every map[interface{}]interface{}
-// nested in maps and slices becomes a map[string]interface{} keyed by the
-// fmt.Sprint form of its keys. Template YAML decodes nested maps with
-// interface keys, which the JSON encoder rejects. Two keys sharing a
-// fmt.Sprint form, such as 1 and 1.0, return an error.
+// ToJSONValue returns value with every map[interface{}]interface{} nested in
+// maps and slices converted to map[string]interface{} keyed by the fmt.Sprint
+// form of its keys. Template YAML decodes nested maps with interface keys,
+// which the JSON encoder rejects. Two keys sharing a fmt.Sprint form, such as 1
+// and 1.0, return an error.
 //
 // A NaN or an infinity becomes text: template metadata is YAML, where .nan and
 // .inf decode to a float the JSON encoder rejects, and one such value would
 // otherwise fail the encoding of the whole result.
+//
+// A value that needs no conversion is returned as it is, so a clean metadata
+// map is not copied for every result.
 func ToJSONValue(value interface{}) (interface{}, error) {
+	if !needsJSONConversion(value) {
+		return value, nil
+	}
 	switch typed := value.(type) {
 	case map[interface{}]interface{}:
 		converted := make(map[string]interface{}, len(typed))
@@ -225,10 +231,42 @@ func ToJSONValue(value interface{}) (interface{}, error) {
 	}
 }
 
-// ToJSONMap applies ToJSONValue to every value of m, returning nil for a nil m.
+// needsJSONConversion reports whether value holds a map keyed by anything
+// other than a string, or a float the JSON encoder cannot write. It allocates
+// nothing.
+func needsJSONConversion(value interface{}) bool {
+	switch typed := value.(type) {
+	case map[interface{}]interface{}:
+		return true
+	case map[string]interface{}:
+		for _, item := range typed {
+			if needsJSONConversion(item) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, item := range typed {
+			if needsJSONConversion(item) {
+				return true
+			}
+		}
+	case float64:
+		return math.IsNaN(typed) || math.IsInf(typed, 0)
+	case float32:
+		converted := float64(typed)
+		return math.IsNaN(converted) || math.IsInf(converted, 0)
+	}
+	return false
+}
+
+// ToJSONMap applies ToJSONValue to every value of m. A map that needs no
+// conversion is returned as it is, not copied, and a nil map returns nil.
 func ToJSONMap(m map[string]interface{}) (map[string]interface{}, error) {
 	if m == nil {
 		return nil, nil
+	}
+	if !needsJSONConversion(m) {
+		return m, nil
 	}
 	converted := make(map[string]interface{}, len(m))
 	for key, item := range m {

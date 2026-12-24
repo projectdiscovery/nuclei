@@ -469,7 +469,9 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 	if w.json {
 		data, err := w.formatJSON(event)
 		if err != nil {
-			return errors.Wrap(err, "could not format output")
+			err = errors.Wrap(err, "could not format output")
+			w.recordFailure(err)
+			return err
 		}
 		record = data
 	} else {
@@ -492,25 +494,36 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 	// A failing sink must not cost the record its other sinks: stdout being
 	// full says nothing about the output file.
 	var writeErrs []error
+	attempted, wrote := false, false
 	if !w.DisableStdout {
+		attempted = true
 		if err := writeRecord(w.stdoutWriter(), record, separator); err != nil {
 			writeErrs = append(writeErrs, err)
+		} else {
+			wrote = true
 		}
 	}
 
 	if w.outputFile != nil {
+		attempted = true
 		data := record
 		if !w.json {
 			data = decolorizerRegex.ReplaceAll(data, nil)
 		}
 		if err := writeRecord(w.outputFile, data, separator); err != nil {
 			writeErrs = append(writeErrs, err)
+		} else {
+			wrote = true
 		}
 	}
 	if len(writeErrs) > 0 {
-		// One record was lost, however many of its sinks failed.
+		// The write error is reported even when another sink kept the record,
+		// and the result counts when any sink wrote it.
 		err := multierr.Combine(writeErrs...)
 		w.recordFailure(err)
+		if wrote || !attempted {
+			w.resultCount.Add(1)
+		}
 		return err
 	}
 	w.resultCount.Add(1)
@@ -578,6 +591,14 @@ func (w *StandardWriter) WriteError() error {
 // reports how it ended, so the last records are on disk when the count is
 // printed and a flush error is still reported.
 func (w *StandardWriter) Flush() error {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	return w.flushSinks()
+}
+
+// flushSinks flushes every buffered sink. The caller holds w.mutex so a flush
+// cannot run between a record and its separator.
+func (w *StandardWriter) flushSinks() error {
 	var errs []error
 	for _, sink := range []io.Writer{w.outputFile, w.traceFile, w.errorFile} {
 		buffer, ok := sink.(flusher)
@@ -876,8 +897,13 @@ func (w *StandardWriter) Colorizer() *aurora.Aurora {
 // Close closes the output writing interface. It flushes first, so records
 // still buffered when a scan ends are written, and it records the first error
 // of a flush or close so the scan can report that its output is incomplete.
+// It holds the write lock so a close cannot land between a record and its
+// separator and leave a torn last line.
 func (w *StandardWriter) Close() {
-	_ = w.Flush()
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+
+	_ = w.flushSinks()
 
 	for _, sink := range []io.Closer{w.outputFile, w.traceFile, w.errorFile} {
 		if sink == nil {

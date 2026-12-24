@@ -1112,18 +1112,16 @@ func flushOutput(out output.Writer) error {
 	if out == nil {
 		return nil
 	}
-	var errs []error
+	var flushErr error
 	if buffer, ok := out.(interface{ Flush() error }); ok {
-		if err := buffer.Flush(); err != nil {
-			errs = append(errs, err)
-		}
+		flushErr = buffer.Flush()
 	}
 	if reporter, ok := out.(interface{ WriteError() error }); ok {
 		if err := reporter.WriteError(); err != nil {
-			errs = append(errs, err)
+			return err
 		}
 	}
-	return multierr.Combine(errs...)
+	return flushErr
 }
 
 func (r *Runner) loadIgnoreFile() error {

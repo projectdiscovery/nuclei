@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -256,20 +257,22 @@ func TestFormatScreenMatchesExpectedLine(t *testing.T) {
 // Metadata that is already keyed by strings is not copied per result: the
 // record keeps the map the template wrote. A map keyed by anything else is
 // still converted, because the JSON encoders cannot write it.
-func TestSanitizeMetadataSkipsCleanMaps(t *testing.T) {
+func TestToJSONMapSkipsCleanMetadata(t *testing.T) {
 	clean := map[string]interface{}{
 		"vendor": "example",
 		"nested": []interface{}{map[string]interface{}{"verified": true}},
 	}
-	sanitized := sanitizeMetadataForJSON(clean)
-	sanitized["added"] = 1
+	converted, err := types.ToJSONMap(clean)
+	require.NoError(t, err)
+	converted["added"] = 1
 	require.Equal(t, 1, clean["added"], "a clean map is returned as it is, not copied")
 
 	dirty := map[string]interface{}{
 		"vendor": "example",
 		"nested": map[interface{}]interface{}{1: "one"},
 	}
-	converted := sanitizeMetadataForJSON(dirty)
+	converted, err = types.ToJSONMap(dirty)
+	require.NoError(t, err)
 	require.NotContains(t, converted["nested"], 1)
 	require.Equal(t, "one", converted["nested"].(map[string]interface{})["1"])
 }
@@ -354,4 +357,102 @@ func TestRecordSeparatorDoesNotAllocate(t *testing.T) {
 
 	writer.AddNewLinesOutputFile = false
 	require.Empty(t, writer.recordSeparator())
+}
+
+// blockingSink accepts the first write and blocks before returning it, but
+// Close does not wait for an in-flight write, so a writer that closes between a
+// record and its separator loses the separator.
+type blockingSink struct {
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	closed  bool
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s *blockingSink) Write(data []byte) (int, error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return 0, os.ErrClosed
+	}
+	n, err := s.buf.Write(data)
+	s.mu.Unlock()
+	if data[0] != '\n' {
+		close(s.started)
+		<-s.release
+	}
+	return n, err
+}
+
+func (s *blockingSink) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *blockingSink) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+// Close waits for an in-flight record so the last line in the file is whole:
+// the record and its separator never straddle the close.
+func TestCloseWaitsForAnInFlightRecord(t *testing.T) {
+	sink := &blockingSink{started: make(chan struct{}), release: make(chan struct{})}
+	writer, err := NewStandardWriter(&types.Options{JSONL: true})
+	require.NoError(t, err)
+	writer.DisableStdout = true
+	writer.outputFile = sink
+
+	writeDone := make(chan error, 1)
+	go func() {
+		writeDone <- writer.Write(newTestEvent())
+	}()
+	<-sink.started
+
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		close(sink.release)
+	}()
+	writer.Close()
+
+	require.NoError(t, <-writeDone)
+	require.True(t, strings.HasSuffix(sink.String(), "\n"), "Close left the last record without its separator")
+}
+
+// A result that cannot be formatted is lost the same way as one a sink
+// refused: the error is kept so the scan reports it instead of exiting clean.
+func TestFormatFailureIsRecorded(t *testing.T) {
+	writer, err := NewStandardWriter(&types.Options{JSONL: true})
+	require.NoError(t, err)
+	writer.DisableStdout = true
+	writer.outputFile = &recordingSink{}
+
+	event := newTestEvent()
+	event.Info.Metadata = map[string]interface{}{
+		"nested": map[interface{}]interface{}{1: "a", 1.0: "b"},
+	}
+	writeErr := writer.Write(event)
+	require.Error(t, writeErr)
+	require.ErrorIs(t, writer.WriteError(), writeErr)
+	require.Equal(t, 0, writer.ResultCount())
+}
+
+// A stdout failure does not hide a record the output file kept: the match is
+// still counted even though the record's write error is reported.
+func TestResultCountCountsRecordWrittenToTheFile(t *testing.T) {
+	writer, err := NewStandardWriter(&types.Options{JSONL: true})
+	require.NoError(t, err)
+	writer.DisableStdout = false
+	writer.stdout = &recordingSink{failFirst: 1}
+	file := &recordingSink{}
+	writer.outputFile = file
+
+	writeErr := writer.Write(newTestEvent())
+	require.Error(t, writeErr)
+	require.Equal(t, 1, writer.ResultCount())
+	require.Contains(t, file.String(), `"template-id":"test-template"`)
 }
