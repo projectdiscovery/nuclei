@@ -145,11 +145,11 @@ func (i *ListInputProvider) Iterate(callback func(value *contextargs.MetaInput) 
 	callbackFunc := func(k, v []byte) error {
 		metaInput := contextargs.NewMetaInput()
 		// v holds the target as supplied when the key is a collapsed form
-		raw := string(k)
+		raw := k
 		if len(v) > 0 {
-			raw = string(v)
+			raw = v
 		}
-		if err := metaInput.Unmarshal(raw); err != nil {
+		if err := metaInput.UnmarshalBytes(raw); err != nil {
 			return err
 		}
 		// `-eh` removes entries from the hostMap, but stream mode iterates its
