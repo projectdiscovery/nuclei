@@ -35,7 +35,32 @@ func NewSelector(g *Graph) *Selector {
 			}
 		}
 	}
+	// A vendor with several products (apache, oracle, microsoft) names none of
+	// them, so it resolves to its own node or stays unresolved for tag overlap.
+	vendors := map[string]int{}
+	for _, t := range g.Techs {
+		if v := normToken(t.Vendor); v != "" && v != normToken(t.Product) {
+			vendors[v]++
+		}
+	}
+	for v, n := range vendors {
+		if n < 2 {
+			continue
+		}
+		if _, ok := g.Techs[v]; ok {
+			s.byAlias[v] = v
+		} else {
+			delete(s.byAlias, v)
+		}
+	}
 	return s
+}
+
+// productSignals are generic tokens that a detection still reports as a
+// product. Resolve looks them up and also returns them as unresolved, so the
+// templates tagged with them run by tag overlap as on the legacy path.
+var productSignals = map[string]bool{
+	"memcached": true, "kubernetes": true, "k8s": true, "docker": true,
 }
 
 // Resolve maps detected signal tokens (wappalyzer names, detection tags, cpe
@@ -46,7 +71,7 @@ func (s *Selector) Resolve(signals []string) (techIDs, unresolved []string) {
 	seenUnres := map[string]struct{}{}
 	for _, sig := range signals {
 		tok := normToken(sig)
-		if tok == "" || genericTokens[tok] {
+		if tok == "" || (genericTokens[tok] && !productSignals[tok]) {
 			continue
 		}
 		if id, ok := s.byAlias[tok]; ok {
@@ -54,7 +79,9 @@ func (s *Selector) Resolve(signals []string) (techIDs, unresolved []string) {
 				seenTech[id] = struct{}{}
 				techIDs = append(techIDs, id)
 			}
-			continue
+			if !productSignals[tok] {
+				continue
+			}
 		}
 		if _, dup := seenUnres[tok]; !dup {
 			seenUnres[tok] = struct{}{}

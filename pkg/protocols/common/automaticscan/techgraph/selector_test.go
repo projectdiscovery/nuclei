@@ -89,3 +89,61 @@ func TestAbsentDependents(t *testing.T) {
 		t.Fatalf("unknown category must not be added, got %v", got)
 	}
 }
+
+// A vendor with several products must not resolve to whichever product claimed
+// its name first: an "Apache HTTP Server" target is not Tomcat.
+func TestResolveVendorWithSeveralProducts(t *testing.T) {
+	g := &Graph{
+		Techs: map[string]*Tech{
+			"apache:tomcat":      {ID: "apache:tomcat", Vendor: "apache", Product: "tomcat", Aliases: []string{"tomcat", "apache"}},
+			"apache:http_server": {ID: "apache:http_server", Vendor: "apache", Product: "http_server", Aliases: []string{"http_server", "apache"}},
+			"oracle:mysql":       {ID: "oracle:mysql", Vendor: "oracle", Product: "mysql", Aliases: []string{"mysql", "oracle"}},
+			"jenkins":            {ID: "jenkins", Vendor: "jenkins", Product: "jenkins"},
+			"jenkins:git":        {ID: "jenkins:git", Vendor: "jenkins", Product: "git"},
+			"jenkins:script":     {ID: "jenkins:script", Vendor: "jenkins", Product: "script"},
+		},
+		Synonyms: map[string]string{"apache": "apache:tomcat", "jenkins": "jenkins:git", "oracle": "oracle:mysql"},
+	}
+	s := NewSelector(g)
+	techs, unres := s.Resolve([]string{"apache", "http", "server"})
+	if len(techs) != 0 || !reflect.DeepEqual(unres, []string{"apache"}) {
+		t.Fatalf("apache: want no tech and [apache] unresolved, got %v %v", techs, unres)
+	}
+	if techs, _ := s.Resolve([]string{"tomcat"}); !reflect.DeepEqual(techs, []string{"apache:tomcat"}) {
+		t.Fatalf("tomcat: got %v", techs)
+	}
+	if techs, _ := s.Resolve([]string{"jenkins"}); !reflect.DeepEqual(techs, []string{"jenkins"}) {
+		t.Fatalf("jenkins must resolve to its own node, got %v", techs)
+	}
+	// a vendor with one product still names it
+	if techs, _ := s.Resolve([]string{"oracle"}); !reflect.DeepEqual(techs, []string{"oracle:mysql"}) {
+		t.Fatalf("oracle: got %v", techs)
+	}
+}
+
+// Products listed among the generic tokens are not dropped.
+func TestResolveProductSignals(t *testing.T) {
+	g := &Graph{Techs: map[string]*Tech{"memcached": {ID: "memcached", Product: "memcached"}}}
+	techs, unres := NewSelector(g).Resolve([]string{"memcached", "docker", "kubernetes", "cve"})
+	if !reflect.DeepEqual(techs, []string{"memcached"}) {
+		t.Fatalf("techs: got %v", techs)
+	}
+	if want := []string{"docker", "kubernetes", "memcached"}; !reflect.DeepEqual(unres, want) {
+		t.Fatalf("unresolved: want %v, got %v", want, unres)
+	}
+}
+
+// The embedded artifact must load and resolve the signals of common targets.
+func TestEmbeddedGraphResolvesCommonTargets(t *testing.T) {
+	g, err := Embedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewSelector(g)
+	if techs, _ := s.Resolve([]string{"wordpress"}); !reflect.DeepEqual(techs, []string{"wordpress"}) {
+		t.Fatalf("wordpress: got %v", techs)
+	}
+	if techs, unres := s.Resolve([]string{"apache", "http", "server"}); len(techs) != 0 || !reflect.DeepEqual(unres, []string{"apache"}) {
+		t.Fatalf("apache http server: got %v %v", techs, unres)
+	}
+}
