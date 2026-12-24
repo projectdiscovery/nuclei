@@ -365,15 +365,15 @@ func TestAbandonedTokenGoesToTheNextRequest(t *testing.T) {
 // Throttling answers that extend a pause, including one after the first
 // deadline, halve the limit only once.
 func TestExtendedPauseHalvesOnce(t *testing.T) {
-	c := New(Config{MaxLimit: 16, DefaultPause: 100 * time.Millisecond})
+	c := New(Config{MaxLimit: 16, DefaultPause: time.Second})
 	for range 14 {
 		c.Observe("h", 200, "")
 	}
 	require.Equal(t, 16, c.Limit("h"))
 	c.Observe("h", 429, "")
-	time.Sleep(60 * time.Millisecond)
-	c.Observe("h", 429, "") // extends the pause to about 160ms
-	time.Sleep(60 * time.Millisecond)
+	time.Sleep(600 * time.Millisecond)
+	c.Observe("h", 429, "") // extends the pause to about 1.6s
+	time.Sleep(600 * time.Millisecond)
 	c.Observe("h", 429, "") // after the first deadline, inside the extended pause
 	assert.Equal(t, 8, c.Limit("h"))
 }
