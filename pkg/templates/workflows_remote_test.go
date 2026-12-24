@@ -75,12 +75,12 @@ http:
 	loader := remoteTestWorkflowLoader{paths: []string{stepURL}}
 
 	firstStep := &workflows.WorkflowTemplate{Template: stepURL}
-	require.NoError(t, parseWorkflowTemplate(firstStep, nil, execOpts, loader, false))
+	require.NoError(t, parseWorkflowTemplate("", firstStep, nil, execOpts, loader, false))
 	require.Len(t, firstStep.Executers, 1)
 	require.Equal(t, int32(1), hits.Load())
 
 	secondStep := &workflows.WorkflowTemplate{Template: stepURL}
-	require.NoError(t, parseWorkflowTemplate(secondStep, nil, execOpts, loader, false))
+	require.NoError(t, parseWorkflowTemplate("", secondStep, nil, execOpts, loader, false))
 	require.Len(t, secondStep.Executers, 1)
 	require.Equal(t, int32(2), hits.Load())
 }

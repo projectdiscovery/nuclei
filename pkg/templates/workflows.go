@@ -1,6 +1,10 @@
 package templates
 
 import (
+	"path"
+	"path/filepath"
+	"strings"
+
 	"github.com/pkg/errors"
 
 	"github.com/projectdiscovery/gologger"
@@ -86,7 +90,7 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 	}
 	workflow.Matchers = keptMatchers
 
-	if err := parseWorkflowTemplate(workflow, preprocessor, options, loader, shouldNotValidate); err != nil {
+	if err := parseWorkflowTemplate(path, workflow, preprocessor, options, loader, shouldNotValidate); err != nil {
 		return err
 	}
 	// warnings show only with -v, so the count is shown after loading
@@ -98,6 +102,65 @@ func parseWorkflow(path string, preprocessor Preprocessor, workflow *workflows.W
 	return nil
 }
 
+// stepPathFromWorkflow returns the path of a step's template resolved against
+// the directory of the workflow that names it. A rooted path, a template URL, a
+// remote workflow and a workflow loaded from a reader are returned unchanged: a
+// URL is fetched by the parser, and joining a rooted path onto a directory would
+// name a file the step did not ask for. A step of a workflow that is itself
+// rooted without a volume is returned unchanged too: the catalog reads that
+// workflow as written but reads a path joined to it as relative.
+func stepPathFromWorkflow(workflowPath, stepPath string) string {
+	if stepPath == "" || workflowPath == "" || isRootedPath(stepPath) {
+		return stepPath
+	}
+	if isTemplateURL(stepPath) || isTemplateURL(workflowPath) {
+		return stepPath
+	}
+	if isRootedPath(workflowPath) && !filepath.IsAbs(workflowPath) {
+		// On Windows a workflow rooted at the current drive, such as
+		// /workflows/a.yaml, carries no volume: the catalog resolves it from
+		// the drive root but resolves a path joined to it as relative, from the
+		// working directory, which can name a file that is not the workflow's
+		// sibling. The step is left as written, as it was before this fallback.
+		return stepPath
+	}
+	if !strings.ContainsRune(workflowPath, '\\') {
+		// A workflow named with slashes comes from an FS-backed catalog, which
+		// names its files the same way, and the joined path is resolved through
+		// it: joining with the OS separator would name a file the catalog does
+		// not have on Windows.
+		return path.Join(path.Dir(workflowPath), filepath.ToSlash(stepPath))
+	}
+	return filepath.Join(filepath.Dir(workflowPath), stepPath)
+}
+
+// isRootedPath reports whether a step path names a location of its own rather
+// than one relative to its workflow. filepath.IsAbs alone does not say: on
+// Windows a path rooted at the current drive, such as /opt/leaf.yaml or
+// \opt\leaf.yaml, is rooted but carries no volume.
+func isRootedPath(stepPath string) bool {
+	if filepath.IsAbs(stepPath) || filepath.VolumeName(stepPath) != "" {
+		return true
+	}
+	return strings.HasPrefix(stepPath, "/") || strings.HasPrefix(stepPath, `\`)
+}
+
+// isTemplateURL reports whether a workflow or a step names its template by URL.
+// The scheme is matched without regard to case, as the catalog does: the parser
+// fetches the URL as written.
+func isTemplateURL(path string) bool {
+	lower := strings.ToLower(path)
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
+// catalogFindsTemplate reports whether the catalog resolves a template path to
+// at least one file. The scan filters are not applied here: a template they drop
+// still counts as found.
+func catalogFindsTemplate(cat catalog.Catalog, templatePath string) bool {
+	matches, err := cat.GetTemplatePath(templatePath)
+	return err == nil && len(matches) > 0
+}
+
 // describeWorkflowStep names a workflow step by the templates it selects.
 func describeWorkflowStep(workflow *workflows.WorkflowTemplate) string {
 	if !workflow.Tags.IsEmpty() {
@@ -107,14 +170,23 @@ func describeWorkflowStep(workflow *workflows.WorkflowTemplate) string {
 }
 
 // parseWorkflowTemplate parses a workflow template creating an executer
-func parseWorkflowTemplate(workflow *workflows.WorkflowTemplate, preprocessor Preprocessor, options *protocols.ExecutorOptions, loader model.WorkflowLoader, noValidate bool) error {
+func parseWorkflowTemplate(workflowPath string, workflow *workflows.WorkflowTemplate, preprocessor Preprocessor, options *protocols.ExecutorOptions, loader model.WorkflowLoader, noValidate bool) error {
 	var paths []string
 
 	subTemplateTags := workflow.Tags
 	if !subTemplateTags.IsEmpty() {
 		paths = loader.GetTemplatePathsByTags(subTemplateTags.ToSlice(), noValidate)
 	} else {
-		paths = loader.GetTemplatePaths([]string{workflow.Template}, noValidate)
+		// A step names its template relative to the workflow when neither the
+		// working directory nor the templates directory has that path. The
+		// catalog is asked first, so a step the filters drop is still found and
+		// is never resolved against the workflow, which would load a template
+		// the filters excluded or log an error for a path that never existed.
+		stepPath := workflow.Template
+		if options.Catalog == nil || !catalogFindsTemplate(options.Catalog, stepPath) {
+			stepPath = stepPathFromWorkflow(workflowPath, stepPath)
+		}
+		paths = loader.GetTemplatePaths([]string{stepPath}, noValidate)
 	}
 	if len(paths) == 0 {
 		return nil
