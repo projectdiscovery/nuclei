@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/projectdiscovery/govaluate"
@@ -863,136 +864,396 @@ func hasUnresolvedNestedMarker(name string) bool {
 }
 
 // ContainsUnresolvedVariables returns an error with variable names if the passed
-// input contains unresolved {{<pattern-here>}} variables.
+// input contains unresolved {{<pattern-here>}} or §<pattern-here>§ variables.
 func ContainsUnresolvedVariables(items ...string) error {
 	for _, data := range items {
-		matches := findVariableMatches(data)
-		if len(matches) == 0 {
+		if names := unresolvedMarkerNames(data); len(names) > 0 {
+			return fmt.Errorf("%w found: %s", ErrUnresolvedVariables, strings.Join(names, ","))
+		}
+	}
+
+	return nil
+}
+
+// decodedSectionMarkers returns data with a percent-encoded § replaced by the
+// character, so a marker that reached the request as %C2%A7name%C2%A7 is read the
+// same way as §name§, and the offset in data each byte of the result came from,
+// so a decoded marker stays ordered against the ones read from the text as it is.
+//
+// Only the UTF-8 escape is decoded. A bare %A7 is left alone: it is also the last
+// byte of other escaped characters, so 大 (%E5%A4%A7) and Ч (%D0%A7) would turn
+// into markers.
+func decodedSectionMarkers(data string) (string, []int) {
+	if !hasEscapedSectionMarker(data) {
+		return data, nil
+	}
+
+	var decoded strings.Builder
+	decoded.Grow(len(data))
+	origin := make([]int, 0, len(data))
+	for i := 0; i < len(data); {
+		size := escapedSectionMarkerLen(data[i:])
+		if size == 0 {
+			origin = append(origin, i)
+			decoded.WriteByte(data[i])
+			i++
+
 			continue
 		}
-		var unresolvedVariables []string
-		for _, match := range matches {
-			if len(match) < 2 {
-				continue
-			}
-			// A marker that still holds another marker was read to its real end,
-			// and the value inside it was never set: the request that carries it
-			// has to be skipped like any other unresolved one. Without this, a
-			// call like md5('{{missing}}') parses as a literal and is let through.
-			if hasUnresolvedNestedMarker(match[1]) {
-				unresolvedVariables = append(unresolvedVariables, match[1])
-				continue
-			}
-			// Skip if the match is an expression
-			if numericalExpressionRegex.MatchString(match[1]) {
-				continue
-			}
-			// Text that holds a lone } and a space or a parenthesis is the
-			// target's own templating, such as an n8n expression in a request
-			// body, not a name the renderer looks up. A call such as
-			// {{md5(missing)}} holds no lone } and is still reported. The scan
-			// keeps reporting such text as a reference, so a declared key of that
-			// shape keeps its ordering; only the decision to skip the request is
-			// made here.
-			if isTargetTemplateText(match[1]) {
-				continue
-			}
-			// or if it contains only literals (can be solved from expression engine)
-			if hasLiteralsOnly(match[1]) {
-				continue
-			}
-			unresolvedVariables = append(unresolvedVariables, match[1])
+		for range len("§") {
+			origin = append(origin, i)
 		}
-		if len(unresolvedVariables) > 0 {
-			return fmt.Errorf("%w found: %s", ErrUnresolvedVariables, strings.Join(unresolvedVariables, ","))
+		decoded.WriteString("§")
+		i += size
+	}
+
+	return decoded.String(), origin
+}
+
+// hasEscapedSectionMarker reports whether data holds an escaped § in any of its
+// four casings. A body that carries only a plain % needs no decoding, and the
+// offset table is a machine word per byte, so building it for every request that
+// happens to hold a percent sign would cost far more than the scan.
+func hasEscapedSectionMarker(data string) bool {
+	for i := 0; i < len(data); i++ {
+		if data[i] == '%' && escapedSectionMarkerLen(data[i:]) != 0 {
+			return true
 		}
+	}
+
+	return false
+}
+
+// escapedSectionMarkerLen returns the length of the escaped § at the start of
+// data, in either case, or zero when there is none.
+func escapedSectionMarkerLen(data string) int {
+	for _, escaped := range []string{"%C2%A7", "%C2%a7", "%c2%A7", "%c2%a7"} {
+		if strings.HasPrefix(data, escaped) {
+			return len(escaped)
+		}
+	}
+
+	return 0
+}
+
+// markerSpan is a byte range in the text as it is, used to tell a section marker
+// that belongs to a brace match from one that stands on its own.
+type markerSpan struct{ start, end int }
+
+// braceSpanCursor walks the ordered, non-overlapping brace matches once while
+// the caller's spans advance, so telling whether a span is inside a brace costs
+// one step per span instead of one comparison per brace for every marker.
+type braceSpanCursor struct {
+	spans []markerSpan
+	next  int
+}
+
+// contains reports whether the span lies within one of the brace matches.
+func (c *braceSpanCursor) contains(start, end int) bool {
+	for c.next < len(c.spans) && c.spans[c.next].end <= start {
+		c.next++
+	}
+	if c.next >= len(c.spans) {
+		return false
+	}
+
+	span := c.spans[c.next]
+
+	return start >= span.start && end <= span.end
+}
+
+// unresolvedMarkerNames returns the names of the markers in data that rendering
+// did not resolve, in the order they appear.
+//
+// Both marker forms count. The replacer substitutes §name§ exactly as it
+// substitutes {{name}}, so a section marker that survived rendering is unresolved
+// for the same reason a brace one is, and a guard that saw only the brace form
+// let a request carrying §missing§ go to the target.
+//
+// A brace marker that holds an expression the expression engine can still solve
+// is not unresolved, which is why those are filtered out here.
+func unresolvedMarkerNames(data string) []string {
+	return unresolvedMarkerNamesIn(data, nil)
+}
+
+// unresolvedMarkerNamesIn reads both marker forms. It
+// works on one buffer: the section form is read from the copy with its encoded
+// spelling decoded, so a name is never sliced out of a buffer whose offsets do
+// not match the one the regex ran on, and both forms are ordered against each
+// other by the same offsets.
+func unresolvedMarkerNamesIn(data string, known func(string) bool) []string {
+	var markers []foundMarker
+
+	// Where each brace match sits in the text as it is. A section marker inside
+	// one belongs to that name or expression, so the section scan below has to
+	// know the spans to leave them alone.
+	var braceSpans []markerSpan
+
+	// The brace form is read from the text as it is: the key the replacer looks
+	// up is the text between the braces, so reading it through the decoded copy
+	// would reject a key that carries an escaped section character.
+	searched := 0
+	for _, match := range findVariableMatches(data) {
+		if len(match) < 2 {
+			continue
+		}
+		pos := strings.Index(data[searched:], match[0])
+		if pos < 0 {
+			continue
+		}
+		pos += searched
+		searched = pos + len(match[0])
+		braceSpans = append(braceSpans, markerSpan{start: pos, end: pos + len(match[0])})
+
+		// A marker that still holds another marker names no declared variable,
+		// and the value inside it was never set.
+		if hasUnresolvedNestedMarker(match[1]) {
+			markers = append(markers, foundMarker{pos: pos, name: match[1]})
+
+			continue
+		}
+
+		// Skip if the match is an expression. A name carrying a section marker is
+		// not one, even when the rest of it is digits and operators: § is not a
+		// character the expression engine reads, so §1§2§3§ must be reported.
+		if numericalExpressionRegex.MatchString(match[1]) && !strings.Contains(match[1], "§") {
+			continue
+		}
+		// Text that is the target's own templating is not a name the renderer
+		// looks up.
+		if isTargetTemplateText(match[1]) {
+			continue
+		}
+		// or if it contains only literals (can be solved from expression engine)
+		if hasLiteralsOnly(match[1]) {
+			continue
+		}
+
+		// A name that holds a section marker is a name, not an expression the
+		// engine can solve: it is what the request carries, so the marker is
+		// reported instead of being read as an operator. The numeric-expression
+		// skip above leaves such a name alone for the same reason, so an
+		// expression the engine can solve never reaches this append, and a quoted
+		// section character inside one, such as md5('§'), is left alone there.
+		markers = append(markers, foundMarker{pos: pos, name: match[1]})
+	}
+	sectionMarkers, leftBehind := scanSectionMarkers(data, braceSpans, known)
+	markers = append(markers, sectionMarkers...)
+	// A marker whose closer went to a known name is not in the text the
+	// request carries, so the scan that pairs the delimiters left does not
+	// see it; it is reported here, beside the markers that survive.
+	markers = append(markers, leftBehind...)
+	sort.SliceStable(markers, func(i, j int) bool { return markers[i].pos < markers[j].pos })
+
+	names := make([]string, 0, len(markers))
+	for _, m := range markers {
+		names = append(names, m.name)
+	}
+
+	return names
+}
+
+// foundMarker is one marker the scan reports: where it starts in data and the
+// name it carries.
+type foundMarker struct {
+	pos  int
+	name string
+}
+
+// sectionDelimiter is one § of the text, in the decoded copy the markers are
+// read from and at the offset it came from in data.
+type sectionDelimiter struct {
+	pos    int
+	origin int
+}
+
+// braceSpansIn returns the spans of the {{...}} markers in data, so a section
+// character inside one is left to that expression instead of opening a marker.
+func braceSpansIn(data string) []markerSpan {
+	var spans []markerSpan
+	searched := 0
+	for _, match := range findVariableMatches(data) {
+		if len(match) < 2 {
+			continue
+		}
+		pos := strings.Index(data[searched:], match[0])
+		if pos < 0 {
+			continue
+		}
+		pos += searched
+		searched = pos + len(match[0])
+		spans = append(spans, markerSpan{start: pos, end: pos + len(match[0])})
+	}
+	return spans
+}
+
+// scanSectionMarkers reads the §name§ markers of data. It returns the markers
+// the text carries, and the ones a name the caller knows took the closing
+// delimiter of.
+//
+// A name the caller knows is substituted and its two delimiters leave the
+// text. The replacer resolves a pair and continues past the delimiter that
+// closed it, and a pair that fails leaves its opener and asks again from that
+// delimiter, so which delimiters survive depends on the names. The markers are
+// read from the delimiters that are left, paired in order, which joins the
+// ones a resolved marker ends up between: §first§known§last§ renders as
+// §firstvaluelast§ and is reported as first§known§last.
+//
+// A marker that fails loses the delimiter that would have closed it when the
+// next name resolves, because that delimiter opens the next marker. The text
+// then carries §missing<value>, a section sign with no closer, and its name is
+// returned as left behind. Text between two markers is not left behind: it is
+// written with the spaces around it, and a name a template declares does not
+// hold them.
+func scanSectionMarkers(data string, braceSpans []markerSpan, known func(string) bool) (markers, leftBehind []foundMarker) {
+	decoded, origin := decodedSectionMarkers(data)
+	// A marker the braces already carry belongs to that name: the brace pass
+	// reads the name as written, so a section character inside one can neither
+	// open nor close a marker of its own. The delimiters are collected in
+	// order, with the offset in data each one came from.
+	braces := braceSpanCursor{spans: braceSpans}
+	var delimiters []sectionDelimiter
+	for i := 0; i < len(decoded); {
+		if !strings.HasPrefix(decoded[i:], "§") {
+			i++
+
+			continue
+		}
+		pos := i
+		if len(origin) > 0 && pos < len(origin) {
+			pos = origin[pos]
+		}
+		if !braces.contains(pos, pos+len("§")) {
+			delimiters = append(delimiters, sectionDelimiter{pos: i, origin: pos})
+		}
+		i += len("§")
+	}
+
+	// A delimiter a resolved marker takes is not in the text the request
+	// carries, so the markers are read from the delimiters that are left.
+	consumed := make([]bool, len(delimiters))
+	// The name of each marker whose closer a resolved one took, by the index of
+	// the delimiter that opened it.
+	cut := make(map[int]string)
+	if known != nil {
+		pending := -1
+		// The last pair the names did not resolve, waiting for the delimiter
+		// that would close it to be taken by one that does.
+		failedOpener, failedCloser := -1, -1
+		for index := 0; index < len(delimiters); index++ {
+			if pending < 0 {
+				pending = index
+
+				continue
+			}
+			name := decoded[delimiters[pending].pos+len("§") : delimiters[index].pos]
+			if known(name) {
+				consumed[pending] = true
+				consumed[index] = true
+				if failedCloser == pending {
+					cut[failedOpener] = decoded[delimiters[failedOpener].pos+len("§") : delimiters[failedCloser].pos]
+					failedOpener, failedCloser = -1, -1
+				}
+				pending = -1
+
+				continue
+			}
+			failedOpener, failedCloser = pending, index
+			pending = index
+		}
+	}
+
+	// An empty name is not a marker, and a delimiter that follows another one
+	// opens the marker instead of closing an empty one.
+	open := -1
+	for index := range delimiters {
+		if consumed[index] {
+			continue
+		}
+		if open < 0 || delimiters[open].pos+len("§") == delimiters[index].pos {
+			open = index
+
+			continue
+		}
+		markers = append(markers, foundMarker{
+			pos:  delimiters[open].origin,
+			name: decoded[delimiters[open].pos+len("§") : delimiters[index].pos],
+		})
+		open = -1
+	}
+
+	// An opener left without a closer is not a marker of its own, unless the
+	// delimiter that would have closed it went to a name the caller knows: the
+	// text the request carries starts a marker there and never ends it.
+	if name, ok := cut[open]; ok && name != "" && name == strings.TrimSpace(name) {
+		leftBehind = append(leftBehind, foundMarker{pos: delimiters[open].origin, name: name})
+	}
+
+	return markers, leftBehind
+}
+
+// ContainsLeftBehindSectionMarkers reports the §name§ markers in items whose
+// closing delimiter a name in known took. It is the shape a signature leaves in
+// the body its template authored: the renderer substitutes the signature's own
+// defaults before signing, so §missing§region§ renders as §missing<value> and
+// the target receives a section sign the template never closed. A marker the
+// renderer resolves later, such as a payload, is still a complete marker in the
+// authored text and is not reported here.
+func ContainsLeftBehindSectionMarkers(known map[string]interface{}, items ...string) error {
+	var leftBehind []string
+	for _, data := range items {
+		_, cut := scanSectionMarkers(data, braceSpansIn(data), knownName(known))
+		for _, marker := range cut {
+			leftBehind = append(leftBehind, marker.name)
+		}
+	}
+	if len(leftBehind) > 0 {
+		return fmt.Errorf("%w found: %s", ErrUnresolvedVariables, strings.Join(leftBehind, ","))
 	}
 
 	return nil
 }
 
 // ContainsVariablesWithNames returns an error with variable names if the passed
-// input contains unresolved {{<pattern-here>}} variables within the provided list
+// input contains unresolved {{<pattern-here>}} or §<pattern-here>§ variables within
+// the provided list
 func ContainsVariablesWithNames(names map[string]interface{}, items ...string) error {
+	var unresolvedVariables []string
 	for _, data := range items {
-		matches := findVariableMatches(data)
-		if len(matches) == 0 {
-			continue
-		}
-		var unresolvedVariables []string
-		for _, match := range matches {
-			if len(match) < 2 {
-				continue
-			}
-			matchName := match[1]
-			// A marker that still holds another marker names no declared variable,
-			// and the value inside it was never set.
-			if hasUnresolvedNestedMarker(match[1]) {
-				unresolvedVariables = append(unresolvedVariables, matchName)
-				continue
-			}
-			// Skip if the match is an expression
-			if numericalExpressionRegex.MatchString(matchName) {
-				continue
-			}
-			// Text that is the target's own templating names no declared
-			// variable, here as in ContainsUnresolvedVariables.
-			if isTargetTemplateText(matchName) {
-				continue
-			}
-			// or if it contains only literals (can be solved from expression engine)
-			if hasLiteralsOnly(match[1]) {
-				continue
-			}
-			if _, ok := names[matchName]; !ok {
-				unresolvedVariables = append(unresolvedVariables, matchName)
+		for _, name := range unresolvedMarkerNamesIn(data, knownName(names)) {
+			if _, ok := names[name]; !ok {
+				unresolvedVariables = append(unresolvedVariables, name)
 			}
 		}
-		if len(unresolvedVariables) > 0 {
-			return fmt.Errorf("%w with values found: %s", ErrUnresolvedVariables, strings.Join(unresolvedVariables, ","))
-		}
+	}
+	if len(unresolvedVariables) > 0 {
+		return fmt.Errorf("%w with values found: %s", ErrUnresolvedVariables, strings.Join(unresolvedVariables, ","))
 	}
 
 	return nil
 }
 
+// knownName reports whether name is one the replacer would substitute, so the
+// section scan can pair the delimiters the way the replacer does.
+func knownName(names map[string]interface{}) func(string) bool {
+	return func(name string) bool {
+		_, ok := names[name]
+
+		return ok
+	}
+}
+
 // ContainsVariablesWithIgnoreList returns an error with variable names if the passed
-// input contains unresolved {{<pattern-here>}} other than the ones listed in the ignore list
+// input contains unresolved {{<pattern-here>}} or §<pattern-here>§ other than the ones
+// listed in the ignore list
 func ContainsVariablesWithIgnoreList(skipNames map[string]interface{}, items ...string) error {
 	var unresolvedVariables []string
 	for _, data := range items {
-		matches := findVariableMatches(data)
-		if len(matches) == 0 {
-			continue
-		}
-		for _, match := range matches {
-			if len(match) < 2 {
+		for _, name := range unresolvedMarkerNamesIn(data, knownName(skipNames)) {
+			if _, ok := skipNames[name]; ok {
 				continue
 			}
-			matchName := match[1]
-			// A marker that still holds another marker names no declared
-			// variable, and the value inside it was never set.
-			if hasUnresolvedNestedMarker(matchName) {
-				unresolvedVariables = append(unresolvedVariables, matchName)
-				continue
-			}
-			// Skip if the match is an expression
-			if numericalExpressionRegex.MatchString(matchName) {
-				continue
-			}
-			// Text that is the target's own templating is not a name the
-			// renderer looks up, here as in ContainsUnresolvedVariables.
-			if isTargetTemplateText(matchName) {
-				continue
-			}
-			// or if it contains only literals (can be solved from expression engine)
-			if hasLiteralsOnly(match[1]) {
-				continue
-			}
-			if _, ok := skipNames[matchName]; ok {
-				continue
-			}
-			unresolvedVariables = append(unresolvedVariables, matchName)
+			unresolvedVariables = append(unresolvedVariables, name)
 		}
 	}
 

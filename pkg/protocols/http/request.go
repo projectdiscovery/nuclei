@@ -48,6 +48,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/unresolvedvars"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpcache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
@@ -1931,13 +1932,12 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		// checks stop at the first item without variables.
 		checked := []string{convUtil.String(dumpedRequest.data)}
 		if dumpedRequest.truncated > 0 {
-			if body := convUtil.String(generatedRequest.body()); strings.Contains(body, "{{") {
-				checked = append(checked, body)
-			}
+			checked = append(checked, convUtil.String(generatedRequest.body()))
 		}
+		ignoreList := GetVariablesNamesSkipList(generatedRequest.original.Signature.Value)
 		for _, item := range checked {
 			var varErr error
-			if ignoreList := GetVariablesNamesSkipList(generatedRequest.original.Signature.Value); ignoreList != nil {
+			if ignoreList != nil {
 				varErr = expressions.ContainsVariablesWithIgnoreList(ignoreList, item)
 			} else { // Check if are there any unresolved variables. If yes, skip unless overridden by user.
 				varErr = expressions.ContainsUnresolvedVariables(item)
@@ -1945,6 +1945,27 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			if varErr != nil && !request.SkipVariablesCheck {
 				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, varErr)
 				return ErrMissingVars
+			}
+		}
+		// A signature substitutes its own defaults before signing, and the
+		// delimiter that closed a marker beside one of them opens that marker
+		// instead, so the body the request sends carries a section sign the
+		// template never closed. The authored body is where that shape is still
+		// whole, so it is checked for it too.
+		if ignoreList != nil && !request.SkipVariablesCheck {
+			// Only the request being generated is checked: a raw template may
+			// carry several, and one that extracts a value for the next must not
+			// be refused for the marker that next request is meant to resolve.
+			rawBody := ""
+			if request.Body == "" {
+				rawBody = generatedRequest.authoredRawBody()
+			}
+			if authored := authoredBodyText(request.Body, rawBody); authored != "" {
+				known := authoredBodyKnownNames(ignoreList, request.Payloads, &request.options.Variables)
+				if varErr := expressions.ContainsLeftBehindSectionMarkers(known, authored); varErr != nil {
+					unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, varErr)
+					return ErrMissingVars
+				}
 			}
 		}
 	}
@@ -3115,4 +3136,35 @@ func (request *Request) getEffectiveReadLimit() int {
 		}
 	}
 	return maxBodylimit
+}
+
+// authoredBodyText returns the text the template authored: the body, or the raw
+// request when the body is written inside it.
+func authoredBodyText(body, raw string) string {
+	if body != "" {
+		return body
+	}
+
+	return raw
+}
+
+// authoredBodyKnownNames returns the names the render substitutes in the
+// authored text: the signature's own, the payloads the request declares and the
+// template's variables. A name from any of them is not a marker a signature left
+// behind.
+func authoredBodyKnownNames(ignoreList, payloads map[string]interface{}, vars *variables.Variable) map[string]interface{} {
+	known := make(map[string]interface{}, len(ignoreList)+len(payloads))
+	for name, value := range ignoreList {
+		known[name] = value
+	}
+	for name := range payloads {
+		known[name] = struct{}{}
+	}
+	if vars != nil {
+		for name := range vars.GetAll() {
+			known[name] = struct{}{}
+		}
+	}
+
+	return known
 }
