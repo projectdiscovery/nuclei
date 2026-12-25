@@ -12,8 +12,8 @@ func (markdownFormatter MarkdownFormatter) MakeBold(text string) string {
 }
 
 func (markdownFormatter MarkdownFormatter) CreateCodeBlock(title string, content string, language string) string {
-	escapedContent := escapeCodeBlockMarkdown(content)
-	return fmt.Sprintf("\n%s\n```%s\n%s\n```\n", markdownFormatter.MakeBold(title), language, escapedContent)
+	content, fence := fenceContent(content)
+	return fmt.Sprintf("\n%s\n%s%s\n%s\n%s\n", markdownFormatter.MakeBold(title), fence, language, content, fence)
 }
 
 func (markdownFormatter MarkdownFormatter) CreateTable(headers []string, rows [][]string) (string, error) {
@@ -28,19 +28,37 @@ func (markdownFormatter MarkdownFormatter) CreateHorizontalLine() string {
 	return CreateHorizontalLine()
 }
 
-// escapeCodeBlockMarkdown only escapes the bare minimum characters needed
-// for code blocks and other sections where readability is important
-//
-// For content inside code blocks, we only need to escape backticks
-// and backslashes to prevent breaking out
-func escapeCodeBlockMarkdown(text string) string {
-	minimalChars := []string{
-		"\\", "`",
-	}
+// maxBacktickRun is the longest run of backticks that a code block keeps.
+// cmark-gfm stores the length of a fence in one byte, so a fence of more than
+// 255 backticks is closed by a line of 255.
+const maxBacktickRun = 254
 
-	result := text
-	for _, char := range minimalChars {
-		result = strings.ReplaceAll(result, char, "\\"+char)
+// fenceContent returns the content of a code block and a fence that the content
+// cannot close: one backtick longer than the longest run of backticks in it, and
+// at least three.
+//
+// Backslash escapes do not work inside a code block, they would be shown as part
+// of the content, so the content is kept as it is. Only a run of backticks that
+// is too long for any fence is split with spaces.
+func fenceContent(content string) (string, string) {
+	longest := longestBacktickRun(content)
+	if longest > maxBacktickRun {
+		part := strings.Repeat("`", maxBacktickRun)
+		content = strings.ReplaceAll(content, part, part+" ")
+		longest = maxBacktickRun
 	}
-	return result
+	return content, strings.Repeat("`", max(3, longest+1))
+}
+
+func longestBacktickRun(text string) int {
+	longest, run := 0, 0
+	for i := 0; i < len(text); i++ {
+		if text[i] != '`' {
+			run = 0
+			continue
+		}
+		run++
+		longest = max(longest, run)
+	}
+	return longest
 }

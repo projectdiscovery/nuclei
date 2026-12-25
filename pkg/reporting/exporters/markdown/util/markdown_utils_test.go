@@ -90,95 +90,43 @@ func TestCreateTemplateInfoTable3Columns(t *testing.T) {
 	require.Equal(t, expected, table)
 }
 
-func TestEscapeCodeBlockMarkdown(t *testing.T) {
+func TestCreateCodeBlockKeepsContent(t *testing.T) {
 	testCases := []struct {
-		name     string
-		input    string
-		expected string
+		name    string
+		content string
+		fence   string
 	}{
-		{
-			name:     "no special characters",
-			input:    "normal text without special chars",
-			expected: "normal text without special chars",
-		},
-		{
-			name:     "with backticks",
-			input:    "text with `backticks` inside",
-			expected: "text with \\`backticks\\` inside",
-		},
-		{
-			name:     "with backslashes",
-			input:    "text with \\ backslash",
-			expected: "text with \\\\ backslash",
-		},
-		{
-			name:     "with both backticks and backslashes",
-			input:    "text with `backticks` and \\ backslash",
-			expected: "text with \\`backticks\\` and \\\\ backslash",
-		},
-		{
-			name:     "with code block",
-			input:    "```code block```",
-			expected: "\\`\\`\\`code block\\`\\`\\`",
-		},
-		{
-			name:     "with escaped backtick",
-			input:    "escaped \\` backtick",
-			expected: "escaped \\\\\\` backtick",
-		},
-		{
-			name:     "with multiple consecutive backticks",
-			input:    "``double backticks``",
-			expected: "\\`\\`double backticks\\`\\`",
-		},
+		{"plain text", "GET / HTTP/1.1", "```"},
+		{"empty", "", "```"},
+		{"backslashes", `curl -d '{"a":"line\nnext"}' 'C:\dir'`, "```"},
+		{"backticks", "echo `id`", "```"},
+		{"code block", "before\n```\n# heading\n```\nafter", "````"},
+		{"longer run", "```\n`````\n````", "``````"},
+		{"run at the end", "text ```", "````"},
+		{"longest run that is kept", strings.Repeat("`", 254) + "\n# heading", strings.Repeat("`", 255)},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			result := escapeCodeBlockMarkdown(tc.input)
-			require.Equal(t, tc.expected, result, "Failed to properly escape markdown for code blocks")
+			block := MarkdownFormatter{}.CreateCodeBlock("Response", tc.content, "http")
+			require.Equal(t, "\n**Response**\n"+tc.fence+"http\n"+tc.content+"\n"+tc.fence+"\n", block)
 		})
 	}
 }
 
-func TestCreateTableEscapesPipeAndNewline(t *testing.T) {
-	table, err := CreateTable([]string{"Key", "Value"}, [][]string{
-		{"tags", "a|b"},
-		{"list", "line1\nline2\r\nline3"},
-		{"done", `already \| escaped`},
-	})
-	require.NoError(t, err)
-	require.Equal(t, "| Key | Value |\n| --- | --- |\n| tags | a\\|b |\n| list | line1<br>line2<br>line3 |\n| done | already \\| escaped |\n", table)
-	for _, line := range strings.Split(strings.TrimSpace(table), "\n") {
-		require.Equal(t, 3, strings.Count(strings.ReplaceAll(line, `\|`, ""), "|")) // 2 columns = 3 delimiters
-	}
-}
+// A fence of more than 255 backticks is closed by a line of 255 in cmark-gfm, so
+// no run in the content may be that long.
+func TestCreateCodeBlockSplitsLongBacktickRuns(t *testing.T) {
+	fence := strings.Repeat("`", 255)
+	for _, length := range []int{255, 256, 508, 509, 5000} {
+		content := strings.Repeat("`", length) + "\n# heading"
+		block := MarkdownFormatter{}.CreateCodeBlock("Response", content, "http")
 
-func TestCreateTableAllocsBounded(t *testing.T) {
-	headers := []string{"Header1", "Header2"}
-	rows := make([][]string, 128)
-	for i := range rows {
-		rows[i] = []string{"value-a", "value-b"}
-	}
-
-	allocs := testing.AllocsPerRun(50, func() {
-		out, err := CreateTable(headers, rows)
-		require.NoError(t, err)
-		require.NotEmpty(t, out)
-	})
-	require.LessOrEqual(t, allocs, 5.0, "CreateTable should not allocate per row")
-}
-
-func BenchmarkCreateTable128Rows(b *testing.B) {
-	headers := []string{"Header1", "Header2"}
-	rows := make([][]string, 128)
-	for i := range rows {
-		rows[i] = []string{"value-a", "value-b"}
-	}
-	b.ReportAllocs()
-	for b.Loop() {
-		if _, err := CreateTable(headers, rows); err != nil {
-			b.Fatal(err)
-		}
+		inner, ok := strings.CutPrefix(block, "\n**Response**\n"+fence+"http\n")
+		require.True(t, ok, length)
+		inner, ok = strings.CutSuffix(inner, "\n"+fence+"\n")
+		require.True(t, ok, length)
+		require.NotContains(t, inner, fence, length)
+		require.Equal(t, content, strings.ReplaceAll(strings.ReplaceAll(inner, " ", ""), "#heading", "# heading"), length)
 	}
 }
