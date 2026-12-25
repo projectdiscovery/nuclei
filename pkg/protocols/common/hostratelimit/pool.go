@@ -620,8 +620,11 @@ func (p *PerHostRateLimitPool) EvictAll() {
 	// displace a tail entry whose requests are still waiting, and the displaced
 	// one is dropped without being stopped, so that waiter would outlive the
 	// release.
+	// The keys are read before forgetMu is taken: the cache's expiry goroutine
+	// runs the eviction callback, which takes forgetMu, under the cache lock.
+	keys := p.cache.Keys()
 	p.forgetMu.Lock()
-	for _, key := range p.cache.Keys() {
+	for _, key := range keys {
 		p.forgetting[key] = struct{}{}
 	}
 	p.forgetMu.Unlock()
