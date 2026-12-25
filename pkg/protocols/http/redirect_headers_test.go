@@ -27,6 +27,9 @@ func TestApplyAuthAndCustomHeadersAreMarkedForRedirect(t *testing.T) {
 	require.NoError(t, err)
 	req.Header.Set("X-Template", "keep")
 	req.Header.Set("X-API-Key", "old-template-value")
+	req.Header.Set("X-Secret-Dup", "same-value")
+	req.Header["x-probe"] = []string{"one"}
+	req.Header["X-Probe"] = []string{"two"}
 
 	generated := &generatedRequest{request: req}
 	request := &Request{
@@ -38,6 +41,7 @@ func TestApplyAuthAndCustomHeadersAreMarkedForRedirect(t *testing.T) {
 		authx.NewHeadersAuthStrategy(&authx.Secret{Headers: []authx.KV{
 			{Key: "X-API-Key", Value: "from-secret"},
 			{Key: "X-Other-Secret", Value: "secret"},
+			{Key: "X-Secret-Dup", Value: "same-value"},
 		}}),
 	}})
 	generated.attachRedirectSensitiveHeaders()
@@ -45,5 +49,19 @@ func TestApplyAuthAndCustomHeadersAreMarkedForRedirect(t *testing.T) {
 	require.Contains(t, generated.redirectSensitiveHeaders, "x-cli-header")
 	require.Contains(t, generated.redirectSensitiveHeaders, "x-api-key")
 	require.Contains(t, generated.redirectSensitiveHeaders, "x-other-secret")
+	require.Contains(t, generated.redirectSensitiveHeaders, "x-secret-dup", "a secrets header is marked even when its value matches the template")
 	require.NotContains(t, generated.redirectSensitiveHeaders, "x-template")
+	require.NotContains(t, generated.redirectSensitiveHeaders, "x-probe", "template-only headers must stay unmarked")
+	require.NotContains(t, generated.redirectSensitiveHeaders, "X-Probe", "case variants of template-only headers must stay unmarked")
+
+	// No strategies means no marked headers, even when the template carries
+	// differently cased keys in its header map.
+	plain, err := retryablehttp.NewRequest(http.MethodGet, "http://example.com/start", nil)
+	require.NoError(t, err)
+	plain.Header["x-probe"] = []string{"one"}
+	plain.Header["X-Probe"] = []string{"two"}
+	plainGenerated := &generatedRequest{request: plain}
+	plainGenerated.ApplyAuth(testHeaderAuthProvider{})
+	require.NotContains(t, plainGenerated.redirectSensitiveHeaders, "x-probe")
+	require.NotContains(t, plainGenerated.redirectSensitiveHeaders, "X-Probe")
 }

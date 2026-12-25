@@ -60,14 +60,14 @@ func TestStripRedirectSensitiveHeadersCaseVariantsAndHost(t *testing.T) {
 		"x-custom": {},
 	}))
 	destReq.Host = "example.com"
-	destReq.Header["x-api-key"] = []string{"unmarked"}
-	destReq.Header["x-custom"] = []string{"marked"}
+	destReq.Header["x-api-key"] = []string{"unmarked"} //nolint:staticcheck // test intentionally uses a noncanonical key
+	destReq.Header["x-custom"] = []string{"marked"}    //nolint:staticcheck // test intentionally uses a noncanonical key
 
 	stripRedirectSensitiveHeaders(destReq, []*http.Request{initialReq})
 
 	require.Empty(t, destReq.Host, "a user-supplied Host override must not follow the redirect")
-	require.Equal(t, []string{"unmarked"}, destReq.Header["x-api-key"])
-	require.Empty(t, destReq.Header["x-custom"], "marked header names match regardless of casing")
+	require.Equal(t, []string{"unmarked"}, destReq.Header["x-api-key"])                            //nolint:staticcheck // test intentionally uses a noncanonical key
+	require.Empty(t, destReq.Header["x-custom"], "marked header names match regardless of casing") //nolint:staticcheck // test intentionally uses a noncanonical key
 }
 
 func TestRedirectSensitiveHeadersInHTTPClient(t *testing.T) {
