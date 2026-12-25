@@ -1059,14 +1059,17 @@ executionLoop:
 					request.options.RegisterInteractshRequest(sliceutil.Dedupe(allOASTUrls), requestData)
 					gotMatches = request.options.Interactsh.AlreadyMatched(requestData)
 				}
-				// Add the extracts to the dynamic values if any.
+				// Add the extracts to the dynamic values if any. This runs even when
+				// the operators produced no result: a response whose json values are
+				// all null extracts nothing, and that has to clear the values an
+				// earlier response produced instead of leaving them in place.
 				if event.OperatorsResult != nil {
 					gotMatches = event.OperatorsResult.Matched
-					extractedDynamicValues = generators.MergeMapsMany(
-						request.extractCurrentDynamicValues(event, generator.currentIndex),
-						extractedDynamicValues,
-					)
 				}
+				extractedDynamicValues = mergeExtractedDynamicValues(
+					extractedDynamicValues,
+					request.extractCurrentDynamicValues(event, generator.currentIndex),
+				)
 				// Note: This is a race condition prone zone i.e when request has interactsh_matchers
 				// Interactsh.RequestEvent tries to access/update output.InternalWrappedEvent depending on logic
 				// to avoid conflicts with `callback` mutex is used here and in Interactsh.RequestEvent
@@ -1758,9 +1761,12 @@ func (request *Request) extractCurrentDynamicValues(event *output.InternalWrappe
 			// A json extractor that yields nothing saw a null or a key the
 			// response does not carry. Keep the name in the map with no values so
 			// the caller clears what an earlier response extracted instead of
-			// sending that value again.
-			if _, ok := values[extractor.Name]; !ok {
-				values[extractor.Name] = []string{}
+			// sending that value again. A part the event does not carry says
+			// nothing about the response, so it is not a clear.
+			if _, ok := request.getMatchPart(extractor.Part, event.InternalEvent); ok {
+				if _, ok := values[extractor.Name]; !ok {
+					values[extractor.Name] = []string{}
+				}
 			}
 		}
 	}
@@ -1768,6 +1774,35 @@ func (request *Request) extractCurrentDynamicValues(event *output.InternalWrappe
 		values[key] = sliceutil.Dedupe(extracted)
 	}
 	return values
+}
+
+// mergeExtractedDynamicValues merges the values a response extracted into the
+// ones collected so far. It keeps a name that was extracted with no values,
+// which is how a null clears the value an earlier response produced:
+// generators.MergeMapsMany writes a key only while iterating its values, so the
+// marker would disappear there and the stale value would survive.
+func mergeExtractedDynamicValues(collected, fresh map[string][]string) map[string][]string {
+	if len(fresh) == 0 {
+		return collected
+	}
+	merged := make(map[string][]string, len(collected)+len(fresh))
+	for key, values := range fresh {
+		if len(values) == 0 {
+			merged[key] = []string{}
+			continue
+		}
+		merged[key] = append(merged[key], values...)
+	}
+	for key, values := range collected {
+		if len(values) == 0 {
+			if _, ok := merged[key]; !ok {
+				merged[key] = []string{}
+			}
+			continue
+		}
+		merged[key] = append(merged[key], values...)
+	}
+	return merged
 }
 
 func extractorAppliesToRequest(part string, requestIndex int) bool {

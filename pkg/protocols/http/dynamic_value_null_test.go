@@ -37,3 +37,25 @@ func TestExpandDynamicValueContextsKeepsAnExtractedValue(t *testing.T) {
 	require.Len(t, contexts, 1)
 	require.Equal(t, "xyz", contexts[0].values["token"])
 }
+
+// The clear marker has to survive the merge that carries it from the extractor
+// to the context. generators.MergeMapsMany writes a key only while iterating
+// its values, so a name with no values used to disappear there and the value an
+// earlier response extracted stayed in place.
+func TestMergeExtractedDynamicValuesKeepsAClearMarker(t *testing.T) {
+	merged := mergeExtractedDynamicValues(nil, map[string][]string{"token": {}})
+
+	require.Contains(t, merged, "token")
+	require.Empty(t, merged["token"])
+}
+
+// A name that carries a value still merges the way it did, newest first.
+func TestMergeExtractedDynamicValuesKeepsValues(t *testing.T) {
+	merged := mergeExtractedDynamicValues(
+		map[string][]string{"token": {"old"}},
+		map[string][]string{"token": {"new"}, "other": {"x"}},
+	)
+
+	require.Equal(t, []string{"new", "old"}, merged["token"])
+	require.Equal(t, []string{"x"}, merged["other"])
+}
