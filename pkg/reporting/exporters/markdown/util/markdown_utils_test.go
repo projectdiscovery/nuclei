@@ -140,3 +140,45 @@ func TestCreateCodeBlockSplitsLongBacktickRuns(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateTableEscapesPipeAndNewline(t *testing.T) {
+	table, err := CreateTable([]string{"Key", "Value"}, [][]string{
+		{"tags", "a|b"},
+		{"list", "line1\nline2\r\nline3"},
+		{"done", `already \| escaped`},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "| Key | Value |\n| --- | --- |\n| tags | a\\|b |\n| list | line1<br>line2<br>line3 |\n| done | already \\| escaped |\n", table)
+	for _, line := range strings.Split(strings.TrimSpace(table), "\n") {
+		require.Equal(t, 3, strings.Count(strings.ReplaceAll(line, `\|`, ""), "|")) // 2 columns = 3 delimiters
+	}
+}
+
+func TestCreateTableAllocsBounded(t *testing.T) {
+	headers := []string{"Header1", "Header2"}
+	rows := make([][]string, 128)
+	for i := range rows {
+		rows[i] = []string{"value-a", "value-b"}
+	}
+
+	allocs := testing.AllocsPerRun(50, func() {
+		out, err := CreateTable(headers, rows)
+		require.NoError(t, err)
+		require.NotEmpty(t, out)
+	})
+	require.LessOrEqual(t, allocs, 5.0, "CreateTable should not allocate per row")
+}
+
+func BenchmarkCreateTable128Rows(b *testing.B) {
+	headers := []string{"Header1", "Header2"}
+	rows := make([][]string, 128)
+	for i := range rows {
+		rows[i] = []string{"value-a", "value-b"}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := CreateTable(headers, rows); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
