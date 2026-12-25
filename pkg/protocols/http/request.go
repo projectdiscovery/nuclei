@@ -1626,9 +1626,14 @@ func expandDynamicValueContexts(parent dynamicValueContext, extracted map[string
 	}
 
 	nextValues := make(map[string][]string, len(extracted))
+	cleared := make(map[string]struct{})
 	for key, values := range extracted {
 		values = sliceutil.Dedupe(values)
 		if len(values) == 0 {
+			// Nothing was extracted for this name: the response carried a null or
+			// no such key. Drop the value an earlier response produced, so a step
+			// that uses the name is unresolved instead of sending a stale value.
+			cleared[key] = struct{}{}
 			continue
 		}
 
@@ -1655,7 +1660,19 @@ func expandDynamicValueContexts(parent dynamicValueContext, extracted map[string
 		}
 	}
 	if len(nextValues) == 0 {
-		return []dynamicValueContext{parent}
+		if len(cleared) == 0 {
+			return []dynamicValueContext{parent}
+		}
+		values := generators.CopyMap(parent.values)
+		for key := range cleared {
+			delete(values, key)
+		}
+		return []dynamicValueContext{{
+			values:   values,
+			seen:     parent.seen,
+			previous: cloneInternalEvent(parent.previous),
+			history:  maps.Clone(parent.history),
+		}}
 	}
 
 	seen := cloneSeenValues(parent.seen)
@@ -1670,8 +1687,12 @@ func expandDynamicValueContexts(parent dynamicValueContext, extracted map[string
 
 	var contexts []dynamicValueContext
 	operators.MakeDynamicValuesCallback(nextValues, iterateAll, func(values map[string]interface{}) bool {
+		merged := generators.MergeMaps(parent.values, values)
+		for key := range cleared {
+			delete(merged, key)
+		}
 		contexts = append(contexts, dynamicValueContext{
-			values:   generators.MergeMaps(parent.values, values),
+			values:   merged,
 			seen:     seen,
 			previous: cloneInternalEvent(parent.previous),
 			history:  maps.Clone(parent.history),
@@ -1729,8 +1750,18 @@ func (request *Request) extractCurrentDynamicValues(event *output.InternalWrappe
 			}
 			continue
 		}
-		for value := range request.Extract(event.InternalEvent, extractor) {
+		extractedValues := request.Extract(event.InternalEvent, extractor)
+		for value := range extractedValues {
 			values[extractor.Name] = append(values[extractor.Name], value)
+		}
+		if len(extractedValues) == 0 && extractor.GetType() == extractors.JSONExtractor {
+			// A json extractor that yields nothing saw a null or a key the
+			// response does not carry. Keep the name in the map with no values so
+			// the caller clears what an earlier response extracted instead of
+			// sending that value again.
+			if _, ok := values[extractor.Name]; !ok {
+				values[extractor.Name] = []string{}
+			}
 		}
 	}
 	for key, extracted := range values {
