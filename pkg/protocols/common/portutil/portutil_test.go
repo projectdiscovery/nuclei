@@ -13,9 +13,12 @@ func TestResolvePort(t *testing.T) {
 		wantErr  bool
 	}{
 		{input: "80", expected: "80"},
+		{input: "+80", expected: "80"},
+		{input: "00080", expected: "80"},
 		{input: "443", expected: "443"},
 		{input: "1", expected: "1"},
 		{input: "65535", expected: "65535"},
+		{input: "065535", expected: "65535"},
 		{input: "ftp", expected: "21"},
 		{input: "ssh", expected: "22"},
 		{input: "smtp", expected: "25"},
@@ -26,6 +29,7 @@ func TestResolvePort(t *testing.T) {
 		{input: "postgres", expected: "5432"},
 		{input: "rdp", expected: "3389"},
 		{input: "0", wantErr: true},
+		{input: "-80", wantErr: true},
 		{input: "65536", wantErr: true},
 		{input: "nonsense", wantErr: true},
 		{input: "", wantErr: true},
