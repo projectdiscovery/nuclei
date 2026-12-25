@@ -117,16 +117,26 @@ func TestCreateCodeBlockKeepsContent(t *testing.T) {
 // A fence of more than 255 backticks is closed by a line of 255 in cmark-gfm, so
 // no run in the content may be that long.
 func TestCreateCodeBlockSplitsLongBacktickRuns(t *testing.T) {
-	fence := strings.Repeat("`", 255)
-	for _, length := range []int{255, 256, 508, 509, 5000} {
-		content := strings.Repeat("`", length) + "\n# heading"
-		block := MarkdownFormatter{}.CreateCodeBlock("Response", content, "http")
+	run := func(length int) string { return strings.Repeat("`", length) }
+	testCases := []struct {
+		name     string
+		content  string
+		expected string
+	}{
+		{"one too many", run(255) + "\n# heading", run(254) + " `\n# heading"},
+		{"two full runs", run(508) + "\n# heading", run(254) + " " + run(254) + "\n# heading"},
+		{"three runs", run(509), run(254) + " " + run(254) + " `"},
+		{
+			"only the run that is too long",
+			"a  b\n" + run(254) + "\n" + run(255) + "\n" + run(3) + " c",
+			"a  b\n" + run(254) + "\n" + run(254) + " `\n" + run(3) + " c",
+		},
+	}
 
-		inner, ok := strings.CutPrefix(block, "\n**Response**\n"+fence+"http\n")
-		require.True(t, ok, length)
-		inner, ok = strings.CutSuffix(inner, "\n"+fence+"\n")
-		require.True(t, ok, length)
-		require.NotContains(t, inner, fence, length)
-		require.Equal(t, content, strings.ReplaceAll(strings.ReplaceAll(inner, " ", ""), "#heading", "# heading"), length)
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			block := MarkdownFormatter{}.CreateCodeBlock("Response", tc.content, "http")
+			require.Equal(t, "\n**Response**\n"+run(255)+"http\n"+tc.expected+"\n"+run(255)+"\n", block)
+		})
 	}
 }

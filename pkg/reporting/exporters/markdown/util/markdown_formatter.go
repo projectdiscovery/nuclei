@@ -43,11 +43,30 @@ const maxBacktickRun = 254
 func fenceContent(content string) (string, string) {
 	longest := longestBacktickRun(content)
 	if longest > maxBacktickRun {
-		part := strings.Repeat("`", maxBacktickRun)
-		content = strings.ReplaceAll(content, part, part+" ")
+		content = splitBacktickRuns(content)
 		longest = maxBacktickRun
 	}
 	return content, strings.Repeat("`", max(3, longest+1))
+}
+
+// splitBacktickRuns puts a space after every maxBacktickRun backticks of a run
+// that goes on. Shorter runs and the rest of the text stay as they are.
+func splitBacktickRuns(text string) string {
+	var builder strings.Builder
+	run := 0
+	for i := 0; i < len(text); i++ {
+		switch {
+		case text[i] != '`':
+			run = 0
+		case run == maxBacktickRun:
+			builder.WriteByte(' ')
+			run = 1
+		default:
+			run++
+		}
+		builder.WriteByte(text[i])
+	}
+	return builder.String()
 }
 
 func longestBacktickRun(text string) int {
