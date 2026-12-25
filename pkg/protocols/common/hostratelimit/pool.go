@@ -635,6 +635,16 @@ func (p *PerHostRateLimitPool) EvictAll() {
 		}
 	}
 	p.cache.Purge()
+	// A host the expiry goroutine removed between the snapshot and the marking
+	// went to the tail, which is purged below, and its marker was never
+	// consumed. Clear what is left so it cannot release the next limiter that
+	// host gets. EvictHost and dropLocked run under p.mu, so every marker left
+	// for these keys is one this call wrote.
+	p.forgetMu.Lock()
+	for _, key := range keys {
+		delete(p.forgetting, key)
+	}
+	p.forgetMu.Unlock()
 	p.retained.purge()
 }
 
