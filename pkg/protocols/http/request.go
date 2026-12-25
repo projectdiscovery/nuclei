@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"io"
@@ -1060,14 +1061,17 @@ executionLoop:
 					request.options.RegisterInteractshRequest(sliceutil.Dedupe(allOASTUrls), requestData)
 					gotMatches = request.options.Interactsh.AlreadyMatched(requestData)
 				}
-				// Add the extracts to the dynamic values if any.
+				// Add the extracts to the dynamic values if any. This runs even when
+				// the operators produced no result: a response whose json values are
+				// all null extracts nothing, and that has to clear the values an
+				// earlier response produced instead of leaving them in place.
 				if event.OperatorsResult != nil {
 					gotMatches = event.OperatorsResult.Matched
-					extractedDynamicValues = generators.MergeMapsMany(
-						request.extractCurrentDynamicValues(event, generator.currentIndex),
-						extractedDynamicValues,
-					)
 				}
+				extractedDynamicValues = mergeExtractedDynamicValues(
+					extractedDynamicValues,
+					request.extractCurrentDynamicValues(event, generator.currentIndex),
+				)
 				// Note: This is a race condition prone zone i.e when request has interactsh_matchers
 				// Interactsh.RequestEvent tries to access/update output.InternalWrappedEvent depending on logic
 				// to avoid conflicts with `callback` mutex is used here and in Interactsh.RequestEvent
@@ -1627,9 +1631,14 @@ func expandDynamicValueContexts(parent dynamicValueContext, extracted map[string
 	}
 
 	nextValues := make(map[string][]string, len(extracted))
+	cleared := make(map[string]struct{})
 	for key, values := range extracted {
 		values = sliceutil.Dedupe(values)
 		if len(values) == 0 {
+			// Nothing was extracted for this name: the response carried a null or
+			// no such key. Drop the value an earlier response produced, so a step
+			// that uses the name is unresolved instead of sending a stale value.
+			cleared[key] = struct{}{}
 			continue
 		}
 
@@ -1656,7 +1665,19 @@ func expandDynamicValueContexts(parent dynamicValueContext, extracted map[string
 		}
 	}
 	if len(nextValues) == 0 {
-		return []dynamicValueContext{parent}
+		if len(cleared) == 0 {
+			return []dynamicValueContext{parent}
+		}
+		values := generators.CopyMap(parent.values)
+		for key := range cleared {
+			delete(values, key)
+		}
+		return []dynamicValueContext{{
+			values:   values,
+			seen:     parent.seen,
+			previous: cloneInternalEvent(parent.previous),
+			history:  maps.Clone(parent.history),
+		}}
 	}
 
 	seen := cloneSeenValues(parent.seen)
@@ -1671,8 +1692,12 @@ func expandDynamicValueContexts(parent dynamicValueContext, extracted map[string
 
 	var contexts []dynamicValueContext
 	operators.MakeDynamicValuesCallback(nextValues, iterateAll, func(values map[string]interface{}) bool {
+		merged := generators.MergeMaps(parent.values, values)
+		for key := range cleared {
+			delete(merged, key)
+		}
 		contexts = append(contexts, dynamicValueContext{
-			values:   generators.MergeMaps(parent.values, values),
+			values:   merged,
 			seen:     seen,
 			previous: cloneInternalEvent(parent.previous),
 			history:  maps.Clone(parent.history),
@@ -1730,14 +1755,66 @@ func (request *Request) extractCurrentDynamicValues(event *output.InternalWrappe
 			}
 			continue
 		}
-		for value := range request.Extract(event.InternalEvent, extractor) {
+		extractedValues := request.Extract(event.InternalEvent, extractor)
+		for value := range extractedValues {
 			values[extractor.Name] = append(values[extractor.Name], value)
+		}
+		if len(extractedValues) == 0 && extractor.GetType() == extractors.JSONExtractor {
+			// A json extractor that yields nothing saw a null or a key the
+			// response does not carry. Keep the name in the map with no values so
+			// the caller clears what an earlier response extracted instead of
+			// sending that value again. A part the event does not carry says
+			// nothing about the response, so it is not a clear.
+			// Only a part that parses as JSON says anything about a null. A
+			// response that is not JSON extracts nothing for a different reason,
+			// and must not clear a value an earlier response produced.
+			if part, ok := request.getMatchPart(extractor.Part, event.InternalEvent); ok && json.Valid([]byte(part)) {
+				if _, ok := values[extractor.Name]; !ok {
+					values[extractor.Name] = []string{}
+				}
+			}
 		}
 	}
 	for key, extracted := range values {
 		values[key] = sliceutil.Dedupe(extracted)
 	}
 	return values
+}
+
+// mergeExtractedDynamicValues merges the values a response extracted into the
+// ones collected so far. The callbacks arrive from the final response back
+// through its redirects, so collected holds the newer responses and fresh the
+// older one: chronology decides a clear. A null from an older redirect does not
+// clear a value the final response produced, and a clear from the final response
+// is not undone by an older value. A name extracted with no values has to
+// survive the merge, because generators.MergeMapsMany writes a key only while
+// iterating its values and would drop the clear.
+func mergeExtractedDynamicValues(collected, fresh map[string][]string) map[string][]string {
+	if len(fresh) == 0 {
+		return collected
+	}
+	merged := make(map[string][]string, len(collected)+len(fresh))
+	for key, values := range fresh {
+		newer, hasNewer := collected[key]
+		switch {
+		case len(values) == 0 && hasNewer && len(newer) > 0:
+			merged[key] = newer
+		case len(values) == 0:
+			merged[key] = []string{}
+		case hasNewer && len(newer) == 0:
+			merged[key] = []string{}
+		default:
+			merged[key] = append(merged[key], values...)
+			merged[key] = append(merged[key], newer...)
+		}
+	}
+	for key, values := range collected {
+		if _, ok := merged[key]; ok {
+			continue
+		}
+		merged[key] = values
+	}
+	return merged
 }
 
 func extractorAppliesToRequest(part string, requestIndex int) bool {
