@@ -60,12 +60,24 @@ func TestMergeExtractedDynamicValuesKeepsValues(t *testing.T) {
 	require.Equal(t, []string{"x"}, merged["other"])
 }
 
-// The current response decides: a name it cleared must not come back from an
-// earlier hop of a redirect chain or an earlier request.
-func TestMergeExtractedDynamicValuesLetsAClearBeatAnEarlierHop(t *testing.T) {
+// The callbacks arrive from the final response back through its redirects, so a
+// null in an older redirect must not clear the value the final response
+// produced.
+func TestMergeExtractedDynamicValuesKeepsTheFinalResponsesValue(t *testing.T) {
 	merged := mergeExtractedDynamicValues(
 		map[string][]string{"token": {"abc"}},
 		map[string][]string{"token": {}},
+	)
+
+	require.Equal(t, []string{"abc"}, merged["token"])
+}
+
+// The other way round, a clear from the final response is not undone by a value
+// an older redirect carried.
+func TestMergeExtractedDynamicValuesKeepsAFinalClear(t *testing.T) {
+	merged := mergeExtractedDynamicValues(
+		map[string][]string{"token": {}},
+		map[string][]string{"token": {"older"}},
 	)
 
 	require.Contains(t, merged, "token")

@@ -1781,37 +1781,37 @@ func (request *Request) extractCurrentDynamicValues(event *output.InternalWrappe
 }
 
 // mergeExtractedDynamicValues merges the values a response extracted into the
-// ones collected so far. It keeps a name that was extracted with no values,
-// which is how a null clears the value an earlier response produced:
-// generators.MergeMapsMany writes a key only while iterating its values, so the
-// marker would disappear there and the stale value would survive.
+// ones collected so far. The callbacks arrive from the final response back
+// through its redirects, so collected holds the newer responses and fresh the
+// older one: chronology decides a clear. A null from an older redirect does not
+// clear a value the final response produced, and a clear from the final response
+// is not undone by an older value. A name extracted with no values has to
+// survive the merge, because generators.MergeMapsMany writes a key only while
+// iterating its values and would drop the clear.
 func mergeExtractedDynamicValues(collected, fresh map[string][]string) map[string][]string {
 	if len(fresh) == 0 {
 		return collected
 	}
 	merged := make(map[string][]string, len(collected)+len(fresh))
-	clearedNow := make(map[string]struct{}, len(fresh))
 	for key, values := range fresh {
-		if len(values) == 0 {
+		newer, hasNewer := collected[key]
+		switch {
+		case len(values) == 0 && hasNewer && len(newer) > 0:
+			merged[key] = newer
+		case len(values) == 0:
 			merged[key] = []string{}
-			clearedNow[key] = struct{}{}
-			continue
+		case hasNewer && len(newer) == 0:
+			merged[key] = []string{}
+		default:
+			merged[key] = append(merged[key], values...)
+			merged[key] = append(merged[key], newer...)
 		}
-		merged[key] = append(merged[key], values...)
 	}
 	for key, values := range collected {
-		// The current response cleared this name: an earlier hop of a redirect
-		// chain, or an earlier request, must not put the value back.
-		if _, cleared := clearedNow[key]; cleared {
+		if _, ok := merged[key]; ok {
 			continue
 		}
-		if len(values) == 0 {
-			if _, ok := merged[key]; !ok {
-				merged[key] = []string{}
-			}
-			continue
-		}
-		merged[key] = append(merged[key], values...)
+		merged[key] = values
 	}
 	return merged
 }
