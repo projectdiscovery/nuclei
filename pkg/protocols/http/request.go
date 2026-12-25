@@ -1959,6 +1959,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	if cookieFuzzing {
 		restoreFuzzedCookieFields(generatedRequest.request.Request, fuzzed.FuzzedKeys)
 	}
+	generatedRequest.attachRedirectSensitiveHeaders()
 
 	var formedURL string
 	var hostname string
@@ -2868,12 +2869,14 @@ func (request *Request) setCustomHeaders(req *generatedRequest) {
 			// lowercase?
 			if kk == "Host" {
 				req.request.Host = vv
+				req.markRedirectSensitiveHeader(k)
 
 				continue
 			}
 
 			req.request.Header[kk] = []string{vv}
 		}
+		req.markRedirectSensitiveHeader(k)
 	}
 }
 

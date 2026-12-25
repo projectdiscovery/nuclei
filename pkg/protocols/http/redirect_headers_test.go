@@ -1,0 +1,67 @@
+package http
+
+import (
+	"net/http"
+	"net/url"
+	"testing"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
+	"github.com/projectdiscovery/retryablehttp-go"
+	urlutil "github.com/projectdiscovery/utils/url"
+	"github.com/stretchr/testify/require"
+)
+
+type testHeaderAuthProvider struct {
+	strategies []authx.AuthStrategy
+}
+
+func (p testHeaderAuthProvider) LookupAddr(string) []authx.AuthStrategy       { return p.strategies }
+func (p testHeaderAuthProvider) LookupURL(*url.URL) []authx.AuthStrategy      { return p.strategies }
+func (p testHeaderAuthProvider) LookupURLX(*urlutil.URL) []authx.AuthStrategy { return p.strategies }
+func (p testHeaderAuthProvider) GetTemplatePaths() []string                   { return nil }
+func (p testHeaderAuthProvider) PreFetchSecrets() error                       { return nil }
+
+func TestApplyAuthAndCustomHeadersAreMarkedForRedirect(t *testing.T) {
+	req, err := retryablehttp.NewRequest(http.MethodGet, "http://example.com/start", nil)
+	require.NoError(t, err)
+	req.Header.Set("X-Template", "keep")
+	req.Header.Set("X-API-Key", "old-template-value")
+	req.Header.Set("X-Secret-Dup", "same-value")
+	req.Header["x-probe"] = []string{"one"}
+	req.Header["X-Probe"] = []string{"two"}
+
+	generated := &generatedRequest{request: req}
+	request := &Request{
+		customHeaders: map[string]string{"X-CLI-Header": "from-cli"},
+		options:       &protocols.ExecutorOptions{},
+	}
+	request.setCustomHeaders(generated)
+	generated.ApplyAuth(testHeaderAuthProvider{strategies: []authx.AuthStrategy{
+		authx.NewHeadersAuthStrategy(&authx.Secret{Headers: []authx.KV{
+			{Key: "X-API-Key", Value: "from-secret"},
+			{Key: "X-Other-Secret", Value: "secret"},
+			{Key: "X-Secret-Dup", Value: "same-value"},
+		}}),
+	}})
+	generated.attachRedirectSensitiveHeaders()
+
+	require.Contains(t, generated.redirectSensitiveHeaders, "x-cli-header")
+	require.Contains(t, generated.redirectSensitiveHeaders, "x-api-key")
+	require.Contains(t, generated.redirectSensitiveHeaders, "x-other-secret")
+	require.Contains(t, generated.redirectSensitiveHeaders, "x-secret-dup", "a secrets header is marked even when its value matches the template")
+	require.NotContains(t, generated.redirectSensitiveHeaders, "x-template")
+	require.NotContains(t, generated.redirectSensitiveHeaders, "x-probe", "template-only headers must stay unmarked")
+	require.NotContains(t, generated.redirectSensitiveHeaders, "X-Probe", "case variants of template-only headers must stay unmarked")
+
+	// No strategies means no marked headers, even when the template carries
+	// differently cased keys in its header map.
+	plain, err := retryablehttp.NewRequest(http.MethodGet, "http://example.com/start", nil)
+	require.NoError(t, err)
+	plain.Header["x-probe"] = []string{"one"}
+	plain.Header["X-Probe"] = []string{"two"}
+	plainGenerated := &generatedRequest{request: plain}
+	plainGenerated.ApplyAuth(testHeaderAuthProvider{})
+	require.NotContains(t, plainGenerated.redirectSensitiveHeaders, "x-probe")
+	require.NotContains(t, plainGenerated.redirectSensitiveHeaders, "X-Probe")
+}

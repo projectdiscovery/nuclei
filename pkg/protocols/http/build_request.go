@@ -12,6 +12,7 @@ import (
 
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider"
+	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
 	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
@@ -101,6 +102,9 @@ type generatedRequest struct {
 	historyKeys []string
 
 	fuzzGeneratedRequest fuzz.GeneratedRequest
+	// redirectSensitiveHeaders are header names supplied by -H or a secrets
+	// file. They must not follow a redirect to another host.
+	redirectSensitiveHeaders map[string]struct{}
 }
 
 // setReqURLPattern sets the url request pattern for the generated request
@@ -137,6 +141,9 @@ func (g *generatedRequest) ApplyAuth(provider authprovider.AuthProvider) {
 	if g.request != nil {
 		authStrategies := provider.LookupURLX(g.request.URL)
 		for _, strategy := range authStrategies {
+			for _, name := range authx.HeaderNames(strategy) {
+				g.markRedirectSensitiveHeader(name)
+			}
 			strategy.ApplyOnRR(g.request)
 		}
 	}
@@ -150,6 +157,9 @@ func (g *generatedRequest) ApplyAuth(provider authprovider.AuthProvider) {
 		// here we need to apply it custom because we don't have a standard/official
 		// rawhttp request format ( which we probably should have )
 		for _, strategy := range authStrategies {
+			for _, name := range authx.HeaderNames(strategy) {
+				g.markRedirectSensitiveHeader(name)
+			}
 			g.rawRequest.ApplyAuthStrategy(strategy)
 		}
 	}
