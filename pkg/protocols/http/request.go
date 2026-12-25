@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"io"
@@ -1763,7 +1764,10 @@ func (request *Request) extractCurrentDynamicValues(event *output.InternalWrappe
 			// the caller clears what an earlier response extracted instead of
 			// sending that value again. A part the event does not carry says
 			// nothing about the response, so it is not a clear.
-			if _, ok := request.getMatchPart(extractor.Part, event.InternalEvent); ok {
+			// Only a part that parses as JSON says anything about a null. A
+			// response that is not JSON extracts nothing for a different reason,
+			// and must not clear a value an earlier response produced.
+			if part, ok := request.getMatchPart(extractor.Part, event.InternalEvent); ok && json.Valid([]byte(part)) {
 				if _, ok := values[extractor.Name]; !ok {
 					values[extractor.Name] = []string{}
 				}
@@ -1786,14 +1790,21 @@ func mergeExtractedDynamicValues(collected, fresh map[string][]string) map[strin
 		return collected
 	}
 	merged := make(map[string][]string, len(collected)+len(fresh))
+	clearedNow := make(map[string]struct{}, len(fresh))
 	for key, values := range fresh {
 		if len(values) == 0 {
 			merged[key] = []string{}
+			clearedNow[key] = struct{}{}
 			continue
 		}
 		merged[key] = append(merged[key], values...)
 	}
 	for key, values := range collected {
+		// The current response cleared this name: an earlier hop of a redirect
+		// chain, or an earlier request, must not put the value back.
+		if _, cleared := clearedNow[key]; cleared {
+			continue
+		}
 		if len(values) == 0 {
 			if _, ok := merged[key]; !ok {
 				merged[key] = []string{}
