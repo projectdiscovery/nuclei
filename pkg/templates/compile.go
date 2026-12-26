@@ -257,9 +257,19 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 		// include cannot be resolved at scan time. The bytes of the file as
 		// written are what the signature covers, so an include cannot carry
 		// unsigned content past the check.
+		asWritten := data
 		data, err = preprocessTemplateIncludes(data, filePath)
 		if err != nil {
 			return nil, err
+		}
+		// a template that is signed cannot be verified once an include has
+		// changed its content: the included file is not part of the bytes that
+		// were signed. Saying so is better than the verification failure that
+		// reads like a corrupted file.
+		if !bytes.Equal(data, asWritten) {
+			if signature, _ := signer.ExtractSignatureAndContent(asWritten); len(signature) > 0 {
+				return nil, errkit.Newf("template %s is signed and carries include directives: the included content is not part of the signed bytes, so the template cannot be verified", filePath)
+			}
 		}
 
 		template, cacheableTemplate, err = parseTemplateFromData(data, preprocessor, options, false)
