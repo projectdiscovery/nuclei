@@ -19,6 +19,10 @@ type FileAuthProvider struct {
 	compiled         map[*regexp.Regexp][]authx.AuthStrategy
 	compiledPatterns map[string]*regexp.Regexp
 	domains          map[string][]authx.AuthStrategy
+	// patternOrder keeps the compiled patterns in the order the secrets file
+	// declares them, so a host several secrets match gets their strategies in
+	// that order instead of the order a map happens to iterate in.
+	patternOrder []*regexp.Regexp
 }
 
 // NewFileAuthProvider creates a new file based auth provider
@@ -56,40 +60,9 @@ func NewFileAuthProvider(path string, callback authx.LazyFetchSecret) (AuthProvi
 
 // init initializes the file auth provider
 func (f *FileAuthProvider) init() {
-	for _, _secret := range f.store.Secrets {
-		secret := _secret // allocate copy of pointer
-		if len(secret.DomainsRegex) > 0 {
-			seenRegex := make(map[string]struct{}, len(secret.DomainsRegex))
-			for _, domain := range secret.DomainsRegex {
-				if _, dup := seenRegex[domain]; dup {
-					continue
-				}
-				seenRegex[domain] = struct{}{}
-				if f.compiled == nil {
-					f.compiled = make(map[*regexp.Regexp][]authx.AuthStrategy)
-				}
-				compiled := f.compileRegex(domain)
-				if compiled == nil {
-					continue
-				}
-				f.compiled[compiled] = append(f.compiled[compiled], secret.GetStrategy())
-			}
-		}
-		seenDomains := make(map[string]struct{}, len(secret.Domains))
-		for _, domain := range secret.Domains {
-			if f.domains == nil {
-				f.domains = make(map[string][]authx.AuthStrategy)
-			}
-			domain = strings.TrimSpace(domain)
-			domain = strings.TrimSuffix(domain, ":80")
-			domain = strings.TrimSuffix(domain, ":443")
-			key := strings.ToLower(domain)
-			if _, dup := seenDomains[key]; dup {
-				continue
-			}
-			seenDomains[key] = struct{}{}
-			f.domains[domain] = append(f.domains[domain], secret.GetStrategy())
-		}
+	for i := range f.store.Secrets {
+		secret := &f.store.Secrets[i]
+		f.addSecret(secret, secret.GetStrategy())
 	}
 	for _, dynamic := range f.store.Dynamic {
 		var secrets []*authx.Secret
@@ -103,44 +76,63 @@ func (f *FileAuthProvider) init() {
 		}
 
 		for _, secret := range secrets {
-			strategy := &authx.DynamicAuthStrategy{
+			f.addSecret(secret, &authx.DynamicAuthStrategy{
 				Dynamic: dynamic,
 				Secret:  secret,
-			}
-
-			seenRegex := make(map[string]struct{}, len(secret.DomainsRegex))
-			for _, domain := range secret.DomainsRegex {
-				if _, dup := seenRegex[domain]; dup {
-					continue
-				}
-				seenRegex[domain] = struct{}{}
-				if f.compiled == nil {
-					f.compiled = make(map[*regexp.Regexp][]authx.AuthStrategy)
-				}
-				compiled := f.compileRegex(domain)
-				if compiled == nil {
-					continue
-				}
-				f.compiled[compiled] = append(f.compiled[compiled], strategy)
-			}
-
-			seenDomains := make(map[string]struct{}, len(secret.Domains))
-			for _, domain := range secret.Domains {
-				if f.domains == nil {
-					f.domains = make(map[string][]authx.AuthStrategy)
-				}
-				domain = strings.TrimSpace(domain)
-				domain = strings.TrimSuffix(domain, ":80")
-				domain = strings.TrimSuffix(domain, ":443")
-				key := strings.ToLower(domain)
-				if _, dup := seenDomains[key]; dup {
-					continue
-				}
-				seenDomains[key] = struct{}{}
-				f.domains[domain] = append(f.domains[domain], strategy)
-			}
+			})
 		}
 	}
+}
+
+// addSecret registers one secret's strategy for each domain and domain regex it
+// declares. A secret that names the same host or pattern twice registers once.
+func (f *FileAuthProvider) addSecret(secret *authx.Secret, strategy authx.AuthStrategy) {
+	seenRegex := make(map[string]struct{}, len(secret.DomainsRegex))
+	for _, pattern := range secret.DomainsRegex {
+		if _, dup := seenRegex[pattern]; dup {
+			continue
+		}
+		seenRegex[pattern] = struct{}{}
+		f.addPattern(pattern, strategy)
+	}
+
+	seenDomains := make(map[string]struct{}, len(secret.Domains))
+	for _, domain := range secret.Domains {
+		key := strings.ToLower(hostOnly(domain))
+		if _, dup := seenDomains[key]; dup {
+			continue
+		}
+		seenDomains[key] = struct{}{}
+		f.addDomain(key, strategy)
+	}
+}
+
+// addPattern registers strategy for a domain regex, once per pattern, in the
+// order the secrets file declares them.
+func (f *FileAuthProvider) addPattern(pattern string, strategy authx.AuthStrategy) {
+	compiled := f.compileRegex(pattern)
+	if compiled == nil {
+		return
+	}
+	if f.compiled == nil {
+		f.compiled = make(map[*regexp.Regexp][]authx.AuthStrategy)
+	}
+	if _, seen := f.compiled[compiled]; !seen {
+		f.patternOrder = append(f.patternOrder, compiled)
+	}
+	f.compiled[compiled] = append(f.compiled[compiled], strategy)
+}
+
+// addDomain registers strategy for a declared domain, keyed by the host a
+// lookup compares against: lower case, without a port or a root dot.
+func (f *FileAuthProvider) addDomain(key string, strategy authx.AuthStrategy) {
+	if key == "" {
+		return
+	}
+	if f.domains == nil {
+		f.domains = make(map[string][]authx.AuthStrategy)
+	}
+	f.domains[key] = append(f.domains[key], strategy)
 }
 
 func (f *FileAuthProvider) compileRegex(pattern string) *regexp.Regexp {
@@ -150,7 +142,11 @@ func (f *FileAuthProvider) compileRegex(pattern string) *regexp.Regexp {
 	if compiled, ok := f.compiledPatterns[pattern]; ok {
 		return compiled
 	}
-	compiled, err := regexp.Compile(pattern)
+	// The pattern is anchored to the whole host. A domain regex is written to
+	// name a host, and an unanchored match also accepts the hosts that merely
+	// contain it: "example\.com" matched "example.com.attacker.test" and
+	// "notexample.com", which would send the secret to them.
+	compiled, err := regexp.Compile(`^(?:` + pattern + `)$`)
 	if err != nil {
 		return nil
 	}
@@ -162,25 +158,31 @@ func (f *FileAuthProvider) compileRegex(pattern string) *regexp.Regexp {
 func (f *FileAuthProvider) LookupAddr(addr string) []authx.AuthStrategy {
 	var strategies []authx.AuthStrategy
 
-	if strings.Contains(addr, ":") {
-		// default normalization for host:port
-		host, port, err := net.SplitHostPort(addr)
-		if err == nil && (port == "80" || port == "443") {
-			addr = host
-		}
+	// A secret names a host, not a port: the same host reached on another port
+	// is the same host, and a domain regex must not see the port either.
+	host := hostOnly(addr)
+	if strategy, ok := f.domains[strings.ToLower(host)]; ok {
+		strategies = append(strategies, strategy...)
 	}
-	for domain, strategy := range f.domains {
-		if strings.EqualFold(domain, addr) {
-			strategies = append(strategies, strategy...)
-		}
-	}
-	for compiled, strategy := range f.compiled {
-		if compiled.MatchString(addr) {
-			strategies = append(strategies, strategy...)
+	for _, compiled := range f.patternOrder {
+		if compiled.MatchString(host) {
+			strategies = append(strategies, f.compiled[compiled]...)
 		}
 	}
 
 	return strategies
+}
+
+// hostOnly returns the host part of addr, without its port, in the form the
+// provider keys its domains by: no brackets, and a trailing root dot removed so
+// "example.com" and "example.com." are one host.
+func hostOnly(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		addr = host
+	}
+	addr = strings.Trim(addr, "[]")
+	return strings.TrimSuffix(addr, ".")
 }
 
 // LookupURL looks up a given URL and returns appropriate auth strategy

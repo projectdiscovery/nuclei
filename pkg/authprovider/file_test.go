@@ -3,6 +3,7 @@ package authprovider
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -568,4 +569,94 @@ dynamic:
 		require.Equal(t, "key-value", headerVal(req.Header, "X-API-Key"))
 		require.Equal(t, "session=session-value", req.Header.Get("Cookie"))
 	})
+}
+
+// newTestProvider builds a provider over secrets given in memory, without a file.
+func newTestProvider(t *testing.T, secrets []authx.Secret) *FileAuthProvider {
+	t.Helper()
+	f := &FileAuthProvider{store: &authx.Authx{Secrets: secrets}}
+	f.init()
+	return f
+}
+
+// A domain regex names a host, so it must not also select the hosts that merely
+// contain that name: a secret is applied to whatever the pattern matches.
+func TestDomainsRegexMatchesOnlyTheNamedHost(t *testing.T) {
+	f := newTestProvider(t, []authx.Secret{{
+		Type:         "BearerToken",
+		DomainsRegex: []string{`example\.com`},
+		Token:        "secret-token",
+	}})
+
+	if got := len(f.LookupAddr("example.com")); got != 1 {
+		t.Fatalf("example.com matched %d strategies, want 1", got)
+	}
+	for _, host := range []string{"example.com.attacker.test", "notexample.com", "api.example.com", "example.com.evil"} {
+		if got := len(f.LookupAddr(host)); got != 0 {
+			t.Errorf("%s matched %d strategies, want 0: the secret would be sent to a host the pattern does not name", host, got)
+		}
+	}
+
+	// A pattern that names a subdomain still matches it.
+	sub := newTestProvider(t, []authx.Secret{{
+		Type:         "BearerToken",
+		DomainsRegex: []string{`.*\.example\.com`},
+		Token:        "secret-token",
+	}})
+	if got := len(sub.LookupAddr("api.example.com")); got != 1 {
+		t.Fatalf("api.example.com matched %d strategies, want 1", got)
+	}
+	if got := len(sub.LookupAddr("api.example.com.attacker.test")); got != 0 {
+		t.Fatalf("api.example.com.attacker.test matched %d strategies, want 0", got)
+	}
+}
+
+// A secret names a host, not a port: the same host on another port, or written
+// with a root dot, is the same host.
+func TestSecretAppliesOnEveryPort(t *testing.T) {
+	f := newTestProvider(t, []authx.Secret{{
+		Type:    "BearerToken",
+		Domains: []string{"example.com"},
+		Token:   "secret-token",
+	}})
+
+	for _, host := range []string{"example.com", "example.com:80", "example.com:443", "example.com:8443", "EXAMPLE.com:8443", "example.com."} {
+		if got := len(f.LookupAddr(host)); got != 1 {
+			t.Errorf("%s matched %d strategies, want 1", host, got)
+		}
+	}
+	if got := len(f.LookupAddr("api.example.com:8443")); got != 0 {
+		t.Errorf("api.example.com:8443 matched %d strategies, want 0", got)
+	}
+
+	u, err := url.Parse("https://example.com:8443/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(f.LookupURL(u)); got != 1 {
+		t.Fatalf("the URL on port 8443 matched %d strategies, want 1", got)
+	}
+}
+
+// When several secrets name one host, the order they are declared in decides
+// which one is applied last, and that order must not change between lookups.
+func TestLookupOrderFollowsTheSecretsFile(t *testing.T) {
+	f := newTestProvider(t, []authx.Secret{
+		{Type: "BearerToken", Domains: []string{"example.com"}, Token: "first"},
+		{Type: "BearerToken", Domains: []string{"example.com"}, Token: "second"},
+	})
+
+	for i := 0; i < 50; i++ {
+		strategies := f.LookupAddr("example.com")
+		if len(strategies) != 2 {
+			t.Fatalf("matched %d strategies, want 2", len(strategies))
+		}
+		first, ok := strategies[0].(*authx.BearerTokenAuthStrategy)
+		if !ok {
+			t.Fatalf("strategy 0 is %T", strategies[0])
+		}
+		if first.Data.Token != "first" {
+			t.Fatalf("lookup %d returned %q first, want the first declared secret", i, first.Data.Token)
+		}
+	}
 }
