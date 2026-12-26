@@ -137,6 +137,11 @@ func (e *NucleiEngine) applyRequiredDefaults(ctx context.Context) {
 		e.interactshOpts.Progress = e.customProgress
 	} else {
 		e.interactshOpts = interactsh.DefaultOptions(e.customWriter, e.rc, e.customProgress)
+		// WithOptions can turn on feed mode. Copy its settings, or these
+		// defaults would register with a public interactsh server instead.
+		e.interactshOpts.FeedPath = e.opts.InteractshFeed
+		e.interactshOpts.CorrelationID = e.opts.InteractshCorrelationID
+		e.interactshOpts.Domain = e.opts.InteractshDomain
 	}
 
 	if e.rateLimiter == nil {
