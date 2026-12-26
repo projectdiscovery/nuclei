@@ -1535,6 +1535,12 @@
           "title": "preserve request history",
           "type": "boolean"
         },
+        "retry-after": {
+          "description": "Send the request again when the host answers 429 or 503 with a Retry-After header",
+          "markdownDescription": "Send the request again when the host answers 429 or 503 with a Retry-After header",
+          "title": "send the request again when the host asks for it",
+          "type": "boolean"
+        },
         "self-contained": {
           "description": "SelfContained specifies whether the request is self-contained or not\nThis means if the request is dependent on input or is self-contained\nExample: \n```yaml\n- self-contained: true\n```",
           "examples": [

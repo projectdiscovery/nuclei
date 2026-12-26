@@ -45,49 +45,141 @@ func TemplatesDirectoryOverride(options *types.Options) (string, bool) {
 
 // ResolveProfilePath resolves a profile path or profile ID against the active
 // template root.
+//
+// The value is read in a fixed order, and each step handles only the form it
+// owns:
+//
+//  1. an ID, a bare name with no directory part and no extension, is looked up
+//     by file name anywhere under <templates>/profiles, and never as a path;
+//  2. an absolute path is used as written;
+//  3. a relative path is taken from the working directory when the file is
+//     there, including one that starts with the profiles directory;
+//  4. a path that starts with the profiles directory is relative to the
+//     templates root, at any depth: profiles/x.yaml and
+//     profiles/nested/x.yaml both name a file inside <templates>/profiles;
+//  5. any other relative path is taken from <templates>/profiles.
+//
+// A value that matches no ID and no file reports which form was tried.
 func ResolveProfilePath(profilePath, templatesDir string) (string, error) {
-	defaultProfilesPath := filepath.Join(templatesDir, "profiles")
-	if filepath.Ext(profilePath) == "" {
-		path, err := findProfilePathByID(profilePath, defaultProfilesPath)
+	if profilePath == "" {
+		return "", fmt.Errorf("profile is empty")
+	}
+
+	profilesDir := filepath.Join(templatesDir, "profiles")
+
+	if isProfileID(profilePath) {
+		path, err := findProfilePathByID(profilePath, profilesDir)
 		if err != nil {
 			return "", err
 		}
 
-		if path == "" {
+		// A bare name is an ID and never a path, so an ID that matches no
+		// profile does not fall through to the working directory: a target line
+		// reads "Makefile" as a profile ID, not as ./Makefile. FileExists
+		// follows a symlink, so a link to a regular file still resolves and a
+		// link to a directory does not.
+		if path == "" || !fileutil.FileExists(path) {
 			return "", fmt.Errorf("%q is not a profile ID or profile path", profilePath)
 		}
 
-		profilePath = path
+		return path, nil
 	}
 
-	if !filepath.IsAbs(profilePath) {
-		if filepath.Dir(profilePath) == "profiles" {
-			defaultProfilesPath = templatesDir
-		}
-
-		currentDir, err := os.Getwd()
-		if err == nil && fileutil.FileExists(filepath.Join(currentDir, profilePath)) {
-			profilePath = filepath.Join(currentDir, profilePath)
-		} else {
-			profilePath = filepath.Join(defaultProfilesPath, profilePath)
-		}
+	resolved := resolveProfileFilePath(profilePath, templatesDir, profilesDir)
+	if !fileutil.FileExists(resolved) {
+		return "", fmt.Errorf("given template profile file %q does not exist", resolved)
 	}
 
-	if !fileutil.FileExists(profilePath) {
-		return "", fmt.Errorf("given template profile file %q does not exist", profilePath)
-	}
-
-	return profilePath, nil
+	return resolved, nil
 }
 
+// isProfileID reports whether value names a profile by ID. An ID is a bare file
+// name without an extension, so a value with a directory part is a path and a
+// value with an extension is a file name.
+func isProfileID(value string) bool {
+	return value != "" &&
+		filepath.Ext(value) == "" &&
+		!strings.ContainsRune(value, '/') &&
+		!strings.ContainsRune(value, os.PathSeparator)
+}
+
+// resolveProfileFilePath maps a profile value that is not an ID onto a file
+// path. It does not check that the file exists, so the caller can report which
+// form was tried.
+func resolveProfileFilePath(profilePath, templatesDir, profilesDir string) string {
+	if filepath.IsAbs(profilePath) {
+		return profilePath
+	}
+
+	cleanPath := filepath.Clean(profilePath)
+
+	// The working directory comes first, so a run from a directory with its own
+	// profiles/ folder reads that copy and not the one in the templates root.
+	if currentDir, err := os.Getwd(); err == nil {
+		if candidate := filepath.Join(currentDir, cleanPath); fileutil.FileExists(candidate) {
+			return candidate
+		}
+	}
+
+	// A path that starts with the profiles directory is relative to the
+	// templates root at any depth. Comparing the first element rather than the
+	// whole parent directory is what keeps profiles/nested/x.yaml from
+	// resolving to <templates>/profiles/profiles/nested/x.yaml.
+	if first, _, _ := strings.Cut(filepath.ToSlash(cleanPath), "/"); first == filepath.Base(profilesDir) {
+		return filepath.Join(templatesDir, cleanPath)
+	}
+
+	return filepath.Join(profilesDir, cleanPath)
+}
+
+// findProfilePathByID returns the profile file whose name without its extension
+// is profileID, or an empty string when no profile matches. A missing profiles
+// directory is no match, so the caller reports the ID as unknown instead of a
+// failed walk.
 func findProfilePathByID(profileID, profilesDir string) (string, error) {
+	if !fileutil.FolderExists(profilesDir) {
+		return "", nil
+	}
+
+	// Profiles can share a name in different directories, so the shallowest
+	// match wins: an ID keeps resolving to the same file when a profile is
+	// added deeper in the tree, and the walk order breaks a tie between equal
+	// depths.
 	var profilePath string
-	err := filepath.WalkDir(profilesDir, func(path string, entry fs.DirEntry, err error) error {
+
+	bestDepth := -1
+
+	walkRoot := profilesDir
+	if info, err := os.Lstat(profilesDir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if resolved, err := filepath.EvalSymlinks(profilesDir); err == nil {
+			walkRoot = resolved
+		}
+	}
+
+	err := filepath.WalkDir(walkRoot, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
+			// A directory that cannot be read holds no match, but it does not
+			// invalidate the ones the walk can still reach: skip it and keep
+			// looking, so a shallower profile behind it still wins and a match
+			// already found is still returned.
+			if path != walkRoot && entry != nil && entry.IsDir() {
+				return fs.SkipDir
+			}
 			return err
 		}
 
 		if entry.IsDir() {
+			if bestDepth != -1 {
+				relative, err := filepath.Rel(walkRoot, path)
+				if err != nil {
+					return err
+				}
+				// Even a file directly inside this directory would be as
+				// deep as the match we already found, or deeper.
+				if relative != "." && strings.Count(filepath.ToSlash(relative), "/")+1 >= bestDepth {
+					return fs.SkipDir
+				}
+			}
 			return nil
 		}
 
@@ -96,8 +188,28 @@ func findProfilePathByID(profileID, profilesDir string) (string, error) {
 			return nil
 		}
 
-		if strings.TrimSuffix(filepath.Base(path), ext) == profileID {
-			profilePath = path
+		if strings.TrimSuffix(filepath.Base(path), ext) != profileID {
+			return nil
+		}
+
+		// A matching entry that does not resolve to a file is skipped so a
+		// dangling or directory symlink cannot shadow a deeper profile.
+		if !fileutil.FileExists(path) {
+			return nil
+		}
+
+		relative, err := filepath.Rel(walkRoot, path)
+		if err != nil {
+			return err
+		}
+
+		depth := strings.Count(filepath.ToSlash(relative), "/")
+		if bestDepth == -1 || depth < bestDepth {
+			profilePath = filepath.Join(profilesDir, relative)
+			bestDepth = depth
+		}
+		// Nothing is shallower than a file directly in the profiles directory.
+		if depth == 0 {
 			return fs.SkipAll
 		}
 

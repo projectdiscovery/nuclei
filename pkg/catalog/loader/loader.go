@@ -26,9 +26,9 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/stats"
 	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
-	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/projectdiscovery/utils/errkit"
 	mapsutil "github.com/projectdiscovery/utils/maps"
 	sliceutil "github.com/projectdiscovery/utils/slice"
@@ -45,7 +45,7 @@ const (
 )
 
 var (
-	TrustedTemplateDomains = []string{"cloud.projectdiscovery.io"}
+	TrustedTemplateDomains = config.TrustedTemplateDomains
 )
 
 // Config contains the configuration options for the loader
@@ -144,7 +144,7 @@ func NewConfig(options *types.Options, catalog catalog.Catalog, executerOpts *pr
 		AITemplatePrompt:         options.AITemplatePrompt,
 		Logger:                   options.Logger,
 	}
-	loaderConfig.RemoteTemplateDomainList = append(loaderConfig.RemoteTemplateDomainList, TrustedTemplateDomains...)
+	loaderConfig.RemoteTemplateDomainList = config.EffectiveRemoteTemplateDomains(options.RemoteTemplateDomainList)
 	return &loaderConfig
 }
 
@@ -158,6 +158,22 @@ func New(cfg *Config) (*Store, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	effectiveDomains := config.EffectiveRemoteTemplateDomains(cfg.RemoteTemplateDomainList)
+	validateRemoteURL := func(rawURL string) error {
+		return config.ValidateRemoteTemplateURL(rawURL, effectiveDomains)
+	}
+	var snapshots *utils.RemoteTemplateSnapshots
+	if cfg.ExecutorOptions != nil {
+		if parser, ok := cfg.ExecutorOptions.Parser.(*templates.Parser); ok && parser != nil && !cfg.ExecutorOptions.DoNotCache {
+			snapshots = parser.RemoteSnapshots(utils.RemoteTemplatePolicyKey(effectiveDomains))
+		}
+	}
+	if cfg.Catalog != nil {
+		cfg.Catalog = utils.WithRemoteURLValidatorSnapshots(cfg.Catalog, validateRemoteURL, snapshots)
+	} else if cfg.ExecutorOptions != nil && cfg.ExecutorOptions.Catalog != nil {
+		cfg.Catalog = utils.WithRemoteURLValidatorSnapshots(cfg.ExecutorOptions.Catalog, validateRemoteURL, snapshots)
 	}
 
 	store := &Store{
@@ -320,7 +336,14 @@ func (store *Store) ReadTemplateFromURI(uri string, remote bool) ([]byte, error)
 			return nil, errkit.Wrapf(err, "Could not load template %s: got %v", uri, remoteTemplates)
 		}
 
-		resp, err := retryablehttp.Get(remoteTemplates[0])
+		effectiveDomains := config.EffectiveRemoteTemplateDomains(store.config.RemoteTemplateDomainList)
+		client := utils.NewRemoteRetryableHTTPClient(func(target string) error {
+			return config.ValidateRemoteTemplateURL(target, effectiveDomains)
+		})
+		if client == nil {
+			return nil, errors.New("could not create remote HTTP client")
+		}
+		resp, err := client.Get(remoteTemplates[0])
 		if err != nil {
 			return nil, err
 		}
@@ -520,7 +543,7 @@ func (store *Store) LoadTemplateTags() (map[string]int, error) {
 			continue
 		}
 
-		template, _, _ := templatesCache.Has(templatePath)
+		template := store.cachedOrRemoteTemplate(templatePath, templatesCache)
 		if template == nil {
 			continue
 		}
@@ -595,20 +618,17 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 		}
 
 		if cachedMetadata == nil {
-			templatesCache := store.parserCacheOnce()
-			if templatesCache != nil {
-				if template, _, _ := templatesCache.Has(templatePath); template != nil {
-					var metadata *index.Metadata
+			if template := store.cachedOrRemoteTemplate(templatePath, store.parserCacheOnce()); template != nil {
+				var metadata *index.Metadata
 
-					if store.metadataIndex != nil {
-						metadata = store.cacheValidatedMetadata(templatePath, template)
-					} else {
-						metadata = index.NewMetadataFromTemplate(templatePath, template)
-					}
+				if store.metadataIndex != nil {
+					metadata = store.cacheValidatedMetadata(templatePath, template)
+				} else {
+					metadata = index.NewMetadataFromTemplate(templatePath, template)
+				}
 
-					if !indexFilter.Matches(metadata) {
-						continue
-					}
+				if !indexFilter.Matches(metadata) {
+					continue
 				}
 			}
 		}
@@ -629,7 +649,7 @@ func (store *Store) LoadTemplatesOnlyMetadata() error {
 	// Path order decides which file is kept when two share a template ID, so
 	// the kept file doesn't depend on map iteration order.
 	for _, templatePath := range slices.SortedFunc(maps.Keys(validPaths), comparePaths) {
-		template, _, _ := templatesCache.Has(templatePath)
+		template := store.cachedOrRemoteTemplate(templatePath, templatesCache)
 		if template == nil {
 			continue
 		}
@@ -716,7 +736,7 @@ func (store *Store) areWorkflowOrTemplatesValid(filteredTemplatePaths map[string
 		// The load step validates the parsed definition and filters templates.
 		// FYI parse must still run because protocol compilation can surface
 		// additional validation errors.
-		template, err := templates.Parse(templatePath, store.preprocessor, store.config.ExecutorOptions)
+		template, err := templates.Parse(templatePath, store.preprocessor, store.parseExecutorOptions())
 		if err != nil {
 			if isParsingError(store, "Error occurred parsing template %s: %s\n", templatePath, err) {
 				areTemplatesValid = false
@@ -836,7 +856,7 @@ func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemp
 			// resolves the children through the same filters rather than reading
 			// their names: a child the filters drop leaves the step with nothing
 			// to run, and its own tags then have to match.
-			noValidate := tagLoader != nil && workflowHasLoadableSubtemplates(tagLoader, workflow)
+			noValidate := tagLoader != nil && workflowHasLoadableSubtemplates(tagLoader, workflow, store.config.RemoteTemplateDomainList)
 			if tagLoader != nil && len(tagLoader.GetTemplatePathsByTags(workflow.Tags.ToSlice(), noValidate)) == 0 {
 				// Compilation skips a nested step whose tags select nothing: the
 				// workflow still runs the templates its own step loaded, and only
@@ -858,8 +878,12 @@ func areWorkflowTemplatesValid(store *Store, workflows []*workflows.WorkflowTemp
 		}
 
 		// A step can name its template by URL, which the workflow loader fetches
-		// when it loads the workflow, so there is no path to resolve here.
-		if strings.Contains(workflow.Template, urlutil.SchemeSeparator) && config.IsTemplateURL(workflow.Template) {
+		// when it loads the workflow; verify scheme and remote-template-domain allowlist.
+		if strings.Contains(workflow.Template, urlutil.SchemeSeparator) {
+			if err := config.ValidateRemoteTemplateStepURL(workflow.Template, store.config.RemoteTemplateDomainList); err != nil {
+				store.logger.Error().Msgf("Error occurred loading template %s: %s\n", workflow.Template, err)
+				return false
+			}
 			continue
 		}
 
@@ -893,6 +917,38 @@ func (store *Store) LoadTemplates(templatesList []string) ([]*templates.Template
 	return store.LoadTemplatesWithTags(templatesList, nil)
 }
 
+// cachedOrRemoteTemplate resolves templatePath through the store's execution-local
+// snapshot when remote URL caching is bypassed, ensuring stale shared-cache
+// entries cannot shadow the active store's accepted response.
+func (store *Store) cachedOrRemoteTemplate(templatePath string, templatesCache *templates.Cache) *templates.Template {
+	if utils.ShouldBypassTemplateCache(templatePath, store.config.Catalog) {
+		if parsed, parseErr := store.config.ExecutorOptions.Parser.ParseTemplate(templatePath, store.config.Catalog); parseErr == nil {
+			template, _ := parsed.(*templates.Template)
+			return template
+		}
+		return nil
+	}
+	if templatesCache == nil {
+		return nil
+	}
+	template, _, _ := templatesCache.Has(templatePath)
+	return template
+}
+
+// parseExecutorOptions returns a copy of ExecutorOptions bound to the store's
+// validating catalog wrapper without mutating or freezing the caller's pointer.
+func (store *Store) parseExecutorOptions() *protocols.ExecutorOptions {
+	if store.config.ExecutorOptions == nil {
+		return nil
+	}
+	execOpts := store.config.ExecutorOptions.Copy()
+	execOpts.CustomFastdialer = store.config.ExecutorOptions.CustomFastdialer
+	if store.config.Catalog != nil {
+		execOpts.Catalog = store.config.Catalog
+	}
+	return execOpts
+}
+
 // LoadWorkflows takes a list of workflows and returns paths for them
 func (store *Store) LoadWorkflows(workflowsList []string) []*templates.Template {
 	includedWorkflows, errs := store.config.Catalog.GetTemplatesPath(workflowsList)
@@ -906,7 +962,7 @@ func (store *Store) LoadWorkflows(workflowsList []string) []*templates.Template 
 		}
 
 		if loaded {
-			parsed, err := templates.Parse(workflowPath, store.preprocessor, store.config.ExecutorOptions)
+			parsed, err := templates.Parse(workflowPath, store.preprocessor, store.parseExecutorOptions())
 			if err != nil {
 				store.logger.Warning().Msgf("Could not parse workflow %s: %s\n", workflowPath, err)
 			} else if parsed != nil {
@@ -1031,7 +1087,7 @@ func (store *Store) LoadTemplatesWithTags(templatesList, tags []string) ([]*temp
 			}
 
 			if loaded {
-				parsed, err := templates.Parse(templatePath, store.preprocessor, store.config.ExecutorOptions)
+				parsed, err := templates.Parse(templatePath, store.preprocessor, store.parseExecutorOptions())
 
 				verificationChanged := parsed != nil && (metadata == nil ||
 					metadata.Verified != parsed.Verified ||
@@ -1171,7 +1227,11 @@ func IsHTTPBasedProtocolUsed(store *Store) bool {
 		}
 
 		if template.HasWorkflows() {
-			if workflowContainsProtocol(template.Workflows) {
+			wfSteps := template.Workflows
+			if template.CompiledWorkflow != nil {
+				wfSteps = template.CompiledWorkflow.Workflows
+			}
+			if workflowContainsProtocol(wfSteps) {
 				return true
 			}
 		}
@@ -1192,15 +1252,13 @@ func workflowContainsProtocol(workflow []*workflows.WorkflowTemplate) bool {
 				return true
 			}
 		}
-		for _, template := range workflow.Subtemplates {
-			if template == nil {
-				continue
-			}
-			if workflowContainsProtocol(template.Subtemplates) {
-				return true
-			}
+		if workflowContainsProtocol(workflow.Subtemplates) {
+			return true
 		}
 		for _, executer := range workflow.Executers {
+			if executer == nil {
+				continue
+			}
 			if executer.TemplateType == templateTypes.HTTPProtocol || executer.TemplateType == templateTypes.HeadlessProtocol {
 				return true
 			}
@@ -1226,9 +1284,9 @@ func (s *Store) logErroredTemplates(erred map[string]error) int {
 // filters keep. Compilation lets a step through only when one of its children
 // loaded, so a child the filters drop does not give the step the exclusion-only
 // mode; the child is resolved here the way the workflow loader resolves it.
-func workflowHasLoadableSubtemplates(loader model.WorkflowLoader, workflow *workflows.WorkflowTemplate) bool {
+func workflowHasLoadableSubtemplates(loader model.WorkflowLoader, workflow *workflows.WorkflowTemplate, remoteDomains []string) bool {
 	for _, child := range workflowChildren(workflow) {
-		if workflowChildLoads(loader, child) {
+		if workflowChildLoads(loader, child, remoteDomains) {
 			return true
 		}
 	}
@@ -1254,21 +1312,20 @@ func workflowChildren(workflow *workflows.WorkflowTemplate) []*workflows.Workflo
 // children loaded, so the child's tags or path are resolved with the mode its
 // own children give it: a leaf child stays under the full filters, which is
 // what rejects a child the filters drop.
-func workflowChildLoads(loader model.WorkflowLoader, child *workflows.WorkflowTemplate) bool {
+func workflowChildLoads(loader model.WorkflowLoader, child *workflows.WorkflowTemplate, remoteDomains []string) bool {
 	if child == nil {
 		return false
 	}
-	noValidate := workflowHasLoadableSubtemplates(loader, child)
+	noValidate := workflowHasLoadableSubtemplates(loader, child, remoteDomains)
 	if !child.Tags.IsEmpty() {
 		return len(loader.GetTemplatePathsByTags(child.Tags.ToSlice(), noValidate)) > 0
 	}
 	if child.Template == "" {
 		return false
 	}
-	// A URL is fetched when the workflow loads, so there is no path to resolve
-	// here; it is kept as a child that runs.
-	if strings.Contains(child.Template, urlutil.SchemeSeparator) && config.IsTemplateURL(child.Template) {
-		return true
+	// A URL is fetched when the workflow loads only if it uses http(s) and an allowlisted host.
+	if strings.Contains(child.Template, urlutil.SchemeSeparator) {
+		return config.ValidateRemoteTemplateStepURL(child.Template, remoteDomains) == nil
 	}
 	return len(loader.GetTemplatePaths([]string{child.Template}, noValidate)) > 0
 }

@@ -45,7 +45,12 @@ func TestUnresolvedVariablesCheck(t *testing.T) {
 	}
 	for _, test := range tests {
 		err := ContainsUnresolvedVariables(test.data)
-		require.Equal(t, test.err, err, "could not get unresolved variables")
+		if test.err == nil {
+			require.NoError(t, err, "could not get unresolved variables")
+			continue
+		}
+		require.EqualError(t, err, test.err.Error(), "could not get unresolved variables")
+		require.ErrorIs(t, err, ErrUnresolvedVariables)
 	}
 }
 
@@ -194,6 +199,14 @@ func TestEncodedMarkerKeepsQuotedEncodedCloser(t *testing.T) {
 	require.Len(t, matches, 1)
 	require.Equal(t, `md5("%7d%7d")`, matches[0][1])
 	require.NoError(t, ContainsUnresolvedVariables(data))
+}
+
+// TestUnresolvedVariablesKeepsEncodedSectionInsideBraceMarker covers a brace
+// marker whose name holds an encoded section marker. Decoding it for the scan
+// must not turn it into an expression the engine can solve: the request still
+// carries the unresolved marker.
+func TestUnresolvedVariablesKeepsEncodedSectionInsideBraceMarker(t *testing.T) {
+	require.Error(t, ContainsUnresolvedVariables("{{1%A72}}"))
 }
 
 func TestMarkerWithBracesInItsStringLiteralIsOneMarker(t *testing.T) {

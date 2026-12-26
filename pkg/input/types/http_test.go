@@ -66,21 +66,26 @@ func TestParseHttpRequest(t *testing.T) {
 	}
 }
 
-func TestParseRawRequestBodyTrailingNewlines(t *testing.T) {
+func TestParseRawRequestBodyFollowsContentLength(t *testing.T) {
+	// A declared length is the body. A capture stored in a file carries the
+	// newline that ends the file after the body, and cutting to the declared
+	// length drops it; a body whose own last byte is a newline keeps it, which
+	// trimming did not. Without a declared length the trailing newlines a file
+	// format adds are still removed.
 	tests := []struct {
 		name         string
 		raw          string
 		expectedBody string
 	}{
 		{
-			name:         "single lf body",
+			name:         "single lf body is the declared byte",
 			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 1\r\n\r\n\n",
-			expectedBody: "",
+			expectedBody: "\n",
 		},
 		{
-			name:         "crlf body",
+			name:         "crlf body is the declared bytes",
 			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 2\r\n\r\n\r\n",
-			expectedBody: "",
+			expectedBody: "\r\n",
 		},
 		{
 			name:         "empty body",
@@ -88,9 +93,44 @@ func TestParseRawRequestBodyTrailingNewlines(t *testing.T) {
 			expectedBody: "",
 		},
 		{
-			name:         "body ending in lf",
+			name:         "body ending in lf keeps the lf",
 			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 2\r\n\r\nA\n",
-			expectedBody: "A",
+			expectedBody: "A\n",
+		},
+		{
+			name:         "newline the file adds after the body is dropped",
+			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\n\r\nhello\n",
+			expectedBody: "hello",
+		},
+		{
+			name:         "a capture shorter than it declares is kept as it arrived",
+			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 9\r\n\r\nhello\n",
+			expectedBody: "hello\n",
+		},
+		{
+			name:         "no declared length trims the trailing newline",
+			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\n\r\nhello\n",
+			expectedBody: "hello",
+		},
+		{
+			name:         "a declared length that is not a number trims the trailing newline",
+			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: none\r\n\r\nhello\n",
+			expectedBody: "hello",
+		},
+		{
+			name:         "a body edited past a stale declared length is kept whole",
+			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 12\r\n\r\n{\"name\":\"alice-longer\"}\n",
+			expectedBody: "{\"name\":\"alice-longer\"}",
+		},
+		{
+			name:         "a signed declared length trims the trailing newline",
+			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: +1\r\n\r\nhello\n",
+			expectedBody: "hello",
+		},
+		{
+			name:         "a negative zero declared length trims the trailing newline",
+			raw:          "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: -0\r\n\r\nhello\n",
+			expectedBody: "hello",
 		},
 	}
 
@@ -121,11 +161,6 @@ func TestParseRawRequestBodyTrailingNewlines(t *testing.T) {
 	}
 }
 
-// Headers used to be parsed positionally: the second line was always taken as
-// the Host line and dropped from the header map, and values were read by
-// skipping a single byte after the colon. Any request-shaped input (burp, jsonl,
-// yaml, openapi) hitting one of these shapes either lost a header silently,
-// truncated a value, or crashed the whole scan.
 func TestParseRawRequestHeaderParsing(t *testing.T) {
 	tests := []struct {
 		name    string
