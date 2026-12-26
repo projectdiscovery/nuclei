@@ -87,7 +87,7 @@ func TestCancelledScanReleasesOriginScopedWaiters(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		engine.executeTemplateWithTargets(ctx, template, targets, &matched)
+		engine.executeTemplateWithTargets(ctx, NewWorkPool(engine.GetWorkPoolConfig()), template, targets, &matched)
 	}()
 
 	<-executer.started

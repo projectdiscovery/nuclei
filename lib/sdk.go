@@ -309,6 +309,7 @@ func (e *NucleiEngine) closeInternal() {
 	if e.opts != nil {
 		generators.ClearOptionsPayloadMap(e.opts)
 	}
+	generators.ClearPayloadFileCache()
 	// Purge engine-owned template caches. A caller-supplied parser remains
 	// untouched, while its engine-local compiled cache is always released.
 	if e.compiledParser != nil && e.compiledParser != e.parser {
