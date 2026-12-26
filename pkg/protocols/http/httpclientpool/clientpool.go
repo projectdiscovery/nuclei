@@ -879,8 +879,26 @@ func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRed
 	}
 }
 
+// isUsableRedirectTarget reports whether the next hop of a redirect can be
+// requested at all. A Location that resolves to a URL with no host, or with a
+// scheme the client cannot speak, is a hop that would fail in the transport,
+// and failing there drops the response that carried the redirect.
+func isUsableRedirectTarget(target *url.URL) bool {
+	if target == nil || target.Host == "" {
+		return false
+	}
+	return target.Scheme == "http" || target.Scheme == "https"
+}
+
 func makeCheckRedirectPolicyFunc(redirectType RedirectFlow, maxRedirects int) checkRedirectFunc {
 	return func(req *http.Request, via []*http.Request) error {
+		// The redirect is reported as the response it is rather than followed:
+		// the 3xx still reaches matchers and extractors, and redirect_location is
+		// set, instead of the exchange failing with an error that carries no
+		// response at all (#9203).
+		if !isUsableRedirectTarget(req.URL) {
+			return http.ErrUseLastResponse
+		}
 		switch redirectType {
 		case DontFollowRedirect:
 			return http.ErrUseLastResponse
