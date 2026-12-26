@@ -9,6 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/input/provider"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/stringslice"
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
@@ -72,4 +75,40 @@ func TestServiceRunsWithConcurrencyBelowOne(t *testing.T) {
 			require.NoError(t, service.Execute(t.Context()))
 		})
 	}
+}
+
+// A detection template reports the product it found as a matcher name. That name
+// must be collected even when none of the template's tags name the product, and
+// the tags that say nothing about the target must stay out.
+func TestCollectTagsKeepsMatcherNames(t *testing.T) {
+	template := &templates.Template{
+		ID:   "wp-scan",
+		Info: model.Info{Name: "wp scan", Tags: stringslice.StringSlice{Value: []string{"tech"}}},
+	}
+	event := &output.InternalWrappedEvent{
+		Results:         []*output.ResultEvent{{MatcherName: "wordpress", Info: template.Info}},
+		OperatorsResult: &operators.Result{Matched: true, Matches: map[string][]string{"wordpress": {"wordpress"}}},
+	}
+	tags := map[string]struct{}{}
+	collectTags(event, template, tags)
+
+	require.Contains(t, tags, "wordpress", "the matcher name is the product the template found")
+	require.NotContains(t, tags, "tech", "a protocol tag says nothing about the target")
+}
+
+// The tag that names the product the template is written for is kept.
+func TestCollectTagsKeepsTheProductTag(t *testing.T) {
+	template := &templates.Template{
+		ID:   "wordpress-detect",
+		Info: model.Info{Name: "WordPress Detect", Tags: stringslice.StringSlice{Value: []string{"wordpress", "tech", "detect"}}},
+	}
+	event := &output.InternalWrappedEvent{
+		Results:         []*output.ResultEvent{{Info: template.Info}},
+		OperatorsResult: &operators.Result{Matched: true, Matches: map[string][]string{}},
+	}
+	tags := map[string]struct{}{}
+	collectTags(event, template, tags)
+
+	require.Contains(t, tags, "wordpress")
+	require.NotContains(t, tags, "tech")
 }

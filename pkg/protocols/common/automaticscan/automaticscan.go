@@ -298,31 +298,7 @@ func (s *Service) getTagsUsingDetectionTemplates(ctx context.Context, input *con
 					// match found
 					// find unique tags
 					m.Lock()
-					for _, v := range event.Results {
-						if v.MatcherName != "" {
-							tags[v.MatcherName] = struct{}{}
-						}
-						for _, tag := range v.Info.Tags.ToSlice() {
-							// we shouldn't add all tags since tags also contain protocol type tags
-							// and are not just limited to products or technologies
-							// ex:   tags: js,mssql,detect,network
-
-							// A good trick for this is check if tag is present in template-id
-							if !strings.Contains(template.ID, tag) && !strings.Contains(strings.ToLower(template.Info.Name), tag) {
-								// unlikely this is relevant
-								continue
-							}
-							if _, ok := tags[tag]; !ok {
-								tags[tag] = struct{}{}
-							}
-							// matcher names are also relevant in tech detection templates (ex: tech-detect)
-							for k := range event.OperatorsResult.Matches {
-								if _, ok := tags[k]; !ok {
-									tags[k] = struct{}{}
-								}
-							}
-						}
-					}
+					collectTags(event, template, tags)
 					m.Unlock()
 					_ = counter.Add(1)
 
@@ -340,6 +316,42 @@ func (s *Service) getTagsUsingDetectionTemplates(ctx context.Context, input *con
 	}
 	sg.Wait()
 	return mapsutil.GetKeys(tags), int(counter.Load())
+}
+
+// collectTags records what one detection template matched on a target: every
+// matcher name it reported, and the tags that name the product the template is
+// for.
+//
+// A tech template reports the product it found as a matcher name, so the names
+// are collected for every match. The tags need the filter below: a template
+// carries protocol and severity tags too (js, detect, network), and those say
+// nothing about the target.
+func collectTags(event *output.InternalWrappedEvent, template *templates.Template, tags map[string]struct{}) {
+	if event == nil || event.OperatorsResult == nil {
+		return
+	}
+	for name := range event.OperatorsResult.Matches {
+		if name != "" {
+			tags[name] = struct{}{}
+		}
+	}
+	if template == nil {
+		return
+	}
+	// a tag is kept when the template's own id or name carries it, which is the
+	// product the template is written for
+	name := strings.ToLower(template.Info.Name)
+	for _, result := range event.Results {
+		if result == nil {
+			continue
+		}
+		for _, tag := range result.Info.Tags.ToSlice() {
+			if !strings.Contains(template.ID, tag) && !strings.Contains(name, tag) {
+				continue
+			}
+			tags[tag] = struct{}{}
+		}
+	}
 }
 
 // normalizeAppName normalizes app name
