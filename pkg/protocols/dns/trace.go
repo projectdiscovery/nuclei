@@ -126,18 +126,30 @@ func queryTraceServers(ctx context.Context, options *types.Options, host string,
 		proxy = options.AliveSocksProxy
 	}
 
+	// the clients are taken here, on this goroutine, because the cache of a
+	// trace is shared by the servers a round asks at once and a map written from
+	// several of them at a time is a map written concurrently.
+	queryClients := make([]*retryabledns.Client, len(servers))
+	for index, server := range servers {
+		client, err := traceClientFor(server, proxy, clients)
+		if err != nil {
+			continue
+		}
+		queryClients[index] = client
+	}
+
 	var wg sync.WaitGroup
-	for _, server := range servers {
+	for index, server := range servers {
 		dnsdata := &retryabledns.DNSData{}
 		dnsdatas = append(dnsdatas, dnsdata)
+		client := queryClients[index]
+		if client == nil {
+			continue
+		}
 		wg.Add(1)
-		go func(server string, dnsdata *retryabledns.DNSData) {
+		go func(server string, client *retryabledns.Client, dnsdata *retryabledns.DNSData) {
 			defer wg.Done()
 			if err := traceContextErr(ctx); err != nil {
-				return
-			}
-			client, err := traceClientFor(server, proxy, clients)
-			if err != nil {
 				return
 			}
 
@@ -145,8 +157,13 @@ func queryTraceServers(ctx context.Context, options *types.Options, host string,
 			msg.SetQuestion(dns.CanonicalName(host), requestType)
 			msg.Question[0].Qclass = requestClass
 
-			resp, err := client.DoContext(ctx, msg)
-			if err != nil || resp == nil {
+			// A reply whose response code is not a success comes back together
+			// with ErrRetriesExceeded, and it is still the reply of the server:
+			// the trace reports its code, its authority section and its raw
+			// response, the way QueryParallel recorded them. Only an exchange
+			// that returned no message at all is dropped.
+			resp, _ := client.DoContext(ctx, msg)
+			if resp == nil {
 				return
 			}
 			if err := dnsdata.ParseFromMsg(resp); err != nil {
@@ -160,7 +177,7 @@ func queryTraceServers(ctx context.Context, options *types.Options, host string,
 			dnsdata.RawResp = resp
 			dnsdata.Raw = resp.String()
 			dedupeDNSData(dnsdata)
-		}(server, dnsdata)
+		}(server, client, dnsdata)
 	}
 	wg.Wait()
 

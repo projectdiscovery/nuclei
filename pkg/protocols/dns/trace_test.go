@@ -590,3 +590,31 @@ func TestDNSRequestCarriesItsClassToTheTrace(t *testing.T) {
 	require.NoError(t, request.Compile(request.options))
 	require.Equal(t, uint16(dns.ClassCHAOS), request.class)
 }
+
+// TestDNSTraceKeepsAnErrorResponse guards the reply a server refuses with: a
+// response code that is not a success comes back from retryabledns together with
+// an error, and it is still the server's reply. Dropping it would hide the
+// response code and the authority section of a delegation that answered the
+// question with NXDOMAIN or REFUSED.
+func TestDNSTraceKeepsAnErrorResponse(t *testing.T) {
+	server := serveTraceDNS(t, "127.0.0.1:0", func(w dns.ResponseWriter, q *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetRcode(q, dns.RcodeNameError)
+		rr, err := dns.NewRR(q.Question[0].Name + ` 0 IN SOA ns.nuclei-test. hostmaster.nuclei-test. 1 2 3 4 5`)
+		require.NoError(t, err)
+		m.Ns = append(m.Ns, rr)
+		_ = w.WriteMsg(m)
+	})
+	previousRoots := retryabledns.RootDNSServersIPv4
+	retryabledns.RootDNSServersIPv4 = []string{server}
+	t.Cleanup(func() { retryabledns.RootDNSServersIPv4 = previousRoots })
+
+	client, err := retryabledns.New([]string{server}, 1)
+	require.NoError(t, err)
+
+	traceData, err := trace(context.Background(), t.Name(), &types.Options{}, &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, dns.ClassINET, 1)
+	require.NoError(t, err)
+	require.Len(t, traceData.DNSData, 1, "the trace dropped the reply of a server that answered with an error code")
+	require.Equal(t, "NXDOMAIN", traceData.DNSData[0].StatusCode)
+	require.NotNil(t, traceData.DNSData[0].RawResp)
+}
