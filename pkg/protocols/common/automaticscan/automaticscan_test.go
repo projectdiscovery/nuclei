@@ -111,6 +111,38 @@ func TestCollectTagsKeepsTheProductTag(t *testing.T) {
 
 	require.Contains(t, tags, "wordpress")
 	require.NotContains(t, tags, "tech")
+	require.NotContains(t, tags, "detect", "a role tag says nothing about the target")
+}
+
+// A detection that did not succeed keeps the names of the matchers that matched
+// before another one failed; those names must not select templates.
+func TestCollectTagsIgnoresAPartialResult(t *testing.T) {
+	template := &templates.Template{ID: "wp-scan", Info: model.Info{Name: "wp scan"}}
+	event := &output.InternalWrappedEvent{
+		OperatorsResult: &operators.Result{Matched: false, Matches: map[string][]string{"wordpress": {"wordpress"}}},
+	}
+	tags := map[string]struct{}{}
+	collectTags(event, template, tags)
+
+	require.Empty(t, tags, "a detection that failed selects nothing")
+}
+
+// A template that matches in several blocks reports one result per block, and
+// the operator result only keeps the last block's names.
+func TestCollectTagsKeepsEveryBlocksMatcherName(t *testing.T) {
+	template := &templates.Template{ID: "multi-block-detect", Info: model.Info{Name: "multi block detect"}}
+	event := &output.InternalWrappedEvent{
+		Results: []*output.ResultEvent{
+			{MatcherName: "wordpress", Info: template.Info},
+			{MatcherName: "php", Info: template.Info},
+		},
+		OperatorsResult: &operators.Result{Matched: true, Matches: map[string][]string{"php": {"php"}}},
+	}
+	tags := map[string]struct{}{}
+	collectTags(event, template, tags)
+
+	require.Contains(t, tags, "wordpress", "the first block's matcher name is kept")
+	require.Contains(t, tags, "php")
 }
 
 // A tag names the product the template is for when it is one of the words the

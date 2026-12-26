@@ -170,7 +170,7 @@ func (s *Service) executeAutomaticScanOnTarget(ctx context.Context, input *conte
 	// create combined final tags
 	finalTags := []string{}
 	for _, tags := range append(tagsFromWappalyzer, tagsFromDetectTemplates...) {
-		if stringsutil.EqualFoldAny(tags, "tech", "waf", "favicon") {
+		if stringsutil.EqualFoldAny(tags, "tech", "waf", "favicon", "detect") {
 			continue
 		}
 		finalTags = append(finalTags, tags)
@@ -347,6 +347,12 @@ func splitWords(s string) []string {
 	})
 }
 
+// roleTags name a template's role or protocol rather than the product it
+// detects. They say nothing about the target, so they never select templates.
+var roleTags = map[string]struct{}{
+	"tech": {}, "waf": {}, "favicon": {}, "detect": {},
+}
+
 // collectTags records what one detection template matched on a target: every
 // matcher name it reported, and the tags that name the product the template is
 // for.
@@ -359,9 +365,14 @@ func collectTags(event *output.InternalWrappedEvent, template *templates.Templat
 	if event == nil || event.OperatorsResult == nil {
 		return
 	}
-	for name := range event.OperatorsResult.Matches {
-		if name != "" {
-			tags[name] = struct{}{}
+	// A partial operator result keeps the names of the matchers that matched
+	// before another one failed, so only a detection that succeeded selects
+	// templates.
+	if event.OperatorsResult.Matched {
+		for name := range event.OperatorsResult.Matches {
+			if name != "" {
+				tags[name] = struct{}{}
+			}
 		}
 	}
 	if template == nil {
@@ -374,7 +385,16 @@ func collectTags(event *output.InternalWrappedEvent, template *templates.Templat
 		if result == nil {
 			continue
 		}
+		// The operator result holds the names of one block only, and a template
+		// that matches in several blocks reports one result per block.
+		if result.MatcherName != "" {
+			tags[result.MatcherName] = struct{}{}
+		}
 		for _, tag := range result.Info.Tags.ToSlice() {
+			if _, role := roleTags[strings.ToLower(tag)]; role {
+				// a role tag names what the template does, not what it found
+				continue
+			}
 			if !tagNamesTemplate(template.ID, name, tag) {
 				continue
 			}
