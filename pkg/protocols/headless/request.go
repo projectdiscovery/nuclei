@@ -175,7 +175,9 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		// only the navigation's status speaks for the host: a failed step or
 		// a subresource from another origin does not
 		OnNavigationResponse: func(resp *http.Response) {
-			request.options.HostBackoff.Observe(backoffKey, resp.StatusCode, hostbackoff.RetryAfter(resp.Header.Get("Retry-After")), nil)
+			if request.options.HostBackoff != nil {
+				request.options.HostBackoff.Observe(backoffKey, resp.StatusCode, hostbackoff.RetryAfter(resp.Header.Get("Retry-After")), nil)
+			}
 		},
 	}
 
@@ -183,7 +185,7 @@ func (request *Request) executeRequestWithPayloads(input *contextargs.Context, p
 		return errors.New("cookie reuse enabled but cookie-jar is nil")
 	}
 
-	if err := request.options.HostBackoff.Wait(input.Context(), backoffKey); err != nil {
+	if err := request.options.HostBackoffWait(input.Context(), input.MetaInput.Input); err != nil {
 		return err
 	}
 	// limited as one request per run of the steps, the unit progress counts
