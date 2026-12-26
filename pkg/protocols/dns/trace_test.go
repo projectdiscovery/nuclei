@@ -371,8 +371,9 @@ func TestDNSTraceBoundsNameServerLookups(t *testing.T) {
 	client, err := retryabledns.New([]string{server}, 1)
 	require.NoError(t, err)
 
-	_, err = trace(context.Background(), t.Name(), &types.Options{}, &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, dns.ClassINET, 4)
+	_, err = trace(context.Background(), traceExecution(t), &types.Options{}, &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, dns.ClassINET, 4)
 	require.NoError(t, err)
+	require.Greater(t, rounds.Load(), int32(1), "the trace stopped before it reached the later rounds")
 	require.EqualValues(t, 1, repeatedLookups.Load(), "the repeated name server was resolved again across rounds")
 	require.LessOrEqual(t, nsLookups.Load(), int32(maxTraceNameServerLookups), "many name servers turned into unbounded resolver lookups")
 }
