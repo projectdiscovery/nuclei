@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -318,6 +319,34 @@ func (s *Service) getTagsUsingDetectionTemplates(ctx context.Context, input *con
 	return mapsutil.GetKeys(tags), int(counter.Load())
 }
 
+// tagNamesTemplate reports whether tag is one of the words the template's id or
+// name is built from. A substring test is not enough: the tag "go" is a substring
+// of "django-detect", so a Django target was handed every Go template too. The
+// tag has to match whole words, and a multi-word tag has to match consecutive
+// ones, so "apache tomcat" still names "apache-tomcat-detect".
+func tagNamesTemplate(id, name, tag string) bool {
+	tagWords := splitWords(tag)
+	if len(tagWords) == 0 {
+		return false
+	}
+	for _, source := range []string{id, name} {
+		words := splitWords(source)
+		for i := 0; i+len(tagWords) <= len(words); i++ {
+			if slices.Equal(words[i:i+len(tagWords)], tagWords) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// splitWords lowercases s and splits it into its alphanumeric words.
+func splitWords(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
+}
+
 // collectTags records what one detection template matched on a target: every
 // matcher name it reported, and the tags that name the product the template is
 // for.
@@ -340,13 +369,13 @@ func collectTags(event *output.InternalWrappedEvent, template *templates.Templat
 	}
 	// a tag is kept when the template's own id or name carries it, which is the
 	// product the template is written for
-	name := strings.ToLower(template.Info.Name)
+	name := template.Info.Name
 	for _, result := range event.Results {
 		if result == nil {
 			continue
 		}
 		for _, tag := range result.Info.Tags.ToSlice() {
-			if !strings.Contains(template.ID, tag) && !strings.Contains(name, tag) {
+			if !tagNamesTemplate(template.ID, name, tag) {
 				continue
 			}
 			tags[tag] = struct{}{}

@@ -112,3 +112,25 @@ func TestCollectTagsKeepsTheProductTag(t *testing.T) {
 	require.Contains(t, tags, "wordpress")
 	require.NotContains(t, tags, "tech")
 }
+
+// A tag names the product the template is for when it is one of the words the
+// template's id or name is built from, not when it merely appears inside one.
+func TestTagNamesTemplate(t *testing.T) {
+	cases := []struct {
+		id, name, tag string
+		want          bool
+	}{
+		{"django-detect", "Django detect", "go", false},
+		{"django-detect", "Django detect", "django", true},
+		{"apache-tomcat-detect", "Apache Tomcat detect", "apache tomcat", true},
+		{"apache-tomcat-detect", "Apache Tomcat detect", "tomcat", true},
+		{"wordpress-detect", "WordPress Detect", "word", false},
+		{"cve-2021-44228", "Log4j RCE", "log4j", true},
+		{"x", "y", "", false},
+	}
+	for _, c := range cases {
+		if got := tagNamesTemplate(c.id, c.name, c.tag); got != c.want {
+			t.Errorf("tagNamesTemplate(%q, %q, %q)=%v want %v", c.id, c.name, c.tag, got, c.want)
+		}
+	}
+}
