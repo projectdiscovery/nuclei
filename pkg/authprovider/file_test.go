@@ -575,7 +575,7 @@ dynamic:
 func newTestProvider(t *testing.T, secrets []authx.Secret) *FileAuthProvider {
 	t.Helper()
 	f := &FileAuthProvider{store: &authx.Authx{Secrets: secrets}}
-	f.init()
+	require.NoError(t, f.init())
 	return f
 }
 
