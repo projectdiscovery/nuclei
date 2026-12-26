@@ -15,7 +15,16 @@ import (
 	stringsutil "github.com/projectdiscovery/utils/strings"
 )
 
-var reImportsPattern = regexp.MustCompile(`(?m)# !include:(.+.yaml)`)
+// reImportsPattern matches an include directive on its own line. The directive
+// is anchored to the start of the line so that the same text inside a template
+// value is left alone, and it accepts any path so that the accepted extensions
+// are decided by the code below rather than by the pattern.
+var reImportsPattern = regexp.MustCompile(`(?m)^([ \t]*)#[ \t]*!include:[ \t]*(\S+)[ \t]*$`)
+
+// includeFileExtensions are the extensions an include directive may name.
+// nuclei loads both .yaml and .yml templates, so both are valid include
+// targets; a directive naming anything else is left untouched.
+var includeFileExtensions = []string{extensions.YAML, extensions.YML}
 
 const maxIncludeDepth = 32
 
@@ -66,10 +75,21 @@ func preProcess(data []byte, templatePath string, includeStack map[string]struct
 
 	for _, match := range importMatches {
 		matchStart, matchEnd := match[0], match[1]
+		if len(match) < 6 || match[4] < 0 {
+			continue
+		}
 
-		var includeFileName string
-		if len(match) > 3 && match[2] >= 0 {
-			includeFileName = string(data[match[2]:match[3]])
+		// the indentation of the directive line is the padding the included
+		// content inherits, and it is read from the match rather than from the
+		// bytes before it so a directive on the first line works the same way.
+		indent := data[match[2]:match[3]]
+		includeFileName := string(data[match[4]:match[5]])
+
+		// only a directive naming a template file is expanded. Directives for
+		// other kinds of file keep their current meaning: they stay as the
+		// comment they were written as.
+		if !stringsutil.HasSuffixAny(includeFileName, includeFileExtensions...) {
+			continue
 		}
 
 		// resolve relative include paths against the including template's
@@ -86,9 +106,12 @@ func preProcess(data []byte, templatePath string, includeStack map[string]struct
 			}
 		}
 
-		// check if the file exists; otherwise leave the directive untouched
+		// A directive that names a file nothing is at is reported rather than
+		// dropped: the directive is a request for that file's content, and
+		// leaving the line as a comment loads a template that is missing the
+		// payloads or matchers it was written to include, with no sign of it.
 		if !fileutil.FileExists(resolvedInclude) {
-			continue
+			return nil, errkit.Newf("include directive %q refers to %s, which does not exist", includeFileName, resolvedInclude)
 		}
 
 		includeFileContent, err := readIncludedFile(resolvedInclude, includeStack, depth)
@@ -96,21 +119,14 @@ func preProcess(data []byte, templatePath string, includeStack map[string]struct
 			return nil, err
 		}
 
-		// Preserve the newline and indentation that should prefix included content lines.
-		lastNewLineIndex := bytes.LastIndex(data[:matchStart], []byte("\n"))
-		var padBytes []byte
-		if lastNewLineIndex < 0 {
-			padBytes = append([]byte("\n"), data[:matchStart]...)
-		} else {
-			padBytes = data[lastNewLineIndex:matchStart]
-		}
-
-		// pad each line of file content with padBytes
+		// every line of the included file starts where the directive started
+		padBytes := append([]byte("\n"), indent...)
 		includeFileContent = bytes.ReplaceAll(includeFileContent, []byte("\n"), padBytes)
 
-		// copy everything up to the directive (including its indentation), then
-		// the expanded content, and resume after the directive.
+		// copy everything up to the directive line, then the expanded content at
+		// the directive's own indentation, and resume after the directive.
 		out.Write(data[lastEnd:matchStart])
+		out.Write(indent)
 		out.Write(includeFileContent)
 		lastEnd = matchEnd
 	}
@@ -134,7 +150,7 @@ func readIncludedFile(includeFileName string, includeStack map[string]struct{}, 
 	}
 
 	// if it's yaml, tries to preprocess that too recursively
-	if stringsutil.HasSuffixAny(includeFileName, extensions.YAML) {
+	if stringsutil.HasSuffixAny(includeFileName, includeFileExtensions...) {
 		if depth >= maxIncludeDepth {
 			return nil, fmt.Errorf("include directive exceeded maximum include depth of %d", maxIncludeDepth)
 		}

@@ -2,6 +2,7 @@ package yaml
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
@@ -112,7 +113,9 @@ func (d *Decoder) Decode(v interface{}) error {
 	if err := d.decoder.Decode(&node); err != nil {
 		return err
 	}
-	normalizeDupMappingKeys(&node)
+	if err := normalizeDupMappingKeys(&node); err != nil {
+		return err
+	}
 	if err := node.Decode(v); err != nil {
 		return err
 	}
@@ -173,20 +176,24 @@ func DecodeAndValidate(r io.Reader, v interface{}) error {
 	return nil
 }
 
-func normalizeDupMappingKeys(node *yaml.Node) {
+func normalizeDupMappingKeys(node *yaml.Node) error {
 	node = unwrapDoc(node)
 	if node == nil {
-		return
+		return nil
 	}
 
 	switch node.Kind {
 	case yaml.DocumentNode:
 		for _, child := range node.Content {
-			normalizeDupMappingKeys(child)
+			if err := normalizeDupMappingKeys(child); err != nil {
+				return err
+			}
 		}
 	case yaml.SequenceNode:
 		for _, child := range node.Content {
-			normalizeDupMappingKeys(child)
+			if err := normalizeDupMappingKeys(child); err != nil {
+				return err
+			}
 		}
 	case yaml.MappingNode:
 		type pair struct {
@@ -198,10 +205,23 @@ func normalizeDupMappingKeys(node *yaml.Node) {
 		for i := 0; i < len(node.Content); i += 2 {
 			key := node.Content[i]
 			value := node.Content[i+1]
-			normalizeDupMappingKeys(value)
+			if err := normalizeDupMappingKeys(value); err != nil {
+				return err
+			}
 
 			identity := mappingKeyIdentity(key)
 			if existing, ok := indexes[identity]; ok {
+				// The same key written twice is the duplicate yaml.v2 accepted:
+				// the last value wins. A key written twice with two types is a
+				// different thing - 1 and "1" are two keys in YAML, and the
+				// document cannot be decoded with both - so it is reported
+				// instead of one of the two values disappearing.
+				if previous := pairs[existing].key; previous.Tag != key.Tag {
+					return fmt.Errorf(
+						"line %d: mapping key %q is written twice with different types (%s at line %d, %s at line %d)",
+						key.Line, key.Value, shortTag(previous.Tag), previous.Line, shortTag(key.Tag), key.Line,
+					)
+				}
 				pairs[existing].value = value
 				continue
 			}
@@ -214,6 +234,19 @@ func normalizeDupMappingKeys(node *yaml.Node) {
 			node.Content = append(node.Content, item.key, item.value)
 		}
 	}
+	return nil
+}
+
+// shortTag trims the "!!" prefix the resolved YAML tags carry so a message names
+// the type the author wrote (string, int, bool) rather than the tag syntax.
+func shortTag(tag string) string {
+	switch tag {
+	case "!!str":
+		return "string"
+	case "!!null":
+		return "null"
+	}
+	return strings.TrimPrefix(tag, "!!")
 }
 
 func mappingKeyIdentity(node *yaml.Node) string {

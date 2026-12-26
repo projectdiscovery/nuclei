@@ -71,3 +71,32 @@ func TestMapSlicePreservesOrder(t *testing.T) {
 	require.Equal(t, "two", value[1].Value)
 	require.Equal(t, "three", value[2].Value)
 }
+
+// TestUnmarshalRejectsKeyWrittenWithTwoTypes guards the duplicate-key collapse:
+// 1 and "1" are two keys in YAML, and the lax pass used to treat the second as a
+// repeat of the first, so one of the two values disappeared from the decoded
+// mapping with nothing in the output to say a value was lost. A key that is
+// genuinely repeated (same type, same value) still keeps its last value.
+func TestUnmarshalRejectsKeyWrittenWithTwoTypes(t *testing.T) {
+	var mapping map[interface{}]interface{}
+	err := Unmarshal([]byte("1: int\n\"1\": string\n"), &mapping)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "written twice with different types")
+	require.Contains(t, err.Error(), "int")
+	require.Contains(t, err.Error(), "string")
+	require.Contains(t, err.Error(), "line 2")
+
+	var boolMapping map[interface{}]interface{}
+	err = Unmarshal([]byte("true: bool\n\"true\": string\n"), &boolMapping)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "written twice with different types")
+}
+
+// TestUnmarshalCollapsesRepeatedKey keeps the lax duplicate-key behavior the
+// wrapper exists for: the same key written twice keeps the last value.
+func TestUnmarshalCollapsesRepeatedKey(t *testing.T) {
+	var mapping map[interface{}]interface{}
+	require.NoError(t, Unmarshal([]byte("key: first\nkey: second\n"), &mapping))
+	require.Len(t, mapping, 1)
+	require.Equal(t, "second", mapping["key"])
+}
