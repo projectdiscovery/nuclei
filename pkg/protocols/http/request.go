@@ -41,10 +41,12 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/unresolvedvars"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpcache"
@@ -184,6 +186,11 @@ func (request *Request) rateLimitTake(ctx context.Context, hostname string) erro
 	if err := request.waitHostBackoff(ctx, hostname); err != nil {
 		return err
 	}
+	return request.rateLimitToken(ctx, hostname)
+}
+
+// rateLimitToken takes one slot from the configured rate limit.
+func (request *Request) rateLimitToken(ctx context.Context, hostname string) error {
 	started := time.Now()
 	err := request.options.RateLimitTakeContext(ctx, hostname)
 	if observer, ok := request.options.Progress.(httpRateLimitWaitObserver); ok {
@@ -238,6 +245,10 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 	ctx := input.Context()
 	requestForDump, err := generator.Make(ctx, input, inputData, payloads, dynamicValues)
 	if err != nil {
+		if unresolvedvars.Is(err) {
+			unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+			return nil
+		}
 		return err
 	}
 	request.setCustomHeaders(requestForDump)
@@ -274,6 +285,10 @@ func (request *Request) executeRaceRequest(input *contextargs.Context, dynamicVa
 		ctx := input.Context()
 		generatedRequest, err := generator.Make(ctx, input, inputData, payloads, dynamicValues)
 		if err != nil {
+			if unresolvedvars.Is(err) {
+				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+				return nil
+			}
 			return err
 		}
 		generatedRequests = append(generatedRequests, generatedRequest)
@@ -511,6 +526,11 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 						}
 						wrappedCallback(event)
 					}, 0)
+					// Unresolved variables were counted as a skip by executeRequest.
+					if errors.Is(err, ErrMissingVars) {
+						spmHandler.Release()
+						return false
+					}
 					select {
 					case <-spmHandler.Done():
 						spmHandler.Release()
@@ -588,6 +608,10 @@ func (request *Request) executeParallelHTTP(input *contextargs.Context, dynamicV
 		// stop, so the wait has to end with them.
 		generatedHttpRequest, reservation, err := request.makeReserved(workerCtx, generator, input, inputData, payloads, dynamicValues)
 		if err != nil {
+			if unresolvedvars.Is(err) {
+				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+				continue
+			}
 			if workerCtx.Err() != nil {
 				stopWorkers()
 				if spmHandler.FoundFirstMatch() {
@@ -768,6 +792,10 @@ func (request *Request) executeTurboHTTP(input *contextargs.Context, dynamicValu
 		ctx := spmHandler.Context()
 		generatedHttpRequest, reservation, err := request.makeReserved(ctx, generator, input, inputData, payloads, dynamicValues)
 		if err != nil {
+			if unresolvedvars.Is(err) {
+				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+				continue
+			}
 			// A first match cancels the handler and ends the wait, and so does a
 			// result that finds the address down, in a block that cannot send
 			// elsewhere. The block then ends as at the check above, noting the
@@ -828,6 +856,10 @@ func (request *Request) executeTurboHTTP(input *contextargs.Context, dynamicValu
 				return
 			}
 			err = request.executeRequest(requestInput, httpRequest, previous, false, wrappedCallback, 0)
+			// Unresolved variables were counted as a skip by executeRequest.
+			if errors.Is(err, ErrMissingVars) {
+				return
+			}
 			select {
 			case <-spmHandler.Done():
 				return
@@ -971,6 +1003,10 @@ executionLoop:
 			ctx := input.Context()
 			generatedHttpRequest, reservation, err := request.makeReserved(ctx, generator, input, data, payloads, dynamicValue)
 			if err != nil {
+				if unresolvedvars.Is(err) {
+					unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, err)
+					return false, true, nil, nil
+				}
 				return false, true, nil, err
 			}
 			defer reservation.done()
@@ -1773,6 +1809,150 @@ func rewindRequestBody(req *retryablehttp.Request) {
 	req.Body = body
 }
 
+// sendDeadline bounds the exchange with a host, and it is the one place the
+// reasoning for the whole chain lives: a redirect takes its rate-limit slot
+// inside the request, and that queueing is the limiter's time, not the host's. A
+// client clock would charge it to the exchange, and reserving room for it up
+// front would charge hops that never wait. So the chain runs on the caller's
+// deadline instead, as a timer rather than a context deadline, and the deadline
+// moves out by the wait a hop actually served: a hop that never waited adds
+// nothing, and no request is held longer than the exchange it has.
+type sendDeadline struct {
+	mu       sync.Mutex
+	deadline time.Time
+	timer    *time.Timer
+	cancel   context.CancelCauseFunc
+	paused   bool
+}
+
+func newSendDeadline(ctx context.Context, budget time.Duration, cause error) (context.Context, *sendDeadline) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	deadline := &sendDeadline{deadline: time.Now().Add(budget), cancel: cancel}
+	deadline.timer = time.AfterFunc(budget, func() { cancel(cause) })
+	return ctx, deadline
+}
+
+// Pause stops the clock while a redirect waits for its rate-limit slot. That
+// wait is the limiter's time, not the host's, and it can outlast what is left of
+// the deadline: with the clock running, the wait would cancel the hop before it
+// was ever sent.
+func (d *sendDeadline) Pause() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.paused = true
+	d.timer.Stop()
+}
+
+// Resume restarts the clock and moves the deadline out by waited, the time the
+// redirect spent queueing for its slot. A hop that never waited adds nothing.
+func (d *sendDeadline) Resume(waited time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.paused {
+		return
+	}
+	d.paused = false
+	if waited > 0 {
+		d.deadline = d.deadline.Add(waited)
+	}
+	d.timer.Reset(time.Until(d.deadline))
+}
+
+// stop ends the deadline and releases the context.
+func (d *sendDeadline) stop() {
+	d.timer.Stop()
+	d.cancel(nil)
+}
+
+// sendDeadlineError is the error of an exchange the send clock ended. It matches
+// context.DeadlineExceeded, which is what the client's own clock reported before
+// the chain moved to a timer, and it still names the cause the clock fired with.
+type sendDeadlineError struct {
+	cause error
+}
+
+func (e *sendDeadlineError) Error() string { return e.cause.Error() }
+
+func (e *sendDeadlineError) Unwrap() []error {
+	return []error{context.DeadlineExceeded, e.cause}
+}
+
+// sendClockError classifies a failed exchange when the send clock is the one that
+// fired. The clock cancels its context rather than expiring it, so the client
+// hands the expiry back as context.Canceled, where callers read a deadline: give
+// it one back. A scan that stopped carries its own cancellation, which stays
+// context.Canceled.
+func sendClockError(sendClockCtx context.Context, err error) error {
+	if err == nil || sendClockCtx == nil || !stderrors.Is(err, context.Canceled) {
+		return err
+	}
+	cause := context.Cause(sendClockCtx)
+	if cause == nil || stderrors.Is(cause, context.Canceled) {
+		return err
+	}
+
+	return &sendDeadlineError{cause: cause}
+}
+
+// probeTimeout bounds a probe the way the request itself is bounded:
+// by its own send budget, or by the client's clock when the request has none.
+// The client a request reuses may carry no clock at all, so a probe without
+// this has nothing to stop it.
+func (request *Request) probeTimeout(sendBudget time.Duration) time.Duration {
+	if sendBudget > 0 {
+		return sendBudget
+	}
+	return request.clientClockTimeout()
+}
+
+// clientClockTimeout is the clock a client put on a whole exchange before the
+// chain moved to a deadline of its own: HttpTimeout, which stays set when
+// -timeout 0 leaves the chain with no budget of its own.
+func (request *Request) clientClockTimeout() time.Duration {
+	if request.options == nil || request.options.Options == nil {
+		return 0
+	}
+
+	return request.options.Options.GetTimeouts().HttpTimeout
+}
+
+// chainBudget is the budget a request's redirect chain gets when the client no
+// longer keeps a clock of its own. It is the client's clock, which is what
+// chainTimeout reports, except for a request that brought a deadline of its
+// own: an @timeout is the request's, and the client's clock never shortened it,
+// since the annotation used to raise the client's budget to its value.
+func (request *Request) chainBudget(budget time.Duration, cause error) time.Duration {
+	if cause == ErrTimeoutAnnotationDeadline {
+		return budget
+	}
+
+	chain := request.chainTimeout()
+	if chain <= 0 {
+		// -timeout 0 leaves the chain with no budget of its own, and the client
+		// keeps no clock: keep the bound the client clock gave, or the exchange
+		// would have none at all.
+		chain = request.clientClockTimeout()
+	}
+	if chain <= 0 {
+		return budget
+	}
+
+	if budget <= 0 || chain < budget {
+		return chain
+	}
+
+	return budget
+}
+
+// chainTimeout is the budget a client used to put on a whole redirect chain, in
+// the cases where the client no longer keeps that clock itself.
+func (request *Request) chainTimeout() time.Duration {
+	if request.options == nil || request.options.Options == nil {
+		return 0
+	}
+	return time.Duration(request.options.Options.Timeout) * time.Second
+}
+
 // executeRequest executes the actual generated request and returns error if occurred.
 // It counts one progress error for each error it returns, except
 // ErrUnresponsiveHost and ErrMissingVars, so its callers count only the request.
@@ -1783,10 +1963,10 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	}
 
 	// A request that fails from here on counts as one error, so its caller
-	// counts the request only. A variable left unresolved skips the request
-	// instead.
+	// counts the request only. A skipped request counts as neither an error nor
+	// a failure of the host.
 	defer func() {
-		if err != nil && !errors.Is(err, ErrMissingVars) {
+		if err != nil && !errors.Is(err, ErrMissingVars) && !errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 			request.options.Progress.IncrementErrorsBy(1)
 		}
 	}()
@@ -1799,11 +1979,46 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		}
 		defer releaseBody()
 	}
-	if generatedRequest.sendTimeout > 0 && generatedRequest.request != nil {
-		ctx, cancel := context.WithTimeoutCause(
-			generatedRequest.request.Context(), generatedRequest.sendTimeout, generatedRequest.sendTimeoutCause)
-		defer cancel()
-		generatedRequest.request = generatedRequest.request.WithContext(ctx)
+	// The chain keeps the budget it had without counting the queueing a hop
+	// serves: the deadline below moves out by the wait that happened (see
+	// sendDeadline). A request whose client keeps its own clock is unaffected.
+	sendBudget, sendCause := generatedRequest.sendTimeout, generatedRequest.sendTimeoutCause
+	if request.connConfiguration != nil && request.connConfiguration.NoChainTimeout {
+		sendBudget = request.chainBudget(sendBudget, sendCause)
+		if sendCause == nil && sendBudget > 0 {
+			sendCause = ErrHttpEngineRequestDeadline
+		}
+	}
+
+	// The clock below cancels its context rather than expiring it, so a chain
+	// that runs out of time comes back from the client as context.Canceled.
+	// Keep the context so the outcome can be given back the cause the clock
+	// carried (see the mapping before observeHostBackoff).
+	var sendClockCtx context.Context
+	var sendClock *sendDeadline
+	defer func() {
+		if sendClock != nil {
+			sendClock.stop()
+		}
+	}()
+
+	// Start sendTimeout right before the network exchange so pre-send work
+	// (dumping, variable checks, auth, and client pool setup) does not eat
+	// into the HTTP request deadline. Every attempt gets the budget, and the
+	// clock of the attempt before it stops: the Retry-After wait and the
+	// resend's own slot wait happen before this call, so neither is charged.
+	startSendTimeout := func() {
+		if sendBudget <= 0 || generatedRequest.request == nil {
+			return
+		}
+		if sendClock != nil {
+			sendClock.stop()
+		}
+		ctx, deadline := newSendDeadline(generatedRequest.request.Context(), sendBudget, sendCause)
+		sendClock = deadline
+		sendClockCtx = ctx
+		generatedRequest.request = generatedRequest.request.WithContext(
+			httpclientpool.WithRedirectDeadline(ctx, deadline))
 	}
 
 	// wrap one more callback for validation and fixing event
@@ -1892,7 +2107,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				varErr = expressions.ContainsUnresolvedVariables(item)
 			}
 			if varErr != nil && !request.SkipVariablesCheck {
-				gologger.Warning().Msgf("[%s] Could not make http request for %s: %v\n", request.options.TemplateID, input.MetaInput.Input, varErr)
+				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, varErr)
 				return ErrMissingVars
 			}
 		}
@@ -1912,9 +2127,35 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	var formedURL string
 	var hostname string
 	var sent bool
-	timeStart := time.Now()
+	// observed reports that sendWithRetryAfter already reported the answer it
+	// hands back to the host governor, so it is not counted twice.
+	observed := false
+	// exchangeDuration measures the last exchange, not the Retry-After waits
+	// between attempts.
+	var exchangeDuration time.Duration
+	// refused reports that an attempt was answered with a status the limiter
+	// reads as overload, even when a Retry-After resend then got another answer.
+	refused := false
 	if generatedRequest.original.Pipeline {
 		// if request is a pipeline request, use the pipelined client
+		var ticket *hostlimit.Ticket
+		var admitErr error
+		if generatedRequest.request != nil && generatedRequest.request.Request != nil {
+			ticket, admitErr = request.admitToEndpoint(generatedRequest)
+		} else {
+			rawURL := input.MetaInput.Input
+			if generatedRequest.rawRequest != nil && generatedRequest.rawRequest.FullURL != "" {
+				rawURL = generatedRequest.rawRequest.FullURL
+			}
+			ticket, admitErr = request.admitURLToEndpoint(input.Context(), generatedRequest, rawURL)
+		}
+		if admitErr != nil {
+			return admitErr
+		}
+		if ticket != nil && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
+			ticket.Release(hostlimit.Outcome{})
+			return hosterrorscache.ErrUnresponsiveHost
+		}
 		if generatedRequest.rawRequest != nil {
 			formedURL = generatedRequest.rawRequest.FullURL
 			if parsed, parseErr := urlutil.ParseURL(formedURL, true); parseErr == nil {
@@ -1928,20 +2169,60 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				rawURL = formedURL
 			}
 
-			resp, err = generatedRequest.pipelinedClient.DoRaw(
-				generatedRequest.rawRequest.Method, rawURL, generatedRequest.rawRequest.Path,
-				generators.ExpandMapValues(generatedRequest.rawRequest.Headers),
-				io.NopCloser(strings.NewReader(generatedRequest.rawRequest.Data)))
+			resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
+				exchangeStart := time.Now()
+				resp, err := generatedRequest.pipelinedClient.DoRaw(
+					generatedRequest.rawRequest.Method, rawURL, generatedRequest.rawRequest.Path,
+					generators.ExpandMapValues(generatedRequest.rawRequest.Headers),
+					io.NopCloser(strings.NewReader(generatedRequest.rawRequest.Data)))
+				exchangeDuration = time.Since(exchangeStart)
+				refused = refused || throttled(resp)
+				return resp, 0, err
+			})
 			sent = true
 		} else if generatedRequest.request != nil {
 			if generatedRequest.request.URL != nil {
 				hostname = generatedRequest.request.URL.Host
 			}
-			resp, err = generatedRequest.pipelinedClient.Dor(generatedRequest.request)
+			sentOnce := false
+			pipelineBase := generatedRequest.request.Context()
+			resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
+				// each attempt gets its own deadline on the original context
+				generatedRequest.request.WithContext(pipelineBase)
+				startSendTimeout()
+				exchangeStart := time.Now()
+				if sentOnce {
+					rewindRequestBody(generatedRequest.request)
+				}
+				sentOnce = true
+				resp, err := generatedRequest.pipelinedClient.Dor(generatedRequest.request)
+				exchangeDuration = time.Since(exchangeStart)
+				refused = refused || throttled(resp)
+				return resp, 0, err
+			})
 			sent = true
 		}
+		request.releaseEndpoint(ticket, generatedRequest, resp, err, refused)
 	} else if generatedRequest.original.Unsafe && generatedRequest.rawRequest != nil {
 		// if request is a unsafe request, use the rawhttp client
+		inputUrl := input.MetaInput.Input
+		if generatedRequest.rawRequest.FullURL != "" {
+			inputUrl = generatedRequest.rawRequest.FullURL
+		}
+		if url, parseErr := urlutil.ParseURL(inputUrl, false); parseErr == nil {
+			url.Path = ""
+			url.Params = urlutil.NewOrderedParams() // donot include query params
+			// inputUrl should only contain scheme://host:port
+			inputUrl = url.String()
+		}
+		ticket, admitErr := request.admitURLToEndpoint(input.Context(), generatedRequest, inputUrl)
+		if admitErr != nil {
+			return admitErr
+		}
+		if ticket != nil && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
+			ticket.Release(hostlimit.Outcome{})
+			return hosterrorscache.ErrUnresponsiveHost
+		}
 		formedURL = generatedRequest.rawRequest.FullURL
 		// use request url as matched url if empty
 		if formedURL == "" {
@@ -1966,28 +2247,29 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		options.CustomRawBytes = generatedRequest.rawRequest.UnsafeRawBytes
 		options.ForceReadAllBody = request.ForceReadAllBody
 		options.SNI = request.options.Options.SNI
-		inputUrl := input.MetaInput.Input
-		if generatedRequest.rawRequest.FullURL != "" {
-			inputUrl = generatedRequest.rawRequest.FullURL
-		}
-		if url, err := urlutil.ParseURL(inputUrl, false); err == nil {
-			url.Path = ""
-			url.Params = urlutil.NewOrderedParams() // donot include query params
-			// inputUrl should only contain scheme://host:port
-			inputUrl = url.String()
-		}
 		formedURL = fmt.Sprintf("%s%s", inputUrl, generatedRequest.rawRequest.Path)
 
 		// send rawhttp request and get response
-		resp, err = httpclientpool.SendRawRequest(generatedRequest.original.rawhttpClient, &httpclientpool.RawHttpRequestOpts{
+		rawOpts := &httpclientpool.RawHttpRequestOpts{
 			Method:  generatedRequest.rawRequest.Method,
 			URL:     inputUrl,
 			Path:    generatedRequest.rawRequest.Path,
 			Headers: generators.ExpandMapValues(generatedRequest.rawRequest.Headers),
-			Body:    io.NopCloser(strings.NewReader(generatedRequest.rawRequest.Data)),
 			Options: &options,
+		}
+		resp, err, observed = request.sendWithRetryAfter(generatedRequest.retryContext(), backoffKey, func(retryBudget int) (*http.Response, int, error) {
+			exchangeStart := time.Now()
+			// the body is built per attempt, so a resend sends the whole payload
+			// rather than the reader the refused attempt exhausted
+			attempt := *rawOpts
+			attempt.Body = strings.NewReader(generatedRequest.rawRequest.Data)
+			resp, err := httpclientpool.SendRawRequest(generatedRequest.original.rawhttpClient, &attempt)
+			exchangeDuration = time.Since(exchangeStart)
+			refused = refused || throttled(resp)
+			return resp, 0, err
 		})
 		sent = true
+		request.releaseEndpoint(ticket, generatedRequest, resp, err, refused)
 	} else {
 		//** For Normal requests **//
 		// Use the dial target (URL.Host) rather than the optional Host-header
@@ -2090,6 +2372,14 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				}
 			}
 
+			ticket, admitErr := request.admitToEndpoint(generatedRequest)
+			if admitErr != nil {
+				return admitErr
+			}
+			if ticket != nil && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
+				ticket.Release(hostlimit.Outcome{})
+				return hosterrorscache.ErrUnresponsiveHost
+			}
 			if request.keepsRawResponse() && generatedRequest.request.Header.Get("Accept-Encoding") == "" &&
 				generatedRequest.request.Header.Get("Range") == "" && generatedRequest.request.Method != http.MethodHead {
 				// the transport decodes a response to the gzip header it adds
@@ -2103,7 +2393,48 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			if request.options != nil && request.options.HostBackoff != nil {
 				generatedRequest.request.WithContext(httpclientpool.WithRedirectBackoff(generatedRequest.request.Context(), request.options.HostBackoffWait))
 			}
-			resp, err = executingClient.Do(generatedRequest.request)
+			// Every send below, including the https-to-http revert, takes its hops
+			// through the same limiter as the request that led to them, and the chain
+			// clock stops for the slot wait rather than charging it.
+			if request.options != nil {
+				generatedRequest.request.WithContext(httpclientpool.WithRedirectRateLimit(
+					generatedRequest.request.Context(), request.options.RateLimitTakeContext))
+			}
+			baseContext := generatedRequest.request.Context()
+			attempt := 0
+			sendNormal := func(retryBudget int) (*http.Response, int, error) {
+				attemptContext := baseContext
+				// A resend reads the origin rather than the cache, so the cache is
+				// bypassed for the methods that read it. An unsafe method goes
+				// through the cache to invalidate the URI its write changed, and
+				// bypassing that would leave a stale entry behind.
+				if attempt > 0 && (generatedRequest.request.Method == "" ||
+					generatedRequest.request.Method == http.MethodGet ||
+					generatedRequest.request.Method == http.MethodHead) {
+					attemptContext = httpcache.WithCacheBypass(attemptContext)
+				}
+				attemptContext = context.WithValue(attemptContext, retryablehttp.RETRY_MAX, retryBudget)
+				generatedRequest.request.WithContext(attemptContext)
+				// A resend sends the payload again, not the tail the refused
+				// attempt left unread. The first attempt keeps the body it was
+				// built with: for a race request that is the gated reader the
+				// copies are held on, and replacing it would send them at once.
+				if attempt > 0 {
+					rewindRequestBody(generatedRequest.request)
+				}
+				attempt++
+				startSendTimeout()
+				retriesBefore := generatedRequest.request.Metrics.Retries
+				exchangeStart := time.Now()
+				resp, err := executingClient.Do(generatedRequest.request)
+				exchangeDuration = time.Since(exchangeStart)
+				refused = refused || throttled(resp)
+				used := max(generatedRequest.request.Metrics.Retries-retriesBefore, 0)
+				generatedRequest.request.WithContext(baseContext)
+				return resp, used, err
+			}
+			var retryLeft int
+			resp, observed, retryLeft, err = request.sendWithRetryAfterBudget(generatedRequest.request.Context(), backoffKey, request.retryBudget(), sendNormal)
 			sent = true
 
 			// Self-heal: if this is the request that *first* discovers the
@@ -2132,8 +2463,9 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					httpsCorrectionURL = requestURL
 				}
 
-				rewindRequestBody(generatedRequest.request)
-				resp, err = executingClient.Do(generatedRequest.request)
+				// The corrected request is the same request sent again, so it spends
+				// what is left of the budget rather than starting another one.
+				resp, observed, _, err = request.sendWithRetryAfterBudget(generatedRequest.request.Context(), backoffKey, retryLeft, sendNormal)
 			}
 
 			// If we forced http->https (either from a previous detection or the
@@ -2147,21 +2479,38 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				generatedRequest.request.Scheme = "http"
 				httpsCorrectionTracker.Evict(httpsCorrectionURL)
 				rewindRequestBody(generatedRequest.request)
+				// The reverted attempt is the answer the template gets, so it is
+				// what `duration` measures: timing only the refused https attempt
+				// would report a fraction of the time the host actually took.
+				startSendTimeout()
+				revertStart := time.Now()
 				resp, err = executingClient.Do(generatedRequest.request)
+				exchangeDuration = time.Since(revertStart)
 			}
+			request.releaseEndpoint(ticket, generatedRequest, resp, err, refused)
 		}
 	}
+	// A chain that ran out of time is a host that never answered, not a request
+	// that was called off. The clock above cancels its context, so the client
+	// hands the error back as context.Canceled; give it the deadline
+	// classification the old client clock reported, and the cause the clock
+	// carried, so the host is slowed the way it was then.
+	err = sendClockError(sendClockCtx, err)
 	// A project-file hit never sets sent, and a pure HTTP cache hit did not
 	// contact the origin, so neither can move the delay. Record before dump
 	// or the dialer lookup can return and drop the outcome.
 	if httpcache.ContactedOrigin(sent, resp) {
-		request.observeHostBackoff(backoffKey, resp, err)
+		// A refused attempt handed back by sendWithRetryAfter was already
+		// reported, and reporting it again would grow the delay it earned.
+		if !observed {
+			request.observeHostBackoff(backoffKey, resp, err)
+		}
 		if observer, ok := request.options.Progress.(httpRequestTimingObserver); ok {
 			statusCode := 0
 			if resp != nil {
 				statusCode = resp.StatusCode
 			}
-			observer.ObserveHTTPRequest(time.Since(timeStart), statusCode, err)
+			observer.ObserveHTTPRequest(exchangeDuration, statusCode, err)
 		}
 	}
 	// use request url as matched url if empty
@@ -2270,7 +2619,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	gologger.Verbose().Msgf("[%s] Sent HTTP request to %s", request.options.TemplateID, formedURL)
 	request.options.Output.Request(request.options.TemplatePath, formedURL, request.Type().String(), err)
 
-	duration := time.Since(timeStart)
+	duration := exchangeDuration
 
 	// define max body read limit
 	maxBodylimit := request.getEffectiveReadLimit()
@@ -2400,6 +2749,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					HttpClient:         analyzerClient,
 					ResponseTimeDelay:  duration,
 					AnalyzerParameters: request.Analyzer.Parameters,
+					ProbeTimeout:       request.probeTimeout(sendBudget),
 					// Analyzer probes share the scan's rate limit and host backoff.
 					RateLimitTake: func() {
 						_ = request.rateLimitTake(input.Context(), hostBackoffKey(generatedRequest, input))
@@ -2482,7 +2832,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				StatusCode: statusCode,
 				Location:   respChain.Response().Header.Get("Location"),
 				Body:       bodyStr,
-			}, backoffKey)
+			}, backoffKey, request.probeTimeout(sendBudget))
 		}
 		if event.CatchAll != nil && event.OperatorsResult != nil && catchall.Applies(request.options.TemplateInfo, request.CompiledOperators) && event.CatchAll() {
 			gologger.Verbose().Msgf("[%s] Dropped match on %s: the host serves this page for any missing path", request.options.TemplateID, formedURL)
@@ -2680,8 +3030,14 @@ func (request *Request) handleSignature(generatedRequest *generatedRequest) erro
 
 // setCustomHeaders sets the custom headers for generated request
 func (request *Request) setCustomHeaders(req *generatedRequest) {
+	if len(request.customHeaders) == 0 {
+		return
+	}
+	// Every header of one request resolves against the same values, so they are
+	// merged once here instead of once per header.
+	values := generators.MergeMaps(req.dynamicValues, req.meta)
 	for k, v := range request.customHeaders {
-		v = request.evaluateCustomHeaderValue(req, v)
+		v = evaluateCustomHeaderExpressions(request.options.TemplateID, v, values)
 		if req.rawRequest != nil {
 			req.rawRequest.Headers[k] = v
 		} else {
@@ -2697,16 +3053,6 @@ func (request *Request) setCustomHeaders(req *generatedRequest) {
 			req.request.Header[kk] = []string{vv}
 		}
 	}
-}
-
-// evaluateCustomHeaderValue resolves helper expressions inside a global custom
-// header value. It runs once per generated request, so helpers such as
-// rand_user_agent() yield a fresh value per request instead of being frozen at
-// compile time. A bad expression degrades the header instead of failing the
-// scan.
-func (request *Request) evaluateCustomHeaderValue(req *generatedRequest, value string) string {
-	values := generators.MergeMaps(req.dynamicValues, req.meta)
-	return evaluateCustomHeaderExpressions(request.options.TemplateID, value, values)
 }
 
 // evaluateCustomHeaderExpressions resolves helper expressions in a global custom
@@ -2787,7 +3133,7 @@ func (request *Request) pruneSignatureInternalValues(maps ...map[string]interfac
 // A failure is counted; a success resets the host, so only consecutive failures
 // with no success in between can mark a host unresponsive.
 func (request *Request) recordHostResult(input *contextargs.Context, err error) {
-	if request.options.HostErrorsCache != nil {
+	if request.options.HostErrorsCache != nil && !errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 		target := hosterrorscache.TargetContextForError(input, err)
 		request.options.HostErrorsCache.MarkFailedOrRemove(request.options.ProtocolType.String(), target, err)
 	}

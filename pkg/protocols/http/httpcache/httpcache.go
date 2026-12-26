@@ -97,6 +97,19 @@ type originContact struct {
 
 type originContactKey struct{}
 
+type cacheBypassKey struct{}
+
+// WithCacheBypass marks ctx so a caching transport sends the request to the
+// origin without reading from or storing in the shared cache.
+func WithCacheBypass(ctx context.Context) context.Context {
+	return context.WithValue(ctx, cacheBypassKey{}, true)
+}
+
+func cacheBypass(ctx context.Context) bool {
+	bypass, _ := ctx.Value(cacheBypassKey{}).(bool)
+	return bypass
+}
+
 // originMarker sets origin before the request reaches the live transport.
 type originMarker struct {
 	next http.RoundTripper
@@ -183,6 +196,9 @@ func ContactedOrigin(sent bool, resp *http.Response) bool {
 }
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if cacheBypass(req.Context()) {
+		return t.next.RoundTrip(req)
+	}
 	getOrHead := req.Method == "" || req.Method == http.MethodGet || req.Method == http.MethodHead
 	// Credentialed and non-canonical GET/HEAD requests skip the cache. Unsafe
 	// methods still go through it so a successful write invalidates the URI.

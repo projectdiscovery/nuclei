@@ -51,7 +51,7 @@ func evalNetworkTest(t *testing.T, source string, options *types.Options) (inter
 	t.Helper()
 	expression, err := govaluate.NewEvaluableExpressionWithFunctions(source, HelperFunctions)
 	require.NoError(t, err)
-	return EvalWithOptions(expression, nil, options)
+	return EvalWithContext(expression, nil, &EvalContext{Options: options})
 }
 
 func TestNetworkHelpersRequireInitializedScan(t *testing.T) {
@@ -302,7 +302,7 @@ func TestNetworkHelperConcurrentScanIsolation(t *testing.T) {
 		wg.Add(3)
 		go func() {
 			defer wg.Done()
-			result, err := EvalWithOptions(expression, nil, allowed)
+			result, err := EvalWithContext(expression, nil, &EvalContext{Options: allowed})
 			if err != nil || result != strings.Repeat("0", 62) {
 				t.Errorf("allowed scan: result=%v error=%v", result, err)
 			}
@@ -310,7 +310,7 @@ func TestNetworkHelperConcurrentScanIsolation(t *testing.T) {
 		for _, options := range []*types.Options{denied, excluded} {
 			go func() {
 				defer wg.Done()
-				_, err := EvalWithOptions(expression, nil, options)
+				_, err := EvalWithContext(expression, nil, &EvalContext{Options: options})
 				if err == nil || !strings.Contains(err.Error(), "network policy") {
 					t.Errorf("denied scan: expected network policy error, got %v", err)
 				}
@@ -325,7 +325,7 @@ func TestNetworkHelperConcurrentScanIsolation(t *testing.T) {
 	// An options copy cannot bypass the policy of the initialized scan.
 	forged := denied.Copy()
 	forged.RestrictLocalNetworkAccess = false
-	_, err = EvalWithOptions(expression, nil, forged)
+	_, err = EvalWithContext(expression, nil, &EvalContext{Options: forged})
 	require.ErrorContains(t, err, "network policy")
 	require.Zero(t, deniedProxy.calls.Load())
 }

@@ -36,13 +36,13 @@ func (request *Request) Match(data map[string]interface{}, matcher *matchers.Mat
 	case matchers.SizeMatcher:
 		return matcher.Result(matcher.MatchSize(len(types.ToString(item)))), []string{}
 	case matchers.WordsMatcher:
-		return matcher.ResultWithMatchedSnippet(matcher.MatchWordsWithOptions(types.ToString(item), data, request.options.GetOptions()))
+		return matcher.ResultWithMatchedSnippet(matcher.MatchWordsWithOptions(types.ToString(item), data, request.options.EvalContext()))
 	case matchers.RegexMatcher:
 		return matcher.ResultWithMatchedSnippet(matcher.MatchRegex(types.ToString(item)))
 	case matchers.BinaryMatcher:
 		return matcher.ResultWithMatchedSnippet(matcher.MatchBinary(types.ToString(item)))
 	case matchers.DSLMatcher:
-		return matcher.Result(matcher.MatchDSLWithOptions(data, request.options.GetOptions())), []string{}
+		return matcher.Result(matcher.MatchDSLWithOptions(data, request.options.EvalContext())), []string{}
 	case matchers.XPathMatcher:
 		return matcher.Result(matcher.MatchXPath(types.ToString(item))), []string{}
 	case matchers.LLMMatcher:
@@ -64,7 +64,7 @@ func (request *Request) Extract(data map[string]interface{}, extractor *extracto
 	case extractors.KValExtractor:
 		return extractor.ExtractKval(data)
 	case extractors.DSLExtractor:
-		return extractor.ExtractDSLWithOptions(data, request.options.GetOptions())
+		return extractor.ExtractDSLWithOptions(data, request.options.EvalContext())
 	case extractors.LLMExtractor:
 		return protocols.ExtractLLM(data, extractor, types.ToString(item), request.options)
 	}

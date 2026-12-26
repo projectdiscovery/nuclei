@@ -153,3 +153,32 @@ func TestCreateTableEscapesPipeAndNewline(t *testing.T) {
 		require.Equal(t, 3, strings.Count(strings.ReplaceAll(line, `\|`, ""), "|")) // 2 columns = 3 delimiters
 	}
 }
+
+func TestCreateTableAllocsBounded(t *testing.T) {
+	headers := []string{"Header1", "Header2"}
+	rows := make([][]string, 128)
+	for i := range rows {
+		rows[i] = []string{"value-a", "value-b"}
+	}
+
+	allocs := testing.AllocsPerRun(50, func() {
+		out, err := CreateTable(headers, rows)
+		require.NoError(t, err)
+		require.NotEmpty(t, out)
+	})
+	require.LessOrEqual(t, allocs, 5.0, "CreateTable should not allocate per row")
+}
+
+func BenchmarkCreateTable128Rows(b *testing.B) {
+	headers := []string{"Header1", "Header2"}
+	rows := make([][]string, 128)
+	for i := range rows {
+		rows[i] = []string{"value-a", "value-b"}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := CreateTable(headers, rows); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
