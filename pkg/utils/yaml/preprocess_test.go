@@ -289,3 +289,77 @@ func TestPreProcessKeepsNonTemplateIncludes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, source, string(out))
 }
+
+// TestPreProcessIncludesPathWithSpaces guards a path that contains a space: the
+// directive names the file up to its extension, so the space is part of the name
+// rather than the end of it.
+func TestPreProcessIncludesPathWithSpaces(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	childDir := filepath.Join(dir, "shared templates")
+	require.NoError(t, os.MkdirAll(childDir, 0o700))
+	childPath := filepath.Join(childDir, "child.yaml")
+	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+
+	out, err := PreProcess([]byte(fmt.Sprintf("# !include:%s\nid: root\n", childPath)), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.NotContains(t, string(out), "!include:")
+	require.Contains(t, string(out), "- value")
+}
+
+// TestPreProcessIncludesCRLFDirective guards a template written with Windows
+// line endings: the carriage return of the directive line is not part of the
+// name of the file it includes.
+func TestPreProcessIncludesCRLFDirective(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+
+	out, err := PreProcess([]byte(fmt.Sprintf("# !include:%s\r\nid: root\r\n", childPath)), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.NotContains(t, string(out), "!include:")
+	require.Contains(t, string(out), "- value")
+}
+
+// TestPreProcessIncludesDirectiveWithTrailingComment guards a comment written
+// after the directive: the comment is not part of the name of the included file.
+func TestPreProcessIncludesDirectiveWithTrailingComment(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+
+	out, err := PreProcess([]byte(fmt.Sprintf("# !include:%s  # shared by every template\nid: root\n", childPath)), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.NotContains(t, string(out), "!include:")
+	require.Contains(t, string(out), "- value")
+}
+
+// TestPreProcessStrictSyntaxOnlyRejectsTemplateIncludes guards strict syntax
+// against ordinary comments: a directive naming something that is not a
+// template file is not an include, so it must not stop a template from loading
+// in the default configuration.
+func TestPreProcessStrictSyntaxOnlyRejectsTemplateIncludes(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	payloadPath := filepath.Join(dir, "payloads.txt")
+	require.NoError(t, os.WriteFile(payloadPath, []byte("value\n"), 0o600))
+	childPath := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+
+	StrictSyntax = true
+
+	source := fmt.Sprintf("# !include:%s\nid: root\n", payloadPath)
+	out, err := PreProcess([]byte(source), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err, "a comment that names a non-template file stopped the template from loading")
+	require.Equal(t, source, string(out))
+
+	_, err = PreProcess([]byte(fmt.Sprintf("# !include:%s\nid: root\n", childPath)), filepath.Join(dir, "root.yaml"))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "disabled")
+}

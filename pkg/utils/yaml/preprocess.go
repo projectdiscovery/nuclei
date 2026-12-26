@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/extensions"
 	filepathutil "github.com/projectdiscovery/nuclei/v3/pkg/utils/filepath"
@@ -15,11 +16,11 @@ import (
 	stringsutil "github.com/projectdiscovery/utils/strings"
 )
 
-// reImportsPattern matches an include directive on its own line. The directive
-// is anchored to the start of the line so that the same text inside a template
-// value is left alone, and it accepts any path so that the accepted extensions
-// are decided by the code below rather than by the pattern.
-var reImportsPattern = regexp.MustCompile(`(?m)^([ \t]*)#[ \t]*!include:[ \t]*(\S+)[ \t]*$`)
+// reImportsPattern matches the line of an include directive. The directive is
+// anchored to the start of the line so that the same text inside a template
+// value is left alone, and the rest of the line is read by includeDirectives, so
+// a path with spaces in it and a comment after it are both understood.
+var reImportsPattern = regexp.MustCompile(`(?m)^([ \t]*)#[ \t]*!include:(.*)$`)
 
 // includeFileExtensions are the extensions an include directive may name.
 // nuclei loads both .yaml and .yml templates, so both are valid include
@@ -50,19 +51,65 @@ func PreProcess(data []byte, templatePath string) ([]byte, error) {
 	return preProcess(data, templatePath, make(map[string]struct{}), 0)
 }
 
-func preProcess(data []byte, templatePath string, includeStack map[string]struct{}, depth int) ([]byte, error) {
-	// find all matches like !include:path\n
-	// FindAllSubmatchIndex is used (instead of FindAllSubmatch) so each match
-	// carries its own offset; relying on bytes.Index would always resolve to the
-	// first occurrence and incorrectly pad repeated include directives.
-	importMatches := reImportsPattern.FindAllSubmatchIndex(data, -1)
-	hasImportDirectives := len(importMatches) > 0
+// includeDirective is one include directive of a template: where its line starts
+// and ends, the indentation the included content inherits, and the file it names.
+type includeDirective struct {
+	start, end int
+	indent     []byte
+	path       string
+}
 
-	if hasImportDirectives && StrictSyntax {
+// includeDirectives returns the directives of data that name a template file. A
+// directive naming anything else is not an include and keeps the meaning it has
+// always had, which is the comment it was written as, so a template that
+// mentions one in a comment still loads.
+func includeDirectives(data []byte) []includeDirective {
+	matches := reImportsPattern.FindAllSubmatchIndex(data, -1)
+	directives := make([]includeDirective, 0, len(matches))
+	for _, match := range matches {
+		if len(match) < 6 || match[4] < 0 {
+			continue
+		}
+		path, ok := includePathFromDirective(data[match[4]:match[5]])
+		if !ok {
+			continue
+		}
+		directives = append(directives, includeDirective{
+			start:  match[0],
+			end:    match[1],
+			indent: data[match[2]:match[3]],
+			path:   path,
+		})
+	}
+	return directives
+}
+
+// includePathFromDirective returns the file a directive names. The name is
+// everything up to its template extension, so a path with spaces in it stays
+// whole and a comment written after the name is not part of it.
+func includePathFromDirective(rest []byte) (string, bool) {
+	line := strings.TrimRight(string(rest), " \t\r")
+	end := -1
+	for _, extension := range includeFileExtensions {
+		if index := strings.LastIndex(line, extension); index >= 0 && index+len(extension) > end {
+			end = index + len(extension)
+		}
+	}
+	if end < 0 {
+		return "", false
+	}
+	return line[:end], true
+}
+
+func preProcess(data []byte, templatePath string, includeStack map[string]struct{}, depth int) ([]byte, error) {
+	// find all include directives that name a template file
+	directives := includeDirectives(data)
+
+	if len(directives) > 0 && StrictSyntax {
 		return data, errors.New("include directive preprocessing is disabled")
 	}
 
-	if !hasImportDirectives {
+	if len(directives) == 0 {
 		return data, nil
 	}
 
@@ -73,24 +120,13 @@ func preProcess(data []byte, templatePath string, includeStack map[string]struct
 	var out bytes.Buffer
 	lastEnd := 0
 
-	for _, match := range importMatches {
-		matchStart, matchEnd := match[0], match[1]
-		if len(match) < 6 || match[4] < 0 {
-			continue
-		}
+	for _, directive := range directives {
+		matchStart, matchEnd := directive.start, directive.end
 
 		// the indentation of the directive line is the padding the included
-		// content inherits, and it is read from the match rather than from the
-		// bytes before it so a directive on the first line works the same way.
-		indent := data[match[2]:match[3]]
-		includeFileName := string(data[match[4]:match[5]])
-
-		// only a directive naming a template file is expanded. Directives for
-		// other kinds of file keep their current meaning: they stay as the
-		// comment they were written as.
-		if !stringsutil.HasSuffixAny(includeFileName, includeFileExtensions...) {
-			continue
-		}
+		// content inherits
+		indent := directive.indent
+		includeFileName := directive.path
 
 		// resolve relative include paths against the including template's
 		// directory rather than the process working directory.
