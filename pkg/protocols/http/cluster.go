@@ -35,6 +35,9 @@ func (request *Request) TmplClusterKey() uint64 {
 	writeInt(request.MaxSize)
 	writeBool(request.DisableCookie)
 	writeBool(request.DisableHTTPCache)
+	// The retry-after flag has no field here: a request that sets it is not
+	// clusterable at all, and a byte for it would change the key of every
+	// existing corpus entry, which replay matches on.
 	writeBool(request.SkipSecretFile)
 	writeBool(request.SkipVariablesCheck)
 	writeBool(request.ForceReadAllBody)
@@ -76,7 +79,7 @@ func (request *Request) TmplClusterKey() uint64 {
 // targeting, signing, or timing/response-sharing semantics.
 func (request *Request) IsClusterable() bool {
 	if len(request.Payloads) > 0 || len(request.Fuzzing) > 0 || len(request.Raw) > 0 || len(request.Body) > 0 ||
-		request.Unsafe || request.Pipeline || request.SelfContained || request.Signature.Value != 0 ||
+		request.Unsafe || request.Pipeline || request.SelfContained || request.RetryAfter || request.Signature.Value != 0 ||
 		request.Analyzer != nil || request.NeedsRequestCondition() || request.Name != "" ||
 		request.readsRawResponse || request.readsDuration || request.sendsRaceCopies() {
 		return false

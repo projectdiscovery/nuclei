@@ -94,6 +94,25 @@ func TestOfflineHTTPAsteriskFormTarget(t *testing.T) {
 	require.Equal(t, "example.com", fmt.Sprint(event["host"]), "the host is not the request host")
 }
 
+// rawHTTP2RequestResponsePair is a pair captured from an HTTP/2 session: Burp
+// writes the request line's protocol without a minor version.
+const rawHTTP2RequestResponsePair = "GET /admin/login?next=/home HTTP/2\r\nHost: example.com\r\nAccept: */*\r\n\r\nHTTP/2 200 OK\r\nContent-Type: text/html\r\nContent-Length: 11\r\n\r\nhello world"
+
+// TestOfflineHTTPHTTP2RequestLinePair covers a pair saved from an HTTP/2
+// session. The go parser only accepts HTTP/X.Y in a request line, so the file
+// failed to parse as a request and then as a response, and the template never
+// ran on it. The request line needs the same normalization a status line gets.
+func TestOfflineHTTPHTTP2RequestLinePair(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pair-http2.txt")
+	require.NoError(t, os.WriteFile(path, []byte(rawHTTP2RequestResponsePair), 0o600))
+
+	event := runRequestLinePair(t, path)
+
+	require.Equal(t, "/admin/login?next=/home", fmt.Sprint(event["path"]), "the path is not the request path")
+	require.Equal(t, "https://example.com/admin/login?next=/home", fmt.Sprint(event["matched"]), "the matched value is not the request URL")
+	require.Equal(t, "example.com", fmt.Sprint(event["host"]), "the host is not the request host")
+}
+
 // TestOfflineHTTPHostReachesTemplateContext covers a flow template: the host
 // comes from the request line, so it has to be exported with the rest of the
 // response variables. It was assigned after the export, so a later step of the

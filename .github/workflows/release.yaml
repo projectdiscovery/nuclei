@@ -32,7 +32,7 @@ jobs:
         with:
           name: "pgo"
           path: "cmd/nuclei/"
-      - uses: projectdiscovery/actions/setup/go@3037fcdc8e8ea0807b5bce596eabc6f919d9e3c5 # v1
+      - uses: projectdiscovery/actions/setup/go@d1bc0b92f7dac97ebcd5761fbd0e85586cd4fd5e # v1
         with:
           go-version: "stable"
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

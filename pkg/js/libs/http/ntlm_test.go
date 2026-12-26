@@ -253,3 +253,57 @@ func TestDecodeUTF16LEOddLength(t *testing.T) {
 	// odd length should not panic
 	require.NotPanics(t, func() { _ = decodeUTF16LE([]byte{0x41}) })
 }
+
+func TestDecodeNTLMMultiSchemeHeader(t *testing.T) {
+	inner := buildType2(t, type2Fields{computer: "EXCH01", domain: "ACME"})
+	b64 := inner[len("NTLM "):]
+
+	cases := []struct {
+		name   string
+		header string
+	}{
+		{"negotiate-then-ntlm", "Negotiate, NTLM " + b64},
+		{"basic-then-ntlm", `Basic realm="corp, inc", NTLM ` + b64},
+		{"ntlm-then-basic", "NTLM " + b64 + `, Basic realm="corp"`},
+		{"negotiate-spnego-and-ntlm", "Negotiate invalidspnego, NTLM " + b64},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			info, err := DecodeNTLM(tc.header)
+			require.NoError(t, err)
+			require.Equal(t, 2, info.MessageType)
+			require.Equal(t, "EXCH01", info.NetBIOSComputerName)
+			require.Equal(t, "ACME", info.NetBIOSDomainName)
+		})
+	}
+}
+
+func TestDecodeNTLMOEMTargetName(t *testing.T) {
+	targetName := []byte("ACME")
+	const headerLen = 56
+	msg := make([]byte, headerLen+len(targetName))
+	copy(msg[0:], "NTLMSSP\x00")
+	binary.LittleEndian.PutUint32(msg[8:12], 2)
+	binary.LittleEndian.PutUint16(msg[12:14], uint16(len(targetName)))
+	binary.LittleEndian.PutUint16(msg[14:16], uint16(len(targetName)))
+	binary.LittleEndian.PutUint32(msg[16:20], headerLen)
+	binary.LittleEndian.PutUint32(msg[20:24], 0x00000002) // NTLMSSP_NEGOTIATE_OEM only
+	copy(msg[headerLen:], targetName)
+
+	info, err := DecodeNTLM("NTLM " + base64.StdEncoding.EncodeToString(msg))
+	require.NoError(t, err)
+	require.Equal(t, "ACME", info.TargetName)
+}
+
+func TestDecodeNTLMIgnoresOversizedTargetName(t *testing.T) {
+	msg := make([]byte, 56)
+	copy(msg[0:], "NTLMSSP\x00")
+	binary.LittleEndian.PutUint32(msg[8:12], 2)
+	binary.LittleEndian.PutUint16(msg[12:14], 4)
+	binary.LittleEndian.PutUint32(msg[16:20], 0xffffffff)
+
+	info, err := DecodeNTLM("NTLM " + base64.StdEncoding.EncodeToString(msg))
+	require.NoError(t, err)
+	require.Equal(t, 2, info.MessageType)
+	require.Empty(t, info.TargetName)
+}

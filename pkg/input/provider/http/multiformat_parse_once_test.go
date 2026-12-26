@@ -18,8 +18,11 @@ func (f *countingFormat) Name() string                          { return "counti
 func (f *countingFormat) SetOptions(formats.InputFormatOptions) {}
 func (f *countingFormat) Parse(_ io.Reader, cb formats.ParseReqRespCallback, _ string) error {
 	f.parses++
-	for _, raw := range []string{"GET /a HTTP/1.1\r\nHost: example.com\r\n\r\n", "GET /b HTTP/1.1\r\nHost: example.com\r\n\r\n"} {
-		rr, err := types.ParseRawRequestWithURL(raw, "https://example.com")
+	// Each request carries its own URL, as the real formats do: the provider
+	// drops requests with the same method, URL, headers and body.
+	for _, path := range []string{"/a", "/b"} {
+		raw := "GET " + path + " HTTP/1.1\r\nHost: example.com\r\n\r\n"
+		rr, err := types.ParseRawRequestWithURL(raw, "https://example.com"+path)
 		if err != nil {
 			return err
 		}
@@ -32,7 +35,7 @@ func (f *countingFormat) Parse(_ io.Reader, cb formats.ParseReqRespCallback, _ s
 // template, so the format warnings are not repeated and nothing is regenerated.
 func TestHttpInputProviderParsesInputOnce(t *testing.T) {
 	format := &countingFormat{}
-	providersList = append(providersList, format)
+	providersList = append(providersList, func() formats.Format { return format })
 	t.Cleanup(func() { providersList = providersList[:len(providersList)-1] })
 
 	provider, err := NewHttpInputProvider(&HttpMultiFormatOptions{InputMode: "counting-test", InputContents: "x"})

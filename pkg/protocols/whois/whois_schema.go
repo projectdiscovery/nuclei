@@ -24,6 +24,12 @@ var whoisRequestMetadata = []schema.PropertyMetadata{
 		Example: schema.PropertyExamples("{{FQDN}}", "example.com"),
 	},
 	{
+		PropName:    "retries",
+		PropType:    "integer",
+		Description: schema.MultiLine("Optional number of times the query is sent again when it fails, defaulting to the scan's retries value"),
+		Example:     schema.PropertyExample(2),
+	},
+	{
 		PropName: "server",
 		Description: schema.MultiLine(
 			"Optional WHOIS server URL to execute the request on",

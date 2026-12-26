@@ -12,6 +12,9 @@ func TestIsSMBPath(t *testing.T) {
 	require.True(t, IsSMBPath(`smb://fs01/backup/a.txt`))
 	require.True(t, IsSMBPath(`SMB://user:pass@fs01/share/`))
 	require.False(t, IsSMBPath(`/tmp/a.txt`))
+	require.False(t, IsSMBPath(`///tmp/a.txt`))
+	require.False(t, IsSMBPath(`\\\fs01\backup\a.txt`))
+	require.False(t, IsSMBPath(`//`))
 	require.False(t, IsSMBPath(`C:\Windows\a.txt`))
 	require.False(t, IsSMBPath(``))
 }
@@ -89,4 +92,21 @@ func TestIsDirectorySMBTarget(t *testing.T) {
 	require.True(t, isDirectorySMBTarget(`smb://fs01/backup/`))
 	require.True(t, isDirectorySMBTarget(`\\fs01\backup\docs\`))
 	require.False(t, isDirectorySMBTarget(`\\fs01\backup\a.txt`))
+}
+
+func TestParseSMBTargetRejectsInvalidHostAndPort(t *testing.T) {
+	cases := []string{
+		`smb://:445/share/a.txt`,
+		`smb://fs01:0/share/a.txt`,
+		`smb://fs01:65536/share/a.txt`,
+		`smb://fs01:99999/share/a.txt`,
+		`///etc/passwd`,
+		`\\\etc\passwd`,
+	}
+	for _, raw := range cases {
+		t.Run(raw, func(t *testing.T) {
+			_, err := ParseSMBTarget(raw)
+			require.Error(t, err, "expected error for %q", raw)
+		})
+	}
 }

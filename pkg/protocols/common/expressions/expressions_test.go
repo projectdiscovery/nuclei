@@ -307,3 +307,12 @@ func TestEvaluatePreservesVisibleMarkersFromHelperResults(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "{{contact_id}}-x", value)
 }
+
+func TestEvaluatePreservesNestedUnresolvedMarker(t *testing.T) {
+	value, err := Evaluate("{{base64(rawhash)}}", map[string]interface{}{
+		"rawhash": "{{md5('{{contact_id}}')}}",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "{{md5('{{contact_id}}')}}", value, "a nested unresolved marker is preserved, not encoded")
+	require.ErrorContains(t, ContainsUnresolvedVariables(value), "contact_id")
+}

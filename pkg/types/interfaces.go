@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -177,6 +178,10 @@ func ToStringMap(i interface{}) map[string]interface{} {
 // fmt.Sprint form of its keys. Template YAML decodes nested maps with
 // interface keys, which the JSON encoder rejects. Two keys sharing a
 // fmt.Sprint form, such as 1 and 1.0, return an error.
+//
+// A NaN or an infinity becomes text: template metadata is YAML, where .nan and
+// .inf decode to a float the JSON encoder rejects, and one such value would
+// otherwise fail the encoding of the whole result.
 func ToJSONValue(value interface{}) (interface{}, error) {
 	switch typed := value.(type) {
 	case map[interface{}]interface{}:
@@ -205,6 +210,16 @@ func ToJSONValue(value interface{}) (interface{}, error) {
 			converted[i] = encoded
 		}
 		return converted, nil
+	case float64:
+		if math.IsNaN(typed) || math.IsInf(typed, 0) {
+			return strconv.FormatFloat(typed, 'g', -1, 64), nil
+		}
+		return typed, nil
+	case float32:
+		if math.IsNaN(float64(typed)) || math.IsInf(float64(typed), 0) {
+			return strconv.FormatFloat(float64(typed), 'g', -1, 64), nil
+		}
+		return typed, nil
 	default:
 		return value, nil
 	}

@@ -34,7 +34,6 @@ import (
 	protocolUtils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/nucleierr"
-	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 	"github.com/projectdiscovery/utils/errkit"
 	fileutil "github.com/projectdiscovery/utils/file"
@@ -97,6 +96,10 @@ type StandardWriter struct {
 	redactPatternsOnce sync.Once
 	redactSet          compiledRedaction
 
+	// templatePaths remembers where each template lives, so a scan resolves
+	// a template's relative path once instead of once per result.
+	templatePaths templatePathCache
+
 	// JSONLogRequestHook is a hook that can be used to log request/response
 	// when using custom server code with output
 	JSONLogRequestHook func(*JSONLogRequest)
@@ -143,6 +146,17 @@ func (iwe *InternalWrappedEvent) CloneShallow() *InternalWrappedEvent {
 		UsesInteractsh:  iwe.UsesInteractsh,
 		CatchAll:        iwe.CatchAll,
 	}
+}
+
+// IsGlobalMatch reports whether the event comes from a global matcher. The
+// event can be registered with interactsh, which updates InternalEvent under
+// the event lock, so the lookup takes the read lock.
+func (iwe *InternalWrappedEvent) IsGlobalMatch() bool {
+	iwe.RLock()
+	defer iwe.RUnlock()
+
+	isGlobal, _ := iwe.InternalEvent["global-matchers"].(bool)
+	return isGlobal
 }
 
 func (iwe *InternalWrappedEvent) HasOperatorResult() bool {
@@ -254,7 +268,13 @@ type ResultEvent struct {
 }
 
 // MarshalJSON encodes the event with every map nested in Metadata keyed by
-// strings. Metadata can hold javascript args decoded from template YAML.
+// strings. Metadata can hold javascript args decoded from template YAML, and a
+// .nan or .inf there decodes to a float the encoder rejects, so those become
+// text instead of failing the whole result.
+//
+// Info.Metadata is left alone here: Info.MarshalJSON runs the same conversion,
+// and going through it keeps the key-collision check instead of collapsing 1
+// and 1.0 before it is reached.
 func (r ResultEvent) MarshalJSON() ([]byte, error) {
 	// resultEvent has the fields of ResultEvent but not this method, so marshaling it does not recurse.
 	type resultEvent ResultEvent
@@ -383,7 +403,7 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 
 	// Enrich the result event with extra metadata on the template-path and url.
 	if event.TemplatePath != "" {
-		event.Template, event.TemplateURL = utils.TemplatePathURL(types.ToString(event.TemplatePath), types.ToString(event.TemplateID), event.TemplateVerifier)
+		event.Template, event.TemplateURL = w.templatePathURL(types.ToString(event.TemplatePath), types.ToString(event.TemplateID), types.ToString(event.TemplateVerifier))
 	}
 
 	// redact the default credential-bearing keys in addition to any
@@ -398,7 +418,7 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 		*field.Value = redactWithSet(*field.Value, patterns)
 	}
 	if w.responseSaveSize > 0 && len(event.Response) > w.responseSaveSize && event.Type == "http" {
-		event.Response = truncateResponse(event.Response, w.responseSaveSize)
+		event.Response = TruncateResponse(event.Response, w.responseSaveSize)
 	}
 
 	event.Timestamp = time.Now()
@@ -465,6 +485,9 @@ type compiledRedaction struct {
 	// keysLower is the lowercase form of each key, parallel to the three
 	// pattern slices, for the literal-presence fast path in redactWithSet.
 	keysLower []string
+	// keysBytes is keysLower as bytes, so the fast path can search a
+	// lowercased buffer without converting a string per key per result.
+	keysBytes [][]byte
 }
 
 func (c compiledRedaction) empty() bool {
@@ -480,6 +503,7 @@ func compileRedactPatterns(keys []string) compiledRedaction {
 		set.cookies = append(set.cookies, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*=\s*["']?)([^"'&\r\n\s]*?)(;\s*[\w.-]+(?:=|;|\r|\n|$)|["'&\r\n\s]|$)`, quoted)))
 		set.queries = append(set.queries, regexp.MustCompile(fmt.Sprintf(`(?i)(%s\s*=\s*["']?)([^"'&\r\n\s]*)(["'&\r\n\s]|$)`, quoted)))
 		set.keysLower = append(set.keysLower, strings.ToLower(key))
+		set.keysBytes = append(set.keysBytes, []byte(strings.ToLower(key)))
 	}
 	return set
 }
@@ -518,15 +542,20 @@ func redactWithSet(data string, set compiledRedaction) string {
 	// non-ASCII characters always run their regexes. Among ASCII letters only
 	// 's' has such a partner (ſ), so an ASCII key containing 's' is treated as
 	// present whenever ſ appears in the data.
-	lower := strings.ToLower(data)
-	longS := strings.ContainsRune(lower, 'ſ')
-	present := make([]bool, len(set.keysLower))
-	any := false
-	for i, key := range set.keysLower {
-		present[i] = !isASCII(key) || strings.Contains(lower, key) || (longS && strings.ContainsRune(key, 's'))
-		any = any || present[i]
+
+	// The presence flags live on the stack for the handful of default keys a
+	// writer normally carries, so a result that needs no redaction allocates
+	// nothing at all to find that out. A writer with more -redact keys than
+	// that allocates them instead; the stack array is only sliced when the
+	// count fits inside it.
+	var stackFlags [32]bool
+	var present []bool
+	if len(set.keysLower) <= len(stackFlags) {
+		present = stackFlags[:len(set.keysLower)]
+	} else {
+		present = make([]bool, len(set.keysLower))
 	}
-	if !any {
+	if !set.markPresent(data, present) {
 		return data
 	}
 	data = applyRedact(data, filterPresent(set.headers, present))
@@ -649,7 +678,12 @@ func getJSONLogRequestFromError(templatePath, input, requestType string, request
 				port = "443"
 			}
 		}
-		request.Address += ":" + port
+		if port != "" {
+			if strings.Contains(request.Address, ":") {
+				request.Address = "[" + request.Address + "]"
+			}
+			request.Address += ":" + port
+		}
 	}
 	errX := errkit.FromError(requestErr)
 	if errX == nil {
@@ -716,7 +750,7 @@ func (w *StandardWriter) WriteFailure(wrappedEvent *InternalWrappedEvent) error 
 	// if no results were found, manually create a failure event
 	event := wrappedEvent.InternalEvent
 
-	templatePath, templateURL := utils.TemplatePathURL(types.ToString(event["template-path"]), types.ToString(event["template-id"]), types.ToString(event["template-verifier"]))
+	templatePath, templateURL := w.templatePathURL(types.ToString(event["template-path"]), types.ToString(event["template-id"]), types.ToString(event["template-verifier"]))
 	var templateInfo model.Info
 	if event["template-info"] != nil {
 		templateInfo = event["template-info"].(model.Info)
@@ -726,7 +760,7 @@ func (w *StandardWriter) WriteFailure(wrappedEvent *InternalWrappedEvent) error 
 	// does for an http match
 	response := types.ToString(event["response"])
 	if w.responseSaveSize > 0 && len(response) > w.responseSaveSize && types.ToString(event["type"]) == "http" {
-		response = truncateResponse(response, w.responseSaveSize)
+		response = TruncateResponse(response, w.responseSaveSize)
 	}
 	if types.ToString(event["ip"]) != "" {
 		fields.Ip = types.ToString(event["ip"])
@@ -736,22 +770,23 @@ func (w *StandardWriter) WriteFailure(wrappedEvent *InternalWrappedEvent) error 
 	}
 
 	data := &ResultEvent{
-		Template:      templatePath,
-		TemplateURL:   templateURL,
-		TemplateID:    types.ToString(event["template-id"]),
-		TemplatePath:  types.ToString(event["template-path"]),
-		Info:          templateInfo,
-		Type:          types.ToString(event["type"]),
-		Host:          fields.Host,
-		Path:          fields.Path,
-		Port:          fields.Port,
-		Scheme:        fields.Scheme,
-		URL:           fields.URL,
-		IP:            fields.Ip,
-		Request:       types.ToString(event["request"]),
-		Response:      response,
-		MatcherStatus: false,
-		Timestamp:     time.Now(),
+		Template:         templatePath,
+		TemplateURL:      templateURL,
+		TemplateID:       types.ToString(event["template-id"]),
+		TemplatePath:     types.ToString(event["template-path"]),
+		TemplateVerifier: types.ToString(event["template-verifier"]),
+		Info:             templateInfo,
+		Type:             types.ToString(event["type"]),
+		Host:             fields.Host,
+		Path:             fields.Path,
+		Port:             fields.Port,
+		Scheme:           fields.Scheme,
+		URL:              fields.URL,
+		IP:               fields.Ip,
+		Request:          types.ToString(event["request"]),
+		Response:         response,
+		MatcherStatus:    false,
+		Timestamp:        time.Now(),
 		//FIXME: this is workaround to encode the template when no results were found
 		TemplateEncoded: w.encodeTemplate(types.ToString(event["template-path"])),
 		Error:           types.ToString(event["error"]),
@@ -769,19 +804,19 @@ func (w *StandardWriter) encodeTemplate(templatePath string) string {
 	return ""
 }
 
-// truncateResponse slices response to limit. If limit lands inside a multi-byte
-// UTF-8 code point in a valid text response, it backs up so JSON serialization
-// does not replace incomplete bytes with U+FFFD. For binary responses, it
-// retains the byte limit.
-func truncateResponse(response string, limit int) string {
+// TruncateResponse slices response to limit, or returns it whole when limit is
+// not positive. If limit lands inside a multi-byte UTF-8 code point in a valid
+// text response, it backs up so JSON serialization does not replace incomplete
+// bytes with U+FFFD. For binary responses, it retains the byte limit.
+func TruncateResponse(response string, limit int) string {
 	if limit <= 0 || len(response) <= limit {
 		return response
 	}
 	if !utf8.RuneStart(response[limit]) {
 		for start := limit - 1; start >= 0 && start >= limit-3; start-- {
 			if utf8.RuneStart(response[start]) {
-				r, size := utf8.DecodeRuneInString(response[start:])
-				if r != utf8.RuneError && start+size > limit {
+				// an invalid byte has size 1, so it never reaches past limit
+				if _, size := utf8.DecodeRuneInString(response[start:]); start+size > limit {
 					return response[:start]
 				}
 				break
@@ -816,9 +851,11 @@ func sanitizeFileName(fileName string) string {
 
 	var builder strings.Builder
 	builder.Grow(len(fileName))
+	replaced := false
 	for _, char := range fileName {
 		if char < 0x20 || char == 0x7f || strings.ContainsRune(unsafeFileNameChars, char) {
 			builder.WriteRune('_')
+			replaced = true
 			continue
 		}
 		builder.WriteRune(char)
@@ -828,12 +865,20 @@ func sanitizeFileName(fileName string) string {
 	if name == "" {
 		return "host_" + shortDigest(original)
 	}
+	// A name that had characters replaced carries a digest of the name it came
+	// from: example.com:8080 and example.com_8080 are two hosts, and replacing
+	// the colon with an underscore would otherwise write the responses of both
+	// into one file. A name that needed no replacement keeps its plain,
+	// readable form.
 	if len(name) > maxStoredNameBytes {
 		cut := maxStoredNameBytes
 		for cut > 0 && !utf8.RuneStart(name[cut]) {
 			cut--
 		}
-		name = name[:cut] + "_" + shortDigest(original)
+		return name[:cut] + "_" + shortDigest(original)
+	}
+	if replaced {
+		return name + "_" + shortDigest(original)
 	}
 	return name
 }

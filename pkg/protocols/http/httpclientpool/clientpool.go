@@ -245,6 +245,10 @@ type Configuration struct {
 	MaxRedirects int
 	// NoTimeout disables http request timeout for context based usage
 	NoTimeout bool
+	// NoChainTimeout leaves the client without a clock of its own, so the
+	// caller's deadline is the only bound on the whole redirect chain. The
+	// reasoning is on sendDeadline in pkg/protocols/http.
+	NoChainTimeout bool
 	// DisableCookie disables cookie reuse for the http client (cookiejar impl)
 	DisableCookie bool
 	// DisableHTTPCache disables HTTP caching for this client instance
@@ -287,6 +291,8 @@ func (c *Configuration) Hash() string {
 	builder.WriteString(strconv.Itoa(c.MaxRedirects))
 	builder.WriteString("n")
 	builder.WriteString(strconv.FormatBool(c.NoTimeout))
+	builder.WriteString("N")
+	builder.WriteString(strconv.FormatBool(c.NoChainTimeout))
 	builder.WriteString("f")
 	builder.WriteString(strconv.Itoa(int(c.RedirectFlow)))
 	builder.WriteString("r")
@@ -314,7 +320,7 @@ func (c *Configuration) Hash() string {
 
 // HasStandardOptions checks whether the configuration requires custom settings
 func (c *Configuration) HasStandardOptions() bool {
-	return c.Threads == 0 && c.MaxRedirects == 0 && c.RedirectFlow == DontFollowRedirect && c.DisableCookie && c.Connection == nil && !c.NoTimeout && c.ResponseHeaderTimeout == 0 && !c.DisableHTTPCache
+	return c.Threads == 0 && c.MaxRedirects == 0 && c.RedirectFlow == DontFollowRedirect && c.DisableCookie && c.Connection == nil && !c.NoTimeout && !c.NoChainTimeout && c.ResponseHeaderTimeout == 0 && !c.DisableHTTPCache
 }
 
 // GetRawHTTP returns the rawhttp request client
@@ -433,6 +439,12 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 	retryableHttpOptions.Timeout = time.Duration(options.Timeout) * time.Second
 	if configuration.ResponseHeaderTimeout > 0 && configuration.ResponseHeaderTimeout > retryableHttpOptions.Timeout {
 		retryableHttpOptions.Timeout = configuration.ResponseHeaderTimeout
+	}
+	// A clock here would charge a hop's rate-limit queueing to the exchange, so
+	// the caller's deadline covers the chain instead (see sendDeadline in
+	// pkg/protocols/http).
+	if configuration.NoChainTimeout {
+		retryableHttpOptions.Timeout = 0
 	}
 	if options.EnableHTTPCache && !configuration.DisableHTTPCache {
 		retryableHttpOptions.WrapTransport = httpcache.NewTransportWrapper()
@@ -626,7 +638,7 @@ func wrappedGet(options *types.Options, configuration *Configuration, host strin
 			Transport:     rt,
 			CheckRedirect: makeCheckRedirectFunc(redirectFlow, maxRedirects),
 		}
-		if !configuration.NoTimeout {
+		if !configuration.NoTimeout && !configuration.NoChainTimeout {
 			httpclient.Timeout = options.GetTimeouts().HttpTimeout
 			if configuration.Connection != nil && configuration.Connection.CustomMaxTimeout > 0 {
 				httpclient.Timeout = configuration.Connection.CustomMaxTimeout
@@ -775,6 +787,65 @@ func WithRedirectBackoff(ctx context.Context, wait func(context.Context, string)
 	return context.WithValue(ctx, redirectBackoffWaitKey{}, wait)
 }
 
+type redirectRateLimitKey struct{}
+
+// WithRedirectRateLimit attaches a rate-limit take to ctx so CheckRedirect
+// sends every redirect it follows through the same limiter as the request that
+// led to it. Without it a chain of redirects leaves the configured rate limit
+// behind: the limit is taken once per request, and the hops are requests too.
+func WithRedirectRateLimit(ctx context.Context, take func(context.Context, string) error) context.Context {
+	if take == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, redirectRateLimitKey{}, take)
+}
+
+// waitRedirectRateLimit takes a rate-limit slot for a redirect about to be
+// sent, and reports the cancellation of the scan as the reason to stop.
+func waitRedirectRateLimit(req *http.Request) error {
+	if req == nil || req.URL == nil {
+		return nil
+	}
+	take, _ := req.Context().Value(redirectRateLimitKey{}).(func(context.Context, string) error)
+	if take == nil {
+		return nil
+	}
+	// The wait is the limiter's time, not the host's, so the caller's clock stops
+	// for it and starts again with the wait added back. Left running, the clock
+	// would cancel a hop whose wait is longer than what is left of the budget,
+	// and the redirect target would never be requested.
+	deadline, _ := req.Context().Value(redirectDeadlineKey{}).(RedirectDeadline)
+	if deadline != nil {
+		deadline.Pause()
+	}
+	started := time.Now()
+	err := take(req.Context(), req.URL.String())
+	waited := time.Since(started)
+	if deadline != nil {
+		deadline.Resume(waited)
+	}
+	return err
+}
+
+type redirectDeadlineKey struct{}
+
+// RedirectDeadline is the caller's chain deadline as a redirect sees it. The
+// wait a hop serves for its rate-limit slot is the limiter's time, not the
+// host's, so the clock stops for it and starts again with the wait added back;
+// only the wait that happened is charged this way.
+type RedirectDeadline interface {
+	Pause()
+	Resume(waited time.Duration)
+}
+
+// WithRedirectDeadline attaches the caller's chain deadline to ctx.
+func WithRedirectDeadline(ctx context.Context, deadline RedirectDeadline) context.Context {
+	if deadline == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, redirectDeadlineKey{}, deadline)
+}
+
 func waitRedirectBackoff(req *http.Request, via []*http.Request) error {
 	if req == nil || req.URL == nil {
 		return nil
@@ -797,7 +868,14 @@ func makeCheckRedirectFunc(redirectType RedirectFlow, maxRedirects int) checkRed
 		if err := policy(req, via); err != nil {
 			return err
 		}
-		return waitRedirectBackoff(req, via)
+		// The host's backoff comes first, in the order request.rateLimitTake
+		// uses: a slot taken while the hop still waits for its host's backoff
+		// would be spent before the hop is admitted, and another request could
+		// take the next one and go out beside it.
+		if err := waitRedirectBackoff(req, via); err != nil {
+			return err
+		}
+		return waitRedirectRateLimit(req)
 	}
 }
 
