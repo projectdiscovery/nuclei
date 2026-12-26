@@ -143,8 +143,9 @@ func getFrequencyKey(parameter, target, template string) string {
 
 func normalizeTarget(value string) string {
 	finalValue := value
-	if strings.HasPrefix(value, "http") {
-		if parsed, err := url.Parse(value); err == nil {
+	lower := strings.ToLower(value)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		if parsed, err := url.Parse(value); err == nil && parsed.Hostname() != "" {
 			hostname := parsed.Host
 			finalPort := parsed.Port()
 			if finalPort == "" {
