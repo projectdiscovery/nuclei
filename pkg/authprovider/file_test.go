@@ -516,7 +516,7 @@ static:
 		require.Len(t, provider.LookupAddr("api.example.com"), 1, "normalized duplicate domains should register once")
 		require.Len(t, provider.LookupAddr("API.EXAMPLE.COM"), 1, "case-folded lookup should return one strategy")
 		require.Len(t, provider.LookupAddr("regex.example.com"), 1, "duplicate regexes should register once")
-		require.Len(t, provider.(*FileAuthProvider).compiled, 1, "duplicate regexes should compile once")
+		require.Len(t, provider.(*FileAuthProvider).compiledPatterns, 1, "duplicate regexes should compile once")
 	})
 
 	t.Run("dynamic secrets sharing a regex compile it once and apply each once", func(t *testing.T) {
@@ -556,7 +556,7 @@ dynamic:
 			return nil
 		})
 		require.NoError(t, err)
-		require.Len(t, provider.(*FileAuthProvider).compiled, 1, "shared regex should compile once")
+		require.Len(t, provider.(*FileAuthProvider).compiledPatterns, 1, "shared regex should compile once")
 
 		strategies := provider.LookupAddr("api.example.com")
 		require.Len(t, strategies, 2, "each secret should be applied once")
@@ -659,4 +659,78 @@ func TestLookupOrderFollowsTheSecretsFile(t *testing.T) {
 			t.Fatalf("lookup %d returned %q first, want the first declared secret", i, first.Data.Token)
 		}
 	}
+}
+
+// A domain regex is wrapped so it has to match the whole host, and a pattern
+// that ends inside a quoted literal must still compile: the quote is closed
+// before the closing group, instead of swallowing it.
+func TestDomainsRegexKeepsQuotedPattern(t *testing.T) {
+	f := newTestProvider(t, []authx.Secret{{
+		Type:         "BearerToken",
+		DomainsRegex: []string{`\Qexample.com`},
+		Token:        "secret-token",
+	}})
+
+	if got := len(f.LookupAddr("example.com")); got != 1 {
+		t.Fatalf("a quoted pattern matched %d strategies on the host it names, want 1", got)
+	}
+	if got := len(f.LookupAddr("example.com.attacker.test")); got != 0 {
+		t.Fatalf("a quoted pattern matched %d strategies on another host, want 0", got)
+	}
+}
+
+// A domain regex that does not compile is an error in the secrets file, not a
+// secret that quietly stops applying.
+func TestInvalidDomainsRegexIsAnError(t *testing.T) {
+	secretFile := filepath.Join(t.TempDir(), "secret.yaml")
+	secretData := []byte(`id: bad-regex
+info:
+  name: bad-regex
+  author: test
+  severity: info
+static:
+  - type: BearerToken
+    domains-regex:
+      - 'example(.com'
+    token: secret-token
+`)
+	require.NoError(t, os.WriteFile(secretFile, secretData, 0o600))
+
+	if _, err := NewFileAuthProvider(secretFile, nil); err == nil {
+		t.Fatal("a secrets file with an invalid domain regex was accepted")
+	}
+}
+
+// Strategies are applied one after another, so the last secret declared for a
+// host is the one that wins. That holds when several secrets share a pattern,
+// and when an exact domain and a regex both name the host.
+func TestLookupOrderFollowsDeclarationAcrossMatchers(t *testing.T) {
+	f := newTestProvider(t, []authx.Secret{
+		{Type: "BearerToken", DomainsRegex: []string{`example\.com`}, Token: "a"},
+		{Type: "BearerToken", DomainsRegex: []string{`.*\.com`}, Token: "b"},
+		{Type: "BearerToken", DomainsRegex: []string{`example\.com`}, Token: "c"},
+	})
+
+	tokens := func(strategies []authx.AuthStrategy) []string {
+		var out []string
+		for _, strategy := range strategies {
+			bearer, ok := strategy.(*authx.BearerTokenAuthStrategy)
+			if !ok {
+				t.Fatalf("strategy is %T", strategy)
+			}
+			out = append(out, bearer.Data.Token)
+		}
+		return out
+	}
+
+	require.Equal(t, []string{"a", "b", "c"}, tokens(f.LookupAddr("example.com")),
+		"repeated patterns keep the order their secrets are declared in")
+
+	mixed := newTestProvider(t, []authx.Secret{
+		{Type: "BearerToken", DomainsRegex: []string{`.*\.com`}, Token: "regex"},
+		{Type: "BearerToken", Domains: []string{"example.com"}, Token: "exact"},
+		{Type: "BearerToken", DomainsRegex: []string{`example\.com`}, Token: "later-regex"},
+	})
+	require.Equal(t, []string{"regex", "exact", "later-regex"}, tokens(mixed.LookupAddr("example.com")),
+		"an exact domain does not jump ahead of a regex declared before it")
 }

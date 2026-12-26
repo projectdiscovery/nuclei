@@ -16,13 +16,20 @@ import (
 type FileAuthProvider struct {
 	Path             string
 	store            *authx.Authx
-	compiled         map[*regexp.Regexp][]authx.AuthStrategy
 	compiledPatterns map[string]*regexp.Regexp
-	domains          map[string][]authx.AuthStrategy
-	// patternOrder keeps the compiled patterns in the order the secrets file
-	// declares them, so a host several secrets match gets their strategies in
-	// that order instead of the order a map happens to iterate in.
-	patternOrder []*regexp.Regexp
+	// entries keeps every registered strategy in the order the secrets file
+	// declares it. Strategies are applied one after another, so the last one
+	// declared for a host is the one that wins, and that has to hold across
+	// exact domains and domain regexes alike.
+	entries []authEntry
+}
+
+// authEntry is one secret registered for one host it names: either an exact
+// domain, or a compiled domain regex.
+type authEntry struct {
+	domain   string
+	pattern  *regexp.Regexp
+	strategy authx.AuthStrategy
 }
 
 // NewFileAuthProvider creates a new file based auth provider
@@ -54,15 +61,19 @@ func NewFileAuthProvider(path string, callback authx.LazyFetchSecret) (AuthProvi
 		store.Dynamic[i] = dynamic
 	}
 	f := &FileAuthProvider{Path: path, store: store}
-	f.init()
+	if err := f.init(); err != nil {
+		return nil, err
+	}
 	return f, nil
 }
 
 // init initializes the file auth provider
-func (f *FileAuthProvider) init() {
+func (f *FileAuthProvider) init() error {
 	for i := range f.store.Secrets {
 		secret := &f.store.Secrets[i]
-		f.addSecret(secret, secret.GetStrategy())
+		if err := f.addSecret(secret, secret.GetStrategy()); err != nil {
+			return err
+		}
 	}
 	for _, dynamic := range f.store.Dynamic {
 		var secrets []*authx.Secret
@@ -76,24 +87,29 @@ func (f *FileAuthProvider) init() {
 		}
 
 		for _, secret := range secrets {
-			f.addSecret(secret, &authx.DynamicAuthStrategy{
+			if err := f.addSecret(secret, &authx.DynamicAuthStrategy{
 				Dynamic: dynamic,
 				Secret:  secret,
-			})
+			}); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
 // addSecret registers one secret's strategy for each domain and domain regex it
 // declares. A secret that names the same host or pattern twice registers once.
-func (f *FileAuthProvider) addSecret(secret *authx.Secret, strategy authx.AuthStrategy) {
+func (f *FileAuthProvider) addSecret(secret *authx.Secret, strategy authx.AuthStrategy) error {
 	seenRegex := make(map[string]struct{}, len(secret.DomainsRegex))
 	for _, pattern := range secret.DomainsRegex {
 		if _, dup := seenRegex[pattern]; dup {
 			continue
 		}
 		seenRegex[pattern] = struct{}{}
-		f.addPattern(pattern, strategy)
+		if err := f.addPattern(pattern, strategy); err != nil {
+			return err
+		}
 	}
 
 	seenDomains := make(map[string]struct{}, len(secret.Domains))
@@ -105,22 +121,20 @@ func (f *FileAuthProvider) addSecret(secret *authx.Secret, strategy authx.AuthSt
 		seenDomains[key] = struct{}{}
 		f.addDomain(key, strategy)
 	}
+	return nil
 }
 
 // addPattern registers strategy for a domain regex, once per pattern, in the
 // order the secrets file declares them.
-func (f *FileAuthProvider) addPattern(pattern string, strategy authx.AuthStrategy) {
-	compiled := f.compileRegex(pattern)
-	if compiled == nil {
-		return
+func (f *FileAuthProvider) addPattern(pattern string, strategy authx.AuthStrategy) error {
+	compiled, err := f.compileRegex(pattern)
+	if err != nil {
+		errorErr := errkit.FromError(err)
+		errorErr.Msgf("invalid domain regex in secrets file: %s", f.Path)
+		return errorErr
 	}
-	if f.compiled == nil {
-		f.compiled = make(map[*regexp.Regexp][]authx.AuthStrategy)
-	}
-	if _, seen := f.compiled[compiled]; !seen {
-		f.patternOrder = append(f.patternOrder, compiled)
-	}
-	f.compiled[compiled] = append(f.compiled[compiled], strategy)
+	f.entries = append(f.entries, authEntry{pattern: compiled, strategy: strategy})
+	return nil
 }
 
 // addDomain registers strategy for a declared domain, keyed by the host a
@@ -129,29 +143,38 @@ func (f *FileAuthProvider) addDomain(key string, strategy authx.AuthStrategy) {
 	if key == "" {
 		return
 	}
-	if f.domains == nil {
-		f.domains = make(map[string][]authx.AuthStrategy)
-	}
-	f.domains[key] = append(f.domains[key], strategy)
+	f.entries = append(f.entries, authEntry{domain: key, strategy: strategy})
 }
 
-func (f *FileAuthProvider) compileRegex(pattern string) *regexp.Regexp {
+func (f *FileAuthProvider) compileRegex(pattern string) (*regexp.Regexp, error) {
 	if f.compiledPatterns == nil {
 		f.compiledPatterns = make(map[string]*regexp.Regexp)
 	}
 	if compiled, ok := f.compiledPatterns[pattern]; ok {
-		return compiled
+		return compiled, nil
 	}
-	// The pattern is anchored to the whole host. A domain regex is written to
-	// name a host, and an unanchored match also accepts the hosts that merely
-	// contain it: "example\.com" matched "example.com.attacker.test" and
-	// "notexample.com", which would send the secret to them.
-	compiled, err := regexp.Compile(`^(?:` + pattern + `)$`)
+	compiled, err := regexp.Compile(anchorPattern(pattern))
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	f.compiledPatterns[pattern] = compiled
-	return compiled
+	return compiled, nil
+}
+
+// anchorPattern wraps a domain regex so it has to match the whole host. A
+// domain regex is written to name a host, and an unanchored match also accepts
+// the hosts that merely contain it: "example\.com" matched
+// "example.com.attacker.test" and "notexample.com", which would send the secret
+// to them.
+//
+// A pattern may end inside a \Q...\E quoted literal, which quotes the closing
+// group and anchor too and makes the anchored expression fail to compile, so
+// the literal is closed first.
+func anchorPattern(pattern string) string {
+	if strings.Count(pattern, `\Q`) > strings.Count(pattern, `\E`) {
+		pattern += `\E`
+	}
+	return `^(?:` + pattern + `)$`
 }
 
 // LookupAddr looks up a given domain/address and returns appropriate auth strategy
@@ -160,13 +183,16 @@ func (f *FileAuthProvider) LookupAddr(addr string) []authx.AuthStrategy {
 
 	// A secret names a host, not a port: the same host reached on another port
 	// is the same host, and a domain regex must not see the port either.
-	host := hostOnly(addr)
-	if strategy, ok := f.domains[strings.ToLower(host)]; ok {
-		strategies = append(strategies, strategy...)
-	}
-	for _, compiled := range f.patternOrder {
-		if compiled.MatchString(host) {
-			strategies = append(strategies, f.compiled[compiled]...)
+	host := strings.ToLower(hostOnly(addr))
+	for _, entry := range f.entries {
+		if entry.domain != "" {
+			if entry.domain == host {
+				strategies = append(strategies, entry.strategy)
+			}
+			continue
+		}
+		if entry.pattern.MatchString(host) {
+			strategies = append(strategies, entry.strategy)
 		}
 	}
 
@@ -208,22 +234,18 @@ func (f *FileAuthProvider) GetTemplatePaths() []string {
 
 // PreFetchSecrets pre-fetches the secrets from the auth provider
 func (f *FileAuthProvider) PreFetchSecrets() error {
-	for _, ss := range f.domains {
-		for _, s := range ss {
-			if val, ok := s.(*authx.DynamicAuthStrategy); ok {
-				if err := val.Dynamic.Fetch(false); err != nil {
-					return err
-				}
-			}
+	fetched := make(map[*authx.DynamicAuthStrategy]struct{})
+	for _, entry := range f.entries {
+		val, ok := entry.strategy.(*authx.DynamicAuthStrategy)
+		if !ok {
+			continue
 		}
-	}
-	for _, ss := range f.compiled {
-		for _, s := range ss {
-			if val, ok := s.(*authx.DynamicAuthStrategy); ok {
-				if err := val.Dynamic.Fetch(false); err != nil {
-					return err
-				}
-			}
+		if _, done := fetched[val]; done {
+			continue
+		}
+		fetched[val] = struct{}{}
+		if err := val.Dynamic.Fetch(false); err != nil {
+			return err
 		}
 	}
 	return nil
