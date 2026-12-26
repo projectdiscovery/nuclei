@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	goldap "github.com/go-ldap/ldap/v3"
 	"github.com/projectdiscovery/goja"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
@@ -201,6 +202,16 @@ func TestDecodeSID(t *testing.T) {
 			input:    "\x01\x01\x00\x00\x00\x00\x00\x05\x15\x00\x00\x00\xff",
 			expected: "S-1-5-21",
 		},
+		{
+			name:     "Valid domain SID with high-bit 32-bit sub-authorities",
+			input:    "\x01\x05\x00\x00\x00\x00\x00\x05\x15\x00\x00\x00\x47\x1a\x00\xd8\xbc\x0f\x56\xc8\x14\x59\xce\x01\xf5\x03\x00\x00",
+			expected: "S-1-5-21-3623885383-3361083324-30300436-1013",
+		},
+		{
+			name:     "Valid SID with 48-bit authority exceeding int32",
+			input:    "\x01\x00\x00\x01\x00\x00\x00\x01",
+			expected: "S-1-0x000100000001",
+		},
 	}
 
 	for _, tc := range tests {
@@ -266,5 +277,26 @@ func TestAuthenticateOptionsPreferHash(t *testing.T) {
 	}
 	if authenticationUsesHash(AuthenticateOptions{Username: "user", Password: "password"}) {
 		t.Fatal("expected password authentication mode")
+	}
+}
+
+func TestParseLdapEntryDecodesGeneralizedCurrentTime(t *testing.T) {
+	entry := goldap.NewEntry("", map[string][]string{
+		"currentTime": {"20240501123045.0Z", "20240501143045Z", "20240501123045.0+0200"},
+	})
+
+	parsed := parseLdapEntry(entry)
+	want := []string{
+		"2024-05-01 12:30:45 pm",
+		"2024-05-01 2:30:45 pm",
+		"2024-05-01 10:30:45 am",
+	}
+	if len(parsed.Attributes.CurrentTime) != len(want) {
+		t.Fatalf("got %d currentTime entries, want %d: %v", len(parsed.Attributes.CurrentTime), len(want), parsed.Attributes.CurrentTime)
+	}
+	for i := range want {
+		if parsed.Attributes.CurrentTime[i] != want[i] {
+			t.Errorf("CurrentTime[%d] = %q, want %q", i, parsed.Attributes.CurrentTime[i], want[i])
+		}
 	}
 }

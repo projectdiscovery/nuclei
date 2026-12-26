@@ -34,24 +34,20 @@ func (e *Engine) executeWorkflow(ctx *scan.ScanContext, w *workflows.Workflow) b
 	}
 
 	swg := newPool(templateThreads)
-	// pending tracks every started step until it returns. swg only limits
-	// concurrency and its slots can be released early, so completion is
-	// tracked here instead.
-	var pending sync.WaitGroup
 
+	// Root steps run one after another, and each waits for its own branch
+	// before it returns, so the tree is finished when the loop is.
 	for _, template := range w.Workflows {
 		if template == nil {
 			continue
 		}
 		newCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
 		// Root steps do not own a waitgroup slot.
-		err := e.runWorkflowStep(template, newCtx, results, swg, &pending, nil)
+		err := e.runWorkflowStep(template, newCtx, results, swg, nil)
 		if err != nil {
 			gologger.Warning().Msgf(workflowStepExecutionError, template.Template, err)
 		}
 	}
-
-	pending.Wait()
 
 	return results.Load()
 }
@@ -74,17 +70,20 @@ func slotRelease(swg *syncutil.AdaptiveWaitGroup) func() {
 // parent can hold a slot while waiting for another, which deadlocks when the
 // number of matching nested steps reaches TemplateThreads (see #8074).
 //
-// pending is incremented for every child step before it starts, and each child
-// calls Done when it returns, so the root can wait for the whole tree.
-//
 //nolint:cyclop,funlen,gocognit // a step's executers, matchers and child steps share its match result and slot
 func (e *Engine) runWorkflowStep(
 	template *workflows.WorkflowTemplate, ctx *scan.ScanContext, results *atomic.Bool,
-	swg *syncutil.AdaptiveWaitGroup, pending *sync.WaitGroup, releaseSlot func(),
+	swg *syncutil.AdaptiveWaitGroup, releaseSlot func(),
 ) error {
 	if template == nil {
 		return nil
 	}
+	// A step's branch finishes before the next step starts, so the next step
+	// sees the cookies and host errors the branch left behind. Subtemplates in
+	// one branch still run in parallel with each other.
+	var children sync.WaitGroup
+	defer children.Wait()
+
 	var firstMatched bool
 	var err error
 	var mainErr error
@@ -169,22 +168,19 @@ func (e *Engine) runWorkflowStep(
 						if err := swg.AddWithContext(ctx.Context()); err != nil {
 							return
 						}
-						pending.Add(1)
-
-						go func(subtemplate *workflows.WorkflowTemplate) {
-							defer pending.Done()
+						children.Go(func() {
 							release := slotRelease(swg)
 							defer release()
 
-							// create a new context with the same input but with unset callbacks
-							// clone the Input so that other parallel executions won't overwrite the shared variables when subsequent templates are running
+							// Clone the input: sibling subtemplates run in
+							// parallel and write their extracts into it.
 							subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
 
-							stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, pending, release)
+							stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, release)
 							if stepErr != nil {
 								gologger.Warning().Msgf(workflowStepExecutionError, subtemplate.Template, stepErr)
 							}
-						}(subtemplate)
+						})
 					}
 				}
 			}
@@ -213,21 +209,19 @@ func (e *Engine) runWorkflowStep(
 			if err := swg.AddWithContext(ctx.Context()); err != nil {
 				return err
 			}
-			pending.Add(1)
-
-			go func(template *workflows.WorkflowTemplate) {
-				defer pending.Done()
+			children.Go(func() {
 				release := slotRelease(swg)
 				defer release()
 
-				// create a new context with the same input but with unset callbacks
+				// Clone the input: sibling subtemplates run in parallel and
+				// write their extracts into it.
 				subCtx := scan.NewScanContext(ctx.Context(), ctx.Input.Clone())
 
-				stepErr := e.runWorkflowStep(template, subCtx, results, swg, pending, release)
+				stepErr := e.runWorkflowStep(subtemplate, subCtx, results, swg, release)
 				if stepErr != nil {
-					gologger.Warning().Msgf(workflowStepExecutionError, template.Template, stepErr)
+					gologger.Warning().Msgf(workflowStepExecutionError, subtemplate.Template, stepErr)
 				}
-			}(subtemplate)
+			})
 		}
 	}
 	return mainErr
