@@ -2,19 +2,27 @@ package headless
 
 import (
 	"context"
+	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/fuzz"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 )
 
 func TestRequestsIncludesPayloadExecutions(t *testing.T) {
@@ -162,4 +170,99 @@ func TestUnresolvedVariableSkipCountsRequest(t *testing.T) {
 
 	require.Equal(t, int64(1), prog.requests.Load())
 	require.Equal(t, uint64(1), prog.SkippedUnresolved())
+}
+
+type headlessRequestCapture struct {
+	*testutils.MockOutputWriter
+	inputs []string
+}
+
+func (w *headlessRequestCapture) Request(_, input, _ string, _ error) {
+	w.inputs = append(w.inputs, input)
+}
+
+func TestHeadlessEvaluatesTemplateVariablesWithTemplateCtx(t *testing.T) {
+	modes := []struct {
+		name     string
+		multi    bool
+		flowExpr string
+	}{
+		{name: "multiproto", multi: true},
+		{name: "flow", flowExpr: "headless();"},
+	}
+
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			options := testutils.DefaultOptions.Copy()
+			options.SetExecutionID(t.Name())
+			options.InteractionsCoolDownPeriod = 0
+			testutils.Init(options)
+			t.Cleanup(func() { testutils.Cleanup(options) })
+
+			capture := &headlessRequestCapture{MockOutputWriter: testutils.NewMockOutputWriter(options.OmitTemplate)}
+			executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "headless-template-ctx-vars"})
+			executerOpts.Output = capture
+			executerOpts.Browser = &engine.Browser{}
+			executerOpts.IsMultiProtocol = mode.multi
+			executerOpts.Flow = mode.flowExpr
+
+			templateVars := variables.Variable{
+				LazyEval:                  true,
+				InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(2),
+			}
+			templateVars.Set("target_url", "{{BaseURL}}/admin")
+			templateVars.Set("callback", "{{interactsh-url}}")
+			executerOpts.Variables = templateVars
+
+			serverURL, httpClient := testutils.NewInteractshServer(t)
+			client, err := interactsh.New(&interactsh.Options{
+				ServerURL:           serverURL,
+				HTTPClient:          httpClient,
+				CacheSize:           options.InteractionsCacheSize,
+				Eviction:            time.Duration(options.InteractionsEviction) * time.Second,
+				CooldownPeriod:      time.Duration(options.InteractionsCoolDownPeriod) * time.Second,
+				PollDuration:        time.Duration(options.InteractionsPollDuration) * time.Second,
+				DisableHttpFallback: true,
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() { client.Close() })
+			executerOpts.Interactsh = client
+
+			request := &Request{
+				ID:            "headless-template-ctx-vars",
+				DisableCookie: true,
+				Fuzzing: []*fuzz.Rule{{
+					Part: "query",
+					Type: "replace",
+					Mode: "single",
+					Fuzz: fuzz.SliceOrMapSlice{Value: []string{"{{target_url}}|{{callback}}|{{extracted}}"}},
+				}},
+			}
+			require.NoError(t, request.Compile(executerOpts))
+
+			canceledCtx, cancel := context.WithCancel(context.Background())
+			cancel()
+			target := contextargs.NewWithInput(canceledCtx, "https://example.com?q=init")
+			ctx := executerOpts.GetTemplateCtx(target.MetaInput)
+			stale := map[string]interface{}{
+				"target_url": "{{BaseURL}}/admin",
+				"callback":   "{{interactsh-url}}",
+			}
+			ctx.Merge(stale)
+			ctx.MergeTemplateVariables(stale)
+			ctx.Set("extracted", "{{BaseURL}}")
+
+			_ = request.ExecuteWithResults(target, output.InternalEvent(ctx.GetAll()), nil, func(*output.InternalWrappedEvent) {})
+			require.Len(t, capture.inputs, 1)
+
+			parsed, err := url.Parse(capture.inputs[0])
+			require.NoError(t, err)
+			parts := strings.Split(parsed.Query().Get("q"), "|")
+			require.Len(t, parts, 3)
+			require.Equal(t, "https://example.com/admin", parts[0])
+			require.NotEmpty(t, parts[1])
+			require.NotContains(t, parts[1], "{{interactsh-url}}")
+			require.Equal(t, "{{BaseURL}}", parts[2], "runtime data must stay literal")
+		})
+	}
 }

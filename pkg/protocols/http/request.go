@@ -2773,7 +2773,16 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		// add response fields to template context and merge templatectx variables to output event
 		request.options.AddTemplateVars(input.MetaInput, request.Type(), request.ID, outputEvent)
 		if request.options.HasTemplateCtx(input.MetaInput) {
-			outputEvent = generators.MergeMaps(outputEvent, request.options.GetTemplateCtx(input.MetaInput).GetAll())
+			templateCtx := request.options.GetTemplateCtx(input.MetaInput)
+			templateVars := templateCtx.GetTemplateVariables()
+			for k, v := range templateCtx.GetAll() {
+				if _, isTemplateVar := templateVars[k]; isTemplateVar {
+					if _, evaluated := generatedRequest.dynamicValues[k]; evaluated {
+						continue
+					}
+				}
+				outputEvent[k] = v
+			}
 		}
 		hostname = hostWithoutPort(hostname)
 		outputEvent["curl-command"] = curlCommand

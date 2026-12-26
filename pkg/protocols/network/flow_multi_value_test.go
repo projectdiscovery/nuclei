@@ -42,6 +42,14 @@ func TestFlowNetworkRequestRendersFirstValueOfMultiValueExtract(t *testing.T) {
 }
 
 func TestFlowNetworkRequestEvaluatesTemplateVariables(t *testing.T) {
+	modes := []struct {
+		name  string
+		multi bool
+		flow  string
+	}{
+		{name: "flow", flow: "network();"},
+		{name: "multiproto", multi: true},
+	}
 	tests := []struct {
 		name        string
 		value       string
@@ -51,41 +59,44 @@ func TestFlowNetworkRequestEvaluatesTemplateVariables(t *testing.T) {
 		{name: "request value", value: "{{Host}}", wantAddress: "example.com:0"},
 		{name: "extracted value", value: "{{extracted}}", extracted: "alpha", wantAddress: "alpha:0"},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			options := testutils.DefaultOptions.Copy()
-			options.SetExecutionID(t.Name())
-			testutils.Init(options)
-			t.Cleanup(func() { testutils.Cleanup(options) })
+	for _, mode := range modes {
+		for _, tt := range tests {
+			t.Run(mode.name+"/"+tt.name, func(t *testing.T) {
+				options := testutils.DefaultOptions.Copy()
+				options.SetExecutionID(t.Name())
+				testutils.Init(options)
+				t.Cleanup(func() { testutils.Cleanup(options) })
 
-			executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "network-flow-template-vars"})
-			executerOpts.Flow = "network();"
-			templateVars := variables.Variable{
-				LazyEval:                  true,
-				InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1),
-			}
-			templateVars.Set("addr", tt.value)
-			executerOpts.Variables = templateVars
+				executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "network-flow-template-vars"})
+				executerOpts.IsMultiProtocol = mode.multi
+				executerOpts.Flow = mode.flow
+				templateVars := variables.Variable{
+					LazyEval:                  true,
+					InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1),
+				}
+				templateVars.Set("addr", tt.value)
+				executerOpts.Variables = templateVars
 
-			request := &Request{
-				ID:      "network-flow-template-vars",
-				Address: []string{"{{addr}}:0"},
-				Inputs:  []*Input{{Data: "ping"}},
-			}
-			require.NoError(t, request.Compile(executerOpts))
+				request := &Request{
+					ID:      "network-flow-template-vars",
+					Address: []string{"{{addr}}:0"},
+					Inputs:  []*Input{{Data: "ping"}},
+				}
+				require.NoError(t, request.Compile(executerOpts))
 
-			target := contextargs.NewWithInput(context.Background(), "example.com:80")
-			ctx := executerOpts.GetTemplateCtx(target.MetaInput)
-			if tt.extracted != "" {
-				ctx.Set("extracted", tt.extracted)
-			}
-			stale := map[string]interface{}{"addr": tt.value}
-			ctx.Merge(stale)
-			ctx.MergeTemplateVariables(stale)
-			metadata := output.InternalEvent(ctx.GetAll())
+				target := contextargs.NewWithInput(context.Background(), "example.com:80")
+				ctx := executerOpts.GetTemplateCtx(target.MetaInput)
+				if tt.extracted != "" {
+					ctx.Set("extracted", tt.extracted)
+				}
+				stale := map[string]interface{}{"addr": tt.value}
+				ctx.Merge(stale)
+				ctx.MergeTemplateVariables(stale)
+				metadata := output.InternalEvent(ctx.GetAll())
 
-			err := request.ExecuteWithResults(target, metadata, nil, func(*output.InternalWrappedEvent) {})
-			require.ErrorContains(t, err, `address "`+tt.wantAddress+`" names port 0`)
-		})
+				err := request.ExecuteWithResults(target, metadata, nil, func(*output.InternalWrappedEvent) {})
+				require.ErrorContains(t, err, `address "`+tt.wantAddress+`" names port 0`)
+			})
+		}
 	}
 }

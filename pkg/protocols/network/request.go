@@ -256,10 +256,10 @@ func (request *Request) executeOnTarget(input *contextargs.Context, visited maps
 		variables = generators.MergeMaps(variables, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 	}
 	if request.options.Flow != "" {
-		variables = generators.MergeMaps(variables, metadata, variablesMap)
+		variables = generators.MergeMaps(variables, metadata)
 	}
 
-	variables = generators.MergeMaps(variablesMap, variables, request.options.Constants)
+	variables = generators.MergeMaps(variables, variablesMap, request.options.Constants)
 
 	// stop at first match if requested
 	atomicBool := &atomic.Bool{}

@@ -248,14 +248,14 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	scope.AddData(request.options.Constants)
 
 	variables := request.options.Variables.EvaluateScope(scope).Values
-	payloadValues := generators.MergeMaps(variables, defaultVars, optionVars, payloads, previous)
+	payloadValues := generators.MergeMaps(defaultVars, optionVars, payloads, previous)
 	if request.options.HasTemplateCtx(target.MetaInput) {
 		payloadValues = generators.MergeMaps(payloadValues, request.options.GetTemplateCtx(target.MetaInput).GetAll())
 	}
 	if request.options.Flow != "" {
-		payloadValues = generators.MergeMaps(payloadValues, flowValues, variables, payloads)
+		payloadValues = generators.MergeMaps(payloadValues, flowValues)
 	}
-	payloadValues = generators.MergeMaps(payloadValues, request.options.Constants)
+	payloadValues = generators.MergeMaps(payloadValues, variables, payloads, request.options.Constants)
 
 	requestOptions := request.options
 	header, dialerHost, subprotocols, err := handshakeHeaders(request.options.Options.CustomHeaders, request.Headers, func(text string) (string, error) {
@@ -452,7 +452,22 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 
 	// add response fields to template context and merge templatectx variables to output event
 	request.options.AddTemplateVars(target.MetaInput, request.Type(), request.ID, data)
-	data = generators.MergeMaps(data, request.options.GetTemplateCtx(target.MetaInput).GetAll())
+	if request.options.HasTemplateCtx(target.MetaInput) {
+		templateCtx := request.options.GetTemplateCtx(target.MetaInput)
+		templateVars := templateCtx.GetTemplateVariables()
+		for k, v := range templateCtx.GetAll() {
+			if _, isTemplateVar := templateVars[k]; isTemplateVar {
+				if _, exists := data[k]; exists {
+					continue
+				}
+				if evaluated, ok := payloadValues[k]; ok {
+					data[k] = evaluated
+					continue
+				}
+			}
+			data[k] = v
+		}
+	}
 
 	maps.Copy(data, previous)
 	maps.Copy(data, events)

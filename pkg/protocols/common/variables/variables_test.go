@@ -682,3 +682,29 @@ func TestNestedMarkerInFixedValue(t *testing.T) {
 	again := variables.Evaluate(map[string]interface{}{"Host": "other.example"})
 	require.Equal(t, "ac2d333b2ccf4a2b98cf54817d8360b9", again["digest"], "the digest follows each request")
 }
+
+func TestScopeMarkTemplateIfUnchanged(t *testing.T) {
+	templateVars := Variable{LazyEval: true}
+	require.NoError(t, yaml.Unmarshal([]byte(`
+paths:
+  - "/admin"
+  - "/login"
+target_url: "{{BaseURL}}{{paths}}"
+overridden: "{{BaseURL}}/default"
+`), &templateVars))
+
+	initial := templateVars.EvaluateScope(NewScope()).TemplateValues
+	scope := NewScope().
+		AddData(map[string]interface{}{
+			"paths":      "/admin",
+			"target_url": initial["target_url"],
+			"overridden": "https://override.example/custom",
+		}).
+		MarkTemplateIfUnchanged(initial).
+		AddData(map[string]interface{}{"BaseURL": "https://example.com"})
+
+	got := templateVars.EvaluateScope(scope).Values
+	require.Equal(t, "/admin", got["paths"], "expanded slice element must stay data")
+	require.Equal(t, "https://example.com/admin", got["target_url"], "unchanged template variable must re-evaluate with expanded value")
+	require.Equal(t, "https://override.example/custom", got["overridden"], "overridden value must stay data")
+}

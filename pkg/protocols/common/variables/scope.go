@@ -1,6 +1,10 @@
 package variables
 
-import "github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+import (
+	"reflect"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
+)
 
 // Scope contains values used while evaluating template variables.
 //
@@ -82,6 +86,24 @@ func (s *Scope) AddTemplateValue(key string, value interface{}) *Scope {
 	}
 
 	s.values[key] = scopeValue{value: value, kind: scopeValueTemplate}
+
+	return s
+}
+
+// MarkTemplateIfUnchanged marks keys from values as template-owned unless the
+// scope already holds a different data value for the same key (for example, an
+// iterate-all expansion or runtime override in dynamicValues).
+func (s *Scope) MarkTemplateIfUnchanged(values map[string]interface{}) *Scope {
+	if s == nil {
+		return s
+	}
+
+	for key, value := range values {
+		if existing, ok := s.values[key]; ok && existing.kind == scopeValueData && !reflect.DeepEqual(existing.value, value) {
+			continue
+		}
+		s.AddTemplateValue(key, value)
+	}
 
 	return s
 }

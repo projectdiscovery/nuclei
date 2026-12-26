@@ -230,7 +230,9 @@ func (r *requestGenerator) Make(ctx context.Context, input *contextargs.Context,
 
 	scope := r.options.NewVariablesScope()
 	r.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
-	scope.AddData(dynamicValues, defaultReqVars, optionVars, r.options.Constants)
+	scope.AddData(dynamicValues)
+	r.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	scope.AddData(defaultReqVars, optionVars, r.options.Constants)
 	evaluation := r.options.Variables.EvaluateWithInteractshScope(scope, r.options.Interactsh)
 
 	variablesMap, interactURLs := evaluation.Values, evaluation.InteractURLs
@@ -498,7 +500,9 @@ func (r *requestGenerator) selfContainedValues(input *contextargs.Context, paylo
 	// adds all variables from `variables` section in template
 	scope := r.request.options.NewVariablesScope(optionValues)
 	r.request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
-	scope.AddData(dynamicValues, payloads, r.options.Constants, fixed)
+	scope.AddData(dynamicValues)
+	r.request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	scope.AddData(payloads, r.options.Constants, fixed)
 	evaluation := r.request.options.Variables.EvaluateWithInteractshScope(scope, r.request.options.Interactsh)
 
 	variablesMap, interactURLs := evaluation.Values, evaluation.InteractURLs
@@ -506,7 +510,7 @@ func (r *requestGenerator) selfContainedValues(input *contextargs.Context, paylo
 		r.interactshURLs = append(r.interactshURLs, interactURLs...)
 	}
 
-	values = generators.MergeMaps(variablesMap, values)
+	values = generators.MergeMaps(values, variablesMap, payloads)
 	signerVars := GetDefaultSignerVars(r.request.Signature.Value)
 
 	// this will ensure that default signer variables are overwritten by other variables

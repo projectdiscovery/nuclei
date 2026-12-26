@@ -63,7 +63,9 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 		request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
 	}
 
-	scope.AddData(metadata, optionVars, request.options.Constants)
+	scope.AddData(metadata)
+	request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	scope.AddData(optionVars, request.options.Constants)
 	evaluation := request.options.Variables.EvaluateWithInteractshScope(scope, request.options.Interactsh)
 	variablesMap, interactshURLs := evaluation.Values, evaluation.InteractURLs
 	if request.options.HasTemplateCtx(input.MetaInput) {

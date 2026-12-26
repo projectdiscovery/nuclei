@@ -822,3 +822,149 @@ func TestMakeRequestHostHeaderCaseVariantsAreDeterministic(t *testing.T) {
 		}), "a single case variant is used as-is")
 	}
 }
+
+func TestMakeRequestEvaluatesTemplateVariablesWithTemplateCtx(t *testing.T) {
+	modes := []struct {
+		name     string
+		multi    bool
+		flowExpr string
+	}{
+		{name: "multiproto", multi: true},
+		{name: "flow", flowExpr: "http();"},
+	}
+
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			options := testutils.DefaultOptions.Copy()
+			options.SetExecutionID(t.Name())
+			options.InteractionsCoolDownPeriod = 0
+			testutils.Init(options)
+			t.Cleanup(func() { testutils.Cleanup(options) })
+
+			request := &Request{
+				ID:     "testing-http-template-ctx-vars",
+				Name:   "testing",
+				Path:   []string{"{{target_url}}"},
+				Method: HTTPMethodTypeHolder{MethodType: HTTPGet},
+				Headers: map[string]string{
+					"X-Callback":  "{{callback}}",
+					"X-Extracted": "{{extracted}}",
+				},
+			}
+			executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+				ID:   request.ID,
+				Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+			})
+			executerOpts.IsMultiProtocol = mode.multi
+			executerOpts.Flow = mode.flowExpr
+
+			templateVars := variables.Variable{
+				LazyEval:                  true,
+				InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(2),
+			}
+			templateVars.Set("target_url", "{{BaseURL}}/admin")
+			templateVars.Set("callback", "{{interactsh-url}}")
+			executerOpts.Variables = templateVars
+
+			serverURL, httpClient := testutils.NewInteractshServer(t)
+			client, err := interactsh.New(&interactsh.Options{
+				ServerURL:           serverURL,
+				HTTPClient:          httpClient,
+				CacheSize:           options.InteractionsCacheSize,
+				Eviction:            time.Duration(options.InteractionsEviction) * time.Second,
+				CooldownPeriod:      time.Duration(options.InteractionsCoolDownPeriod) * time.Second,
+				PollDuration:        time.Duration(options.InteractionsPollDuration) * time.Second,
+				DisableHttpFallback: true,
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() { client.Close() })
+			executerOpts.Interactsh = client
+
+			require.NoError(t, request.Compile(executerOpts))
+
+			input := contextargs.NewWithInput(context.Background(), "https://example.com")
+			ctx := executerOpts.GetTemplateCtx(input.MetaInput)
+			stale := map[string]interface{}{
+				"target_url": "{{BaseURL}}/admin",
+				"callback":   "{{interactsh-url}}",
+			}
+			ctx.Merge(stale)
+			ctx.MergeTemplateVariables(stale)
+			ctx.Set("extracted", "{{BaseURL}}")
+
+			generator := request.newGenerator(false)
+			inputData, payloads, ok := generator.nextValue()
+			require.True(t, ok)
+
+			got, err := generator.Make(context.Background(), input, inputData, payloads, ctx.GetAll())
+			require.NoError(t, err)
+			require.Equal(t, "https://example.com/admin", got.request.String())
+			require.Len(t, got.interactshURLs, 1)
+			require.Equal(t, got.interactshURLs[0], got.request.Header.Get("X-Callback"))
+			require.Equal(t, "{{BaseURL}}", got.request.Header.Get("X-Extracted"), "runtime data must stay literal")
+		})
+	}
+}
+
+func TestMakeSelfContainedRawRequestEvaluatesTemplateVariablesWithTemplateCtx(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	options.InteractionsCoolDownPeriod = 0
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	request := &Request{
+		ID:            "testing-self-contained-template-ctx-vars",
+		SelfContained: true,
+		Raw: []string{"GET http://198.51.100.7/ HTTP/1.1\nHost: {{Hostname}}\n" +
+			"X-Host-Var: {{host_var}}\nX-Callback: {{callback}}\n\n"},
+	}
+	executerOpts := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID:   request.ID,
+		Info: model.Info{SeverityHolder: severity.Holder{Severity: severity.Low}, Name: "test"},
+	})
+	executerOpts.IsMultiProtocol = true
+
+	templateVars := variables.Variable{
+		LazyEval:                  true,
+		InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(2),
+	}
+	templateVars.Set("host_var", "{{Hostname}}")
+	templateVars.Set("callback", "{{interactsh-url}}")
+	executerOpts.Variables = templateVars
+
+	serverURL, httpClient := testutils.NewInteractshServer(t)
+	client, err := interactsh.New(&interactsh.Options{
+		ServerURL:           serverURL,
+		HTTPClient:          httpClient,
+		CacheSize:           options.InteractionsCacheSize,
+		Eviction:            time.Duration(options.InteractionsEviction) * time.Second,
+		CooldownPeriod:      time.Duration(options.InteractionsCoolDownPeriod) * time.Second,
+		PollDuration:        time.Duration(options.InteractionsPollDuration) * time.Second,
+		DisableHttpFallback: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { client.Close() })
+	executerOpts.Interactsh = client
+
+	require.NoError(t, request.Compile(executerOpts))
+
+	input := contextargs.NewWithInput(context.Background(), "")
+	ctx := executerOpts.GetTemplateCtx(input.MetaInput)
+	stale := map[string]interface{}{
+		"host_var": "{{Hostname}}",
+		"callback": "{{interactsh-url}}",
+	}
+	ctx.Merge(stale)
+	ctx.MergeTemplateVariables(stale)
+
+	generator := request.newGenerator(false)
+	inputData, payloads, ok := generator.nextValue()
+	require.True(t, ok)
+
+	got, err := generator.Make(context.Background(), input, inputData, payloads, ctx.GetAll())
+	require.NoError(t, err)
+	require.Equal(t, "198.51.100.7", got.request.Header.Get("X-Host-Var"))
+	require.Len(t, got.interactshURLs, 1)
+	require.Equal(t, got.interactshURLs[0], got.request.Header.Get("X-Callback"))
+}

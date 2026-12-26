@@ -347,13 +347,14 @@ func (e *ExecutorOptions) AddTemplateCtxToVariablesScope(input *contextargs.Meta
 }
 
 // AddTemplateVariablesToVariablesScope marks template variable values in the
-// scope again after request data was added, so they are evaluated with it.
+// scope again after request data was added, unless the scope already holds a
+// different data value for the same key.
 func (e *ExecutorOptions) AddTemplateVariablesToVariablesScope(input *contextargs.MetaInput, scope *variables.Scope) {
 	if input == nil || scope == nil || !e.HasTemplateCtx(input) {
 		return
 	}
 
-	scope.AddTemplate(e.GetTemplateCtx(input).GetTemplateVariables())
+	scope.MarkTemplateIfUnchanged(e.GetTemplateCtx(input).GetTemplateVariables())
 }
 
 // AddTemplateVars adds vars to template context with given template type as prefix

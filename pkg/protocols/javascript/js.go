@@ -461,51 +461,30 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 	requestOptions := request.options
 	templateCtx := request.options.GetTemplateCtx(input.MetaInput)
 
-	payloadValues := generators.BuildPayloadFromOptions(request.options.Options)
+	optionVars := generators.BuildPayloadFromOptions(request.options.Options)
+	payloadValues := generators.CopyMap(optionVars)
 	maps.Copy(payloadValues, dynamicValues)
 
-	payloadValues["Hostname"] = hostPort
-	payloadValues["Host"] = hostname
-	payloadValues["Port"] = input.Port()
+	requestVars := map[string]interface{}{
+		"Hostname": hostPort,
+		"Host":     hostname,
+		"Port":     input.Port(),
+	}
+	maps.Copy(payloadValues, requestVars)
 
 	hostnameVariables := protocolutils.GenerateDNSVariables(hostname)
-	scope := request.options.NewVariablesScope(payloadValues, hostnameVariables, request.options.Constants)
+	scope := request.options.NewVariablesScope(optionVars)
 	request.options.AddTemplateCtxToVariablesScope(input.MetaInput, scope)
-	if request.options.Flow != "" {
-		// A flow request receives one value per key, so a template variable that
-		// aliases a multi-value extract resolves to its first value here rather
-		// than to the whole list. The list stays in the template context, which
-		// is what the flow script reads.
-		firstValues := make(map[string]interface{}, len(dynamicValues))
-		for key, value := range dynamicValues {
-			if existing, ok := templateCtx.Get(key); ok && isFirstValueOfList(existing, value) {
-				firstValues[key] = value
-			}
-		}
-		if len(firstValues) > 0 {
-			scope.AddData(firstValues)
-		}
-	}
+	scope.AddData(dynamicValues)
+	request.options.AddTemplateVariablesToVariablesScope(input.MetaInput, scope)
+	scope.AddData(requestVars, hostnameVariables, request.options.Constants)
 
 	var interactshURLs []string
 
 	evaluation := request.options.Variables.EvaluateWithInteractshScope(scope, request.options.Interactsh)
 	variablesMap, interactshURLs := evaluation.Values, evaluation.InteractURLs
-	templateVariables := generators.CopyMap(evaluation.TemplateValues)
 
-	for key := range payloadValues {
-		delete(templateVariables, key)
-	}
-
-	for key := range request.options.Constants {
-		delete(templateVariables, key)
-	}
-
-	for key := range hostnameVariables {
-		delete(templateVariables, key)
-	}
-
-	payloadValues = generators.MergeMaps(variablesMap, payloadValues, request.options.Constants, hostnameVariables)
+	payloadValues = generators.MergeMaps(payloadValues, variablesMap, requestVars, hostnameVariables, request.options.Constants)
 
 	// export all variables to template context
 	valuesForTemplateCtx := payloadValues
@@ -523,7 +502,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 		}
 	}
 	templateCtx.Merge(valuesForTemplateCtx)
-	templateCtx.MergeTemplateVariables(templateVariables)
+	templateCtx.MergeTemplateVariables(evaluation.TemplateValues)
 
 	if vardump.EnableVarDump {
 		gologger.Debug().Msgf("JavaScript Protocol request variables: %s\n", vardump.DumpVariables(payloadValues))

@@ -409,14 +409,14 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 
 	scope.AddData(request.options.Constants)
 	variablesMap := request.options.Variables.EvaluateScope(scope).Values
-	payloadValues = generators.MergeMaps(variablesMap, payloadValues, previous)
+	payloadValues = generators.MergeMaps(payloadValues, previous)
 	if request.options.HasTemplateCtx(input.MetaInput) {
 		payloadValues = generators.MergeMaps(payloadValues, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 	}
 	if request.options.Flow != "" {
-		payloadValues = generators.MergeMaps(payloadValues, dynamicValues, variablesMap)
+		payloadValues = generators.MergeMaps(payloadValues, dynamicValues)
 	}
-	payloadValues = generators.MergeMaps(payloadValues, request.options.Constants)
+	payloadValues = generators.MergeMaps(payloadValues, variablesMap, request.options.Constants)
 
 	if vardump.EnableVarDump {
 		gologger.Debug().Msgf("SSL Protocol request variables: %s\n", vardump.DumpVariables(payloadValues))
@@ -597,7 +597,16 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 
 	// add response fields ^ to template context and merge templatectx variables to output event
 	if request.options.HasTemplateCtx(input.MetaInput) {
-		data = generators.MergeMaps(data, request.options.GetTemplateCtx(input.MetaInput).GetAll())
+		templateCtx := request.options.GetTemplateCtx(input.MetaInput)
+		templateVars := templateCtx.GetTemplateVariables()
+		for k, v := range templateCtx.GetAll() {
+			if _, isTemplateVar := templateVars[k]; isTemplateVar {
+				if _, evaluated := data[k]; evaluated {
+					continue
+				}
+			}
+			data[k] = v
+		}
 	}
 	event := eventcreator.CreateEvent(request, data, requestOptions.Options.Debug || requestOptions.Options.DebugResponse)
 	if requestOptions.Options.Debug || requestOptions.Options.DebugResponse || requestOptions.Options.StoreResponse {

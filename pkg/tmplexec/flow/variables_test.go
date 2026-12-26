@@ -1,0 +1,165 @@
+package flow_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/scan"
+	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+)
+
+const flowTargetVarsTemplate = `id: flow-target-vars
+info:
+  name: flow-target-vars
+  author: test
+  severity: info
+
+variables:
+  first_url: "{{BaseURL}}/first"
+  second_url: "{{BaseURL}}/second"
+  expected_host: "{{Host}}"
+
+flow: |
+  http(1);
+  http(2);
+
+http:
+  - method: GET
+    path:
+      - "{{first_url}}"
+    extractors:
+      - type: regex
+        name: echoed
+        part: body
+        internal: true
+        regex:
+          - "literal=.+"
+  - method: GET
+    skip-variables-check: true
+    path:
+      - "{{second_url}}"
+    headers:
+      X-Echoed: "{{echoed}}"
+    matchers:
+      - type: dsl
+        dsl:
+          - 'contains(body, expected_host)'
+`
+
+//nolint:paralleltest // setup() fills a package-level executerOpts
+func TestFlowEvaluatesTargetVariablesAndPreservesRuntimeBoundary(t *testing.T) {
+	setup()
+
+	var (
+		mu       sync.Mutex
+		paths    []string
+		echoedIn string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path == "/second" {
+			echoedIn = r.Header.Get("X-Echoed")
+		}
+		mu.Unlock()
+
+		switch r.URL.Path {
+		case "/first":
+			_, _ = fmt.Fprint(w, "literal={{BaseURL}}")
+		case "/second":
+			_, _ = fmt.Fprint(w, "host="+r.Host)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	templatePath := filepath.Join(t.TempDir(), "flow-vars.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(flowTargetVarsTemplate), 0o600))
+
+	tmpl, err := templates.Parse(templatePath, nil, executerOpts)
+	require.NoError(t, err)
+	require.NoError(t, tmpl.Executer.Compile())
+
+	input := contextargs.NewWithInput(context.Background(), server.URL)
+	matched, err := tmpl.Executer.Execute(scan.NewScanContext(context.Background(), input))
+	require.NoError(t, err)
+	require.True(t, matched, "expected evaluated template variables to resolve in request and DSL matcher")
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"/first", "/second"}, paths)
+	require.Equal(t, "literal={{BaseURL}}", echoedIn, "extracted runtime marker must stay literal")
+}
+
+//nolint:paralleltest // setup() fills a package-level executerOpts
+func TestFlowFileLoadedVariableStaysDataAcrossSteps(t *testing.T) {
+	setup()
+
+	var (
+		mu    sync.Mutex
+		paths []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		_, _ = fmt.Fprint(w, "ok")
+	}))
+	t.Cleanup(server.Close)
+
+	dir := t.TempDir()
+	wordlistPath := filepath.Join(dir, "words.txt")
+	require.NoError(t, os.WriteFile(wordlistPath, []byte("alpha\nbeta\n"), 0o600))
+
+	tmplText := fmt.Sprintf(`id: flow-file-loaded-var
+info:
+  name: flow-file-loaded-var
+  author: test
+  severity: info
+
+variables:
+  words: %q
+
+flow: |
+  for (let w of iterate(template.words)) {
+    set("item", w);
+    http();
+  }
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/{{item}}"
+    matchers:
+      - type: status
+        status:
+          - 200
+`, wordlistPath)
+
+	templatePath := filepath.Join(dir, "flow-file-var.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(tmplText), 0o600))
+
+	executerOpts.Options.AllowLocalFileAccess = true
+	t.Cleanup(func() { executerOpts.Options.AllowLocalFileAccess = false })
+
+	tmpl, err := templates.Parse(templatePath, nil, executerOpts)
+	require.NoError(t, err)
+	require.NoError(t, tmpl.Executer.Compile())
+
+	input := contextargs.NewWithInput(context.Background(), server.URL)
+	matched, err := tmpl.Executer.Execute(scan.NewScanContext(context.Background(), input))
+	require.NoError(t, err)
+	require.True(t, matched)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"/alpha", "/beta"}, paths, "file-loaded variable lines must stay data across protocol steps")
+}
