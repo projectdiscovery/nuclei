@@ -131,7 +131,7 @@ func (request *Request) executeRawInput(data, inputString string, input *context
 	// A dump keeps the body the server sent, which may still be compressed.
 	// Decode it here so the body, the raw dump and the header part all read the
 	// way they do for the same response fetched live.
-	decodeSavedBody(resp)
+	decodeSavedBody(resp, int64(request.options.Options.ResponseReadSize))
 
 	if request.options.Options.Debug || request.options.Options.DebugRequests {
 		gologger.Info().Msgf("[%s] Dumped offline-http request for %s", request.options.TemplateID, data)

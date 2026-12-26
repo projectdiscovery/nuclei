@@ -6,7 +6,15 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	unitutils "github.com/projectdiscovery/utils/unit"
 )
+
+// defaultDecodedBodyLimit bounds the body this package decodes from a saved
+// response when the scan sets no limit of its own. A saved body is compressed
+// on disk, so a small file can decode into a much larger buffer, and the size
+// check on the file itself bounds only the compressed bytes.
+const defaultDecodedBodyLimit = 10 * unitutils.Mega
 
 // decodeSavedBody decodes a saved response body that is still gzip-compressed,
 // the way the http transport decodes one for a live request. A dump written by
@@ -20,44 +28,63 @@ import (
 // does not decode - a truncated dump, or a header a proxy rewrote - is left
 // exactly as it was read, so a damaged dump still scans against the bytes it
 // has instead of failing.
-func decodeSavedBody(resp *http.Response) {
+func decodeSavedBody(resp *http.Response, limit int64) {
 	if resp == nil || resp.Body == nil {
 		return
 	}
 	// A comma-separated list of encodings is applied in order and the transport
 	// leaves all of them alone, so only a single gzip encoding is decoded here.
-	if !strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Encoding")), "gzip") {
+	// Two Content-Encoding lines are two layers by the same rule.
+	if len(resp.Header.Values("Content-Encoding")) != 1 ||
+		!strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Encoding")), "gzip") {
 		return
 	}
 
-	compressed, err := io.ReadAll(resp.Body)
+	compressed, readErr := io.ReadAll(resp.Body)
 	if closeErr := resp.Body.Close(); closeErr != nil {
 		_ = closeErr
 	}
-	if err != nil {
+	// A dump cut short of the Content-Length it declares is the usual damaged
+	// dump. The bytes that are there are kept, and the response is told its real
+	// length, or the dump of it fails and nothing is scanned at all.
+	restore := func() {
 		resp.Body = io.NopCloser(bytes.NewReader(compressed))
+		resp.ContentLength = int64(len(compressed))
+	}
+	if readErr != nil && len(compressed) == 0 {
+		restore()
 		return
 	}
 
 	reader, err := gzip.NewReader(bytes.NewReader(compressed))
 	if err != nil {
-		resp.Body = io.NopCloser(bytes.NewReader(compressed))
+		restore()
 		return
 	}
-	decoded, err := io.ReadAll(reader)
+	// A dump whose gzip stream is followed by stray bytes - a trailing CRLF, a
+	// second member - decodes its first member and then fails. The first member
+	// is the body the server sent, so it is kept rather than thrown away.
+	reader.Multistream(false)
+	if limit <= 0 {
+		limit = defaultDecodedBodyLimit
+	}
+	decoded, decodeErr := io.ReadAll(io.LimitReader(reader, limit+1))
 	closeErr := reader.Close()
-	if err != nil || closeErr != nil {
-		// A truncated gzip stream decodes partly and then fails. Keep the bytes
-		// that are there rather than a half-decoded body: a partial decode
-		// would match on text the server never sent as one response.
-		resp.Body = io.NopCloser(bytes.NewReader(compressed))
-		return
+	if decodeErr != nil || closeErr != nil || int64(len(decoded)) > limit {
+		if int64(len(decoded)) > limit {
+			// A body that decodes past the limit is kept up to it: a scan reads a
+			// body up to its own limit live too, and the rest would not be read.
+			decoded = decoded[:limit]
+		} else {
+			restore()
+			return
+		}
 	}
 
 	resp.Body = io.NopCloser(bytes.NewReader(decoded))
-	resp.ContentLength = int64(len(decoded))
-	// The transport reports a decompressed response without these headers, and
-	// a template reading the header part sees the same thing offline as live.
+	// The transport reports a decompressed response with an unknown length, and
+	// the dump of it therefore carries no Content-Length, as a live one does not.
+	resp.ContentLength = -1
 	resp.Header.Del("Content-Encoding")
 	resp.Header.Del("Content-Length")
 	resp.Uncompressed = true

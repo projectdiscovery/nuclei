@@ -19,12 +19,13 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
-// gzippedBody returns body compressed the way a server compresses it, and the
-// compressed bytes. The body is long and repetitive on purpose: a short input
-// can be stored uncompressed inside the gzip stream, which would make a test
-// pass on the literal text without anything having decoded it.
+// gzippedBody returns body compressed the way a server compresses it. The body
+// is long and repetitive on purpose: a short input can be stored uncompressed
+// inside the gzip stream, which would make a test pass on the literal text
+// without anything having decoded it.
 func gzippedBody(t *testing.T, body string) []byte {
 	t.Helper()
 
@@ -44,11 +45,15 @@ func offlineResponse() string {
 }
 
 // runOffline executes request against a saved response file and returns the
-// results it produced.
-func runOffline(t *testing.T, ops *operators.Operators, raw []byte) []*output.ResultEvent {
+// results it produced and how many times the scan reported an event. A scan
+// that failed before matching reports no event either, so a test that only
+// counts results cannot tell a non-match from a file that was never scanned.
+func runOffline(t *testing.T, options *types.Options, ops *operators.Operators, raw []byte) ([]*output.ResultEvent, int) {
 	t.Helper()
 
-	options := testutils.DefaultOptions.Copy()
+	if options == nil {
+		options = testutils.DefaultOptions.Copy()
+	}
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 
@@ -65,10 +70,12 @@ func runOffline(t *testing.T, ops *operators.Operators, raw []byte) []*output.Re
 	require.NoError(t, os.WriteFile(path, raw, 0o600))
 
 	var results []*output.ResultEvent
+	events := 0
 	require.NoError(t, request.ExecuteWithResults(contextargs.NewWithInput(t.Context(), path), nil, nil, func(event *output.InternalWrappedEvent) {
+		events++
 		results = append(results, event.Results...)
 	}))
-	return results
+	return results, events
 }
 
 // wordAndExtract matches a body word and extracts it, so a test can see both
@@ -88,17 +95,36 @@ func wordAndExtract(word string) *operators.Operators {
 	}
 }
 
+// wordsIn matches a word in one part of the response.
+func wordsIn(part, word string) *operators.Operators {
+	return &operators.Operators{Matchers: []*matchers.Matcher{{
+		Part:  part,
+		Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+		Words: []string{word},
+	}}}
+}
+
+// gzipDump builds a saved response whose body is compressed and whose headers
+// are the ones a server would have sent.
+func gzipDump(t *testing.T, body string, extraHeaders ...string) []byte {
+	t.Helper()
+
+	compressed := gzippedBody(t, body)
+	header := "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\n"
+	for _, line := range extraHeaders {
+		header += line + "\r\n"
+	}
+	return []byte(fmt.Sprintf("%sContent-Length: %d\r\n\r\n%s", header, len(compressed), compressed))
+}
+
 // TestOfflineHTTPMatchesAGzippedSavedBody covers the response a proxy or a
 // browser saves: the bytes are the ones the server sent, so the body on disk is
 // still gzip-compressed while the same response read live arrives decoded. The
 // template has to match and extract from the saved copy the way it does live.
 func TestOfflineHTTPMatchesAGzippedSavedBody(t *testing.T) {
-	body := offlineResponse()
-	compressed := gzippedBody(t, body)
-	raw := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n%s", len(compressed), compressed)
+	results, events := runOffline(t, nil, wordAndExtract("offline-marker-value"), gzipDump(t, offlineResponse()))
 
-	results := runOffline(t, wordAndExtract("offline-marker-value"), []byte(raw))
-
+	require.Equal(t, 1, events, "the saved response was never scanned")
 	require.Len(t, results, 1, "a gzip-compressed saved body did not match the word a live response matches")
 	require.Equal(t, []string{"offline-marker-value"}, results[0].ExtractedResults, "the body part did not hold the decoded body")
 }
@@ -108,18 +134,23 @@ func TestOfflineHTTPMatchesAGzippedSavedBody(t *testing.T) {
 // and Content-Length, so a template that matches on them has to see the same
 // thing offline as live.
 func TestOfflineHTTPReportsADecodedBodyWithoutTheEncodingHeader(t *testing.T) {
-	compressed := gzippedBody(t, offlineResponse())
-	raw := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n%s", len(compressed), compressed)
+	raw := gzipDump(t, offlineResponse())
 
-	for _, word := range []string{"Content-Encoding", "gzip"} {
-		ops := &operators.Operators{Matchers: []*matchers.Matcher{{
-			Part:  "header",
-			Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
-			Words: []string{word},
-		}}}
-		results := runOffline(t, ops, []byte(raw))
+	for _, word := range []string{"Content-Encoding", "Content-Length", "gzip"} {
+		results, events := runOffline(t, nil, wordsIn("header", word), raw)
+		require.Equal(t, 1, events, "the saved response was never scanned")
 		require.Empty(t, results, "the header part still carried %q on a decoded body", word)
 	}
+}
+
+// TestOfflineHTTPResponsePartHasNoContentLength covers the whole response text a
+// template can match: the dump of a decoded response must not grow a
+// Content-Length the server never sent, which is what the transport produces.
+func TestOfflineHTTPResponsePartHasNoContentLength(t *testing.T) {
+	results, events := runOffline(t, nil, wordsIn("response", "Content-Length"), gzipDump(t, offlineResponse()))
+
+	require.Equal(t, 1, events, "the saved response was never scanned")
+	require.Empty(t, results, "the response part carried a Content-Length for a decoded body")
 }
 
 // TestOfflineHTTPMatchesAGzippedBodyWithoutAContentLength covers a dump whose
@@ -129,8 +160,9 @@ func TestOfflineHTTPMatchesAGzippedBodyWithoutAContentLength(t *testing.T) {
 	compressed := gzippedBody(t, offlineResponse())
 	raw := "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\n\r\n" + string(compressed)
 
-	results := runOffline(t, wordAndExtract("offline-marker-value"), []byte(raw))
+	results, events := runOffline(t, nil, wordAndExtract("offline-marker-value"), []byte(raw))
 
+	require.Equal(t, 1, events, "the saved response was never scanned")
 	require.Len(t, results, 1, "a gzip-compressed saved body without a Content-Length did not match")
 }
 
@@ -141,22 +173,82 @@ func TestOfflineHTTPMatchesAGzippedBodyInARequestResponsePair(t *testing.T) {
 	raw := "GET /page HTTP/1.1\r\nHost: example.com\r\n\r\n" +
 		fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n%s", len(compressed), compressed)
 
-	results := runOffline(t, wordAndExtract("offline-marker-value"), []byte(raw))
+	results, events := runOffline(t, nil, wordAndExtract("offline-marker-value"), []byte(raw))
 
+	require.Equal(t, 1, events, "the saved response was never scanned")
 	require.Len(t, results, 1, "a gzip-compressed response behind its request did not match")
 }
 
-// TestOfflineHTTPKeepsATruncatedGzipBodyAsItIs covers a dump cut short: the
-// stream decodes partly and then fails. The bytes that are there are kept, so
-// the scan reports no match and no error rather than a half-decoded body.
+// TestOfflineHTTPKeepsATruncatedGzipBodyAsItIs covers a dump cut short inside
+// its own gzip stream: the stream decodes partly and then fails. The bytes that
+// are there are kept, so the response is still scanned - a status matcher still
+// matches - and the body holds no decoded text.
 func TestOfflineHTTPKeepsATruncatedGzipBodyAsItIs(t *testing.T) {
 	compressed := gzippedBody(t, offlineResponse())
 	truncated := compressed[:len(compressed)/2]
 	raw := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n%s", len(truncated), truncated)
 
-	results := runOffline(t, wordAndExtract("offline-marker-value"), []byte(raw))
-
+	results, events := runOffline(t, nil, wordAndExtract("offline-marker-value"), []byte(raw))
+	require.Equal(t, 1, events, "a truncated dump was not scanned at all")
 	require.Empty(t, results, "a truncated gzip body matched as if it had decoded")
+
+	status, statusEvents := runOffline(t, nil, wordsIn("status_code", "200"), []byte(raw))
+	require.Equal(t, 1, statusEvents, "a truncated dump was not scanned at all")
+	require.Len(t, status, 1, "a truncated dump lost its status line")
+}
+
+// TestOfflineHTTPKeepsADumpCutShortOfItsContentLength covers the usual damaged
+// dump: the stream is cut and the header still names the full length, so reading
+// the body fails. The response has to be scanned with the bytes that are there
+// instead of failing on the length it declared.
+func TestOfflineHTTPKeepsADumpCutShortOfItsContentLength(t *testing.T) {
+	compressed := gzippedBody(t, offlineResponse())
+	truncated := compressed[:len(compressed)/2]
+	raw := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n%s", len(compressed), truncated)
+
+	results, events := runOffline(t, nil, wordsIn("status_code", "200"), []byte(raw))
+
+	require.Equal(t, 1, events, "a dump cut short of its declared length was not scanned at all")
+	require.Len(t, results, 1, "a dump cut short of its declared length lost its status line")
+}
+
+// TestOfflineHTTPDecodesAStreamWithTrailingBytes covers a gzip stream followed
+// by stray bytes - a trailing CRLF, a second member - which a dump written by a
+// tool that appends a newline has. The first member is the body, so it decodes.
+func TestOfflineHTTPDecodesAStreamWithTrailingBytes(t *testing.T) {
+	compressed := gzippedBody(t, offlineResponse())
+	raw := "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\n\r\n" + string(compressed) + "\r\n"
+
+	results, events := runOffline(t, nil, wordAndExtract("offline-marker-value"), []byte(raw))
+
+	require.Equal(t, 1, events, "the saved response was never scanned")
+	require.Len(t, results, 1, "a gzip stream with trailing bytes did not decode its first member")
+}
+
+// TestOfflineHTTPLeavesTwoEncodingLinesAlone covers a response that names gzip
+// twice: two header lines are two encoding layers, so the body is left as it
+// was read, as the transport leaves it.
+func TestOfflineHTTPLeavesTwoEncodingLinesAlone(t *testing.T) {
+	compressed := gzippedBody(t, offlineResponse())
+	raw := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n%s", len(compressed), compressed)
+
+	results, events := runOffline(t, nil, wordAndExtract("offline-marker-value"), []byte(raw))
+
+	require.Equal(t, 1, events, "the saved response was never scanned")
+	require.Empty(t, results, "a body with two encoding layers was decoded once and matched")
+}
+
+// TestOfflineHTTPCapsTheDecodedBody covers the size of the decoded body: a
+// small compressed body can expand far past the file that holds it, so the read
+// stops at the scan's limit and keeps the prefix.
+func TestOfflineHTTPCapsTheDecodedBody(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.ResponseReadSize = 4 * 1024
+
+	results, events := runOffline(t, options, wordAndExtract("offline-marker-value"), gzipDump(t, offlineResponse()))
+
+	require.Equal(t, 1, events, "the saved response was never scanned")
+	require.Empty(t, results, "a body past the scan's read limit matched on text beyond it")
 }
 
 // TestOfflineHTTPKeepsAnotherEncodingAsItIs covers the encodings the transport
@@ -164,13 +256,11 @@ func TestOfflineHTTPKeepsATruncatedGzipBodyAsItIs(t *testing.T) {
 func TestOfflineHTTPKeepsAnotherEncodingAsItIs(t *testing.T) {
 	raw := "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: br\r\nContent-Length: 25\r\n\r\n" + "offline-marker-value-here"
 
-	results := runOffline(t, wordAndExtract("offline-marker-value"), []byte(raw))
-
+	results, events := runOffline(t, nil, wordAndExtract("offline-marker-value"), []byte(raw))
+	require.Equal(t, 1, events, "the saved response was never scanned")
 	require.Len(t, results, 1, "an untouched body lost its text")
-	headerOps := &operators.Operators{Matchers: []*matchers.Matcher{{
-		Part:  "header",
-		Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
-		Words: []string{"Content-Encoding"},
-	}}}
-	require.Len(t, runOffline(t, headerOps, []byte(raw)), 1, "an encoding that is not decoded lost its header")
+
+	header, headerEvents := runOffline(t, nil, wordsIn("header", "Content-Encoding"), []byte(raw))
+	require.Equal(t, 1, headerEvents, "the saved response was never scanned")
+	require.Len(t, header, 1, "an encoding that is not decoded lost its header")
 }
