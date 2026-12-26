@@ -524,6 +524,9 @@ func (e *ClusterExecuter) ExecuteWithResults(ctx *scan.ScanContext) ([]*output.R
 			// Execute ignores such an event too.
 			return
 		}
+		if event.InternalEvent == nil {
+			event.InternalEvent = make(map[string]interface{})
+		}
 		for _, operator := range clusterOperators {
 			clonedEvent := event.CloneShallow()
 

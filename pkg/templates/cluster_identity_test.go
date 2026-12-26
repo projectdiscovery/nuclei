@@ -184,3 +184,22 @@ func TestClusterExecuteWithResultsIgnoresEmptyEvent(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, results)
 }
+
+// An event without an internal map is reported by a failed request that used
+// interactsh. A member whose matcher matches the empty event must not panic.
+func TestClusterExecuteWithResultsKeepsEventWithoutInternalEvent(t *testing.T) {
+	request := &scriptedRequest{events: []*output.InternalWrappedEvent{{}}}
+	executer, ctx := matchingClusterExecuter(t, request)
+
+	matcher := &matchers.Matcher{
+		Type: matchers.MatcherTypeHolder{MatcherType: matchers.DSLMatcher},
+		DSL:  []string{"true"},
+	}
+	executer.operators[0].operator = &operators.Operators{Matchers: []*matchers.Matcher{matcher}}
+	require.NoError(t, executer.operators[0].operator.Compile())
+
+	require.NotPanics(t, func() {
+		_, err := executer.ExecuteWithResults(ctx)
+		require.NoError(t, err)
+	})
+}
