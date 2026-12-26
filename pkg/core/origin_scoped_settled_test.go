@@ -24,7 +24,7 @@ func TestSettledOriginsShareOneMarker(t *testing.T) {
 	targets := &fakeTargetProvider{values: values}
 
 	var matched atomic.Bool
-	engine.executeTemplateWithTargets(context.Background(), template, targets, &matched)
+	engine.executeTemplateWithTargets(context.Background(), NewWorkPool(engine.GetWorkPoolConfig()), template, targets, &matched)
 
 	entries, own := 0, 0
 	engine.originScoped.Range(func(_, value any) bool {
@@ -42,7 +42,7 @@ func TestSettledOriginsShareOneMarker(t *testing.T) {
 	}
 
 	// the marker still keeps a second scan of the same origins from running them
-	engine.executeTemplateWithTargets(context.Background(), template, targets, &matched)
+	engine.executeTemplateWithTargets(context.Background(), NewWorkPool(engine.GetWorkPoolConfig()), template, targets, &matched)
 	if got := executer.attempts.Load(); got != origins {
 		t.Fatalf("%d attempts ran over two scans of %d origins, want %d", got, origins, origins)
 	}
