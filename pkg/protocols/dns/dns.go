@@ -383,19 +383,24 @@ func questionTypeToInt(questionType string) uint16 {
 	return question
 }
 
-// classToInt converts a dns class name to its internal representation
+// classToInt converts a dns class name to its internal representation.
+//
+// A class is written either with the long label the template schema documents
+// (inet, csnet, chaos, hesiod, none, any) or with the two-letter mnemonic the
+// RFCs and the DNS libraries use (IN, CS, CH, HS, NONE, ANY), so both spellings
+// reach the query. An omitted class is IN.
 func classToInt(class string) uint16 {
 	class = strings.TrimSpace(strings.ToUpper(class))
 	result := dns.ClassINET
 
 	switch class {
-	case "INET":
+	case "", "IN", "INET":
 		result = dns.ClassINET
-	case "CSNET":
+	case "CS", "CSNET":
 		result = dns.ClassCSNET
-	case "CHAOS":
+	case "CH", "CHAOS":
 		result = dns.ClassCHAOS
-	case "HESIOD":
+	case "HS", "HESIOD":
 		result = dns.ClassHESIOD
 	case "NONE":
 		result = dns.ClassNONE
