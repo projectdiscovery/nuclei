@@ -1,6 +1,7 @@
 package httpcache
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -403,5 +405,76 @@ func TestTransportWrapperUnwrapsForTLSVerification(t *testing.T) {
 	got, ok := tlsverify.Client(&http.Client{Transport: wrapped}).Transport.(*http.Transport)
 	if !ok || got.TLSClientConfig.InsecureSkipVerify {
 		t.Fatal("tlsverify did not turn verification on under the cache wrapper")
+	}
+}
+
+type cacheRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f cacheRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestCacheBypassSkipsReadAndStore(t *testing.T) {
+	var hits atomic.Int32
+	origin := cacheRoundTripper(func(req *http.Request) (*http.Response, error) {
+		body := fmt.Sprint(hits.Add(1))
+		resp := &http.Response{
+			StatusCode:    http.StatusOK,
+			Status:        "200 OK",
+			Header:        make(http.Header),
+			Body:          io.NopCloser(strings.NewReader(body)),
+			ContentLength: int64(len(body)),
+			Request:       req,
+		}
+		resp.Header.Set("Cache-Control", "max-age=60")
+		return resp, nil
+	})
+	rt := newCachingTransport(openCache(filepath.Join(t.TempDir(), "snapshot")), origin)
+
+	request := func(ctx context.Context, path string) *http.Response {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://cache-bypass.test"+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	read := func(resp *http.Response) string {
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+
+	first := request(t.Context(), "/x")
+	if body := read(first); body != "1" || ServedFromCache(first) {
+		t.Fatalf("origin response = %q fromCache=%v, want 1 from origin", body, ServedFromCache(first))
+	}
+	hit := request(t.Context(), "/x")
+	if body := read(hit); body != "1" || !ServedFromCache(hit) {
+		t.Fatalf("cached response = %q fromCache=%v, want 1 from cache", body, ServedFromCache(hit))
+	}
+
+	bypassed := request(WithCacheBypass(t.Context()), "/x")
+	if body := read(bypassed); body != "2" || ServedFromCache(bypassed) {
+		t.Fatalf("bypass response = %q fromCache=%v, want 2 from origin", body, ServedFromCache(bypassed))
+	}
+	stillCached := request(t.Context(), "/x")
+	if body := read(stillCached); body != "1" || !ServedFromCache(stillCached) {
+		t.Fatalf("response after bypass = %q fromCache=%v, want the original cached 1", body, ServedFromCache(stillCached))
+	}
+
+	bypassedNew := request(WithCacheBypass(t.Context()), "/new")
+	if body := read(bypassedNew); body != "3" {
+		t.Fatalf("bypass response for /new = %q, want 3 from origin", body)
+	}
+	unstore := request(t.Context(), "/new")
+	if body := read(unstore); body != "4" || ServedFromCache(unstore) {
+		t.Fatalf("response for /new after bypass = %q fromCache=%v, want 4 from origin", body, ServedFromCache(unstore))
 	}
 }

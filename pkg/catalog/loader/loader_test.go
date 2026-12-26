@@ -1388,17 +1388,60 @@ info:
 	}
 }
 
+// newValidateStoreWithDomains builds a validation store with explicit RemoteTemplateDomainList entries.
+func newValidateStoreWithDomains(t *testing.T, executionID string, templatePaths, workflowPaths, domains []string) (*Store, *bytes.Buffer) {
+	t.Helper()
+
+	options := testutils.DefaultOptions.Copy()
+	var output bytes.Buffer
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(false))
+	logger.SetWriter(&utils.CaptureWriter{Buffer: &output})
+	logger.SetMaxLevel(levels.LevelDebug)
+	options.Logger = logger
+	options.ExecutionId = executionID
+	options.Templates = templatePaths
+	options.Workflows = workflowPaths
+	options.Validate = true
+	options.TemplateLoadingConcurrency = 1
+	options.RemoteTemplateDomainList = append([]string(nil), domains...)
+	testutils.Init(options)
+	t.Cleanup(func() {
+		testutils.Cleanup(options)
+	})
+
+	cat := disk.NewCatalog("")
+	executerOpts := testutils.NewMockExecuterOptions(options, nil)
+	executerOpts.Catalog = cat
+	parser := templates.NewParser()
+	parser.ShouldValidate = true
+	executerOpts.Parser = parser
+	executerOpts.Logger = options.Logger
+
+	workflowLoader, err := workflow.NewLoader(executerOpts)
+	require.NoError(t, err)
+	executerOpts.WorkflowLoader = workflowLoader
+
+	store, err := New(NewConfig(options, cat, executerOpts))
+	require.NoError(t, err)
+	return store, &output
+}
+
 // TestValidateTemplatesAcceptsWorkflowStepNamingATemplateByURL covers a step
-// that names its template by URL. The workflow loader fetches it when the
-// workflow loads, so there is no path to resolve and validation accepts it,
-// whichever flag hands the workflow over.
+// that names its template by URL when its scheme is http(s) and its host is
+// allowlisted (built-in trusted domain or configured RemoteTemplateDomainList).
 func TestValidateTemplatesAcceptsWorkflowStepNamingATemplateByURL(t *testing.T) {
-	cases := map[string]string{
-		"lowercase-scheme": "https://example.com/templates/base.yaml",
-		"uppercase-scheme": "HTTPS://example.com/templates/base.yaml",
+	cases := []struct {
+		name         string
+		stepTemplate string
+		domains      []string
+	}{
+		{"trusted-lowercase-scheme", "https://cloud.projectdiscovery.io/templates/base.yaml", nil},
+		{"trusted-uppercase-scheme", "HTTPS://cloud.projectdiscovery.io/templates/base.yaml", nil},
+		{"configured-allowlist", "https://example.com/templates/base.yaml", []string{"example.com"}},
 	}
-	for name, stepTemplate := range cases {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			workflowPath := writeValidateFile(t, filepath.Join(t.TempDir(), "url-step.yaml"), `id: url-step-workflow
 
 info:
@@ -1407,17 +1450,67 @@ info:
   severity: info
 
 workflows:
-  - template: `+stepTemplate+`
+  - template: `+tc.stepTemplate+`
 `)
 
 			t.Run("workflows-flag", func(t *testing.T) {
-				store, output := newWorkflowValidateStore(t, "loader-validate-url-step-w", []string{workflowPath})
+				store, output := newValidateStoreWithDomains(t, "loader-validate-url-step-w-"+tc.name, nil, []string{workflowPath}, tc.domains)
 				require.NoError(t, store.ValidateTemplates(), output.String())
 			})
 
 			t.Run("templates-flag", func(t *testing.T) {
-				store, output := newValidateStore(t, "loader-validate-url-step-t", workflowPath)
+				store, output := newValidateStoreWithDomains(t, "loader-validate-url-step-t-"+tc.name, []string{workflowPath}, nil, tc.domains)
 				require.NoError(t, store.ValidateTemplates(), output.String())
+			})
+		})
+	}
+}
+
+func TestValidateTemplatesRejectsWorkflowStepURLOutsideAllowlist(t *testing.T) {
+	base := writeValidateFile(t, filepath.Join(t.TempDir(), "base.yaml"), validateWorkflowBaseTemplate)
+	cases := []struct {
+		name         string
+		stepTemplate string
+		domains      []string
+	}{
+		{"unlisted-https-host", "https://attacker.example/step.yaml", nil},
+		{"unsupported-ftp-scheme", "ftp://example.com/step.yaml", []string{"example.com"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rootStepWF := writeValidateFile(t, filepath.Join(t.TempDir(), "root-url-step.yaml"), `id: root-disallowed-url
+
+info:
+  name: Root Disallowed URL
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: `+tc.stepTemplate+`
+`)
+			subStepWF := writeValidateFile(t, filepath.Join(t.TempDir(), "sub-url-step.yaml"), `id: sub-disallowed-url
+
+info:
+  name: Subtemplate Disallowed URL
+  author: pdteam
+  severity: info
+
+workflows:
+  - template: `+base+`
+    subtemplates:
+      - template: `+tc.stepTemplate+`
+`)
+			t.Run("root-workflows-flag", func(t *testing.T) {
+				store, output := newValidateStoreWithDomains(t, "loader-reject-url-w-"+tc.name, nil, []string{rootStepWF}, tc.domains)
+				require.Error(t, store.ValidateTemplates(), output.String())
+			})
+			t.Run("root-templates-flag", func(t *testing.T) {
+				store, output := newValidateStoreWithDomains(t, "loader-reject-url-t-"+tc.name, []string{rootStepWF}, nil, tc.domains)
+				require.Error(t, store.ValidateTemplates(), output.String())
+			})
+			t.Run("subtemplate", func(t *testing.T) {
+				store, output := newValidateStoreWithDomains(t, "loader-reject-suburl-"+tc.name, nil, []string{subStepWF}, tc.domains)
+				require.Error(t, store.ValidateTemplates(), output.String())
 			})
 		})
 	}
@@ -1472,6 +1565,48 @@ func TestWorkflowContainsProtocolSkipsEmptyEntries(t *testing.T) {
 	require.NotPanics(t, func() {
 		require.True(t, workflowContainsProtocol(httpWorkflow))
 	})
+
+	tpl := &templates.Template{
+		Workflow: workflows.Workflow{
+			Workflows: []*workflows.WorkflowTemplate{{Template: "raw.yaml"}},
+		},
+		CompiledWorkflow: &workflows.Workflow{
+			Workflows: httpWorkflow,
+		},
+	}
+	store := &Store{workflows: []*templates.Template{tpl}}
+	require.True(t, IsHTTPBasedProtocolUsed(store))
+
+	directChildHTTP := []*workflows.WorkflowTemplate{
+		{
+			Executers: []*workflows.ProtocolExecuterPair{{TemplateType: templateTypes.DNSProtocol}},
+			Subtemplates: []*workflows.WorkflowTemplate{
+				nil,
+				{Executers: []*workflows.ProtocolExecuterPair{{TemplateType: templateTypes.HTTPProtocol}}},
+			},
+		},
+	}
+	require.True(t, workflowContainsProtocol(directChildHTTP))
+
+	directChildMatcherHTTP := []*workflows.WorkflowTemplate{
+		{
+			Executers: []*workflows.ProtocolExecuterPair{{TemplateType: templateTypes.DNSProtocol}},
+			Subtemplates: []*workflows.WorkflowTemplate{
+				{
+					Executers: []*workflows.ProtocolExecuterPair{{TemplateType: templateTypes.DNSProtocol}},
+					Matchers: []*workflows.Matcher{
+						nil,
+						{
+							Subtemplates: []*workflows.WorkflowTemplate{
+								{Executers: []*workflows.ProtocolExecuterPair{{TemplateType: templateTypes.HTTPProtocol}}},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	require.True(t, workflowContainsProtocol(directChildMatcherHTTP))
 }
 
 // TestValidateTemplatesAcceptsStepWithTagsAndUnusedTemplatePath covers a step

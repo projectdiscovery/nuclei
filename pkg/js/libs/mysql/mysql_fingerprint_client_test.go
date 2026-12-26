@@ -208,7 +208,7 @@ func TestConnectWithDSNDeniedByNetworkPolicy(t *testing.T) {
 	require.Zero(t, accepted.Load())
 }
 
-func TestConnectWithDSNUnixDeniedByNetworkPolicy(t *testing.T) {
+func TestConnectWithDSNRejectsUnixSocket(t *testing.T) {
 	t.Parallel()
 
 	executionID := "mysql-dsn-unix-deny-" + strings.NewReplacer("/", "-", " ", "-").Replace(t.Name())
@@ -247,7 +247,7 @@ func TestConnectWithDSNUnixDeniedByNetworkPolicy(t *testing.T) {
 	ok, err := (&MySQLClient{}).ConnectWithDSN(ctx, dsn)
 	require.Error(t, err)
 	require.False(t, ok)
-	require.Contains(t, err.Error(), "127.0.0.1")
+	require.Contains(t, err.Error(), `unsupported mysql network "unix"`)
 	require.Zero(t, accepted.Load())
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 	tmpltypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/workflows"
 	"github.com/stretchr/testify/require"
 )
 
@@ -212,4 +213,31 @@ func TestPlanRunRunsOnlyThePlannedPairs(t *testing.T) {
 	}
 	require.ElementsMatch(t, want, runs, "only the planned pairs run")
 	require.ElementsMatch(t, []string{plan[1].ID, plan[2].ID}, run.finished, "the scan derives the ids the plan wrote")
+}
+
+func TestPlanAndOrderingSkipNilWorkflowEntries(t *testing.T) {
+	tpl := &templates.Template{
+		ID: "nil-workflow-entries",
+		Workflow: workflows.Workflow{
+			Workflows: []*workflows.WorkflowTemplate{
+				nil,
+				{
+					Executers: []*workflows.ProtocolExecuterPair{
+						nil,
+						{
+							Executer:     &mockExecuter{},
+							TemplateType: tmpltypes.HTTPProtocol,
+						},
+					},
+				},
+			},
+		},
+	}
+	tpl.CompiledWorkflow = &tpl.Workflow
+
+	require.NotPanics(t, func() {
+		_ = workflowTier(tpl)
+		entry := planEntry(tpl, &contextargs.MetaInput{Input: "https://test.com"}, nil)
+		require.Equal(t, 1, entry.Requests)
+	})
 }

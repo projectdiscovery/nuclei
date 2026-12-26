@@ -2,13 +2,20 @@ package postgres
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"io"
+	"math/big"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lib/pq"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
@@ -162,4 +169,192 @@ func TestPostgresEmptyCredentialsAreNotFilledFromEnvironment(t *testing.T) {
 	_, _ = executeQuery(ctx, executionID, "127.0.0.1", port, "admin", "secret", "db", "select 1")
 	require.Equal(t, startup{user: "admin", database: "db", password: "secret"}, <-logins)
 
+}
+
+func TestBuildPostgresDSNMapsOptions(t *testing.T) {
+	for _, mode := range []string{"require", "verify-ca", "verify-full"} {
+		sslMode, err := postgresSSLMode(mode)
+		require.NoError(t, err)
+		cfg, err := pq.NewConfig(buildPostgresDSNWithOptions(PostgresOptions{
+			Host: "127.0.0.1", Port: 5432, Username: "user", Password: "password",
+			DbName: "app", SSLMode: sslMode, Timeout: 3,
+		}))
+		require.NoError(t, err)
+		require.Equal(t, "app", cfg.Database)
+		require.Equal(t, pq.SSLMode(postgresTLSMode), cfg.SSLMode)
+		require.Equal(t, pq.SSLProtocolVersionTLS12, cfg.SSLMinProtocolVersion)
+		require.Empty(t, cfg.SSLRootCert)
+		require.Equal(t, 3*time.Second, cfg.ConnectTimeout)
+	}
+}
+
+func TestPostgresTimeout(t *testing.T) {
+	if got := postgresTimeout(3); got.String() != "3s" {
+		t.Fatalf("timeout = %s, want 3s", got)
+	}
+	if got := postgresTimeout(0); got.String() != "10s" {
+		t.Fatalf("default timeout = %s, want 10s", got)
+	}
+}
+
+func TestPostgresSSLMode(t *testing.T) {
+	for _, mode := range []string{"require", "verify-ca", "verify-full"} {
+		got, err := postgresSSLMode(mode)
+		require.NoError(t, err)
+		require.Equal(t, postgresTLSMode, got)
+	}
+	for _, mode := range []string{"", "disable"} {
+		got, err := postgresSSLMode(mode)
+		require.NoError(t, err)
+		require.Equal(t, "disable", got)
+	}
+	for _, mode := range []string{"allow", "prefer", "invalid"} {
+		_, err := postgresSSLMode(mode)
+		require.Error(t, err)
+	}
+
+	tlsConfig := postgresTLSConfig()
+	require.True(t, tlsConfig.InsecureSkipVerify)
+	require.Equal(t, uint16(tls.VersionTLS12), tlsConfig.MinVersion)
+}
+
+func fakePostgresTLS(t *testing.T) (int, <-chan startup) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{"wrong.example"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+
+	logins := make(chan startup, 16)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer func() { _ = conn.Close() }()
+				sslRequest := make([]byte, 8)
+				if _, err := io.ReadFull(conn, sslRequest); err != nil {
+					return
+				}
+				if binary.BigEndian.Uint32(sslRequest[4:]) != 80877103 {
+					return
+				}
+				if _, err := conn.Write([]byte{'S'}); err != nil {
+					return
+				}
+				tlsConn := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{cert}})
+				if err := tlsConn.Handshake(); err != nil {
+					return
+				}
+
+				readPacket := func(typed bool) (byte, []byte, bool) {
+					header := make([]byte, 4)
+					if typed {
+						header = make([]byte, 5)
+					}
+					if _, err := io.ReadFull(tlsConn, header); err != nil {
+						return 0, nil, false
+					}
+					length := binary.BigEndian.Uint32(header[len(header)-4:])
+					if length < 4 || length > 1<<20 {
+						return 0, nil, false
+					}
+					body := make([]byte, length-4)
+					if _, err := io.ReadFull(tlsConn, body); err != nil {
+						return 0, nil, false
+					}
+					return header[0], body, true
+				}
+
+				_, params, ok := readPacket(false)
+				if !ok || len(params) < 4 {
+					return
+				}
+				fields := strings.Split(string(params[4:]), "\x00")
+				var login startup
+				for i := 0; i+1 < len(fields); i += 2 {
+					switch fields[i] {
+					case "user":
+						login.user = fields[i+1]
+					case "database":
+						login.database = fields[i+1]
+					}
+				}
+				logins <- login
+				if _, err := tlsConn.Write([]byte{'R', 0, 0, 0, 8, 0, 0, 0, 0}); err != nil {
+					return
+				}
+				if _, err := tlsConn.Write([]byte{'Z', 0, 0, 0, 5, 'I'}); err != nil {
+					return
+				}
+				for {
+					typ, _, ok := readPacket(true)
+					if !ok || typ == 'X' {
+						return
+					}
+					if typ == 'Q' {
+						if _, err := tlsConn.Write([]byte{'C', 0, 0, 0, 13, 'S', 'E', 'L', 'E', 'C', 'T', ' ', '1', 0}); err != nil {
+							return
+						}
+						if _, err := tlsConn.Write([]byte{'Z', 0, 0, 0, 5, 'I'}); err != nil {
+							return
+						}
+					}
+				}
+			}(conn)
+		}
+	}()
+	return listener.Addr().(*net.TCPAddr).Port, logins
+}
+
+func TestPostgresTLSModesSkipVerification(t *testing.T) {
+	executionID := t.Name()
+	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: executionID}))
+	t.Cleanup(func() { protocolstate.Close(executionID) })
+
+	port, logins := fakePostgresTLS(t)
+	for _, mode := range []string{"require", "verify-ca", "verify-full"} {
+		sslMode, err := postgresSSLMode(mode)
+		require.NoError(t, err)
+		connected, err := connectWithOptions(context.Background(), executionID, PostgresOptions{
+			Host: "127.0.0.1", Port: port, Username: "postgres", Password: "secret",
+			DbName: "postgres", SSLMode: sslMode, Timeout: 3,
+		})
+		require.NoError(t, err)
+		require.True(t, connected)
+		require.Equal(t, startup{user: "postgres", database: "postgres"}, <-logins)
+	}
+}
+
+func TestConnectWithOptionsDeniesRestrictedLocalHostBeforeDial(t *testing.T) {
+	executionID := t.Name()
+	if err := protocolstate.Init(&types.Options{
+		ExecutionId:                executionID,
+		RestrictLocalNetworkAccess: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { protocolstate.Close(executionID) })
+
+	ctx := context.WithValue(context.Background(), "executionId", executionID) // nolint:staticcheck
+	connected, err := (&PGClient{}).ConnectWithOptions(ctx, PostgresOptions{
+		Host: "127.0.0.1", Port: 5432, SSLMode: "require",
+	})
+	if connected || err == nil || !strings.Contains(err.Error(), "network policy") {
+		t.Fatalf("expected network-policy denial before dialing, got connected=%t err=%v", connected, err)
+	}
 }

@@ -2,13 +2,21 @@ package expressions
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/projectdiscovery/govaluate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/common/dsl"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 )
+
+// ErrUnresolvedVariables is wrapped by every error that reports unresolved
+// template variables, so callers can classify it with errors.Is.
+var ErrUnresolvedVariables = errors.New("unresolved variables")
 
 var numericalExpressionRegex = regexp.MustCompile(`^[0-9+\-/\W]+$`)
 
@@ -67,6 +75,55 @@ func opener(data string, i int) bool {
 // the length of data.
 type scanMemo struct {
 	failed [4]stateBits
+	// noQuoteFrom and noQuoteTo bound a range with no quote, and
+	// noCloserFrom and noCloserTo a range with no closing pair. A fallback
+	// scan that starts inside one of them skips to its end, so a run of
+	// unmatched openers does not scan the same window for every marker.
+	noQuoteFrom  int
+	noQuoteTo    int
+	noCloserFrom int
+	noCloserTo   int
+}
+
+// hasQuote reports whether data[start:limit] holds a quote, reusing any
+// earlier search over the same range.
+func (m *scanMemo) hasQuote(data string, start, limit int) bool {
+	from := start
+	if m.noQuoteTo > m.noQuoteFrom && from >= m.noQuoteFrom && from < m.noQuoteTo {
+		from = m.noQuoteTo
+	}
+	if from >= limit {
+		return false
+	}
+	if strings.ContainsAny(data[from:limit], `"'`) {
+		return true
+	}
+	if m.noQuoteTo > m.noQuoteFrom && from == m.noQuoteTo {
+		m.noQuoteTo = limit
+	} else {
+		m.noQuoteFrom = from
+		m.noQuoteTo = limit
+	}
+	return false
+}
+
+// skipNoCloser returns start, or the end of the range already known to hold no
+// closing pair when start falls inside it.
+func (m *scanMemo) skipNoCloser(start int) int {
+	if m.noCloserTo > m.noCloserFrom && start >= m.noCloserFrom && start < m.noCloserTo {
+		return m.noCloserTo
+	}
+	return start
+}
+
+// recordNoCloser remembers that data[from:limit] holds no closing pair.
+func (m *scanMemo) recordNoCloser(from, limit int) {
+	if m.noCloserTo > m.noCloserFrom && from == m.noCloserTo {
+		m.noCloserTo = limit
+	} else {
+		m.noCloserFrom = from
+		m.noCloserTo = limit
+	}
 }
 
 type stateBits struct {
@@ -225,12 +282,34 @@ func scanMarker(data string, start int, quoteAware, rawOpen bool, memo *scanMemo
 // are matched one at a time, so a marker never swallows the next one, and the
 // trailing quotes and brackets after a marker belong to its match.
 func findVariableMatches(data string) [][]string {
+	matches, _ := scanVariableMatches(data)
+
+	return matches
+}
+
+// scanVariableMatches returns the markers in data, and whether the scan read
+// every marker the renderer would evaluate.
+//
+// The scan is bounded in two places, markerFallbackAttempts closing pairs and
+// markerFallbackWindow bytes, so on some values it gives up before it knows
+// which marker the renderer reads. complete is false for those: the markers it
+// returned are the ones it could read, not all of them.
+func scanVariableMatches(data string) (matches [][]string, complete bool) {
+	matches, complete, _ = scanVariableMatchesCounting(data)
+
+	return matches, complete
+}
+
+// scanVariableMatchesCounting is scanVariableMatches with the number of markers
+// that needed a reading after the strictest one, so a caller can tell a complete
+// marker from one that fell back to a looser closer.
+func scanVariableMatchesCounting(data string) (matches [][]string, complete bool, fallbacks int) {
 	// An opening marker starts with two raw braces or includes a %7 escape.
 	// The latter also covers markers that mix raw and encoded braces.
 	if !strings.Contains(data, "{{") && !strings.Contains(data, "%7") {
-		return nil
+		return nil, true, 0
 	}
-	var matches [][]string
+	complete = true
 	var memo scanMemo
 	for i := 0; i < len(data); {
 		a, ea := brace(data, i, true)
@@ -249,9 +328,41 @@ func findVariableMatches(data string) [][]string {
 		var name string
 		var end int
 		var ok bool
-		for _, attempt := range [][2]bool{{true, rawOpen}, {false, rawOpen}, {true, false}, {false, false}} {
+		loosest := [2]bool{false, false}
+		for _, attempt := range [][2]bool{{true, rawOpen}, {false, rawOpen}, {true, false}, loosest} {
+			// Reaching the loosest reading means every stricter one failed, so
+			// the marker did not close where its text says.
+			if attempt == loosest {
+				fallbacks++
+			}
 			if name, end, ok = scanMarker(data, nameStart, attempt[0], attempt[1], &memo); ok {
 				break
+			}
+		}
+		// A marker that stopped early on a brace in a string literal is read to
+		// the closing pair whose text parses as an expression. A short reading
+		// that already parses is complete, so looking past its closer can only
+		// cost time.
+		searched := true
+		if !ok || !isScanExpression(name) {
+			longer, longerEnd, found, reached := scanToParsingCloser(data, nameStart, end, ok, &memo)
+			if found {
+				name, end, ok = longer, longerEnd, true
+			}
+			searched = reached
+			if !searched {
+				complete = false
+			}
+		}
+		// A name that holds a lone } stops the scan, but the renderer still
+		// reads it: it takes the text up to the next closing pair as the key, so
+		// {{foo}bar}} reads the key foo}bar. Record that reading, or a value that
+		// reads such a key is classified as static and keeps the decode-time
+		// result. A search the bound cut short says nothing about the marker, so
+		// it is left unread rather than guessed at.
+		if !ok && searched {
+			if plainName, plainEnd, found := scanPlainName(data, nameStart); found {
+				name, end, ok = plainName, plainEnd, true
 			}
 		}
 		if !ok {
@@ -264,17 +375,235 @@ func findVariableMatches(data string) [][]string {
 		matches = append(matches, []string{data[i:end], name})
 		i = end
 	}
-	return matches
+
+	return matches, complete, fallbacks
+}
+
+// scanPlainName reads a marker whose name holds a lone } the way the renderer
+// does: the key is the text up to the next closing pair, so {{foo}bar}} reads
+// the key foo}bar. A later opening pair ends the reading, because a placeholder
+// the renderer cannot resolve does not swallow the one that follows it: it looks
+// again one byte later instead. It reports false when no closing pair follows.
+func scanPlainName(data string, start int) (name string, end int, ok bool) {
+	for i := start; i < len(data); i++ {
+		if opener(data, i) {
+			return "", 0, false
+		}
+
+		if n, _, _ := closer(data, i); n > 0 {
+			// A key this reads holds the lone } the scan stopped on; an empty
+			// name is the closer of an empty marker, which no reading finds.
+			if name = data[start:i]; name == "" || !strings.Contains(name, "}") {
+				return "", 0, false
+			}
+
+			return name, i + n, true
+		}
+	}
+
+	return "", 0, false
+}
+
+// scanToParsingCloser reads a marker to a later closing pair, the way the
+// renderer does, and returns its text when that text parses as an expression.
+//
+// A raw } ends a scan wherever it sits, so {{sha256('{"a":"b"}')}} has no
+// reading that stops on its real closer, and {{concat('{{base}}', x)}} stops at
+// the } of the marker it nests. Both are one marker to the renderer: it takes
+// the first closing pair whose text is an expression. start is where the
+// marker's text begins and search is where the next closing pair is looked for,
+// the start of the marker when no reading was found and the end of the short
+// reading when one was. A reading that stops early but still parses is only
+// replaced when the longer text parses too, so an unbalanced quote keeps the
+// short reading and {{a"}}/{{b"}} stays two markers.
+//
+// searched reports whether the search reached a closing pair or the end of the
+// text. It is false when a bound stopped it before either, so a marker it did
+// not find is one the scan could not read rather than one that is not there.
+func scanToParsingCloser(data string, start, search int, found bool, memo *scanMemo) (name string, end int, ok bool, searched bool) {
+	// The reading is only ever cut short by a brace a few bytes in, inside a
+	// quoted string, so the search stops after a window of the text: a scan that
+	// followed the marker to the end of the input would cost more than the
+	// reading it replaces on a long run of unmatched openers.
+	limit := start + markerFallbackWindow
+	if limit > len(data) {
+		limit = len(data)
+	}
+
+	if !found {
+		search = start
+		if !memo.hasQuote(data, start, limit) {
+			return "", 0, false, limit == len(data)
+		}
+	} else if !memo.hasQuote(data, start, search) {
+		return "", 0, false, true
+	}
+
+	for iterations := 0; iterations < markerFallbackAttempts; iterations++ {
+		from := memo.skipNoCloser(search)
+		closeAt, width := -1, 0
+		for i := from; i < limit; i++ {
+			if n, _, _ := closer(data, i); n > 0 {
+				closeAt, width = i, n
+				break
+			}
+		}
+		if closeAt < 0 {
+			// No closing pair inside the window. A marker that closes past it is
+			// read here as if it closed nowhere, so the search only finished when
+			// the window reached the end of the value.
+			if from < limit {
+				memo.recordNoCloser(from, limit)
+			}
+			return "", 0, false, limit == len(data)
+		}
+
+		// The name is the text before the closing pair, and end is the index
+		// after it, as scanMarker returns them.
+		name := data[start:closeAt]
+		if canParse, extendable := markerTextCanParse(name); !canParse {
+			// An unclosed quote can close in a longer reading, but a brace
+			// outside a string stays outside in one, so a later closing pair
+			// cannot make this text parse.
+			if !extendable {
+				return "", 0, false, true
+			}
+		} else if parsesAsScanExpression(name) {
+			return name, closeAt + width, true, true
+		}
+
+		search = closeAt + width
+	}
+
+	// Every attempt went on a closing pair that does not parse. A later one might,
+	// and the renderer reads to it, so this scan did not finish either.
+	return "", 0, false, false
+}
+
+// isScanExpression reports whether a marker's text is an expression this scan
+// can read. The renderer accepts helper calls and expressions that read a base
+// value. No base is known here, so a functionless expression that reads a
+// variable counts as one as well.
+func isScanExpression(name string) bool {
+	if canParse, _ := markerTextCanParse(name); !canParse {
+		return false
+	}
+
+	return parsesAsScanExpression(name)
+}
+
+// parsesAsScanExpression reports whether marker text that holds no unclosed
+// quote or bare brace parses as an expression this scan can read.
+func parsesAsScanExpression(name string) bool {
+	if isExpression(name, nil) {
+		return true
+	}
+
+	compiled, err := compileExpression(name)
+	return err == nil && len(compiled.Vars()) > 0
+}
+
+// markerTextCanParse reports whether a marker's text can parse as an
+// expression: its quotes are closed and no brace sits outside a string.
+// extendable says whether closing an open quote in later text could still make
+// the text parse. Checking first keeps a run of quotes and braces in target
+// text from reaching the parser for every closing pair the fallback scan
+// tries.
+func markerTextCanParse(text string) (canParse, extendable bool) {
+	var quote byte
+	escaped := false
+	for index := 0; index < len(text); index++ {
+		char := text[index]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if quote != 0 {
+			switch char {
+			case '\\':
+				escaped = true
+			case quote:
+				quote = 0
+			}
+			continue
+		}
+		switch char {
+		case '"', '\'':
+			quote = char
+		case '{', '}':
+			return false, false
+		}
+	}
+
+	return quote == 0, true
+}
+
+// markerFallbackWindow is how far past a marker's opening braces the reading of
+// a marker cut short by a brace inside a string literal is looked for.
+//
+// A string literal with a brace longer than this window keeps the short reading,
+// so a marker whose argument holds one is left as written: with a 4096 window,
+// {{len('{' + 4100 x's + '}' + u)}} does not render. The longest literal of that
+// shape in nuclei-templates is 1676 characters, so the window covers every
+// template that ships, and a longer one costs a marker that stays raw rather
+// than a scan that follows the marker to the end of the input.
+const markerFallbackWindow = 4096
+
+// markerFallbackAttempts bounds how many closing pairs that reading tries, so a
+// run of text that never parses costs a fixed amount per marker.
+const markerFallbackAttempts = 8
+
+// referencedName is one name a value reads, at the position of the marker that
+// reads it.
+type referencedName struct {
+	pos  int
+	name string
+}
+
+// ValueAnalysis is what one scan of a template value found.
+type ValueAnalysis struct {
+	// Names are the names the value reads: the name of every plain placeholder,
+	// and every variable of every expression marker, in the order their markers
+	// appear and without repeats.
+	Names []string
+	// CallsHelper reports whether a marker in the value calls a helper. A helper
+	// can read state that is only there while a scan runs, such as the scan's
+	// network authority or the clock, so a value that calls one is not a fixed
+	// value.
+	CallsHelper bool
+	// Complete reports whether the scan read every marker the renderer would
+	// evaluate. The scan is bounded, so a value can hold a marker it stopped
+	// short of: Complete is false then, and "reads nothing" from an incomplete
+	// scan is not proof that the value cannot change.
+	Complete bool
+}
+
+// AnalyzeValue reads a template value once and reports what it depends on.
+//
+// It reads the value the way the renderer does, so a caller can work out which
+// values have to be evaluated before it, and which of them can be kept.
+func AnalyzeValue(data string) ValueAnalysis {
+	return analyzeValue(data, nil, "")
+}
+
+func analyzeValue(data string, declared map[string]struct{}, self string) ValueAnalysis {
+	matches, complete := scanVariableMatches(data)
+
+	return ValueAnalysis{
+		Names:       referencedNames(data, matches, declared, self),
+		CallsHelper: callsHelper(matches),
+		Complete:    complete,
+	}
 }
 
 // ReferencedNames returns the names data reads: the name of every plain
-// placeholder, and every variable of every expression marker. Names come back as
-// the scanners find them, without repeats; the callers use them as a set.
+// placeholder, and every variable of every expression marker. Names are
+// returned in the order their markers appear, without repeats.
 //
 // It reads a template value and reports what that value depends on, so a
 // caller can work out which values have to be evaluated before it.
 func ReferencedNames(data string) []string {
-	return referencedNames(data, nil)
+	return AnalyzeValue(data).Names
 }
 
 // ReferencedNamesWithDeclared returns the names data reads when declared holds
@@ -282,35 +611,76 @@ func ReferencedNames(data string) []string {
 // declared key reads only that key, so the expression tokens of a hyphenated
 // key such as {{x-csrf-token}} are not reported as separate reads.
 func ReferencedNamesWithDeclared(data string, declared map[string]struct{}) []string {
-	return referencedNames(data, declared)
+	return analyzeValue(data, declared, "").Names
 }
 
-func referencedNames(data string, declared map[string]struct{}) []string {
-	reads := append(braceReferences(data, declared), sectionReferences(data)...)
+// ReferencedNamesForValue is ReferencedNamesWithDeclared for one variable's
+// value. A marker whose whole text is self names the variable itself, so it is
+// not a plain placeholder: the names its expression reads are reported, or the
+// value would be evaluated before the variables it needs.
+func ReferencedNamesForValue(data string, declared map[string]struct{}, self string) []string {
+	return analyzeValue(data, declared, self).Names
+}
+
+// CallsHelper reports whether any marker in data calls a helper. A helper can
+// read state that is only there while a scan runs, such as the scan's network
+// authority or the clock, so a value that calls one is not a fixed value.
+func CallsHelper(data string) bool {
+	return AnalyzeValue(data).CallsHelper
+}
+
+// referencedNames returns the names the markers in matches read.
+func referencedNames(data string, matches [][]string, declared map[string]struct{}, self string) []string {
+	reads := braceReferences(data, matches, declared, self)
+	reads = append(reads, sectionReferences(data)...)
+	slices.SortStableFunc(reads, func(a, b referencedName) int { return a.pos - b.pos })
 
 	var names []string
 	seen := make(map[string]struct{}, len(reads))
 
-	for _, name := range reads {
-		if _, ok := seen[name]; ok {
+	for _, read := range reads {
+		if _, ok := seen[read.name]; ok {
 			continue
 		}
 
-		seen[name] = struct{}{}
-		names = append(names, name)
+		seen[read.name] = struct{}{}
+		names = append(names, read.name)
 	}
 
 	return names
 }
 
-// braceReferences returns the names read by the {{ }} markers in data.
-func braceReferences(data string, declared map[string]struct{}) []string {
-	var reads []string
+// callsHelper reports whether a marker in matches calls a helper.
+func callsHelper(matches [][]string) bool {
+	for _, match := range matches {
+		if len(match) < 2 {
+			continue
+		}
+
+		compiled, err := compileExpression(match[1])
+		if err != nil {
+			continue
+		}
+
+		for _, token := range compiled.Tokens() {
+			if token.Kind == govaluate.FUNCTION {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// braceReferences returns the names read by the {{ }} markers in data, whose
+// matches are the ones scanVariableMatches found.
+func braceReferences(data string, matches [][]string, declared map[string]struct{}, self string) []referencedName {
+	var reads []referencedName
 
 	// Markers are returned in order, so each one is found after the last.
 	searched := 0
 
-	for _, match := range findVariableMatches(data) {
+	for _, match := range matches {
 		if len(match) < 2 {
 			continue
 		}
@@ -323,34 +693,59 @@ func braceReferences(data string, declared map[string]struct{}) []string {
 		pos += searched
 		searched = pos + len(match[0])
 
-		// The text between the braces is a candidate key whatever it parses
-		// as: "{{123}}" parses as a number and "{{user-token}}" as a
-		// subtraction, yet each names a key. The caller drops candidates that
-		// are not declared keys.
-		reads = append(reads, match[1])
+		// A marker that names a declared key, or that is a single name, reads
+		// that name alone. The expression parser reads the hyphens in
+		// "{{x-csrf-token}}" as a subtraction and would report "token" as a
+		// dependency, which closes a cycle when a declared key of that spelling
+		// exists, even though the renderer substitutes the whole name by exact
+		// lookup. A marker that names the value being read is the exception, and
+		// it stays one when the name is spelled with a hyphen or a dot: while
+		// that value is being evaluated its exact key is missing, so the renderer
+		// falls back to the expression the text parses to and the operands are
+		// dependencies.
+		if _, isDeclared := declared[match[1]]; match[1] != self && (isDeclared || markerNameOnly(match[1])) {
+			reads = append(reads, referencedName{pos: pos, name: match[1]})
 
-		// A marker that names a declared key is a plain placeholder, even when
-		// the key also parses as an expression.
-		if _, ok := declared[match[1]]; ok {
 			continue
 		}
 
-		// A marker that is a single name reads that name alone. The expression
-		// parser reads the hyphens in "{{x-csrf-token}}" as a subtraction and
-		// would report "token" as a dependency, which closes a cycle when a
-		// declared key of that spelling exists, even though the renderer
-		// substitutes the whole name by exact lookup.
-		if markerNameOnly(match[1]) {
-			continue
+		// The renderer gives an exact key precedence over the expression the
+		// marker parses to, so the marker's own text is a candidate name beside
+		// the names it reads. A call is the exception, unless it fails to parse
+		// or reads nothing. The caller drops the candidates that are not
+		// declared keys.
+		//
+		// A marker whose text holds another marker reads that inner marker's
+		// names too: the inner marker is replaced before the outer expression is
+		// evaluated, so a value depending on it has to run after what it names.
+		var nestedReads []referencedName
+		if strings.Contains(match[1], "{{") || strings.Contains(match[1], "%7") {
+			nestedMatches, _ := scanVariableMatches(match[1])
+			if len(nestedMatches) > 0 {
+				nameOffset := strings.Index(match[0], match[1])
+				if nameOffset < 0 {
+					nameOffset = 0
+				}
+				nestedReads = braceReferences(match[1], nestedMatches, declared, "")
+				for index := range nestedReads {
+					nestedReads[index].pos += pos + nameOffset
+				}
+			}
 		}
 
-		// An expression also reads the names of its variables.
 		compiled, err := compileExpression(match[1])
-		if err != nil {
-			continue
+
+		if err != nil || (len(compiled.Vars()) == 0 && len(nestedReads) == 0) || !isCallMarker(match[1]) {
+			reads = append(reads, referencedName{pos: pos, name: match[1]})
 		}
 
-		reads = append(reads, compiled.Vars()...)
+		if err == nil {
+			for _, name := range compiled.Vars() {
+				reads = append(reads, referencedName{pos: pos, name: name})
+			}
+		}
+
+		reads = append(reads, nestedReads...)
 	}
 
 	return reads
@@ -377,10 +772,35 @@ func markerNameOnly(text string) bool {
 	return true
 }
 
-// sectionReferences returns the names read by the § § markers in data.
-func sectionReferences(data string) []string {
-	var reads []string
+// isCallMarker reports whether a marker is a helper call, whose arguments name
+// what it reads, rather than an expression that can itself be a declared key.
+func isCallMarker(marker string) bool {
+	marker = strings.TrimSpace(marker)
+	for index := 0; index < len(marker); index++ {
+		char := marker[index]
+		switch {
+		case char == '(':
+			return index > 0
+		case char == '_' || char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9':
+		default:
+			return false
+		}
+	}
 
+	return false
+}
+
+// sectionReferences returns the names read by the § § markers in data.
+func sectionReferences(data string) []referencedName {
+	type section struct {
+		pos, close int
+		name       string
+	}
+
+	// Every span between two delimiters is a candidate name, including one
+	// holding spaces: a key does not have to look like an identifier, and the
+	// renderer looks "a b" up like any other.
+	var sections []section
 	for offset := 0; offset < len(data); {
 		open := strings.Index(data[offset:], marker.General)
 		if open < 0 {
@@ -395,14 +815,7 @@ func sectionReferences(data string) []string {
 			break
 		}
 
-		// Every span between two delimiters is a candidate name, including one
-		// holding spaces: a key does not have to look like an identifier, and the
-		// renderer looks "a b" up like any other. A span of nothing but space is
-		// the text between two markers, not a name, and recording it would make a
-		// declared " " key a dependency of a value that never reads it.
-		if name := rest[:end]; strings.TrimSpace(name) != "" {
-			reads = append(reads, name)
-		}
+		sections = append(sections, section{pos: pos, close: pos + len(marker.General) + end, name: rest[:end]})
 
 		// The delimiter that closes a marker also opens the next one, so the scan
 		// always resumes on it: §unknown§second§ is two markers, and §known§ §second§
@@ -411,105 +824,471 @@ func sectionReferences(data string) []string {
 		offset = pos + len(marker.General) + end
 	}
 
+	var reads []referencedName
+
+	for index, current := range sections {
+		if strings.TrimSpace(current.name) != "" {
+			reads = append(reads, referencedName{pos: current.pos, name: current.name})
+
+			continue
+		}
+
+		// A span of nothing but space is normally the text between two markers,
+		// and recording it would make a declared " " key a dependency of a value
+		// that never reads it. A standalone § § is a marker of its own, though: the
+		// renderer looks the space up like any other key, so it is kept unless a
+		// non-empty marker shares both of its delimiters.
+		betweenMarkers := index > 0 && index+1 < len(sections) &&
+			sections[index-1].close == current.pos && strings.TrimSpace(sections[index-1].name) != "" &&
+			sections[index+1].pos == current.close && strings.TrimSpace(sections[index+1].name) != ""
+		if betweenMarkers {
+			continue
+		}
+
+		reads = append(reads, referencedName{pos: current.pos, name: current.name})
+	}
+
 	return reads
 }
 
+// hasUnresolvedNestedMarker reports whether a marker's name still holds a
+// marker. The renderer resolves the inner marker first, so one that is still
+// here names a variable nothing filled: the value was never set, and the call
+// cannot be solved from literals however well formed it looks.
+func hasUnresolvedNestedMarker(name string) bool {
+	// A raw pair inside the name opens a marker of its own only when it is
+	// closed later in the name. A bare {{ is text a string literal carries:
+	// to_lower("{{") is not a nested marker. An encoded pair (%7b%7b) is text
+	// as well.
+	_, after, found := strings.Cut(name, "{{")
+	return found && strings.Contains(after, "}}")
+}
+
 // ContainsUnresolvedVariables returns an error with variable names if the passed
-// input contains unresolved {{<pattern-here>}} variables.
+// input contains unresolved {{<pattern-here>}} or §<pattern-here>§ variables.
 func ContainsUnresolvedVariables(items ...string) error {
 	for _, data := range items {
-		matches := findVariableMatches(data)
-		if len(matches) == 0 {
+		if names := unresolvedMarkerNames(data); len(names) > 0 {
+			return fmt.Errorf("%w found: %s", ErrUnresolvedVariables, strings.Join(names, ","))
+		}
+	}
+
+	return nil
+}
+
+// decodedSectionMarkers returns data with a percent-encoded § replaced by the
+// character, so a marker that reached the request as %C2%A7name%C2%A7 is read the
+// same way as §name§, and the offset in data each byte of the result came from,
+// so a decoded marker stays ordered against the ones read from the text as it is.
+//
+// Only the UTF-8 escape is decoded. A bare %A7 is left alone: it is also the last
+// byte of other escaped characters, so 大 (%E5%A4%A7) and Ч (%D0%A7) would turn
+// into markers.
+func decodedSectionMarkers(data string) (string, []int) {
+	if !hasEscapedSectionMarker(data) {
+		return data, nil
+	}
+
+	var decoded strings.Builder
+	decoded.Grow(len(data))
+	origin := make([]int, 0, len(data))
+	for i := 0; i < len(data); {
+		size := escapedSectionMarkerLen(data[i:])
+		if size == 0 {
+			origin = append(origin, i)
+			decoded.WriteByte(data[i])
+			i++
+
 			continue
 		}
-		var unresolvedVariables []string
-		for _, match := range matches {
-			if len(match) < 2 {
-				continue
-			}
-			// Skip if the match is an expression
-			if numericalExpressionRegex.MatchString(match[1]) {
-				continue
-			}
-			// or if it contains only literals (can be solved from expression engine)
-			if hasLiteralsOnly(match[1]) {
-				continue
-			}
-			unresolvedVariables = append(unresolvedVariables, match[1])
+		for range len("§") {
+			origin = append(origin, i)
 		}
-		if len(unresolvedVariables) > 0 {
-			return errors.New("unresolved variables found: " + strings.Join(unresolvedVariables, ","))
+		decoded.WriteString("§")
+		i += size
+	}
+
+	return decoded.String(), origin
+}
+
+// hasEscapedSectionMarker reports whether data holds an escaped § in any of its
+// four casings. A body that carries only a plain % needs no decoding, and the
+// offset table is a machine word per byte, so building it for every request that
+// happens to hold a percent sign would cost far more than the scan.
+func hasEscapedSectionMarker(data string) bool {
+	for i := 0; i < len(data); i++ {
+		if data[i] == '%' && escapedSectionMarkerLen(data[i:]) != 0 {
+			return true
 		}
+	}
+
+	return false
+}
+
+// escapedSectionMarkerLen returns the length of the escaped § at the start of
+// data, in either case, or zero when there is none.
+func escapedSectionMarkerLen(data string) int {
+	for _, escaped := range []string{"%C2%A7", "%C2%a7", "%c2%A7", "%c2%a7"} {
+		if strings.HasPrefix(data, escaped) {
+			return len(escaped)
+		}
+	}
+
+	return 0
+}
+
+// markerSpan is a byte range in the text as it is, used to tell a section marker
+// that belongs to a brace match from one that stands on its own.
+type markerSpan struct{ start, end int }
+
+// braceSpanCursor walks the ordered, non-overlapping brace matches once while
+// the caller's spans advance, so telling whether a span is inside a brace costs
+// one step per span instead of one comparison per brace for every marker.
+type braceSpanCursor struct {
+	spans []markerSpan
+	next  int
+}
+
+// contains reports whether the span lies within one of the brace matches.
+func (c *braceSpanCursor) contains(start, end int) bool {
+	for c.next < len(c.spans) && c.spans[c.next].end <= start {
+		c.next++
+	}
+	if c.next >= len(c.spans) {
+		return false
+	}
+
+	span := c.spans[c.next]
+
+	return start >= span.start && end <= span.end
+}
+
+// unresolvedMarkerNames returns the names of the markers in data that rendering
+// did not resolve, in the order they appear.
+//
+// Both marker forms count. The replacer substitutes §name§ exactly as it
+// substitutes {{name}}, so a section marker that survived rendering is unresolved
+// for the same reason a brace one is, and a guard that saw only the brace form
+// let a request carrying §missing§ go to the target.
+//
+// A brace marker that holds an expression the expression engine can still solve
+// is not unresolved, which is why those are filtered out here.
+func unresolvedMarkerNames(data string) []string {
+	return unresolvedMarkerNamesIn(data, nil)
+}
+
+// unresolvedMarkerNamesIn reads both marker forms. It
+// works on one buffer: the section form is read from the copy with its encoded
+// spelling decoded, so a name is never sliced out of a buffer whose offsets do
+// not match the one the regex ran on, and both forms are ordered against each
+// other by the same offsets.
+func unresolvedMarkerNamesIn(data string, known func(string) bool) []string {
+	var markers []foundMarker
+
+	// Where each brace match sits in the text as it is. A section marker inside
+	// one belongs to that name or expression, so the section scan below has to
+	// know the spans to leave them alone.
+	var braceSpans []markerSpan
+
+	// The brace form is read from the text as it is: the key the replacer looks
+	// up is the text between the braces, so reading it through the decoded copy
+	// would reject a key that carries an escaped section character.
+	searched := 0
+	for _, match := range findVariableMatches(data) {
+		if len(match) < 2 {
+			continue
+		}
+		pos := strings.Index(data[searched:], match[0])
+		if pos < 0 {
+			continue
+		}
+		pos += searched
+		searched = pos + len(match[0])
+		braceSpans = append(braceSpans, markerSpan{start: pos, end: pos + len(match[0])})
+
+		// A marker that still holds another marker names no declared variable,
+		// and the value inside it was never set.
+		if hasUnresolvedNestedMarker(match[1]) {
+			markers = append(markers, foundMarker{pos: pos, name: match[1]})
+
+			continue
+		}
+
+		// Skip if the match is an expression. A name carrying a section marker is
+		// not one, even when the rest of it is digits and operators: § is not a
+		// character the expression engine reads, so §1§2§3§ must be reported.
+		if numericalExpressionRegex.MatchString(match[1]) && !strings.Contains(match[1], "§") {
+			continue
+		}
+		// Text that is the target's own templating is not a name the renderer
+		// looks up.
+		if isTargetTemplateText(match[1]) {
+			continue
+		}
+		// or if it contains only literals (can be solved from expression engine)
+		if hasLiteralsOnly(match[1]) {
+			continue
+		}
+
+		// A name that holds a section marker is a name, not an expression the
+		// engine can solve: it is what the request carries, so the marker is
+		// reported instead of being read as an operator. The numeric-expression
+		// skip above leaves such a name alone for the same reason, so an
+		// expression the engine can solve never reaches this append, and a quoted
+		// section character inside one, such as md5('§'), is left alone there.
+		markers = append(markers, foundMarker{pos: pos, name: match[1]})
+	}
+	sectionMarkers, leftBehind := scanSectionMarkers(data, braceSpans, known)
+	markers = append(markers, sectionMarkers...)
+	// A marker whose closer went to a known name is not in the text the
+	// request carries, so the scan that pairs the delimiters left does not
+	// see it; it is reported here, beside the markers that survive.
+	markers = append(markers, leftBehind...)
+	sort.SliceStable(markers, func(i, j int) bool { return markers[i].pos < markers[j].pos })
+
+	names := make([]string, 0, len(markers))
+	for _, m := range markers {
+		names = append(names, m.name)
+	}
+
+	return names
+}
+
+// foundMarker is one marker the scan reports: where it starts in data and the
+// name it carries.
+type foundMarker struct {
+	pos  int
+	name string
+}
+
+// sectionDelimiter is one § of the text, in the decoded copy the markers are
+// read from and at the offset it came from in data.
+type sectionDelimiter struct {
+	pos    int
+	origin int
+}
+
+// braceSpansIn returns the spans of the {{...}} markers in data, so a section
+// character inside one is left to that expression instead of opening a marker.
+func braceSpansIn(data string) []markerSpan {
+	var spans []markerSpan
+	searched := 0
+	for _, match := range findVariableMatches(data) {
+		if len(match) < 2 {
+			continue
+		}
+		pos := strings.Index(data[searched:], match[0])
+		if pos < 0 {
+			continue
+		}
+		pos += searched
+		searched = pos + len(match[0])
+		spans = append(spans, markerSpan{start: pos, end: pos + len(match[0])})
+	}
+	return spans
+}
+
+// scanSectionMarkers reads the §name§ markers of data. It returns the markers
+// the text carries, and the ones a name the caller knows took the closing
+// delimiter of.
+//
+// A name the caller knows is substituted and its two delimiters leave the
+// text. The replacer resolves a pair and continues past the delimiter that
+// closed it, and a pair that fails leaves its opener and asks again from that
+// delimiter, so which delimiters survive depends on the names. The markers are
+// read from the delimiters that are left, paired in order, which joins the
+// ones a resolved marker ends up between: §first§known§last§ renders as
+// §firstvaluelast§ and is reported as first§known§last.
+//
+// A marker that fails loses the delimiter that would have closed it when the
+// next name resolves, because that delimiter opens the next marker. The text
+// then carries §missing<value>, a section sign with no closer, and its name is
+// returned as left behind. Text between two markers is not left behind: it is
+// written with the spaces around it, and a name a template declares does not
+// hold them.
+func scanSectionMarkers(data string, braceSpans []markerSpan, known func(string) bool) (markers, leftBehind []foundMarker) {
+	decoded, origin := decodedSectionMarkers(data)
+	// A marker the braces already carry belongs to that name: the brace pass
+	// reads the name as written, so a section character inside one can neither
+	// open nor close a marker of its own. The delimiters are collected in
+	// order, with the offset in data each one came from.
+	braces := braceSpanCursor{spans: braceSpans}
+	var delimiters []sectionDelimiter
+	for i := 0; i < len(decoded); {
+		if !strings.HasPrefix(decoded[i:], "§") {
+			i++
+
+			continue
+		}
+		pos := i
+		if len(origin) > 0 && pos < len(origin) {
+			pos = origin[pos]
+		}
+		if !braces.contains(pos, pos+len("§")) {
+			delimiters = append(delimiters, sectionDelimiter{pos: i, origin: pos})
+		}
+		i += len("§")
+	}
+
+	// A delimiter a resolved marker takes is not in the text the request
+	// carries, so the markers are read from the delimiters that are left.
+	consumed := make([]bool, len(delimiters))
+	// The name of each marker whose closer a resolved one took, by the index of
+	// the delimiter that opened it.
+	cut := make(map[int]string)
+	if known != nil {
+		pending := -1
+		// The last pair the names did not resolve, waiting for the delimiter
+		// that would close it to be taken by one that does.
+		failedOpener, failedCloser := -1, -1
+		for index := 0; index < len(delimiters); index++ {
+			if pending < 0 {
+				pending = index
+
+				continue
+			}
+			name := decoded[delimiters[pending].pos+len("§") : delimiters[index].pos]
+			if known(name) {
+				consumed[pending] = true
+				consumed[index] = true
+				if failedCloser == pending {
+					cut[failedOpener] = decoded[delimiters[failedOpener].pos+len("§") : delimiters[failedCloser].pos]
+					failedOpener, failedCloser = -1, -1
+				}
+				pending = -1
+
+				continue
+			}
+			failedOpener, failedCloser = pending, index
+			pending = index
+		}
+	}
+
+	// An empty name is not a marker, and a delimiter that follows another one
+	// opens the marker instead of closing an empty one.
+	open := -1
+	for index := range delimiters {
+		if consumed[index] {
+			continue
+		}
+		if open < 0 || delimiters[open].pos+len("§") == delimiters[index].pos {
+			open = index
+
+			continue
+		}
+		// Prose such as "§ 5 und § 6" pairs two section signs around text with
+		// spaces at its ends. A name a template declares does not hold them, so
+		// the pair is text the request carries, not a marker. The sign that
+		// ends such text closes nothing, so it may still open the next marker,
+		// as in "§5 und §missing§".
+		name := decoded[delimiters[open].pos+len("§") : delimiters[index].pos]
+		if isPaddedSectionText(name) {
+			open = index
+
+			continue
+		}
+		markers = append(markers, foundMarker{pos: delimiters[open].origin, name: name})
+		open = -1
+	}
+
+	// An opener left without a closer is not a marker of its own, unless the
+	// delimiter that would have closed it went to a name the caller knows: the
+	// text the request carries starts a marker there and never ends it.
+	if name, ok := cut[open]; ok && name != "" && !isPaddedSectionText(name) {
+		leftBehind = append(leftBehind, foundMarker{pos: delimiters[open].origin, name: name})
+	}
+
+	return markers, leftBehind
+}
+
+// isPaddedSectionText reports whether the text between two section signs starts
+// or ends with a space, written as is or URL-encoded as + or %20. Such text is
+// prose around a section sign, not a name.
+func isPaddedSectionText(name string) bool {
+	if startsWithSpace(name) || name != strings.TrimRightFunc(name, unicode.IsSpace) {
+		return true
+	}
+
+	return strings.HasSuffix(name, "+") || strings.HasSuffix(name, "%20")
+}
+
+// startsWithSpace reports whether text starts with a space, written as is or
+// URL-encoded as + or %20.
+func startsWithSpace(text string) bool {
+	if text != strings.TrimLeftFunc(text, unicode.IsSpace) {
+		return true
+	}
+
+	return strings.HasPrefix(text, "+") || strings.HasPrefix(text, "%20")
+}
+
+// ContainsLeftBehindSectionMarkers reports the §name§ markers in items whose
+// closing delimiter a name in known took. It is the shape a signature leaves in
+// the body its template authored: the renderer substitutes the signature's own
+// defaults before signing, so §missing§region§ renders as §missing<value> and
+// the target receives a section sign the template never closed. A marker the
+// renderer resolves later, such as a payload, is still a complete marker in the
+// authored text and is not reported here.
+func ContainsLeftBehindSectionMarkers(known map[string]interface{}, items ...string) error {
+	var leftBehind []string
+	for _, data := range items {
+		_, cut := scanSectionMarkers(data, braceSpansIn(data), knownName(known))
+		for _, marker := range cut {
+			leftBehind = append(leftBehind, marker.name)
+		}
+	}
+	if len(leftBehind) > 0 {
+		return fmt.Errorf("%w found: %s", ErrUnresolvedVariables, strings.Join(leftBehind, ","))
 	}
 
 	return nil
 }
 
 // ContainsVariablesWithNames returns an error with variable names if the passed
-// input contains unresolved {{<pattern-here>}} variables within the provided list
+// input contains unresolved {{<pattern-here>}} or §<pattern-here>§ variables within
+// the provided list
 func ContainsVariablesWithNames(names map[string]interface{}, items ...string) error {
+	var unresolvedVariables []string
 	for _, data := range items {
-		matches := findVariableMatches(data)
-		if len(matches) == 0 {
-			continue
-		}
-		var unresolvedVariables []string
-		for _, match := range matches {
-			if len(match) < 2 {
-				continue
-			}
-			matchName := match[1]
-			// Skip if the match is an expression
-			if numericalExpressionRegex.MatchString(matchName) {
-				continue
-			}
-			// or if it contains only literals (can be solved from expression engine)
-			if hasLiteralsOnly(match[1]) {
-				continue
-			}
-			if _, ok := names[matchName]; !ok {
-				unresolvedVariables = append(unresolvedVariables, matchName)
+		for _, name := range unresolvedMarkerNamesIn(data, knownName(names)) {
+			if _, ok := names[name]; !ok {
+				unresolvedVariables = append(unresolvedVariables, name)
 			}
 		}
-		if len(unresolvedVariables) > 0 {
-			return errors.New("unresolved variables with values found: " + strings.Join(unresolvedVariables, ","))
-		}
+	}
+	if len(unresolvedVariables) > 0 {
+		return fmt.Errorf("%w with values found: %s", ErrUnresolvedVariables, strings.Join(unresolvedVariables, ","))
 	}
 
 	return nil
 }
 
+// knownName reports whether name is one the replacer would substitute, so the
+// section scan can pair the delimiters the way the replacer does.
+func knownName(names map[string]interface{}) func(string) bool {
+	return func(name string) bool {
+		_, ok := names[name]
+
+		return ok
+	}
+}
+
 // ContainsVariablesWithIgnoreList returns an error with variable names if the passed
-// input contains unresolved {{<pattern-here>}} other than the ones listed in the ignore list
+// input contains unresolved {{<pattern-here>}} or §<pattern-here>§ other than the ones
+// listed in the ignore list
 func ContainsVariablesWithIgnoreList(skipNames map[string]interface{}, items ...string) error {
 	var unresolvedVariables []string
 	for _, data := range items {
-		matches := findVariableMatches(data)
-		if len(matches) == 0 {
-			continue
-		}
-		for _, match := range matches {
-			if len(match) < 2 {
+		for _, name := range unresolvedMarkerNamesIn(data, knownName(skipNames)) {
+			if _, ok := skipNames[name]; ok {
 				continue
 			}
-			matchName := match[1]
-			// Skip if the match is an expression
-			if numericalExpressionRegex.MatchString(matchName) {
-				continue
-			}
-			// or if it contains only literals (can be solved from expression engine)
-			if hasLiteralsOnly(match[1]) {
-				continue
-			}
-			if _, ok := skipNames[matchName]; ok {
-				continue
-			}
-			unresolvedVariables = append(unresolvedVariables, matchName)
+			unresolvedVariables = append(unresolvedVariables, name)
 		}
 	}
 
 	if len(unresolvedVariables) > 0 {
-		return errors.New("unresolved variables with values found: " + strings.Join(unresolvedVariables, ","))
+		return fmt.Errorf("%w with values found: %s", ErrUnresolvedVariables, strings.Join(unresolvedVariables, ","))
 	}
 
 	return nil
@@ -533,6 +1312,22 @@ func ReferencesVariables(data string, names map[string]interface{}) bool {
 	}
 
 	return false
+}
+
+// isTargetTemplateText reports whether a marker's name is the target's own
+// templating rather than a name the renderer looks up: it holds a lone } and a
+// space or a parenthesis, and it is not an expression the DSL can evaluate.
+func isTargetTemplateText(name string) bool {
+	return strings.Contains(name, "}") && strings.ContainsAny(name, " \t()") && !parsesAsExpression(name)
+}
+
+// parsesAsExpression reports whether data is a valid DSL expression, such as
+// replace(host, "}}", ""). Such a marker is evaluated at runtime, so it is a
+// variable to resolve and never target-side templating, even when it holds a
+// closing brace and a space or a parenthesis.
+func parsesAsExpression(data string) bool {
+	expr, err := govaluate.NewEvaluableExpressionWithFunctions(data, dsl.HelperFunctions)
+	return err == nil && expr != nil
 }
 
 func hasLiteralsOnly(data string) bool {
