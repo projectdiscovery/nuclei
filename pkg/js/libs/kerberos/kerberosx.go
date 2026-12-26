@@ -1,6 +1,7 @@
 package kerberos
 
 import (
+	"fmt"
 	"net"
 	"strings"
 
@@ -292,40 +293,13 @@ func (c *Client) GetServiceTicket(User, Pass, SPN string) (TGS, error) {
 
 	executionId := c.nj.ExecutionId()
 
-	hasStaticKDC := false
-	for _, r := range c.Krb5Config.Realms {
-		if r.Realm == c.Realm && len(r.KDC) > 0 {
-			hasStaticKDC = true
-		}
-		for _, kdc := range r.KDC {
-			if !protocolstate.IsHostAllowed(executionId, kdc) {
-				c.nj.Throw("KDC address %v blacklisted by network policy", kdc)
-			}
-		}
-		for _, kpasswd := range r.KPasswdServer {
-			if !protocolstate.IsHostAllowed(executionId, kpasswd) {
-				c.nj.Throw("Kpasswd address %v blacklisted by network policy", kpasswd)
-			}
-		}
-	}
-	if !hasStaticKDC {
-		// here net.Dialer is used instead of fastdialer hence get possible addresses
-		// and check if they are allowed by network policy
-		for _, tcp := range []bool{true, false} {
-			if !tcp && c.Krb5Config.LibDefaults.UDPPreferenceLimit == 1 {
-				continue
-			}
-			_, kdcs, _ := c.Krb5Config.GetKDCs(c.Realm, tcp)
-			for _, v := range kdcs {
-				if !protocolstate.IsHostAllowed(executionId, v) {
-					c.nj.Throw("KDC address %v blacklisted by network policy", v)
-				}
-			}
-		}
+	effectiveCfg, err := c.serviceTicketConfig(executionId, c.Krb5Config.GetKDCs)
+	if err != nil {
+		return TGS{}, err
 	}
 
 	// client does not actually attempt connection it manages state here
-	client := kclient.NewWithPassword(User, c.Realm, Pass, c.Krb5Config, kclient.DisablePAFXFAST(true))
+	client := kclient.NewWithPassword(User, c.Realm, Pass, effectiveCfg, kclient.DisablePAFXFAST(true))
 	defer client.Destroy()
 
 	resp := TGS{}
@@ -351,6 +325,82 @@ func (c *Client) GetServiceTicket(User, Pass, SPN string) (TGS, error) {
 	resp.Ticket = ticket
 	resp.Hash = hashcat
 	return resp, nil
+}
+
+// serviceTicketConfig returns a per-call copy of c.Krb5Config with every KDC
+// and kpasswd address validated against the execution's network policy and
+// DNSLookupKDC disabled so gokrb5 cannot retry discovery or dial unconfigured
+// referral realms via net.DialTimeout.
+func (c *Client) serviceTicketConfig(executionId string, getKDCs func(realm string, tcp bool) (int, map[int]string, error)) (*kconfig.Config, error) {
+	effectiveCfg := *c.Krb5Config
+	effectiveCfg.Realms = make([]kconfig.Realm, len(c.Krb5Config.Realms))
+	copy(effectiveCfg.Realms, c.Krb5Config.Realms)
+
+	realmIdx := -1
+	hasStaticKDC := false
+	for i, r := range effectiveCfg.Realms {
+		if realmIdx < 0 && r.Realm == c.Realm {
+			realmIdx = i
+			hasStaticKDC = len(r.KDC) > 0
+		}
+		for _, kdc := range r.KDC {
+			if !protocolstate.IsHostAllowed(executionId, kdc) {
+				c.nj.Throw("KDC address %v blacklisted by network policy", kdc)
+			}
+		}
+		for _, kpasswd := range r.KPasswdServer {
+			if !protocolstate.IsHostAllowed(executionId, kpasswd) {
+				c.nj.Throw("Kpasswd address %v blacklisted by network policy", kpasswd)
+			}
+		}
+	}
+
+	if !hasStaticKDC {
+		protos := []bool{false, true}
+		if effectiveCfg.LibDefaults.UDPPreferenceLimit == 1 {
+			protos = []bool{true}
+		}
+		seen := make(map[string]struct{})
+		var discovered []string
+		var lastErr error
+		for _, tcp := range protos {
+			_, kdcs, err := getKDCs(c.Realm, tcp)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			for i := 1; i <= len(kdcs); i++ {
+				kdc := kdcs[i]
+				if kdc == "" {
+					continue
+				}
+				if !protocolstate.IsHostAllowed(executionId, kdc) {
+					c.nj.Throw("KDC address %v blacklisted by network policy", kdc)
+				}
+				if _, dup := seen[kdc]; !dup {
+					seen[kdc] = struct{}{}
+					discovered = append(discovered, kdc)
+				}
+			}
+		}
+		if len(discovered) == 0 {
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, fmt.Errorf("no KDCs found for realm %s", c.Realm)
+		}
+		if realmIdx >= 0 {
+			effectiveCfg.Realms[realmIdx].KDC = discovered
+		} else {
+			effectiveCfg.Realms = append(effectiveCfg.Realms, kconfig.Realm{
+				Realm: c.Realm,
+				KDC:   discovered,
+			})
+		}
+	}
+
+	effectiveCfg.LibDefaults.DNSLookupKDC = false
+	return &effectiveCfg, nil
 }
 
 // // GetASREP returns AS-REP for a given user and password

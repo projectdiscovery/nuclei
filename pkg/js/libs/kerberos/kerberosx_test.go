@@ -1,10 +1,13 @@
 package kerberos
 
 import (
+	"errors"
 	"net"
 	"testing"
 
+	kconfig "github.com/jcmturner/gokrb5/v8/config"
 	"github.com/projectdiscovery/goja"
+	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/stretchr/testify/require"
@@ -156,4 +159,148 @@ EXAMPLE.COM = {
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "denied address found for host")
 	})
+}
+
+func TestServiceTicketConfigNetworkPolicy(t *testing.T) {
+	execID := "kerberos-service-ticket-policy-test"
+	require.NoError(t, protocolstate.Init(&types.Options{
+		ExecutionId:                execID,
+		RestrictLocalNetworkAccess: true,
+		ExcludeTargets:             []string{"127.0.0.1"},
+	}))
+	t.Cleanup(func() { protocolstate.Close(execID) })
+
+	t.Run("pins validated UDP-only KDCs and disables further DNS lookups", func(t *testing.T) {
+		cfg, err := kconfig.NewFromString(`
+[libdefaults]
+default_realm = EXAMPLE.COM
+dns_lookup_kdc = true
+`)
+		require.NoError(t, err)
+
+		vm := goja.New()
+		vm.SetContextValue("executionId", execID)
+		c := &Client{nj: utils.NewNucleiJS(vm), Krb5Config: cfg, Realm: "EXAMPLE.COM"}
+
+		effective, err := c.serviceTicketConfig(execID, func(realm string, tcp bool) (int, map[int]string, error) {
+			require.Equal(t, "EXAMPLE.COM", realm)
+			if tcp {
+				return 0, nil, errors.New("no tcp srv")
+			}
+			return 1, map[int]string{1: "93.184.216.34:88"}, nil
+		})
+		require.NoError(t, err)
+		require.False(t, effective.LibDefaults.DNSLookupKDC)
+		require.True(t, c.Krb5Config.LibDefaults.DNSLookupKDC, "caller config must not be mutated")
+
+		// Active realm uses pinned validated KDCs.
+		_, kdcs, err := effective.GetKDCs("EXAMPLE.COM", false)
+		require.NoError(t, err)
+		require.Equal(t, map[int]string{1: "93.184.216.34:88"}, kdcs)
+
+		// Unconfigured referral realm fails closed instead of running DNS lookup.
+		_, _, err = effective.GetKDCs("REFERRAL.INTERNAL", true)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "no KDCs defined in configuration")
+	})
+
+	t.Run("static realm disables DNS lookup for unconfigured referrals while keeping configured realms", func(t *testing.T) {
+		cfg, err := kconfig.NewFromString(`
+[libdefaults]
+default_realm = REALM-A.EXAMPLE
+dns_lookup_kdc = true
+[realms]
+REALM-A.EXAMPLE = {
+  kdc = 93.184.216.34:88
+}
+REALM-B.EXAMPLE = {
+  kdc = 93.184.216.35:88
+}
+`)
+		require.NoError(t, err)
+
+		vm := goja.New()
+		vm.SetContextValue("executionId", execID)
+		c := &Client{nj: utils.NewNucleiJS(vm), Krb5Config: cfg, Realm: "REALM-A.EXAMPLE"}
+
+		effective, err := c.serviceTicketConfig(execID, func(string, bool) (int, map[int]string, error) {
+			t.Fatal("should not run discovery when static KDCs are present")
+			return 0, nil, nil
+		})
+		require.NoError(t, err)
+		require.False(t, effective.LibDefaults.DNSLookupKDC)
+
+		// Configured referral realm still resolves to its validated static KDC.
+		_, kdcs, err := effective.GetKDCs("REALM-B.EXAMPLE", true)
+		require.NoError(t, err)
+		require.Equal(t, map[int]string{1: "93.184.216.35:88"}, kdcs)
+
+		// Unconfigured referral realm fails closed.
+		_, _, err = effective.GetKDCs("UNCONFIGURED.INTERNAL", true)
+		require.Error(t, err)
+	})
+
+	t.Run("fails immediately when discovery fails instead of allowing unchecked retries", func(t *testing.T) {
+		cfg, err := kconfig.NewFromString(`
+[libdefaults]
+default_realm = EXAMPLE.COM
+dns_lookup_kdc = true
+`)
+		require.NoError(t, err)
+
+		vm := goja.New()
+		vm.SetContextValue("executionId", execID)
+		c := &Client{nj: utils.NewNucleiJS(vm), Krb5Config: cfg, Realm: "EXAMPLE.COM"}
+
+		effective, err := c.serviceTicketConfig(execID, func(string, bool) (int, map[int]string, error) {
+			return 0, nil, errors.New("dns lookup failed")
+		})
+		require.Nil(t, effective)
+		require.ErrorContains(t, err, "dns lookup failed")
+	})
+
+	t.Run("blocks blacklisted KDC returned by discovery", func(t *testing.T) {
+		cfg, err := kconfig.NewFromString(`
+[libdefaults]
+default_realm = EXAMPLE.COM
+dns_lookup_kdc = true
+`)
+		require.NoError(t, err)
+
+		vm := goja.New()
+		vm.SetContextValue("executionId", execID)
+		c := &Client{nj: utils.NewNucleiJS(vm), Krb5Config: cfg, Realm: "EXAMPLE.COM"}
+
+		var recovered any
+		func() {
+			defer func() { recovered = recover() }()
+			_, _ = c.serviceTicketConfig(execID, func(string, bool) (int, map[int]string, error) {
+				return 1, map[int]string{1: "127.0.0.1:88"}, nil
+			})
+		}()
+		require.NotNil(t, recovered)
+		val, ok := recovered.(goja.Value)
+		require.True(t, ok, "expected goja.Value panic, got %T", recovered)
+		require.Contains(t, val.String(), "blacklisted by network policy")
+	})
+}
+
+func TestSendToKDCReturnsDiscoveryErrorsWithoutPanic(t *testing.T) {
+	cfg, err := kconfig.NewFromString(`
+[libdefaults]
+default_realm = EXAMPLE.COM
+dns_lookup_kdc = false
+`)
+	require.NoError(t, err)
+
+	vm := goja.New()
+	c := &Client{nj: utils.NewNucleiJS(vm), Krb5Config: cfg, Realm: "EXAMPLE.COM"}
+
+	// Neither sendToKDCTcp nor SendToKDC should panic on discovery failure,
+	// allowing SendToKDC to fall through to UDP fallback cleanly.
+	_, err = sendToKDCTcp(c, "test-msg")
+	require.ErrorContains(t, err, "error getting KDCs")
+
+	_, err = SendToKDC(c, "test-msg")
+	require.ErrorContains(t, err, "error getting KDCs")
 }
