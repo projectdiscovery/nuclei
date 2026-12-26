@@ -257,13 +257,12 @@ func parseFromSource(filePath string, preprocessor Preprocessor, options *protoc
 		// include cannot be resolved at scan time. The bytes of the file as
 		// written are what the signature covers, so an include cannot carry
 		// unsigned content past the check.
-		signatureData := data
 		data, err = preprocessTemplateIncludes(data, filePath)
 		if err != nil {
 			return nil, err
 		}
 
-		template, cacheableTemplate, err = parseTemplateFromDataVerified(data, signatureData, preprocessor, options, false)
+		template, cacheableTemplate, err = parseTemplateFromData(data, preprocessor, options, false)
 	}
 
 	if err != nil {
@@ -804,13 +803,15 @@ func ParseTemplateFromReader(reader io.Reader, preprocessor Preprocessor, option
 // the prepared pre-compilation template definition that is safe to cache.
 // honourParserStrictness is true for [ParseTemplateFromReader]; file parsing
 // keeps its historical lax decoding.
-func parseTemplateFromData(data []byte, preprocessor Preprocessor, options *protocols.ExecutorOptions, honourParserStrictness bool) (*Template, *Template, error) {
-	return parseTemplateFromDataVerified(data, data, preprocessor, options, honourParserStrictness)
-}
-
 // preprocessTemplateIncludes expands the include directives of a local template
-// file. A template that arrives as data from a reader or a remote snapshot has
-// no path to resolve a directive against, and its directives stay comments.
+// file, and the expanded bytes are what the template is parsed and verified
+// from. A signed template that carries an include therefore fails verification:
+// the digest covers the file as written, and an included file is not signed with
+// it, so trusting the expanded template would grant verified status to content
+// that was never signed.
+//
+// A template that arrives as data from a reader or a remote snapshot has no path
+// to resolve a directive against, and its directives stay comments.
 func preprocessTemplateIncludes(data []byte, filePath string) ([]byte, error) {
 	if !fileutil.FileExists(filePath) || config.GetTemplateFormatFromExt(filePath) != config.YAML {
 		return data, nil
@@ -818,10 +819,7 @@ func preprocessTemplateIncludes(data []byte, filePath string) ([]byte, error) {
 	return yaml.PreProcess(data, filePath)
 }
 
-// parseTemplateFromDataVerified parses data and verifies signatureData. The two
-// are the same bytes unless the template was expanded from include directives
-// first, in which case the file as written is what the signature covers.
-func parseTemplateFromDataVerified(data, signatureData []byte, preprocessor Preprocessor, options *protocols.ExecutorOptions, honourParserStrictness bool) (*Template, *Template, error) {
+func parseTemplateFromData(data []byte, preprocessor Preprocessor, options *protocols.ExecutorOptions, honourParserStrictness bool) (*Template, *Template, error) {
 	// a preprocessor is a variable like
 	// {{randstr}} which is replaced before unmarshalling
 	// as it is known to be a random static value per template
@@ -838,7 +836,7 @@ func parseTemplateFromDataVerified(data, signatureData []byte, preprocessor Prep
 			return nil, nil, err
 		}
 		cacheableTemplate := cloneTemplate(template)
-		if err := verifyAndCompileTemplate(template, signatureData); err != nil {
+		if err := verifyAndCompileTemplate(template, data); err != nil {
 			return nil, nil, err
 		}
 		if !template.Verified && len(template.Workflows) == 0 {
