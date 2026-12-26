@@ -88,7 +88,9 @@ func includeDirectives(data []byte) []includeDirective {
 // everything up to its template extension, so a path with spaces in it stays
 // whole and a comment written after the name is not part of it.
 func includePathFromDirective(rest []byte) (string, bool) {
-	line := strings.TrimRight(string(rest), " \t\r")
+	// the space or tab after the colon separates the directive from the name, so
+	// it is not part of the name; the spaces inside a path are.
+	line := strings.TrimSpace(string(rest))
 	end := -1
 	for _, extension := range includeFileExtensions {
 		if index := strings.LastIndex(line, extension); index >= 0 && index+len(extension) > end {

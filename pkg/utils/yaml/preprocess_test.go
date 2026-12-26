@@ -363,3 +363,25 @@ func TestPreProcessStrictSyntaxOnlyRejectsTemplateIncludes(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "disabled")
 }
+
+// TestPreProcessIncludesSpaceAfterDirective guards the separator after the
+// colon: the space or tab between the directive and the name belongs to neither,
+// so a directive written with one still names the file it was written for.
+func TestPreProcessIncludesSpaceAfterDirective(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+
+	for _, directive := range []string{
+		"# !include: %s\n",
+		"# !include:\t%s\n",
+		"# !include:  %s\n",
+	} {
+		source := fmt.Sprintf(directive, childPath) + "id: root\n"
+		out, err := PreProcess([]byte(source), filepath.Join(dir, "root.yaml"))
+		require.NoErrorf(t, err, "directive %q", source)
+		require.Containsf(t, string(out), "- value", "directive %q did not expand: %s", source, string(out))
+	}
+}
