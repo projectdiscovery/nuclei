@@ -25,6 +25,7 @@ import (
 func TestCodeProtocolExposesDocumentedParts(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	options.EnableCodeTemplates = true
+	options.DisableSandbox = true
 	testutils.Init(options)
 	t.Cleanup(func() {
 		testutils.Cleanup(options)
@@ -61,6 +62,7 @@ func TestCodeProtocolExposesDocumentedParts(t *testing.T) {
 func TestCodeProtocolPreservesVariableParts(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	options.EnableCodeTemplates = true
+	options.DisableSandbox = true
 	testutils.Init(options)
 	t.Cleanup(func() {
 		testutils.Cleanup(options)

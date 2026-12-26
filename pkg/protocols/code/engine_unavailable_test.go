@@ -46,6 +46,7 @@ func TestCodeProtocolUnavailableEngineReportsError(t *testing.T) {
 func TestCodeProtocolValidateModeStillRunsWithEngine(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
 	options.EnableCodeTemplates = true
+	options.DisableSandbox = true
 	options.Validate = true
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })

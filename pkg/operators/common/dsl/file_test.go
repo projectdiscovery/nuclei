@@ -242,6 +242,8 @@ func TestFileHelperAllowLocalFileAccessReadsAbsolutePath(t *testing.T) {
 	ctx := &FileLoadContext{
 		Options: &types.Options{
 			AllowLocalFileAccess: true,
+			// -lfa only reaches the roots the hook allows.
+			LocalFileAllowed: func(p string) bool { return p == secretPath },
 		},
 		TemplatePath: templatePath,
 		Catalog:      disk.NewCatalog(templatesDir),

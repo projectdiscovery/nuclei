@@ -380,6 +380,9 @@ func connectSSHInfoMode(ctx context.Context, opts *connectOptions) (*ssh.Handsha
 	rhost := net.JoinHostPort(host, strconv.Itoa(opts.Port))
 	client, err := dialSSH(ctx, opts.ExecutionId, rhost, sshConfig)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	defer func() { _ = client.Close() }()
@@ -446,10 +449,6 @@ func dialSSH(ctx context.Context, executionId, address string, config *ssh.Clien
 	if !protocolstate.IsHostAllowed(executionId, address) {
 		return nil, protocolstate.ErrHostDenied.Msgf(address)
 	}
-	dialers := protocolstate.GetDialersWithId(executionId)
-	if dialers == nil {
-		return nil, fmt.Errorf("dialers not initialized for %s", executionId)
-	}
 	// Bound only the dial with the timeout; the established connection must
 	// not be tied to the dial context. The dial runs detached from ctx so a
 	// cancel returns at once, and a conn that arrives late is closed.
@@ -465,7 +464,7 @@ func dialSSH(ctx context.Context, executionId, address string, config *ssh.Clien
 	resCh := make(chan dialResult, 1)
 	go func() {
 		defer cancelDial()
-		c, err := dialers.Fastdialer.Dial(dialCtx, "tcp", address)
+		c, err := protocolstate.DialAllowedWithExecutionID(dialCtx, executionId, "tcp", address)
 		resCh <- dialResult{conn: c, err: err}
 	}()
 	var conn net.Conn

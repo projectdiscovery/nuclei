@@ -1732,8 +1732,15 @@ func TestDialTarget_RejectsNonHTTPProxyScheme(t *testing.T) {
 // With a -proxy configured but no initialized tunnel dialer, dialTarget must
 // refuse the dial: silently dialing direct would bypass the configured proxy.
 func TestDialTarget_ProxyConfiguredWithoutTunnelDialer(t *testing.T) {
+	// Seed the execution with an allow-all network policy and no -proxy tunnel
+	// dialer. Without a seeded policy dialTarget fails closed on the policy check
+	// first, which would not exercise the tunnel dialer guard this test covers.
+	executionId := fmt.Sprintf("test-dialtarget-nodialer-%d", time.Now().UnixNano())
+	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: executionId}))
+	t.Cleanup(func() { protocolstate.Close(executionId) })
+
 	p := &headlessProxy{options: &types.Options{
-		ExecutionId:    fmt.Sprintf("test-dialtarget-nodialer-%d", time.Now().UnixNano()),
+		ExecutionId:    executionId,
 		AliveHttpProxy: "http://127.0.0.1:8080",
 	}}
 	_, err := p.dialTarget("127.0.0.1:443")

@@ -13,7 +13,17 @@ import (
 	"github.com/projectdiscovery/gologger/levels"
 	"github.com/projectdiscovery/gologger/writer"
 	"github.com/stretchr/testify/require"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
+	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
+
+// initExecution sets up dialers for executionID: dials fail closed without them.
+func initExecution(t *testing.T, executionID string) {
+	t.Helper()
+	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: executionID}))
+	t.Cleanup(func() { protocolstate.Close(executionID) })
+}
 
 // go-redis retries a failed dial 4 times, 100ms apart, on each of a command's 4 attempts: a closed
 // port took at least 1.6s to fail.
@@ -29,6 +39,7 @@ func TestGetServerInfoFailsFastOnAClosedPort(t *testing.T) {
 	require.NoError(t, listener.Close())
 
 	start := time.Now()
+	initExecution(t, "redis-closed-port")
 	_, err = getServerInfo(context.Background(), "redis-closed-port", "127.0.0.1", addr.Port)
 	require.Error(t, err)
 	require.Less(t, time.Since(start), time.Second)
@@ -52,6 +63,7 @@ func TestGoRedisLogsAreGologgerWarnings(t *testing.T) {
 	require.True(t, ok)
 	require.NoError(t, listener.Close())
 
+	initExecution(t, "redis-log-level")
 	_, err = getServerInfo(context.Background(), "redis-log-level", "127.0.0.1", addr.Port)
 	require.Error(t, err)
 
