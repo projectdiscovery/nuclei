@@ -18,8 +18,11 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/writer" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	javascript "github.com/projectdiscovery/nuclei/v3/pkg/protocols/javascript"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/ratelimit"
 	"github.com/stretchr/testify/require"
 )
@@ -293,6 +296,57 @@ func TestPreConditionRequestsAreCounted(t *testing.T) {
 	}
 }
 
+// A precondition can make network calls, so it must wait for a stream slot of
+// the endpoint like the main script does.
+//
+//nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestPreConditionWaitsForStreamLimit(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{ID: "pre-condition-stream-limit"})
+	executorOptions.JsCompiler = templates.GetJsCompiler()
+	executorOptions.Verified = true
+	executorOptions.StreamLimit = hostlimit.New(hostlimit.Config{Initial: 1, Min: 1, Max: 1})
+	progress := &countingProgress{}
+	executorOptions.Progress = progress
+
+	// A false precondition ends the run, so only the precondition can wait.
+	request := &javascript.Request{
+		Args:         map[string]interface{}{},
+		PreCondition: "false",
+		Code:         `true`,
+	}
+	require.NoError(t, request.Compile(executorOptions))
+
+	const endpoint = "127.0.0.1:1"
+	held, err := executorOptions.StreamLimit.Acquire(context.Background(), endpoint)
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+	go func() {
+		target := contextargs.NewWithInput(context.Background(), endpoint)
+		done <- request.ExecuteWithResults(target, nil, nil, func(*output.InternalWrappedEvent) {})
+	}()
+
+	select {
+	case err := <-done:
+		t.Fatalf("precondition ran while the endpoint had no free stream slot: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	require.Zero(t, progress.requests.Load(), "precondition must not run before admission")
+
+	held.Release(hostlimit.Outcome{})
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("precondition did not run after the stream slot was released")
+	}
+	require.Equal(t, int64(request.Requests()), progress.requests.Load())
+}
+
 //nolint:exhaustruct,exhaustruct_v5,paralleltest // fixtures keep zero-value defaults; the test options are global
 func TestMatchedCountsEachPayloadResultOnce(t *testing.T) {
 	options := testutils.DefaultOptions.Copy()
@@ -337,4 +391,99 @@ func TestMatchedCountsEachPayloadResultOnce(t *testing.T) {
 			require.Equal(t, int64(3), progress.matched.Load())
 		})
 	}
+}
+
+// A flow request receives the first match of a multi-value extract for its
+// args, while the template context keeps the whole list for the flow script to
+// read later. The JavaScript request must not overwrite that list with the
+// reduced value it was handed.
+//
+//nolint:paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestFlowJavaScriptKeepsMultiValueExtractInTemplateContext(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID: "javascript-flow-multi-value",
+	})
+	executorOptions.JsCompiler = templates.GetJsCompiler()
+	executorOptions.Verified = true
+	executorOptions.Flow = "javascript();"
+
+	request := &javascript.Request{
+		ID:   "javascript-flow-multi-value",
+		Args: map[string]interface{}{"arg": "{{token}}"},
+		Code: `function run() {
+			const token = template["token"];
+			const list = Array.isArray(token) ? token.join(",") : String(token);
+			return { success: true, response: list + "|" + template["arg"] };
+		}
+		run();`,
+	}
+	require.NoError(t, request.Compile(executorOptions))
+
+	target := contextargs.NewWithInput(context.Background(), "https://example.com:443")
+	executorOptions.GetTemplateCtx(target.MetaInput).Set("token", []string{"alpha", "beta"})
+
+	var response interface{}
+	err := request.ExecuteWithResults(target, map[string]interface{}{"token": "alpha"}, nil, func(event *output.InternalWrappedEvent) {
+		response = event.InternalEvent["response"]
+	})
+	require.NoError(t, err)
+	returned, ok := response.(map[string]interface{})
+	require.True(t, ok)
+	require.Equal(t, "alpha,beta|alpha", fmt.Sprint(returned["response"]),
+		"the arg renders the first value and the template context keeps the list")
+	require.Equal(t, []string{"alpha", "beta"}, executorOptions.GetTemplateCtx(target.MetaInput).GetAll()["token"])
+}
+
+// A template variable that aliases a multi-value extract is an alias like any
+// other: in a flow request it resolves to the value the flow receives, not to
+// the whole list, which stays in the template context for the flow script.
+//
+//nolint:paralleltest // fixtures keep zero-value defaults; the test options are global
+func TestFlowJavaScriptAliasOfMultiValueExtractTakesTheFirstValue(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.SetExecutionID(t.Name())
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	executorOptions := testutils.NewMockExecuterOptions(options, &testutils.TemplateInfo{
+		ID: "javascript-flow-multi-value-alias",
+	})
+	executorOptions.JsCompiler = templates.GetJsCompiler()
+	executorOptions.Verified = true
+	executorOptions.Flow = "javascript();"
+	templateVars := variables.Variable{
+		InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(1),
+	}
+	templateVars.Set("addr", "{{token}}")
+	executorOptions.Variables = templateVars
+
+	request := &javascript.Request{
+		ID:   "javascript-flow-multi-value-alias",
+		Args: map[string]interface{}{"arg": "{{addr}}"},
+		Code: `function run() {
+			return { success: true, response: String(template["arg"]) };
+		}
+		run();`,
+	}
+	require.NoError(t, request.Compile(executorOptions))
+
+	target := contextargs.NewWithInput(context.Background(), "https://example.com:443")
+	executorOptions.GetTemplateCtx(target.MetaInput).Set("token", []string{"alpha", "beta"})
+
+	var response interface{}
+	err := request.ExecuteWithResults(target, map[string]interface{}{"token": "alpha"}, nil, func(event *output.InternalWrappedEvent) {
+		response = event.InternalEvent["response"]
+	})
+	require.NoError(t, err)
+	returned, ok := response.(map[string]interface{})
+	require.True(t, ok)
+	require.Equal(t, "alpha", fmt.Sprint(returned["response"]),
+		"an alias of a multi-value extract resolves to the first value in a flow request")
+	require.Equal(t, []string{"alpha", "beta"}, executorOptions.GetTemplateCtx(target.MetaInput).GetAll()["token"],
+		"the template context keeps the list for the flow script")
 }

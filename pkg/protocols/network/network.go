@@ -18,6 +18,11 @@ import (
 	fileutil "github.com/projectdiscovery/utils/file"
 )
 
+// maxReadSize caps a single network read for read-size and per-input read so
+// a template cannot trigger an out-of-range slice panic or an unbounded
+// allocation. It is large enough for templates that read more than 8 MiB.
+const maxReadSize = 64 * 1024 * 1024
+
 // Request contains a Network protocol request to be made from a template
 type Request struct {
 	// ID is the optional id of the request
@@ -170,6 +175,23 @@ func (request *Request) GetID() string {
 // Compile compiles the protocol request for further execution.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	var err error
+
+	// read-size is template input and only -1 (read all) means anything below
+	// zero. Any other negative size would panic the read allocation at scan
+	// time, so the template is refused here instead.
+	if request.ReadSize < -1 {
+		return errors.Errorf("invalid read-size %d: use -1 to read all, or a positive size", request.ReadSize)
+	}
+	// read-all replaces the size with -1 before the read, so a size that is
+	// never used is not refused for being large.
+	if !request.ReadAll && request.ReadSize > maxReadSize {
+		return errors.Errorf("invalid read-size %d: maximum is %d bytes", request.ReadSize, maxReadSize)
+	}
+	for _, input := range request.Inputs {
+		if input != nil && input.Read > maxReadSize {
+			return errors.Errorf("invalid read %d for input: maximum is %d bytes", input.Read, maxReadSize)
+		}
+	}
 
 	request.options = options
 	for _, address := range request.Address {

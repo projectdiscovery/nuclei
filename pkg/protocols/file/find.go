@@ -232,8 +232,16 @@ func (request *Request) validatePath(absPath, item string, inArchive bool) bool 
 	// extensions are matched case-insensitively, so IMG.JPG is treated like img.jpg
 	extension := strings.ToLower(filepath.Ext(item))
 	_, extensionListed := request.extensions[extension]
-	if len(request.extensions) > 0 && !extensionListed && !request.allExtensions {
-		return false
+	// the list holds extensions and mime types, so a file whose extension is
+	// not listed can still match a listed mime type below.
+	extensionGateActive := false
+	allowlistActive := len(request.extensions) > 0 || (!inArchive && request.MimeType && len(request.mimeTypesChecks) > 0)
+	if allowlistActive && !extensionListed && !request.allExtensions {
+		if !request.MimeType || len(request.mimeTypesChecks) == 0 || inArchive {
+			return false
+		}
+
+		extensionGateActive = true
 	}
 
 	var (
@@ -260,6 +268,12 @@ func (request *Request) validatePath(absPath, item string, inArchive bool) bool 
 		if len(request.mimeTypesChecks) > 0 && matchAnyMimeTypes(dataChunk, request.mimeTypesChecks) {
 			return true
 		}
+	}
+
+	if extensionGateActive {
+		// the extension filter is active and neither the extension nor a mime
+		// type matched, so the file is not a match
+		return false
 	}
 
 	if matchingRule, ok := request.isInExtensionDenyList(item); ok {

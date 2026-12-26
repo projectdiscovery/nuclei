@@ -48,15 +48,24 @@ type AuthStrategy interface {
 type DynamicAuthStrategy struct {
 	// Dynamic is the dynamic secret to use
 	Dynamic Dynamic
+	// Secret optionally scopes Apply/ApplyOnRR to a single secret entry
+	// belonging to Dynamic. When nil, all strategies of Dynamic are applied.
+	Secret *Secret
+}
+
+func (d *DynamicAuthStrategy) resolveStrategies() []AuthStrategy {
+	if d.Secret != nil {
+		if s := d.Dynamic.GetStrategyFor(d.Secret); s != nil {
+			return []AuthStrategy{s}
+		}
+		return nil
+	}
+	return d.Dynamic.GetStrategies()
 }
 
 // Apply applies the strategy to the request
 func (d *DynamicAuthStrategy) Apply(req *http.Request) {
-	strategies := d.Dynamic.GetStrategies()
-	if strategies == nil {
-		return
-	}
-	for _, s := range strategies {
+	for _, s := range d.resolveStrategies() {
 		if s == nil {
 			continue
 		}
@@ -66,8 +75,10 @@ func (d *DynamicAuthStrategy) Apply(req *http.Request) {
 
 // ApplyOnRR applies the strategy to the retryable request
 func (d *DynamicAuthStrategy) ApplyOnRR(req *retryablehttp.Request) {
-	strategy := d.Dynamic.GetStrategies()
-	for _, s := range strategy {
+	for _, s := range d.resolveStrategies() {
+		if s == nil {
+			continue
+		}
 		s.ApplyOnRR(req)
 	}
 }

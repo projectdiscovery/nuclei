@@ -404,7 +404,7 @@ func TestFlowProgressEndsComplete(t *testing.T) {
 			// each case is its own scan, which the engine starts this way
 			httpclientpool.ResetSharedResponses(executerOpts.Options)
 			p := &countingProgress{}
-			opts := *executerOpts
+			opts := executerOpts.Copy()
 			opts.Progress = p
 
 			path := filepath.Join(t.TempDir(), fmt.Sprintf("flow-progress-%d.yaml", i))
@@ -425,7 +425,7 @@ http:
 `, i, tc.flow)
 			require.NoError(t, os.WriteFile(path, []byte(tmpl), 0o600))
 
-			template, err := templates.Parse(path, nil, &opts)
+			template, err := templates.Parse(path, nil, opts)
 			require.NoError(t, err, "could not parse template")
 			require.NoError(t, template.Executer.Compile(), "could not compile template")
 			p.total.Store(int64(template.Executer.Requests()))

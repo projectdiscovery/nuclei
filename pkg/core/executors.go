@@ -25,30 +25,31 @@ import (
 // Executors are low level executors that deals with template execution on a target
 
 // executeAllSelfContained executes all self contained templates that do not use `target`
-func (e *Engine) executeAllSelfContained(ctx context.Context, alltemplates []*templates.Template, results *atomic.Bool, sg *sync.WaitGroup) {
+func (e *Engine) executeAllSelfContained(ctx context.Context, pool *WorkPool, alltemplates []*templates.Template, results *atomic.Bool, sg *sync.WaitGroup) {
 	// A self-contained template is a template execution like any other, so the
 	// template pools bound it too: -c and -headc limit the templates running in
 	// parallel, and without a slot every self-contained template of the scan
-	// would start at once.
-	wp := e.GetWorkPool()
+	// would start at once. The pool is the scan's, so a self-contained template
+	// and a template running on targets share one budget: a pool of their own
+	// would let -c 1 run two templates at once.
 	for _, v := range alltemplates {
 		select {
 		case <-ctx.Done():
 			return
 		default:
 		}
-		wp.RefreshWithConfigContext(ctx, e.GetWorkPoolConfig())
-		pool := wp.Default
+		wp := e.scanPool(ctx, pool)
+		slots := wp.Default
 		if v.Type() == types.HeadlessProtocol {
-			pool = wp.Headless
+			slots = wp.Headless
 		}
-		if err := pool.AddWithContext(ctx); err != nil {
+		if err := slots.AddWithContext(ctx); err != nil {
 			return
 		}
 		usesSharedTemplateBudget := v.Type() != types.HeadlessProtocol
 		if usesSharedTemplateBudget {
 			if err := e.options.AcquireTemplateThread(ctx); err != nil {
-				pool.Done()
+				slots.Done()
 				return
 			}
 		}
@@ -89,23 +90,31 @@ func (e *Engine) executeAllSelfContained(ctx context.Context, alltemplates []*te
 				planned()
 			}
 			results.CompareAndSwap(false, match)
-		}(v, usesSharedTemplateBudget, pool)
+		}(v, usesSharedTemplateBudget, slots)
 	}
 }
 
 // executeTemplateWithTargets executes a given template on x targets (with a internal targetpool(i.e concurrency))
-func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templates.Template, target provider.InputProvider, results *atomic.Bool) {
-	if e.workPool == nil {
-		e.workPool = e.GetWorkPool()
-	}
-	// Bounded worker pool using input concurrency
-	workerCount := e.workPool.InputPool(template.Type()).Size
+func (e *Engine) executeTemplateWithTargets(ctx context.Context, pool *WorkPool, template *templates.Template, target provider.InputProvider, results *atomic.Bool) {
+	// Bounded worker pool using input concurrency. The dispatcher refreshed the
+	// pool before it handed this template its slot, and this goroutine holds that
+	// slot, so the size is read rather than refreshed: a shrinking resize waits
+	// for a slot to come free, and the one it would wait for is this one.
+	workerCount := pool.InputConcurrency(template.Type())
 
 	var (
 		index uint32
 	)
 
 	currentInfo, resumeFromInfo := e.resumeInfo(template.ID)
+
+	// A checkpoint's positions are indexes into the input list it was written for,
+	// so a window that starts past this run's last input describes another list.
+	resumeFromInfo = e.resumeWindowOrNone(template.ID, target.Count(), resumeFromInfo)
+
+	resumeCompleted := resumeFromInfo.IsCompleted()
+	resumeSkipUnder := resumeFromInfo.GetSkipUnder()
+	resumeDoAbove := resumeFromInfo.GetDoAbove()
 
 	// track progression
 	cleanupInFlight := func(index uint32) {
@@ -165,17 +174,17 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templ
 		// Best effort to track the host progression
 		// skips indexes lower than the minimum in-flight at interruption time
 		var skip bool
-		if resumeFromInfo.IsCompleted() { // the template was completed
+		if resumeCompleted { // the template was completed
 			e.options.Logger.Debug().Msgf("[%s] Skipping \"%s\": Resume - Template already completed", template.ID, scannedValue.Input)
 			skip = true
-		} else if index < resumeFromInfo.GetSkipUnder() { // index lower than the sliding window (bulk-size)
+		} else if index < resumeSkipUnder { // index lower than the sliding window (bulk-size)
 			e.options.Logger.Debug().Msgf("[%s] Skipping \"%s\": Resume - Target already processed", template.ID, scannedValue.Input)
 			skip = true
 		} else if resumeFromInfo.IsInFlight(index) { // the target wasn't completed successfully
 			e.options.Logger.Debug().Msgf("[%s] Repeating \"%s\": Resume - Target wasn't completed", template.ID, scannedValue.Input)
 			// skip is already false, but leaving it here for clarity
 			skip = false
-		} else if index > resumeFromInfo.GetDoAbove() { // index above the sliding window (bulk-size)
+		} else if index > resumeDoAbove { // index above the sliding window (bulk-size)
 			// skip is already false - but leaving it here for clarity
 			skip = false
 		}
@@ -250,6 +259,21 @@ func (e *Engine) executeTemplateWithTargets(ctx context.Context, template *templ
 	currentInfo.Unlock()
 }
 
+// resumeWindowOrNone drops a saved resume window that starts past the last
+// input of this run: the list has shrunk since the checkpoint was written, so
+// every position points at another target, or at none, and the skip to the
+// window would drop this run's whole input list without a single request.
+// Running every input again only repeats work, so an empty window, which means
+// no progress, describes this run better.
+func (e *Engine) resumeWindowOrNone(label string, inputs int64, resumeFromInfo *generalTypes.ResumeInfo) *generalTypes.ResumeInfo {
+	if resumeFromInfo.IsCompleted() || inputs <= 0 || int64(resumeFromInfo.GetSkipUnder()) < inputs {
+		return resumeFromInfo
+	}
+
+	e.options.Logger.Warning().Msgf("[%s] Ignoring the saved resume position: it starts at target %d, past the %d targets of this run", label, resumeFromInfo.GetSkipUnder()+1, inputs)
+	return new(generalTypes.ResumeInfo)
+}
+
 // resumeInfo returns the progress under key in this scan and in the scan it
 // resumes from, and creates the ones that don't exist yet.
 func (e *Engine) resumeInfo(key string) (*generalTypes.ResumeInfo, *generalTypes.ResumeInfo) {
@@ -318,10 +342,11 @@ func (e *Engine) hostSprayResumeInfo() (*generalTypes.ResumeInfo, *generalTypes.
 func (e *Engine) executeTemplatesOnTarget(ctx context.Context, alltemplates []*templates.Template, target *contextargs.MetaInput, results *atomic.Bool) {
 	// all templates are executed on single target
 
-	// wp is workpool that contains different waitgroups for
-	// headless and non-headless templates
-	// global waitgroup should not be used here
-	wp := e.GetWorkPool()
+	// Host spray keeps a pool of its own: -c is per host in this mode, as
+	// lib/config.go documents TemplateConcurrency and HeadlessTemplateConcurrency,
+	// so these templates take slots of this target's pool. Self-contained
+	// templates take slots of the scan's pool instead.
+	wp := NewWorkPool(e.GetWorkPoolConfig())
 	defer wp.Wait()
 
 	// reported is set once a skip event stands for the target's own address
@@ -518,13 +543,24 @@ func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates
 	// Running it once per origin sends exactly the same traffic, minus the
 	// repeats. The reservation is kept only when execution succeeds, so a
 	// failed attempt leaves the origin free for a later target.
-	finish, run := e.claimOriginScoped(template, value)
+	finish, run := e.claimOriginScoped(ctx, template, value)
 	if !run {
 		return false, nil
 	}
-	defer func() { finish(err == nil) }()
+	// The claim is released even when the scan stopped while this target waited,
+	// and it is released as unsuccessful: a claim that ran nothing must not settle
+	// the origin, or a later scan that reuses this engine would skip it.
+	started := false
+	defer func() { finish(started && err == nil && ctx.Err() == nil) }()
 	finished := e.templateExecutionStarted(template, value.Input)
 	defer func() { finished(ctx.Err()) }()
+	if ctx.Err() != nil {
+		// A scan that stopped starts nothing, even when the origin came free
+		// before the cancellation was visible to this target. The execution still
+		// reports that it finished, with the context error.
+		return false, nil
+	}
+	started = true
 	// every protocol dials the target's host through its pinned ip, if any
 	pinnedCtx := contextargs.WithCustomIP(ctx, value)
 	ctxArgs := contextargs.New(pinnedCtx)
@@ -557,19 +593,43 @@ func (e *Engine) executeTemplateOnInput(ctx context.Context, template *templates
 }
 
 // originAttempt is one origin-scoped execution. done is set only after a
-// successful run. While inflight is set, other callers wait, then retry if
-// that attempt failed.
+// successful run. While inflight is set, other callers wait for released, then
+// retry if that attempt failed. released is closed and replaced by every
+// release, so a waiter can wait for it and for the scan to stop at the same
+// time: a cancelled scan releases its waiters instead of electing one of them
+// to run the template on a cancelled context.
 type originAttempt struct {
 	mu       sync.Mutex
-	cond     *sync.Cond
+	released chan struct{}
 	inflight bool
 	done     bool
 }
 
 func newOriginAttempt() *originAttempt {
-	attempt := &originAttempt{}
-	attempt.cond = sync.NewCond(&attempt.mu)
-	return attempt
+	return &originAttempt{released: make(chan struct{})}
+}
+
+// settledOrigin stands for an origin whose template already ran. A settled origin
+// only has to be remembered, so every one of them shares this marker instead of
+// keeping an attempt with its mutex and its channel.
+var settledOrigin = &originAttempt{done: true}
+
+// release ends the attempt in flight. A successful one settles the origin; a
+// failed one leaves it free for a later target. Releasing an attempt that is not
+// in flight is a no-op, so the caller of finish cannot close a wait twice.
+func (a *originAttempt) release(success bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if !a.inflight {
+		return
+	}
+	a.inflight = false
+	if success {
+		a.done = true
+	}
+	close(a.released)
+	a.released = make(chan struct{})
 }
 
 // originScopeKey returns the key an origin-scoped template runs once per, and
@@ -590,7 +650,7 @@ func originScopeKey(template *templates.Template, value *contextargs.MetaInput) 
 // claim so a later target, including one that waited, can try again. Templates
 // whose requests depend on the target path always run. CustomIP is part of the
 // key so each address selected for one URL is tested on its own.
-func (e *Engine) claimOriginScoped(template *templates.Template, value *contextargs.MetaInput) (finish func(bool), run bool) {
+func (e *Engine) claimOriginScoped(ctx context.Context, template *templates.Template, value *contextargs.MetaInput) (finish func(bool), run bool) {
 	noop := func(bool) {}
 	key, scoped := originScopeKey(template, value)
 	if !scoped {
@@ -598,9 +658,14 @@ func (e *Engine) claimOriginScoped(template *templates.Template, value *contexta
 	}
 	actual, _ := e.originScoped.LoadOrStore(key, newOriginAttempt())
 	slot := actual.(*originAttempt)
+	// A settled origin answers without taking the shared marker's lock, which
+	// every settled origin in the process would otherwise contend on.
+	if slot == settledOrigin {
+		return noop, false
+	}
 
-	slot.mu.Lock()
 	for {
+		slot.mu.Lock()
 		if slot.done {
 			slot.mu.Unlock()
 			return noop, false
@@ -609,15 +674,24 @@ func (e *Engine) claimOriginScoped(template *templates.Template, value *contexta
 			slot.inflight = true
 			slot.mu.Unlock()
 			return func(success bool) {
-				slot.mu.Lock()
-				slot.inflight = false
+				slot.release(success)
 				if success {
-					slot.done = true
+					// The origin is settled and its attempt state is not needed
+					// again, so the entry shrinks to the shared marker.
+					e.originScoped.CompareAndSwap(key, slot, settledOrigin)
 				}
-				slot.cond.Broadcast()
-				slot.mu.Unlock()
 			}, true
 		}
-		slot.cond.Wait()
+		// The attempt in flight owns the origin. Wait for it to end, or for the
+		// scan to stop: a cancelled scan releases its waiters with the context
+		// error instead of letting one of them take the origin over.
+		released := slot.released
+		slot.mu.Unlock()
+
+		select {
+		case <-released:
+		case <-ctx.Done():
+			return noop, false
+		}
 	}
 }

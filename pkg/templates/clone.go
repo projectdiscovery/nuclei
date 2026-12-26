@@ -5,7 +5,6 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
-	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 )
 
 var executorOptionsType = reflect.TypeOf((*protocols.ExecutorOptions)(nil))
@@ -39,17 +38,14 @@ func newCloneVisited() map[cloneVisit]reflect.Value {
 // cloneTemplateVariables deep-copies variables, whose backing map is held in
 // unexported fields that cloneTemplateValue copies by reference.
 func cloneTemplateVariables(src variables.Variable, visited map[cloneVisit]reflect.Value) variables.Variable {
-	dst := variables.Variable{LazyEval: src.LazyEval}
-	dst.InsertionOrderedStringMap = *utils.NewEmptyInsertionOrderedStringMap(src.Len())
-	src.ForEach(func(key string, value interface{}) {
+	return src.CloneWith(func(_ string, value interface{}) interface{} {
 		clonedValue := cloneTemplateValue(reflect.ValueOf(value), visited)
-		if clonedValue.IsValid() {
-			dst.Set(key, clonedValue.Interface())
-		} else {
-			dst.Set(key, nil)
+		if !clonedValue.IsValid() {
+			return nil
 		}
+
+		return clonedValue.Interface()
 	})
-	return dst
 }
 
 func cloneTemplateConstants(src map[string]interface{}, visited map[cloneVisit]reflect.Value) map[string]interface{} {
