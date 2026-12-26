@@ -385,3 +385,20 @@ func TestPreProcessIncludesSpaceAfterDirective(t *testing.T) {
 		require.Containsf(t, string(out), "- value", "directive %q did not expand: %s", source, string(out))
 	}
 }
+
+// TestPreProcessKeepsNonASCIISpaceInName guards what the separator trimming
+// takes off: only an ASCII space or tab after the colon belongs to neither the
+// directive nor the name. A name whose first character is another kind of space
+// is that name, and trimming it would silently include a different file.
+func TestPreProcessKeepsNonASCIISpaceInName(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "child.yaml"), []byte("marker: plain\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "\u00a0child.yaml"), []byte("marker: nonbreaking\n"), 0o600))
+
+	out, err := PreProcess([]byte(fmt.Sprintf("# !include:\u00a0child.yaml\nid: root\n")), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.Contains(t, string(out), "marker: nonbreaking")
+	require.NotContains(t, string(out), "marker: plain")
+}
