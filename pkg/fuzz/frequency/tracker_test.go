@@ -14,6 +14,14 @@ func TestNormalizeTargetIPv6WithoutPort(t *testing.T) {
 	require.Equal(t, "example.com:80", normalizeTarget("http://example.com"))
 }
 
+func TestNormalizeTargetSchemePrefixAndCase(t *testing.T) {
+	require.Equal(t, "httpbin.org", normalizeTarget("httpbin.org"))
+	require.Equal(t, "https-api.internal:8443", normalizeTarget("https-api.internal:8443"))
+	require.Equal(t, "Example.COM:80", normalizeTarget("HTTP://Example.COM/path"))
+	require.Equal(t, "example.com:443", normalizeTarget("HTTPS://example.com/path"))
+	require.Equal(t, "http://", normalizeTarget("http://"))
+}
+
 func TestMarkParameterConcurrentCountsEveryMark(t *testing.T) {
 	const marks = 100
 
