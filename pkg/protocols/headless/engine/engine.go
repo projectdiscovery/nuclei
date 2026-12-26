@@ -22,7 +22,10 @@ import (
 
 // Browser is a browser structure for nuclei headless module
 type Browser struct {
-	customAgent    string
+	customAgent string
+	// headerAgent says customAgent was set with -H. That is the scan's decision
+	// for every request, so it outranks a template's own user_agent.
+	headerAgent    bool
 	defaultHeaders map[string]string
 	tempDir        string
 	engine         *rod.Browser
@@ -40,6 +43,37 @@ type Browser struct {
 	screenshotDirOnce sync.Once
 }
 
+// startup holds the resources NewWithContext allocates before the Browser
+// exists. The Browser owns them once it is built, and Close releases them from
+// there, so a failure before that point has to release them itself: the chrome
+// process and the profile directory would otherwise outlive the call that
+// failed.
+type startup struct {
+	launcher *launcher.Launcher
+	proxy    *headlessProxy
+	tempDir  string
+}
+
+// cleanup releases what startup allocated. It is safe on a partly filled
+// startup and safe to run twice: the proxy closes through its own once guard,
+// Kill does nothing for a launcher that never started, and RemoveAll on a
+// directory that is already gone does nothing.
+func (s *startup) cleanup() {
+	if s.proxy != nil {
+		_ = s.proxy.Close()
+	}
+	if s.launcher != nil {
+		s.launcher.Kill()
+	}
+	if s.tempDir != "" {
+		_ = os.RemoveAll(s.tempDir)
+	}
+}
+
+// newHeadlessProxyFunc starts the scan proxy. It is a variable so a test can
+// fail the proxy start and check that the profile directory is removed.
+var newHeadlessProxyFunc = newHeadlessProxy
+
 // New creates a new nuclei headless browser module
 func New(options *types.Options) (*Browser, error) {
 	return NewWithContext(context.Background(), options)
@@ -54,6 +88,9 @@ func NewWithContext(ctx context.Context, options *types.Options) (*Browser, erro
 	var launcherURL, dataStore string
 	var proxyServer *headlessProxy
 	var err error
+	// started owns what this call allocates before the Browser exists. Every
+	// failure below that happens before the Browser is built releases it here.
+	started := &startup{}
 
 	var chromeLauncher *launcher.Launcher
 
@@ -62,14 +99,17 @@ func NewWithContext(ctx context.Context, options *types.Options) (*Browser, erro
 		if err != nil {
 			return nil, errors.Wrap(err, "could not create temporary directory")
 		}
+		started.tempDir = dataStore
 
 		browserPath, isChromeShell, err := browserPath(ctx, options)
 		if err != nil {
-			_ = os.RemoveAll(dataStore)
+			started.cleanup()
 			return nil, err
 		}
-		proxyServer, err = newHeadlessProxy(options)
+		proxyServer, err = newHeadlessProxyFunc(options)
+		started.proxy = proxyServer
 		if err != nil {
+			started.cleanup()
 			return nil, err
 		}
 
@@ -111,8 +151,9 @@ func NewWithContext(ctx context.Context, options *types.Options) (*Browser, erro
 			}
 			return url, err
 		})
+		started.launcher = chromeLauncher
 		if err != nil {
-			_ = proxyServer.Close()
+			started.cleanup()
 			return nil, err
 		}
 	} else {
@@ -121,9 +162,10 @@ func NewWithContext(ctx context.Context, options *types.Options) (*Browser, erro
 
 	browser := rod.New().ControlURL(launcherURL)
 	if browserErr := browser.Connect(); browserErr != nil {
-		if proxyServer != nil {
-			_ = proxyServer.Close()
-		}
+		// The launcher started a chrome process and the profile directory holds
+		// its data, and neither is reachable through a Browser that was never
+		// built.
+		started.cleanup()
 		return nil, browserErr
 	}
 	defaultHeaders := make(map[string]string)
@@ -148,6 +190,7 @@ func NewWithContext(ctx context.Context, options *types.Options) (*Browser, erro
 	engine := &Browser{
 		tempDir:        dataStore,
 		customAgent:    customAgent,
+		headerAgent:    customAgent != "",
 		defaultHeaders: defaultHeaders,
 		engine:         browser,
 		options:        options,
@@ -301,6 +344,13 @@ func (b *Browser) SetUserAgent(customUserAgent string) {
 // UserAgent fetch the currently set custom user agent
 func (b *Browser) UserAgent() string {
 	return b.customAgent
+}
+
+// HasHeaderUserAgent reports whether the scan set a user agent with -H, which
+// outranks a template's own user_agent the way it does in the http and websocket
+// protocols.
+func (b *Browser) HasHeaderUserAgent() bool {
+	return b.headerAgent
 }
 
 // applyDefaultHeaders setsheaders passed via cli -H flag

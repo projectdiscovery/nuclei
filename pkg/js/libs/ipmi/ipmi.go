@@ -8,6 +8,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+
+	"github.com/projectdiscovery/goja"
+	"github.com/projectdiscovery/nuclei/v3/pkg/js/utils/byteconv"
 )
 
 type (
@@ -365,9 +368,13 @@ func (c *Client) Login(ctx context.Context, host string, port int, username stri
 // const admin = client.Command(0x06, 0x3b, [0x04]).CompletionCode == 0;
 // client.Close();
 // ```
-func (c *Client) Command(netFn int, cmd int, data []byte) (*CommandResponse, error) {
+func (c *Client) Command(netFn int, cmd int, request goja.Value) (*CommandResponse, error) {
 	if c.session == nil {
 		return nil, fmt.Errorf("not logged in")
+	}
+	data, err := byteconv.ToBytes(request)
+	if err != nil {
+		return nil, err
 	}
 	code, reply, err := c.session.command(byte(netFn), byte(cmd), data)
 	if err != nil {

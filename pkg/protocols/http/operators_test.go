@@ -14,6 +14,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 )
 
 func TestResponseToDSLMap(t *testing.T) {
@@ -493,3 +494,25 @@ const exampleJSONResponseBody = `
   ]
 }
 `
+
+// The saved response is cut to -response-size-save without splitting a
+// character, and a negative size keeps the whole response.
+func TestHTTPTruncateResponse(t *testing.T) {
+	const response = "HTTP/1.1 200 OK\r\n\r\n€€€" // 19 bytes of headers, then 3 bytes per character
+	for size, want := range map[int]string{
+		-1:                "HTTP/1.1 200 OK\r\n\r\n€€€",
+		0:                 "",
+		4:                 "HTTP",
+		22:                "HTTP/1.1 200 OK\r\n\r\n€",
+		23:                "HTTP/1.1 200 OK\r\n\r\n€",
+		24:                "HTTP/1.1 200 OK\r\n\r\n€",
+		25:                "HTTP/1.1 200 OK\r\n\r\n€€",
+		len(response):     response,
+		len(response) + 1: response,
+	} {
+		options := testutils.DefaultOptions.Copy()
+		options.ResponseSaveSize = size
+		request := &Request{options: &protocols.ExecutorOptions{Options: options}}
+		require.Equal(t, want, request.truncateResponse(response), "size %d", size)
+	}
+}

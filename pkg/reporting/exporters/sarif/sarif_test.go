@@ -2,8 +2,10 @@ package sarif
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -332,6 +334,97 @@ func TestClose_NoEventsWritesNoFile(t *testing.T) {
 	require.True(t, os.IsNotExist(statErr))
 }
 
+// A scan that finds nothing writes no report, but the report path may still
+// hold the file of an earlier scan. Left in place, that stale file is uploaded
+// as the current result and reports findings that this scan did not make.
+func TestCloseWithoutFindingsRemovesStaleReport(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.sarif")
+	require.NoError(t, os.WriteFile(path, []byte(`{"version":"2.1.0","runs":[{"results":[{"ruleId":"stale-finding"}]}]}`), 0o644))
+
+	exp, err := New(&Options{File: path})
+	require.NoError(t, err)
+	require.NoError(t, exp.Close())
+
+	_, statErr := os.Stat(path)
+	require.True(t, os.IsNotExist(statErr), "the report of an earlier scan must not survive a scan with no findings")
+}
+
+func TestCloseWithoutFindingsKeepsDevicePath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses /dev/null")
+	}
+	before, err := os.Lstat("/dev/null")
+	if err != nil {
+		t.Skip("/dev/null is not available")
+	}
+
+	exp, err := New(&Options{File: "/dev/null"})
+	require.NoError(t, err)
+	require.NoError(t, exp.Close())
+
+	after, err := os.Lstat("/dev/null")
+	require.NoError(t, err, "the device node must not be removed")
+	require.True(t, os.SameFile(before, after))
+}
+
+// A scan writing to /dev/stdout must not remove the file stdout was redirected
+// to. On Linux /dev/stdout follows /proc/self/fd to the regular redirect target,
+// and on macOS it follows /dev/fd, so the target looks like a stale report.
+func TestCloseWithoutFindingsKeepsRedirectedStdout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses /dev/stdout")
+	}
+	if _, err := os.Stat("/dev/stdout"); err != nil {
+		t.Skip("/dev/stdout is not available")
+	}
+	if os.Getenv("NUCLEI_TEST_REDIRECTED_STDOUT") == "1" {
+		exp, err := New(&Options{File: "/dev/stdout"})
+		require.NoError(t, err)
+		require.NoError(t, exp.Close())
+		return
+	}
+
+	out := filepath.Join(t.TempDir(), "results.txt")
+	file, err := os.Create(out)
+	require.NoError(t, err)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCloseWithoutFindingsKeepsRedirectedStdout$")
+	cmd.Env = append(os.Environ(), "NUCLEI_TEST_REDIRECTED_STDOUT=1")
+	cmd.Stdout = file
+	cmd.Stderr = file
+	runErr := cmd.Run()
+	require.NoError(t, file.Close())
+	require.NoError(t, runErr)
+	_, statErr := os.Stat(out)
+	require.NoError(t, statErr, "the file stdout was redirected to must stay in place")
+}
+
+// A symlinked report path has to lose the report it points at, not the link:
+// removing the link would leave the stale findings at the target and the next
+// scan with findings would never reach that target again.
+func TestCloseWithoutFindingsRemovesStaleReportBehindASymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs a privilege the Windows runner does not grant")
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "artifacts", "report.sarif")
+	require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o755))
+	require.NoError(t, os.WriteFile(target, []byte(`{"version":"2.1.0","runs":[{"results":[{"ruleId":"stale-finding"}]}]}`), 0o644))
+	link := filepath.Join(dir, "report.sarif")
+	require.NoError(t, os.Symlink(target, link))
+
+	exp, err := New(&Options{File: link})
+	require.NoError(t, err)
+	require.NoError(t, exp.Close())
+
+	_, statErr := os.Stat(target)
+	require.True(t, os.IsNotExist(statErr), "the stale report behind the link must be removed")
+	_, linkErr := os.Lstat(link)
+	require.NoError(t, linkErr, "the link itself must stay in place")
+	dest, err := os.Readlink(link)
+	require.NoError(t, err)
+	require.Equal(t, target, dest)
+}
+
 func TestClose_ReportFileURI(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("checks a unix file URI")
@@ -634,4 +727,182 @@ func TestExport_Concurrency(t *testing.T) {
 	var log upstream.SarifLog
 	require.NoError(t, json.Unmarshal(bin, &log))
 	require.Len(t, log.Runs[0].Result, workers)
+}
+
+// A '..' that follows a symlinked directory names the file the kernel names, not
+// the one a lexical clean would: here the report is b/report.sarif, and
+// a/report.sarif is a link to a device that must not be mistaken for it.
+func TestCloseWithoutFindingsResolvesADirectorySymlinkBeforeDotDot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs a privilege the Windows runner does not grant")
+	}
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "a"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "b", "nested"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join("..", "b", "nested"), filepath.Join(dir, "a", "link")))
+
+	stale := filepath.Join(dir, "b", "report.sarif")
+	require.NoError(t, os.WriteFile(stale, []byte(`{"version":"2.1.0","runs":[{"results":[{"ruleId":"stale-finding"}]}]}`), 0o644))
+	unrelated := filepath.Join(dir, "a", "report.sarif")
+	require.NoError(t, os.Symlink(os.DevNull, unrelated))
+
+	// Not filepath.Join: that would collapse the '..' before the filesystem sees
+	// the symlink it follows.
+	configured := dir + string(filepath.Separator) + "a" + string(filepath.Separator) + "link" +
+		string(filepath.Separator) + ".." + string(filepath.Separator) + "report.sarif"
+
+	exp, err := New(&Options{File: configured})
+	require.NoError(t, err)
+	require.NoError(t, exp.Close())
+
+	_, statErr := os.Stat(stale)
+	require.True(t, os.IsNotExist(statErr), "the report the configured path names must be removed")
+	_, linkErr := os.Lstat(unrelated)
+	require.NoError(t, linkErr, "the unrelated link must be left in place")
+}
+
+// A descriptor reached through a symlinked directory is the same stream as the
+// descriptor itself, so it is not a stale report either.
+func TestCloseWithoutFindingsKeepsADescriptorBehindASymlinkedDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses /proc/self/fd")
+	}
+	if _, err := os.Stat("/proc/self/fd"); err != nil {
+		t.Skip("/proc/self/fd is not available")
+	}
+
+	file, err := os.Create(filepath.Join(t.TempDir(), "results.txt"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = file.Close() })
+
+	dir := t.TempDir()
+	require.NoError(t, os.Symlink("/proc/self/fd", filepath.Join(dir, "fds")))
+
+	exp, err := New(&Options{File: filepath.Join(dir, "fds", fmt.Sprintf("%d", file.Fd()))})
+	require.NoError(t, err)
+	require.NoError(t, exp.Close())
+
+	_, statErr := os.Stat(file.Name())
+	require.NoError(t, statErr, "the file the descriptor points at must stay in place")
+}
+
+func TestIsDevicePathRecognizesEveryDescriptorName(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows path cannot name /proc, and Clean rewrites its separators")
+	}
+	pid := os.Getpid()
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{path: "/proc/self/fd/1", want: true},
+		{path: fmt.Sprintf("/proc/%d/fd/1", pid), want: true},
+		{path: "/proc/thread-self/fd/1", want: true},
+		{path: "/proc/self/task/1234/fd/1", want: true},
+		{path: fmt.Sprintf("/proc/%d/task/1234/fd/1", pid), want: true},
+		{path: "/proc/self/status", want: false},
+		{path: "/proc/self/task/1234/status", want: false},
+		{path: "/proc/self/task/notanumber/fd/1", want: false},
+	}
+	for _, test := range cases {
+		require.Equal(t, test.want, isDevicePath(test.path), "isDevicePath(%q)", test.path)
+	}
+}
+
+func TestIsDevicePathPreservesAChainPastItsHopLimit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs a privilege the Windows runner does not grant")
+	}
+	dir := t.TempDir()
+	last := filepath.Join(dir, "link-0")
+	require.NoError(t, os.Symlink(os.DevNull, last))
+	for i := 1; i <= 41; i++ {
+		link := filepath.Join(dir, fmt.Sprintf("link-%d", i))
+		require.NoError(t, os.Symlink(last, link))
+		last = link
+	}
+	require.True(t, isDevicePath(last), "a chain the check cannot classify is preserved, not cleaned")
+}
+
+func TestCloseWithoutFindingsKeepsALinkWhoseTargetIsGone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs a privilege the Windows runner does not grant")
+	}
+	dir := t.TempDir()
+	link := filepath.Join(dir, "report.sarif")
+	require.NoError(t, os.Symlink(filepath.Join(dir, "missing", "report.sarif"), link))
+
+	// New refuses a path it cannot write, so it is given a writable one and
+	// the configured path is swapped in afterwards: Close is what this case is
+	// about.
+	exp, err := New(&Options{File: filepath.Join(dir, "writable.sarif")})
+	require.NoError(t, err)
+	exp.options.File = link
+	require.NoError(t, exp.Close())
+
+	dest, err := os.Readlink(link)
+	require.NoError(t, err, "the configured link must survive cleanup")
+	require.Equal(t, filepath.Join(dir, "missing", "report.sarif"), dest)
+}
+
+// A configured report link can name a stream through a relative target whose
+// directory parts hold a symlink. The target is resolved the way the kernel
+// resolves it, so the descriptor is recognised and the file behind it survives.
+func TestCloseWithoutFindingsKeepsADescriptorBehindARelativeTarget(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the descriptor paths this covers are Linux-specific")
+	}
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a")
+	b := filepath.Join(dir, "b")
+	require.NoError(t, os.MkdirAll(a, 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(b, "nested"), 0o755))
+	stream, err := os.Create(filepath.Join(dir, "stdout-target"))
+	require.NoError(t, err)
+	defer func() { _ = stream.Close() }()
+	require.NoError(t, os.Symlink(fmt.Sprintf("/proc/self/fd/%d", stream.Fd()), filepath.Join(b, "device")))
+	require.NoError(t, os.Symlink("../b/nested", filepath.Join(a, "link")))
+	report := filepath.Join(a, "report.sarif")
+	require.NoError(t, os.Symlink("link/../device", report))
+
+	exp, err := New(&Options{File: filepath.Join(dir, "writable.sarif")})
+	require.NoError(t, err)
+	exp.options.File = report
+	require.NoError(t, exp.Close())
+
+	_, statErr := os.Stat(filepath.Join(dir, "stdout-target"))
+	require.NoError(t, statErr, "the file behind the descriptor must survive cleanup")
+}
+
+// The same layout with an absolute target: the directory parts of the target
+// hold a symlink and a '..', so the descriptor is only reached when they are
+// resolved the way the kernel resolves them.
+func TestCloseWithoutFindingsKeepsADescriptorBehindAnAbsoluteTarget(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the descriptor paths this covers are Linux-specific")
+	}
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a")
+	b := filepath.Join(dir, "b")
+	require.NoError(t, os.MkdirAll(a, 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(b, "nested"), 0o755))
+	stream, err := os.Create(filepath.Join(dir, "stdout-target"))
+	require.NoError(t, err)
+	defer func() { _ = stream.Close() }()
+	require.NoError(t, os.Symlink(fmt.Sprintf("/proc/self/fd/%d", stream.Fd()), filepath.Join(b, "device")))
+	require.NoError(t, os.Symlink("../b/nested", filepath.Join(a, "link")))
+	report := filepath.Join(a, "report.sarif")
+	sep := string(filepath.Separator)
+	// The target is written as it would be by hand, so the '..' is still there:
+	// filepath.Join would collapse it before the link is ever followed.
+	require.NoError(t, os.Symlink(a+sep+"link"+sep+".."+sep+"device", report))
+	require.True(t, isDevicePath(report), "the descriptor behind the absolute target is recognised")
+
+	exp, err := New(&Options{File: filepath.Join(dir, "writable.sarif")})
+	require.NoError(t, err)
+	exp.options.File = report
+	require.NoError(t, exp.Close())
+
+	_, statErr := os.Stat(filepath.Join(dir, "stdout-target"))
+	require.NoError(t, statErr, "the file behind the descriptor must survive cleanup")
 }

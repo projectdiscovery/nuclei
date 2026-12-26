@@ -681,8 +681,12 @@ func TestReadServerMessageBoundsMessageSize(t *testing.T) {
 		msg, err := exchange(t, func(conn net.Conn) {
 			_ = ws.WriteFrame(conn, ws.NewPingFrame([]byte("p")))
 			// the client has to answer the ping before it reads on
-			pong, err := ws.ReadFrame(conn)
-			if err != nil || pong.Header.OpCode != ws.OpPong {
+			pong, err := ws.ReadHeader(conn)
+			if err != nil || pong.OpCode != ws.OpPong {
+				return
+			}
+			// consume the payload so the connection is not reset when it closes
+			if _, err := io.CopyN(io.Discard, conn, pong.Length); err != nil {
 				return
 			}
 			_ = wsutil.WriteServerMessage(conn, ws.OpText, []byte("pong-ok"))

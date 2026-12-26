@@ -139,7 +139,8 @@ func TestExecuteRunsLLMExtractorWhenTemplateHasNoMatchers(t *testing.T) {
 // already be seeded on the caller's event so MatchLLM and AttachLLMAudits share
 // the same inner map through that shallow copy.
 func TestExecuteKeepsLLMAuditOnCallerEventAcrossDynamicMerge(t *testing.T) {
-	audit := &matchers.LLMAudit{Verdict: "yes", Confidence: 0.9}
+	confidence := 0.9
+	audit := &matchers.LLMAudit{Verdict: "yes", Confidence: &confidence}
 	ops := &Operators{
 		Matchers: []*matchers.Matcher{llmMatcher("stack-trace")},
 		Extractors: []*extractors.Extractor{{
