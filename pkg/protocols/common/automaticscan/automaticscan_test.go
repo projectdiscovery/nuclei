@@ -145,6 +145,26 @@ func TestCollectTagsKeepsEveryBlocksMatcherName(t *testing.T) {
 	require.Contains(t, tags, "php")
 }
 
+// A clustered detection reports the cluster wrapper as the template it ran, so
+// the product tag has to be read against the result's own template instead.
+func TestCollectTagsUsesTheResultsTemplate(t *testing.T) {
+	wrapper := &templates.Template{ID: "cluster-http", Info: model.Info{Name: ""}}
+	resultInfo := model.Info{Name: "Apache Tomcat Detect", Tags: stringslice.StringSlice{Value: []string{"apache", "tomcat", "tech"}}}
+	event := &output.InternalWrappedEvent{
+		Results: []*output.ResultEvent{{
+			TemplateID: "apache-tomcat-detect",
+			Info:       resultInfo,
+		}},
+		OperatorsResult: &operators.Result{Matched: true, Matches: map[string][]string{}},
+	}
+	tags := map[string]struct{}{}
+	collectTags(event, wrapper, tags)
+
+	require.Contains(t, tags, "apache", "the result's template names the product")
+	require.Contains(t, tags, "tomcat")
+	require.NotContains(t, tags, "tech")
+}
+
 // A tag names the product the template is for when it is one of the words the
 // template's id or name is built from, not when it merely appears inside one.
 func TestTagNamesTemplate(t *testing.T) {

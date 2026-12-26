@@ -378,9 +378,6 @@ func collectTags(event *output.InternalWrappedEvent, template *templates.Templat
 	if template == nil {
 		return
 	}
-	// a tag is kept when the template's own id or name carries it, which is the
-	// product the template is written for
-	name := template.Info.Name
 	for _, result := range event.Results {
 		if result == nil {
 			continue
@@ -390,12 +387,24 @@ func collectTags(event *output.InternalWrappedEvent, template *templates.Templat
 		if result.MatcherName != "" {
 			tags[result.MatcherName] = struct{}{}
 		}
+		// A clustered detection reports the cluster wrapper as the template, so
+		// the id and name have to come from the result: the wrapper is named
+		// "cluster-" and has no name, and neither carries the product.
+		id, name := template.ID, template.Info.Name
+		if result.TemplateID != "" {
+			id = result.TemplateID
+		}
+		if result.Info.Name != "" {
+			name = result.Info.Name
+		}
+		// a tag is kept when the template's own id or name carries it, which is
+		// the product the template is written for
 		for _, tag := range result.Info.Tags.ToSlice() {
 			if _, role := roleTags[strings.ToLower(tag)]; role {
 				// a role tag names what the template does, not what it found
 				continue
 			}
-			if !tagNamesTemplate(template.ID, name, tag) {
+			if !tagNamesTemplate(id, name, tag) {
 				continue
 			}
 			tags[tag] = struct{}{}
