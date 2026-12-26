@@ -156,6 +156,16 @@ func isTemplateURL(path string) bool {
 	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
 
+// WorkflowStepPath returns the path a step's template is loaded from: the step's
+// own path when the catalog finds it, and otherwise the path resolved against
+// the workflow file that names it.
+func WorkflowStepPath(cat catalog.Catalog, workflowPath, stepPath string) string {
+	if cat == nil || !catalogFindsTemplate(cat, stepPath) {
+		return stepPathFromWorkflow(workflowPath, stepPath)
+	}
+	return stepPath
+}
+
 // catalogFindsTemplate reports whether the catalog resolves a template path to
 // at least one file. The scan filters are not applied here: a template they drop
 // still counts as found.
@@ -195,11 +205,7 @@ func parseWorkflowTemplate(workflowPath string, workflow *workflows.WorkflowTemp
 		// catalog is asked first, so a step the filters drop is still found and
 		// is never resolved against the workflow, which would load a template
 		// the filters excluded or log an error for a path that never existed.
-		stepPath := workflow.Template
-		if options.Catalog == nil || !catalogFindsTemplate(options.Catalog, stepPath) {
-			stepPath = stepPathFromWorkflow(workflowPath, stepPath)
-		}
-		paths = loader.GetTemplatePaths([]string{stepPath}, noValidate)
+		paths = loader.GetTemplatePaths([]string{WorkflowStepPath(options.Catalog, workflowPath, workflow.Template)}, noValidate)
 	}
 	if len(paths) == 0 {
 		return nil
