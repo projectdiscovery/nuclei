@@ -204,14 +204,21 @@ func TestPreProcessIncludesYmlFile(t *testing.T) {
 	restoreSandboxState(t)
 
 	dir := t.TempDir()
+	grandchildPath := filepath.Join(dir, "grandchild.yaml")
+	require.NoError(t, os.WriteFile(grandchildPath, []byte("  second:\n    - other\n"), 0o600))
 	childPath := filepath.Join(dir, "child.yml")
-	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+	childContent := fmt.Sprintf("payloads:\n  name:\n    - value\n  # !include:%s\n", grandchildPath)
+	require.NoError(t, os.WriteFile(childPath, []byte(childContent), 0o600))
 
 	out, err := PreProcess([]byte(fmt.Sprintf("# !include:%s\nid: root\n", childPath)), filepath.Join(dir, "root.yaml"))
 	require.NoError(t, err)
 	require.NotContains(t, string(out), "# !include:")
 	require.Contains(t, string(out), "payloads:")
 	require.Contains(t, string(out), "- value")
+	// the directive inside the included .yml file is expanded as well, so a
+	// .yml include keeps the nested, circular and depth checks
+	require.Contains(t, string(out), "second:")
+	require.Contains(t, string(out), "- other")
 }
 
 // TestPreProcessAcceptsDirectiveSpellings guards the directive pattern: the
@@ -461,4 +468,42 @@ func TestPreProcessIncludesPathWithHash(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(out), "!include:")
 	require.Contains(t, string(out), "- value")
+}
+
+// TestPreProcessRejectsDirectiveAfterAStructureMarker guards a directive that
+// shares its line with a list dash or a mapping key: the text there is a
+// comment, so the include cannot be expanded where it stands. It used to be
+// expanded with the marker as the per-line prefix, and dropping it silently
+// loads a template with a null value where the included content was asked for.
+func TestPreProcessRejectsDirectiveAfterAStructureMarker(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	usersPath := filepath.Join(dir, "users.yaml")
+	require.NoError(t, os.WriteFile(usersPath, []byte("admin\nroot\n"), 0o600))
+
+	for _, source := range []string{
+		fmt.Sprintf("user:\n  - # !include:%s\n", usersPath),
+		fmt.Sprintf("user: # !include:%s\n", usersPath),
+	} {
+		_, err := PreProcess([]byte(source), filepath.Join(dir, "root.yaml"))
+		require.Errorf(t, err, "directive in %q was not reported", source)
+		require.Contains(t, err.Error(), "must be on a line of its own")
+	}
+}
+
+// TestPreProcessLeavesDirectiveTextAfterAKeyAlone keeps the case that is text
+// rather than a directive: a comment after a value is not a marker followed by
+// a directive, and it stays where it is.
+func TestPreProcessLeavesDirectiveTextAfterAKeyAlone(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+
+	source := fmt.Sprintf("info:\n  description: use # !include:%s in a value\n", childPath)
+	out, err := PreProcess([]byte(source), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, source, string(out))
 }

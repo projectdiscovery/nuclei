@@ -22,6 +22,14 @@ import (
 // a path with spaces in it and a comment after it are both understood.
 var reImportsPattern = regexp.MustCompile(`(?m)^([ \t]*)#[ \t]*!include:(.*)$`)
 
+// reInlineImportsPattern matches a directive that shares its line with a YAML
+// structure marker: a list dash or a mapping key, with the directive written as
+// the comment after it. Such a directive names a template file but is not on a
+// line of its own, so it cannot be expanded where it stands: expanding it would
+// splice the included lines under the marker, and ignoring it would load a
+// template with a null value where the include was asked for.
+var reInlineImportsPattern = regexp.MustCompile(`(?m)^[ \t]*(?:-[ \t]+|[^#\n]*?:[ \t]+)#[ \t]*!include:(.*)$`)
+
 // includeFileExtensions are the extensions an include directive may name.
 // nuclei loads both .yaml and .yml templates, so both are valid include
 // targets; a directive naming anything else is left untouched.
@@ -49,6 +57,25 @@ var TemplateBaseDirProvider func() string
 // to validate them.
 func PreProcess(data []byte, templatePath string) ([]byte, error) {
 	return preProcess(data, templatePath, make(map[string]struct{}), 0)
+}
+
+// rejectInlineDirectives rejects a directive written after a list dash or a
+// mapping key on the same line. The text there is a comment, not text inside a
+// value, so a template that carries one asks for an include and cannot have it;
+// saying so is better than loading a template that silently has a null value
+// where the included content was meant to be.
+func rejectInlineDirectives(data []byte) error {
+	for _, match := range reInlineImportsPattern.FindAllSubmatchIndex(data, -1) {
+		if len(match) < 4 || match[2] < 0 {
+			continue
+		}
+		if _, ok := includePathFromDirective(data[match[2]:match[3]]); !ok {
+			continue
+		}
+		line := 1 + bytes.Count(data[:match[0]], []byte("\n"))
+		return errkit.Newf("include directive on line %d must be on a line of its own, not after a list dash or a mapping key", line)
+	}
+	return nil
 }
 
 // includeDirective is one include directive of a template: where its line starts
@@ -160,6 +187,10 @@ func preProcess(data []byte, templatePath string, includeStack map[string]struct
 
 	if len(directives) > 0 && StrictSyntax {
 		return data, errors.New("include directive preprocessing is disabled")
+	}
+
+	if err := rejectInlineDirectives(data); err != nil {
+		return nil, err
 	}
 
 	if len(directives) == 0 {
