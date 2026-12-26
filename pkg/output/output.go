@@ -815,8 +815,8 @@ func TruncateResponse(response string, limit int) string {
 	if !utf8.RuneStart(response[limit]) {
 		for start := limit - 1; start >= 0 && start >= limit-3; start-- {
 			if utf8.RuneStart(response[start]) {
-				r, size := utf8.DecodeRuneInString(response[start:])
-				if r != utf8.RuneError && start+size > limit {
+				// an invalid byte has size 1, so it never reaches past limit
+				if _, size := utf8.DecodeRuneInString(response[start:]); start+size > limit {
 					return response[:start]
 				}
 				break

@@ -250,6 +250,12 @@ func TestTruncateResponseUTF8AndBinary(t *testing.T) {
 	require.Equal(t, "HTTP/1.1 ", TruncateResponse(utf8Resp, 11))
 	require.Equal(t, "HTTP/1.1 €", TruncateResponse(utf8Resp, 12))
 
+	// a literal U+FFFD is a character too, although it decodes to utf8.RuneError
+	replacementResp := "HTTP/1.1 \uFFFD"
+	require.Equal(t, "HTTP/1.1 ", TruncateResponse(replacementResp+"x", 10))
+	require.Equal(t, "HTTP/1.1 ", TruncateResponse(replacementResp+"x", 11))
+	require.Equal(t, replacementResp, TruncateResponse(replacementResp+"x", 12))
+
 	// Binary data: non-UTF-8 bytes retain byte-based limit
 	binaryResp := "HTTP/1.1 \x80\x81\x82\x83"
 	require.Equal(t, "HTTP/1.1 \x80\x81", TruncateResponse(binaryResp, 11))
