@@ -239,10 +239,12 @@ func eventResponse(event output.InternalEvent) string {
 	return types.ToString(event["all_headers"]) + types.ToString(event["body"])
 }
 
+// truncateResponse cuts response to -response-size-save: 0 saves no response,
+// and a negative size saves all of it.
 func (request *Request) truncateResponse(response interface{}) string {
-	responseString := types.ToString(response)
-	if len(responseString) > request.options.Options.ResponseSaveSize {
-		return responseString[:request.options.Options.ResponseSaveSize]
+	limit := request.options.Options.ResponseSaveSize
+	if limit == 0 {
+		return ""
 	}
-	return responseString
+	return output.TruncateResponse(types.ToString(response), limit)
 }

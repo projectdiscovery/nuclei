@@ -418,7 +418,7 @@ func (w *StandardWriter) Write(event *ResultEvent) error {
 		*field.Value = redactWithSet(*field.Value, patterns)
 	}
 	if w.responseSaveSize > 0 && len(event.Response) > w.responseSaveSize && event.Type == "http" {
-		event.Response = truncateResponse(event.Response, w.responseSaveSize)
+		event.Response = TruncateResponse(event.Response, w.responseSaveSize)
 	}
 
 	event.Timestamp = time.Now()
@@ -760,7 +760,7 @@ func (w *StandardWriter) WriteFailure(wrappedEvent *InternalWrappedEvent) error 
 	// does for an http match
 	response := types.ToString(event["response"])
 	if w.responseSaveSize > 0 && len(response) > w.responseSaveSize && types.ToString(event["type"]) == "http" {
-		response = truncateResponse(response, w.responseSaveSize)
+		response = TruncateResponse(response, w.responseSaveSize)
 	}
 	if types.ToString(event["ip"]) != "" {
 		fields.Ip = types.ToString(event["ip"])
@@ -804,19 +804,19 @@ func (w *StandardWriter) encodeTemplate(templatePath string) string {
 	return ""
 }
 
-// truncateResponse slices response to limit. If limit lands inside a multi-byte
-// UTF-8 code point in a valid text response, it backs up so JSON serialization
-// does not replace incomplete bytes with U+FFFD. For binary responses, it
-// retains the byte limit.
-func truncateResponse(response string, limit int) string {
+// TruncateResponse slices response to limit, or returns it whole when limit is
+// not positive. If limit lands inside a multi-byte UTF-8 code point in a valid
+// text response, it backs up so JSON serialization does not replace incomplete
+// bytes with U+FFFD. For binary responses, it retains the byte limit.
+func TruncateResponse(response string, limit int) string {
 	if limit <= 0 || len(response) <= limit {
 		return response
 	}
 	if !utf8.RuneStart(response[limit]) {
 		for start := limit - 1; start >= 0 && start >= limit-3; start-- {
 			if utf8.RuneStart(response[start]) {
-				r, size := utf8.DecodeRuneInString(response[start:])
-				if r != utf8.RuneError && start+size > limit {
+				// an invalid byte has size 1, so it never reaches past limit
+				if _, size := utf8.DecodeRuneInString(response[start:]); start+size > limit {
 					return response[:start]
 				}
 				break
