@@ -271,7 +271,9 @@ func TestPreProcessErrorsOnMissingInclude(t *testing.T) {
 	_, err := PreProcess([]byte(fmt.Sprintf("# !include:%s\nid: root\n", missingPath)), filepath.Join(dir, "root.yaml"))
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "does not exist")
-	require.Contains(t, err.Error(), missingPath)
+	// the error names the file it resolved to; the base name is compared because
+	// a Windows path is quoted with its backslashes escaped in the message
+	require.Contains(t, err.Error(), filepath.Base(missingPath))
 }
 
 // TestPreProcessKeepsNonTemplateIncludes documents the deliberate boundary: a
@@ -441,4 +443,22 @@ func TestPreProcessCommentDoesNotMakeAnInclude(t *testing.T) {
 		require.NoErrorf(t, err, "directive %q stopped the template from loading", source)
 		require.Equal(t, source, string(out))
 	}
+}
+
+// TestPreProcessIncludesPathWithHash guards a name that carries a '#' of its
+// own: only a '#' that follows a space and is followed by one, or that comes
+// after a name that already ends in a template extension, starts a comment.
+func TestPreProcessIncludesPathWithHash(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	childDir := filepath.Join(dir, "parts #1")
+	require.NoError(t, os.MkdirAll(childDir, 0o700))
+	childPath := filepath.Join(childDir, "child.yaml")
+	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+
+	out, err := PreProcess([]byte(fmt.Sprintf("# !include:%s\nid: root\n", childPath)), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.NotContains(t, string(out), "!include:")
+	require.Contains(t, string(out), "- value")
 }

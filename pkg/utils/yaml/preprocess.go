@@ -98,12 +98,42 @@ func includePathFromDirective(rest []byte) (string, bool) {
 	// whatever it says: a comment that mentions a template file does not make
 	// this directive an include of that file.
 	if index := trailingCommentIndex(line); index >= 0 {
-		line = strings.TrimRight(line[:index], " \t")
+		return templateNameEndingAt(strings.TrimRight(line[:index], " \t"))
 	}
+	return templateNameEndingAt(line)
+}
 
-	// the name ends at its extension, so "data.yml.txt" names no template file
-	// and a name that carries the extension of a template inside it is not cut
-	// short of it.
+// trailingCommentIndex returns the index of a comment written after the name of
+// a directive, or -1 when the line carries none.
+//
+// A '#' starts a comment when a space or a tab comes before it and either a
+// space or a tab comes after it, or the text before it already names a template
+// file. The last case is what a comment written without a space after the '#'
+// looks like, and the first is what tells a comment from a name that carries a
+// '#' of its own, such as "parts #1/child.yaml".
+func trailingCommentIndex(line string) int {
+	for index := 1; index < len(line); index++ {
+		if line[index] != '#' {
+			continue
+		}
+		if line[index-1] != ' ' && line[index-1] != '\t' {
+			continue
+		}
+		if index+1 < len(line) && (line[index+1] == ' ' || line[index+1] == '\t') {
+			return index
+		}
+		if _, ok := templateNameEndingAt(strings.TrimRight(line[:index], " \t")); ok {
+			return index
+		}
+	}
+	return -1
+}
+
+// templateNameEndingAt returns the template file the text names, when a template
+// extension ends it or is followed by a space or a tab. "data.yml.txt" names no
+// template file, and a name that carries an extension inside it is not cut short
+// of the extension that ends it.
+func templateNameEndingAt(line string) (string, bool) {
 	end := -1
 	for _, extension := range includeFileExtensions {
 		index := strings.LastIndex(line, extension)
@@ -122,18 +152,6 @@ func includePathFromDirective(rest []byte) (string, bool) {
 		return "", false
 	}
 	return line[:end], true
-}
-
-// trailingCommentIndex returns the index of a comment written after the name of
-// a directive: a '#' that follows a space or a tab. A '#' inside a name is part
-// of the name, so a name with no space before it is left alone.
-func trailingCommentIndex(line string) int {
-	for index := 1; index < len(line); index++ {
-		if line[index] == '#' && (line[index-1] == ' ' || line[index-1] == '\t') {
-			return index
-		}
-	}
-	return -1
 }
 
 func preProcess(data []byte, templatePath string, includeStack map[string]struct{}, depth int) ([]byte, error) {
