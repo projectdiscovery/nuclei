@@ -67,6 +67,34 @@ dns_lookup_kdc = true
 		client.SetConfig(&Config{ip: "127.0.0.1", timeout: 1})
 	})
 
+	t.Run("normalizes portless IPv6 KDC entries to port 88", func(t *testing.T) {
+		vm := goja.New()
+		require.NoError(t, vm.Set("NewKerberosClientFromString", NewKerberosClientFromString))
+
+		val, err := vm.RunString(`
+			NewKerberosClientFromString(` + "`" + `
+[libdefaults]
+default_realm = EXAMPLE.COM
+[realms]
+EXAMPLE.COM = {
+  kdc = [2001:db8::10]
+  kdc = 2001:db8::11
+  kdc = [2001:db8::12]:8888
+}
+` + "`" + `);
+		`)
+		require.NoError(t, err)
+
+		client, ok := val.Export().(*Client)
+		require.True(t, ok)
+		require.Len(t, client.Krb5Config.Realms, 1)
+		require.Equal(t, []string{
+			"[2001:db8::10]:88",
+			"[2001:db8::11]:88",
+			"[2001:db8::12]:8888",
+		}, client.Krb5Config.Realms[0].KDC)
+	})
+
 	t.Run("falls back to first realm when default_realm is omitted", func(t *testing.T) {
 		vm := goja.New()
 		require.NoError(t, vm.Set("NewKerberosClientFromString", NewKerberosClientFromString))
@@ -257,6 +285,37 @@ dns_lookup_kdc = true
 		})
 		require.Nil(t, effective)
 		require.ErrorContains(t, err, "dns lookup failed")
+	})
+
+	t.Run("duplicate realm block uses last block matching gokrb5 GetKDCs", func(t *testing.T) {
+		cfg, err := kconfig.NewFromString(`
+[libdefaults]
+default_realm = EXAMPLE.COM
+dns_lookup_kdc = true
+[realms]
+EXAMPLE.COM = {
+  kdc = 93.184.216.34:88
+}
+EXAMPLE.COM = {
+  default_domain = example.com
+}
+`)
+		require.NoError(t, err)
+
+		vm := goja.New()
+		vm.SetContextValue("executionId", execID)
+		c := &Client{nj: utils.NewNucleiJS(vm), Krb5Config: cfg, Realm: "EXAMPLE.COM"}
+
+		effective, err := c.serviceTicketConfig(execID, func(realm string, tcp bool) (int, map[int]string, error) {
+			require.Equal(t, "EXAMPLE.COM", realm)
+			return 1, map[int]string{1: "93.184.216.35:88"}, nil
+		})
+		require.NoError(t, err)
+		require.False(t, effective.LibDefaults.DNSLookupKDC)
+
+		_, kdcs, err := effective.GetKDCs("EXAMPLE.COM", true)
+		require.NoError(t, err)
+		require.Equal(t, map[int]string{1: "93.184.216.35:88"}, kdcs)
 	})
 
 	t.Run("blocks blacklisted KDC returned by discovery", func(t *testing.T) {

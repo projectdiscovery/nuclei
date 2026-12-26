@@ -181,6 +181,16 @@ func NewKerberosClientFromString(call goja.FunctionCall, runtime *goja.Runtime) 
 	config, err := kconfig.NewFromString(cfg)
 	nj.HandleError(err, "failed to parse krb5 config")
 
+	for i := range config.Realms {
+		for j, kdc := range config.Realms[i].KDC {
+			if kdc == "" {
+				continue
+			}
+			host, port := splitController(kdc)
+			config.Realms[i].KDC[j] = net.JoinHostPort(host, port)
+		}
+	}
+
 	realm := config.LibDefaults.DefaultRealm
 	if realm == "" {
 		for _, r := range config.Realms {
@@ -339,7 +349,7 @@ func (c *Client) serviceTicketConfig(executionId string, getKDCs func(realm stri
 	realmIdx := -1
 	hasStaticKDC := false
 	for i, r := range effectiveCfg.Realms {
-		if realmIdx < 0 && r.Realm == c.Realm {
+		if r.Realm == c.Realm {
 			realmIdx = i
 			hasStaticKDC = len(r.KDC) > 0
 		}
