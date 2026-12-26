@@ -147,6 +147,11 @@ func (f *FlowExecutor) protocolResultCallback(req protocols.Request, matcherStat
 			// Note: flow specific implicit behaviours should be handled here
 			// before logging the event
 			f.ctx.LogEvent(result)
+			// a global matcher reports its own result for this response, it says
+			// nothing about whether the request of this template matched
+			if result.IsGlobalMatch() {
+				return
+			}
 			// export dynamic values from operators (i.e internal:true)
 			// add add it to template context
 			// this is a conflicting behaviour with iterate-all

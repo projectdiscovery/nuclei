@@ -56,6 +56,9 @@ type session struct {
 
 	previousGlobals map[string]savedGlobal
 
+	unhandledRejections map[*goja.Promise]goja.Value
+	unhandledOrder      []*goja.Promise
+
 	resultChan chan gojaRunResult
 	state      sessionState
 
@@ -211,6 +214,7 @@ func (s *session) prepareCommon() {
 	s.commonPrepared = true
 
 	s.config.runtime.ClearInterrupt()
+	s.config.runtime.SetPromiseRejectionTracker(s.trackPromiseRejection)
 	saved, ok := defineExecutionGlobal(s.config.runtime, "template", s.config.args.TemplateCtx)
 	s.rememberPreviousGlobal("template", saved, ok)
 	for k, v := range s.config.args.Args {
@@ -244,13 +248,36 @@ func (s *session) start() {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
+				if interrupted, ok := r.(*goja.InterruptedError); ok {
+					s.resultChan <- gojaRunResult{err: interrupted}
+					return
+				}
 				s.resultChan <- gojaRunResult{err: fmt.Errorf("panic: %s", r)}
 			}
 		}()
 
 		result, err := s.config.runtime.RunProgram(s.config.program)
+		if err == nil {
+			// A script may end on a promise, or leave a rejected one behind
+			// when its value is discarded (the IIFE mode used by pooled
+			// scripts does this). goja drains its job queue before the run
+			// returns, so settle the returned promise and report any
+			// rejection no handler observed.
+			result, err = s.settleResult(result)
+		}
 		s.resultChan <- gojaRunResult{result: result, err: err}
 	}()
+}
+
+func (s *session) settleResult(value goja.Value) (goja.Value, error) {
+	settled, err := settleScriptResult(s.config.runtime, value)
+	if err != nil {
+		return nil, err
+	}
+	if reason, ok := s.unhandledRejection(); ok {
+		return nil, rejectedPromiseError(s.config.runtime, reason)
+	}
+	return settled, nil
 }
 
 func (s *session) wait() (gojaRunResult, error) {
@@ -295,6 +322,7 @@ func (s *session) cleanupCommon() {
 		return
 	}
 	s.commonCleaned = true
+	s.config.runtime.SetPromiseRejectionTracker(nil)
 
 	for name, saved := range s.previousGlobals {
 		// restore only a stale lexical binding the argument still holds: a
@@ -319,6 +347,40 @@ func (s *session) cleanupCommon() {
 	s.config.runtime.RemoveContextValue("timeoutVariants")
 	s.config.runtime.RemoveContextValue("proxyURL")
 	s.config.runtime.RemoveContextValue("customHeaders")
+}
+
+func (s *session) trackPromiseRejection(promise *goja.Promise, operation goja.PromiseRejectionOperation) {
+	switch operation {
+	case goja.PromiseRejectionReject:
+		if s.unhandledRejections == nil {
+			s.unhandledRejections = make(map[*goja.Promise]goja.Value)
+		}
+		if _, exists := s.unhandledRejections[promise]; !exists {
+			s.unhandledRejections[promise] = promise.Result()
+			s.unhandledOrder = append(s.unhandledOrder, promise)
+		}
+	case goja.PromiseRejectionHandle:
+		delete(s.unhandledRejections, promise)
+		for i, ordered := range s.unhandledOrder {
+			if ordered == promise {
+				copy(s.unhandledOrder[i:], s.unhandledOrder[i+1:])
+				s.unhandledOrder[len(s.unhandledOrder)-1] = nil
+				s.unhandledOrder = s.unhandledOrder[:len(s.unhandledOrder)-1]
+				break
+			}
+		}
+	}
+}
+
+// unhandledRejection returns the reason of the first rejected promise the
+// script never attached a handler to, if any.
+func (s *session) unhandledRejection() (goja.Value, bool) {
+	for _, promise := range s.unhandledOrder {
+		if reason, ok := s.unhandledRejections[promise]; ok {
+			return reason, true
+		}
+	}
+	return nil, false
 }
 
 func (s *session) cleanupPath() {
