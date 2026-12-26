@@ -359,7 +359,9 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	if admitErr != nil {
 		return errors.Wrap(admitErr, "could not admit request")
 	}
-	defer func() { ticket.Release(hostlimit.Outcome{Overload: hostlimit.IsOverload(dialErr)}) }()
+	defer func() {
+		ticket.Release(hostlimit.Outcome{Overload: hostlimit.IsOverload(dialErr), Refused: hostlimit.IsRefused(dialErr), Answered: dialed && dialErr == nil})
+	}()
 
 	timeStart := time.Now()
 	// websocketDialer.Timeout (-timeout) bounds the whole handshake, the

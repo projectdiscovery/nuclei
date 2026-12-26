@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -157,5 +158,132 @@ func TestResetForgetsResults(t *testing.T) {
 	c.SpeaksHTTP(context.Background(), addr, false)
 	if got := c.Probes(); got != 2 {
 		t.Fatalf("after Reset the next call must probe again: probes=%d", got)
+	}
+}
+
+// A probe that ends because its caller stopped waiting says nothing about the
+// port, so it must not be remembered as "not HTTP" for the rest of the scan.
+func TestCanceledProbeIsNotRemembered(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	addr := srv.Listener.Addr().String()
+
+	c := testCache()
+	c.timeout = 50 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if c.SpeaksHTTP(ctx, addr, false) {
+		t.Fatal("a probe whose caller had stopped waiting reported HTTP")
+	}
+	if !c.SpeaksHTTP(context.Background(), addr, false) {
+		t.Fatal("a canceled probe was remembered as a verdict")
+	}
+}
+
+// A probe that got an answer keeps it: the next call for the port must not
+// probe again.
+func TestAnswerIsRemembered(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	addr := srv.Listener.Addr().String()
+
+	c := testCache()
+	if !c.SpeaksHTTP(context.Background(), addr, false) {
+		t.Fatal("an HTTP server must be reported as HTTP")
+	}
+	before := c.Probes()
+	if !c.SpeaksHTTP(context.Background(), addr, false) {
+		t.Fatal("the remembered answer changed")
+	}
+	if got := c.Probes(); got != before {
+		t.Fatalf("probes %d, want %d: a remembered answer was probed again", got, before)
+	}
+}
+
+// A dialer that is not attached to the execution is not a verdict about the
+// port: the probe runs again once one is.
+func TestNoDialerIsNotAVerdict(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	addr := srv.Listener.Addr().String()
+
+	c := testCache()
+	c.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		return nil, errNoDialer
+	}
+	if c.SpeaksHTTP(context.Background(), addr, false) {
+		t.Fatal("a probe with no dialer reported HTTP")
+	}
+	c.dial = (&net.Dialer{}).DialContext
+	if !c.SpeaksHTTP(context.Background(), addr, false) {
+		t.Fatal("a probe with no dialer was remembered as a verdict")
+	}
+}
+
+// A live caller does not take the answer of a probe that belonged to a caller
+// which stopped waiting.
+func TestLiveCallerProbesAfterCanceledCaller(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	addr := srv.Listener.Addr().String()
+
+	c := testCache()
+	c.timeout = 200 * time.Millisecond
+	realDial := (&net.Dialer{}).DialContext
+	var calls atomic.Int32
+	blocked := make(chan struct{})
+	c.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if calls.Add(1) == 1 {
+			close(blocked)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return realDial(ctx, network, address)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	firstDone := make(chan bool, 1)
+	go func() { firstDone <- c.SpeaksHTTP(ctx, addr, false) }()
+	<-blocked
+
+	liveDone := make(chan bool, 1)
+	go func() { liveDone <- c.SpeaksHTTP(context.Background(), addr, false) }()
+	time.Sleep(20 * time.Millisecond) // let the live caller join the shared probe
+	cancel()
+	<-firstDone
+
+	select {
+	case got := <-liveDone:
+		if !got {
+			t.Fatal("a live caller took a canceled probe's answer")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the live caller never returned")
+	}
+}
+
+// staleDeadlineCtx has a deadline that has passed while Err still reports nil,
+// which is the window between the deadline passing and the context's timer
+// firing.
+type staleDeadlineCtx struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c staleDeadlineCtx) Deadline() (time.Time, bool) { return c.deadline, true }
+func (c staleDeadlineCtx) Err() error                  { return nil }
+
+// A probe that fails at its caller's deadline is not a verdict about the port,
+// even before the context's own timer has fired.
+func TestCallerStillLiveAtItsDeadline(t *testing.T) {
+	if callerStillLive(staleDeadlineCtx{Context: context.Background(), deadline: time.Now().Add(-time.Millisecond)}) {
+		t.Fatal("a caller past its deadline was reported as live")
+	}
+	if !callerStillLive(staleDeadlineCtx{Context: context.Background(), deadline: time.Now().Add(time.Minute)}) {
+		t.Fatal("a caller inside its deadline was reported as gone")
+	}
+	if !callerStillLive(context.Background()) {
+		t.Fatal("a caller with no deadline was reported as gone")
 	}
 }

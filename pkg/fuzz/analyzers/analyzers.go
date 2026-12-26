@@ -1,6 +1,7 @@
 package analyzers
 
 import (
+	"context"
 	"io"
 	"math/rand"
 	"net/http"
@@ -75,6 +76,12 @@ type Options struct {
 	HttpClient         *retryablehttp.Client
 	ResponseTimeDelay  time.Duration
 	AnalyzerParameters map[string]interface{}
+	// ProbeTimeout bounds each probe an analyzer sends. The client a scan reuses
+	// may carry no clock of its own (a redirect chain is bounded by the request's
+	// send deadline instead), and a probe is not that request: without a bound
+	// here a probe whose response body is never finished holds the analyzer, and
+	// the worker, for good.
+	ProbeTimeout time.Duration
 	// RateLimitTake, when set, blocks until the scan's global rate limiter
 	// permits another request. Each analyzer issues several probes per call, so
 	// wiring the same limiter the rest of the scan uses keeps DAST analysis
@@ -210,6 +217,21 @@ const MaxResponseBodyBytes = 10 * 1024 * 1024 // 10 MiB
 // so callers may still inspect resp.Header afterwards. resp is nil only when the
 // request itself failed.
 func DoAndReadBody(client *retryablehttp.Client, req *retryablehttp.Request) (*http.Response, string, error) {
+	return DoAndReadBodyWithin(client, req, 0)
+}
+
+// DoAndReadBodyWithin is DoAndReadBody with a probe deadline. The client an
+// analyzer reuses may carry no clock of its own, so a probe whose response body
+// never finishes would hold the analyzer, and the worker behind it, for the rest
+// of the scan; a timeout bounds it. Zero keeps the probe unbounded.
+func DoAndReadBodyWithin(client *retryablehttp.Client, req *retryablehttp.Request, timeout time.Duration) (*http.Response, string, error) {
+	if timeout > 0 {
+		ctx, cancel := context.WithTimeout(req.Context(), timeout)
+		defer cancel()
+
+		req = req.WithContext(ctx)
+	}
+
 	resp, err := client.Do(req)
 	if err != nil {
 		return resp, "", err
@@ -222,6 +244,50 @@ func DoAndReadBody(client *retryablehttp.Client, req *retryablehttp.Request) (*h
 	return resp, string(body), nil
 }
 
+// DoWithin sends a probe and gives up at its timeout, headers and body alike.
+// The client an analyzer reuses may carry no clock of its own, since a chain that
+// runs on its own deadline leaves it without one, and a host that never answers
+// would otherwise hold the analyzer, and the worker behind it, for good. The body
+// stays readable until the caller closes it. With no timeout the probe is sent as
+// it is.
+func DoWithin(client *retryablehttp.Client, req *retryablehttp.Request, timeout time.Duration) (*http.Response, error) {
+	if timeout <= 0 || req == nil {
+		return client.Do(req)
+	}
+
+	ctx, cancel := context.WithTimeout(req.Context(), timeout)
+	resp, err := client.Do(req.WithContext(ctx))
+	if err != nil {
+		cancel()
+
+		return resp, err
+	}
+	if resp == nil || resp.Body == nil {
+		cancel()
+
+		return resp, nil
+	}
+
+	resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
+
+	return resp, nil
+}
+
+// cancelOnCloseBody releases a probe's context when the caller closes the body,
+// so the body stays readable until then.
+type cancelOnCloseBody struct {
+	io.ReadCloser
+
+	cancel context.CancelFunc
+}
+
+func (b *cancelOnCloseBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+
+	return err
+}
+
 // SendValueAndReadBody sets value on the fuzzed component, rebuilds the request
 // (restoring auth headers Rebuild drops), sends it, and returns the response
 // body. This is the shared path for body-signature analyzers (sqli, cmdi, ssti,
@@ -232,7 +298,7 @@ func SendValueAndReadBody(options *Options, value string) (string, error) {
 		return "", err
 	}
 	options.RateLimit()
-	_, body, err := DoAndReadBody(options.HttpClient, rebuilt)
+	_, body, err := DoAndReadBodyWithin(options.HttpClient, rebuilt, options.ProbeTimeout)
 	return body, err
 }
 

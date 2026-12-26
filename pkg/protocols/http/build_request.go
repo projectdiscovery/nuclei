@@ -94,6 +94,11 @@ type generatedRequest struct {
 	sendTimeout      time.Duration
 	sendTimeoutCause error
 	bodyReserved     bool
+	// authoredRaw is the raw request text the template wrote, captured before
+	// rendering. A section-marker check needs the authored body: rendering
+	// substitutes a signature's defaults first, and the delimiter that closed a
+	// marker beside one of them then opens that marker instead.
+	authoredRaw string
 	// requestURLPattern tracks unmodified request url pattern without values ( it is used for constant vuln_hash)
 	// ex: {{BaseURL}}/api/exp?param={{randstr}}
 	requestURLPattern string
@@ -102,6 +107,23 @@ type generatedRequest struct {
 	historyKeys []string
 
 	fuzzGeneratedRequest fuzz.GeneratedRequest
+}
+
+// authoredRawBody returns the body the template wrote for this raw request. The
+// raw text is kept before rendering, so a marker a signature's default would
+// close early is still whole here, and only the body is returned: the request
+// line and the headers are not what the signature rewrites.
+func (gr *generatedRequest) authoredRawBody() string {
+	if gr == nil || gr.authoredRaw == "" {
+		return ""
+	}
+	for _, sep := range []string{"\r\n\r\n", "\n\n"} {
+		if _, body, ok := strings.Cut(gr.authoredRaw, sep); ok {
+			return body
+		}
+	}
+
+	return ""
 }
 
 // setReqURLPattern sets the url request pattern for the generated request
@@ -204,7 +226,16 @@ func (r *requestGenerator) Make(ctx context.Context, input *contextargs.Context,
 	// Parse target url
 	parsed, err := urlutil.ParseAbsoluteURL(input.MetaInput.Input, false)
 	if err != nil {
-		return nil, err
+		// the scheme is case-insensitive, but the parser refuses "HTTP://host"
+		lowered, ok := protocolutils.LowerCaseScheme(input.MetaInput.Input)
+		if !ok {
+			return nil, err
+		}
+		reparsed, reparseErr := urlutil.ParseAbsoluteURL(lowered, false)
+		if reparseErr != nil {
+			return nil, err
+		}
+		parsed = reparsed
 	}
 
 	// Non-Raw Requests ex `{{BaseURL}}/somepath` may or maynot have slash after variable and the same is the case for
@@ -273,7 +304,12 @@ func (r *requestGenerator) Make(ctx context.Context, input *contextargs.Context,
 	}
 
 	if isRawRequest {
-		return r.generateRawRequest(ctx, reqData, parsed, finalVars, payloads)
+		gr, err := r.generateRawRequest(ctx, reqData, parsed, finalVars, payloads)
+		if gr != nil {
+			gr.authoredRaw = origReqData
+		}
+
+		return gr, err
 	}
 
 	reqURL, err := urlutil.ParseAbsoluteURL(reqData, true)
@@ -346,6 +382,7 @@ func (r *requestGenerator) makeSelfContainedRequest(ctx context.Context, input *
 //     is the same in the request line and in the rest of the request.
 //  3. Render the annotations and the rest of the request.
 func (r *requestGenerator) makeSelfContainedRawRequest(ctx context.Context, input *contextargs.Context, data string, payloads, dynamicValues map[string]interface{}) (*generatedRequest, error) {
+	authoredData := data
 	annotations, requestLine, rest, err := splitRequestLine(data)
 	if err != nil {
 		return nil, err
@@ -424,7 +461,12 @@ func (r *requestGenerator) makeSelfContainedRawRequest(ctx context.Context, inpu
 		return nil, errkit.New("malformed request supplied: a value changed the request line")
 	}
 
-	return r.generateRawRequest(ctx, data, parsed, values, payloads)
+	gr, err := r.generateRawRequest(ctx, data, parsed, values, payloads)
+	if gr != nil {
+		gr.authoredRaw = authoredData
+	}
+
+	return gr, err
 }
 
 // staleValues returns the names of the authored values whose template text
@@ -666,7 +708,11 @@ func (r *requestGenerator) generateRawRequest(ctx context.Context, rawRequest st
 	// override the body with a new one that will be used to read the request body in parallel threads
 	// for race condition testing
 	if r.request.Threads > 0 && r.request.Race {
-		req.Body = race.NewOpenGateWithTimeout(req.Body, time.Duration(2)*time.Second)
+		gated, gatedErr := race.NewOpenGateWithTimeout(req.Body, time.Duration(2)*time.Second)
+		if gatedErr != nil {
+			return nil, gatedErr
+		}
+		req.Body = gated
 	}
 
 	// net/http sends req.Host as the Host header and would send a header named

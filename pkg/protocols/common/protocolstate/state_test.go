@@ -117,3 +117,25 @@ func TestNormalizePathRejectsSymlinkToHardLink(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, wantResolved, gotResolved)
 }
+
+// A policy check with no dialers to judge by denies the target: an execution id
+// that was never initialized, or one that has already been closed, has no policy
+// that allows anything.
+func TestIsHostAllowedDeniesWithoutDialers(t *testing.T) {
+	require.False(t, IsHostAllowed("execution-that-was-never-initialized", "http://192.0.2.10:80"))
+
+	// A second live execution keeps Close from tearing down the shared state the
+	// rest of the package measures.
+	keep := types.DefaultOptions()
+	keep.ExecutionId = "test-dialers-gone-keepalive"
+	require.NoError(t, Init(keep))
+	defer Close(keep.ExecutionId)
+
+	opts := types.DefaultOptions()
+	opts.ExecutionId = "test-dialers-gone"
+	require.NoError(t, Init(opts))
+	require.True(t, IsHostAllowed(opts.ExecutionId, "http://192.0.2.10:80"))
+
+	Close(opts.ExecutionId)
+	require.False(t, IsHostAllowed(opts.ExecutionId, "http://192.0.2.10:80"))
+}
