@@ -246,13 +246,13 @@ func TestTruncateResponseUTF8AndBinary(t *testing.T) {
 	// "HTTP/1.1 " is 9 bytes; € is 3 bytes (E2 82 AC). Total: 12 bytes.
 	utf8Resp := "HTTP/1.1 €"
 	// Slicing at 10 or 11 cuts €; should back off to 9 bytes.
-	require.Equal(t, "HTTP/1.1 ", truncateResponse(utf8Resp, 10))
-	require.Equal(t, "HTTP/1.1 ", truncateResponse(utf8Resp, 11))
-	require.Equal(t, "HTTP/1.1 €", truncateResponse(utf8Resp, 12))
+	require.Equal(t, "HTTP/1.1 ", TruncateResponse(utf8Resp, 10))
+	require.Equal(t, "HTTP/1.1 ", TruncateResponse(utf8Resp, 11))
+	require.Equal(t, "HTTP/1.1 €", TruncateResponse(utf8Resp, 12))
 
 	// Binary data: non-UTF-8 bytes retain byte-based limit
 	binaryResp := "HTTP/1.1 \x80\x81\x82\x83"
-	require.Equal(t, "HTTP/1.1 \x80\x81", truncateResponse(binaryResp, 11))
+	require.Equal(t, "HTTP/1.1 \x80\x81", TruncateResponse(binaryResp, 11))
 }
 
 func TestWriteTruncatesAfterRedaction(t *testing.T) {
