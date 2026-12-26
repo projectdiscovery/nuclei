@@ -194,3 +194,98 @@ func restoreSandboxState(t *testing.T) {
 		TemplateBaseDirProvider = previousProvider
 	})
 }
+
+// TestPreProcessIncludesYmlFile guards the extension check: nuclei loads both
+// .yaml and .yml templates, so a directive naming a .yml file must expand the
+// same way. The pattern used to require a literal ".yaml" suffix, so the
+// directive stayed in the output as a comment and the template loaded without
+// the payloads it asked for.
+func TestPreProcessIncludesYmlFile(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child.yml")
+	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+
+	out, err := PreProcess([]byte(fmt.Sprintf("# !include:%s\nid: root\n", childPath)), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.NotContains(t, string(out), "# !include:")
+	require.Contains(t, string(out), "payloads:")
+	require.Contains(t, string(out), "- value")
+}
+
+// TestPreProcessAcceptsDirectiveSpellings guards the directive pattern: the
+// include used to be recognised only when the comment marker, one space and the
+// word !include were spelled exactly that way, so "#!include:" or an extra
+// space silently did nothing at all.
+func TestPreProcessAcceptsDirectiveSpellings(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+
+	for _, spelling := range []string{
+		"# !include:%s\n",
+		"#!include:%s\n",
+		"#  !include:%s\n",
+		"#\t!include:%s\n",
+		"  # !include:%s\n",
+		"# !include:%s   \n",
+	} {
+		directive := fmt.Sprintf(spelling, childPath)
+		out, err := PreProcess([]byte(directive+"id: root\n"), filepath.Join(dir, "root.yaml"))
+		require.NoErrorf(t, err, "directive %q", directive)
+		require.NotContainsf(t, string(out), "!include:", "directive %q left in output: %s", directive, string(out))
+		require.Containsf(t, string(out), "- value", "directive %q did not expand: %s", directive, string(out))
+	}
+}
+
+// TestPreProcessLeavesDirectiveTextInValuesAlone guards the anchoring: the
+// directive used to be matched anywhere in the file, so a template whose value
+// merely mentions the directive text had that value rewritten and the included
+// file's lines spliced into it.
+func TestPreProcessLeavesDirectiveTextInValuesAlone(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+
+	source := fmt.Sprintf("id: root\ninfo:\n  description: |\n    include a file with # !include:%s in it\n", childPath)
+	out, err := PreProcess([]byte(source), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, source, string(out))
+}
+
+// TestPreProcessErrorsOnMissingInclude guards the silent-drop path: a directive
+// naming a template file that is not there used to be left in the output, so a
+// typo produced a template that ran without the payloads or matchers it was
+// written to include.
+func TestPreProcessErrorsOnMissingInclude(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	missingPath := filepath.Join(dir, "missing.yaml")
+
+	_, err := PreProcess([]byte(fmt.Sprintf("# !include:%s\nid: root\n", missingPath)), filepath.Join(dir, "root.yaml"))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "does not exist")
+	require.Contains(t, err.Error(), missingPath)
+}
+
+// TestPreProcessKeepsNonTemplateIncludes documents the deliberate boundary: a
+// directive naming something that is not a template file keeps its old meaning
+// and stays as the comment it was written as.
+func TestPreProcessKeepsNonTemplateIncludes(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	payloadPath := filepath.Join(dir, "payloads.txt")
+	require.NoError(t, os.WriteFile(payloadPath, []byte("value\n"), 0o600))
+
+	source := fmt.Sprintf("# !include:%s\nid: root\n", payloadPath)
+	out, err := PreProcess([]byte(source), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.Equal(t, source, string(out))
+}
