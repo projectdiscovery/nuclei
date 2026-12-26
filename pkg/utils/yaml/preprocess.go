@@ -93,16 +93,47 @@ func includePathFromDirective(rest []byte) (string, bool) {
 	// spaces and tabs are taken off the front: a name that begins with another
 	// kind of space begins with that character.
 	line := strings.TrimLeft(strings.TrimRight(string(rest), " \t\r"), " \t")
+
+	// a comment written after the name is not part of the name, and neither is
+	// whatever it says: a comment that mentions a template file does not make
+	// this directive an include of that file.
+	if index := trailingCommentIndex(line); index >= 0 {
+		line = strings.TrimRight(line[:index], " \t")
+	}
+
+	// the name ends at its extension, so "data.yml.txt" names no template file
+	// and a name that carries the extension of a template inside it is not cut
+	// short of it.
 	end := -1
 	for _, extension := range includeFileExtensions {
-		if index := strings.LastIndex(line, extension); index >= 0 && index+len(extension) > end {
-			end = index + len(extension)
+		index := strings.LastIndex(line, extension)
+		if index < 0 {
+			continue
+		}
+		after := index + len(extension)
+		if after != len(line) && line[after] != ' ' && line[after] != '\t' {
+			continue
+		}
+		if after > end {
+			end = after
 		}
 	}
 	if end < 0 {
 		return "", false
 	}
 	return line[:end], true
+}
+
+// trailingCommentIndex returns the index of a comment written after the name of
+// a directive: a '#' that follows a space or a tab. A '#' inside a name is part
+// of the name, so a name with no space before it is left alone.
+func trailingCommentIndex(line string) int {
+	for index := 1; index < len(line); index++ {
+		if line[index] == '#' && (line[index-1] == ' ' || line[index-1] == '\t') {
+			return index
+		}
+	}
+	return -1
 }
 
 func preProcess(data []byte, templatePath string, includeStack map[string]struct{}, depth int) ([]byte, error) {

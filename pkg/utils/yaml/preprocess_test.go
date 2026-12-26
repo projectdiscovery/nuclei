@@ -397,8 +397,48 @@ func TestPreProcessKeepsNonASCIISpaceInName(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "child.yaml"), []byte("marker: plain\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "\u00a0child.yaml"), []byte("marker: nonbreaking\n"), 0o600))
 
-	out, err := PreProcess([]byte(fmt.Sprintf("# !include:\u00a0child.yaml\nid: root\n")), filepath.Join(dir, "root.yaml"))
+	out, err := PreProcess([]byte("# !include:\u00a0child.yaml\nid: root\n"), filepath.Join(dir, "root.yaml"))
 	require.NoError(t, err)
 	require.Contains(t, string(out), "marker: nonbreaking")
 	require.NotContains(t, string(out), "marker: plain")
+}
+
+// TestPreProcessCommentAfterNameIsNotPartOfName guards a comment that mentions
+// another template: the name ends at the extension, and what follows it is a
+// comment, so the include expands the file that was named and not a path built
+// out of the comment.
+func TestPreProcessCommentAfterNameIsNotPartOfName(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child.yaml")
+	require.NoError(t, os.WriteFile(childPath, []byte("payloads:\n  name:\n    - value\n"), 0o600))
+
+	out, err := PreProcess([]byte(fmt.Sprintf("# !include:%s # same shape as base.yaml\nid: root\n", childPath)), filepath.Join(dir, "root.yaml"))
+	require.NoError(t, err)
+	require.NotContains(t, string(out), "!include:")
+	require.Contains(t, string(out), "- value")
+}
+
+// TestPreProcessCommentDoesNotMakeAnInclude guards a comment that mentions a
+// template file: it does not turn a directive for another kind of file into an
+// include, so in the default strict-syntax configuration the template still
+// loads.
+func TestPreProcessCommentDoesNotMakeAnInclude(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	payloadPath := filepath.Join(dir, "payloads.txt")
+	require.NoError(t, os.WriteFile(payloadPath, []byte("value\n"), 0o600))
+
+	StrictSyntax = true
+
+	for _, source := range []string{
+		fmt.Sprintf("# !include:%s # replaces payloads.yml\nid: root\n", payloadPath),
+		"# !include:data.yml.txt\nid: root\n",
+	} {
+		out, err := PreProcess([]byte(source), filepath.Join(dir, "root.yaml"))
+		require.NoErrorf(t, err, "directive %q stopped the template from loading", source)
+		require.Equal(t, source, string(out))
+	}
 }
