@@ -132,6 +132,9 @@ flow: |
   for (let w of iterate(template.words)) {
     set("item", w);
     http();
+    if (!Array.isArray(template.words) || template.words.length !== 2 || template.words[0] !== "alpha" || template.words[1] !== "beta") {
+      throw new Error("template.words changed after http(): " + JSON.stringify(template.words));
+    }
   }
 
 http:

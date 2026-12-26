@@ -391,6 +391,9 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	for _, value := range metaSrc.Variables[:templateVarCount] {
 		data[value.Name] = value.Value
 	}
+	for name, value := range variablesMap {
+		data[name] = value
+	}
 
 	data["type"] = request.Type().String()
 	data["response"] = dataOutputString // response contains filtered output (eg without trailing \n)

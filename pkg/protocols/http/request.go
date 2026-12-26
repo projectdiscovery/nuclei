@@ -2777,7 +2777,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			templateVars := templateCtx.GetTemplateVariables()
 			for k, v := range templateCtx.GetAll() {
 				if _, isTemplateVar := templateVars[k]; isTemplateVar {
-					if _, evaluated := generatedRequest.dynamicValues[k]; evaluated {
+					if _, isResponseField := outputEvent[k]; isResponseField {
+						continue
+					}
+					if evaluated, ok := generatedRequest.dynamicValues[k]; ok {
+						outputEvent[k] = evaluated
 						continue
 					}
 				}

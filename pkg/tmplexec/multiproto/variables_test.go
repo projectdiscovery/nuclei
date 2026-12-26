@@ -149,3 +149,47 @@ func TestMultiProtoIterateAllSliceTemplateVariable(t *testing.T) {
 	defer mu.Unlock()
 	require.Equal(t, []string{"/admin", "/login", "/done"}, paths, "iterate-all must expand slice template variable without clobbering it back to the full slice")
 }
+
+const multiProtoReqConditionVarHistoryTemplate = `id: multiproto-req-condition-var-history
+info:
+  name: multiproto-req-condition-var-history
+  author: test
+  severity: info
+
+variables:
+  expected_host: "{{Host}}"
+
+http:
+  - method: GET
+    req-condition: true
+    path:
+      - "{{BaseURL}}/one"
+      - "{{BaseURL}}/two"
+    matchers:
+      - type: dsl
+        dsl:
+          - 'expected_host_1 == expected_host && status_code_2 == 200'
+  - method: GET
+    path:
+      - "{{BaseURL}}/three"
+`
+
+//nolint:paralleltest // uses package-level executerOpts initialized in TestMain
+func TestMultiProtoReqConditionKeepsNumberedTemplateVariableHistory(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "ok")
+	}))
+	t.Cleanup(server.Close)
+
+	templatePath := filepath.Join(t.TempDir(), "multiproto-req-condition.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte(multiProtoReqConditionVarHistoryTemplate), 0o600))
+
+	tmpl, err := templates.Parse(templatePath, nil, executerOpts)
+	require.NoError(t, err)
+	require.NoError(t, tmpl.Executer.Compile())
+
+	input := contextargs.NewWithInput(context.Background(), server.URL)
+	matched, err := tmpl.Executer.Execute(scan.NewScanContext(context.Background(), input))
+	require.NoError(t, err)
+	require.True(t, matched, "numbered history (expected_host_1) must receive evaluated template variable")
+}

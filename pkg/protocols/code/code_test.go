@@ -340,10 +340,11 @@ func TestCodeProtocolEvaluatesTemplateVariablesWithTemplateCtx(t *testing.T) {
 
 			templateVars := variables.Variable{
 				LazyEval:                  true,
-				InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(2),
+				InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(3),
 			}
 			templateVars.Set("target_url", "{{BaseURL}}/admin")
 			templateVars.Set("callback", "{{interactsh-url}}")
+			templateVars.Set("items", []interface{}{"alpha", "beta"})
 			executerOpts.Variables = templateVars
 
 			serverURL, httpClient := testutils.NewInteractshServer(t)
@@ -367,6 +368,7 @@ func TestCodeProtocolEvaluatesTemplateVariablesWithTemplateCtx(t *testing.T) {
 			stale := map[string]interface{}{
 				"target_url": "{{BaseURL}}/admin",
 				"callback":   "{{interactsh-url}}",
+				"items":      []interface{}{"alpha", "beta"},
 			}
 			ctx.Merge(stale)
 			ctx.MergeTemplateVariables(stale)
@@ -389,6 +391,7 @@ func TestCodeProtocolEvaluatesTemplateVariablesWithTemplateCtx(t *testing.T) {
 			require.Equal(t, gotCallback, gotEvent["interactsh-url"])
 			require.Equal(t, "https://example.com/admin|"+gotCallback+"|{{BaseURL}}", gotEvent["response"])
 			require.Equal(t, "{{BaseURL}}", gotEvent["extracted"])
+			require.Equal(t, []interface{}{"alpha", "beta"}, gotEvent["items"], "event must preserve typed slice template variable")
 		})
 	}
 }
