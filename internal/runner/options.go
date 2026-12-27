@@ -199,6 +199,20 @@ func ValidateOptions(options *types.Options) error {
 	default:
 		return fmt.Errorf("invalid templates update channel %q, must be %q or %q", options.UpdateTemplatesChannel, installer.TemplatesChannelStable, installer.TemplatesChannelLatest)
 	}
+	// A rate limit is a count per window: 0 means unlimited, which the limiter
+	// treats as no limit at all, but a negative count or window has no meaning.
+	// It is refused here instead of reaching the limiter, where a negative count
+	// becomes a huge unsigned limit and a negative window panics the ticker.
+	if options.RateLimit < 0 {
+		return fmt.Errorf("-rate-limit cannot be negative, got %d (0 means unlimited)", options.RateLimit)
+	}
+	if options.RateLimitDuration < 0 {
+		return fmt.Errorf("-rate-limit-duration cannot be negative, got %s (0 means unlimited)", options.RateLimitDuration)
+	}
+	if options.RateLimitMinute < 0 {
+		return fmt.Errorf("-rate-limit-minute cannot be negative, got %d (0 means unlimited)", options.RateLimitMinute)
+	}
+
 	// loading the proxy server list from file or cli and test the connectivity
 	if err := loadProxyServers(options); err != nil {
 		return err

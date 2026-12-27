@@ -279,10 +279,13 @@ func MapHash[K cmp.Ordered, V any](m map[K]V) uint64 {
 	return xxhash.Sum64([]byte(sb.String()))
 }
 
-// GetRateLimiter returns a rate limiter with the given max tokens and duration
-// if maxTokens is 0 or duration is 0, it returns an unlimited rate limiter
+// GetRateLimiter returns a rate limiter with the given max tokens and duration.
+// A non-positive count or window is unlimited: 0 is the documented way to say
+// so, and a negative value has no other meaning, while passing one through
+// would turn a negative count into a huge unsigned limit and a negative window
+// into a panic in the limiter's ticker.
 func GetRateLimiter(ctx context.Context, maxTokens int, duration time.Duration) *ratelimit.Limiter {
-	if maxTokens == 0 || duration == 0 {
+	if maxTokens <= 0 || duration <= 0 {
 		return ratelimit.NewUnlimited(ctx)
 	}
 	return ratelimit.New(ctx, uint(maxTokens), duration)

@@ -99,6 +99,27 @@ func TestReaderFromPathOrURLValidatesRedirects(t *testing.T) {
 	require.Equal(t, "id: redirected-template", string(data))
 }
 
+// TestGetRateLimiterTreatsANonPositiveRateAsUnlimited guards the limiter against
+// values that cannot be a rate: the limiter panics on a non-positive window and
+// turns a negative count into a huge unsigned limit, so neither reaches it. 0 is
+// the documented way to ask for no limit and a negative value means the same.
+func TestGetRateLimiterTreatsANonPositiveRateAsUnlimited(t *testing.T) {
+	rates := []struct {
+		maxTokens int
+		duration  time.Duration
+	}{{-1, time.Second}, {10, -time.Second}, {0, time.Second}, {10, 0}}
+	for _, rate := range rates {
+		require.NotPanics(t, func() {
+			limiter := GetRateLimiter(context.Background(), rate.maxTokens, rate.duration)
+			defer limiter.Stop()
+			// a limiter that granted nothing here would not be unlimited
+			for range 100 {
+				require.NoError(t, limiter.TakeContext(context.Background()))
+			}
+		}, "rate %d per %s", rate.maxTokens, rate.duration)
+	}
+}
+
 func TestUpdateRateLimiter(t *testing.T) {
 	t.Run("rejects a rate that is not positive", func(t *testing.T) {
 		limiter := GetRateLimiter(context.Background(), 10, time.Second)
