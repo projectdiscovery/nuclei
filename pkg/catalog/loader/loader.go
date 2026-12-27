@@ -477,6 +477,15 @@ func (store *Store) cacheValidatedMetadata(templatePath string, template *templa
 	metadata.ModTime = info.ModTime()
 	metadata.Size = info.Size()
 
+	// The index is keyed on the file's modification time and size, and the
+	// metadata of a template with includes describes content the file does not
+	// hold: once an included file changes, the entry still looks valid and a tag
+	// filter skips the template before it is parsed again. Such a template is
+	// returned without being stored.
+	if template.ExpandedIncludes {
+		return metadata
+	}
+
 	store.metadataIndex.Set(templatePath, metadata)
 	return metadata
 }
@@ -944,7 +953,6 @@ func (store *Store) parseExecutorOptions() *protocols.ExecutorOptions {
 		return nil
 	}
 	execOpts := store.config.ExecutorOptions.Copy()
-	execOpts.CustomFastdialer = store.config.ExecutorOptions.CustomFastdialer
 	if store.config.Catalog != nil {
 		execOpts.Catalog = store.config.Catalog
 	}

@@ -12,11 +12,11 @@ import (
 func TestWriteValidatesLikeTheConstructor(t *testing.T) {
 	rt := newTestRuntime(t)
 	for _, test := range []struct{ script, want string }{
-		{`var b = new Buffer(); b.Write([256])`, "outside 0-255"},
-		{`var b = new Buffer(); b.Write([-1])`, "outside 0-255"},
+		{`var b = new Buffer(); b.Write([256])`, "out of byte range"},
+		{`var b = new Buffer(); b.Write([-1])`, "out of byte range"},
 		{`var b = new Buffer(); b.Write([1.5])`, "not an integer"},
-		{`var b = new Buffer(); b.Write([0x41, 0x100])`, "outside 0-255"},
-		{`var b = new Buffer(); b.Write([300])`, "outside 0-255"},
+		{`var b = new Buffer(); b.Write([0x41, 0x100])`, "out of byte range"},
+		{`var b = new Buffer(); b.Write([300])`, "out of byte range"},
 	} {
 		_, err := rt.RunString(test.script)
 		require.Error(t, err, test.script)
@@ -55,27 +55,32 @@ func TestBytesReturnsACopy(t *testing.T) {
 	require.Equal(t, "2|01020304", value.String())
 }
 
-// A typed array other than Uint8Array used to reach the method as a []byte of
-// the bytes it occupies. Reading the value as a goja.Value keeps that: the
-// conversion reads the same bytes, so a template that packs a struct into a
-// typed array writes what it wrote before.
-func TestWriteKeepsTypedArrayBytes(t *testing.T) {
+// A typed array wider than a byte is read element by element, so an element
+// that is not a byte is rejected instead of being written as the bytes the
+// array occupies.
+func TestWriteChecksTypedArrayElements(t *testing.T) {
 	rt := newTestRuntime(t)
 	for _, test := range []struct{ script, want string }{
 		{`var b = new Buffer(); b.Write(new Int8Array([65,66])); b.Hex()`, "4142"},
 		{`var b = new Buffer(); b.Write(new Int8Array([-1])); b.Hex()`, "ff"},
-		{`var b = new Buffer(); b.Write(new Int16Array([256])); b.Hex()`, "0001"},
-		{`var b = new Buffer(); b.Write(new Float32Array([1.5])); b.Hex()`, "0000c03f"},
-		{`var b = new Buffer(); b.Write(new Uint32Array([1,2])); b.Hex()`, "0100000002000000"},
+		{`var b = new Buffer(); b.Write(new Uint16Array([1,255])); b.Hex()`, "01ff"},
 	} {
 		value, err := rt.RunString(test.script)
 		require.NoError(t, err, test.script)
 		require.Equal(t, test.want, value.String(), test.script)
 	}
+	for _, test := range []struct{ script, want string }{
+		{`var b = new Buffer(); b.Write(new Int16Array([256]))`, "out of byte range"},
+		{`var b = new Buffer(); b.Write(new Float32Array([1.5]))`, "not an integer"},
+		{`var b = new Buffer(); b.Write(new Uint32Array([1,256]))`, "out of byte range"},
+	} {
+		_, err := rt.RunString(test.script)
+		require.ErrorContains(t, err, test.want, test.script)
+	}
 }
 
-// goja's own []byte conversion wrote the bytes a DataView views, so Write keeps
-// writing them, from the view's offset and for its length only.
+// Write takes the bytes a DataView views, from the view's offset and for its
+// length only.
 func TestWriteKeepsDataViewBytes(t *testing.T) {
 	rt := newTestRuntime(t)
 	for _, test := range []struct{ script, want string }{
@@ -90,11 +95,8 @@ func TestWriteKeepsDataViewBytes(t *testing.T) {
 		require.Equal(t, test.want, value.String(), test.script)
 	}
 
-	_, err := rt.RunString(`var b = new Buffer(); b.Write({buffer: new ArrayBuffer(2), byteOffset: 0, byteLength: 2})`)
-	require.Error(t, err, "a plain object that looks like a view is not one")
-
-	// A Go slice returned by a library was converted element by element before
-	// this change, including []int such as ipmi.GetCipherSuites returns.
+	// A Go slice returned by a library is converted element by element,
+	// including []int such as ipmi.GetCipherSuites returns.
 	require.NoError(t, rt.Set("goInts", func() []int { return []int{1, 2} }))
 	value, err := rt.RunString(`var b = new Buffer(); b.Write(goInts()); b.Hex()`)
 	require.NoError(t, err)

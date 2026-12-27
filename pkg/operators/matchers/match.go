@@ -452,6 +452,21 @@ func (matcher *Matcher) MatchBinaryAt(corpus string, base int) (bool, []string) 
 	return false, []string{}
 }
 
+// hasExpressionMarkers reports whether the expression at index i still holds
+// template markers. The answer is recorded when the matcher is compiled; a
+// matcher built without compiling its expressions is checked here.
+func (matcher *Matcher) hasExpressionMarkers(i int) bool {
+	if i < len(matcher.dslMarkers) {
+		return matcher.dslMarkers[i]
+	}
+
+	if i >= len(matcher.dslCompiled) {
+		return false
+	}
+
+	return dslmarkers.HasMarkers(matcher.dslCompiled[i].String())
+}
+
 // matchStringAt reports whether needle is present in corpus, optionally pinned
 // to matcher.Offset when that field is set. base is the position of corpus in
 // the full response.
@@ -512,7 +527,7 @@ func (matcher *Matcher) MatchDSLWithOptions(data map[string]interface{}, ctx *ds
 		expression := compiledExpression
 		source := expression.String()
 		values := data
-		if dslmarkers.HasMarkers(source) {
+		if matcher.hasExpressionMarkers(i) {
 			resolvedExpression, bindingSource, emptyNeedle, err := dslmarkers.ResolveForMatchWithSource(source, data, ctx)
 			if err != nil {
 				logExpressionEvaluationFailure(matcher.Name, err)

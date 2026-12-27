@@ -1989,6 +1989,31 @@ workflows:
 	require.NoError(t, err)
 }
 
+// TestCacheValidatedMetadataSkipsATemplateWithIncludes covers the metadata index:
+// it is keyed on the template file's modification time and size, and the metadata
+// of a template with includes describes content the file does not hold. Storing it
+// would keep the old tags after the included file changed, and a tag filter would
+// skip the template before it is parsed again.
+func TestCacheValidatedMetadataSkipsATemplateWithIncludes(t *testing.T) {
+	templatePath := filepath.Join(t.TempDir(), "included.yaml")
+	require.NoError(t, os.WriteFile(templatePath, []byte("id: included"), 0o600))
+
+	metadataIndex, err := metadataindex.NewIndex(t.TempDir())
+	require.NoError(t, err)
+	store := &Store{
+		config:        &Config{ExecutorOptions: &protocols.ExecutorOptions{Parser: templates.NewParser()}},
+		metadataIndex: metadataIndex,
+	}
+
+	store.cacheValidatedMetadata(templatePath, &templates.Template{ID: "included", ExpandedIncludes: true})
+	_, found := metadataIndex.Get(templatePath)
+	require.False(t, found, "a template with includes was stored in the metadata index")
+
+	store.cacheValidatedMetadata(templatePath, &templates.Template{ID: "included"})
+	_, found = metadataIndex.Get(templatePath)
+	require.True(t, found, "a template without includes is still stored")
+}
+
 // TestValidateTemplatesResolvesStepAgainstItsWorkflow covers a step that names
 // its template relative to the workflow file: the scan loads it from the
 // workflow's directory, so validation accepts it too, and still rejects a
