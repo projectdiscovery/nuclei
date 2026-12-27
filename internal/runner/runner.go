@@ -1333,7 +1333,12 @@ var writeResumeFile = func(path string, data []byte) error {
 		return writeResumeFileInPlace(path, data)
 	}
 	tempName := temp.Name()
-	defer func() { _ = os.Remove(tempName) }()
+	keepTemp := false
+	defer func() {
+		if !keepTemp {
+			_ = os.Remove(tempName)
+		}
+	}()
 	if resumeTempFileHook != nil {
 		resumeTempFileHook(tempName)
 	}
@@ -1378,7 +1383,16 @@ var writeResumeFile = func(path string, data []byte) error {
 		// write it in place rather than lose the progress. A first checkpoint has
 		// nothing to replace and the same fallback keeps it, instead of the temp
 		// file being removed with the only copy of the progress in it.
-		return writeResumeFileInPlace(path, data)
+		if inPlaceErr := writeResumeFileInPlace(path, data); inPlaceErr != nil {
+			if errors.Is(inPlaceErr, errNoRecoveryCopy) {
+				// the synced temporary file holds the newest progress, so it is kept
+				// and named rather than removed with the only copy in it
+				keepTemp = true
+				return fmt.Errorf("%w (the progress is in %s)", inPlaceErr, tempName)
+			}
+			return inPlaceErr
+		}
+		return nil
 	}
 	return nil
 }
@@ -1520,6 +1534,10 @@ func resolveCheckpointPath(path string) (string, error) {
 	return resolveLinkTarget(path, target)
 }
 
+// errNoRecoveryCopy reports a save that could not put the bytes anywhere but the
+// checkpoint itself, which is what makes the caller keep its own copy.
+var errNoRecoveryCopy = errors.New("no recovery copy could be saved")
+
 // writeResumeFileInPlace writes the checkpoint where it lives, which is what a
 // plain os.WriteFile does, with the sync os.WriteFile leaves out. The copy is
 // saved before the write and not after it: an in-place write truncates the only
@@ -1531,7 +1549,7 @@ func resolveCheckpointPath(path string) (string, error) {
 func writeResumeFileInPlace(path string, data []byte) error {
 	copyPath, copyErr := saveResumeCopy(path, data)
 	if copyErr != nil {
-		return fmt.Errorf("write resume configuration in place: no recovery copy could be saved: %w", copyErr)
+		return fmt.Errorf("write resume configuration in place: %w: %w", errNoRecoveryCopy, copyErr)
 	}
 	if err := writeFileInPlace(path, data, permissionutil.ConfigFilePermission); err != nil {
 		return fmt.Errorf("write resume configuration in place: %w (the progress was saved to %s)", err, copyPath)

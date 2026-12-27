@@ -22,5 +22,9 @@ func preserveResumeOwner(file *os.File, previous fs.FileInfo) {
 	if !ok {
 		return
 	}
-	_ = file.Chown(int(stat.Uid), int(stat.Gid))
+	if err := file.Chown(int(stat.Uid), int(stat.Gid)); err != nil {
+		// an unprivileged member of the group cannot hand the file to its owner, but
+		// the group is what keeps a shared checkpoint usable by everyone in it
+		_ = file.Chown(-1, int(stat.Gid))
+	}
 }

@@ -14,6 +14,19 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
 
+// useTemporaryCache points the recovery copy at a temporary directory, so a test
+// neither writes to the developer's own cache nor fails where there is none.
+func useTemporaryCache(t *testing.T) string {
+	t.Helper()
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("HOME", cache)
+	t.Setenv("LocalAppData", cache)
+	root, err := os.UserCacheDir()
+	require.NoError(t, err)
+	return filepath.Join(root, "nuclei", "resume")
+}
+
 // TestSaveResumeConfigReplacesTheCheckpoint guards the write: the checkpoint is
 // written beside the target and renamed over it, so an interrupted write cannot
 // leave a truncated file where the previous progress was.
@@ -121,7 +134,9 @@ func TestSaveResumeConfigFollowsASymlinkedCheckpoint(t *testing.T) {
 	}
 	dir := t.TempDir()
 	target := filepath.Join(dir, "actual.cfg")
-	require.NoError(t, os.WriteFile(target, []byte(`{"resumeFrom":{}}`), 0o600))
+	// the seed must not satisfy the assertion below, or a save that writes the
+	// wrong file would pass
+	require.NoError(t, os.WriteFile(target, []byte(`{"stale":true}`), 0o600))
 	link := filepath.Join(dir, "resume.cfg")
 	require.NoError(t, os.Symlink(target, link))
 
@@ -133,7 +148,8 @@ func TestSaveResumeConfigFollowsASymlinkedCheckpoint(t *testing.T) {
 	require.NotZero(t, info.Mode()&os.ModeSymlink, "the checkpoint link was replaced by a regular file")
 	written, err := os.ReadFile(target)
 	require.NoError(t, err)
-	require.Contains(t, string(written), "resumeFrom")
+	require.Contains(t, string(written), "resumeFrom", "the link's target was not written")
+	require.NotContains(t, string(written), "stale", "the seed is still there, so nothing was written")
 }
 
 // TestSaveResumeConfigCreatesTheTargetOfADanglingCheckpointLink guards a link
@@ -306,6 +322,7 @@ func TestSaveResumeConfigKeepsTheCheckpointWhenTheRenameFails(t *testing.T) {
 	// the seed must not satisfy the assertion below, or a fallback that writes
 	// nothing would pass
 	require.NoError(t, os.WriteFile(path, []byte(`{"stale":true}`), 0o600))
+	useTemporaryCache(t)
 
 	original := renameResumeFile
 	renameResumeFile = func(string, string) error { return errors.New("device or resource busy") }
@@ -354,6 +371,7 @@ func TestSaveResumeConfigWritesInPlaceWhenTheDirectoryRejectsATempFile(t *testin
 	require.NoError(t, os.WriteFile(path, []byte(`{"stale":true}`), 0o600))
 	require.NoError(t, os.Chmod(dir, 0o500))
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	useTemporaryCache(t)
 
 	runner := &Runner{resumeCfg: types.NewResumeCfg()}
 	require.NoError(t, runner.SaveResumeConfig(path))
@@ -511,6 +529,9 @@ func TestSaveResumeConfigCopiesALongNamedCheckpoint(t *testing.T) {
 // invalid: the kernel never enters it, so the ".." after it must not step out and
 // name an unrelated file.
 func TestSaveResumeConfigRejectsATargetThroughANonDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs a privilege the test user may not have")
+	}
 	dir := t.TempDir()
 	victim := filepath.Join(dir, "victim.cfg")
 	require.NoError(t, os.WriteFile(victim, []byte("do not touch"), 0o600))
@@ -524,4 +545,37 @@ func TestSaveResumeConfigRejectsATargetThroughANonDirectory(t *testing.T) {
 	kept, readErr := os.ReadFile(victim)
 	require.NoError(t, readErr)
 	require.Equal(t, "do not touch", string(kept), "the save replaced a file the link target does not name")
+}
+
+// A save that can neither replace the checkpoint nor save a recovery copy keeps
+// the synced temporary file: it holds the newest progress, and removing it would
+// leave nothing but the previous checkpoint.
+func TestSaveResumeConfigKeepsTheSyncedTempWhenNoCopyCanBeSaved(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "checkpoint.cfg")
+	require.NoError(t, os.WriteFile(path, []byte(`{"stale":true}`), 0o600))
+
+	// a cache location that cannot be a directory
+	cache := filepath.Join(t.TempDir(), "not-a-dir")
+	require.NoError(t, os.WriteFile(cache, []byte("x"), 0o600))
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("HOME", cache)
+	t.Setenv("LocalAppData", cache)
+
+	original := renameResumeFile
+	renameResumeFile = func(string, string) error { return errors.New("device or resource busy") }
+	t.Cleanup(func() { renameResumeFile = original })
+
+	runner := &Runner{resumeCfg: types.NewResumeCfg()}
+	err := runner.SaveResumeConfig(path)
+	require.Error(t, err)
+
+	const marker = "(the progress is in "
+	message := err.Error()
+	at := strings.LastIndex(message, marker)
+	require.Greater(t, at, -1, "the error does not name the temporary file: %v", err)
+	tempPath := strings.TrimSuffix(message[at+len(marker):], ")")
+	saved, readErr := os.ReadFile(tempPath)
+	require.NoError(t, readErr, "the temporary file the error names is gone: %v", err)
+	require.Contains(t, string(saved), "resumeFrom", "the kept temporary file is not the new progress")
 }
