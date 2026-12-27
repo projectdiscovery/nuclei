@@ -262,3 +262,64 @@ func TestSaveResumeConfigKeepsANestedDanglingLink(t *testing.T) {
 	require.NoError(t, err, "the checkpoint was not created where the link chain points")
 	require.Contains(t, string(written), "resumeFrom")
 }
+
+// TestSaveResumeConfigKeepsTheCheckpointWhenTheRenameFails guards the last step of
+// the write: a checkpoint that cannot be replaced, as a bind-mounted file cannot
+// be, is written in place instead of being lost. The rename is failed while the
+// rest of the writer runs, so the test proves the fallback and not just that an
+// error is returned.
+func TestSaveResumeConfigKeepsTheCheckpointWhenTheRenameFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "checkpoint.cfg")
+	require.NoError(t, os.WriteFile(path, []byte(`{"resumeFrom":{}}`), 0o600))
+
+	original := renameResumeFile
+	renameResumeFile = func(string, string) error { return errors.New("device or resource busy") }
+	t.Cleanup(func() { renameResumeFile = original })
+
+	runner := &Runner{resumeCfg: types.NewResumeCfg()}
+	require.NoError(t, runner.SaveResumeConfig(path))
+
+	written, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(written), "resumeFrom", "the checkpoint was not written in place")
+	entries, err := os.ReadDir(filepath.Dir(path))
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "a temporary file was left behind: %v", entries)
+}
+
+// TestSaveResumeConfigKeepsTheCheckpointMode guards the mode of a checkpoint that
+// is replaced: a run under sudo must not leave a file its owner can no longer
+// read, so the new file keeps the permissions the old one had.
+func TestSaveResumeConfigKeepsTheCheckpointMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "checkpoint.cfg")
+	require.NoError(t, os.WriteFile(path, []byte(`{"resumeFrom":{}}`), 0o600))
+	require.NoError(t, os.Chmod(path, 0o644))
+
+	runner := &Runner{resumeCfg: types.NewResumeCfg()}
+	require.NoError(t, runner.SaveResumeConfig(path))
+
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o644), info.Mode().Perm(), "the save changed the checkpoint's mode")
+}
+
+// TestSaveResumeConfigWritesInPlaceWhenTheDirectoryRejectsATempFile guards the
+// directory that can hold a file it already contains but not a new one, which is
+// how a read-only bind mount of a directory behaves.
+func TestSaveResumeConfigWritesInPlaceWhenTheDirectoryRejectsATempFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a directory whose mode forbids it")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "checkpoint.cfg")
+	require.NoError(t, os.WriteFile(path, []byte(`{"resumeFrom":{}}`), 0o600))
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	runner := &Runner{resumeCfg: types.NewResumeCfg()}
+	require.NoError(t, runner.SaveResumeConfig(path))
+
+	written, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(written), "resumeFrom", "the checkpoint was not written in place")
+}

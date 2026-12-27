@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -1304,28 +1305,28 @@ func loadResumeCfg(path string) (*types.ResumeCfg, error) {
 // the target is also the only copy of the progress being resumed from, so a write
 // that is cut short must not leave a truncated checkpoint behind.
 var writeResumeFile = func(path string, data []byte) error {
-	// a checkpoint reached through a symlink is the file the link names: renaming
-	// over the link would replace it and leave the real checkpoint untouched. A
-	// link whose target does not exist yet resolves to the target it names, so the
-	// link stays a link and the checkpoint is created where it points.
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		path = resolved
-	} else if target, linkErr := os.Readlink(path); linkErr == nil {
-		path = resolveLinkTarget(path, target)
+	path = resolveCheckpointPath(path)
+
+	// A checkpoint that already exists keeps its mode: a run under sudo must not
+	// leave a file its owner can no longer read.
+	mode := fs.FileMode(permissionutil.ConfigFilePermission)
+	var previous fs.FileInfo
+	if info, err := os.Stat(path); err == nil {
+		previous = info
+		mode = info.Mode().Perm()
 	}
 
 	// the temporary file gets a short fixed name: a checkpoint whose own name is
 	// near the filesystem's limit would not leave room for a prefix built from it.
 	temp, err := os.CreateTemp(filepath.Dir(path), ".nuclei-resume-*.tmp")
 	if err != nil {
-		// A directory that allows writing a file it holds but not creating one in
-		// it cannot hold the temporary file. With no checkpoint to preserve the
-		// file is written in place; with one, the save fails and leaves it, because
-		// writing in place truncates it before the new bytes are on disk.
-		if _, statErr := os.Stat(path); statErr == nil {
-			return err
+		// The directory cannot hold a temporary file. With no checkpoint to
+		// preserve, the file is created where it belongs; with one, the new bytes
+		// go in place, after a synced copy is saved somewhere that can hold it.
+		if previous == nil {
+			return os.WriteFile(path, data, permissionutil.ConfigFilePermission)
 		}
-		return os.WriteFile(path, data, permissionutil.ConfigFilePermission)
+		return writeResumeFileInPlace(path, data)
 	}
 	tempName := temp.Name()
 	defer func() { _ = os.Remove(tempName) }()
@@ -1343,11 +1344,28 @@ var writeResumeFile = func(path string, data []byte) error {
 	if err := temp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tempName, permissionutil.ConfigFilePermission); err != nil {
+	// A filesystem that refuses chmod, such as some CIFS and FUSE mounts, is not a
+	// reason to lose the checkpoint: the bytes are written and synced already.
+	_ = os.Chmod(tempName, mode)
+	// the renamed file takes the owner of the checkpoint it replaces, so a run
+	// under sudo does not leave the file owned by root
+	preserveResumeOwner(tempName, previous)
+
+	if err := renameResumeFile(tempName, path); err != nil {
+		if previous != nil {
+			// The checkpoint exists but cannot be replaced, as a bind-mounted file
+			// cannot be: write it in place rather than lose the progress.
+			return writeResumeFileInPlace(path, data)
+		}
 		return err
 	}
-	return os.Rename(tempName, path)
+	return nil
 }
+
+// renameResumeFile replaces the checkpoint with the file written beside it. It is
+// a variable so a test can fail that last step while the rest of the writer runs,
+// which is what proves the checkpoint survives it.
+var renameResumeFile = os.Rename
 
 // maxLinkDepth bounds the link traversal of resolveLinkTarget, so a loop of
 // links ends at the write instead of spinning here.
@@ -1411,6 +1429,53 @@ func resolveTarget(linkPath, target string, depth int) string {
 		}
 	}
 	return current
+}
+
+// resolveCheckpointPath follows a checkpoint reached through a symlink to the file
+// the link names. A link whose target does not exist yet resolves to the target it
+// names, so the link stays a link and the checkpoint is created where it points.
+func resolveCheckpointPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	target, err := os.Readlink(path)
+	if err != nil {
+		return path
+	}
+	return resolveLinkTarget(path, target)
+}
+
+// writeResumeFileInPlace writes the checkpoint where it lives, which is what a
+// plain os.WriteFile does. The new bytes are first saved as a copy in the user's
+// cache directory, so an interrupted in-place write still leaves the progress
+// somewhere and the error can name it.
+func writeResumeFileInPlace(path string, data []byte) error {
+	if err := os.WriteFile(path, data, permissionutil.ConfigFilePermission); err != nil {
+		if copyPath, copyErr := saveResumeCopy(path, data); copyErr == nil {
+			return fmt.Errorf("write resume configuration in place: %w (the progress was saved to %s)", err, copyPath)
+		}
+		return fmt.Errorf("write resume configuration in place: %w", err)
+	}
+	return nil
+}
+
+// saveResumeCopy writes the checkpoint bytes somewhere that can hold them and
+// returns the path, so a checkpoint that cannot be written where it lives is not
+// lost.
+func saveResumeCopy(path string, data []byte) (string, error) {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	dir = filepath.Join(dir, "nuclei", "resume")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	copyPath := filepath.Join(dir, fmt.Sprintf("%s-%d.cfg", filepath.Base(path), time.Now().UnixNano()))
+	if err := os.WriteFile(copyPath, data, permissionutil.ConfigFilePermission); err != nil {
+		return "", err
+	}
+	return copyPath, nil
 }
 
 // SaveResumeConfig to file
