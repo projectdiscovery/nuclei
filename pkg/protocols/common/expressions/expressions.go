@@ -331,7 +331,6 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 // so a candidate that ends there cannot parse.
 func firstUnquotedClose(data, closeMarker string, start int) (int, int) {
 	var quote byte
-	depth := 0
 	// A close marker that is itself a bracket, such as "]]", is the template's
 	// marker rather than a variable name, so brackets are not tracked for it.
 	trackBrackets := !strings.HasPrefix(closeMarker, "]")
@@ -363,12 +362,6 @@ func firstUnquotedClose(data, closeMarker string, start int) (int, int) {
 			inBracket = true
 		case char == '\'' || char == '"':
 			quote = char
-		case char == '(':
-			depth++
-		case char == ')':
-			if depth > 0 {
-				depth--
-			}
 		}
 	}
 
