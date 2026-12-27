@@ -243,5 +243,12 @@ func TestRunnerReconcileSaturatesAClampedRequest(t *testing.T) {
 
 	runner.ReconcileProgress()
 
-	require.Equal(t, int64(math.MaxInt64), options.Progress.(*recordingProgress).addedToTotal)
+	// The extra runs are counted from the request's own count, which is clamped
+	// to MaxInt: on a 32-bit build two of those fit in an int64 and the sum is
+	// not saturated.
+	want := int64(math.MaxInt)
+	if want <= math.MaxInt64/2 {
+		want *= 2
+	}
+	require.Equal(t, want, options.Progress.(*recordingProgress).addedToTotal)
 }
