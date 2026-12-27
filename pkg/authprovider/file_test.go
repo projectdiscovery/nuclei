@@ -638,6 +638,78 @@ func TestSecretAppliesOnEveryPort(t *testing.T) {
 	}
 }
 
+// A domain that names a port stays scoped to that port.
+func TestSecretKeepsDeclaredPort(t *testing.T) {
+	f := newTestProvider(t, []authx.Secret{{
+		Type:    "BearerToken",
+		Domains: []string{"api.example.com:8443"},
+		Token:   "secret-token",
+	}})
+
+	if got := len(f.LookupAddr("api.example.com:8443")); got != 1 {
+		t.Fatalf("api.example.com:8443 matched %d strategies, want 1", got)
+	}
+	for _, host := range []string{"api.example.com:8080", "api.example.com"} {
+		if got := len(f.LookupAddr(host)); got != 0 {
+			t.Errorf("%s matched %d strategies, want 0", host, got)
+		}
+	}
+}
+
+// A domain regex still matches host spellings visitors already used with it.
+func TestDomainsRegexKeepsHostSpellings(t *testing.T) {
+	tests := []struct {
+		name    string
+		pattern string
+		matches []string
+		misses  []string
+	}{
+		{
+			name:    "anchored suffix matches subdomains",
+			pattern: `\.example\.com$`,
+			matches: []string{"api.example.com", "api.example.com:8443"},
+			misses:  []string{"example.com", "example.com.evil"},
+		},
+		{
+			name:    "case-sensitive pattern matches original host case",
+			pattern: `Example\.com`,
+			matches: []string{"Example.com"},
+			misses:  []string{"example.org"},
+		},
+		{
+			name:    "root dot pattern matches dotted and bare host",
+			pattern: `example\.com\.`,
+			matches: []string{"example.com.", "example.com"},
+			misses:  []string{"example.org"},
+		},
+		{
+			name:    "bracketed IPv6 pattern matches bracketed host",
+			pattern: `\[::1\]`,
+			matches: []string{"[::1]", "[::1]:8080"},
+			misses:  []string{"[::2]"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f := newTestProvider(t, []authx.Secret{{
+				Type:         "BearerToken",
+				DomainsRegex: []string{test.pattern},
+				Token:        "secret-token",
+			}})
+			for _, host := range test.matches {
+				if got := len(f.LookupAddr(host)); got != 1 {
+					t.Errorf("%s matched %d strategies, want 1", host, got)
+				}
+			}
+			for _, host := range test.misses {
+				if got := len(f.LookupAddr(host)); got != 0 {
+					t.Errorf("%s matched %d strategies, want 0", host, got)
+				}
+			}
+		})
+	}
+}
+
 // When several secrets name one host, the order they are declared in decides
 // which one is applied last, and that order must not change between lookups.
 func TestLookupOrderFollowsTheSecretsFile(t *testing.T) {
@@ -677,6 +749,14 @@ func TestDomainsRegexKeepsQuotedPattern(t *testing.T) {
 	if got := len(f.LookupAddr("example.com.attacker.test")); got != 0 {
 		t.Fatalf("a quoted pattern matched %d strategies on another host, want 0", got)
 	}
+
+	quoted := newTestProvider(t, []authx.Secret{{
+		Type:         "BearerToken",
+		DomainsRegex: []string{`(?:\Qfoo\Q\E|)example\.com`},
+		Token:        "secret-token",
+	}})
+	require.Len(t, quoted.LookupAddr("example.com"), 1, "a quote mark inside a literal does not open another literal")
+	require.Len(t, quoted.LookupAddr(`foo\Qexample.com`), 1)
 }
 
 // A domain regex that does not compile is an error in the secrets file, not a

@@ -25,9 +25,11 @@ type FileAuthProvider struct {
 }
 
 // authEntry is one secret registered for one host it names: either an exact
-// domain, or a compiled domain regex.
+// domain, or a compiled domain regex. An exact domain may also be scoped to
+// one non-default port.
 type authEntry struct {
 	domain   string
+	port     string
 	pattern  *regexp.Regexp
 	strategy authx.AuthStrategy
 }
@@ -114,12 +116,14 @@ func (f *FileAuthProvider) addSecret(secret *authx.Secret, strategy authx.AuthSt
 
 	seenDomains := make(map[string]struct{}, len(secret.Domains))
 	for _, domain := range secret.Domains {
-		key := strings.ToLower(hostOnly(domain))
-		if _, dup := seenDomains[key]; dup {
+		host, port := splitHostPort(domain)
+		key := strings.ToLower(host)
+		dedupeKey := key + "\x00" + port
+		if _, dup := seenDomains[dedupeKey]; dup {
 			continue
 		}
-		seenDomains[key] = struct{}{}
-		f.addDomain(key, strategy)
+		seenDomains[dedupeKey] = struct{}{}
+		f.addDomain(key, port, strategy)
 	}
 	return nil
 }
@@ -138,12 +142,13 @@ func (f *FileAuthProvider) addPattern(pattern string, strategy authx.AuthStrateg
 }
 
 // addDomain registers strategy for a declared domain, keyed by the host a
-// lookup compares against: lower case, without a port or a root dot.
-func (f *FileAuthProvider) addDomain(key string, strategy authx.AuthStrategy) {
+// lookup compares against: lower case, without a port or a root dot. A
+// declared non-default port scopes the entry to that port.
+func (f *FileAuthProvider) addDomain(key, port string, strategy authx.AuthStrategy) {
 	if key == "" {
 		return
 	}
-	f.entries = append(f.entries, authEntry{domain: key, strategy: strategy})
+	f.entries = append(f.entries, authEntry{domain: key, port: port, strategy: strategy})
 }
 
 func (f *FileAuthProvider) compileRegex(pattern string) (*regexp.Regexp, error) {
@@ -171,10 +176,51 @@ func (f *FileAuthProvider) compileRegex(pattern string) (*regexp.Regexp, error) 
 // group and anchor too and makes the anchored expression fail to compile, so
 // the literal is closed first.
 func anchorPattern(pattern string) string {
-	if strings.Count(pattern, `\Q`) > strings.Count(pattern, `\E`) {
+	if hasUnclosedQuotedLiteral(pattern) {
 		pattern += `\E`
 	}
+	if strings.HasPrefix(pattern, "^") || endsWithAnchor(pattern) {
+		return `(?:` + pattern + `)`
+	}
 	return `^(?:` + pattern + `)$`
+}
+
+// hasUnclosedQuotedLiteral reports whether pattern ends inside a \Q literal.
+func hasUnclosedQuotedLiteral(pattern string) bool {
+	quoted := false
+	for i := 0; i < len(pattern); i++ {
+		if pattern[i] != '\\' || i+1 >= len(pattern) {
+			continue
+		}
+		next := pattern[i+1]
+		if quoted {
+			if next == 'E' {
+				quoted = false
+				i++
+			}
+			continue
+		}
+		switch next {
+		case 'Q':
+			quoted = true
+		case 'E':
+			quoted = false
+		}
+		i++
+	}
+	return quoted
+}
+
+// endsWithAnchor reports whether pattern ends with an unescaped $ anchor.
+func endsWithAnchor(pattern string) bool {
+	if !strings.HasSuffix(pattern, "$") {
+		return false
+	}
+	backslashes := 0
+	for i := len(pattern) - 2; i >= 0 && pattern[i] == '\\'; i-- {
+		backslashes++
+	}
+	return backslashes%2 == 0
 }
 
 // LookupAddr looks up a given domain/address and returns appropriate auth strategy
@@ -183,20 +229,16 @@ func (f *FileAuthProvider) LookupAddr(addr string) []authx.AuthStrategy {
 
 	// A secret names a host, not a port: the same host reached on another port
 	// is the same host, and a domain regex must not see the port either.
-	host := hostOnly(addr)
-	// An exact domain is compared without case, but a regex keeps the host as it
-	// was written: its author chose whether to be case sensitive.
-	key := strings.ToLower(host)
-	// A pattern may name the root-dotted form of a host, which the key drops.
-	dotted := host + "."
+	rawHost, port := splitHostPort(addr)
+	host := strings.ToLower(rawHost)
 	for _, entry := range f.entries {
 		if entry.domain != "" {
-			if entry.domain == key {
+			if entry.domain == host && (entry.port == "" || entry.port == port) {
 				strategies = append(strategies, entry.strategy)
 			}
 			continue
 		}
-		if entry.pattern.MatchString(host) || entry.pattern.MatchString(dotted) {
+		if matchesDomainRegex(entry.pattern, rawHost, host) {
 			strategies = append(strategies, entry.strategy)
 		}
 	}
@@ -204,16 +246,48 @@ func (f *FileAuthProvider) LookupAddr(addr string) []authx.AuthStrategy {
 	return strategies
 }
 
-// hostOnly returns the host part of addr, without its port, in the form the
-// provider keys its domains by: no brackets, and a trailing root dot removed so
-// "example.com" and "example.com." are one host.
-func hostOnly(addr string) string {
-	addr = strings.TrimSpace(addr)
-	if host, _, err := net.SplitHostPort(addr); err == nil {
-		addr = host
+// matchesDomainRegex matches a domain regex against the host spellings that
+// select the same host: lower and original case, with and without its root
+// dot, and bracketed IPv6 form.
+func matchesDomainRegex(pattern *regexp.Regexp, rawHost, host string) bool {
+	candidates := []string{host}
+	if rawHost != host {
+		candidates = append(candidates, rawHost)
 	}
-	addr = strings.Trim(addr, "[]")
-	return strings.TrimSuffix(addr, ".")
+	if strings.Contains(host, ":") {
+		candidates = append(candidates, "["+host+"]")
+		if rawHost != host {
+			candidates = append(candidates, "["+rawHost+"]")
+		}
+	} else {
+		candidates = append(candidates, host+".")
+		if rawHost != host {
+			candidates = append(candidates, rawHost+".")
+		}
+	}
+	for _, candidate := range candidates {
+		if pattern.MatchString(candidate) {
+			return true
+		}
+	}
+	return false
+}
+
+// splitHostPort returns the host part of addr without its non-default port,
+// in the form the provider keys its domains by: no brackets, and a trailing
+// root dot removed so "example.com" and "example.com." are one host.
+func splitHostPort(addr string) (host, port string) {
+	addr = strings.TrimSpace(addr)
+	host = addr
+	if h, p, err := net.SplitHostPort(addr); err == nil {
+		host, port = h, p
+		if port == "80" || port == "443" {
+			port = ""
+		}
+	}
+	host = strings.Trim(host, "[]")
+	host = strings.TrimSuffix(host, ".")
+	return host, port
 }
 
 // LookupURL looks up a given URL and returns appropriate auth strategy
