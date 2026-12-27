@@ -250,6 +250,101 @@ func TestSetValueAndRebuildKeepsFuzzedCookiePayloadRaw(t *testing.T) {
 	}
 }
 
+func TestSetValueAndRebuildKeepsQuotedSemicolonCookies(t *testing.T) {
+	tests := []struct {
+		name, header, key, want string
+	}{
+		{
+			name:   "fuzz another cookie",
+			header: `sid=abc; consent={"note":"a;b"}; lang=en`,
+			key:    "sid",
+			want:   `sid=probe; consent={"note":"a;b"}; lang=en`,
+		},
+		{
+			name:   "fuzz the quoted cookie",
+			header: `sid=abc; consent={"note":"a;b"}; lang=en`,
+			key:    "consent",
+			want:   `sid=abc; consent=probe; lang=en`,
+		},
+		{
+			name:   "cookie text in a quoted value",
+			header: `sid=abc; consent="x; consent=off; z=y"; lang=en`,
+			key:    "consent",
+			want:   `sid=abc; consent=probe; lang=en`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			raw, err := retryablehttp.NewRequest(http.MethodGet, "http://example.com/", nil)
+			require.NoError(t, err)
+			raw.Header.Set("Cookie", test.header)
+
+			rebuilt, err := SetValueAndRebuild(fuzz.GeneratedRequest{
+				Request:   raw,
+				Component: parsedCookieComponent(t, raw),
+				Key:       test.key,
+			}, "probe")
+			require.NoError(t, err)
+			require.Equal(t, test.want, rebuilt.Header.Get("Cookie"))
+		})
+	}
+}
+
+func TestSetValueAndRebuildKeepsCookiesAroundRebuiltPayload(t *testing.T) {
+	tests := []struct {
+		name, payload, key, want string
+	}{
+		{
+			name:    "unmatched quote, fuzz the payload cookie",
+			payload: `"><x`,
+			key:     "sid",
+			want:    `sid=probe; lang=en; auth=tok`,
+		},
+		{
+			name:    "unmatched quote, fuzz a cookie after it",
+			payload: `"><x`,
+			key:     "lang",
+			want:    `sid="><x; lang=probe; auth=tok`,
+		},
+		{
+			name:    "semicolon, fuzz the payload cookie",
+			payload: `a;b`,
+			key:     "sid",
+			want:    `sid=probe; lang=en; auth=tok`,
+		},
+		{
+			name:    "semicolon, fuzz a cookie after it",
+			payload: `a;b`,
+			key:     "auth",
+			want:    `sid=a;b; lang=en; auth=probe`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			raw, err := retryablehttp.NewRequest(http.MethodGet, "http://example.com/", nil)
+			require.NoError(t, err)
+			raw.Header.Set("Cookie", "sid=abc; lang=en; auth=tok")
+
+			// the live request is what an earlier probe's Rebuild produced
+			first := parsedCookieComponent(t, raw)
+			live, err := SetValueAndRebuild(fuzz.GeneratedRequest{
+				Request:   raw,
+				Component: first,
+				Key:       "sid",
+			}, test.payload)
+			require.NoError(t, err)
+
+			rebuilt, err := SetValueAndRebuild(fuzz.GeneratedRequest{
+				Request:   live,
+				Component: parsedCookieComponent(t, raw),
+				Key:       test.key,
+			}, "probe")
+			require.NoError(t, err)
+			require.Equal(t, test.want, rebuilt.Header.Get("Cookie"))
+		})
+	}
+}
+
 func TestSetValueAndRebuildReplacesPaddedCookieName(t *testing.T) {
 	raw, err := retryablehttp.NewRequest(http.MethodGet, "http://example.com/", nil)
 	require.NoError(t, err)
