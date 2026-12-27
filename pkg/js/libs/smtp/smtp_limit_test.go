@@ -52,7 +52,8 @@ func TestSendMailStillDeliversUnderTheReadLimit(t *testing.T) {
 	received := serveOneSMTPSessionForLimitTest(listener)
 	client := newSMTPClientForLimitTest(t, listener.Addr().String())
 
-	msg := (&SMTPMessage{}).From("scanner@example.com").To("admin@example.org").Subject("hello").Body([]byte("world"))
+	msg, err := (&SMTPMessage{}).From("scanner@example.com").To("admin@example.org").Subject("hello").Body(goja.New().ToValue("world"))
+	require.NoError(t, err)
 	sent, err := client.SendMail(msg)
 	require.NoError(t, err)
 	require.True(t, sent)

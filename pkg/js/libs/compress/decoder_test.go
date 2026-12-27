@@ -13,8 +13,16 @@ import (
 	"github.com/klauspost/compress/gzip"
 	"github.com/klauspost/compress/zlib"
 	"github.com/klauspost/compress/zstd"
+	"github.com/projectdiscovery/goja"
 	"github.com/stretchr/testify/require"
 )
+
+var chunkVM = goja.New()
+
+// chunkValue hands a chunk to Write the way a template does.
+func chunkValue(chunk []byte) goja.Value {
+	return chunkVM.ToValue(chunk)
+}
 
 func compressed(t *testing.T, encoding string, data []byte) []byte {
 	t.Helper()
@@ -57,7 +65,7 @@ func decodeInChunks(t *testing.T, d *Decoder, input []byte) ([]byte, error) {
 	}
 	for len(input) > 0 {
 		n := min(len(input), 1+rng.Intn(70000))
-		out, err := d.Write(input[:n])
+		out, err := d.Write(chunkValue(input[:n]))
 		if err := drain(out, err); err != nil {
 			return decoded, err
 		}
@@ -115,11 +123,11 @@ func TestDecoderFinishesAtLastChunk(t *testing.T) {
 	input := chunked(t, compressed(t, "gzip", data))
 
 	half := len(input) / 2
-	_, err = d.Write(input[:half])
+	_, err = d.Write(chunkValue(input[:half]))
 	require.NoError(t, err)
 	require.False(t, d.Finished())
 
-	out, err := d.Write(input[half:])
+	out, err := d.Write(chunkValue(input[half:]))
 	require.NoError(t, err)
 	var decoded []byte
 	for ; len(out) > 0; out, err = d.Read() {
@@ -163,7 +171,7 @@ func TestDecoderStopsWhenContextEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	d, err := NewDecoder(ctx, "gzip")
 	require.NoError(t, err)
-	_, err = d.Write(compressed(t, "gzip", []byte("abandoned"))[:5])
+	_, err = d.Write(chunkValue(compressed(t, "gzip", []byte("abandoned"))[:5]))
 	require.NoError(t, err)
 
 	cancel()
@@ -183,7 +191,7 @@ func TestNewDecoderRejectsUnknownEncoding(t *testing.T) {
 
 func TestDecoderNotCreatedByNewDecoderErrors(t *testing.T) {
 	var d Decoder
-	_, err := d.Write([]byte("x"))
+	_, err := d.Write(chunkValue([]byte("x")))
 	require.ErrorIs(t, err, errNotCreatedByNewDecoder)
 	_, err = d.Read()
 	require.ErrorIs(t, err, errNotCreatedByNewDecoder)

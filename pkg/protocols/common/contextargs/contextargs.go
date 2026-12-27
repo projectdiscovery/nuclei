@@ -184,7 +184,7 @@ func (ctx *Context) UseNetworkPort(port string, excludePorts string) error {
 		// if template does not contain port, do nothing
 		return nil
 	}
-	target, err := urlutil.Parse(ctx.MetaInput.Input)
+	target, err := parseTarget(ctx.MetaInput.Input)
 	if err != nil {
 		return err
 	}
@@ -231,7 +231,7 @@ func rawInputHost(input string) string {
 // Port returns the port of the target. A portless http or https input takes the
 // port its scheme implies, matching MetaInput.Port.
 func (ctx *Context) Port() string {
-	target, err := urlutil.Parse(ctx.MetaInput.Input)
+	target, err := parseTarget(ctx.MetaInput.Input)
 	if err != nil {
 		return ""
 	}
@@ -381,7 +381,7 @@ func copyIfOutdated(ctx *Context, url string, fillScheme bool) *Context {
 		newctx.MetaInput.Input = url
 		return newctx
 	}
-	orig, _ := urlutil.Parse(ctx.MetaInput.Input)
+	orig, _ := parseTarget(ctx.MetaInput.Input)
 	newURL, _ := urlutil.Parse(url)
 
 	if orig == nil || newURL == nil {

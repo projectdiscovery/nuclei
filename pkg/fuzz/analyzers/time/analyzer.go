@@ -1,6 +1,7 @@
 package time
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http/httptrace"
@@ -123,7 +124,7 @@ func (a *Analyzer) Analyze(options *analyzers.Options) (bool, string, error) {
 		gologger.Verbose().Msgf("[%s] Sending request with %d delay for: %s", a.Name(), delay, rebuilt.String())
 
 		options.RateLimit()
-		timeTaken, err := doHTTPRequestWithTimeTracing(rebuilt, options.HttpClient)
+		timeTaken, err := doHTTPRequestWithTimeTracing(rebuilt, options.HttpClient, options.ProbeTimeout)
 		if err != nil {
 			return 0, errors.Wrap(err, "could not do request with time tracing")
 		}
@@ -173,7 +174,12 @@ func getBaselineDelay(reqSender timeDelayRequestSender) (float64, error) {
 }
 
 // doHTTPRequestWithTimeTracing does a http request with time tracing
-func doHTTPRequestWithTimeTracing(req *retryablehttp.Request, httpclient *retryablehttp.Client) (float64, error) {
+//
+// A probe is rebuilt from the original request, so its context is not the
+// request's and nothing bounds it unless this does: the client may carry no
+// timeout, and the body drain below waits for a response body that may never
+// end.
+func doHTTPRequestWithTimeTracing(req *retryablehttp.Request, httpclient *retryablehttp.Client, timeout time.Duration) (float64, error) {
 	var serverTime time.Duration
 	var wroteRequest time.Time
 
@@ -185,7 +191,13 @@ func doHTTPRequestWithTimeTracing(req *retryablehttp.Request, httpclient *retrya
 			serverTime = time.Since(wroteRequest)
 		},
 	}
-	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	ctx := req.Context()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	req = req.WithContext(httptrace.WithClientTrace(ctx, trace))
 	resp, err := httpclient.Do(req)
 	if err != nil {
 		return 0, errors.Wrap(err, "could not do request")
