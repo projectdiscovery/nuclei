@@ -2,6 +2,7 @@ package templates
 
 import (
 	"fmt"
+	"io/fs"
 	"path"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
+	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/disk"
 	"github.com/projectdiscovery/nuclei/v3/pkg/keys"
 	"github.com/projectdiscovery/nuclei/v3/pkg/model"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
@@ -162,8 +164,14 @@ func catalogFindsTemplate(cat catalog.Catalog, templatePath string) bool {
 	// files it could read. Those matches are found; the loader reports the error
 	// it got and carries on with them, so requiring a clean error here would drop
 	// a step's templates and fall back to the workflow-relative path.
-	matches, _ := cat.GetTemplatePath(templatePath)
-	return len(matches) > 0
+	matches, err := cat.GetTemplatePath(templatePath)
+	if len(matches) > 0 {
+		return true
+	}
+	// A path that is there but cannot be read is not a path that is missing: the
+	// step keeps it, so the loader reports the error it got, instead of resolving
+	// it against the workflow and loading a different selection quietly.
+	return err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, disk.ErrNoTemplatesFound)
 }
 
 // describeWorkflowStep names a workflow step by the templates it selects.
