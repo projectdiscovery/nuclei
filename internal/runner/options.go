@@ -171,6 +171,15 @@ func ValidateOptions(options *types.Options) error {
 	if err := validatePlanOptions(options); err != nil {
 		return err
 	}
+	if options.RateLimit < 0 {
+		return fmt.Errorf("-rate-limit must be 0 or greater, got %d", options.RateLimit)
+	}
+	if options.RateLimitDuration < 0 {
+		return fmt.Errorf("-rate-limit-duration must be 0 or greater, got %s", options.RateLimitDuration)
+	}
+	if options.Timeout < 0 {
+		return fmt.Errorf("-timeout must be 0 or greater, got %d", options.Timeout)
+	}
 	if options.AutoTech && options.AutomaticScan {
 		return errors.New("-auto-tech cannot be used with -automatic-scan, which runs only the templates its tags select")
 	}
