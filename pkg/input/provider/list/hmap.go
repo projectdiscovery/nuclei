@@ -389,21 +389,7 @@ func (i *ListInputProvider) initializeInputSources(opts *Options) error {
 	}
 
 	if len(options.ExcludeTargets) > 0 {
-		for _, target := range options.ExcludeTargets {
-			switch {
-			case iputil.IsCIDR(target):
-				i.removeTargets([]string{target})
-			case asn.IsASN(target):
-				cidrs, _ := asn.GetCIDRsForASNNum(target)
-				cidrStrs := make([]string, 0, len(cidrs))
-				for _, cidr := range cidrs {
-					cidrStrs = append(cidrStrs, cidr.String())
-				}
-				i.removeTargets(cidrStrs)
-			default:
-				i.Del(options.ExecutionId, target)
-			}
-		}
+		i.excludeTargets(options.ExcludeTargets)
 	}
 
 	return nil
@@ -872,6 +858,7 @@ func (i *ListInputProvider) removeTargets(targets []string) {
 	}
 }
 
+// matchesCIDR reports whether host is an IP contained in any of cidrs.
 func matchesCIDR(host string, cidrs []*net.IPNet) bool {
 	ip := net.ParseIP(host)
 	if ip == nil {
@@ -883,4 +870,148 @@ func matchesCIDR(host string, cidrs []*net.IPNet) bool {
 		}
 	}
 	return false
+}
+
+type excludeIndex struct {
+	cidrs   []*net.IPNet
+	ips     map[string][]string // canonical ip.String() -> ports ("" = any)
+	hosts   map[string][]string // normalized host -> ports ("" = any)
+	regexes []*regexp.Regexp
+}
+
+func newExcludeIndex(targets []string, normalize func(string) string) *excludeIndex {
+	idx := &excludeIndex{
+		ips:   make(map[string][]string),
+		hosts: make(map[string][]string),
+	}
+	for _, raw := range targets {
+		switch {
+		case iputil.IsCIDR(raw):
+			if _, ipnet, err := net.ParseCIDR(raw); err == nil {
+				idx.cidrs = append(idx.cidrs, ipnet)
+			}
+		case asn.IsASN(raw):
+			cidrs, _ := asn.GetCIDRsForASNNum(raw)
+			for _, cidr := range cidrs {
+				if cidr != nil {
+					idx.cidrs = append(idx.cidrs, cidr)
+				}
+			}
+		default:
+			val := normalize(raw)
+			if val == "" {
+				continue
+			}
+			et, ok := parseExcludeTarget(val)
+			if !ok {
+				continue
+			}
+			switch {
+			case et.regex != nil:
+				idx.regexes = append(idx.regexes, et.regex)
+			case et.ip != nil:
+				key := et.ip.String()
+				idx.ips[key] = append(idx.ips[key], et.port)
+			case et.host != "":
+				idx.hosts[et.host] = append(idx.hosts[et.host], et.port)
+			}
+		}
+	}
+	return idx
+}
+
+func (idx *excludeIndex) empty() bool {
+	return len(idx.cidrs) == 0 && len(idx.ips) == 0 && len(idx.hosts) == 0 && len(idx.regexes) == 0
+}
+
+func portMatches(ports []string, port string) bool {
+	for _, p := range ports {
+		if p == "" || p == port {
+			return true
+		}
+	}
+	return false
+}
+
+func (idx *excludeIndex) matches(host, port, hostWithPort, customIP string) bool {
+	if len(idx.cidrs) > 0 {
+		if matchesCIDR(host, idx.cidrs) || (customIP != "" && matchesCIDR(customIP, idx.cidrs)) {
+			return true
+		}
+	}
+	if len(idx.ips) > 0 {
+		if tip := net.ParseIP(host); tip != nil {
+			if ports, ok := idx.ips[tip.String()]; ok && portMatches(ports, port) {
+				return true
+			}
+		}
+	}
+	if len(idx.hosts) > 0 && host != "" {
+		h := host
+		for {
+			if ports, ok := idx.hosts[h]; ok && portMatches(ports, port) {
+				return true
+			}
+			dot := strings.IndexByte(h, '.')
+			if dot < 0 {
+				break
+			}
+			h = h[dot+1:]
+		}
+	}
+	for _, re := range idx.regexes {
+		if re.MatchString(hostWithPort) {
+			return true
+		}
+	}
+	return false
+}
+
+// excludeTargets indexes all -exclude-targets values once and removes matching
+// entries from hostMap in a single scan.
+func (i *ListInputProvider) excludeTargets(targets []string) {
+	idx := newExcludeIndex(targets, i.normalizeTargetValue)
+	if idx.empty() {
+		return
+	}
+
+	var keysToDelete []string
+	i.hostMap.Scan(func(k, _ []byte) error {
+		var tmpMetaInput contextargs.MetaInput
+		if err := tmpMetaInput.Unmarshal(string(k)); err != nil {
+			return nil
+		}
+		tmpKey, err := tmpMetaInput.MarshalString()
+		if err != nil {
+			return nil
+		}
+		tmpUrl, err := urlutil.ParseURL(tmpMetaInput.Input, true)
+		if err != nil {
+			return nil
+		}
+		host := strings.ToLower(strings.TrimSuffix(tmpUrl.Hostname(), "."))
+		if host == "" {
+			host = strings.ToLower(tmpUrl.Host)
+		}
+		port := tmpUrl.Port()
+		if port == "" {
+			switch strings.ToLower(tmpUrl.Scheme) {
+			case "http":
+				port = "80"
+			case "https":
+				port = "443"
+			}
+		}
+		if idx.matches(host, port, tmpUrl.Host, tmpMetaInput.CustomIP) {
+			keysToDelete = append(keysToDelete, tmpKey)
+		}
+		return nil
+	})
+
+	for _, key := range keysToDelete {
+		_ = i.hostMap.Del(key)
+		i.excludedHosts[key] = struct{}{}
+		i.excludedCount++
+		i.inputCount--
+	}
 }
