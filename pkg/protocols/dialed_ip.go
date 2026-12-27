@@ -19,6 +19,9 @@ type DialedIPGetter interface {
 // throughProxy says the connection may run through a proxy. A proxied connection's
 // remote address is the proxy's, not the target's, so no fallback is taken then: an
 // empty ip is better than the address of a machine the finding says nothing about.
+// The callers can only report the proxies the scan is configured with, so a custom
+// dialer that carries a proxy of its own is the one case that still takes the
+// fallback; it is not visible from here.
 func DialedIPOrRemoteAddr(dialer DialedIPGetter, hostname string, conn net.Conn, throughProxy bool) string {
 	if dialer != nil {
 		if ip := dialer.GetDialedIP(hostname); ip != "" {
