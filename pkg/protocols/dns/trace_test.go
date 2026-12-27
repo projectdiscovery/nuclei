@@ -639,7 +639,9 @@ func TestDNSRequestTracesWithTheClassItAsks(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	require.NotEmpty(t, classes, "the request sent no query")
+	// the request's own query and at least one of its trace, so the assertions
+	// below exercise the trace rather than the request alone
+	require.GreaterOrEqual(t, len(classes), 2, "the trace sent no query after the request's own query")
 	for _, class := range classes {
 		require.Equal(t, uint16(dns.ClassCHAOS), class, "a query of the request or of its trace asked a class other than CHAOS")
 	}
