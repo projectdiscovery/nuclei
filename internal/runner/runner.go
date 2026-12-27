@@ -409,21 +409,11 @@ func New(options *types.Options) (*Runner, error) {
 	resumeCfg := types.NewResumeCfg()
 	if runner.options.ShouldLoadResume() {
 		runner.Logger.Info().Msg("Resuming from save checkpoint")
-		file, err := os.ReadFile(runner.options.Resume)
+		loaded, err := loadResumeCfg(runner.options.Resume)
 		if err != nil {
 			return nil, err
 		}
-
-		err = json.Unmarshal(file, &resumeCfg)
-		if err != nil {
-			return nil, err
-		}
-
-		// The positions in the file are indexes into the list it was written
-		// for, and this run's list is not known yet: -uncover and preflight
-		// change the provider before the scan starts. The checkpoint is checked
-		// against the final list in applyInputsDigest.
-		resumeCfg.Compile()
+		resumeCfg = loaded
 		runner.resumeCfgLoaded = true
 	}
 
@@ -1278,6 +1268,29 @@ func versionInfo(cfg *config.Config, colorizer *aurora.Aurora, version, latestVe
 
 func templateVersionInfo(cfg *config.Config, colorizer *aurora.Aurora) string {
 	return versionInfo(cfg, colorizer, cfg.TemplateVersion, cfg.LatestNucleiTemplatesVersion, "nuclei-templates")
+}
+
+// loadResumeCfg reads the checkpoint at path. A checkpoint that cannot be read
+// or decoded says which file it is: the path comes from -resume, and the error
+// of a truncated file is otherwise a decoder message about a byte nobody can
+// find in a file nobody named.
+func loadResumeCfg(path string) (*types.ResumeCfg, error) {
+	file, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read resume file %q: %w", path, err)
+	}
+
+	resumeCfg := types.NewResumeCfg()
+	if err := json.Unmarshal(file, resumeCfg); err != nil {
+		return nil, fmt.Errorf("decode resume file %q, which is not a checkpoint this version wrote: %w", path, err)
+	}
+
+	// The positions in the file are indexes into the list it was written for, and
+	// this run's list is not known yet: -uncover and preflight change the provider
+	// before the scan starts. The checkpoint is checked against the final list in
+	// applyInputsDigest.
+	resumeCfg.Compile()
+	return resumeCfg, nil
 }
 
 // writeResumeFile writes the checkpoint at path. It is a variable so a test can

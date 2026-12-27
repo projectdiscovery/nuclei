@@ -54,3 +54,37 @@ func TestSaveResumeConfigKeepsThePreviousCheckpointWhenTheWriteFails(t *testing.
 	require.NoError(t, err)
 	require.Equal(t, previous, got, "the previous checkpoint was lost")
 }
+
+// TestLoadResumeCfgNamesTheFileItCouldNotUse guards the message a bad checkpoint
+// produces: the path comes from -resume, and a decoder error on its own says
+// nothing about which file to look at.
+func TestLoadResumeCfgNamesTheFileItCouldNotUse(t *testing.T) {
+	dir := t.TempDir()
+
+	truncated := filepath.Join(dir, "truncated.cfg")
+	require.NoError(t, os.WriteFile(truncated, []byte(`{"Current":{"id":{"DoAb`), 0o600))
+	_, err := loadResumeCfg(truncated)
+	require.ErrorContains(t, err, truncated)
+	require.ErrorContains(t, err, "not a checkpoint this version wrote")
+
+	missing := filepath.Join(dir, "missing.cfg")
+	_, err = loadResumeCfg(missing)
+	require.ErrorContains(t, err, missing)
+	require.ErrorContains(t, err, "read resume file")
+}
+
+// TestLoadResumeCfgLoadsACheckpoint guards the read side: a checkpoint this
+// version wrote comes back with its progress.
+func TestLoadResumeCfgLoadsACheckpoint(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "resume.cfg")
+	require.NoError(t, os.WriteFile(path, []byte(`{"resumeFrom":{"template-id":{"inFlight":{"4":{}}}}}`), 0o600))
+
+	resumeCfg, err := loadResumeCfg(path)
+	require.NoError(t, err)
+	info, ok := resumeCfg.ResumeFrom["template-id"]
+	require.True(t, ok, "the checkpoint lost its entry")
+	require.False(t, info.IsCompleted())
+	require.EqualValues(t, 4, info.GetSkipUnder())
+	require.EqualValues(t, 4, info.GetDoAbove())
+}
