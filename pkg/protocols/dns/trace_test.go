@@ -672,3 +672,54 @@ func TestDNSTraceKeepsAnErrorResponse(t *testing.T) {
 	require.Equal(t, "NXDOMAIN", traceData.DNSData[0].StatusCode)
 	require.NotNil(t, traceData.DNSData[0].RawResp)
 }
+
+// TestDNSTraceDropsAReplyThatDoesNotUnpack guards the error of the exchange: a
+// datagram that fails to unpack comes back as a partial message, whose response
+// code and name servers look valid, and the trace must not record it.
+func TestDNSTraceDropsAReplyThatDoesNotUnpack(t *testing.T) {
+	packetConn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = packetConn.Close() })
+	go func() {
+		buffer := make([]byte, 4096)
+		for {
+			n, addr, readErr := packetConn.ReadFrom(buffer)
+			if readErr != nil {
+				return
+			}
+			var question dns.Msg
+			if unpackErr := question.Unpack(buffer[:n]); unpackErr != nil {
+				continue
+			}
+			reply := new(dns.Msg)
+			reply.SetReply(&question)
+			ns, rrErr := dns.NewRR("followed.nuclei-test. 0 IN NS ns.nuclei-test.")
+			if rrErr == nil {
+				reply.Answer = append(reply.Answer, ns)
+			}
+			packed, packErr := reply.Pack()
+			if packErr != nil {
+				continue
+			}
+			// one additional record is announced and then cut short
+			packed[10], packed[11] = 0, 1
+			packed = append(packed, 0xc0, 0x0c, 0x00, 0x02)
+			_, _ = packetConn.WriteTo(packed, addr)
+		}
+	}()
+	server := packetConn.LocalAddr().String()
+	_, port, err := net.SplitHostPort(server)
+	require.NoError(t, err)
+	previousPort := traceNameServerPort
+	traceNameServerPort = port
+	t.Cleanup(func() { traceNameServerPort = previousPort })
+	previousRoots := retryabledns.RootDNSServersIPv4
+	retryabledns.RootDNSServersIPv4 = []string{server}
+	t.Cleanup(func() { retryabledns.RootDNSServersIPv4 = previousRoots })
+	client, err := retryabledns.New([]string{server}, 1)
+	require.NoError(t, err)
+
+	traceData, err := trace(context.Background(), traceExecution(t), &types.Options{}, &dnsclientpool.Client{Client: client}, "trace.nuclei-test", dns.TypeTXT, dns.ClassINET, 2)
+	require.NoError(t, err)
+	require.Empty(t, traceData.DNSData, "a reply that did not unpack was recorded as the answer of the server")
+}

@@ -2,6 +2,7 @@ package dns
 
 import (
 	"context"
+	"errors"
 	"math/rand"
 	"net"
 	"strings"
@@ -160,10 +161,12 @@ func queryTraceServers(ctx context.Context, options *types.Options, host string,
 			// A reply whose response code is not a success comes back together
 			// with ErrRetriesExceeded, and it is still the reply of the server:
 			// the trace reports its code, its authority section and its raw
-			// response, the way QueryParallel recorded them. Only an exchange
-			// that returned no message at all is dropped.
-			resp, _ := client.DoContext(ctx, msg)
-			if resp == nil {
+			// response, the way QueryParallel recorded them. Any other error
+			// joined to it came from the exchange itself - a datagram that did
+			// not unpack leaves a partial message, and a reply to another query
+			// carries another ID - so the message is not the server's answer.
+			resp, err := client.DoContext(ctx, msg)
+			if !traceReplyIsUsable(resp, err) {
 				return
 			}
 			if err := dnsdata.ParseFromMsg(resp); err != nil {
@@ -182,6 +185,44 @@ func queryTraceServers(ctx context.Context, options *types.Options, host string,
 	wg.Wait()
 
 	return dnsdatas, nil
+}
+
+// traceReplyIsUsable reports whether the message a trace query got back is the
+// server's reply rather than what was left of an exchange that failed. The
+// client reports a complete reply whose status is not definitive as
+// ErrRetriesExceeded on its own; a message that came with any other cause was
+// read from a failed exchange and is dropped, since a partial message still
+// carries a response code and the name servers that would decide the next round.
+func traceReplyIsUsable(resp *dns.Msg, err error) bool {
+	if resp == nil || !resp.Response {
+		return false
+	}
+	if err == nil {
+		return true
+	}
+	if !errors.Is(err, retryabledns.ErrRetriesExceeded) {
+		return false
+	}
+	for _, cause := range joinedErrors(err) {
+		if !errors.Is(cause, retryabledns.ErrRetriesExceeded) {
+			return false
+		}
+	}
+	return true
+}
+
+// joinedErrors returns the errors a joined error holds, so each cause can be
+// judged on its own.
+func joinedErrors(err error) []error {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		return joined.Unwrap()
+	}
+	if single, ok := err.(interface{ Unwrap() error }); ok {
+		if inner := single.Unwrap(); inner != nil {
+			return []error{inner}
+		}
+	}
+	return nil
 }
 
 // traceClientFor returns the client of one trace name server. The clients of a
