@@ -101,3 +101,26 @@ func TestCheckDialAddressRefusesANameValuedCustomIP(t *testing.T) {
 	_, err := executerOpts.CheckDialAddress(pinned, "pinned.test:443")
 	require.ErrorContains(t, err, "is not an IP address")
 }
+
+// TestAllowedResolvedAddressChecksEveryResolvedAddress guards the hole a host
+// name opens in the address policy: the dialer resolves the name, so the address
+// that reaches the network has to be one the policy allows. A name that resolves
+// only to refused addresses reaches nothing, and a name that resolves to one
+// refused and one allowed address reaches the allowed one.
+func TestAllowedResolvedAddressChecksEveryResolvedAddress(t *testing.T) {
+	const executionID = "policy-dialer-resolved-test"
+	options := &types.Options{ExecutionId: executionID, ExcludeTargets: []string{"10.0.0.0/8"}}
+	require.NoError(t, protocolstate.Init(options))
+	t.Cleanup(func() { protocolstate.Close(executionID) })
+
+	_, ok := allowedResolvedAddress(executionID, []string{"10.0.0.5"}, nil)
+	require.False(t, ok, "an address the policy refuses was pinned")
+
+	address, ok := allowedResolvedAddress(executionID, []string{"93.184.216.34"}, nil)
+	require.True(t, ok)
+	require.Equal(t, "93.184.216.34", address)
+
+	address, ok = allowedResolvedAddress(executionID, []string{"10.0.0.5"}, []string{"2606:2800:220:1:248:1893:25c8:1946"})
+	require.True(t, ok, "a refused IPv4 answer hid an allowed IPv6 one")
+	require.Equal(t, "2606:2800:220:1:248:1893:25c8:1946", address)
+}

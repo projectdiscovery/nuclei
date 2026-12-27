@@ -337,12 +337,23 @@ func (e *ExecutorOptions) CheckDialAddress(ctx context.Context, address string) 
 	if err != nil {
 		return ctx, err
 	}
-	for _, candidate := range append(append([]string{}, data.A...), data.AAAA...) {
-		if protocolstate.IsHostAllowed(executionID, candidate) {
-			return context.WithValue(ctx, fastdialer.IP, candidate), nil
-		}
+	if address, ok := allowedResolvedAddress(executionID, data.A, data.AAAA); ok {
+		return context.WithValue(ctx, fastdialer.IP, address), nil
 	}
 	return ctx, fmt.Errorf("%s resolves only to addresses the scan's network policy refuses", host)
+}
+
+// allowedResolvedAddress returns the first resolved address the scan's network
+// policy allows. Every address is checked: a name that resolves to a refused one
+// and an allowed one reaches only the allowed one, and a name that resolves only
+// to refused addresses reaches nothing.
+func allowedResolvedAddress(executionID string, ipv4, ipv6 []string) (string, bool) {
+	for _, candidate := range append(append([]string{}, ipv4...), ipv6...) {
+		if protocolstate.IsHostAllowed(executionID, candidate) {
+			return candidate, true
+		}
+	}
+	return "", false
 }
 
 // HostBackoffWait pauses for the delay address has earned with HostBackoff.
