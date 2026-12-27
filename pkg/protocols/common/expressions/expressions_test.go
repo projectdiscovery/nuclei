@@ -391,3 +391,19 @@ func TestFindExpressionSpansBoundsTheSearchForAPlainMarker(t *testing.T) {
 	require.Len(t, spans, 1)
 	require.Equal(t, `concat('}a}}b}}c}}', 'd')`, spans[0].expression)
 }
+
+// TestFindExpressionSpansReachesAnExpressionAfterRejectedCandidates guards the
+// cost of a run of rejected candidates: each one costs a bounded look, and the
+// budget is not spent on them, so the expression after them is still found and
+// rendered.
+func TestFindExpressionSpansReachesAnExpressionAfterRejectedCandidates(t *testing.T) {
+	text := strings.Repeat("{{ ", 2000) + "}}" + "{{to_upper('a')}}"
+
+	spans := findExpressionSpans(text, marker.ParenthesisOpen, marker.ParenthesisClose, nil)
+	require.Len(t, spans, 1, "the expression after the rejected candidates is not found")
+	require.Equal(t, "to_upper('a')", spans[0].expression)
+
+	rendered, err := Evaluate(text, nil)
+	require.NoError(t, err)
+	require.Contains(t, rendered, "A", "the expression after the rejected candidates is left unrendered")
+}

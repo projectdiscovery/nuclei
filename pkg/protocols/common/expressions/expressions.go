@@ -251,9 +251,9 @@ func FindExpressions(data, OpenMarker, CloseMarker string, base map[string]inter
 	return exps
 }
 
-// minScanBudget is the smallest number of bytes the expression scan may read,
-// so a short string of markers is scanned whatever its length.
-const minScanBudget = 4096
+// maxFailedLooks bounds how many open markers may look for a closer and find
+// none within the length an expression may have.
+const maxFailedLooks = 4096
 
 // expressionSpan is one expression in template text: data[start:end] is the
 // whole marker and expression is the text between its markers.
@@ -274,12 +274,12 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 
 	var spans []expressionSpan
 
-	// budget bounds the bytes the scan reads looking for close markers. Text whose
-	// open markers each close a few bytes later costs a few bytes per marker, so
-	// the multiple leaves room for the text between expressions; text that
-	// repeats an open marker and closes it only at the end of the string would
-	// otherwise read the whole suffix once per marker.
-	budget := 4*len(data) + minScanBudget
+	// failedLooks bounds the open markers whose look finds no closer within the
+	// length an expression may have. Text whose markers each close a few bytes
+	// later never spends one; text that repeats an open marker and closes it only
+	// at the end of the string spends one per marker, so the scan ends instead of
+	// reading a bounded window for every marker in the string.
+	failedLooks := 0
 
 	for offset := 0; ; {
 		openIndex := strings.Index(data[offset:], openMarker)
@@ -296,11 +296,21 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 		// spans one can parse. Looking no further than that marker and moving on
 		// when its candidate is not an expression keeps a string of plain
 		// placeholders from trying every later close marker in the suffix.
-		closeIndex, scanned := firstUnquotedClose(data, closeMarker, inner)
-		budget -= scanned
-		if closeIndex >= 0 {
-			// the candidate up to that marker is parsed, so its length is work too
-			budget -= closeIndex - inner + 1
+		// The look stops at the longest candidate that could be an expression. A
+		// gap longer than that cannot end an expression, so the opener costs one
+		// bounded look and nothing else, and it does not spend the budget: the
+		// expressions after a run of them still get theirs.
+		limit := inner + maxCachedSourceLen + len(closeMarker)
+		if limit > len(data) {
+			limit = len(data)
+		}
+		closeIndex, _ := firstUnquotedClose(data[:limit], closeMarker, inner)
+		if closeIndex < 0 && limit < len(data) {
+			failedLooks++
+			if failedLooks > maxFailedLooks {
+				break
+			}
+			continue
 		}
 
 		if closeIndex < 0 {
@@ -315,9 +325,6 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 			offset = closeIndex + len(closeMarker)
 		}
 
-		if budget < 0 {
-			break
-		}
 	}
 
 	return spans
