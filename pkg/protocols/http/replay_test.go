@@ -10,6 +10,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/projectdiscovery/gologger"
+	"github.com/projectdiscovery/gologger/formatter"
+	"github.com/projectdiscovery/gologger/levels"
 	"github.com/projectdiscovery/nuclei/v3/internal/tests/testutils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider"
 	"github.com/projectdiscovery/nuclei/v3/pkg/authprovider/authx"
@@ -386,3 +389,42 @@ func (s staticReplayAuth) LookupURLX(*urlutil.URL) []authx.AuthStrategy {
 }
 func (s staticReplayAuth) GetTemplatePaths() []string { return nil }
 func (s staticReplayAuth) PreFetchSecrets() error     { return nil }
+
+type replayLogWriter struct {
+	mu      sync.Mutex
+	records []string
+}
+
+func (w *replayLogWriter) Write(data []byte, _ levels.Level) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.records = append(w.records, string(data))
+}
+
+// A failed replay is logged at debug level without the replay proxy password.
+func TestReplayRequestFailureDoesNotLogProxyPassword(t *testing.T) {
+	proxyURL := &neturl.URL{Scheme: "http", Host: "127.0.0.1:1", User: neturl.UserPassword("user", "secret")}
+	options := testutils.DefaultOptions.Copy()
+	options.ReplayProxy = proxyURL.String()
+	client, err := newReplayClient(options)
+	require.NoError(t, err)
+	request := &Request{replayClient: client, options: &protocols.ExecutorOptions{Options: options, TemplateID: "replay-log"}}
+
+	writer := &replayLogWriter{}
+	logger := &gologger.Logger{}
+	logger.SetFormatter(formatter.NewCLI(true))
+	logger.SetWriter(writer)
+	logger.SetMaxLevel(levels.LevelDebug)
+	previous := gologger.DefaultLogger
+	gologger.DefaultLogger = logger
+	t.Cleanup(func() { gologger.DefaultLogger = previous })
+
+	request.replayRequest([]byte("GET /hit HTTP/1.1\r\nHost: target.example\r\n\r\n"), nil, "http://target.example/hit")
+
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	log := strings.Join(writer.records, "\n")
+	require.Contains(t, log, "could not replay")
+	require.Contains(t, log, proxyURL.Redacted())
+	require.NotContains(t, log, "secret")
+}

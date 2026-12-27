@@ -180,6 +180,11 @@ func redactProxy(raw string) string {
 		return redactUnparsedProxy(raw)
 	}
 	if proxyURL.User == nil {
+		// user:pass@host without a scheme parses with "user" as the scheme and
+		// the password in the opaque part
+		if proxyURL.Opaque != "" {
+			return redactUnparsedProxy(raw)
+		}
 		return raw
 	}
 	return proxyURL.Redacted()

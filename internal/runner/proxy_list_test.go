@@ -188,3 +188,19 @@ func TestLoadProxyServersDoesNotLogProxyPassword(t *testing.T) {
 		})
 	}
 }
+
+// A proxy given without a scheme parses with the user name as the scheme, so
+// the error for it must still drop the password.
+func TestLoadProxyServersRedactsProxyWithoutScheme(t *testing.T) {
+	proxy := url.UserPassword("user", "secret").String() + "@proxy.example.com:8080"
+	options := &types.Options{
+		Proxy:   goflags.StringSlice{proxy},
+		Timeout: 5,
+		Logger:  &gologger.Logger{},
+	}
+
+	err := loadProxyServers(options)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "no usable proxy: xxxxx@proxy.example.com:8080")
+	require.NotContains(t, err.Error(), "secret")
+}
