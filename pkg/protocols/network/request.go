@@ -715,7 +715,7 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 	if input.MetaInput.CustomIP != "" {
 		outputEvent["ip"] = input.MetaInput.CustomIP
 	} else {
-		outputEvent["ip"] = protocols.DialedIPOrRemoteAddr(request.dialer, hostname, conn)
+		outputEvent["ip"] = protocols.DialedIPOrRemoteAddr(request.dialer, hostname, conn, len(request.options.Options.Proxy) > 0)
 	}
 	if request.options.StopAtFirstMatch {
 		outputEvent["stop-at-first-match"] = true
