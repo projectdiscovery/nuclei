@@ -9,6 +9,7 @@ import (
 
 	"github.com/projectdiscovery/goja"
 	"github.com/projectdiscovery/gologger"
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
 
@@ -239,6 +240,8 @@ func (s *session) prepareCommon() {
 		executionCtx = context.WithValue(executionCtx, "customHeaders", headers) //nolint:staticcheck
 	}
 	s.config.runtime.SetContextValue("executionId", s.config.opts.ExecutionId)
+	// libraries build javascript values (e.g. Uint8Array) for the calling runtime
+	s.config.runtime.SetContextValue(jsutils.RuntimeContextKey, s.config.runtime)
 	s.config.runtime.SetContextValue("ctx", executionCtx)
 	// Go calls derive their context from this, so the execution timeout also
 	// cancels a library call in flight instead of leaving it running
@@ -365,6 +368,7 @@ func (s *session) cleanupCommon() {
 		s.config.opts.Cleanup(s.config.runtime)
 	}
 	s.config.runtime.RemoveContextValue("executionId")
+	s.config.runtime.RemoveContextValue(jsutils.RuntimeContextKey)
 	s.config.runtime.RemoveContextValue("ctx")
 	s.config.runtime.SetContext(context.TODO())
 	s.config.runtime.RemoveContextValue("timeoutVariants")

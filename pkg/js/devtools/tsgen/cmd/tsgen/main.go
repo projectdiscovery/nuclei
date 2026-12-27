@@ -22,8 +22,9 @@ import (
 var tsTemplate string
 
 var (
-	source string
-	out    string
+	source   string
+	out      string
+	bindings string
 )
 
 const jsGenIgnoreFile = ".nuclei-jsgen-ignore"
@@ -31,6 +32,7 @@ const jsGenIgnoreFile = ".nuclei-jsgen-ignore"
 func main() {
 	flag.StringVar(&source, "dir", "", "Directory to parse")
 	flag.StringVar(&out, "out", "src", "Typescript files Output directory")
+	flag.StringVar(&bindings, "bindings", "", "Generated go bindings directory (e.g. pkg/js/generated/go); functions not exported to javascript are not documented")
 	flag.Parse()
 
 	// Create an instance of the template
@@ -90,6 +92,13 @@ func main() {
 			panic(fmt.Errorf("could not parse entities: %s", err))
 		}
 		entityList = append(entityList, ep.GetEntities()...)
+		if bindings != "" {
+			bound, err := tsgen.BoundNames(filepath.Join(bindings, "lib"+filepath.Base(dir)))
+			if err != nil {
+				panic(fmt.Errorf("could not read bindings for %s: %s", dir, err))
+			}
+			entityList = tsgen.FilterUnboundFunctions(entityList, bound)
+		}
 		entityList = sortEntities(entityList)
 		var buff bytes.Buffer
 		err = tmpl.Execute(&buff, entityList)

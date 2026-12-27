@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
 
@@ -52,21 +53,28 @@ func ListDir(ctx context.Context, path string, itemType string) ([]string, error
 }
 
 // ReadFile reads file contents within permitted paths
-// and returns content as byte array
+// and returns content as a Uint8Array
 // @example
 // ```javascript
 // const fs = require('nuclei/fs');
 // // here permitted directories are $HOME/nuclei-templates/*
 // const content = fs.ReadFile('helpers/usernames.txt');
 // ```
-func ReadFile(ctx context.Context, path string) ([]byte, error) {
+func ReadFile(ctx context.Context, path string) (jsutils.Uint8Array, error) {
+	bin, err := readFile(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	return jsutils.BytesToValue(ctx, bin)
+}
+
+func readFile(ctx context.Context, path string) ([]byte, error) {
 	executionId := ctx.Value("executionId").(string)
 	finalPath, err := protocolstate.NormalizePathWithExecutionId(executionId, path)
 	if err != nil {
 		return nil, err
 	}
-	bin, err := os.ReadFile(finalPath)
-	return bin, err
+	return os.ReadFile(finalPath)
 }
 
 // ReadFileAsString reads file contents within permitted paths
@@ -78,7 +86,7 @@ func ReadFile(ctx context.Context, path string) ([]byte, error) {
 // const content = fs.ReadFileAsString('helpers/usernames.txt');
 // ```
 func ReadFileAsString(ctx context.Context, path string) (string, error) {
-	bin, err := ReadFile(ctx, path)
+	bin, err := readFile(ctx, path)
 	if err != nil {
 		return "", err
 	}
