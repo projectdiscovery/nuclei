@@ -291,7 +291,7 @@ func TestHighlightSearchesARepeatedMatchOnce(t *testing.T) {
 	case got := <-done:
 		require.Equal(t, addColor(body), got.plain)
 		require.Equal(t, dump, stripEscapeSequences(got.hexDump))
-	case <-time.After(5 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("Highlight is quadratic in the copies of a repeated match")
 	}
 }

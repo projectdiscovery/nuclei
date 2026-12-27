@@ -190,3 +190,20 @@ func TestValidateOptionsInteractshFeed(t *testing.T) {
 	require.NoError(t, ValidateOptions(&types.Options{InteractshURL: "https://oast.example", InteractshToken: "token"}))
 	require.NoError(t, ValidateOptions(&types.Options{NoInteractsh: true}))
 }
+
+// TestValidateInteractshCacheOptionsRefusesNegatives guards the command-line
+// path: interactsh.New refuses a negative cache value, but the runner only stops
+// on that error in feed mode, so without this check the run continued with no
+// interactsh client and skipped every out-of-band template, exit code 0.
+func TestValidateInteractshCacheOptionsRefusesNegatives(t *testing.T) {
+	require.NoError(t, ValidateOptions(&types.Options{}))
+
+	err := ValidateOptions(&types.Options{InteractionsCacheSize: -1})
+	require.ErrorContains(t, err, "-interactions-cache-size cannot be negative")
+
+	err = ValidateOptions(&types.Options{InteractionsEviction: -1})
+	require.ErrorContains(t, err, "-interactions-eviction cannot be negative")
+
+	err = ValidateOptions(&types.Options{InteractionsPollDuration: -1})
+	require.ErrorContains(t, err, "-interactions-poll-duration cannot be negative")
+}

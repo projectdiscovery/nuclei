@@ -1,6 +1,7 @@
 package templates
 
 import (
+	"crypto/sha256"
 	"os"
 	"time"
 
@@ -30,17 +31,24 @@ type parsedTemplate struct {
 	err      error
 	filePath string
 	modTime  time.Time
+	size     int64
+	// digest is the content the entry was built from. A compiled entry keeps no
+	// raw bytes, so it stores the digest of the source it was compiled from.
+	digest [sha256.Size]byte
 }
 
-// setModTime sets the modification time of the file if it exists.
-func (p *parsedTemplate) setModTime(id string) {
+// setStat records the size and modification time of the file if it exists.
+func (p *parsedTemplate) setStat(id string) {
 	if stat, err := os.Stat(id); err == nil {
 		p.modTime = stat.ModTime()
+		p.size = stat.Size()
 	}
 }
 
 // isValid checks if the cached template is still valid based on the file's
-// modification time.
+// size and modification time, the same stat data the metadata index compares.
+// A rewrite that keeps both is still caught for a parsed entry, which is
+// checked against the bytes that were parsed.
 func (p *parsedTemplate) isValid(templatePath string) bool {
 	if p.modTime.IsZero() {
 		return true
@@ -51,7 +59,7 @@ func (p *parsedTemplate) isValid(templatePath string) bool {
 		return false
 	}
 
-	return stat.ModTime().Equal(p.modTime)
+	return stat.ModTime().Equal(p.modTime) && stat.Size() == p.size
 }
 
 func lookupValid(store *mapsutil.SyncLockMap[string, parsedTemplate], template string) (*Template, []byte, error, bool) {
@@ -93,6 +101,36 @@ func (t *Cache) StoreWithoutRaw(id string, tpl *Template, err error) {
 	t.storeIn(t.items, id, tpl, nil, err)
 }
 
+// StoreCompiled stores a compiled template without raw data, with the digest of
+// the content it was compiled from. A compiled entry is served only while the
+// file still holds that content.
+func (t *Cache) StoreCompiled(id string, tpl *Template, digest [sha256.Size]byte, err error) {
+	// Published once, with its digest: a reader that sees the entry must never
+	// see it without the digest it was built from, or it would skip the content
+	// check for the window between the two writes.
+	entry := newParsedTemplate(id, tpl, nil, err)
+	entry.digest = digest
+	_ = t.items.Set(id, entry)
+}
+
+// Digest returns the content digest recorded with an entry.
+func (t *Cache) Digest(id string) ([sha256.Size]byte, bool) {
+	value, ok := t.items.Get(id)
+	if !ok || value.digest == ([sha256.Size]byte{}) {
+		return [sha256.Size]byte{}, false
+	}
+
+	return value.digest, true
+}
+
+// Delete drops an entry from both stores, for content that no longer matches
+// the file it is keyed by. Without it the stat-based lookups keep serving a
+// parse of the bytes that are gone.
+func (t *Cache) Delete(id string) {
+	t.items.Delete(id)
+	t.laxItems.Delete(id)
+}
+
 // StoreForSyntax stores a template with the parser strictness it was parsed
 // under, so strict and lax entries do not evict each other or leak across
 // strictness boundaries.
@@ -105,6 +143,12 @@ func (t *Cache) StoreForSyntax(id string, tpl *Template, raw []byte, err error, 
 }
 
 func (t *Cache) storeIn(store *mapsutil.SyncLockMap[string, parsedTemplate], id string, tpl *Template, raw []byte, err error) {
+	_ = store.Set(id, newParsedTemplate(id, tpl, raw, err))
+}
+
+// newParsedTemplate builds a cache entry with the file's current stat data, so a
+// caller can publish it in one write.
+func newParsedTemplate(id string, tpl *Template, raw []byte, err error) parsedTemplate {
 	entry := parsedTemplate{
 		template: tpl,
 		err:      err,
@@ -112,8 +156,33 @@ func (t *Cache) storeIn(store *mapsutil.SyncLockMap[string, parsedTemplate], id 
 		filePath: id,
 	}
 
-	entry.setModTime(id)
-	_ = store.Set(id, entry)
+	entry.setStat(id)
+
+	return entry
+}
+
+// HasWithDigest returns a compiled entry and the digest it was built from in one
+// lookup, so a concurrent replacement cannot pair one entry's template with
+// another's digest.
+func (t *Cache) HasWithDigest(id string) (*Template, [sha256.Size]byte, bool) {
+	for _, store := range []*mapsutil.SyncLockMap[string, parsedTemplate]{t.items, t.laxItems} {
+		if store == nil {
+			continue
+		}
+		value, ok := store.Get(id)
+		if !ok {
+			continue
+		}
+		if !value.isValid(id) {
+			store.Delete(id)
+
+			continue
+		}
+
+		return value.template, value.digest, true
+	}
+
+	return nil, [sha256.Size]byte{}, false
 }
 
 // HasForSyntax returns a cached template compatible with the requested

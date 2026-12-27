@@ -123,6 +123,21 @@ func TestPortDerivesSchemeDefault(t *testing.T) {
 	})
 }
 
+func TestSeparateScanGivesTheInputItsOwnScanHash(t *testing.T) {
+	input := NewMetaInput()
+	input.Input = "https://example.com"
+	shared := input.GetScanHash("template")
+
+	child := input.Clone()
+	require.Equal(t, shared, child.GetScanHash("template"), "a clone keeps the scan of its source")
+
+	child.SeparateScan()
+	separate := child.GetScanHash("template")
+	require.NotEqual(t, shared, separate, "a separate scan has its own hash")
+	require.Equal(t, separate, child.Clone().GetScanHash("template"), "a clone of it keeps that hash")
+	require.Equal(t, shared, input.GetScanHash("template"), "the source keeps its hash")
+}
+
 // TestInputHelpersAcceptAnUpperCaseScheme checks that a target whose scheme is
 // not lower case gives the same address, host, port and network port as the
 // same target written with a lower-case scheme.

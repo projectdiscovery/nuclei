@@ -25,6 +25,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -98,6 +99,10 @@ func (request *Request) executeFuzzingRule(input *contextargs.Context, previous 
 	}
 	userAgent := useragent.PickRandom()
 	baseRequest.Header.Set("User-Agent", userAgent.Raw)
+	// marked like build_request does: the key leaves the pick out only while
+	// it is still the value sent, so a template header or a fuzzed User-Agent
+	// that replaces it stays in the key
+	baseRequest.WithContext(httpclientpool.WithPickedUserAgent(baseRequest.Context(), userAgent.Raw))
 	request.addHeadersToRequest(baseRequest)
 
 	// execute with one value first to checks its applicability
@@ -146,6 +151,10 @@ func (request *Request) executeAllFuzzingRules(input *contextargs.Context, value
 				default:
 				}
 
+				// the fuzz components clone the request without its context
+				if picked := httpclientpool.PickedUserAgent(baseRequest.Context()); picked != "" && gr.Request != nil {
+					gr.Request.WithContext(httpclientpool.WithPickedUserAgent(gr.Request.Context(), picked))
+				}
 				// TODO: replace this after scanContext Refactor
 				keepGoing, err := request.executeGeneratedFuzzingRequest(gr, input, callback)
 				if err != nil {

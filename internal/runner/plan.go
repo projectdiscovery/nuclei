@@ -2,12 +2,14 @@ package runner
 
 import (
 	"bufio"
+	"math"
 	"os"
 	"slices"
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/loader"
 	"github.com/projectdiscovery/nuclei/v3/pkg/core"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/json"
 )
 
@@ -50,6 +52,7 @@ func (r *Runner) writePlan(store *loader.Store, engine *core.Engine) error {
 	var summary planSummary
 	var headlessCost, longest int
 	var encodeErr error
+	var nonHeadlessCost int
 	engine.Plan(slices.Concat(store.Templates(), store.Workflows()), r.inputProvider, r.options.DisableClustering, func(entry core.PlanEntry) {
 		if encodeErr != nil {
 			return
@@ -59,18 +62,12 @@ func (r *Runner) writePlan(store *loader.Store, engine *core.Engine) error {
 			summary.Alternatives++
 			return
 		}
-		summary.Entries++
-		summary.Requests += entry.Requests
-		summary.Cost += entry.Cost
-		longest = max(longest, entry.Cost)
-		if entry.Protocol == types.HeadlessProtocol.String() {
-			headlessCost += entry.Cost
-		}
+		addPlanEntry(&summary, &headlessCost, &nonHeadlessCost, &longest, entry)
 	})
 	if encodeErr != nil {
 		return encodeErr
 	}
-	summary.EstimatedSeconds = r.estimateSeconds(summary.Requests, summary.Cost-headlessCost, headlessCost, longest)
+	summary.EstimatedSeconds = r.estimateSeconds(summary.Requests, nonHeadlessCost, headlessCost, longest)
 	if err := encoder.Encode(map[string]planSummary{"summary": summary}); err != nil {
 		return err
 	}
@@ -79,6 +76,24 @@ func (r *Runner) writePlan(store *loader.Store, engine *core.Engine) error {
 	}
 	r.Logger.Info().Msgf("Plan written to %s: %d template runs, up to %d requests, about %ds", r.options.PlanFile, summary.Entries, summary.Requests, summary.EstimatedSeconds)
 	return nil
+}
+
+// addPlanEntry folds one planned entry into the run's totals. The counts
+// saturate: an entry whose requests were clamped at math.MaxInt must not make
+// the plan total wrap negative, which reads as a plan with no work left.
+func addPlanEntry(summary *planSummary, headlessCost, nonHeadlessCost, longest *int, entry core.PlanEntry) {
+	summary.Entries++
+	summary.Requests = utils.SaturatingAddInt(summary.Requests, entry.Requests)
+	summary.Cost = utils.SaturatingAddInt(summary.Cost, entry.Cost)
+	*longest = max(*longest, entry.Cost)
+	// The two pools are accumulated apart rather than one subtracted from the
+	// total: a saturated total would make the subtraction report a cost the
+	// headless pool never had.
+	if entry.Protocol == types.HeadlessProtocol.String() {
+		*headlessCost = utils.SaturatingAddInt(*headlessCost, entry.Cost)
+		return
+	}
+	*nonHeadlessCost = utils.SaturatingAddInt(*nonHeadlessCost, entry.Cost)
 }
 
 // estimateSeconds estimates the scan duration. Headless templates run in
@@ -93,6 +108,9 @@ func (r *Runner) estimateSeconds(requests, cost, headlessCost, longest int) int 
 	}
 	if slots := r.options.HeadlessTemplateThreads * r.options.HeadlessBulkSize; slots > 0 {
 		seconds = max(seconds, float64(headlessCost)*httpRequestSeconds/float64(slots))
+	}
+	if seconds+0.5 >= float64(math.MaxInt) {
+		return math.MaxInt
 	}
 	return int(seconds + 0.5)
 }
