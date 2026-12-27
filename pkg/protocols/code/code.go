@@ -488,8 +488,8 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 
 // dropInheritedOutput removes the response and stderr an earlier run of this
 // request left in the template context of a multi protocol or flow template,
-// from the context and from data, under both the request id prefix and the
-// code_ prefix. data inherits them from the context, and AddTemplateVars writes
+// from the context and from data, under the prefix this request writes: its id
+// when it has one, code_ otherwise. data inherits them from the context, and AddTemplateVars writes
 // its keys in map order, so an inherited code_response could win over the
 // response of the run that just finished. A run that did not finish also drops
 // the unprefixed response and stderr, so nothing stands in for its answer.
@@ -497,14 +497,15 @@ func (request *Request) dropInheritedOutput(input *contextargs.Context, data out
 	if !request.options.IsMultiProtocol && request.options.Flow == "" {
 		return
 	}
-	prefixes := []string{request.Type().String()}
+	// the request exports its output under its own id when it has one, and under
+	// the protocol's name otherwise: only the prefix this request wrote is
+	// cleared, so a flow of code("code"); code("step") keeps the first request's
+	// code_response when the second one runs
+	prefix := request.Type().String()
 	if request.ID != "" {
-		prefixes = append(prefixes, request.ID)
+		prefix = request.ID
 	}
-	var stale []string
-	for _, prefix := range prefixes {
-		stale = append(stale, prefix+"_response", prefix+"_stderr")
-	}
+	stale := []string{prefix + "_response", prefix + "_stderr"}
 	for _, key := range stale {
 		delete(data, key)
 	}
