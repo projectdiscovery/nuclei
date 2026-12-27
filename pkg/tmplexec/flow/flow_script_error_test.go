@@ -42,11 +42,12 @@ http:
           - 200
 `
 
-// executeThrowingFlow runs a flow whose body is flowBody and returns the error it
-// reported and what it logged. A flow that does not return is a failure: the
-// error of a script is rendered by the executor, and a value whose text throws
-// would otherwise leave the scan context locked and its worker waiting forever.
-func executeThrowingFlow(t *testing.T, flowBody string) (error, string) {
+// executeThrowingFlow runs a flow whose body is flowBody and returns what it
+// logged and the error it reported. A flow that does not return is a failure:
+// the error of a script is rendered by the executor, and a value whose text
+// throws would otherwise leave the scan context locked and its worker waiting
+// forever.
+func executeThrowingFlow(t *testing.T, flowBody string) (string, error) {
 	t.Helper()
 	setup()
 
@@ -77,10 +78,10 @@ func executeThrowingFlow(t *testing.T, flowBody string) (error, string) {
 
 	select {
 	case execErr := <-done:
-		return execErr, logged.String()
+		return logged.String(), execErr
 	case <-time.After(10 * time.Second):
 		t.Fatal("the flow did not return: its error was rendered while the scan context was locked")
-		return nil, ""
+		return "", nil
 	}
 }
 
@@ -90,7 +91,7 @@ func executeThrowingFlow(t *testing.T, flowBody string) (error, string) {
 //
 //nolint:paralleltest // setup() fills a package-level executerOpts and the logger is process global
 func TestFlowReportsAThrownValueWithNoText(t *testing.T) {
-	execErr, logged := executeThrowingFlow(t, "throw Object.create(null);")
+	logged, execErr := executeThrowingFlow(t, "throw Object.create(null);")
 
 	require.Error(t, execErr)
 	require.Contains(t, logged+execErr.Error(), "failed to execute flow")
@@ -101,7 +102,7 @@ func TestFlowReportsAThrownValueWithNoText(t *testing.T) {
 //
 //nolint:paralleltest // setup() fills a package-level executerOpts and the logger is process global
 func TestFlowReportsTheCallDepthOfARecursion(t *testing.T) {
-	execErr, logged := executeThrowingFlow(t, "function f(){ return f() + 1 } f();")
+	logged, execErr := executeThrowingFlow(t, "function f(){ return f() + 1 } f();")
 
 	require.Error(t, execErr)
 	require.Contains(t, logged+execErr.Error(), "javascript call depth exceeded 4096 frames")
