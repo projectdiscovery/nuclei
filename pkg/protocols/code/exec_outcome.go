@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"errors"
+	"os/exec"
 )
 
 // execResult is what a worker produced, sent once it returns.
@@ -36,10 +37,7 @@ func execFuncWithOutcome[T any](ctx context.Context, fn func() (T, error)) (T, e
 		var zero T
 		return zero, ctx.Err(), false
 	}
-	// a local engine whose command the deadline killed returns the command's
-	// own error ("signal: killed"), not the context's: a failure that comes
-	// back once the context is done is the stop, and its output is partial
-	if interrupted(result.err) || (result.err != nil && ctx.Err() != nil) {
+	if interrupted(result.err) || killedByDeadline(ctx, result.err) {
 		var zero T
 		return zero, result.err, false
 	}
@@ -68,4 +66,17 @@ func awaitOutcome[T any](ctx context.Context, results <-chan execResult[T]) (exe
 // context's error, and the output it carries is partial.
 func interrupted(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+}
+
+// killedByDeadline reports whether err is a local command the deadline killed:
+// gozero returns the command's own error ("signal: killed"), not the context's.
+// Only a command ended by a signal once the context is done counts: a script
+// that exited with its own failing code is a finished run, and its output is
+// its answer.
+func killedByDeadline(ctx context.Context, err error) bool {
+	if ctx.Err() == nil {
+		return false
+	}
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() == -1
 }

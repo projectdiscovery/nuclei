@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"runtime"
 	"testing"
 	"time"
 
@@ -121,6 +122,9 @@ func (lateWaiter) Done() <-chan struct{} { return nil }
 // not the context's error: when that result reaches a late caller first, the
 // run is still a stopped run and its partial output is not its answer
 func TestExecFuncWithOutcomeTreatsAKilledScriptAsUnfinished(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a killed process exits with code 1 on windows, not by a signal")
+	}
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh is not available")
 	}
@@ -138,4 +142,41 @@ func TestExecFuncWithOutcomeTreatsAKilledScriptAsUnfinished(t *testing.T) {
 	require.Error(t, err)
 	require.False(t, completed, "a killed script's partial output was reported as a finished run: %v", err)
 	require.Equal(t, "", value)
+}
+
+// a script that exited with its own failing code before the deadline finished:
+// a caller that reads its result only after the deadline keeps it as the answer
+func TestExecFuncWithOutcomeKeepsAScriptThatFailedBeforeTheDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	value, err, completed := execFuncWithOutcome(lateWaiter{ctx}, func() (string, error) {
+		<-ctx.Done()
+		return "partial-but-final output", errors.New("exit status 1")
+	})
+	require.True(t, completed, "a script that failed on its own was reported as stopped: %v", err)
+	require.Equal(t, "partial-but-final output", value)
+	require.EqualError(t, err, "exit status 1")
+}
+
+// the same with gozero's own error for a script that ran to its end and exited 1
+func TestExecFuncWithOutcomeKeepsARealScriptThatExitedBeforeTheDeadline(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh is not available")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	value, err, completed := execFuncWithOutcome(lateWaiter{ctx}, func() (string, error) {
+		cmd, err := cmdexec.NewCommand("sh", "-c", "echo final; exit 1")
+		if err != nil {
+			return "", err
+		}
+		res, err := cmd.Execute(context.Background())
+		<-ctx.Done()
+		return res.Stdout.String(), err
+	})
+	require.Error(t, err)
+	require.True(t, completed, "a script that exited 1 before the deadline was reported as stopped: %v", err)
+	require.Equal(t, "final\n", value)
 }
