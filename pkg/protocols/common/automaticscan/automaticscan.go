@@ -332,12 +332,36 @@ func tagNamesTemplate(id, name, tag string) bool {
 	for _, source := range []string{id, name} {
 		words := splitWords(source)
 		for i := 0; i+len(tagWords) <= len(words); i++ {
-			if slices.Equal(words[i:i+len(tagWords)], tagWords) {
+			if slices.EqualFunc(words[i:i+len(tagWords)], tagWords, wordNamesTag) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// wordNamesTag reports whether a template word carries the tag word: equal to
+// it, or starting with it when the rest is only digits (apache2) or the tag word
+// is long enough to be a product (springboot, monstracms) rather than a short
+// string found inside another word (go in gotosocial, ai in openai).
+func wordNamesTag(word, tagWord string) bool {
+	if word == tagWord {
+		return true
+	}
+	rest, ok := strings.CutPrefix(word, tagWord)
+	if !ok {
+		return false
+	}
+	if strings.Trim(rest, "0123456789") == "" {
+		return true
+	}
+	letters := 0
+	for _, r := range tagWord {
+		if r >= 'a' && r <= 'z' {
+			letters++
+		}
+	}
+	return letters >= 5
 }
 
 // splitWords lowercases s and splits it into its alphanumeric words.

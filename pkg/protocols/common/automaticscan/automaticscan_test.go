@@ -178,6 +178,13 @@ func TestTagNamesTemplate(t *testing.T) {
 		{"apache-tomcat-detect", "Apache Tomcat detect", "tomcat", true},
 		{"wordpress-detect", "WordPress Detect", "word", false},
 		{"cve-2021-44228", "Log4j RCE", "log4j", true},
+		{"default-apache2-page", "Default Apache2 Page", "apache", true},
+		{"dell-idrac8-detect", "Dell iDRAC8 Detect", "idrac", true},
+		{"springboot-whitelabel", "Whitelabel Error Page", "spring", true},
+		{"monstracms-detect", "MonstraCMS Detect", "monstra", true},
+		{"proftpd-server-detect", "ProFTPD Server Detect", "ftp", false},
+		{"openai-plugin", "OpenAI Plugin", "ai", false},
+		{"gotosocial-detect", "GoToSocial Detect", "go", false},
 		{"x", "y", "", false},
 	}
 	for _, c := range cases {
