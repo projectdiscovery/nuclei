@@ -1,10 +1,9 @@
 package http
 
 import (
-	"math"
-
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 )
 
 // requestGenerator generates requests sequentially based on various
@@ -171,7 +170,9 @@ func (r *requestGenerator) Remaining() int {
 	}
 
 	// Total remaining = remaining in current pass + (remaining payload sets * requests per full pass)
-	return remainingInCurrentPass + numRemainingPayloadSets*totalValidInSequence
+	// The payload count is clamped at MaxInt, so the multiplication saturates
+	// rather than wrapping into a negative number of requests.
+	return utils.SaturatingAddInt(remainingInCurrentPass, utils.SaturatingMulInt(numRemainingPayloadSets, totalValidInSequence))
 }
 
 func (r *requestGenerator) Total() int {
@@ -199,9 +200,9 @@ func (r *requestGenerator) Total() int {
 		return applicableRequests + additionalRequests
 	}
 
-	total := generators.TotalProduct(applicableRequests, r.payloadIterator.Total())
-	if total == math.MaxInt {
-		return total
-	}
-	return total + additionalRequests
+	// The iterator's total is clamped at MaxInt for a payload count that does not
+	// fit an int, so a sequence with more than one entry has to saturate rather
+	// than wrap: a negative total made the dependent-payload accounting report
+	// more requests than it planned.
+	return utils.SaturatingAddInt(utils.SaturatingMulInt(applicableRequests, r.payloadIterator.Total()), additionalRequests)
 }
