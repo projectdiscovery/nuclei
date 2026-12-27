@@ -7,6 +7,7 @@ import (
 
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/expressions"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
@@ -109,6 +110,9 @@ type Request struct {
 	// cache any variables that may be needed for operation.
 	dialer  *fastdialer.Dialer
 	options *protocols.ExecutorOptions
+	// debugRedactor masks credentials in the dumps -debug prints and -svd
+	// writes; the event keeps the request as sent.
+	debugRedactor *output.Redactor
 }
 
 // RequestPartDefinitions contains a mapping of request part definitions and their
@@ -176,6 +180,7 @@ func (request *Request) GetID() string {
 // Compile compiles the protocol request for further execution.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	var err error
+	request.debugRedactor = output.NewRedactor(options.Options.Redact, options.Options.NoRedact)
 
 	// read-size is template input and only -1 (read all) means anything below
 	// zero. Any other negative size would panic the read allocation at scan
