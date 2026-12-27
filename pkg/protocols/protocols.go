@@ -313,6 +313,21 @@ func (e *ExecutorOptions) CheckDialAddress(ctx context.Context, address string) 
 		return context.WithValue(ctx, fastdialer.IP, host), nil
 	}
 
+	// The name is checked before it is resolved: a name the scan excludes is
+	// refused whatever the dialer resolves it to, and an address check alone
+	// would let it through on an allowed address.
+	if !protocolstate.IsHostnameAllowed(executionID, host) {
+		return ctx, fmt.Errorf("%s is refused by the scan's network policy", host)
+	}
+
+	// A target that pins its own address keeps it, once the policy accepts it.
+	if override := contextargs.ResolveOverride(ctx, host); override != "" {
+		if !protocolstate.IsHostAllowed(executionID, override) {
+			return ctx, fmt.Errorf("%s is refused by the scan's network policy", override)
+		}
+		return context.WithValue(ctx, fastdialer.IP, override), nil
+	}
+
 	data, err := e.CustomFastdialer.GetDNSData(host)
 	if err != nil {
 		return ctx, err

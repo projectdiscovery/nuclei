@@ -7,6 +7,7 @@ import (
 	"github.com/projectdiscovery/fastdialer/fastdialer"
 	"github.com/stretchr/testify/require"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 )
@@ -57,4 +58,30 @@ func TestCheckDialAddressRefusesADeniedAddressThroughACustomDialer(t *testing.T)
 	dialCtx, err = unchecked.CheckDialAddress(context.Background(), "10.0.0.5:443")
 	require.NoError(t, err)
 	require.Nil(t, dialCtx.Value(fastdialer.IP))
+
+	// a target that pins its own address keeps it, and a pinned address the
+	// policy refuses is refused
+	pinned := contextargs.WithCustomIP(context.Background(), &contextargs.MetaInput{Input: "https://pinned.test", CustomIP: "93.184.216.34"})
+	dialCtx, err = executerOpts.CheckDialAddress(pinned, "pinned.test:443")
+	require.NoError(t, err)
+	require.Equal(t, "93.184.216.34", dialCtx.Value(fastdialer.IP), "the target's own address is the one the dial reaches")
+
+	refused := contextargs.WithCustomIP(context.Background(), &contextargs.MetaInput{Input: "https://pinned.test", CustomIP: "10.0.0.5"})
+	_, err = executerOpts.CheckDialAddress(refused, "pinned.test:443")
+	require.ErrorContains(t, err, "refused by the scan's network policy")
+}
+
+// TestCheckDialAddressRefusesAnExcludedHostname guards the name itself: an
+// excluded host name has to be refused whatever it resolves to, because the
+// address it resolves to can be one the policy allows.
+func TestCheckDialAddressRefusesAnExcludedHostname(t *testing.T) {
+	const executionID = "policy-dialer-excluded-host-test"
+	options := &types.Options{ExecutionId: executionID, ExcludeTargets: []string{"excluded.test"}}
+	require.NoError(t, protocolstate.Init(options))
+	t.Cleanup(func() { protocolstate.Close(executionID) })
+
+	executerOpts := &ExecutorOptions{CustomFastdialer: &fastdialer.Dialer{}, Options: options}
+
+	_, err := executerOpts.CheckDialAddress(context.Background(), "excluded.test:443")
+	require.ErrorContains(t, err, "refused by the scan's network policy")
 }
