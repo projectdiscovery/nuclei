@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 
 	unitutils "github.com/projectdiscovery/utils/unit"
@@ -50,6 +52,13 @@ func decodeSavedBody(resp *http.Response, limit int64) {
 	restore := func() {
 		resp.Body = io.NopCloser(bytes.NewReader(compressed))
 		resp.ContentLength = int64(len(compressed))
+		// The dump's Content-Length header is the length the server declared and
+		// the bytes here are fewer. Left at the declared length, the header
+		// matcher would report a length the response no longer has, so the header
+		// follows the body the scan reads.
+		if resp.Header.Get("Content-Length") != "" {
+			resp.Header.Set("Content-Length", strconv.FormatInt(int64(len(compressed)), 10))
+		}
 	}
 	if readErr != nil && len(compressed) == 0 {
 		restore()
@@ -59,15 +68,17 @@ func decodeSavedBody(resp *http.Response, limit int64) {
 	if limit <= 0 {
 		limit = defaultDecodedBodyLimit
 	}
-	// A body may be several gzip members, and a live scan decodes all of them, so
-	// they are read as one stream first. A dump whose stream is followed by stray
-	// bytes - a trailing CRLF a tool appended - fails that read; the members
-	// before those bytes are still the body, so the first member is read instead
-	// of throwing the body away.
-	decoded, ok := readGzipBody(compressed, limit, true)
-	if !ok {
-		decoded, ok = readGzipBody(compressed, limit, false)
+	// The read asks for one byte past the limit to tell a body that fits from one
+	// that does not, so saturate: at MaxInt64 that addition wraps, and a wrapped
+	// reader returns no bytes at all and loses a body that was there.
+	if limit >= math.MaxInt64-1 {
+		limit = math.MaxInt64 - 1
 	}
+	// A body may be several gzip members, and a live scan decodes all of them. A
+	// dump whose stream is followed by stray bytes - a trailing CRLF a tool
+	// appended - still holds every member before those bytes, so they are read
+	// one at a time and the ones that completed are kept.
+	decoded, ok := readGzipMembers(compressed, limit)
 	if !ok {
 		restore()
 		return
@@ -87,26 +98,38 @@ func decodeSavedBody(resp *http.Response, limit int64) {
 	resp.Uncompressed = true
 }
 
-// readGzipBody reads a gzip body up to limit bytes. With allMembers the whole
-// stream is read, so every member is decoded; without it only the first member
-// is, which is what a stream followed by stray bytes leaves to read.
-func readGzipBody(compressed []byte, limit int64, allMembers bool) ([]byte, bool) {
-	reader, err := gzip.NewReader(bytes.NewReader(compressed))
-	if err != nil {
-		return nil, false
-	}
-	defer func() { _ = reader.Close() }()
-	reader.Multistream(allMembers)
-
-	decoded, err := io.ReadAll(io.LimitReader(reader, limit+1))
-	if err != nil {
-		// A stream cut short decodes partly and then fails. The bytes that decoded
-		// are not the body the server sent, so they are dropped rather than kept
-		// as a half body, unless the limit already stopped the read: a body past
-		// the limit is a page cut at the limit, not a failed stream.
-		if int64(len(decoded)) < limit {
-			return nil, false
+// readGzipMembers decodes every gzip member in a saved body up to limit bytes.
+// The members are read one at a time rather than as a single multistream read so
+// that a stream followed by stray bytes, or one whose last member is cut short,
+// keeps the members that completed: a multistream read fails on those bytes and
+// leaves only the first member to scan.
+func readGzipMembers(compressed []byte, limit int64) ([]byte, bool) {
+	var decoded bytes.Buffer
+	rest := compressed
+	for len(rest) > 0 && int64(decoded.Len()) <= limit {
+		source := bytes.NewReader(rest)
+		reader, err := gzip.NewReader(source)
+		if err != nil {
+			// These bytes are not a member: a tool's trailing bytes after the last
+			// one, or a header a proxy rewrote.
+			break
 		}
+		reader.Multistream(false)
+
+		before := decoded.Len()
+		_, copyErr := io.Copy(&decoded, io.LimitReader(reader, limit+1-int64(before)))
+		_ = reader.Close()
+		if copyErr != nil {
+			// A member cut short is not a body, so what it decoded is dropped and
+			// the members that completed before it are kept.
+			decoded.Truncate(before)
+			break
+		}
+		consumed := len(rest) - source.Len()
+		if consumed <= 0 {
+			break
+		}
+		rest = rest[consumed:]
 	}
-	return decoded, true
+	return decoded.Bytes(), decoded.Len() > 0
 }

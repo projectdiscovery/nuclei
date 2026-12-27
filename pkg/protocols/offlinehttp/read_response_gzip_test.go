@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"compress/gzip"
 	"fmt"
+	"io"
+	"math"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -289,4 +293,62 @@ func TestOfflineHTTPDecodesEveryGzipMember(t *testing.T) {
 
 	require.Equal(t, 1, events, "the saved response was never scanned")
 	require.Len(t, results, 1, "a gzip body of several members lost the members after the first")
+}
+
+// TestOfflineHTTPKeepsEveryMemberBeforeTrailingBytes covers a multi-member body
+// whose stream is followed by the stray bytes a tool appended. The members are
+// all there before those bytes, so all of them are the body: reading the stream
+// as one multistream and falling back to the first member loses every member
+// after it, and a matcher for text in the second member finds nothing.
+func TestOfflineHTTPKeepsEveryMemberBeforeTrailingBytes(t *testing.T) {
+	first := gzippedBody(t, strings.Repeat("<p>first member filler text</p>", 100))
+	second := gzippedBody(t, strings.Repeat("<p>second member filler text</p>", 100)+"<span>offline-marker-value</span>")
+	raw := "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\n\r\n" +
+		string(first) + string(second) + "\r\n"
+
+	results, events := runOffline(t, nil, wordAndExtract("offline-marker-value"), []byte(raw))
+
+	require.Equal(t, 1, events, "the saved response was never scanned")
+	require.Len(t, results, 1, "a member after the first was dropped because of the trailing bytes")
+}
+
+// TestOfflineHTTPDecodesABodyAtTheLargestReadLimit covers a scan whose read
+// limit is the largest int64. The decoder asks for one byte past the limit to
+// tell a body that fits from one that does not, and at that value the addition
+// wraps: the reader then returns no bytes and a body that was there is lost.
+func TestOfflineHTTPDecodesABodyAtTheLargestReadLimit(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.ResponseReadSize = math.MaxInt64
+
+	results, events := runOffline(t, options, wordAndExtract("offline-marker-value"), gzipDump(t, offlineResponse()))
+
+	require.Equal(t, 1, events, "the saved response was never scanned")
+	require.Len(t, results, 1, "a read limit at the largest int64 lost the body")
+}
+
+// TestOfflineHTTPKeepsTheDeclaredLengthWithTheBytes covers a dump cut short of
+// the length it declares. The response is told the length of the bytes that are
+// there, so the Content-Length header has to follow: left at the declared
+// length, a header matcher reports a length the response no longer has while
+// content_length reports the real one.
+func TestOfflineHTTPKeepsTheDeclaredLengthWithTheBytes(t *testing.T) {
+	compressed := gzippedBody(t, offlineResponse())
+	truncated := compressed[:len(compressed)/2]
+	resp := &http.Response{
+		Header: http.Header{
+			"Content-Encoding": []string{"gzip"},
+			"Content-Length":   []string{strconv.Itoa(len(compressed))},
+		},
+		Body:          io.NopCloser(bytes.NewReader(truncated)),
+		ContentLength: int64(len(compressed)),
+	}
+
+	decodeSavedBody(resp, 0)
+
+	require.Equal(t, int64(len(truncated)), resp.ContentLength)
+	require.Equal(t, strconv.Itoa(len(truncated)), resp.Header.Get("Content-Length"),
+		"the header kept a length the response no longer has")
+	kept, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, truncated, kept, "the bytes that are there have to be kept")
 }
