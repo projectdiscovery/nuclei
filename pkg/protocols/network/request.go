@@ -544,7 +544,36 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 	inputEvents := make(map[string]interface{})
 	var stepDurations []time.Duration
 
-	for _, input := range request.Inputs {
+	scanContext := input.Context()
+	var (
+		cancelErr    error
+		inFlightRead bool
+	)
+	for step, input := range request.Inputs {
+		// A cancelled scan stops between the steps of the request. The step in
+		// flight is allowed to finish, because it has already been sent, but
+		// the steps after it are not started: each of them would wait out the
+		// read timeout of a scan that is already over.
+		//
+		// The final read after this loop belongs to that step in flight, not to
+		// a step of its own: it reads the response to data that has already
+		// been sent, and a matcher reads those bytes, so it is not skipped
+		// here. A one-step request therefore still waits out the read timeout
+		// once when the scan is cancelled, which is the same bound the step in
+		// flight already has.
+		//
+		// The steps already answered still go to the matchers below, as they
+		// did before the check, and the request then reports the cancellation.
+		if err := scanContext.Err(); err != nil {
+			if step == 0 {
+				// nothing was sent: a skipped request is a processed request, not a failure.
+				request.options.Progress.IncrementRequests()
+				return err
+			}
+			cancelErr = err
+			inFlightRead = request.Inputs[step-1].Read > 0
+			break
+		}
 		result, err := render.Render(render.Input{
 			EvalContext:  request.options.EvalContext(),
 			Text:         input.Data,
@@ -590,6 +619,12 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		if input.Read > 0 {
 			buffer, err := readExactly(conn, int64(input.Read), request.options.Options.GetTimeouts().TcpReadTimeout)
 			if err != nil {
+				// A read that ends on a cancelled scan is the cancellation, not a
+				// failed request of a scan that is already over.
+				if ctxErr := scanContext.Err(); ctxErr != nil {
+					request.options.Progress.IncrementRequests()
+					return ctxErr
+				}
 				request.options.Progress.IncrementFailedRequestsBy(1)
 				return errkit.Wrap(err, "could not read response from connection")
 			}
@@ -640,12 +675,19 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 		bufferSize = -1
 	}
 
-	final, readErr := ConnReadNWithTimeout(conn, int64(bufferSize), request.options.Options.GetTimeouts().TcpReadTimeout)
-	if readErr != nil {
-		// The final read is optional (#4737), so its end is not an error. It
-		// writes no trace entry: that would put an error in -elog and in the
-		// -hps error table for a request that may have matched.
-		gologger.Verbose().Msgf("could not read more data from %s: %s", actualAddress, readErr)
+	// A step in flight that read its own answer has nothing left for the final
+	// read once the scan is cancelled; one that reads nothing gets its answer
+	// here.
+	var final []byte
+	if cancelErr == nil || !inFlightRead {
+		var readErr error
+		final, readErr = ConnReadNWithTimeout(conn, int64(bufferSize), request.options.Options.GetTimeouts().TcpReadTimeout)
+		if readErr != nil {
+			// The final read is optional (#4737), so its end is not an error. It
+			// writes no trace entry: that would put an error in -elog and in the
+			// -hps error table for a request that may have matched.
+			gologger.Verbose().Msgf("could not read more data from %s: %s", actualAddress, readErr)
+		}
 	}
 	responseBuilder.Write(final)
 
@@ -694,7 +736,7 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 
 	dumpResponse(event, request, response, actualAddress, address)
 
-	return nil
+	return cancelErr
 }
 
 func addDurationFields(event output.InternalEvent, durations []time.Duration) {

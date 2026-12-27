@@ -36,11 +36,11 @@ var AllowLocalFileAccess bool
 // cycle between this low-level utility package and catalog/config.
 var TemplateBaseDirProvider func() string
 
-// HasIncludeDirective reports whether data carries an include directive. A
+// HasIncludes reports whether data carries an include directive. A
 // directive whose target does not exist leaves the bytes unchanged when they are
 // expanded, so a caller that caches a parsed template has to know a directive is
 // there rather than whether expansion changed anything.
-func HasIncludeDirective(data []byte) bool {
+func HasIncludes(data []byte) bool {
 	return reImportsPattern.Match(data)
 }
 

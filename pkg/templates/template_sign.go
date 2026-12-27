@@ -136,7 +136,7 @@ var ErrIncludeCannotBeSigned = errors.New("carries include directives and cannot
 // RefuseIncludeForSigning returns ErrIncludeCannotBeSigned when data carries an
 // include directive.
 func RefuseIncludeForSigning(data []byte) error {
-	if yaml.HasIncludeDirective(data) {
+	if yaml.HasIncludes(data) {
 		return ErrIncludeCannotBeSigned
 	}
 	return nil
