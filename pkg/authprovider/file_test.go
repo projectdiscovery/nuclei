@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -843,6 +844,18 @@ func TestDomainsRegexKeepsHostSpellings(t *testing.T) {
 			misses:  []string{"example.com.attacker.test", "notexample.com"},
 		},
 		{
+			name:    "a word boundary is not rebased by a later label",
+			pattern: `\B\.example\.com$\b|x\.example\.com$\b`,
+			matches: []string{"x.example.com"},
+			misses:  []string{"notx.example.com"},
+		},
+		{
+			name:    "a capture around a trailing word boundary still keeps the start free",
+			pattern: `example\.com$(\b)`,
+			matches: []string{"example.com", "api.example.com"},
+			misses:  []string{"example.com.attacker.test", "notexample.com"},
+		},
+		{
 			name:    "a start anchor inside an alternative is not rebased by a later label",
 			pattern: `^\.?example\.com$|x\.example\.com$`,
 			matches: []string{"example.com", "x.example.com"},
@@ -1046,10 +1059,19 @@ func TestDomainsRegexMatchesRootDottedHost(t *testing.T) {
 
 // A dynamic secret whose only domain is a bare port registered no entry, so the
 // provider never fetched it and its fetch error was dropped. The file is
-// refused at load time instead.
+// refused at load time instead, for every spelling that normalises to no host.
 func TestDynamicSecretWithoutAHostIsRefused(t *testing.T) {
+	for _, domain := range []string{":80", ".", "[]"} {
+		t.Run(domain, func(t *testing.T) {
+			testDynamicSecretWithoutAHost(t, domain)
+		})
+	}
+}
+
+func testDynamicSecretWithoutAHost(t *testing.T, domain string) {
+	t.Helper()
 	secretFile := filepath.Join(t.TempDir(), "secrets.yaml")
-	require.NoError(t, os.WriteFile(secretFile, []byte(`
+	require.NoError(t, os.WriteFile(secretFile, []byte(strings.ReplaceAll(`
 dynamic:
   - template: auth-template.yaml
     variables:
@@ -1057,11 +1079,11 @@ dynamic:
         value: test
     type: Header
     domains:
-      - ":80"
+      - "{{DOMAIN}}"
     headers:
       - key: Authorization
         value: "Bearer {{token}}"
-`), 0o600))
+`, "{{DOMAIN}}", domain)), 0o600))
 
 	var fetchCalls atomic.Int32
 	_, err := NewFileAuthProvider(secretFile, func(dynamic *authx.Dynamic) error {

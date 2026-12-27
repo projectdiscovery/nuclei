@@ -90,9 +90,11 @@ func (s *Secret) GetStrategy() AuthStrategy {
 func domainHost(domain string) string {
 	domain = strings.TrimSpace(domain)
 	if host, _, err := net.SplitHostPort(domain); err == nil {
-		return host
+		domain = host
 	}
-	return domain
+	// The same normalisation the provider keys a domain by: a root dot and the
+	// brackets around an IPv6 literal are not part of the host.
+	return strings.Trim(strings.TrimSuffix(domain, "."), "[]")
 }
 
 func (s *Secret) Validate() error {
