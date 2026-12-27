@@ -467,13 +467,10 @@ func TestRateLimitResendWaitsTheRetryAfterPastACappedGovernor(t *testing.T) {
 	testutils.Init(options)
 	t.Cleanup(func() { testutils.Cleanup(options) })
 
-	// The governor's delay is capped at half a second, well below the two the
-	// host asked for.
-	// The governor's delay is deliberately as long as the Retry-After: the two
-	// apart are 2s against 4s, so a resend that waits the governor's delay on top
-	// of the Retry-After cannot pass the bound below, while the bound keeps
-	// headroom over the 2s the correct path takes on a slow runner.
-	governor := hostbackoff.New(hostbackoff.Config{Step: 2 * time.Second, Max: 2 * time.Second})
+	// The governor's delay is capped at a second and a half, below the two the
+	// host asked for: the governor alone is 1.5s, the Retry-After alone is 2s
+	// and the two stacked are 3.5s.
+	governor := hostbackoff.New(hostbackoff.Config{Step: 1500 * time.Millisecond, Max: 1500 * time.Millisecond})
 
 	request := &Request{
 		ID:         "rate-limit-capped-governor",
@@ -506,9 +503,10 @@ func TestRateLimitResendWaitsTheRetryAfterPastACappedGovernor(t *testing.T) {
 	gap := seen[1].Sub(seen[0])
 	require.GreaterOrEqual(t, gap, 1800*time.Millisecond,
 		"the resend waits the Retry-After even when the governor's delay is capped below it")
-	// 2s for the Retry-After alone, 4s if the governor's delay were stacked on
+	// 2s for the Retry-After alone, 3.5s if the governor's delay were stacked on
 	// top: the bound sits between them, above the first with room for a slow
-	// runner and below the second.
-	require.Less(t, gap, 3500*time.Millisecond,
+	// runner and below the second. A resend that waits only the governor's 1.5s
+	// fails the lower bound above.
+	require.Less(t, gap, 3000*time.Millisecond,
 		"the resend does not wait the governor's delay on top of the Retry-After")
 }
