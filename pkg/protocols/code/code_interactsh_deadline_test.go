@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 package code
 
 import (
@@ -183,4 +185,51 @@ func TestCodeProtocolDumpsTheSourceOfATimedOutRun(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Contains(t, writer.String(), "Dumped Executed Source Code", "the source of a timed-out run was not dumped")
 	require.Contains(t, writer.String(), "sleep 5")
+}
+
+// the event of an unfinished run carries no response even when a template
+// variable is named response: a matcher must not read a variable as the run's
+// own answer
+func TestCodeProtocolTimedOutRunCarriesNoResponseKey(t *testing.T) {
+	options := testutils.DefaultOptions.Copy()
+	options.EnableCodeTemplates = true
+	options.InteractionsCoolDownPeriod = 0
+	options.SetTimeouts(&types.Timeouts{CodeExecutionTimeout: 100 * time.Millisecond})
+	testutils.Init(options)
+	t.Cleanup(func() { testutils.Cleanup(options) })
+
+	request, info := newTestRequest(t, []string{"sh"}, "sleep 5")
+	executerOpts := testutils.NewMockExecuterOptions(options, info)
+	executerOpts.Verified = true
+	executerOpts.Variables = variables.Variable{
+		InsertionOrderedStringMap: *utils.NewEmptyInsertionOrderedStringMap(2),
+	}
+	executerOpts.Variables.Set("callback", "{{interactsh-url}}")
+	executerOpts.Variables.Set("response", "marker")
+
+	serverURL, httpClient := testutils.NewInteractshServer(t)
+	client, err := interactsh.New(&interactsh.Options{
+		ServerURL:           serverURL,
+		HTTPClient:          httpClient,
+		CacheSize:           options.InteractionsCacheSize,
+		Eviction:            time.Duration(options.InteractionsEviction) * time.Second,
+		CooldownPeriod:      time.Duration(options.InteractionsCoolDownPeriod) * time.Second,
+		PollDuration:        time.Duration(options.InteractionsPollDuration) * time.Second,
+		DisableHttpFallback: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { client.Close() })
+
+	recorder := &recordingInteractsh{IClient: client}
+	executerOpts.Interactsh = recorder
+	require.NoError(t, request.Compile(executerOpts))
+
+	err = request.ExecuteWithResults(contextargs.NewWithInput(context.Background(), ""), nil, nil, func(*output.InternalWrappedEvent) {})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	require.Len(t, recorder.requests, 1)
+	require.NotContains(t, recorder.requests[0].Event.InternalEvent, "response",
+		"a variable named response stood in for the answer of a run that never finished")
 }

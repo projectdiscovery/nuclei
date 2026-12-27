@@ -342,6 +342,10 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		}
 		return request.gozero.Eval(ctx, src, metaSrc)
 	})
+	// the outcome is read here, at the execution boundary: a run that finished
+	// before its deadline is a finished run, even if the deadline passes while
+	// its output is logged
+	unfinished := ctx.Err() != nil
 	if gOutput == nil {
 		// write error to stderr buff
 		var buff bytes.Buffer
@@ -383,10 +387,6 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	}
 
 	dataOutputString := fmtStdout(gOutput.Stdout.String())
-	// a run that never finished has no response: what it printed is not the
-	// answer to the request, and matching it would report a result the script
-	// did not produce
-	unfinished := ctx.Err() != nil
 
 	data := make(output.InternalEvent)
 	// also include all request variables in result event
@@ -432,6 +432,12 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	}
 
 	if unfinished {
+		// a run that never finished has no response: what it printed is not the
+		// answer to the request. The key is removed rather than left out, so a
+		// template variable named response cannot stand in for it, and so a flow
+		// that repeats the request does not keep the previous answer.
+		delete(data, "response")
+		delete(data, "stderr")
 		// the scan stopped, or the script ran past the deadline. A run the scan
 		// itself stopped reports nothing, but a run that only ran out of time can
 		// still be proven by an out-of-band callback: the request is registered
