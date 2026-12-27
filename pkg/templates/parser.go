@@ -293,10 +293,15 @@ func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (an
 		return template, nil
 	}
 
-	if cacheSource {
-		p.parsedTemplatesCache.StoreForSyntax(templatePath, template, sourceData, nil, p.NoStrictSyntax)
-	} else {
-		p.parsedTemplatesCache.StoreForSyntax(templatePath, template, nil, nil, p.NoStrictSyntax)
+	// A source that carries a directive is not settled: the next parse expands it
+	// again, so neither the raw bytes nor the template are cached, and metadata
+	// read from an include that has since changed cannot come back from here.
+	if !yamlutil.HasIncludeDirective(sourceData) {
+		if cacheSource {
+			p.parsedTemplatesCache.StoreForSyntax(templatePath, template, sourceData, nil, p.NoStrictSyntax)
+		} else {
+			p.parsedTemplatesCache.StoreForSyntax(templatePath, template, nil, nil, p.NoStrictSyntax)
+		}
 	}
 
 	return template, nil

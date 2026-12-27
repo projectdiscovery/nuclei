@@ -42,14 +42,34 @@ func HasIncludeDirective(data []byte) bool {
 	return reImportsPattern.Match(data)
 }
 
+// maxExpandedIncludeBytes bounds what one template can pull in through include
+// directives. Each directive is expanded on its own and a file may include the
+// next one twice, so a small tree multiplies into gigabytes while staying well
+// inside the depth limit.
+const maxExpandedIncludeBytes = 8 << 20
+
+// includeBudget is the expansion left for one template, shared by the whole
+// expansion of that template.
+type includeBudget struct {
+	remaining int
+}
+
+func (b *includeBudget) take(size int) error {
+	if size > b.remaining {
+		return fmt.Errorf("include directives expand to more than %d bytes", maxExpandedIncludeBytes)
+	}
+	b.remaining -= size
+	return nil
+}
+
 // PreProcess all include directives. templatePath is the path of the template
 // currently being processed and is used to resolve relative include paths and
 // to validate them.
 func PreProcess(data []byte, templatePath string) ([]byte, error) {
-	return preProcess(data, templatePath, make(map[string]struct{}), 0)
+	return preProcess(data, templatePath, make(map[string]struct{}), 0, &includeBudget{remaining: maxExpandedIncludeBytes})
 }
 
-func preProcess(data []byte, templatePath string, includeStack map[string]struct{}, depth int) ([]byte, error) {
+func preProcess(data []byte, templatePath string, includeStack map[string]struct{}, depth int, budget *includeBudget) ([]byte, error) {
 	// find all matches like !include:path\n
 	// FindAllSubmatchIndex is used (instead of FindAllSubmatch) so each match
 	// carries its own offset; relying on bytes.Index would always resolve to the
@@ -99,8 +119,13 @@ func preProcess(data []byte, templatePath string, includeStack map[string]struct
 			continue
 		}
 
-		includeFileContent, err := readIncludedFile(resolvedInclude, includeStack, depth)
+		includeFileContent, err := readIncludedFile(resolvedInclude, includeStack, depth, budget)
 		if err != nil {
+			return nil, err
+		}
+		// the expansion of one template is bounded: a file that includes the
+		// next one twice multiplies, and the depth limit alone allows gigabytes
+		if err := budget.take(len(includeFileContent)); err != nil {
 			return nil, err
 		}
 
@@ -127,7 +152,7 @@ func preProcess(data []byte, templatePath string, includeStack map[string]struct
 	return out.Bytes(), nil
 }
 
-func readIncludedFile(includeFileName string, includeStack map[string]struct{}, depth int) ([]byte, error) {
+func readIncludedFile(includeFileName string, includeStack map[string]struct{}, depth int, budget *includeBudget) ([]byte, error) {
 	includePath := includePathKey(includeFileName)
 	if _, ok := includeStack[includePath]; ok {
 		return nil, fmt.Errorf("circular include directive detected: %s", includeFileName)
@@ -146,7 +171,7 @@ func readIncludedFile(includeFileName string, includeStack map[string]struct{}, 
 		if depth >= maxIncludeDepth {
 			return nil, fmt.Errorf("include directive exceeded maximum include depth of %d", maxIncludeDepth)
 		}
-		includeFileContent, err = preProcess(includeFileContent, includeFileName, includeStack, depth+1)
+		includeFileContent, err = preProcess(includeFileContent, includeFileName, includeStack, depth+1, budget)
 		if err != nil {
 			return nil, err
 		}

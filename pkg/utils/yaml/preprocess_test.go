@@ -1,6 +1,7 @@
 package yaml
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -193,4 +194,26 @@ func restoreSandboxState(t *testing.T) {
 		AllowLocalFileAccess = previousLFA
 		TemplateBaseDirProvider = previousProvider
 	})
+}
+
+// TestPreProcessBoundsTheExpansionOfIncludes guards the work one template can ask
+// for: a file that includes the next one twice multiplies, and 30 levels stay
+// well inside the depth limit while expanding to more than the budget.
+func TestPreProcessBoundsTheExpansionOfIncludes(t *testing.T) {
+	restoreStrictSyntax(t)
+
+	dir := t.TempDir()
+	leaf := filepath.Join(dir, "leaf.yaml")
+	require.NoError(t, os.WriteFile(leaf, bytes.Repeat([]byte("x"), 4096), 0o600))
+
+	next := leaf
+	for i := 11; i >= 0; i-- {
+		path := filepath.Join(dir, fmt.Sprintf("include-%02d.yaml", i))
+		content := fmt.Sprintf("# !include:%s\n# !include:%s\n", next, next)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		next = path
+	}
+
+	_, err := PreProcess([]byte(fmt.Sprintf("# !include:%s\nid: root\n", next)), filepath.Join(dir, "root.yaml"))
+	require.ErrorContains(t, err, "expand to more than")
 }
