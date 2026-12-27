@@ -707,6 +707,22 @@ func TestSecretKeepsNoPortAlongsideDefaultPort(t *testing.T) {
 	}
 }
 
+// An empty host declaration does not wipe the port scope of a later entry.
+func TestEmptyHostDomainDoesNotWidenPort(t *testing.T) {
+	f := newTestProvider(t, []authx.Secret{{
+		Type:    "BearerToken",
+		Domains: []string{":80", "api.example.com:8443", ""},
+		Token:   "secret-token",
+	}})
+
+	if got := len(f.LookupAddr("api.example.com:9999")); got != 0 {
+		t.Errorf("api.example.com:9999 matched %d strategies, want 0", got)
+	}
+	if got := len(f.LookupAddr("api.example.com:8443")); got != 1 {
+		t.Errorf("api.example.com:8443 matched %d strategies, want 1", got)
+	}
+}
+
 // A domain regex that names a port still matches the host with that port.
 func TestDomainsRegexNamesPort(t *testing.T) {
 	tests := []struct {

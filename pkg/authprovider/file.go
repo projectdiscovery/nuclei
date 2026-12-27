@@ -119,6 +119,9 @@ func (f *FileAuthProvider) addSecret(secret *authx.Secret, strategy authx.AuthSt
 	for _, domain := range secret.Domains {
 		host, port := splitHostPort(domain)
 		key := strings.ToLower(host)
+		if key == "" {
+			continue
+		}
 		dedupePort := port
 		if isDefaultPort(port) {
 			dedupePort = ""
