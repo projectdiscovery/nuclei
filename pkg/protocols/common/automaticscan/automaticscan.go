@@ -135,6 +135,8 @@ func (s *Service) Execute(ctx context.Context) error {
 	// syncutil.New rejects a size below 1, so a -bs below 1 scans one host at a time.
 	bulkSize := max(s.opts.Options.BulkSize, 1)
 
+	s.shareTemplateBudget()
+
 	sg, err := syncutil.New(syncutil.WithSize(bulkSize)) //nolint:varnamelen // sg names the group throughout
 	if err != nil {
 		return err
@@ -156,6 +158,32 @@ func (s *Service) Execute(ctx context.Context) error {
 	})
 	sg.Wait()
 	return ctx.Err()
+}
+
+// shareTemplateBudget gives every engine this scan builds one budget of
+// templates, so -c bounds the templates of the whole run as it does in a normal
+// scan. Each target below gets an engine of its own, and each engine would
+// otherwise schedule up to -c templates by itself: with -bs targets in flight
+// that is -bs x -c templates at once, 625 on the defaults, and -c would mean
+// something under -as that it does not mean anywhere else.
+func (s *Service) shareTemplateBudget() {
+	budget := s.opts.Options.CurrentTemplateThreads()
+	if budget < 1 {
+		// An unset -c leaves each engine on its own default; there is no budget
+		// to share.
+		return
+	}
+	tokens := make(chan struct{}, budget)
+	s.opts.Options.SetTemplateThreadsLimiter(func(ctx context.Context) error {
+		select {
+		case tokens <- struct{}{}:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}, func() {
+		<-tokens
+	})
 }
 
 // executeAutomaticScanOnTarget executes automatic scan on given target
