@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,6 +16,9 @@ import (
 // written beside the target and renamed over it, so an interrupted write cannot
 // leave a truncated file where the previous progress was.
 func TestSaveResumeConfigReplacesTheCheckpoint(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a renamed file can keep the identity the previous one had on Windows")
+	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "resume.cfg")
 	require.NoError(t, os.WriteFile(path, []byte("{\"Current\":{}}"), 0o600))
@@ -87,4 +91,45 @@ func TestLoadResumeCfgLoadsACheckpoint(t *testing.T) {
 	require.False(t, info.IsCompleted())
 	require.EqualValues(t, 4, info.GetSkipUnder())
 	require.EqualValues(t, 4, info.GetDoAbove())
+}
+
+// TestLoadResumeCfgRejectsAnEmptyCheckpoint guards a file that decodes without an
+// error but holds nothing: "null" and an empty file both decode into an empty
+// checkpoint, which would restart the scan from the beginning.
+func TestLoadResumeCfgRejectsAnEmptyCheckpoint(t *testing.T) {
+	dir := t.TempDir()
+
+	nullPath := filepath.Join(dir, "null.cfg")
+	require.NoError(t, os.WriteFile(nullPath, []byte("null\n"), 0o600))
+	_, err := loadResumeCfg(nullPath)
+	require.ErrorContains(t, err, "holds no progress")
+
+	emptyPath := filepath.Join(dir, "empty.cfg")
+	require.NoError(t, os.WriteFile(emptyPath, nil, 0o600))
+	_, err = loadResumeCfg(emptyPath)
+	require.ErrorContains(t, err, emptyPath)
+}
+
+// TestSaveResumeConfigFollowsASymlinkedCheckpoint guards a checkpoint reached
+// through a symlink: the file the link names is the one that is updated, rather
+// than the link being replaced by a regular file.
+func TestSaveResumeConfigFollowsASymlinkedCheckpoint(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs a privilege the test user may not have")
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "actual.cfg")
+	require.NoError(t, os.WriteFile(target, []byte(`{"resumeFrom":{}}`), 0o600))
+	link := filepath.Join(dir, "resume.cfg")
+	require.NoError(t, os.Symlink(target, link))
+
+	runner := &Runner{resumeCfg: types.NewResumeCfg()}
+	require.NoError(t, runner.SaveResumeConfig(link))
+
+	info, err := os.Lstat(link)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode()&os.ModeSymlink, "the checkpoint link was replaced by a regular file")
+	written, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Contains(t, string(written), "resumeFrom")
 }

@@ -1277,12 +1277,17 @@ func templateVersionInfo(cfg *config.Config, colorizer *aurora.Aurora) string {
 func loadResumeCfg(path string) (*types.ResumeCfg, error) {
 	file, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read resume file %q: %w", path, err)
+		return nil, fmt.Errorf("read resume file %s: %w", path, err)
 	}
 
 	resumeCfg := types.NewResumeCfg()
 	if err := json.Unmarshal(file, resumeCfg); err != nil {
-		return nil, fmt.Errorf("decode resume file %q, which is not a checkpoint this version wrote: %w", path, err)
+		return nil, fmt.Errorf("decode resume file %s, which is not a checkpoint this version wrote: %w", path, err)
+	}
+	// "null" decodes into the empty checkpoint without an error, which would
+	// restart the scan from the beginning with nothing said about it
+	if checkpoint := bytes.TrimSpace(file); len(checkpoint) == 0 || bytes.Equal(checkpoint, []byte("null")) {
+		return nil, fmt.Errorf("resume file %s is empty, so it holds no progress to resume from", path)
 	}
 
 	// The positions in the file are indexes into the list it was written for, and
@@ -1299,9 +1304,19 @@ func loadResumeCfg(path string) (*types.ResumeCfg, error) {
 // the target is also the only copy of the progress being resumed from, so a write
 // that is cut short must not leave a truncated checkpoint behind.
 var writeResumeFile = func(path string, data []byte) error {
+	// a checkpoint reached through a symlink is the file the link names: renaming
+	// over the link would replace it and leave the real checkpoint untouched
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+
 	temp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp")
 	if err != nil {
-		return err
+		// A directory that allows writing a file it holds but not creating one in
+		// it cannot hold the temporary file. The checkpoint is written in place
+		// then, which is what this did before, rather than failing the save while
+		// the scan is being interrupted.
+		return os.WriteFile(path, data, permissionutil.ConfigFilePermission)
 	}
 	tempName := temp.Name()
 	defer func() { _ = os.Remove(tempName) }()
