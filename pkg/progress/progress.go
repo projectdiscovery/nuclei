@@ -3,6 +3,7 @@ package progress
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -268,9 +269,30 @@ func (p *StatsTicker) printSummary(summary clistats.DynamicCallback) {
 	_, _ = fmt.Fprint(os.Stderr, summary(p.stats))
 }
 
-// AddToTotal adds a value to the total request count
+// AddToTotal adds a value to the total request count. The count is clamped to
+// what the counter can hold: a total too large for an int is a scan whose
+// progress is approximate, not one whose counter wraps negative.
 func (p *StatsTicker) AddToTotal(delta int64) {
-	p.stats.IncrementCounter("total", int(delta))
+	p.stats.IncrementCounter("total", clampToInt(delta))
+}
+
+// clampToInt narrows a count to the range the counters hold.
+func clampToInt(count int64) int {
+	if count > math.MaxInt {
+		return math.MaxInt
+	}
+	if count < math.MinInt {
+		return math.MinInt
+	}
+	return int(count)
+}
+
+// clampUintToInt is clampToInt for a count that cannot be negative.
+func clampUintToInt(count uint64) int {
+	if count > math.MaxInt {
+		return math.MaxInt
+	}
+	return int(count)
 }
 
 // AddToTaskTotal adds delta to the number of tasks the scan will run.
@@ -290,7 +312,7 @@ func (p *StatsTicker) IncrementRequests() {
 
 // SetRequests sets the counter by incrementing it with a delta
 func (p *StatsTicker) SetRequests(count uint64) {
-	p.stats.IncrementCounter("requests", int(count))
+	p.stats.IncrementCounter("requests", clampUintToInt(count))
 }
 
 // IncrementMatched increments the matched counter by 1.
