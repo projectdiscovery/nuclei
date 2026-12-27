@@ -255,6 +255,21 @@ func (e *ExecutorOptions) RateLimitTakeContext(ctx context.Context, host string)
 	return nil
 }
 
+// PolicyDialer returns the dialer an embedder handed in, or nil when the scan has
+// an address policy of its own. The default dialer carries the deny list built
+// from -exclude and -restrict-local-network-access; a dialer from an embedder does
+// not, so a protocol that has no other way to refuse an address keeps the default
+// one for such a scan.
+func (e *ExecutorOptions) PolicyDialer() *fastdialer.Dialer {
+	if e.CustomFastdialer == nil {
+		return nil
+	}
+	if e.Options != nil && (e.Options.RestrictLocalNetworkAccess || len(e.Options.ExcludeTargets) > 0) {
+		return nil
+	}
+	return e.CustomFastdialer
+}
+
 // HostBackoffWait pauses for the delay address has earned with HostBackoff.
 func (e *ExecutorOptions) HostBackoffWait(ctx context.Context, address string) error {
 	return e.HostBackoff.Wait(ctx, hostratelimit.NormalizeHostPort(address))
