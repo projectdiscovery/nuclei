@@ -317,10 +317,36 @@ func opensQuotedScalar(data []byte, index int) bool {
 		return false
 	}
 	switch data[previous] {
-	case ':', '-', '[', '{', ',', '\n':
+	case '-':
+		// a dash in the middle of a plain scalar, as in "a - 'b", is text; only
+		// a list dash at the start of the line opens a value
+		return isListDashAt(data, previous)
+	case ':', '[', '{', ',', '\n':
 		return true
 	}
 	return false
+}
+
+// isListDashAt reports whether the dash at dash starts a list item: it is
+// followed by a space or tab, and only indentation and earlier list dashes come
+// before it on the line.
+func isListDashAt(data []byte, dash int) bool {
+	if dash+1 >= len(data) || (data[dash+1] != ' ' && data[dash+1] != '\t') {
+		return false
+	}
+	lineStart := bytes.LastIndexByte(data[:dash], '\n') + 1
+	for index := lineStart; index < dash; index++ {
+		switch data[index] {
+		case ' ', '\t':
+		case '-':
+			if index+1 >= len(data) || (data[index+1] != ' ' && data[index+1] != '\t') {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // includeDirectives returns the directives of data that name a template file. A
