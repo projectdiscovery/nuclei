@@ -205,3 +205,60 @@ func TestSaveResumeConfigWritesACheckpointWithALongName(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(written), "resumeFrom")
 }
+
+// TestSaveResumeConfigResolvesARelativeCheckpointPath guards a checkpoint named
+// by a relative path whose link points above its own directory: the ".." has to
+// step up from the link's directory, which needs an absolute base, or the
+// checkpoint lands beside the link and an unrelated file is overwritten.
+func TestSaveResumeConfigResolvesARelativeCheckpointPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs a privilege the test user may not have")
+	}
+	dir := t.TempDir()
+	previous, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.Chdir(dir))
+	t.Cleanup(func() { _ = os.Chdir(previous) })
+
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "sub"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "sub", "actual.cfg"), []byte("do not touch"), 0o600))
+	require.NoError(t, os.Symlink("../actual.cfg", filepath.Join(dir, "sub", "resume.cfg")))
+	// the link is named relative to its own directory, so the base it resolves
+	// against is "." unless the base is made absolute first
+	require.NoError(t, os.Chdir(filepath.Join(dir, "sub")))
+
+	runner := &Runner{resumeCfg: types.NewResumeCfg()}
+	require.NoError(t, runner.SaveResumeConfig("resume.cfg"))
+
+	kept, err := os.ReadFile(filepath.Join(dir, "sub", "actual.cfg"))
+	require.NoError(t, err)
+	require.Equal(t, "do not touch", string(kept), "the save overwrote a file the link does not name")
+	written, err := os.ReadFile(filepath.Join(dir, "actual.cfg"))
+	require.NoError(t, err, "the checkpoint was not written where the link points")
+	require.Contains(t, string(written), "resumeFrom")
+}
+
+// TestSaveResumeConfigKeepsANestedDanglingLink guards a link whose target is
+// another link that points at a file that does not exist yet: the inner link has
+// to stay a link and its target has to be created, rather than the checkpoint
+// replacing the inner link with a regular file.
+func TestSaveResumeConfigKeepsANestedDanglingLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs a privilege the test user may not have")
+	}
+	dir := t.TempDir()
+	inner := filepath.Join(dir, "inner")
+	require.NoError(t, os.Symlink("missing.cfg", inner))
+	link := filepath.Join(dir, "resume.cfg")
+	require.NoError(t, os.Symlink("inner", link))
+
+	runner := &Runner{resumeCfg: types.NewResumeCfg()}
+	require.NoError(t, runner.SaveResumeConfig(link))
+
+	info, err := os.Lstat(inner)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode()&os.ModeSymlink, "the inner link was replaced by a regular file")
+	written, err := os.ReadFile(filepath.Join(dir, "missing.cfg"))
+	require.NoError(t, err, "the checkpoint was not created where the link chain points")
+	require.Contains(t, string(written), "resumeFrom")
+}

@@ -1349,23 +1349,48 @@ var writeResumeFile = func(path string, data []byte) error {
 	return os.Rename(tempName, path)
 }
 
+// maxLinkDepth bounds the link traversal of resolveLinkTarget, so a loop of
+// links ends at the write instead of spinning here.
+const maxLinkDepth = 32
+
 // resolveLinkTarget resolves a symlink's target the way the kernel reads it:
 // component by component, where ".." steps up from the directory the previous
-// component actually resolved to. A target such as "pivot/../checkpoint.cfg",
-// where "pivot" is itself a link to "../remote/sub", names
+// component actually resolved to, and a component that is itself a link is
+// followed even when what it names does not exist yet. A target such as
+// "pivot/../checkpoint.cfg", where "pivot" is a link to "../remote/sub", names
 // "remote/checkpoint.cfg"; collapsing the ".." against the link's own name
 // instead picks an unrelated file in the link's directory, and the rename would
-// overwrite it. filepath.EvalSymlinks cannot be used for this, because it cleans
-// the path before it walks it.
+// overwrite it. filepath.Join cannot be used for this because it cleans the
+// path before anything is resolved.
 func resolveLinkTarget(linkPath, target string) string {
+	return resolveTarget(linkPath, target, 0)
+}
+
+func resolveTarget(linkPath, target string, depth int) string {
+	if depth > maxLinkDepth {
+		// a loop, or links nested past what is worth following: hand back the
+		// path as written and let the write report what is wrong with it
+		return filepath.Join(filepath.Dir(linkPath), target)
+	}
 	base, err := filepath.EvalSymlinks(filepath.Dir(linkPath))
 	if err != nil {
 		base = filepath.Dir(linkPath)
 	}
+	// the base has to be absolute: filepath.Dir(".") is ".", so a ".." in the
+	// target would step up from "." and stay there, and the checkpoint would be
+	// written beside the link rather than where the link points.
+	if abs, err := filepath.Abs(base); err == nil {
+		base = abs
+	}
+
 	current := base
 	if filepath.IsAbs(target) {
-		current = string(filepath.Separator)
+		// keep the volume and the root: "C:\" and a UNC share are not components
+		// that can be joined one by one
+		current = filepath.VolumeName(target) + string(filepath.Separator)
+		target = strings.TrimPrefix(target, current)
 	}
+
 	for _, part := range strings.Split(filepath.ToSlash(target), "/") {
 		switch part {
 		case "", ".":
@@ -1373,11 +1398,16 @@ func resolveLinkTarget(linkPath, target string) string {
 			current = filepath.Dir(current)
 		default:
 			next := filepath.Join(current, part)
-			if resolved, err := filepath.EvalSymlinks(next); err == nil {
-				current = resolved
-			} else {
-				current = next
+			if info, err := os.Lstat(next); err == nil && info.Mode()&os.ModeSymlink != 0 {
+				// a link that cannot be resolved because its target is missing is
+				// still a link: following it keeps it, where replacing it with the
+				// checkpoint file would destroy it
+				if linkTarget, err := os.Readlink(next); err == nil {
+					current = resolveTarget(next, linkTarget, depth+1)
+					continue
+				}
 			}
+			current = next
 		}
 	}
 	return current
