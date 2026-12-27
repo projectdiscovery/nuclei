@@ -437,6 +437,29 @@ func TestOfflineHTTPScansADumpWithNoBody(t *testing.T) {
 
 	require.Equal(t, 1, events, "a header-only dump was never scanned")
 	require.Len(t, results, 1, "a header-only dump lost its header match")
+
+	declared, declaredEvents := runOffline(t, nil, wordsIn("header", "Content-Length: 123"), raw)
+	require.Equal(t, 1, declaredEvents, "a header-only dump was never scanned")
+	require.Len(t, declared, 1, "the length the server declared was rewritten")
+
+	zero, zeroEvents := runOffline(t, nil, wordsIn("header", "Content-Length: 0"), raw)
+	require.Equal(t, 1, zeroEvents, "a header-only dump was never scanned")
+	require.Empty(t, zero, "a header-only dump gained a zero length")
+}
+
+// TestOfflineHTTPKeepsADamagedGzipBodyWithoutContentLength covers a damaged
+// gzip body that was close-delimited: it declared no length, so the response
+// part must not invent one in the dump.
+func TestOfflineHTTPKeepsADamagedGzipBodyWithoutContentLength(t *testing.T) {
+	raw := []byte("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\nnot gzip")
+
+	results, events := runOffline(t, nil, wordsIn("body", "not gzip"), raw)
+	require.Equal(t, 1, events, "a damaged gzip dump was never scanned")
+	require.Len(t, results, 1, "the bytes as read were not kept")
+
+	length, lengthEvents := runOffline(t, nil, wordsIn("response", "Content-Length"), raw)
+	require.Equal(t, 1, lengthEvents, "a damaged gzip dump was never scanned")
+	require.Empty(t, length, "the response part gained a length the server never declared")
 }
 
 // TestOfflineHTTPKeepsADeclaredLengthOnANotModified covers a 304: net/http reads
