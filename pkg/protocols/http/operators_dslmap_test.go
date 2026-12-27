@@ -1,8 +1,10 @@
 package http
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -116,4 +118,41 @@ func BenchmarkResponseToDSLMap(b *testing.B) {
 	for b.Loop() {
 		request.responseToDSLMap(resp, "https://example.com", "https://example.com", "GET / HTTP/1.1", rawResp, body, headers, 10*time.Millisecond, nil)
 	}
+}
+
+// TestDSLHeaderNameCacheStaysAtItsCapUnderConcurrentMisses covers the admission
+// path: with the cache one entry short of its cap, concurrent misses for
+// distinct names must not all pass the capacity check. The check and the store
+// are one step, so exactly one of them is admitted.
+func TestDSLHeaderNameCacheStaysAtItsCapUnderConcurrentMisses(t *testing.T) {
+	clearHeaderNameCache := func() {
+		dslHeaderNames.Range(func(key, _ any) bool {
+			dslHeaderNames.Delete(key)
+			return true
+		})
+		dslHeaderNamesCount.Store(0)
+	}
+	clearHeaderNameCache()
+	t.Cleanup(clearHeaderNameCache)
+
+	for i := 0; i < dslHeaderNamesMax-1; i++ {
+		dslHeaderName(fmt.Sprintf("X-Fill-%d", i))
+	}
+	require.Equal(t, int64(dslHeaderNamesMax-1), dslHeaderNamesCount.Load())
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for worker := 0; worker < 64; worker++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			<-start
+			dslHeaderName(fmt.Sprintf("X-Race-%d", worker))
+		}(worker)
+	}
+	close(start)
+	wg.Wait()
+
+	require.Equal(t, int64(dslHeaderNamesMax), dslHeaderNamesCount.Load(),
+		"concurrent misses past a check taken one entry below the cap were all admitted")
 }

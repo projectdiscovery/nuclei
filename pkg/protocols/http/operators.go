@@ -257,6 +257,11 @@ var dslHeaderNames sync.Map
 
 var dslHeaderNamesCount atomic.Int64
 
+// dslHeaderNamesMu serializes the miss path, so the capacity check and the store
+// that follows it are one step: without it two misses for distinct names can both
+// pass a check taken at the cap and the map ends up over it.
+var dslHeaderNamesMu sync.Mutex
+
 const (
 	// dslHeaderNamesMax bounds the number of cached names; the names of real
 	// responses fit in it.
@@ -273,10 +278,14 @@ func dslHeaderName(name string) string {
 		return cached.(string)
 	}
 	normalized := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(name), "-", "_"))
-	if len(name) <= dslHeaderNameMaxLen && dslHeaderNamesCount.Load() < dslHeaderNamesMax {
-		if _, loaded := dslHeaderNames.LoadOrStore(strings.Clone(name), strings.Clone(normalized)); !loaded {
-			dslHeaderNamesCount.Add(1)
+	if len(name) <= dslHeaderNameMaxLen {
+		dslHeaderNamesMu.Lock()
+		if dslHeaderNamesCount.Load() < dslHeaderNamesMax {
+			if _, loaded := dslHeaderNames.LoadOrStore(strings.Clone(name), strings.Clone(normalized)); !loaded {
+				dslHeaderNamesCount.Add(1)
+			}
 		}
+		dslHeaderNamesMu.Unlock()
 	}
 	return normalized
 }
