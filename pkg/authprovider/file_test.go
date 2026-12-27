@@ -723,6 +723,27 @@ func TestEmptyHostDomainDoesNotWidenPort(t *testing.T) {
 	}
 }
 
+// A secret that names a host with a custom port and with no port applies once
+// on every port, wherever the no-port domain appears in the list.
+func TestCustomPortAndNoPortApplyOnce(t *testing.T) {
+	for _, domains := range [][]string{
+		{"example.com:8443", "example.com"},
+		{"example.com", "example.com:8443"},
+		{"example.com:8443", "example.com:80", "example.com"},
+	} {
+		f := newTestProvider(t, []authx.Secret{{
+			Type:    "BearerToken",
+			Domains: domains,
+			Token:   "secret-token",
+		}})
+		for _, addr := range []string{"example.com", "example.com:8443", "example.com:8080", "example.com:80"} {
+			if got := len(f.LookupAddr(addr)); got != 1 {
+				t.Errorf("%v: %s matched %d strategies, want 1", domains, addr, got)
+			}
+		}
+	}
+}
+
 // A domain regex that names a port still matches the host with that port.
 func TestDomainsRegexNamesPort(t *testing.T) {
 	tests := []struct {
