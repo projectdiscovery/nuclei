@@ -165,6 +165,33 @@ func TestCollectTagsUsesTheResultsTemplate(t *testing.T) {
 	require.NotContains(t, tags, "tech")
 }
 
+// The word match may only narrow what the substring test picked: a tag the
+// lowercased id or name does not contain never selects templates.
+func TestCollectTagsOnlyNarrows(t *testing.T) {
+	cases := []struct {
+		id, name string
+		tags     []string
+		want     string
+		not      string
+	}{
+		{"CVE-2026-28318", "SolarWinds Serv-U - Denial of Service", []string{"cve", "solarwinds", "detect"}, "solarwinds", "cve"},
+		{"wordpress-siteguard", "SiteGuard WP Plugin Detection", []string{"wordpress", "wp-plugin"}, "wordpress", "wp-plugin"},
+	}
+	for _, c := range cases {
+		info := model.Info{Name: c.name, Tags: stringslice.StringSlice{Value: c.tags}}
+		template := &templates.Template{ID: c.id, Info: info}
+		event := &output.InternalWrappedEvent{
+			Results:         []*output.ResultEvent{{TemplateID: c.id, Info: info}},
+			OperatorsResult: &operators.Result{Matched: true, Matches: map[string][]string{}},
+		}
+		tags := map[string]struct{}{}
+		collectTags(event, template, tags)
+
+		require.Contains(t, tags, c.want)
+		require.NotContains(t, tags, c.not, "dev never picked this tag for %s", c.id)
+	}
+}
+
 // A tag names the product the template is for when it is one of the words the
 // template's id or name is built from, not when it merely appears inside one.
 func TestTagNamesTemplate(t *testing.T) {

@@ -429,6 +429,10 @@ func collectTags(event *output.InternalWrappedEvent, template *templates.Templat
 				// a role tag names what the template does, not what it found
 				continue
 			}
+			// the word match only narrows what the substring test picks
+			if !strings.Contains(id, tag) && !strings.Contains(strings.ToLower(name), tag) {
+				continue
+			}
 			if !tagNamesTemplate(id, name, tag) {
 				continue
 			}
