@@ -188,8 +188,9 @@ func (f *FileAuthProvider) compileRegex(pattern string) (*regexp.Regexp, error) 
 // A pattern may end inside a \Q...\E quoted literal, which quotes the closing
 // group and anchor too and makes the anchored expression fail to compile, so
 // the literal is closed first. A pattern with its own end anchor keeps its
-// start free and still anchors every branch at the end, while every other
-// pattern is anchored at both ends.
+// start free and still anchors every branch at the end, and its match has to
+// start at a label (see startsAtLabel), while every other pattern is anchored
+// at both ends.
 func anchorPattern(pattern string) string {
 	if hasUnclosedQuotedLiteral(pattern) {
 		pattern += `\E`
@@ -296,11 +297,26 @@ func matchesDomainRegex(pattern *regexp.Regexp, host, port string) bool {
 		}
 	}
 	for _, candidate := range candidates {
-		if pattern.MatchString(candidate) {
+		if loc := pattern.FindStringIndex(candidate); loc != nil && startsAtLabel(candidate, loc[0]) {
 			return true
 		}
 	}
 	return false
+}
+
+// startsAtLabel reports whether a match starting at index start begins a whole
+// host label. A pattern with its own end anchor keeps its start free, so it
+// still matches the subdomains of the host it names, but a match that starts
+// inside a label, as "example\.com$" does in "notexample.com", names another
+// host. An empty match at the end of the host names no host at all.
+func startsAtLabel(candidate string, start int) bool {
+	if start == 0 {
+		return true
+	}
+	if start >= len(candidate) {
+		return false
+	}
+	return candidate[start] == '.' || candidate[start-1] == '.'
 }
 
 // splitHostPort returns the host part of addr and its declared port, with the
