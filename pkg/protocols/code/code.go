@@ -354,13 +354,6 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 			Stderr: buff,
 		}
 	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		// the scan stopped, or the script ran past the deadline: the output of a
-		// run that never finished is not a response, and matching it would report
-		// a result the script did not produce
-		request.options.Progress.IncrementFailedRequestsBy(1)
-		return errkit.Wrap(ctxErr, "code execution stopped before the script finished")
-	}
 	if err != nil {
 		gologger.Warning().Msgf("[%s] Could not execute code: %s", request.options.TemplateID, err)
 	}
@@ -390,6 +383,10 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	}
 
 	dataOutputString := fmtStdout(gOutput.Stdout.String())
+	// a run that never finished has no response: what it printed is not the
+	// answer to the request, and matching it would report a result the script
+	// did not produce
+	unfinished := ctx.Err() != nil
 
 	data := make(output.InternalEvent)
 	// also include all request variables in result event
@@ -398,7 +395,9 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	}
 
 	data["type"] = request.Type().String()
-	data["response"] = dataOutputString // response contains filtered output (eg without trailing \n)
+	if !unfinished {
+		data["response"] = dataOutputString // response contains filtered output (eg without trailing \n)
+	}
 	data["input"] = input.MetaInput.Input
 	// host and matched are the parts the generated template docs promise for a
 	// code request, and both are the target this request ran on, as they are in
@@ -413,7 +412,9 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	data["template-path"] = request.options.TemplatePath
 	data["template-id"] = request.options.TemplateID
 	data["template-info"] = request.options.TemplateInfo
-	if gOutput.Stderr.Len() > 0 {
+	// the stderr of a run that never finished holds the deadline's own text, not
+	// the script's: a matcher on it would read the stop as the script's answer
+	if gOutput.Stderr.Len() > 0 && !unfinished {
 		data["stderr"] = fmtStdout(gOutput.Stderr.String())
 	}
 
@@ -428,6 +429,20 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 
 	if request.options.Interactsh != nil {
 		request.options.Interactsh.MakePlaceholders(interactshURLs, data)
+	}
+
+	if unfinished {
+		// the scan stopped, or the script ran past the deadline. A run the scan
+		// itself stopped reports nothing, but a run that only ran out of time can
+		// still be proven by an out-of-band callback: the request is registered
+		// with an event that carries no response, so a callback that arrives
+		// after the deadline is still attributed to this target and only a
+		// matcher on the interaction itself can fire.
+		if input.Context().Err() == nil {
+			request.registerInteractshWithoutResponse(input, data, interactshURLs)
+		}
+		request.options.Progress.IncrementFailedRequestsBy(1)
+		return errkit.Wrap(ctx.Err(), "code execution stopped before the script finished")
 	}
 
 	// todo #1: interactsh async callback should be eliminated as it lead to ton of code duplication
@@ -461,6 +476,25 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	callback(event)
 
 	return nil
+}
+
+// registerInteractshWithoutResponse registers the request of a run that did not
+// finish, so an out-of-band callback that arrives after the deadline is still
+// attributed to it. The event carries no response: a matcher reading one has
+// nothing to read, and only a matcher on the interaction itself can fire.
+func (request *Request) registerInteractshWithoutResponse(input *contextargs.Context, data output.InternalEvent, interactshURLs []string) {
+	if request.options == nil || request.options.Interactsh == nil || len(interactshURLs) == 0 {
+		return
+	}
+	event := eventcreator.CreateEvent(request, data, request.options.Options.Debug || request.options.Options.DebugResponse)
+	event.UsesInteractsh = true
+	request.options.RegisterInteractshRequest(interactshURLs, &interactsh.RequestData{
+		MakeResultFunc: request.MakeResultEvent,
+		Event:          event,
+		Operators:      request.CompiledOperators,
+		MatchFunc:      request.Match,
+		ExtractFunc:    request.Extract,
+	})
 }
 
 // RequestPartDefinitions contains a mapping of request part definitions and their
