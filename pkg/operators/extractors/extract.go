@@ -214,12 +214,12 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 	if err := json.UnmarshalUseNumber([]byte(corpus), &jsonObj); err != nil {
 		return results
 	}
-	// gojq parses an integer that does not fit an int with big.Int, in time
-	// quadratic in its length, so a response carrying one integer of millions
-	// of digits would hold the CPU for seconds. No integer that long fits a
-	// float64 either, so such a document extracted nothing before and still
-	// extracts nothing.
-	if hasLongInteger(jsonObj) {
+	// gojq parses a number that does not fit an int or a float64 with big.Int,
+	// in time quadratic in its length, so a response carrying one number of
+	// millions of digits would hold the CPU for seconds. No such number fits a
+	// float64, so the document extracted nothing before and still extracts
+	// nothing.
+	if hasSlowNumber(jsonObj) {
 		return results
 	}
 
@@ -411,25 +411,36 @@ func xmlHasAttr(n *xmlquery.Node, name string) bool {
 	return false
 }
 
-// maxJSONIntegerLength bounds the length of an integer literal handed to gojq.
+// maxJSONNumberLength bounds the length of a number literal handed to gojq.
 // It is well above the 309 digits of the largest float64.
-const maxJSONIntegerLength = 1024
+const maxJSONNumberLength = 1024
 
-// hasLongInteger reports whether a decoded document holds an integer literal
-// longer than maxJSONIntegerLength, directly or inside a map or a slice.
-func hasLongInteger(value interface{}) bool {
+// hasSlowNumber reports whether a decoded document holds a number literal that
+// gojq would parse in quadratic time, directly or inside a map or a slice. gojq
+// parses a literal with big.Int unless it has a ".", "e" or "E" and fits a
+// float64, so a literal longer than maxJSONNumberLength that does not is slow.
+// A long fraction, with or without a small exponent, parses as a float and is
+// not slow.
+func hasSlowNumber(value interface{}) bool {
 	switch typed := value.(type) {
 	case json.Number:
-		return len(typed) > maxJSONIntegerLength && !strings.ContainsAny(string(typed), ".eE")
+		if len(typed) <= maxJSONNumberLength {
+			return false
+		}
+		if !strings.ContainsAny(string(typed), ".eE") {
+			return true
+		}
+		_, err := typed.Float64()
+		return err != nil
 	case map[string]interface{}:
 		for _, item := range typed {
-			if hasLongInteger(item) {
+			if hasSlowNumber(item) {
 				return true
 			}
 		}
 	case []interface{}:
 		for _, item := range typed {
-			if hasLongInteger(item) {
+			if hasSlowNumber(item) {
 				return true
 			}
 		}
