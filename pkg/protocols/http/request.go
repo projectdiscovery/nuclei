@@ -2512,6 +2512,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					attemptContext = httpcache.WithCacheBypass(attemptContext)
 				}
 				attemptContext = context.WithValue(attemptContext, retryablehttp.RETRY_MAX, retryBudget)
+				// A redirect whose Location the client cannot parse comes back as an
+				// error with no response. The client keeps that response for us, so
+				// the 3xx reaches the matchers instead of the host being charged an
+				// error for a page it served (#9203).
+				attemptContext = httpclientpool.WithRedirectFallback(attemptContext)
 				generatedRequest.request.WithContext(attemptContext)
 				// A resend sends the payload again, not the tail the refused
 				// attempt left unread. The first attempt keeps the body it was
@@ -2525,6 +2530,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				retriesBefore := generatedRequest.request.Metrics.Retries
 				exchangeStart := time.Now()
 				resp, err := executingClient.Do(generatedRequest.request)
+				if err != nil {
+					if kept := httpclientpool.TakeRedirectFallback(attemptContext); kept != nil {
+						resp, err = kept, nil
+					}
+				}
 				exchangeDuration = time.Since(exchangeStart)
 				refused = refused || throttled(resp)
 				used := max(generatedRequest.request.Metrics.Retries-retriesBefore, 0)

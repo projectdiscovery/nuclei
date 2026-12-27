@@ -1,6 +1,7 @@
 package httpclientpool
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -93,4 +94,50 @@ func TestCheckMaxRedirectsStillRebuildsANormalURL(t *testing.T) {
 
 	require.NoError(t, checkMaxRedirects(req, []*http.Request{req}, 10))
 	require.Equal(t, "intranet:8080", req.URL.Host)
+}
+
+// A Location net/http cannot parse is not a redirect policy's business: the
+// client parses it before the policy runs and returns an error with no
+// response, so the 3xx is lost. The transport keeps it for the caller, which is
+// what makes the backslash shape of #9203 reportable at all.
+func TestARedirectTheClientCannotParseIsKept(t *testing.T) {
+	server := newRedirectServer(t, `\\127.0.0.1:1/x`)
+
+	client := &http.Client{Transport: &connTrackingTransport{base: http.DefaultTransport}}
+	ctx := WithRedirectFallback(t.Context())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+
+	resp, err := client.Do(req)
+	require.Error(t, err, "the client cannot resolve this Location, so it fails the exchange")
+	require.Nil(t, resp)
+
+	kept := TakeRedirectFallback(ctx)
+	require.NotNil(t, kept, "the response the server sent has to be kept")
+	require.Equal(t, http.StatusFound, kept.StatusCode)
+	require.Equal(t, `\\127.0.0.1:1/x`, kept.Header.Get("Location"))
+	body, readErr := io.ReadAll(kept.Body)
+	require.NoError(t, readErr)
+	require.Empty(t, body)
+	require.Nil(t, TakeRedirectFallback(ctx), "a second take has nothing left to report")
+}
+
+// A Location the client can resolve is left to the redirect policy, and nothing
+// is kept, so the ordinary chain behaves exactly as it did.
+func TestAResolvableRedirectIsNotKept(t *testing.T) {
+	server := newRedirectServer(t, "/next")
+
+	client := &http.Client{
+		Transport:     &connTrackingTransport{base: http.DefaultTransport},
+		CheckRedirect: makeCheckRedirectFunc(DontFollowRedirect, 10),
+	}
+	ctx := WithRedirectFallback(t.Context())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	require.Equal(t, http.StatusFound, resp.StatusCode)
+	require.Nil(t, TakeRedirectFallback(ctx))
 }
