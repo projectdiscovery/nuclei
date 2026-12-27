@@ -104,7 +104,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.options = options
 
 	client, err := networkclientpool.Get(options.Options, &networkclientpool.Configuration{
-		CustomDialer: options.PolicyDialer(),
+		CustomDialer: options.CheckedDialer(),
 	})
 	if err != nil {
 		return errors.Wrap(err, "could not get network client")
@@ -298,6 +298,11 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 		Protocols: subprotocols,
 		Timeout:   time.Duration(requestOptions.Options.Timeout) * time.Second,
 		NetDial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			dialCtx, err := request.options.CheckDialAddress(ctx, address)
+			if err != nil {
+				return nil, err
+			}
+			ctx = dialCtx
 			dialed = true
 			conn, err := request.dialer.Dial(ctx, network, address)
 			dialErr = err

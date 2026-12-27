@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"net"
 	"reflect"
 	"sync/atomic"
 
@@ -39,6 +41,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/httpservice"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/excludematchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/headless/engine"
@@ -258,16 +261,68 @@ func (e *ExecutorOptions) RateLimitTakeContext(ctx context.Context, host string)
 // PolicyDialer returns the dialer an embedder handed in, or nil when the scan has
 // an address policy of its own. The default dialer carries the deny list built
 // from -exclude and -restrict-local-network-access; a dialer from an embedder does
-// not, so a protocol that has no other way to refuse an address keeps the default
-// one for such a scan.
+// not, so a protocol that cannot check an address itself keeps the default one for
+// such a scan.
 func (e *ExecutorOptions) PolicyDialer() *fastdialer.Dialer {
 	if e.CustomFastdialer == nil {
 		return nil
 	}
-	if e.Options != nil && (e.Options.RestrictLocalNetworkAccess || len(e.Options.ExcludeTargets) > 0) {
+	if e.hasAddressPolicy() {
 		return nil
 	}
 	return e.CustomFastdialer
+}
+
+// CheckedDialer returns the dialer for a protocol that applies the scan's address
+// policy to each address itself with CheckDialAddress: the embedder's dialer, or
+// nil for the default one. A protocol that takes this dialer has to call
+// CheckDialAddress before every dial.
+func (e *ExecutorOptions) CheckedDialer() *fastdialer.Dialer {
+	return e.CustomFastdialer
+}
+
+// hasAddressPolicy reports whether the scan refuses addresses of its own, through
+// -exclude or -restrict-local-network-access.
+func (e *ExecutorOptions) hasAddressPolicy() bool {
+	return e.Options != nil && (e.Options.RestrictLocalNetworkAccess || len(e.Options.ExcludeTargets) > 0)
+}
+
+// CheckDialAddress applies the scan's address policy to an address about to be
+// dialed through the embedder's dialer. That dialer carries no deny list, so the
+// address is checked here: a literal IP against the policy, a host name against
+// the addresses the dialer resolves it to, and the connection is pinned to the
+// address that was checked, which keeps the name for the TLS handshake. The
+// returned context carries the pin. A scan with no policy of its own, or one
+// using the default dialer, gets its context back unchanged.
+func (e *ExecutorOptions) CheckDialAddress(ctx context.Context, address string) (context.Context, error) {
+	if e.CustomFastdialer == nil || !e.hasAddressPolicy() {
+		return ctx, nil
+	}
+	executionID := ""
+	if e.Options != nil {
+		executionID = e.Options.ExecutionId
+	}
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		host = address
+	}
+	if net.ParseIP(host) != nil {
+		if !protocolstate.IsHostAllowed(executionID, host) {
+			return ctx, fmt.Errorf("%s is refused by the scan's network policy", host)
+		}
+		return context.WithValue(ctx, fastdialer.IP, host), nil
+	}
+
+	data, err := e.CustomFastdialer.GetDNSData(host)
+	if err != nil {
+		return ctx, err
+	}
+	for _, candidate := range append(append([]string{}, data.A...), data.AAAA...) {
+		if protocolstate.IsHostAllowed(executionID, candidate) {
+			return context.WithValue(ctx, fastdialer.IP, candidate), nil
+		}
+	}
+	return ctx, fmt.Errorf("%s resolves only to addresses the scan's network policy refuses", host)
 }
 
 // HostBackoffWait pauses for the delay address has earned with HostBackoff.
