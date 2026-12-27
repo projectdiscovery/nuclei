@@ -23,6 +23,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/flow"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/generic"
 	"github.com/projectdiscovery/nuclei/v3/pkg/tmplexec/multiproto"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
 )
 
@@ -111,7 +112,9 @@ func (e *TemplateExecuter) ProtocolRequests() []protocols.Request {
 func (e *TemplateExecuter) Requests() int {
 	var count int
 	for _, request := range e.requests {
-		count += request.Requests()
+		// A block's count is clamped at MaxInt, so the sum of several of them
+		// has to saturate rather than wrap into a negative total.
+		count = utils.SaturatingAddInt(count, request.Requests())
 	}
 	return count
 }
@@ -181,7 +184,16 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 		}
 	}
 
+	// A caller can install a callback before running a template: a workflow
+	// step collects the extracts a later step may reference that way. The
+	// template's own callback is installed over it below, so the caller's is
+	// kept here and called with every event first.
+	callerOnResult := ctx.OnResult
+
 	ctx.OnResult = func(event *output.InternalWrappedEvent) {
+		if callerOnResult != nil {
+			callerOnResult(event)
+		}
 		callbackCalled.Store(true)
 		if event == nil {
 			// something went wrong

@@ -207,7 +207,7 @@ func TestCacheMissesOnASizeChangeWithTheSameModificationTime(t *testing.T) {
 	require.NoError(t, err, "could not stat the template")
 
 	entry := parsedTemplate{template: &Template{ID: "first"}, filePath: path}
-	entry.setModTime(path)
+	entry.setStat(path)
 	require.True(t, entry.isValid(path), "an untouched file is the cached template")
 
 	require.NoError(t, os.WriteFile(path, []byte("id: second-and-longer"), 0o600))
