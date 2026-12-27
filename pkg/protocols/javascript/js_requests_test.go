@@ -43,3 +43,16 @@ func TestRequestsSaturatesAClampedGeneratorWithAPrecondition(t *testing.T) {
 	request := &Request{PreCondition: "true", Args: map[string]interface{}{"Port": "80,443"}, generator: generator}
 	require.Equal(t, math.MaxInt, request.Requests())
 }
+
+// The per-port count used when a port is skipped saturates the same way.
+func TestRequestsPerPortSaturatesAClampedGeneratorWithAPrecondition(t *testing.T) {
+	payloads := make(map[string]interface{}, 4)
+	for _, name := range []string{"a", "b", "c", "d"} {
+		payloads[name] = make([]string, 60_000)
+	}
+	generator, err := generators.New(payloads, generators.ClusterBombAttack, "", nil, "", nil)
+	require.NoError(t, err)
+
+	request := &Request{PreCondition: "true", generator: generator}
+	require.Equal(t, math.MaxInt, request.requestsPerPort())
+}
