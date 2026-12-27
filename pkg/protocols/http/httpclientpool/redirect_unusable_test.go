@@ -95,7 +95,11 @@ func TestCheckMaxRedirectsStillRebuildsANormalURL(t *testing.T) {
 	req, err := http.NewRequest(http.MethodGet, "http://intranet:8080/a", nil)
 	require.NoError(t, err)
 
+	// The host and the path are already what http.NewRequest set, so the URL is
+	// checked by identity: this fails if the rebuild assignment is removed.
+	original := req.URL
 	require.NoError(t, checkMaxRedirects(req, []*http.Request{req}, 10))
+	require.NotSame(t, original, req.URL, "the URL was not rebuilt")
 	require.Equal(t, "intranet:8080", req.URL.Host)
 	require.Equal(t, "/a", req.URL.Path)
 }
