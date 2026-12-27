@@ -42,6 +42,11 @@ func TestCookieComponentKeepsEveryCookie(t *testing.T) {
 			header: `sid=abc; consent="x; consent=off; z=y"; lang=en`,
 			want:   `sid=abczz; consent="x; consent=off; z=y"; lang=en`,
 		},
+		{
+			name:   "control byte in a value",
+			header: "sid=abc; x=a\x01b",
+			want:   `sid=abczz`,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	httputil "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils/http"
 	"github.com/projectdiscovery/retryablehttp-go"
 	mapsutil "github.com/projectdiscovery/utils/maps"
+	"golang.org/x/net/http/httpguts"
 )
 
 // Cookie is a component for a request cookie
@@ -46,7 +47,8 @@ func (c *Cookie) Parse(req *retryablehttp.Request) (bool, error) {
 		for _, pair := range httputil.SplitCookieHeader(header) {
 			name, value, _ := strings.Cut(textproto.TrimString(pair), "=")
 			name = textproto.TrimString(name)
-			if name == "" {
+			// The transport refuses a header with control bytes, so leave that pair out.
+			if name == "" || !httpguts.ValidHeaderFieldValue(pair) {
 				continue
 			}
 			// Of cookies with the same name, one that Go accepts wins.
