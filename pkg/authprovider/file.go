@@ -183,15 +183,20 @@ func (f *FileAuthProvider) LookupAddr(addr string) []authx.AuthStrategy {
 
 	// A secret names a host, not a port: the same host reached on another port
 	// is the same host, and a domain regex must not see the port either.
-	host := strings.ToLower(hostOnly(addr))
+	host := hostOnly(addr)
+	// An exact domain is compared without case, but a regex keeps the host as it
+	// was written: its author chose whether to be case sensitive.
+	key := strings.ToLower(host)
+	// A pattern may name the root-dotted form of a host, which the key drops.
+	dotted := host + "."
 	for _, entry := range f.entries {
 		if entry.domain != "" {
-			if entry.domain == host {
+			if entry.domain == key {
 				strategies = append(strategies, entry.strategy)
 			}
 			continue
 		}
-		if entry.pattern.MatchString(host) {
+		if entry.pattern.MatchString(host) || entry.pattern.MatchString(dotted) {
 			strategies = append(strategies, entry.strategy)
 		}
 	}

@@ -734,3 +734,36 @@ func TestLookupOrderFollowsDeclarationAcrossMatchers(t *testing.T) {
 	require.Equal(t, []string{"regex", "exact", "later-regex"}, tokens(mixed.LookupAddr("example.com")),
 		"an exact domain does not jump ahead of a regex declared before it")
 }
+
+// A regex keeps the case of the host it is matched against, so a pattern that
+// asks for a case-sensitive match still gets one, and an exact domain does not.
+func TestDomainsRegexKeepsHostCase(t *testing.T) {
+	f := newTestProvider(t, []authx.Secret{{
+		Type:         "BearerToken",
+		DomainsRegex: []string{`Example\.com`},
+		Token:        "secret-token",
+	}})
+
+	if got := len(f.LookupAddr("Example.com")); got != 1 {
+		t.Fatalf("the host as the pattern writes it matched %d strategies, want 1", got)
+	}
+	if got := len(f.LookupAddr("example.com")); got != 0 {
+		t.Fatalf("a case-sensitive pattern matched the lower-case host: %d strategies", got)
+	}
+}
+
+// A pattern that names the root-dotted form of a host still applies, whichever
+// spelling the lookup uses.
+func TestDomainsRegexMatchesRootDottedHost(t *testing.T) {
+	f := newTestProvider(t, []authx.Secret{{
+		Type:         "BearerToken",
+		DomainsRegex: []string{`example\.com\.`},
+		Token:        "secret-token",
+	}})
+
+	for _, host := range []string{"example.com.", "example.com"} {
+		if got := len(f.LookupAddr(host)); got != 1 {
+			t.Errorf("%s matched %d strategies, want 1", host, got)
+		}
+	}
+}
