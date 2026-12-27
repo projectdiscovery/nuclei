@@ -454,3 +454,24 @@ func TestFindExpressionSpansReportsAnExpressionPastTheWindow(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, unclosed, result)
 }
+
+// TestFindExpressionSpansBoundsAQuotedCandidate covers a candidate that parses
+// but is not an expression the scan accepts, with the text reopened after it: the
+// scan used to search the remaining suffix again for every overlapping open
+// marker inside the quoted run.
+func TestFindExpressionSpansBoundsAQuotedCandidate(t *testing.T) {
+	text := "{{'" + strings.Repeat("{{", 200000) + "'}}"
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, err := findExpressionSpans(text, "{{", "}}", nil)
+		require.NoError(t, err)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the scan did not finish: a quoted candidate still rescans the suffix for every open marker inside it")
+	}
+}
