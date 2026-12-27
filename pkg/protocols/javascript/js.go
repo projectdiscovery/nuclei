@@ -917,15 +917,7 @@ func (request *Request) executeRequestWithPayloads(
 	request.options.AddTemplateVars(input.MetaInput, request.Type(), request.GetID(), data)
 	data = generators.MergeMaps(data, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 
-	if requestOptions.Options.Debug || requestOptions.Options.DebugRequests || requestOptions.Options.StoreResponse {
-		msg := request.debugRedactor.Redact(fmt.Sprintf("[%s] Dumped Javascript response for %s:\n%v", requestOptions.TemplateID, input.MetaInput.Input, vardump.DumpVariables(results)))
-		if requestOptions.Options.Debug || requestOptions.Options.DebugRequests {
-			gologger.Debug().Str("address", input.MetaInput.Input).Msg(msg)
-		}
-		if requestOptions.Options.StoreResponse {
-			request.options.Output.WriteStoreDebugData(input.MetaInput.Input, request.options.TemplateID, request.Type().String(), msg)
-		}
-	}
+	dumpScriptResults(request, vardump.DumpVariables(results), input.MetaInput.Input)
 
 	if _, ok := data["error"]; ok {
 		event := eventcreator.CreateEventWithAdditionalOptions(request, generators.MergeMaps(data, payloadValues), request.options.Options.Debug || request.options.Options.DebugResponse, func(wrappedEvent *output.InternalWrappedEvent) {
@@ -1265,4 +1257,21 @@ func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
 	}
 	r.options = r.options.Copy()
 	r.options.ApplyNewEngineOptions(opts)
+}
+
+// dumpScriptResults prints and stores what the script returned. The copy that
+// leaves the process is masked, because a result can hold a token the script was
+// handed; the event keeps the real values, so matchers and extractors see them.
+func dumpScriptResults(request *Request, results, input string) {
+	options := request.options.Options
+	if !options.Debug && !options.DebugRequests && !options.StoreResponse {
+		return
+	}
+	msg := request.debugRedactor.Redact(fmt.Sprintf("[%s] Dumped Javascript response for %s:\n%v", request.options.TemplateID, input, results))
+	if options.Debug || options.DebugRequests {
+		gologger.Debug().Str("address", input).Msg(msg)
+	}
+	if options.StoreResponse {
+		request.options.Output.WriteStoreDebugData(input, request.options.TemplateID, request.Type().String(), msg)
+	}
 }

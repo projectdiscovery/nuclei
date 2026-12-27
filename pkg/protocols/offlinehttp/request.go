@@ -138,12 +138,7 @@ func (request *Request) executeRawInput(data, inputString string, input *context
 	// way they do for the same response fetched live.
 	decodeSavedBody(resp, int64(request.options.Options.ResponseReadSize))
 
-	if request.options.Options.Debug || request.options.Options.DebugRequests {
-		// a saved response holds whatever the server sent, Set-Cookie included, so
-		// the printed copy is masked; the event keeps the saved bytes
-		gologger.Info().Msgf("[%s] Dumped offline-http request for %s", request.options.TemplateID, request.debugRedactor.Redact(data))
-		gologger.Print().Msgf("%s", request.debugRedactor.Redact(data))
-	}
+	dumpSavedResponse(request, data)
 	gologger.Verbose().Msgf("[%s] Sent OFFLINE-HTTP request to %s", request.options.TemplateID, data)
 
 	dumpedResponse, err := httputil.DumpResponse(resp, true)
@@ -223,4 +218,16 @@ func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
 	if opts != nil {
 		r.options = opts.Copy()
 	}
+}
+
+// dumpSavedResponse prints the saved response a scan is replaying. The copy that
+// leaves the process is masked, because a saved response holds whatever the
+// server sent, Set-Cookie included; the event keeps the saved bytes.
+func dumpSavedResponse(request *Request, saved string) {
+	if !request.options.Options.Debug && !request.options.Options.DebugRequests {
+		return
+	}
+	masked := request.debugRedactor.Redact(saved)
+	gologger.Info().Msgf("[%s] Dumped offline-http request for %s", request.options.TemplateID, masked)
+	gologger.Print().Msgf("%s", masked)
 }

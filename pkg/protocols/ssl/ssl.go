@@ -603,19 +603,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		data = generators.MergeMaps(data, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 	}
 	event := eventcreator.CreateEvent(request, data, requestOptions.Options.Debug || requestOptions.Options.DebugResponse)
-	if requestOptions.Options.Debug || requestOptions.Options.DebugResponse || requestOptions.Options.StoreResponse {
-		// the certificate response is dumped as it came back, and the copy that is
-		// printed and stored is masked; the event keeps the response as read
-		displayResponse := request.debugRedactor.Redact(jsonDataString)
-		msg := fmt.Sprintf("[%s] Dumped SSL response for %s", requestOptions.TemplateID, input.MetaInput.Input)
-		if requestOptions.Options.Debug || requestOptions.Options.DebugResponse {
-			gologger.Debug().Msg(msg)
-			gologger.Print().Msgf("%s", responsehighlighter.Highlight(event.OperatorsResult, displayResponse, requestOptions.Options.NoColor, false))
-		}
-		if requestOptions.Options.StoreResponse {
-			request.options.Output.WriteStoreDebugData(input.MetaInput.Input, request.options.TemplateID, request.Type().String(), fmt.Sprintf("%s\n%s", msg, displayResponse))
-		}
-	}
+	dumpResponse(event, request, jsonDataString, input.MetaInput.Input)
 	callback(event)
 	return nil
 }
@@ -740,4 +728,22 @@ func (request *Request) isUnresponsiveAddress(input *contextargs.Context, addres
 	target.MetaInput.Input = address
 
 	return request.options.HostErrorsCache.Check(request.options.ProtocolType.String(), target)
+}
+
+// dumpResponse prints and stores the certificate response. The copy that leaves
+// the process is masked, because a response can echo a token back; the event
+// keeps the response as read, so matchers and extractors see the real value.
+func dumpResponse(event *output.InternalWrappedEvent, request *Request, response, input string) {
+	if !request.options.Options.Debug && !request.options.Options.DebugResponse && !request.options.Options.StoreResponse {
+		return
+	}
+	display := request.debugRedactor.Redact(response)
+	msg := fmt.Sprintf("[%s] Dumped SSL response for %s", request.options.TemplateID, input)
+	if request.options.Options.Debug || request.options.Options.DebugResponse {
+		gologger.Debug().Msg(msg)
+		gologger.Print().Msgf("%s", responsehighlighter.Highlight(event.OperatorsResult, display, request.options.Options.NoColor, false))
+	}
+	if request.options.Options.StoreResponse {
+		request.options.Output.WriteStoreDebugData(input, request.options.TemplateID, request.Type().String(), fmt.Sprintf("%s\n%s", msg, display))
+	}
 }

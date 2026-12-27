@@ -470,11 +470,7 @@ func (request *Request) executeRequestWithPayloads(target *contextargs.Context, 
 	event := eventcreator.CreateEventWithAdditionalOptions(request, data, requestOptions.Options.Debug || requestOptions.Options.DebugResponse, func(internalWrappedEvent *output.InternalWrappedEvent) {
 		internalWrappedEvent.OperatorsResult.PayloadValues = payloadValues
 	})
-	if requestOptions.Options.Debug || requestOptions.Options.DebugResponse {
-		responseOutput := request.debugRedactor.Redact(responseBuilder.String())
-		gologger.Debug().Msgf("[%s] Dumped Websocket response for %s", requestOptions.TemplateID, input)
-		gologger.Print().Msgf("%s", responsehighlighter.Highlight(event.OperatorsResult, responseOutput, requestOptions.Options.NoColor, false))
-	}
+	dumpResponse(event, request, responseBuilder.String(), input)
 
 	callback(event)
 
@@ -738,4 +734,16 @@ func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
 	}
 	r.options = r.options.Copy()
 	r.options.ApplyNewEngineOptions(opts)
+}
+
+// dumpResponse prints the frame the server sent. The copy that leaves the
+// process is masked, because a frame can echo a token back; the event keeps the
+// frame as received.
+func dumpResponse(event *output.InternalWrappedEvent, request *Request, response, input string) {
+	if !request.options.Options.Debug && !request.options.Options.DebugResponse {
+		return
+	}
+	display := request.debugRedactor.Redact(response)
+	gologger.Debug().Msgf("[%s] Dumped Websocket response for %s", request.options.TemplateID, input)
+	gologger.Print().Msgf("%s", responsehighlighter.Highlight(event.OperatorsResult, display, request.options.Options.NoColor, false))
 }

@@ -239,11 +239,7 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	data = generators.MergeMaps(data, request.options.GetTemplateCtx(input.MetaInput).GetAll())
 
 	event := eventcreator.CreateEvent(request, data, request.options.Options.Debug || request.options.Options.DebugResponse)
-	if request.options.Options.Debug || request.options.Options.DebugResponse {
-		gologger.Debug().Msgf("[%s] Dumped WHOIS response for %s", request.options.TemplateID, query)
-		// the registry answer can echo a token back, so the printed copy is masked
-		gologger.Print().Msgf("%s", responsehighlighter.Highlight(event.OperatorsResult, request.debugRedactor.Redact(jsonDataString), request.options.Options.NoColor, false))
-	}
+	dumpResponse(event, request, jsonDataString, query)
 
 	callback(event)
 	return nil
@@ -318,4 +314,14 @@ func (r *Request) UpdateOptions(opts *protocols.ExecutorOptions) {
 	}
 	r.options = r.options.Copy()
 	r.options.ApplyNewEngineOptions(opts)
+}
+
+// dumpResponse prints the registry answer. The copy that leaves the process is
+// masked, because an answer can echo a token back; the event keeps it as read.
+func dumpResponse(event *output.InternalWrappedEvent, request *Request, response, query string) {
+	if !request.options.Options.Debug && !request.options.Options.DebugResponse {
+		return
+	}
+	gologger.Debug().Msgf("[%s] Dumped WHOIS response for %s", request.options.TemplateID, query)
+	gologger.Print().Msgf("%s", responsehighlighter.Highlight(event.OperatorsResult, request.debugRedactor.Redact(response), request.options.Options.NoColor, false))
 }
