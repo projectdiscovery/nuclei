@@ -60,5 +60,10 @@ func WriteResult(data *output.InternalWrappedEvent, out output.Writer, progress 
 			progress.IncrementMatched()
 		}
 	}
-	return matched, writeErr
+	if writeErr != nil {
+		// Typed on the way out so the code that owns the target's progress can
+		// tell a lost result from a template that failed on the target.
+		return matched, &output.ResultNotPersistedError{Err: writeErr}
+	}
+	return matched, nil
 }

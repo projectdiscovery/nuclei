@@ -87,3 +87,10 @@ func TestWriteResultReturnsTheWriteFailure(t *testing.T) {
 	_, _, writeErr := writeWith(t, errors.New("no space left on device"))
 	require.ErrorContains(t, writeErr, "no space left on device")
 }
+
+// The failure is typed so the code that owns a target's progress can tell a lost
+// result from a template that failed on the target.
+func TestWriteResultTypesTheWriteFailure(t *testing.T) {
+	_, _, writeErr := writeWith(t, errors.New("no space left on device"))
+	require.True(t, output.IsResultNotPersisted(writeErr))
+}

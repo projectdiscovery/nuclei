@@ -276,10 +276,13 @@ func (e *TemplateExecuter) Execute(ctx *scan.ScanContext) (bool, error) {
 	writeErr := writeFailure
 	writeFailureMu.Unlock()
 	if writeErr != nil {
+		// Joined rather than folded into one message: the caller looks for the
+		// failure by type, and a string would lose it. The execution error is kept
+		// as it was, so what the template reported still comes back.
 		if errx == nil {
 			errx = writeErr
 		} else {
-			errx = errkit.Append(errx, writeErr)
+			errx = errors.Join(errx, writeErr)
 		}
 	}
 	ctx.LogError(errx)
