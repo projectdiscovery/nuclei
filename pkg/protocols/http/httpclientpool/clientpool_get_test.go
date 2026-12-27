@@ -232,6 +232,7 @@ func TestPerHostConnectionStatsCapAndConcurrentAdmission(t *testing.T) {
 
 	stats := GetPerHostConnectionStats()
 	require.Len(t, stats, maxPerHostConnStats, "tracked hosts must not exceed maxPerHostConnStats")
+	require.True(t, PerHostConnectionStatsPartial())
 
 	// Existing buckets continue updating even after the cap is reached.
 	existingHost := stats[0].Host
@@ -254,6 +255,7 @@ func TestPerHostConnectionStatsCapAndConcurrentAdmission(t *testing.T) {
 	// Reset clears both buckets and the cap counter.
 	ResetConnectionStats()
 	require.Empty(t, GetPerHostConnectionStats())
+	require.False(t, PerHostConnectionStatsPartial())
 	recordHostConn("after-reset.example.com", false)
 	require.Len(t, GetPerHostConnectionStats(), 1)
 }

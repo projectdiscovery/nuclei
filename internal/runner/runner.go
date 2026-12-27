@@ -572,6 +572,9 @@ func (r *Runner) Close() {
 		// Per-host breakdown is opt-in (verbose) since large scans touch many hosts.
 		if r.options.Verbose {
 			perHost := httpclientpool.GetPerHostConnectionStats()
+			if httpclientpool.PerHostConnectionStatsPartial() {
+				gologger.Info().Msg("HTTP connections: per-host breakdown is partial because the host cap was reached")
+			}
 			sort.Slice(perHost, func(i, j int) bool {
 				return (perHost[i].New + perHost[i].Reused) > (perHost[j].New + perHost[j].Reused)
 			})

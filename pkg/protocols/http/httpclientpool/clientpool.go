@@ -48,6 +48,7 @@ var (
 	perHostConnStats      sync.Map // map[string]*hostConnStat
 	perHostConnStatsMu    sync.Mutex
 	perHostConnStatsCount int
+	perHostStatsPartial   atomic.Bool
 )
 
 // ConnectionStats tracks HTTP connection reuse across the scan.
@@ -81,6 +82,7 @@ func recordHostConn(host string, reused bool) {
 		v, ok = perHostConnStats.Load(host)
 		if !ok {
 			if perHostConnStatsCount >= maxPerHostConnStats {
+				perHostStatsPartial.Store(true)
 				perHostConnStatsMu.Unlock()
 				return
 			}
@@ -113,6 +115,11 @@ func GetPerHostConnectionStats() []PerHostConnStat {
 	return out
 }
 
+// PerHostConnectionStatsPartial reports whether the host cap omitted any events.
+func PerHostConnectionStatsPartial() bool {
+	return perHostStatsPartial.Load()
+}
+
 // GetConnectionStats returns the current connection statistics.
 //
 // NOTE: counters are package-global and accumulate across in-process scans.
@@ -135,6 +142,7 @@ func ResetConnectionStats() {
 		return true
 	})
 	perHostConnStatsCount = 0
+	perHostStatsPartial.Store(false)
 	perHostConnStatsMu.Unlock()
 }
 
