@@ -165,7 +165,8 @@ func (i *Integration) ShouldFilter(event *output.ResultEvent) bool {
 	return true
 }
 
-// findIssueByTitle searches every linked issue page for an exact title match.
+// findIssueByTitle searches every linked issue page for an exact title match. An
+// open issue is preferred, so that a closed copy of it is not reopened.
 func (i *Integration) findIssueByTitle(title string) (*gitea.Issue, error) {
 	// Fetch issues in pages to ensure older issues are also checked for duplicates.
 	pageSize := i.options.DuplicateIssuePageSize
@@ -185,9 +186,10 @@ func (i *Integration) findIssueByTitle(title string) (*gitea.Issue, error) {
 		},
 	}
 
+	var closedIssue *gitea.Issue
 	for {
 		if maxPages > 0 && opts.Page > maxPages {
-			return nil, nil
+			return closedIssue, nil
 		}
 
 		issueList, response, err := i.client.ListRepoIssues(i.options.ProjectOwner, i.options.ProjectName, opts)
@@ -196,14 +198,20 @@ func (i *Integration) findIssueByTitle(title string) (*gitea.Issue, error) {
 		}
 
 		for _, issue := range issueList {
-			if issue.Title == title {
+			if issue.Title != title {
+				continue
+			}
+			if issue.State != gitea.StateClosed {
 				return issue, nil
+			}
+			if closedIssue == nil {
+				closedIssue = issue
 			}
 		}
 
 		if response == nil || response.NextPage == 0 {
 			// Gitea's Link header indicates there is no next page.
-			return nil, nil
+			return closedIssue, nil
 		}
 		if response.NextPage <= opts.Page {
 			return nil, fmt.Errorf("gitea returned a non-advancing issue page: current page %d, next page %d", opts.Page, response.NextPage)

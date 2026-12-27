@@ -255,6 +255,55 @@ func TestCreateIssueReopensClosedDuplicate(t *testing.T) {
 	})
 }
 
+// TestCreateIssuePrefersOpenDuplicate verifies a closed copy is left alone while another copy is open.
+func TestCreateIssuePrefersOpenDuplicate(t *testing.T) {
+	closedCopy := map[string]any{"number": 9, "title": testIssueTitle, "state": "closed"}
+	olderClosedCopy := map[string]any{"number": 3, "title": testIssueTitle, "state": "closed"}
+	openCopy := map[string]any{"number": 5, "title": testIssueTitle, "state": "open"}
+
+	tests := []struct {
+		name     string
+		pages    [][]map[string]any
+		maxPages int
+		want     int64
+		reopened bool
+	}{
+		{name: "same page", pages: [][]map[string]any{{closedCopy, openCopy}}, want: 5},
+		{name: "later page", pages: [][]map[string]any{{closedCopy}, {openCopy}}, want: 5},
+		{name: "all closed", pages: [][]map[string]any{{closedCopy}, {olderClosedCopy}}, want: 9, reopened: true},
+		{name: "open copy past the page limit", pages: [][]map[string]any{{closedCopy}, {openCopy}}, maxPages: 1, want: 9, reopened: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var server *httptest.Server
+			integration, fake := newFakeGitea(t, func(w http.ResponseWriter, r *http.Request, request issueRequest) {
+				page, err := strconv.Atoi(request.Page)
+				if err != nil || page < 1 || page > len(tt.pages) {
+					http.Error(w, "unexpected page", http.StatusBadRequest)
+					return
+				}
+				if page < len(tt.pages) {
+					w.Header().Set("Link", fmt.Sprintf("<%s%s?page=%d>; rel=\"next\"", server.URL, r.URL.Path, page+1))
+				}
+				writeIssuePage(w, tt.pages[page-1]...)
+			})
+			server = fake.server
+			integration.options.DuplicateIssueMaxPages = tt.maxPages
+
+			response, err := integration.CreateIssue(testGiteaEvent())
+			require.NoError(t, err)
+			require.Equal(t, strconv.FormatInt(tt.want, 10), response.IssueID)
+			require.Equal(t, []int64{tt.want}, fake.comments)
+			require.Zero(t, fake.created)
+			if tt.reopened {
+				require.Len(t, fake.edits, 1)
+			} else {
+				require.Empty(t, fake.edits)
+			}
+		})
+	}
+}
+
 // TestCreateIssueReportsBrowserURL verifies the result links to the issue page and not to the API.
 func TestCreateIssueReportsBrowserURL(t *testing.T) {
 	integration, _ := newFakeGitea(t, func(w http.ResponseWriter, _ *http.Request, _ issueRequest) {
