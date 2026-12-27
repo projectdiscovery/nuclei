@@ -893,9 +893,9 @@ func isUsableRedirectTarget(target *url.URL) bool {
 func makeCheckRedirectPolicyFunc(redirectType RedirectFlow, maxRedirects int) checkRedirectFunc {
 	return func(req *http.Request, via []*http.Request) error {
 		// The redirect is reported as the response it is rather than followed:
-		// the 3xx still reaches matchers and extractors, and redirect_location is
-		// set, instead of the exchange failing with an error that carries no
-		// response at all (#9203).
+		// the 3xx, with its Location header, still reaches matchers and
+		// extractors, instead of the exchange failing with an error that carries
+		// no response at all (#9203).
 		if !isUsableRedirectTarget(req.URL) {
 			return http.ErrUseLastResponse
 		}
@@ -987,7 +987,12 @@ func checkMaxRedirects(req *http.Request, via []*http.Request, maxRedirects int)
 			return fmt.Errorf("%w: %w", ErrRebuildURL, err)
 		}
 
-		req.URL = parsed.URL
+		// The parser reads a single-label host such as "intranet" as a scheme,
+		// so the rebuilt URL has no host and the hop could not be requested.
+		// Keeping the original URL is what lets that redirect be followed.
+		if parsed.URL.Host != "" || req.URL.Host == "" {
+			req.URL = parsed.URL
+		}
 	}
 
 	return nil

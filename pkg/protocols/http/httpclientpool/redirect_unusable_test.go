@@ -21,9 +21,9 @@ func newRedirectServer(t *testing.T, loc string) *httptest.Server {
 }
 
 // A Location that resolves to a hop the client cannot send must still be
-// reported as the redirect it is: the 3xx reaches the matchers and
-// redirect_location is set, instead of the exchange failing with an error that
-// carries no response.
+// reported as the redirect it is: the 3xx, with its Location header, reaches
+// the matchers and extractors, instead of the exchange failing with an error
+// that carries no response.
 func TestAnUnusableRedirectIsReportedAsTheRedirect(t *testing.T) {
 	locations := []struct {
 		name string
@@ -33,6 +33,9 @@ func TestAnUnusableRedirectIsReportedAsTheRedirect(t *testing.T) {
 		{name: "scheme with no authority", loc: "https:127.0.0.1:1/x"},
 		// a scheme on its own: resolves to a URL with no scheme and a host of "https:"
 		{name: "scheme only", loc: "https:"},
+		// a host with a scheme the client cannot speak: the empty-host check
+		// passes, so only the scheme check stops it
+		{name: "scheme the client cannot speak", loc: "ftp://127.0.0.1:1/x"},
 	}
 
 	for _, test := range locations {
@@ -69,4 +72,25 @@ func TestARedirectLocationThatDoesNotParseIsStillDropped(t *testing.T) {
 
 	require.ErrorContains(t, err, "failed to parse Location header")
 	require.Nil(t, resp)
+}
+
+// A redirect to a host name without a dot must keep its host when the URL is
+// rebuilt: the parser reads "intranet" as a scheme, and a rebuilt URL with no
+// host fails in the transport, which drops the 3xx that carried it.
+func TestCheckMaxRedirectsKeepsASingleLabelHost(t *testing.T) {
+	req, err := http.NewRequest(http.MethodGet, "http://intranet/login", nil)
+	require.NoError(t, err)
+
+	require.NoError(t, checkMaxRedirects(req, []*http.Request{req}, 10))
+	require.Equal(t, "intranet", req.URL.Host, "the rebuilt URL lost the host")
+	require.Equal(t, "/login", req.URL.Path)
+}
+
+// The same rebuild still runs for a host it can read.
+func TestCheckMaxRedirectsStillRebuildsANormalURL(t *testing.T) {
+	req, err := http.NewRequest(http.MethodGet, "http://intranet:8080/a b", nil)
+	require.NoError(t, err)
+
+	require.NoError(t, checkMaxRedirects(req, []*http.Request{req}, 10))
+	require.Equal(t, "intranet:8080", req.URL.Host)
 }
