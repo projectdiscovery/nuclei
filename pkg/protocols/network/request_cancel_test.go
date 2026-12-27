@@ -257,26 +257,19 @@ func TestCancelKeepsTheReplyItAlreadyHas(t *testing.T) {
 	require.ErrorIs(t, execErr, context.Canceled)
 	require.NotContains(t, server.sent(), "three", "a step was sent after the cancel")
 
-	select {
-	case event := <-events:
-		require.NotNil(t, event)
-		// the reply the first step was answered with is in the transaction: data
-		// holds the last read, and the cancel skipped the final read, which has no
-		// reply to hold
-		require.Contains(t, event.InternalEvent["raw"], "A", "the reply in hand was not reported")
-	default:
-		t.Fatal("the reply the request already had was not reported")
-	}
-	// the reply is reported once; anything after it carries no reply
+	// the conversation stops at the cancel, so the reply the first step already
+	// had is a fragment of it and no event carries it
 	for len(events) > 0 {
-		extra := <-events
-		require.Empty(t, extra.InternalEvent["raw"], "a second event carried a reply for the cancel")
+		event := <-events
+		require.Empty(t, event.InternalEvent["raw"], "a fragment of the conversation was reported as its reply")
 	}
 	require.Zero(t, progress.errors.Load(), "a cancel was counted as a failed request")
 }
 
-// The bytes a cancel leaves in a step's read are that step's reply: a named
-// input keeps them, so a matcher on the name still matches.
+// A reply a cancel cut before the bytes the step asked for is a fragment: the
+// rest of the answer never arrived, so the operators would answer a question the
+// target never finished answering and a negative matcher reads the missing part
+// as absent. The cancellation is reported and no event is built.
 func TestCancelKeepsThePartialReplyOfAStep(t *testing.T) {
 	var listenConfig net.ListenConfig
 	listener, err := listenConfig.Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -356,23 +349,16 @@ func TestCancelKeepsThePartialReplyOfAStep(t *testing.T) {
 	}
 	require.ErrorIs(t, execErr, context.Canceled)
 
-	select {
-	case event := <-events:
-		require.NotNil(t, event)
-		require.Equal(t, "A", event.InternalEvent["banner"], "the bytes the cancel left in the step were not kept as the step's reply")
-	default:
-		t.Fatal("the partial reply was not reported")
-	}
 	for len(events) > 0 {
-		extra := <-events
-		require.Empty(t, extra.InternalEvent["banner"], "a second event carried a reply for the cancel")
+		event := <-events
+		require.Empty(t, event.InternalEvent["banner"], "a fragment of a reply was kept as the step's reply")
 	}
 	require.Zero(t, progress.errors.Load(), "a cancel was counted as a failed request")
 }
 
 // A scan deadline that expires during a step read ends the request the way a
-// cancel does: the bytes the step got are reported, once, and no empty event
-// follows them.
+// cancel does: the reply it cut is a fragment, so the deadline is reported and no
+// event is built from it.
 func TestADeadlineKeepsThePartialReplyOfAStep(t *testing.T) {
 	var listenConfig net.ListenConfig
 	listener, err := listenConfig.Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -442,11 +428,9 @@ func TestADeadlineKeepsThePartialReplyOfAStep(t *testing.T) {
 	}
 	require.ErrorIs(t, execErr, context.DeadlineExceeded)
 
-	event := <-events
-	require.Equal(t, "A", event.InternalEvent["banner"], "the bytes the deadline left in the step were not kept as the step's reply")
 	for len(events) > 0 {
-		extra := <-events
-		require.Empty(t, extra.InternalEvent["banner"], "a deadline reported the reply twice")
+		event := <-events
+		require.Empty(t, event.InternalEvent["banner"], "a fragment of a reply was kept as the step's reply")
 	}
 	require.Zero(t, progress.errors.Load(), "a deadline was counted as a failed request")
 }

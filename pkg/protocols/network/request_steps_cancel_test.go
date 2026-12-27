@@ -19,7 +19,9 @@ import (
 // A request of several steps stops between them once the scan is cancelled.
 // The step in flight is allowed to finish, because it has already been sent,
 // but the steps after it are not started: each of them would wait out the read
-// timeout of a scan that is already over.
+// timeout of a scan that is already over. The conversation that stops there is
+// not answered, so the operators do not run on the steps that did go out: a
+// negative matcher would read the step that never went out as absent.
 func TestCanceledScanStopsBetweenSteps(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -96,7 +98,7 @@ func TestCanceledScanStopsBetweenSteps(t *testing.T) {
 	require.Less(t, elapsed, 2*time.Second, "the request kept sending its steps after the scan was cancelled")
 	require.EqualValues(t, 1, progress.requests.Load(), "a skipped request is a processed request")
 	require.EqualValues(t, 0, progress.errors.Load(), "a cancellation is not a failed request")
-	require.True(t, matched, "the answer of the step in flight did not reach the matchers")
+	require.False(t, matched, "a conversation the cancel cut short was matched on its fragment")
 
 	select {
 	case step := <-received:

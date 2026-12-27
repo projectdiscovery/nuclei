@@ -549,6 +549,12 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 	var (
 		cancelErr    error
 		inFlightRead bool
+		// truncated reports that the cancellation cut the conversation short: a
+		// step was never sent, or a step's reply was cut before its read was
+		// satisfied. Matchers on a fragment answer a question the target was never
+		// asked, and a negative matcher on absent content reports a finding for a
+		// host that never said it.
+		truncated bool
 		// cutStep is the step whose read the cancel ended before its first byte.
 		// The answer the final read collects still belongs to it, so the step's
 		// name and extractors are applied to those bytes.
@@ -577,6 +583,8 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 			}
 			cancelErr = err
 			inFlightRead = request.Inputs[step-1].Read > 0
+			// this step never went out, so the conversation stops before its answer
+			truncated = true
 			break
 		}
 		result, err := render.Render(render.Input{
@@ -649,6 +657,15 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 					inFlightRead = len(buffer) > 0
 					if len(buffer) == 0 {
 						cutStep = step
+					} else if int64(len(buffer)) < int64(input.Read) {
+						// the read asked for more than it got, so this reply is a
+						// fragment and nothing more of it is attributed to the step
+						truncated = true
+					}
+					// the steps after this one never go out, so the conversation
+					// stops here whatever this step managed to read
+					if step+1 < len(request.Inputs) {
+						truncated = true
 					}
 					break
 				}
@@ -727,28 +744,36 @@ func (request *Request) executeRequestWithPayloads(variables map[string]interfac
 
 	// The answer the final read collected belongs to the step the cancel cut
 	// before its first byte, so it reaches that step's name and extractors
-	// instead of only raw and data.
-	if cancelErr != nil && cutStep >= 0 && len(final) > 0 {
+	// instead of only raw and data. A step whose read was cut before its bytes,
+	// and whose answer the final read only partly collected, has a fragment of a
+	// reply and is not matched.
+	if cancelErr != nil && cutStep >= 0 {
 		cut := request.Inputs[cutStep]
 		reply := final
 		if cut.Read > 0 && cut.Read < len(reply) {
 			reply = reply[:cut.Read]
 		}
-		replyStr := string(reply)
-		if cut.Name != "" {
-			inputEvents[cut.Name] = replyStr
-			interimValues[cut.Name] = replyStr
-		}
-		if request.CompiledOperators != nil {
-			values := request.CompiledOperators.ExecuteInternalExtractors(map[string]interface{}{cut.Name: replyStr}, request.Extract)
-			maps.Copy(payloads, values)
+		truncated = truncated || (cut.Read > 0 && len(reply) < cut.Read)
+
+		if len(reply) > 0 {
+			replyStr := string(reply)
+			if cut.Name != "" {
+				inputEvents[cut.Name] = replyStr
+				interimValues[cut.Name] = replyStr
+			}
+			if request.CompiledOperators != nil {
+				values := request.CompiledOperators.ExecuteInternalExtractors(map[string]interface{}{cut.Name: replyStr}, request.Extract)
+				maps.Copy(payloads, values)
+			}
 		}
 	}
-	// A scan cancelled before a single byte arrived has no reply to match. An
-	// event built on an empty response matches a negative or length-based
-	// matcher for a host that never answered, so the cancellation is reported
-	// instead, as it was before the step read was cut short.
-	if cancelErr != nil && responseBuilder.Len() == 0 {
+	// A conversation the cancellation cut short is not answered: a step never went
+	// out, or a reply stopped before its read was satisfied, so the operators would
+	// answer a question the target was never asked. A negative matcher on the
+	// content that never arrived reports a finding for a host that said nothing, so
+	// the cancellation is reported instead of an event, as it was before the step
+	// read was cut short.
+	if cancelErr != nil && (truncated || responseBuilder.Len() == 0) {
 		return cancelErr
 	}
 

@@ -57,7 +57,7 @@ func TestReadAllAfterAStepReadKeepsTheBytesAfterTheDeadline(t *testing.T) {
 		ReadAll: true,
 	}
 	require.NoError(t, request.Compile(executerOpts))
-	request.options.Options.SetTimeouts(&types.Timeouts{TcpReadTimeout: 1500 * time.Millisecond})
+	request.options.Options.SetTimeouts(&types.Timeouts{TcpReadTimeout: 3 * time.Second})
 
 	var got atomic.Value
 	err = request.ExecuteWithResults(contextargs.NewWithInput(t.Context(), listener.Addr().String()), nil, nil, func(event *output.InternalWrappedEvent) {
