@@ -1,6 +1,7 @@
 package yaml
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 
@@ -70,4 +71,26 @@ func TestMapSlicePreservesOrder(t *testing.T) {
 	require.Equal(t, "one", value[0].Value)
 	require.Equal(t, "two", value[1].Value)
 	require.Equal(t, "three", value[2].Value)
+}
+
+// TestDecodeAndValidateStrictResolvesRepeatedKeys guards the two halves of a
+// strict decode: an unknown key is refused, a repeated one is not. yaml.v3 refuses
+// a duplicate before KnownFields says anything, and the project's own sample
+// reporting config repeats a key, so the last value has to win as it did before.
+func TestDecodeAndValidateStrictResolvesRepeatedKeys(t *testing.T) {
+	type filter struct {
+		Severity []string `yaml:"severity"`
+	}
+	type config struct {
+		AllowList *filter `yaml:"allow-list"`
+	}
+
+	repeated := []byte("allow-list:\n  severity: [high]\nallow-list:\n  severity: [low]\n")
+	decoded := &config{}
+	require.NoError(t, DecodeAndValidateStrict(bytes.NewReader(repeated), decoded))
+	require.NotNil(t, decoded.AllowList)
+	require.Equal(t, []string{"low"}, decoded.AllowList.Severity, "the last value of a repeated key wins")
+
+	unknown := []byte("allow-lists:\n  severity: [high]\n")
+	require.ErrorContains(t, DecodeAndValidateStrict(bytes.NewReader(unknown), &config{}), "allow-lists")
 }

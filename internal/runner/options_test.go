@@ -181,3 +181,22 @@ func TestLoadReportingOptionsRejectsAnUnknownKey(t *testing.T) {
 	require.NotNil(t, options.MarkdownExporter)
 	require.Equal(t, "out", options.MarkdownExporter.Directory)
 }
+
+// TestCreateReportingOptionsRejectsAnUnknownKey guards the CLI path, which decodes
+// the file in createReportingOptions rather than through
+// LoadReportingOptionsFromBytes: a regression there would bring back #9233 with
+// every other test green.
+func TestCreateReportingOptionsRejectsAnUnknownKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "report.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("markdow:\n  directory: out\n"), 0o600))
+
+	_, err := createReportingOptions(&types.Options{ReportingConfig: path})
+	require.ErrorContains(t, err, "markdow")
+
+	// a known key still loads through the same call
+	require.NoError(t, os.WriteFile(path, []byte("markdown:\n  directory: out\n"), 0o600))
+	options, err := createReportingOptions(&types.Options{ReportingConfig: path})
+	require.NoError(t, err)
+	require.NotNil(t, options.MarkdownExporter)
+	require.Equal(t, "out", options.MarkdownExporter.Directory)
+}

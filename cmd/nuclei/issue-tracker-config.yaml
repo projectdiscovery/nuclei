@@ -162,7 +162,7 @@
 #  api-key: ""
 #  # allow-list sets a tracker level filter to only create issues for templates with
 #  # these severity labels or tags (does not affect exporters. set those globally)
-#  deny-list:
+#  allow-list:
 #    severity: critical
 #  # deny-list sets a tracker level filter to never create issues for templates with
 #  # these severity labels or tags (does not affect exporters. set those globally)

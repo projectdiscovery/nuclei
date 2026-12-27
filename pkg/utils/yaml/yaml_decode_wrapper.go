@@ -160,7 +160,26 @@ func DecodeAndValidate(r io.Reader, v interface{}) error {
 // hand: a key the struct does not know is reported instead of being dropped, so
 // a misspelled option cannot leave the file silently half applied.
 func DecodeAndValidateStrict(r io.Reader, v interface{}) error {
-	decoder := NewDecoder(r)
+	// A repeated key is not an unknown one, and a config file that repeats one has
+	// always resolved to the last value (the project's own sample reporting config
+	// does it). yaml.v3 refuses the duplicate before KnownFields says anything, so
+	// the document is normalized first and only unknown fields are refused.
+	var node yaml.Node
+	if err := yaml.NewDecoder(r).Decode(&node); err != nil {
+		return err
+	}
+	normalizeDupMappingKeys(&node)
+
+	var normalized bytes.Buffer
+	encoder := yaml.NewEncoder(&normalized)
+	if err := encoder.Encode(&node); err != nil {
+		return err
+	}
+	if err := encoder.Close(); err != nil {
+		return err
+	}
+
+	decoder := NewDecoder(&normalized)
 	decoder.SetStrict(true)
 	return decodeAndValidate(decoder, v)
 }
