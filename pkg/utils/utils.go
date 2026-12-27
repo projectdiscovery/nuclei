@@ -305,8 +305,10 @@ func UpdateRateLimiter(limiter *ratelimit.Limiter, curMaxTokens int, curDuration
 	}
 	// An unlimited limiter needs its window before its limit, or SetLimit
 	// sizes the window to 1ms. SetDuration also restarts the current window,
-	// so it is skipped when the window stays the same.
-	if curMaxTokens == 0 || curDuration == 0 || duration != curDuration {
+	// so it is skipped when the window stays the same. A non-positive current
+	// rate is the same unlimited state as 0, which is what GetRateLimiter
+	// returns for one.
+	if curMaxTokens <= 0 || curDuration <= 0 || duration != curDuration {
 		limiter.SetDuration(duration)
 	}
 	limiter.SetLimit(uint(maxTokens))

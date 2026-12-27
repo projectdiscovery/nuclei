@@ -207,10 +207,10 @@ func ValidateOptions(options *types.Options) error {
 		return fmt.Errorf("-rate-limit cannot be negative, got %d (0 means unlimited)", options.RateLimit)
 	}
 	if options.RateLimitDuration < 0 {
-		return fmt.Errorf("-rate-limit-duration cannot be negative, got %s (0 means unlimited)", options.RateLimitDuration)
+		return fmt.Errorf("-rate-limit-duration cannot be negative, got %s (0 is replaced by one second when -rate-limit is set)", options.RateLimitDuration)
 	}
 	if options.RateLimitMinute < 0 {
-		return fmt.Errorf("-rate-limit-minute cannot be negative, got %d (0 means unlimited)", options.RateLimitMinute)
+		return fmt.Errorf("-rate-limit-minute cannot be negative, got %d", options.RateLimitMinute)
 	}
 	// A negative timeout reaches the HTTP client as a negative duration, which it
 	// reads as no timeout at all: a user who asked for a shorter wait gets an

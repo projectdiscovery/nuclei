@@ -138,6 +138,25 @@ func TestUpdateRateLimiter(t *testing.T) {
 		}
 	})
 
+	t.Run("gives an unlimited limiter its window when its count was negative", func(t *testing.T) {
+		const window = 50 * time.Millisecond
+		// a negative count is the same unlimited state as 0
+		limiter := GetRateLimiter(context.Background(), -1, window)
+		defer limiter.Stop()
+		require.NoError(t, UpdateRateLimiter(limiter, -1, window, 3, window))
+
+		time.Sleep(window + 10*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		grants := 0
+		for limiter.TakeContext(ctx) == nil {
+			grants++
+		}
+		// 3 per 50ms is at most 21 here; a 1ms window would grant about 900
+		require.Positive(t, grants)
+		require.LessOrEqual(t, grants, 30)
+	})
+
 	t.Run("gives an unlimited limiter its window", func(t *testing.T) {
 		const window = 50 * time.Millisecond
 		limiter := GetRateLimiter(context.Background(), 0, window)
