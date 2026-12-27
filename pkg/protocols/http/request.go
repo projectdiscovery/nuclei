@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -59,6 +60,7 @@ import (
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/nucleierr"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
 	"github.com/projectdiscovery/rawhttp"
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -943,6 +945,17 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	return request.executeSequentialHTTP(input, dynamicValues, previous, callback, request.newGenerator(false), nil, nil)
 }
 
+// unsentAfterStop is the number of requests an execution leaves unsent when it
+// stops: the generator's remaining count, plus this request when it was not
+// processed. The remaining count is clamped at MaxInt, so the addition saturates
+// rather than wrapping negative and skipping the cleanup update entirely.
+func unsentAfterStop(remaining int, processed bool) int {
+	if processed {
+		return remaining
+	}
+	return utils.SaturatingAddInt(remaining, 1)
+}
+
 func (request *Request) executeSequentialHTTP(input *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback, generator *requestGenerator, accounted *atomic.Int64, stopOnMatch *atomic.Bool) error {
 	countAccounted := func(count int64) {
 		if accounted != nil {
@@ -991,10 +1004,7 @@ executionLoop:
 					return
 				}
 
-				unsent := generator.Remaining()
-				if !processed {
-					unsent++
-				}
+				unsent := unsentAfterStop(generator.Remaining(), processed)
 
 				if unsent > 0 {
 					countAccounted(int64(unsent))
@@ -1451,6 +1461,19 @@ func (j *isolatedCookieJar) Cookies(u *url.URL) []*http.Cookie {
 	return merged
 }
 
+// dependentPayloadMissing returns the planned requests the dependent payload
+// run did not account for. A clamped plan can be smaller than the exact count
+// the iterator ran, so reaching the clamped total is complete, not an overrun.
+func dependentPayloadMissing(planned int, accounted int64) int64 {
+	missing := int64(planned) - accounted
+	if missing < 0 && int64(planned) == int64(math.MaxInt) {
+		return 0
+	}
+	return missing
+}
+
+// executeDependentPayloads runs every payload group concurrently, each group
+// executing the request sequence in order.
 func (request *Request) executeDependentPayloads(input *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
 	workers := min(request.dependentPayloadThreads, defaultMaxWorkers)
 	if request.options.Options.PayloadConcurrency > 0 {
@@ -1575,7 +1598,7 @@ enqueue:
 			parentCtx.MergeTemplateVariables(vars)
 		}
 	}
-	missing := int64(request.Requests()) - accounted.Load()
+	missing := dependentPayloadMissing(request.Requests(), accounted.Load())
 	if missing < 0 {
 		return fmt.Errorf("dependent payload request accounting exceeded planned requests by %d", -missing)
 	}
@@ -2512,6 +2535,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					attemptContext = httpcache.WithCacheBypass(attemptContext)
 				}
 				attemptContext = context.WithValue(attemptContext, retryablehttp.RETRY_MAX, retryBudget)
+				// A redirect whose Location the client cannot parse comes back as an
+				// error with no response. The client keeps that response for us, so
+				// the 3xx reaches the matchers instead of the host being charged an
+				// error for a page it served (#9203).
+				attemptContext = httpclientpool.WithRedirectFallback(attemptContext)
 				generatedRequest.request.WithContext(attemptContext)
 				// A resend sends the payload again, not the tail the refused
 				// attempt left unread. The first attempt keeps the body it was
@@ -2525,6 +2553,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				retriesBefore := generatedRequest.request.Metrics.Retries
 				exchangeStart := time.Now()
 				resp, err := executingClient.Do(generatedRequest.request)
+				if err != nil {
+					if kept := httpclientpool.TakeRedirectFallback(attemptContext); kept != nil {
+						resp, err = kept, nil
+					}
+				}
 				exchangeDuration = time.Since(exchangeStart)
 				refused = refused || throttled(resp)
 				used := max(generatedRequest.request.Metrics.Retries-retriesBefore, 0)
@@ -2580,9 +2613,22 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				// The reverted attempt is the answer the template gets, so it is
 				// what `duration` measures: timing only the refused https attempt
 				// would report a fraction of the time the host actually took.
+				//
+				// The context is set before the send deadline is started, as in
+				// sendNormal, so the deadline is built on it and not dropped.
+				// The reverted send keeps a redirect the client cannot parse the same
+				// way the sends above do.
+				revertContext := httpclientpool.WithRedirectFallback(baseContext)
+				generatedRequest.request.WithContext(revertContext)
 				startSendTimeout()
 				revertStart := time.Now()
 				resp, err = executingClient.Do(generatedRequest.request)
+				if err != nil {
+					if kept := httpclientpool.TakeRedirectFallback(revertContext); kept != nil {
+						resp, err = kept, nil
+					}
+				}
+				generatedRequest.request.WithContext(baseContext)
 				exchangeDuration = time.Since(revertStart)
 			}
 			request.releaseEndpoint(ticket, generatedRequest, resp, err, refused)
