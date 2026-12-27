@@ -183,7 +183,7 @@ func TestProcessInteractionPreservesRequestErrorProvenance(t *testing.T) {
 		RawRequest:    "request",
 		RawResponse:   "response",
 		RemoteAddress: "127.0.0.1",
-	}, data)
+	}, data, true)
 
 	require.True(t, matched, "error matcher should match when re-run for an interaction")
 	require.Equal(t, 1, writer.ResultCount())
