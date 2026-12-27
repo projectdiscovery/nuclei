@@ -135,7 +135,8 @@ func (s *Service) Execute(ctx context.Context) error {
 	// syncutil.New rejects a size below 1, so a -bs below 1 scans one host at a time.
 	bulkSize := max(s.opts.Options.BulkSize, 1)
 
-	s.shareTemplateBudget()
+	restoreTemplateBudget := s.shareTemplateBudget()
+	defer restoreTemplateBudget()
 
 	sg, err := syncutil.New(syncutil.WithSize(bulkSize)) //nolint:varnamelen // sg names the group throughout
 	if err != nil {
@@ -166,12 +167,14 @@ func (s *Service) Execute(ctx context.Context) error {
 // otherwise schedule up to -c templates by itself: with -bs targets in flight
 // that is -bs x -c templates at once, 625 on the defaults, and -c would mean
 // something under -as that it does not mean anywhere else.
-func (s *Service) shareTemplateBudget() {
+// The returned function removes the budget again, so the options the caller
+// handed in do not keep limiting a later run that reuses them.
+func (s *Service) shareTemplateBudget() (restore func()) {
 	budget := s.opts.Options.CurrentTemplateThreads()
 	if budget < 1 {
 		// An unset -c leaves each engine on its own default; there is no budget
 		// to share.
-		return
+		return func() {}
 	}
 	tokens := make(chan struct{}, budget)
 	s.opts.Options.SetTemplateThreadsLimiter(func(ctx context.Context) error {
@@ -184,6 +187,9 @@ func (s *Service) shareTemplateBudget() {
 	}, func() {
 		<-tokens
 	})
+	return func() {
+		s.opts.Options.SetTemplateThreadsLimiter(nil, nil)
+	}
 }
 
 // executeAutomaticScanOnTarget executes automatic scan on given target
@@ -319,6 +325,13 @@ func (s *Service) getTagsUsingDetectionTemplates(ctx context.Context, input *con
 		}
 		go func(template *templates.Template) {
 			defer sg.Done()
+			// A detection template is a template run like any other, so it takes a
+			// slot from the same budget: otherwise -bs hosts each run -c detection
+			// templates outside it.
+			if err := s.opts.Options.AcquireTemplateThread(ctx); err != nil {
+				return
+			}
+			defer s.opts.Options.ReleaseTemplateThread()
 			ctx := scan.NewScanContext(ctx, ctxArgs)
 			ctx.OnResult = func(event *output.InternalWrappedEvent) {
 				if event == nil {

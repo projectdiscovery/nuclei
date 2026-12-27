@@ -16,7 +16,8 @@ import (
 func TestAutomaticScanSharesOneTemplateBudget(t *testing.T) {
 	options := &types.Options{TemplateThreads: 2, BulkSize: 4}
 	service := &Service{opts: &protocols.ExecutorOptions{Options: options}}
-	service.shareTemplateBudget()
+	restore := service.shareTemplateBudget()
+	defer restore()
 
 	// the engines are built from copies of these options
 	first := service.opts.Copy().Options
@@ -48,7 +49,8 @@ func TestAutomaticScanSharesOneTemplateBudget(t *testing.T) {
 // default instead of installing a budget of zero that would stop every template.
 func TestAutomaticScanTemplateBudgetFollowsTemplateThreads(t *testing.T) {
 	service := &Service{opts: &protocols.ExecutorOptions{Options: &types.Options{TemplateThreads: 1}}}
-	service.shareTemplateBudget()
+	restore := service.shareTemplateBudget()
+	defer restore()
 
 	first := service.opts.Copy().Options
 	second := service.opts.Copy().Options
@@ -70,7 +72,27 @@ func TestAutomaticScanTemplateBudgetFollowsTemplateThreads(t *testing.T) {
 	}
 
 	unset := &Service{opts: &protocols.ExecutorOptions{Options: &types.Options{}}}
-	unset.shareTemplateBudget()
+	unsetRestore := unset.shareTemplateBudget()
+	defer unsetRestore()
 	require.NoError(t, unset.opts.Copy().Options.AcquireTemplateThread(context.Background()),
 		"an unset -c must not install a budget that refuses every template")
+}
+
+// The budget belongs to the run, not to the options the caller handed in: a
+// later engine that reuses those options must get its own concurrency back.
+func TestAutomaticScanRemovesTheTemplateBudgetWhenDone(t *testing.T) {
+	options := &types.Options{TemplateThreads: 1}
+	service := &Service{opts: &protocols.ExecutorOptions{Options: options}}
+
+	restore := service.shareTemplateBudget()
+	require.NoError(t, options.AcquireTemplateThread(context.Background()))
+	options.ReleaseTemplateThread()
+
+	restore()
+
+	// no budget is installed any more, so two acquisitions in a row both succeed
+	require.NoError(t, options.AcquireTemplateThread(context.Background()))
+	require.NoError(t, options.AcquireTemplateThread(context.Background()))
+	options.ReleaseTemplateThread()
+	options.ReleaseTemplateThread()
 }
