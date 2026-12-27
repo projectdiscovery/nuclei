@@ -1,7 +1,10 @@
 package extractors
 
 import (
+	stdjson "encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/antchfx/htmlquery"
@@ -201,9 +204,16 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 	// Numbers are kept as the text the response carried: decoded into a float64,
 	// an id above 2^53 comes back with its last digits changed, and the rounded
 	// value is what matchers, variables and the output would all see.
-	decoder := json.NewDecoder(strings.NewReader(corpus))
+	decoder := stdjson.NewDecoder(strings.NewReader(corpus))
 	decoder.UseNumber()
 	if err := decoder.Decode(&jsonObj); err != nil {
+		return results
+	}
+	// A decoder reads one value and leaves whatever follows it, where json.Unmarshal
+	// rejects a body with content after the value. A response with a trailing note
+	// is not JSON, and extracting from its first value would report a body the
+	// server did not send as one.
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return results
 	}
 

@@ -159,4 +159,8 @@ func TestExtractJSONKeepsLargeIntegers(t *testing.T) {
 	})
 	got = e.ExtractJSON(`{"id":9007199254740993}`)
 	require.Equal(t, map[string]struct{}{"9007199254740993": {}}, got)
+
+	// a body with content after the value is not JSON, and a decoder reads the
+	// first value where json.Unmarshal rejects the document
+	require.Empty(t, e.ExtractJSON(`{"id":9007199254740993} trailing`))
 }
