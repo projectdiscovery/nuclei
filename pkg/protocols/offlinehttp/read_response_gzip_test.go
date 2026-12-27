@@ -367,3 +367,23 @@ func TestOfflineHTTPDecodesADechunkedGzipDump(t *testing.T) {
 	require.Equal(t, 1, events, "the saved response was never scanned")
 	require.Len(t, results, 1, "a de-chunked gzip body did not decode")
 }
+
+// TestOfflineHTTPKeepsAHeadResponsesDeclaredLength covers a saved HEAD response:
+// it carries a Content-Encoding and the length of the body it would have sent,
+// but no body. There is nothing to decode and nothing to correct, so the length
+// the server declared stays.
+func TestOfflineHTTPKeepsAHeadResponsesDeclaredLength(t *testing.T) {
+	resp := &http.Response{
+		Header: http.Header{
+			"Content-Encoding": []string{"gzip"},
+			"Content-Length":   []string{"123"},
+		},
+		Body:          io.NopCloser(bytes.NewReader(nil)),
+		ContentLength: 123,
+	}
+
+	decodeSavedBody(resp, 0)
+
+	require.Equal(t, int64(123), resp.ContentLength, "a response with no body keeps the length it declared")
+	require.Equal(t, "123", resp.Header.Get("Content-Length"))
+}

@@ -51,13 +51,18 @@ func decodeSavedBody(resp *http.Response, limit int64) {
 	// length, or the dump of it fails and nothing is scanned at all.
 	restore := func() {
 		resp.Body = io.NopCloser(bytes.NewReader(compressed))
-		resp.ContentLength = int64(len(compressed))
-		// The dump's Content-Length header is the length the server declared and
-		// the bytes here are fewer. Left at the declared length, the header
-		// matcher would report a length the response no longer has, so the header
-		// follows the body the scan reads.
-		if resp.Header.Get("Content-Length") != "" {
-			resp.Header.Set("Content-Length", strconv.FormatInt(int64(len(compressed)), 10))
+		// A dump with no body at all - a HEAD response, which still declares the
+		// length of the body it would have carried - keeps the length it declared
+		// rather than being told it is zero.
+		if len(compressed) > 0 || resp.ContentLength <= 0 {
+			resp.ContentLength = int64(len(compressed))
+			// The dump's Content-Length header is the length the server declared and
+			// the bytes here are fewer. Left at the declared length, the header
+			// matcher would report a length the response no longer has, so the header
+			// follows the body the scan reads.
+			if resp.Header.Get("Content-Length") != "" {
+				resp.Header.Set("Content-Length", strconv.FormatInt(int64(len(compressed)), 10))
+			}
 		}
 	}
 	if readErr != nil && len(compressed) == 0 {
@@ -121,7 +126,8 @@ func readGzipMembers(compressed []byte, limit int64) ([]byte, bool) {
 		_ = reader.Close()
 		if copyErr != nil {
 			// A member cut short is not a body, so what it decoded is dropped and
-			// the members that completed before it are kept.
+			// the members that completed before it are kept. A read that stopped at
+			// the limit never reaches the error, so a body past the limit is kept.
 			decoded.Truncate(before)
 			break
 		}
