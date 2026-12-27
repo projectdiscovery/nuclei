@@ -235,41 +235,7 @@ func (c *Client) poll() error {
 
 	c.setHostname(interactDomain)
 
-	err = interactsh.StartPolling(c.pollDuration, func(interaction *interactshTypes.Interaction) {
-		c.requestLifecycleMu.RLock()
-		request, err := c.requests.Get(interaction.UniqueID)
-		callbackAdmitted := request != nil && request.Scope.beginCallback()
-		c.requestLifecycleMu.RUnlock()
-		c.notifyInteraction(interaction, request, err)
-		// for more context in github actions
-		if strings.EqualFold(os.Getenv("GITHUB_ACTIONS"), "true") && c.options.Debug {
-			gologger.DefaultLogger.Print().Msgf("[Interactsh]: got interaction of %v for request %v and error %v", interaction, request, err)
-		}
-		if errors.Is(err, gcache.KeyNotFoundError) || request == nil {
-			// If we don't have any request for this ID, add it to temporary
-			// lru cache, so we can correlate when we get an add request.
-			items, err := c.interactions.Get(interaction.UniqueID)
-			if errkit.Is(err, gcache.KeyNotFoundError) || items == nil {
-				_ = c.interactions.SetWithExpire(interaction.UniqueID, []*interactshTypes.Interaction{interaction}, defaultInteractionDuration)
-			} else {
-				items = append(items, interaction)
-				_ = c.interactions.SetWithExpire(interaction.UniqueID, items, defaultInteractionDuration)
-			}
-			return
-		}
-		if !callbackAdmitted {
-			return
-		}
-		defer request.Scope.endCallback()
-
-		if requestShouldStopAtFirstMatch(request) || c.options.StopAtFirstMatch {
-			if gotItem, err := c.matchedTemplates.Get(eventHash(request.Event)); gotItem && err == nil {
-				return
-			}
-		}
-
-		_ = c.processInteractionForRequest(interaction, request)
-	})
+	err = interactsh.StartPolling(c.pollDuration, c.handleInteraction)
 
 	if err != nil {
 		_ = interactsh.Close()
@@ -331,8 +297,65 @@ func requestShouldStopAtFirstMatch(request *RequestData) bool {
 	return false
 }
 
+// handleInteraction routes one interaction the poller just read.
+//
+// An interaction with no registration to route it to is buffered for the
+// registration that follows. So is one that reaches a registered request and
+// does not match it: the request it belongs to may not be complete yet, as in a
+// template whose condition spans several requests, and the same URL is
+// registered again for each of them. Dropping it there would lose the callback
+// that the later registration was waiting for.
+func (c *Client) handleInteraction(interaction *interactshTypes.Interaction) {
+	c.requestLifecycleMu.RLock()
+	request, err := c.requests.Get(interaction.UniqueID)
+	callbackAdmitted := request != nil && request.Scope.beginCallback()
+	c.requestLifecycleMu.RUnlock()
+	c.notifyInteraction(interaction, request, err)
+	// for more context in github actions
+	if strings.EqualFold(os.Getenv("GITHUB_ACTIONS"), "true") && c.options.Debug {
+		gologger.DefaultLogger.Print().Msgf("[Interactsh]: got interaction of %v for request %v and error %v", interaction, request, err)
+	}
+	if errors.Is(err, gcache.KeyNotFoundError) || request == nil {
+		// If we don't have any request for this ID, add it to temporary
+		// lru cache, so we can correlate when we get an add request.
+		c.bufferInteraction(interaction)
+		return
+	}
+	if !callbackAdmitted {
+		return
+	}
+	defer request.Scope.endCallback()
+
+	if requestShouldStopAtFirstMatch(request) || c.options.StopAtFirstMatch {
+		if gotItem, err := c.matchedTemplates.Get(eventHash(request.Event)); gotItem && err == nil {
+			return
+		}
+	}
+
+	if !c.processInteractionForRequest(interaction, request, true) {
+		c.bufferInteraction(interaction)
+	}
+}
+
+// bufferInteraction keeps an interaction that matched no registration yet, so a
+// registration that follows can replay it.
+func (c *Client) bufferInteraction(interaction *interactshTypes.Interaction) {
+	items, err := c.interactions.Get(interaction.UniqueID)
+	if errkit.Is(err, gcache.KeyNotFoundError) || items == nil {
+		_ = c.interactions.SetWithExpire(interaction.UniqueID, []*interactshTypes.Interaction{interaction}, defaultInteractionDuration)
+		return
+	}
+	items = append(items, interaction)
+	_ = c.interactions.SetWithExpire(interaction.UniqueID, items, defaultInteractionDuration)
+}
+
 // processInteractionForRequest processes an interaction for a request
-func (c *Client) processInteractionForRequest(interaction *interactshTypes.Interaction, data *RequestData) bool {
+// processInteractionForRequest processes one interaction against a request and
+// reports whether it matched. live says the interaction just arrived from the
+// poller; a replayed one comes out of the buffer and must not count its failure
+// again, or one callback would push a parameter toward the fuzzing threshold
+// once per registration that replays it.
+func (c *Client) processInteractionForRequest(interaction *interactshTypes.Interaction, data *RequestData, live bool) bool {
 	var result *operators.Result
 	var matched bool
 	var templateID string
@@ -372,7 +395,9 @@ func (c *Client) processInteractionForRequest(interaction *interactshTypes.Inter
 	// a frequency key, even though the execution itself owns a tracker.
 	if fuzzParamsFrequency != nil && data.Request != nil && data.Operators != nil {
 		if !matched {
-			fuzzParamsFrequency.MarkParameter(data.Parameter, data.Request.String(), data.Operators.TemplateID)
+			if live {
+				fuzzParamsFrequency.MarkParameter(data.Parameter, data.Request.String(), data.Operators.TemplateID)
+			}
 		} else {
 			fuzzParamsFrequency.UnmarkParameter(data.Parameter, data.Request.String(), data.Operators.TemplateID)
 		}
@@ -607,7 +632,7 @@ func (c *Client) RequestEvent(interactshURLs []string, data *RequestData) {
 				if !data.Scope.beginCallback() {
 					break
 				}
-				matched = c.processInteractionForRequest(interaction, data)
+				matched = c.processInteractionForRequest(interaction, data, false)
 				data.Scope.endCallback()
 				if matched {
 					c.interactions.Remove(id)

@@ -2,6 +2,7 @@ package interactsh
 
 import (
 	"fmt"
+	"net/http"
 	"runtime"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/extractors"
 	"github.com/projectdiscovery/nuclei/v3/pkg/operators/matchers"
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/retryablehttp-go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -87,7 +89,7 @@ func TestProcessInteractionRoutesResultToRequestWriter(t *testing.T) {
 		RawRequest:    "request",
 		RawResponse:   "response",
 		RemoteAddress: "127.0.0.1",
-	}, data)
+	}, data, true)
 
 	require.True(t, matched)
 	require.Equal(t, 1, requestWriter.ResultCount())
@@ -123,7 +125,7 @@ func TestProcessInteractionWithFrequencyTrackerAndNonFuzzRequest(t *testing.T) {
 		},
 	}
 
-	matched := client.processInteractionForRequest(&serverint.Interaction{Protocol: "dns"}, data)
+	matched := client.processInteractionForRequest(&serverint.Interaction{Protocol: "dns"}, data, true)
 
 	require.True(t, matched)
 	require.Equal(t, 1, resultWriter.ResultCount())
@@ -345,7 +347,7 @@ func TestProcessInteractionForRequestConcurrentEventUpdate(t *testing.T) {
 		RawRequest:    "request",
 		RawResponse:   "response",
 		RemoteAddress: "127.0.0.1",
-	}, requestData)
+	}, requestData, true)
 	writerWG.Wait()
 
 	require.False(t, matched)
@@ -438,4 +440,63 @@ func TestRequestEventKeepsTheURLAfterDrainingAnEarlyInteraction(t *testing.T) {
 		"a URL whose first interaction arrived before it was registered must still be registered, or the interactions that follow it are buffered and never correlated")
 	require.True(t, client.interactions.Has("early"),
 		"an unmatched buffered interaction must stay queued: a request registered again with more of its response has to be able to match it")
+}
+
+// A callback that reaches a registered request and does not match it must stay
+// queued, the same way one that arrives before any registration is. The URL is
+// registered again for each request of a template whose condition spans several
+// of them, and a callback the first of those cannot match is what the second is
+// waiting for.
+func TestUnmatchedLiveInteractionStaysBuffered(t *testing.T) {
+	client, err := New(DefaultOptions(nil, nil, nil))
+	require.NoError(t, err)
+	client.setHostname("oast.test")
+	client.initializeCaches()
+
+	client.RequestEvent([]string{"live.oast.test"}, newTestRequestData())
+	require.True(t, client.requests.Has("live"), "the URL is registered")
+
+	client.handleInteraction(&serverint.Interaction{UniqueID: "live", Protocol: "dns"})
+
+	require.True(t, client.interactions.Has("live"),
+		"a live callback that matched no request is kept for the registration that follows")
+}
+
+// A buffered interaction is drained again by every registration of the same URL.
+// Counting its failure each time would push a fuzzing parameter toward the
+// threshold once per registration, so a replayed callback does not count.
+func TestReplayedInteractionDoesNotCountAFuzzFailureAgain(t *testing.T) {
+	matcher := &matchers.Matcher{
+		Type:  matchers.MatcherTypeHolder{MatcherType: matchers.WordsMatcher},
+		Part:  "interactsh_protocol",
+		Words: []string{"smtp"},
+	}
+	op := &operators.Operators{Matchers: []*matchers.Matcher{matcher}}
+	require.NoError(t, op.Compile())
+
+	options := DefaultOptions(nil, nil, nil)
+	options.FuzzParamsFrequency = frequency.New(10, 1)
+	client, err := New(options)
+	require.NoError(t, err)
+	client.setHostname("oast.test")
+	client.initializeCaches()
+
+	request, err := retryablehttp.NewRequest(http.MethodGet, "http://example.com/?a=1", nil)
+	require.NoError(t, err)
+	data := newTestRequestData()
+	data.Operators = op
+	data.MatchFunc = func(map[string]interface{}, *matchers.Matcher) (bool, []string) { return false, nil }
+	data.ExtractFunc = func(map[string]interface{}, *extractors.Extractor) map[string]struct{} {
+		return nil
+	}
+	data.Parameter = "a"
+	data.Request = request
+
+	client.bufferInteraction(&serverint.Interaction{UniqueID: "buf", Protocol: "dns"})
+
+	client.RequestEvent([]string{"buf.oast.test"}, data)
+	client.RequestEvent([]string{"buf.oast.test"}, data)
+
+	require.False(t, options.FuzzParamsFrequency.IsParameterFrequent("a", request.String(), op.TemplateID),
+		"a replayed callback must not count its failure again, once per registration")
 }
