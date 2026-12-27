@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/projectdiscovery/govaluate"
 
@@ -111,9 +112,18 @@ func compileExpression(source string) (*govaluate.EvaluableExpression, error) {
 // cloneForCache copies a source that is about to be stored. A short marker cut
 // out of a large request keeps that request's whole buffer alive through the
 // substring, and the cache would hold it for the life of the process.
+//
 //go:noinline
 func cloneForCache(source string) string {
-	return strings.Clone(source)
+	if len(source) == 0 {
+		return ""
+	}
+	// an explicit copy rather than strings.Clone: the result is stored, so the
+	// allocation has to happen, and the compiler is free to fold a helper whose
+	// result it can see through.
+	buffer := make([]byte, len(source))
+	copy(buffer, source)
+	return unsafe.String(unsafe.SliceData(buffer), len(buffer))
 }
 
 // mayNameHelper reports whether source contains a call, and so can name a
@@ -151,6 +161,12 @@ func parsesWithoutFunctions(source string) bool {
 		}
 	}
 
+	if cacheable {
+		// The parser keeps what it reads: its own caches hold the names it found,
+		// as slices of this source. The source is usually a slice of a much larger
+		// request buffer, so the copy is taken before it is parsed and stored.
+		source = cloneForCache(source)
+	}
 	_, err := govaluate.NewEvaluableExpression(source)
 	ok := err == nil
 

@@ -162,3 +162,33 @@ func TestCompileExpressionDoesNotRetainTheRequestBuffer(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// TestParsesWithoutFunctionsDoesNotRetainTheRequestBuffer covers the plain-parse
+// cache, which classifyExpression fills for a marker that carries no helper call.
+// Its key is held for the life of the process, so storing the caller's substring
+// would pin the request the marker came from.
+func TestParsesWithoutFunctionsDoesNotRetainTheRequestBuffer(t *testing.T) {
+	freed := make(chan struct{})
+
+	func() {
+		buf := make([]byte, 1<<16)
+		copy(buf, "abc + def")
+		marker := unsafe.String(&buf[0], len("abc + def"))
+
+		require.True(t, parsesWithoutFunctions(marker))
+
+		runtime.SetFinalizer(&buf[0], func(*byte) { close(freed) })
+	}()
+
+	deadline := time.After(5 * time.Second)
+	for {
+		runtime.GC()
+		select {
+		case <-freed:
+			return
+		case <-deadline:
+			t.Fatal("the plain-parse cache kept the request buffer alive")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
