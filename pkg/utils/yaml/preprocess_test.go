@@ -635,3 +635,40 @@ func TestPreProcessExpandsAQuotedIncludeName(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(out), "!include")
 }
+
+// TestPreProcessSkipsATemplateWithoutADirective guards the cost of the parse
+// pass, which preprocesses every template: a template with no include directive
+// is returned as it is, with no line scan behind it.
+func TestPreProcessSkipsATemplateWithoutADirective(t *testing.T) {
+	restoreSandboxState(t)
+
+	source := []byte("id: root\ninfo:\n  name: x\n  description: |\n    text\nhttp:\n  - raw:\n      - |\n        GET / HTTP/1.1\n")
+	out, err := PreProcess(source, "root.yaml")
+	require.NoError(t, err)
+	require.Equal(t, source, out)
+
+	allocs := testing.AllocsPerRun(100, func() {
+		_, _ = PreProcess(source, "root.yaml")
+	})
+	require.Zero(t, allocs, "a template without a directive was scanned")
+}
+
+// TestPreProcessLeavesOtherDirectiveTextAlone covers block scalars written with
+// chomping or indentation indicators, and inline comments naming a file that is
+// not a template: none of them is an include, so the text stays as written.
+func TestPreProcessLeavesOtherDirectiveTextAlone(t *testing.T) {
+	restoreSandboxState(t)
+
+	dir := t.TempDir()
+	for _, source := range []string{
+		"user: # !include:notes.txt\n",
+		"user:\n  - # !include:notes.txt\n",
+		"a:\n  - |-\n    # !include:notes.yml\n",
+		"description: >-\n  # !include:notes.yml\n",
+		"description: |2+\n  # !include:notes.yml\n",
+	} {
+		out, err := PreProcess([]byte(source), filepath.Join(dir, "root.yaml"))
+		require.NoError(t, err, source)
+		require.Equal(t, source, string(out), source)
+	}
+}

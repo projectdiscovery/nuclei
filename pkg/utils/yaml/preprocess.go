@@ -34,6 +34,9 @@ var reInlineImportsPattern = regexp.MustCompile(`(?m)^(?:\x{FEFF})?[ \t]*(?:-[ \
 // targets; a directive naming anything else is left untouched.
 var includeFileExtensions = []string{extensions.YAML, extensions.YML}
 
+// includeMarker is the text every include directive carries.
+var includeMarker = []byte("!include:")
+
 const maxIncludeDepth = 32
 
 // StrictSyntax determines if pre-processing directives should be observed
@@ -439,6 +442,12 @@ func templateNameEndingAt(line string) (string, bool) {
 }
 
 func preProcess(data []byte, templatePath string, includeStack map[string]struct{}, depth int) ([]byte, error) {
+	// both directive patterns need this text, and most templates have none: skip
+	// the line scans that would find nothing
+	if !bytes.Contains(data, includeMarker) {
+		return data, nil
+	}
+
 	// find all include directives that name a template file
 	directives := includeDirectives(data)
 
