@@ -284,11 +284,16 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 		inner := start + len(openMarker)
 		offset = inner
 
+		// A first close search that fails means no close marker sits anywhere after
+		// this open marker, and no later open marker can find one either, so the
+		// scan is over instead of rescanning the suffix once per open marker.
+		closed := false
 		for search := inner; ; {
 			closeIndex := stringsutil.IndexAt(data, closeMarker, search)
 			if closeIndex < 0 {
 				break
 			}
+			closed = true
 
 			search = closeIndex + len(closeMarker)
 			if expression := data[inner:closeIndex]; isExpression(expression, base) {
@@ -297,6 +302,10 @@ func findExpressionSpans(data, openMarker, closeMarker string, base map[string]a
 
 				break
 			}
+		}
+
+		if !closed {
+			break
 		}
 	}
 

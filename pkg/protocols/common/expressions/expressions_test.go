@@ -3,7 +3,9 @@ package expressions
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 	"github.com/stretchr/testify/require"
 )
 
@@ -337,4 +339,26 @@ func TestFindExpressionSpansRendersEveryExpression(t *testing.T) {
 // never moves the scan forward.
 func TestFindExpressionSpansStopsAtAnEmptyOpenMarker(t *testing.T) {
 	require.Nil(t, findExpressionSpans("{{a}}", "", "}}", nil))
+}
+
+// TestFindExpressionSpansEndsWhenNoCloseMarkerFollows guards the cost of an
+// unclosed marker: every open marker used to rescan the whole suffix looking for
+// a close marker that is not there, so a string of open markers took quadratic
+// time now that the pass cap is gone. The first failed close search ends it.
+func TestFindExpressionSpansEndsWhenNoCloseMarkerFollows(t *testing.T) {
+	text := strings.Repeat("{{", 2000000)
+
+	done := make(chan []expressionSpan, 1)
+	go func() { done <- findExpressionSpans(text, marker.ParenthesisOpen, marker.ParenthesisClose, nil) }()
+
+	select {
+	case spans := <-done:
+		require.Empty(t, spans)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the scan did not finish: an unclosed marker still rescans the suffix")
+	}
+
+	// a later open marker can still close on a marker an earlier candidate passed
+	// over, so the scan only ends when no close marker follows at all
+	require.Len(t, findExpressionSpans("{{x {{to_upper('a')}}", marker.ParenthesisOpen, marker.ParenthesisClose, nil), 1)
 }
