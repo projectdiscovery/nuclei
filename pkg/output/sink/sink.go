@@ -183,6 +183,20 @@ func (s *Sink) openStream() error {
 
 // openReplace opens the temp file the replacement is written to.
 func (s *Sink) openReplace() error {
+	// A destination that is not a regular file - a device, a fifo, a socket -
+	// is written directly: renaming a regular file over it would replace the
+	// device with a file, and whoever reads the other end would never see the
+	// document. The same stat decides the mode below, so it is read once here.
+	info, statErr := os.Stat(s.path)
+	if statErr == nil && !info.Mode().IsRegular() {
+		file, err := os.OpenFile(s.path, os.O_WRONLY|os.O_TRUNC, s.opts.fileMode())
+		if err != nil {
+			return fmt.Errorf("open output file: %w", err)
+		}
+		s.file = file
+
+		return nil
+	}
 	// a temp file an earlier run was killed before committing
 	s.removeStaleTemps()
 
@@ -194,7 +208,7 @@ func (s *Sink) openReplace() error {
 	// replacement takes the destination's mode and only a new file gets the
 	// sink's default.
 	mode := s.opts.fileMode()
-	if info, statErr := os.Stat(s.path); statErr == nil {
+	if statErr == nil {
 		mode = info.Mode().Perm()
 	}
 	if err := file.Chmod(mode); err != nil {
@@ -377,7 +391,9 @@ func (s *Sink) Commit() error {
 	if err := s.file.Close(); err != nil && s.err == nil {
 		s.err = fmt.Errorf("close output file: %w", err)
 	}
-	if s.opts.Mode == Replace {
+	// A Replace sink that wrote straight to a destination which is not a
+	// regular file has nothing to rename.
+	if s.opts.Mode == Replace && s.temp != "" {
 		if s.err == nil {
 			s.err = renameOver(s.temp, s.path)
 		}

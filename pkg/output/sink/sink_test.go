@@ -313,3 +313,26 @@ func TestTempPatternCutsOnRuneBoundary(t *testing.T) {
 func TestTempPatternKeepsAShortNameWhole(t *testing.T) {
 	require.Equal(t, tempPrefix+"report.jsonl.tmp-", tempPattern("report.jsonl"))
 }
+
+// A Replace sink whose destination is not a regular file writes to it instead
+// of renaming a regular file over it: -o and the plan can name a device, and
+// replacing the device with a file would leave whoever reads the other end with
+// nothing.
+func TestReplaceWritesToADeviceWithoutReplacingIt(t *testing.T) {
+	t.Parallel()
+
+	path := "/dev/null"
+	before, err := os.Stat(path)
+	require.NoError(t, err)
+	require.False(t, before.Mode().IsRegular(), "this test needs a destination that is not a regular file")
+
+	s, err := Open(Options{Path: path, Mode: Replace})
+	require.NoError(t, err)
+	require.NoError(t, s.WriteLine([]byte(`{"a":1}`)))
+	require.NoError(t, s.Commit())
+
+	after, err := os.Stat(path)
+	require.NoError(t, err)
+	require.False(t, after.Mode().IsRegular(), "the device was replaced by a regular file")
+	require.Equal(t, before.Mode(), after.Mode())
+}
