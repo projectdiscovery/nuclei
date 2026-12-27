@@ -42,6 +42,7 @@ type AnalyzerTemplate struct {
 	//   - cors
 	//   - cmdi
 	//   - host_header_injection
+	//   - xxe
 	Name string `json:"name" yaml:"name"`
 	// description: |
 	//   Parameters is the parameters for the analyzer
