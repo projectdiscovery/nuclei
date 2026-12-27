@@ -169,3 +169,12 @@ func TestSignTemplateRefusesAnIncludeDirective(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, source, string(after), "the refused template was written anyway")
 }
+
+// TestRefuseIncludeForSigning guards the shared refusal both signing entry points
+// ask: the command line signer and the SDK's SignTemplate. A template whose
+// content comes from an include cannot be signed into something the loader
+// accepts, because the included content is not part of the signed bytes.
+func TestRefuseIncludeForSigning(t *testing.T) {
+	require.ErrorIs(t, RefuseIncludeForSigning([]byte("payloads:\n  # !include:child.yaml\n")), ErrIncludeCannotBeSigned)
+	require.NoError(t, RefuseIncludeForSigning([]byte("id: plain\ninfo:\n  name: plain\n")))
+}

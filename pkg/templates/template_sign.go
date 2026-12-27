@@ -2,6 +2,7 @@ package templates
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -82,12 +83,8 @@ func SignTemplate(templateSigner *signer.TemplateSigner, templatePath string) er
 		// signing workflows is not supported at least yet
 		return ErrNotATemplate
 	}
-	// A template whose content comes from an include cannot be signed into
-	// something that loads: the digest covers the file as written, an included
-	// file is not part of it, and the loader refuses a signed template that
-	// carries a directive because the included content was never signed.
-	if yaml.HasIncludeDirective(bin) {
-		return errkit.Newf("template %s carries include directives and cannot be signed: the included content is not part of the signed bytes, so the signed template would be rejected when it is loaded", templatePath)
+	if err := RefuseIncludeForSigning(bin); err != nil {
+		return errkit.Wrap(err, "template "+templatePath)
 	}
 	if !template.Verified {
 		_, content := signer.ExtractSignatureAndContent(bin)
@@ -119,4 +116,20 @@ func getTemplate(templatePath string) (*Template, []byte, error) {
 		return nil, bin, errkit.Wrap(err, "failed to parse template")
 	}
 	return template, bin, nil
+}
+
+// ErrIncludeCannotBeSigned is returned when a template that carries an include
+// directive is signed. The digest covers the file as written, the included
+// content is not part of it, and the loader refuses a signed template that
+// carries a directive, so signing one would produce a file that cannot be
+// loaded. Both signing entry points, the command line and the SDK, ask this.
+var ErrIncludeCannotBeSigned = errors.New("carries include directives and cannot be signed: the included content is not part of the signed bytes, so the signed template would be rejected when it is loaded")
+
+// RefuseIncludeForSigning returns ErrIncludeCannotBeSigned when data carries an
+// include directive.
+func RefuseIncludeForSigning(data []byte) error {
+	if yaml.HasIncludeDirective(data) {
+		return ErrIncludeCannotBeSigned
+	}
+	return nil
 }
