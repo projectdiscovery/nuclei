@@ -264,6 +264,12 @@ func (p *Parser) parseTemplate(templatePath string, catalog catalog.Catalog) (an
 		// a source that carries a directive is never cached, and the next parse
 		// expands it again
 		cacheSource = bytes.Equal(data, sourceData) && !yamlutil.HasIncludeDirective(sourceData)
+	} else if config.GetTemplateFormatFromExt(templatePath) == config.YAML && yamlutil.HasIncludeDirective(data) {
+		// A template that is not a local file is never preprocessed: a directive names
+		// a file beside the template, and a URL has no directory to resolve it against.
+		// Left alone the directive is a comment, and the template loads without the
+		// payloads or matchers it asked for, so it is refused instead.
+		return nil, fmt.Errorf("template %s is not a local file, so its include directive cannot be expanded", templatePath)
 	}
 
 	template := &Template{}
