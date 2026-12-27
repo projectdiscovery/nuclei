@@ -105,6 +105,11 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, metadata,
 
 			if err := request.executeRawInput(dataStr, data, input, callback); err != nil {
 				gologger.Error().Msgf("Could not execute raw input %s: %s\n", data, err)
+				// The input failed to scan: counted as an error, not as a second
+				// request, so a non-match and a scan that never ran are told apart
+				// and the request count still matches the total the template
+				// declares for its inputs.
+				request.options.Progress.IncrementErrorsBy(1)
 				return
 			}
 		}(data)
@@ -128,6 +133,10 @@ func (request *Request) executeRawInput(data, inputString string, input *context
 	if err != nil {
 		return errors.Wrap(err, "could not read raw response")
 	}
+	// A dump keeps the body the server sent, which may still be compressed.
+	// Decode it here so the body, the raw dump and the header part all read the
+	// way they do for the same response fetched live.
+	decodeSavedBody(resp, int64(request.options.Options.ResponseReadSize))
 
 	if request.options.Options.Debug || request.options.Options.DebugRequests {
 		gologger.Info().Msgf("[%s] Dumped offline-http request for %s", request.options.TemplateID, data)

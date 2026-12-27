@@ -302,3 +302,27 @@ func TestInterpretEnvVarsBashRefInsidePythonGetenv(t *testing.T) {
 	// An unknown name in a python call stays as written.
 	require.Equal(t, "x = os.getenv('NO_SUCH_VAR')", interpretEnvVars("x = os.getenv('NO_SUCH_VAR')", vars))
 }
+
+// a script that never finished has no response: a cancelled scan reports the
+// stop instead of matching the empty output as a result
+func TestCodeProtocolStopsWhenTheContextIsCancelled(t *testing.T) {
+	request, info := newTestRequest(t, []string{"sh"}, "sleep 5; echo late")
+
+	options := testutils.DefaultOptions.Copy()
+	options.EnableCodeTemplates = true
+	testutils.Init(options)
+	executerOpts := testutils.NewMockExecuterOptions(options, info)
+	executerOpts.Verified = true
+	require.NoError(t, request.Compile(executerOpts))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ctxArgs := contextargs.NewWithInput(ctx, "")
+
+	var gotEvent output.InternalEvent
+	err := request.ExecuteWithResults(ctxArgs, nil, nil, func(event *output.InternalWrappedEvent) {
+		gotEvent = event.InternalEvent
+	})
+	require.Error(t, err, "a cancelled execution must not report a result")
+	require.Empty(t, gotEvent, "a cancelled execution must not emit an event")
+}

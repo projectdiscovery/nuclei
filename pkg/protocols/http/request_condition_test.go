@@ -437,32 +437,17 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 	// itself and the test measures something else
 	t.Cleanup(protocolstate.OverrideLowMemory(false))
 
-	var active atomic.Int32
-	var maximum atomic.Int32
-	var served atomic.Int32
+	// The gauge is swapped per case: the capped cases probe their cap, the
+	// grouped one only has a floor to reach.
+	var gaugePtr atomic.Pointer[overlapGauge]
 	var keysMu sync.Mutex
 	keys := make(map[string]int)
-	// wanted is the overlap the running case needs, and the wait latches on
-	// maximum, which only grows within a case: a handler holds until the case has
-	// had that many requests open at once, so the peak does not depend on how the
-	// runner schedules them. The deadline bounds the wait, so a case that never
-	// reaches its overlap fails the assertion instead of hanging.
-	var wanted atomic.Int32
-	var caseDeadline atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		current := active.Add(1)
-		for old := maximum.Load(); current > old && !maximum.CompareAndSwap(old, current); old = maximum.Load() {
-		}
 		key := strings.SplitN(request.URL.RawQuery, "=", 2)[0]
 		keysMu.Lock()
 		keys[key]++
 		keysMu.Unlock()
-		for maximum.Load() < wanted.Load() && time.Now().UnixNano() < caseDeadline.Load() {
-			time.Sleep(time.Millisecond)
-		}
-		active.Add(-1)
-		served.Add(1)
-		writer.WriteHeader(http.StatusInternalServerError)
+		gaugePtr.Load().ServeHTTP(writer, request)
 	}))
 	defer server.Close()
 
@@ -475,25 +460,22 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 		payloadThreads int
 		minimumActive  int32
 		maximumActive  int32
-		// latch is how many requests a case holds open at once before the server
-		// answers any of them. It is above the ceiling in the guarded case, so a
-		// guard that was skipped fills it and the ceiling catches the peak, while
-		// the phase deadline bounds the wait when the guard is on.
-		latch     int32
-		lowMemory bool
+		lowMemory      bool
 	}{
-		// The serial case latches two, one above its ceiling, so a guard that was
-		// skipped lets the second request in and the ceiling catches it.
-		{name: "serial", minimumActive: 1, maximumActive: 1, latch: 2},
-		{name: "guarded", payloadThreads: 10, minimumActive: 1, maximumActive: 2, latch: 3, lowMemory: true},
-		{name: "grouped", payloadThreads: 10, minimumActive: 5, latch: 5},
+		{name: "serial", minimumActive: 1, maximumActive: 1},
+		{name: "guarded", payloadThreads: 10, minimumActive: 1, maximumActive: 2, lowMemory: true},
+		{name: "grouped", payloadThreads: 10, minimumActive: 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Cleanup(protocolstate.OverrideLowMemory(tc.lowMemory))
-			maximum.Store(0)
-			served.Store(0)
-			wanted.Store(tc.latch)
-			caseDeadline.Store(time.Now().Add(time.Second).UnixNano())
+			var gauge *overlapGauge
+			if tc.maximumActive > 0 {
+				gauge = newOverlapCapGauge(tc.maximumActive)
+			} else {
+				gauge = newOverlapGauge(tc.minimumActive)
+			}
+			gauge.status = http.StatusInternalServerError
+			gaugePtr.Store(gauge)
 			keysMu.Lock()
 			clear(keys)
 			keysMu.Unlock()
@@ -537,13 +519,16 @@ func TestIndexedResponsePayloadThreadsCoverAllFiveHundredResponses(t *testing.T)
 				},
 			))
 			require.Zero(t, matches.Load())
-			require.Equal(t, int32(204), served.Load())
+			require.Equal(t, int32(204), gauge.served.Load())
 			require.Equal(t, int64(204), progressCounter.sent.Load())
 			require.Zero(t, progressCounter.skipped.Load())
 			require.Zero(t, progressCounter.failed.Load())
-			require.GreaterOrEqual(t, maximum.Load(), tc.minimumActive)
+			gauge.requireReached(t, tc.minimumActive, "the "+tc.name+" run")
 			if tc.maximumActive > 0 {
-				require.LessOrEqual(t, maximum.Load(), tc.maximumActive)
+				// Equal, not just at most: a run that never overlaps anything passes a
+				// ceiling, and the cap is what says how much concurrency this case is
+				// supposed to have.
+				require.Equal(t, tc.maximumActive, gauge.maximum.Load(), "the "+tc.name+" run has to hold exactly this many requests open")
 			}
 			keysMu.Lock()
 			require.Len(t, keys, 102)
