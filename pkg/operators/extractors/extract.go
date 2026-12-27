@@ -1,7 +1,9 @@
 package extractors
 
 import (
+	stdjson "encoding/json"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/antchfx/htmlquery"
@@ -198,7 +200,26 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 
 	var jsonObj interface{}
 
-	if err := json.Unmarshal([]byte(corpus), &jsonObj); err != nil {
+	// Decode numbers as json.Number, not float64: a float64 holds integers
+	// exactly only up to 2^53, so an id like 741234567890123456 would read back
+	// as 741234567890123500. gojq turns a json.Number into an int or a
+	// *big.Int, which keeps every digit.
+	// The whole corpus has to be one JSON value. The JSON implementation used
+	// here accepts a document followed by other content, so `{"id":1} garbage`
+	// and a second document both decoded and extracted from a corpus the
+	// extractor used to reject.
+	if !stdjson.Valid([]byte(corpus)) {
+		return results
+	}
+	if err := json.UnmarshalUseNumber([]byte(corpus), &jsonObj); err != nil {
+		return results
+	}
+	// gojq parses a number that does not fit an int or a float64 with big.Int,
+	// in time quadratic in its length, so a response carrying one number of
+	// millions of digits would hold the CPU for seconds. No such number fits a
+	// float64, so the document extracted nothing before and still extracts
+	// nothing.
+	if hasSlowNumber(jsonObj) {
 		return results
 	}
 
@@ -217,6 +238,21 @@ func (e *Extractor) ExtractJSON(corpus string) map[string]struct{} {
 			// trusted and the next compiled query starts from the top.
 			if _, ok := v.(error); ok {
 				break
+			}
+			// gojq turns a decimal or exponent literal too large for a float64,
+			// such as 1e400, into an infinity. Skip any result that carries one
+			// instead of reporting "+Inf"; the other results still extract.
+			if hasNonFinite(v) {
+				continue
+			}
+			// A nil is the absence of a value: jq yields it both for an explicit
+			// null and for a key that is not there. Recording it as an empty
+			// extraction is indistinguishable from extracting an empty string the
+			// response really carried, and for an extractor-only template it prints
+			// a result the response never had. An empty string is a value and is
+			// still extracted.
+			if v == nil {
+				continue
 			}
 			var result string
 			if res, err := types.JSONScalarToString(v); err == nil {
@@ -370,6 +406,66 @@ func xmlHasAttr(n *xmlquery.Node, name string) bool {
 	for _, attr := range n.Attr {
 		if attr.Name.Local == local && attr.Name.Space == space {
 			return true
+		}
+	}
+	return false
+}
+
+// maxJSONNumberLength bounds the length of a number literal handed to gojq.
+// It is well above the 309 digits of the largest float64.
+const maxJSONNumberLength = 1024
+
+// hasSlowNumber reports whether a decoded document holds a number literal that
+// gojq would parse in quadratic time, directly or inside a map or a slice. gojq
+// parses a literal with big.Int unless it has a ".", "e" or "E" and fits a
+// float64, so a literal longer than maxJSONNumberLength that does not is slow.
+// A long fraction, with or without a small exponent, parses as a float and is
+// not slow.
+func hasSlowNumber(value interface{}) bool {
+	switch typed := value.(type) {
+	case json.Number:
+		if len(typed) <= maxJSONNumberLength {
+			return false
+		}
+		if !strings.ContainsAny(string(typed), ".eE") {
+			return true
+		}
+		_, err := typed.Float64()
+		return err != nil
+	case map[string]interface{}:
+		for _, item := range typed {
+			if hasSlowNumber(item) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, item := range typed {
+			if hasSlowNumber(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasNonFinite reports whether a result carries an infinity or a NaN, directly or
+// inside a map or a slice. A composite result reaches the same place a scalar
+// does, and a value that cannot be marshaled would be printed by fmt instead.
+func hasNonFinite(value interface{}) bool {
+	switch typed := value.(type) {
+	case float64:
+		return math.IsInf(typed, 0) || math.IsNaN(typed)
+	case map[string]interface{}:
+		for _, item := range typed {
+			if hasNonFinite(item) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, item := range typed {
+			if hasNonFinite(item) {
+				return true
+			}
 		}
 	}
 	return false

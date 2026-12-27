@@ -3,9 +3,14 @@ package compiler
 import (
 	"context"
 	"fmt"
+	"runtime"
+	"runtime/debug"
 	"time"
 
 	"github.com/projectdiscovery/goja"
+	"github.com/projectdiscovery/gologger"
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 )
 
 // sessionState represents the various states a session can be in during its lifecycle.
@@ -19,8 +24,10 @@ const (
 )
 
 type gojaRunResult struct {
-	result goja.Value
-	err    error
+	result   goja.Value
+	exported any
+	success  bool
+	err      error
 }
 
 // sessionConfig defines the configuration for a session, including the runtime,
@@ -55,6 +62,9 @@ type session struct {
 	config sessionConfig
 
 	previousGlobals map[string]savedGlobal
+
+	unhandledRejections map[*goja.Promise]goja.Value
+	unhandledOrder      []*goja.Promise
 
 	resultChan chan gojaRunResult
 	state      sessionState
@@ -132,16 +142,12 @@ func (s *session) run() (goja.Value, error) {
 	}
 
 	s.cleanupCommon()
-	if s.config.finalizeResult != nil {
-		value, err := s.config.finalizeResult(s.config.runtime, result.result)
-		if err != nil {
-			s.state = sessionFailed
-			return nil, err
-		}
-		s.state = sessionCompleted
-		return value, nil
+	// the result was exported in the goroutine that ran the script, which is
+	// the only place both the recover and the execution timeout cover it
+	if s.config.opts != nil {
+		s.config.opts.exportedResult = result.exported
+		s.config.opts.resultSuccess = result.success
 	}
-
 	s.state = sessionCompleted
 	return result.result, nil
 }
@@ -211,6 +217,7 @@ func (s *session) prepareCommon() {
 	s.commonPrepared = true
 
 	s.config.runtime.ClearInterrupt()
+	s.config.runtime.SetPromiseRejectionTracker(s.trackPromiseRejection)
 	saved, ok := defineExecutionGlobal(s.config.runtime, "template", s.config.args.TemplateCtx)
 	s.rememberPreviousGlobal("template", saved, ok)
 	for k, v := range s.config.args.Args {
@@ -233,6 +240,8 @@ func (s *session) prepareCommon() {
 		executionCtx = context.WithValue(executionCtx, "customHeaders", headers) //nolint:staticcheck
 	}
 	s.config.runtime.SetContextValue("executionId", s.config.opts.ExecutionId)
+	// libraries build javascript values (e.g. Uint8Array) for the calling runtime
+	s.config.runtime.SetContextValue(jsutils.RuntimeContextKey, s.config.runtime)
 	s.config.runtime.SetContextValue("ctx", executionCtx)
 	// Go calls derive their context from this, so the execution timeout also
 	// cancels a library call in flight instead of leaving it running
@@ -244,13 +253,57 @@ func (s *session) start() {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				s.resultChan <- gojaRunResult{err: fmt.Errorf("panic: %s", r)}
+				if _, isRuntimeFailure := r.(runtime.Error); isRuntimeFailure {
+					// a Go failure in nuclei or in a library the script called:
+					// its stack is the only thing that names the place
+					gologger.Debug().Msgf("javascript runtime panic: %v\n%s", r, debug.Stack())
+				}
+				s.resultChan <- gojaRunResult{err: protocolstate.ScriptError(r)}
 			}
 		}()
 
-		result, err := s.config.runtime.RunProgram(s.config.program)
-		s.resultChan <- gojaRunResult{result: result, err: err}
+		result, err := protocolstate.RunProgram(s.config.runtime, s.config.program)
+		if err == nil {
+			// A script may end on a promise, or leave a rejected one behind
+			// when its value is discarded (the IIFE mode used by pooled
+			// scripts does this). goja drains its job queue before the run
+			// returns, so settle the returned promise and report any
+			// rejection no handler observed.
+			result, err = s.settleResult(result)
+		}
+		if err == nil && s.config.finalizeResult != nil {
+			result, err = s.config.finalizeResult(s.config.runtime, result)
+		}
+		if err != nil {
+			// the text of a script's own error is read here, in the goroutine
+			// that ran the script: rendering it runs the script's toString, and
+			// only this goroutine's recover covers that
+			s.resultChan <- gojaRunResult{result: result, err: protocolstate.ScriptError(err)}
+			return
+		}
+		// The value the script returned is read here, before the run is
+		// reported as finished: exporting it runs the script's getters, which
+		// is script code that can throw, recurse without end or loop forever,
+		// and this goroutine is the only place the recover above and the
+		// interrupt wait raises both cover.
+		var exported any
+		var success bool
+		if result != nil {
+			exported, success = result.Export(), result.ToBoolean()
+		}
+		s.resultChan <- gojaRunResult{result: result, exported: exported, success: success}
 	}()
+}
+
+func (s *session) settleResult(value goja.Value) (goja.Value, error) {
+	settled, err := settleScriptResult(s.config.runtime, value)
+	if err != nil {
+		return nil, err
+	}
+	if reason, ok := s.unhandledRejection(); ok {
+		return nil, rejectedPromiseError(s.config.runtime, reason)
+	}
+	return settled, nil
 }
 
 func (s *session) wait() (gojaRunResult, error) {
@@ -295,6 +348,7 @@ func (s *session) cleanupCommon() {
 		return
 	}
 	s.commonCleaned = true
+	s.config.runtime.SetPromiseRejectionTracker(nil)
 
 	for name, saved := range s.previousGlobals {
 		// restore only a stale lexical binding the argument still holds: a
@@ -314,11 +368,46 @@ func (s *session) cleanupCommon() {
 		s.config.opts.Cleanup(s.config.runtime)
 	}
 	s.config.runtime.RemoveContextValue("executionId")
+	s.config.runtime.RemoveContextValue(jsutils.RuntimeContextKey)
 	s.config.runtime.RemoveContextValue("ctx")
 	s.config.runtime.SetContext(context.TODO())
 	s.config.runtime.RemoveContextValue("timeoutVariants")
 	s.config.runtime.RemoveContextValue("proxyURL")
 	s.config.runtime.RemoveContextValue("customHeaders")
+}
+
+func (s *session) trackPromiseRejection(promise *goja.Promise, operation goja.PromiseRejectionOperation) {
+	switch operation {
+	case goja.PromiseRejectionReject:
+		if s.unhandledRejections == nil {
+			s.unhandledRejections = make(map[*goja.Promise]goja.Value)
+		}
+		if _, exists := s.unhandledRejections[promise]; !exists {
+			s.unhandledRejections[promise] = promise.Result()
+			s.unhandledOrder = append(s.unhandledOrder, promise)
+		}
+	case goja.PromiseRejectionHandle:
+		delete(s.unhandledRejections, promise)
+		for i, ordered := range s.unhandledOrder {
+			if ordered == promise {
+				copy(s.unhandledOrder[i:], s.unhandledOrder[i+1:])
+				s.unhandledOrder[len(s.unhandledOrder)-1] = nil
+				s.unhandledOrder = s.unhandledOrder[:len(s.unhandledOrder)-1]
+				break
+			}
+		}
+	}
+}
+
+// unhandledRejection returns the reason of the first rejected promise the
+// script never attached a handler to, if any.
+func (s *session) unhandledRejection() (goja.Value, bool) {
+	for _, promise := range s.unhandledOrder {
+		if reason, ok := s.unhandledRejections[promise]; ok {
+			return reason, true
+		}
+	}
+	return nil, false
 }
 
 func (s *session) cleanupPath() {

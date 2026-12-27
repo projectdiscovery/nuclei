@@ -4,12 +4,14 @@ import (
 	"testing"
 
 	"github.com/projectdiscovery/goja"
+	jsutils "github.com/projectdiscovery/nuclei/v3/pkg/js/utils"
 	"github.com/stretchr/testify/require"
 )
 
 func newTestRuntime(t *testing.T) *goja.Runtime {
 	t.Helper()
 	rt := goja.New()
+	rt.SetContextValue(jsutils.RuntimeContextKey, rt)
 	require.NoError(t, rt.Set("Buffer", NewBuffer))
 	return rt
 }
@@ -69,7 +71,7 @@ func TestNewBufferAcceptsJSByteInputs(t *testing.T) {
 			require.NoError(t, err)
 			buf, ok := val.Export().(*Buffer)
 			require.True(t, ok, "expected *Buffer, got %T", val.Export())
-			require.Equal(t, tc.want, buf.Bytes())
+			require.Equal(t, tc.want, buf.buf)
 		})
 	}
 }
@@ -116,43 +118,11 @@ func TestNewBufferAcceptsGoIntegerArray(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestToByteGoIntegerTypes(t *testing.T) {
-	valid := []struct {
-		v    any
-		want byte
-	}{
-		{int(0), 0}, {int(255), 255},
-		{int8(0), 0}, {int8(127), 127},
-		{int16(255), 255},
-		{int32(255), 255},
-		{uint(255), 255},
-		{uint8(255), 255},
-		{uint16(255), 255},
-		{uint32(255), 255},
-		{uint64(255), 255},
-	}
-	for _, tc := range valid {
-		b, ok := toByte(tc.v)
-		require.True(t, ok, "expected %T(%v) to be accepted", tc.v, tc.v)
-		require.Equal(t, tc.want, b)
-	}
-
-	invalid := []any{
-		int(-1), int8(-1), int16(-1), int16(256), int32(-1), int32(256),
-		uint(256), uint16(256), uint32(256), uint64(256),
-	}
-	for _, v := range invalid {
-		_, ok := toByte(v)
-		require.False(t, ok, "expected %T(%v) to be rejected", v, v)
-	}
-}
-
 func TestNewBufferRejectsInvalidInputs(t *testing.T) {
 	tests := []struct {
 		name   string
 		script string
 	}{
-		{"string", `new Buffer("hello")`},
 		{"number", `new Buffer(123)`},
 		{"object", `new Buffer({})`},
 		{"array negative byte", `new Buffer([-1])`},

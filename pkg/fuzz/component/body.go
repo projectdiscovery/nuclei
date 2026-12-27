@@ -78,8 +78,23 @@ func (b *Body) Parse(req *retryablehttp.Request) (bool, error) {
 		return b.parseBody(dataformat.MultiPartFormDataFormat, req)
 	}
 
+	// A body is a form only when its content type says it is, or when there is
+	// no content type to say otherwise. A body of another type that happens to
+	// decode as form data is not a form: parsed as one, "hello world" became the
+	// key "hello world" with an empty value, so the payload was sent as a new
+	// parameter and the body was URL-escaped ("hello+world=<payload>") instead
+	// of being replaced.
+	// Without a content type there is nothing to go on but the shape of the
+	// body, so a body with no content type is a form only when it carries a
+	// key and a value ("a=1&b=2"); "hello world" is a value, not a form.
+	formBody := isFormContentType(contentType) || (contentType == "" && strings.Contains(dataStr, "="))
+
 	if !tmp.IsNIL() {
 		return true, nil
+	}
+
+	if !formBody {
+		return b.parseBody(dataformat.RawDataFormat, req)
 	}
 
 	parsed, err := b.parseBody(dataformat.FormDataFormat, req)
@@ -88,6 +103,16 @@ func (b *Body) Parse(req *retryablehttp.Request) (bool, error) {
 		return b.parseBody(dataformat.RawDataFormat, req)
 	}
 	return parsed, err
+}
+
+// isFormContentType reports whether contentType says the body is form encoded.
+// The media type is case insensitive and parameters after it ("; charset=...")
+// are not part of it.
+func isFormContentType(contentType string) bool {
+	if idx := strings.IndexByte(contentType, ';'); idx >= 0 {
+		contentType = contentType[:idx]
+	}
+	return strings.EqualFold(strings.TrimSpace(contentType), "application/x-www-form-urlencoded")
 }
 
 // parseBody parses a body with a custom decoder

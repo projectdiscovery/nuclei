@@ -269,13 +269,16 @@ CONFIGURATIONS:
    -hae, -http-api-endpoint string       experimental http api endpoint
 
 INTERACTSH:
-   -iserver, -interactsh-server string  interactsh server url for self-hosted instance (default: oast.pro,oast.live,oast.site,oast.online,oast.fun,oast.me)
-   -itoken, -interactsh-token string    authentication token for self-hosted interactsh server
-   -interactions-cache-size int         number of requests to keep in the interactions cache (default 5000)
-   -interactions-eviction int           number of seconds to wait before evicting requests from cache (default 60)
-   -interactions-poll-duration int      number of seconds to wait before each interaction poll request (default 5)
-   -interactions-cooldown-period int    extra time for interaction polling before exiting (default 5)
-   -ni, -no-interactsh                  disable interactsh server for OAST testing, exclude OAST based templates
+   -iserver, -interactsh-server string       interactsh server url for self-hosted instance (default: oast.pro,oast.live,oast.site,oast.online,oast.fun,oast.me)
+   -itoken, -interactsh-token string         authentication token for self-hosted interactsh server
+   -icid, -interactsh-correlation-id string  correlation id of an interactsh registration another program owns and polls (feed mode, with -idomain and -ifeed)
+   -idomain, -interactsh-domain string       domain the feed-mode registration's interaction urls are built under
+   -ifeed, -interactsh-feed string           file the registration's owner appends interactions to, one json object per line (feed mode)
+   -interactions-cache-size int              number of requests to keep in the interactions cache (default 5000, 0 selects the default)
+   -interactions-eviction int                number of seconds to wait before evicting requests from cache (default 60, 0 selects the default)
+   -interactions-poll-duration int           number of seconds to wait before each interaction poll request (default 5, 0 selects the default; -interactsh-feed needs a positive value)
+   -interactions-cooldown-period int         extra time for interaction polling before exiting (default 5)
+   -ni, -no-interactsh                       disable interactsh server for OAST testing, exclude OAST based templates
 
 FUZZING:
    -ft, -fuzzing-type string           overrides fuzzing type set in template (replace, prefix, postfix, infix)
@@ -304,19 +307,21 @@ UNCOVER:
    -ur, -uncover-ratelimit int    override ratelimit of engines with unknown ratelimit (default 60 req/min) (default 60)
 
 RATE-LIMIT:
-   -rl, -rate-limit int               maximum number of requests to send per second (default 150)
-   -rld, -rate-limit-duration value   maximum number of requests to send per second (default 1s)
-   -host-backoff                      slow down a host that starts blocking (429, repeated 403s, connection failures)
-   -host-backoff-max value            maximum delay applied to a host that is blocking (default 30s)
-   -per-host-rate-limit               enable per-host rate limiting (global rate limit becomes unlimited when enabled)
-   -rlm, -rate-limit-minute int       maximum number of requests to send per minute (DEPRECATED)
-   -bs, -bulk-size int                maximum number of hosts to be analyzed in parallel per template (default 25)
-   -c, -concurrency int               maximum number of templates to be executed in parallel (default 25)
-   -hbs, -headless-bulk-size int      maximum number of headless hosts to be analyzed in parallel per template (default 10)
-   -headc, -headless-concurrency int  maximum number of headless templates to be executed in parallel (default 10)
-   -jsc, -js-concurrency int          maximum number of javascript runtimes to be executed in parallel (default 120)
-   -pc, -payload-concurrency int      max payload concurrency for each template (default 25)
-   -prc, -probe-concurrency int       http probe concurrency with httpx (default 50)
+   -rl, -rate-limit int                     maximum number of requests to send per second (default 150)
+   -rld, -rate-limit-duration value         maximum number of requests to send per second (default 1s)
+   -disable-adaptive-concurrency            do not adapt in-flight requests per host:port to its latency and errors
+   -disable-service-placement               run js templates that only speak non-http protocols (smb, ssh, mysql, ...) even on ports that answer http
+   -host-backoff                            slow down a host that starts blocking (429, repeated 403s, connection failures)
+   -host-backoff-max value                  maximum delay applied to a host that is blocking (default 30s)
+   -per-host-rate-limit                     enable per-host rate limiting (global rate limit becomes unlimited when enabled)
+   -rlm, -rate-limit-minute int             maximum number of requests to send per minute (DEPRECATED)
+   -bs, -bulk-size int                      maximum number of hosts to be analyzed in parallel per template (default 25)
+   -c, -concurrency int                     maximum number of templates to be executed in parallel (default 25, or 100 with adaptive concurrency)
+   -hbs, -headless-bulk-size int            maximum number of headless hosts to be analyzed in parallel per template (default 10)
+   -headc, -headless-concurrency int        maximum number of headless templates to be executed in parallel (default 10)
+   -jsc, -js-concurrency int                maximum number of javascript runtimes to be executed in parallel (default 120)
+   -pc, -payload-concurrency int            max payload concurrency for each template (default 25)
+   -prc, -probe-concurrency int             http probe concurrency with httpx (default 50)
    -tlc, -template-loading-concurrency int  maximum number of concurrent template loading operations (default 50)
 
 OPTIMIZATIONS:

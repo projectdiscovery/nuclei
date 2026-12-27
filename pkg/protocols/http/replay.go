@@ -75,7 +75,11 @@ func (request *Request) replayRequest(dumpedRequest, body []byte, formedURL stri
 
 	resp, err := request.replayClient.Do(replay)
 	if err != nil {
-		gologger.Debug().Msgf("[%s] could not replay %s through %s: %s", request.options.TemplateID, formedURL, request.options.Options.ReplayProxy, err)
+		proxy := request.options.Options.ReplayProxy
+		if proxyURL, perr := url.Parse(proxy); perr == nil {
+			proxy = proxyURL.Redacted()
+		}
+		gologger.Debug().Msgf("[%s] could not replay %s through %s: %s", request.options.TemplateID, formedURL, proxy, err)
 		return
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)

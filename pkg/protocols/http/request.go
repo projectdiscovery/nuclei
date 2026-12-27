@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -41,12 +43,14 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostbackoff"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostratelimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/marker"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/unresolvedvars"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/variables"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/catchall"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpcache"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/http/httpclientpool"
@@ -56,6 +60,7 @@ import (
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types/nucleierr"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/nuclei/v3/pkg/utils/httpbody"
 	"github.com/projectdiscovery/rawhttp"
 	"github.com/projectdiscovery/retryablehttp-go"
@@ -940,6 +945,17 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	return request.executeSequentialHTTP(input, dynamicValues, previous, callback, request.newGenerator(false), nil, nil)
 }
 
+// unsentAfterStop is the number of requests an execution leaves unsent when it
+// stops: the generator's remaining count, plus this request when it was not
+// processed. The remaining count is clamped at MaxInt, so the addition saturates
+// rather than wrapping negative and skipping the cleanup update entirely.
+func unsentAfterStop(remaining int, processed bool) int {
+	if processed {
+		return remaining
+	}
+	return utils.SaturatingAddInt(remaining, 1)
+}
+
 func (request *Request) executeSequentialHTTP(input *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback, generator *requestGenerator, accounted *atomic.Int64, stopOnMatch *atomic.Bool) error {
 	countAccounted := func(count int64) {
 		if accounted != nil {
@@ -988,10 +1004,7 @@ executionLoop:
 					return
 				}
 
-				unsent := generator.Remaining()
-				if !processed {
-					unsent++
-				}
+				unsent := unsentAfterStop(generator.Remaining(), processed)
 
 				if unsent > 0 {
 					countAccounted(int64(unsent))
@@ -1059,14 +1072,17 @@ executionLoop:
 					request.options.RegisterInteractshRequest(sliceutil.Dedupe(allOASTUrls), requestData)
 					gotMatches = request.options.Interactsh.AlreadyMatched(requestData)
 				}
-				// Add the extracts to the dynamic values if any.
+				// Add the extracts to the dynamic values if any. This runs even when
+				// the operators produced no result: a response whose json values are
+				// all null extracts nothing, and that has to clear the values an
+				// earlier response produced instead of leaving them in place.
 				if event.OperatorsResult != nil {
 					gotMatches = event.OperatorsResult.Matched
-					extractedDynamicValues = generators.MergeMapsMany(
-						request.extractCurrentDynamicValues(event, generator.currentIndex),
-						extractedDynamicValues,
-					)
 				}
+				extractedDynamicValues = mergeExtractedDynamicValues(
+					extractedDynamicValues,
+					request.extractCurrentDynamicValues(event, generator.currentIndex),
+				)
 				// Note: This is a race condition prone zone i.e when request has interactsh_matchers
 				// Interactsh.RequestEvent tries to access/update output.InternalWrappedEvent depending on logic
 				// to avoid conflicts with `callback` mutex is used here and in Interactsh.RequestEvent
@@ -1445,6 +1461,19 @@ func (j *isolatedCookieJar) Cookies(u *url.URL) []*http.Cookie {
 	return merged
 }
 
+// dependentPayloadMissing returns the planned requests the dependent payload
+// run did not account for. A clamped plan can be smaller than the exact count
+// the iterator ran, so reaching the clamped total is complete, not an overrun.
+func dependentPayloadMissing(planned int, accounted int64) int64 {
+	missing := int64(planned) - accounted
+	if missing < 0 && int64(planned) == int64(math.MaxInt) {
+		return 0
+	}
+	return missing
+}
+
+// executeDependentPayloads runs every payload group concurrently, each group
+// executing the request sequence in order.
 func (request *Request) executeDependentPayloads(input *contextargs.Context, dynamicValues, previous output.InternalEvent, callback protocols.OutputEventCallback) error {
 	workers := min(request.dependentPayloadThreads, defaultMaxWorkers)
 	if request.options.Options.PayloadConcurrency > 0 {
@@ -1569,7 +1598,7 @@ enqueue:
 			parentCtx.MergeTemplateVariables(vars)
 		}
 	}
-	missing := int64(request.Requests()) - accounted.Load()
+	missing := dependentPayloadMissing(request.Requests(), accounted.Load())
 	if missing < 0 {
 		return fmt.Errorf("dependent payload request accounting exceeded planned requests by %d", -missing)
 	}
@@ -1626,9 +1655,14 @@ func expandDynamicValueContexts(parent dynamicValueContext, extracted map[string
 	}
 
 	nextValues := make(map[string][]string, len(extracted))
+	cleared := make(map[string]struct{})
 	for key, values := range extracted {
 		values = sliceutil.Dedupe(values)
 		if len(values) == 0 {
+			// Nothing was extracted for this name: the response carried a null or
+			// no such key. Drop the value an earlier response produced, so a step
+			// that uses the name is unresolved instead of sending a stale value.
+			cleared[key] = struct{}{}
 			continue
 		}
 
@@ -1655,7 +1689,19 @@ func expandDynamicValueContexts(parent dynamicValueContext, extracted map[string
 		}
 	}
 	if len(nextValues) == 0 {
-		return []dynamicValueContext{parent}
+		if len(cleared) == 0 {
+			return []dynamicValueContext{parent}
+		}
+		values := generators.CopyMap(parent.values)
+		for key := range cleared {
+			delete(values, key)
+		}
+		return []dynamicValueContext{{
+			values:   values,
+			seen:     parent.seen,
+			previous: cloneInternalEvent(parent.previous),
+			history:  maps.Clone(parent.history),
+		}}
 	}
 
 	seen := cloneSeenValues(parent.seen)
@@ -1670,8 +1716,12 @@ func expandDynamicValueContexts(parent dynamicValueContext, extracted map[string
 
 	var contexts []dynamicValueContext
 	operators.MakeDynamicValuesCallback(nextValues, iterateAll, func(values map[string]interface{}) bool {
+		merged := generators.MergeMaps(parent.values, values)
+		for key := range cleared {
+			delete(merged, key)
+		}
 		contexts = append(contexts, dynamicValueContext{
-			values:   generators.MergeMaps(parent.values, values),
+			values:   merged,
 			seen:     seen,
 			previous: cloneInternalEvent(parent.previous),
 			history:  maps.Clone(parent.history),
@@ -1729,14 +1779,66 @@ func (request *Request) extractCurrentDynamicValues(event *output.InternalWrappe
 			}
 			continue
 		}
-		for value := range request.Extract(event.InternalEvent, extractor) {
+		extractedValues := request.Extract(event.InternalEvent, extractor)
+		for value := range extractedValues {
 			values[extractor.Name] = append(values[extractor.Name], value)
+		}
+		if len(extractedValues) == 0 && extractor.GetType() == extractors.JSONExtractor {
+			// A json extractor that yields nothing saw a null or a key the
+			// response does not carry. Keep the name in the map with no values so
+			// the caller clears what an earlier response extracted instead of
+			// sending that value again. A part the event does not carry says
+			// nothing about the response, so it is not a clear.
+			// Only a part that parses as JSON says anything about a null. A
+			// response that is not JSON extracts nothing for a different reason,
+			// and must not clear a value an earlier response produced.
+			if part, ok := request.getMatchPart(extractor.Part, event.InternalEvent); ok && json.Valid([]byte(part)) {
+				if _, ok := values[extractor.Name]; !ok {
+					values[extractor.Name] = []string{}
+				}
+			}
 		}
 	}
 	for key, extracted := range values {
 		values[key] = sliceutil.Dedupe(extracted)
 	}
 	return values
+}
+
+// mergeExtractedDynamicValues merges the values a response extracted into the
+// ones collected so far. The callbacks arrive from the final response back
+// through its redirects, so collected holds the newer responses and fresh the
+// older one: chronology decides a clear. A null from an older redirect does not
+// clear a value the final response produced, and a clear from the final response
+// is not undone by an older value. A name extracted with no values has to
+// survive the merge, because generators.MergeMapsMany writes a key only while
+// iterating its values and would drop the clear.
+func mergeExtractedDynamicValues(collected, fresh map[string][]string) map[string][]string {
+	if len(fresh) == 0 {
+		return collected
+	}
+	merged := make(map[string][]string, len(collected)+len(fresh))
+	for key, values := range fresh {
+		newer, hasNewer := collected[key]
+		switch {
+		case len(values) == 0 && hasNewer && len(newer) > 0:
+			merged[key] = newer
+		case len(values) == 0:
+			merged[key] = []string{}
+		case hasNewer && len(newer) == 0:
+			merged[key] = []string{}
+		default:
+			merged[key] = append(merged[key], values...)
+			merged[key] = append(merged[key], newer...)
+		}
+	}
+	for key, values := range collected {
+		if _, ok := merged[key]; ok {
+			continue
+		}
+		merged[key] = values
+	}
+	return merged
 }
 
 func extractorAppliesToRequest(part string, requestIndex int) bool {
@@ -1808,6 +1910,150 @@ func rewindRequestBody(req *retryablehttp.Request) {
 	req.Body = body
 }
 
+// sendDeadline bounds the exchange with a host, and it is the one place the
+// reasoning for the whole chain lives: a redirect takes its rate-limit slot
+// inside the request, and that queueing is the limiter's time, not the host's. A
+// client clock would charge it to the exchange, and reserving room for it up
+// front would charge hops that never wait. So the chain runs on the caller's
+// deadline instead, as a timer rather than a context deadline, and the deadline
+// moves out by the wait a hop actually served: a hop that never waited adds
+// nothing, and no request is held longer than the exchange it has.
+type sendDeadline struct {
+	mu       sync.Mutex
+	deadline time.Time
+	timer    *time.Timer
+	cancel   context.CancelCauseFunc
+	paused   bool
+}
+
+func newSendDeadline(ctx context.Context, budget time.Duration, cause error) (context.Context, *sendDeadline) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	deadline := &sendDeadline{deadline: time.Now().Add(budget), cancel: cancel}
+	deadline.timer = time.AfterFunc(budget, func() { cancel(cause) })
+	return ctx, deadline
+}
+
+// Pause stops the clock while a redirect waits for its rate-limit slot. That
+// wait is the limiter's time, not the host's, and it can outlast what is left of
+// the deadline: with the clock running, the wait would cancel the hop before it
+// was ever sent.
+func (d *sendDeadline) Pause() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.paused = true
+	d.timer.Stop()
+}
+
+// Resume restarts the clock and moves the deadline out by waited, the time the
+// redirect spent queueing for its slot. A hop that never waited adds nothing.
+func (d *sendDeadline) Resume(waited time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.paused {
+		return
+	}
+	d.paused = false
+	if waited > 0 {
+		d.deadline = d.deadline.Add(waited)
+	}
+	d.timer.Reset(time.Until(d.deadline))
+}
+
+// stop ends the deadline and releases the context.
+func (d *sendDeadline) stop() {
+	d.timer.Stop()
+	d.cancel(nil)
+}
+
+// sendDeadlineError is the error of an exchange the send clock ended. It matches
+// context.DeadlineExceeded, which is what the client's own clock reported before
+// the chain moved to a timer, and it still names the cause the clock fired with.
+type sendDeadlineError struct {
+	cause error
+}
+
+func (e *sendDeadlineError) Error() string { return e.cause.Error() }
+
+func (e *sendDeadlineError) Unwrap() []error {
+	return []error{context.DeadlineExceeded, e.cause}
+}
+
+// sendClockError classifies a failed exchange when the send clock is the one that
+// fired. The clock cancels its context rather than expiring it, so the client
+// hands the expiry back as context.Canceled, where callers read a deadline: give
+// it one back. A scan that stopped carries its own cancellation, which stays
+// context.Canceled.
+func sendClockError(sendClockCtx context.Context, err error) error {
+	if err == nil || sendClockCtx == nil || !stderrors.Is(err, context.Canceled) {
+		return err
+	}
+	cause := context.Cause(sendClockCtx)
+	if cause == nil || stderrors.Is(cause, context.Canceled) {
+		return err
+	}
+
+	return &sendDeadlineError{cause: cause}
+}
+
+// probeTimeout bounds a probe the way the request itself is bounded:
+// by its own send budget, or by the client's clock when the request has none.
+// The client a request reuses may carry no clock at all, so a probe without
+// this has nothing to stop it.
+func (request *Request) probeTimeout(sendBudget time.Duration) time.Duration {
+	if sendBudget > 0 {
+		return sendBudget
+	}
+	return request.clientClockTimeout()
+}
+
+// clientClockTimeout is the clock a client put on a whole exchange before the
+// chain moved to a deadline of its own: HttpTimeout, which stays set when
+// -timeout 0 leaves the chain with no budget of its own.
+func (request *Request) clientClockTimeout() time.Duration {
+	if request.options == nil || request.options.Options == nil {
+		return 0
+	}
+
+	return request.options.Options.GetTimeouts().HttpTimeout
+}
+
+// chainBudget is the budget a request's redirect chain gets when the client no
+// longer keeps a clock of its own. It is the client's clock, which is what
+// chainTimeout reports, except for a request that brought a deadline of its
+// own: an @timeout is the request's, and the client's clock never shortened it,
+// since the annotation used to raise the client's budget to its value.
+func (request *Request) chainBudget(budget time.Duration, cause error) time.Duration {
+	if cause == ErrTimeoutAnnotationDeadline {
+		return budget
+	}
+
+	chain := request.chainTimeout()
+	if chain <= 0 {
+		// -timeout 0 leaves the chain with no budget of its own, and the client
+		// keeps no clock: keep the bound the client clock gave, or the exchange
+		// would have none at all.
+		chain = request.clientClockTimeout()
+	}
+	if chain <= 0 {
+		return budget
+	}
+
+	if budget <= 0 || chain < budget {
+		return chain
+	}
+
+	return budget
+}
+
+// chainTimeout is the budget a client used to put on a whole redirect chain, in
+// the cases where the client no longer keeps that clock itself.
+func (request *Request) chainTimeout() time.Duration {
+	if request.options == nil || request.options.Options == nil {
+		return 0
+	}
+	return time.Duration(request.options.Options.Timeout) * time.Second
+}
+
 // executeRequest executes the actual generated request and returns error if occurred.
 // It counts one progress error for each error it returns, except
 // ErrUnresponsiveHost and ErrMissingVars, so its callers count only the request.
@@ -1818,10 +2064,10 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	}
 
 	// A request that fails from here on counts as one error, so its caller
-	// counts the request only. A variable left unresolved skips the request
-	// instead.
+	// counts the request only. A skipped request counts as neither an error nor
+	// a failure of the host.
 	defer func() {
-		if err != nil && !errors.Is(err, ErrMissingVars) {
+		if err != nil && !errors.Is(err, ErrMissingVars) && !errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 			request.options.Progress.IncrementErrorsBy(1)
 		}
 	}()
@@ -1834,26 +2080,46 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		}
 		defer releaseBody()
 	}
-	// Start sendTimeout right before the network exchange so pre-send work
-	// (dumping, variable checks, auth, and client pool setup) does not eat
-	// into the HTTP request deadline.
-	var cancelSendTimeout context.CancelFunc
+	// The chain keeps the budget it had without counting the queueing a hop
+	// serves: the deadline below moves out by the wait that happened (see
+	// sendDeadline). A request whose client keeps its own clock is unaffected.
+	sendBudget, sendCause := generatedRequest.sendTimeout, generatedRequest.sendTimeoutCause
+	if request.connConfiguration != nil && request.connConfiguration.NoChainTimeout {
+		sendBudget = request.chainBudget(sendBudget, sendCause)
+		if sendCause == nil && sendBudget > 0 {
+			sendCause = ErrHttpEngineRequestDeadline
+		}
+	}
+
+	// The clock below cancels its context rather than expiring it, so a chain
+	// that runs out of time comes back from the client as context.Canceled.
+	// Keep the context so the outcome can be given back the cause the clock
+	// carried (see the mapping before observeHostBackoff).
+	var sendClockCtx context.Context
+	var sendClock *sendDeadline
 	defer func() {
-		if cancelSendTimeout != nil {
-			cancelSendTimeout()
+		if sendClock != nil {
+			sendClock.stop()
 		}
 	}()
+
+	// Start sendTimeout right before the network exchange so pre-send work
+	// (dumping, variable checks, auth, and client pool setup) does not eat
+	// into the HTTP request deadline. Every attempt gets the budget, and the
+	// clock of the attempt before it stops: the Retry-After wait and the
+	// resend's own slot wait happen before this call, so neither is charged.
 	startSendTimeout := func() {
-		if generatedRequest.sendTimeout > 0 && generatedRequest.request != nil {
-			// a resend starts its own deadline once the refused attempt is done
-			if cancelSendTimeout != nil {
-				cancelSendTimeout()
-			}
-			var ctx context.Context
-			ctx, cancelSendTimeout = context.WithTimeoutCause(
-				generatedRequest.request.Context(), generatedRequest.sendTimeout, generatedRequest.sendTimeoutCause)
-			generatedRequest.request = generatedRequest.request.WithContext(ctx)
+		if sendBudget <= 0 || generatedRequest.request == nil {
+			return
 		}
+		if sendClock != nil {
+			sendClock.stop()
+		}
+		ctx, deadline := newSendDeadline(generatedRequest.request.Context(), sendBudget, sendCause)
+		sendClock = deadline
+		sendClockCtx = ctx
+		generatedRequest.request = generatedRequest.request.WithContext(
+			httpclientpool.WithRedirectDeadline(ctx, deadline))
 	}
 
 	// wrap one more callback for validation and fixing event
@@ -1930,13 +2196,12 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		// checks stop at the first item without variables.
 		checked := []string{convUtil.String(dumpedRequest.data)}
 		if dumpedRequest.truncated > 0 {
-			if body := convUtil.String(generatedRequest.body()); strings.Contains(body, "{{") {
-				checked = append(checked, body)
-			}
+			checked = append(checked, convUtil.String(generatedRequest.body()))
 		}
+		ignoreList := GetVariablesNamesSkipList(generatedRequest.original.Signature.Value)
 		for _, item := range checked {
 			var varErr error
-			if ignoreList := GetVariablesNamesSkipList(generatedRequest.original.Signature.Value); ignoreList != nil {
+			if ignoreList != nil {
 				varErr = expressions.ContainsVariablesWithIgnoreList(ignoreList, item)
 			} else { // Check if are there any unresolved variables. If yes, skip unless overridden by user.
 				varErr = expressions.ContainsUnresolvedVariables(item)
@@ -1944,6 +2209,27 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			if varErr != nil && !request.SkipVariablesCheck {
 				unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, varErr)
 				return ErrMissingVars
+			}
+		}
+		// A signature substitutes its own defaults before signing, and the
+		// delimiter that closed a marker beside one of them opens that marker
+		// instead, so the body the request sends carries a section sign the
+		// template never closed. The authored body is where that shape is still
+		// whole, so it is checked for it too.
+		if ignoreList != nil && !request.SkipVariablesCheck {
+			// Only the request being generated is checked: a raw template may
+			// carry several, and one that extracts a value for the next must not
+			// be refused for the marker that next request is meant to resolve.
+			rawBody := ""
+			if request.Body == "" {
+				rawBody = generatedRequest.authoredRawBody()
+			}
+			if authored := authoredBodyText(request.Body, rawBody); authored != "" {
+				known := authoredBodyKnownNames(ignoreList, generatedRequest.dynamicValues, request.Payloads, &request.options.Variables)
+				if varErr := expressions.ContainsLeftBehindSectionMarkers(known, authored); varErr != nil {
+					unresolvedvars.Skip(request.options.Progress, request.options.Options, request.options.TemplateID, input.MetaInput.Input, varErr)
+					return ErrMissingVars
+				}
 			}
 		}
 	}
@@ -1968,8 +2254,29 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 	// exchangeDuration measures the last exchange, not the Retry-After waits
 	// between attempts.
 	var exchangeDuration time.Duration
+	// refused reports that an attempt was answered with a status the limiter
+	// reads as overload, even when a Retry-After resend then got another answer.
+	refused := false
 	if generatedRequest.original.Pipeline {
 		// if request is a pipeline request, use the pipelined client
+		var ticket *hostlimit.Ticket
+		var admitErr error
+		if generatedRequest.request != nil && generatedRequest.request.Request != nil {
+			ticket, admitErr = request.admitToEndpoint(generatedRequest)
+		} else {
+			rawURL := input.MetaInput.Input
+			if generatedRequest.rawRequest != nil && generatedRequest.rawRequest.FullURL != "" {
+				rawURL = generatedRequest.rawRequest.FullURL
+			}
+			ticket, admitErr = request.admitURLToEndpoint(input.Context(), generatedRequest, rawURL)
+		}
+		if admitErr != nil {
+			return admitErr
+		}
+		if ticket != nil && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
+			ticket.Release(hostlimit.Outcome{})
+			return hosterrorscache.ErrUnresponsiveHost
+		}
 		if generatedRequest.rawRequest != nil {
 			formedURL = generatedRequest.rawRequest.FullURL
 			if parsed, parseErr := urlutil.ParseURL(formedURL, true); parseErr == nil {
@@ -1990,6 +2297,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					generators.ExpandMapValues(generatedRequest.rawRequest.Headers),
 					io.NopCloser(strings.NewReader(generatedRequest.rawRequest.Data)))
 				exchangeDuration = time.Since(exchangeStart)
+				refused = refused || throttled(resp)
 				return resp, 0, err
 			})
 			sent = true
@@ -2010,12 +2318,32 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				sentOnce = true
 				resp, err := generatedRequest.pipelinedClient.Dor(generatedRequest.request)
 				exchangeDuration = time.Since(exchangeStart)
+				refused = refused || throttled(resp)
 				return resp, 0, err
 			})
 			sent = true
 		}
+		request.releaseEndpoint(ticket, generatedRequest, resp, err, refused)
 	} else if generatedRequest.original.Unsafe && generatedRequest.rawRequest != nil {
 		// if request is a unsafe request, use the rawhttp client
+		inputUrl := input.MetaInput.Input
+		if generatedRequest.rawRequest.FullURL != "" {
+			inputUrl = generatedRequest.rawRequest.FullURL
+		}
+		if url, parseErr := urlutil.ParseURL(inputUrl, false); parseErr == nil {
+			url.Path = ""
+			url.Params = urlutil.NewOrderedParams() // donot include query params
+			// inputUrl should only contain scheme://host:port
+			inputUrl = url.String()
+		}
+		ticket, admitErr := request.admitURLToEndpoint(input.Context(), generatedRequest, inputUrl)
+		if admitErr != nil {
+			return admitErr
+		}
+		if ticket != nil && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
+			ticket.Release(hostlimit.Outcome{})
+			return hosterrorscache.ErrUnresponsiveHost
+		}
 		formedURL = generatedRequest.rawRequest.FullURL
 		// use request url as matched url if empty
 		if formedURL == "" {
@@ -2040,16 +2368,6 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 		options.CustomRawBytes = generatedRequest.rawRequest.UnsafeRawBytes
 		options.ForceReadAllBody = request.ForceReadAllBody
 		options.SNI = request.options.Options.SNI
-		inputUrl := input.MetaInput.Input
-		if generatedRequest.rawRequest.FullURL != "" {
-			inputUrl = generatedRequest.rawRequest.FullURL
-		}
-		if url, err := urlutil.ParseURL(inputUrl, false); err == nil {
-			url.Path = ""
-			url.Params = urlutil.NewOrderedParams() // donot include query params
-			// inputUrl should only contain scheme://host:port
-			inputUrl = url.String()
-		}
 		formedURL = fmt.Sprintf("%s%s", inputUrl, generatedRequest.rawRequest.Path)
 
 		// send rawhttp request and get response
@@ -2068,9 +2386,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			attempt.Body = strings.NewReader(generatedRequest.rawRequest.Data)
 			resp, err := httpclientpool.SendRawRequest(generatedRequest.original.rawhttpClient, &attempt)
 			exchangeDuration = time.Since(exchangeStart)
+			refused = refused || throttled(resp)
 			return resp, 0, err
 		})
 		sent = true
+		request.releaseEndpoint(ticket, generatedRequest, resp, err, refused)
 	} else {
 		//** For Normal requests **//
 		// Use the dial target (URL.Host) rather than the optional Host-header
@@ -2173,6 +2493,14 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				}
 			}
 
+			ticket, admitErr := request.admitToEndpoint(generatedRequest)
+			if admitErr != nil {
+				return admitErr
+			}
+			if ticket != nil && request.isUnresponsiveAddress(contextargs.GetCopyIfAddressOutdated(input, generatedRequest.URL())) {
+				ticket.Release(hostlimit.Outcome{})
+				return hosterrorscache.ErrUnresponsiveHost
+			}
 			if request.keepsRawResponse() && generatedRequest.request.Header.Get("Accept-Encoding") == "" &&
 				generatedRequest.request.Header.Get("Range") == "" && generatedRequest.request.Method != http.MethodHead {
 				// the transport decodes a response to the gzip header it adds
@@ -2185,6 +2513,13 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 			}
 			if request.options != nil && request.options.HostBackoff != nil {
 				generatedRequest.request.WithContext(httpclientpool.WithRedirectBackoff(generatedRequest.request.Context(), request.options.HostBackoffWait))
+			}
+			// Every send below, including the https-to-http revert, takes its hops
+			// through the same limiter as the request that led to them, and the chain
+			// clock stops for the slot wait rather than charging it.
+			if request.options != nil {
+				generatedRequest.request.WithContext(httpclientpool.WithRedirectRateLimit(
+					generatedRequest.request.Context(), request.options.RateLimitTakeContext))
 			}
 			baseContext := generatedRequest.request.Context()
 			attempt := 0
@@ -2200,6 +2535,11 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					attemptContext = httpcache.WithCacheBypass(attemptContext)
 				}
 				attemptContext = context.WithValue(attemptContext, retryablehttp.RETRY_MAX, retryBudget)
+				// A redirect whose Location the client cannot parse comes back as an
+				// error with no response. The client keeps that response for us, so
+				// the 3xx reaches the matchers instead of the host being charged an
+				// error for a page it served (#9203).
+				attemptContext = httpclientpool.WithRedirectFallback(attemptContext)
 				generatedRequest.request.WithContext(attemptContext)
 				// A resend sends the payload again, not the tail the refused
 				// attempt left unread. The first attempt keeps the body it was
@@ -2213,7 +2553,13 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				retriesBefore := generatedRequest.request.Metrics.Retries
 				exchangeStart := time.Now()
 				resp, err := executingClient.Do(generatedRequest.request)
+				if err != nil {
+					if kept := httpclientpool.TakeRedirectFallback(attemptContext); kept != nil {
+						resp, err = kept, nil
+					}
+				}
 				exchangeDuration = time.Since(exchangeStart)
+				refused = refused || throttled(resp)
 				used := max(generatedRequest.request.Metrics.Retries-retriesBefore, 0)
 				generatedRequest.request.WithContext(baseContext)
 				return resp, used, err
@@ -2267,13 +2613,33 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				// The reverted attempt is the answer the template gets, so it is
 				// what `duration` measures: timing only the refused https attempt
 				// would report a fraction of the time the host actually took.
+				//
+				// The context is set before the send deadline is started, as in
+				// sendNormal, so the deadline is built on it and not dropped.
+				// The reverted send keeps a redirect the client cannot parse the same
+				// way the sends above do.
+				revertContext := httpclientpool.WithRedirectFallback(baseContext)
+				generatedRequest.request.WithContext(revertContext)
 				startSendTimeout()
 				revertStart := time.Now()
 				resp, err = executingClient.Do(generatedRequest.request)
+				if err != nil {
+					if kept := httpclientpool.TakeRedirectFallback(revertContext); kept != nil {
+						resp, err = kept, nil
+					}
+				}
+				generatedRequest.request.WithContext(baseContext)
 				exchangeDuration = time.Since(revertStart)
 			}
+			request.releaseEndpoint(ticket, generatedRequest, resp, err, refused)
 		}
 	}
+	// A chain that ran out of time is a host that never answered, not a request
+	// that was called off. The clock above cancels its context, so the client
+	// hands the error back as context.Canceled; give it the deadline
+	// classification the old client clock reported, and the cause the clock
+	// carried, so the host is slowed the way it was then.
+	err = sendClockError(sendClockCtx, err)
 	// A project-file hit never sets sent, and a pure HTTP cache hit did not
 	// contact the origin, so neither can move the delay. Record before dump
 	// or the dialer lookup can return and drop the outcome.
@@ -2527,6 +2893,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 					HttpClient:         analyzerClient,
 					ResponseTimeDelay:  duration,
 					AnalyzerParameters: request.Analyzer.Parameters,
+					ProbeTimeout:       request.probeTimeout(sendBudget),
 					// Analyzer probes share the scan's rate limit and host backoff.
 					RateLimitTake: func() {
 						_ = request.rateLimitTake(input.Context(), hostBackoffKey(generatedRequest, input))
@@ -2609,7 +2976,7 @@ func (request *Request) executeRequest(input *contextargs.Context, generatedRequ
 				StatusCode: statusCode,
 				Location:   respChain.Response().Header.Get("Location"),
 				Body:       bodyStr,
-			}, backoffKey)
+			}, backoffKey, request.probeTimeout(sendBudget))
 		}
 		if event.CatchAll != nil && event.OperatorsResult != nil && catchall.Applies(request.options.TemplateInfo, request.CompiledOperators) && event.CatchAll() {
 			gologger.Verbose().Msgf("[%s] Dropped match on %s: the host serves this page for any missing path", request.options.TemplateID, formedURL)
@@ -2807,8 +3174,14 @@ func (request *Request) handleSignature(generatedRequest *generatedRequest) erro
 
 // setCustomHeaders sets the custom headers for generated request
 func (request *Request) setCustomHeaders(req *generatedRequest) {
+	if len(request.customHeaders) == 0 {
+		return
+	}
+	// Every header of one request resolves against the same values, so they are
+	// merged once here instead of once per header.
+	values := generators.MergeMaps(req.dynamicValues, req.meta)
 	for k, v := range request.customHeaders {
-		v = request.evaluateCustomHeaderValue(req, v)
+		v = evaluateCustomHeaderExpressions(request.options.TemplateID, v, values)
 		if req.rawRequest != nil {
 			req.rawRequest.Headers[k] = v
 		} else {
@@ -2824,16 +3197,6 @@ func (request *Request) setCustomHeaders(req *generatedRequest) {
 			req.request.Header[kk] = []string{vv}
 		}
 	}
-}
-
-// evaluateCustomHeaderValue resolves helper expressions inside a global custom
-// header value. It runs once per generated request, so helpers such as
-// rand_user_agent() yield a fresh value per request instead of being frozen at
-// compile time. A bad expression degrades the header instead of failing the
-// scan.
-func (request *Request) evaluateCustomHeaderValue(req *generatedRequest, value string) string {
-	values := generators.MergeMaps(req.dynamicValues, req.meta)
-	return evaluateCustomHeaderExpressions(request.options.TemplateID, value, values)
 }
 
 // evaluateCustomHeaderExpressions resolves helper expressions in a global custom
@@ -2914,7 +3277,7 @@ func (request *Request) pruneSignatureInternalValues(maps ...map[string]interfac
 // A failure is counted; a success resets the host, so only consecutive failures
 // with no success in between can mark a host unresponsive.
 func (request *Request) recordHostResult(input *contextargs.Context, err error) {
-	if request.options.HostErrorsCache != nil {
+	if request.options.HostErrorsCache != nil && !errors.Is(err, hosterrorscache.ErrUnresponsiveHost) {
 		target := hosterrorscache.TargetContextForError(input, err)
 		request.options.HostErrorsCache.MarkFailedOrRemove(request.options.ProtocolType.String(), target, err)
 	}
@@ -3074,4 +3437,38 @@ func (request *Request) getEffectiveReadLimit() int {
 		}
 	}
 	return maxBodylimit
+}
+
+// authoredBodyText returns the text the template authored: the body, or the raw
+// request when the body is written inside it.
+func authoredBodyText(body, raw string) string {
+	if body != "" {
+		return body
+	}
+
+	return raw
+}
+
+// authoredBodyKnownNames returns the names the render substitutes in the
+// authored text: the signature's own, the values the request was rendered with,
+// the payloads the request declares and the template's variables. A name from
+// any of them is not a marker a signature left behind.
+func authoredBodyKnownNames(ignoreList, values, payloads map[string]interface{}, vars *variables.Variable) map[string]interface{} {
+	known := make(map[string]interface{}, len(ignoreList)+len(values)+len(payloads))
+	for name, value := range ignoreList {
+		known[name] = value
+	}
+	for name := range values {
+		known[name] = struct{}{}
+	}
+	for name := range payloads {
+		known[name] = struct{}{}
+	}
+	if vars != nil {
+		for name := range vars.GetAll() {
+			known[name] = struct{}{}
+		}
+	}
+
+	return known
 }

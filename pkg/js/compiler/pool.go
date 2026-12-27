@@ -18,6 +18,7 @@ import (
 
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libbytes"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libcompress"
+	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libcrypto"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libdcerpc"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libdcom"
 	_ "github.com/projectdiscovery/nuclei/v3/pkg/js/generated/go/libfs"
@@ -173,9 +174,10 @@ func executeWithPoolingProgram(ctx context.Context, p *goja.Program, args *Execu
 			_ = runtime.GlobalObject().Delete(exportToken)
 		},
 		finalizeResult: func(runtime *goja.Runtime, val goja.Value) (goja.Value, error) {
-			if val.Export() != nil {
+			exported := val.Export()
+			if exported != nil {
 				// append last value to output
-				buff.WriteString(stringify(val, runtime))
+				buff.WriteString(stringifyExported(val, exported, runtime))
 			}
 			// and return it as result
 			return runtime.ToValue(buff.String()), nil
@@ -440,7 +442,12 @@ func newRuntimeBase() *goja.Runtime {
 // stringify converts a given value to string
 // if its a struct it will be marshalled to json
 func stringify(gojaValue goja.Value, runtime *goja.Runtime) string {
-	value := gojaValue.Export()
+	return stringifyExported(gojaValue, gojaValue.Export(), runtime)
+}
+
+// stringifyExported converts an already exported value to string, so callers
+// that inspected the exported value do not export it a second time and run getters twice.
+func stringifyExported(gojaValue goja.Value, value interface{}, runtime *goja.Runtime) string {
 	if value == nil {
 		return ""
 	}

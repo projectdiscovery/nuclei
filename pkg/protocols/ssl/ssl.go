@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,6 +27,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/responsehighlighter"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hosterrorscache" //nolint:depguard // No depguard rules are configured, so its default list allows only the standard library.
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/utils/vardump"
@@ -111,7 +114,7 @@ type Request struct {
 // TmplClusterKey generates a unique key for the request
 // to be used in the clustering process.
 func (request *Request) TmplClusterKey() uint64 {
-	inp := fmt.Sprintf("%s-%s-%t-%t-%s", request.Address, request.ScanMode, request.TLSCiphersEnum, request.TLSVersionsEnum, strings.Join(request.TLSCipherTypes, ","))
+	inp := fmt.Sprintf("%s-%s-%t-%t-%s-%t", request.Address, request.ScanMode, request.TLSCiphersEnum, request.TLSVersionsEnum, strings.Join(request.TLSCipherTypes, ","), request.operatorsReadRevoked())
 	return xxhash.Sum64String(inp)
 }
 
@@ -125,7 +128,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.options = options
 
 	client, err := networkclientpool.Get(options.Options, &networkclientpool.Configuration{
-		CustomDialer:    options.CustomFastdialer,
+		CustomDialer:    options.PolicyDialer(),
 		TunnelHTTPProxy: true,
 	})
 	if err != nil {
@@ -165,7 +168,7 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		ScanMode:          request.ScanMode,
 		Expired:           true,
 		SelfSigned:        true,
-		Revoked:           true,
+		Revoked:           request.readsRevoked(),
 		MisMatched:        true,
 		MinVersion:        request.MinVersion,
 		MaxVersion:        request.MaxVersion,
@@ -215,6 +218,81 @@ func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 		request.CompiledOperators = compiled
 	}
 	return nil
+}
+
+// readsRevoked reports whether the template may read the revoked field. Filling
+// it downloads and parses the CRL of every certificate, and some CA CRLs are
+// hundreds of MB, so it is only filled when something can read it: an operator
+// of this request (see operatorsReadRevoked), a revoked or response placeholder
+// in the template info (filled from the event for each finding), or a later
+// request of a multi-protocol or flow template.
+func (request *Request) readsRevoked() bool {
+	if request.options != nil && (request.options.IsMultiProtocol || request.options.Flow != "" ||
+		slices.ContainsFunc(request.options.TemplateInfo.PlaceholderFields(), func(field model.TextField) bool {
+			return field.HasPlaceholders() && (mentionsRevoked([]string{*field.Value}) || matchers.MentionsResponse([]string{*field.Value}))
+		})) {
+		return true
+	}
+	return request.operatorsReadRevoked()
+}
+
+// operatorsReadRevoked reports whether a matcher or extractor of the request can
+// see the revoked field: it names it, or it reads the whole JSON response, which
+// carries the field. Only dsl operators on other fields and json queries of
+// other fields leave it out. A non-dsl matcher without a part is compiled to
+// read "body", which ssl events do not have, so it cannot see the field.
+func (request *Request) operatorsReadRevoked() bool {
+	for _, matcher := range request.Matchers {
+		if mentionsRevoked(append([]string{matcher.Part, matcher.Prompt}, slices.Concat(matcher.DSL, matcher.Words, matcher.Regex, matcher.Binary, matcher.XPath)...)) ||
+			len(matcher.Inputs) > 0 || matcher.NeedsResponse() {
+			return true
+		}
+	}
+	for _, extractor := range request.Extractors {
+		if mentionsRevoked(append([]string{extractor.Part}, slices.Concat(extractor.DSL, extractor.Regex, extractor.KVal, extractor.JSON, extractor.XPath)...)) {
+			return true
+		}
+		switch extractor.GetType() {
+		case extractors.JSONExtractor:
+			if readsWholeResponse(extractor.Part) && !allFieldQueries(extractor.JSON) {
+				return true
+			}
+		case extractors.DSLExtractor, extractors.KValExtractor:
+			if extractor.NeedsResponse() {
+				return true
+			}
+		default:
+			if extractor.NeedsResponse() || readsWholeResponse(extractor.Part) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func mentionsRevoked(values []string) bool {
+	return slices.ContainsFunc(values, func(value string) bool {
+		return strings.Contains(strings.ToLower(value), "revoked")
+	})
+}
+
+// readsWholeResponse reports whether an operator part is the JSON response.
+func readsWholeResponse(part string) bool {
+	return part == "" || matchers.IsResponseVar(part)
+}
+
+// fieldQuery matches a json query that is only a path of named fields and
+// indexes, such as .issuer_org[0]; anything else, such as `.a // .`, may return
+// the whole object.
+var fieldQuery = regexp.MustCompile(`^\s*(\.[A-Za-z_][A-Za-z0-9_]*(\[\d*\])*)+\s*$`)
+
+func allFieldQueries(queries []string) bool {
+	for _, query := range queries {
+		if !fieldQuery.MatchString(query) {
+			return false
+		}
+	}
+	return true
 }
 
 // Options returns executer options for http request
@@ -405,6 +483,20 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 		return errkit.Wrap(err, "could not take rate limit")
 	}
 
+	ticket, admitErr := request.options.StreamLimit.Acquire(input.Context(), addressToDial)
+	if admitErr != nil {
+		return errkit.Wrap(admitErr, "could not admit request")
+	}
+	var dialErr error
+	// dialed reports that the connect below actually ran: a request skipped
+	// before it says nothing about the endpoint.
+	var dialed bool
+	defer func() {
+		ticket.Release(hostlimit.Outcome{Overload: hostlimit.IsOverload(dialErr), Refused: hostlimit.IsRefused(dialErr), Answered: dialed && dialErr == nil})
+	}()
+	if request.isUnresponsiveAddress(input, addressToDial) {
+		return hosterrorscache.ErrUnresponsiveHost
+	}
 	if ctxErr := input.Context().Err(); ctxErr != nil {
 		// A cancel ends the scan. It is not a failure of this host, and every
 		// request after it would report the same one.
@@ -412,7 +504,9 @@ func (request *Request) ExecuteWithResults(input *contextargs.Context, dynamicVa
 	}
 
 	timeStart := time.Now()
+	dialed = true
 	response, err := request.connect(input.Context(), host, hostIp, port)
+	dialErr = err
 	duration := time.Since(timeStart)
 	if err != nil {
 		if ctxErr := input.Context().Err(); ctxErr != nil {

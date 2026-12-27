@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/contextargs"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/generators"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/helpers/eventcreator"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/hostlimit"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/protocolstate"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/render"
@@ -35,6 +37,7 @@ import (
 	protocolutils "github.com/projectdiscovery/nuclei/v3/pkg/protocols/utils"
 	templateTypes "github.com/projectdiscovery/nuclei/v3/pkg/templates/types"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	"github.com/projectdiscovery/nuclei/v3/pkg/utils"
 	"github.com/projectdiscovery/utils/errkit"
 	iputil "github.com/projectdiscovery/utils/ip"
 	mapsutil "github.com/projectdiscovery/utils/maps"
@@ -100,11 +103,15 @@ type Request struct {
 	preConditionCompiled *goja.Program `yaml:"-" json:"-"`
 
 	scriptCompiled *goja.Program `yaml:"-" json:"-"`
+	// nonHTTPOnly is set when the scripts can only speak dedicated non-HTTP
+	// protocols; see speaksOnlyNonHTTP.
+	nonHTTPOnly bool `yaml:"-" json:"-"`
 }
 
 // Compile compiles the request generators preparing any requests possible.
 func (request *Request) Compile(options *protocols.ExecutorOptions) error {
 	request.options = options
+	request.nonHTTPOnly = speaksOnlyNonHTTP(request.Code, request.PreCondition)
 
 	var err error
 	if len(request.Payloads) > 0 {
@@ -298,10 +305,10 @@ func (request *Request) Requests() int {
 	}
 	perPort := 1 + pre_conditions
 	if request.generator != nil {
-		perPort = request.generator.NewIterator().Total() + pre_conditions
+		perPort = utils.SaturatingAddInt(request.generator.NewIterator().Total(), pre_conditions)
 	}
 	// ExecuteWithResults runs the whole request once per port
-	return perPort * max(1, len(request.getPorts()))
+	return utils.SaturatingMulInt(perPort, max(1, len(request.getPorts())))
 }
 
 // GetID returns the ID for the request if any.
@@ -441,6 +448,13 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 		request.options.Progress.IncrementFailedRequestsBy(1)
 		return err
 	}
+	if request.skipOnHTTPPort(target.Context(), port, input, hostPort) {
+		// Requests() already counted the requests this port now skips
+		request.options.Progress.SetRequests(uint64(request.requestsPerPort()))
+		request.options.Output.Request(request.options.TemplateID, hostPort, request.Type().String(), errkit.New(skipReason(port)))
+		return nil
+	}
+
 	hostname, _, _ := net.SplitHostPort(hostPort)
 	if hostname == "" {
 		hostname = hostPort
@@ -542,10 +556,19 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 		interactshURLs = append(interactshURLs, argURLs...)
 		argsCopy.TemplateCtx = templateCtx.GetAll()
 
+		ctx := input.Context()
+		ticket, err := request.options.StreamLimit.Acquire(ctx, hostPort)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			ticket.Release(hostlimit.Outcome{})
+			return err
+		}
 		// A precondition that fails still produces an event, and its dials are the
 		// only address that event can report.
 		preConditionDials := newDialScope(input.MetaInput.Input)
-		preConditionCtx := protocolstate.WithDialObserver(target.Context(), preConditionDials.observe)
+		preConditionCtx := protocolstate.WithDialObserver(ctx, preConditionDials.observe)
 		result, err := request.options.JsCompiler.ExecuteWithOptions(preConditionCtx, request.preConditionCompiled, argsCopy,
 			&compiler.ExecuteOptions{
 				ExecutionId:     requestOptions.Options.ExecutionId,
@@ -555,6 +578,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 				Source:          &request.PreCondition,
 			},
 		)
+		ticket.Release(hostlimit.Outcome{})
 
 		request.options.Progress.IncrementRequests()
 
@@ -638,13 +662,13 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 				return errors.Wrap(err, "could not evaluate payload helper expressions")
 			}
 
-			if err := request.executeRequestWithPayloads(hostPort, input, targetIsURL, hostname, renderedValue.Values, nil, func(result *output.InternalWrappedEvent) {
+			if err := request.executeRequestWithPayloads(input.Context(), hostPort, input, targetIsURL, hostname, renderedValue.Values, nil, func(result *output.InternalWrappedEvent) {
 				if result.OperatorsResult != nil && result.OperatorsResult.Matched {
 					gotMatches = true
 				}
 				callback(result)
 			}, requestOptions, renderedValue.InteractURLs); err != nil {
-				if errkit.IsNetworkPermanentErr(err) {
+				if errors.Is(err, input.Context().Err()) || errkit.IsNetworkPermanentErr(err) {
 					// gologger.Verbose().Msgf("Could not execute request: %s\n", err)
 					return err
 				}
@@ -657,7 +681,7 @@ func (request *Request) executeWithResults(port string, target *contextargs.Cont
 			}
 		}
 	}
-	return request.executeRequestWithPayloads(hostPort, input, targetIsURL, hostname, nil, payloadValues, callback, requestOptions, interactshURLs)
+	return request.executeRequestWithPayloads(input.Context(), hostPort, input, targetIsURL, hostname, nil, payloadValues, callback, requestOptions, interactshURLs)
 }
 
 func (request *Request) executeRequestParallel(ctxParent context.Context, hostPort, hostname string, input *contextargs.Context, targetIsURL bool, payloadValues map[string]interface{}, callback protocols.OutputEventCallback, interactshURLs []string) error {
@@ -734,7 +758,9 @@ func (request *Request) executeRequestParallel(ctxParent context.Context, hostPo
 			}
 
 			if err := sg.AddWithContext(ctx); err != nil {
-				setRunErr(err)
+				if !errors.Is(err, ctx.Err()) {
+					setRunErr(err)
+				}
 				break iteratorLoop
 			}
 			go func(value map[string]interface{}, urls []string) {
@@ -745,13 +771,13 @@ func (request *Request) executeRequestParallel(ctxParent context.Context, hostPo
 				}
 
 				shouldStopAtFirstMatch := request.options.Options.StopAtFirstMatch || request.StopAtFirstMatch
-				if err := request.executeRequestWithPayloads(hostPort, input, targetIsURL, hostname, value, nil, func(result *output.InternalWrappedEvent) {
+				if err := request.executeRequestWithPayloads(ctx, hostPort, input, targetIsURL, hostname, value, nil, func(result *output.InternalWrappedEvent) {
 					if result.OperatorsResult != nil && result.OperatorsResult.Matched {
 						gotmatches.Store(true)
 					}
 					callback(result)
 				}, requestOptions, urls); err != nil {
-					if errkit.IsNetworkPermanentErr(err) {
+					if !errors.Is(err, ctx.Err()) && errkit.IsNetworkPermanentErr(err) {
 						setRunErr(err)
 						return
 					}
@@ -772,10 +798,11 @@ func (request *Request) executeRequestParallel(ctxParent context.Context, hostPo
 		return runErr
 	}
 
-	return nil
+	return ctxParent.Err()
 }
 
 func (request *Request) executeRequestWithPayloads(
+	ctx context.Context,
 	hostPort string,
 	input *contextargs.Context,
 	targetIsURL bool,
@@ -803,14 +830,24 @@ func (request *Request) executeRequestWithPayloads(
 
 	// a script's network calls are not visible here, so like progress it is
 	// limited as one request per execution
-	if err := request.options.HostBackoffWait(input.Context(), hostPort); err != nil {
+	if err := request.options.HostBackoffWait(ctx, hostPort); err != nil {
 		return err
 	}
-	if err := request.options.RateLimitTakeContext(input.Context(), hostPort); err != nil {
+	if err := request.options.RateLimitTakeContext(ctx, hostPort); err != nil {
 		return err
 	}
 
-	ctx := input.Context()
+	// The script holds one stream slot while it runs. Its errors cannot be
+	// classified, so it only counts against the endpoint and never cuts the
+	// limit: this can lower concurrency, never raise it.
+	ticket, err := request.options.StreamLimit.Acquire(ctx, hostPort)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		ticket.Release(hostlimit.Outcome{})
+		return err
+	}
 	// A url target reports the address this script dialed, so record the dials
 	// it makes here: the dialer history is keyed by hostname and shared across
 	// the execution, so an entry for the same host can come from another script.
@@ -834,6 +871,7 @@ func (request *Request) executeRequestWithPayloads(
 			Source:          &request.Code,
 		},
 	)
+	ticket.Release(hostlimit.Outcome{})
 	if err != nil {
 		// shouldn't fail even if it returned error instead create a failure event
 		results = compiler.ExecuteResult{"success": false, "error": err.Error()}
@@ -1160,11 +1198,38 @@ func (request *Request) MakeResultEventItem(wrapped *output.InternalWrappedEvent
 	return data
 }
 
+// splitLiterals matches numeric literals the beautifier splits apart:
+// BigInt literals (1n, 0xffn) and binary or octal literals (0b101, 0o17n),
+// which it prints as "1 n" or "0 b101".
+var splitLiterals = regexp.MustCompile(`\b(0[bB][01_]+n?|0[oO][0-7_]+n?|0[xX][0-9a-fA-F_]+n|[0-9][0-9_]*n)\b`)
+
 func beautifyJavascript(code string) string {
 	opts := jsbeautifier.DefaultOptions()
 	beautified, err := jsbeautifier.Beautify(&code, opts)
 	if err != nil {
 		return code
+	}
+	// join the literals from the source the beautifier split, so the shown
+	// script still runs
+	seen := map[string]bool{}
+	for _, literal := range splitLiterals.FindAllString(code, -1) {
+		if seen[literal] {
+			continue
+		}
+		seen[literal] = true
+		parts := make([]string, 0, len(literal))
+		for _, r := range literal {
+			parts = append(parts, regexp.QuoteMeta(string(r)))
+		}
+		split := regexp.MustCompile(`(^|[^0-9A-Za-z_$.])` + strings.Join(parts, ` ?`) + `\b`)
+		// text that already looks split in the source (e.g. ' 1 n' in a
+		// string) would be changed too; show the source as written instead
+		for _, loc := range split.FindAllStringSubmatchIndex(code, -1) {
+			if strings.Contains(code[loc[3]:loc[1]], " ") {
+				return code
+			}
+		}
+		beautified = split.ReplaceAllString(beautified, "${1}"+literal)
 	}
 	return beautified
 }

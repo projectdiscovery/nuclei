@@ -41,7 +41,7 @@ func TestBuildDSNRejectsNonTCPProtocol(t *testing.T) {
 }
 
 func TestSandboxDSNForcesNucleiTCP(t *testing.T) {
-	got, err := sandboxDSN("", "root:x@tcp(127.0.0.1:3306)/")
+	got, err := sandboxDSN(sandboxTestExecution(t), "root:x@tcp(127.0.0.1:3306)/")
 	require.NoError(t, err)
 
 	cfg, err := mysql.ParseDSN(got)
@@ -50,7 +50,7 @@ func TestSandboxDSNForcesNucleiTCP(t *testing.T) {
 }
 
 func TestSandboxDSNRejectsUnixSocket(t *testing.T) {
-	_, err := sandboxDSN("", "root:x@unix(/var/run/mysqld.sock)/")
+	_, err := sandboxDSN(sandboxTestExecution(t), "root:x@unix(/var/run/mysqld.sock)/")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), `unsupported mysql network "unix"`)
 }
@@ -71,7 +71,7 @@ func TestOpenDBDeniesRestrictedLocalHost(t *testing.T) {
 
 func TestSandboxDSN(t *testing.T) {
 	t.Run("strips allowAllFiles when lfa disabled", func(t *testing.T) {
-		got, err := sandboxDSN("", "root:x@nucleitcp(127.0.0.1:3306)/?allowAllFiles=true")
+		got, err := sandboxDSN(sandboxTestExecution(t), "root:x@nucleitcp(127.0.0.1:3306)/?allowAllFiles=true")
 		require.NoError(t, err)
 
 		cfg, err := mysql.ParseDSN(got)
@@ -96,7 +96,7 @@ func TestSandboxDSN(t *testing.T) {
 	})
 
 	t.Run("leaves dsn without allowAllFiles untouched", func(t *testing.T) {
-		got, err := sandboxDSN("", "root:x@nucleitcp(127.0.0.1:3306)/")
+		got, err := sandboxDSN(sandboxTestExecution(t), "root:x@nucleitcp(127.0.0.1:3306)/")
 		require.NoError(t, err)
 
 		cfg, err := mysql.ParseDSN(got)
@@ -105,7 +105,7 @@ func TestSandboxDSN(t *testing.T) {
 	})
 
 	t.Run("rewrites tcp to nucleitcp", func(t *testing.T) {
-		got, err := sandboxDSN("", "root:x@tcp(acme.com:3306)/")
+		got, err := sandboxDSN(sandboxTestExecution(t), "root:x@tcp(acme.com:3306)/")
 		require.NoError(t, err)
 
 		cfg, err := mysql.ParseDSN(got)
@@ -116,7 +116,7 @@ func TestSandboxDSN(t *testing.T) {
 
 	t.Run("rewrites tcp4 and tcp6 to nucleitcp", func(t *testing.T) {
 		for _, netName := range []string{"tcp4", "tcp6"} {
-			got, err := sandboxDSN("", "root:x@"+netName+"(acme.com:3306)/")
+			got, err := sandboxDSN(sandboxTestExecution(t), "root:x@"+netName+"(acme.com:3306)/")
 			require.NoError(t, err)
 
 			cfg, err := mysql.ParseDSN(got)
@@ -127,13 +127,13 @@ func TestSandboxDSN(t *testing.T) {
 	})
 
 	t.Run("rejects unsupported network", func(t *testing.T) {
-		_, err := sandboxDSN("", "root:x@udp(acme.com:3306)/")
+		_, err := sandboxDSN(sandboxTestExecution(t), "root:x@udp(acme.com:3306)/")
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "udp")
 	})
 
 	t.Run("errors on invalid dsn", func(t *testing.T) {
-		_, err := sandboxDSN("", "::not-a-dsn::")
+		_, err := sandboxDSN(sandboxTestExecution(t), "::not-a-dsn::")
 		require.Error(t, err)
 	})
 
@@ -199,7 +199,7 @@ func TestBuildDSNRoundTrip(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dsn, err := BuildDSN(MySQLOptions{Host: "127.0.0.1", Port: 3306, Username: tt.user, Password: tt.pass, DbName: tt.db})
 			require.NoError(t, err)
-			sandboxed, err := sandboxDSN("", dsn)
+			sandboxed, err := sandboxDSN(sandboxTestExecution(t), dsn)
 			require.NoError(t, err)
 			cfg, err := mysql.ParseDSN(sandboxed)
 			require.NoError(t, err)
@@ -214,4 +214,14 @@ func TestBuildDSNRoundTrip(t *testing.T) {
 		_, err := BuildDSN(MySQLOptions{Host: "127.0.0.1", Port: 3306, Username: "a:b", Password: "pw"})
 		require.Error(t, err)
 	})
+}
+
+// sandboxTestExecution returns an execution id that has dialers, so the policy
+// check inside sandboxDSN has state to judge the host by.
+func sandboxTestExecution(t *testing.T) string {
+	t.Helper()
+	id := "mysql-sandbox-" + t.Name()
+	require.NoError(t, protocolstate.Init(&types.Options{ExecutionId: id}))
+	t.Cleanup(func() { protocolstate.Close(id) })
+	return id
 }

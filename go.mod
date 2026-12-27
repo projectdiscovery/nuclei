@@ -86,7 +86,6 @@ require (
 	github.com/projectdiscovery/goja_nodejs v0.0.0-20261209214636-40b9af86834e
 	github.com/projectdiscovery/goleak v0.0.0-20261209214748-9c67456d68da
 	github.com/projectdiscovery/gologger v1.1.80
-	github.com/projectdiscovery/gostruct v0.0.2
 	github.com/projectdiscovery/govaluate v0.0.0-20261208164851-3660bd5ec956
 	github.com/projectdiscovery/gozero v0.1.1
 	github.com/projectdiscovery/hmap v0.0.109
@@ -126,6 +125,7 @@ require (
 	go.dw1.io/x/net/http/cache v0.2.0
 	go.mongodb.org/mongo-driver v1.17.10
 	go.uber.org/multierr v1.11.0
+	golang.org/x/crypto v0.61.0
 	golang.org/x/exp v0.0.0-20260527015227-08cc5374adb3
 	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.36.0
@@ -367,6 +367,7 @@ require (
 	github.com/projectdiscovery/blackrock v0.0.4 // indirect
 	github.com/projectdiscovery/cdncheck v1.4.0 // indirect
 	github.com/projectdiscovery/freeport v0.0.8 // indirect
+	github.com/projectdiscovery/gostruct v0.0.2 // indirect
 	github.com/projectdiscovery/ldapserver v1.0.2-0.20261209214238-5250934e2f1d // indirect
 	github.com/projectdiscovery/machineid v0.0.0-20250715113114-c77eb3567582 // indirect
 	github.com/refraction-networking/utls v1.8.2 // indirect
@@ -444,7 +445,6 @@ require (
 	go.yaml.in/yaml/v4 v4.0.0-rc.2 // indirect
 	go4.org v0.0.0-20230225012048-214862532bf5 // indirect
 	golang.org/x/arch v0.3.0 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/mod v0.44.0 // indirect
 	google.golang.org/api v0.264.0 // indirect
 	google.golang.org/genproto v0.0.0-20260128011058-8636f8732409 // indirect
