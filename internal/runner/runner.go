@@ -1305,17 +1305,27 @@ func loadResumeCfg(path string) (*types.ResumeCfg, error) {
 // that is cut short must not leave a truncated checkpoint behind.
 var writeResumeFile = func(path string, data []byte) error {
 	// a checkpoint reached through a symlink is the file the link names: renaming
-	// over the link would replace it and leave the real checkpoint untouched
+	// over the link would replace it and leave the real checkpoint untouched. A
+	// link whose target does not exist yet resolves to the target it names, so the
+	// link stays a link and the checkpoint is created where it points.
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
+	} else if target, linkErr := os.Readlink(path); linkErr == nil {
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		path = target
 	}
 
 	temp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp")
 	if err != nil {
 		// A directory that allows writing a file it holds but not creating one in
-		// it cannot hold the temporary file. The checkpoint is written in place
-		// then, which is what this did before, rather than failing the save while
-		// the scan is being interrupted.
+		// it cannot hold the temporary file. With no checkpoint to preserve the
+		// file is written in place; with one, the save fails and leaves it, because
+		// writing in place truncates it before the new bytes are on disk.
+		if _, statErr := os.Stat(path); statErr == nil {
+			return err
+		}
 		return os.WriteFile(path, data, permissionutil.ConfigFilePermission)
 	}
 	tempName := temp.Name()

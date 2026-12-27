@@ -133,3 +133,25 @@ func TestSaveResumeConfigFollowsASymlinkedCheckpoint(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(written), "resumeFrom")
 }
+
+// TestSaveResumeConfigCreatesTheTargetOfADanglingCheckpointLink guards a link
+// whose target does not exist yet: the checkpoint is created where the link
+// points, and the link stays a link.
+func TestSaveResumeConfigCreatesTheTargetOfADanglingCheckpointLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs a privilege the test user may not have")
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "actual.cfg")
+	link := filepath.Join(dir, "resume.cfg")
+	require.NoError(t, os.Symlink(target, link))
+
+	runner := &Runner{resumeCfg: types.NewResumeCfg()}
+	require.NoError(t, runner.SaveResumeConfig(link))
+
+	info, err := os.Lstat(link)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode()&os.ModeSymlink, "the checkpoint link was replaced by a regular file")
+	_, err = os.Stat(target)
+	require.NoError(t, err, "the checkpoint was not created where the link points")
+}
