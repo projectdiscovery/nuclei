@@ -22,8 +22,6 @@ func JSONScalarToString(input interface{}) (string, error) {
 		return ToString(tt), nil
 	case float64:
 		return ToString(tt), nil
-	case json.Number:
-		return tt.String(), nil
 	case nil:
 		return ToString(tt), nil
 	case bool:
